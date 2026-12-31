@@ -108,6 +108,7 @@ internal sealed class RecordAdapter : IRecordAdapter, IRecordHost
         if (_seat is not { } seat || _window is not { } window || _panel is not { } panel) return;
         var busy = D02.ShellTurn.Runs || seat.Waits() || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;
         _model.Step(_view?.IsVisibleInTree() == true || window.InView || window.Wants, busy);
+        _view?.WaitingFor(seat.ActLine());
         switch (window.Step(Now, busy, _model.Known, _model.Now && _model.Shown!.Whole, Rewards))
         {
             case RecordAct.Light: Light?.Invoke(); break;

@@ -66,7 +66,7 @@ internal static partial class Program
             }
         }
         Check(found > 15, $"{found} texts drawn"); string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), keeper = Read("app/Chrome/Ui/NumberKeeper.cs");
-        K2P4InOrder(frame, "the frame has no keeper", "AddChild(new NumberKeeper(), false, InternalMode.Back);"); K2P4InOrder(keeper, "a control that comes later is not kept", "tree.NodeAdded += Met;", "if (control is ScrollContainer || control.ClipContents) edges.Add(control);", "control.Draw += () => Look(control, true);");
+        K2P4InOrder(frame, "the frame has no keeper", "AddChild(new NumberKeeper(), false, InternalMode.Back);"); K2P4InOrder(keeper, "a control that comes later is not kept", "tree.NodeAdded += Met;", "if (control is ScrollContainer || control.ClipContents) edges.Add(control);", "control.Draw += () => { if (control is Label label) Stand(label); Look(control, true); };");
     }
 
     // F2, F27 and F32: what the engine does with them is held in app/Live/K2TipUi.cs.

@@ -194,6 +194,45 @@ fn of<'a>(stream: &'a mut [Value], kind: &str, id: usize) -> &'a mut Value {
 }
 
 #[test]
+fn drill_two_closed_units() {
+    // Each invocation checks a fresh copy and a second creation order. Neither input may change.
+    let one=Played::new("private-solver-marker","run1/M1/1","M1","m1");
+    let nine=unit("drill-research","m9",GOOD);
+    let before=[tree(&one.root),tree(&nine.root)];
+    for (p,other) in [(&one,&nine),(&nine,&one)] {
+        let run=Command::new(env!("CARGO_BIN_EXE_c600-k2-drill"))
+            .arg(&p.unit_dir).arg("--world").arg(&p.world_dir).arg("--record").arg(&p.record_dir)
+            .arg("--handoff").arg(&p.handoff_file).arg("--start").arg(&p.start_file)
+            .arg("--other").arg(&other.record_dir).args(["--expect","Passed","--judge",env!("CARGO_BIN_EXE_c600-k2-judge")])
+            .output().unwrap();
+        let output=String::from_utf8(run.stdout).unwrap();
+        assert!(!output.contains("private-solver-marker") && !output.contains("\\Users\\") && !output.contains("R01"));
+        println!("{output}");
+        assert!(run.status.success() && output.contains("outside=0"),"{}",String::from_utf8_lossy(&run.stderr));
+    }
+    assert_eq!(before,[tree(&one.root),tree(&nine.root)]);
+}
+
+#[test]
+fn drill_shard_resumes_only_its_own_successes() {
+    let p = Played::new("shard","run1/M1/1","M1","m1");
+    let progress = p.root.join("progress");
+    for shard in ["1/128","1/128","2/128"] {
+        let run = Command::new(env!("CARGO_BIN_EXE_c600-k2-drill"))
+            .arg(&p.unit_dir).arg("--world").arg(&p.world_dir).arg("--record").arg(&p.record_dir)
+            .arg("--handoff").arg(&p.handoff_file).arg("--start").arg(&p.start_file)
+            .arg("--progress").arg(&progress).args(["--shard",shard,"--expect","Passed","--judge",env!("CARGO_BIN_EXE_c600-k2-judge")])
+            .output().unwrap();
+        let output = String::from_utf8(run.stdout).unwrap();
+        assert!(run.status.success() && output.contains("cases=1 ") && output.contains("outside=0"),"{output}");
+    }
+    let mut markers: Vec<_> = fs::read_dir(progress).unwrap().map(|e|
+        fs::read_to_string(e.unwrap().path()).unwrap().trim().to_owned()).collect();
+    markers.sort();
+    assert_eq!(markers,["1 ok","2 ok"]);
+}
+
+#[test]
 fn m9_a_whole_unit_passes() {
     let p = unit("m9-whole", "m9", GOOD);
     let (code, said) = p.verdict("whole.json");

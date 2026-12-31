@@ -896,13 +896,19 @@ fn k2_copy_commit_and_order_stay_apart_from_solve() {
     let paths = ["stream", "ends"].map(|name| tmp.root.join(name));
     fs::write(&paths[0], &bytes).unwrap();
     fs::write(&paths[1], ends.canonical()).unwrap();
+    assert_eq!(evidence(&paths[0], &paths[1], &folders).unwrap_err().exit, 4, "copy without any outcome");
+    let mut complete = rows.clone();
+    complete.insert(complete.len()-2, row(1, "outcome", [("id", int(copy_launch as usize)), ("fate", text("completed")), ("code", int(0))]));
+    let (bytes, ends) = written_with_copies(&complete, &seals, &[[int(0), int(0)]], &[(copy_launch, [int(1), int(0)])]);
+    fs::write(&paths[0], bytes).unwrap();
+    fs::write(&paths[1], ends.canonical()).unwrap();
     let facts = evidence(&paths[0], &paths[1], &folders).expect("whole stream with practice copy");
     let solves = v(&facts, "solves").as_array().unwrap();
     assert_eq!(v(&solves[0], "actions"), &int(0), "copy commit must not count for the solve");
     assert_eq!(v(&solves[1], "actions"), &int(1), "copy commit belongs to the copy");
     assert_eq!(v(v(v(&facts, "works"), "dispatch"), "began"), &int(0), "copy dispatch must not count for the solve");
     for (label, early, count) in [("duplicate press", false, 0), ("duplicate posted key",false,0), ("research", false, 1), ("unannounced", true, 0)] {
-        let mut changed = rows.to_vec();
+        let mut changed = complete.clone();
         if label.starts_with("duplicate") {
             let at = changed.iter().position(|r| is(r,if label=="duplicate press" {"press"} else {"pressed"})).unwrap();
             changed.insert(at, changed[at].clone());

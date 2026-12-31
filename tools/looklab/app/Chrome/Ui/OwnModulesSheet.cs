@@ -38,15 +38,15 @@ public sealed partial class OwnModulesSheet : ChromeOverlay
     private void Fill(ModuleList? list, IReadOnlyList<ModuleLine> samples)
     {
         TokenSet t = Tokens(); SessionWidgets.Clear(Panel); drawn.Clear(); (rows, scroll, told, all) = (null, null, null, null); SetProcess(false);
-        var column = new VBoxContainer(); Panel.AddChild(column);
+        var column = new VBoxContainer(); Sheet(column);
         var head = new HBoxContainer(); column.AddChild(head);
         head.AddChild(ChromeWidgets.Text(OwnModules.Title, "TitleLabel", true));
         if (list == null) { column.AddChild(ChromeWidgets.Text(OwnModules.Reading, "DimLabel", true)); return; }
-        all = ChromeWidgets.Tool(OwnModules.AllBack, OwnModules.BackHelp); all.Pressed += () => { if (back is { } press) Safe.Raise(Pressed, press); }; head.AddChild(all);
+        all = ChromeWidgets.Tool(OwnModules.AllBack, OwnModules.BackHelp); all.FocusMode = FocusModeEnum.All; all.Pressed += () => { if (head.IsVisibleInTree() && back is { } press) Safe.Raise(Pressed, press); }; head.AddChild(all);
         // The title's line has the height of this button also while it has none.
         head.CustomMinimumSize = new Vector2(0, all.GetCombinedMinimumSize().Y);
         rows = new VBoxContainer { Name = RowsName, SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled }; scroll.AddChild(rows); column.AddChild(scroll);
+        scroll = new ScrollContainer { FollowFocus = true, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled }; scroll.AddChild(rows); column.AddChild(scroll);
         told = new VBoxContainer(); column.AddChild(told);
         // The examples of the other puzzle are others: the list begins anew with them.
         string named = string.Join("\n", samples.Select(line => line.Name)); if (named != examples) kept.Clear();
@@ -119,5 +119,5 @@ public sealed partial class OwnModulesSheet : ChromeOverlay
         foreach (ModulePress press in row?.Line.Presses ?? Array.Empty<ModulePress>()) line.Places[ModuleRow.Column(press)].AddChild(Button(press));
     }
 
-    private Button Button(ModulePress press) { Button button = ChromeWidgets.Tool(press.Word, press.Help); button.Pressed += () => Safe.Raise(Pressed, press); return button; }
+    private Button Button(ModulePress press) { Button button = ChromeWidgets.Tool(press.Word, press.Help); button.FocusMode = FocusModeEnum.All; button.Pressed += () => { if (button.IsVisibleInTree()) Safe.Raise(Pressed, press); }; return button; }
 }

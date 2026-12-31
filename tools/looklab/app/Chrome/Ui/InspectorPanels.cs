@@ -184,9 +184,16 @@ public sealed partial class InspectorStrip : PanelContainer
         CustomMinimumSize = new Vector2(0, t.Px("status.height"));
         row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("space.2"), 0) });
         Label icon = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(icon, "panel.inspector", t.Px("icon.small")); row.AddChild(icon);
-        string? piece = Model.Piece?.Line;
+        string? piece = Model.Piece?.Summary;
         Selection = ChromeWidgets.Text(piece ?? (Model.SelectionCount == 0 ? "nothing selected" : $"{Model.SelectionCount} {Model.SelectionKind}"), "DimLabel", piece != null);
         Selection.TooltipText = Model.Piece?.Tip ?? "What is selected"; Selection.MouseFilter = MouseFilterEnum.Pass; row.AddChild(Selection);
+        if (Model.Piece is { Jumble: true, Sample: { } domain })
+        {
+            Button copy = ChromeWidgets.Tool("Copy", "Copy domain key\n" + domain.Key);
+            copy.FocusMode = FocusModeEnum.All;
+            copy.Pressed += () => DisplayServer.ClipboardSet(domain.Key);
+            row.AddChild(copy);
+        }
         foreach (InspectField field in Model.Essentials)
         {
             row.AddChild(new VSeparator());
@@ -333,7 +340,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
         AddChild(bar);
         AddChild(scroll); scroll.AddChild(List);
         if (shows == Kind.Problems)
-            scroll.GetVScrollBar().ValueChanged += _ => { if (!refreshing && Window().First != windowFirst && Model.Shown.Count() > FeedbackWindow.Built) Refresh(); };
+            scroll.GetVScrollBar().ValueChanged += _ => { if (!refreshing && scroll.Visible && Window().First != windowFirst && Model.Shown.Count() > FeedbackWindow.Built) Refresh(); };
         if (shows == Kind.Console)
         {
             AddChild(Input); Input.TextSubmitted += Enter;
@@ -377,6 +384,10 @@ public sealed partial class FeedbackPanel : VBoxContainer
         TokenSet t = tokens();
         // What was typed, what the frame echoed, a result, an error and a refusal each have a shape.
         (ConsoleKind kind, string body) = ConsoleRows.Read(text); (string icon, string colour) = RowShapes[kind];
+        if (kind == ConsoleKind.Echo && body.StartsWith("operation.preview.cancel(\"", StringComparison.Ordinal) && copies != null)
+        {
+            left = new RunLeft(body, null); leads = true; body = "Cancel preview";
+        }
         var line = new HBoxContainer(); line.SetMeta("console", (int)kind);
         Label shape = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(shape, icon, t.Px("icon.small")); shape.AddThemeColorOverride("font_color", t.C(colour));
         shape.TooltipText = kind switch { ConsoleKind.Typed => "typed", ConsoleKind.Result => "result", ConsoleKind.Error => "error", ConsoleKind.Lock => "refused", _ => "done in the window" };
@@ -428,6 +439,17 @@ public sealed partial class FeedbackPanel : VBoxContainer
             }
             bar.AddChild(new VSeparator());
             Button last = SessionWidgets.Tool("problems.last", "Find the last error", t, () => FindLastError()); last.Name = "FindLastError"; last.Disabled = Model.LastError == null; bar.AddChild(last);
+            // Outside the virtual rows so reading a whole message never changes their offsets.
+            var detail = new ReadText
+            {
+                Name = "WholeProblem", Editable = false, Visible = false, WrapMode = TextEdit.LineWrappingMode.Boundary,
+                SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            };
+            if (GetNodeOrNull<ReadText>("WholeProblem") is { } previous) { RemoveChild(previous); previous.QueueFree(); }
+            AddChild(detail);
+            var back = ChromeWidgets.Tool("Back", "Back to Problems"); back.FocusMode = FocusModeEnum.All;
+            back.Visible = false; bar.AddChild(back); bar.MoveChild(back, 0); scroll.Visible = true;
+            back.Pressed += () => { detail.Visible = back.Visible = false; scroll.Visible = true; };
             Problem[] shown = Model.Shown.Reverse().ToArray();
             var (first, count, above, below) = Window();
             bool windowed = shown.Length > FeedbackWindow.Built;
@@ -447,7 +469,21 @@ public sealed partial class FeedbackPanel : VBoxContainer
                 Label words = ChromeWidgets.Text(p.Text, "", true); if (dim) words.AddThemeColorOverride("font_color", t.C(colour)); if (p.At?.Code is { } code) words.TooltipText = $"{p.Text}\n{code}"; line.AddChild(words);
                 if (p.Count > 1) line.AddChild(SessionWidgets.Chip("×" + p.Count, t.C("text.dim"), $"Reported {p.Count} times"));
                 if (p.Element != null) line.AddChild(SessionWidgets.Chip(p.Element, t.C(colour), "The puzzle element this is about"));
-                line.AddChild(ChromeWidgets.Text(TextWords.Place(p), "CodeLabel"));
+                Button all = ChromeWidgets.Tool("Show all", "Read or copy the whole message");
+                all.FocusMode = FocusModeEnum.All;
+                all.Pressed += () =>
+                {
+                    detail.Text = TextWords.Place(p) + "\n" + p.Text + (p.At?.Code is { } source ? "\n" + source : "");
+                    detail.Visible = back.Visible = true; scroll.Visible = false;
+                    detail.GrabFocus();
+                };
+                line.AddChild(all);
+                Label place = ChromeWidgets.Text(TextWords.Place(p), "CodeLabel");
+                place.ClipText = true; place.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+                place.TooltipText = place.Text; place.MouseFilter = MouseFilterEnum.Pass; place.HorizontalAlignment = HorizontalAlignment.Right;
+                // A clipped label has no width of its own: the place gets its part of the row.
+                place.SizeFlagsHorizontal = SizeFlags.ExpandFill; place.SizeFlagsStretchRatio = 0.4f;
+                line.AddChild(place);
                 row.GuiInput += input => { if (input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) { Found = p.Id; Refresh(); Safe.Raise(Opened, p); } };
                 List.AddChild(row);
             }

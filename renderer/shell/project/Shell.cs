@@ -1525,7 +1525,7 @@ public partial class Shell : Control
 
     public override void _Process(double delta)
     {
-        _evidence?.Evidence(1, _received = 0);
+        _evidence?.Evidence(1, _received = _dragged = 0);
         Note(Mark.Shell);
         _chrome?.FrameBegan();
         if (_uiFrames)

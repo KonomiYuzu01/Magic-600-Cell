@@ -901,6 +901,8 @@ public sealed class ShellChrome
             if (!ShellJumble.On) return;
             bool spoke = frame.Said != said;
             string row = registry.Commands[command].Label;
+            if (!spoke && (command == RowsA.FocusRow || command == "workspace.set" && argument == "layout:focus"))
+                label = frame.Model.FocusMode ? "Focus mode on" : "Focus mode off";
             frame.SayKey(KeyNotice.Line(key, label ?? row, label == null ? argument : null, spoke ? KeyNotice.Result(row, frame.Message) : null), spoke && frame.MessageWarns);
         }
         RunOwn = own => RunKey(own.Key, own.Binding.Command, own.Binding.Argument, own.Binding.Label, UserEvent.Key(own.Key) with { Saw = own.Seen, Queued = true });
@@ -1453,17 +1455,21 @@ public sealed class ShellChrome
     {
         if (Jumble is { Samples: false } host) words = host.SliceWords(words);
         string? seat = _liveSeats.Words;
+        string? LocalWords(string? slice) => slice != null && Jumble?.Naming.Named is int named && !SampleOn
+            ? $"Seat keys turn {CapNaming.Cell(named)} · {slice}" : slice;
         words = seat ?? words;
+        words = LocalWords(words);
         var tip = seat == null ? ShellSlice.Model.Crossing : null;
         var ready = seat == null && words != null && !SampleOn && ShellSlice.Model.Ready is { } offer && offer.Cap == ShellTurn.Cap ? offer : null;
         string? action = ready != null ? "Apply" : null;
         var state = (words, tip, action);
         if (state == _sliceShown) return;
         _sliceShown = state;
+        var brief = LocalWords(seat == null && words != null ? ShellSlice.Brief : null);
         ViewLine.SetAction(Frame.Local, "CutSliceLine", words, tip, Frame.Tokens.C("text.dim"),
             action, ready != null ? $"Apply twist {ready.Item} at {CapNaming.Cell(ready.Cap)} (Enter)" : null,
             ready != null ? () => ShellSlice.CommitReady(UserEvent.Click("slice apply")) : null,
-            seat == null && words != null ? ShellSlice.Brief : null);
+            brief);
     }
 
     /// <summary>The window pixels of the Global view's opening; empty while the view is not on screen.</summary>
@@ -1594,6 +1600,10 @@ public sealed class ShellChrome
     /// <summary>ADR-D03 A11 (ADR-D03.53): any input other than the stop key lets a standing stop arm go.</summary>
     internal void SawInput(InputEvent input)
     {
+        if (input is InputEventMouseButton { Pressed: true } or InputEventKey { Pressed: true, Echo: false }
+            || input is InputEventKey { Pressed: false } up && (up.PhysicalKeycode == Key.Down || up.Keycode == Key.Down)
+               && Frame.Message is SliceKeys.LetGoFirst or SliceKeys.LetGoToCheck)
+            Frame.EndKeyNotice();
         if (input is InputEventMouseButton { Pressed: true }) ShellAdapters.Overlay.Session.LayoutInput(UserEvent.Click("layout"));
         if (input is InputEventKey { Pressed: true } pressed) ShellAdapters.Overlay.Session.LayoutInput(UserEvent.Key(pressed.Keycode.ToString()));
         ReadTyping(input);

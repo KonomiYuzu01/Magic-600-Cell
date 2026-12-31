@@ -260,6 +260,8 @@ public sealed class Document
     internal string? DiskDigest { get; set; }
     public bool ShowsDisk { get; internal set; }
     public string Shown => ShowsDisk && DiskText != null ? DiskText : Text;
+    public string? PlaceNote => ShowsDisk && DiskText != null && Held is { } held
+        ? held.PlaceWords + " · " + DiskChoice.ShowsFile + " · " + DiskChoice.Choose : Held?.PlaceNote;
     // K2 P3: what the session's store last said of this document, or null for a document of a set with a store of its own.
     internal HeldDocument? Held { get; set; }
     // K2 P3: whether the session's recorder runs, as the session's tab and the lamp show it. The sample's always does.
@@ -277,7 +279,8 @@ public sealed class Document
     public bool Dirty => Kind != DocumentKind.Session && (Held?.Dirty ?? (SavedDigest == null ? Text.Length > 0 : SavedDigest != Digest));
     private CompileResult? CurrentCompile => Compile is { } result && result.Digest == Digest ? result : null;
     private LogFacts? VerifiedFacts => Kind == DocumentKind.Log && CurrentCompile is { Passed: true } result ? result.Facts : null;
-    public CompileLamp Lamp => CurrentCompile switch
+    private TextCheck? ScriptCheck => Kind == DocumentKind.Script && Check is { } read && read.Digest == Digest ? read : null;
+    public CompileLamp Lamp => ScriptCheck is { } check ? (check.Findings.Count == 0 ? CompileLamp.Clean : CompileLamp.Problems) : CurrentCompile switch
     {
         null => CompileLamp.NotCompiled,
         { Passed: true } => CompileLamp.Clean,
@@ -317,7 +320,8 @@ public sealed class Document
             return new DocumentSignature(OrbitRailModel.Cells(facts.Saved, byId), null, false, DiskNote(tip));
         }
         CompileLamp lamp = Lamp;
-        return new DocumentSignature(null, lamp, false, DiskNote(lamp.Word()));
+        string words = ScriptCheck is { } check ? (check.Findings.Count == 0 ? "checked clean" : "checked with problems") : lamp.Word();
+        return new DocumentSignature(null, lamp, false, DiskNote(words));
     }
 
     internal static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -606,7 +610,7 @@ public sealed class DocumentSet
         foreach (Document doc in Documents)
         {
             // K2 P4-30: a file that is not where it was is the document's to say, whatever its check found.
-            if (doc.Held?.PlaceNote is { } place) rows.Add(new DocumentProblem(doc.Id, 0, place, false));
+            if (doc.PlaceNote is { } place) rows.Add(new DocumentProblem(doc.Id, 0, place, false));
             if (doc.Compile is not { } result) continue;
             bool dimmed = result.Digest != doc.Digest;
             foreach (string problem in result.Problems.Concat(result.Gates.Where(g => !g.Passed).Select(g => g.Detail)))
@@ -646,7 +650,7 @@ public sealed class DocumentSet
             string now = doc.Digest, name = Documents.Count(one => one.Name == doc.Name) > 1 ? doc.Path ?? doc.Name : doc.Name;
             void Row(Severity severity, TextFinding found, string digest, string check) =>
                 rows.Add(new Problem(0, severity, digest == now ? found.Text : found.Text + " · " + check, name, found.Line, null, 1) { At = new TextPlace(doc, digest, found.Column, digest != now, found.Code) });
-            if (doc.Held?.PlaceNote is { } place) Row(Severity.Warning, new TextFinding(place, 0, 0), now, "");
+            if (doc.PlaceNote is { } place) Row(Severity.Warning, new TextFinding(place, 0, 0), now, "");
             foreach (TextFinding found in doc.Check?.Findings ?? Array.Empty<TextFinding>()) Row(Severity.Error, found, doc.Check!.Digest, FormattableString.Invariant($"check {doc.Check.Number}"));
             if (doc.Compile is not { } result || doc.Check is { } check && check.Digest != result.Digest) continue;
             foreach (string problem in result.Problems.Concat(result.Gates.Where(gate => !gate.Passed).Select(gate => gate.Detail)))

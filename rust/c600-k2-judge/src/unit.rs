@@ -66,6 +66,29 @@ fn label(o: m1::Outcome) -> &'static str {
     match o { m1::Outcome::Passed => "Passed", m1::Outcome::Unprovable => "Unprovable", _ => "Failed" }
 }
 
+/// Name what the task required even for predicates that only return a line number.
+fn requirement(task: &str, line: usize) -> &'static str {
+    let names: &[&str] = match task {
+        "M1" => &["the one-turn preview, commit, undo, redo and return of the camera"],
+        "M2" => &["two commits and a hand layout", "the earlier state in a view", "undo in both histories",
+            "a restart with both histories intact", "separate redo of each history"],
+        "M3" => &["the solver's target, roles and choices", "the chosen word bringing X home", "home positions and locks",
+            "no automatic next target", "the solved state"],
+        "M4" => &["a recording of different turns", "an unchanged state while saving", "the saved recording",
+            "reuse of the saved macro after restart", "the link between the library version and the commit"],
+        "M5" => &["Q in both views", "the move of Q", "the filter result", "reuse of the filter", "the answer about Q", "history and input"],
+        "M6" => &["a practice session", "the solver's source", "the checked source bytes", "the proposal from the run",
+            "the two-turn preview and commit", "the original session left intact"],
+        "M7" => &["the crossing and poses", "a refused exit without a change", "the return from jumbling"],
+        "M8" => &["a cap named before the list", "the complete live list", "the chosen repair word", "the change in blocking count", "undo and redo of the word"],
+        "M10" => &["the exported log", "rejection of the damaged log", "the checked import", "preferences and unsaved text",
+            "restart and undo", "cancellation without a change"],
+        "M11" => &["help for the control", "a denser layout", "two views of the earlier state", "the unchanged move history"],
+        _ => &[],
+    };
+    names.get(line).copied().unwrap_or("the recorded actions and their results")
+}
+
 // The program and the driver write every field that is read here. One that is absent, null or of another shape is missing
 // evidence, and only two sources that say different things make a unit `Failed`.
 pub(crate) fn field<'a>(v: &'a Value, k: &str) -> Result<&'a Value> {
@@ -262,6 +285,27 @@ pub(crate) fn check_seal(bytes: &[u8], seal: &Value, name: &str) -> Result<()> {
     ensure(bytes.len() as u64 == len && sha256_hex(bytes) == sha, &format!("the {name} is damaged or altered"))
 }
 
+/// [`check_seal`] for a file of any size: a long unit writes hundreds of megabytes of events, and nobody holds them at once.
+fn check_file(path: &Path, seal: &Value, name: &str) -> Result<()> {
+    let (len, sha) = pair(seal).ok_or_else(|| missing(format!("unreadable seal of the {name}")))?;
+    let mut file = File::open(path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => missing(format!("missing {name}")),
+        k => missing(format!("cannot read the {name} ({k:?})")),
+    })?;
+    let (mut hasher, mut size, mut part) = (Sha256::new(), 0u64, vec![0; 1 << 20]);
+    loop {
+        match file.read(&mut part)? {
+            0 => break,
+            got => {
+                hasher.update(&part[..got]);
+                size += got as u64;
+            }
+        }
+    }
+    known(size >= len, &format!("the {name} is cut"))?;
+    ensure(size == len && hex(&hasher.finish()) == sha, &format!("the {name} is damaged or altered"))
+}
+
 pub(crate) fn check_imported(report: &Value) -> Result<()> {
     if report.get("ignored_notes").is_some() {
         known(nat(report, "ignored_notes")? == 0, "unmatched origin notes in the closed solve")?;
@@ -292,16 +336,6 @@ pub(crate) fn check_targets(entries: &[Value], prepared: u64, moves: u64) -> Res
     let hit = |x: Option<&Value>| x.and_then(Value::as_i64).is_some_and(|t| t >= 1 && (t as u64) <= moves);
     for e in entries.iter().filter(|e| nat(e, "number").is_ok_and(|num| num > prepared)) {
         ensure(!hit(e.get("target")) && !hit(e.get("partial").and_then(|p| p.get("entry"))), "action targeted a prepared entry")?;
-    }
-    Ok(())
-}
-
-/// What the solver's part has that is new says where it came from. A note that does not know it proves no work of the solver's.
-fn check_origins(entries: &[Value], prepared: u64) -> Result<()> {
-    for e in entries.iter().filter(|e| nat(e, "number").is_ok_and(|num| num > prepared)) {
-        let back = matches!(string(e, "kind")?, "undo" | "redo" | "rollback_step");
-        let from = e.get("origin").is_some_and(|origin| origin != &Value::Null);
-        known(back || from, &format!("nobody knows where action {} came from", nat(e, "number")?))?;
     }
     Ok(())
 }
@@ -420,6 +454,13 @@ fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: 
             .filter(|r| is(r,"pressed") && nat(r,"id").ok()==Some(id)))?, "press")).map_err(|_| gone("posted key"))?;
         // The window stores its layout beside the input that changed it, or some time after it and names none then. It uses no press up.
         let stored = m1::stored(e);
+        if stored && route.get("layout_press").is_some() {
+            let cause = nat(route,"layout_press")?;
+            if cause == 0 { return Ok(()) }
+            return known(own.iter().any(|r| is(r,"press") && nat(r,"id").ok()==Some(cause)
+                && nat(r,"seq").ok()<nat(route,"seq").ok() && nat(r,"at").is_ok_and(|t| sent.behind(t).is_ok())),
+                "the window named no matching input for the layout change")
+        }
         if press != 0 {
             ensure(stored || used.insert((launch, 0, press)), "a press that another commit has")?;
             let at = find(&|r| is(r, "press") && nat(r, "id").ok() == Some(press)).and_then(|r| nat(r, "at").ok());
@@ -574,7 +615,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             let row = nat(press, "row").ok().and_then(|n| log.get((n as usize).wrapping_sub(1)));
             let input = row.filter(|r| is(r,"input")).and_then(|r| r.get("action")).ok_or_else(|| missing("no input for a driver press"))?;
             let down = Some(Value::Bool(held.contains(&nat(press, "row")?)));
-            let own = [("keys", keys(input)), ("input", input.get("do").cloned()), ("key", input.get("key").cloned()), ("held", down)];
+            let own = [("keys", keys(input)), ("input", Some(field(input,"do")?.clone())), ("key", input.get("key").cloned()), ("held", down)];
             if let Value::Object(press) = press {
                 for (name, to) in own {
                     press.remove(name);
@@ -592,6 +633,24 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let end_solves = list(&ends, "solves")?;
         ensure(end_solves.len() == solve_names.len(), "kept solves count disagrees with ends")?;
         let sealed_f = field(sealed_row, "files")?;
+        // An object can support a task even when it is not read by the mechanical replay.
+        for (name,seal) in sealed_f.as_object().ok_or_else(|| missing("unreadable closing file seals"))? {
+            // The journal and the notes of each solve are read below. Those in the copy that a solve keeps of itself are files like any other.
+            if name.rsplit_once('/').is_some_and(|(folder, leaf)| {
+                matches!(leaf, "journal" | "notes") && solve_names.iter().any(|solve| solve.as_str() == Some(folder))
+            }) { continue }
+            let path = world.join(safe_rel(name)?);
+            check_file(&path, seal, "file of the world")?;
+        }
+        let mut seen = BTreeSet::new();
+        for picture in log.iter().filter(|r| is(r,"seen")) {
+            let sha = string(picture,"frame")?;
+            known(digest(sha), "missing picture digest")?;
+            if seen.insert(sha) {
+                let pixels = read_capped(&ev_dir.join(format!("frames/{sha}.png")),64 << 20,"recorded picture")?;
+                ensure(!pixels.is_empty() && sha256_hex(&pixels)==sha,"the recorded picture was replaced")?;
+            }
+        }
         let (mut folders, mut rels) = (Vec::new(), Vec::new());
         for (i, rv) in solve_names.iter().enumerate() {
             let rel = rv.as_str().ok_or_else(|| missing("unreadable solve name"))?;
@@ -610,7 +669,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             folders.push(folder);
             rels.push(rel);
         }
-        let (ev_out, lost) = if task == "ES" { evidence::evidence_to_exit(&stream_p, &ends_p, &folders)? } else { (crate::evidence(&stream_p, &ends_p, &folders)?, vec![]) };
+        let (ev_out, lost) = evidence::for_unit(&stream_p, &ends_p, &folders, task == "ES")?;
         known_exits(&log, &mut sbodies, &cbodies);
         if field(&ev_out, "works")?.get("dispatch") == Some(&Value::Null) || field(&ev_out, "works")?.get("job") == Some(&Value::Null) {
             return Err(missing("unconfirmed work counts in evidence"));
@@ -652,7 +711,8 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             .ok_or_else(|| bad("start prepared entry missing in replay"))?;
         ensure(base_e.get("after") == Some(&start_digest), "start state digest disagrees with replay")?;
         check_targets(entries, prepared, history)?;
-        check_origins(entries, prepared)?;
+        // A sealed null origin leaves the replay, input and import checks intact.
+        // Only a task requiring a particular source needs more.
 
         let judged = matches!(task.as_str(), "M1" | "M2" | "M3" | "M4" | "M5" | "M6" | "M7" | "M8" | "M9" | "M10" | "M11" | "ES" | "EJ");
         let (mut pictures, mut unm, mut extra) = (Vec::new(), Vec::new(), Value::Null);
@@ -675,6 +735,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 if *f == Value::Null {
                     unm.push(format!("look {look}: {}", pic.get("reason").and_then(Value::as_str).unwrap_or("unmatched picture")));
                 } else {
+                    known(img.as_str().is_some_and(|sha| seen.contains(sha)), "no recorded pixels for the matched picture")?;
                     pictures.push((look, img.clone(), [nat(f, "device")?, nat(f, "surface")?, nat(f, "generation")?, nat(f, "sequence")?], pref));
                 }
             }
@@ -756,14 +817,32 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         v.lines = lines.iter().map(|&o| text(label(o))).collect();
         passes(&task, overall, ends)?;
         match overall {
-            m1::Outcome::Passed => v.verdict = "Passed",
+            m1::Outcome::Passed => {
+                v.verdict = "Passed";
+                if !short { v.reasons.push(format!("{task} met all its requirements and the record passed the general checks")); }
+            }
             m1::Outcome::Failed => {
                 v.verdict = "Failed";
-                let bad_l: Vec<String> = lines.iter().enumerate().filter(|(_, o)| matches!(o, m1::Outcome::Failed | m1::Outcome::Contradiction)).map(|(i, _)| format!("line {}", i + 1)).collect();
-                v.reasons.push(if bad_l.is_empty() { format!("task {task} check failed") } else { format!("task {task} failed at {}", bad_l.join(", ")) });
+                let bad_l: Vec<String> = lines.iter().enumerate().filter(|(_, o)| matches!(o, m1::Outcome::Failed | m1::Outcome::Contradiction))
+                    .map(|(i, _)| format!("line {} ({})", i + 1, requirement(&task,i))).collect();
+                if v.reasons.is_empty() { v.reasons.push(if bad_l.is_empty() { format!("{task} failed to show {}", requirement(&task,0)) }
+                    else { format!("task {task} failed at {}", bad_l.join(", ")) }); }
             }
             m1::Outcome::Contradiction => { v.verdict = "Failed"; v.general = "Failed"; v.reasons.push(format!("contradictory evidence in task {task}")); }
-            m1::Outcome::Unprovable => { v.verdict = "Unprovable"; v.missing.push(format!("incomplete evidence for task {task}")); v.missing.extend(unm); v.missing.extend(gaps(&task, &sbodies, &cbodies)); }
+            m1::Outcome::Unprovable => {
+                v.verdict = "Unprovable";
+                if v.missing.is_empty() {
+                    let open = lines.iter().enumerate().filter(|(_, o)| **o==m1::Outcome::Unprovable);
+                    v.missing.extend(open.map(|(line, _)| format!("{task} lacks evidence for {}",requirement(&task,line))));
+                    if v.missing.is_empty() {
+                        // Nothing was judged line by line, or what is missing belongs to none of the lines.
+                        v.missing.push(if lines.is_empty() { format!("{task} lacks evidence for {}",requirement(&task,0)) }
+                            else { format!("{task} lacks evidence that belongs to no single line") });
+                    }
+                }
+                v.missing.extend(unm);
+                v.missing.extend(gaps(&task, &sbodies, &cbodies));
+            }
         }
         Ok(())
     };

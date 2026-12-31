@@ -38,18 +38,19 @@ public sealed partial class MacroFilesSheet : ChromeOverlay
         if (!ReferenceEquals(t, measured)) { measured = t; tall = Math.Max(t.Px("row.height"), t.Px("control.height") + 4); }
         ChromeWidgets.Detach(title); ChromeWidgets.Detach(problem); ChromeWidgets.Detach(status); ChromeWidgets.Detach(scroll);
         SessionWidgets.Clear(Panel);
-        var column = new VBoxContainer(); Panel.AddChild(column);
+        var column = new VBoxContainer();
         (title.Text, title.TooltipText) = (MacroFiles.SafeText(Path.GetFileName(check.File)), MacroFiles.SafeText(check.File, 160));
         problem.Visible = !check.Passed && check.Problems.Count > 0;
         if (problem.Visible) problem.Text = problem.TooltipText = MacroFiles.SafeText(check.Problems[0].Message, 120);
         scroll.CustomMinimumSize = new Vector2(0, tall * Math.Clamp(check.Macros.Count, 1, Shown));
         column.AddChild(title); column.AddChild(problem); column.AddChild(scroll); column.AddChild(new HSeparator());
-        var footer = new HBoxContainer(); column.AddChild(footer);
+        var footer = new HBoxContainer();
         status.SizeFlagsHorizontal = SizeFlags.ExpandFill; footer.AddChild(status);
-        Button stay = ChromeWidgets.Tool("Cancel", "Close without importing"); stay.Pressed += Close; footer.AddChild(stay);
-        importBtn = SessionWidgets.RowTool(MacroFiles.ImportRow, "Import all checked macros as one undo step", t, (_, _) => Safe.Raise(Confirmed), MacroFiles.ConfirmWord, "confirm", textSize: true);
+        Button stay = ChromeWidgets.Tool("Cancel", "Close without importing"); stay.Pressed += () => { if (CanAnswer(footer)) Close(); }; footer.AddChild(stay);
+        importBtn = SessionWidgets.RowTool(MacroFiles.ImportRow, "Import all checked macros as one undo step", t, (_, _) => { if (CanAnswer(footer)) Safe.Raise(Confirmed); }, MacroFiles.ConfirmWord, "confirm", textSize: true);
         importBtn.Name = ImportName; footer.AddChild(importBtn);
-        if (!IsOpen) { scroll.ScrollVertical = 0; Open(); }
+        Sheet(column, footer);
+        if (!IsOpen) { scroll.ScrollVertical = 0; Open(); stay.GrabFocus(); }
         BuildRows(t, check); UpdateFooter();
     }
 

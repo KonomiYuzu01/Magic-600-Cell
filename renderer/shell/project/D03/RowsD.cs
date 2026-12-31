@@ -142,6 +142,7 @@ internal static class DocumentProblems
     {
         if (of == null) return;
         ShellAdapters.Services.Set.Checked(of, found);
+        D02.ShellDocuments.Checked();
         Report(ShellAdapters.Services.Set);
     }
 

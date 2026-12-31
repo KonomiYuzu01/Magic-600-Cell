@@ -166,6 +166,8 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
      gate. Each art candidate carries its measured look cost.
    - Paper and Graphite each get three styles of the whole window: conservative (the first-round picks), expanded and bold. The further, the more each component has an art form of its own, held in balance by design. The owner picks the
      directions on the second page of questions; no style is built before that (owner, 29 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-29-film-and-styles.md)).
+     Since 30 December 2026 the expanded and the bold styles have directions of their own: retro technology for Paper, terminal and
+     industrial technology for Graphite ([decision](../../wiki/decisions/owner-decisions-2026-12-30-style-directions.md)).
    - It holds the former freeze rounds 3 and 4: two theme families with three scene looks each, the icon ADR, the
      H-03 motion table, the sound table after the G5 audition, signature moments, rewards, learning content and the
      text review (fewer words per screen).

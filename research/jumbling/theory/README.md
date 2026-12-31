@@ -13,6 +13,7 @@ The restoration research of 12 to 15 October 2026 (nine stages, the general meth
 | [restoration.md](restoration.md) | J3-R restoration theory and method: tree model, misalignment N and the rim test, phase U (rim descent and the deep-input rules), phase L, and what is proved, computed, a lead or open. |
 | [open-problems.md](open-problems.md) | Every open jumbling problem with its status, latest evidence and next step. |
 | [buffer-transport.md](buffer-transport.md) | Question E, items 1 and 2 (11 October 2026): a buffer-vacancy condition read from the current exact state (Proposition N, Jordan and peeling certificates, the lock lemma), its exact form on the X0 family, the reachable state X5 outside it with its recovery by a two-block setup, and Corollary L checked along the owner's construction. |
+| [class-law.md](class-law.md) | What one twist at a clean cap does to the left heights (30 December 2026): five classes of twelve items, the change of Φ and of the lattice count per class, their sums, and a test for a descent from two counts. Found again and extended by the solver agent in K2's first run. |
 | [cards/](cards/README.md) | Self-contained problem cards for an external prover (L1, L2, R1). |
 
 ## Scripts
@@ -27,6 +28,7 @@ The restoration research of 12 to 15 October 2026 (nine stages, the general meth
 | `trees.py` | Left and right quaternion factors of every pose on the two Bruhat–Tits trees at 2; `--check` verifies the tree model, `--fixtures` gives height histograms. | `python research/jumbling/theory/trees.py --check` / `--fixtures` | restoration section 1 |
 | `rim.py` | Exact misalignment N_c of a cut and the total N. | `python research/jumbling/theory/rim.py --demo` | restoration section 2 |
 | `restore.py` | Phase U rules close, lock, improve and shift (U2 to U5′) on fixtures, random scrambles and lens words. | `python research/jumbling/theory/restore.py random I_a 10 1` (see its docstring) | restoration sections 3, 5 |
+| `class_law.py` | Exact check of the class law of one cap on random left positions (seconds). | `python research/jumbling/theory/class_law.py 40 research/jumbling/theory/results/class-law.json` | class law |
 | `lens.py` | The abelian invariant v on the retained generators and the lens words. | `python research/jumbling/theory/lens.py` | restoration section 4 |
 | `seams.py` | Deep-input rules: face match, cover order, conjugate repair, reopening (U1a, U1b, U5″, U7); `facecheck` counts; `batch` runs jobs in parallel. | `python research/jumbling/theory/seams.py fixture I_a 40` (see its docstring) | restoration sections 3, 5 |
 | `rimx.py` | `rim.Domains` with the same representatives, chambers and exact decisions, faster (23 October 2026): shared bounded caches keyed by exact values, floating-point proposals that are always checked exactly, vectorized chamber maps. Test: `test_rimx.py` in the tutorial runner's scripts. | imported by the tutorial runner's bulk child | tutorial runner, bulk phase |

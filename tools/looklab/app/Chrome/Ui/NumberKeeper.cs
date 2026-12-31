@@ -64,9 +64,19 @@ public sealed partial class NumberKeeper : Node
             // The signal comes before the control has the new theme's colours.
             field.ThemeChanged += () => { if (!field.HasMeta(Inking) && field.HasMeta(Known + Inks[0])) Callable.From(() => Ink(field, true)).CallDeferred(); };
         }
-        control.Draw += () => Look(control, true);
+        control.Draw += () => { if (control is Label label) Stand(label); Look(control, true); };
         control.MouseEntered += () => { control.SetMeta(Under, true); Tell(control); }; control.MouseExited += () => Untell(control, true);
         control.TreeExited += () => { Said.Remove(control); Told.Remove(control); Around.Remove(control); Untell(control, true); if (Cut.Remove(control)) Say(control, null); };
+    }
+
+    // Godot gives a label that both clips and wraps a height of one pixel. Three panels stood empty by it (U-8, and the solve's record), so one
+    // that a container lays out, and that has no height of its own, is not clipped: it takes the height of its lines.
+    private static void Stand(Label label)
+    {
+        if (!label.ClipText || !Flows(label) || label.CustomMinimumSize.Y > 0 || label.GetParent() is not Container) return;
+        (label.ClipText, label.TextOverrunBehavior) = (false, TextServer.OverrunBehavior.NoTrimming);
+        // What is asked for while a label is drawn is lost.
+        Callable.From(() => { if (IsInstanceValid(label)) { label.UpdateMinimumSize(); label.QueueRedraw(); } }).CallDeferred();
     }
 
     // The whole of a cut text is the first thing that its tooltip says, unless the tooltip has it already.

@@ -13,6 +13,18 @@ public sealed partial class PlainField : LineEdit
 
     public PlainField() => Keep(this);
 
+    // Only an insertion into an empty search starts at the end. Leave later edits and selections alone.
+    public static void Search(LineEdit field)
+    {
+        bool empty = true;
+        field.FocusEntered += () => empty = field.Text.Length == 0;
+        field.TextChanged += text =>
+        {
+            if (empty && text.Length > 0 && field.CaretColumn == 0) field.CaretColumn = text.Length;
+            empty = text.Length == 0;
+        };
+    }
+
     // The engine switches the input method on at each drawing of an edited field, before the signal Draw, and when the mouse button
     // goes up, without a drawing. The field of a SpinBox is the engine's own and comes here by itself.
     public static void Keep(LineEdit field)

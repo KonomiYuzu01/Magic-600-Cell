@@ -180,6 +180,8 @@ internal static class ShellDocuments
         return null;
     }
 
+    internal static void Checked() => row?.Refresh();
+
     /// <summary>K2 P3: the open row's argument matches open documents only, so the searchable list opens with it.</summary>
     internal static void Search(string argument) => row?.ShowList(argument);
 

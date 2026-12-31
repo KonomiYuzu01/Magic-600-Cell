@@ -82,6 +82,7 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
     {
         if (_seat is not { } seat) return;
         var line = PracticeWindow.Own || For(false) is not null ? _window.Line(ShellAdapters.Lifecycle.Open, PracticeWindow.Own) : null;
+        if (line is { Words: PracticeWindow.TryWords } && D02.ShellLocal.Plan.Jumble && D02.ShellJumble.Host?.Naming.Named == null) line = null;
         var why = line is { Runs: true } ? seat.Why(SessionLifecycle.Practice, null) : null;
         if (_shown == (line, why)) return;
         _shown = (line, why);

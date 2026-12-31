@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-30] decision | Directions of the expanded and the bold styles; no more Gemini Carbon
+
+Recorded in [owner-decisions-2026-12-30-style-directions](decisions/owner-decisions-2026-12-30-style-directions.md): Paper goes to retro technology in the interface of the future and to a more radical version of it, Graphite to terminal technology in full colour and to industrial technology with distinct parts; the drawings must look like a first-rate designer's work; Gemini Carbon gets no more work.
+
 ## [2026-12-29] decision | The film after the release, the freeze after run 2, three styles for each theme
 
 Recorded in [owner-decisions-2026-12-29-film-and-styles](decisions/owner-decisions-2026-12-29-film-and-styles.md): the film's complete script is set after stage 4's release, stage 2 freezes as soon as run 2 has passed, and Paper and Graphite each get three styles whose directions the owner picks on the second page.

@@ -24,6 +24,7 @@ public sealed partial class CapPromptOverlay : ChromeOverlay
         var column = new VBoxContainer(); Panel.AddChild(column);
         column.AddChild(head); column.AddChild(Query); column.AddChild(list); column.AddChild(new HSeparator()); column.AddChild(help);
         list.AddThemeConstantOverride("separation", 0);
+        PlainField.Search(Query);
         Query.TextChanged += text => { Model.Type(text); Refresh(); };
         Query.GuiInput += Typed;
     }

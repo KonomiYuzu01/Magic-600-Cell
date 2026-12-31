@@ -15,7 +15,8 @@ public sealed partial class OverlaySession
     private Func<string, bool>? _pane;
     private LayoutStep? _home;
     private UserEvent? _input;
-    private readonly List<(LayoutStep Step, UserEvent Press)> _pending = new();
+    private readonly List<(LayoutStep Step, UserEvent Press, long By)> _pending = new();
+    private long _by;
     private bool _warned;
     // The steps that this window has sent to the open solve. They alone bring back the look that they were made in.
     private readonly HashSet<string> _sent = new(StringComparer.Ordinal);
@@ -40,6 +41,14 @@ public sealed partial class OverlaySession
 
     internal void LayoutInput(UserEvent press) { if (_home != null) _input = press; }
 
+    /// <summary>For the private record alone: the number of the input at work, 0 for none, and who hears which input changed the layout
+    /// that is stored next. The frame is laid out again only in the next frame, when that input is over, so its number is kept at the
+    /// change. Where nobody knows the input, 0 is told: the last press before a change need not be the one that made it.</summary>
+    internal Func<long>? PressNow { get; set; }
+    internal Action<long>? TellsPress { get; set; }
+    internal void LayoutChangesNow() { if (PressNow?.Invoke() is > 0 and var at) _by = at; }
+    internal void LayoutTaken() => _by = 0;
+
     private void OpenLayout()
     {
         if (_solve?.Invoke() != true || _window?.Tracker is not { Tracking: true } tracker) return;
@@ -53,6 +62,7 @@ public sealed partial class OverlaySession
         _pending.Clear();
         _sent.Clear();
         _input = null;
+        _by = 0;
         _warned = false;
         if (_home != null && _window is { } window)
         {
@@ -73,9 +83,15 @@ public sealed partial class OverlaySession
         var tracker = _window!.Tracker;
         if (MarkOf(tracker.Current) != MarkOf(step)) return false;
         if (_input == null) return true;
-        if (_pending.Count > 0 && ReferenceEquals(_pending[^1].Press, _input)) _pending.RemoveAt(_pending.Count - 1);
+        long by = _by;
+        _by = 0;
+        if (_pending.Count > 0 && ReferenceEquals(_pending[^1].Press, _input))
+        {
+            if (by == 0) by = _pending[^1].By;
+            _pending.RemoveAt(_pending.Count - 1);
+        }
         if (step.State != (_pending.Count == 0 ? tracker.Current : _pending[^1].Step).State)
-            _pending.Add((step, _input));
+            _pending.Add((step, _input, by));
         if (!_busy!() && !_dragging!()) Within(FlushLayout);
         return true;
     }
@@ -85,9 +101,10 @@ public sealed partial class OverlaySession
         var tracker = _window!.Tracker;
         while (_pending.Count > 0)
         {
-            var (step, press) = _pending[0];
+            var (step, press, by) = _pending[0];
             _pending.RemoveAt(0);
             string? data = Pack(tracker.Current, step);
+            TellsPress?.Invoke(by);
             var sent = data == null ? null : Send("work.layout.set", JsonSerializer.Serialize(new { layout = new { hand1 = data } }), press);
             if (sent?.Receipt is not { Outcome: CommandOutcome.Committed, Changed: HistoryChange.Workspace, Way: HistoryWay.Step })
             {

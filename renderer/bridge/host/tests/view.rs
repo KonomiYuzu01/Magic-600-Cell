@@ -901,7 +901,10 @@ mod k2_puzzle_marks {
             if installed == M6H_OK {
                 let (state, drawing) = run_and_read(&run, "tool.alien.draw");
                 assert!(drawing.is_none(), "{route} must not produce a drawing: {state:?}");
+                // The refusal says whose script it is, and not only what a drawing one may do.
+                assert!(state.canonical().contains(" draws nothing: only the solver's own script"), "{route}: {state:?}");
             }
+            assert!(route != "imported" || installed == M6H_OK, "{}", last_error(run.host));
             drop(run);
             let _ = std::fs::remove_dir_all(&folder);
         }

@@ -120,7 +120,7 @@ impl Played {
         let solve_dir = world_dir.join("session");
         let seg_name = format!("{}.evidence-1-{}", unit_name.replace('/', "."), "0".repeat(32));
         let record_dir = root.join("records").join(seg_name);
-        fs::create_dir_all(&ev_dir).unwrap();
+        fs::create_dir_all(ev_dir.join("frames")).unwrap();
         fs::create_dir_all(&record_dir).unwrap();
 
         let mut solve = Solve::new(&solve_dir);
@@ -153,6 +153,9 @@ impl Played {
             if mode == "m1_stored" {
                 solve.send("work.layout.set", hand("YWJj"));
             }
+        } else if mode == "quick" {
+            solve.turn(1);
+            solve.turn(3);
         } else if mode == "m5_ok" || mode == "m5_unpressed" || mode == "m5_imported" {
             solve.turn(1);
         } else if mode.ends_with("_stored") {
@@ -265,6 +268,7 @@ impl Played {
             let look_at = *clock;
             let nl = *next_look;
             let img = sha256_hex(format!("img-{nl}").as_bytes());
+            fs::write(ev_dir.join(format!("frames/{img}.png")),format!("img-{nl}")).unwrap();
             let (_, byte_len, ref pref_sha) = prefixes[prefix_frames as usize];
             let jpair = Value::Array(vec![Value::Int(byte_len as i64), text(pref_sha)]);
             seen_rows.push(object([
@@ -1501,25 +1505,105 @@ fn a_press_that_the_driver_did_not_put_in_is_nobodys() {
     assert_eq!(v(&val, "general"), &text("Unprovable"), "{}", val.canonical());
 }
 
-/// A note that does not know where a step came from is whole, and the seal is right. It proves no work of the solver's.
 #[test]
-fn a_step_of_unknown_origin_is_not_the_solvers() {
+fn drill_maximum_work_count_is_a_verdict() {
+    let p=Played::new("large-count","run1/ES/1","ES","es_exit");
+    lose(&p,9,2,"completed");
+    let path=p.unit_dir.join("evidence/ends-1.json");
+    let mut ends=json::parse(&fs::read(&path).unwrap()).unwrap();
+    let Value::Array(launches)=change(&mut ends,"launches") else {panic!()};
+    set(change(&mut launches[0],"works"),"dispatch",Value::Int(i64::MAX));
+    let bytes=ends.canonical();
+    fs::write(path,&bytes).unwrap();
+    let mut log=p.log();
+    let kept=log.iter_mut().rfind(|r|is(r,"record")).unwrap();
+    set(change(kept,"files"),"ends",Value::Array(vec![int(bytes.len()),hash(&bytes)]));
+    write_log(&p.unit_dir.join("evidence"),&log);
+    assert_eq!(p.verdict("bad-count.json").0,4);
+}
+
+/// A whole note can prove no import without identifying one origin. Keep the press and the replay.
+#[test]
+fn drill_unknown_origin_is_local() {
     for (task, mode) in [("M1", "m1"), ("EJ", "m5_ok")] {
         let p = Played::new(&format!("no-origin-{task}"), &format!("run1/{task}/1"), task, mode);
         let notes = p.world_dir.join("session/notes");
         let mut rows: Vec<_> = fs::read_to_string(&notes).unwrap().lines().map(|l| json::parse(l.as_bytes()).unwrap()).collect();
-        let own = rows.iter_mut().find(|r| r.get("origin").is_some_and(|o| o != &Value::Null)).unwrap();
-        set(own, "origin", Value::Null);
+        for own in &mut rows { set(own, "origin", Value::Null); }
         let bytes: String = rows.iter().map(|r| r.canonical() + "\n").collect();
         fs::write(notes, &bytes).unwrap();
         p.edit(|_, _, log| {
             let seal = log.iter_mut().find(|r| is(r, "sealed")).unwrap();
             set(change(seal, "files"), "session/notes", Value::Array(vec![int(bytes.len()), hash(&bytes)]));
         });
-        let (code, said) = p.verdict("unknown.json");
-        assert_eq!(code, 4, "{task}: {said}");
-        assert!(said.contains("where action"), "{task}: {said}");
+        let (code, said, _) = p.run_unit("unknown.json");
+        assert_eq!(v(&said,"general"), &text("Passed"), "{}",said.canonical());
+        assert_eq!(code, if task=="M1" {0} else {4});
     }
+}
+
+#[test]
+fn drill_missing_pixels() {
+    let p = Played::new("pixels","run1/M1/1","M1","m1");
+    let image = p.unit_dir.join(format!("evidence/frames/{}.png",sha256_hex(b"img-2")));
+    fs::write(&image,b"other").unwrap();
+    assert_eq!(p.verdict("tampered.json").0,2);
+    fs::remove_file(image).unwrap();
+    assert_eq!(p.verdict("absent.json").0,4);
+}
+
+#[test]
+fn drill_motion_cannot_make_a_turn() {
+    for what in ["move", "wait", "release", "type"] {
+        let p = Played::new(what, "run1/M1/1", "M1", "m1");
+        p.edit(|_,_,log| {
+            let input = log.iter_mut().filter(|r| is(r,"input")).nth(1).unwrap();
+            set(change(input,"action"),"do",text(what));
+        });
+        assert_eq!(p.verdict("out.json").0,4,"{what}");
+    }
+}
+
+#[test]
+fn drill_result_must_precede_the_next_commit() {
+    let p = Played::new("quick", "run1/M5/1","M5","quick");
+    let mut facts = json::parse(&fs::read(&p.start_file).unwrap()).unwrap();
+    set(&mut facts,"operands",object([("Q",int(9426))]));
+    fs::write(&p.start_file, facts.canonical()).unwrap();
+    let before = p.run_unit("before.json").1;
+    assert_eq!(v(&before,"general"), &text("Passed"), "{}",before.canonical());
+    p.edit(|stream,_,_| {
+        let i = stream.iter().position(|r| is(r,"delivery") && r.get("frame")==Some(&int(2))).unwrap();
+        let mut late = stream.remove(i);
+        let second = stream.iter().rposition(|r| is(r,"action")).unwrap();
+        set(&mut late,"at",v(&stream[second],"at").clone());
+        stream.insert(second+1,late);
+    });
+    let after = p.run_unit("late.json").1;
+    // The display can pass a frame over: nobody knows whether that result was seen.
+    assert_eq!(v(&after,"general"), &text("Unprovable"), "{}",after.canonical());
+    assert!(v(&after,"missing").canonical().contains("the next commit came before the previous result stood on screen"));
+}
+
+#[test]
+fn drill_sound_replay_is_stable_across_a_pause_and_incidental_events() {
+    let p = Played::new("stable","run1/M1/1","M1","m1");
+    let first = p.run_unit("first.json").1;
+    assert_eq!(v(&first,"verdict"), &text("Passed"));
+    assert!(v(&first,"reasons").canonical().contains("M1"));
+    p.edit(|_,_,log| {
+        let at = log.iter().position(|r| is(r,"end")).unwrap();
+        log.splice(at..at,["pause","resume","tooltip","theme"].map(|k| object([("kind",text(k))])));
+    });
+    assert_eq!(p.run_unit("second.json").1,first);
+    assert_eq!(p.run_unit("third.json").1,first);
+    p.edit(|_,_,log| {
+        let input=log.iter_mut().filter(|r|is(r,"input")).nth(1).unwrap();
+        set(change(input,"action"),"do",text("move"));
+    });
+    let (code,open,_) = p.run_unit("motion.json");
+    assert_eq!(code,4);
+    assert!(v(&open,"missing").canonical().contains("one-turn preview"));
 }
 
 #[test]
@@ -1572,6 +1656,30 @@ fn attack_edited_origin() {
     fs::write(notes, bytes).unwrap();
     let (code, said) = p.verdict("changed.json");
     assert_ne!(code, 0, "{said}");
+}
+
+/// A solve keeps the last state before a reset beside itself. Nothing reads that copy, but the driver sealed it.
+#[test]
+fn drill_kept_copy_is_held_against_its_seal() {
+    let p = Played::new("kept-copy", "run1/M1/1", "M1", "m1");
+    let copy = p.world_dir.join("session/previous");
+    fs::create_dir_all(&copy).unwrap();
+    let files = [("journal", b"an older journal".as_slice()), ("notes", b"{}\n")];
+    for (name, bytes) in files { fs::write(copy.join(name), bytes).unwrap(); }
+    p.edit(|_, _, log| {
+        let seal = log.iter_mut().find(|r| is(r, "sealed")).unwrap();
+        for (name, bytes) in files {
+            set(change(seal, "files"), &format!("session/previous/{name}"), Value::Array(vec![int(bytes.len()), text(&sha256_hex(bytes))]));
+        }
+    });
+    assert_eq!(p.verdict("whole.json").0, 0);
+    for (name, bytes) in files {
+        fs::write(copy.join(name), b"another").unwrap();
+        assert_ne!(p.verdict(&format!("{name}-changed.json")).0, 0, "{name}");
+        fs::remove_file(copy.join(name)).unwrap();
+        assert_eq!(p.verdict(&format!("{name}-absent.json")).0, 4, "{name}");
+        fs::write(copy.join(name), bytes).unwrap();
+    }
 }
 
 #[test]
@@ -1885,4 +1993,25 @@ fn every_other_loss_leaves_a_long_unit_unprovable() {
     refused("es-no-exit", "ES", "es_exit", 9, 2, "failed", lost);
     refused("es-commands", "ES", "es_exit", 5, 3, "completed", count);
     refused("m5-exit", "M5", "es_exit", 9, 2, "completed", lost);
+}
+
+/// Events are written by the hundred megabytes in a long unit. Their seal is checked and no size of theirs is a fault.
+#[test]
+fn drill_a_sealed_file_of_the_world_has_no_size_limit() {
+    let p = Played::new("events","run1/M1/1","M1","m1");
+    let world = p.unit_dir.parent().unwrap().join("worlds/world");
+    let name = "events/1/events.jsonl";
+    let path = world.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let seal = |bytes: &[u8], len: usize| p.edit(|_,_,log| {
+        let sealed = log.iter_mut().rfind(|r| is(r,"sealed")).unwrap();
+        set(change(sealed,"files"),name,Value::Array(vec![int(len),text(&sha256_hex(bytes))]));
+    });
+    fs::write(&path,b"one line").unwrap();
+    seal(b"one line",8);
+    assert_eq!(p.verdict("whole.json").0,0);
+    fs::write(&path,b"one mine").unwrap();
+    assert_eq!(p.verdict("altered.json").0,2);
+    fs::write(&path,b"one").unwrap();
+    assert_eq!(p.verdict("cut.json").0,4);
 }

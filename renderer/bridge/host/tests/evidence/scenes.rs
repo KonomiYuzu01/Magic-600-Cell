@@ -1229,6 +1229,20 @@ fn found(root: &Path) {
     named(2, 1, "analyse");
     named(2, 0, "solve");
     m6h_evidence(15, 1, 0);
+    m6h_evidence(1, 0, 0);
+    let stored = |ratio: &str| {
+        let layout = json::object([("pair", args([("ratio", ratio)]))]);
+        run.invoke("work.layout.set", json::object([("layout", layout)]));
+        run.answer();
+    };
+    m6h_evidence(17, 502, 0);
+    run.invoke("timer.pause", args([("reason", "user")]));
+    run.answer();
+    stored("0.4");
+    stored("0.6");
+    m6h_evidence(17, 502, 0);
+    m6h_evidence(17, 0, 0);
+    stored("0.5");
     run.close();
 }
 

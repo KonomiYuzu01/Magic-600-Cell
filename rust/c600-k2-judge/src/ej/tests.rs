@@ -191,6 +191,9 @@ impl Scene {
         self.host(t + 3, "action", [("work", text("dispatch")), ("id", int(t)), ("order", order), ("state", hash(to))]);
     }
     fn judge(&self) -> es::Judged {
+        self.with_log(&[])
+    }
+    fn with_log(&self, log: &[Value]) -> es::Judged {
         judge(Played {
             world: &self.world,
             sealed: &self.sealed,
@@ -202,7 +205,7 @@ impl Scene {
             others: &self.others,
             rows: &self.rows,
             choices: &self.choices,
-            log: &[],
+            log,
             pictures: &self.pictures,
         })
     }
@@ -480,9 +483,13 @@ fn new_solve(mixed: bool, turned: bool) -> Scene {
     entries.push(boundary("epoch", 12, "home"));
     s.host(10, "opening", [("epoch", int(12)), ("opening", int(2)), ("genesis", hash("new"))]);
     if mixed {
-        s.driver(11, "press", [("press", int(3)), ("keys", int(1)), ("row", int(3))]);
-        s.host(11, "press", [("id", int(3))]);
-        s.driver(12, "pressed", [("press", int(3)), ("events", int(1)), ("outcome", text("done"))]);
+        // The press confirming creation precedes the first opening.
+        s.driver(0, "press", [("press", int(3)), ("keys", int(1)), ("row", int(3))]);
+        s.host(0, "press", [("id", int(3))]);
+        s.driver(1, "pressed", [("press", int(3)), ("events", int(1)), ("outcome", text("done"))]);
+        let press = s.rows.pop().unwrap();
+        let i = s.rows.iter().position(|r| r.get("launch")==Some(&int(1))).unwrap();
+        s.rows.insert(i,press);
         for (id, row) in [(3, "jumble.scramble"), (4, "operation.preview"), (5, "jumble.word.commit")] {
             let command = format!("shell/12/{}", id - 2);
             let at = 10 * id;
@@ -491,7 +498,8 @@ fn new_solve(mixed: bool, turned: bool) -> Scene {
                 "begin",
                 [("work", text("dispatch")), ("opening", int(2)), ("id", int(id)), ("command", hash(&command))],
             );
-            s.host(at + 1, "dispatch", [("row", hash(row)), ("press", int(3)), ("events", int(0)), ("id", int(id))]);
+            // The window sends them itself, in later frames: a real record names no press and no ticket.
+            s.host(at + 1, "dispatch", [("row", hash(row)), ("press", int(0)), ("events", int(0)), ("id", int(id))]);
             let job = id != 5;
             let (work, key) = if job { ("job", id - 2) } else { ("dispatch", id) };
             if job {
@@ -567,6 +575,87 @@ fn opened_without_a_turn() {
 }
 
 #[test]
+fn drill_a_later_scramble_is_play() {
+    // One that the solver began and the window ended is no mix that the program makes: nobody sent its end, so nothing is proved.
+    let mix = ["jumble.scramble", "operation.preview", "jumble.word.commit"];
+    for (own, wanted) in [(&mix[..1], Unprovable), (&mix[1..2], Unprovable), (&mix[2..], Failed), (&mix[..], Failed)] {
+        let mut s = new_solve(true, false);
+        for r in s.rows.iter_mut().chain(&mut s.choices).filter(|r| r.get("launch")==Some(&int(1)) && (is(r,"press") || is(r,"pressed"))) {
+            put(r, "at", int(11));
+            put(r, "seq", int(11));
+        }
+        for r in s.rows.iter_mut().filter(|r| is(r,"dispatch") && own.iter().any(|name| r.get("row")==Some(&hash(name)))) {
+            put(r, "press", int(3));
+        }
+        assert_eq!(s.judge().lines[0], wanted, "{own:?}");
+    }
+}
+
+/// The solver stops the mix of a new solve and presses its button again: the window takes its word back and draws another one.
+#[test]
+fn drill_a_mix_that_was_stopped_and_begun_again_is_the_windows_too() {
+    let mut s = new_solve(true, false);
+    let entries = s.others.last_mut().unwrap();
+    let Value::Object(solve) = entries else { panic!() };
+    let Some(Value::Array(entries)) = solve.get_mut("entries") else { panic!() };
+    let drawn = entries.iter().position(|e| e.get("row") == Some(&text("jumble.scramble"))).unwrap();
+    // The first draw and what cleared it stand before the draw that was committed, each with its own command and work.
+    let (mut first, mut cleared) = (entries[drawn].clone(), entries[drawn].clone());
+    put(&mut first, "command", text("shell/12/91"));
+    put(&mut cleared, "command", text("shell/12/92"));
+    put(&mut cleared, "row", text("jumble.word.stage"));
+    for (at, order) in [(drawn, 5), (drawn + 1, 6)] { put(&mut entries[at], "number", int(order)); }
+    for (e, order) in [(&mut first, 3), (&mut cleared, 4)] { put(e, "number", int(order)); }
+    entries.splice(drawn..drawn, [first, cleared]);
+    for r in s.rows.iter_mut().filter(|r| is(r, "action") && r.get("launch") == Some(&int(1))) {
+        let order = nat(r, "order").unwrap();
+        if order >= 3 { put(r, "order", int(order + 2)); }
+    }
+    let mut added = Vec::new();
+    for (id, row, command, order) in [(91, "jumble.scramble", "shell/12/91", 3), (92, "jumble.word.stage", "shell/12/92", 4)] {
+        let from = s.rows.len();
+        s.launch = 1;
+        s.host(11, "begin", [("work", text("dispatch")), ("opening", int(2)), ("id", int(id)), ("command", hash(command))]);
+        s.host(11, "dispatch", [("row", hash(row)), ("press", int(0)), ("events", int(0)), ("id", int(id))]);
+        s.host(11, "action", [("work", text("dispatch")), ("id", int(id)), ("order", int(order)), ("state", hash("home"))]);
+        s.host(11, "end", [("work", text("dispatch")), ("id", int(id)), ("fate", text("committed"))]);
+        added.extend(s.rows.drain(from..));
+    }
+    s.launch = 2;
+    let i = s.rows.iter().position(|r| is(r, "dispatch") && r.get("row") == Some(&hash("jumble.scramble"))).unwrap() - 1;
+    s.rows.splice(i..i, added);
+    assert_eq!(s.judge().lines[0], Passed);
+    // With a press on the word that was cleared it is a turn of the solver's hand before the plan.
+    for r in s.rows.iter_mut().filter(|r| is(r, "dispatch") && r.get("id") == Some(&int(92))) { put(r, "press", int(3)); }
+    assert_ne!(s.judge().lines[0], Passed);
+}
+
+#[test]
+fn drill_view_needs_the_captured_frame_on_its_surface() {
+    let mut s = Scene::new();
+    let log = [object([("kind",text("seen")),("frame",s.pictures[0].1.clone()),
+        ("device",int(10)), ("surface",int(20)), ("capture",Value::Array(vec![int(6_000_000),int(7_000_000)]))])];
+    for r in &mut s.choices {
+        if is(r,"look") { put(r,"row",int(1)); }
+        if nat(r,"at").unwrap()>=78 { put(r,"at",int(nat(r,"at").unwrap()+8_000_000)); }
+    }
+    s.host(78,"frame",[("epoch",int(10)),("id",int(21)),("row",int(30)),("frame",int(41)),("actions",int(1)),("order",int(1))]);
+    assert_eq!(s.with_log(&log).lines[2],Passed);
+    put(s.rows.last_mut().unwrap(),"id",int(20));
+    assert_eq!(s.with_log(&log).lines[2],Unprovable);
+    put(s.rows.last_mut().unwrap(),"at",int(76));
+    assert_eq!(s.with_log(&log).lines[2],Unprovable);
+}
+
+#[test]
+fn drill_no_view_before_delivery() {
+    let mut s = Scene::new();
+    let delivered = s.rows.iter_mut().find(|r| is(r,"delivery")).unwrap();
+    put(delivered,"at",int(90));
+    assert_eq!(s.judge().lines[2],Unprovable);
+}
+
+#[test]
 fn mixed_before_the_plan_is_not_a_turn_but_never_hidden() {
     let mut s = new_solve(true, false);
     s.want(Passed);
@@ -628,10 +717,10 @@ fn an_opening_job_before_the_view_has_no_route() {
 }
 
 #[test]
-fn the_first_plan_save_counts_but_the_final_text_needs_its_own_save() {
+fn drill_a_placeholder_is_not_the_handed_in_plan() {
     let mut s = Scene::new();
     s.save(90, "plan", "revised plan");
-    s.want(Passed);
+    assert_eq!(s.judge().lines, [Failed, Passed, Passed, Passed]);
     assert_eq!(s.judge().facts.get("plan_changed"), Some(&Value::Bool(true)));
     s.rows.retain(|r| !is(r, "saved") || r.get("id") != Some(&int(10)));
     assert_eq!(s.judge().lines[0], Failed);
@@ -642,7 +731,7 @@ fn the_first_plan_save_counts_but_the_final_text_needs_its_own_save() {
 }
 
 #[test]
-fn a_later_comment_keeps_the_picture_but_a_first_save_after_the_run_does_not() {
+fn drill_a_changed_source_no_longer_proves_the_view() {
     let mut s = Scene::new();
     let final_text = format!("{VIEWS}\n# question");
     s.save(90, "views", &final_text);
@@ -650,7 +739,7 @@ fn a_later_comment_keeps_the_picture_but_a_first_save_after_the_run_does_not() {
     for i in 0..2 {
         put(get(s.reader(i), "view"), "source", hash(&final_text));
     }
-    s.want(Passed);
+    assert_eq!(s.judge().lines, [Passed, Passed, Unprovable, Passed]);
     assert_eq!(s.judge().facts.get("views_changed"), Some(&Value::Bool(true)));
     s.rows.retain(|r| !is(r, "saved") || r.get("id") != Some(&int(20)));
     assert_eq!(s.judge().lines[2], Unprovable);

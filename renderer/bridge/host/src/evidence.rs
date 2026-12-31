@@ -110,7 +110,8 @@ enum Row {
     List { id: u64, command: Digest, cap: u64, state: Digest, revision: u64, protection: u64, len: u64, hash: Digest, end: u64 },
     Displayed(u64, u64),
     Staged(u64, u64, u64),
-    Route { id: u64, press: u64, ticket: u64, row: Digest, preview: u64, cap: u64, item: u64 },
+    /// `laid` is the input that changed the layout which this row stores, 0 where the window knows of none.
+    Route { id: u64, press: u64, ticket: u64, row: Digest, preview: u64, cap: u64, item: u64, laid: u64 },
     Refusal { work: Kind, id: u64, press: u64, reason: Digest, changed: bool },
     Preview { opening: u64, id: u64, order: u64, base: Digest, draft: Digest, literal: Digest, size: u64 },
     Assigned(u64, u64, u64),
@@ -178,10 +179,16 @@ impl Line {
             Row::Staged(press, job, row) => ("actions",vec![("press",int(*press)),("id",int(*job)),
                 ("row",int((row>>28)&65535)),("look",int((row>>22)&63)),("order",int((row>>12)&1023)),
                 ("decision",int((row>>6)&63)),("frame",int(row&63)),("events",int(row>>44))]),
-            Row::Route { id, press, ticket, row, preview, cap, item } => ("dispatch", vec![
-                ("id", int(*id)), ("press", int(*press)), ("events", int(*ticket)), ("row", digest(row)),
-                ("previews", int(*preview)), ("look", int(*cap)), ("decision", int(*item)),
-            ]),
+            Row::Route { id, press, ticket, row, preview, cap, item, laid } => {
+                let mut own = vec![
+                    ("id", int(*id)), ("press", int(*press)), ("events", int(*ticket)), ("row", digest(row)),
+                    ("previews", int(*preview)), ("look", int(*cap)), ("decision", int(*item)),
+                ];
+                if *laid != 0 {
+                    own.push(("layout_press", int(*laid)));
+                }
+                ("dispatch", own)
+            }
             Row::Refusal { work, id, press, reason, changed } => ("refused", vec![
                 ("work", named(*work)), ("id", int(*id)), ("press", int(*press)), ("command", digest(reason)),
                 ("actions", int(*changed as u64)),
@@ -416,6 +423,8 @@ struct State {
     press: u64,
     /// The press that asked last for an object by its name.
     sought: u64,
+    /// The input that changed the layout which the window is about to store, 0 for none.
+    laid: u64,
     /// The states that pictures came to show, by their revision.
     states: VecDeque<(u64, Digest)>,
     shown: Shown,
@@ -579,7 +588,7 @@ impl Record {
         let state = State {
             out, seq: 0, at: 0, lost: 0, openings: 0, begun: [0; 2], works, open,
             research_openings: 0, research_open: Vec::new(), research_begun: 0, research_jobs: BTreeMap::new(),
-            press: 0, sought: 0, states: VecDeque::new(), shown: Shown::default(),
+            press: 0, sought: 0, laid: 0, states: VecDeque::new(), shown: Shown::default(),
         };
         Some(Record { launch, hosts: AtomicUsize::new(0), state: Mutex::new(state) })
     }
@@ -776,6 +785,7 @@ pub extern "C" fn m6h_evidence(kind: u32, value: u64, other: u64) {
         }
         8 => { state.press = value; return }
         13 => { state.sought = state.press; return }
+        17 => { state.laid = value; return }
         // The window showed the piece of the low 20 bits at the place of the next 20, in the views of the bits above. Of a revision
         // whose state nobody knows here there is no row.
         14 => match state.states.iter().rev().find(|(revision, _)| *revision == value) {
@@ -913,11 +923,13 @@ impl Work {
             let item = crate::turns::letters(args).and_then(|v| v.first().copied()).unwrap_or_default().1;
             (number("cap"), item.max(0) as u64)
         } else { (0, 0) };
+        let stores = row == "work.layout.set";
         let (preview, row) = (number("preview"), sha256(row.as_bytes()));
         let ticket = input.and_then(|key| key.ticket).unwrap_or(0);
         let mut state = r.state();
         let press = if ticket != 0 || input.is_some_and(|key| key.repeat) { 0 } else { pressed.unwrap_or(state.press) };
-        state.tell(Row::Route { id, press, ticket, row, preview, cap, item });
+        let laid = if stores { std::mem::take(&mut state.laid) } else { 0 };
+        state.tell(Row::Route { id, press, ticket, row, preview, cap, item, laid });
     }
 
     /// Where the solve stood once this command had paused the running time, or `None` when it did not. The command layer

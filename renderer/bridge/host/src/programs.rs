@@ -2167,10 +2167,17 @@ fn draw(
     stop: &Stop,
 ) -> Result<Option<Drawn>, LayerError> {
     let author = binding.approval().entry.author;
-    if !alone || !matches!(author, Author::Own | Author::ForkedBuiltIn) {
-        let detail =
-            "a program that draws does nothing else, and it is the solver's own or a fork of a shipped one: it \
-                      returns nothing, proposes no word and changes nothing of the shell";
+    if !matches!(author, Author::Own | Author::ForkedBuiltIn) {
+        let detail = format!(
+            "a script of class `{}` draws nothing: only the solver's own script or a fork of a shipped one does. Copy its \
+             text into a new script, read it, and check and activate that",
+            author.name()
+        );
+        return Err(LayerError::new(NOT_GRANTED, detail));
+    }
+    if !alone {
+        let detail = "a program that draws does nothing else: it returns nothing, proposes no word and changes nothing \
+                      of the shell";
         return Err(LayerError::new(NOT_GRANTED, detail));
     }
     let easel = easel.ok_or_else(|| LayerError::new(NOT_GRANTED, "no display is there to draw on"))?;
