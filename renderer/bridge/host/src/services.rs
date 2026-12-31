@@ -140,6 +140,7 @@ pub struct Services {
     pub(crate) views: Option<SessionViews>,
     pub(crate) setups: crate::setups::Setups,
     pub(crate) effects: crate::readings::effects::Effects,
+    pub(crate) laying: crate::readings::places::Laying,
     pub(crate) names: crate::find::Names,
     pub(crate) pieces: crate::readings::piece::Pieces,
     /// Why a service is absent, by its name in [`NAMES`].
