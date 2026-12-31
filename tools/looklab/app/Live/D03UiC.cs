@@ -933,35 +933,37 @@ internal static class D03UiC
     // C21 (ADR-D03.8), the record's Look Lab check of the line of a layout change. Look Lab's own host names no
     // layout change: its bar has no line and its frame no mark layer. With a LayoutChanges on the frame: a change that
     // no pointer made writes one line in the top bar's layout row and edges each changed cell once, in the slot
-    // layout.change; the undo key shows only while the host says the step is the newest; a key's change names its key
+    // layout.change; the line names no undo (Q2.3 of the owner's picks of 31 December 2026); a key's change names its key
     // and a burst counts the others; the marks clear by themselves and the line stays; the pointer's own step, by a
     // button of the window's input, by one of the frame's own controls and by the drop that ends a pane drag, is not
     // named and clears the line. The frame is left with its layout and without the model.
     private static void ALayoutChangeSaysWhatChanged(ChromeFrame frame, string fault)
     {
         string stored = frame.Model.Store(), layout = frame.Workspace; bool rearranged = frame.WorkspaceModified, labels = frame.Labels;
-        LayoutChanges? before = frame.Changes; Func<bool>? newestBefore = frame.LayoutStepNewest;
+        LayoutChanges? before = frame.Changes;
         Label? Line() => frame.FindChild(ChromeFrame.LayoutLineName, true, false) as Label;
         string[] Drawn() => frame.ChangeMarks is { Visible: true } layer ? layer.Cells.ToArray() : Array.Empty<string>();
         void Click() => frame.GetViewport().PushInput(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = Vector2.One, GlobalPosition = Vector2.One });
         try
         {
             Require(before == null && Line() == null && frame.ChangeMarks == null && frame.LayoutLine == null, fault, "Look Lab's own frame names its layout changes");
-            // The outside review's A-8 (ADR-D03.7), on the lab's own layout history: maximise is one step of it, and
-            // layout.undo takes that step back and leaves the layout switch before it.
+            // What the solver arranges is no step (Q2.3): neither the switch nor maximise is one. A named run is, and
+            // layout.undo takes that run back and leaves the layout switch before it.
             LabKit kit = LabFrame.KitOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
             string switched = frame.Workspaces.Order.First(id => id != frame.Workspace);
             Require(frame.SelectWorkspace(switched), fault, "the layout was not switched"); frame.Flush();
             int steps = demo.Layout.Steps.Count;
-            frame.Model.SetPairMaximised(true); frame.Flush();
-            Require(demo.Layout.Steps.Count == steps + 1 && demo.Layout.Steps[demo.Layout.Cursor].Name == LayoutTracker.MaximiseStep, fault, "maximise is not a step of the layout history");
+            frame.Model.SetPairMaximised(true); frame.Flush(); frame.Model.SetPairMaximised(false); frame.Flush();
+            Require(demo.Layout.Steps.Count == steps, fault, "what the solver arranges is a step of the layout history");
+            demo.LayoutRun("Script", () => frame.Model.SetPairMaximised(true));
+            Require(demo.Layout.Steps.Count == steps + 1 && frame.Model.PairMaximised, fault, "a named run is not one step of the layout history");
             // The outside review's U-13: a layout step that was taken withdraws the standing notice, which spoke of the
             // layout the step left; a notice the caller does not name stays.
             frame.Say("Applied the layout Probe");
             Require(!frame.Unsay(said => said == "another notice") && frame.Message == "Applied the layout Probe", fault, "Unsay withdrew a notice it was not asked for");
             kit.Run("layout.undo", null); frame.Flush();
             Require(frame.Message == null && frame.Notice.Text == "", fault, "layout.undo left the earlier notice standing: " + frame.Notice.Text);
-            Require(!frame.Model.PairMaximised && frame.Workspace == switched, fault, "layout.undo after maximise did not restore the panes, or took back the layout switch: " + frame.Workspace);
+            Require(!frame.Model.PairMaximised && frame.Workspace == switched, fault, "layout.undo after the run did not restore the panes, or took back the layout switch: " + frame.Workspace);
             kit.Run("layout.redo", null); frame.Flush();
             Require(frame.Model.PairMaximised && frame.Workspace == switched, fault, "layout.redo did not maximise the pair again");
             // The read of U-13: a notice that is not the applied layout's stays through a layout step.
@@ -976,29 +978,22 @@ internal static class D03UiC
             frame.Model.SetPairArrangement(frame.Model.PairArrangement == "side" ? "stacked" : "side", .5); frame.Flush();
             Require(Line() == null && frame.ChangeMarks == null, fault, "a frame without the model wrote a line for a layout change");
 
-            var changes = new LayoutChanges(); bool newest = true; frame.LayoutStepNewest = () => newest; frame.Changes = changes; frame.Flush();
+            var changes = new LayoutChanges(); frame.Changes = changes; frame.Flush();
             Require(Line() == null && changes.Line == null && Drawn().Length == 0, fault, "a line stands before any change");
-            string undo = frame.Keys?.KeysFor(LayoutChanges.UndoRow, null) ?? "";
-            Require(undo.Length > 0, fault, "the lane's keymap does not bind layout.undo");
 
             // A change that no pointer and no key made: the line, and the two views edged once.
             string other = frame.Model.PairArrangement == "side" ? "stacked" : "side", what = other == "side" ? LayoutChanges.SideBySide : LayoutChanges.Stacked;
             frame.Model.SetPairArrangement(other, .5); frame.Flush();
-            Require(Line() is { } line && line.Text == "Layout: " + what + "; undo " + undo && line.TooltipText == line.Text, fault, "a layout change that no pointer made has no line in the top bar: " + Line()?.Text);
+            Require(Line() is { } line && line.Text == "Layout: " + what && line.TooltipText == line.Text, fault, "a layout change that no pointer made has no line in the top bar: " + Line()?.Text);
             Require(Drawn().SequenceEqual(new[] { "view:Global", "view:Local" }) && frame.ChangeMarks is { } made && (string)made.GetMeta("slot") == LayoutChanges.Slot, fault, "the changed cells do not carry the mark of the slot: " + string.Join(", ", Drawn()));
             LayoutChangeLayer marks = frame.ChangeMarks!;
             Require(marks.GetIndex() < frame.Overlays.GetIndex() && marks.MouseFilter == Control.MouseFilterEnum.Ignore, fault, "the mark layer lies over the overlays, or takes the pointer");
-            // The undo key shows only while the step is the newest: the bar follows at the frame's next step.
-            newest = false; frame._Process(0);
-            Require(Line()!.Text == "Layout: " + what, fault, "the undo key shows for a step that is not the newest: " + Line()!.Text);
-            newest = true; frame._Process(0);
-            Require(Line()!.Text == "Layout: " + what + "; undo " + undo, fault, "the undo key does not come back with the newest step");
 
             // A key's change in the same burst: its key, and one other.
             string next = frame.Workspaces.Order.First(id => id != frame.Workspace);
             changes.By = "9"; try { Require(frame.SelectWorkspace(next), fault, "the layout was not switched"); } finally { changes.By = null; }
             frame.Flush();
-            Require(Line()!.Text == "Layout: " + frame.Workspaces.Names[next] + " (+1 more) by 9; undo " + undo && Line()!.Text.Split(' ').Length == 8, fault, "a burst's line is not its eight words: " + Line()!.Text);
+            Require(Line()!.Text == "Layout: " + frame.Workspaces.Names[next] + " (+1 more) by 9", fault, "a burst's line is not its words: " + Line()!.Text);
             Require(Drawn().Length > 0 && Drawn().All(cell => changes.Marked.Contains(cell)), fault, "another layout's changed cells are not edged");
 
             // The marks clear by themselves; the line stays.
@@ -1007,7 +1002,7 @@ internal static class D03UiC
 
             // Labels by no pointer: the line, and no cell edged.
             frame.Labels = !labels; frame.Flush();
-            Require(Line()!.Text == "Labels: " + LayoutChanges.OnOff(!labels) + "; undo " + undo && Drawn().Length == 0, fault, "a labels step is not named, or it edged a cell: " + Line()!.Text);
+            Require(Line()!.Text == "Labels: " + LayoutChanges.OnOff(!labels) && Drawn().Length == 0, fault, "a labels change is not named, or it edged a cell: " + Line()!.Text);
 
             // The pointer's own step: a button of the window's input, then the change. Nothing is named, the line clears.
             Click();
@@ -1037,7 +1032,7 @@ internal static class D03UiC
         }
         finally
         {
-            frame.Changes = before; frame.LayoutStepNewest = newestBefore; frame.Labels = labels;
+            frame.Changes = before; frame.Labels = labels;
             frame.SelectWorkspace(layout); frame.Model.Apply(stored);
             if (!rearranged) frame.MarkBaseline();
             frame.Flush();

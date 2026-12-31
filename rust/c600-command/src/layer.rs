@@ -239,6 +239,15 @@ fn hand_data(data: &Value) -> bool {
             && s.trim_end_matches('=').bytes().all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
     })
 }
+/// How the data of an arrangement begin that the solver made by hand (owner, 31 December 2026, Q2.3): three zero bytes,
+/// with which no packed step of the window begins. Such an arrangement is kept for the next opening and is no step of a
+/// history. One without them is a step: a run of a script that the window keeps, or what an older window stored.
+const BY_HAND: &str = "AAAA";
+
+fn by_hand(records: &[RecordWrite]) -> bool {
+    matches!(records, [RecordWrite { name, value: Some(value) }]
+        if name == HAND && value.payload.as_str().is_some_and(|data| data.starts_with(BY_HAND)))
+}
 /// ADR-D01.39's explore state (draft): while it is on, the commit rows of the move history are paused.
 pub const EXPLORE_ROW: &str = "explore.set";
 /// ADR-D01.15's partial undo (owner, 22 November 2026, item 4; draft): a commit that steps back inside the head's
@@ -1159,6 +1168,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     ledger: history::Ledger,
     /// The facts of the head and the moments of its solve (K2 SM-04; [`completion`]).
     completion: completion::Completion,
+    /// Which phases of the draft are committed and empty (`layer/solving.rs`). A replay rebuilds it.
+    drafted: solving::Drafted,
     timer: Box<timer::Timer>,
     marks: marks::Marks,
     undo: Vec<u64>,
@@ -1354,6 +1365,7 @@ impl<S: Store> CommandLayer<S> {
             kept: BTreeSet::new(),
             rollback: None,
             last_step: None,
+            drafted: solving::Drafted::default(),
             step_ids: BTreeSet::new(),
             gestures: BTreeMap::new(),
             origins: BTreeMap::new(),
@@ -2424,6 +2436,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// The window's 100 positions around the cursor. Null entries move through
     /// the ordinary prepared overlay route. Never return another row's records.
+    /// `now` is the arrangement that the solver made by hand and that stands in no step.
     pub fn hand_layouts(&self) -> Value {
         let redo = self.layout_redo.len().min(99 - self.layout_undo.len().min(50));
         let at = self.layout_undo.len().min(99 - redo);
@@ -2438,7 +2451,9 @@ impl<S: Store> CommandLayer<S> {
             }
             Value::Null
         });
-        json::object([("at", Value::Int(at as i64)), ("steps", Value::Array(steps.collect()))])
+        let now = self.record(HAND).map(|value| value.payload.clone());
+        let now = now.filter(|data| data.as_str().is_some_and(|data| data.starts_with(BY_HAND))).unwrap_or(Value::Null);
+        json::object([("at", Value::Int(at as i64)), ("now", now), ("steps", Value::Array(steps.collect()))])
     }
 
     /// The multi-step rollback's hint (ADR-D01.15; draft): the current order and `target`, read together, when
@@ -4527,7 +4542,8 @@ impl<S: Store> CommandLayer<S> {
         // one, keep them: the stack inverts them in order.
         //
         // Neither history holds the other's steps (ADR-D01.14), so a new step of one history cuts the other's actions
-        // that wrote one of its records the same way: an undo there would write over the new step's write.
+        // that wrote one of its records the same way: an undo there would write over the new step's write. What the solver
+        // arranged by hand ends nothing: the window puts it over the step that an undo brings.
         let writes = transaction.record.iter().chain(&transaction.records);
         let cut: BTreeSet<String> = writes.map(|write| write.name.clone()).collect();
         let others: &[History] = match &tree {
@@ -4536,7 +4552,7 @@ impl<S: Store> CommandLayer<S> {
             Tree::LayoutPush(_) => &[History::Moves],
             Tree::Undo | Tree::Redo | Tree::LayoutUndo | Tree::LayoutRedo => &[],
         };
-        if !cut.is_empty() {
+        if !cut.is_empty() && !by_hand(&transaction.records) {
             for &history in others {
                 self.cut_history(history, &cut);
             }
@@ -4599,6 +4615,7 @@ impl<S: Store> CommandLayer<S> {
             }
             Tree::None => {}
         }
+        self.follow_draft(&transaction);
         // A rollback's step, for the replay's check of the next one and LI.30's lookup (ADR-D01.15; R2-5).
         self.last_step = None;
         if transaction.row == ROLLBACK_ROW {
@@ -5428,7 +5445,7 @@ impl<S: Store> CommandLayer<S> {
         budget: Option<Budget>,
     ) -> Adoption {
         let (result, records) = writes.into_parts();
-        let history = self.workspace_undoable(&meta.row).filter(|_| !records.is_empty());
+        let history = self.workspace_undoable(&meta.row).filter(|_| !records.is_empty() && !by_hand(&records));
         let order = self.order + 1;
         let digest = self.state_digest().to_owned();
         let mut revision = self.revision.clone();

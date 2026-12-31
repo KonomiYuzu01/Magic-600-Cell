@@ -209,8 +209,8 @@ internal static partial class Program
         (window, model, asks) = K2EditorOpened(); new SolvingSteps(model).Show(); model.MoveToEdge(FrameModel.Pair, DropZone.Right); Equal((K2EditorTree(model.Centre), asks()), ("(steps | pair)", K2EditorSolve), "the views moved to the other side of the steps");
         // A layout's file has one arrangement, whoever made it.
         (window, model, asks) = K2EditorOpened(); model.Bring("editor"); Check(LayoutKeeps.ArrangementReason(model.Plain()) == null && LayoutKeeps.ArrangementReason(model.Arranged()) == null && LayoutKeeps.ArrangementReason(model.Store()) != null, "a file with two arrangements is read");
-        // The layout history has both: its undo takes back the solver's step and leaves the script the window's.
-        (window, model, asks) = K2EditorOpened(); model.Bring("editor"); window.Tracker.Record(); window.Arrange(.7); window.Press(K2C1Undo); Equal((K2EditorTree(model.Centre), asks()), ("(pair | editor)", ""), "the undo of the solver's step"); window.Press(K2C1Redo); Equal(asks(), K2EditorSolve, "its redo");
+        // The undo of a run that moved the divider leaves the script the window's.
+        (window, model, asks) = K2EditorOpened(); model.Bring("editor"); window.Tracker.Record(); window.RunPair(.7); window.Press(K2C1Undo); Equal((K2EditorTree(model.Centre), asks()), ("(pair | editor)", ""), "the undo of the run"); window.Press(K2C1Redo); Equal(asks(), K2EditorSolve, "its redo");
         // "Save as" takes what is shown, with the script's pane.
         (window, model, asks) = K2EditorOpened(); model.Bring("editor"); window.SaveAs("Mine"); window.Pick("solve"); Equal(K2EditorTree(model.Centre), "(pair | editor)", "the layout that Save as left"); window.Pick("user:Mine"); Equal(K2EditorTree(model.Centre), "(pair | editor)", "the saved layout");
         Equal(asks(), "Layout Mine: new", "a saved layout beside the one it was made of");

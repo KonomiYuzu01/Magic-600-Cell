@@ -24,7 +24,6 @@ internal static partial class Program
         (nameof(K2PanelsD129FailedContextAndCountAgainRetry), K2PanelsD129FailedContextAndCountAgainRetry),
         (nameof(K2PanelsD130HiddenHistoryDockQuestionRowAndPosition), K2PanelsD130HiddenHistoryDockQuestionRowAndPosition),
         (nameof(K2PanelsD155DoubleClickIntoEmptyPhaseLeavesNoQuestion), K2PanelsD155DoubleClickIntoEmptyPhaseLeavesNoQuestion),
-        (nameof(K2PanelsX1LayoutTrackerNamesPaneChanges), K2PanelsX1LayoutTrackerNamesPaneChanges),
         (nameof(K2PanelsX2TipSubwindowPointerAndTallClamp), K2PanelsX2TipSubwindowPointerAndTallClamp),
     };
 
@@ -306,6 +305,7 @@ internal static partial class Program
         // Hidden dock with stale list: Opens() is true and Why() does not refuse with "the history is being read again".
         history.Take(K2HistReceipt("lived first"));
         Check(history.Opens("session.rollback", "history:55") && history.Why("session.rollback", "history:55") == null, "hidden dock refused typed row as being read");
+        Check(history.Moves.Shown != null && history.StepOf(50).Step == null, "the words over a past state count rows that are out of date");
         string? heldWhy = "unset";
         history.Hold("session.rollback", "history:55", why => heldWhy = why);
         history.Watch(true); history.Step(host, waits: false);
@@ -314,10 +314,6 @@ internal static partial class Program
         history.Take(K2HistReceipt("lived first")); history.Watch(false);
         string? closedWhy = "unset"; history.Hold("session.rollback", "history:55", why => closedWhy = why);
         history.Step(host, waits: true); Equal(closedWhy, SolveHistory.Shut, "closing dock did not end held row");
-        // Source check for DescribeEntry guarding Stands (requires Godot adapter wiring).
-        string adapter = Repo("renderer/shell/project/ShellAdapters.History.cs");
-        string describe = K2P4Body(adapter, "private (int? Step, int Total) DescribeEntry(long entry)");
-        Check(describe.Contains("Stands: true", StringComparison.Ordinal), "DescribeEntry reads stale Moves.Shown without checking Stands");
     }
 
     // D-155: double-clicking Copy into an empty phase opens the copy once and leaves no replace question.
@@ -332,37 +328,6 @@ internal static partial class Program
         at.Solve.Now += SolveMacros.Deliberate;
         at.Macros.Press(MacroBlocks.CopyRow, "macro:2:cycle");
         Check(at.Macros.Blocks.Asked != null, "Copy after Deliberate ms did not ask before replacing");
-    }
-
-    // X-1: LayoutTracker names what changed (pane/dock and action) instead of repeating "Arrange panes".
-    private static void K2PanelsX1LayoutTrackerNamesPaneChanges()
-    {
-        var model = new FrameModel();
-        model.AddDockPanel(DockSide.Right, "history"); model.AddDockPanel(DockSide.Right, "inspector");
-        var layout = new LayoutHistory();
-        string labels = "off";
-        var titles = new Dictionary<string, string> { ["history"] = "History", ["inspector"] = "Inspector", ["editor"] = "Editor", ["strip"] = "Steps" };
-        var tracker = new LayoutTracker(id => id, () => { }, layout, id => titles.GetValueOrDefault(id, id));
-        tracker.Track(() => new[] { "look", "solve", model.Store(), labels, "keys", LayoutTracker.MaximisedPart(model) },
-            parts => { LayoutTracker.ApplyPanes(model, parts); labels = parts[3]; });
-        model.ShowDock(DockSide.Right, "history"); tracker.Record();
-        model.ShowDock(DockSide.Right, "inspector"); tracker.Record();
-        model.ShowDock(DockSide.Right, null); tracker.Record();
-        model.Drop("editor", FrameModel.Pair, DropZone.Right); tracker.Record();
-        model.Resize(model.Centre, .7); tracker.Record();
-        model.MoveToEdge("editor", DropZone.Top); tracker.Record();
-        model.Drop("strip", "editor", DropZone.Tab); tracker.Record();
-        model.Activate("editor"); tracker.Record();
-        model.Close("editor"); tracker.Record();
-        model.SetFocusMode(true); tracker.Record();
-        labels = "on"; tracker.Record();
-        model.SetPairArrangement("stacked", .5); tracker.Record();
-        model.SetPairArrangement("stacked", .4); tracker.Record();
-        string[] names = layout.Steps.Skip(1).Select(s => s.Name).ToArray();
-        Sequence(names, new[] { "Open History", "Open Inspector", "Close Inspector", "Open Editor", "Resize Editor", "Move Editor", "Open Steps", "Show Editor", "Close Editor", "Focus: on", "Labels: on", "Views stacked", "Resize views" },
-            "unexpected pane step names: " + string.Join(" | ", names));
-        Equal(tracker.Execute("layout.undo", null), null, "undo after named pane steps");
-        Equal(model.PairRatio, .5, "undo did not restore ratio");
     }
 
     // X-2: a menu tooltip whose text changes uses the subwindow's pointer, and a tooltip taller than every side stays inside the window.

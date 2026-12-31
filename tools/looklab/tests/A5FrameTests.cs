@@ -214,11 +214,11 @@ internal static partial class Program
         Equal(moves.Actions.Count, 3 + 3 + 3 + 1 + 2);
 
         var layout = new LayoutHistory();
-        Check(layout.Undo() == null && layout.Record("Opened", "a") && !layout.Record("Same", "a") && layout.Record("Theme", "b") && layout.Record("Panes", "c"), "record");
-        Check(layout.Undo()!.State == "b" && layout.Undo()!.State == "a" && layout.Undo() == null && layout.Redo()!.State == "b" && layout.Cursor == 1, "layout undo and redo");
-        Check(layout.Record("Density", "d") && layout.Steps.Count == 3 && layout.Redo() == null && layout.RollTo(0)!.State == "a" && layout.RollTo(0) == null, "a new step drops the redo");
-        layout.RollTo(2); layout.Record("Knob 1", "k1", "knob"); layout.Record("Knob 2", "k2", "knob"); layout.Record("Knob 3", "k3", "knob");
-        Check(layout.Steps.Count == 4 && layout.Steps[^1].State == "k3" && layout.Undo()!.State == "d", "a dragged knob is one step");
+        Check(layout.Undo() == null && layout.Record("Opened", "v=a") && !layout.Record("Same", "v=a") && layout.Record("Theme", "v=b") && layout.Record("Panes", "v=c"), "record");
+        Check(layout.Undo()!.State == "v=b" && layout.Undo()!.State == "v=a" && layout.Undo() == null && layout.Redo()!.State == "v=b" && layout.Cursor == 1, "layout undo and redo");
+        Check(layout.Record("Density", "v=d") && layout.Steps.Count == 3 && layout.Redo() == null && layout.RollTo(0)!.State == "v=a" && layout.RollTo(0) == null, "a new step drops the redo");
+        layout.RollTo(2); layout.Arrange("v=k1"); layout.Arrange("v=k2");
+        Check(layout.Steps.Count == 3 && layout.Steps[^1].State == "v=k2" && layout.Undo()!.State == "v=b", "a dragged knob is a step");
         for (int i = 0; i < LayoutHistory.Kept + 20; i++) layout.Record("step", "s" + i);
         Check(layout.Steps.Count == LayoutHistory.Kept && layout.Cursor == LayoutHistory.Kept - 1, "the layout history is bounded");
     }

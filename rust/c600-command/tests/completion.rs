@@ -917,10 +917,10 @@ fn a_reset_is_undone_only_as_a_whole() {
     f.reopens("inside the log");
 }
 
-/// 4. Each whole execution of a standing scramble begins a solve from the state it leads to, also one that the same
-/// scramble began before: after a reset it is scrambled again, and who solves it again has earned it again.
+/// 4. Each whole execution of a scramble begins a solve from the state it leads to, also one that the same scramble, drawn
+/// again since its commit emptied the draft, began before: after a reset it is scrambled again, and who solves it again has earned it again.
 #[test]
-fn each_execution_of_a_standing_scramble_begins_a_solve() {
+fn each_execution_of_a_scramble_begins_a_solve() {
     let solve = |f: &Solve| (f.layer.completion().solve, f.layer.completion().start);
     let mut f = Solve::new();
     f.session("session.new");
@@ -929,6 +929,7 @@ fn each_execution_of_a_standing_scramble_begins_a_solve() {
     let turn = f.turn(&back(&word));
     assert_eq!((solve(&f), f.moments()), ((first, SolveStart::Mixed), vec![(Complete, turn)]));
     let reset = f.session("session.reset");
+    assert_eq!(f.stage(7, 3), word);
     let again = f.scramble();
     assert_eq!((solve(&f), f.moments()), ((again, SolveStart::Mixed), vec![]));
     f.reopens("scrambled again");
@@ -940,6 +941,7 @@ fn each_execution_of_a_standing_scramble_begins_a_solve() {
     f.undo();
     f.undo();
     assert_eq!((solve(&f), f.moments()), ((reset, SolveStart::AtHome), vec![]));
+    assert_eq!(f.layer.current_draft().unwrap().concat(), word, "an undo of its commit brings the scramble back");
     f.reopens("the second undone");
     f.redo();
     assert_eq!((solve(&f), f.moments()), ((again, SolveStart::Mixed), vec![(Complete, turn)]));
@@ -953,6 +955,7 @@ fn each_execution_of_a_standing_scramble_begins_a_solve() {
     f.session("session.new");
     assert_eq!(f.stage(2104, 1), [1]);
     let first = f.scramble();
+    f.stage(2104, 1);
     let home = f.scramble();
     assert_eq!((solve(&f), f.moments()), ((home, SolveStart::AtHome), vec![]));
     f.reopens("home by the scramble");

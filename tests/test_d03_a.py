@@ -1779,22 +1779,17 @@ class A20ThemeAndLayoutFile(unittest.TestCase):
         self.script = json.loads(text(SHELL / "d02_scripts" / "d03-a-files.json"))
 
     def good(self, opened: str = "graphite") -> list[dict]:
-        dumps, count = [], 1
+        dumps, count = [], 1   # "Opened"
         for step, (do, theme, (in_use, saved, writes)) in enumerate(zip(self.a.FILES_STEPS, self.a.FILES_THEME, self.a.FILES_KEPT)):
             theme = theme or opened
-            if step == 1 and opened != "paper":
-                count += 1
-            if step == 2:
-                count += 1
-            more, name = self.a.FILES_HISTORY.get(step, (0, "Appearance: theme paper" if step == 1 and opened != "paper" else "Opened"))
+            more, name = self.a.FILES_HISTORY.get(step, (0, "Opened"))
             lines = [["frame", "Ready"]]
             if step in self.a.FILES_SAID:
                 lines.append(["frame", "A row: " + self.a.FILES_SAID[step]])
-            base = count if step >= 2 else None
             dumps.append({"step": step, "do": do, "sample": True, "lines": lines, "errors": {"lamp": True, "count": 0, "failures": 0},
                           "d03": {"a": {"theme": theme, "density": "standard", "high_contrast": False},
                                   "c_views": {"layouts": {"in_use": in_use, "rearranged": False, "saved": list(saved), "writes": writes, "session": True},
-                                              "layout_steps": [count + more if base is not None else count, name]}}})
+                                              "layout_steps": [count + more, name]}}})
         return dumps
 
     def test_the_theme_row_takes_a_familys_id(self):
@@ -1901,8 +1896,8 @@ class A20ThemeAndLayoutFile(unittest.TestCase):
         self.assertTrue(any("step 8: the error lamp" in problem for problem in expect(lit, {}, None)))
         outside = self.good(); outside[0]["sample"] = False
         self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
-        untold = self.good(); untold[2]["d03"]["c_views"]["layout_steps"] = [base, "Opened"]
-        self.assertTrue(any("the layout history is" in problem and "after graphite" in problem for problem in expect(untold, {}, None)))
+        stepped = self.good(); stepped[2]["d03"]["c_views"]["layout_steps"] = [base + 1, "Appearance: theme graphite"]
+        self.assertTrue(any("the layout history is" in problem and "after graphite" in problem for problem in expect(stepped, {}, None)))
 
     def test_the_checks_and_the_framework_record_the_step(self):
         self.assertIn("(nameof(D03A20AThemeByItsFamilyAndALayoutFile), D03A20AThemeByItsFamilyAndALayoutFile),", text(LAB / "tests" / "D03ATests.cs"))

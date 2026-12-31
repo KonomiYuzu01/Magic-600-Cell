@@ -3,7 +3,7 @@
   "name": "d03-a-files",
   "puzzle": "jumble-off",
   "resolution": "2000x1200",
-  "note": "ADR-D03 A20 in sample mode (ADR-D01.2; D03-P-02): rows that load a theme and a layout file. theme.select with a family's id selects paper and then graphite, each one step of the layout history; slate names no family and is refused. file.layout.check passes the sample file, and file.layout.apply loads its two layouts as saved layouts and shows the first, as the one step Layout file. layout.undo shows Solve again and the saved layouts stay. The damaged file is refused whole and loads nothing; a file that is not there is refused. The second loaded layout then opens by its name.",
+  "note": "ADR-D03 A20 in sample mode (ADR-D01.2; D03-P-02): rows that load a theme and a layout file. theme.select with a family's id selects paper and then graphite, and neither is a step of the layout history (Q2.3, owner, 31 December 2026); slate names no family and is refused. file.layout.check passes the sample file, and file.layout.apply loads its two layouts as saved layouts and shows the first, as the one step Layout file. layout.undo shows Solve again and the saved layouts stay. The damaged file is refused whole and loads nothing; a file that is not there is refused. The second loaded layout then opens by its name.",
   "steps": [
     {"command": "theme.select", "argument": "paper"},
     {"command": "theme.select", "argument": "graphite"},

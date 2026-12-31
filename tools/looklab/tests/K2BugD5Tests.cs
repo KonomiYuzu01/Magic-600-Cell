@@ -16,7 +16,7 @@ internal static partial class Program
 {
     private static IEnumerable<(string Name, Action Run)> K2BugD5Tests() => new Action[]
     {
-        K2D5ACountIsWaitedForWhileItRuns, K2D5ARefusedPieceIsAskedOnce, K2D5AFailedShowEverythingIsNoCount, K2D5AQuestionIsSeenWhileATurnPlays, K2D5AStepNamesThePaneThatMoved,
+        K2D5ACountIsWaitedForWhileItRuns, K2D5ARefusedPieceIsAskedOnce, K2D5AFailedShowEverythingIsNoCount, K2D5AQuestionIsSeenWhileATurnPlays,
         K2D5APressEndsWithItsReason, K2D5SentWordsComeBackByHand, K2D5ABusyHostShutsNoSolve, K2D5APausedHostIsLookedAtAgain, K2D5ACheckHasTheFilesPresentNames,
         K2D5ANothingLeavesTheArrangement, K2D5AResetOfTheWindowsPanesSaysSo, K2D5ALostSettingSaysSo, K2D5AnUndoWithNothingToChangeAnswers, K2D5TheKeyboardStaysWhereOneTypes,
     }.Select(run => (run.Method.Name, run));
@@ -76,17 +76,6 @@ internal static partial class Program
         (SolveHistory history, K2HistHost host) = K2HistOpen(SolveHistory.PageSize, K2HistLived); history.Watch(true); history.Press("session.rollback", "history:0", host); string yes = history.Asked!.Argument;
         history.Step(host, waits: true); Check(history.Asked is { Drawn: true }, "it is not seen while a turn plays"); Check(history.Press("session.rollback", yes, host) is { Row: "session.rollback", Confirms: true }, "a quick yes is refused");
         history.Watch(false); history.Press("session.rollback", "history:0", host); history.Step(host, waits: true); Check(history.Asked is { Drawn: false }, "a list out of sight shows a question");
-    }
-
-    // 5. The step has the name of the pane that the hand moved, or of none where that is not known.
-    private static void K2D5AStepNamesThePaneThatMoved()
-    {
-        var model = new FrameModel(); foreach (string pane in new[] { "log", "steps", "editor" }) model.Drop(pane, FrameModel.Pair, DropZone.Right);
-        var history = new LayoutHistory(); var tracker = new LayoutTracker(id => id, () => { }, history, id => id) { Last = () => model.LastFree };
-        tracker.Track(() => new[] { "look", "solve", model.Store(), "off", "keys", LayoutTracker.MaximisedPart(model) }, parts => LayoutTracker.ApplyPanes(model, parts));
-        foreach (string pane in new[] { "log", "editor", "steps", "log" }) { model.MoveToEdge(pane, DropZone.Bottom); tracker.Record(); Equal(history.Steps[^1].Name, "Move " + pane); model.MoveToEdge(pane, DropZone.Left); tracker.Record(); Equal(history.Steps[^1].Name, "Move " + pane); }
-        // Two that change places are both the one that moved: the last one is known, and without it nobody is named.
-        tracker.Last = null; model.MoveToEdge("editor", DropZone.Left); tracker.Record(); Check(history.Steps[^1].Name is "Move editor" or "Arrange panes", "a neighbour is named: " + history.Steps[^1].Name);
     }
 
     // 6 and 8. The press that waited is over with its true reason, and the frame makes no new one of the newer text.
@@ -174,9 +163,9 @@ internal static partial class Program
     // 16. A solve brings no theme back (owner, 28 December 2026), so the undo of an earlier sitting's theme has nothing to show: it says that.
     private static void K2D5AnUndoWithNothingToChangeAnswers()
     {
-        using var folder = new TestFolder(); var host = new K2C1Host(); K2C1Window w = HandWindow(host, settings: folder); w.Tune(a => a.SetTheme("paper")); w.Frame(); w.Overlay.Settings!.Keep(w.Look); w.Arrange(.6); w.Frame();
+        using var folder = new TestFolder(); var host = new K2C1Host(); K2C1Window w = HandWindow(host, settings: folder); w.RunLook(a => a.SetTheme("paper")); w.Frame(); w.Overlay.Settings!.Keep(w.Look); w.RunPair(.6); w.Frame();
         w = HandWindow(host.Reopened(), settings: folder); w.Press(K2C1Undo); Check(!w.Notice.Contains(OverlaySession.NothingHere, StringComparison.Ordinal) && w.Model.PairRatio == .5, "an undo that shows says so: " + w.Notice);
-        w.Press(K2C1Undo); Equal((w.Look.Theme, w.Notice, w.Warned), ("paper", "Appearance: theme paper" + OverlaySession.NothingHere, false), "nothing happens, and nothing says so"); w.Press(K2C1Redo); Equal(w.Notice, "Appearance: theme paper" + OverlaySession.NothingHere);
+        w.Press(K2C1Undo); Equal((w.Look.Theme, w.Notice, w.Warned), ("paper", "Script" + OverlaySession.NothingHere, false), "nothing happens, and nothing says so"); w.Press(K2C1Redo); Equal(w.Notice, "Script" + OverlaySession.NothingHere);
     }
 
     // 10, 11 and D-170. Names and paths take an input method; a find from the editor leaves the keyboard there; Tab stops at nothing that is hidden.

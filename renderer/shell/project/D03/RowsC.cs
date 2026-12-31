@@ -188,7 +188,7 @@ public sealed class RowsC : IShellRows
             if (Frame?.Invoke() is { } framed && PaneMoves.Run(framed.Model, argument, framed.PaneTitle) is { } moved) framed.Say(moved);
             return;
         }
-        // C19 (ADR-D03.4): Reset is the one way back to a layout's own arrangement; the layout history records it.
+        // C19 (ADR-D03.4): Reset is the one way back to a layout's own arrangement.
         if (command == LayoutResetRow)
         {
             Frame?.Invoke()?.ResetWorkspace(LayoutKeeps.ResetLayout(argument));
