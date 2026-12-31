@@ -1349,6 +1349,7 @@ public sealed class ShellChrome
             console.Completer = text => registry.Commands.Values.Where(row => row.Kind != "commit").Select(row => row.Id).Where(row => row.StartsWith(text, StringComparison.Ordinal)).Order(StringComparer.Ordinal).Take(1).ToArray();
             console.Repeats += row => acts.Again(row, UserEvent.Click("record again")); console.Undoes += row => acts.Undo(row, UserEvent.Click("record undo"));
             console.Copies = left => { var said = left.Copy(DisplayServer.ClipboardSet); frame.Say(said, said == RunLeft.Gone); };
+            console.Saves = left => { if (ShellAdapters.Macros.NameWord(left.Text, left.Text == null ? RunLeft.Gone : null) is { } why) frame.Say(why, true); };
             place.AddChild(console);
         };
         frame.SetContent("console", place);

@@ -9,6 +9,9 @@ namespace Magic600.Chrome;
 // context): the chrome claims them, so no key both acts there and reaches the session.
 public interface IOwnKeys { }
 
+// A control that takes some keys while it has the focus and leaves every other one to the window. key: its name in the key map.
+public interface IKeepsKeys { bool Keeps(string key); }
+
 public static class ChromeWidgets
 {
     public static Label Text(string text, string variation = "", bool clip = false) =>
@@ -399,7 +402,8 @@ public sealed partial class ChromeFrame : Control
     public ViewFrame? ViewUnder(Vector2 window) =>
         OverViews(window) ? null : new[] { Global, Local }.FirstOrDefault(v => v != null && IsInstanceValid(v) && v.IsVisibleInTree() && v.GetGlobalRect().HasPoint(Inside(window)));
     // Q2.2: a press on a cell of the orbit rail or on the band takes the choice from no view. Neither is a pane that takes keys.
-    public bool KeepsChoice(Vector2 window) => InputRoutes.PressKeepsChoice(GetViewport().GuiGetHoveredControl() is RailCells, OnBand(window));
+    // The control under the pointer says it, so what lies over the cell or the band has the press.
+    public bool Keyless(Vector2 window) => GetViewport().GuiGetHoveredControl() is { } on && (on is RailCells || OnBand(window) && (bandPart == on || bandPart!.IsAncestorOf(on)));
     // The commands that still act while an overlay is open; every other key waits until it is closed.
     public ISet<string> OverlayCommands { get; } = new HashSet<string>(StringComparer.Ordinal);
     private string Hint(string tooltip, string command, string? argument) =>
@@ -1001,10 +1005,10 @@ public sealed partial class ChromeFrame : Control
     public Action<string>? KeyWaits { get; set; }
 
     // ADR-D03.32 (D03-P-24): the binding a pending preview takes for a key ahead of whatever holds the focus, or null.
-    // A key capture, an open overlay and a text field keep their keys, and the key's row must be one of the preview's;
-    // the host says which rows those are.
+    // A key capture, an open overlay, a text field and a control that keeps this key have it first, and the key's row must be
+    // one of the preview's; the host says which rows those are.
     public Binding? PreviewKey(string key, Func<string, bool> previewRow) =>
-        KeyCapture == null && OpenOverlay == null && GetViewport()?.GuiGetFocusOwner() is not (LineEdit or TextEdit)
+        KeyCapture == null && OpenOverlay == null && GetViewport()?.GuiGetFocusOwner() is not (LineEdit or TextEdit) && !ControlKeeps(key)
         && Keys?.Resolve(key, KeyContexts()) is { } binding && previewRow(binding.Command) ? binding : null;
 
     // While set, the next key goes to it instead of the keymap: the Scripts dock binds a key this way.
@@ -1060,11 +1064,16 @@ public sealed partial class ChromeFrame : Control
     // editing (a field that is focused and not editing leaves the key unhandled). Off by default; a host turns it on.
     public bool TextFocusKeepsKeys { get; set; }
 
+    // Whether the focused control has this key before the window's order: Tab and Shift+Tab, which move the keyboard on, are every
+    // control's, and a control may keep some more.
+    public bool ControlKeeps(string key) => GetViewport()?.GuiGetFocusOwner() is { } owner && (key is "Tab" or "Shift+Tab" || owner is IKeepsKeys some && some.Keeps(key));
+
     // Whether the chrome takes this key. A host that also routes keys elsewhere asks first, so that no key does both.
     public bool Claims(string key, Func<Binding, bool>? can = null)
     {
         if (KeyCapture != null || OpenOverlay != null || HostKeys.ContainsKey(key)) return true;
         if (GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit or IOwnKeys) return true;
+        if (ControlKeeps(key)) return true;
         return KeyHeldBack?.Invoke(key) != true && Keys?.Resolve(key, KeyContexts()) is { } binding && (can == null || can(binding));
     }
 

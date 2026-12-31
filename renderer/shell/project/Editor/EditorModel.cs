@@ -780,17 +780,68 @@ internal static class ScriptReference
         "builtin" => "Operation", _ => "Fits here",
     };
 
-    public static IReadOnlyList<RefEntry> List(IReadOnlyList<(string Label, string Kind)> fits, string? query)
+    /// <summary>Whether <paramref name="text"/> starts with a GLSL stage header (edition string; stage ... glsl;), matching c600-syntax's lex rule.</summary>
+    public static bool IsGlslStage(string? text)
     {
-        var entries = new List<RefEntry>(fits.Count + All.Count);
-        var formed = new HashSet<RefEntry>();
-        // The script's own names may be those of forms, such as `lock` or `step`: only the language's words bring their form. Where an
-        // operation fits, `fn` begins a closure and not a declaration.
-        bool inside = fits.Any(fit => fit.Kind == "builtin");
-        foreach (var (label, kind) in fits.DistinctBy(fit => fit.Label))
-            if (kind is "builtin" or "keyword" or "order" && !(inside && label == "fn") && ByName.TryGetValue(label, out var known)) { formed.Add(known); entries.Add(known with { Kind = RefKind.Fits }); }
-            else entries.Add(new RefEntry(label, RefKind.Fits, label, KindWords(kind)));
-        entries.AddRange(All.Where(entry => !formed.Contains(entry)));
+        if (string.IsNullOrEmpty(text)) return false;
+        const char Quote = '\u0022';
+        var tokens = new List<(bool Id, bool Str, string Text)>();
+        int i = 0, semis = 0;
+        while (i < text.Length && semis < 2)
+        {
+            char c = text[i];
+            if (c is ' ' or '\t' or '\r' or '\n') { i++; continue; }
+            if (c == '#') { while (i < text.Length && text[i] != '\n') i++; continue; }
+            if (c == Quote)
+            {
+                int start = i++;
+                while (i < text.Length && text[i] != Quote && text[i] != '\n') { if (text[i] == '\\' && i + 1 < text.Length) i += 2; else i++; }
+                if (i >= text.Length || text[i] != Quote) return false;
+                tokens.Add((false, true, text[start..++i]));
+                continue;
+            }
+            if (char.IsAsciiLetter(c) || c == '_')
+            {
+                int start = i++;
+                while (i < text.Length && (char.IsAsciiLetterOrDigit(text[i]) || text[i] == '_')) i++;
+                tokens.Add((true, false, text[start..i]));
+                continue;
+            }
+            if (c == ';') semis++;
+            tokens.Add((false, false, text[i..(i + 1)]));
+            i++;
+        }
+        int n = tokens.Count;
+        return semis == 2 && n > 5
+            && tokens[0].Id && tokens[0].Text == "edition"
+            && tokens[1].Str
+            && tokens[2].Text == ";"
+            && tokens[3].Id && tokens[3].Text == "stage"
+            && tokens[n - 2].Id && tokens[n - 2].Text == "glsl"
+            && tokens[n - 1].Text == ";";
+    }
+
+    public static IReadOnlyList<RefEntry> List(IReadOnlyList<(string Label, string Kind)> fits, string? query) => List(fits, query, false);
+
+    public static IReadOnlyList<RefEntry> List(IReadOnlyList<(string Label, string Kind)> fits, string? query, bool glsl)
+    {
+        var entries = new List<RefEntry>(glsl ? fits.Count : fits.Count + All.Count);
+        if (glsl)
+        {
+            foreach (var (label, kind) in fits.DistinctBy(fit => fit.Label))
+                entries.Add(new RefEntry(label, RefKind.Fits, label, KindWords(kind)));
+        }
+        else
+        {
+            var formed = new HashSet<RefEntry>();
+            // The script's own names may be those of forms, such as `lock` or `step`: only the language's words bring their form. Where an
+            // operation fits, `fn` begins a closure and not a declaration.
+            bool inside = fits.Any(fit => fit.Kind == "builtin");
+            foreach (var (label, kind) in fits.DistinctBy(fit => fit.Label))
+                if (kind is "builtin" or "keyword" or "order" && !(inside && label == "fn") && ByName.TryGetValue(label, out var known)) { formed.Add(known); entries.Add(known with { Kind = RefKind.Fits }); }
+                else entries.Add(new RefEntry(label, RefKind.Fits, label, KindWords(kind)));
+            entries.AddRange(All.Where(entry => !formed.Contains(entry)));
+        }
         string[] terms = (query ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
         return terms.Length == 0 ? entries : entries.Where(e => terms.All(t =>
             e.Name.Contains(t, StringComparison.OrdinalIgnoreCase) || e.Form.Contains(t, StringComparison.OrdinalIgnoreCase) ||

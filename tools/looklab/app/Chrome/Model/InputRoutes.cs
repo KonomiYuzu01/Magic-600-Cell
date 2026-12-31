@@ -12,12 +12,14 @@ namespace Magic600.Chrome;
 //   the keyboard is ...            | letter, digit          | Enter      | Esc        | every other key
 //   in a view that was chosen      | the window's order     | the same   | EscOrder   | the window's order
 //   nowhere                        | nobody, with words     | nobody (1) | EscOrder   | the window's order (1)
-//   on a control of a panel        | nobody, with words     | the control| EscOrder   | the window's order (1)
+//   on a control of a panel        | nobody, with words     | the control| EscOrder   | the window's order (1) (2)
 //   on a panel with its own keys   | the panel              | the window's order, which asks the preview, then the panel
 //   in a field, in the editor      | the field, the editor; what it leaves runs a row as it always did
 //   in a menu of the view          | the menu, and the view stays chosen
 //   in a dialog                    | the dialog, and no view is chosen any more
 //   (1) A key that is bound in the views alone is nobody's here either, with the same words.
+//   (2) Tab and Shift+Tab move the keyboard on from there, and a key that the control keeps (IKeepsKeys) is the control's, also
+//   before a preview that waits.
 //
 // The window's order: the pending preview's keys, the frame's rows, the session's keys. The receiver is fixed when the
 // key goes down: its repeats and its release go nowhere else, whatever opens or closes meanwhile. A letter or a digit
@@ -27,14 +29,17 @@ namespace Magic600.Chrome;
 //   on the picture of a view       | the drag is the view's: the selected piece's reference (ViewDrag), else a turn of the
 //                                  | view (left: 3D, right: 4D), with Ctrl a pan; none of them turns the puzzle
 //   in a panel, a menu, a dialog   | nothing of it is the view's, wherever it comes up
+//   on a part that takes no key    | the same, and the view that was chosen stays chosen
 //   while another button is down   | nothing of it is the view's
 public enum InputPlace { Nowhere, View, Panel, OwnPanel, Field, Editor, Menu, Dialog }
 
 public enum InputTo { Nobody, Window, Panel, Field, Editor, Menu, Dialog }
 
-public enum PressOn { View, Panel, Menu, Dialog }
+// Keyless: a cell of the orbit rail, the band of special states or a button beside the piece, which take no key.
+public enum PressOn { View, Panel, Menu, Dialog, Keyless }
 
-// What a key is. Single: a letter or a digit without Ctrl, Alt or Meta. Accept: Enter, which presses a focused control.
+// What a key is. Single: a letter or a digit without Ctrl, Alt or Meta. Accept: Enter, which presses a focused control, or a key
+// that this control keeps.
 // ViewOnly: bound in the views and nowhere else. Means: something would have run had a view been chosen.
 public readonly record struct KeyAsk(bool Single, bool Accept = false, bool ViewOnly = false, bool Means = false);
 
@@ -100,9 +105,13 @@ public sealed class InputRoutes
     // Whether being there gives up the view that was chosen.
     public static bool EndsChoice(InputPlace place) => place is not (InputPlace.View or InputPlace.Menu or InputPlace.Nowhere);
 
-    // Whether a press outside the views leaves the choice where it is: on a cell of the orbit rail and on the band of special states,
-    // since neither takes a key (Q2.2).
-    public static bool PressKeepsChoice(bool railCell, bool band) => railCell || band;
+    // What a pointer press is on, from the outside in: a dialog or a menu, a window that floats over the frame (floats: a drawer, the
+    // record, the check list, the pinned key map), a part that takes no key, a view.
+    public static PressOn On(bool dialog, bool menu, bool floats, bool keyless, bool view) =>
+        dialog ? PressOn.Dialog : menu ? PressOn.Menu : floats ? PressOn.Panel : keyless ? PressOn.Keyless : view ? PressOn.View : PressOn.Panel;
+
+    // Whether a pointer press there gives up the view that was chosen (Q2.2).
+    public static bool EndsChoice(PressOn on) => on is PressOn.Panel or PressOn.Dialog;
 
     // A letter or a digit by its name in the key map or, on another layout, by its place on the keyboard.
     public static bool Single(bool ctrl, bool alt, bool meta, string name, string? code) => !ctrl && !alt && !meta

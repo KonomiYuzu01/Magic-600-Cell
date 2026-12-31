@@ -608,6 +608,8 @@ internal static partial class Program
         tests.AddRange(K2TipsTests());
         // K2 group B (Q9.4): F1 cursor reference, wrong-name suggestions, find/replace, wrapping.
         tests.AddRange(K2LookupTests());
+        // k2-small: six small things in the window.
+        tests.AddRange(K2SmallTests());
         // k2-b-finder: Q3.3 (in-place forms, prerequisites, CallLine round-trip) and Q3.2 (unified finder, Ctrl+K).
         tests.AddRange(K2FinderTests());
         // k2-b-names (Q3.1): short names under icon buttons until used five times, setting, deferral, fallback, and orbit rail words.

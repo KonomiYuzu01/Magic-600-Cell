@@ -167,7 +167,7 @@ public sealed class EditorPanel : IShellModule
 
     private const string StillRead = "the text is still being checked";
     /// <summary>As much of a run's value as the status line shows.</summary>
-    private const int Said = 200;
+    private const int Said = 200, SaveWordMenuId = 900;
 
     /// <summary>What the last successful check answered: the candidate the Activate entry switches to. Of: the text that it was, as the library
     /// was asked about it. Uses: which text each of its imports uses, in words.</summary>
@@ -223,7 +223,9 @@ public sealed class EditorPanel : IShellModule
         popup.AddItem("Replace (Ctrl+H)", 2);
         popup.AddSeparator();
         popup.AddCheckItem("Wrap long lines", 3);
-        popup.IdPressed += id => { if (id == 0) OpenLookup(); else if (id == 1) OpenFind(false); else if (id == 2) OpenFind(true); else if (id == 3) ToggleWrap(); };
+        popup.AddSeparator();
+        popup.AddItem("Save to Library", 4);
+        popup.IdPressed += id => { if (id == 0) OpenLookup(); else if (id == 1) OpenFind(false); else if (id == 2) OpenFind(true); else if (id == 3) ToggleWrap(); else if (id == 4) SaveSelectionToLibrary(); };
         _find = new EditorFindBar();
         upper.AddChild(new EditorHeader(_menu, _find));
         upper.AddChild(_offers);
@@ -236,6 +238,10 @@ public sealed class EditorPanel : IShellModule
             CustomMinimumSize = new Vector2(0, 96), SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsStretchRatio = 3,
             CodeCompletionEnabled = true, GuttersDrawLineNumbers = true,
         };
+        var codeMenu = _code.GetMenu();
+        codeMenu.AddSeparator();
+        codeMenu.AddItem("Save to Library", SaveWordMenuId);
+        codeMenu.IdPressed += id => { if (id == SaveWordMenuId) SaveSelectionToLibrary(); };
         _wrap = new EditorWrapSettings(OverlaySession.ResolveFolder(System.Environment.GetEnvironmentVariable(OverlaySession.FolderVariable), OS.GetUserDataDir()));
         ApplyWrap();
         _code.TextChanged += Changed;
@@ -884,7 +890,7 @@ public sealed class EditorPanel : IShellModule
     // Q9.4: F1 reference popup, single-undo gap insertion, wrong-name replacement, find/replace, and wrapping.
     private void OpenLookup()
     {
-        _lookup.Open(_code, _overlay, InsertLookup, Say);
+        _lookup.Open(_code, _overlay, InsertLookup, Say, ScriptReference.IsGlslStage(_code.Text));
         if (_unavailable != null) return;
         Sync();
         if (_ask is { } ask) { _lookupAt = Caret(); _checks.Ask(ask with { Caret = _lookupAt }); }
@@ -893,7 +899,13 @@ public sealed class EditorPanel : IShellModule
     private void InsertLookup(RefEntry entry, (int Start, int End)? replace)
     {
         if (!_code.Editable) { Say(_unavailable ?? "cannot insert: text is read-only"); return; }
-        EditorLookupPopup.InsertForm(_code, entry.Template, replace);
+        EditorLookupPopup.InsertForm(_code, ScriptReference.IsGlslStage(_code.Text) ? entry.Name : entry.Template, replace);
+    }
+
+    private void SaveSelectionToLibrary()
+    {
+        var text = _code.HasSelection() ? _code.GetSelectedText() : string.Empty;
+        if (ShellAdapters.Macros.NameWord(text) is { } why) Say(why);
     }
 
     private void ReplaceWrongName(string docId, string digest, int line, int column, string wrong, string replacement)

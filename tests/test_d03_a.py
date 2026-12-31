@@ -964,7 +964,7 @@ class A14RailLockAndCommitKeys(unittest.TestCase):
         self.assertIn("if (Frame.PreviewKey(name, PreviewRow) is not { } binding) return false;", shell)
         frame = (LAB / "app/Chrome/Ui/ChromeFrame.cs").read_text(encoding="utf-8")
         self.assertIn("public Binding? PreviewKey(string key, Func<string, bool> previewRow) =>\n"
-                      "        KeyCapture == null && OpenOverlay == null && GetViewport()?.GuiGetFocusOwner() is not (LineEdit or TextEdit)\n"
+                      "        KeyCapture == null && OpenOverlay == null && GetViewport()?.GuiGetFocusOwner() is not (LineEdit or TextEdit) && !ControlKeeps(key)\n"
                       "        && Keys?.Resolve(key, KeyContexts()) is { } binding && previewRow(binding.Command) ? binding : null;", frame)
         ui = (LAB / "app/Live/D03UiA.cs").read_text(encoding="utf-8")
         self.assertEqual(ui.count("CommitKeysOnTheFramesKeyPath(host, frame, fault);"), 1)

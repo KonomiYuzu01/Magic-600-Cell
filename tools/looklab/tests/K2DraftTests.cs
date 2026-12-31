@@ -691,13 +691,13 @@ internal static partial class Program
         host.Types("Core", ""); Names("an emptied field"); host.Types("Core", "word[1, x]"); host.Enters("Core"); Names("a word that the host refused", "Core"); host.Line.Press(SolveDraft.EditRow, "drop:Core"); Names("thrown away"); host.Types("Core", "word[5]"); host.Line.Close(); Names("another solve");
         // The close of the window names each in its own question.
         Check(Repo(K2P4Shell + "ShellAdapters.Services.cs").Contains("lost.AddRange(ShellAdapters.Typed());", StringComparison.Ordinal), "the close is silent about a typed word");
-        // A switch of the solve has one question, with a line for each; a yes to it is enough, and nothing typed asks nothing more.
-        IReadOnlyList<Loss> typed = Array.Empty<Loss>(); const string two = @"C:\solves\two", line = "This would be lost: Core: a typed word that is not entered";
+        // A switch of the solve has one question, with a line for each under one heading; a yes to it is enough, and nothing typed asks nothing more.
+        IReadOnlyList<Loss> typed = Array.Empty<Loss>(); const string two = @"C:\solves\two", line = "Core: a typed word that is not entered";
         K2P2Window Begin() { var one = new K2P2Window(); one.Life.Drops = () => typed; return one; }
-        K2P2Window window = Begin(); Equal(window.Asks(SessionLifecycle.Resume, two), new SolveCall(SolveEnd.Switched), "a switch asks about nothing"); typed = new[] { new Loss("Core: a typed word that is not entered", Of: "word[1]") };
+        K2P2Window window = Begin(); Equal(window.Asks(SessionLifecycle.Resume, two), new SolveCall(SolveEnd.Switched), "a switch asks about nothing"); typed = new[] { new Loss(line, Of: "word[1]") };
         foreach (var (row, argument, does) in new[] { (SessionLifecycle.Resume, two, two), (SessionLifecycle.New, SessionLifecycle.Standard, "Puzzle: Standard"), (SessionLifecycle.Practice, @"C:\f\fixture.json", @"C:\f\fixture.json") })
         {
-            window = Begin(); Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row); Sequence(window.Life.Question!.Lines.Where(said => said != K2FaultsKept(window.Life)), new[] { does, line }, row); Equal((window.Life.Question.Texts.Count, window.Host.Rows.Count), (0, 0)); window.Life.Decline(); Equal(window.Host.Rows.Count, 0, "a no switches");
+            window = Begin(); Equal(window.Asks(row, argument), new SolveCall(SolveEnd.Asked), row); Sequence(window.Life.Question!.Lines.Where(said => said != K2FaultsKept(window.Life)), new[] { does, Loss.Lost, line }, row); Equal((window.Life.Question.Texts.Count, window.Host.Rows.Count), (0, 0)); window.Life.Decline(); Equal(window.Host.Rows.Count, 0, "a no switches");
             window.Asks(row, argument); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row + " asks twice"); Equal(window.Host.Rows.Count, 1);
             window = Begin(); window.Text("let a = 1;"); window.Asks(row, argument); Equal((window.Life.Question!.Texts.Count, window.Life.Question.Lines[^1]), (1, line), "with an unsaved text"); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row + " asks twice with a text");
         }

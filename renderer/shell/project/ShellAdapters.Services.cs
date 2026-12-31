@@ -503,11 +503,12 @@ internal sealed partial class QuestionSheet : ChromeOverlay
             child.QueueFree();
         }
         _title.Text = _title.TooltipText = title;
-        foreach (var line in words)
+        var lines = words as IReadOnlyList<string> ?? words.ToArray();
+        foreach (var line in lines)
         {
             _rows.AddChild(Line(line));
         }
-        foreach (var one in rows)
+        foreach (var one in Loss.WithoutRepeatHeadings(lines, rows, row => row.Way == null ? row.Words : null))
         {
             var row = new HBoxContainer();
             row.AddChild(Line(one.Words));

@@ -18,7 +18,8 @@ ALSO = {
                # The one finder and its forms, by keys and clicks (app/Live/D03UiA.cs).
                r"LOOKLAB_K2_FINDER_UI_PASS ctrlk=1 form=1 prereq=1 unified=1 presses=[1-9]\d"),
     # F2, F27 and F32: tooltips; F13, F15 and F22: the docks and the views' feet; the History dock. Every side panel was opened and has words to look at.
-    "k2-numbers": (r"LOOKLAB_K2_TIPS_PASS", r"LOOKLAB_K2_DOCKS_PASS", r"LOOKLAB_K2_HISTORY_PASS", r"LOOKLAB_K2_FRAME_PASS", r"LOOKLAB_K2_WORDS_PASS panels=([1-9]\d*)/\1 texts=[1-9]\d* caps=[1-9]\d{2}"),
+    # The keys of the opened orbit's list, a typed name and what floats over the rail (app/Live/K2SmallUi.cs).
+    "k2-numbers": (r"LOOKLAB_K2_SMALL_PASS", r"LOOKLAB_K2_TIPS_PASS", r"LOOKLAB_K2_DOCKS_PASS", r"LOOKLAB_K2_HISTORY_PASS", r"LOOKLAB_K2_FRAME_PASS", r"LOOKLAB_K2_WORDS_PASS panels=([1-9]\d*)/\1 texts=[1-9]\d* caps=[1-9]\d{2}"),
 }
 # A track that is not called must fail the count; a host that lets hover select a History entry must fail the
 # outline's check. Without the keeper of the numbers the frame shows parts of them. A name without its room is cut.
