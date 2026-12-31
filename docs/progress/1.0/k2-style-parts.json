@@ -1,0 +1,2550 @@
+{
+ "format": "magic600-style-parts",
+ "version": 1,
+ "about": [
+  "The parts of the window, what draws each today, and what each is in the six styles. The companion of k2-style-format.md; checked by tools/design/check_style_parts.py.",
+  "kind: part = an id of K0; wanted = an id that K0 is asked to add; element = a detail or a shared control that a part asks for by its dotted id; layer, icon, scene = not in a seat.",
+  "drawn_by: [branch:]file:line symbol, read at the commit under read_at; U, M, S, D are the folders under roots. today: how it is drawn now.",
+  "least and wants: width and height in pixels at text size 1 and compact density. Worked out from today's tokens and the drawings, not measured in the window.",
+  "styles: one line from the drawing of each style; 'to be designed' where no drawing shows the part, and kin then names the drawn part whose form it follows. Graphite bold: waits for the drawing."
+ ],
+ "read_at": {"b": "e68c01f1cd46f8184a9842e391bfe95ed0aabc0b", "frame": "db1cecf4bb964d8073a427f3bc258dbd724cfa7e", "solve": "c12d0c759e89e9fdbb65791f7c4f1e40d9b1dfbc"},
+ "branches": {"b": "claude/k2-b", "frame": "claude/k2-b-frame", "solve": "claude/k2-b-solve"},
+ "roots": {"U": "tools/looklab/app/Chrome/Ui", "M": "tools/looklab/app/Chrome/Model", "S": "renderer/shell/project", "D": "tools/looklab/data/design"},
+ "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "waiting", "wrong", "locked", "busy"],
+ "text_roles": {"title": "ui.title", "heading": "ui.heading", "label": "ui.small", "value": "ui.body", "number": "ui.body, digits of one width", "hint": "ui.micro", "body": "content.body", "code": "code"},
+ "forms": {
+  "nine": "a nine-slice picture baked for a size",
+  "vector": "outline and lines computed for a size",
+  "code": "drawn by the part itself with the style's inks",
+  "layer": "a full-window layer",
+  "core": "the renderer core draws the inside"
+ },
+ "seats_k0": ["views", "third", "corner", "over", "under", "aside", "lookup", "page", "band", "keys"],
+ "seats_wanted": ["hand", "bar", "tools"],
+ "styles": [
+  {"id": "graphite", "family": "graphite", "name": "Graphite", "drawing": "graphite-1", "arrangement": "drawn", "light": "upper left", "in_hand": "the colour of the thing in hand"},
+  {"id": "graphite-expanded", "family": "graphite", "name": "Graphite, expanded", "drawing": "gz1", "arrangement": "drawn, final", "light": "from the ring", "in_hand": "vermilion"},
+  {"id": "graphite-bold", "family": "graphite", "name": "Graphite, bold", "drawing": "gz3", "arrangement": "waits for the drawing", "light": "upper left, cold", "in_hand": "amber"},
+  {"id": "paper", "family": "paper", "name": "Paper", "drawing": "paper-1", "arrangement": "drawn", "light": "upper left", "in_hand": "the colour of the thing in hand"},
+  {"id": "paper-expanded", "family": "paper", "name": "Paper, expanded", "drawing": "pz1", "arrangement": "drawn; geometry and materials are being made more exact", "light": "upper left", "in_hand": "vermilion"},
+  {"id": "paper-bold", "family": "paper", "name": "Paper, bold", "drawing": "pz2", "arrangement": "drawn; geometry and materials are being made more exact", "light": "upper left", "in_hand": "orange"}
+ ],
+ "parts": [
+  {"id": "window", "name": "The ground of the window, below all parts",
+   "kind": "layer", "seat": null, "today": "own drawing", "shown": "always", "count": "1", "lane": "L1", "kin": null,
+   "drawn_by": ["U/ChromeFrame.cs:1835 GroundMask", "U/ChromeTheme.cs:71 \"FrameGround\""],
+   "states": ["rest"], "text": [], "forms": ["layer"],
+   "least": null, "wants": null, "points": [], "moves": ["room.change"],
+   "styles": {
+   "graphite": "A brushed grey chassis; milled plates are let into it with seams between them, and the views lie in dark wells",
+   "graphite-expanded": "Black-green ground; 35 currents, one for each orbit, run round every mount into the ring at the right",
+   "graphite-bold": "waits for the drawing; kept materials: white ceramic, graphite and steel edges under one cold light",
+   "paper": "A board of warm card on which cut sheets lie; one light from the upper left",
+   "paper-expanded": "A brushed aluminium deck; one tape runs from the reel at the left past every part and home along the bottom",
+   "paper-bold": "A bright landscape out of focus; before it thick plates of green glass stand on one tray of shallow water"}},
+  {"id": "window.over", "name": "The layer above all parts, which takes no press",
+   "kind": "layer", "seat": null, "today": "nothing yet", "shown": "always", "count": "1", "lane": "L4", "kin": "window",
+   "drawn_by": [],
+   "states": ["rest"], "text": [], "forms": ["layer"],
+   "least": null, "wants": null, "points": [], "moves": [],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "A thin line from the piece in Local to its hit in the ring; the wave of a commit in every line",
+   "graphite-bold": "waits for the drawing",
+   "paper": "to be designed",
+   "paper-expanded": "The tape in the air before the two views; the light that runs once over every edge at the press",
+   "paper-bold": "Falling water between two steps, and one light that goes over all frames after a commit"}},
+  {"id": "window.mark", "name": "The sign on the edge of each view: preview, practice copy, record, Jumble",
+   "kind": "element", "seat": null, "today": "theme", "shown": "often", "count": "0 to 2", "lane": "L1", "kin": "window",
+   "drawn_by": ["M/SessionCells.cs:145 PracticeMark", "S/D02/ShellSession.cs:11 ShellSession"],
+   "states": ["rest", "waiting"], "text": ["label"], "forms": ["nine"],
+   "least": null, "wants": null, "points": [], "moves": [],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "window.seam", "name": "The seam between two parts, which can be dragged",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "always", "count": "2 to 5", "lane": "L1", "kin": null,
+   "drawn_by": ["U/DockGrip.cs:9 DockGrip", "U/GripMarks.cs:7 GripMarks"],
+   "states": ["rest", "hover", "pressed", "focus", "disabled"], "text": [], "forms": ["vector"],
+   "least": [6, 40], "wants": [6, 200], "points": [], "moves": ["control.press"],
+   "styles": {
+   "graphite": "A seam between two plates",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "The gap between two sheets",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "window.drawer", "name": "A side panel that lies closed at the edge and slides in",
+   "kind": "element", "seat": null, "today": "theme", "shown": "often", "count": "0 to 2", "lane": "L1", "kin": "el.mount",
+   "drawn_by": ["U/ChromeFrame.cs:1464 SideRail", "U/ChromeFrame.cs:1486 SideDock"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "busy"], "text": ["label"], "forms": ["nine"],
+   "least": [28, 60], "wants": [240, 400], "points": ["handle"], "moves": ["panel.open", "panel.close"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "window.layout", "name": "Marks that show where a dragged part will land and what moved",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "for a moment", "count": "1", "lane": "L1", "kin": "el.mount",
+   "drawn_by": ["U/PaneDrag.cs:19 PaneDragLayer", "U/LayoutChangeMarks.cs:11 LayoutChangeLayer"],
+   "states": ["rest", "chosen", "wrong"], "text": ["label"], "forms": ["code"],
+   "least": null, "wants": null, "points": [], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.mount", "name": "The body that a part sits in: ground, edge, title line",
+   "kind": "element", "seat": null, "today": "theme", "shown": "always", "count": "4 to 10", "lane": "L1", "kin": null,
+   "drawn_by": ["U/ChromeFrame.cs:1424 PanelBody", "U/ChromeTheme.cs:66 \"DockLeft\"", "U/Gallery.cs:10 ChromeBody"],
+   "states": ["rest", "hover", "focus", "waiting", "wrong", "busy"], "text": ["title"], "forms": ["nine", "vector"],
+   "least": [120, 60], "wants": [240, 300], "points": ["in", "out", "title"], "moves": ["mount.open", "panel.open", "panel.close", "light.pass", "part.grow"],
+   "styles": {
+   "graphite": "A milled plate with bevelled edges and letters cut into it; it leans to one hue for each part; what is read lies in a black well",
+   "graphite-expanded": "No plate: a dark lip, a quiet edge and a bright edge that is drawn along when the part opens; the currents flow round it",
+   "graphite-bold": "waits for the drawing; kept: ceramic body, steel edge, engraved title",
+   "paper": "A cut sheet with fibre and tooth, a soft shadow, solid cut lines, dashed folds; the title is a slanted paper label",
+   "paper-expanded": "A window milled into the deck; its title strip runs from black into metal through an ordered pattern of dots",
+   "paper-bold": "Dark line, white line, green core of the glass, fine line; it opens by a line that runs round it both ways"}},
+  {"id": "window.ring", "name": "The ring round the part that is in hand, or that waits, or that failed",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "often", "count": "1", "lane": "L1", "kin": null,
+   "drawn_by": ["frame:U/FrameParts.cs:165 PaneRing", "U/PanelStateBox.cs:137 PanelRing", "U/PanelStateBox.cs:108 StaleStripes"],
+   "states": ["rest", "focus", "waiting", "wrong", "busy"], "text": ["label"], "forms": ["vector", "code"],
+   "least": null, "wants": null, "points": [], "moves": ["marker.pending"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "The row of hits under the hand becomes a dashed line round the thing that has the focus",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "A line that runs round the window at work",
+   "paper-bold": "A dark outline round the thing that has the focus"}},
+  {"id": "bar", "name": "The top bar",
+   "kind": "wanted", "seat": null, "today": "theme", "shown": "always", "count": "1", "lane": "L1", "kin": null,
+   "drawn_by": ["U/ChromeFrame.cs:1298 TopBar", "U/ChromeTheme.cs:66 \"BarTop\""],
+   "states": ["rest"], "text": [], "forms": ["nine", "vector"],
+   "least": [560, 26], "wants": [1200, 44], "points": [], "moves": ["room.change"],
+   "styles": {
+   "graphite": "A milled plate with a round badge for the solve and a switch for day and night",
+   "graphite-expanded": "One long mount with a quiet edge; the first currents pass above it",
+   "graphite-bold": "waits for the drawing",
+   "paper": "The upper edge of the board, with trapezoid tabs and paper keys",
+   "paper-expanded": "A black strip above the deck with white printed letters",
+   "paper-bold": "Dark blue letters on clear glass; no plate of its own"}},
+  {"id": "bar.rooms", "name": "The keys of the four rooms",
+   "kind": "element", "seat": null, "today": "theme", "shown": "always", "count": "4", "lane": "L1", "kin": null,
+   "drawn_by": ["U/ChromeFrame.cs:1298 TopBar", "U/ChromeTheme.cs:118 \"TabButton\""],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled"], "text": ["label"], "forms": ["nine", "vector"],
+   "least": [200, 22], "wants": [270, 34], "points": ["room.0..3"], "moves": ["room.change", "control.press"],
+   "styles": {
+   "graphite": "Bevelled tabs in a well; the chosen one stands out and its lamp burns",
+   "graphite-expanded": "Plain words; the chosen one has a full line under it, under the hand a row of hits",
+   "graphite-bold": "waits for the drawing",
+   "paper": "Index tabs cut as trapezoids; the chosen one joins the sheet and has a wash line",
+   "paper-expanded": "Engraved words; the chosen one is a white key that is down",
+   "paper-bold": "The chosen tab grows out of the pane that holds the two views"}},
+  {"id": "bar.solve", "name": "Name of the solve, list of solves, save state",
+   "kind": "element", "seat": null, "today": "theme", "shown": "always", "count": "1", "lane": "L1", "kin": "el.button",
+   "drawn_by": ["U/SessionCells.cs:85 SessionCell", "U/SolveListPanel.cs:9 SolveListPanel"],
+   "states": ["rest", "hover", "pressed", "focus", "waiting", "wrong", "busy"], "text": ["label", "value"], "forms": ["nine"],
+   "least": [90, 22], "wants": [180, 34], "points": [], "moves": ["control.press"],
+   "styles": {
+   "graphite": "A round badge and the name cut into the plate",
+   "graphite-expanded": "The name in quiet letters at the left end",
+   "graphite-bold": "waits for the drawing",
+   "paper": "The name on a paper slip",
+   "paper-expanded": "The name engraved in the black strip",
+   "paper-bold": "The name in dark blue letters"}},
+  {"id": "bar.finder", "name": "The field that opens the finder",
+   "kind": "element", "seat": null, "today": "theme", "shown": "always", "count": "1", "lane": "L1", "kin": "el.field",
+   "drawn_by": ["U/CommandPalette.cs:135 CommandPalette"],
+   "states": ["rest", "hover", "pressed", "focus"], "text": ["hint"], "forms": ["nine"],
+   "least": [28, 22], "wants": [200, 36], "points": [], "moves": ["control.press", "dock.open"],
+   "styles": {
+   "graphite": "A well with a bevelled key Ctrl K at its end",
+   "graphite-expanded": "A line with an open end; the key's name at the right",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A paper slip with a cut corner",
+   "paper-expanded": "A cream well with the key's name in a small frame",
+   "paper-bold": "A flat dish of glass"}},
+  {"id": "bar.clock", "name": "The time of the solve",
+   "kind": "element", "seat": null, "today": "theme", "shown": "always", "count": "1", "lane": "L1", "kin": null,
+   "drawn_by": ["U/SessionCells.cs:18 TimerCell"],
+   "states": ["rest", "hover", "pressed", "focus", "waiting"], "text": ["number"], "forms": ["nine", "code"],
+   "least": [64, 22], "wants": [100, 34], "points": [], "moves": ["control.press"],
+   "styles": {
+   "graphite": "Digits in a black well",
+   "graphite-expanded": "Plain digits in the bar",
+   "graphite-bold": "waits for the drawing",
+   "paper": "Printed digits on the board",
+   "paper-expanded": "Six counter wheels; the last one rolls",
+   "paper-bold": "Plain digits on the glass"}},
+  {"id": "bar.changes", "name": "The number of own changes to the window, and the way to them",
+   "kind": "element", "seat": null, "today": "theme", "shown": "sometimes", "count": "1", "lane": "L1", "kin": "el.button",
+   "drawn_by": ["U/OwnChangesSheet.cs:12 OwnChangesSheet", "U/ChromeFrame.cs:354 BarTools"],
+   "states": ["rest", "hover", "pressed", "focus"], "text": ["number"], "forms": ["nine"],
+   "least": [28, 22], "wants": [40, 34], "points": [], "moves": ["control.press"],
+   "styles": {
+   "graphite": "A small key with the number",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "A small paper key with the number",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "tools", "name": "The row or column of the eleven tools",
+   "kind": "wanted", "seat": null, "today": "theme", "shown": "always", "count": "1", "lane": "L3", "kin": null,
+   "drawn_by": ["U/ChromeFrame.cs:354 BarTools", "S/ShellChrome.cs:26 ShellChrome"],
+   "states": ["rest"], "text": [], "forms": ["nine", "vector"],
+   "least": [30, 180], "wants": [40, 546], "points": ["tool.0..10"], "moves": [],
+   "styles": {
+   "graphite": "A column of bevelled keys at the right edge, each with a coloured ground under its sign",
+   "graphite-expanded": "Fine-line signs in a row in the top bar",
+   "graphite-bold": "waits for the drawing",
+   "paper": "Side tabs at the right edge that stick out when they are on",
+   "paper-expanded": "Eleven plates of 88 by 31 let into the deck, and a counter of the turns in the last place",
+   "paper-bold": "Eleven signs of white and green line that stand along the glass tray at the foot"}},
+  {"id": "tools.key", "name": "One tool",
+   "kind": "element", "seat": null, "today": "theme", "shown": "always", "count": "11", "lane": "L3", "kin": null,
+   "drawn_by": ["U/ChromeTheme.cs:118 \"ToolButton\"", "U/ChromeFrame.cs:58 Tool"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "busy"], "text": ["label"], "forms": ["nine", "vector"],
+   "least": [28, 28], "wants": [88, 48], "points": [], "moves": ["control.press", "control.hover"],
+   "styles": {
+   "graphite": "A raised key; pressed it sinks, on it stays down and its lamp burns",
+   "graphite-expanded": "A sign with one point: hollow at rest, full when on, with a line under it",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A tab that comes out by its own width when it is on",
+   "paper-expanded": "A plate that is down when its part is open",
+   "paper-bold": "A green glow on the tray under a sign that is on; pressed the water comes in"}},
+  {"id": "band", "name": "The one line for special states: practice, looking back, a running task, a refusal to save",
+   "kind": "wanted", "seat": "band", "today": "theme", "shown": "seldom", "count": "0 to 1", "lane": "L1", "kin": "el.notice",
+   "drawn_by": ["frame:U/FrameParts.cs:16 BandName", "U/ChromeFrame.cs:892 TaskLine"],
+   "states": ["rest", "hover", "focus", "waiting", "wrong", "busy"], "text": ["label", "body"], "forms": ["nine"],
+   "least": [400, 20], "wants": [1200, 24], "points": [], "moves": ["panel.open", "panel.close"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "keys", "name": "The last line: which key does what in the part in hand",
+   "kind": "wanted", "seat": "keys", "today": "theme", "shown": "always", "count": "1", "lane": "L1", "kin": "bar",
+   "drawn_by": ["frame:U/FrameParts.cs:185 KeyRowBar", "U/ChromeTheme.cs:66 \"BarBottom\""],
+   "states": ["rest"], "text": ["hint"], "forms": ["nine"],
+   "least": [400, 20], "wants": [1200, 24], "points": [], "moves": [],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "keys.key", "name": "A key's name",
+   "kind": "element", "seat": null, "today": "theme", "shown": "always", "count": "6 to 14", "lane": "L1", "kin": null,
+   "drawn_by": ["U/ChromeFrame.cs:75 KeyCap"],
+   "states": ["rest", "pressed", "disabled"], "text": ["label"], "forms": ["nine"],
+   "least": [14, 14], "wants": [40, 18], "points": [], "moves": ["control.press"],
+   "styles": {
+   "graphite": "A small raised key with a bevel",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "A small paper key",
+   "paper-expanded": "A thin engraved frame",
+   "paper-bold": "to be designed"}},
+  {"id": "global", "name": "The whole puzzle",
+   "kind": "part", "seat": "views", "today": "core", "shown": "always", "count": "1", "lane": "L4", "kin": null,
+   "drawn_by": ["U/ChromeFrame.cs:89 ViewFrame", "S/CoreSurface.cs:19 CoreSurface"],
+   "states": ["rest", "hover", "focus", "waiting", "wrong", "busy"], "text": ["label"], "forms": ["vector", "core"],
+   "least": [200, 128], "wants": [334, 354], "points": ["centre", "edge.top", "edge.right", "piece"], "moves": ["view.transition", "light.pass", "twist.committed", "twist.queued", "slice.turn"],
+   "styles": {
+   "graphite": "A rounded well with an inner shadow; a thin ring with 72 ticks and three knobs",
+   "graphite-expanded": "A round opening of 152 units; a mount all round it that is open at the foot for the name",
+   "graphite-bold": "waits for the drawing; kept: a neutral collar round the puzzle",
+   "paper": "A passe-partout with cut corners and mitres; a printed ring with diamonds",
+   "paper-expanded": "A grey bevelled window with a dithered title strip and two faders below",
+   "paper-bold": "The left half of one pane of green glass that holds both views"}},
+  {"id": "local", "name": "The neighbourhood of the chosen cell",
+   "kind": "part", "seat": "views", "today": "core", "shown": "always", "count": "1", "lane": "L4", "kin": null,
+   "drawn_by": ["U/ChromeFrame.cs:89 ViewFrame", "S/D02/ShellLocal.cs:14 ShellLocal"],
+   "states": ["rest", "hover", "focus", "waiting", "wrong", "busy"], "text": ["label"], "forms": ["vector", "core"],
+   "least": [200, 128], "wants": [334, 354], "points": ["centre", "edge.left", "edge.bottom", "piece"], "moves": ["view.transition", "light.pass", "twist.committed", "twist.queued", "slice.turn", "jumble.half_turn"],
+   "styles": {
+   "graphite": "As Global, with four knobs on the ring",
+   "graphite-expanded": "As Global; the line to the hit starts here",
+   "graphite-bold": "waits for the drawing",
+   "paper": "As Global",
+   "paper-expanded": "As Global, with faders for the cell and the turn",
+   "paper-bold": "The right half of the pane; its right edge is slanted and follows the great disc"}},
+  {"id": "further", "name": "One more view: a past step, an own view, one orbit alone",
+   "kind": "part", "seat": "third", "today": "core", "shown": "sometimes", "count": "0 to 1", "lane": "L4", "kin": "local",
+   "drawn_by": ["U/HistoryViewPanel.cs:12 HistoryViewPanel", "S/D02/ShellOwnView.cs:15 ShellOwnView"],
+   "states": ["rest", "hover", "focus", "waiting", "wrong", "busy"], "text": ["label"], "forms": ["vector", "core"],
+   "least": [200, 128], "wants": [334, 260], "points": ["centre", "edge.left"], "moves": ["panel.open", "panel.close", "view.transition"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "Its nearest drawing is the scope: a window with the wire of the 600-cell and six knurled wheels",
+   "paper-bold": "to be designed"}},
+  {"id": "view.corner", "name": "The pair as a small live picture in the other rooms",
+   "kind": "element", "seat": "corner", "today": "nothing yet", "shown": "in Write, Research, Review", "count": "1", "lane": "L4", "kin": "global",
+   "drawn_by": [],
+   "states": ["rest", "hover", "pressed", "focus", "waiting"], "text": [], "forms": ["vector", "core"],
+   "least": [200, 100], "wants": [320, 180], "points": ["centre"], "moves": ["room.change"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "view.head", "name": "The title line of a view: name, chosen cell, keys",
+   "kind": "element", "seat": null, "today": "theme", "shown": "always", "count": "2", "lane": "L4", "kin": null,
+   "drawn_by": ["U/ChromeFrame.cs:89 ViewFrame", "U/ViewLinkMarks.cs:8 ViewLink", "U/PresetSwitcher.cs:10 PresetSwitcher"],
+   "states": ["rest", "hover", "focus"], "text": ["title", "value"], "forms": ["nine"],
+   "least": [180, 18], "wants": [334, 24], "points": [], "moves": [],
+   "styles": {
+   "graphite": "Name at the left, C22 / 600 at the right, cut into the frame",
+   "graphite-expanded": "No head: the name stands in the gap at the foot of the circle",
+   "graphite-bold": "waits for the drawing",
+   "paper": "Printed on the passe-partout",
+   "paper-expanded": "A dithered strip with the name in white",
+   "paper-bold": "Dark blue letters on the sky"}},
+  {"id": "view.foot", "name": "The line under a view: what is shown and which scale",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "always", "count": "2", "lane": "L4", "kin": null,
+   "drawn_by": ["U/ViewLine.cs:26 ViewLine", "U/Gallery.cs:34 Readout"],
+   "states": ["rest", "hover", "pressed", "focus"], "text": ["value", "hint"], "forms": ["nine", "code"],
+   "least": [180, 18], "wants": [334, 40], "points": [], "moves": ["control.press"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "Two faders with groove, scale and thumb: eye and cell, twist and cell",
+   "paper-bold": "to be designed"}},
+  {"id": "view.marks", "name": "Marks over the puzzle: target, buffers, wanted pieces, the way of a piece",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Solve, always", "count": "1 to 40", "lane": "L4", "kin": null,
+   "drawn_by": ["U/ArrowLayer.cs:11 ArrowLayer", "U/BlockLayer.cs:14 BlockLayer", "U/SolvingSurface.cs:355 AnchorLayer", "S/ShellAdapters.Marks.cs:94 PuzzleMarksLayer"],
+   "states": ["rest", "hover", "chosen", "waiting", "wrong", "locked"], "text": ["label"], "forms": ["vector", "code"],
+   "least": null, "wants": null, "points": ["piece"], "moves": ["marker.pending", "next.activate", "twist.preview", "shadow.drop", "jumble.enter", "jumble.leave"],
+   "styles": {
+   "graphite": "Thin ring and thread in the colour of the thing in hand",
+   "graphite-expanded": "A thin white ring round the piece and its way as one thin vermilion thread",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A brush ring and a dashed thread",
+   "paper-expanded": "A ring and a thread in vermilion with a white edge",
+   "paper-bold": "An orange piece in a ring with a white edge; its way as an orange thread, its goal a dashed ring"}},
+  {"id": "view.rings", "name": "Rings round a view that turn it, zoom it or pick a cell",
+   "kind": "element", "seat": null, "today": "nothing yet", "shown": "often", "count": "1 to 3 in each view", "lane": "L4", "kin": null,
+   "drawn_by": [],
+   "states": ["rest", "hover", "pressed", "focus", "disabled"], "text": ["number"], "forms": ["vector"],
+   "least": [200, 128], "wants": [334, 334], "points": ["grip"], "moves": ["view.transition", "control.press"],
+   "styles": {
+   "graphite": "A turned ring with ticks and small knobs",
+   "graphite-expanded": "The mount itself is the ring",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A printed ring with diamonds that move along it",
+   "paper-expanded": "Six knurled wheels beside the scope, faders under the views",
+   "paper-bold": "The curved edge of the great disc is the nearest thing; the ring itself is still to be drawn"}},
+  {"id": "view.grips", "name": "Handles on the twelve faces of the chosen cell",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Solve, often", "count": "12", "lane": "L4", "kin": "view.rings",
+   "drawn_by": ["S/D02/ShellGrip.cs:328 GripLayer", "U/InstrumentGlyphs.cs:9 InstrumentGlyphs"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "locked"], "text": ["label"], "forms": ["vector"],
+   "least": [22, 22], "wants": [28, 28], "points": ["grip.0..11"], "moves": ["control.hover", "control.press", "shadow.show"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "view.reset", "name": "The key that sets a view back",
+   "kind": "element", "seat": null, "today": "theme", "shown": "sometimes", "count": "2", "lane": "L4", "kin": "el.button",
+   "drawn_by": ["solve:U/ViewReset.cs:8 ViewReset"],
+   "states": ["rest", "hover", "pressed", "focus", "disabled"], "text": [], "forms": ["nine"],
+   "least": [22, 22], "wants": [28, 28], "points": [], "moves": ["control.press", "view.transition"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "view.legend", "name": "The legend of a tint or of the marks in a view",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "sometimes", "count": "0 to 2", "lane": "L4", "kin": "steps.facts",
+   "drawn_by": ["U/JumbleLegend.cs:187 TintLegendRow", "U/JumbleLegend.cs:290 TintSwatch"],
+   "states": ["rest", "hover", "focus"], "text": ["label"], "forms": ["code"],
+   "least": [120, 18], "wants": [260, 40], "points": [], "moves": [],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "view.filter", "name": "The filter of a view: one sentence, and its editor",
+   "kind": "element", "seat": null, "today": "theme", "shown": "on call", "count": "0 to 1", "lane": "L4", "kin": "el.form",
+   "drawn_by": ["U/FilterSentenceView.cs:12 FilterSentenceView", "U/PieceFilterUi.cs:43 FocusLayerEditor", "U/PieceFilterUi.cs:28 FocusLayerEntry"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "waiting", "wrong"], "text": ["body", "label", "number"], "forms": ["nine"],
+   "least": [240, 60], "wants": [420, 300], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "view.depth", "name": "The slider of the picture of the fourth direction",
+   "kind": "element", "seat": null, "today": "nothing yet", "shown": "on call", "count": "0 to 1", "lane": "L4", "kin": "el.slider",
+   "drawn_by": [],
+   "states": ["rest", "hover", "pressed", "focus", "disabled"], "text": ["number"], "forms": ["nine"],
+   "least": [120, 20], "wants": [260, 28], "points": [], "moves": ["control.press"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "window.second", "name": "The second window, which holds one part at a time",
+   "kind": "element", "seat": null, "today": "theme", "shown": "on call", "count": "0 to 1", "lane": "L1", "kin": "window",
+   "drawn_by": ["M/Surfaces.cs:42 Surfaces"],
+   "states": ["rest", "focus"], "text": ["title"], "forms": ["layer"],
+   "least": [480, 360], "wants": [900, 700], "points": [], "moves": [],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "steps", "name": "The five steps of one placement in their order",
+   "kind": "part", "seat": "aside", "today": "theme", "shown": "in Solve, always", "count": "1", "lane": "L2", "kin": null,
+   "drawn_by": ["U/DraftLine.cs:12 DraftLine", "S/SolvingSteps.cs:10 SolvingSteps"],
+   "states": ["rest", "hover", "focus", "waiting", "wrong", "locked", "busy"], "text": ["label", "value", "hint"], "forms": ["vector"],
+   "least": [200, 122], "wants": [260, 316], "points": ["step.0..4", "out"], "moves": ["strip.change", "task.done", "slot.fill"],
+   "styles": {
+   "graphite": "One plate with five rows; a round socket in each sits on one cable that fills with the colour of the hand",
+   "graphite-expanded": "Five levels in one mount; a tube with flowing marks runs down through them to Commit",
+   "graphite-bold": "waits for the drawing; direction: a value goes down through the layers by vias",
+   "paper": "One sheet folded five times; a thread runs through a wash dot in each fold",
+   "paper-expanded": "Five long white keys in one black bed with their fingers on the tape; a key that is done stays down",
+   "paper-bold": "Five links of one ring round the disc, each a basin; water falls from one to the next"}},
+  {"id": "steps.target", "name": "Step 1: the piece that is wanted",
+   "kind": "element", "seat": null, "today": "theme", "shown": "in Solve, always", "count": "1", "lane": "L2", "kin": "steps",
+   "drawn_by": ["U/DraftLine.cs:95 PhaseBox", "solve:U/RoleEntry.cs:8 RoleEntry"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "waiting", "wrong", "locked"], "text": ["label", "value"], "forms": ["vector"],
+   "least": [200, 20], "wants": [240, 50], "points": ["socket"], "moves": ["next.activate", "slot.fill"],
+   "styles": {
+   "graphite": "A row with a value well that fills when the piece is named",
+   "graphite-expanded": "The first level: name, large value, note at the right",
+   "graphite-bold": "waits for the drawing",
+   "paper": "The first fold",
+   "paper-expanded": "The first key, without a window",
+   "paper-bold": "The first link; its basin holds a little water once it is named"}},
+  {"id": "steps.buffer", "name": "Step 2: the place where the piece waits",
+   "kind": "element", "seat": null, "today": "theme", "shown": "in Solve, always", "count": "1 to 2", "lane": "L2", "kin": "steps.target",
+   "drawn_by": ["U/DraftLine.cs:95 PhaseBox", "solve:U/RoleEntry.cs:8 RoleEntry"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "waiting", "wrong", "locked"], "text": ["label", "value"], "forms": ["vector"],
+   "least": [200, 20], "wants": [240, 50], "points": ["socket"], "moves": ["slot.fill"],
+   "styles": {
+   "graphite": "As Target",
+   "graphite-expanded": "The second level",
+   "graphite-bold": "waits for the drawing",
+   "paper": "The second fold",
+   "paper-expanded": "The second key, without a window",
+   "paper-bold": "The second link"}},
+  {"id": "steps.setup", "name": "Step 3: the turns that bring the piece into the macro's reach",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Solve, always", "count": "1", "lane": "L2", "kin": "steps.target",
+   "drawn_by": ["U/SetupSlotView.cs:13 SetupSlotView", "U/SetupSlotView.cs:139 SetupWaysView"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "waiting", "wrong", "busy"], "text": ["label", "value", "number"], "forms": ["vector"],
+   "least": [200, 20], "wants": [240, 50], "points": ["socket"], "moves": ["slot.fill"],
+   "styles": {
+   "graphite": "A value well with a progress line",
+   "graphite-expanded": "The third level; marks begin to run in the tube",
+   "graphite-bold": "waits for the drawing",
+   "paper": "The third fold; the wash fills it",
+   "paper-expanded": "The third key; its window fills block by block and turns brown when the act is kept",
+   "paper-bold": "The third link; its water comes from the second"}},
+  {"id": "steps.preview", "name": "Step 4: what the turns will do",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Solve, always", "count": "1", "lane": "L2", "kin": "steps.target",
+   "drawn_by": ["U/SessionPanels.cs:411 PreviewPanel", "U/PreviewCompare.cs:11 PreviewCompare"],
+   "states": ["rest", "hover", "pressed", "focus", "waiting", "wrong", "busy"], "text": ["label", "value", "number"], "forms": ["vector"],
+   "least": [200, 20], "wants": [240, 50], "points": ["socket"], "moves": ["twist.preview", "slot.fill"],
+   "styles": {
+   "graphite": "A value well that counts 3 / 5",
+   "graphite-expanded": "The fourth level; from it the three tracks run into the ring",
+   "graphite-bold": "waits for the drawing",
+   "paper": "The fourth fold",
+   "paper-expanded": "The fourth key with its window",
+   "paper-bold": "The fourth link"}},
+  {"id": "steps.check", "name": "Step 5: what the check says before the commit",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Solve, always", "count": "1", "lane": "L2", "kin": "steps.target",
+   "drawn_by": ["U/SessionPanels.cs:122 CommitBar", "solve:U/CheckListUi.cs:8 CheckListUi"],
+   "states": ["rest", "hover", "pressed", "focus", "waiting", "wrong", "busy"], "text": ["label", "value", "body"], "forms": ["vector"],
+   "least": [200, 20], "wants": [240, 50], "points": ["socket"], "moves": ["slot.fill", "task.done"],
+   "styles": {
+   "graphite": "A value well with the word of the check",
+   "graphite-expanded": "The fifth level, just above the gate",
+   "graphite-bold": "waits for the drawing",
+   "paper": "The fifth fold",
+   "paper-expanded": "The fifth key with its window",
+   "paper-bold": "The last basin; it runs over into the pool behind the gate"}},
+  {"id": "steps.bracket", "name": "The bracket round setup, macro and the way back",
+   "kind": "element", "seat": null, "today": "theme", "shown": "in Solve, often", "count": "0 to 1", "lane": "L2", "kin": "steps",
+   "drawn_by": ["U/DraftLine.cs:12 DraftLine"],
+   "states": ["rest", "hover", "chosen", "focus", "waiting"], "text": ["label", "number"], "forms": ["vector"],
+   "least": [12, 60], "wants": [24, 120], "points": ["start", "end", "loose"], "moves": ["shadow.keep"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "steps.facts", "name": "The short line of facts: cell, orbit, stop, caps, pieces left",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Solve, always", "count": "1", "lane": "L2", "kin": null,
+   "drawn_by": ["U/SolvingSurface.cs:159 RelationStrip", "U/SolvingSurface.cs:62 StripCellView", "S/ShellAdapters.Strip.cs:216 StripMarks"],
+   "states": ["rest", "hover", "pressed", "focus", "waiting"], "text": ["value", "number", "hint"], "forms": ["nine", "code"],
+   "least": [180, 20], "wants": [668, 36], "points": [], "moves": ["strip.change", "route.switch"],
+   "styles": {
+   "graphite": "A row of wells: C22, O33, five lamps, 19 strokes of a count, pieces left",
+   "graphite-expanded": "Plain letters under the views: C22, O33 in vermilion, 3 / 5; 19 caps and 803 left below",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A strip folded into cells",
+   "paper-expanded": "Three white words engraved in the deck between the views",
+   "paper-bold": "Three large words at the right end of the pane"}},
+  {"id": "steps.compare", "name": "Before and after, side by side",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "sometimes", "count": "0 to 1", "lane": "L2", "kin": "steps.preview",
+   "drawn_by": ["U/PreviewCompare.cs:11 PreviewCompare", "U/WordPanel.cs:13 WordPanel"],
+   "states": ["rest", "hover", "chosen", "focus", "waiting"], "text": ["label", "number"], "forms": ["code"],
+   "least": [180, 44], "wants": [260, 90], "points": [], "moves": ["shadow.show"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "commit", "name": "The key that makes the prepared turns real",
+   "kind": "part", "seat": "aside", "today": "theme", "shown": "in Solve, always", "count": "1", "lane": "L2", "kin": null,
+   "drawn_by": ["U/SessionPanels.cs:122 CommitBar", "U/DraftLine.cs:215 CommitLine"],
+   "states": ["rest", "hover", "pressed", "focus", "disabled", "waiting", "wrong", "locked", "busy"], "text": ["label", "number"], "forms": ["vector"],
+   "least": [112, 26], "wants": [236, 40], "points": ["in", "out"], "moves": ["control.press", "control.refuse"],
+   "styles": {
+   "graphite": "A wide bevelled key; it fills with the colour of the hand up to 3 / 5 and turns green when done",
+   "graphite-expanded": "The last gate with two leaves: vermilion when ready, they swing open at the press, a light outline when done",
+   "graphite-bold": "waits for the drawing; direction: align, expose, etch, done in under 0.7 s",
+   "paper": "A cut paper key; its wash runs in from the left, then turns green",
+   "paper-expanded": "A red bar beside the tape head; when it goes down the head goes down on the tape, and behind it the tape is brown",
+   "paper-bold": "A green see-saw pad, the lever of the last gate; pressed it lifts the gate and the water runs out"}},
+  {"id": "stops", "name": "The slider of the preview from before to after, drawn as the large dial of Solve",
+   "kind": "wanted", "seat": "hand", "today": "theme", "shown": "in Solve, always", "count": "1", "lane": "L2", "kin": null,
+   "drawn_by": ["U/SessionPanels.cs:411 PreviewPanel"],
+   "states": ["rest", "hover", "pressed", "focus", "disabled", "waiting", "busy"], "text": ["number", "label"], "forms": ["vector"],
+   "least": [104, 104], "wants": [230, 230], "points": ["hub", "grip", "stop.0..n", "out"], "moves": ["stop.turn", "control.press"],
+   "styles": {
+   "graphite": "A knurled metal knob in a groove of 250 degrees with a glowing arc; the digit rolls in the hub",
+   "graphite-expanded": "A ring as wide as the collision with a white grip; the number stands in the middle, a rosette of hits round it",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A volvelle: a printed scale, a cut disc with a pointer tab, a wash arc",
+   "paper-expanded": "A turned aluminium wheel with a knurled black rim round which the tape runs",
+   "paper-bold": "An opal ring with an orange bead; in the middle a ball of clear glass holds water and the number"}},
+  {"id": "piece", "name": "The page of one piece: place, home, turn, each step that moved it",
+   "kind": "part", "seat": "aside", "today": "theme", "shown": "in Solve, on call", "count": "0 to 8 as tabs", "lane": "L5", "kin": "el.mount",
+   "drawn_by": ["U/PinnedCardsPanel.cs:7 PinnedCardsPanel", "S/D02/ShellCards.cs:9 ShellCards", "U/PieceButtonsUi.cs:10 PieceButtonsUi"],
+   "states": ["rest", "hover", "chosen", "focus", "waiting", "locked"], "text": ["title", "label", "value", "number"], "forms": ["nine"],
+   "least": [200, 140], "wants": [260, 316], "points": [], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "piece.role", "name": "The entry of a role beside the piece",
+   "kind": "element", "seat": null, "today": "theme", "shown": "for a moment", "count": "0 to 1", "lane": "L5", "kin": "el.field",
+   "drawn_by": ["solve:U/RoleEntry.cs:8 RoleEntry"],
+   "states": ["rest", "hover", "pressed", "focus", "wrong"], "text": ["label", "value"], "forms": ["nine"],
+   "least": [140, 22], "wants": [220, 44], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "locks", "name": "The layers that hold finished pieces",
+   "kind": "part", "seat": "aside", "today": "theme", "shown": "in Solve, on call", "count": "1", "lane": "L5", "kin": "el.list",
+   "drawn_by": ["U/OrbitRail.cs:10 OrbitRail"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "locked"], "text": ["label", "number"], "forms": ["nine"],
+   "least": [200, 120], "wants": [260, 316], "points": ["layer.0..n"], "moves": ["lock.set", "lock.release", "layer.touch"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "rail", "name": "The 35 orbits as one picture",
+   "kind": "part", "seat": "over", "today": "own drawing", "shown": "in Solve, always", "count": "1", "lane": "L3", "kin": null,
+   "drawn_by": ["U/OrbitRail.cs:10 OrbitRail", "U/OrbitRail.cs:316 RailCells"],
+   "states": ["rest", "hover", "chosen", "focus", "locked"], "text": ["label", "number"], "forms": ["vector", "code"],
+   "least": [350, 30], "wants": [668, 52], "points": ["cell.0..34"], "moves": ["orbit.complete", "light.pass"],
+   "styles": {
+   "graphite": "Seven rows of five level gauges with ticks, number and mark",
+   "graphite-expanded": "35 currents: each speck is a loose piece, nearer home it is farther along; 35 towers round the ring show how much is home",
+   "graphite-bold": "waits for the drawing; direction: dense texture where work is done, polished blank where none",
+   "paper": "Seven rows of five paper cells filled by washes",
+   "paper-expanded": "35 columns in the black meter bridge, a needle meter and a counter for the orbit in hand",
+   "paper-bold": "One leaf: 35 cells along its veins fill with green, labels stand at the margin"}},
+  {"id": "rail.cell", "name": "One orbit",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "always", "count": "35", "lane": "L3", "kin": "rail",
+   "drawn_by": ["U/OrbitRail.cs:316 RailCells", "U/FilterSentenceView.cs:153 OrbitGrid"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "locked"], "text": ["label", "number"], "forms": ["vector", "code"],
+   "least": [10, 24], "wants": [30, 28], "points": ["fill"], "moves": ["orbit.complete", "lock.set", "lock.release", "control.hover"],
+   "styles": {
+   "graphite": "A gauge; a green corner when locked, a frame in the colour of the hand when chosen",
+   "graphite-expanded": "One current and one tower; locked it is one still line; under the hand it lights up alone",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A cell with a wash level; locked it has a second line inside the edge",
+   "paper-expanded": "A column as high as the root of its pieces, lit as far as they are home; without joints it is locked",
+   "paper-bold": "A cell of the leaf; a drop of dew seals it when locked, an orange outline when chosen"}},
+  {"id": "map", "name": "The orbits in the solver's own order, with what is left, note and time",
+   "kind": "part", "seat": "page", "today": "theme", "shown": "on call", "count": "1", "lane": "L3", "kin": "rail",
+   "drawn_by": ["U/OrbitMapPane.cs:9 OrbitMapPane"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "waiting", "locked"], "text": ["label", "number", "body"], "forms": ["vector", "code"],
+   "least": [240, 160], "wants": [600, 400], "points": ["cell.0..34", "now"], "moves": ["panel.open", "goal.name"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "map.page", "name": "The page of one orbit",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "on call", "count": "0 to 1", "lane": "L3", "kin": "piece",
+   "drawn_by": ["U/OrbitPage.cs:9 OrbitPageView", "U/OrbitPage.cs:88 OrbitLines"],
+   "states": ["rest", "hover", "focus", "waiting", "locked"], "text": ["title", "label", "number", "body"], "forms": ["nine", "code"],
+   "least": [200, 140], "wants": [300, 316], "points": [], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "handover", "name": "The sheet after a finished orbit: note, next in the own plan, buffers",
+   "kind": "part", "seat": "page", "today": "nothing yet", "shown": "after an orbit", "count": "0 to 1", "lane": "L3", "kin": "el.sheet",
+   "drawn_by": [],
+   "states": ["rest", "focus", "waiting"], "text": ["title", "body", "label"], "forms": ["nine"],
+   "least": [240, 160], "wants": [420, 300], "points": [], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "shelf", "name": "The solver's own macros as small objects",
+   "kind": "part", "seat": "lookup", "today": "theme", "shown": "in Solve, always", "count": "1", "lane": "L5", "kin": null,
+   "drawn_by": ["U/SolveMacrosPanel.cs:12 SolveMacrosPanel", "U/LibraryPanel.cs:13 LibraryPanel"],
+   "states": ["rest", "hover", "focus", "waiting", "busy"], "text": ["title"], "forms": ["vector"],
+   "least": [150, 120], "wants": [232, 318], "points": ["tile.0..n", "free"], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "Four rows of three bevelled keys",
+   "graphite-expanded": "Twelve cut stones on the ground in one mount",
+   "graphite-bold": "waits for the drawing",
+   "paper": "Twelve cards with a folded corner",
+   "paper-expanded": "Twelve small reels, three in a row; the last core is free",
+   "paper-bold": "Glass tubes in one shallow tray"}},
+  {"id": "shelf.tile", "name": "One macro: its form comes from its turns",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Solve, always", "count": "4 to 12", "lane": "L5", "kin": null,
+   "drawn_by": ["U/MacroTile.cs:10 MacroTile", "U/LibraryPanel.cs:167 SignatureMarks"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "waiting", "wrong", "locked"], "text": ["label", "number"], "forms": ["vector"],
+   "least": [44, 44], "wants": [76, 76], "points": ["body", "turn.0..n", "socket.0..n"], "moves": ["control.hover", "control.press"],
+   "styles": {
+   "graphite": "A key with a small well: four lanes and a node for each turn; a bar of its hue; a lamp",
+   "graphite-expanded": "A cut stone: its edge is the closed way of the word, the hairs in it are the pieces that it moves; chosen it is red",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A card with a wash; chosen it lifts",
+   "paper-expanded": "A reel: as much tape as the macro has turns, the word as a ring on its label",
+   "paper-bold": "A glass tube bent by the word; the chosen one is large, orange and in a mount of its own"}},
+  {"id": "shelf.sockets", "name": "The places of a macro into which pieces go",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Solve, often", "count": "2 to 5", "lane": "L5", "kin": "steps.target",
+   "drawn_by": ["U/MacroBlocksView.cs:9 MacroBlocksView", "U/WordPanel.cs:13 WordPanel"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "waiting", "wrong", "locked"], "text": ["label", "value"], "forms": ["vector"],
+   "least": [28, 24], "wants": [44, 44], "points": ["socket.0..n"], "moves": ["slot.fill", "control.refuse"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "shelf.files", "name": "Taking macros in and giving them out",
+   "kind": "element", "seat": null, "today": "theme", "shown": "seldom", "count": "0 to 1", "lane": "L5", "kin": "el.sheet",
+   "drawn_by": ["U/MacroFilesSheet.cs:9 MacroFilesSheet"],
+   "states": ["rest", "focus", "waiting", "wrong", "busy"], "text": ["title", "label", "body"], "forms": ["nine"],
+   "least": [320, 200], "wants": [560, 400], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "stencil", "name": "A macro held over the puzzle at one place",
+   "kind": "part", "seat": "views", "today": "nothing yet", "shown": "for a moment", "count": "0 to 1", "lane": "L5", "kin": "shelf.sockets",
+   "drawn_by": [],
+   "states": ["rest", "hover", "pressed", "chosen", "waiting", "wrong"], "text": ["label"], "forms": ["vector", "code"],
+   "least": [200, 128], "wants": [334, 354], "points": ["socket.0..n"], "moves": ["shadow.show", "stencil.stop"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "source", "name": "The script of the macro in hand",
+   "kind": "wanted", "seat": "page", "today": "own drawing", "shown": "in Solve, on call", "count": "0 to 1", "lane": "L6", "kin": null,
+   "drawn_by": ["S/Editor/EditorPanel.cs:44 EditorPanel", "U/ScriptPanels.cs:36 SixCsEditor"],
+   "states": ["rest", "focus", "waiting", "wrong", "busy"], "text": ["code", "hint"], "forms": ["nine", "code"],
+   "least": [240, 96], "wants": [440, 156], "points": ["line.live"], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "A black well with line numbers; the live row has a tint and a bar at the left",
+   "graphite-expanded": "Plain ground in a mount; from three words nine tracks run to the console",
+   "graphite-bold": "waits for the drawing",
+   "paper": "Ruled paper with a red double margin and a wash on the live line",
+   "paper-expanded": "A window with listing paper: feed holes in the margin, a filled one is a stop",
+   "paper-bold": "A sheet of clear glass with a glass tube as margin and an orange drop on the live line"}},
+  {"id": "source.margin", "name": "The margin of a script: line number, stop, error, live line",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Write, always", "count": "1", "lane": "L6", "kin": null,
+   "drawn_by": ["U/ScriptPanels.cs:36 SixCsEditor", "U/CapNoteLines.cs:8 CapNoteLines"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "waiting", "wrong", "busy"], "text": ["code"], "forms": ["vector", "code"],
+   "least": [28, 60], "wants": [52, 150], "points": ["line.0..n"], "moves": ["cursor.rollback", "span.flash"],
+   "styles": {
+   "graphite": "Numbers in the well, the bar of the live line",
+   "graphite-expanded": "Numbers; the live line has a vermilion hit",
+   "graphite-bold": "waits for the drawing",
+   "paper": "The red double line",
+   "paper-expanded": "Feed holes, one for each line",
+   "paper-bold": "The glass tube with its drop"}},
+  {"id": "notebook", "name": "A document of text, script cells, pictures and results",
+   "kind": "part", "seat": "page", "today": "own drawing", "shown": "in Write, always", "count": "1", "lane": "L6", "kin": "source",
+   "drawn_by": ["U/NotebookColumn.cs:19 NotebookColumn", "S/Editor/EditorPanel.cs:44 EditorPanel", "U/DocumentTabs.cs:241 DocumentBody"],
+   "states": ["rest", "focus", "waiting", "wrong", "busy"], "text": ["title", "heading", "body", "code"], "forms": ["nine"],
+   "least": [320, 200], "wants": [760, 600], "points": ["cell.0..n"], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "notebook.result", "name": "The result under a script cell with the step it was computed at",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Write, often", "count": "0 to 20", "lane": "L6", "kin": "console",
+   "drawn_by": ["U/ScriptWidgets.cs:81 ScriptWidgets", "U/PanelStateBox.cs:13 PanelStateBox"],
+   "states": ["rest", "hover", "focus", "waiting", "wrong", "busy"], "text": ["body", "number", "label"], "forms": ["nine"],
+   "least": [240, 40], "wants": [700, 200], "points": [], "moves": ["slot.fill", "marker.pending"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "notebook.canvas", "name": "The drawing area of a script or an own stage",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "sometimes", "count": "0 to 2", "lane": "L6", "kin": "further",
+   "drawn_by": ["U/ScriptPanels.cs:789 ScriptCanvas", "U/OwnStagePanel.cs:8 OwnStagePanel", "U/ScriptPanels.cs:661 ScriptFrames"],
+   "states": ["rest", "hover", "focus", "waiting", "wrong", "busy"], "text": ["label"], "forms": ["nine", "code"],
+   "least": [200, 128], "wants": [400, 300], "points": [], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "notebook.tabs", "name": "The tabs of the pinned documents",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Write, always", "count": "1 to 8", "lane": "L6", "kin": "bar.rooms",
+   "drawn_by": ["U/DocumentTabs.cs:9 DocumentRow", "U/PanelStateBox.cs:167 PanelTabs"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "waiting", "wrong"], "text": ["label"], "forms": ["nine"],
+   "least": [80, 22], "wants": [160, 30], "points": [], "moves": ["tab.change"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "notebook.lookup", "name": "The list that opens under the caret",
+   "kind": "element", "seat": null, "today": "theme", "shown": "for a moment", "count": "0 to 1", "lane": "L6", "kin": "el.menu",
+   "drawn_by": ["S/Editor/EditorLookup.cs:25 EditorLookupPopup"],
+   "states": ["rest", "hover", "chosen", "focus", "waiting"], "text": ["code", "hint"], "forms": ["nine"],
+   "least": [200, 80], "wants": [420, 240], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "notebook.find", "name": "Find and replace in the text",
+   "kind": "element", "seat": null, "today": "theme", "shown": "on call", "count": "0 to 1", "lane": "L6", "kin": "el.field",
+   "drawn_by": ["S/Editor/EditorLookup.cs:155 EditorFindBar", "S/Editor/EditorLookup.cs:10 EditorHeader"],
+   "states": ["rest", "focus", "wrong"], "text": ["label", "number"], "forms": ["nine"],
+   "least": [240, 24], "wants": [480, 30], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "console", "name": "The record of what was asked and answered",
+   "kind": "part", "seat": "page", "today": "theme", "shown": "in Write, often", "count": "0 to 1", "lane": "L6", "kin": null,
+   "drawn_by": ["U/InspectorPanels.cs:292 FeedbackPanel", "M/ConsoleRecord.cs:12 ConsoleRecord"],
+   "states": ["rest", "focus", "waiting", "wrong", "busy"], "text": ["code", "hint", "number"], "forms": ["nine"],
+   "least": [180, 80], "wants": [228, 156], "points": ["line.last"], "moves": ["slot.fill"],
+   "styles": {
+   "graphite": "A black well; each line starts with a sign for its kind",
+   "graphite-expanded": "Lines on the ground in a mount; the tracks from the script end at the last one",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A long strip folded row by row",
+   "paper-expanded": "A small window called solve.log with keys to take back, do again and mix",
+   "paper-bold": "The right part of the script's sheet, without a line between"}},
+  {"id": "box", "name": "All files of a solve in one place",
+   "kind": "part", "seat": "page", "today": "nothing yet", "shown": "in Write, on call", "count": "0 to 1", "lane": "L6", "kin": "el.list",
+   "drawn_by": [],
+   "states": ["rest", "hover", "chosen", "focus", "waiting", "busy"], "text": ["title", "label", "number"], "forms": ["nine"],
+   "least": [200, 160], "wants": [260, 600], "points": [], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "timeline", "name": "The solve from its start: steps, goals, branches",
+   "kind": "part", "seat": "under", "today": "theme", "shown": "always", "count": "1", "lane": "L3", "kin": null,
+   "drawn_by": ["U/SolveHistoryPanel.cs:13 SolveHistoryPanel", "U/SessionPanels.cs:627 HistoryPanel"],
+   "states": ["rest", "hover", "focus", "waiting", "busy"], "text": ["label", "number"], "forms": ["vector", "code"],
+   "least": [320, 44], "wants": [1200, 160], "points": ["now", "step.0..n", "goal.0..n", "fork.0..n", "handle.0..1"], "moves": ["timeline.scroll", "light.pass"],
+   "styles": {
+   "graphite": "A tree of lines like a metro map in a long well; bars for turns, an overview strip, a dashed line for now",
+   "graphite-expanded": "A line from which a plume grows for each commit, one track for each turn; tries hang below",
+   "graphite-bold": "waits for the drawing; direction: a cross-section, each commit a layer laid down",
+   "paper": "A long strip of paper folded every ten hours",
+   "paper-expanded": "The tape itself: brown is kept, a cut for each commit, white leader with the orbit's name, tries are tapes that leave it",
+   "paper-bold": "The rim of the great disc: a notch for each commit as long as its turns; names and hours stand inside"}},
+  {"id": "timeline.step", "name": "One commit",
+   "kind": "element", "seat": null, "today": "theme", "shown": "always", "count": "20 to 200 drawn", "lane": "L3", "kin": "timeline",
+   "drawn_by": ["U/SolveHistoryPanel.cs:13 SolveHistoryPanel"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "locked"], "text": ["number"], "forms": ["vector"],
+   "least": [6, 24], "wants": [12, 60], "points": ["top"], "moves": ["branch.take", "cursor.rollback"],
+   "styles": {
+   "graphite": "A bar over a node; the new node pops in with a ring",
+   "graphite-expanded": "A plume that grows out of the line",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A hatched bar; the new one is a drop of ink",
+   "paper-expanded": "A stretch of tape between two cuts",
+   "paper-bold": "A cut in the glass, orange for the newest"}},
+  {"id": "timeline.goal", "name": "A goal that gathers its commits; finished it folds to one row",
+   "kind": "element", "seat": null, "today": "nothing yet", "shown": "often", "count": "1 to 35", "lane": "L3", "kin": "timeline",
+   "drawn_by": [],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "waiting"], "text": ["label", "number"], "forms": ["vector"],
+   "least": [40, 14], "wants": [160, 24], "points": ["start", "end"], "moves": ["goal.name"],
+   "styles": {
+   "graphite": "A tag for a finished orbit is the nearest drawing",
+   "graphite-expanded": "A name over the line where an orbit was finished",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A slanted tag",
+   "paper-expanded": "A piece of white leader with the name",
+   "paper-bold": "The orbit's name inside the rim"}},
+  {"id": "timeline.fork", "name": "A branch that starts here",
+   "kind": "element", "seat": null, "today": "nothing yet", "shown": "sometimes", "count": "0 to 8", "lane": "L3", "kin": "timeline",
+   "drawn_by": [],
+   "states": ["rest", "hover", "pressed", "chosen", "focus"], "text": ["label", "number"], "forms": ["vector"],
+   "least": [14, 14], "wants": [40, 30], "points": ["in", "out"], "moves": ["branch.open", "branch.take", "branch.drop"],
+   "styles": {
+   "graphite": "A side line of the metro map",
+   "graphite-expanded": "Plumes that hang below the line",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A second strip glued to the first",
+   "paper-expanded": "A tape that leaves the solve and ends",
+   "paper-bold": "Notches on the inner side of the rim"}},
+  {"id": "timeline.stretch", "name": "A marked stretch with two handles",
+   "kind": "element", "seat": null, "today": "nothing yet", "shown": "on call", "count": "0 to 1", "lane": "L3", "kin": "timeline",
+   "drawn_by": [],
+   "states": ["rest", "hover", "pressed", "focus"], "text": ["number"], "forms": ["vector"],
+   "least": [20, 24], "wants": [300, 60], "points": ["handle.0..1"], "moves": ["control.press"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "timeline.past", "name": "The sign and the keys while an older step is shown",
+   "kind": "element", "seat": null, "today": "theme", "shown": "sometimes", "count": "0 to 1", "lane": "L3", "kin": "band",
+   "drawn_by": ["U/HistoryViewPanel.cs:136 PastViewPanel"],
+   "states": ["rest", "hover", "pressed", "focus", "waiting"], "text": ["label", "number"], "forms": ["nine"],
+   "least": [200, 22], "wants": [400, 30], "points": [], "moves": ["cursor.rollback"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "rail.nu", "name": "The band of corrections under the cells of the rail in Jumble",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Jumble, always", "count": "35", "lane": "L3", "kin": "rail.cell",
+   "drawn_by": ["U/NuBand.cs:12 NuBandStrip", "U/NuBand.cs:78 NuCorrectionsPanel"],
+   "states": ["rest", "hover", "chosen", "focus"], "text": ["number"], "forms": ["code"],
+   "least": [350, 10], "wants": [668, 16], "points": ["cell.0..34"], "moves": ["strip.change"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "shelf.cycles", "name": "The cycles of a macro: before, the turn, after",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "on call", "count": "0 to 1", "lane": "L5", "kin": "steps.compare",
+   "drawn_by": ["U/CyclesPanel.cs:13 CyclesPanel", "U/CyclesPanel.cs:82 CyclesPaneView"],
+   "states": ["rest", "hover", "chosen", "focus", "waiting"], "text": ["label", "number"], "forms": ["code"],
+   "least": [200, 120], "wants": [500, 300], "points": [], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "dial", "name": "The named cap and its 60 twists",
+   "kind": "part", "seat": "hand", "today": "theme", "shown": "in Jumble, always", "count": "1", "lane": "L4", "kin": "stops",
+   "drawn_by": ["U/JumbleSurface.cs:12 JumbleSurface", "U/JumbleHost.cs:12 JumbleHost"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "waiting", "locked", "busy"], "text": ["number", "label"], "forms": ["vector"],
+   "least": [220, 220], "wants": [330, 330], "points": ["cap", "place.0..59", "grip", "out"], "moves": ["stop.turn", "jumble.sweep", "cap.name"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "dial.place", "name": "One of the 60 twists",
+   "kind": "element", "seat": null, "today": "theme", "shown": "in Jumble, always", "count": "60", "lane": "L4", "kin": "dial",
+   "drawn_by": ["U/JumbleSurface.cs:12 JumbleSurface"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "waiting", "locked"], "text": ["number"], "forms": ["vector"],
+   "least": [14, 14], "wants": [24, 24], "points": [], "moves": ["control.hover", "control.press"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "dial.stretch", "name": "A stretch of the twists of a cap that is checked at once, and the checks that are kept",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Jumble, on call", "count": "0 to 1", "lane": "L4", "kin": "timeline.stretch",
+   "drawn_by": ["U/TwistStretchView.cs:10 TwistStretchView", "U/TwistStretchView.cs:86 StretchStrip", "U/JumbleLists.cs:11 TwistCheckList"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "waiting", "wrong", "busy"], "text": ["number", "label"], "forms": ["vector", "nine"],
+   "least": [200, 60], "wants": [300, 160], "points": ["handle.0..1"], "moves": ["slot.fill"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "gauges", "name": "Three gauges: N, blocked caps, pieces across the named cap",
+   "kind": "part", "seat": "over", "today": "theme", "shown": "in Jumble, always", "count": "1", "lane": "L4", "kin": "rail",
+   "drawn_by": ["U/JumbleReadouts.cs:12 ReadoutRow", "U/JumbleHost.cs:12 JumbleHost"],
+   "states": ["rest", "hover", "focus", "waiting"], "text": ["number", "label"], "forms": ["vector"],
+   "least": [350, 30], "wants": [668, 52], "points": ["needle.0..2"], "moves": ["strip.change"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "The needle meter over the orbits is the nearest drawing",
+   "paper-bold": "to be designed"}},
+  {"id": "gauges.heights", "name": "The heights of N over the steps",
+   "kind": "element", "seat": null, "today": "nothing yet", "shown": "in Jumble, always", "count": "1", "lane": "L4", "kin": "timeline",
+   "drawn_by": [],
+   "states": ["rest", "hover", "chosen", "focus", "waiting"], "text": ["number"], "forms": ["code"],
+   "least": [200, 30], "wants": [668, 60], "points": ["step.0..n"], "moves": ["timeline.scroll"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "repairs", "name": "The list of repairs for the named cap",
+   "kind": "part", "seat": "aside", "today": "theme", "shown": "in Jumble, always", "count": "1", "lane": "L4", "kin": "el.list",
+   "drawn_by": ["U/JumbleLists.cs:173 RepairListControl", "U/JumbleLists.cs:83 CapCoversList"],
+   "states": ["rest", "hover", "chosen", "focus", "waiting", "wrong", "busy"], "text": ["label", "number"], "forms": ["nine"],
+   "least": [200, 140], "wants": [300, 316], "points": ["row.0..n"], "moves": ["repair.step"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "repairs.stage", "name": "The bar that holds the staged repair",
+   "kind": "element", "seat": null, "today": "theme", "shown": "in Jumble, often", "count": "0 to 1", "lane": "L4", "kin": "commit",
+   "drawn_by": ["U/JumbleLists.cs:397 RepairStageBar"],
+   "states": ["rest", "hover", "pressed", "focus", "disabled", "waiting", "wrong", "busy"], "text": ["label", "number"], "forms": ["nine"],
+   "least": [200, 26], "wants": [300, 60], "points": ["out"], "moves": ["repair.step"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "capmap", "name": "The map of all 600 caps with the named one",
+   "kind": "part", "seat": "third", "today": "own drawing", "shown": "in Jumble, on call", "count": "0 to 1", "lane": "L4", "kin": "map",
+   "drawn_by": ["U/CapMapControl.cs:20 CapMapControl", "U/JumbleSurface.cs:229 CapMapPanel", "U/CapMapControl.cs:260 CapSwatch"],
+   "states": ["rest", "hover", "chosen", "focus", "locked"], "text": ["number", "label"], "forms": ["code"],
+   "least": [200, 160], "wants": [334, 334], "points": ["cap"], "moves": ["cap.name"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "capmap.prompt", "name": "The small field that asks for a cap or a twist by number",
+   "kind": "element", "seat": null, "today": "theme", "shown": "for a moment", "count": "0 to 1", "lane": "L4", "kin": "el.field",
+   "drawn_by": ["U/CapPromptOverlay.cs:10 CapPromptOverlay"],
+   "states": ["rest", "focus", "wrong"], "text": ["label", "number", "hint"], "forms": ["nine"],
+   "least": [140, 40], "wants": [240, 60], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "claim", "name": "One claim: the sentence, what it assumes, what was tried, pictures, check, verdict",
+   "kind": "part", "seat": "page", "today": "theme", "shown": "in Research, always", "count": "1", "lane": "L6", "kin": "notebook",
+   "drawn_by": ["U/ResearchPane.cs:17 ResearchPane"],
+   "states": ["rest", "focus", "waiting", "wrong", "busy"], "text": ["title", "heading", "body", "number", "label"], "forms": ["nine"],
+   "least": [320, 200], "wants": [700, 600], "points": [], "moves": ["panel.open", "slot.fill"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "examples", "name": "Living examples from which an own view starts",
+   "kind": "part", "seat": "lookup", "today": "nothing yet", "shown": "in Research, on call", "count": "0 to 1", "lane": "L6", "kin": "shelf",
+   "drawn_by": [],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "busy"], "text": ["title", "label", "number"], "forms": ["nine"],
+   "least": [180, 140], "wants": [300, 600], "points": ["tile.0..5"], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "examples.chart", "name": "A chart of a script or of a count",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "sometimes", "count": "0 to 6", "lane": "L6", "kin": "gauges.heights",
+   "drawn_by": ["U/ScriptWidgets.cs:40 ChartView", "U/ScriptWidgets.cs:26 MarkGlyph"],
+   "states": ["rest", "hover", "chosen", "focus", "waiting"], "text": ["label", "number"], "forms": ["code"],
+   "least": [160, 90], "wants": [400, 240], "points": ["mark.0..n"], "moves": ["slot.fill"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "examples.slot", "name": "The place for an own tool in the window",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "sometimes", "count": "0 to 4", "lane": "L6", "kin": "el.mount",
+   "drawn_by": ["U/ToolSlotBox.cs:10 ToolSlotBox", "U/ToolPanel.cs:11 ToolPanel", "U/ScriptWidgets.cs:222 ConsentSheet"],
+   "states": ["rest", "hover", "focus", "waiting", "wrong", "busy"], "text": ["title", "label", "body"], "forms": ["nine"],
+   "least": [180, 80], "wants": [260, 316], "points": [], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.start", "name": "The first page: choose a solve, a puzzle, colours",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "at a start", "count": "0 to 1", "lane": "L6", "kin": "el.sheet",
+   "drawn_by": ["S/ShellAdapters.Lifecycle.cs:852 SolveStartView", "S/ShellAdapters.Lifecycle.cs:933 PuzzleBodyView", "S/PuzzleChoice.cs:87 PuzzleChoice"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "waiting", "busy"], "text": ["title", "label", "body"], "forms": ["nine"],
+   "least": [400, 300], "wants": [800, 600], "points": [], "moves": ["room.change"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "finish", "name": "The end of a solve: summary, check, export",
+   "kind": "part", "seat": "page", "today": "theme", "shown": "in Review, always", "count": "1", "lane": "L6", "kin": "claim",
+   "drawn_by": ["U/RecordView.cs:97 RecordPanel", "U/RecordView.cs:10 RecordView"],
+   "states": ["rest", "focus", "waiting", "wrong", "busy"], "text": ["title", "heading", "body", "number"], "forms": ["nine"],
+   "least": [320, 200], "wants": [700, 600], "points": [], "moves": ["panel.open", "slot.fill"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "finish.log", "name": "Reading, comparing and taking in a log",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "in Review, sometimes", "count": "0 to 1", "lane": "L6", "kin": "console",
+   "drawn_by": ["U/LogViewBox.cs:11 LogViewBox", "U/LogCompareBox.cs:13 LogCompareBox", "U/ImportGateBar.cs:11 ImportGateBar", "U/RunLine.cs:8 RunLine"],
+   "states": ["rest", "focus", "waiting", "wrong", "busy"], "text": ["code", "label", "number"], "forms": ["nine"],
+   "least": [240, 80], "wants": [600, 400], "points": [], "moves": ["slot.fill"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "day", "name": "The page that ends a day and starts the next",
+   "kind": "part", "seat": "page", "today": "nothing yet", "shown": "once a day", "count": "0 to 1", "lane": "L6", "kin": "el.sheet",
+   "drawn_by": [],
+   "states": ["rest", "focus"], "text": ["title", "body", "number"], "forms": ["nine"],
+   "least": [240, 160], "wants": [500, 360], "points": [], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "practice", "name": "The window of the practice copy",
+   "kind": "element", "seat": null, "today": "theme", "shown": "sometimes", "count": "0 to 1", "lane": "L6", "kin": "window.mark",
+   "drawn_by": ["S/PracticeWindow.cs:62 PracticeWindow"],
+   "states": ["rest", "focus", "waiting", "busy"], "text": ["title", "label"], "forms": ["layer"],
+   "least": [960, 600], "wants": [1280, 720], "points": [], "moves": [],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "help", "name": "Help: cards, figures, lessons",
+   "kind": "part", "seat": "page", "today": "theme", "shown": "on call", "count": "0 to 1", "lane": "L6", "kin": "el.sheet",
+   "drawn_by": ["U/HelpCard.cs:30 HelpCard", "U/HelpCard.cs:98 HelpFigurePlate", "U/LearnPane.cs:8 LearnPane"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus"], "text": ["title", "heading", "body", "label"], "forms": ["nine", "code"],
+   "least": [280, 180], "wants": [600, 500], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "keymap", "name": "The keyboard with what each key does",
+   "kind": "part", "seat": "page", "today": "own drawing", "shown": "on call", "count": "0 to 1", "lane": "L6", "kin": "keys.key",
+   "drawn_by": ["U/KeyMapPanel.cs:11 KeyMapPanel", "U/KeyMapPanel.cs:262 Board", "U/RadialEditor.cs:14 RadialEditor"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "wrong"], "text": ["label"], "forms": ["code"],
+   "least": [420, 160], "wants": [900, 300], "points": ["key.0..n"], "moves": ["control.press"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "settings", "name": "The settings of the window and of the style",
+   "kind": "part", "seat": "page", "today": "theme", "shown": "on call", "count": "0 to 1", "lane": "L6", "kin": "el.form",
+   "drawn_by": ["U/AppearancePanel.cs:11 AppearancePanel", "U/TuningPanel.cs:15 TuningPanel", "U/TokenSpecimen.cs:11 TokenSpecimen"],
+   "states": ["rest", "hover", "focus", "wrong"], "text": ["title", "heading", "label", "number", "hint"], "forms": ["nine"],
+   "least": [320, 200], "wants": [600, 500], "points": [], "moves": ["panel.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "settings.own", "name": "Own changes, own modules, stored arrangements",
+   "kind": "element", "seat": null, "today": "theme", "shown": "seldom", "count": "0 to 1", "lane": "L6", "kin": "el.sheet",
+   "drawn_by": ["U/OwnChangesSheet.cs:12 OwnChangesSheet", "U/OwnModulesSheet.cs:12 OwnModulesSheet", "U/LayoutPreviewSheet.cs:15 LayoutPreviewSheet"],
+   "states": ["rest", "hover", "chosen", "focus", "waiting", "wrong", "busy"], "text": ["title", "label", "body"], "forms": ["nine"],
+   "least": [320, 200], "wants": [600, 480], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.sheet", "name": "A dialog",
+   "kind": "element", "seat": null, "today": "theme", "shown": "seldom", "count": "0 to 1", "lane": "L1", "kin": "el.mount",
+   "drawn_by": ["U/CommandPalette.cs:10 ChromeOverlay", "U/ChromeTheme.cs:96 \"OverlayBox\""],
+   "states": ["rest", "focus", "waiting", "wrong", "busy"], "text": ["title", "body", "label"], "forms": ["nine"],
+   "least": [320, 160], "wants": [560, 400], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.question", "name": "A question that waits for an answer",
+   "kind": "element", "seat": null, "today": "theme", "shown": "seldom", "count": "0 to 1", "lane": "L1", "kin": "el.sheet",
+   "drawn_by": ["S/ShellAdapters.Lifecycle.cs:699 SolveQuestionSheet", "S/ShellAdapters.Services.cs:455 QuestionSheet", "U/DiskChoiceBar.cs:13 DiskChoiceBar"],
+   "states": ["rest", "hover", "pressed", "focus", "waiting"], "text": ["title", "body", "label"], "forms": ["nine"],
+   "least": [320, 120], "wants": [480, 220], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.finder", "name": "The finder's list",
+   "kind": "element", "seat": null, "today": "theme", "shown": "for a moment", "count": "0 to 1", "lane": "L1", "kin": "el.sheet",
+   "drawn_by": ["U/CommandPalette.cs:135 CommandPalette"],
+   "states": ["rest", "hover", "chosen", "focus", "disabled", "waiting"], "text": ["label", "hint"], "forms": ["nine"],
+   "least": [320, 200], "wants": [560, 420], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.menu", "name": "A menu at the pointer",
+   "kind": "element", "seat": null, "today": "theme", "shown": "for a moment", "count": "0 to 2", "lane": "L1", "kin": "el.sheet",
+   "drawn_by": ["U/ContextMenu.cs:8 ContextMenuOverlay", "U/ChromeTheme.cs:213 \"PopupMenu\""],
+   "states": ["rest", "hover", "chosen", "focus", "disabled"], "text": ["label", "hint"], "forms": ["nine"],
+   "least": [140, 60], "wants": [240, 300], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.radial", "name": "The ring of commands round the pointer",
+   "kind": "element", "seat": null, "today": "theme", "shown": "for a moment", "count": "0 to 1", "lane": "L1", "kin": "dial",
+   "drawn_by": ["U/ShortcutSheet.cs:63 RadialOverlay", "U/ChromeTheme.cs:143 \"RadialButton\""],
+   "states": ["rest", "hover", "chosen", "focus", "disabled"], "text": ["label"], "forms": ["vector"],
+   "least": [180, 180], "wants": [260, 260], "points": ["seat.0..11"], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.tip", "name": "The note under the pointer",
+   "kind": "element", "seat": null, "today": "theme", "shown": "for a moment", "count": "0 to 1", "lane": "L1", "kin": "el.notice",
+   "drawn_by": ["U/TipWatch.cs:14 TipWatch", "U/ChromeTheme.cs:213 \"TooltipPanel\""],
+   "states": ["rest"], "text": ["label", "body", "hint"], "forms": ["nine"],
+   "least": [80, 20], "wants": [280, 80], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.notice", "name": "A notice card: what happened, in one line",
+   "kind": "element", "seat": null, "today": "theme", "shown": "sometimes", "count": "0 to 1", "lane": "L1", "kin": null,
+   "drawn_by": ["U/FrameNotice.cs:8 ChromeFrame"],
+   "states": ["rest", "hover", "focus", "waiting", "wrong"], "text": ["label"], "forms": ["nine"],
+   "least": [100, 22], "wants": [240, 40], "points": [], "moves": ["task.done"],
+   "styles": {
+   "graphite": "A dark card with a green edge and a tick",
+   "graphite-expanded": "A line in a small mount under the gate",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A slanted slip with a green wash",
+   "paper-expanded": "A small window whose frame runs round first; three blocks for the three pieces that came home",
+   "paper-bold": "A small dish of glass with the word and a tick"}},
+  {"id": "el.shortcuts", "name": "The sheet of all keys of the part in hand",
+   "kind": "element", "seat": null, "today": "theme", "shown": "for a moment", "count": "0 to 1", "lane": "L1", "kin": "el.sheet",
+   "drawn_by": ["U/ShortcutSheet.cs:10 ShortcutSheet"],
+   "states": ["rest", "focus"], "text": ["title", "label"], "forms": ["nine"],
+   "least": [320, 160], "wants": [700, 420], "points": [], "moves": ["dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.button", "name": "A button with a word",
+   "kind": "element", "seat": null, "today": "theme", "shown": "always", "count": "10 to 40", "lane": "L1", "kin": null,
+   "drawn_by": ["U/ChromeTheme.cs:103 \"Button\"", "U/PieceFilterUi.cs:9 OwnedButton"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "waiting", "busy"], "text": ["label"], "forms": ["nine"],
+   "least": [44, 22], "wants": [90, 26], "points": [], "moves": ["control.press", "control.hover", "control.refuse"],
+   "styles": {
+   "graphite": "A raised bevelled key; pressed it sinks",
+   "graphite-expanded": "A word; a row of hits under the hand, closed to a line when pressed, two open ends when impossible",
+   "graphite-bold": "waits for the drawing; kept: ceramic key with engraved letters",
+   "paper": "A paper key with cut corners and a shadow; pressed it goes down",
+   "paper-expanded": "A white key in a black frame above its slot; what cannot be done is pressed into the metal",
+   "paper-bold": "An empty glass dish stands under the thing in hand; pressed the water comes in"}},
+  {"id": "el.button.main", "name": "The one button that starts the work of its part (Run, Save)",
+   "kind": "element", "seat": null, "today": "theme", "shown": "often", "count": "0 to 3", "lane": "L1", "kin": "el.button",
+   "drawn_by": ["U/ChromeTheme.cs:103 \"Button\""],
+   "states": ["rest", "hover", "pressed", "focus", "disabled", "waiting", "busy"], "text": ["label"], "forms": ["nine"],
+   "least": [60, 22], "wants": [110, 30], "points": [], "moves": ["control.press"],
+   "styles": {
+   "graphite": "A bevelled key with a green triangle and the word Run",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "A paper key with a green triangle and the word Run",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.button.sign", "name": "A button with a sign only",
+   "kind": "element", "seat": null, "today": "theme", "shown": "always", "count": "10 to 30", "lane": "L1", "kin": "tools.key",
+   "drawn_by": ["U/ChromeTheme.cs:118 \"ToolButton\"", "U/ChromeIcons.cs:11 ChromeIcons"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "busy"], "text": [], "forms": ["nine"],
+   "least": [22, 22], "wants": [28, 28], "points": [], "moves": ["control.press", "control.hover"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.chip", "name": "A chip: a value that can be taken away or dragged",
+   "kind": "element", "seat": null, "today": "theme", "shown": "often", "count": "0 to 20", "lane": "L1", "kin": "el.button",
+   "drawn_by": ["U/ChromeTheme.cs:86 \"Chip\"", "U/BindingChip.cs:7 BindingChip"],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "wrong"], "text": ["label"], "forms": ["nine"],
+   "least": [30, 18], "wants": [90, 22], "points": [], "moves": ["control.press"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.switch", "name": "On or off",
+   "kind": "element", "seat": null, "today": "theme", "shown": "in forms", "count": "0 to 20", "lane": "L1", "kin": "tools.key",
+   "drawn_by": ["U/ChromeTheme.cs:103 \"CheckBox\""],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled"], "text": ["label"], "forms": ["nine"],
+   "least": [44, 20], "wants": [200, 24], "points": [], "moves": ["control.press"],
+   "styles": {
+   "graphite": "The switch for day and night in the top bar",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "The day and night switch on the board",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.choice", "name": "One of several",
+   "kind": "element", "seat": null, "today": "theme", "shown": "often", "count": "0 to 10", "lane": "L1", "kin": "el.button",
+   "drawn_by": ["U/ChromeTheme.cs:103 \"OptionButton\"", "U/PieceFilterUi.cs:18 OwnedChoice"],
+   "states": ["rest", "hover", "pressed", "focus", "disabled", "wrong"], "text": ["label", "value"], "forms": ["nine"],
+   "least": [70, 22], "wants": [160, 26], "points": [], "moves": ["control.press", "dock.open"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.slider", "name": "A value on a line",
+   "kind": "element", "seat": null, "today": "theme", "shown": "sometimes", "count": "0 to 12", "lane": "L1", "kin": "stops",
+   "drawn_by": ["U/ChromeTheme.cs:181 \"HSlider\""],
+   "states": ["rest", "hover", "pressed", "focus", "disabled"], "text": ["number"], "forms": ["nine"],
+   "least": [80, 20], "wants": [200, 24], "points": [], "moves": ["control.press"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "A fader: groove, scale and thumb",
+   "paper-bold": "to be designed"}},
+  {"id": "el.field", "name": "A field for text",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "often", "count": "0 to 10", "lane": "L1", "kin": "bar.finder",
+   "drawn_by": ["U/PlainField.cs:9 PlainField", "U/ChromeTheme.cs:148 \"LineEdit\"", "U/InspectorPanels.cs:13 ValueField"],
+   "states": ["rest", "hover", "focus", "disabled", "waiting", "wrong"], "text": ["body", "hint"], "forms": ["nine"],
+   "least": [80, 22], "wants": [240, 26], "points": [], "moves": ["control.refuse"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.number", "name": "A field for a number",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "sometimes", "count": "0 to 12", "lane": "L1", "kin": "el.field",
+   "drawn_by": ["U/InspectorPanels.cs:13 ValueField"],
+   "states": ["rest", "hover", "focus", "disabled", "wrong"], "text": ["number"], "forms": ["nine"],
+   "least": [48, 22], "wants": [80, 26], "points": [], "moves": ["control.refuse"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "A cream well with the number at its right end",
+   "paper-bold": "to be designed"}},
+  {"id": "el.text", "name": "A field for longer text or for code",
+   "kind": "element", "seat": null, "today": "theme", "shown": "sometimes", "count": "0 to 3", "lane": "L1", "kin": "source",
+   "drawn_by": ["U/ChromeTheme.cs:148 \"TextEdit\"", "U/ChromeTheme.cs:148 \"CodeEdit\"", "U/ReadText.cs:8 ReadText"],
+   "states": ["rest", "focus", "disabled", "wrong"], "text": ["body", "code"], "forms": ["nine"],
+   "least": [160, 60], "wants": [600, 400], "points": [], "moves": [],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.list", "name": "A long list with rows",
+   "kind": "element", "seat": null, "today": "theme", "shown": "often", "count": "0 to 4", "lane": "L1", "kin": "console",
+   "drawn_by": ["U/Gallery.cs:179 VirtualList", "U/ChromeTheme.cs:218 \"ItemList\""],
+   "states": ["rest", "focus", "waiting", "busy"], "text": ["label", "number"], "forms": ["nine"],
+   "least": [140, 80], "wants": [300, 300], "points": ["row.0..n"], "moves": [],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.row", "name": "One row of a list or a table",
+   "kind": "element", "seat": null, "today": "theme", "shown": "often", "count": "0 to 40 drawn", "lane": "L1", "kin": "console.line",
+   "drawn_by": ["U/ChromeTheme.cs:95 \"RowSelected\"", "U/ChromeTheme.cs:89 \"Row\""],
+   "states": ["rest", "hover", "pressed", "chosen", "focus", "disabled", "wrong", "locked"], "text": ["label", "number"], "forms": ["nine"],
+   "least": [120, 20], "wants": [300, 24], "points": [], "moves": ["control.press"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "console.line", "name": "One line of the record with its sign",
+   "kind": "element", "seat": null, "today": "theme", "shown": "in Write, always", "count": "5 to 30", "lane": "L6", "kin": "el.row",
+   "drawn_by": ["U/InspectorPanels.cs:292 FeedbackPanel", "M/ConsoleRecord.cs:12 ConsoleRecord"],
+   "states": ["rest", "hover", "chosen", "focus", "wrong"], "text": ["code", "hint"], "forms": ["nine"],
+   "least": [120, 18], "wants": [228, 20], "points": [], "moves": ["slot.fill"],
+   "styles": {
+   "graphite": "A sign and a tint for each kind of line",
+   "graphite-expanded": "A quiet line; what failed has a cascade that ends open",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A folded row",
+   "paper-expanded": "Black print on cream",
+   "paper-bold": "Dark blue letters on glass"}},
+  {"id": "el.table", "name": "A table with columns",
+   "kind": "element", "seat": null, "today": "theme", "shown": "sometimes", "count": "0 to 2", "lane": "L1", "kin": "el.list",
+   "drawn_by": ["U/ChromeTheme.cs:218 \"Tree\""],
+   "states": ["rest", "hover", "chosen", "focus", "waiting"], "text": ["label", "number", "heading"], "forms": ["nine"],
+   "least": [200, 80], "wants": [500, 300], "points": [], "moves": [],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.form", "name": "A page of captions and values",
+   "kind": "element", "seat": null, "today": "theme", "shown": "sometimes", "count": "0 to 2", "lane": "L1", "kin": "el.mount",
+   "drawn_by": ["U/InspectorPanels.cs:215 InspectorPanel", "U/ChromeTheme.cs:132 \"FieldCaption\"", "U/ChromeTheme.cs:132 \"FieldValue\""],
+   "states": ["rest", "focus", "wrong"], "text": ["heading", "label", "value", "hint"], "forms": ["nine"],
+   "least": [200, 100], "wants": [420, 400], "points": [], "moves": [],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.scroll", "name": "The bar that scrolls",
+   "kind": "element", "seat": null, "today": "theme", "shown": "often", "count": "0 to 6", "lane": "L1", "kin": "el.slider",
+   "drawn_by": ["U/ChromeTheme.cs:193 \"VScrollBar\"", "U/ChromeFrame.cs:1964 FitScroll"],
+   "states": ["rest", "hover", "pressed", "disabled"], "text": [], "forms": ["nine"],
+   "least": [8, 40], "wants": [10, 300], "points": [], "moves": ["control.hover"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "el.progress", "name": "How far a job is, or that something still runs",
+   "kind": "element", "seat": null, "today": "own drawing", "shown": "sometimes", "count": "0 to 3", "lane": "L1", "kin": "steps.setup",
+   "drawn_by": ["U/ChromeTheme.cs:185 \"ProgressBar\"", "U/PanelStateBox.cs:13 PanelStateBox"],
+   "states": ["rest", "waiting", "wrong", "busy"], "text": ["number", "label"], "forms": ["nine", "code"],
+   "least": [80, 6], "wants": [200, 10], "points": [], "moves": ["slot.fill"],
+   "styles": {
+   "graphite": "A line of light under the value",
+   "graphite-expanded": "Marks that run in the tube",
+   "graphite-bold": "to be designed",
+   "paper": "A wash that fills",
+   "paper-expanded": "Blocks that fill one after another",
+   "paper-bold": "Water that rises"}},
+  {"id": "el.empty", "name": "What stands where there is nothing yet",
+   "kind": "element", "seat": null, "today": "theme", "shown": "sometimes", "count": "0 to 4", "lane": "L1", "kin": "el.mount",
+   "drawn_by": ["U/ChromeFrame.cs:63 Empty", "U/ChromeTheme.cs:85 \"EmptyState\""],
+   "states": ["rest", "waiting", "wrong"], "text": ["body", "hint"], "forms": ["nine"],
+   "least": [120, 40], "wants": [300, 200], "points": [], "moves": [],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "The empty core on the shelf with the word New",
+   "paper-bold": "to be designed"}},
+  {"id": "el.line", "name": "A dividing line, a fold, a caption",
+   "kind": "element", "seat": null, "today": "theme", "shown": "always", "count": "10 to 30", "lane": "L1", "kin": null,
+   "drawn_by": ["U/ChromeTheme.cs:200 \"HSeparator\"", "U/ViewLine.cs:10 FoldLine", "U/ChromeTheme.cs:170 \"MicroLabel\""],
+   "states": ["rest", "hover", "pressed", "focus"], "text": ["label"], "forms": ["nine"],
+   "least": [8, 1], "wants": [300, 1], "points": [], "moves": [],
+   "styles": {
+   "graphite": "A seam: a dark and a light line",
+   "graphite-expanded": "None; space divides",
+   "graphite-bold": "waits for the drawing",
+   "paper": "Solid where it is cut, dashed where it is folded",
+   "paper-expanded": "Two lines of light, two of shade",
+   "paper-bold": "The fine outer line of a mount"}},
+  {"id": "icon.command", "name": "The signs of commands in six kinds: history, library, script, look, preview, protect",
+   "kind": "icon", "seat": null, "today": "theme", "shown": "always", "count": "20 to 60", "lane": "L3", "kin": null,
+   "drawn_by": ["U/ChromeIcons.cs:11 ChromeIcons"],
+   "states": ["rest", "hover", "pressed", "chosen", "disabled", "busy"], "text": [], "forms": ["vector"],
+   "least": [14, 14], "wants": [24, 24], "points": [], "moves": [],
+   "styles": {
+   "graphite": "A small object on a ground in the colour of its kind",
+   "graphite-expanded": "Fine lines and one point, all in one ink",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A printed sign; its wash has the colour of its kind",
+   "paper-expanded": "A small picture on a plate of 88 by 31, two or three printing colours",
+   "paper-bold": "White lines with a green edge"}},
+  {"id": "icon.sign", "name": "Error, warning, notice, done",
+   "kind": "icon", "seat": null, "today": "theme", "shown": "sometimes", "count": "0 to 6", "lane": "L3", "kin": "icon.command",
+   "drawn_by": ["U/ChromeIcons.cs:11 ChromeIcons", "U/ErrorOverlays.cs:9 ErrorOverlays"],
+   "states": ["rest"], "text": [], "forms": ["vector"],
+   "least": [12, 12], "wants": [18, 18], "points": [], "moves": [],
+   "styles": {
+   "graphite": "Tick on a green ground",
+   "graphite-expanded": "Three hits: open cascade for wrong, closed towers for right, rings for to do",
+   "graphite-bold": "to be designed",
+   "paper": "A tick in green ink",
+   "paper-expanded": "to be designed",
+   "paper-bold": "A tick beside the word"}},
+  {"id": "icon.lamp", "name": "A small light: on, saved, unsaved, failed",
+   "kind": "icon", "seat": null, "today": "own drawing", "shown": "always", "count": "2 to 14", "lane": "L3", "kin": null,
+   "drawn_by": ["U/ChromeFrame.cs:1298 TopBar", "U/DraftLine.cs:239 RouteMark"],
+   "states": ["rest", "chosen", "waiting", "wrong", "busy"], "text": [], "forms": ["vector"],
+   "least": [6, 6], "wants": [10, 10], "points": [], "moves": ["marker.pending"],
+   "styles": {
+   "graphite": "Dark glass with a halo when it burns",
+   "graphite-expanded": "The one point of a sign, hollow or full",
+   "graphite-bold": "waits for the drawing",
+   "paper": "A dot of wash",
+   "paper-expanded": "A key that is down says it; no lamp",
+   "paper-bold": "A green glow on the tray"}},
+  {"id": "icon.glyph", "name": "The signs of mathematics: cap, turn, axis, kind of piece",
+   "kind": "icon", "seat": null, "today": "own drawing", "shown": "always", "count": "10 to 60", "lane": "L3", "kin": null,
+   "drawn_by": ["U/InstrumentGlyphs.cs:9 InstrumentGlyphs", "U/SolvingSurface.cs:15 StripGlyphs", "U/InstrumentMark.cs:10 InstrumentMark"],
+   "states": ["rest", "chosen", "disabled", "locked"], "text": [], "forms": ["vector"],
+   "least": [10, 10], "wants": [18, 18], "points": [], "moves": [],
+   "styles": {
+   "graphite": "Marks for 1, 2, 5 and 20 stickers; lanes and nodes for turns",
+   "graphite-expanded": "Closed ways for words",
+   "graphite-bold": "waits for the drawing",
+   "paper": "The same marks as print",
+   "paper-expanded": "Four tracks with thick and thin blocks",
+   "paper-bold": "Bent lines"}},
+  {"id": "play.commit", "name": "What the window does when a commit is made",
+   "kind": "scene", "seat": null, "today": "moves only", "shown": "with each commit", "count": "1", "lane": "L5", "kin": null,
+   "drawn_by": ["S/D02/ShellMotion.cs:10 ShellMotion"],
+   "states": ["rest"], "text": [], "forms": ["layer"],
+   "least": null, "wants": null, "points": [], "moves": ["play.run", "light.pass"],
+   "styles": {
+   "graphite": "The key sinks and turns green; a new node pops into the history; the gauge of O33 rises",
+   "graphite-expanded": "Both leaves open, a beam runs into the ring, a burst grows for 0.8 s and one wave runs through every line; the plume grows; at rest 1.4 s after the press",
+   "graphite-bold": "waits for the drawing; direction: align, expose, etch, done",
+   "paper": "The key goes down, green wash fills it, a drop of ink falls on the history strip",
+   "paper-expanded": "Head and key go down, the tape runs brown to the reel, white leader is cut in, one light runs over every edge",
+   "paper-bold": "The gate lifts, water runs along the tray into the leaf, the bead is thrown up the rim and cuts the new notch, one light goes over all frames"}},
+  {"id": "play.back", "name": "Undo, redo, a jump in time",
+   "kind": "scene", "seat": null, "today": "nothing yet", "shown": "often", "count": "1", "lane": "L5", "kin": "play.commit",
+   "drawn_by": [],
+   "states": ["rest"], "text": [], "forms": ["layer"],
+   "least": null, "wants": null, "points": [], "moves": ["cursor.rollback", "play.run"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "play.refused", "name": "A press that is not possible",
+   "kind": "scene", "seat": null, "today": "moves only", "shown": "sometimes", "count": "1", "lane": "L5", "kin": "play.commit",
+   "drawn_by": ["U/FrameNotice.cs:8 ChromeFrame"],
+   "states": ["rest"], "text": [], "forms": ["layer"],
+   "least": null, "wants": null, "points": [], "moves": ["control.refuse"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "The leaves give a little and stay shut",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "The key stays level with the metal",
+   "paper-bold": "Commit shakes a little; the water stays"}},
+  {"id": "reward.piece", "name": "The first piece comes home",
+   "kind": "scene", "seat": null, "today": "nothing yet", "shown": "once in a solve", "count": "1", "lane": "L5", "kin": "play.commit",
+   "drawn_by": [],
+   "states": ["rest"], "text": [], "forms": ["layer"],
+   "least": null, "wants": null, "points": [], "moves": ["reward.mark"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "reward.block", "name": "The first block stands",
+   "kind": "scene", "seat": null, "today": "nothing yet", "shown": "once in a solve", "count": "1", "lane": "L5", "kin": "play.commit",
+   "drawn_by": [],
+   "states": ["rest"], "text": [], "forms": ["layer"],
+   "least": null, "wants": null, "points": [], "moves": ["reward.mark"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "reward.orbit", "name": "An orbit is finished",
+   "kind": "scene", "seat": null, "today": "nothing yet", "shown": "35 times in a solve", "count": "1", "lane": "L5", "kin": "play.commit",
+   "drawn_by": [],
+   "states": ["rest"], "text": [], "forms": ["layer"],
+   "least": null, "wants": null, "points": [], "moves": ["orbit.complete"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "Its current runs into one still line",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "A piece of white leader with its name lies in the tape",
+   "paper-bold": "Its cell of the leaf is full"}},
+  {"id": "reward.solve", "name": "The puzzle is solved, or the colours are home again",
+   "kind": "scene", "seat": null, "today": "nothing yet", "shown": "once in a solve", "count": "1", "lane": "L5", "kin": "play.commit",
+   "drawn_by": [],
+   "states": ["rest"], "text": ["title", "number"], "forms": ["layer"],
+   "least": null, "wants": null, "points": [], "moves": ["reward.mark", "solve.still", "solve.light"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}},
+  {"id": "stage", "name": "The showing scene: the puzzle alone, without the work",
+   "kind": "scene", "seat": null, "today": "core", "shown": "on call", "count": "1", "lane": "L5", "kin": "window",
+   "drawn_by": ["M/Appearance.cs:75 SceneLook"],
+   "states": ["rest"], "text": ["label"], "forms": ["layer", "core"],
+   "least": [960, 600], "wants": [1920, 1080], "points": ["centre"], "moves": ["room.change"],
+   "styles": {
+   "graphite": "to be designed",
+   "graphite-expanded": "to be designed",
+   "graphite-bold": "to be designed",
+   "paper": "to be designed",
+   "paper-expanded": "to be designed",
+   "paper-bold": "to be designed"}}
+ ],
+ "moves": [
+  {"id": "twist.committed", "of": "today", "meaning": "A committed twist turns once, the faster preset.", "calm": 220, "full": 220, "ease": "standard", "reduced": "The stickers sit in their new places."},
+  {"id": "twist.queued", "of": "today", "meaning": "A committed twist while more wait: faster.", "calm": 110, "full": 110, "ease": "linear", "reduced": "The stickers sit in their new places."},
+  {"id": "twist.preview", "of": "today", "meaning": "A preview twist goes out and comes back: it is not committed.", "calm": 240, "full": 240, "ease": "enter", "reduced": "The preview mark on the frame and the pending chip."},
+  {"id": "view.transition", "of": "today", "meaning": "The view eases to its new place; repeated presses add up.", "calm": 260, "full": 400, "ease": "standard", "reduced": "The view at its new place."},
+  {"id": "span.flash", "of": "today", "meaning": "The evaluated span flashes once.", "calm": 320, "full": 320, "ease": "exit", "reduced": "The lasting bar in the gutter."},
+  {"id": "dock.open", "of": "today", "meaning": "A dock or the palette opens.", "calm": 80, "full": 180, "ease": "enter", "reduced": "The dock is open."},
+  {"id": "task.done", "of": "today", "meaning": "A finished task flashes its row once.", "calm": 320, "full": 320, "ease": "exit", "reduced": "The state glyph of the row."},
+  {"id": "marker.pending", "of": "today", "meaning": "The pending marker breathes while something waits.", "calm": 240, "full": 240, "ease": "linear", "reduced": "The pending glyph, still."},
+  {"id": "cursor.rollback", "of": "today", "meaning": "The rollback cursor slides to the chosen entry.", "calm": 140, "full": 140, "ease": "standard", "reduced": "The cursor at the entry."},
+  {"id": "reward.mark", "of": "today", "meaning": "A small mark changes in place at a milestone. Never a dialog.", "calm": 180, "full": 1600, "ease": "enter", "reduced": "The changed mark."},
+  {"id": "strip.change", "of": "today", "meaning": "A strip item that changed shows its edge once.", "calm": 320, "full": 320, "ease": "standard", "reduced": "The item shows its new value."},
+  {"id": "orbit.complete", "of": "today", "meaning": "An orbit's cell takes its solved mark in place. Nothing travels to another cell.", "calm": 180, "full": 1600, "ease": "enter", "reduced": "The solved mark on the cell."},
+  {"id": "next.activate", "of": "today", "meaning": "The Next bookmark becomes the Target: the bookmark empties as the Target fills.", "calm": 320, "full": 320, "ease": "standard", "reduced": "The Target shows the piece's home and Next is unset."},
+  {"id": "lock.set", "of": "today", "meaning": "A lock closes on a rail cell.", "calm": 320, "full": 320, "ease": "enter", "reduced": "The lock mark, partial or whole."},
+  {"id": "lock.release", "of": "today", "meaning": "A lock opens on a rail cell.", "calm": 320, "full": 320, "ease": "standard", "reduced": "No lock mark."},
+  {"id": "route.switch", "of": "today", "meaning": "The Draft or Direct mark changes sides and the grip marker changes pattern.", "calm": 320, "full": 320, "ease": "standard", "reduced": "The mark on its new side."},
+  {"id": "slice.turn", "of": "today", "meaning": "The cut slice turns with its cap; silent.", "calm": 220, "full": 220, "ease": "standard", "reduced": "The slice at its new pose."},
+  {"id": "jumble.sweep", "of": "today", "meaning": "A jumble twist sweeps its moving set about the cap's pole.", "calm": 220, "full": 220, "ease": "standard", "reduced": "The pieces at their new poses, the moved set outlined."},
+  {"id": "jumble.half_turn", "of": "today", "meaning": "A half-turn cuts to its end pose and outlines its moving set for one fixed time.", "calm": 320, "full": 320, "ease": "exit", "reduced": "The pieces at their end poses, the moved set outlined."},
+  {"id": "jumble.enter", "of": "today", "meaning": "Jumble on: the chrome takes its Jumble marks; no sticker moves.", "calm": 80, "full": 80, "ease": "enter", "reduced": "The Jumble mark on every view border."},
+  {"id": "jumble.leave", "of": "today", "meaning": "Jumble off: the chrome drops its Jumble marks; no sticker moves.", "calm": 80, "full": 80, "ease": "exit", "reduced": "No Jumble mark on the view borders."},
+  {"id": "repair.step", "of": "today", "meaning": "A repair row's next step draws its moving set.", "calm": 80, "full": 80, "ease": "standard", "reduced": "Repair k of m, with step k's moving set outlined."},
+  {"id": "cap.name", "of": "today", "meaning": "Naming a cap shows its 80 meeting caps.", "calm": 80, "full": 80, "ease": "enter", "reduced": "The named-cap cell and the meeting caps in their static form."},
+  {"id": "slot.fill", "of": "today", "meaning": "Reserved and off: a result appears in place with no motion and no cue.", "calm": 0, "full": 0, "ease": "linear", "reduced": "The result in place."},
+  {"id": "solve.still", "of": "today", "meaning": "After the last step of a whole solve everything stands still; a key or a press ends it.", "calm": 1500, "full": 1500, "ease": "linear", "reduced": "The line that says so beside the views."},
+  {"id": "solve.light", "of": "today", "meaning": "The light of a whole solve, before its record opens. Nothing draws it yet.", "calm": 0, "full": 2400, "ease": "linear", "reduced": "The line that says so beside the views."},
+  {"id": "panel.open", "of": "today", "meaning": "A docked panel opens.", "calm": 140, "full": 180, "ease": "enter", "reduced": "The panel is open."},
+  {"id": "panel.close", "of": "today", "meaning": "A docked panel closes.", "calm": 140, "full": 180, "ease": "exit", "reduced": "The panel is closed."},
+  {"id": "control.hover", "of": "new", "meaning": "A thing under the hand answers", "calm": 60, "full": 60, "ease": "linear", "reduced": "Its other look at once"},
+  {"id": "control.press", "of": "new", "meaning": "A key goes down and up", "calm": 60, "full": 90, "ease": "standard", "reduced": "Its other look at once"},
+  {"id": "control.refuse", "of": "new", "meaning": "A press that is not possible", "calm": 120, "full": 160, "ease": "standard", "reduced": "The look 'disabled' for one second and the notice"},
+  {"id": "tab.change", "of": "new", "meaning": "Another tab of a seat", "calm": 0, "full": 120, "ease": "standard", "reduced": "At once"},
+  {"id": "mount.open", "of": "new", "meaning": "The edge of a part is drawn along when it opens", "calm": 140, "full": 420, "ease": "enter", "reduced": "The whole edge at once"},
+  {"id": "room.change", "of": "new", "meaning": "Another room; the views go to the corner or come back", "calm": 180, "full": 600, "ease": "standard", "reduced": "At once"},
+  {"id": "part.grow", "of": "new", "meaning": "A part comes for the first time", "calm": 240, "full": 600, "ease": "enter", "reduced": "At once, with its one line"},
+  {"id": "light.pass", "of": "new", "meaning": "One light goes over the edges, or one wave through the lines", "calm": 0, "full": 900, "ease": "linear", "reduced": "Nothing"},
+  {"id": "stop.turn", "of": "new", "meaning": "The large dial goes to another place", "calm": 110, "full": 220, "ease": "standard", "reduced": "At once"},
+  {"id": "shadow.show", "of": "new", "meaning": "The shadow of a turn comes over the puzzle", "calm": 80, "full": 140, "ease": "enter", "reduced": "At once"},
+  {"id": "shadow.keep", "of": "new", "meaning": "A shadow becomes a step", "calm": 110, "full": 200, "ease": "standard", "reduced": "The step stands in its row at once"},
+  {"id": "shadow.drop", "of": "new", "meaning": "A shadow goes", "calm": 80, "full": 120, "ease": "exit", "reduced": "At once"},
+  {"id": "goal.name", "of": "new", "meaning": "A goal is named, or folds when it is finished", "calm": 140, "full": 320, "ease": "standard", "reduced": "At once"},
+  {"id": "branch.open", "of": "new", "meaning": "A side line grows out of the time line", "calm": 140, "full": 320, "ease": "enter", "reduced": "At once"},
+  {"id": "branch.take", "of": "new", "meaning": "The solve goes over to another branch", "calm": 180, "full": 320, "ease": "standard", "reduced": "At once, with the count of turns"},
+  {"id": "branch.drop", "of": "new", "meaning": "A side line goes", "calm": 140, "full": 240, "ease": "exit", "reduced": "At once"},
+  {"id": "layer.touch", "of": "new", "meaning": "A layer that a preview would touch lights up", "calm": 240, "full": 320, "ease": "standard", "reduced": "A second line inside the edge"},
+  {"id": "stencil.stop", "of": "new", "meaning": "The held macro stops at a place where it can lie", "calm": 60, "full": 90, "ease": "standard", "reduced": "At once"},
+  {"id": "timeline.scroll", "of": "new", "meaning": "The time line moves under the hand", "calm": 0, "full": 0, "ease": "linear", "reduced": "At once"},
+  {"id": "play.run", "of": "new", "meaning": "The course of a play or a scene; its cues have their own times", "calm": 900, "full": 1400, "ease": "linear", "reduced": "The end of the play at once, for one second its mark"}
+ ],
+ "events": [
+  {"id": "Committed", "of": "today", "play": "play.commit", "carries": "turns, orbit, order, revision; the play starts here and never at the press"},
+  {"id": "PiecePlaced", "of": "today", "play": "play.commit", "carries": "orbit, left; joins the play that runs"},
+  {"id": "BlockJoined", "of": "today", "play": "play.commit", "carries": "orbit, size; joins the play"},
+  {"id": "OrbitFinished", "of": "today", "play": "reward.orbit", "carries": "orbit"},
+  {"id": "ColoursRestored", "of": "today", "play": "reward.solve", "carries": "time, turns"},
+  {"id": "Solved", "of": "today", "play": "reward.solve", "carries": "time, turns"},
+  {"id": "Redone", "of": "today", "play": "play.back", "carries": "order"},
+  {"id": "TurnedBack", "of": "today", "play": "play.back", "carries": "order"},
+  {"id": "Jumped", "of": "today", "play": "play.back", "carries": "from, to"},
+  {"id": "Refused", "of": "today", "play": "play.refused", "carries": "the reason's word"},
+  {"id": "LockSet", "of": "today", "play": null, "carries": "layer; move lock.set"},
+  {"id": "LockReleased", "of": "today", "play": null, "carries": "layer; move lock.release"},
+  {"id": "StripChanged", "of": "today", "play": null, "carries": "move strip.change"},
+  {"id": "NextActivated", "of": "today", "play": null, "carries": "move next.activate"},
+  {"id": "RouteSwitched", "of": "today", "play": null, "carries": "move route.switch"},
+  {"id": "PreviewShown", "of": "today", "play": null, "carries": "stops, turns; the steps fill"},
+  {"id": "PreviewDropped", "of": "today", "play": null, "carries": "the steps empty"},
+  {"id": "PreviewStale", "of": "today", "play": null, "carries": "the ring of the part says it"},
+  {"id": "JobDone", "of": "today", "play": null, "carries": "move task.done"},
+  {"id": "ShadowShown", "of": "K0", "play": null, "carries": "cap, twist; move shadow.show"},
+  {"id": "ShadowKept", "of": "K0", "play": null, "carries": "step; move shadow.keep"},
+  {"id": "GoalNamed", "of": "K0", "play": null, "carries": "goal; move goal.name"},
+  {"id": "BranchOpened", "of": "K0", "play": null, "carries": "branch; move branch.open"},
+  {"id": "BranchTaken", "of": "K0", "play": null, "carries": "branch, turns; move branch.take"},
+  {"id": "BranchDropped", "of": "K0", "play": null, "carries": "branch; move branch.drop"},
+  {"id": "LayerTouched", "of": "K0", "play": null, "carries": "layer, pieces; move layer.touch"},
+  {"id": "press", "of": "control", "play": null, "carries": "the key goes down within 60 ms; nothing else may move"},
+  {"id": "rest", "of": "play", "play": null, "carries": "told by the play when its last cue ended"}
+ ],
+ "materials": [
+  {"id": "shade.soft", "style": "all", "what": "The soft shadow that a body throws on what lies below it", "inputs": ["outline", "height", "light"], "when": "bake once for a size"},
+  {"id": "edge.light", "style": "all", "what": "The lit and the shaded side of an edge", "inputs": ["outline", "width", "height", "light"], "when": "bake once for a size"},
+  {"id": "grain", "style": "all", "what": "Fine noise that keeps slow gradients from banding", "inputs": ["seed", "strength"], "when": "bake once"},
+  {"id": "metal.brushed", "style": "graphite", "what": "Steel brushed one way", "inputs": ["tone", "direction", "scale", "wear", "seed"], "when": "bake once for a size"},
+  {"id": "metal.milled", "style": "graphite", "what": "A plate with a cut bevel, leaning to one hue", "inputs": ["outline", "tone", "hue", "bevel", "light"], "when": "bake once for a size"},
+  {"id": "well", "style": "graphite", "what": "A dark recess with an inner shadow", "inputs": ["outline", "depth", "light"], "when": "bake once for a size"},
+  {"id": "lamp", "style": "graphite", "what": "Dark glass that burns, with a halo", "inputs": ["colour", "on"], "when": "live"},
+  {"id": "line.light", "style": "graphite-expanded", "what": "A line that is drawn along and that the wave lights", "inputs": ["path", "width", "colour", "from", "to", "wave"], "when": "live"},
+  {"id": "flow.specks", "style": "graphite-expanded", "what": "Specks that run along baked ways", "inputs": ["ways", "share", "speed", "wave", "pick", "time"], "when": "live"},
+  {"id": "hit", "style": "graphite-expanded", "what": "A glowing point with a short tail", "inputs": ["place", "age", "colour"], "when": "live"},
+  {"id": "ceramic", "style": "graphite-bold", "what": "White ceramic body with a soft edge", "inputs": ["outline", "tone", "light"], "when": "bake once for a size"},
+  {"id": "steel.edge", "style": "graphite-bold", "what": "A ground steel edge", "inputs": ["outline", "width", "light"], "when": "bake once for a size"},
+  {"id": "amber", "style": "graphite-bold", "what": "The warm light of what is in hand", "inputs": ["amount"], "when": "live"},
+  {"id": "grating", "style": "graphite-bold", "what": "Colours of fine lines under a moving light", "inputs": ["pitch", "direction", "light"], "when": "bake once for a size"},
+  {"id": "paper.sheet", "style": "paper", "what": "A sheet with fibre, tooth and a cut edge", "inputs": ["outline", "tone", "grain", "seed", "light"], "when": "bake once for a size"},
+  {"id": "paper.wash", "style": "paper", "what": "A wash of watercolour with a dry edge", "inputs": ["outline", "colour", "amount", "seed"], "when": "live"},
+  {"id": "paper.fold", "style": "paper", "what": "A fold with its light and shaded side", "inputs": ["line", "angle", "light"], "when": "bake once for a size"},
+  {"id": "ink.print", "style": "paper", "what": "Printed ink that the grain breaks", "inputs": ["mask", "colour", "grain"], "when": "bake once for a size"},
+  {"id": "metal.deck", "style": "paper-expanded", "what": "Brushed aluminium", "inputs": ["tone", "direction", "scale", "seed"], "when": "bake once for a size"},
+  {"id": "metal.turned", "style": "paper-expanded", "what": "A turned face with two fans of light", "inputs": ["centre", "radius", "tone", "angle"], "when": "bake once for a size"},
+  {"id": "metal.knurl", "style": "paper-expanded", "what": "A knurled rim", "inputs": ["radius", "pitch", "angle"], "when": "live"},
+  {"id": "tape", "style": "paper-expanded", "what": "Oxide tape, and white leader, with its twist in the air", "inputs": ["path", "kept", "colour", "cuts"], "when": "live"},
+  {"id": "lacquer", "style": "paper-expanded", "what": "Red lacquer", "inputs": ["outline", "colour", "light"], "when": "bake once for a size"},
+  {"id": "dither", "style": "paper-expanded", "what": "Two tones through an ordered 8 by 8 pattern", "inputs": ["from", "to", "unit"], "when": "bake once for a size"},
+  {"id": "satin", "style": "paper-bold", "what": "Fine-ground white glass, dry or wet", "inputs": ["outline", "wet", "light"], "when": "bake once for a size"},
+  {"id": "slab", "style": "paper-bold", "what": "A thick plate of green glass", "inputs": ["outline", "thickness", "light", "sky"], "when": "bake once for a size"},
+  {"id": "rod", "style": "paper-bold", "what": "A round glass edge or tube", "inputs": ["path", "radius", "core", "edge", "light"], "when": "bake once for a size"},
+  {"id": "water", "style": "paper-bold", "what": "Shallow water over a ground", "inputs": ["outline", "level", "wave", "time"], "when": "live"},
+  {"id": "fall", "style": "paper-bold", "what": "Falling water", "inputs": ["path", "head", "tail", "time"], "when": "live"},
+  {"id": "leaf", "style": "paper-bold", "what": "The flesh and the net of a leaf", "inputs": ["outline", "veins", "fill", "light"], "when": "bake once for a size"},
+  {"id": "drop", "style": "paper-bold", "what": "A lens of water or of orange glass", "inputs": ["centre", "radius", "colour", "ground"], "when": "bake once for a size"},
+  {"id": "backdrop", "style": "paper-bold", "what": "Land and sky out of focus", "inputs": ["blur", "light"], "when": "bake once"}
+ ],
+ "shapes": {
+  "bar": {"line": [560, 26]},
+  "band": {"line": [400, 20]},
+  "keys": {"line": [400, 20]},
+  "tools": {"column": [30, 308], "row": [316, 30], "plates": [360, 56], "menu": [0, 0]},
+  "views": {"row": [402, 128], "col": [200, 258], "one": [200, 128], "beside": [402, 258]},
+  "third": {"view": [200, 128]},
+  "corner": {"view": [200, 100]},
+  "over": {"line": [350, 30], "block": [168, 120], "ring": [340, 340], "ring.quiet": [240, 240], "leaf": [150, 260], "leaf.narrow": [80, 260]},
+  "aside": {"column": [200, 150]},
+  "lookup": {"column": [150, 120], "row": [300, 52]},
+  "under": {"line": [320, 44], "rim": [360, 360]},
+  "hand": {"dial": [104, 104], "slider": [112, 22], "round": [330, 330]},
+  "page": {"strip": [420, 96], "full": [320, 200]}
+ },
+ "cases": [[960, 600, 1.0], [1280, 720, 1.0], [1920, 1080, 1.0], [1280, 720, 1.5], [960, 600, 1.5]],
+ "small": {
+  "solve": {
+   "tree": {
+    "col": [
+     [7, {"row": [[90, {"seat": "bar", "shape": "line", "parts": ["bar"]}], [10, {"seat": "tools", "shape": "menu", "parts": ["tools"]}]]}],
+     [5, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [8, {"seat": "over", "shape": "line", "parts": ["rail"]}],
+     [
+      64,
+      {
+       "row": [
+        [69, {"seat": "views", "shape": "row", "parts": ["global", "local"]}],
+        [31, {"col": [[87, {"seat": "aside", "shape": "column", "parts": ["steps", "commit", "piece", "locks"]}], [13, {"seat": "hand", "shape": "slider", "parts": ["stops"]}]]}]
+       ]
+      }
+     ],
+     [11, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [5, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": []
+  },
+  "jumble": {
+   "tree": {
+    "col": [
+     [7, {"row": [[90, {"seat": "bar", "shape": "line", "parts": ["bar"]}], [10, {"seat": "tools", "shape": "menu", "parts": ["tools"]}]]}],
+     [5, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [8, {"seat": "over", "shape": "line", "parts": ["gauges"]}],
+     [
+      64,
+      {"row": [[69, {"seat": "views", "shape": "row", "parts": ["global", "local"]}], [31, {"seat": "aside", "shape": "column", "parts": ["dial", "repairs", "commit", "piece", "locks"]}]]}
+     ],
+     [11, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [5, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": []
+  },
+  "page": {
+   "tree": {
+    "col": [
+     [7, {"row": [[90, {"seat": "bar", "shape": "line", "parts": ["bar"]}], [10, {"seat": "tools", "shape": "menu", "parts": ["tools"]}]]}],
+     [5, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [83, {"row": [[78, {"seat": "page", "shape": "full", "parts": ["notebook", "claim", "finish", "day"]}], [22, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}]]}],
+     [5, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": []
+  }
+ },
+ "plans": [
+  {
+   "style": "graphite",
+   "room": "Solve",
+   "jumble": false,
+   "state": "drawn",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      71,
+      {
+       "row": [
+        [19, {"col": [[42, {"seat": "over", "shape": "block", "parts": ["rail"]}], [58, {"seat": "lookup", "shape": "column", "parts": ["shelf"]}]]}],
+        [56, {"col": [[71, {"seat": "views", "shape": "row", "parts": ["global", "local"]}], [29, {"seat": "page", "shape": "strip", "parts": ["source", "console"]}]]}],
+        [22, {"col": [[58, {"seat": "aside", "shape": "column", "parts": ["steps", "commit", "piece", "locks"]}], [42, {"seat": "hand", "shape": "dial", "parts": ["stops"]}]]}],
+        [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
+       ]
+      }
+     ],
+     [20, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["page", "drawer"], ["tools", "menu"], ["lookup", "drawer"], ["hand", "slider"]],
+   "small": "solve"
+  },
+  {
+   "style": "graphite",
+   "room": "Solve",
+   "jumble": true,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [6, {"seat": "over", "shape": "line", "parts": ["gauges"]}],
+     [
+      70,
+      {
+       "row": [
+        [20, {"col": [[50, {"seat": "views", "shape": "one", "parts": ["global"]}], [50, {"seat": "third", "shape": "view", "parts": ["capmap"]}]]}],
+        [50, {"base": {"seat": "hand", "shape": "round", "parts": ["dial"]}, "on": [{"at": "dial.cap", "z": -1, "node": {"seat": "views", "shape": "one", "parts": ["local"]}}]}],
+        [27, {"seat": "aside", "shape": "column", "parts": ["repairs", "commit", "piece", "locks"]}],
+        [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
+       ]
+      }
+     ],
+     [15, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["third", "drawer"], ["tools", "menu"]],
+   "small": "jumble"
+  },
+  {
+   "style": "graphite",
+   "room": "Write",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      91,
+      {
+       "row": [
+        [18, {"seat": "lookup", "shape": "column", "parts": ["box"]}],
+        [55, {"seat": "page", "shape": "full", "parts": ["notebook"]}],
+        [24, {"col": [[34, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [66, {"seat": "aside", "shape": "column", "parts": ["console"]}]]}],
+        [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
+       ]
+      }
+     ],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]],
+   "small": "page"
+  },
+  {
+   "style": "graphite",
+   "room": "Research",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      91,
+      {
+       "row": [
+        [18, {"seat": "lookup", "shape": "column", "parts": ["examples"]}],
+        [55, {"seat": "page", "shape": "full", "parts": ["claim"]}],
+        [24, {"col": [[34, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [66, {"seat": "aside", "shape": "column", "parts": ["console"]}]]}],
+        [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
+       ]
+      }
+     ],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]],
+   "small": "page"
+  },
+  {
+   "style": "graphite",
+   "room": "Review",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      76,
+      {
+       "row": [
+        [73, {"seat": "page", "shape": "full", "parts": ["finish", "day"]}],
+        [24, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}],
+        [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
+       ]
+      }
+     ],
+     [15, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["tools", "menu"]],
+   "small": "page"
+  },
+  {
+   "style": "graphite-expanded",
+   "room": "Solve",
+   "jumble": false,
+   "state": "drawn",
+   "tree": {
+    "col": [
+     [5, {"row": [[70, {"seat": "bar", "shape": "line", "parts": ["bar"]}], [30, {"seat": "tools", "shape": "row", "parts": ["tools"]}]]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      90,
+      {
+       "row": [
+        [
+         54,
+         {
+          "col": [
+           [58, {"seat": "views", "shape": "row", "parts": ["global", "local"]}],
+           [16, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+           [26, {"seat": "page", "shape": "strip", "parts": ["source", "console"]}]
+          ]
+         }
+        ],
+        [
+         46,
+         {
+          "col": [
+           [18, {"seat": "lookup", "shape": "row", "parts": ["shelf"]}],
+           [
+            82,
+            {
+             "row": [
+              [74, {"base": {"seat": "over", "shape": "ring", "parts": ["rail"]}, "on": [{"at": "over.centre", "z": 1, "node": {"seat": "hand", "shape": "dial", "parts": ["stops"]}}]}],
+              [26, {"seat": "aside", "shape": "column", "parts": ["steps", "commit", "piece", "locks"]}]
+             ],
+             "mount": "flow"
+            }
+           ]
+          ]
+         }
+        ]
+       ]
+      }
+     ],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["page", "drawer"], ["tools", "menu"], ["over", "ring.quiet"], ["lookup", "drawer"]],
+   "small": "solve"
+  },
+  {
+   "style": "graphite-expanded",
+   "room": "Solve",
+   "jumble": true,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"row": [[70, {"seat": "bar", "shape": "line", "parts": ["bar"]}], [30, {"seat": "tools", "shape": "row", "parts": ["tools"]}]]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [6, {"seat": "over", "shape": "line", "parts": ["gauges"]}],
+     [
+      70,
+      {
+       "row": [
+        [22, {"col": [[50, {"seat": "views", "shape": "one", "parts": ["global"]}], [50, {"seat": "third", "shape": "view", "parts": ["capmap"]}]]}],
+        [28, {"seat": "aside", "shape": "column", "parts": ["repairs", "commit", "piece", "locks"]}],
+        [50, {"base": {"seat": "hand", "shape": "round", "parts": ["dial"]}, "on": [{"at": "dial.cap", "z": -1, "node": {"seat": "views", "shape": "one", "parts": ["local"]}}]}]
+       ]
+      }
+     ],
+     [15, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["third", "drawer"], ["tools", "menu"]],
+   "small": "jumble"
+  },
+  {
+   "style": "graphite-expanded",
+   "room": "Write",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"row": [[70, {"seat": "bar", "shape": "line", "parts": ["bar"]}], [30, {"seat": "tools", "shape": "row", "parts": ["tools"]}]]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      91,
+      {
+       "row": [
+        [24, {"col": [[34, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [66, {"seat": "aside", "shape": "column", "parts": ["console"]}]]}],
+        [58, {"seat": "page", "shape": "full", "parts": ["notebook"]}],
+        [18, {"seat": "lookup", "shape": "column", "parts": ["box"]}]
+       ]
+      }
+     ],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]],
+   "small": "page"
+  },
+  {
+   "style": "graphite-expanded",
+   "room": "Research",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"row": [[70, {"seat": "bar", "shape": "line", "parts": ["bar"]}], [30, {"seat": "tools", "shape": "row", "parts": ["tools"]}]]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      91,
+      {
+       "row": [
+        [24, {"col": [[34, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [66, {"seat": "aside", "shape": "column", "parts": ["console"]}]]}],
+        [58, {"seat": "page", "shape": "full", "parts": ["claim"]}],
+        [18, {"seat": "lookup", "shape": "column", "parts": ["examples"]}]
+       ]
+      }
+     ],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]],
+   "small": "page"
+  },
+  {
+   "style": "graphite-expanded",
+   "room": "Review",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"row": [[70, {"seat": "bar", "shape": "line", "parts": ["bar"]}], [30, {"seat": "tools", "shape": "row", "parts": ["tools"]}]]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [76, {"row": [[26, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [74, {"seat": "page", "shape": "full", "parts": ["finish", "day"]}]]}],
+     [15, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["tools", "menu"]],
+   "small": "page"
+  },
+  {"style": "graphite-bold", "room": "Solve", "jumble": false, "state": "waits for the drawing", "tree": null, "gives": [], "small": null},
+  {"style": "graphite-bold", "room": "Solve", "jumble": true, "state": "waits for the drawing", "tree": null, "gives": [], "small": null},
+  {"style": "graphite-bold", "room": "Write", "jumble": false, "state": "waits for the drawing", "tree": null, "gives": [], "small": null},
+  {"style": "graphite-bold", "room": "Research", "jumble": false, "state": "waits for the drawing", "tree": null, "gives": [], "small": null},
+  {"style": "graphite-bold", "room": "Review", "jumble": false, "state": "waits for the drawing", "tree": null, "gives": [], "small": null},
+  {
+   "style": "paper",
+   "room": "Solve",
+   "jumble": false,
+   "state": "drawn",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      71,
+      {
+       "row": [
+        [19, {"col": [[42, {"seat": "over", "shape": "block", "parts": ["rail"]}], [58, {"seat": "lookup", "shape": "column", "parts": ["shelf"]}]]}],
+        [56, {"col": [[71, {"seat": "views", "shape": "row", "parts": ["global", "local"]}], [29, {"seat": "page", "shape": "strip", "parts": ["source", "console"]}]]}],
+        [22, {"col": [[58, {"seat": "aside", "shape": "column", "parts": ["steps", "commit", "piece", "locks"]}], [42, {"seat": "hand", "shape": "dial", "parts": ["stops"]}]]}],
+        [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
+       ]
+      }
+     ],
+     [20, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["page", "drawer"], ["tools", "menu"], ["lookup", "drawer"], ["hand", "slider"]],
+   "small": "solve"
+  },
+  {
+   "style": "paper",
+   "room": "Solve",
+   "jumble": true,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [6, {"seat": "over", "shape": "line", "parts": ["gauges"]}],
+     [
+      70,
+      {
+       "row": [
+        [20, {"col": [[50, {"seat": "views", "shape": "one", "parts": ["global"]}], [50, {"seat": "third", "shape": "view", "parts": ["capmap"]}]]}],
+        [50, {"base": {"seat": "hand", "shape": "round", "parts": ["dial"]}, "on": [{"at": "dial.cap", "z": -1, "node": {"seat": "views", "shape": "one", "parts": ["local"]}}]}],
+        [27, {"seat": "aside", "shape": "column", "parts": ["repairs", "commit", "piece", "locks"]}],
+        [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
+       ]
+      }
+     ],
+     [15, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["third", "drawer"], ["tools", "menu"]],
+   "small": "jumble"
+  },
+  {
+   "style": "paper",
+   "room": "Write",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      91,
+      {
+       "row": [
+        [22, {"col": [[34, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [66, {"seat": "lookup", "shape": "column", "parts": ["box"]}]]}],
+        [51, {"seat": "page", "shape": "full", "parts": ["notebook"]}],
+        [24, {"seat": "aside", "shape": "column", "parts": ["console"]}],
+        [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
+       ]
+      }
+     ],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]],
+   "small": "page"
+  },
+  {
+   "style": "paper",
+   "room": "Research",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      91,
+      {
+       "row": [
+        [22, {"col": [[34, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [66, {"seat": "lookup", "shape": "column", "parts": ["examples"]}]]}],
+        [51, {"seat": "page", "shape": "full", "parts": ["claim"]}],
+        [24, {"seat": "aside", "shape": "column", "parts": ["console"]}],
+        [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
+       ]
+      }
+     ],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]],
+   "small": "page"
+  },
+  {
+   "style": "paper",
+   "room": "Review",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [15, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [
+      76,
+      {
+       "row": [
+        [24, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}],
+        [73, {"seat": "page", "shape": "full", "parts": ["finish", "day"]}],
+        [3, {"seat": "tools", "shape": "column", "parts": ["tools"]}]
+       ]
+      }
+     ],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["tools", "menu"]],
+   "small": "page"
+  },
+  {
+   "style": "paper-expanded",
+   "room": "Solve",
+   "jumble": false,
+   "state": "drawn",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      79,
+      {
+       "row": [
+        [20, {"col": [[31, {"seat": "over", "shape": "block", "parts": ["rail"]}], [69, {"seat": "lookup", "shape": "column", "parts": ["shelf"]}]]}],
+        [
+         53,
+         {
+          "col": [
+           [58, {"seat": "views", "shape": "row", "parts": ["global", "local"]}],
+           [24, {"seat": "page", "shape": "strip", "parts": ["source", "console"]}],
+           [18, {"seat": "tools", "shape": "plates", "parts": ["tools"]}]
+          ]
+         }
+        ],
+        [27, {"col": [[42, {"seat": "aside", "shape": "column", "parts": ["steps", "commit", "piece", "locks"]}], [58, {"seat": "hand", "shape": "dial", "parts": ["stops"]}]]}]
+       ]
+      }
+     ],
+     [12, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["page", "drawer"], ["tools", "menu"], ["lookup", "drawer"], ["hand", "slider"]],
+   "small": "solve"
+  },
+  {
+   "style": "paper-expanded",
+   "room": "Solve",
+   "jumble": true,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [6, {"seat": "over", "shape": "line", "parts": ["gauges"]}],
+     [
+      64,
+      {
+       "row": [
+        [20, {"col": [[50, {"seat": "views", "shape": "one", "parts": ["global"]}], [50, {"seat": "third", "shape": "view", "parts": ["capmap"]}]]}],
+        [27, {"seat": "aside", "shape": "column", "parts": ["repairs", "commit", "piece", "locks"]}],
+        [53, {"base": {"seat": "hand", "shape": "round", "parts": ["dial"]}, "on": [{"at": "dial.cap", "z": -1, "node": {"seat": "views", "shape": "one", "parts": ["local"]}}]}]
+       ]
+      }
+     ],
+     [9, {"seat": "tools", "shape": "plates", "parts": ["tools"]}],
+     [12, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["third", "drawer"], ["tools", "menu"]],
+   "small": "jumble"
+  },
+  {
+   "style": "paper-expanded",
+   "room": "Write",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      82,
+      {
+       "row": [
+        [20, {"seat": "lookup", "shape": "column", "parts": ["box"]}],
+        [54, {"seat": "page", "shape": "full", "parts": ["notebook"]}],
+        [26, {"col": [[34, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [66, {"seat": "aside", "shape": "column", "parts": ["console"]}]]}]
+       ]
+      }
+     ],
+     [9, {"seat": "tools", "shape": "plates", "parts": ["tools"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]],
+   "small": "page"
+  },
+  {
+   "style": "paper-expanded",
+   "room": "Research",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      82,
+      {
+       "row": [
+        [20, {"seat": "lookup", "shape": "column", "parts": ["examples"]}],
+        [54, {"seat": "page", "shape": "full", "parts": ["claim"]}],
+        [26, {"col": [[34, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [66, {"seat": "aside", "shape": "column", "parts": ["console"]}]]}]
+       ]
+      }
+     ],
+     [9, {"seat": "tools", "shape": "plates", "parts": ["tools"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]],
+   "small": "page"
+  },
+  {
+   "style": "paper-expanded",
+   "room": "Review",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [70, {"row": [[74, {"seat": "page", "shape": "full", "parts": ["finish", "day"]}], [26, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}]]}],
+     [9, {"seat": "tools", "shape": "plates", "parts": ["tools"]}],
+     [12, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["tools", "menu"]],
+   "small": "page"
+  },
+  {
+   "style": "paper-bold",
+   "room": "Solve",
+   "jumble": false,
+   "state": "drawn",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      80,
+      {
+       "row": [
+        [18, {"seat": "over", "shape": "leaf", "parts": ["rail"]}],
+        [
+         48,
+         {
+          "col": [
+           [54, {"seat": "views", "shape": "row", "parts": ["global", "local"]}],
+           [19, {"seat": "lookup", "shape": "row", "parts": ["shelf"]}],
+           [27, {"seat": "page", "shape": "strip", "parts": ["source", "console"]}]
+          ]
+         }
+        ],
+        [
+         34,
+         {
+          "base": {"seat": "under", "shape": "rim", "parts": ["timeline"]},
+          "on": [
+           {"at": "under.edge.left", "z": 1, "node": {"seat": "aside", "shape": "column", "parts": ["steps", "commit", "piece", "locks"]}},
+           {"at": "under.centre", "z": 2, "node": {"seat": "hand", "shape": "dial", "parts": ["stops"]}}
+          ],
+          "mount": "disc"
+         }
+        ]
+       ]
+      }
+     ],
+     [11, {"seat": "tools", "shape": "row", "parts": ["tools"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["page", "drawer"], ["over", "leaf.narrow"], ["lookup", "drawer"]],
+   "small": "solve"
+  },
+  {
+   "style": "paper-bold",
+   "room": "Solve",
+   "jumble": true,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [6, {"seat": "over", "shape": "line", "parts": ["gauges"]}],
+     [
+      64,
+      {
+       "row": [
+        [20, {"col": [[50, {"seat": "views", "shape": "one", "parts": ["global"]}], [50, {"seat": "third", "shape": "view", "parts": ["capmap"]}]]}],
+        [27, {"seat": "aside", "shape": "column", "parts": ["repairs", "commit", "piece", "locks"]}],
+        [53, {"base": {"seat": "hand", "shape": "round", "parts": ["dial"]}, "on": [{"at": "dial.cap", "z": -1, "node": {"seat": "views", "shape": "one", "parts": ["local"]}}]}]
+       ]
+      }
+     ],
+     [12, {"seat": "under", "shape": "line", "parts": ["timeline"]}],
+     [9, {"seat": "tools", "shape": "row", "parts": ["tools"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["third", "drawer"], ["tools", "menu"]],
+   "small": "jumble"
+  },
+  {
+   "style": "paper-bold",
+   "room": "Write",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      82,
+      {
+       "row": [
+        [18, {"seat": "lookup", "shape": "column", "parts": ["box"]}],
+        [56, {"seat": "page", "shape": "full", "parts": ["notebook"]}],
+        [26, {"col": [[50, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [50, {"seat": "aside", "shape": "column", "parts": ["console"]}]], "mount": "disc"}]
+       ]
+      }
+     ],
+     [9, {"seat": "tools", "shape": "row", "parts": ["tools"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]],
+   "small": "page"
+  },
+  {
+   "style": "paper-bold",
+   "room": "Research",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      82,
+      {
+       "row": [
+        [18, {"seat": "lookup", "shape": "column", "parts": ["examples"]}],
+        [56, {"seat": "page", "shape": "full", "parts": ["claim"]}],
+        [26, {"col": [[50, {"seat": "corner", "shape": "view", "parts": ["global", "local"]}], [50, {"seat": "aside", "shape": "column", "parts": ["console"]}]], "mount": "disc"}]
+       ]
+      }
+     ],
+     [9, {"seat": "tools", "shape": "row", "parts": ["tools"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["lookup", "drawer"], ["tools", "menu"], ["aside", "drawer"]],
+   "small": "page"
+  },
+  {
+   "style": "paper-bold",
+   "room": "Review",
+   "jumble": false,
+   "state": "proposed",
+   "tree": {
+    "col": [
+     [4, {"seat": "bar", "shape": "line", "parts": ["bar"]}],
+     [2, {"seat": "band", "shape": "line", "parts": ["band"]}],
+     [
+      82,
+      {
+       "row": [
+        [66, {"seat": "page", "shape": "full", "parts": ["finish", "day"]}],
+        [
+         34,
+         {"base": {"seat": "under", "shape": "rim", "parts": ["timeline"]}, "on": [{"at": "under.centre", "z": 1, "node": {"seat": "corner", "shape": "view", "parts": ["global", "local"]}}]}
+        ]
+       ]
+      }
+     ],
+     [9, {"seat": "tools", "shape": "row", "parts": ["tools"]}],
+     [3, {"seat": "keys", "shape": "line", "parts": ["keys"]}]
+    ]
+   },
+   "gives": [["tools", "menu"]],
+   "small": "page"
+  }
+ ]
+}
