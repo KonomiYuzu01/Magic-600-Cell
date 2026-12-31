@@ -916,12 +916,51 @@ fn a_look_tells_what_the_new_solve_has_and_what_only_its_record_keeps() {
             }
         }
         if name == "abandoned-branch" {
-            assert_eq!(at(&seen, "turns"), &Value::Int(3));
+            // Three commits lead to the head, two of them of two turns.
+            assert_eq!((at(&seen, "commits"), at(&seen, "turns")), (&Value::Int(3), &Value::Int(5)));
             assert_eq!(kept("events", "copy").map(|names| names.contains(&"created")), Some(true));
         }
         assert_eq!((everything(&home.work), home.made().len()), (before, 0));
         home.clean();
     }
+}
+
+/// The progress counts the commits of a whole part, however many checkpoints and branches the solve has: it never goes back,
+/// and its total stands from the first commit to the last.
+#[test]
+fn the_progress_of_a_part_never_starts_again() {
+    let home = Home::new();
+    let desk = Desk::new();
+    let (stands, step) = std::sync::mpsc::channel();
+    let (go, goes) = std::sync::mpsc::channel();
+    let goes = Mutex::new(goes);
+    desk.watch(move |step| {
+        stands.send(step).unwrap();
+        goes.lock().unwrap().recv_timeout(Duration::from_secs(120)).unwrap();
+    });
+    // Three commits to the head and one on a branch, with a checkpoint at every one of them.
+    let source = home.legacy("old", legacy!("abandoned-branch"));
+    let (target, mut seen) = (home.work.join("new"), Vec::new());
+    let job = desk.starts(&source, &target);
+    loop {
+        let step = step.recv_timeout(Duration::from_secs(120)).unwrap();
+        let state = desk.state();
+        let commits = at(&state, "import/commits");
+        if step == ImportStep::Replaying {
+            let [done, total] = ["done", "total"].map(|name| at(commits, name).as_i64().unwrap());
+            seen.push((word(&state, "import/part").unwrap().to_owned(), done, total));
+        } else if matches!(step, ImportStep::Began | ImportStep::Copied | ImportStep::Made) {
+            assert_eq!(commits, &Value::Null, "{step:?}");
+        }
+        go.send(()).unwrap();
+        if step == ImportStep::Ended {
+            break;
+        }
+    }
+    made(&desk.ends(job), &target);
+    // The package is read before its publication and again behind it.
+    let part = |name: &str, total: i64| (0..total).map(|done| (name.to_owned(), done, total)).collect::<Vec<_>>();
+    assert_eq!(seen, [part("convert", 4), part("publish", 8)].concat());
 }
 
 /// A look at a folder finds the 0.4 solves one level below it, one at another program's file finds none, and a new look or an

@@ -46,6 +46,8 @@ pub struct Converted<'a> {
     pub outcomes: Vec<Outcome>,
     /// The events from the solved root to the live head.
     pub head_events: usize,
+    /// The turns of these events, those of a star step included: 0.4's `total_primitives` at the head.
+    pub head_turns: usize,
     /// The items that no 1.0 record has a place for: the session record names them with their reasons.
     pub unmapped: Vec<String>,
     producer: Producer<'a>,
@@ -188,6 +190,7 @@ fn convert_staged<'a>(
     let mut covered = BTreeSet::new();
     let mut ordered_events = history.uncovered(head_id, &mut covered);
     let head_events = ordered_events.len();
+    let head_turns = ordered_events.iter().map(|id| history.events[id].word.len()).sum();
 
     report.event_metadata(&meta, history.rows.len() > 1)?;
     report.target("preferences", "The current preferences could not be converted.");
@@ -396,6 +399,7 @@ fn convert_staged<'a>(
     Ok(Converted {
         outcomes,
         head_events,
+        head_turns,
         unmapped,
         producer,
         model_id,

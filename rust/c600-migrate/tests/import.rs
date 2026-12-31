@@ -71,7 +71,7 @@ fn folder(name: &str) -> StagingFolder {
 #[test]
 fn a_publication_names_its_package_its_source_and_its_protection() {
     let model = replay();
-    for (name, database, events) in [("linear", LINEAR, 2), ("preferences", PREFERENCES, 0)] {
+    for (name, database, events, turns) in [("linear", LINEAR, 2, 61), ("preferences", PREFERENCES, 0, 0)] {
         let folder = folder(name);
         let mut report = Report::new(Options { raw_copy: true, include_logs: false });
         let created = "2026-12-31T00:00:00.000000001Z";
@@ -94,7 +94,7 @@ fn a_publication_names_its_package_its_source_and_its_protection() {
         let orbits = imported_protection(&mut publisher, &head).unwrap();
         assert_eq!(orbits, if name == "linear" { vec![] } else { vec![0, 34] });
         assert_eq!(built.protected, orbits);
-        assert_eq!(built.head_events, events);
+        assert_eq!((built.head_events, built.head_turns), (events, turns));
         assert!(!built.unmapped.is_empty());
         let at = folder.0.clone();
         drop(folder);

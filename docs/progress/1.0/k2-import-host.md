@@ -32,13 +32,15 @@ All answer at once; one worker thread does the work. C# has them in `HostLibrary
 
 - **`look`**: `{"source", "state": "running", …progress}`, then `{"source", "state": "ready", "kind", "solves", "more"}`. `kind`
   is `solve` (a 0.4 folder or its `session.sqlite3`), `folder` (solves one level below, 64 at most, then `more`) or `none`.
-- **A solve**: `{"folder", "code", "why", "item", "head", "turns", "protected", "items", "same"}`. `code` and `why` are null when
-  it can be imported. `turns` counts the turns up to the head. `same` lists the folders of earlier imports of it.
+- **A solve**: `{"folder", "code", "why", "item", "head", "commits", "turns", "protected", "items", "same"}`. `code` and `why`
+  are null when it can be imported. `commits` and `turns` count what leads to the head: 0.4's commits, and the turns in
+  them, those of its star steps included. `same` lists the folders of earlier imports of it.
 - **`items`**: rows `{"item", "kept", "names"}`. `kept` is `solve` (only `head` and `protection`), `record` (converted, and kept
   in the new solve's record alone) or `copy` (only in the copy of the 0.4 file that the record holds). `item` is the converter's
   family: `recipes` (the history), `checkpoint`, `macro`, `preferences`, `filters`, `workspace`, `key`, `events`, `meta` and others.
-- **Progress**: `{"part", "done", "total", "turns"}`. The five parts are `copy`, `convert`, `publish`, `build`, `place`; a look
-  has the first two. `turns` is `{"done", "total"}` while turns are replayed, otherwise null.
+- **Progress**: `{"part", "done", "total", "commits"}`. The five parts are `copy`, `convert`, `publish`, `build`, `place`; a look
+  has the first two. `commits` is `{"done", "total"}` over the whole part: `convert` replays every commit that the 0.4 solve
+  keeps once, `publish` twice. It is null before the total is known and in the other parts.
 - **`import`**: `{"job", "source", "state": "running" | "stopping", …progress}`, then `{"job", "source", "state", "session", "code",
   "why", "origin", "solve"}` with the state `made`, `refused`, `cancelled` or `unknown`. `origin` is `{"generation", "package",
   "source", "head"}`, as the new solve's record (FP.28: `active` and `objects/`) says it.

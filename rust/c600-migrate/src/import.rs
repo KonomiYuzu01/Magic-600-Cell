@@ -145,8 +145,9 @@ pub struct Built {
     pub bytes: Vec<u8>,
     /// The labels of the live head, as the package holds them.
     pub head_labels: Vec<u8>,
-    /// [`crate::convert::Converted::head_events`] and `unmapped`.
+    /// [`crate::convert::Converted::head_events`], `head_turns` and `unmapped`.
     pub head_events: usize,
+    pub head_turns: usize,
     pub unmapped: Vec<String>,
     /// The orbits that the head protects.
     pub protected: Vec<i64>,
@@ -214,6 +215,7 @@ pub fn build_package(
         bytes,
         head_labels,
         head_events: converted.head_events,
+        head_turns: converted.head_turns,
         unmapped: converted.unmapped.clone(),
         protected,
         source_sha256: sha256_hex(&raw_copy),

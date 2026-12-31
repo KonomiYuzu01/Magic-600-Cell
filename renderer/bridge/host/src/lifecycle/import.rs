@@ -72,7 +72,7 @@ pub enum ImportStep {
     Began,
     /// The staged copy stands, and the 0.4 folder is still locked.
     Copied,
-    /// Before a turn is replayed, in the conversion and again in the publication.
+    /// Before a commit is replayed, in the conversion and again in the publication.
     Replaying,
     /// The package is built.
     Packed,
@@ -157,8 +157,9 @@ struct Course {
     state: AtomicU8,
     /// The number of the part in [`PARTS`].
     part: AtomicU64,
-    /// The turns of the replay that runs: how many are done, and how many there are, or 0 when none runs.
-    turns: [AtomicU64; 2],
+    /// The commits of the 0.4 solve that the part replays: how many are done, and how many there are, or 0 while that is not
+    /// known or the part replays none.
+    commits: [AtomicU64; 2],
 }
 
 impl Course {
@@ -180,13 +181,13 @@ impl Course {
 
     fn json(&self) -> [(&'static str, Value); 4] {
         let part = self.part.load(Ordering::Relaxed) as usize;
-        let [done, total] = [0, 1].map(|at| self.turns[at].load(Ordering::Relaxed) as i64);
-        let turns = json::object([("done", Value::Int(done)), ("total", Value::Int(total))]);
+        let [done, total] = [0, 1].map(|at| self.commits[at].load(Ordering::Relaxed) as i64);
+        let commits = json::object([("done", Value::Int(done)), ("total", Value::Int(total))]);
         [
             ("part", text(PARTS[part])),
             ("done", Value::Int(part as i64)),
             ("total", Value::Int(PARTS.len() as i64)),
-            ("turns", if total > 0 { turns } else { Value::Null }),
+            ("commits", if total > 0 { commits } else { Value::Null }),
         ]
     }
 }
@@ -216,6 +217,7 @@ impl Order {
     fn part(&self, name: &str) -> Result<(), No> {
         let part = PARTS.iter().position(|part| *part == name).unwrap_or(0);
         self.course.part.store(part as u64, Ordering::Relaxed);
+        self.course.commits.iter().for_each(|commits| commits.store(0, Ordering::Relaxed));
         self.course.goes_on()
     }
 
@@ -225,7 +227,7 @@ impl Order {
     }
 }
 
-/// The kernel's replay, which counts the turns for the window and ends when the import is stopped.
+/// The kernel's replay, which counts the commits for the window and ends when the import is stopped.
 struct Counted<'a>(KernelReplay, &'a Order);
 
 impl Replay for Counted<'_> {
@@ -237,14 +239,20 @@ impl Replay for Counted<'_> {
         self.0.expand_recipe(recipe)
     }
     fn replay_from(&self, labels: Option<&[i32]>, events: &[&[i32]]) -> Result<ReplayedPath, Refused> {
-        let turns = &self.1.course.turns;
-        turns[1].store(events.len() as u64, Ordering::Relaxed);
-        let replayed = self.0.replay_while(labels, events, &mut |done| {
-            turns[0].store(done as u64, Ordering::Relaxed);
+        let [done, _] = &self.1.course.commits;
+        let before = done.load(Ordering::Relaxed);
+        let replayed = self.0.replay_while(labels, events, &mut |now| {
+            done.store(before + now as u64, Ordering::Relaxed);
             self.1.step(ImportStep::Replaying).map_err(|_| Refused::new(BY_USER))
-        });
-        turns.iter().for_each(|turns| turns.store(0, Ordering::Relaxed));
-        replayed
+        })?;
+        done.store(before + events.len() as u64, Ordering::Relaxed);
+        Ok(replayed)
+    }
+    fn begins(&self, events: usize) {
+        let (part, [_, total]) = (&self.1.course.part, &self.1.course.commits);
+        // A publication reads its package before it writes and again behind it.
+        let reads = if PARTS[part.load(Ordering::Relaxed) as usize] == "publish" { 2 } else { 1 };
+        total.store(events as u64 * reads, Ordering::Relaxed);
     }
     fn collateral(&self, recipe: &Json) -> Result<Option<Collateral>, Refused> {
         self.0.collateral(recipe)
@@ -400,7 +408,8 @@ fn told(folder: &Path, ready: Result<(&Ready, &[PathBuf]), &No>) -> Value {
         ("why", no.map_or(Value::Null, |no| text(no.why))),
         ("item", no.and_then(|no| no.item.as_deref()).map_or(Value::Null, text)),
         ("head", built.map_or(Value::Null, |built| text(&sha256_hex(&built.head_labels)))),
-        ("turns", built.map_or(Value::Null, |built| Value::Int(built.head_events as i64))),
+        ("commits", built.map_or(Value::Null, |built| Value::Int(built.head_events as i64))),
+        ("turns", built.map_or(Value::Null, |built| Value::Int(built.head_turns as i64))),
         ("protected", built.map_or(Value::Null, orbits)),
         ("items", ready.map_or(Value::Array(Vec::new()), |(ready, _)| items(ready))),
         ("same", ready.map_or(Value::Array(Vec::new()), |(_, same)| folders(same))),
