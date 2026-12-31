@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-31] decision | The picks on the second options page
+
+Recorded in [owner-decisions-2026-12-31-second-picks](decisions/owner-decisions-2026-12-31-second-picks.md): 61 of 78 questions are answered; group B builds those that fit today's window, four amend the language or the policy table first, and the rest wait for the ADR step.
+
 ## [2026-12-31] decision | Scripts set filters, GLSL in 600 Cell Script, no long frame-rate runs
 
 Recorded in [owner-decisions-2026-12-31-scripts-glsl-frame-rate](decisions/owner-decisions-2026-12-31-scripts-glsl-frame-rate.md): an own script may ask for a filter preset or a saved filter and bind either to a key, a stage may be written in GLSL, and only the two-minute look at the frame rate stays.
