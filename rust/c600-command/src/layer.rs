@@ -257,6 +257,8 @@ pub const DESK_REDO_ROW: &str = "desk.redo";
 /// H-08's rows of a claim, which the research host answers as it answers the rows of its panel (ADR-D02.1).
 pub const CLAIM_MAKE_ROW: &str = "research.claim.make";
 pub const CLAIM_EDIT_ROW: &str = "research.claim.edit";
+/// H-08's row of a check, which a script of the research panel starts from a claim only.
+const CLAIM_CHECK_ROW: &str = "research.check.run";
 pub(crate) const HAND: &str = "overlay/hand1";
 
 // Opaque to the engine. Only the window decodes the two arrangements. The existing
@@ -1045,10 +1047,16 @@ fn refused(code: &'static str, detail: impl Into<String>) -> Result<(Option<u64>
     Err(Error::new(code, detail))
 }
 
-/// Whether `id` is one of the two rows of a claim, which a script of the research panel may run as its researcher does
-/// (ADR-D02.1). A solve has no claims.
+/// Whether `id` is a row that a script of the research panel may run as its researcher does (ADR-D02.1): the two of a
+/// claim, and the check that it starts from one ([`from_claim`]). A solve has no claims.
 fn claims(id: &str) -> bool {
-    matches!(id, CLAIM_MAKE_ROW | CLAIM_EDIT_ROW)
+    matches!(id, CLAIM_MAKE_ROW | CLAIM_EDIT_ROW | CLAIM_CHECK_ROW)
+}
+
+/// Whether the arguments of a check name one of the researcher's own claims, as the text it is started for.
+fn from_claim(args: &Value) -> bool {
+    let group = args.as_object().and_then(|args| args.get("group")).and_then(Value::as_str);
+    group.and_then(|group| group.strip_prefix("claim/")).is_some_and(|id| !id.is_empty())
 }
 
 /// Whether `id` is a row of the round of the ADR changes, or an older one of the same owner, that is the solver's hand
@@ -1880,7 +1888,7 @@ impl<S: Store> CommandLayer<S> {
                 };
                 // No run reaches a stored workspace row's job (ONE.52, findings B3 and B4: [`Self::runtime_may`]), a
                 // layout-history step included (ADR-D01.14), so a completion the journal gives to a run was never
-                // admitted (B7). A claim of a research session is the one that a script may write (ADR-D02.1).
+                // admitted (B7). A script of a research session may write a claim and start its check (ADR-D02.1).
                 let stored_workspace = self.table.row(&stored.row).is_some_and(|row| row.kind == Kind::Workspace);
                 let by_script = claims(&stored.row) && self.profile == Profile::Research;
                 if stored_workspace && !by_script && !matches!(stored.caller, Caller::Shell) {
@@ -3603,10 +3611,10 @@ impl<S: Store> CommandLayer<S> {
     /// Whether this session's profile lets a run invoke `row`, which [`CommandLayer::runtime_may`] allows: BND.16's
     /// table of rows by profile, from chapter 07 section 8 (draft). The kernel knows no profile, so the table sits here
     /// (KN2.6, BND.17).
-    /// - `solving`: every row `runtime_may` allows but the two of a claim. At `operation.preview` the host's reader admits
+    /// - `solving`: every row `runtime_may` allows but those of a claim. At `operation.preview` the host's reader admits
     ///   a record's word (KN5.26), and a run's preview is admitted as the run's command allows.
-    /// - `research` alone: the two rows of a claim, which its researcher writes by hand or by a script (ADR-D02.1). The
-    ///   completion of one is the only durable action that a run makes.
+    /// - `research` alone: the two rows of a claim, which its researcher writes by hand or by a script, and the check that
+    ///   a script starts from one (ADR-D02.1). Their completions are the only durable actions that a run makes.
     /// - `tool_authoring` and `research`: the same rows except `operation.preview`, refused with
     ///   `LG3:capability.not_granted`. A run's `propose` there goes to a capture in the runtime, and no engine preview
     ///   exists, so no token and no commit can follow (BND.60). An entry that requires the row is unavailable.
@@ -3718,6 +3726,11 @@ impl<S: Store> CommandLayer<S> {
                     true => format!("a claim belongs to research: a run in a {name} session writes none (ADR-D02.1)"),
                     false => format!("a run in a {name} session prepares no engine preview (BND.60)"),
                 };
+                return refused(code::NOT_GRANTED, detail);
+            }
+            if row.id == CLAIM_CHECK_ROW && !from_claim(&invocation.args) {
+                let detail =
+                    "a script starts a check from a claim of its researcher, and `group` names none (ADR-D02.1)";
                 return refused(code::NOT_GRANTED, detail);
             }
             if invocation.token.is_some() {
