@@ -711,6 +711,81 @@ fn a_run_cannot_be_older_than_the_sentence_it_is_for() {
     assert_eq!(verdict(&records, &held, "c1").0, "pass");
 }
 
+/// A check is attached for the text the claim has at that moment, not for one that is written afterwards: a check that
+/// names another text is refused, for the sentence and for the assumptions, and whichever way the text then goes.
+#[test]
+fn a_check_cannot_be_attached_ahead_for_a_text_written_afterwards() {
+    let (held, run) = Runs::of(finished_run());
+    let old = with(&sentence(SENTENCE), "assumes", texts(&["the cap is 3"]));
+    for change in [sentence("another sentence"), obj(&[("assumes", texts(&["another assumption"]))])] {
+        let back = Json::Object(match &change {
+            Json::Object(members) => members.keys().map(|name| (name.clone(), at(&old, &[name]).clone())).collect(),
+            other => panic!("not an object: {other:?}"),
+        });
+        let mut records = Records::new();
+        let id = made(&mut records, &old, &Json::Null);
+        let of_the_old = obj(&[("check", check_for(&records, &id, &run))]);
+        let of_the_new = {
+            let mut after = records.clone();
+            edited(&mut after, &id, &change);
+            obj(&[("check", check_for(&after, &id, &run))])
+        };
+        let ahead = |records: &Records, check: &Json| {
+            let refusal = refused(edit(records, &id, revision(records, &id), check));
+            assert_eq!(refusal.code, code::ARGUMENT_FORM);
+            assert_eq!(refusal.detail, "check: its claims are not the digest of the claim's sentence and assumptions");
+        };
+
+        // Ahead of the text it is for: refused, and the text written afterwards has no check.
+        ahead(&records, &of_the_new);
+        edited(&mut records, &id, &change);
+        assert_eq!(verdict(&records, &held, &id), ("not_checked".into(), vec![]));
+        // The same the other way round: a check of the text that was there before is no check of this one.
+        ahead(&records, &of_the_old);
+        edited(&mut records, &id, &back);
+        assert_eq!(verdict(&records, &held, &id), ("not_checked".into(), vec![]));
+
+        // Attached to the text it is for, it goes away with the text and comes back with it, unchanged.
+        edited(&mut records, &id, &of_the_old);
+        assert_eq!(verdict(&records, &held, &id).0, "pass");
+        for _ in 0..2 {
+            edited(&mut records, &id, &change);
+            assert_eq!(verdict(&records, &held, &id), ("not_checked".into(), vec![CHANGED.into()]));
+            // The check the claim has is no new one, so sending it back is no attachment.
+            edited(&mut records, &id, &of_the_old);
+            assert_eq!(verdict(&records, &held, &id), ("not_checked".into(), vec![CHANGED.into()]));
+            edited(&mut records, &id, &back);
+            assert_eq!(verdict(&records, &held, &id).0, "pass");
+        }
+
+        // Taken off while the other text stands, it is not put on again before its own text is back.
+        edited(&mut records, &id, &change);
+        edited(&mut records, &id, &obj(&[("check", obj(&[("kind", t("none"))]))]));
+        ahead(&records, &of_the_old);
+        edited(&mut records, &id, &of_the_new);
+        assert_eq!(verdict(&records, &held, &id).0, "pass");
+        ahead(&records, &of_the_old);
+        edited(&mut records, &id, &back);
+        assert_eq!(verdict(&records, &held, &id), ("not_checked".into(), vec![CHANGED.into()]));
+    }
+}
+
+/// A check that names no text of the claim at all is refused too, and one whose run alone is another is held to the same.
+#[test]
+fn a_check_with_the_digest_of_no_text_is_refused() {
+    let (_, run) = Runs::of(finished_run());
+    let records = checked_by(&run);
+    let check = check_for(&records, "c1", &run);
+    for wrong in [
+        with(&check, "claims", t(&hex_of("no text"))),
+        with(&with(&check, "claims", t(&hex_of("no text"))), "run", t(&run_name(&hex_of("another run")))),
+    ] {
+        assert_eq!(refused(edit(&records, "c1", 2, &obj(&[("check", wrong)]))).code, code::ARGUMENT_FORM);
+    }
+    let other = with(&check, "run", t(&run_name(&hex_of("another run"))));
+    edit(&records, "c1", 2, &obj(&[("check", other)])).expect("another run for the text that is there");
+}
+
 // ----------------------------------------------------------------------------- 3. what an edit cannot reach
 
 /// `origin` is written once, a verdict is never given, and no member beyond the record's own is taken.
@@ -754,11 +829,11 @@ fn no_edit_reaches_the_origin() {
         let mut records = Records::new();
         let id = made(&mut records, &sentence(SENTENCE), &origin);
         for change in [
+            obj(&[("check", check_for(&records, &id, &hex_of("run")))]),
             sentence("another"),
             obj(&[("assumes", texts(&["a"]))]),
             obj(&[("tried", Json::List(vec![tried("b", Json::Null)]))]),
             obj(&[("pictures", Json::List(vec![picture("c")]))]),
-            obj(&[("check", check_for(&records, &id, &hex_of("run")))]),
             obj(&[("links", texts(&["c1"]))]),
             obj(&[("away", Json::Bool(true))]),
             obj(&[("away", Json::Bool(false))]),

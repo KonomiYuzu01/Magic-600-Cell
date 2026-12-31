@@ -132,9 +132,13 @@ pub fn make(records: &Records, claim: &Json, origin: &Json) -> Result<(String, J
 
 /// The record of claim `id` after an edit made at `revision`: every member that `edit` names is replaced and the others
 /// stay. `away` puts the claim away (true) or brings it back (false). The origin, the format, the revision and a
-/// verdict are not an edit's. A run is attached to a sentence that is written already, so an edit does not change the
-/// sentence or an assumption and bring a new check at once. An edit made at another revision than the present one is
-/// refused and names the present one, so `records` must be the ones the record is then written into.
+/// verdict are not an edit's. An edit made at another revision than the present one is refused and names the present
+/// one, so `records` must be the ones the record is then written into.
+///
+/// A run is attached to a text that is written already: an edit with a new check changes neither the sentence nor an
+/// assumption, and the check's `claims` is the digest of the two as they stand. So no check waits for a text that is
+/// written afterwards. The check that the claim has stays with it when the text changes, and speaks again only when
+/// the text is the old one again.
 pub fn edit(records: &Records, id: &str, revision: u64, edit: &Json) -> Result<(String, Json), Error> {
     let name = format!("{RECORD}{id}");
     let present = stored(records, id)
@@ -161,9 +165,17 @@ pub fn edit(records: &Records, id: &str, revision: u64, edit: &Json) -> Result<(
     record.insert("revision".to_owned(), Json::Int(at + 1));
     let record = Json::Object(record);
     read(&record).map_err(form)?;
-    let check = record.get("check");
-    if check != present.get("check") && check != Some(&unchecked()) && claims(&record) != claims(&present) {
-        return Err(form("check: a run is made for a sentence that is written; change the sentence first".into()));
+    if let Some(check) =
+        record.get("check").filter(|check| Some(*check) != present.get("check") && **check != unchecked())
+    {
+        let now = claims(&record);
+        if now != claims(&present) {
+            return Err(form("check: a run is made for a sentence that is written; change the sentence first".into()));
+        }
+        if check.get("claims").and_then(Json::as_text) != Some(now.as_str()) {
+            let reason = "check: its claims are not the digest of the claim's sentence and assumptions";
+            return Err(form(reason.into()));
+        }
     }
     linked(records, &record, &texts(&present, "links").unwrap_or_default())?;
     Ok((name, record))
