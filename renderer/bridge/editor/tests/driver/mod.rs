@@ -39,7 +39,7 @@ pub const UNDO_KEY: &str = "Ctrl+KeyZ";
 /// The runtime's child, which the host starts for a run.
 pub const RUNTIME: &str = env!("CARGO_BIN_EXE_c600-shell-editor-runtime");
 
-fn checkout() -> PathBuf {
+pub fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
