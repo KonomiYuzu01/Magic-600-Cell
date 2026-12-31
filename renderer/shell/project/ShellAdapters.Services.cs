@@ -143,6 +143,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         services.ExportTargets = ShellAdapters.Macros.ExportTargets;
         services.KnownMacros = ShellAdapters.Macros.KnownNames;
         services.Macros.Changed += () => ShowMacroSheet(services, seat);
+        services.Field.Edited += ShellAdapters.Lifecycle.ScriptEdited;
         Solve = new SolveTexts(services);
         Edits(_code);
         services.Said += (refused, words) =>
@@ -183,7 +184,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
             return;
         }
         // A program names its files; the solver may choose them.
-        if (asked != null && _seat is { } seat && services.Choose(command, argument, seat.Registry.Commands[command].Label) is var (question, chosen))
+        if (asked != null && _seat is { } seat && services.Choose(command, argument, seat.Registry.Commands[command].Label, () => FileDialogs.Files.DialogConfirmed) is var (question, chosen))
         {
             FileDialogs.Ask(seat, command, question, paths =>
             {
@@ -369,7 +370,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         }
     }
 
-    public void Typed() => _services?.Field.Read();
+    public void Typed() => _services?.Field.Typed();
 
     public Document? Shows => _services?.Field.Shows;
 

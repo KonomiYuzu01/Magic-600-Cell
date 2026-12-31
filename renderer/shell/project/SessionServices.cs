@@ -295,7 +295,7 @@ internal sealed class SessionServices
 
     /// <summary>What the file dialog asks where the solver ran a row of files and named none, and what its answer does: the row, for
     /// the solve and the document that they ran it on. Null where the row runs as it is.</summary>
-    public (FileQuestion Question, Action<string> Chosen)? Choose(string command, string? argument, string title)
+    public (FileQuestion Question, Action<string> Chosen)? Choose(string command, string? argument, string title, Func<bool>? dialogAsked = null)
     {
         if (!Unnamed(command, argument) || Reason(command, argument) != null)
         {
@@ -323,7 +323,7 @@ internal sealed class SessionServices
                 return;
             }
             var asked = UserEvent.Click("file dialog");
-            Report(command, command is Import or MacroImport ? Imports(command, path, asked) : Act(command, of == null ? path : of.Id + ":" + path, asked));
+            Report(command, command is Import or MacroImport ? Imports(command, path, asked) : Act(command, of == null ? path : of.Id + ":" + path, asked, dialogAsked?.Invoke() == true));
         });
     }
 
@@ -944,7 +944,7 @@ internal sealed class SessionServices
     // The rows.
 
     // Does what the solver asked for, in the session and with the document and the text that the window shows them.
-    private Did Act(string command, string? argument, UserEvent? asked)
+    private Did Act(string command, string? argument, UserEvent? asked, bool replace = false)
     {
         if (Reason(command, argument) is { } no)
         {
@@ -977,7 +977,7 @@ internal sealed class SessionServices
                 return Choice(target!, shown, rest!);
             case SaveAs:
                 var (destination, unnamed) = FileOf(rest!);
-                return destination == null ? new Did(unnamed) : Write(new Replacing(command, shown, destination, null), asked, false);
+                return destination == null ? new Did(unnamed) : Write(new Replacing(command, shown, destination, null), asked, replace);
             case Compile:
                 return Await(command, new { document = shown.Id }, asked, shown, shown.File, null, false);
             case Close:
@@ -997,12 +997,12 @@ internal sealed class SessionServices
             case Export:
                 var (format, named) = Destination(rest);
                 var (written, unplaced) = FileOf(named);
-                return written == null ? new Did(unplaced) : Write(new Replacing(command, _session, written, format), asked, false);
+                return written == null ? new Did(unplaced) : Write(new Replacing(command, _session, written, format), asked, replace);
             case MacroExport:
                 var (targets, exportWhy) = ExportTargets?.Invoke() ?? (Array.Empty<SolveMacro>(), SolveMacros.NeedsMacro);
                 if (exportWhy != null || targets.Count == 0) return new Did(exportWhy ?? SolveMacros.NeedsMacro);
                 var (mDest, mWhy) = FileOf(rest!);
-                return mDest == null ? new Did(mWhy) : Write(new Replacing(command, _session, mDest, null, Payload: JsonSerializer.Serialize(targets.Select(m => new { record = m.Record, version = m.Version }))), asked, false);
+                return mDest == null ? new Did(mWhy) : Write(new Replacing(command, _session, mDest, null, Payload: JsonSerializer.Serialize(targets.Select(m => new { record = m.Record, version = m.Version }))), asked, replace);
             case MacroCheck:
                 var (mFile, chkWhy) = FileOf(rest!);
                 if (mFile == null) return new Did(chkWhy);

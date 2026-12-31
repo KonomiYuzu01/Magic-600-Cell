@@ -79,6 +79,8 @@ public sealed partial class OverlaySession
             // The program's own settings are written as they change, so they never wait for a "Keep".
             if (covers.Any(OwnSettings.Holds))
             {
+                if (Settings != null && covers.Any(Settings.IsRunOnly))
+                    return new OwnChange(place, line.What, line.After, line.Before ?? OwnChanges.Shipped, false, false, OwnChanges.ThisRun) { Covers = covers };
                 string? unwritten = Settings == null ? OwnSettings.NotRead : Settings.Why;
                 return new OwnChange(place, line.What, line.After, line.Before ?? OwnChanges.Shipped, unwritten == null, false, unwritten == null ? null : OwnChanges.NotKept + ": " + unwritten) { Covers = covers };
             }

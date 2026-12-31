@@ -88,8 +88,8 @@ internal static partial class Program
         File.WriteAllText(path + ".part", good[..9]); look.ReducedMotion = true; Equal(own.Keep(look), null); look = SettingsLook(); own = new OwnSettings(folder.Path); own.Lay(look);
         Check(look.ReducedMotion && look.Rewards && own.Line == null && !File.Exists(path + ".part"), "the file after it: " + own.Line);
         // A killed write changes the file not at all: the new one is whole before it takes the name.
-        string write = Repo(SettingsWindow + "OwnSettings.cs"); int flushed = write.IndexOf(".Flush(true)", StringComparison.Ordinal);
-        Check(flushed > 0 && write.IndexOf("File.Move(part, _path, overwrite: true)", StringComparison.Ordinal) > flushed && !write.Contains("WriteAllText", StringComparison.Ordinal), "the file is written in place");
+        string settings = Repo(SettingsWindow + "OwnSettings.cs"), write = Repo("tools/looklab/app/Chrome/Model/WholeFile.cs"); int flushed = write.IndexOf(".Flush(true)", StringComparison.Ordinal);
+        Check(settings.Contains("WholeFile.Write(_path, ", StringComparison.Ordinal) && !settings.Contains("WriteAllText", StringComparison.Ordinal) && flushed > 0 && write.IndexOf("File.Move(part, path, overwrite: true)", StringComparison.Ordinal) > flushed, "the file is written in place");
         // A file that another program holds: standard values, one line, the change stands and is not kept, and nothing is written over it.
         good = File.ReadAllText(path);
         using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))

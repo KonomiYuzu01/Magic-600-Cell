@@ -8,12 +8,12 @@ namespace Magic600.Chrome;
 // ADR-D03.9 (A19; T1-Q5 (a); D03-F-16; ADR-D01.44): one setting as the search and the marks read it: the panel that
 // holds its live control, the control's name there, and the value in force and the default, both as the panel writes
 // them. A setting is read here and changed only by its own control or its own row.
-public sealed record Setting(string Id, string Area, string Label, string Panel, string Control, string Value, string Default)
+public sealed record Setting(string Id, string Area, string Label, string Panel, string Control, string Value, string Default, bool ThisRun = false)
 {
     public bool Differs => !string.Equals(Value, Default, StringComparison.Ordinal);
     // The palette row's label, and the words of the mark's tooltip.
     public string Line => Label + ": " + Value;
-    public string DefaultLine => Differs ? "Changed. Default: " + Default : "At its default";
+    public string DefaultLine => ThisRun ? (Differs ? "For this run only. Default: " + Default : "For this run only") : Differs ? "Changed. Default: " + Default : "At its default";
     public string Help => $"Opens {Area} at this setting. {DefaultLine}.";
     // What a search matches besides the label: the group, the area, the id, and "changed" while the value differs.
     public string Words => SettingsList.Group + " " + Area + " " + Id + (Differs ? " changed" : "");
@@ -54,11 +54,11 @@ public static class SettingsList
     // The settings in force. `keys` is null where no key map is mounted; `tuning` says whether the tuning panel is,
     // which holds the knobs and the role overrides there (without it the Appearance panel holds the knobs, and the
     // roles have no control); `startTheme` is the family the window started with, where the host follows the system.
-    public static IReadOnlyList<Setting> Of(Appearance look, KeySettings? keys = null, bool tuning = false, string? startTheme = null)
+    public static IReadOnlyList<Setting> Of(Appearance look, KeySettings? keys = null, bool tuning = false, string? startTheme = null, Func<string, bool>? thisRun = null)
     {
         var all = new List<Setting>();
         ThemeFamily family = look.Family, first = look.Themes.FirstOrDefault(t => t.Id == startTheme) ?? look.Themes[0];
-        void Add(string id, string area, string label, string panel, string control, string value, string usual) => all.Add(new Setting(id, area, label, panel, control, value, usual));
+        void Add(string id, string area, string label, string panel, string control, string value, string usual) => all.Add(new Setting(id, area, label, panel, control, value, usual, thisRun?.Invoke(id) == true));
         Add("appearance.theme", AppearanceArea, "Theme", AppearancePanel, ChoiceControl("Theme"), family.Name, first.Name);
         Add("appearance.density", AppearanceArea, "Density", AppearancePanel, ChoiceControl("Density"), Title(look.Density), Title(look.System.ShippedDensity));
         Add("appearance.scale", AppearanceArea, "Display scale", AppearancePanel, "ScaleSlider", Scale(look.DisplayScale), Scale(1));

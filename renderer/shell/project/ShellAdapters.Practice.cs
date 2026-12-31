@@ -25,14 +25,15 @@ internal static partial class ShellAdapters
 }
 
 /// <summary>Gives <see cref="PracticeWindow"/> the host's worker and this window's place on the screen, and keeps the one line under
-/// Local: a button that runs session.practice, or, in a copy, the words that say what it is.</summary>
+/// Local: a button that runs session.practice, with a second one for the last copy where one is there, or, in a copy, the words that
+/// say what it is.</summary>
 internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
 {
-    private const string LineName = "PracticeCopyLine", ButtonName = "PracticeCopy", CopyTip = "Macros, roles, filters and scripts stay with the solve.";
+    private const string LineName = "PracticeCopyLine", ButtonName = "PracticeCopy", AgainName = "PracticeCopyAgain", CopyTip = "Macros, roles, filters and scripts stay with the solve.";
     // One for the program: a copy that runs is not forgotten when the frame or the host is another one.
     private readonly PracticeWindow _window;
     private AdapterSeat? _seat;
-    private ((string Words, bool Runs)? Line, string? Why)? _shown;
+    private ((string Words, bool Runs)? Line, string? Again, string? Why)? _shown;
 
     public PracticeAdapter() => _window = new(Prepared, start => new CopyProcess(start));
 
@@ -84,19 +85,30 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
         var line = PracticeWindow.Own || For(false) is not null ? _window.Line(ShellAdapters.Lifecycle.Open, PracticeWindow.Own) : null;
         if (line is { Words: PracticeWindow.TryWords } && D02.ShellLocal.Plan.Jumble && D02.ShellJumble.Host?.Naming.Named == null) line = null;
         var why = line is { Runs: true } ? seat.Why(SessionLifecycle.Practice, null) : null;
-        if (_shown == (line, why)) return;
-        _shown = (line, why);
-        var local = seat.Frame.Local;
-        ViewLine.Set(local, LineName, line is { Runs: false } says ? says.Words : null, CopyTip, seat.Frame.Tokens.C("text.dim"));
-        var button = local.Readouts.GetNodeOrNull<Button>(ButtonName);
-        if (button is null && line is { Runs: true })
+        var again = line is null ? null : _window.Back(ShellAdapters.Lifecycle.Open, PracticeWindow.Own);
+        if (_shown == (line, again, why)) return;
+        _shown = (line, again, why);
+        ViewLine.Set(seat.Frame.Local, LineName, line is { Runs: false } says ? says.Words : null, CopyTip, seat.Frame.Tokens.C("text.dim"));
+        Way(seat, ButtonName, null, line is { Runs: true } runs ? runs.Words : null, why);
+        Way(seat, AgainName, SessionLifecycle.AgainArgument, again, why);
+    }
+
+    // One of the two buttons: it runs session.practice with this argument. Without words it is not there.
+    private void Way(AdapterSeat seat, string name, string? argument, string? words, string? why)
+    {
+        var readouts = seat.Frame.Local.Readouts;
+        var button = readouts.GetNodeOrNull<Button>(name);
+        if (button is null && words is not null)
         {
             button = ChromeWidgets.Tool("", "");
-            (button.Name, button.AutowrapMode, button.Alignment) = (ButtonName, TextServer.AutowrapMode.WordSmart, HorizontalAlignment.Left);
-            button.Pressed += () => _seat?.Run(SessionLifecycle.Practice, null, UserEvent.Click("practice line"));
-            local.Readouts.AddChild(button);
+            (button.Name, button.AutowrapMode, button.Alignment) = (name, TextServer.AutowrapMode.WordSmart, HorizontalAlignment.Left);
+            button.Pressed += () => _seat?.Run(SessionLifecycle.Practice, argument, UserEvent.Click("practice line"));
+            readouts.AddChild(button);
         }
-        if (button is not null) (button.Visible, button.Text, button.Disabled, button.TooltipText) = (line is { Runs: true }, line?.Words ?? "", why is not null, why ?? "");
+        if (button is null) return;
+        // The keyboard stays at the line where the button that had it goes.
+        if (words is null && button.HasFocus()) readouts.GetNodeOrNull<Button>(ButtonName)?.GrabFocus();
+        (button.Visible, button.Text, button.Disabled, button.TooltipText) = (words is not null, words ?? "", why is not null, why ?? "");
     }
 
     (ulong Job, string? Why) ICopyHost.Begin(string request) =>

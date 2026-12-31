@@ -99,8 +99,8 @@ internal static partial class Program
         public SolveCall Press() => Life.Run(SessionLifecycle.Practice, null, UserEvent.Click("practice line"));
         public SolveCall Yes(string argument = SessionLifecycle.ConfirmArgument) => Life.Run(SessionLifecycle.Practice, argument, K2P2Press);
         public void Steps(int n = 40) { for (int i = 0; i < n; i++) Beside.Step(); }
-        // From the press to a copy whose process runs.
-        public K2PracticeProcess Opens() { Equal(Press(), new SolveCall(SolveEnd.Asked)); Equal(Yes(), new SolveCall(SolveEnd.Beside)); Steps(); Equal(Beside.At, CopyAt.Open); return Started[^1]; }
+        // From the press to a copy whose process runs (B-42: opens without a question).
+        public K2PracticeProcess Opens() { Equal(Press(), new SolveCall(SolveEnd.Beside)); Steps(); Equal(Beside.At, CopyAt.Open); return Started[^1]; }
         // The copy that was made first, opened again.
         public K2PracticeProcess Again() { Equal(Beside.Begin(Copy(1), null), null); return Started[^1]; }
         public void Dispose() => Temp.Dispose();
@@ -110,13 +110,13 @@ internal static partial class Program
     private static void K2PracticeTheCopyNeverReachesTheSolve()
     {
         using var desk = new K2PracticeDesk(); OpenSolve open = desk.Life.Open; int changed = 0; desk.Life.Changed = () => changed++;
-        Equal(desk.Life.Reason(SessionLifecycle.Practice, null), null, "the row wants an argument"); Equal(desk.Press(), new SolveCall(SolveEnd.Asked));
-        SolveQuestion question = desk.Life.Question!; Equal((question.Asks, question.Row, question.Title), (SolveAsks.Copy, SessionLifecycle.Practice, "[session.practice]"));
-        Sequence(question.Lines, new[] { "A copy of this solve opens in a window of its own. Your solve stays as it is." }); Sequence(question.Answers, new[] { "Confirm", "Cancel" });
-        Equal((desk.Copies.Requests.Count, desk.Started.Count), (0, 0), "a copy is made before the solver's yes");
-        // Nothing but the press of the question's own button makes it.
-        foreach (UserEvent? other in new[] { null, UserEvent.Key("Enter"), UserEvent.Click("command palette") }) Equal(desk.Life.Run(SessionLifecycle.Practice, SessionLifecycle.ConfirmArgument, other), new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed));
-        Equal(desk.Yes(), new SolveCall(SolveEnd.Beside)); JsonElement args = desk.Copies.Last;
+        Equal(desk.Life.Reason(SessionLifecycle.Practice, null), null, "the row wants an argument");
+        // A script without a solver event cannot open a practice copy.
+        Equal(desk.Life.Run(SessionLifecycle.Practice, null, null), new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly));
+        Equal((desk.Copies.Requests.Count, desk.Started.Count), (0, 0), "a copy is made for a script");
+        // B-42: a beside-window practice copy loses nothing, so it opens without a question.
+        Equal(desk.Press(), new SolveCall(SolveEnd.Beside)); Equal(desk.Life.Question, null);
+        JsonElement args = desk.Copies.Last;
         Equal((args.GetProperty("session").GetString(), args.GetProperty("open").GetBoolean(), args.GetProperty("confirm").GetBoolean(), args.GetProperty("menu").GetString(), args.TryGetProperty("fixture", out _)), (desk.Copy(1), false, true, @"C:\menu.json", false));
         desk.Steps(); K2PracticeProcess copy = desk.Started.Single();
         Equal((copy.Of("M600_SESSION_DIR"), copy.Of("M600_EVENTS_DIR"), copy.Of(PracticeWindow.Variable)), (desk.Copy(1), null, "1"));
@@ -124,7 +124,7 @@ internal static partial class Program
         // Whatever folder the host's answer names, the solve's own is never opened a second time.
         foreach (string wrong in new[] { desk.Solve, Path.Combine(desk.Temp.Path, "another") })
         {
-            using var other = new K2PracticeDesk(); other.Copies.Makes = wrong == desk.Solve ? other.Solve : wrong; other.Press(); other.Yes(); other.Steps();
+            using var other = new K2PracticeDesk(); other.Copies.Makes = wrong == desk.Solve ? other.Solve : wrong; other.Press(); other.Steps();
             Equal((other.Started.Count, other.Beside.At), (0, CopyAt.Refused), "a window is opened on a folder that nobody asked for"); Check(other.Said.Single().StartsWith(PracticeWindow.NotOpened, StringComparison.Ordinal), other.Said.Single());
         }
     }
@@ -133,8 +133,9 @@ internal static partial class Program
     private static void K2PracticeAnUnsavedTextStaysWithTheSolve()
     {
         using var desk = new K2PracticeDesk(); var window = new K2P2Window(desk.Solve); window.Text("let u = 1;"); window.Life.Beside = desk.Beside; window.Life.Drops = () => new[] { new Loss("a typed word") };
-        Equal(window.Asks(SessionLifecycle.Practice, null).End, SolveEnd.Asked); Equal((window.Life.Question!.Asks, window.Life.Question.Texts.Count, window.Life.Question.Lines.Count), (SolveAsks.Copy, 0, 1), "the solver is asked about a text that stays");
-        int closes = window.Closes; Equal(window.Yes(SessionLifecycle.Practice).End, SolveEnd.Beside); desk.Steps(); Equal((desk.Beside.At, window.Closes, window.Docs.Docs.Values.Count(doc => doc.Dirty)), (CopyAt.Open, closes, 1), "the copy took a text of the solve");
+        int closes = window.Closes;
+        Equal(window.Asks(SessionLifecycle.Practice, null).End, SolveEnd.Beside); Equal(window.Life.Question, null, "the solver is asked about a text that stays");
+        desk.Steps(); Equal((desk.Beside.At, window.Closes, window.Docs.Docs.Values.Count(doc => doc.Dirty)), (CopyAt.Open, closes, 1), "the copy took a text of the solve");
     }
 
     // Never 1 and 5: a window that was started for a copy opens a copy or nothing.
@@ -174,9 +175,9 @@ internal static partial class Program
             if (row == "hangs") { Equal(desk.Press(), new SolveCall(SolveEnd.Beside, PracticeWindow.NoWindowYet)); Equal(desk.Started.Count, 1); }
         }
         // The host refuses, at once or after its work: nothing starts, and the solver is told in plain words.
-        using var refused = new K2PracticeDesk(); refused.Copies.Refuses = "KN7:busy.lane_full: another solve is being opened: take it over or stop it first"; refused.Press();
-        Equal(refused.Yes(), new SolveCall(SolveEnd.Refused, "another solve is being opened: take it over or stop it first")); Equal((refused.Beside.At, refused.Started.Count), (CopyAt.None, 0));
-        (refused.Copies.Refuses, refused.Copies.Breaks, refused.Copies.Busy) = (null, "KN7:cancelled.by_user: the opening was stopped", 2); refused.Press(); refused.Yes(); Equal(refused.Beside.At, CopyAt.Making); refused.Steps();
+        using var refused = new K2PracticeDesk(); refused.Copies.Refuses = "KN7:busy.lane_full: another solve is being opened: take it over or stop it first";
+        Equal(refused.Press(), new SolveCall(SolveEnd.Refused, "another solve is being opened: take it over or stop it first")); Equal((refused.Beside.At, refused.Started.Count), (CopyAt.None, 0));
+        (refused.Copies.Refuses, refused.Copies.Breaks, refused.Copies.Busy) = (null, "KN7:cancelled.by_user: the opening was stopped", 2); refused.Press(); Equal(refused.Beside.At, CopyAt.Making); refused.Steps();
         Equal((refused.Beside.At, refused.Started.Count, refused.Said.Single()), (CopyAt.Refused, 0, "The practice copy did not open: the opening was stopped"));
         // No call that waits for the other process or its window, ends it, or holds its streams.
         foreach (string file in new[] { "PracticeWindow.cs", "ShellAdapters.Practice.cs" })
@@ -220,7 +221,7 @@ internal static partial class Program
     // Never 3: a double press, a press while the copy is made and one while it runs start nothing more.
     private static void K2PracticeThereIsOneCopyWindowAtATime()
     {
-        using var desk = new K2PracticeDesk(); desk.Copies.Busy = 3; desk.Press(); Equal(desk.Yes().End, SolveEnd.Beside); Equal(desk.Yes(), new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed), "one question makes two copies");
+        using var desk = new K2PracticeDesk(); desk.Copies.Busy = 3; Equal(desk.Press().End, SolveEnd.Beside);
         Equal(desk.Press(), new SolveCall(SolveEnd.Beside, PracticeWindow.MakingWords)); Equal((desk.Life.Question, desk.Copies.Requests.Count), (null, 1)); Equal(desk.Beside.Begin(desk.Copy(2), "{}"), PracticeWindow.MakingWords); Equal(desk.Copies.Requests.Count, 1);
         desk.Steps(100); Equal((desk.Started.Count, desk.Beside.At), (1, CopyAt.Open)); K2PracticeProcess copy = desk.Started[0];
         // The second press brings the window forward, and only at a press of the solver's.
@@ -228,27 +229,25 @@ internal static partial class Program
         foreach (string? request in new[] { null, "{}" }) Equal(desk.Beside.Begin(desk.Copy(1), request), PracticeWindow.OpenWords); Equal((desk.Started.Count, desk.Copies.Requests.Count), (1, 1), "two processes open one folder");
         // Another solve in this window changes nothing of that: its copy's window stays the one there is.
         desk.Host.Opens(Path.Combine(desk.Temp.Path, "two"), "s9"); Equal(desk.Life.Follow(), null); Equal(desk.Press(), new SolveCall(SolveEnd.Beside)); Equal((copy.Forwards, desk.Started.Count), (2, 1));
-        // A question that stood while the solve was left makes no copy of the next one.
-        using var left = new K2PracticeDesk(); left.Press(); left.Host.Before = () => { left.Host.Before = null; left.Host.Opens(Path.Combine(left.Temp.Path, "two"), "s9"); }; Equal(left.Yes(), new SolveCall(SolveEnd.Refused, SessionRows.OtherSession)); Equal(left.Copies.Requests.Count, 0);
+        // If the host switched solves while a press was being carried out, no copy of the next solve is made.
+        using var left = new K2PracticeDesk(); left.Host.Before = () => { left.Host.Before = null; left.Host.Opens(Path.Combine(left.Temp.Path, "two"), "s9"); }; Equal(left.Press(), new SolveCall(SolveEnd.Refused, SessionRows.OtherSession)); Equal(left.Copies.Requests.Count, 0);
         // The folder's own lock is the host's, and holds against a third process too.
         Check(Repo("rust/c600-session/src/command_store.rs").Contains("the session is open elsewhere", StringComparison.Ordinal), "a folder opens twice");
     }
 
-    // The copy stays in its folder: the same row offers it again, or a new one, also after the program was closed.
+    // The copy stays in its folder: session.practice opens a new copy without a question, and `again` opens the last one again without a question.
     private static void K2PracticeTheLastCopyOpensAgain()
     {
         using var desk = new K2PracticeDesk(); K2PracticeProcess first = desk.Opens(); first.Ended = 0; desk.Steps(); File.WriteAllText(Path.Combine(desk.Copy(1), "journal"), "practised");
         // Other folders beside it are no copies of this solve: another solve's, one without a journal, another name.
         foreach (string other in new[] { "one-practice-x", "one-practice-7x", "one-practice-0", "onetwo-practice-9", "practice-12" }) { string made = Directory.CreateDirectory(Path.Combine(desk.Temp.Path, other)).FullName; File.WriteAllText(Path.Combine(made, "journal"), ""); }
         Directory.CreateDirectory(desk.Copy(3)); Equal((PracticeWindow.Last(desk.Solve), PracticeWindow.Next(desk.Solve)), (desk.Copy(1), desk.Copy(4)));
-        desk.Press(); Sequence(desk.Life.Question!.Answers, new[] { "Open the copy again", "A new copy", "Cancel" }); desk.Life.Decline(); Equal(desk.Yes(SessionLifecycle.AgainArgument), new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed));
-        desk.Press(); Equal(desk.Life.Run(SessionLifecycle.Practice, SessionLifecycle.AgainArgument, UserEvent.Key("Enter")).End, SolveEnd.Refused, "a key opens the copy without the question's button"); Equal(desk.Yes(SessionLifecycle.AgainArgument), new SolveCall(SolveEnd.Beside));
+        Equal(desk.Life.Run(SessionLifecycle.Practice, SessionLifecycle.AgainArgument, null), new SolveCall(SolveEnd.Refused, SessionGate.SolverOnly), "a script opens the copy again");
+        Equal(desk.Life.Run(SessionLifecycle.Practice, SessionLifecycle.AgainArgument, UserEvent.Click("practice line")), new SolveCall(SolveEnd.Beside));
         Equal((desk.Started.Count, desk.Copies.Requests.Count, desk.Started[^1].Of("M600_SESSION_DIR")), (2, 1, desk.Copy(1)), "the copy is made again"); Equal(File.ReadAllText(Path.Combine(desk.Copy(1), "journal")), "practised");
-        desk.Started[^1].Ended = 0; desk.Steps(); desk.Press(); Equal(desk.Yes().End, SolveEnd.Beside); desk.Steps(); Equal(desk.Started[^1].Of("M600_SESSION_DIR"), desk.Copy(4)); Equal(PracticeWindow.Last(desk.Solve), desk.Copy(4));
-        // It went from the disk between the question and the answer.
-        desk.Started[^1].Ended = 0; desk.Steps(); desk.Press(); foreach (int n in new[] { 1, 4 }) File.Delete(Path.Combine(desk.Copy(n), "journal")); Equal(desk.Yes(SessionLifecycle.AgainArgument), new SolveCall(SolveEnd.Refused, PracticeWindow.Gone)); Equal(desk.Started.Count, 3);
-        string answered = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Split("private void Answered(SolveQuestion question")[1].Split("\n    }")[0];
-        Check(Regex.IsMatch(answered, @"case SolveAsks\.Copy when word != SessionLifecycle\.CancelWord:\s*seat\.Run\(question\.Row, word == SessionLifecycle\.AgainWord \? SessionLifecycle\.AgainArgument : SessionLifecycle\.ConfirmArgument, pressed\);"), "the sheet's buttons do not reach the row");
+        desk.Started[^1].Ended = 0; desk.Steps(); Equal(desk.Press().End, SolveEnd.Beside); desk.Steps(); Equal(desk.Started[^1].Of("M600_SESSION_DIR"), desk.Copy(4)); Equal(PracticeWindow.Last(desk.Solve), desk.Copy(4));
+        // It went from the disk before `again` ran.
+        desk.Started[^1].Ended = 0; desk.Steps(); foreach (int n in new[] { 1, 4 }) File.Delete(Path.Combine(desk.Copy(n), "journal")); Equal(desk.Life.Run(SessionLifecycle.Practice, SessionLifecycle.AgainArgument, UserEvent.Click("practice line")), new SolveCall(SolveEnd.Refused, PracticeWindow.Gone)); Equal(desk.Started.Count, 3);
     }
 
     // Never 4: a window hears the keys that the system gives it, and no others. What the windows of one program share is nothing here.
@@ -281,7 +280,7 @@ internal static partial class Program
         // What stands under Local.
         var beside = new PracticeWindow(_ => throw new IOException(), _ => throw new IOException()); Equal(beside.Line(OpenSolve.None, false), null); Equal(beside.Line(Reads("false"), false), ("Try it on a practice copy", true)); Equal(beside.Line(Reads("true"), false), ("This is a practice copy.", false));
         Equal(beside.Line(Reads("true"), true), ("This is a practice copy. Close this window to return to your solve.", false)); Equal(beside.Line(OpenSolve.None, true), ("This is a practice copy. Close this window to return to your solve.", false)); Equal(beside.Line(Reads("true", """{"session":"C:\\solves\\one","fixture":"f"}"""), false), ("Leave the practice copy", true));
-        using var desk = new K2PracticeDesk(); desk.Copies.Busy = 1; desk.Press(); desk.Yes(); Equal(desk.Beside.Line(desk.Life.Open, false), ("The practice copy is being made", true)); desk.Steps(); Equal(desk.Beside.Line(desk.Life.Open, false), ("The practice copy is open: show its window", true)); Equal(desk.Beside.Line(OpenSolve.None, false)?.Words, "The practice copy is open: show its window");
+        using var desk = new K2PracticeDesk(); desk.Copies.Busy = 1; desk.Press(); Equal(desk.Beside.Line(desk.Life.Open, false), ("The practice copy is being made", true)); desk.Steps(); Equal(desk.Beside.Line(desk.Life.Open, false), ("The practice copy is open: show its window", true)); Equal(desk.Beside.Line(OpenSolve.None, false)?.Words, "The practice copy is open: show its window");
         // The window: its views and its title follow the open solve, and the title stands before the solve is opened.
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), shell = Repo(K2P2Source + "Shell.cs"); Equal(Regex.Matches(adapter, @"Marked\(seat, lifecycle\);").Count, 2, "the marks do not follow the solve");
         string marked = adapter.Split("private static void Marked(AdapterSeat seat, SessionLifecycle lifecycle)")[1].Split("\n    }")[0]; Check(marked.Contains("D02.ShellSession.Practice(lifecycle.InCopy);", StringComparison.Ordinal) && marked.Contains("PracticeWindow.Titled(window.Title, lifecycle.InCopy)", StringComparison.Ordinal), "a view or the title does not say that this is a copy");
@@ -325,7 +324,7 @@ internal static partial class Program
         Sequence(arguments, new[] { "--path", @"C:\build\project", "--rendering-driver", "d3d12", "--render-thread", "safe", "--windowed", "--log-file", Path.Combine(@"C:\run\practice-1", "godot.log"), "--resolution", "1000x700", "--position", "1300,40" });
         Check(!PracticeWindow.Arguments(null, null, default).Any(argument => argument is "--path" or "--log-file"), "a program that holds its project gets a folder");
         // A start that cannot be prepared is said, and the solve goes on.
-        using var desk = new K2PracticeDesk(); var full = new PracticeWindow(_ => throw new IOException("the disk is full"), _ => throw new InvalidOperationException()) { Host = desk.Copies, Says = desk.Said.Add }; desk.Life.Beside = full; desk.Press(); desk.Yes(); for (int i = 0; i < 20; i++) full.Step(); Equal((full.At, desk.Said.Single()), (CopyAt.Refused, "The practice copy did not open: the disk is full"));
+        using var desk = new K2PracticeDesk(); var full = new PracticeWindow(_ => throw new IOException("the disk is full"), _ => throw new InvalidOperationException()) { Host = desk.Copies, Says = desk.Said.Add }; desk.Life.Beside = full; desk.Press(); for (int i = 0; i < 20; i++) full.Step(); Equal((full.At, desk.Said.Single()), (CopyAt.Refused, "The practice copy did not open: the disk is full"));
         Equal((PracticeWindow.Made("""{"folder":"C:\\solves\\one","made":{"folder":"C:\\solves\\one-practice-1","session":"s","fixture":"f"}}"""), PracticeWindow.Made("""{"folder":"C:\\solves\\one"}""")), (@"C:\solves\one-practice-1", null));
     }
 
@@ -333,7 +332,7 @@ internal static partial class Program
     private static void K2PracticeACopyIsOfItsOwnSolve()
     {
         using var desk = new K2PracticeDesk(); string Line() => desk.Beside.Line(desk.Life.Open, false)!.Value.Words;
-        desk.Copies.Busy = 1; desk.Press(); desk.Yes(); string two = Path.Combine(desk.Temp.Path, "two");
+        desk.Copies.Busy = 1; desk.Press(); string two = Path.Combine(desk.Temp.Path, "two");
         desk.Host.Opens(two, "s9"); Equal(desk.Life.Follow(), null); Equal(Line(), "The practice copy of one is being made");
         desk.Steps(); Equal(Line(), "The practice copy of one is open: show its window");
         desk.Host.Opens(desk.Solve, "s1"); Equal(desk.Life.Follow(), null); Equal(Line(), PracticeWindow.OpenWords, "at its own solve");
@@ -359,12 +358,12 @@ internal static partial class Program
         using var desk = new K2PracticeDesk(); Directory.CreateDirectory(desk.Copy(1)); File.WriteAllText(Path.Combine(desk.Copy(1), "journal"), "copy"); string at = Path.Combine(desk.Copy(1), "lock");
         using (var held = new FileStream(at, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
         {
-            held.Lock(0, long.MaxValue); desk.Press(); Equal(desk.Yes(SessionLifecycle.AgainArgument), new SolveCall(SolveEnd.Refused, PracticeWindow.Held)); Equal((desk.Started.Count, desk.Beside.At), (0, CopyAt.None));
+            held.Lock(0, long.MaxValue); Equal(desk.Life.Run(SessionLifecycle.Practice, SessionLifecycle.AgainArgument, UserEvent.Click("practice line")), new SolveCall(SolveEnd.Refused, PracticeWindow.Held)); Equal((desk.Started.Count, desk.Beside.At), (0, CopyAt.None));
             // Another copy can be made beside it.
-            desk.Press(); Equal(desk.Yes().End, SolveEnd.Beside); desk.Steps(); Equal(desk.Started.Single().Of("M600_SESSION_DIR"), desk.Copy(2)); desk.Started[0].Ended = 0; desk.Steps(); held.Unlock(0, long.MaxValue);
+            Equal(desk.Press().End, SolveEnd.Beside); desk.Steps(); Equal(desk.Started.Single().Of("M600_SESSION_DIR"), desk.Copy(2)); desk.Started[0].Ended = 0; desk.Steps(); held.Unlock(0, long.MaxValue);
         }
         // The file stays when its program ended, and says nothing then.
-        Directory.Delete(desk.Copy(2), true); desk.Press(); Equal(desk.Yes(SessionLifecycle.AgainArgument), new SolveCall(SolveEnd.Beside)); Equal(desk.Started[^1].Of("M600_SESSION_DIR"), desk.Copy(1));
+        Directory.Delete(desk.Copy(2), true); Equal(desk.Life.Run(SessionLifecycle.Practice, SessionLifecycle.AgainArgument, UserEvent.Click("practice line")), new SolveCall(SolveEnd.Beside)); Equal(desk.Started[^1].Of("M600_SESSION_DIR"), desk.Copy(1));
         Check(Repo("renderer/bridge/host/src/solves.rs").Contains("const LOCK_VIOLATION: i32 = 33;", StringComparison.Ordinal) && Repo("rust/c600-session/src/disk.rs").Contains("pub const LOCK: &str = \"lock\";", StringComparison.Ordinal), "the host tells an open solve another way");
     }
 
@@ -387,12 +386,12 @@ internal static partial class Program
         Equal(PracticeWindow.Beside(new(-900, 80, 800, 700), new(-1920, 0, 1920, 1040), 32), new CopyPlace(-1900, 80, 1000, 700), "a screen left of the first has no left side");
     }
 
-    // A level of Learn has a fixture file: the copy takes the solve's place as before, and the same row leaves it.
+    // A level of Learn has a fixture file: opens and leaves without a question when nothing would be lost (B-42), and asks when something would be lost.
     private static void K2PracticeALevelsFixtureKeepsItsWay()
     {
-        using var desk = new K2PracticeDesk(); Equal(desk.Life.Run(SessionLifecycle.Practice, @"C:\f\fixture.json", K2P2Press).End, SolveEnd.Asked); Equal(desk.Life.Question!.Asks, SolveAsks.Row); Equal(desk.Yes().End, SolveEnd.Switched);
+        using var desk = new K2PracticeDesk(); Equal(desk.Life.Run(SessionLifecycle.Practice, @"C:\f\fixture.json", K2P2Press).End, SolveEnd.Switched);
         Equal((desk.Life.Open.Folder, desk.Life.Open.PracticeOf, desk.Host.Arg("open"), desk.Copies.Requests.Count), (Path.Combine(desk.Temp.Path, "practice-1"), desk.Solve, null, 0)); Check(desk.Life.InCopy, "the level's copy is not marked");
-        Equal(desk.Press().End, SolveEnd.Asked); Sequence(desk.Life.Question!.Lines, new[] { "Leave the practice copy and return to the solve." }); Equal(desk.Yes().End, SolveEnd.Switched); Equal((desk.Life.Open.Folder, desk.Life.InCopy), (desk.Solve, false));
+        Equal(desk.Press().End, SolveEnd.Switched); Equal((desk.Life.Open.Folder, desk.Life.InCopy), (desk.Solve, false));
         // A level's copy is none of the solve's own, which the row would offer again.
         Directory.CreateDirectory(Path.Combine(desk.Temp.Path, "practice-1")); File.WriteAllText(Path.Combine(desk.Temp.Path, "practice-1", "journal"), ""); Equal(PracticeWindow.Last(desk.Solve), null);
     }

@@ -34,7 +34,7 @@ public static class OwnChanges
     public const string OpenHelp = "Lists what is not as the program ships it: now, before, keep and put back";
     public const string KeepHelp = "Writes your changes to your customisations; closing the program loses what is marked \"" + NotKept + "\"";
     public const string BackHelp = "Puts one change back to what the program ships, in your customisations too";
-    public const string NotKept = "Not kept", CannotKeep = "Cannot be kept", HereOnly = "On this computer only";
+    public const string NotKept = "Not kept", CannotKeep = "Cannot be kept", HereOnly = "On this computer only", ThisRun = "This run only";
     public const string Shipped = "as shipped", None = "none", SafeChip = "Safe mode";
     public const string NothingToKeep = "every change is kept already", NoChange = "nothing is changed", NeedsPlace = "it needs a change, such as theme.density";
 

@@ -114,8 +114,8 @@ public sealed class RowsE : IShellRows
                 }
                 else
                 {
-                    // K2 P2: a practice copy asks first, so the level and its task open with the copy.
-                    ShellAdapters.Lifecycle.Practise(Fixture(ladder, id).Path!, Open);
+                    // B-42: opens the practice copy without a question unless something would be lost.
+                    ShellAdapters.Lifecycle.Practise(Fixture(ladder, id).Path!, Open, asked);
                 }
                 break;
         }

@@ -1076,7 +1076,7 @@ class LadderGate(unittest.TestCase):
     def test_the_shell_asks_for_the_ladder_and_wires_its_buttons_only_with_d02_on(self):
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertIn("new LearnPane(new LearnModel(helpCatalog, findLadder: ShellJumble.On), () => frame.Tokens);", chrome)
-        self.assertIn("if (ShellJumble.On) learnPane.Command += Execute;", chrome)
+        self.assertIn('if (ShellJumble.On) learnPane.Command += (command, argument) => RunEntry(command, argument, "learn pane");', chrome)
         self.assertNotRegex(chrome, r"\n\s*learnPane\.Command \+=")
         self.assertEqual(chrome.count("new LearnModel("), 1)
 

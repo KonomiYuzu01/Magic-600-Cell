@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -37,6 +36,9 @@ internal sealed class OwnSettings
     private readonly (string Path, JsonNode? Value)[] _start = Array.Empty<(string, JsonNode?)>();
     // The values that the file has, as far as this window knows. Null until they are laid.
     private Dictionary<string, string>? _kept;
+    // B-40: settings changed by a script stay for this run only and are not written to settings.json.
+    private readonly Dictionary<string, string> _scripted = new(StringComparer.Ordinal);
+    private string? _scripting;
     private string? _said, _aside;
 
     public OwnSettings(string folder)
@@ -68,6 +70,40 @@ internal sealed class OwnSettings
     /// <summary>Whether a place in the list of own changes is one of these settings, and not the customisations'.</summary>
     public static bool Holds(string place) => Regex.IsMatch(place, @"\Atheme\.(contrast|motion|rewards|buttons|sound|cue)(\.|\z)");
 
+    /// <summary>Maps a settings id, own-change place, or file path to one of the three script run-only keys, or null.</summary>
+    public static string? RunOnlyPath(string place) => place switch
+    {
+        "high_contrast" or "theme.contrast" or "appearance.contrast" => "high_contrast",
+        "reduced_motion" or "theme.motion" or "motion.reduced" => "reduced_motion",
+        "piece_buttons" or "theme.buttons" or "appearance.buttons" => "piece_buttons",
+        _ => null,
+    };
+
+    /// <summary>Whether this setting currently holds a script's change for this run only (not persisted to <see cref="FileName"/>).</summary>
+    public bool IsRunOnly(string place) => RunOnlyPath(place) is { } p && _scripted.ContainsKey(p);
+
+    /// <summary>Runs <paramref name="edit"/> as a script change to <paramref name="path"/>: a change away from the saved
+    /// value stands for this run only and is not written to <see cref="FileName"/>.</summary>
+    public void Script(string path, Appearance look, Action edit)
+    {
+        string? prior = _scripting;
+        _scripting = path;
+        try { edit(); }
+        finally
+        {
+            if (_kept != null)
+            {
+                Dictionary<string, string> now = Values(look, true);
+                if (now.TryGetValue(path, out string? value) && value != _kept.GetValueOrDefault(path)) _scripted[path] = value;
+                else _scripted.Remove(path);
+            }
+            _scripting = prior;
+        }
+    }
+
+    /// <summary>Marks <paramref name="path"/> as set by the person's own hand so the next <see cref="Keep"/> persists it.</summary>
+    public void ByHand(string path) => _scripted.Remove(path);
+
     /// <summary>Puts the file's values into the appearance, at the start.</summary>
     public void Lay(Appearance look)
     {
@@ -86,6 +122,16 @@ internal sealed class OwnSettings
     {
         if (_kept == null) return null;
         Dictionary<string, string> now = Values(look, rests);
+        if (_scripting is { } sc && now.TryGetValue(sc, out string? sv))
+        {
+            if (sv != _kept.GetValueOrDefault(sc)) _scripted[sc] = sv;
+            else _scripted.Remove(sc);
+        }
+        foreach (string path in _scripted.Keys.ToArray())
+        {
+            if (now.GetValueOrDefault(path) == _scripted[path] && _kept.TryGetValue(path, out string? kept)) now[path] = kept;
+            else _scripted.Remove(path);
+        }
         string[] changed = now.Keys.Union(_kept.Keys).Where(path => now.GetValueOrDefault(path) != _kept.GetValueOrDefault(path)).ToArray();
         var left = new List<string>();
         Why = changed.Length == 0 ? null : Write(now, changed, left);
@@ -236,18 +282,12 @@ internal sealed class OwnSettings
             if (text == null) another |= group.Remove(names[^1]);
             else if (!group.ContainsKey(names[^1]) || !JsonNode.DeepEquals(group[names[^1]], value)) { group[names[^1]] = value; another = true; }
         }
-        string part = _path + ".part";
         try
         {
             if (another)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-                using (var file = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None))
-                {
-                    file.Write(Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n"));
-                    file.Flush(true);
-                }
-                File.Move(part, _path, overwrite: true);
+                WholeFile.Write(_path, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
             }
         }
         catch (Exception e) when (Storage(e)) { return Unwritten; }

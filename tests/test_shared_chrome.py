@@ -273,7 +273,7 @@ class MotionUses(unittest.TestCase):
         self.assertIn("a.Rewards = gallery.Motion.Rewards;", shell)
         self.assertIn("gallery.Motion.Rewards = look.Rewards;", shell)
         self.assertIn("history.Rewards = look.Marks(Occasions.Orbit);", shell)
-        self.assertIn('case "motion.reduced.set": appearance.Edit', shell)
+        self.assertIn('case "motion.reduced.set": RowsSettings.Edit("reduced_motion", asked, appearance', shell)
 
     def test_splitters_and_tuning_take_the_pointer_value(self):
         frame = text(CHROME / "Ui" / "ChromeFrame.cs")

@@ -206,7 +206,7 @@ class A3(unittest.TestCase):
         has(self, 'public const string ContrastRow = "appearance.high_contrast.set";', a)
         has(self, "ContrastRow => GodotObject.IsInstanceValid(Look),", a)
         chrome = text(PROJECT / "ShellChrome.cs")
-        has(self, 'else if (what == "contrast" && ShellRows.Handles(RowsA.ContrastRow, null)) Execute(RowsA.ContrastRow, null);', chrome)
+        has(self, 'else if (what == "contrast" && ShellRows.Handles(RowsA.ContrastRow, null)) ExecuteAt(RowsA.ContrastRow, null, null, UserEvent.Click("gallery"));', chrome)
         has(self, "RowsA.Look = appearance;", chrome)
         has(self, '("D03A3EveryRowListedByItsLabel", D03A3EveryRowListedByItsLabel)', text(LAB / "tests" / "D03ATests.cs"))
 
@@ -1397,7 +1397,7 @@ class A19SettingsSearch(unittest.TestCase):
 
     def test_one_list_holds_every_setting(self):
         model = text(LAB / "app" / "Chrome" / "Model" / "Settings.cs")
-        self.assertIn("public sealed record Setting(string Id, string Area, string Label, string Panel, string Control, string Value, string Default)", model)
+        self.assertIn("public sealed record Setting(string Id, string Area, string Label, string Panel, string Control, string Value, string Default, bool ThisRun = false)", model)
         self.assertIn("public bool Differs => !string.Equals(Value, Default, StringComparison.Ordinal);", model)
         self.assertIn('public const string Group = "Settings", Row = "settings.show", Mark = "*", None = "none";', model)
         for area in ('AppearanceArea = "Appearance"', 'MotionArea = "Motion"', 'KeysArea = "Keys"', 'TuningArea = "Tuning"'):

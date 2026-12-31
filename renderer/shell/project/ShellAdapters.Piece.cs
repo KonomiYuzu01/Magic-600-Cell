@@ -147,7 +147,7 @@ internal sealed class PieceAdapter : IPieceAdapter
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
-        if (command != SolveStrip.TargetRow) D03.RowsA.Look!.Edit(a => a.PieceButtons = argument == null ? !a.PieceButtons : argument == "on", true, false);
+        if (command != SolveStrip.TargetRow) D03.RowsSettings.Edit("piece_buttons", asked, D03.RowsA.Look!, a => a.PieceButtons = argument == null ? !a.PieceButtons : argument == "on", true, false);
         else if (D02.ShellPick.Selection is not { Piece: var piece }) ShellAdapters.Strip.Say(SolveStrip.TargetRow, SolveStrip.PickOne);
         else ShellAdapters.Strip.NamePiece((int)piece, () => D02.ShellPick.Selection?.Piece == piece);
     }
