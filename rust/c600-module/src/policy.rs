@@ -116,6 +116,12 @@ impl HostPolicy {
         self
     }
 
+    /// Records the lineages that `other` holds beside this one's own.
+    pub(crate) fn with_copies_of(mut self, other: &HostPolicy) -> HostPolicy {
+        self.lineages.extend(other.lineages.clone());
+        self
+    }
+
     /// Installs the list identities (`provenance::list_identity`) of the shipped manifest's fixed entries.
     pub fn with_fixed_lists(mut self, lists: BTreeSet<[u8; 32]>) -> HostPolicy {
         self.fixed_lists = lists;

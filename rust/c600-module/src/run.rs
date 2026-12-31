@@ -9,13 +9,16 @@
 //! tool or an import may have read ([`Boundary::took_in_own_reads_alone`]). The boundary's preview admission runs first
 //! and keeps its own codes (BND.84, BND.85), and the program gets the boundary's fixed acknowledgement `{base, id}`
 //! either way (BND.42, BND.43). A proposal is a literal word's or a menu word's ([`Request::is_proposal`]; LB1.8, LP2
-//! draft): both pass the same gate.
+//! draft): both pass the same gate. An entry that uses a function of a module which is neither its own nor shipped never
+//! has the exception ([`crate::approval::Admitted::foreign`]), and under a table without reads in portions such a read is
+//! refused as it was before there were any.
 //! [`Ready::run_with`] puts the same two hosts around another executor of the closure (LP4-2), such as the runtime's
 //! child, which forwards each host call to them.
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
+use c600_ir::Ty;
 use c600_run::boundary::{Answer, Boundary, Capture, Context, Pins, Shown, Store};
 use c600_run::interp::{self, Host, Limit, Loaded, Options, Request, RowTariff, Run, Sink};
 use c600_run::menu::{MenuAlphabet, MenuIdentity};
@@ -179,8 +182,10 @@ impl Ready {
         // the same table, author class and puzzle that admitted the entry (OV-5).
         let class = c600_check::AuthorClass::from_name(a.entry.author.name()).unwrap_or(c600_check::AuthorClass::Unknown);
         let open = a.entry.profile == Profile::Solving
+            && a.admitted.foreign.is_none()
             && a.policy.as_ref().is_some_and(|p| p.table().reads_and_prepares(class, a.identity.puzzle()));
-        let gate = Gate { open, ..Gate::default() };
+        let portions = a.policy.as_ref().is_some_and(|p| !p.table().in_portions().is_empty());
+        let gate = Gate { open, portions, ..Gate::default() };
         let mut split = Split { engine, gate: &gate };
         let boundary = Boundary::new(&mut split, store, context);
         let boundary = match &a.policy {
@@ -200,11 +205,27 @@ impl Ready {
     }
 }
 
-/// What the two hosts share: whether the approval lets one run both read the state and prepare a preview, whether the
-/// current proposal must stay apart from a read, and the refused proposal IDs.
+/// The code of the row bridges for an argument that is not of the row's form.
+const ARGUMENT_FORM: &str = "KN5:input.argument_form";
+
+/// The refusal that a read of a portion always got before a table knew portions: of the type that it declares, or of its
+/// argument. None for a read of a whole row.
+fn portion(request: &Request) -> Option<&'static str> {
+    let Request::SnapshotWith { query, arg, ty } = request else { return None };
+    let limited = || matches!(provenance::parse(arg), Some(Json::Object(fields)) if fields.contains_key("limit"));
+    match *query {
+        "labels" | "positions" if matches!(ty.ty, Ty::Record(_)) => Some(c600_check::TYPE_MISMATCH),
+        "covers" | "heights" | "rim_summary" | "straddlers" | "units" if limited() => Some(ARGUMENT_FORM),
+        _ => None,
+    }
+}
+
+/// What the two hosts share: whether the approval lets one run both read the state and prepare a preview, whether its table
+/// knows reads in portions (OV-10), whether the current proposal must stay apart from a read, and the refused proposal IDs.
 #[derive(Default)]
 struct Gate {
     open: bool,
+    portions: bool,
     apart: Cell<bool>,
     refused: Cell<bool>,
     separated: RefCell<Vec<String>>,
@@ -248,7 +269,7 @@ impl Host for Outer<'_> {
 }
 
 /// Between the boundary and the engine. The boundary asks the engine for a preview only in the solving profile and
-/// only after its own admission (BND.60, BND.84).
+/// only after its own admission (BND.60, BND.84), and for a read that the approval's table knows.
 struct Split<'a> {
     engine: &'a mut dyn Host,
     gate: &'a Gate,
@@ -256,6 +277,9 @@ struct Split<'a> {
 
 impl Host for Split<'_> {
     fn tariff(&mut self, request: &Request) -> Result<RowTariff, &'static str> {
+        if let Some(refusal) = portion(request).filter(|_| !self.gate.portions) {
+            return Err(refusal);
+        }
         self.engine.tariff(request)
     }
 

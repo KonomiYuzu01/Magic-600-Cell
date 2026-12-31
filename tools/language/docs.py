@@ -263,8 +263,8 @@ def render_policy(table_bytes: bytes, tier_bytes: bytes) -> str:
         "and 31 December 2026; its SHA-256 is the policy identity that admissions and summaries name.",
         "",
         "Status: **OV-5 version 3.** On 600-cell-Full one command of the solver's own tool (`own`) may read the state and "
-        "prepare a preview, and the preview says that it read the state (owner, 31 December 2026). Every other class, and "
-        "the jumbled puzzle, keep the two apart. The base tier is version 2's, and its reasons were written before.",
+        "prepare a preview, and the preview says that it read the state (owner, 31 December 2026). Every other class, a "
+        "command that uses a module which is neither its own nor shipped, and the jumbled puzzle keep the two apart. The base tier is version 2's, and its reasons were written before.",
         "",
         "Version 2 (`table-v2.json`) stays readable for the records that name it. It added the seven jumbled-solve "
         "observation rows (`heights`, `height_counts`, `nu`, `rim_summary`, `covers`, `straddlers`, `units`) for a solver's "

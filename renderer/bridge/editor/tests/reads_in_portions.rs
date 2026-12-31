@@ -103,3 +103,63 @@ fn a_tool_that_reads_in_portions_prepares_nothing() {
         assert!(puzzle != Puzzle::JumbleOff || why.contains("name the pieces or slots that it needs"), "{why}");
     }
 }
+
+/// `first` returns what it read in a portion and `keeps` writes it down; `given` and `uses` would prepare a word from it.
+const HANDS_ON: &str = r#"edition "6cs-1";
+module mine requires [];
+
+fn read() -> Nat effects [snapshot] {
+    return index(read_snapshot<record { entries: List<Nat>, next: Int }>("labels", record { from = 0, limit = 1 }).entries, 0);
+}
+
+fn offer(n: Nat) -> Text effects [preview] {
+    let worked_out = match n {
+        0 => word[1, 3];
+        _ => word[3, 1];
+    };
+    return receipt_id(propose(worked_out, target("operation.preview")));
+}
+
+export command first() -> Nat effects [snapshot] {
+    return read();
+}
+
+export command keeps() -> Unit effects [snapshot, workspace] {
+    return write_workspace<Nat>("kept", read());
+}
+
+export command given(n: Nat) -> Text effects [preview] {
+    return offer(n);
+}
+
+export command uses() -> Text effects [preview, snapshot] {
+    return offer(read_snapshot<Nat>("kept"));
+}
+"#;
+
+/// A value that a run read in portions reaches no other run with its record (OV-10): nothing fills a parameter with it, and
+/// what one run writes down is not there for the next one.
+#[test]
+fn a_value_of_one_run_reaches_no_other_run() {
+    let (host, editor) = (Host::open("portions-handed-on"), Editor::new());
+    let checked = check(&host, &editor, HANDS_ON).unwrap_or_else(|why| panic!("{why}"));
+    let (candidate, reference) = (unhex(field(&checked, "candidate")), unhex(field(&checked, "reference")));
+    let answer = editor.ok(editor.activate("mine", None, candidate, reference), "activate");
+    assert_eq!(host.set_program(answer.get("program").expect("the active program")), M6H_OK, "{}", host.error());
+    let run = |entry: &str| {
+        host.ok(host.register("mine", entry, entry, ""), entry);
+        let (receipt, _) = host.invoke(&format!("tool.mine.{entry}"));
+        assert_eq!(status(&receipt), "running", "{entry}: {}", receipt.canonical());
+        host.ran()
+    };
+    let (ran, result) = run("first");
+    assert_eq!((field(&ran, "status"), field(&result, "output").trim_end()), ("completed", r#"{"int":"0"}"#));
+    let (ran, _) = run("given");
+    assert_eq!(field(&ran, "status"), "failed", "{}", ran.canonical());
+    assert!(field(&ran, "detail").contains("nothing gives `n` a value"), "{}", ran.canonical());
+    let (kept, _) = run("keeps");
+    let (ran, result) = run("uses");
+    let told = format!("{}\n{}\n{}", kept.canonical(), ran.canonical(), result.canonical());
+    assert_eq!((field(&ran, "status"), field(&ran, "code")), ("failed", "LG3:capability.not_granted"), "{told}");
+    assert_ne!(result.get("state").and_then(Value::as_str), Some("preview"), "{told}");
+}

@@ -1250,6 +1250,38 @@ fn v3_an_own_tool_on_full_reads_and_prepares_in_one_command() {
     }
 }
 
+/// The exception is for the solver's own tools alone (Q9.5): a command that uses a function of a module which is neither the
+/// solver's own nor shipped, such as a copy of a built-in one, keeps the two apart, whatever that function does, and the
+/// refusal names the module. Without a use of it the command is as any other.
+#[test]
+fn v3_never_with_a_function_of_a_module_that_is_not_the_solvers_own() {
+    let table = PolicyTable::v3().unwrap();
+    let copy = || module("copy", vec![helper("locks", vec![], exact(Ty::Nat), nat(1)).exported()]);
+    let mut reads = command_tool(preview_after(call_in("copy", "locks", vec![])));
+    let body = std::mem::replace(&mut reads.modules[0].functions[0].body, unit());
+    reads.modules[0].functions[0].body = let_("state", row("positions"), body);
+    reads.modules.push(copy());
+    let through_own = {
+        let mut program = command_tool(let_("state", row("positions"), preview_after(call("through", vec![]))));
+        program.modules[0].functions.push(helper("through", vec![], exact(Ty::Nat), call_in("copy", "locks", vec![])));
+        program.modules.push(copy());
+        program
+    };
+    for (what, program) in [("a call", &reads), ("a call through an own function", &through_own)] {
+        let run = admit_there(Some(Puzzle::Full), &table, program, AuthorClass::Own, &["protection"]);
+        assert_eq!(run.codes(), [NOT_GRANTED], "{what}: {run:#?}");
+        assert!(run.diagnostics[0].note.contains("`copy`"), "{what}: {run:#?}");
+        assert_eq!(run.separation, BOTH, "{what}");
+    }
+    let mut unused = command_tool(preview_after(row("positions")));
+    unused.modules.push(copy());
+    assert!(admit_there(Some(Puzzle::Full), &table, &unused, AuthorClass::Own, &[]).is_admitted());
+    // Such a function beside a preview alone, or a read alone, is as before.
+    let mut blind = command_tool(preview_after(call_in("copy", "locks", vec![])));
+    blind.modules.push(copy());
+    assert!(admit_there(Some(Puzzle::Full), &table, &blind, AuthorClass::Own, &[]).is_admitted());
+}
+
 /// Nobody else does, nowhere else: another class on Full, the own class on the jumbled puzzle, and a puzzle that the
 /// host does not name keep the two apart. A fork stays apart with its lineage recorded.
 #[test]

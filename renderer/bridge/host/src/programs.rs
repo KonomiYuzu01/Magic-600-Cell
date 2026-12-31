@@ -2126,8 +2126,17 @@ fn has_word(value: &Value) -> bool {
 }
 
 /// Why a word that comes from a read of the state is no preview (LG3.13, BND.39; OV-9).
-const KEPT_APART: &str = "this word comes from a read of the state by a tool that is not your own, so it is no preview: \
-    a tool that you write yourself may do both";
+/// `foreign` is a module that the tool uses and that is neither its own nor built in.
+fn kept_apart(foreign: Option<&str>) -> String {
+    let (why, only) = match foreign {
+        Some(module) => {
+            let why = format!("and the tool uses module `{module}`, which is neither your own nor built in");
+            (why, "a tool without that module may do both")
+        }
+        None => ("by a tool that is not your own".to_owned(), "a tool that you write yourself may do both"),
+    };
+    format!("this word comes from a read of the state {why}, so it is no preview: {only}")
+}
 
 /// Runs the bound entry in the runtime's process, on the run's own thread.
 #[allow(clippy::too_many_arguments)]
@@ -2239,7 +2248,8 @@ fn execute(
     let offer = offer.map(|shown| (shown.word.clone(), shown.block));
     let refusal = shown.iter().find_map(|shown| match &shown.answer {
         Answer::Refused(refusal) => {
-            let detail = if apart.contains(&shown.id) { KEPT_APART.to_owned() } else { refusal.detail.clone() };
+            let foreign = approval.admitted.foreign.as_deref();
+            let detail = if apart.contains(&shown.id) { kept_apart(foreign) } else { refusal.detail.clone() };
             Some((shown, LayerError::new(refusal.code, detail)))
         }
         Answer::Previewed(_) => None,

@@ -226,16 +226,16 @@ pub(crate) fn fit_done(ended: Ended) -> Ended {
     })
 }
 
-/// Admits the job's entry under policy table version 1, as `c600_module::admit_program_under` approved it (OV-5).
+/// Admits the job's entry under the policy table that its approval names, as `c600_module::admit_program_under` approved
+/// it (OV-5).
 fn admit_v1(program: &Program, job: &Job, v1: &EntryPolicy, grant: &Grant) -> Result<Admission, IrError> {
     let refuse = |detail: &str| Err(IrError(detail.to_string()));
     if job.options.profile != Profile::Solving {
         return refuse("policy table version 1's author classes are the solving profile's (OV-5)");
     }
-    let table = PolicyTable::v3().map_err(|e| IrError(e.to_string()))?;
-    if table.identity() != v1.identity {
-        return refuse("the job names another policy table than the runtime's (BND.27, BND.28)");
-    }
+    let Some(table) = PolicyTable::named(&v1.identity).map_err(|e| IrError(e.to_string()))? else {
+        return refuse("the job names another policy table than those that the runtime knows (BND.27, BND.28)");
+    };
     let (module, entry) = (job.module.as_str(), job.entry.as_str());
     match v1.class {
         AuthorClass::BuiltIn => refuse("a built-in entry is admitted by its class rows, never as an author's (BND.57)"),

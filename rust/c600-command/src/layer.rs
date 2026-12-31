@@ -3912,7 +3912,14 @@ impl<S: Store> CommandLayer<S> {
             let classes = classes.into_iter().map(|class| Value::String(class.to_owned())).collect();
             fields.insert("classes".to_owned(), Value::Array(classes));
         }
-        let tools = Self::tools_of([block, maker].into_iter().chain(parts.values().map(String::as_str)));
+        let blocks = || [block, maker].into_iter().chain(parts.values().map(String::as_str));
+        let tools = Self::tools_of(blocks());
+        // The solver's own words around it do not hide that a program read the state.
+        let alone = BTreeMap::new();
+        let read = |block| label(block, &alone).is_some_and(|label| label.get("read_state").is_some());
+        if let (Value::Object(fields), true) = (&mut source, blocks().any(read)) {
+            fields.insert("read_state".to_owned(), Value::Bool(true));
+        }
         let made = source.get("program").is_some_and(|program| *program != Value::Null);
         if tools.is_empty() {
             return None;

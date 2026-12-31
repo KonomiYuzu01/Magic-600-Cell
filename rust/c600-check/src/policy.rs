@@ -214,6 +214,12 @@ impl PolicyTable {
         Self::load(TABLE_V2, BASE_TIER_V2)
     }
 
+    /// The table with this identity, of those that approvals name; None for one that this build does not know.
+    pub fn named(identity: &str) -> Result<Option<Self>, PolicyError> {
+        let known = [Self::v3()?, Self::v2()?];
+        Ok(known.into_iter().find(|table| table.identity == identity))
+    }
+
     pub fn identity(&self) -> &str {
         &self.identity
     }
@@ -534,6 +540,7 @@ pub fn admit_on(
             diagnostics: report.diagnostics,
             separation: Separation::default(),
             open_cells: Vec::new(),
+            foreign: None,
         });
     }
     let summary = report
@@ -628,6 +635,8 @@ pub fn admit_on(
                     .is_some_and(|entry| entry.ruling == Ruling::In && entry.facts == Facts::StateDependent)
             }),
     };
+    let foreign = reached.functions.keys().map(|&(m, _)| m).find(|&m| m != module && !shipped.contains(m));
+    let foreign = foreign.map(str::to_owned);
     let capability = table.capability(author);
     let reads_restricted_row = reached
         .rows
@@ -662,6 +671,14 @@ pub fn admit_on(
                  that prepares the preview (LG3.13, BND.39, OV-5)"
                     .into(),
             );
+        } else if let (true, Some(m)) = (separation.reads_state, &foreign) {
+            refuse(
+                NOT_GRANTED,
+                format!(
+                    "this program cannot both read the state and prepare a preview, because it uses module `{m}`, which \
+                     is neither your own nor one of the built-in modules (LG3.13, BND.39, OV-9)"
+                ),
+            );
         }
     }
     if (reads_restricted_row || in_portions)
@@ -684,7 +701,7 @@ pub fn admit_on(
             ),
         );
     }
-    Ok(Admission { diagnostics, separation, open_cells: Vec::new() })
+    Ok(Admission { diagnostics, separation, open_cells: Vec::new(), foreign })
 }
 
 /// [`admit_under`] for a `forked_built_in` tool, with OV-5's first fork limit: in the solving profile a fork is

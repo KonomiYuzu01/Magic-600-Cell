@@ -64,9 +64,9 @@ that `import` takes, which the host then checks (freeze packet, section 3; Astra
 
 - **Read state or prepare previews.** Under capability separation (LQ21, RTE.24), a program that reads state-derived
   data cannot also prepare a solving preview, with one exception: on 600-cell-Full one command of the solver's own tool
-  may do both, and its preview says that it read the state (owner, 31 December 2026). The boundary policy that decides
-  what a solver's own tool may call in a solving session is chapter 07's, with overlays OV-5 and OV-9. A long answer is
-  read in portions, for observation only (OV-10).
+  may do both, unless it uses a module that is neither its own nor shipped, and its preview says that it read the state
+  (owner, 31 December 2026). The boundary policy that decides what a solver's own tool may call in a solving session is
+  chapter 07's, with overlays OV-5 and OV-9. A long answer is read in portions, for observation only (OV-10).
 - **Never commit.** A program cannot change the puzzle itself. It proposes, and the solver's explicit action commits
   (LG3.4).
 - **Run within a budget.** Every run is metered, and a job that runs out stops with a typed outcome, never with an

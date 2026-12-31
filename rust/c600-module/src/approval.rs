@@ -42,6 +42,8 @@ pub struct Admitted {
     pub separation: Separation,
     /// The open cells of chapter 07's grant table the entry touches; they are not answers (BND.59).
     pub open_cells: Vec<&'static str>,
+    /// A module that takes the exception of OV-9 away from the entry ([`c600_check::Admission::foreign`]).
+    pub foreign: Option<String>,
 }
 
 /// Checks a program for one entry under the interim reading. Dynamic code is refused before any other finding; then
@@ -80,7 +82,7 @@ fn admit_with(
         );
         return Err(refuse(NOT_GRANTED, detail));
     }
-    let (findings, separation, open_cells) = match entry.author {
+    let (findings, separation, open_cells, foreign) = match entry.author {
         Author::Unknown => {
             return Err(refuse(NOT_GRANTED, "author `unknown` is never approved: no row admits it (BND.21)"));
         }
@@ -117,7 +119,7 @@ fn admit_with(
                 findings.push(finding(summary.ungranted(*cap), &entry.module, &entry.function, "entry", &note));
             }
             let policy = v1.map_or_else(|| entry.policy.clone(), |(p, _, _)| p.table().policy());
-            (findings, separation(summary, &policy), Vec::new())
+            (findings, separation(summary, &policy), Vec::new(), None)
         }
         Author::Own | Author::ForkedBuiltIn | Author::Imported if entry.profile == Profile::Solving && v1.is_some() => {
             let (policy, shipped, identity) = v1.expect("matched above");
@@ -144,7 +146,7 @@ fn admit_with(
             }
             .map_err(|e| refuse(IR_REJECTED, e.0))?;
             let findings = a.diagnostics.iter().map(|d| finding(d.code, &d.module, &d.function, &d.path, &d.note));
-            (findings.collect(), a.separation, a.open_cells)
+            (findings.collect(), a.separation, a.open_cells, a.foreign)
         }
         Author::Own | Author::ForkedBuiltIn | Author::Imported => {
             let profile = match entry.profile {
@@ -155,12 +157,12 @@ fn admit_with(
             let a = admit(program, &entry.module, &entry.function, profile, &entry.grant, &entry.policy)
                 .map_err(|e| refuse(IR_REJECTED, e.0))?;
             let findings = a.diagnostics.iter().map(|d| finding(d.code, &d.module, &d.function, &d.path, &d.note));
-            (findings.collect(), a.separation, a.open_cells)
+            (findings.collect(), a.separation, a.open_cells, a.foreign)
         }
     };
     match findings.into_iter().next() {
         Some(first) => Err(first),
-        None => Ok(Admitted { separation, open_cells }),
+        None => Ok(Admitted { separation, open_cells, foreign }),
     }
 }
 

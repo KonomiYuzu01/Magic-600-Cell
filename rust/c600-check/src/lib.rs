@@ -416,6 +416,9 @@ pub struct Admission {
     /// The open cells of chapter 07's grant table that the entry touches. The checker fills none of them by
     /// inference, in either direction (BND.59); the caller must not read an admission as their answer.
     pub open_cells: Vec<&'static str>,
+    /// The first module, by name, that the entry uses a function of and that is neither the entry's own nor shipped: with
+    /// one, no run of the entry both reads the state and prepares a preview (OV-9). Only [`admit_on`] looks for it.
+    pub foreign: Option<String>,
 }
 
 impl Admission {
@@ -493,6 +496,7 @@ pub fn admit(
             diagnostics: report.diagnostics,
             separation: Separation::default(),
             open_cells: Vec::new(),
+            foreign: None,
         });
     }
     let summary = report
@@ -557,7 +561,7 @@ pub fn admit(
             diagnostics.push(d);
         }
     }
-    Ok(Admission { diagnostics, separation, open_cells })
+    Ok(Admission { diagnostics, separation, open_cells, foreign: None })
 }
 
 fn entry_fn<'p>(program: &'p Program, module: &str, function: &str) -> Option<&'p Function> {
@@ -639,6 +643,7 @@ pub fn admit_built_in(
             diagnostics: report.diagnostics,
             separation: Separation::default(),
             open_cells: Vec::new(),
+            foreign: None,
         });
     }
     let f = entry_fn(program, module, function).ok_or_else(|| IrError(format!("no function `{module}.{function}`")))?;
@@ -807,7 +812,7 @@ pub fn admit_built_in(
             refuse(NOT_GRANTED, &path, note.into());
         }
     }
-    Ok(Admission { diagnostics, separation, open_cells: Vec::new() })
+    Ok(Admission { diagnostics, separation, open_cells: Vec::new(), foreign: None })
 }
 
 /// What the built-in column checks a body against (chapter 07 section 8; LB3.5): for the entry, the words and the

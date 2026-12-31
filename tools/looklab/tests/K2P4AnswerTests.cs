@@ -91,6 +91,12 @@ internal static partial class Program
         const string reader = "program that read the state";
         Equal(HostWord.Read(K2P4Real(reader, "result"), K2P4Number(reader))!.Source, "Program \u00b7 read the state"); Equal(HostWord.Read(K2P4Real("program", "result"), K2P4Number("program"))!.Source, "Program");
         Equal(HostWord.Read(K2P4Real(reader, "result", ("effect.origin", JsonNode.Parse("{\"kind\":\"part\",\"first\":2,\"of\":3,\"from\":{\"kind\":\"script\"}}"))), K2P4Number(reader))!.Source, "First 2 of 3, Program \u00b7 read the state");
+        // So does every other word that has such a program's part in it: the host says it of the whole word, whatever it is by now.
+        string? Reads(string origin) => HostWord.Read(K2P4Real(reader, "result", ("effect.origin", JsonNode.Parse(origin))), K2P4Number(reader))!.Source;
+        const string macro = "{\"kind\":\"macro\",\"record\":\"macro/cycle\",\"version\":1}";
+        Equal(Reads(macro), "Saved macro \u00b7 read the state"); Equal(Reads("null"), "Unnamed source \u00b7 read the state"); Equal(Reads("{\"kind\":\"typed\"}"), "Typed word \u00b7 read the state");
+        Equal(Reads("{\"kind\":\"part\",\"first\":2,\"of\":3,\"from\":" + macro + "}"), "First 2 of 3, Saved macro \u00b7 read the state");
+        Equal(Reads("{\"kind\":\"way\",\"ways\":[],\"from\":" + macro + "}"), "Way from the table, Saved macro \u00b7 read the state");
         // A word with a way of the program's table can be committed, and says what it is.
         string? Way(string from) => HostWord.Read(K2P4Real("typed", "result", ("effect.origin", JsonNode.Parse("{\"kind\":\"way\",\"ways\":[{\"node\":100}]" + from + "}"))), K2P4Number("typed"))!.Source;
         Equal(Way(""), "Way from the table"); Equal(Way(",\"from\":{\"kind\":\"macro\",\"record\":\"macro/cycle\",\"version\":1}"), "Way from the table, Saved macro"); Equal(Way(",\"from\":null"), "Way from the table, Unnamed source");

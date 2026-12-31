@@ -539,3 +539,87 @@ fn v3_never_another_tools_reads_through_an_own_tool() {
         assert_eq!(previews, usize::from(passes), "{what}");
     }
 }
+
+/// A copy of a built-in module, or any other module that is not the solver's own, takes the exception away from an own
+/// command that uses it: such a command is refused at the check by the module's name, and the word that a reading run
+/// returned reaches no engine.
+#[test]
+fn v3_never_through_a_module_that_is_not_the_solvers_own() {
+    let body = "export fn n() -> Int effects [snapshot] {\n    return read_snapshot<Int>(\"positions\");\n}\n";
+    let copy = module("copy", &[], &[], body);
+    let joint = JOINT.replace("read_snapshot<Int>(\"positions\")", "c.n()");
+    let package = package(&module("m", &[], &[("c", &copy)], &joint), &[&copy]);
+    let (host, full) = (host_of(&Identity::full()), Identity::full());
+    let refused = install(&host, &package, &[solving("go", Author::Own)]).unwrap_err();
+    assert_eq!(refused.code, NOT_GRANTED);
+    assert!(refused.detail.contains("`copy`"), "{}", refused.detail);
+    install(&host, &package, &[solving("look", Author::Own)]).unwrap();
+    let (answer, separated, previews) = joint_run(&host, &full, "look", &mut Store::default());
+    assert!(matches!(&answer, Answer::Refused(r) if r.code == NOT_GRANTED), "{answer:?}");
+    assert_eq!((separated.len(), previews), (1, 0));
+}
+
+/// An engine that has a price for each request.
+struct Prices;
+
+impl c600_run::interp::Host for Prices {
+    fn tariff(&mut self, _: &c600_run::interp::Request) -> Result<c600_run::interp::RowTariff, &'static str> {
+        Ok(c600_run::interp::RowTariff { kernel_cost: 1, result_bound: 64 })
+    }
+
+    fn perform(&mut self, _: &c600_run::interp::Request) -> Result<Value, &'static str> {
+        Err(NOT_GRANTED)
+    }
+
+    fn sink(
+        &mut self,
+        _: &c600_run::interp::Sink,
+        _: &Value,
+        _: &[u8],
+        _: Option<&c600_run::step::Operation>,
+    ) -> Result<(), &'static str> {
+        Ok(())
+    }
+}
+
+/// Under a table that knows no portions, a read of that form gets the refusal that it always got, before the engine is
+/// asked: the run of an older record ends where it ended.
+#[test]
+fn v2_a_read_in_portions_is_refused_as_before() {
+    use c600_ir::{build::exact, Ty};
+    use c600_module::RunContext;
+    use c600_run::interp::{Host, Request, Run};
+
+    let list = |of: Ty| exact(Ty::List(Box::new(exact(of))));
+    let portion = exact(Ty::Record(vec![("entries".into(), list(Ty::Nat)), ("next".into(), exact(Ty::Int))]));
+    let page = &b"{\"from\":{\"int\":\"0\"},\"limit\":{\"int\":\"1\"}}\n"[..];
+    let capped = &b"{\"cap\":{\"int\":\"0\"},\"from\":{\"int\":\"0\"},\"limit\":{\"int\":\"1\"}}\n"[..];
+    let forms = [
+        ("labels", page, "LG2:type.mismatch"),
+        ("positions", page, "LG2:type.mismatch"),
+        ("covers", capped, "KN5:input.argument_form"),
+        ("heights", page, "KN5:input.argument_form"),
+        ("rim_summary", page, "KN5:input.argument_form"),
+        ("straddlers", capped, "KN5:input.argument_form"),
+        ("units", page, "KN5:input.argument_form"),
+    ];
+    use c600_check::PolicyTable;
+    for (table, opens) in [(PolicyTable::v2().unwrap(), false), (PolicyTable::v3().unwrap(), true)] {
+        let host = modules().with_policy(Some(HostPolicy::v1().with_table(table)));
+        install(&host, &joint_package(), &[solving("look", Author::Own)]).unwrap();
+        let binding = host.bind("m", "look").unwrap();
+        let (mut engine, mut store, full) = (Prices, Store::default(), Identity::full());
+        let context =
+            RunContext { session: &full, menu: None, run: "run", base: "rev-7", inputs: vec![], pins: pins() };
+        let _ = binding.run_with(context, &mut engine, &mut store, |host: &mut dyn Host| {
+            for (query, arg, code) in forms {
+                let answer = host.tariff(&Request::SnapshotWith { query, arg, ty: &portion }).map(|_| ());
+                assert_eq!(answer, if opens { Ok(()) } else { Err(code) }, "{query}");
+                // The forms that were there before stay.
+                let whole = Request::SnapshotWith { query, arg: b"[]\n", ty: &list(Ty::Nat) };
+                assert_eq!(host.tariff(&whole).map(|_| ()), Ok(()), "{query}");
+            }
+            Err::<Run, ()>(())
+        });
+    }
+}
