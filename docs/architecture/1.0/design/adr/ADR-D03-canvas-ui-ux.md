@@ -9,6 +9,8 @@ Its acceptance is the learning-curve solve test (section 8), run again on the fi
 7 December 2026 are recorded on their
 [decision page](../../../../wiki/decisions/owner-decisions-2026-12-07-adr-d03-a4.md); this record states each pick in full.
 
+**Read with [ADR-D01 revision 7](ADR-D01-rev7-owner-picks.md)** (owner, 31 December 2026), which wins where the two differ. It changes ADR-D03.4, .6 to .8, .13, .15 to .18, .24, .34, .35, .37, .38, .41, .45, .46 and .48.
+
 Written by Fable (owner, 7 December 2026, relayed by the integrator: Fable writes the ADR text, the build framework
 and the build; the integrator reads, merges and records).
 
