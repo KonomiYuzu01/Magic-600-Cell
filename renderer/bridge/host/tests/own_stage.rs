@@ -252,12 +252,14 @@ fn a_checked_map_and_colour_reach_the_own_view_and_no_other() {
 #[test]
 fn every_example_stage_of_the_program_is_taken() {
     let run = Run::new();
-    let folder = checkout().join("renderer/bridge/editor/src/examples/stages");
-    let mut names: Vec<String> =
-        std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    names.sort();
-    assert!(names.len() >= 6);
-    names.iter().for_each(|name| run.show(name));
+    for (folder, least) in [("stages", 6), ("glsl", 2)] {
+        let entries = std::fs::read_dir(checkout().join("renderer/bridge/editor/src/examples").join(folder)).unwrap();
+        let mut names: Vec<String> =
+            entries.map(|e| format!("../{folder}/{}", e.unwrap().file_name().into_string().unwrap())).collect();
+        names.sort();
+        assert!(names.len() >= least);
+        names.iter().for_each(|name| run.show(name));
+    }
 }
 
 #[test]

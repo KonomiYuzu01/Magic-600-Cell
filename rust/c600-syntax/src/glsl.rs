@@ -2374,6 +2374,15 @@ pub fn functions() -> &'static [(&'static str, &'static str)] {
     &FUNCTIONS[..FUNCTIONS.len() - 1]
 }
 
+/// The types that a stage's GLSL can name, and the words that its statements begin with or hold.
+pub const TYPES: [&str; 9] = ["bool", "float", "int", "mat2", "mat3", "mat4", "vec2", "vec3", "vec4"];
+pub const WORDS: [&str; 7] = ["const", "else", "false", "for", "if", "return", "true"];
+
+/// Whether the text cannot give this name to anything of its own.
+pub fn reserved(name: &str) -> bool {
+    known(name) || WORDS.contains(&name)
+}
+
 fn known(name: &str) -> bool {
     functions().iter().any(|(f, _)| *f == name) || G::named(name).is_some()
 }

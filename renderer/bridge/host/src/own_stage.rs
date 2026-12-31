@@ -33,8 +33,8 @@ use c600_kernel::json::{self, Value};
 use crate::{utf8, with_host, Failure, Pane, ShellHost, M6H_E_CORE, M6H_E_INVALID_ARGUMENT, OWN};
 
 const VERSION: i64 = 1;
-/// The checker's limits: those of the renderer's acceptance (RPI.70, tier 1).
-const LIMITS: &str = include_str!("../../../acceptance/stages/limits.json");
+/// The checker's limits for a stage of an own view (RPI.70, RPI.71).
+const LIMITS: &str = include_str!("own_stage_limits.json");
 /// The longest text of a stage, in bytes.
 const TEXT_MAX: usize = 1 << 16;
 /// The frames whose reports are waited for; older ones are given up.
