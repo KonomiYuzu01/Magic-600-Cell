@@ -9,6 +9,7 @@
 //! 5. A full disk, a fault or a stop leaves a folder that looks finished.
 //! 6. The end of the program waits without bound for a copy, a look or a way back.
 //! 7. A link in a backup's folder leads out of it.
+//! 8. The window waits for a folder that the solver named, or for the bytes of a solve that comes back.
 //!
 //! A step of the copy is held or made to fail where the host itself takes it ([`backup::watch`]), so nothing here depends on
 //! how fast a side is. The folder of the solves is one of this test for the whole process: no real user's is looked at.
@@ -24,13 +25,14 @@ use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::thread::{current, ThreadId};
 use std::time::{Duration, Instant};
 
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_session::journal::scan;
 use c600_shell_host::backup::{self, m6h_backup_look, m6h_backup_restore, m6h_backup_start, Act, FILE};
-use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_take, m6h_session_inventory};
+use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_take, m6h_session_inventory, OpeningStep};
 use c600_shell_host::results::{
     m6h_job_cancel, m6h_job_result, m6h_jobs, m6h_receipts, M6H_JOB_OPENING, M6H_JOB_SESSION,
 };
@@ -302,19 +304,12 @@ impl Run {
         (self.answer(), job)
     }
 
-    /// The backup into `folder` begins, once a copy that was stopped has let go of the file: until then it is refused.
+    /// The backup into `folder` begins. The thread of a copy that was stopped comes free for it.
     fn begins(&self, folder: &Path) -> u64 {
-        let end = Instant::now() + BOUND;
-        let (answer, job) = loop {
-            let (answer, job) = self.asks(folder);
-            let waits = answer.get("status").and_then(|status| status.get("error")?.get("code")?.as_str());
-            if waits != Some(backup::IN_USE) || Instant::now() > end {
-                break (answer, job);
-            }
-            std::thread::yield_now();
-        };
+        let (answer, job) = self.asks(folder);
         assert_eq!(word(&answer, "status/name"), "running", "{}", answer.canonical());
         assert_eq!(at(&answer, "status/job"), &Value::Int(job as i64));
+        assert_eq!(at(&answer, "folder"), &path(folder));
         job
     }
 
@@ -444,10 +439,32 @@ impl Run {
         let job = self.begins_back(folder, place);
         let waits = self.stands();
         assert!(waits.is_some(), "{}", self.ends(job).canonical());
-        self.ok(unsafe { m6h_lifecycle_take(self.host, job) });
+        self.ok(self.takes(job));
         let answer = self.answer();
         assert_eq!(word(&self.ends(job), "outcome"), "committed");
         answer
+    }
+
+    /// The opening `job` cannot be taken over yet.
+    fn busy(&self, job: u64) {
+        assert_eq!(unsafe { m6h_lifecycle_take(self.host, job) }, M6H_E_SESSION);
+        assert!(self.error().starts_with("KN7:busy.lane_full"), "{}", self.error());
+    }
+
+    /// `watch` sees each step of the openings.
+    fn watches(&self, watch: impl Fn(OpeningStep) + Send + Sync + 'static) {
+        unsafe { &mut *self.host }.watch_openings(Arc::new(watch));
+    }
+
+    /// Takes the opening `job` over, as the window does: a busy answer is asked again.
+    fn takes(&self, job: u64) -> i32 {
+        loop {
+            let code = unsafe { m6h_lifecycle_take(self.host, job) };
+            if code == M6H_OK || !self.error().starts_with("KN7:busy.lane_full") {
+                return code;
+            }
+            std::thread::yield_now();
+        }
     }
 
     /// The backup in `folder` does not come back: the words.
@@ -1052,21 +1069,21 @@ fn a_folder_that_goes_while_the_copy_is_written_has_no_backup() {
     }
 }
 
-/// Which folders take no backup: said at once, before a job begins.
+/// Which folders take no backup. The job says it, as the window's thread looks at no folder.
 #[test]
-fn a_folder_that_can_not_hold_a_backup_is_refused_at_once() {
+fn a_folder_that_can_not_hold_a_backup_is_told() {
     let ground = Ground::new();
     let (folder, solve, run) = (ground.folder("usb"), ground.solves.join("first"), Run::new());
     run.create(&solve, "jumble-off");
     let bytes = all(&solve);
-    assert_eq!(run.refused(&folder.join("nowhere")).0, backup::FOLDER);
+    assert_eq!(run.fails(&folder.join("nowhere")).0, backup::FOLDER);
     fs::write(folder.join("file"), b"").unwrap();
-    assert_eq!(run.refused(&folder.join("file")).0, backup::FOLDER);
+    assert_eq!(run.fails(&folder.join("file")).0, backup::FOLDER);
     for inside in [solve.clone(), solve.join("objects")] {
-        assert_eq!(run.refused(&inside).0, backup::FOLDER);
+        assert_eq!(run.fails(&inside).0, backup::FOLDER);
     }
     fs::create_dir(folder.join(FILE)).unwrap();
-    assert_eq!(run.refused(&folder).0, backup::OTHER_FILE);
+    assert_eq!(run.fails(&folder).0, backup::OTHER_FILE);
     assert_eq!(all(&solve), bytes);
     let relative = json::object([("folder", text("usb"))]).canonical();
     for request in [relative.as_str(), "{}", "[]", r#"{"folder":"/x","more":1}"#] {
@@ -1115,7 +1132,7 @@ fn a_way_back_replaces_and_closes_nothing() {
     assert!(!place.exists(), "nobody took it over");
     fs::create_dir(&place).unwrap();
     fs::write(place.join("theirs"), b"theirs").unwrap();
-    assert_eq!(unsafe { m6h_lifecycle_take(run.host, job) }, M6H_E_SESSION);
+    assert_eq!(run.takes(job), M6H_E_SESSION);
     assert!(run.error().contains("place"), "{}", run.error());
     assert_eq!(word(&run.ends(job), "outcome"), "refused");
     assert_eq!(names(&place), ["theirs"]);
@@ -1156,6 +1173,58 @@ fn a_stopped_way_back_leaves_nothing() {
     assert!(run.stop(M6H_JOB_OPENING, job));
     assert_eq!(word(&run.ends(job), "outcome"), "cancelled");
     assert_eq!((all(&ground.solves), all(&folder)), (solves, backups));
+}
+
+/// Must never happen 4 and 5: a stop that comes while the solve gets its place is in time and leaves nothing, or too late and
+/// says so. Then the solve is there, and its opening ends also when nobody asks for it any more.
+#[test]
+fn a_stop_while_the_solve_gets_its_place_is_in_time_or_too_late() {
+    let ground = Ground::new();
+    let (folder, run) = (ground.folder("usb"), Run::new());
+    run.create(&ground.solves.join("first"), "jumble-off");
+    run.turns(2);
+    run.backs_up(&folder);
+    let (stood, place) = (all(&ground.solves), ground.solves.join("second"));
+    for (step, late) in [(OpeningStep::Standing, false), (OpeningStep::Done, true)] {
+        let job = run.begins_back(&folder, Some(&place));
+        assert!(run.stands().is_some());
+        let ((reach, reached), (go, went)) = (channel(), channel::<()>());
+        let parts = Mutex::new(Some((reach, went)));
+        let watch = move |now: OpeningStep| {
+            if now == step {
+                if let Some((reach, went)) = parts.lock().unwrap().take() {
+                    reach.send(()).unwrap();
+                    let _ = went.recv();
+                }
+            }
+        };
+        run.watches(watch);
+        run.busy(job);
+        reached.recv_timeout(BOUND).unwrap();
+        run.busy(job);
+        assert_eq!(run.stop(M6H_JOB_OPENING, job), !late);
+        drop(go);
+        let receipt = run.ends(job);
+        assert_eq!(word(&receipt, "outcome"), if late { "committed" } else { "cancelled" }, "{}", receipt.canonical());
+        assert_eq!(place.exists(), late);
+        let code = unsafe { m6h_lifecycle_take(run.host, job) };
+        if late {
+            run.ok(code);
+            assert_eq!(made(&run.answer()), place);
+        } else {
+            assert_eq!(code, M6H_E_SESSION);
+            assert!(run.error().starts_with("KN7:cancelled.by_user"), "{}", run.error());
+            assert_eq!(all(&ground.solves), stood);
+        }
+    }
+    // The end of the session comes in time or too late as well, and what it says is what is there.
+    run.watches(|_| ());
+    let place = ground.solves.join("third");
+    let job = run.begins_back(&folder, Some(&place));
+    assert!(run.stands().is_some());
+    run.busy(job);
+    run.close();
+    assert_eq!(word(&run.ends(job), "outcome") == "committed", place.exists());
 }
 
 /// Must never happen 6: the drive answers nothing any more, and the program ends all the same.
@@ -1201,6 +1270,53 @@ fn the_end_of_the_program_waits_for_no_copy() {
     run.looks.set(1);
     assert_eq!(run.no_backup(&empty), "missing");
     ends(run, "a look");
+}
+
+/// Must never happen 8: whatever a drive makes wait, it is not the thread of the window that waits for it. Each step is told
+/// with the thread that takes it.
+#[test]
+fn the_window_s_own_thread_takes_no_step_in_a_folder() {
+    let ground = Ground::new();
+    let (folder, run) = (ground.folder("usb"), Run::new());
+    run.create(&ground.solves.join("first"), "jumble-off");
+    run.turns(2);
+    let told: Arc<Mutex<Vec<(String, ThreadId)>>> = Arc::default();
+    let tells = |place: &'static str| {
+        let told = Arc::clone(&told);
+        move |step: String| told.lock().unwrap().push((format!("{place}: {step}"), current().id()))
+    };
+    // An earlier backup is there too, as that is read before it gives way.
+    run.backs_up(&folder);
+    run.turns(1);
+    for (place, at) in [("the backup", &folder), ("the solves", &ground.solves)] {
+        let tells = tells(place);
+        let watch = move |act: Act, _: &Path| {
+            tells(format!("{act:?}"));
+            Ok(())
+        };
+        backup::watch(at, Some(Arc::new(watch)));
+    }
+    let tells = tells("the way back");
+    let watch = move |step: OpeningStep| {
+        if step != OpeningStep::Stopping {
+            tells(format!("{step:?}"));
+        }
+    };
+    run.watches(watch);
+    run.backs_up(&folder);
+    let place = ground.solves.join("second");
+    assert_eq!(made(&run.brings_back(&folder, Some(&place))), place);
+    backup::watch(&folder, None);
+    backup::watch(&ground.solves, None);
+    let told = std::mem::take(&mut *told.lock().unwrap());
+    let steps = |here: bool| -> Vec<&str> {
+        let of = told.iter().filter(|(_, thread)| (*thread == current().id()) == here);
+        of.map(|(step, _)| step.as_str()).collect()
+    };
+    assert_eq!(steps(true), [""; 0], "the window waited for these");
+    for step in ["the backup: Folder", "the backup: Replace", "the solves: Folder", "the way back: Standing"] {
+        assert!(steps(false).contains(&step), "{step} was not taken");
+    }
 }
 
 /// Must never happen 2 and 6: a close does not wait for a copy. It stops it, says so, and nothing of it stays.
@@ -1252,7 +1368,7 @@ fn a_link_in_a_backup_folder_leads_nowhere() {
         let before = all(&folder);
         assert_eq!(run.no_backup(&folder), "link", "{what}");
         assert!(run.stays_away(&folder, None).contains("m6h:backup.link"), "{what}");
-        let (code, words) = run.refused(&folder);
+        let (code, words) = run.fails(&folder);
         assert_eq!(code, backup::LINK, "{what}");
         // What a link leads to may be the solver's only copy: they are sent to another folder, and told to remove nothing.
         assert!(words.contains("choose another folder") && !words.contains("remove"), "{what}: {words}");
@@ -1302,6 +1418,33 @@ fn a_backup_is_of_the_moment_and_the_solver_goes_on() {
     let look = run.looks(&folder);
     assert_eq!(at(&look, "backup/step"), &asked);
     assert_eq!(word(&at(&look, "solves").as_array().unwrap()[0], "relation"), "older");
+}
+
+/// The solver turns before the copy has begun: the moment is the one of the request all the same.
+#[test]
+fn a_turn_before_the_copy_begins_neither_enters_nor_stops_it() {
+    let ground = Ground::new();
+    let (folder, run) = (ground.folder("usb"), Run::new());
+    run.create(&ground.solves.join("first"), "jumble-off");
+    run.turns(2);
+    run.draft("before");
+    let texts = || -> Vec<Value> { run.documents().iter().map(|text| at(text, "sha256").clone()).collect() };
+    let (asked, before) = (at(&run.status(), "mechanical/undo/order").clone(), texts());
+    let mut hold = Hold::at(&folder, Act::Folder);
+    let job = run.begins(&folder);
+    hold.reached(&run);
+    run.turns(3);
+    run.draft("after");
+    hold.release();
+    drop(hold);
+    let receipt = run.ends(job);
+    assert_eq!(word(&receipt, "status"), "completed", "{}", receipt.canonical());
+    assert_eq!(at(&run.result(&receipt), "manifest/step"), &asked);
+    let back = made(&run.brings_back(&folder, None));
+    run.drops_texts();
+    run.resume(&back);
+    assert_eq!(at(&run.status(), "mechanical/undo/order"), &asked);
+    assert_eq!(texts(), before);
 }
 
 /// A practice copy has a backup as every solve, which says what it is; a measured run has none.

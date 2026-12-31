@@ -3,7 +3,8 @@
 //!
 //! The worker writes it into a new folder beside its place, reads every piece of the backup on the way, and replays it there
 //! as every solve is replayed: what does not open never gets its place. Until it is taken over the folder is one of a
-//! creation that has begun, which nothing opens and which goes with the job.
+//! creation that has begun, which nothing opens and which goes with the job. Every step in a folder is the worker's, the one
+//! that gives the solve its place too: the solver may have chosen a drive that sleeps, or a share that is gone.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,17 +23,23 @@ use crate::{research, Failure, ShellHost};
 pub(super) struct Asks {
     /// The solver's folder with the backup.
     from: PathBuf,
-    /// The folder of the new solve.
-    place: PathBuf,
+    /// The folder of the new solve, or `None` for a new one beside the other solves.
+    place: Option<PathBuf>,
     menu: PathBuf,
+    /// The folder of the open solve.
+    open: Option<PathBuf>,
 }
 
 /// A solve that was brought back and stands beside its place. It is taken back when it is dropped.
 pub(super) struct Back {
     staged: Staged,
     place: PathBuf,
+    stood: Stood,
+}
+
+/// A solve that was brought back and has its place, as the window is told of it.
+pub(super) struct Stood {
     unfinished: Vec<PathBuf>,
-    /// What the window is told of it.
     made: Value,
 }
 
@@ -49,26 +56,35 @@ pub(crate) fn bring_back(
         return Err(fail("a measured run brings no solve back"));
     }
     shell.no_opening()?;
-    let place = match place {
-        Some(place) => place,
-        None => {
-            let root = sessions_root().map_err(fail)?;
-            fs::create_dir_all(&root).map_err(fail)?;
-            root.join(id()?)
-        }
-    };
-    let parent = resolved(place.parent().ok_or_else(|| fail("the new solve's folder has no parent folder"))?)?;
-    let place = parent.join(place.file_name().ok_or_else(|| fail("the new solve's folder has no name"))?);
-    writable_solve(&place)?;
-    if shell.lifecycle.active.as_ref().is_some_and(|open| place.starts_with(&open.folder)) {
-        return Err(fail("choose a separate folder for the solve"));
-    }
-    Ok(shell.open_beside(Asked::Restore(Asks { from, place, menu }), RESTORE_ROW, None))
+    let open = shell.lifecycle.active.as_ref().map(|open| open.folder.clone());
+    Ok(shell.open_beside(Asked::Restore(Asks { from, place, menu, open }), RESTORE_ROW, None))
 }
 
 impl Asks {
+    /// The folder of the new solve. Nobody looked at it before.
+    fn place(&self) -> Result<PathBuf, Failure> {
+        let place = match &self.place {
+            Some(place) => place.clone(),
+            None => {
+                let root = sessions_root().map_err(fail)?;
+                fs::create_dir_all(&root).map_err(fail)?;
+                root.join(id()?)
+            }
+        };
+        let parent = place.parent().ok_or_else(|| fail("the new solve's folder has no parent folder"))?;
+        crate::backup::reaches(parent).map_err(fail)?;
+        let place =
+            resolved(parent)?.join(place.file_name().ok_or_else(|| fail("the new solve's folder has no name"))?);
+        writable_solve(&place)?;
+        if self.open.as_ref().is_some_and(|open| place.starts_with(open)) {
+            return Err(fail("choose a separate folder for the solve"));
+        }
+        Ok(place)
+    }
+
     pub(super) fn replay(&self, ground: &mut Ground) -> Result<Replayed, Failure> {
         let unfit = |unfit: Unfit| unfit.failure();
+        let place = self.place()?;
         let stop = ground.stopping();
         let found = Found::open(&self.from, &stop).map_err(unfit)?;
         let exact = ground.exact()?;
@@ -82,7 +98,7 @@ impl Asks {
         let (pieces, steps) = (members + 1, usize::try_from(steps).unwrap_or(usize::MAX));
         let whole = pieces.saturating_add(steps);
         ground.part(0, whole);
-        let fresh = Fresh::start(&self.place, research::SOLVE).map_err(fail)?;
+        let fresh = Fresh::start(&place, research::SOLVE).map_err(fail)?;
         let (folder, unfinished) = (fresh.path(), fresh.beside().to_vec());
         let read = |done| {
             ground.goes_on(done, pieces);
@@ -103,26 +119,34 @@ impl Asks {
             return Err(fail("the solve that came back is not the one that the backup names"));
         }
         let made = json::object([
-            ("folder", text(&self.place.to_string_lossy())),
+            ("folder", text(&place.to_string_lossy())),
             ("session", text(&at.revision.session)),
             ("puzzle", text(ready.turns.puzzle().name())),
             ("step", Value::Int(at.order as i64)),
         ]);
-        let back = Back { staged, place: self.place.clone(), unfinished, made };
+        let back = Back { staged, place, stood: Stood { unfinished, made } };
         Ok(Replayed { ready, made: None, back: Some(back) })
     }
 }
 
-impl Back {
-    /// Gives the solve its place, which must still be free. The open solve stays open.
-    pub(super) fn stand(self, shell: &ShellHost) -> Result<RouteOutcome, Failure> {
-        let Back { staged, place, unfinished, made } = self;
+impl Replayed {
+    /// Gives a solve that was brought back its place, which must still be free, if `decide` agrees right before.
+    pub(super) fn stand(self, decide: &dyn Fn() -> bool) -> Result<Stood, Failure> {
+        let Back { staged, place, stood } = self.back.ok_or_else(|| fail("no solve was brought back"))?;
+        // Nobody else may have the folder open while it gets its place.
+        drop(self.ready);
         // From here on the new solve is there, or the reason says that nobody knows.
-        staged.publish(|| true).map_err(|e| fail(told(&e.to_string(), &place)))?;
-        let job = shell.lifecycle.taking;
-        let command = job.map_or_else(|| RESTORE_ROW.to_owned(), |job| format!("opening/{job}"));
-        let receipt = Receipt { command, request: String::new(), job, status: Status::Accepted };
-        Ok(RouteOutcome { unfinished, made: Some(made), ..RouteOutcome::of(receipt) })
+        staged.publish(decide).map_err(|e| fail(told(&e.to_string(), &place)))?;
+        Ok(stood)
+    }
+}
+
+impl Stood {
+    /// What the taking over of the opening `job` answers.
+    pub(super) fn outcome(&self, job: u64) -> RouteOutcome {
+        let (command, request) = (format!("opening/{job}"), String::new());
+        let receipt = Receipt { command, request, job: Some(job), status: Status::Accepted };
+        RouteOutcome { unfinished: self.unfinished.clone(), made: Some(self.made.clone()), ..RouteOutcome::of(receipt) }
     }
 }
 

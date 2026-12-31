@@ -1,10 +1,10 @@
 //! The document service of a session's layer with the backup of its solve ([`Documents::reserve_backup`]). Everything else
 //! is the service's own.
 //!
-//! - The layer's handle takes the request on the window's thread: it looks at the solver's folder, pins the moment of the
-//!   solve, and takes the backup's place. Nothing long happens there, and nothing is written.
-//! - The worker's handle has nothing but that reservation, so a copy that a slow drive holds keeps no more of the session
-//!   than its journal's reader.
+//! - The layer's handle takes the request on the window's thread, where it pins the moment of the solve. It takes no step in
+//!   the solver's folder, which may lie on a drive that sleeps or on a share that is gone.
+//! - The worker looks at the folder, takes the backup's place there, and writes. It has nothing but the reservation, so a copy
+//!   that a slow drive holds keeps no more of the session than its journal's reader.
 
 use std::fs::File;
 use std::io::{BufReader, ErrorKind};
@@ -51,9 +51,8 @@ struct Admitted {
     capture: Capture,
     history: Arc<HistoryReader>,
     here: Here,
-    file: PathBuf,
-    place: Box<dyn Folder>,
-    chosen: Chosen,
+    /// The folder as the solver named it.
+    folder: PathBuf,
     /// Whether an earlier backup goes with the texts that only it has.
     replace: bool,
     course: Arc<Course>,
@@ -122,38 +121,36 @@ impl Front {
             None => refuse(NOT_GRANTED, "a backup goes into a folder that the solver chose for it"),
         }
     }
+}
 
-    /// The place of a backup in `folder`.
-    fn place(&self, here: &Here, folder: &Path) -> Result<(PathBuf, Box<dyn Folder>), Error> {
-        let folder = match folder.canonicalize() {
-            Ok(found) if found.is_dir() => found,
-            _ => return refuse(super::FOLDER, "the folder is not there or does not open"),
-        };
-        let solve = here.folder.canonicalize().unwrap_or_else(|_| here.folder.clone());
-        if folder.starts_with(solve) || folder.ancestors().any(session) {
-            return refuse(super::FOLDER, "the folder belongs to a solve: choose a folder outside the solves");
-        }
-        let file = folder.join(FILE);
-        match entry_metadata(&file) {
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return refuse(super::UNREADABLE, format!("the file {FILE} in the folder does not open: {e}")),
-            Ok(entry) if entry.link => return refuse(super::LINK, linked()),
-            Ok(entry) if !entry.regular => return refuse(super::OTHER_FILE, other()),
-            Ok(_) => match File::open(&file) {
-                Err(e) => {
-                    return refuse(super::UNREADABLE, format!("the file {FILE} in the folder does not open: {e}"))
-                }
-                Ok(file) if !carrier::one_name(&file) => return refuse(super::LINK, linked()),
-                Ok(_) => {}
-            },
-        }
-        let place = carrier::reserve(&file).map_err(|e| match e.code {
-            LANE_FULL => Error::new(super::IN_USE, IN_USE),
-            _ => Error::new(super::FOLDER, format!("the folder takes no backup: {}", e.detail)),
-        })?;
-        let file = place.path().join(FILE);
-        Ok((file, place))
+/// The place of a backup in `folder`, which nobody looked at before.
+fn place(here: &Here, folder: &Path) -> Result<(PathBuf, Box<dyn Folder>), Error> {
+    let folder = match carrier::reaches(folder).and_then(|()| folder.canonicalize()) {
+        Ok(found) if found.is_dir() => found,
+        _ => return refuse(super::FOLDER, "the folder is not there or does not open"),
+    };
+    let solve = here.folder.canonicalize().unwrap_or_else(|_| here.folder.clone());
+    if folder.starts_with(solve) || folder.ancestors().any(session) {
+        return refuse(super::FOLDER, "the folder belongs to a solve: choose a folder outside the solves");
     }
+    let file = folder.join(FILE);
+    match entry_metadata(&file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return refuse(super::UNREADABLE, format!("the file {FILE} in the folder does not open: {e}")),
+        Ok(entry) if entry.link => return refuse(super::LINK, linked()),
+        Ok(entry) if !entry.regular => return refuse(super::OTHER_FILE, other()),
+        Ok(_) => match File::open(&file) {
+            Err(e) => return refuse(super::UNREADABLE, format!("the file {FILE} in the folder does not open: {e}")),
+            Ok(file) if !carrier::one_name(&file) => return refuse(super::LINK, linked()),
+            Ok(_) => {}
+        },
+    }
+    let place = carrier::reserve(&file).map_err(|e| match e.code {
+        LANE_FULL => Error::new(super::IN_USE, IN_USE),
+        _ => Error::new(super::FOLDER, format!("the folder takes no backup: {}", e.detail)),
+    })?;
+    let file = place.path().join(FILE);
+    Ok((file, place))
 }
 
 /// Whether `folder` is a session's. The one that nobody may read is none of this program's.
@@ -252,14 +249,12 @@ impl<D: Documents> Documents for Keeper<D> {
         let Some(front) = &self.front else { return refuse(NOT_GRANTED, "the worker admits no backup") };
         let here = front.here()?;
         let Goes { folder, replace, .. } = front.chosen(destination)?;
-        let (file, place) = front.place(&here, &folder)?;
-        let chosen = Chosen::of(place.path());
         let capture = front.capture()?;
         let texts = texts(&capture, &here);
         let course = Arc::<Course>::default();
         held(&front.desk.0).course = course.clone();
         let (history, moment) = (front.history.clone(), solve.clone());
-        Ok((texts, Reserved::new(Admitted { capture, history, here, file, place, chosen, replace, course, moment })))
+        Ok((texts, Reserved::new(Admitted { capture, history, here, folder, replace, course, moment })))
     }
 
     fn backup_reserved(
@@ -284,7 +279,12 @@ struct Reached {
 
 impl Admitted {
     fn write(self, stop: &AtomicBool, decide: &mut dyn FnMut() -> bool) -> BackupEnd {
-        let Admitted { capture, history, here, file, place, chosen, replace, course, moment } = self;
+        let Admitted { capture, history, here, folder, replace, course, moment } = self;
+        let (file, place) = match place(&here, &folder) {
+            Ok(placed) => placed,
+            Err(e) => return BackupEnd::NotPublished(Error::new(e.code, format!("{}: {NOTHING}", e.detail))),
+        };
+        let chosen = Chosen::of(place.path());
         let texts = || (!replace).then(|| [of_documents(capture.snapshot()), of_workspace(&here.workspace)].concat());
         let may_go = |file: &Path| may_go(file, &moment.revision.session, &here.folder, texts(), stop);
         let disk = Carrier::copy(place, &file, &may_go);

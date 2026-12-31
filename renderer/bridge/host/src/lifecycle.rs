@@ -1306,12 +1306,7 @@ impl Asked {
     }
 
     fn enter(self, shell: &mut ShellHost, replayed: Replayed) -> Result<RouteOutcome, Failure> {
-        let Replayed { mut ready, made, back } = replayed;
-        if let Some(back) = back {
-            // Nobody else may have the folder open while it gets its place.
-            drop(ready);
-            return back.stand(shell);
-        }
+        let Replayed { mut ready, made, .. } = replayed;
         // A new solve settles in its own place, once it is there.
         if made.is_none() {
             ready.settle(shell)?;
@@ -1326,7 +1321,7 @@ impl Asked {
                 Ok(RouteOutcome::of(install(shell, "session.practice", ready)))
             }
             Asked::Undo { row, args, .. } => undo(shell, &row, &args, Some(ready)),
-            Asked::Restore(_) => Err(fail("no solve was brought back")),
+            Asked::Restore(_) => Err(fail("a solve that was brought back stands beside the open one")),
             Asked::Practice(plan) => {
                 let mut made = made.ok_or_else(|| fail("no practice copy was made"))?;
                 let start = made.start.take().ok_or_else(|| fail("practice requires an open solve"))?;
@@ -2042,6 +2037,10 @@ fn begin(shell: &mut ShellHost, row: &str, args: &Value, files: Option<Value>) -
 /// opening waiting, as does a call before the solve stands (`KN7:busy.lane_full`). Every other refusal ends the opening
 /// and changes nothing else. An opening that has ended answers why, if it was the newest, and an unknown number
 /// [`M6H_E_INVALID_ARGUMENT`].
+///
+/// A solve that is brought back ([`crate::backup::m6h_backup_restore`]) needs no switch, and its folder may lie on a slow
+/// drive. The first call begins to give it its place and answers `KN7:busy.lane_full`, and so does each further one until it
+/// has it. Then the opening has its receipt, and a call answers what was made.
 ///
 /// # Safety
 /// The handle is live and exclusive.

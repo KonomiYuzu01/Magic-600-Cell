@@ -26,6 +26,9 @@ use crate::services::PLACES;
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
+    /// Before the first look at a folder that the solver named, for a backup or for a solve that comes back. The watch is
+    /// found by the name that they gave.
+    Folder,
     /// Before the copy looks at the file that has the backup's name.
     Look,
     Open,
@@ -60,6 +63,12 @@ pub fn watch(folder: &Path, watch: Option<Watch>) {
 /// The watch of a file's folder.
 fn watched(file: &Path) -> Option<Watch> {
     held(&WATCHES).get(file.parent()?).cloned()
+}
+
+/// Tells the watch of `folder` that it is looked at for the first time.
+pub(crate) fn reaches(folder: &Path) -> io::Result<()> {
+    let watch = held(&WATCHES).get(folder).cloned();
+    watch.map_or(Ok(()), |watch| watch(Act::Folder, folder))
 }
 
 /// What the carrier saw, for the words of a refusal.

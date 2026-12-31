@@ -7,11 +7,13 @@
 //!
 //! ## Backing up: [`m6h_backup_start`]
 //!
-//! It asks for `{"folder", "replace"?}` and answers the receipt of the row at once, with `folder`, where the backup goes, and `file`,
-//! its name in the receipts and results. `*out_job` gets the number of the job, or 0 when it is refused. The job is one of
-//! the session's: [`crate::results::m6h_jobs`] has its progress, [`crate::results::m6h_job_cancel`] stops it, and its one
-//! receipt has it as `job`. The solver goes on meanwhile, and the backup holds the moment of the request. A look that
-//! still runs ends with it, and the window looks again once the job has its receipt.
+//! It asks for `{"folder", "replace"?}` and answers the receipt of the row at once, with `folder` as it was asked for, and
+//! `file`, the backup's name in the receipts and results. `*out_job` gets the number of the job, or 0 when it is refused,
+//! as when one runs already. Nobody looks at the folder for that answer, as it may lie on a drive that sleeps or on a share
+//! that is gone: what is wrong with it is said by the job. The job is one of the session's: [`crate::results::m6h_jobs`]
+//! has its progress, [`crate::results::m6h_job_cancel`] stops it, and its one receipt has it as `job`. The solver goes on
+//! meanwhile, and the backup holds the moment of the request, whatever they turn before the copy begins. A look that still
+//! runs ends with it, and the window looks again once the job has its receipt.
 //!
 //! - `completed`: the result ([`crate::results::m6h_job_result`]) is a `document` whose value has `publication`, `file`, and
 //!   as `manifest` `{"session", "puzzle", "step", "turns", "bytes", "replaced"}`: the last step that the backup holds, how
@@ -63,8 +65,11 @@
 //! It asks for `{"folder", "session"?, "menu"?}` and begins an opening ([`crate::lifecycle::m6h_lifecycle_start`]) that leaves
 //! the open solve open. The solve becomes one of its own in a new folder: `session`, or a new one beside the other solves. It
 //! never goes over a solve, joins one or closes one. The job's row is [`RESTORE_ROW`]. Once it waits, everything was read,
-//! checked and replayed, and [`crate::lifecycle::m6h_lifecycle_take`] gives the solve its place. Its answer has the solve as
-//! `made`, `{"folder", "session", "puzzle", "step"}`, and `session.resume` opens it there as every other one.
+//! checked and replayed, and [`crate::lifecycle::m6h_lifecycle_take`] gives the solve its place. That is done beside the frame
+//! too: the call is answered `KN7:busy.lane_full` until the solve has its place, and the window asks again in a later frame.
+//! Then the answer has the solve as `made`, `{"folder", "session", "puzzle", "step"}`, and `session.resume` opens it there as
+//! every other one. A stop that comes once the solve is getting its place is too late: the opening ends as `committed`.
+//! What is wrong with a folder is said by the receipt of the opening, never by the request.
 
 use std::io::{self, ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -86,6 +91,7 @@ mod carrier;
 mod look;
 mod service;
 
+pub(crate) use carrier::reaches;
 #[doc(hidden)]
 pub use carrier::{watch, Act, Watch};
 pub(crate) use look::Looks;
@@ -361,7 +367,8 @@ pub unsafe extern "C" fn m6h_backup_start(
             let desk = turns.services().backup.clone();
             let (name, session) = (granted(&folder), turns.position().revision.session.clone());
             let destination = format!("{name}/{FILE}");
-            held(&desk.0).chosen = Some(Goes { name, folder: folder.clone(), replace });
+            let asked = folder.to_string_lossy().into_owned();
+            held(&desk.0).chosen = Some(Goes { name, folder, replace });
             let args = json::object([("session", text(&session)), ("destination", text(&destination))]);
             let receipt = turns.invoke(BACKUP_ROW, args);
             held(&desk.0).chosen = None;
@@ -370,10 +377,9 @@ pub unsafe extern "C" fn m6h_backup_start(
             if let Status::Running(job) = receipt.status {
                 out_job.write(job);
             }
-            let folder = lifecycle::resolved(&folder).unwrap_or(folder);
             let mut answer = services::stamped(receipt.to_json(), &shell.opening);
             if let Value::Object(fields) = &mut answer {
-                fields.insert("folder".to_owned(), text(&folder.to_string_lossy()));
+                fields.insert("folder".to_owned(), text(&asked));
                 fields.insert("file".to_owned(), text(&destination));
             }
             shell.answer = answer.canonical();

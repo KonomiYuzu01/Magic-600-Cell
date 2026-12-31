@@ -21,6 +21,7 @@ public sealed unsafe partial class HostLibrary
     /// <summary>
     /// Backs the open solve up into a folder: <paramref name="request"/> is {"folder", "replace"?}. <paramref name="job"/> gets the
     /// number of a job of <see cref="JobSession"/>, or 0 when the row refused, and <see cref="Answer"/> the receipt with the folder.
+    /// Whether the folder takes a backup is said by the job, as nothing waits for a drive here.
     /// A job that ends with m6h:backup.holds_texts is a question for the solver, whose yes is "replace": true.
     /// </summary>
     public int BackupStart(IntPtr host, string request, out ulong job) => RequestJob(host, "m6h_backup_start", request, out job);
@@ -34,7 +35,8 @@ public sealed unsafe partial class HostLibrary
     /// <summary>
     /// Begins to bring the solve of a backup back as one of its own: <paramref name="request"/> is {"folder", "session"?, "menu"?}.
     /// <paramref name="job"/> gets the number of a job of <see cref="JobOpening"/>, which <see cref="LifecycleTake"/> takes over once
-    /// it waits. The open solve stays open.
+    /// it waits. That is answered KN7:busy.lane_full until the solve has its place, and is asked again in a later frame. The open
+    /// solve stays open.
     /// </summary>
     public int BackupRestore(IntPtr host, string request, out ulong job) => RequestJob(host, "m6h_backup_restore", request, out job);
 
