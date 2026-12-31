@@ -166,8 +166,10 @@ impl Played {
             solve.turn(1);
         } else if mode.ends_with("_stored") {
             if mode == "m5_beside_stored" { solve.turn(1); }
+            if mode == "m2_stored" { [1, 3].into_iter().for_each(|letter| solve.turn(letter)); }
             solve.send("work.layout.set", object([("layout", object([("hand1", text("YWJj"))]))]));
             if mode == "m5_first_stored" { solve.turn(1); }
+            if mode == "m2_stored" { solve.step("session.undo"); }
         } else if mode == "m4_unsaid" {
             solve.record("take", |s| {
                 s.turn(1);
@@ -1135,6 +1137,30 @@ fn m5_and_m11_get_their_operands_filters_and_general_part() {
     });
     let val = answer(&p, "M11", control());
     assert_eq!((v(&val, "general"), &v(&val, "lines").as_array().unwrap()[1]), (&passed, &unprovable), "{}", val.canonical());
+}
+
+/// Run 1's M2 asks for a step of the layout. Every other run's asks for panels arranged by hand, which are no step.
+#[test]
+fn m2_is_held_to_the_wording_of_its_run() {
+    for (run, first) in [("run1", true), ("run1b", true), ("run2", false), ("run10", false), ("trial", false)] {
+        let p = Played::new(&format!("m2-of-{run}"), &format!("{run}/M2/1"), "M2", "m2_stored");
+        let judged = |to: &str, parts: Value| {
+            p.edit(|stream, _, _| {
+                let stored = hash("work.layout.set");
+                let row = stream.iter_mut().find(|r| is(r, "dispatch") && v(r, "row") == &stored).unwrap();
+                set(row, "layout_parts", parts.clone());
+            });
+            p.run_unit(to).1
+        };
+        // The program was never closed and opened again. Run 1's check leaves that open where the window told no view.
+        let val = judged("number.json", int(4));
+        assert_eq!((v(&val, "verdict"), v(&val, "general")), (&text(if first { "Unprovable" } else { "Failed" }), &text("Passed")), "{run}: {}", val.canonical());
+        let said = v(&val, "reasons").canonical();
+        assert_eq!(said.contains("line 5 (the turn put back, and then the stored layout)"), !first, "{run}: {said}");
+        // What is no number belongs to a program that this judge does not know.
+        let val = judged("word.json", text("4"));
+        assert!(v(&val, "missing").canonical().contains("rows that this judge does not know: dispatch"), "{run}: {}", val.canonical());
+    }
 }
 
 /// The brief calls the moves of the start prepared, and M11's start also has a layout step, which is not the solver's own.

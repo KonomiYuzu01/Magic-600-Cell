@@ -95,6 +95,20 @@ The predicate itself must ask for two different turns and for a word that change
 
 Replay carries the head, both pairs of targets, protection revision and orbits across each epoch. `layout_digest` hashes the canonical map of the journal's standing layout record values. The redo checks compare the other stack and its state on the two sides of each action. This proves the journaled layout. Checking the actual panels and editor still requires the window.
 
+From run 2 on `m1::m2_arranged` judges the unit by another wording, since the owner decided on 31 December 2026 (Q2.3) that what the solver arranges by hand is no step of a history any more: two turns; the panels arranged by hand; a view of the state after the first turn; the second turn taken back; the program closed and opened again, with the arrangement, the locks and the unsaved text as they were and the turn there to be put back; the turn put back; then "Back to the stored layout". Run 1 (`run1`, `run1b`, but not `run10`) keeps `m1::m2`. The check tries every pair of turns with every arrangement and every restart. A unit is failed only where each of them breaks a sentence, and it stays unprovable where one of them breaks none and lacks a proof.
+
+| Sentence | Proof |
+| --- | --- |
+| M2.1 | Two turns or words of the solver's own, the second on the first, and an arrangement that the solver's press stored: `work.layout.set` with the one record `overlay/hand1`, both histories, the head, the state, the locks and the policy as before it, another layout than before it, and `layout_parts` with the panels and nothing else |
+| M2.2 | The `past` row of the state after the first turn in a confirmed frame with a live view, while the second turn stood |
+| M2.3 | `session.undo` of the second turn by a press, after that view and before the restart |
+| M2.4 | A clean end of the process and the next opening of this solve with the same puzzle, histories, locks, layout record and unsaved text, which is not empty. The state is that after the first turn, and the second one is the turn to redo. From the arrangement to the end nothing brought the stored layout back |
+| M2.5 | `session.redo` of that turn by a press, which changes nothing of the layout, and after it an arrangement stored by a press under the same rules, whose `layout_parts` says that it was the way back |
+
+The arrangement can stand before, between or behind the turns, but before the restart. More arrangements beside it, also after the restart, take nothing from the unit.
+
+The window has to say one thing more for this, in the unsigned field `layout_parts` beside `layout_press` on the `dispatch` row of `work.layout.set`: what differs from the arrangement that stood before, as a sum of 1 the look, 2 the named layout, 4 the panels (panes, their sizes and the enlarged pair), 8 the names in the views, 16 the keys, and 32 where the press was the one back to the stored layout. The journal cannot say it. It stores a dragged panel, another colour and the way back in the same way, with packed data that this judge does not read. The program of 31 December 2026 does not write the field yet, and without it M2.1 and M2.5 stay unprovable, which the answer says under `missing`. As in run 1, the journal's layout record is what is compared across the restart. That the window laid it out again is not in the record.
+
 A rollback consumes one press per gesture. Only its final landed head goes to the display. A recording's use count follows its digest across undo and redo of its save, even though the macro's version changes.
 
 ### M3 and M4
@@ -200,7 +214,7 @@ J4 uses the driver's existing vocabulary and header. These additional host bodie
 | Kind | Fields and transition |
 | --- | --- |
 | `press`, `pressed` | Window down gives `id` (performance counter tick). Release and repeat use that down. Posting a key pairs ticket `id` with the earlier `press`, possibly after its worker answered. |
-| `dispatch` | Resolved dispatch `id`, command row digest `row`, synchronous `press` or ticket `events`, preview argument `previews`, cap and menu item in `look` and `decision` (piece and destination for a target). Zero means no event, ticket or preview. A row of `work.layout.set` can also hold `layout_press`, the press that changed the layout, where the window knows it. |
+| `dispatch` | Resolved dispatch `id`, command row digest `row`, synchronous `press` or ticket `events`, preview argument `previews`, cap and menu item in `look` and `decision` (piece and destination for a target). Zero means no event, ticket or preview. A row of `work.layout.set` can also hold `layout_press`, the press that changed the layout, where the window knows it, and `layout_parts`, what that changed (see M2). |
 | `refused` | `work`, `id`, `press`, reason digest `command`, position changed bit `actions`. Window refusals have id zero and hash a little-endian u32 for explore (4), held document (5), post (6) or click (7). |
 | `previews`, `look` | Full job completion gives `opening`, preview `id`, journal `order`, base `state`, draft digest `command`, literal digest `last`, moved slots `actions`. The window's first PreviewShown gives `previews`. |
 | `handed`, `done` | Assign revision `id` to `opening` and journal `order` before adoption, including a new revision for a retry. Adoption records `id` and `state`. |

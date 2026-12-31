@@ -1,5 +1,6 @@
 //! Full drafts. Input and presentation are local to an opening, record versions span restarts.
 use super::*;
+mod arranged;
 mod histories;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,8 @@ pub(crate) struct Proof {
     pub automatic_selection: bool,
     pub histories: bool,
     pub views: Vec<(Value,u64,u64,bool)>,
+    /// What the window says that a stored arrangement changed, by the number of its action.
+    pub parts: BTreeMap<u64,u64>,
 }
 
 pub(crate) fn get<'a>(r:&'a Value, key:&str) -> Check<&'a Value> { r.get(key).ok_or(Unprovable) }
@@ -63,9 +66,14 @@ pub(super) fn target_matches(e:&Value,route:&Value) -> Check<bool> {
     Ok(n(value,"piece")?==n(route,"look")? && n(value,"destination")?==n(route,"decision")?)
 }
 
-enum Task<'a> { Histories, Home(&'a Value), Recording }
+enum Task<'a> { Histories, Arranged, Home(&'a Value), Recording }
+/// Run 1's M2: two turns and a step of the layout, both undone and both done again.
 pub fn m2(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>) -> (Outcome,Lines) {
     judge_unit(report,rows,driver,pictures,start,Task::Histories)
+}
+/// M2 from run 2 on: the panels that the solver arranges by hand are no step of a history.
+pub fn m2_arranged(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>) -> (Outcome,Lines) {
+    judge_unit(report,rows,driver,pictures,start,Task::Arranged)
 }
 pub fn m3(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>, operands:&Value) -> (Outcome,Lines) {
     judge_unit(report,rows,driver,pictures,start,Task::Home(operands))
@@ -82,7 +90,7 @@ fn judge_unit(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture]
         if n(report,"exit")?!=0 { return Err(Unprovable) }
         let entries = list(report,"entries")?;
         let start_order = if matches!(task,Task::Home(_)) { 5 } else { 0 };
-        let mut proof = Proof { prepared: start_order, start_order, histories:matches!(task,Task::Histories), ..Proof::default() };
+        let mut proof = Proof { prepared: start_order, start_order, histories:matches!(task,Task::Histories|Task::Arranged), ..Proof::default() };
         let mut actions = Vec::new();
         for e in entries.iter().filter(|e| e.get("number").is_some()) {
             let number = n(e,"number")?;
@@ -103,7 +111,8 @@ fn judge_unit(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture]
         }
         if actions.is_empty() { lines.fill(Failed); return Err(Failed) }
         if proof.histories {
-            let said = histories::judge(&mut lines,entries,&actions,&proof,rows)?;
+            let judge = if matches!(task,Task::Arranged) { arranged::judge } else { histories::judge };
+            let said = judge(&mut lines,entries,&actions,&proof,rows)?;
             // A reused press fails even on a step that no line needs. A stored layout consumes none.
             for e in &actions {
                 let (number,layout) = (n(e,"number")?,is(e,"layout_change"));

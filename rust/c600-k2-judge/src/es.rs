@@ -74,10 +74,14 @@ struct Bar {
     timed: bool,
 }
 
-/// Run 1 plays three orbits, also under a name with a part behind it (`run1b`). Every other run is held against the whole puzzle, and a
-/// run 10 is another one.
+/// Run 1, also under a name with a part behind it (`run1b`). A run 10 is another one.
+pub(crate) fn first_run(run: &str) -> bool {
+    run.strip_prefix("run1").is_some_and(|part| !part.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Run 1 plays three orbits. Every other run is held against the whole puzzle.
 fn bar(run: &str) -> Bar {
-    if run.strip_prefix("run1").is_some_and(|part| !part.starts_with(|c: char| c.is_ascii_digit())) {
+    if first_run(run) {
         Bar { orbits: vec![6, 21, 22], commits: 60, timed: false }
     } else {
         Bar { orbits: (0..c600_kernel::ORBITS).collect(), commits: 900, timed: true }

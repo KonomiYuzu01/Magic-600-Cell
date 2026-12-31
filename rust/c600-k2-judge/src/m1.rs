@@ -5,7 +5,7 @@ use Outcome::*;
 
 mod jumble;
 pub(crate) mod library;
-pub use library::{m2,m3,m4};
+pub use library::{m2,m2_arranged,m3,m4};
 pub(crate) use library::Proof;
 pub use jumble::{m7, m8};
 
@@ -510,6 +510,7 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
                         Ok(())
                     };
                     u.checks.insert(order,check().map_or_else(|o|o, |()|Passed));
+                    if let Ok(parts) = n(route,"layout_parts") { u.parts.insert(order,parts); }
                     continue
                 }
                 if n(route,"press")? == 0 && n(route,"events")? == 0 && s(e,"row")? != "operation.execute" {

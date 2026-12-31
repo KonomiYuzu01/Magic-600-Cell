@@ -77,10 +77,10 @@ const KINDS: [(&str, &str, &[&str]); 41] = [
     ("stop", "host", &["lost"]),
 ];
 
-// The window may name the press that actually dirtied the layout. Zero means automatic.
-fn layout_field(body: &Value) -> usize {
-    usize::from(body.get("layout_press").is_some() && string(body,"kind").ok()==Some("dispatch")
-        && string(body,"row").ok()==Some(&sha256_hex(b"work.layout.set")) && nat(body,"layout_press").is_ok())
+// The window may name the press that actually dirtied the layout. Zero means automatic. It may also say what changed.
+fn layout_fields(body: &Value) -> usize {
+    let stores = string(body,"kind").ok()==Some("dispatch") && string(body,"row").ok()==Some(&sha256_hex(b"work.layout.set"));
+    ["layout_press", "layout_parts"].iter().filter(|key| stores && nat(body,key).is_ok()).count()
 }
 
 /// The kind of a body that this reader does not know, or not with these fields. A later program wrote it.
@@ -88,7 +88,7 @@ pub(crate) fn foreign(row: &Value) -> Option<String> {
     let word = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or("");
     let kind = word("kind");
     let known = row.as_object().is_some_and(|body| KINDS.iter().any(|(own, from, fields)| {
-        kind == *own && word("from") == *from && body.len() == fields.len() + 5 + layout_field(row) && fields.iter().all(|k| body.contains_key(*k))
+        kind == *own && word("from") == *from && body.len() == fields.len() + 5 + layout_fields(row) && fields.iter().all(|k| body.contains_key(*k))
     }));
     if known { return None }
     let plain = !kind.is_empty() && kind.len() < 32 && kind.bytes().all(|c| c.is_ascii_lowercase());
@@ -162,7 +162,7 @@ impl Rows {
         let (_, from, own) = KINDS[one_of(&KINDS.map(|kind| kind.0), body, "kind")?];
         let whole = ["at", "from", "kind", "launch", "seq"].iter().chain(own).all(|k| body.get(k).is_some());
         let fields = body.as_object().map_or(0, |body| body.len());
-        ensure(whole && fields == own.len() + 5 + layout_field(body) && string(body, "from")? == from, "the fields of a row")?;
+        ensure(whole && fields == own.len() + 5 + layout_fields(body) && string(body, "from")? == from, "the fields of a row")?;
         Ok(Some(body.clone()))
     }
 }

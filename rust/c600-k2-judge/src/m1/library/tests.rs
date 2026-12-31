@@ -169,3 +169,210 @@ fn m2_needs_to_know_where_a_word_came_from() {
     for e in &mut turns { *change(e,"origin") = Value::Null; }
     assert_eq!(judged(&turns).0,Passed);
 }
+
+/// Run 2's M2 as it is meant: turns 10 and 20, the panels arranged at 30, a look back while 20 stood, the second turn undone at 40, a
+/// restart, the turn put back at 50 and the stored layout at 60. The numbers leave room for what else a solver does.
+struct Two { all:Vec<Value>, rows:Vec<Value>, proof:Proof }
+
+fn two() -> Two {
+    let standing = |mut e:Value, head:u64, redo:u64, layout:&str| {
+        let known = |number:u64| if number==0 { Value::Null } else { int(number) };
+        for (key,to) in [("head",known(head)),("moves",object([("undo",known(head)),("redo",known(redo))])),
+            ("layout",object([("undo",Value::Null),("redo",Value::Null)])),("layout_digest",hash(layout)),("revision",int(head))] { *change(&mut e,key) = to; }
+        e
+    };
+    let opened = |epoch:u64, frame:u64, state:&str| object([("kind",text("epoch")),("epoch",int(epoch)),("frame",int(frame)),
+        ("before",hash(state)),("after",hash(state)),("orbits",Value::Array(vec![])),("protection",int(1))]);
+    let turned = |number:u64,row:&str,kind:&str,states:[&str;2]| {
+        let mut e = entry(number,kind,row,states,&[]);
+        if kind!="turn" { *change(&mut e,"target") = int(20); }
+        e
+    };
+    let arranged = |number:u64,state:&str| {
+        let mut e = entry(number,"layout_change","work.layout.set",[state,state],&[("overlay/hand1",Value::Null)]);
+        for (key,to) in [("history",text("layout")),("stored_layout",Value::Bool(true))] { *change(&mut e,key) = to; }
+        e
+    };
+    let mut all = vec![
+        standing(opened(7,1,"solved"),0,0,"stored"),
+        standing(turned(10,"twist.apply","turn",["solved","one"]),10,0,"stored"),
+        standing(turned(20,"twist.apply","turn",["one","two"]),20,0,"stored"),
+        standing(arranged(30,"two"),20,0,"by hand"),
+        standing(turned(40,"session.undo","undo",["two","one"]),10,20,"by hand"),
+        standing(opened(8,45,"one"),10,20,"by hand"),
+        standing(turned(50,"session.redo","redo",["one","two"]),20,0,"by hand"),
+        standing(arranged(60,"two"),20,0,"stored again"),
+    ];
+    for number in [50,60] { *change(numbered(&mut all,number),"epoch") = int(8); }
+    let row = |launch:u64,seq:u64,kind:&str,more:&[(&str,Value)]| {
+        let all = [("kind",text(kind)),("launch",int(launch)),("seq",int(seq)),("opening",text(&format!("o{launch}")))];
+        Value::Object(all.into_iter().chain(more.iter().cloned()).map(|(k,to)|(k.to_owned(),to)).collect())
+    };
+    let rows = [1,2].into_iter().flat_map(|launch| {
+        let draft = |end:u64,of:&str| [("end",int(end)),("state",hash(of))];
+        let [first,last] = if launch==1 { ["","unsaved"] } else { ["unsaved","unsaved"] };
+        [row(launch,1,"opening",&[("epoch",int(launch+6)),("genesis",hash("genesis"))]),row(launch,2,"state",&draft(0,first)),
+            row(launch,8,"state",&draft(1,last)),row(launch,9,"closing",&[]),row(launch,10,"stop",&[("lost",int(0))]),row(launch,11,"exit",&[("code",int(0))])]
+    }).collect();
+    let mut proof = proof(&all,0);
+    proof.views.push((object([("order",int(10)),("state",hash("one"))]),20,30,true));
+    proof.parts = BTreeMap::from([(30,4),(60,36)]);
+    Two { all, rows, proof }
+}
+
+impl Two {
+    fn judged(&self) -> (Lines,Check<Outcome>) {
+        let actions:Vec<_> = self.all.iter().filter(|e|e.get("number").is_some()).collect();
+        let mut lines = [Unprovable;5];
+        let said = arranged::judge(&mut lines,&self.all,&actions,&self.proof,&self.rows);
+        (lines,said)
+    }
+    fn at(&mut self,number:u64) -> &mut Value { numbered(&mut self.all,number) }
+    /// From this frame on every entry has this.
+    fn from(&mut self,frame:u64,key:&str,to:Value) {
+        for e in self.all.iter_mut().filter(|e|n(e,"frame").unwrap()>=frame) { *change(e,key) = to.clone(); }
+    }
+    /// One more arrangement, which stands until the stored layout comes back at 60.
+    fn more(&mut self,number:u64,parts:Option<u64>) {
+        let to = self.all.iter().position(|e|n(e,"frame").unwrap()>number).unwrap();
+        let mut e = self.all[to-1].clone();
+        let made = self.at(30).clone();
+        for key in ["number","frame"] { *change(&mut e,key) = int(number); }
+        for key in ["kind","row","records","origin","import","history","stored_layout","target"] { *change(&mut e,key) = made.get(key).unwrap().clone(); }
+        let state = get(&e,"after").unwrap().clone();
+        *change(&mut e,"before") = state;
+        self.all.insert(to,e);
+        for e in &mut self.all[to..] { if n(e,"frame")!=Ok(60) { *change(e,"layout_digest") = hash(&format!("more at {number}")); } }
+        self.proof.checks.insert(number,Passed);
+        if let Some(parts) = parts { self.proof.parts.insert(number,parts); }
+    }
+    fn row(&mut self,launch:u64,kind:&str,key:&str,to:Value) {
+        let found = self.rows.iter_mut().rfind(|r|n(r,"launch")==Ok(launch) && is(r,kind));
+        *change(found.unwrap(),key) = to;
+    }
+}
+
+#[test]
+fn m2_of_run_2_needs_every_part_of_its_wording() {
+    let whole = two();
+    assert_eq!(whole.judged(),([Passed;5],Ok(Passed)));
+    let step = |undo:u64| object([("undo",int(undo)),("redo",Value::Null)]);
+    type Case<'a> = (&'a str,usize,Outcome,&'a dyn Fn(&mut Two));
+    let cases:&[Case] = &[
+        ("the first turn was imported",1,Failed,&|u| *change(u.at(10),"import") = text("whole")),
+        ("nobody knows the press of the first turn",1,Unprovable,&|u| { u.proof.checks.remove(&10); }),
+        ("the second turn began elsewhere",1,Failed,&|u| *change(u.at(20),"before") = hash("elsewhere")),
+        ("nobody knows the press of the second turn",1,Unprovable,&|u| { u.proof.checks.remove(&20); }),
+        ("the first turn moved nothing",1,Failed,&|u| *change(u.at(10),"effect_size") = int(0)),
+        ("the arrangement made a step",1,Failed,&|u| u.from(30,"layout",step(30))),
+        ("the arrangement took a lock away",1,Failed,&|u| u.from(30,"orbits",ints(&[3]))),
+        ("the arrangement changed the policy",1,Failed,&|u| u.from(30,"protection",int(2))),
+        ("the same arrangement was stored again",1,Failed,&|u| {
+            for e in u.all.iter_mut().filter(|e|n(e,"frame").unwrap()<30) { *change(e,"layout_digest") = hash("by hand"); }
+        }),
+        ("nobody knows whose arrangement it is",1,Unprovable,&|u| { u.proof.checks.insert(30,Unprovable); }),
+        ("the window does not say what changed",1,Unprovable,&|u| { u.proof.parts.remove(&30); }),
+        ("only a colour changed",1,Failed,&|u| { u.proof.parts.insert(30,1); }),
+        ("a colour changed with the panels",1,Failed,&|u| { u.proof.parts.insert(30,5); }),
+        ("another layout was taken by its name",1,Failed,&|u| { u.proof.parts.insert(30,6); }),
+        ("the window told no view",2,Unprovable,&|u| u.proof.views.clear()),
+        ("the view shows another state",2,Failed,&|u| *change(&mut u.proof.views[0].0,"state") = hash("solved")),
+        ("the view had no picture of the present beside it",2,Failed,&|u| u.proof.views[0].3 = false),
+        ("the second turn was not live any more",2,Failed,&|u| u.proof.views[0].1 = 10),
+        ("another command took the turn back",3,Failed,&|u| *change(u.at(40),"row") = text("session.rollback")),
+        ("nobody knows the press of the undo",3,Unprovable,&|u| { u.proof.checks.remove(&40); }),
+        ("the first turn did not stand at the restart",4,Failed,&|u| for at in [4,5] { *change(&mut u.all[at],"after") = hash("elsewhere"); }),
+        ("another arrangement stood after the restart",4,Failed,&|u| *change(&mut u.all[5],"layout_digest") = hash("another")),
+        ("another lock stood after the restart",4,Failed,&|u| *change(&mut u.all[5],"orbits") = ints(&[3])),
+        ("another unsaved text stood after the restart",4,Failed,&|u| u.rows[7] = { let mut r = u.rows[7].clone(); *change(&mut r,"state") = hash("lost"); r }),
+        ("there was no unsaved text",4,Failed,&|u| for at in [2,7] { *change(&mut u.rows[at],"state") = hash(""); }),
+        ("the program did not end",4,Failed,&|u| for r in &mut u.rows[6..] { *change(r,"launch") = int(1); }),
+        ("nobody knows how the program ended",4,Unprovable,&|u| u.row(1,"exit","code",int(1))),
+        ("the way back was before the restart",4,Failed,&|u| u.more(35,Some(36))),
+        ("another layout by its name before the restart",4,Unprovable,&|u| u.more(35,Some(2))),
+        ("nobody knows what changed before the restart",4,Unprovable,&|u| u.more(35,None)),
+        ("a script changed the layout before the restart",4,Unprovable,&|u| { u.more(35,Some(4)); *change(u.at(35),"row") = text("theme.select"); }),
+        ("another command put the turn back",5,Failed,&|u| *change(u.at(50),"row") = text("session.rollback")),
+        ("the redo changed the arrangement",5,Failed,&|u| *change(u.at(50),"layout_digest") = hash("another")),
+        ("nobody knows the press of the redo",5,Unprovable,&|u| { u.proof.checks.remove(&50); }),
+        ("no way back",5,Failed,&|u| { u.all.pop(); }),
+        ("another command in its place",5,Failed,&|u| *change(u.at(60),"stored_layout") = Value::Bool(false)),
+        ("the panels were only moved again",5,Failed,&|u| { u.proof.parts.insert(60,4); }),
+        ("the window does not say that it was the way back",5,Unprovable,&|u| { u.proof.parts.remove(&60); }),
+        ("nobody knows whose way back it was",5,Unprovable,&|u| { u.proof.checks.insert(60,Unprovable); }),
+        ("the way back made a step",5,Failed,&|u| u.from(60,"layout",step(60))),
+        ("the way back changed a colour too",5,Failed,&|u| { u.proof.parts.insert(60,37); }),
+        ("the way back came before the turn",5,Failed,&|u| { u.more(47,Some(36)); u.all.pop(); }),
+        // What else a solver does takes nothing from the unit.
+        ("the way back names no panels",0,Passed,&|u| { u.proof.parts.insert(60,32); }),
+        ("the panels were moved twice",0,Passed,&|u| u.more(35,Some(4))),
+        ("a colour changed as well",0,Passed,&|u| u.more(35,Some(1))),
+        ("a panel was opened after the restart",0,Passed,&|u| u.more(47,Some(4))),
+        ("a panel was opened after the redo",0,Passed,&|u| u.more(55,Some(4))),
+    ];
+    for (what,line,outcome,edit) in cases {
+        let mut unit = two();
+        edit(&mut unit);
+        let mut lines = [Passed;5];
+        if *line>0 { lines[line-1] = *outcome }
+        assert_eq!(unit.judged(),(lines,Ok(*outcome)),"{what}");
+    }
+    // A step that writes another record too is no arrangement by hand, and without one none can stand after the restart.
+    let mut unit = two();
+    *change(unit.at(30),"stored_layout") = Value::Bool(false);
+    assert_eq!(unit.judged(),([Failed,Passed,Passed,Failed,Passed],Ok(Failed)));
+    // A turn that cannot be put back at the restart is not put back behind it.
+    let mut unit = two();
+    for at in [4,5] { *change(change(&mut unit.all[at],"moves"),"redo") = Value::Null; }
+    assert_eq!(unit.judged(),([Passed,Passed,Passed,Failed,Failed],Ok(Failed)));
+}
+
+/// An arrangement that can have been the right one keeps the unit open, whatever another one shows.
+#[test]
+fn m2_of_run_2_is_failed_only_where_no_arrangement_can_be_the_right_one() {
+    let mut unit = two();
+    unit.proof.parts.insert(30,1);
+    unit.more(35,None);
+    unit.proof.parts.insert(35,4);
+    assert_eq!(unit.judged(),([Passed;5],Ok(Passed)));
+    unit.proof.checks.insert(35,Unprovable);
+    assert_eq!(unit.judged(),([Unprovable,Passed,Passed,Passed,Passed],Ok(Unprovable)));
+    unit.proof.parts.insert(35,1);
+    assert_eq!(unit.judged(),([Failed,Passed,Passed,Passed,Passed],Ok(Failed)));
+}
+
+/// The window says beside the press what an arrangement changed. A row without it, or with a word in its place, says nothing.
+#[test]
+fn what_an_arrangement_changed_is_read_beside_its_press() {
+    let row = |kind:&str,time:u64,more:&[(&str,Value)]| {
+        let all = [("kind",text(kind)),("launch",int(1)),("at",int(time)),("seq",int(time))];
+        Value::Object(all.into_iter().chain(more.iter().cloned()).map(|(k,to)|(k.to_owned(),to)).collect())
+    };
+    let shown = |frame:u64| [("epoch",int(1)),("id",int(1)),("row",int(1)),("frame",int(frame)),("order",int(5)),("actions",int(1))];
+    let (open,work) = (("opening",text("o1")),("work",text("dispatch")));
+    let store = [("id",int(3)),("row",text(&sha256_hex(b"work.layout.set"))),("press",int(0)),("events",int(0)),("layout_press",int(9))];
+    let rows = |parts:Option<Value>| {
+        let store:Vec<_> = store.iter().cloned().chain(parts.map(|parts|("layout_parts",parts))).collect();
+        vec![row("opening",1,&[open.clone(),("epoch",int(7))]),row("handed",2,&[open.clone(),("id",int(5)),("order",int(0))]),
+            row("done",3,&[("id",int(5)),("state",hash("solved"))]),row("frame",4,&shown(1)),row("delivery",5,&shown(1)),
+            row("press",12,&[("id",int(9))]),row("begin",13,&[work.clone(),("id",int(3)),open.clone()]),row("dispatch",14,&store),
+            row("action",15,&[work.clone(),("id",int(3)),("order",int(1)),("state",hash("solved"))]),
+            row("end",16,&[work.clone(),("id",int(3)),("fate",text("completed"))]),row("frame",17,&shown(2)),row("delivery",18,&shown(2)),
+            row("closing",30,&[open.clone()]),row("stop",31,&[("lost",int(0))]),row("exit",32,&[("code",int(0))])]
+    };
+    let driver = [row("look",6,&[("look",int(1)),("frame",text("first"))]),row("decision",8,&[("decision",int(1))]),
+        row("press",11,&[("press",int(1)),("decision",int(1)),("input",text("click"))]),
+        row("pressed",13,&[("press",int(1)),("events",int(2)),("outcome",text("done"))]),row("look",20,&[("look",int(2)),("frame",text("second"))])];
+    let pictures = [(1,text("first"),[1,1,1,1],0),(2,text("second"),[1,1,1,2],1)];
+    let mut e = entry(1,"layout_change","work.layout.set",["solved","solved"],&[("overlay/hand1",Value::Null)]);
+    for (key,to) in [("history",text("layout")),("stored_layout",Value::Bool(true)),("caller",text("shell"))] { *change(&mut e,key) = to; }
+    let report = object([("exit",int(0)),("entries",Value::Array(vec![e]))]);
+    let told = |parts:Option<Value>| {
+        let mut proof = Proof { epoch:7, histories:true, ..Proof::default() };
+        let rows = rows(parts);
+        opening(&report,&rows,&driver,&pictures,Ok(&hash("solved")),true,&mut [],Some(&mut proof));
+        assert_eq!(proof.checks.get(&1),Some(&Passed));
+        proof.parts.get(&1).copied()
+    };
+    assert_eq!((told(Some(int(4))),told(Some(int(36))),told(None),told(Some(text("4")))),(Some(4),Some(36),None,None));
+}

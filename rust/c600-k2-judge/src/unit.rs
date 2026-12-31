@@ -74,12 +74,17 @@ fn label(o: m1::Outcome) -> &'static str {
     match o { m1::Outcome::Passed => "Passed", m1::Outcome::Unprovable => "Unprovable", _ => "Failed" }
 }
 
+/// M2 by the wording of run 2.
+const ARRANGED: &str = "M2 with panels arranged by hand";
+
 /// Name what the task required even for predicates that only return a line number.
 fn requirement(task: &str, line: usize) -> &'static str {
     let names: &[&str] = match task {
         "M1" => &["the one-turn preview, commit, undo, redo and return of the camera"],
         "M2" => &["two commits and a hand layout", "the earlier state in a view", "undo in both histories",
             "a restart with both histories intact", "separate redo of each history"],
+        ARRANGED => &["two turns and an arrangement of the panels by hand that is no step", "the earlier state in a view", "the second turn taken back",
+            "a restart with the arrangement, the locks, the unsaved text and the turn to put back", "the turn put back, and then the stored layout"],
         "M3" => &["the solver's target, roles and choices", "the chosen word bringing X home", "home positions and locks",
             "no automatic next target", "the solved state"],
         "M4" => &["a recording of different turns", "an unchanged state while saving", "the saved recording",
@@ -534,6 +539,10 @@ fn gaps(task: &str, rows: &[Value], choices: &[Value]) -> Vec<String> {
     if m1::unsure(choices.iter(), choices, rows) || m1::unanswered(choices, rows) { said.push("an input without a known outcome".into()); }
     if unsure > 0 && matches!(task, "M1" | "M3" | "M4" | "M8") { said.push(format!("nobody knows that the solver had the last picture handed over ({unsure} of {} decisions)", decisions().count())); }
     if matches!(task, "M1" | "M3" | "M4" | "M8") && of(rows, "previews") > 0 && of(rows, "look") == 0 { said.push("the window never told that a preview was shown whole (no look row)".into()); }
+    let stored = |r: &&Value| r.get("row") == Some(&text(&sha256_hex(b"work.layout.set"))) && r.get("kind") == Some(&text("dispatch"));
+    if task == ARRANGED && rows.iter().filter(stored).any(|r| nat(r, "layout_parts").is_err()) {
+        said.push("the window did not say what a stored arrangement changed (layout_parts)".into());
+    }
     if task == "M10" && of(rows, "checked") == 0 { said.push("no row says which file a check read, nor what it answered (checked)".into()); }
     said
 }
@@ -851,7 +860,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         v.general = "Passed";
         let (overall, lines): (m1::Outcome, Vec<m1::Outcome>) = match task.as_str() {
             "M1" => { v.task_judge = "M1"; (m1::judge(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest), true), vec![]) }
-            "M2" => { v.task_judge = "M2"; let (o, l) = m1::m2(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
+            "M2" => { v.task_judge = "M2"; let judge = if es::first_run(parts[0]) { m1::m2 } else { m1::m2_arranged }; let (o, l) = judge(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
             "M3" => { v.task_judge = "M3"; let (o, l) = m1::m3(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest), field(&start, "operands")?); (o, l.to_vec()) }
             "M4" => { v.task_judge = "M4"; let (o, l) = m1::m4(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest)); (o, l.to_vec()) }
             "M5" | "M11" => {
@@ -921,6 +930,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 if overall == m1::Outcome::Passed { m1::Outcome::Unprovable } else { overall }
             }
         };
+        let asked = if task == "M2" && !es::first_run(parts[0]) { ARRANGED } else { &task };
         match overall {
             m1::Outcome::Passed => {
                 v.verdict = "Passed";
@@ -929,8 +939,8 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             m1::Outcome::Failed => {
                 v.verdict = "Failed";
                 let bad_l: Vec<String> = lines.iter().enumerate().filter(|(_, o)| matches!(o, m1::Outcome::Failed | m1::Outcome::Contradiction))
-                    .map(|(i, _)| format!("line {} ({})", i + 1, requirement(&task,i))).collect();
-                if v.reasons.is_empty() { v.reasons.push(if bad_l.is_empty() { format!("{task} failed to show {}", requirement(&task,0)) }
+                    .map(|(i, _)| format!("line {} ({})", i + 1, requirement(asked,i))).collect();
+                if v.reasons.is_empty() { v.reasons.push(if bad_l.is_empty() { format!("{task} failed to show {}", requirement(asked,0)) }
                     else { format!("task {task} failed at {}", bad_l.join(", ")) }); }
             }
             m1::Outcome::Contradiction => { v.verdict = "Failed"; v.general = "Failed"; v.reasons.push(format!("contradictory evidence in task {task}")); }
@@ -938,15 +948,15 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 v.verdict = "Unprovable";
                 if v.missing.is_empty() {
                     let open = lines.iter().enumerate().filter(|(_, o)| **o==m1::Outcome::Unprovable);
-                    v.missing.extend(open.map(|(line, _)| format!("{task} lacks evidence for {}",requirement(&task,line))));
+                    v.missing.extend(open.map(|(line, _)| format!("{task} lacks evidence for {}",requirement(asked,line))));
                     if v.missing.is_empty() {
                         // Nothing was judged line by line, or what is missing belongs to none of the lines.
-                        v.missing.push(if lines.is_empty() { format!("{task} lacks evidence for {}",requirement(&task,0)) }
+                        v.missing.push(if lines.is_empty() { format!("{task} lacks evidence for {}",requirement(asked,0)) }
                             else { format!("{task} lacks evidence that belongs to no single line") });
                     }
                 }
                 v.missing.extend(unm);
-                v.missing.extend(gaps(&task, &sbodies, &cbodies));
+                v.missing.extend(gaps(asked, &sbodies, &cbodies));
             }
         }
         Ok(())
@@ -1060,6 +1070,17 @@ mod tests {
             assert_eq!(judged(&choices, true), said(what));
             assert_eq!(judged(&choices, false), said("the window named no press"));
         }
+    }
+
+    /// Without it nobody can tell panels from a colour, so run 2's M2 stays open, and its answer names what is missing.
+    #[test]
+    fn m2_of_run_2_says_that_the_window_named_no_parts() {
+        let row = |command: &str| object([("kind", text("dispatch")), ("row", text(&sha256_hex(command.as_bytes())))]);
+        let named = |to: Value| { let mut row = row("work.layout.set"); let Value::Object(fields) = &mut row else { panic!() }; fields.insert("layout_parts".into(), to); row };
+        let said = |task: &str, rows: &[Value]| !gaps(task, rows, &[]).is_empty();
+        assert!(said(ARRANGED, &[named(int(4)), row("work.layout.set")]));
+        assert!(!said("M2", &[row("work.layout.set")]));
+        assert!(!said(ARRANGED, &[named(int(4)), row("twist.apply")]));
     }
 
     /// The window can store a layout some time after the input that changed it, and names that input then.
