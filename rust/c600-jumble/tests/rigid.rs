@@ -10,7 +10,7 @@ use std::time::Instant;
 use c600_jumble::kplus::ORDER;
 use c600_jumble::levels::{self, Tables};
 use c600_jumble::model::{NP, NS, POLES};
-use c600_jumble::rigid::{copies_through, copy_lengths, copy_word, moves, Copy, MOVES};
+use c600_jumble::rigid::{copies_through, copy_lengths, copy_word, is_copy, moves, Copy, MOVES};
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Effect, Kernel, GENERATORS};
@@ -115,12 +115,22 @@ fn a_copy_does_what_the_original_does_carried_by_the_rotation() {
     let cases: Vec<(Vec<i64>, u16)> = (0..200).map(|at| (random.word(at % 12 + 1), random.rotation())).collect();
     each(cases.len(), |at| {
         let (word, rotation) = &cases[at];
-        let (original, copy) = (net(&s.effect(word)), net(&s.effect(&s.copy(word, *rotation))));
+        let (effect, own) = (s.effect(word), s.effect(&s.copy(word, *rotation)));
+        let (original, copy) = (net(&effect), net(&own));
         let image: Vec<i32> = (0..NS as i32).map(|slot| s.slot(slot, *rotation)).collect();
         for slot in 0..NS {
             let (from, to) = (image[slot] as usize, image[original[slot] as usize]);
             assert_eq!(copy[from], to, "slot {slot} of {word:?} under {rotation}");
         }
+        // What the host asks before it hands a copy out, and what it must refuse.
+        let judged = |copy: &Effect, rotation| is_copy(&s.ctx, &s.tables, &effect, copy, rotation);
+        assert_eq!(judged(&own, *rotation), Ok(true), "{word:?} under {rotation}");
+        let mut other = s.copy(word, *rotation);
+        other.push(other[0]);
+        assert_eq!(judged(&s.effect(&other), *rotation), Ok(false), "{other:?} is no copy of {word:?}");
+        let turned = (*rotation + 1) % ORDER as u16;
+        assert_eq!(judged(&own, turned), Ok(net(&s.effect(&s.copy(word, turned))) == copy), "{word:?} under {turned}");
+        assert!(judged(&own, ORDER as u16).is_err());
     });
 }
 

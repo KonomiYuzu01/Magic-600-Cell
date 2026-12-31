@@ -148,7 +148,7 @@ pub fn copies_through(
     let mut keeping = Group::trivial();
     for c in 1..ORDER as u16 {
         let may = !keeping.has[c as usize] && found(tables.image(ctx, first as usize, c)).is_ok();
-        if may && keeps(ctx, tables, effect, c)? {
+        if may && is_copy(ctx, tables, effect, effect, c)? {
             keeping.add(ctx, c);
         }
     }
@@ -170,13 +170,23 @@ pub fn copies_through(
     Ok(copies)
 }
 
-/// Whether the net of `effect` is its own image under `c`. It is when c takes every moved slot to a moved slot and the net
-/// goes on from there as it does from the first.
-fn keeps(ctx: &Context, tables: &Tables, effect: &Effect, c: u16) -> Result<bool, EngineError> {
-    let image = |slot: i32| tables.slot_image(ctx, slot as u32, c).map(|slot| slot as i32);
-    for (&from, &to) in effect.source().iter().zip(effect.destination()) {
-        let same = match effect.source().binary_search(&image(from)?) {
-            Ok(at) => effect.destination()[at] == image(to)?,
+/// Whether `copy` does what `original` does, carried by `rotation`: it takes the image of every slot that the original
+/// moves to the image of where that slot goes, and moves no other.
+pub fn is_copy(
+    ctx: &Context,
+    tables: &Tables,
+    original: &Effect,
+    copy: &Effect,
+    rotation: u16,
+) -> Result<bool, EngineError> {
+    let rotation = within(rotation)?;
+    if original.source().len() != copy.source().len() {
+        return Ok(false);
+    }
+    let image = |slot: i32| tables.slot_image(ctx, slot as u32, rotation).map(|slot| slot as i32);
+    for (&from, &to) in original.source().iter().zip(original.destination()) {
+        let same = match copy.source().binary_search(&image(from)?) {
+            Ok(at) => copy.destination()[at] == image(to)?,
             Err(_) => false,
         };
         if !same {
