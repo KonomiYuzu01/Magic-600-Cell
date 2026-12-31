@@ -160,6 +160,19 @@ pub fn complete(
         return Ok(completion);
     }
     let before: Vec<&Lexeme> = tokens.iter().filter(|l| l.kind != LexemeKind::End && l.span.end <= start).collect();
+    let stage = closure.root.file.module.as_ref().and_then(|m| m.stage.as_ref());
+    if stage.is_some_and(|s| s.glsl.is_some()) {
+        // The head is an edition and a stage header, each closed by its `;`.
+        let first = tokens.iter().enumerate().filter(|(_, l)| l.text == ";").nth(1).map_or(tokens.len(), |(n, _)| n + 1);
+        if tokens[..first].last().is_some_and(|l| l.span.end <= start) {
+            if before.last().is_some_and(|l| l.text == ".") {
+                completion.context = CompletionContext::Field;
+            } else {
+                completion.candidates = glsl(&tokens[first..], start, &prefix, &completion.replace);
+            }
+            return Ok(completion);
+        }
+    }
     let owner = index.owner_at(at);
     completion.context = context_at(&before, &index, owner);
 
@@ -304,6 +317,9 @@ pub fn complete(
             for b in builtins() {
                 found.push(simple(b, CandidateKind::Builtin, "builtin"));
             }
+            if !found.iter().any(|c| c.label == c600_ir::MENU_TURN) {
+                found.push(simple(c600_ir::MENU_TURN, CandidateKind::Builtin, "builtin"));
+            }
             for o in orders() {
                 found.push(simple(o, CandidateKind::Order, "order"));
             }
@@ -322,6 +338,60 @@ pub fn complete(
     found.sort_by(|a, b| (&a.label, a.kind).cmp(&(&b.label, b.kind)));
     completion.candidates = found;
     Ok(completion)
+}
+
+/// What the GLSL of a stage offers where a name begins at `at`: the text's own functions and constants, the names of
+/// the function that is being written, and the functions, types and words that a stage can use.
+fn glsl(tokens: &[Lexeme], at: usize, prefix: &str, replace: &SourceRange) -> Vec<Candidate> {
+    let known = |name: &str| c600_syntax::glsl::reserved(name);
+    // The text's top level is a row of functions and constants; each ends with its last brace or its `;`.
+    let (mut depth, mut from) = (0usize, 0);
+    let mut found: Vec<(String, CandidateKind, Option<String>)> = Vec::new();
+    for (n, token) in tokens.iter().enumerate() {
+        match token.text.as_str() {
+            "{" | "(" => depth += 1,
+            "}" | ")" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        let last = token.kind == LexemeKind::End;
+        if !last && (depth > 0 || !matches!(token.text.as_str(), "}" | ";")) {
+            continue;
+        }
+        let part = &tokens[from..n];
+        let own = |i: usize| {
+            let l = &part[i];
+            let named = l.kind == LexemeKind::Name && l.span.start != at && !known(&l.text);
+            named && (i == 0 || part[i - 1].text != ".")
+        };
+        let mut names = (0..part.len()).filter(|i| own(*i)).map(|i| &part[i]);
+        if let Some(name) = names.next().filter(|name| name.text != "main") {
+            let called = part.iter().skip_while(|l| l.span != name.span).nth(1).is_some_and(|l| l.text == "(");
+            let kind = if called { CandidateKind::Declaration } else { CandidateKind::Local(NameKind::Let) };
+            found.push((name.text.clone(), kind, None));
+        }
+        if part.first().is_some_and(|l| l.span.start <= at) && at <= token.span.start {
+            found.extend(names.map(|l| (l.text.clone(), CandidateKind::Local(NameKind::Let), None)));
+        }
+        from = n + 1;
+    }
+    for (name, form) in c600_syntax::glsl::functions() {
+        found.push(((*name).to_owned(), CandidateKind::Builtin, Some((*form).to_owned())));
+    }
+    found.extend(c600_syntax::glsl::TYPES.map(|t| (t.to_owned(), CandidateKind::Type, None)));
+    found.extend(c600_syntax::glsl::WORDS.map(|w| (w.to_owned(), CandidateKind::Keyword, None)));
+    let mut seen = BTreeSet::new();
+    found.retain(|(name, ..)| name.starts_with(prefix) && seen.insert(name.clone()));
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let plain = |(label, kind, ty)| Candidate {
+        label,
+        kind,
+        replace: replace.clone(),
+        ty,
+        effects: None,
+        identity: None,
+        doc: None,
+    };
+    found.into_iter().map(plain).collect()
 }
 
 fn identity_refusal(

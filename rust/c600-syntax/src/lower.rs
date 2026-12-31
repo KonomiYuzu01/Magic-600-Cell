@@ -479,7 +479,7 @@ pub fn lower(files: &[ParsedFile]) -> Result<Lowered, LowerError> {
     }
     let mut modules = Vec::new();
     let mut sources = Vec::new();
-    for ((((file, _, digest), scope), capabilities), kind) in headers.iter().zip(&scopes).zip(capabilities).zip(kinds) {
+    for ((((file, header, digest), scope), capabilities), kind) in headers.iter().zip(&scopes).zip(capabilities).zip(kinds) {
         let mut source = SourceMap { module: scope.name.clone(), digest: (*digest).clone(), ..SourceMap::default() };
         let mut types = Vec::new();
         for t in file.types() {
@@ -487,6 +487,10 @@ pub fn lower(files: &[ParsedFile]) -> Result<Lowered, LowerError> {
             types.push(body.type_decl(t)?);
         }
         let mut functions = Vec::new();
+        if let (Some(glsl), ModuleKind::Stage(stage)) = (header.stage.as_ref().and_then(|s| s.glsl.as_ref()), &kind) {
+            let written = crate::glsl::lower(glsl, stage.kind).map_err(|r| error(&scope.name, r.span, r.message))?;
+            (functions, source.declarations, source.paths) = (written.functions, written.declarations, written.paths);
+        }
         for d in file.declarations() {
             let mut body =
                 Body { scope, all: &scopes, generics: Vec::new(), locals: Vec::new(), paths: BTreeMap::new() };
@@ -640,7 +644,7 @@ fn index<T>(t: &TypeExpr, of_name: impl Fn(&str) -> Option<T>) -> Option<T> {
 }
 
 /// The text of a path: "root" or dot-joined child indices.
-fn path_text(path: &[u32]) -> String {
+pub(crate) fn path_text(path: &[u32]) -> String {
     if path.is_empty() {
         "root".into()
     } else {
@@ -967,6 +971,12 @@ impl Body<'_> {
                     self.untyped(type_args, span)?;
                     let ty = Ty::Named { module: self.scope.name.clone(), name: ty.clone() };
                     return Ok(Ir::Construct { ty, ctor: n.clone(), args: self.args(args, path)? });
+                }
+                // A fallback only, after locals, functions and declared constructors. An import keeps its alias.
+                if n == c600_ir::MENU_TURN && !self.scope.aliases.contains_key(n) {
+                    self.untyped(type_args, span)?;
+                    self.takes(n, 2, args, span)?;
+                    return Ok(Ir::Construct { ty: Ty::MenuWord, ctor: n.clone(), args: self.args(args, path)? });
                 }
             }
         }

@@ -12,6 +12,7 @@ import importlib
 import importlib.util
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -150,6 +151,17 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(["sa2_" + name for name in re.findall(r"pub (\w+):", table)], names)
         for name in names:
             self.assertIn("self.references()?." + name[4:], bridge)
+
+    def test_the_stage_table_matches_the_bridge_and_the_header(self):
+        names = csharp_list("StageSymbols")
+        self.assertEqual(names, rust_symbols("STAGE_SYMBOLS"))
+        self.assertEqual(len(set(names)), 5)
+        self.assertLessEqual(set(names), header_exports() - set(rust_symbols()))
+        bridge = text(ROOT / "renderer/bridge/src/lib.rs")
+        table = bridge.split("pub struct StageFunctions {", 1)[1].split("}", 1)[0]
+        self.assertEqual(["sa2_" + name for name in re.findall(r"pub (\w+):", table)], names)
+        for name in names:
+            self.assertIn("(self.stages()?." + name[4:] + ")", bridge)
 
     def test_the_shell_calls_are_route_b_exports_outside_the_table(self):
         calls = csharp_list("ShellCalls")
@@ -848,6 +860,33 @@ class ProductBuild(unittest.TestCase):
                 with unittest.mock.patch.object(self.build_product, "kernel_part", side_effect=narrowed):
                     with self.assertRaises(self.build_product.ProductError):
                         self.build_product.kernel_list(self.build)
+
+    def test_the_pinned_compiler_goes_beside_the_core_and_no_other_does(self):
+        product, native = self.build_product, self.build / "native"
+        lock = json.loads(text(ROOT / "tools" / "toolchain.lock.json"))
+        dxc = next(tool for tool in lock["tools"] if tool["id"] == "dxc")
+        self.assertEqual(dxc["dest"], product.COMPILER_FOLDER)
+        folder = self.build.parent / "dxc-release"
+        with unittest.mock.patch.dict(os.environ, {product.COMPILER_ENV: str(folder)}):
+            self.assertFalse(product.copy_compiler(native))
+            self.assertEqual([p.name for p in native.iterdir() if p.name.startswith("dx")], [])
+            (folder / "bin" / "x64").mkdir(parents=True)
+            for name in product.COMPILER:
+                (folder / "bin" / "x64" / name).write_bytes(name.encode())
+            for name in product.COMPILER_LICENCES:
+                (folder / name).write_text(name, encoding="utf-8")
+            with self.assertRaisesRegex(product.ProductError, "not the pinned shader compiler"):
+                product.copy_compiler(native)
+            made = {name: hashlib.sha256(name.encode()).hexdigest() for name in product.COMPILER}
+            with unittest.mock.patch.object(product, "COMPILER", made):
+                self.assertTrue(product.copy_compiler(native))
+        self.assertEqual({p.name for p in native.iterdir() if p.name.startswith("dx")},
+                         set(product.COMPILER) | {"dxc-" + name for name in product.COMPILER_LICENCES})
+        parts = product.part_paths(self.build)
+        self.assertEqual({name for name in parts if name.startswith("compiler:")},
+                         {"compiler:" + name for name in product.COMPILER})
+        listed = {row["path"]: row["part"] for row in product.kernel_list(self.build)["files"]}
+        self.assertEqual({listed["native/" + name] for name in product.COMPILER}, {"engine"})
 
     def test_the_host_build_sets_product_mode(self):
         self.assertEqual(self.build_product.host_env({})["M600_PRODUCT_BUILD"], "1")
@@ -4479,7 +4518,7 @@ class OverlayShellTests(unittest.TestCase):
         # The preview sheet's button and the chip are the frame's own controls, so their rows carry the solver's action.
         self.assertIn('frame.RowCommand += (command, argument) => ExecuteAt(command, argument, null, UserEvent.Click("frame"));', text(PROJECT / "ShellChrome.cs"))
         # A run that asks for a customisation is prepared, and is never taken for a word of twists.
-        shown = self.between("Editor/EditorPanel.cs", 'if (result.GetProperty("customisation") is { ValueKind: JsonValueKind.Object } changes)', 'result.GetProperty("word")')
+        shown = self.between("Editor/EditorPanel.cs", 'if (result.GetProperty("customisation") is { ValueKind: JsonValueKind.Object } changes)', 'if (result.GetProperty("filter")')
         self.in_order(shown, "Say(ShellAdapters.Overlay.Session.Prepare(changes.GetRawText()));", "return;")
 
     def test_a_layout_is_confirmed_by_a_picture_of_the_built_frame(self):

@@ -325,7 +325,7 @@ public sealed unsafe partial class HostLibrary : IDisposable
         try
         {
             var exports = new Dictionary<string, IntPtr>();
-            foreach (var names in new[] { Exports, ServicesExports, ActsExports, FiltersExports, LifecycleExports, ResearchExports, OverlayExports, ObservationExports, ViewsExports, ReadingsExports, PlaceExports, DetailsExports, SolvesExports, EvidenceExports, FilmsExports, PastExports })
+            foreach (var names in new[] { Exports, ServicesExports, ActsExports, FiltersExports, LifecycleExports, ResearchExports, OverlayExports, ObservationExports, ViewsExports, ReadingsExports, PlaceExports, DetailsExports, SolvesExports, EvidenceExports, FilmsExports, PastExports, OwnExports })
             {
                 foreach (var name in names)
                 {
@@ -1137,6 +1137,13 @@ public sealed unsafe partial class HostLibrary : IDisposable
                 allRefs &= NativeLibrary.TryGetExport(core, CoreLibrary.ReferenceSymbols[i], out refs[i]);
             if (allRefs)
                 BindReferences(host, refs);
+            // Without them the own view opens and says that stages are not available.
+            var stages = new IntPtr[CoreLibrary.StageSymbols.Count];
+            var allStages = true;
+            for (var i = 0; i < stages.Length; i++)
+                allStages &= NativeLibrary.TryGetExport(core, CoreLibrary.StageSymbols[i], out stages[i]);
+            if (allStages)
+                BindStages(host, stages);
             return ((delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, int>)_exports["m6h_preview_bind"])(host, poses, transform);
         }
         finally { NativeLibrary.Free(core); }

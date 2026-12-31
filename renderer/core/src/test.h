@@ -24,6 +24,7 @@ struct Options {
     bool slice = false; // ADR-D02 B20: --warp --slice runs only the cut slice check (run_slice)
     bool raw = false; // ADR-D02 B21: --warp --raw runs only the raw view check (run_raw)
     bool pan = false; // ABI 11: --warp --pan runs only the view pan check (run_pan)
+    bool view_stages = false;
     // C9 U5c: --warp --measure-stages DIR [--size WxH] [--frames N] [--traced N] [--turn-ms X] --out FILE measures U
     // for W3 with the stage pair in DIR (run_measure); the default size is the owner's native 2560 x 1600.
     std::filesystem::path measure;
@@ -54,6 +55,7 @@ void run_sweep(Suite& suite, const Options& options);
 void run_slice(Suite& suite, const Options& options);
 void run_raw(Suite& suite, const Options& options);
 void run_pan(Suite& suite, const Options& options);
+void run_view_stages(Suite& suite, const Options& options);
 void run_measure(const Options& options);
 void run_measure_prepare(const Options& options);
 int run_child(const Options& options);

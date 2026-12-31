@@ -1176,6 +1176,16 @@ public sealed class EditorPanel : IShellModule
             D03.DocumentProblems.Ran([RunLines.Shown($"tool.{result.GetProperty("module").GetString()}.{result.GetProperty("entry").GetString()}: {_aside?.Text ?? _status.Text}")]);
             return;
         }
+        if (result.GetProperty("filter") is { ValueKind: JsonValueKind.Object } filter)
+        {
+            if (ShellAdapters.Filters.Ask(result.GetProperty("job").GetUInt64(), filter.GetProperty("command").GetString()!, filter.GetProperty("argument").GetString()) is not { } asked)
+            {
+                return;
+            }
+            Say(asked);
+            D03.DocumentProblems.Ran([RunLines.Shown($"tool.{result.GetProperty("module").GetString()}.{result.GetProperty("entry").GetString()}: {_aside?.Text ?? _status.Text}")]);
+            return;
+        }
         var word = result.GetProperty("word");
         var left = new RunLeft(result.GetProperty("output").GetString() ?? string.Empty, result.GetProperty("type").GetString());
         if (run.GetProperty("view").GetString() == "drawn")

@@ -5,7 +5,8 @@
 use crate::abi::{
     Sa2CounterValues, Sa2FrameInput, Sa2FrameReport, Sa2Pane, Sa2PaneRow, Sa2PickRow, Sa2PollRow, Sa2PresentedRow,
     Sa2ReferenceRow, Sa2RoleStyle,
-    Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle, Status, StickerColours,
+    Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStageFrame, Sa2ViewStyle,
+    Status, StickerColours,
 };
 
 /// The pose path arrays of a posed engine state.
@@ -142,6 +143,26 @@ pub trait CoreAbi {
     ) -> Result<u64, Status> {
         Err(Status::UNSUPPORTED)
     }
+    /// ABI 12: compiles the text of a checked stage on a thread of the core. One runs at a time.
+    fn stage_begin(&mut self, _kind: StageKind, _hlsl: &str) -> Result<(), Status> {
+        Err(Status::UNSUPPORTED)
+    }
+    /// Whether the compile that was begun has ended; its result is given once. An error means that none was begun, or
+    /// that the device is lost.
+    fn stage_poll(&mut self) -> Result<StagePoll, Status> {
+        Err(Status::UNSUPPORTED)
+    }
+    fn stage_release(&mut self, _handle: u64) -> Result<(), Status> {
+        Err(Status::UNSUPPORTED)
+    }
+    /// The stages of one view (0: the built-in one); two zeros take them away. A stage with tables is not served.
+    fn view_stages_set(&mut self, _view: u64, _vertex: u64, _fragment: u64, _overdraw: u32) -> Result<(), Status> {
+        Err(Status::UNSUPPORTED)
+    }
+    /// What became of the stages in a retained frame; `UNAVAILABLE` until the frame has ended.
+    fn view_stage_report(&mut self, _frame: u64) -> Result<Sa2ViewStageFrame, Status> {
+        Err(Status::UNSUPPORTED)
+    }
     fn frame_reference(&mut self, _frame: u64, _pane: u32) -> Result<Sa2ReferenceRow, Status> {
         Err(Status::UNSUPPORTED)
     }
@@ -184,4 +205,20 @@ pub trait CoreAbi {
     fn status_drawn(&mut self, _pane: u32, _words: &mut [u32]) -> Result<(), Status> {
         Err(Status::UNSUPPORTED)
     }
+}
+
+/// The two kinds of a solver's stage, by the core's numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum StageKind {
+    Vertex = 1,
+    Fragment = 2,
+}
+
+/// The answer of [`CoreApi::stage_poll`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StagePoll {
+    Running,
+    /// The stage's handle, or none when it did not compile, and the compile record as JSON text.
+    Ended { handle: Option<u64>, record: String },
 }

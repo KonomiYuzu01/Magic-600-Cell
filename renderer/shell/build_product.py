@@ -2,7 +2,9 @@
 
 A product build holds ten parts, each built from this checkout:
 
-- `native/`: the S-A2 core (`renderer/core/build.cmd`), `sa2_interop.dll` with the shaders it loads beside it;
+- `native/`: the S-A2 core (`renderer/core/build.cmd`), `sa2_interop.dll` with the shaders it loads beside it, and the
+  pinned shader compiler for the solver's own stages with its licences (`copy_compiler`; a build without it runs, and
+  its own view answers that stages are unavailable);
 - `host/c600_shell_host.dll`: the shell's native host (`renderer/bridge/host`), a release build;
 - `lx4/c600_shell_lx4.dll`: LX-4's editor library (`renderer/bridge/lx4`, C9 U8), a release build, which the shell
   loads only with `launch.py --lx4`;
@@ -62,6 +64,14 @@ ASSETS = "assets"
 MENU_SOURCE = "research/jumbling/fixtures/wj-I_a.json"
 MENU = "menu/wj-I_a.json"
 RUNTIME = "runtime/c600-runtime.exe"
+# The shader compiler for the solver's own stages (K2 step 5, RPI.71): the `dxc` that tools/toolchain.lock.json pins. The
+# core loads these two files from its own folder and from nowhere else. Another folder that holds the unpacked release
+# may be named in M600_DXC; the digests decide.
+COMPILER_FOLDER = "tools/.dxc/v1.9.2609"
+COMPILER_ENV = "M600_DXC"
+COMPILER = {"dxcompiler.dll": "0689e2fee0a1c9df8662a59680469f24e2a3ad7ce6bbbcc9284f7a83172bfc59",
+            "dxil.dll": "64be2368211d257a038a7d4ea6bb3e24c878eb8d588c7b8414fccf759b69c2ac"}
+COMPILER_LICENCES = ("LICENCE-MIT.txt", "LICENSE-LLVM.txt", "LICENSE-MS.txt")
 REQUIRED_KERNEL_FILES = (
     ("engine", CORE_DLL),
     ("host libraries", HOST_DLL),
@@ -167,6 +177,7 @@ def part_paths(build: Path) -> dict[str, Path]:
         paths[prefix + "fixture.json"] = build / fixture_record(puzzle)
     if native.is_dir():
         paths.update({"core:" + p.name: p for p in native.iterdir() if p.is_file() and p.suffix.lower() == ".dxil"})
+        paths.update({"compiler:" + name: native / name for name in COMPILER if (native / name).is_file()})
     if project.is_dir():
         paths.update({"shell:" + p.relative_to(project).as_posix(): p for p in project.rglob("*")
                       if p.is_file() and not any(part in prepare_host.EXCLUDED
@@ -200,10 +211,26 @@ def copy_menu(target: Path) -> None:
     shutil.copy2(ROOT / MENU_SOURCE, target)
 
 
+def copy_compiler(native: Path) -> bool:
+    """Puts the pinned shader compiler and its licences beside the core; False when this machine does not have it.
+    Files that are not the pinned ones end the build."""
+    folder = Path(os.environ.get(COMPILER_ENV) or ROOT / COMPILER_FOLDER)
+    sources = {name: folder / "bin" / "x64" / name for name in COMPILER}
+    if not any(path.is_file() for path in sources.values()):
+        return False
+    for name, path in sources.items():
+        if not path.is_file() or prepare_host.sha256(path) != COMPILER[name]:
+            raise ProductError(f"{name} in {folder} is not the pinned shader compiler")
+        shutil.copy2(path, native / name)
+    for name in COMPILER_LICENCES:
+        shutil.copy2(folder / name, native / ("dxc-" + name))
+    return True
+
+
 def kernel_part(name: str) -> str | None:
     """The kernel-zone part that `part_paths` entry `name` belongs to, or None outside the kernel zone. The checkers
     and the policy table are compiled into the host libraries and the language runtime."""
-    if name.startswith("core:"):
+    if name.startswith(("core:", "compiler:")):
         return "engine"
     if name.startswith(("host:", "lx4:", "editor:")):
         return "host libraries"
@@ -356,6 +383,8 @@ def build(godot: str | None) -> Path:
         env.pop(name, None)
     print(f"core: {native}", flush=True)
     prepare_host.run_logged(core_command(native), ROOT, env, 1200, logs / "core")
+    print("compiler: " + ("the pinned dxc" if copy_compiler(native) else
+                          "none here, so the solver's own stages answer that they are unavailable"), flush=True)
     print("host: cargo build --release --lib -p c600-shell-host (M600_PRODUCT_BUILD=1)", flush=True)
     # From renderer/bridge, so that cargo reads its .cargo/config.toml: the vendored crates, with no network.
     prepare_host.run_logged(host_command(), BRIDGE, host_env(env), 1800, logs / "host")

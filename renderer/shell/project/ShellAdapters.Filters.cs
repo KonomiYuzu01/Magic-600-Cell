@@ -21,6 +21,11 @@ internal interface IFiltersAdapter : IShellAdapter
     /// <summary>The working orbit that the host has, or null.</summary>
     int? Orbit { get; }
 
+    /// <summary>A script asked for a preset or a saved filter: the press on its button, made for the solver, who applies what the
+    /// panel then counts. The answer is the line that says so, or why nothing happened, and null where the press of this job
+    /// was made already.</summary>
+    string? Ask(ulong job, string command, string? argument);
+
     /// <summary>Whether the host was told what is selected now: a run that begins before that reads another choice.</summary>
     bool Told { get; }
 }
@@ -170,23 +175,25 @@ internal sealed class FiltersAdapter : IFiltersAdapter
 
     // The solver pressed something. It meets the state after the keys on their way, and a count that this state retired is not
     // the one that was pressed any more.
-    private void Pressed(Action<IFilterHost> act, UserEvent? asked)
+    // Answers why the press was not taken, or null.
+    private string? Pressed(Action<IFilterHost> act, UserEvent? asked)
     {
         if (_seat is not { } seat || _host is not { } host || _panel is not { } panel)
         {
-            return;
+            return SessionRows.NoSession;
         }
         if (seat.Prepare() is { } busy)
         {
             seat.Frame.Say(RowWords.Plain(busy) ?? busy, true);
             panel.Refresh();
-            return;
+            return busy;
         }
         host.By = asked;
         _filter.Follow(host, _adopted, true);
         act(host);
         panel.Refresh();
         Redraw();
+        return _filter.Problem;
     }
 
     private void Received(CommandReceipt receipt)
@@ -301,6 +308,27 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         _ => null,
     };
 
+    /// <summary>The filter that a script's run asked for, pressed for the solver, who applies what it counts. Null when this run's was pressed already.</summary>
+    public string? Ask(ulong job, string command, string? argument)
+    {
+        if (!_filter.Asks(job))
+        {
+            return null;
+        }
+        string? why = _seat == null || _panel == null ? SessionRows.NoSession
+            : command is not (SolveFilterRows.Preset or SolveFilterRows.Load) ? "a script asks for a preset or a saved filter only"
+            : !Handles(command, argument) ? "the piece filter is off in Jumbling"
+            : Unavailable(command, argument);
+        why ??= Press(command, argument, UserEvent.Click("script input"));
+        var line = RowWords.Plain(why) ?? $"counting {argument}: press Apply in the Focus layer panel when its count shows";
+        _seat?.Frame.Say(line, why != null);
+        return line;
+    }
+
+    // The two rows that a key or a script may carry an argument for. The orbit is chosen only when the press is taken.
+    private string? Press(string command, string? argument, UserEvent? asked) => command == SolveFilterRows.Load ? Pressed(host => _filter.Load(host, argument!), asked)
+        : Preset(argument) is { Not: null } wanted ? Pressed(host => { _filter.Only(wanted.Orbit); _filter.Preset(host, wanted.Name); }, asked) : Preset(argument).Not;
+
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         if (_seat is not { } seat || _panel is not { } panel)
@@ -328,12 +356,9 @@ internal sealed class FiltersAdapter : IFiltersAdapter
                 _filter.Edit();
                 Redraw();
                 break;
-            case SolveFilterRows.Preset when Preset(argument) is { Not: null } wanted:
-                _filter.Only(wanted.Orbit);
-                Pressed(host => _filter.Preset(host, wanted.Name), asked);
-                break;
+            case SolveFilterRows.Preset when Preset(argument).Not == null:
             case SolveFilterRows.Load:
-                Pressed(host => _filter.Load(host, argument!), asked);
+                Press(command, argument, asked);
                 break;
             case SolveFilterRows.Save:
                 Pressed(host => _filter.Save(host, argument!), asked);
@@ -355,7 +380,7 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         Open();
     }
 
-    // "unsolved-in-orbit O30", or without the orbit where exactly one is chosen on the panel.
+    // "unsolved-in-orbit O30", with "working" for the working orbit, or without the orbit where exactly one is chosen on the panel.
     private (string Name, int Orbit, string? Not) Preset(string? argument)
     {
         var words = (argument ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -367,6 +392,10 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         if (words.Length == 1)
         {
             return _filter.NoPreset is { } not ? (words[0], 0, not) : (words[0], _filter.Orbits.First(), null);
+        }
+        if (words[1] == "working")
+        {
+            return _filter.Now?.WorkingOrbit is { } working ? (words[0], working, null) : (words[0], 0, "Set a working orbit first");
         }
         return words[1].Length == 3 && words[1][0] is 'O' or 'o' && int.TryParse(words[1].AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var orbit) && orbit < SolveFilter.OrbitCount
             ? (words[0], orbit, null) : (words[0], 0, "orbits are O00 to O34");

@@ -16,20 +16,20 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use c600_display::jumble;
-use c600_display::plan::{Primitive, Publication, RevisionRef};
+use c600_display::plan::{Primitive, Publication, RevisionRef, ViewId};
 use c600_display::produce::{self, GeometryInput};
 use c600_display::validate::{CheckedBundle, CheckedPublication, Context};
 
 use crate::turns::Head;
-use crate::{adoption, host_error, local_publication, publication, Failure, M6H_E_HOST};
+use crate::{adoption, host_error, publication, publication_for, Failure, M6H_E_HOST};
 
 /// A head to build at an engine revision, with the host context the frame thread had when it asked.
 pub(crate) struct Job {
     pub revision: u64,
     pub head: Head,
     pub ctx: Context,
-    /// Whether Local is open (ADR-D02 B18b): its publication is checked too.
-    pub local: bool,
+    /// The open views beside Global (ADR-D02 B18b): their publications are checked too.
+    pub beside: Vec<ViewId>,
     /// ADR-D02 B22 item 1: the chart assignment's model, when it loaded.
     pub charts: Option<std::sync::Arc<crate::charts::ChartModel>>,
 }
@@ -47,8 +47,8 @@ pub(crate) struct Built {
     /// The publication checked against the context it will be published under, or `None` when that check refused it:
     /// the frame thread then publishes it unchecked, and the display host refuses it there as before.
     pub checked: Option<CheckedPublication>,
-    /// Local's publication checked as `checked` is, when the job's Local was open (ADR-D02 B18b).
-    pub checked_local: Option<CheckedPublication>,
+    /// The publications of the job's other views, checked as `checked` is (ADR-D02 B18b).
+    pub checked_beside: Vec<(ViewId, CheckedPublication)>,
     /// ADR-D02 B22 item 1: each slot's chart at this revision (its posed sticker's nearest cell, ties to the lowest id).
     pub charts: Option<Vec<u32>>,
 }
@@ -69,7 +69,7 @@ pub(crate) fn context_for(geometry: &GeometryInput, head: &Head, base: &Revision
 /// publication and its check against the context it will be published under. A bundle that does not check, and a head
 /// that builds none, answer [`M6H_E_HOST`] as the display host's refusal did.
 pub(crate) fn build(geometry: &GeometryInput, job: Job) -> Result<Built, Failure> {
-    let Job { revision, head, ctx, local, charts } = job;
+    let Job { revision, head, ctx, beside, charts } = job;
     let (base, bundle, primitive) = adoption(geometry, &head, revision)?;
     // ADR-D02 B22 item 1: the revision's chart channel, fixed here, off the frame thread.
     let charts = charts.as_ref().map(|model| match &primitive {
@@ -79,27 +79,33 @@ pub(crate) fn build(geometry: &GeometryInput, job: Job) -> Result<Built, Failure
     let new_ctx = (base.identity != ctx.identity).then(|| context_for(geometry, &head, &base, &ctx));
     let publication = publication(geometry, primitive, &base);
     let publish_ctx = new_ctx.as_ref().unwrap_or(&ctx);
-    let local = local.then(|| local_publication(&publication));
+    let beside: Vec<_> = beside.into_iter().map(|view| publication_for(view, &publication)).collect();
     // The checks read nothing in common, so they run side by side; without another thread they run in turn.
-    let (bundle, checked, checked_local) = std::thread::scope(|scope| {
+    let (bundle, checked, checked_beside) = std::thread::scope(|scope| {
         let check = |publication: &Publication| CheckedPublication::check(publication.clone(), publish_ctx).ok();
         let named = || std::thread::Builder::new().name("c600-shell-adoption-check".to_owned());
         let view = &publication;
         let side = named().spawn_scoped(scope, move || check(view));
-        let side_local = local.as_ref().map(|local| (local, named().spawn_scoped(scope, move || check(local))));
+        let sides: Vec<_> = beside.iter().map(|p| (p, named().spawn_scoped(scope, move || check(p)))).collect();
         let bundle = CheckedBundle::check(bundle);
         let checked = match side {
             Ok(side) => side.join().unwrap_or(None),
             Err(_) => check(&publication),
         };
-        let checked_local = side_local.and_then(|(local, side)| match side {
-            Ok(side) => side.join().unwrap_or(None),
-            Err(_) => check(local),
-        });
-        (bundle, checked, checked_local)
+        let checked_beside = sides
+            .into_iter()
+            .filter_map(|(publication, side)| {
+                let checked = match side {
+                    Ok(side) => side.join().unwrap_or(None),
+                    Err(_) => check(publication),
+                };
+                Some((publication.target, checked?))
+            })
+            .collect::<Vec<_>>();
+        (bundle, checked, checked_beside)
     });
     let bundle = bundle.map_err(host_error)?;
-    Ok(Built { revision, digest: head.digest(), ctx: new_ctx, bundle, publication, checked, checked_local, charts })
+    Ok(Built { revision, digest: head.digest(), ctx: new_ctx, bundle, publication, checked, checked_beside, charts })
 }
 
 /// One built job: its engine revision and its outcome.

@@ -29,6 +29,10 @@ cannot disagree: when the source changes, the page is regenerated or the docs ch
 - **Declaration** is the declaration's place in the source: the source digest, line, column and byte range.
 - Comment lines directly above a declaration are carried as written.
 
+A signature that takes `MenuWord` expects letters of the run's pinned jumbling menu. You can
+[make a letter](language.md#making-a-menu-letter) with `menu[2:5]` or compute its indices with `turn(cap, item)`.
+The constructor is pure. If either index comes from a state read, the function still reads state.
+
 ## A principle record's page
 
 Each page under [`principles/`](principles/README.md) shows one record file, named by its digest, with the state

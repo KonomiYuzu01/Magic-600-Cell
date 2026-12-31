@@ -574,6 +574,8 @@ internal static partial class Program
         tests.AddRange(K2CrossingTests());
         // K2: look at an earlier state of the solve in the window.
         tests.AddRange(K2PastViewTests());
+        // K2 step 5: stages of the solver's own in the solver's own 3D view.
+        tests.AddRange(K2OwnStageTests());
         // K2: macros go into a file and come back, the window's half.
         tests.AddRange(K2MacroFilesTests());
         // K2: the live list of repairs in the window (Jumble).

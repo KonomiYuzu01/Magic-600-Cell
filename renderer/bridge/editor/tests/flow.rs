@@ -14,7 +14,7 @@ mod sample;
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use c600_kernel::json::Value;
+use c600_kernel::json::{self, Value};
 use c600_shell_editor::*;
 use c600_shell_host::overlay::{
     m6h_overlay_commit, m6h_overlay_lay, m6h_overlay_open, m6h_overlay_preview, m6h_overlay_state,
@@ -261,6 +261,18 @@ fn customisation_template_checks_and_runs_in_the_host() {
             r#"{"chord":"F8","context":"global","op":"bind","target":"filter.open","version":1}"#,
         ),
         (r#"unbind("global", "F8")"#, r#"{"chord":"F8","context":"global","op":"unbind","version":1}"#),
+        (
+            r#"bind_preset("global", "Ctrl+F8", "orbit", 33)"#,
+            r#"{"chord":"Ctrl+F8","context":"global","op":"bind_preset","orbit":33,"preset":"orbit","version":1}"#,
+        ),
+        (
+            r#"bind_preset_here("global", "Ctrl+F9", "orbit")"#,
+            r#"{"chord":"Ctrl+F9","context":"global","op":"bind_preset","preset":"orbit","version":1}"#,
+        ),
+        (
+            r#"bind_load("global", "Ctrl+F11", "near cap 1")"#,
+            r#"{"chord":"Ctrl+F11","context":"global","name":"near cap 1","op":"bind_load","version":1}"#,
+        ),
         ("key_defaults()", r#"{"op":"key_defaults","version":1}"#),
         (r#"key_name("Mine")"#, r#"{"name":"Mine","op":"key_name","version":1}"#),
         (r#"theme_select("dark")"#, r#"{"family":"dark","op":"theme_select","version":1}"#),
@@ -279,8 +291,79 @@ fn customisation_template_checks_and_runs_in_the_host() {
     let (_, ran, result) = customise(&host, &editor, &with_command(&body), "tried");
     assert_eq!(field(&ran, "status"), "completed", "{}", ran.canonical());
     let mut expected: Vec<&str> = calls.iter().map(|(_, record)| *record).collect();
-    expected.push(calls[7].1);
+    expected.push(r#"{"op":"key_defaults","version":1}"#);
     assert_eq!(operations(&result), expected);
+}
+
+/// A script asks for a preset or a saved filter: the result names the press for the window, once, and nothing is staged,
+/// written or turned. Beside anything else that the run asks for, it is refused whole.
+#[test]
+fn a_script_asks_for_a_filter_and_the_window_presses_it() {
+    let (host, editor) = (customisable("c2-filter"), Editor::new());
+    for (body, command, argument) in [
+        (r#"return filter_preset("unsolved-in-orbit", 33);"#, "filter.preset", "unsolved-in-orbit O33"),
+        (r#"return filter_preset_here("orbit");"#, "filter.preset", "orbit working"),
+        (r#"return filter_load("near cap 1");"#, "filter.load", "near cap 1"),
+    ] {
+        let (_, ran, result) = customise(&host, &editor, &with_command(body), "tried");
+        assert_eq!(field(&ran, "status"), "completed", "{}", ran.canonical());
+        let asked = result.get("filter").expect("the filter");
+        assert_eq!((field(asked, "command"), field(asked, "argument")), (command, argument), "{}", result.canonical());
+        assert_eq!(result.get("customisation"), Some(&Value::Null), "{}", result.canonical());
+        assert_eq!(result.get("word"), Some(&Value::Null), "{}", result.canonical());
+    }
+    for body in [
+        "let a = density(\"compact\");\n    return filter_load(\"near cap 1\");",
+        "let a = filter_load(\"near cap 1\");\n    return density(\"compact\");",
+        "let a = filter_load(\"near cap 1\");\n    return filter_preset(\"orbit\", 3);",
+        "return filter_preset(\"orbit\", 35);",
+        "return filter_preset(\"solved\", 3);",
+        "return bind(\"global\", \"Ctrl+F8\", \"filter.preset\");",
+    ] {
+        let (_, ran, result) = customise(&host, &editor, &with_command(body), "tried");
+        let filter = result.get("filter").cloned().unwrap_or(Value::Null);
+        assert_eq!(filter, Value::Null, "{body}: {} {}", ran.canonical(), result.canonical());
+        // Nor is the other half of a mixed run waiting for the solver.
+        let staged = field(&ran, "status") == "completed" && field(&result, "state") == "staged";
+        assert_eq!(staged, body.contains("bind("), "{body}: {} {}", ran.canonical(), result.canonical());
+    }
+}
+
+/// The filter that a run asked for goes with the version of the script that ran and with the epoch: the window may read
+/// the result again at any time, and an old request must not press the panel's button then.
+#[test]
+fn a_filters_request_ends_with_its_version_and_its_epoch() {
+    let (host, editor) = (Host::start(), Editor::new());
+    let user = fresh("c2-filter-ends-user");
+    let confirm = || ("confirm", Value::Bool(true));
+    let folder = Value::String(fresh("c2-filter-ends"));
+    let menu = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../research/jumbling/fixtures/wj-I_a.json");
+    let (menu, puzzle) = (Value::String(menu.to_owned()), Value::String("jumble-off".to_owned()));
+    let new = json::object([("session", folder), ("menu", menu), ("puzzle", puzzle), confirm()]);
+    let solve = host.solve("session.new", new);
+    // SAFETY: a live handle and readable bytes.
+    unsafe {
+        host.ok(m6h_overlay_open(host.host, user.as_ptr(), user.len(), 0), "open the overlay");
+        host.ok(m6h_overlay_lay(host.host, sample::PRODUCT.as_ptr(), sample::PRODUCT.len()), "lay the overlay");
+    }
+    let asks = with_command(r#"return filter_preset("orbit", 33);"#);
+    let gone = |what: &str| {
+        let (_, result) = host.programs();
+        assert_eq!((result.get("filter"), field(&result, "state")), (Some(&Value::Null), "void"), "{what}");
+        assert!(field(&result, "detail").contains("run it again"), "{what}: {}", result.canonical());
+    };
+    let (_, _, result) = customise(&host, &editor, &asks, "tried");
+    assert_ne!(result.get("filter"), Some(&Value::Null), "{}", result.canonical());
+    assert_eq!(host.programs().1.get("filter"), result.get("filter"), "a second look changes nothing");
+    let (document, other) = editor.program(&with_command(r#"return filter_preset("orbit", 7);"#));
+    host.text(&document);
+    assert_eq!(host.set_program(&other), M6H_OK, "{}", host.error());
+    gone("another version is active");
+
+    let (_, _, result) = customise(&host, &editor, &asks, "tried");
+    assert_ne!(result.get("filter"), Some(&Value::Null), "{}", result.canonical());
+    host.solve("session.reset", json::object([("session", solve.get("session").unwrap().clone()), confirm()]));
+    gone("the solve began anew");
 }
 
 /// A run that stages changes is one proposal and no word: it makes no preview of the puzzle, it writes nothing, and the
