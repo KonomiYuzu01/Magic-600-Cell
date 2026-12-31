@@ -791,3 +791,45 @@ fn n7_windows_that_write_at_the_same_time_lose_no_module() {
     assert!(archive.line("mine", &kept[7].0).is_ok());
     assert!(folder.join(VERSIONS).exists());
 }
+
+/// The digests of `tests/data/store-before-versions`, which the program wrote before own modules had versions: a copy of
+/// `words` in its place, a copy of that one, whose damaged file was set aside, and a damaged copy of `trees`.
+const BEFORE: [(&str, &str); 3] = [
+    ("words_2", "84bf7afe608738d89879bb36a2187df2e00fc3fd23f13b07d5a3ed58d7badac1"),
+    ("words_3", "3a78156217c38a536215a8070c91dc6b0a60a215c27d7564c24a1fa1f9c8a3c2"),
+    ("trees_2", "0814c4b8d98e37cb72c633b7dc061a4ce788113e8fe1354ee26eb5ce6065a523"),
+];
+
+/// The store of [`BEFORE`] in a folder of its own.
+fn before_versions(name: &str) -> PathBuf {
+    let (from, to) = (Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/store-before-versions"), folder(name));
+    for (file, bytes) in tree(&from) {
+        let at = to.join(file);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    }
+    to
+}
+
+#[test]
+fn n9_a_store_from_before_the_versions_opens_and_lists_the_same() {
+    let folder = before_versions("own-n9-before");
+    let before = tree(&folder);
+    let [(words, first), (again, second), (_, damaged)] = BEFORE;
+    let store = Store::open(&folder, false);
+    let archive = store.archive().unwrap();
+    assert_eq!(store.overlay().tools, [tool("words", words, first)]);
+    assert_eq!(archive.mend().unwrap(), Vec::<String>::new());
+    let (one, two) = (archive.line(words, first).unwrap(), archive.line(again, second).unwrap());
+    assert_eq!((one.len(), two.len(), &two[1]), (1, 2, &one[0]));
+    let aside = format!("{second}.set-aside-1.json");
+    let listed = archive.list().unwrap();
+    assert_eq!(listed.iter().map(|(name, _)| &**name).collect::<Vec<_>>(), [damaged, &*aside, second, first]);
+    assert!(matches!(&listed[0].1, Held::Damaged(why) if why.ends_with("is damaged: it does not match its digest")));
+    assert_eq!(listed[1].1, Held::SetAside);
+    assert_eq!((&listed[2].1, &listed[3].1), (&Held::Whole(two[0].clone()), &Held::Whole(one[0].clone())));
+    // Its copies are kept again under the same digests, and no byte of the store changes by it.
+    assert_eq!(archive.keep(&two).unwrap().digest, second);
+    let after: Vec<_> = tree(&folder).into_iter().filter(|(name, _)| name != LOCK).collect();
+    assert_eq!(after, before);
+}
