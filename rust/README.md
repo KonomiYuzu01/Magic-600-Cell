@@ -463,7 +463,10 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   `read_snapshot<T>("q")` stays the literal read.
 - Menu words (LP2 draft). `MenuWord` is a type, and `menu[cap:item, ...]` is a word of the run's pinned menu: each
   letter two naturals below 600, counted from 0 and laid out in canonical decimals. A letter out of range is refused
-  at its source text (`c600-syntax/tests/menu_words.rs`).
+  at its source text (`c600-syntax/tests/menu_words.rs`). For computed indices, `turn(cap, item)` builds one
+  letter from two exact `Nat` expressions. It is an unreserved constructor. The run checks the numeric bounds at
+  the call, then checks membership in the same pinned menu as a literal. Construction leaves the puzzle untouched
+  and admissibility is checked separately (`c600-run/tests/computed_turn.rs`).
 - End tests' verdicts (LP2 draft). `RetainedCheckpointVerdict`, `LabelCheckpointVerdict` and `StickerTestVerdict`
   are types; one as a set element or a map key, alone or in a record, is refused at lowering
   (`c600-syntax/tests/end_tests.rs`).

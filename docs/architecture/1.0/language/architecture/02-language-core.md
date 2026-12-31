@@ -187,6 +187,12 @@ chapter 01's vocabulary. Types below name concepts, not final identifiers or con
   their state actions remain partial. Forming a conjugate does not assert that it is admissible at the caller's
   revision. Admissibility is a fresh whole-word, prefix-by-prefix kernel verdict (KN2.8). Search reductions are not
   additional word identities.
+
+  (owner, 31 December 2026) `turn(cap, item)` constructs a `MenuWord` of length one from two exact `Nat`
+  expressions. Its letter, alphabet, cost unit and equality keys are those of `menu[cap:item]` with the evaluated
+  indices (LG2.6, LG2.16 to LG2.18, LB1.8). It reads no state and requests no resolution, preview or action.
+  The name is unreserved. An unqualified call uses this constructor only when no local, function, declared
+  constructor or import alias binds `turn`. Qualified calls retain their module's meaning.
 - **LG2.16 [D]** A word's exact length is an unbounded nonnegative integer that names its alphabet. A compressed word
   is a value, such as a straight-line program, with that exact expanded length known before any expansion (KN2.10).
   Length and cost computation never overflows a host integer or expands the word merely to count it. Kernel admission
@@ -242,6 +248,10 @@ chapter 01's vocabulary. Types below name concepts, not final identifiers or con
   workspace/file write, preview or evidence construction. Exact snapshot facts can be read before entering it.
   Approximate data cannot bound iteration or recursion. LG4/DET meter the conditional and the branch actually taken
   as H6 requires; this clause sets no tariff.
+
+  (owner, 31 December 2026) Both arguments of `turn` are exact uses under LG2.4 and LG2.22. The result carries
+  the combined qualifiers of the operands and the expression retains both operands' effects, capabilities and
+  state reads. Computing a letter from two numbers does not make it a word the solver named (chapter 07).
 
   Display evaluation is a terminal consumer of already computed exact inputs. Its grant is fixed from exact inputs
   before evaluation. Its used budget, stop, exception and publication outcome are display/host observations, with no
@@ -437,6 +447,12 @@ workspace, and live bindings are derived values.
   associations and the meaning of resource charges. An IR change that changes saved meaning or budget stopping points
   requires a recorded version change. An unsupported version is refused, with migration owned by chapter 05. Sharing
   the contract does not route every key through the interpreter (LG4.13).
+
+  (owner, 31 December 2026) In `6cs-1` the ordinary call syntax for `turn` lowers to the `c600-ir-1` construction
+  node with type `MenuWord`, constructor `turn` and operands in cap, item order. This combination was previously
+  invalid. An older reader refuses an unbound call in source and rejects the IR construction because `MenuWord`
+  is no sum type. Existing modules retain their canonical bytes, digests and charges. After evaluating both
+  operands in order, construction costs the single `value` step of a one-letter literal with the same payload.
 - **LG4.2 [D]** Lowering produces only operations whose operands, results, effects and required capabilities check
   against the following families (partition LG4 and section 9). DET.54 to DET.64 give their draft semantic operations
   and continuations; they select no opcode encoding or serialized IR form. No family

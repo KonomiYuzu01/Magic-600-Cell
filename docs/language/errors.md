@@ -165,7 +165,7 @@ The registry holds 195 rows: 189 active, the rest reserved, retired or withdrawn
 | `LG1:syntax.edition_missing` | diagnostic | active | No source edition header selects the rules. | `after_user_change` (category default) | LG1.1, LG1.2 | `c600-syntax` |
 | `LG1:syntax.edition_unsupported` | diagnostic | active | Source requests an unsupported edition. | `after_user_change` (category default) | LG1.2 | `c600-syntax` |
 | `LG1:syntax.invalid_encoding` | diagnostic | active | Source bytes violate the UTF-8/pinned-byte input contract. ERR.10 supplies the raw input context with span absent. | `after_user_change` (category default) | LG1.3; ERR.10, ERR.12 | `c600-syntax` |
-| `LG1:syntax.invalid_literal` | diagnostic | active | Literal has no value of its declared kind. | `after_user_change` (category default) | LG1.6, LG1.7 | `c600-syntax` |
+| `LG1:syntax.invalid_literal` | diagnostic | active | Literal has no value of its declared kind. | `after_user_change` (category default) | LG1.6, LG1.7 | `c600-run`, `c600-syntax` |
 | `LG1:syntax.recovery_gap` | diagnostic | active | Recovered missing/invalid source supplies no executable value. | `after_user_change` (category default) | LG1.5; EV1.2 | `c600-syntax` |
 
 ## LG2: types

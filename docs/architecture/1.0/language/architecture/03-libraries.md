@@ -62,6 +62,14 @@ Section 7 links the individual stage archives.
   them are library code (DT-L1 M4, R2-E2). An algebraic answer establishes its stated algebraic property, with no
   implied reachability, admissibility or permission.
 
+  (owner, 31 December 2026) The pure constructor `turn(cap, item)` (LG2.15) takes zero-based indices. Check the
+  cap first, then the item, each below 600, without rounding or wrapping. A bound failure stops the run with
+  `LG1:syntax.invalid_literal` at the call, identifying the argument and its decimal value, or its size in bits
+  above 128 bits. As for a literal,
+  a missing pinned menu or a letter absent from that menu stops the run with `LB1:input.incompatible_alphabet`
+  before the value step. The letter belongs to that run's pinned jumbling menu (LB1.3). Whether the turn is
+  admissible at a given state is a separate check.
+
 | Entry | Level | Effect | Backing | Notes |
 | --- | --- | --- | --- | --- |
 | Collections and relations | Values; IDs retain their model and level | pure | Library code | Set operations, maps, joins and relation composition; an empty join means no matching tuples in the supplied relations. |

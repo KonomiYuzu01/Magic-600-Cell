@@ -18,6 +18,7 @@
 //! | IR | Operations |
 //! | --- | --- |
 //! | literal, function reference | `value` (the payload; 32 bytes for a function reference) |
+//! | `turn(cap, item)` | the two operands, then the `value` step of a one-letter menu literal (LB1.8) |
 //! | variable | `visit` (a borrow: no owner, no memory) |
 //! | `let` | `visit` (moves an owned value into its slot) or `alias` (retains a borrowed one); the body; at the end `scope_exit`, which releases the slot, after an `alias` when the result borrows part of the slot; a result that borrows the whole slot moves |
 //! | `if`, `match`, `and`, `or` | the condition, then `branch`; a match prices DET.62's equality against every arm |
@@ -160,6 +161,8 @@ pub mod code {
     pub const IR_REJECTED: &str = "LG4:input.ir_rejected";
     pub const NONCANONICAL_VALUE: &str = "PS1:input.noncanonical_value";
     pub const HOST_EXHAUSTED: &str = "KN7:resource_limit.host_exhausted";
+    /// A computed cap or item outside the numeric bounds of a menu literal (LB1.8).
+    pub const INVALID_LITERAL: &str = "LG1:syntax.invalid_literal";
     /// A menu word that is not a word of the run's pinned alphabet (LB1.8; LP2 draft).
     pub use crate::menu::INCOMPATIBLE_ALPHABET;
     /// A trace key under another header than the run's pinned relation, or none pinned (LB1.10; LP2 draft).
@@ -498,6 +501,8 @@ enum Kind {
     },
     /// A bounded loop (DET.55; LP2 draft): the `let` slot that holds the value so far.
     Repeat(usize),
+    /// A single computed letter of the pinned menu (LB1.8).
+    Turn,
     /// A sum value's construction (LG2.1; T1 draft): its type and its constructor.
     Construct {
         ty: SumTy,
@@ -1120,6 +1125,13 @@ impl Compiler {
                 kids(steps, expr.children());
                 Kind::Propose
             }
+            Expr::Construct { ty: Ty::MenuWord, ctor, args } if ctor == ir::MENU_TURN => {
+                if args.len() != 2 {
+                    return Err(rejected("turn takes a cap and an item"));
+                }
+                kids(steps, expr.children());
+                Kind::Turn
+            }
             Expr::Construct { ty, ctor, args } => {
                 let (ty, arity) = self.sum_ctor(ty, ctor)?;
                 if arity != args.len() {
@@ -1719,6 +1731,47 @@ impl<'a> Machine<'a> {
         self.enter(Some(n), *otherwise, args, captures, Vec::new())
     }
 
+    /// Written and computed letters take the same alphabet, before the value step (LB1.8).
+    fn alphabet(&self, n: NodeId, letters: &[[u32; 2]]) -> Result<&MenuAlphabet, Stop> {
+        self.menu
+            .filter(|menu| letters.iter().all(|&l| menu.holds(l)))
+            .ok_or_else(|| self.fail(Some(n), "value", code::INCOMPATIBLE_ALPHABET))
+    }
+
+    fn literal_value(&mut self, n: NodeId, value: Value) -> Result<(), Stop> {
+        let size = value.size();
+        self.charge(Some(n), "value", 0, size, 0)?;
+        let owners = self.own(size);
+        self.push(value, owners);
+        Ok(())
+    }
+
+    fn turn(&mut self, n: NodeId, args: Vec<Held>) -> Result<(), Stop> {
+        let index = |arg: &Held, field: &str| {
+            let Value::Int(i) = &arg.value else {
+                return Err(self.fail(Some(n), "turn", code::IR_REJECTED));
+            };
+            u32::try_from(&**i)
+                .ok()
+                .filter(|&x| x < ir::MENU_INDEX_LIMIT)
+                .ok_or_else(|| {
+                    // The place of a stop is kept and shown, so a number without measure is told by its size.
+                    let found = if i.bits() <= 128 { i.to_string() } else { format!("a number of {} bits", i.bits()) };
+                    self.fail(Some(n), &format!("turn({field}={found})"), code::INVALID_LITERAL)
+                })
+        };
+        // Loading checked the arity.
+        let letters = [[index(&args[0], "cap")?, index(&args[1], "item")?]];
+        let menu = self.alphabet(n, &letters)?;
+        let value = Value::menu_word(menu.shared_identity(), &letters)
+            .ok_or_else(|| self.fail(Some(n), "turn", code::IR_REJECTED))?;
+        self.literal_value(n, value)?;
+        for arg in args {
+            self.release(arg);
+        }
+        Ok(())
+    }
+
     fn eval(&mut self, n: NodeId) -> Result<(), Stop> {
         let loaded = self.loaded;
         let node = &loaded.nodes[n];
@@ -1728,12 +1781,10 @@ impl<'a> Machine<'a> {
                 // run before the step (LB1.8). A rotation request literal binds the menu the run pins (KN3.8; T3
                 // draft); a run that pins none is free mode, which pins no menu, and stops before the step (KN3.7).
                 let v = match v {
-                    Value::MenuWord(w) => match self.menu {
-                        Some(menu) if w.letters().iter().all(|&l| menu.holds(l)) => {
-                            Value::MenuWord(Arc::new(w.named(menu.shared_identity().clone())))
-                        }
-                        _ => return Err(self.fail(Some(n), "value", code::INCOMPATIBLE_ALPHABET)),
-                    },
+                    Value::MenuWord(w) => {
+                        let menu = self.alphabet(n, w.letters())?;
+                        Value::MenuWord(Arc::new(w.named(menu.shared_identity().clone())))
+                    }
                     Value::RotationRequest(r) => match self.menu {
                         Some(menu) => {
                             let identity = menu.shared_identity();
@@ -1749,10 +1800,7 @@ impl<'a> Machine<'a> {
                     },
                     v => v.clone(),
                 };
-                let size = v.size();
-                self.charge(Some(n), "value", 0, size, 0)?;
-                let owners = self.own(size);
-                self.push(v, owners);
+                self.literal_value(n, v)?;
             }
             Kind::Var(slot) => {
                 self.charge(Some(n), "visit", 0, 0, 0)?;
@@ -2019,6 +2067,7 @@ impl<'a> Machine<'a> {
             Kind::FileWrite { path } => self.output(n, Sink::File { path }, args.pop().expect("a value")),
             Kind::Propose => self.propose(n, args),
             Kind::ReadSnapshotWith { query, ty } => self.read_with(n, query, ty, args.pop().expect("an argument")),
+            Kind::Turn => self.turn(n, args),
             Kind::Construct { ty, ctor } => self.construct(n, ty, ctor, args),
             Kind::Kernel { op, ty } => self.kernel(n, *op, ty, args),
             Kind::UseExact(role) => {
