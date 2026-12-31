@@ -709,6 +709,7 @@ pub mod shell;
 pub mod store;
 pub mod table;
 pub mod token;
+pub mod tree;
 pub mod twist;
 pub mod values;
 pub mod view;
@@ -719,8 +720,8 @@ pub use availability::{Availability, AvailabilityKey};
 pub use budget::Budget;
 pub use disclosure::{key_of, Disclosure, Key, KEYS, STEPS};
 pub use documents::{
-    document_row, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Made, Reserved,
-    SolveMoment, TextsMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
+    document_row, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, Made,
+    Reserved, SolveMoment, TextsMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
     DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW,
     LOG_IMPORT_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
     WHOLE_SESSION,
@@ -883,6 +884,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/store.rs", include_bytes!("store.rs")),
     ("c600-command/src/table.rs", include_bytes!("table.rs")),
     ("c600-command/src/token.rs", include_bytes!("token.rs")),
+    ("c600-command/src/tree.rs", include_bytes!("tree.rs")),
     ("c600-command/src/twist.rs", include_bytes!("twist.rs")),
     ("c600-command/src/values.rs", include_bytes!("values.rs")),
     ("c600-command/src/view.rs", include_bytes!("view.rs")),

@@ -1312,6 +1312,7 @@ impl Audit {
         self.layer.jumbled =
             walk.poses.as_ref().map(|poses| Jumbled { derived: poses.clone(), digest: revision.digest.clone() });
         self.layer.revision = revision;
+        self.layer.follow_move(tx, motion.turns(), inside);
         Ok(())
     }
 

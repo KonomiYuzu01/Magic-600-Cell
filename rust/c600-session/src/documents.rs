@@ -58,8 +58,8 @@ use std::time::{Duration, Instant};
 use c600_command::assistance::Import;
 use c600_command::customisation::OVERLAY_PREFIX;
 use c600_command::documents::{
-    CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, MacroExport, MacroImportPlan, MacroSnap, Made,
-    Reserved, SESSION_DOCUMENT,
+    CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, MacroExport, MacroImportPlan,
+    MacroSnap, Made, Reserved, SESSION_DOCUMENT,
 };
 use c600_command::layer::macro_notes::NOTE_PREFIX;
 use c600_command::layer::marks::{MARK_PREFIX, SAVE_ROW as MARK_ROW};
@@ -1982,6 +1982,7 @@ impl Model {
             ("state", state.map_or(Value::Null, Value::String)),
             ("problems", problems_json(&problems)),
         ]);
+        let answer = filled(answer, plan.as_ref().map(|plan| plan.left_out.told()).into_iter().flatten());
         Ok((checked, Check { passed, problem, plan }, answer))
     }
     /// A log in any format this service reads, as `c600-log` compiles it.
@@ -1990,7 +1991,17 @@ impl Model {
             Problem::new(code::PERSISTENCE_FORMAT, c600_log::Gate::Format, file, "not a log, 0.4 or MPUlt file name")
         })?;
         let log = match format {
-            LogFormat::Log => return Ok((format, compile(&self.kernel, bytes))),
+            LogFormat::Log => {
+                let compiled = compile(&self.kernel, bytes);
+                // An import takes the turns over and leaves the locks in the file, so the solver would lose a closed one
+                // without noticing.
+                if compiled.log().is_some_and(|log| log.solve.layers.values().any(|layer| layer.on)) {
+                    let why = "the solve has a closed lock, which this version cannot take over";
+                    let version = c600_log::code::PERSISTENCE_VERSION;
+                    return Err(Problem::new(version, c600_log::Gate::Format, "extensions", why));
+                }
+                return Ok((format, compiled));
+            }
             LogFormat::C600 => c600::import(&self.kernel, bytes)?,
             LogFormat::Mpult => match &self.profile {
                 Some(profile) => mpult::import(&self.kernel, profile, bytes)?,
@@ -2038,7 +2049,20 @@ impl Model {
             line: Value::Array(line),
             state: state.digest().to_owned(),
             preferences: log.preferences.clone(),
+            left_out: left_out(&log.solve),
         })
+    }
+}
+
+/// What an import leaves in a log with these parts.
+fn left_out(parts: &c600_log::solve::Parts) -> LeftOut {
+    let lines = parts.lines.iter().map(|line| &line.line).chain(parts.stands.iter().map(|stands| &stands.line));
+    LeftOut {
+        goals: parts.goals.len(),
+        lines: lines.collect::<BTreeSet<_>>().len(),
+        stretches: parts.stretches.len(),
+        plans: parts.plans.len(),
+        layers: parts.layers.values().filter(|layer| !layer.on).count(),
     }
 }
 

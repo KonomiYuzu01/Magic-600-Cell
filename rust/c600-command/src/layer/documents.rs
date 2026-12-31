@@ -39,8 +39,8 @@ use c600_kernel::Kernel;
 use super::macro_notes::{self, MACRO_METADATA_ROW, NOTE_PREFIX};
 use super::{refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
 use crate::documents::{
-    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, MacroSnap, Reserved,
-    SolveMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
+    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat, MacroSnap,
+    Reserved, SolveMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
     DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_CHECK_ROW,
     MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
 };
@@ -79,6 +79,8 @@ pub(super) struct Docs {
     backups: BTreeMap<u64, Value>,
     /// The recovery checkpoint the last import wrote before it committed (ADR-D01.82).
     checkpoint: Option<String>,
+    /// What the last import left in its file.
+    left_out: LeftOut,
     /// Check names and result digests, in completion order.
     pub(super) macro_checks: VecDeque<(String, String)>,
 }
@@ -462,6 +464,11 @@ impl<S: Store> CommandLayer<S> {
         self.docs.checkpoint.as_deref()
     }
 
+    /// What the last `file.log.import` left in its file, while this layer runs.
+    pub fn import_left_out(&self) -> LeftOut {
+        self.docs.left_out
+    }
+
     // ----- availability and admission -----
 
     /// The argument-independent gates of a document or log row: the host's service, the exclusive lane for a job, and
@@ -777,6 +784,7 @@ impl<S: Store> CommandLayer<S> {
             Err(error) => return Ok((None, Status::Failed(error))),
         };
         self.docs.checkpoint = Some(checkpoint);
+        self.docs.left_out = plan.left_out;
         if let Err(error) = self.stop_playbacks_for_import() {
             return Ok((None, Status::Failed(error)));
         }
