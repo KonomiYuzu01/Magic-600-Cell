@@ -274,8 +274,49 @@ fn marked(data: &Value) -> bool {
     data.as_str().is_some_and(|data| data.starts_with(BY_HAND))
 }
 
-fn by_hand(records: &[RecordWrite]) -> bool {
-    matches!(records, [RecordWrite { name, value: Some(value) }] if name == HAND && marked(&value.payload))
+impl Transaction {
+    /// The history that the action is a step of, `None` for none (ADR-D01.14). Everything that follows the stacks of a
+    /// journal asks here: this layer, live and in a replay, the backup and the session's log. A stored action says so
+    /// itself, and one that says nothing stands where the build that wrote it put it ([`class_before`]): no table of a
+    /// later build changes where an older action stands. No undo reaches a completion that writes no record and so changes
+    /// nothing that an undo could restore, and what the solver arranged by hand. An undo or a redo is no step either; its
+    /// row names the history that it steps. The answer needs the value of an arrangement in its place
+    /// ([`Transaction::keeps_an_arrangement`]).
+    pub fn stands_in(&self, table: &Table) -> Option<History> {
+        match self.history {
+            _ if matches!(self.kind, TransactionKind::Undo | TransactionKind::Redo) => None,
+            _ if self.kind == TransactionKind::Workspace && self.records.is_empty() => None,
+            _ if self.arranged_by_hand() => None,
+            Some(Stands::Desk) => Some(History::Desk),
+            Some(Stands::Nowhere) => None,
+            None => stood_in(self.kind, &self.row, table),
+        }
+    }
+
+    /// The histories in which the action ends the steps that wrote one of its records: an undo there would write over its
+    /// write. A step inverts the ones beneath it in order, so it ends those of the other histories alone. What the solver
+    /// arranged by hand ends nothing: the window puts it over the step that an undo brings.
+    pub fn ends(&self, table: &Table) -> &'static [History] {
+        match self.stands_in(table) {
+            _ if matches!(self.kind, TransactionKind::Undo | TransactionKind::Redo) || self.arranged_by_hand() => &[],
+            Some(History::Moves) => &[History::Layout, History::Desk],
+            Some(History::Layout) => &[History::Moves, History::Desk],
+            Some(History::Desk) => &[History::Moves, History::Layout],
+            None => &[History::Moves, History::Layout, History::Desk],
+        }
+    }
+
+    /// Whether the action keeps an arrangement that the solver made by hand. Nothing but the value says it.
+    pub fn arranged_by_hand(&self) -> bool {
+        matches!(self.records.as_slice(), [RecordWrite { name, value: Some(value) }]
+            if name == HAND && value.payload.as_str().is_some_and(|data| data.starts_with(BY_HAND)))
+    }
+
+    /// Whether the action's one record keeps an arrangement of the window. A journal holds the value beside the action, and
+    /// without it nobody knows who arranged ([`Transaction::arranged_by_hand`]).
+    pub fn keeps_an_arrangement(&self) -> bool {
+        matches!(self.records.as_slice(), [RecordWrite { name, value: Some(_) }] if name == HAND)
+    }
 }
 /// ADR-D01.39's explore state (draft): while it is on, the commit rows of the move history are paused.
 pub const EXPLORE_ROW: &str = "explore.set";
@@ -1184,21 +1225,6 @@ fn written(change: &Change) -> Box<dyn Iterator<Item = &str> + '_> {
         Change::Protection { .. } => Box::new(std::iter::once(LOCKED)),
         Change::Policy { .. } => Box::new(std::iter::once(POLICY)),
         _ => Box::new(std::iter::empty()),
-    }
-}
-
-impl Transaction {
-    /// The history that a stored action is a step of, `None` for none. It says so itself, and one that says nothing stands
-    /// where the build that wrote it put it ([`class_before`]): no table of a later build changes where an older action
-    /// stands. An undo or a redo is no step; its row names the history that it steps.
-    pub fn stands_in(&self, table: &Table) -> Option<History> {
-        match self.history {
-            _ if matches!(self.kind, TransactionKind::Undo | TransactionKind::Redo) => None,
-            _ if by_hand(&self.records) => None,
-            Some(Stands::Desk) => Some(History::Desk),
-            Some(Stands::Nowhere) => None,
-            None => stood_in(self.kind, &self.row, table),
-        }
     }
 }
 
@@ -4648,12 +4674,12 @@ impl<S: Store> CommandLayer<S> {
         let Some(action) = self.desk.way_back() else { return Ok(()) };
         let dropped = match adoption.tree {
             Tree::LayoutPush(_) => self.layout_redo.contains(&action),
-            Tree::None | Tree::Push { .. } | Tree::DeskPush(_) => {
+            _ if transaction.ends(&self.table).contains(&History::Layout) => {
                 let cut = transaction.writes();
                 let stacks = [&self.layout_undo, &self.layout_redo];
                 stacks.into_iter().any(|stack| cut_stack(&self.changes, stack, &cut).contains(&action))
             }
-            Tree::Undo | Tree::Redo | Tree::LayoutUndo | Tree::LayoutRedo | Tree::DeskUndo | Tree::DeskRedo => false,
+            _ => false,
         };
         if dropped {
             self.desk.ready(None)?;
@@ -4738,21 +4764,13 @@ impl<S: Store> CommandLayer<S> {
         //
         // No history holds another's steps (ADR-D01.14), so a new step of one history cuts the others' actions that
         // wrote one of its records the same way: an undo there would write over the new step's write. Only a step of the
-        // desk takes the older ones of the move history over instead. What the solver arranged by hand ends nothing: the
-        // window puts it over the step that an undo brings.
+        // desk takes the older ones of the move history over instead ([`Transaction::ends`]).
         let mut cut = if self.unseen { BTreeSet::new() } else { transaction.writes() };
-        let others: &[History] = match &tree {
-            Tree::None => &[History::Moves, History::Layout, History::Desk],
-            Tree::Push { .. } => &[History::Layout, History::Desk],
-            Tree::LayoutPush(_) => &[History::Moves, History::Desk],
-            Tree::DeskPush(_) => {
-                self.take_over(&mut cut);
-                &[History::Moves, History::Layout]
-            }
-            Tree::Undo | Tree::Redo | Tree::LayoutUndo | Tree::LayoutRedo | Tree::DeskUndo | Tree::DeskRedo => &[],
-        };
-        if !cut.is_empty() && !by_hand(&transaction.records) {
-            for &history in others {
+        if matches!(tree, Tree::DeskPush(_)) {
+            self.take_over(&mut cut);
+        }
+        if !cut.is_empty() {
+            for &history in transaction.ends(&self.table) {
                 self.cut_history(history, &cut);
             }
         }
@@ -5618,7 +5636,7 @@ impl<S: Store> CommandLayer<S> {
         if !meta.confirm && self.releases(&to) {
             return Err(Error::new(code::CONFIRMATION_REQUIRED, "releasing a protected orbit needs confirmation"));
         }
-        let (stands, history) = self.stands(&meta, TransactionKind::Protection);
+        let history = self.says(&meta);
         let order = self.order + 1;
         let digest = self.state_digest().to_owned();
         let mut revision = self.revision.clone();
@@ -5653,7 +5671,10 @@ impl<S: Store> CommandLayer<S> {
             budget: None,
             history,
         };
-        let tree = Self::push(stands, || Change::Protection { before: self.protected.orbits().to_vec(), after: to });
+        let tree = Self::push(transaction.stands_in(&self.table), || Change::Protection {
+            before: self.protected.orbits().to_vec(),
+            after: to,
+        });
         let (protected, side) = (Some(set), Side::Stay);
         Ok(Adoption { transaction, state: None, protected, head: self.head, tree, preview: None, side })
     }
@@ -5683,7 +5704,7 @@ impl<S: Store> CommandLayer<S> {
     /// it, as H-08 gives the row no `confirm` gate), and the transaction stores the confirmation. A reopen replays a
     /// stored change without checking it: a journal from before the reading stores none.
     fn plan_policy(&self, meta: Meta, policy: ProtectionMode) -> Adoption {
-        let (stands, history) = self.stands(&meta, TransactionKind::Policy);
+        let history = self.says(&meta);
         let order = self.order + 1;
         let digest = self.state_digest().to_owned();
         let mut revision = self.revision.clone();
@@ -5718,7 +5739,7 @@ impl<S: Store> CommandLayer<S> {
             budget: None,
             history,
         };
-        let tree = Self::push(stands, || match self.unseen {
+        let tree = Self::push(transaction.stands_in(&self.table), || match self.unseen {
             true => Change::Unseen,
             false => Change::Policy { before: self.policy, after: policy },
         });
@@ -5748,7 +5769,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// A workspace row's job completion: one durable action that advances the workspace revision, writes the job's
     /// records and keeps the state, the preview slot and the jobs (KN5.23). A row whose undo class is `workspace`, a
-    /// language-defined row or a stored one ([`Self::stands`]), makes an undoable action, which `desk.undo` and
+    /// language-defined row or a stored one ([`Self::says`]), makes an undoable action, which `desk.undo` and
     /// `desk.redo` invert and repeat as a workspace inverse ([`Change::Records`]), when it writes a record: one that
     /// writes none changes nothing an undo could restore, so it takes no undo entry. No undo reaches the completion of
     /// a stored row whose undo class is `none` (draft).
@@ -5760,11 +5781,7 @@ impl<S: Store> CommandLayer<S> {
         budget: Option<Budget>,
     ) -> Adoption {
         let (result, records) = writes.into_parts();
-        let (stands, history) = match records.is_empty() {
-            true => (None, None),
-            false => self.stands(&meta, TransactionKind::Workspace),
-        };
-        let stands = stands.filter(|_| !by_hand(&records));
+        let history = self.says(&meta).filter(|_| !records.is_empty());
         let order = self.order + 1;
         let digest = self.state_digest().to_owned();
         let mut revision = self.revision.clone();
@@ -5798,7 +5815,7 @@ impl<S: Store> CommandLayer<S> {
             budget,
             history,
         };
-        let tree = Self::push(stands, || {
+        let tree = Self::push(transaction.stands_in(&self.table), || {
             let value = |name: &str| self.records.get(name).and_then(|record| record.value.clone());
             let before = |write: &RecordWrite| RecordWrite { name: write.name.clone(), value: value(&write.name) };
             let (before, after) = (transaction.records.iter().map(before).collect(), transaction.records.clone());
@@ -5807,30 +5824,22 @@ impl<S: Store> CommandLayer<S> {
         Adoption { transaction, state: None, protected: None, head: self.head, tree, preview: None, side: Side::Stay }
     }
 
-    /// Where an action of `kind` that moves no piece stands, `None` for no history, and what its transaction says of it.
+    /// What the transaction of an action that moves no piece says of where it stands ([`Transaction::stands_in`]).
     ///
-    /// A stored one stands where it says, and one that says nothing where the build that wrote it put it
-    /// ([`class_before`]): no table of a later build changes where an older action stands. A new one stands in the desk's
-    /// history when its row's undo class is `workspace`, which is also that of every language-defined workspace row
-    /// ([`Table::register_overlay`]; LG3.5, LB7.2, LP2's reading 18), and in none when it is `none`. It says so, unless it
-    /// stands where the older builds put it: a change of the settings in the layout history (ADR-D01.14), what a commit
-    /// row writes besides in the move history, and a completion that no build has undone in none.
-    fn stands(&self, meta: &Meta, kind: TransactionKind) -> (Option<History>, Option<Stands>) {
-        let row = self.table.row(&meta.row);
-        let said = meta.stored.unwrap_or_else(|| match row {
+    /// A stored one says what it said. A new one stands in the desk's history when its row's undo class is `workspace`,
+    /// which is also that of every language-defined workspace row ([`Table::register_overlay`]; LG3.5, LB7.2, LP2's
+    /// reading 18), and in none when it is `none`. It says so, unless it stands where the older builds put it: a change of
+    /// the settings in the layout history (ADR-D01.14), what a commit row writes besides in the move history, and a
+    /// completion that no build has undone in none.
+    fn says(&self, meta: &Meta) -> Option<Stands> {
+        meta.stored.unwrap_or_else(|| match self.table.row(&meta.row) {
             Some(row) if row.kind != Kind::Workspace => None,
             Some(row) if row.undo == UndoClass::Layout => None,
             Some(row) if row.undo == UndoClass::None => {
                 (class_before(&row.id) != Some(UndoClass::None)).then_some(Stands::Nowhere)
             }
             _ => Some(Stands::Desk),
-        });
-        let history = match said {
-            Some(Stands::Desk) => Some(History::Desk),
-            Some(Stands::Nowhere) => None,
-            None => stood_in(kind, &meta.row, &self.table),
-        };
-        (history, said)
+        })
     }
 
     /// A new step of `history` that moves no piece, or an action that stands in none.
@@ -6027,7 +6036,7 @@ impl<S: Store> CommandLayer<S> {
     /// A record write: the record's version and the workspace revision advance, and the state, the head, the preview
     /// slot and the jobs stay (KN5.18). It is undoable as a workspace inverse.
     fn plan_record(&self, meta: Meta, name: String, value: RecordValue) -> Adoption {
-        let (stands, history) = self.stands(&meta, TransactionKind::Record);
+        let history = self.says(&meta);
         let order = self.order + 1;
         let digest = self.state_digest().to_owned();
         let mut revision = self.revision.clone();
@@ -6063,7 +6072,12 @@ impl<S: Store> CommandLayer<S> {
             history,
         };
         let origins = self.origins_around(&transaction);
-        let tree = Self::push(stands, || Change::Record { name, before, after: Some(value), origins });
+        let tree = Self::push(transaction.stands_in(&self.table), || Change::Record {
+            name,
+            before,
+            after: Some(value),
+            origins,
+        });
         Adoption { transaction, state: None, protected: None, head: self.head, tree, preview: None, side: Side::Stay }
     }
 

@@ -65,8 +65,8 @@ use c600_command::layer::macro_notes::NOTE_PREFIX;
 use c600_command::layer::marks::{MARK_PREFIX, SAVE_ROW as MARK_ROW};
 use c600_command::layer::solve_record::{SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 use c600_command::{
-    code as layer_code, Error, History, Note, Origin, RecordWrite, StepHistory, Table, Transaction, TransactionKind,
-    DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
+    class_before, code as layer_code, Error, History, Note, Origin, RecordWrite, StepHistory, Table, Transaction,
+    TransactionKind, UndoClass, DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -952,12 +952,32 @@ fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// model and a session with Jumble on are refused.
 ///
 /// Of the desk's history a log holds the results and not the steps (ADR-D01.80): what stands at the end of all that its
-/// steps, undos and redos wrote, in the same forms, as the last nodes of the moves ([`Desk`]).
+/// steps, undos and redos wrote, in the same forms, as the last nodes of the moves ([`Desk`]). An arrangement of the
+/// window that no undo reaches is none of the solve's, and the log leaves it out ([`of_the_window`]).
 ///
 /// The solver's own words stay at home ([`WORDS`]): the log has none of them, and its `workspace` says how many texts it
 /// left out, `{"left_out": n}`, or stays null.
 pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<Log, Error> {
     noted_log(kernel, table, history, &BTreeMap::new())
+}
+
+/// `value` as the log's `c600-json-1` holds it (FP.5, FP.6). A record of the session may have a number that is no integer, as
+/// the share of a pane in a layout or the size of a theme's text: the log has it as the display value `{"f64": …}`, bit for
+/// bit. An integer beyond 53 bits is `{"int": …}`.
+fn in_log(value: Value) -> Value {
+    let exact = |digits: String| json::object([("int", Value::String(digits))]);
+    match value {
+        Value::Int(n) if n.unsigned_abs() > (1 << 53) - 1 => exact(n.to_string()),
+        Value::Number(lexeme) => match lexeme.parse::<f64>().ok().filter(|number| number.is_finite()) {
+            _ if lexeme.bytes().all(|b| b.is_ascii_digit() || b == b'-') => exact(lexeme),
+            // Either zero is the positive one.
+            Some(number) => json::object([("f64", Value::String(format!("{:016x}", (number + 0.0).to_bits())))]),
+            None => Value::String(lexeme),
+        },
+        Value::Array(items) => Value::Array(items.into_iter().map(in_log).collect()),
+        Value::Object(fields) => Value::Object(fields.into_iter().map(|(name, value)| (name, in_log(value))).collect()),
+        other => other,
+    }
 }
 
 /// The records of the solver's own words: on a solve, on a step of it and on a macro, and the name of a marked place.
@@ -979,6 +999,17 @@ fn texts(history: &History) -> usize {
 
 fn words(write: &RecordWrite) -> bool {
     WORDS.iter().any(|words| write.name.starts_with(words))
+}
+
+/// Whether an action kept nothing but the window's arrangement, or completed a row of the window and kept nothing. Where no
+/// undo of the session reaches it, it belongs to the room and not to the solve, and a log leaves it out.
+fn of_the_window(t: &Transaction, table: &Table) -> bool {
+    let layout = |row: &str| table.row(row).map(|row| row.undo) == Some(UndoClass::Layout);
+    t.kind == TransactionKind::Workspace
+        && match t.records.is_empty() {
+            true => class_before(&t.row) == Some(UndoClass::Layout) || layout(&t.row),
+            false => t.records.iter().all(|write| write.name.starts_with(OVERLAY_PREFIX)),
+        }
 }
 
 /// [`session_log`] with the notes that stand beside the journal, by the order of their actions.
@@ -1003,13 +1034,8 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
     let mut desk = Desk::default();
     for t in &history.transactions {
-        // A change of the arrangement is a step of the log's layout history, also where no undo of the session reaches it.
-        let arranges = t.kind == TransactionKind::Workspace
-            && match t.stands_in(table) {
-                Some(history) => history == StepHistory::Layout,
-                None => t.history.is_some() && t.records.iter().all(|w| w.name.starts_with(OVERLAY_PREFIX)),
-            };
-        if !arranges && desk.took(t) {
+        let stands = t.stands_in(table);
+        if (stands.is_none() && of_the_window(t, table)) || desk.took(t) {
             continue;
         }
         let workspace = |what: &str, value: Value| (what.to_owned(), value);
@@ -1042,7 +1068,7 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
                 c.cursor(&mut log, t.target, undo)?;
                 continue;
             }
-            TransactionKind::Workspace if arranges => {
+            TransactionKind::Workspace if stands == Some(StepHistory::Layout) => {
                 let records = Value::Array(t.records.iter().filter(goes).map(|r| r.to_json()).collect());
                 c.layout(&mut log, t.order, &t.row, json::object([("records", records)]));
                 continue;
@@ -1081,12 +1107,12 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         };
         let state = c.state(&genesis.digest);
         let (what, value) = step;
-        let node = WorkspaceStep { parent: c.head.clone(), what, value };
+        let node = WorkspaceStep { parent: c.head.clone(), what, value: in_log(value) };
         c.node(&mut log, t.order, MoveAction::Workspace(node), state);
     }
     let state = c.state(&genesis.digest);
     for (what, value) in desk.results(goes) {
-        let node = WorkspaceStep { parent: c.head.clone(), what: what.to_owned(), value };
+        let node = WorkspaceStep { parent: c.head.clone(), what: what.to_owned(), value: in_log(value) };
         c.node(&mut log, 0, MoveAction::Workspace(node), state.clone());
     }
     log.saved = Saved { moves: c.head.clone(), layout: c.layout_head.clone(), state };
@@ -1208,7 +1234,7 @@ impl Conversion {
             parent: self.layout_head.clone(),
             what: row.to_owned(),
             origin: HAND_ORIGIN.to_owned(),
-            value,
+            value: in_log(value),
         };
         self.layout_parents.insert(id.clone(), self.layout_head.clone());
         self.layouts.insert(order, id.clone());

@@ -53,10 +53,15 @@ public static class ConsoleRecord
     // What acts on a preview has none by then, a hidden path cannot be asked for again, and a row that this window does not answer would only
     // say so.
     private static TypedCall? Again(TypedCall call) => Presses.OfPreview(call.Command) || ResearchDesk.IsPathRow(call.Command)
-        || call.Command != FullTurn.Row && Instead.Rows.Contains(call.Command) ? null : call;
+        || call.Command != FullTurn.Row && Instead.Rows.Contains(call.Command) || Lacks(call) ? null : call;
 
-    // A turn in the words of the window; any other argument as the row's label shows it.
-    private static string Given(string row, string argument) => row is JumbleTurnRow.Row or FullTurn.Row or "jumble.word.commit"
+    // A row that asks which layout or look it sets says nothing without it, as after a drag; and a layout's preview is gone once it is applied.
+    private static bool Lacks(TypedCall call) => call.Argument == null
+        ? call.Command is LayoutPreviews.ApplyRow or "workspace.set" or "theme.select" or "density.preset.set"
+        : call.Command == LayoutPreviews.ApplyRow && call.Argument.StartsWith(LayoutPreviews.Argument, StringComparison.Ordinal);
+
+    // A turn in the words of the window; any other argument as the row's label shows it. The number of a preview is the window's own.
+    private static string Given(string row, string argument) => Presses.OfPreview(row) && row != WordCommit.Row ? "" : row is JumbleTurnRow.Row or FullTurn.Row or "jumble.word.commit"
         ? Letters.Replace(argument, turn => JumbleTurnRow.Parse(turn.Value, null) is { Why: null } read ? PinnedMenu.Turn(read.Cap, read.Item) : turn.Value) : CallLine.Words(row, argument);
 
     // The label that a notice begins with, and what follows it: "its name: why", "key · its name · why", or a call and what came of it.

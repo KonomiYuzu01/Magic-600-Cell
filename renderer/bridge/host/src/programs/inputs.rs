@@ -456,9 +456,24 @@ pub(crate) fn hold(turns: &mut Turns, row: &str, values: &[Option<i64>], run: bo
     for &at in &other {
         (hold.values[at], hold.set[at]) = (values[at], values[at].is_some());
     }
-    // What was set needs no click any more, and the newest wish of the solver takes the place of what waited.
-    let waits = |asking: &Asking| asking.next().is_some() && (run || !other.is_empty() && asking.row == row);
-    let over = programs.inputs.asking.take_if(|asking| waits(asking)).is_some();
+    // The newest wish of the solver takes the place of what waited: a run with all its inputs, or the value that the wait is for,
+    // which needs no click any more. Any other value goes to the script that waits, and the click still comes to it.
+    let runs = run && values.iter().all(Option::is_some);
+    let over = |asking: &mut Asking| {
+        asking.next().is_some() && (runs || asking.row == row && asking.at().is_some_and(|at| other.contains(&at)))
+    };
+    let over = programs.inputs.asking.take_if(over).is_some();
+    if let Some(asking) = programs.inputs.asking.as_mut().filter(|asking| asking.row == row && asking.by == By::Run) {
+        if asking.next().is_some() {
+            let asked = asking.at();
+            for &at in &other {
+                asking.values[at] = values[at];
+            }
+            if asking.at() != asked {
+                asking.number = number();
+            }
+        }
+    }
     if over || !other.is_empty() {
         programs.views.changed();
     }
