@@ -27,7 +27,7 @@ internal static partial class Program
         }
         string solve = WindowShell("ShellAdapters.Lifecycle");
         K2P4InOrder(solve, "new solve answers scroll away", "button.FocusMode = FocusModeEnum.All", "column.AddChild(lines);",
-            "Sheet(column, row)", "first.GrabFocus();");
+            "Sheet(column, row)", "(begins ?? first).GrabFocus();");
         string overlay = WindowUi("CommandPalette");
         foreach (string part in new[] { "FollowFocus = true", "scroll.AddChild(body)", "stack.AddChild(answers)", "FrameFit.Sheet(", "MinimumSizeChanged +=", "Resized +=" })
             Check(overlay.Contains(part), "missing sheet rule " + part);

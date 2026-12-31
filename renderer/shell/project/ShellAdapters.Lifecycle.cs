@@ -725,7 +725,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
 }
 
 /// <summary>A question of <see cref="SessionLifecycle"/>: a sheet inside the window in the form of the consent sheet, its title,
-/// its lines and one button for each answer, the first of which takes the keyboard. Leaving the sheet (Escape, or a click beside it)
+/// its lines and one button for each answer, the first of which takes the keyboard (<see cref="SolveQuestion.Begins"/>: the one that stays, where a yes loses something). Leaving the sheet (Escape, or a click beside it)
 /// gives the last answer. The question of a new solve shows its two bodies too (<see cref="PuzzleBodyView"/>), and how the solve
 /// starts (<see cref="SolveStartView"/>).</summary>
 internal sealed partial class SolveQuestionSheet : ChromeOverlay

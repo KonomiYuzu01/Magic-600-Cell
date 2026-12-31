@@ -1056,11 +1056,11 @@ internal static partial class Program
     // out of the window asks first; only the solver's answer drops a text, or the flag of a test that ends its own run.
     private static void K2P2AnExitWithUnsavedTextKeepsTheWindow()
     {
-        // What was typed last is handed over first. That it could not be stops the exit: it is among what would be lost, by its name, and
-        // the session's own texts are kept all the same.
+        // What was typed last is handed over first. That it could not be stops the exit: it is among what would be lost, by its name. The
+        // yes to that keeps the session's own texts.
         var window = new K2P2Window(); K2P3Host docs = window.Docs; docs.Opened("a.6cs", "old a"); string id = window.Text("let a = 1;"); docs.Show("solves/a.6cs"); var box = new K2P3Box(docs); docs.NoEdit = "the text is too long"; box.Type("typed last", false);
-        string asks = docs.Leaves(); Equal(asks, "a.6cs: the text that the session did not take [copy]", "an exit with an unsaved text goes on"); Equal((docs.Leaves(), box.Text), (asks, "typed last"), "a question that was left gives the text up"); Sequence(docs.Logged, new[] { "let a = 1;" });
-        Equal(docs.Decides(), ""); docs.NoEdit = null; docs.Services.Take(); Equal(docs.Leaves(), "");
+        string asks = docs.Leaves(); Equal(asks, "a.6cs: the text that the session did not take [copy]", "an exit with an unsaved text goes on"); Equal((docs.Leaves(), box.Text), (asks, "typed last"), "a question that was left gives the text up"); Equal((docs.Logged.Length, docs.Rows("app.exit")), (0, 0), "the exit goes out before the answer");
+        Equal(docs.Decides(), ""); Sequence(docs.Logged, new[] { "let a = 1;" }); docs.NoEdit = null; docs.Services.Take(); Equal(docs.Leaves(), "");
         // A switch waits while the session does not have what was typed last. Then it is asked about the unsaved ones, and the host's
         // document goes only at the solver's yes.
         docs.NoEdit = "the text is too long"; box.Type("typed again", false); Equal(window.Asks(SessionLifecycle.Resume, @"C:\solves\two"), new SolveCall(SolveEnd.Refused, docs.Services.Field.Held())); Equal((window.Host.Rows.Count, box.Text), (0, "typed again")); docs.NoEdit = null; docs.Services.Take();
@@ -1084,7 +1084,7 @@ internal static partial class Program
         Check(Regex.IsMatch(failed, @"OpenChrome\(\);\s*NoteSolve\(\);[^\n]*(\s*//[^\n]*)*\s*if \(PracticeWindow\.MustOpen && !ShellAdapters\.Lifecycle\.Open\.IsOpen\) GetTree\(\)\.Quit\(SessionLifecycle\.UnopenedExit\);"), "a copy that was refused stays, and closes as one that was used");
         // Before the frame stands there is nothing that a question could be about, and no sheet.
         string leaves = Body(Repo(K2P2Source + "ShellAdapters.Services.cs"), "public bool Leaves(Action again)");
-        Check(Regex.IsMatch(leaves, @"\A\s*\{\s*if \(_services is not \{ \} services \|\| _seat is not \{ \} seat\)\s*\{\s*return true;\s*\}") && Regex.Matches(leaves, "return true;").Count == 2 && Regex.IsMatch(leaves, @"_decided = parting;\s*again\(\);\s*\}\)\);\s*return false;\s*\z"), "a window that asks goes on all the same");
+        Check(Regex.IsMatch(leaves, @"\A\s*\{\s*if \(_services is not \{ \} services \|\| _seat is not \{ \} seat\)\s*\{\s*return true;\s*\}") && Regex.Matches(leaves, "return true;").Count == 2 && Regex.IsMatch(leaves, @"_decided = parting;\s*again\(\);\s*\}\), ShellAdapters\.Lifecycle\.Stays\);\s*return false;\s*\z"), "a window that asks goes on all the same");
     }
 
     // The host refused to close the session, whichever it is: the window comes back with the reason and the session.
