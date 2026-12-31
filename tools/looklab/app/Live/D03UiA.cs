@@ -34,6 +34,7 @@ internal static class D03UiA
         HeldAndUnboundKeysDoNothingMore(frame, fault);
         AHeldOrbitKeyLeavesATextFieldItsDigits(frame, fault);
         TheTypedRoleStaysInThePalette(frame, fault);
+        K2FinderUiChecks(host, frame, fault);
         ARefusedCallLeavesNoEcho(frame, fault);
         AQueuedRunRefusedAtItsTurnLeavesNoEcho(frame, fault);
     }
@@ -223,13 +224,12 @@ internal static class D03UiA
         Require(solve.Demo.State.Orbit == home, fault, "digits after the focus came back switched the orbit");
     }
 
-    // R5: Enter on a role typed in the palette keeps it and asks for the position; the position then goes with it. The
-    // hint spells the call as the console echoes it.
+    // R5 + Q3.3: Enter on a role typed in the palette opens the in-place form with that role kept, keeps the query on Esc,
+    // shows a refusal below the position field when left empty, and runs buffer.assign once the position is given.
     private static void TheTypedRoleStaysInThePalette(ChromeFrame frame, string fault)
     {
         LabKit kit = LabFrame.KitOf(frame); SolvingState state = LabFrame.SolveOf(frame).Demo.State;
         CommandPalette palette = frame.Overlays.GetChildren().OfType<CommandPalette>().Single(); int? a = state.BufferA, b = state.BufferB;
-        const string entry = "> buffer.assign B ";
         // The pinned steps of the buffers do not come before the row that the typed words name.
         PaletteRow[] steps = palette.Model.All("").Where(r => r.Command == "buffer.assign" && r.Argument is "A:next" or "B:next").ToArray();
         try
@@ -238,13 +238,16 @@ internal static class D03UiA
             foreach (string typed in new[] { "> buffer.assign B", "assign buffer B", "buffer.assign B", "buffer b" })
             {
                 palette.Open(); palette.Type(typed);
-                Require(!palette.Accept() && palette.IsOpen && palette.Query.Text == entry && palette.Query.CaretColumn == entry.Length && (state.BufferA, state.BufferB) == (a, b), fault,
-                    $"Enter on \"{typed}\" left \"{palette.Query.Text}\" and Buffer B at {state.BufferB}");
+                Require(!palette.Accept() && palette.IsOpen && palette.ActiveForm is { } form && form.Values[0] == "B" && form.ActiveField == 1 && palette.Query.Text == typed && (state.BufferA, state.BufferB) == (a, b), fault,
+                    $"Enter on \"{typed}\" did not open inline form with role B kept: query=\"{palette.Query.Text}\", form={palette.ActiveForm}");
+                palette.CloseForm();
+                Require(palette.ActiveForm == null && palette.IsOpen && palette.Query.Text == typed, fault, "Esc/CloseForm did not keep the query");
             }
-            Require(palette.Help.Text.StartsWith("Type a position p####, then Enter.", StringComparison.Ordinal), fault, "the palette does not ask for the position: " + palette.Help.Text);
-            Require(!palette.Accept() && palette.Notice.Visible && palette.Notice.Text.EndsWith("it needs a position p####, as in " + CallLine.Echo("buffer.assign", "B:p####"), StringComparison.Ordinal), fault, "the hint: " + palette.Notice.Text);
-            palette.Type(entry + "p0001");
-            Require(palette.Accept() && !palette.IsOpen && state.BufferB == 1 && state.BufferA == a, fault, "the role and the position did not reach the row together");
+            palette.Open(); palette.Type("buffer b");
+            Require(!palette.Accept() && palette.ActiveForm != null, fault, "inline form did not open");
+            Require(!palette.SubmitForm() && palette.ActiveForm != null && palette.ActiveForm.Errors[1] != null, fault, "empty position did not report error under field 1");
+            palette.ActiveForm!.SetValue(1, "p0001");
+            Require(palette.SubmitForm() && !palette.IsOpen && state.BufferB == 1 && state.BufferA == a, fault, "the role and the position did not reach the row together");
         }
         finally
         {
@@ -253,6 +256,205 @@ internal static class D03UiA
             if (b is { } at) kit.Run("buffer.assign", "B:" + OrbitAtlas.Position(at));
             frame.Flush();
         }
+    }
+
+    // Q3.2 + Q3.3 on the real mounted CommandPalette control and CodeEdit: Ctrl+K opens while writing in CodeEdit,
+    // inline form Tab/Enter/Esc and host refusal below the field, prerequisite button "Open History first",
+    // and unified finder kinds prefixed on rows with 4-per-kind cap + "more" expansion.
+    private static void K2FinderUiChecks(Node host, ChromeFrame frame, string fault)
+    {
+        string root = OS.GetCmdlineUserArgs()[0];
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "command-rows-d02.json", "command-rows-draft.json", "command-rows-d03.json" })
+            registry.AddRows(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design", rows)));
+        registry.Relabel(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/command-labels.json")));
+        Keymap keymap = Keymap.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/keymap.json")), registry);
+        HelpCatalog help = HelpCatalog.Load(System.IO.Path.Combine(root, "docs/progress/1.0/glossary/terms.json"),
+            System.IO.Path.Combine(root, "tools/looklab/data/design/help-figures.json"), registry);
+
+        // 1. Ctrl+K opens the palette even while a CodeEdit (script editor) has focus.
+        Keymap? keptKeys = frame.Keys; bool keptText = frame.TextFocusKeepsKeys;
+        var editor = new CodeEdit(); host.AddChild(editor);
+        try
+        {
+            if (frame.OpenOverlay is { } open) open.Close();
+            frame.Keys = keymap; frame.TextFocusKeepsKeys = true;
+            editor.GrabFocus();
+            Require(frame.GetViewport().GuiGetFocusOwner() == editor, fault, "CodeEdit did not take focus");
+            frame.GetViewport().PushInput(new InputEventKey { Keycode = Key.K, PhysicalKeycode = Key.K, CtrlPressed = true, Pressed = true });
+            Require(frame.OpenOverlay is CommandPalette, fault, "Ctrl+K did not open CommandPalette while CodeEdit had focus");
+            frame.OpenOverlay?.Close();
+        }
+        finally
+        {
+            frame.Keys = keptKeys; frame.TextFocusKeepsKeys = keptText;
+            editor.ReleaseFocus(); host.RemoveChild(editor); editor.QueueFree();
+        }
+
+        // 2. Standalone mounted CommandPalette: inline form, host refusal kept under field, prerequisite button, unified finder + "more".
+        bool historyOpen = false;
+        int saidCount = 0; string? lastMsg = null; bool lastWarns = false;
+        var model = new PaletteModel(registry, keymap, (cmd, arg) =>
+            cmd == HistoryViews.CloseRow && !historyOpen ? HistoryViews.NotOpen : null)
+        {
+            Forms = SampleArguments.Form,
+            Finder = (q, wanted) => FinderSources.Search(q, wanted, FivePieces, CapNaming.Cell, new[] { ("cap_scan.6cs", "cap_scan.6cs") }, new[] { "cap_swap" }, help),
+        };
+        var palette = new CommandPalette(model, () => frame.Tokens) { Notices = () => (saidCount, lastMsg, lastWarns) };
+        palette.Run += row =>
+        {
+            if (row.Command == "target.current.set" && row.Argument == "p9999")
+            {
+                saidCount++; lastMsg = "Set Target: position p9999 is outside this orbit"; lastWarns = true;
+            }
+        };
+        palette.Command += (cmd, arg) => { if (cmd == HistoryViews.OpenRow) historyOpen = true; };
+        host.AddChild(palette);
+        try
+        {
+            // Inline form + host refusal keeps typed input under the field + Esc keeps query.
+            palette.Open(); palette.Type("Set Target");
+            Require(!palette.Accept() && palette.ActiveForm != null, fault, "Set Target did not open inline form");
+            var field = palette.FindChild("FormField_0", true, false) as PlainField;
+            Require(field != null, fault, "inline form did not render FormField_0");
+            field!.Text = "p9999"; field.EmitSignal(LineEdit.SignalName.TextChanged, "p9999");
+            Require(!palette.SubmitForm() && palette.IsOpen && palette.ActiveForm != null, fault, "refused run did not reopen inline form");
+            Require(palette.ActiveForm!.Values[0] == "p9999" && palette.ActiveForm.Errors[0]?.Contains("outside this orbit", StringComparison.Ordinal) == true,
+                fault, "refused form lost typed input or error below field");
+            var errLabel = palette.FindChild("FormError_0", true, false) as Label;
+            Require(errLabel != null && errLabel.Visible && errLabel.Text.Contains("outside this orbit", StringComparison.Ordinal), fault, "FormError_0 label not shown");
+            palette.CloseForm();
+            Require(palette.ActiveForm == null && palette.IsOpen && palette.Query.Text == "Set Target", fault, "CloseForm lost query");
+
+            // Prerequisite row shows "Open History first" button and pressing it clears the block.
+            palette.Type("view.close");
+            var preBtn = palette.FindChild("PalettePrerequisite", true, false) as Button;
+            Require(preBtn != null && preBtn.Text == "Open History first" && preBtn.FocusMode == Control.FocusModeEnum.All, fault, "missing Open History first button");
+            preBtn!.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(historyOpen && palette.FindChild("PalettePrerequisite", true, false) == null, fault, "pressing Open History first did not clear prerequisite");
+
+            // Unified finder: kinds prefixed on rows, fixed order, capped at 4 before "more", accepting "more" expands in place.
+            palette.Type("C1");
+            Require(palette.FindChild("RowKind", true, false) is Label { Text.Length: > 0 }, fault, "rows do not begin with kind label");
+            int moreIdx = palette.Rows.ToList().FindIndex(r => r.IsMore && r.Argument == "Piece");
+            Require(moreIdx >= 0, fault, "missing Piece more row");
+            palette.Move(moreIdx - palette.Selected);
+            Require(palette.Accept() && palette.IsOpen && palette.Query.Text == "C1" && palette.Rows.Count(r => r.KindTag == "Piece" && !r.IsMore) == 5,
+                fault, "accepting Piece more row did not expand pieces while keeping query");
+        }
+        finally
+        {
+            palette.Close(); host.RemoveChild(palette); palette.QueueFree();
+        }
+        GD.Print($"LOOKLAB_K2_FINDER_UI_PASS ctrlk=1 form=1 prereq=1 unified=1 presses={K2FinderPresses(host, frame, registry, keymap, fault)}");
+    }
+
+    private static (IReadOnlyList<string> Names, int Total) FivePieces(string text, int most)
+    {
+        string[] all = new[] { "O30.C1.bad", "O30.C1.bac", "O30.C1.ba", "O30.C1.b", "O30.C1.bcd" }
+            .Where(name => text.Length > 0 && (name.StartsWith(text, StringComparison.OrdinalIgnoreCase) || name[4..].StartsWith(text, StringComparison.OrdinalIgnoreCase))).ToArray();
+        return (all.Take(most).ToArray(), all.Length);
+    }
+
+    // The finder's presses as a person makes them: a key goes to the window and a click to the row under it. What is wrong is
+    // collected, so that one run says all of it.
+    private static int K2FinderPresses(Node host, ChromeFrame frame, CommandRegistry registry, Keymap keymap, string fault)
+    {
+        var wrong = new List<string>(); int held = 0;
+        void Hold(bool ok, string what) { held++; if (!ok) wrong.Add(what); }
+        Viewport window = frame.GetViewport(); Control? Focus() => window.GuiGetFocusOwner(); string At() => Focus()?.Name.ToString() ?? "nothing";
+        void Send(Key key, bool pressed, bool echo = false, bool shift = false) => window.PushInput(new InputEventKey { Keycode = key, PhysicalKeycode = key, Pressed = pressed, Echo = echo, ShiftPressed = shift });
+        void Press(Key key, bool shift = false) { Send(key, true, false, shift); Send(key, false, false, shift); }
+        void Keep(Key key) { for (int i = 0; i < 3; i++) Send(key, true, true); }
+
+        int said = 0, looks = 0; string? message = null, refuse = null; bool history = false; var ran = new List<string>(); var asked = new List<FileAsk>();
+        const string target = "target.current.set|", buffers = "buffer.assign|";
+        var model = new PaletteModel(registry, keymap, (command, argument) => command == HistoryViews.CloseRow && !history ? HistoryViews.NotOpen
+            : command == SampleArguments.CapRow && argument == null ? "it needs a cap" : command.StartsWith("file.", StringComparison.Ordinal) && argument == null ? "it needs a file" : null)
+        { Forms = SampleArguments.Form, Finder = (q, wanted) => FinderSources.Search(q, wanted, FivePieces) };
+        var palette = new CommandPalette(model, () => frame.Tokens) { Notices = () => (said, message, true), ResolveFile = (typed, _) => (typed, null) };
+        palette.Opening += () => looks++;
+        palette.Run += row => { ran.Add(row.Id); if (row.Command == HistoryViews.OpenRow) history = true; if (refuse != null) { said++; message = model.Label(row.Command) + ": " + refuse; } };
+        host.AddChild(palette);
+        T? Part<T>(string name) where T : Control => palette.FindChild(name, true, false) as T;
+        PanelContainer? Built(string id) => Part<VBoxContainer>("PaletteRows")!.GetChildren().OfType<PanelContainer>().FirstOrDefault(row => row.HasMeta("row") && (string)row.GetMeta("row") == id);
+        bool Click(string id, MouseButton button = MouseButton.Left) { if (Built(id) is not { } row) return false; row.EmitSignal(Control.SignalName.GuiInput, new InputEventMouseButton { ButtonIndex = button, Pressed = true }); return true; }
+        // The row that the form stands under.
+        string Under() { string at = "no row"; foreach (Node node in Part<VBoxContainer>("PaletteRows")!.GetChildren()) { if (node.Name == "PaletteForm") return at; if (node.HasMeta("row")) at = (string)node.GetMeta("row"); } return "no form"; }
+        string Highlighted() => palette.Rows[palette.Selected].Id;
+        void Write(int field, string text) { var line = Part<LineEdit>("FormField_" + field)!; line.Text = text; line.EmitSignal(LineEdit.SignalName.TextChanged, text); }
+        void Go(string id) => palette.Move(palette.Rows.ToList().FindIndex(row => row.Id == id) - palette.Selected);
+        void Fresh(string query) { if (palette.IsOpen) palette.Close(); refuse = null; ran.Clear(); palette.Open(); palette.Type(query); }
+        // The form of a row, which stands fourth of the found commands, with the row that lists more after it.
+        void Form(string query, string id, string[]? before = null) { Fresh(query); if (before != null) { foreach (string one in before.Reverse().Prepend(id)) model.Used(model.All("").First(row => row.Id == one)); palette.Type(query); } Go(id); palette.Accept(); }
+        string[] others = model.All("set").Where(row => row.Id != target && row.Unavailable == null && !model.OpensForm(row)).Take(3).Select(row => row.Id).ToArray();
+        try
+        {
+            // 1. A click on another row is for that row.
+            Form("set", target, others); Hold(others.Length == 3 && palette.ActiveForm != null && Highlighted() == target && palette.Selected == 3 && Under() == target, $"the form of the fourth row: {Under()}, {palette.Selected}");
+            Write(0, "p0001"); Hold(Click(target) && ran.Count == 0 && palette.ActiveForm?.Values[0] == "p0001", "a click on the form's own row does something");
+            Hold(Click(others[2]) && ran.SequenceEqual(new[] { others[2] }), "a click on another row ran " + string.Join(", ", ran));
+            Form("set", target, others); Write(0, "p0001"); string more = PaletteModel.MoreCommand + "|Command";
+            Hold(Click(more) && ran.Count == 0 && palette.IsOpen && palette.ActiveForm == null && palette.Rows.Count(row => row.KindTag == "Command") > PaletteModel.KindLimit + 1, "a click on the row that lists more ran " + string.Join(", ", ran));
+            Fresh("set"); Click(palette.Rows[0].Id, MouseButton.WheelDown); Hold(ran.Count == 0 && palette.IsOpen, "the wheel over a row runs it");
+
+            // 2. After a refusal the form stands under its own row, and so does the highlight without a form. The run of "next", a row
+            // of its own, puts that one first, and the form's row is no more among those that the list shows.
+            Form("target", target, model.All("target").Where(row => row.Id is not (target or "target.current.set|next") && !model.OpensForm(row)).Take(3).Select(row => row.Id).ToArray()); Write(0, "next"); refuse = "no such position"; palette.SubmitForm(); Hold(ran.SequenceEqual(new[] { "target.current.set|next" }) && palette.Rows.Any(row => row.Id == ran[0]), "the run ranked nothing anew");
+            Hold(palette.IsOpen && Under() == target && Highlighted() == target && palette.ActiveForm?.Values[0] == "next" && palette.ActiveForm.Errors[0] == refuse && palette.Query.Text == "target", $"after the refusal the form stands under {Under()}, and {Highlighted()} is highlighted");
+            Form("set", target, others); palette.CloseForm(); Go(others[2]); refuse = "not now"; palette.Accept(); Hold(palette.IsOpen && Highlighted() == others[2] && palette.Notice.Visible, "a refused row is not the one highlighted: " + Highlighted());
+
+            // 6. A held Enter opens the form and no more, and a refusal is not sent again.
+            Fresh("Set Target"); Send(Key.Enter, true); Keep(Key.Enter); Send(Key.Enter, false); Hold(palette.ActiveForm != null && palette.ActiveForm.Errors[0] == null && ran.Count == 0, "a held Enter sends the form that it opened");
+            Write(0, "p0001"); refuse = "no such position"; Send(Key.Enter, true); Keep(Key.Enter); Send(Key.Enter, false); Hold(ran.Count == 1 && palette.ActiveForm?.Errors[0] == refuse, $"a held Enter ran {ran.Count} times");
+
+            // 5. Tab goes through every control in its order and back to the query, and the other way.
+            Form("Assign Buffer A or B", buffers); string[] order = { "FormChoice_0_A", "FormChoice_0_B", "FormField_1", "PaletteFormRun", "PaletteFormCancel", "PaletteQuery" };
+            var way = new List<string> { At() }; for (int i = 1; i < order.Length; i++) { Press(Key.Tab); way.Add(At()); } Hold(way.SequenceEqual(order), "Tab goes " + string.Join(", ", way));
+            way.Clear(); for (int i = 1; i < order.Length; i++) { Press(Key.Tab, true); way.Add(At()); } Hold(way.SequenceEqual(order.Reverse().Skip(1)), "Shift+Tab goes " + string.Join(", ", way));
+            // Enter on a choice chooses it, and the field of the control that has the keys is the active one.
+            Part<Button>("FormChoice_0_B")?.GrabFocus(); Press(Key.Enter); Hold(palette.ActiveForm is { ActiveField: 0 } chosen && chosen.Values[0] == "B" && chosen.Errors[1] == null && At() == "FormChoice_0_B" && Part<Button>("FormChoice_0_B")!.ButtonPressed && !Part<Button>("FormChoice_0_A")!.ButtonPressed, $"Enter on B chose \"{palette.ActiveForm?.Values[0]}\" and left the keys at {At()}");
+            Part<LineEdit>("FormField_1")?.GrabFocus(); Hold(palette.ActiveForm?.ActiveField == 1, "the active field does not follow the keys");
+            Part<Button>("PaletteFormRun")?.GrabFocus(); Press(Key.Enter); Hold(palette.ActiveForm?.Errors[1] != null && At() == "FormField_1", "Enter on Run does not try the form: " + At());
+            Part<Button>("PaletteFormCancel")?.GrabFocus(); Press(Key.Enter); Hold(palette.ActiveForm == null && palette.IsOpen && ran.Count == 0, "Enter on Cancel does not close the form alone");
+            // Escape on every control leaves the form alone, and what was typed comes back with it.
+            foreach (string name in order.Take(5))
+            {
+                Form("Assign Buffer A or B", buffers); Write(1, "p0007"); Part<Control>(name)?.GrabFocus(); Press(Key.Escape);
+                Hold(palette.IsOpen && palette.ActiveForm == null && palette.Query.Text == "Assign Buffer A or B" && At() == "PaletteQuery", "Escape on " + name); palette.Accept(); Hold(palette.ActiveForm?.Values[1] == "p0007", "Escape lost what was typed: " + name);
+            }
+            // A completion is reached and chosen by the keys.
+            Form(SampleArguments.CapRow, SampleArguments.CapRow + "|"); Write(0, "C1"); Part<LineEdit>("FormField_0")?.GrabFocus(); Press(Key.Tab); Press(Key.Tab); Press(Key.Enter); Hold(palette.ActiveForm?.Values[0] == "C10" && At() == "FormField_0" && ran.Count == 0, $"the second completion gave \"{palette.ActiveForm?.Values[0]}\" and left the keys at {At()}");
+            // 7. Browse asks for a file that is there, or for one to write.
+            palette.Files = new FileChoice((question, _, answer) => { asked.Add(question.Ask); answer(new[] { "C:/x.one" }, 0); return null; });
+            foreach (var (row, field) in new[] { ("file.document.open", 0), ("file.session.backup", 0), ("file.document.save_as", 1) }) { Form(row, row + "|"); Part<Button>("FormBrowse_" + field)?.GrabFocus(); Press(Key.Enter); Hold(palette.ActiveForm?.Values[field] == "C:/x.one", "Browse gave no path: " + row); }
+            Hold(asked.SequenceEqual(new[] { FileAsk.Open, FileAsk.Save, FileAsk.Save }), "Browse asks to " + string.Join(", ", asked));
+
+            // (a), (b): another Ctrl+K, a look at another row and more letters lose nothing.
+            Form("Set Target", target); Write(0, "p0001"); palette.Query.GrabFocus(); palette.Open(true); Hold(palette.ActiveForm?.Values[0] == "p0001" && palette.Query.Text == "Set Target" && At() == "FormField_0", "a second Ctrl+K takes the form away");
+            Form("set", target, others); Write(0, "p0001"); palette.Move(-1); Hold(palette.ActiveForm == null, "the form stays under another row"); palette.Move(1); palette.Accept(); Hold(palette.ActiveForm?.Values[0] == "p0001", "a look at another row loses what was typed");
+            palette.Query.Text = "Set Targe"; palette.Query.EmitSignal(LineEdit.SignalName.TextChanged, "Set Targe"); palette.Type("Set Target"); palette.Accept(); Hold(palette.ActiveForm?.Values[0] == "p0001", "a letter in the query loses what was typed");
+
+            // (d) The row that lists more has no menu, and a found piece no pin.
+            Fresh("C1"); Go(PaletteModel.MoreCommand + "|Piece"); Click(PaletteModel.MoreCommand + "|Piece", MouseButton.Right); Hold(palette.MenuRow < 0 && Part<Control>("PaletteRowMenu") == null && palette.Notice.Visible, "the row that lists more has a menu");
+            string piece = Found.Row + "|O30.C1.b"; palette.Bind += _ => { }; Fresh("C1"); Go(piece); Click(piece, MouseButton.Right); Hold(palette.MenuRow >= 0 && Part<Button>("RowPin") == null && Part<Button>("RowBind") != null, "a found piece has a pin"); palette.MenuPin(); Hold(!model.Pins.Contains(piece), "a found piece was pinned");
+
+            // (h) What stands after a "... first" is what the next press is for.
+            Fresh("view.close"); int before = looks; Part<Button>("PalettePrerequisite")?.GrabFocus(); Press(Key.Enter); Hold(history && palette.IsOpen && looks == before + 1 && Highlighted().StartsWith("view.close|", StringComparison.Ordinal), "the palette does not look again after the row that was to come first");
+        }
+        finally { palette.Close(); host.RemoveChild(palette); palette.QueueFree(); }
+
+        // 8. The find field: Tab goes past it, and a click or Enter opens the finder.
+        var strip = new HBoxContainer(); var find = new PlainField { Text = "C1" }; var next = new Button { Name = "AfterFind" }; strip.AddChild(find); strip.AddChild(next); host.AddChild(strip); var opened = new List<(string, bool)>();
+        try
+        {
+            PlainField.Asks(find, (text, byKeyboard) => opened.Add((text, byKeyboard)));
+            find.GrabFocus(); Press(Key.Tab); Hold(opened.Count == 0 && At() == "AfterFind", $"the keys in the find field opened the finder {opened.Count} times and went to {At()}");
+            find.EmitSignal(Control.SignalName.GuiInput, new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true }); find.GrabFocus(); Press(Key.Enter); Hold(opened.SequenceEqual(new[] { ("C1", false), ("C1", true) }), "a click and Enter opened it " + opened.Count + " times");
+        }
+        finally { host.RemoveChild(strip); strip.QueueFree(); }
+        Require(wrong.Count == 0, fault, $"{wrong.Count} of {held} presses of the finder are wrong:\n  " + string.Join("\n  ", wrong));
+        return held;
     }
 
     // A21 (ADR-D01.7; D03-P-13), on the lab's frame, with a label of the frame's that shortens (the lane's window is

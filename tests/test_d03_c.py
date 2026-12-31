@@ -1541,7 +1541,9 @@ class TwoDefaultKeys(unittest.TestCase):
         self.assertEqual([b for b in over if b["key"].split("+")[-1] == "K"], [{"key": "K", "context": "preview", "command": "view.compare.flip"}])
         self.assertEqual([(b["context"], b["command"]) for b in over if b["key"] == "Shift+V"],
                          [("global-view", "view.preset.radial"), ("local-view", "view.preset.radial")])
-        self.assertEqual([b for b in base["bindings"] if b["key"] == "Shift+V" or b["key"].split("+")[-1] == "K"], [])
+        # Q3.2 (owner decision 2026-12-31): Ctrl+K opens the unified finder in global; bare K stays free for preview flip.
+        self.assertEqual([b for b in base["bindings"] if b["key"] == "Shift+V" or b["key"].split("+")[-1] == "K"],
+                         [{"key": "Ctrl+K", "context": "global", "command": "command.find"}])
         seats = [key["key"] for key in base["seats"]["retained"]] + [seat["key"] for seat in base["seats"]["held"]]
         self.assertFalse({"K", "V"} & set(seats))
         for other in sorted((design / "keymaps").glob("*.json")):

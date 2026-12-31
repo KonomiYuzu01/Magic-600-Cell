@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Godot;
 using Magic600.Chrome;
@@ -22,6 +23,7 @@ internal sealed class FindAdapter : IShellAdapter
     private AdapterSeat? _seat;
     private StripMarks? _ring;
     private LineEdit? _field;
+    private HelpCatalog? _help;
     private int _clicks;
     private ulong _adopted;
     // The solver was typing in the editor when they opened the palette for this find.
@@ -66,19 +68,66 @@ internal sealed class FindAdapter : IShellAdapter
 
     private static CommandPalette? Palette(AdapterSeat seat) => seat.Frame.Overlays.GetChildren().OfType<CommandPalette>().FirstOrDefault();
 
-    // The palette asks for the name, and the inspector's strip has the field beside its words.
+    // Q3.2: the one unified finder (commands, pieces, places, caps, scripts, macros, help) wired onto CommandPalette,
+    // and the old Find field opens this one instead of running a second search.
     private void Entries()
     {
         if (_seat is not { } seat) return;
-        if (Palette(seat) is { } palette) palette.Model.Forms = LiveArguments.Form;
+        if (Palette(seat) is { } palette)
+        {
+            palette.Model.Forms = LiveArguments.Form;
+            palette.Model.Finder = (query, wanted) => FinderSources.Search(query, wanted, PlaceNames.Beginning, CapLabel, OpenScripts(), ReadMacros(), HelpOf(seat));
+            palette.Model.Complete = (field, typed) => FinderSources.Names(field, typed, PlaceNames.Beginning);
+            palette.Model.Prerequisite = (row, why) => LivePrerequisite(seat, row, why);
+            // A file is typed by the rule of a typed line, and asked for in the window's one dialog; a unit has its own rule and none.
+            palette.ResolveFile = SessionServices.Typed;
+            palette.Files = FileDialogs.Files;
+            // What the frame says of a run: a refused one leaves the palette open, with the sentence and what was typed.
+            palette.Notices = () => (seat.Frame.Said, seat.Frame.Message, seat.Frame.MessageWarns);
+        }
         if (_field != null || seat.Frame.FindChild("InspectorStrip", true, false) is not InspectorStrip strip) return;
-        var field = _field = new PlainField { Name = "FindField", PlaceholderText = "Find a piece or a place", TooltipText = $"The name of {Found.Form} (Enter)", CustomMinimumSize = new Vector2(220, 0) };
+        var field = _field = new PlainField { Name = "FindField", PlaceholderText = "Find (Ctrl+K)", TooltipText = "Find commands, pieces, caps, scripts, macros and help (Ctrl+K)", CustomMinimumSize = new Vector2(220, 0) };
         PlainField.Search(field);
-        field.TextSubmitted += name => seat.Run(Found.Row, name, UserEvent.Click("find field"));
+        PlainField.Asks(field, (text, byKeyboard) => OpenUnified(seat, text, byKeyboard));
         strip.Model.Changed += () => field.Visible = strip.Model.Piece == null;
         // The strip keeps the field's height without it, so the views below do not move with a selection.
         field.MinimumSizeChanged += () => strip.Tools.CustomMinimumSize = new Vector2(0, field.GetCombinedMinimumSize().Y);
         strip.Tools.AddChild(field);
+    }
+
+    private void OpenUnified(AdapterSeat seat, string text, bool byKeyboard)
+    {
+        if (_field is { } field && GodotObject.IsInstanceValid(field)) { field.Clear(); field.ReleaseFocus(); }
+        if (Palette(seat) is { } palette) palette.OpenWith(text, byKeyboard);
+    }
+
+    private static string CapLabel(int cap) =>
+        D02.ShellJumble.Host?.CapMap.Map.Map is { } map ? CapPrompt.Label(map, cap) : CapNaming.Cell(cap);
+
+    // The open scripts, each with the word that names its tab alone.
+    private static IEnumerable<(string Word, string Name)> OpenScripts()
+    {
+        var open = ShellAdapters.Services.Set.Documents;
+        return open.Where(doc => doc.Kind == DocumentKind.Script)
+            .Select(doc => (open.Count(other => other.Id == doc.Name || string.Equals(other.Name, doc.Name, StringComparison.OrdinalIgnoreCase)) == 1 ? doc.Name : doc.Id, doc.Name));
+    }
+
+    private static IEnumerable<string> ReadMacros() => ShellAdapters.Macros.KnownNames();
+
+    private HelpCatalog? HelpOf(AdapterSeat seat)
+    {
+        if (_help != null) return _help;
+        if (ShellChrome.DesignFolder() is not { } folder) return null;
+        string glossary = System.IO.Path.Combine(folder, "glossary-terms.json"), figures = System.IO.Path.Combine(folder, "help-figures.json");
+        return System.IO.File.Exists(glossary) && System.IO.File.Exists(figures) ? _help = HelpCatalog.Load(glossary, figures, seat.Registry) : null;
+    }
+
+    private static PalettePrerequisite? LivePrerequisite(AdapterSeat seat, PaletteRow row, string? why)
+    {
+        if (string.IsNullOrEmpty(why)) return null;
+        if (why.Contains("history", StringComparison.OrdinalIgnoreCase) && (why.Contains("not open", StringComparison.OrdinalIgnoreCase) || why.Contains("no history", StringComparison.OrdinalIgnoreCase)))
+            return seat.Registry.Commands.ContainsKey(SolveHistory.OpenRow) ? new PalettePrerequisite(why, "Open History first", SolveHistory.OpenRow) : null;
+        return null;
     }
 
     public bool Handles(string command, string? argument) => _seat != null && command is Found.Row or NextRow;
@@ -119,6 +168,7 @@ internal sealed class FindAdapter : IShellAdapter
         _adopted = adopted;
         Clicked();
         if (_field is { } field && GodotObject.IsInstanceValid(field) && field.HasFocus()) _find.Typing(field.Text);
+        if (Palette(seat) is { IsOpen: true } openPalette && openPalette.Query.HasFocus()) _find.Typing(openPalette.Query.Text);
         // A reading would end the keys on their way.
         if (!D02.ShellTurn.Runs && !seat.Waits() && D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count == 0) Try(seat);
         Ring(seat);
