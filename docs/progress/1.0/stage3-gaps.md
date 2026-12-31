@@ -137,8 +137,10 @@ program's window follows it on a real solve.
 
 - Clicks, targets, keys and texts of the window: they wait for the ADR round and the style ([stage3-packages.md](stage3-packages.md), section 2).
 - Journeys with `needs`: they were checked against the briefs in `adr-round/`, not against code. The window packages P1 to P13 have no brief yet.
-- Every journey with `gpu` or `runner`: read against the source, never played. What was tried on the real host on Linux, without a window, were the
-  commands of the headless journeys.
+- No journey was played from start to end. The 46 `headless` ones use 76 commands. 60 of them were tried on the real host on Linux, without a window, one by
+  one or in short chains. The ten research rows and `evidence.word` were only read against the source; `macro.compose`, `macro.variant.create`, `set.save`
+  and `protection.position.protect` are not built yet; `app.exit` stands for the host's clean end, which was tried. The `runner` and `gpu` journeys were only
+  read against the source.
 - J-002 is K2's task M2 and follows its script, which undoes a layout step. Revision 7 takes that history away, so the script needs a new form.
 - Ten open questions of the catalogue stand in journeys in place of an expectation: `undo-of-a-new-session` (J-001), `refusal-code` (J-002, J-031), `no-job`
   (J-023), `mode-already-set` (J-025), `retained-turns-with-jumble-on` (J-031), the three of safe mode (J-057), `preview-at-session-switch` and
