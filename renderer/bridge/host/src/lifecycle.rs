@@ -289,8 +289,11 @@ pub(crate) fn resolved(path: &Path) -> Result<PathBuf, Failure> {
     if !path.is_absolute() {
         return Err(fail("use an absolute session folder"));
     }
-    let folder = path.canonicalize().map_err(fail)?;
-    // Keep ordinary drive paths in the same spelling at the C boundary.
+    ordinary(path.canonicalize().map_err(fail)?)
+}
+
+/// `folder`, which has no links, with an ordinary drive path in the spelling that it has at the C boundary.
+fn ordinary(folder: PathBuf) -> Result<PathBuf, Failure> {
     #[cfg(windows)]
     if let Some(drive) = path_text(&folder)?.strip_prefix(r"\\?\") {
         if Path::new(drive).is_absolute() {

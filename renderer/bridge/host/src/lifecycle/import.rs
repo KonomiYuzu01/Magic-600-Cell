@@ -42,8 +42,8 @@ use c600_session::{fresh, sessions_root, Fresh, JournalStore, NotOpen, NOTES};
 
 use super::openings::{nowhere, Ground};
 use super::{
-    empty_inventory, fail, field, id, invalid, menu, path_text, preferences, prepare, secret, store_error, text,
-    workspace_of, writable_solve, INVENTORY,
+    empty_inventory, fail, field, id, invalid, menu, ordinary, path_text, preferences, prepare, secret, store_error,
+    text, workspace_of, writable_solve, INVENTORY,
 };
 use crate::computing::Worker;
 use crate::evidence::{Fate, Solve, Work};
@@ -953,7 +953,8 @@ impl ShellHost {
         if !place.is_absolute() {
             return Err(fail("use an absolute session folder"));
         }
-        let place = fresh::resolved(place).map_err(fail)?;
+        // In the spelling of the open solve's folder, which it is compared with.
+        let place = ordinary(fresh::resolved(place).map_err(fail)?)?;
         writable_solve(&place)?;
         let open = self.lifecycle.active.as_ref();
         if open.is_some_and(|open| place.starts_with(&open.folder))

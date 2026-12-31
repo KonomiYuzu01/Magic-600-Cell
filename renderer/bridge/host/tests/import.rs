@@ -87,7 +87,8 @@ fn everything(folder: &Path) -> BTreeMap<PathBuf, (EntryMetadata, Option<String>
         if metadata.directory {
             open.extend(fs::read_dir(&at).unwrap().map(|entry| entry.unwrap().path()));
         }
-        let digest = metadata.regular.then(|| sha256_hex(&fs::read(&at).unwrap()));
+        // Windows refuses the bytes of a lock that is held.
+        let digest = metadata.regular.then(|| fs::read(&at).ok()).flatten().map(|bytes| sha256_hex(&bytes));
         all.insert(at, (metadata, digest));
     }
     all
@@ -952,6 +953,33 @@ fn a_look_finds_the_solves_of_a_folder() {
     assert_eq!(at(&desk.state(), "look"), &Value::Null);
     made(&desk.ends(job), &target);
     home.clean();
+}
+
+/// What the new solve does not have, as the document says it: a way back to the solved start of the 0.4 solve.
+#[test]
+fn a_solve_that_begins_scrambled_has_no_way_back_to_solved() {
+    let home = Home::new();
+    let desk = Desk::new();
+    for (name, database, solved) in [("linear", &legacy!("linear")[..], false), ("fresh", &legacy!("fresh")[..], true)]
+    {
+        let (source, target) = (home.legacy(name, database), home.work.join(format!("{name}-new")));
+        made(&desk.ends(desk.starts(&source, &target)), &target);
+        let open = desk.resume(&target);
+        let (row, args) = ("jumble.on", json::object([("revision", at(&open, "revision").clone())]).canonical());
+        let mut job = 0;
+        desk.ok(unsafe { m6h_invoke(desk.0, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+        let answer = desk.answer();
+        assert_eq!(word(&answer, "status/name"), Some(if solved { "committed" } else { "refused" }));
+        if !solved {
+            assert_eq!(word(&answer, "status/error/code"), Some("KN5:input.jumble_on_labels_only"));
+        }
+        let reset = json::object([("session", at(&open, "session").clone()), ("confirm", Value::Bool(true))]);
+        assert_eq!(desk.row("session.reset", reset).is_ok(), solved);
+        if !solved {
+            assert_eq!(at(&desk.status(), "revision/digest"), at(&open, "revision/digest"));
+        }
+        desk.close();
+    }
 }
 
 /// N2: a window that goes away stops its import and waits until nothing is left of it.
