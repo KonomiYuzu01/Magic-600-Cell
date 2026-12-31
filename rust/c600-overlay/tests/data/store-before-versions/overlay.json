@@ -1,0 +1,11 @@
+{
+  "format": "magic600-overlay",
+  "keymap": [],
+  "layouts": [],
+  "previous": "55752d837187cbba4ac54bca7137dccd758c7c99df4bb7ffee329cae6c8ded1d",
+  "theme": {},
+  "tools": [
+    {"digest":"84bf7afe608738d89879bb36a2187df2e00fc3fd23f13b07d5a3ed58d7badac1","module":"words_2","replaces":"words"}
+  ],
+  "version": 1
+}

@@ -377,6 +377,8 @@ struct Installed {
     /// The digest of its text, and how that came.
     text: String,
     came: Came,
+    /// The class of the program: the one of its text, or of a less trusted module that it uses.
+    author: Author,
     closure: String,
     source: String,
     /// The reference of the check that approved it.
@@ -860,6 +862,8 @@ impl Programs {
         let stands = self.bench.stands();
         let script = Script::read(code).map(|script| script.assemble(class, &stands, contract(), checker()));
         let mut script = script.transpose().map_err(|why| (M6H_E_HOST, format!("{}: {}", why.code, why.words)))?;
+        // The text is of `class`, and what runs is as trusted as its least trusted module.
+        let whole = script.as_ref().map_or(class, |script| script.author);
         if let Some(script) = script.as_mut().filter(|_| *session_identity != Identity::full()) {
             let mut m = Manifest::read(&script.package.manifest).map_err(refused)?;
             m.supports = vec![session_identity.clone()];
@@ -930,7 +934,7 @@ impl Programs {
             let (draws, takes) = drawing.get(entry).cloned().unwrap_or_default();
             let function = functions().find(|f| f.name == *entry);
             let params = function.map(|f| f.params.as_slice()).unwrap_or_default();
-            let own = matches!(class, Author::Own | Author::ForkedBuiltIn);
+            let own = matches!(whole, Author::Own | Author::ForkedBuiltIn);
             let wants = if own { inputs::wants(params) } else { Vec::new() };
             let unfilled = inputs::without(params, own).filter(|_| takes.is_none());
             let summary = report.summary(module, entry);
@@ -941,6 +945,7 @@ impl Programs {
                 entry: entry.clone(),
                 text: written.clone(),
                 came: came.clone(),
+                author: whole,
                 closure: closure.clone(),
                 source: written.clone(),
                 reference: reference.clone(),
@@ -1133,7 +1138,7 @@ impl Found {
             ("job", Json::Int(self.job as i64)),
             ("module", text(self.program.module.clone())),
             ("entry", text(self.program.entry.clone())),
-            ("author", text(texts::author(&self.program.came).name())),
+            ("author", text(self.program.author.name())),
             ("profile", text(self.basis.profile.name())),
             ("closure", text(self.program.closure.clone())),
             ("source", text(self.program.source.clone())),

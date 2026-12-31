@@ -45,7 +45,10 @@ pub use entry::{one_each, stored_changes, StoredChange};
 pub use file::{CommitError, Found, Prepared, SetAsideStep, Store, WriteStep, FILE, LOCK, VERSIONS};
 pub use form::{shipped_seat_keys, Binding, Layout, Overlay, Product, Theme, Tool, FORMAT, VERSION};
 pub use lay::{changes, lay, Change, Dropped, Laid, KEPT_ROWS, LAYOUT_ORDER_PLACE};
-pub use own::{replace, take_back, Archive, Copies, Held, KeepStep, Own, Saved, IDENTITY, MODULES};
+pub use own::{
+    replace, take_back, versioned, Archive, Copies, Held, KeepStep, Library, Made, Own, Removed, Saved, Version,
+    IDENTITY, LIBRARY, MODULES, REMOVED,
+};
 pub use plan::{content, plan, step, with_parts, without_effect, Plan, LAYOUT_IN_USE};
 pub use read::{Fault, Reason};
 pub use record::{note_now, Came, Finding, Record, RECORD, RECORD_LOCK};
