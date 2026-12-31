@@ -709,6 +709,7 @@ pub mod shell;
 pub mod store;
 pub mod table;
 pub mod token;
+pub mod tree;
 pub mod twist;
 pub mod values;
 pub mod view;
