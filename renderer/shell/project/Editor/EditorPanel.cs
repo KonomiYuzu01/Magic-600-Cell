@@ -133,6 +133,14 @@ public sealed class EditorPanel : IShellModule
     /// <summary>Whose the shown script is, when it is not the solver's own, and what the host said of its record of the solver's
     /// scripts: it says each line once, so it stays here.</summary>
     private readonly Label _whose, _record;
+    // Q9.4: editor menu (wrapping switch), cursor reference popup, inline find/replace bar, and persisted wrap settings.
+    private readonly MenuButton _menu;
+    private readonly EditorWrapSettings _wrap;
+    private readonly EditorFindBar _find;
+    private readonly EditorLookupPopup _lookup;
+    private readonly Control _overlay = new() { MouseFilter = Control.MouseFilterEnum.Ignore, ZIndex = 10 };
+    /// <summary>The place that the reference asked about last, until its words come.</summary>
+    private ulong? _lookupAt;
 
     private const string StillRead = "the text is still being checked";
     /// <summary>As much of a run's value as the status line shows.</summary>
@@ -184,13 +192,24 @@ public sealed class EditorPanel : IShellModule
         column.AddChild(upper);
         var lower = new VBoxContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         column.AddChild(lower);
-        upper.AddChild(new Label { Text = "Macro (.6cs)" });
+        _menu = new MenuButton { Name = "EditorMenu", Text = "Editor", FocusMode = Control.FocusModeEnum.All, TooltipText = "Reference, find, replace, and line wrapping" };
+        var popup = _menu.GetPopup();
+        popup.AddItem("Reference (F1)", 0);
+        popup.AddItem("Find (Ctrl+F)", 1);
+        popup.AddItem("Replace (Ctrl+H)", 2);
+        popup.AddSeparator();
+        popup.AddCheckItem("Wrap long lines", 3);
+        popup.IdPressed += id => { if (id == 0) OpenLookup(); else if (id == 1) OpenFind(false); else if (id == 2) OpenFind(true); else if (id == 3) ToggleWrap(); };
+        _find = new EditorFindBar();
+        upper.AddChild(new EditorHeader(_menu, _find));
         upper.AddChild(_offers);
         _code = new CodeEdit
         {
             CustomMinimumSize = new Vector2(0, 96), SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsStretchRatio = 3,
-            CodeCompletionEnabled = true,
+            CodeCompletionEnabled = true, GuttersDrawLineNumbers = true,
         };
+        _wrap = new EditorWrapSettings(OverlaySession.ResolveFolder(System.Environment.GetEnvironmentVariable(OverlaySession.FolderVariable), OS.GetUserDataDir()));
+        ApplyWrap();
         _code.TextChanged += Changed;
         _code.TextChanged += ShellAdapters.Services.Typed;
         _code.CodeCompletionRequested += Complete;
@@ -286,7 +305,14 @@ public sealed class EditorPanel : IShellModule
         (_all.Visible, _all.ToggleMode, _all.SizeFlagsVertical) = (false, true, Control.SizeFlags.ShrinkBegin);
         _line.AddChild(_all);
         lower.AddChild(_line);
-        column.AddChild(new EditorRunKey { Typing = () => _focused, Run = RunAtCaret });
+        _lookup = new EditorLookupPopup();
+        _overlay.AddChild(_lookup);
+        _body.AddChild(_overlay);
+        _code.TextChanged += _lookup.TextChanged;
+        column.AddChild(new EditorRunKey
+        {
+            Typing = () => _focused, Run = RunAtCaret, Lookup = OpenLookup, Find = OpenFind, Nearer = key => EditorRunKey.Nearest(key, _code, Offers, _lookup, _find),
+        });
         if (!pane)
         {
             var panel = new PanelContainer { Position = new Vector2(16, 16), Size = new Vector2(720, 860) };
@@ -512,6 +538,7 @@ public sealed class EditorPanel : IShellModule
         Sync();
         if (_ask is { } ask)
         {
+            _lookupAt = null;
             _checks.Ask(ask with { Caret = Caret() });
         }
     }
@@ -627,10 +654,12 @@ public sealed class EditorPanel : IShellModule
         }
         Require("m6e_set_modules", _library.SetModules(_editor, ask.Modules));
         Require("m6e_diagnose", _library.Diagnose(_editor));
-        var found = new TextFound(ask, _library.Answer(_editor));
-        if (ask.Caret is { } caret && _library.Complete(_editor, caret) == EditorLibrary.Ok)
+        string? CompleteAt(ulong pos) => _library.Complete(_editor, pos) == EditorLibrary.Ok ? _library.Answer(_editor) : null;
+        var diagnosis = _library.Answer(_editor);
+        var found = new TextFound(ask, diagnosis, Suggestions: WrongNames.Near(diagnosis, CompleteAt));
+        if (ask.Caret is { } caret && CompleteAt(caret) is { } offered)
         {
-            found = found with { Completion = _library.Answer(_editor) };
+            found = found with { Completion = offered };
         }
         if (ask.Candidate)
         {
@@ -645,24 +674,36 @@ public sealed class EditorPanel : IShellModule
     {
         foreach (var found in _checks.Take(_ask))
         {
-            if (found.Failed is { } why)
-            {
-                Say((found.Of.Candidate && _press.Ends() ? "not activated: " : string.Empty) + $"the text was not checked: {why}");
-                continue;
-            }
+            if (found.Failed is { } why) { Say((found.Of.Candidate && _press.Ends() ? "not activated: " : string.Empty) + $"the text was not checked: {why}"); continue; }
             if (!_read)
             {
+                RegisterFixes(found.Suggestions);
                 Diagnosed(found.Diagnosis);
             }
-            if (found.Of.Candidate)
+            if (found.Of.Candidate) Candidate(found);
+            if (found.Completion is { } words)
             {
-                Candidate(found);
-            }
-            if (found.Completion is { } words && _focused && Caret() == found.Of.Caret)
-            {
-                Offered(words);
+                // The reference asked, and it may be closed by now: then its words are nobody's.
+                if (_lookupAt is { } at && found.Of.Caret == at)
+                {
+                    _lookupAt = null;
+                    _lookup.SetFits(ScriptReference.ParseCompletions(words), ScriptReference.ParseReplace(words, (int)at));
+                }
+                else if (_focused && Caret() == found.Of.Caret) Offered(words);
             }
         }
+    }
+
+    private void RegisterFixes(IReadOnlyList<(int Line, int Column, string Wrong, IReadOnlyList<string> Candidates)>? suggestions)
+    {
+        if (_ask?.Text != _code.Text || ShellAdapters.Services.Shows is not { } shownDoc) return;
+        string docId = shownDoc.Id, digest = _ask.Digest;
+        bool empty = EditorWords.IsEmpty(_ask.Text);
+        var fixes = (suggestions ?? Array.Empty<(int Line, int Column, string Wrong, IReadOnlyList<string> Candidates)>())
+            .Where(_ => !empty)
+            .Select(s => new ProblemFix(s.Wrong, s.Line, s.Column, s.Candidates, pick => ReplaceWrongName(docId, digest, s.Line, s.Column, s.Wrong, pick)))
+            .ToArray();
+        ProblemFixes.Current.Set(docId, digest, fixes);
     }
 
     private void Diagnosed(string diagnosis)
@@ -766,15 +807,55 @@ public sealed class EditorPanel : IShellModule
         }
         var (from, to) = EditorWords.Marked(_code.GetLine(place.Line - 1), place.Column);
         // Godot's rectangle at a column is that of the sign before it. One that is out of sight has none.
-        var (first, last) = (_code.GetRectAtLineColumn(place.Line - 1, Math.Min(from + 1, to)), _code.GetRectAtLineColumn(place.Line - 1, to));
-        if (first.Position.X < 0 || last.Position.X < 0)
-        {
-            return;
-        }
-        var word = new Rect2(first.Position, new Vector2(Math.Max(last.End.X - first.Position.X, first.Size.Y / 2), first.Size.Y));
+        var first = Math.Min(from + 1, to);
+        var signs = Enumerable.Range(first, to - first + 1).Select(column => _code.GetRectAtLineColumn(place.Line - 1, column))
+            .Select(at => new BoxRect(at.Position.X, at.Position.Y, at.Size.X, at.Size.Y));
         var ink = _code.GetThemeColor("caret_color");
-        _mark.DrawRect(word, ink with { A = .25f });
-        _mark.DrawLine(new Vector2(word.Position.X, word.End.Y), word.End, ink, 2);
+        foreach (var row in EditorWords.Marks(signs))
+        {
+            var word = new Rect2(row.X, row.Y, Math.Max(row.Width, row.Height / 2), row.Height);
+            _mark.DrawRect(word, ink with { A = .25f });
+            _mark.DrawLine(new Vector2(word.Position.X, word.End.Y), word.End, ink, 2);
+        }
+    }
+
+    // Q9.4: F1 reference popup, single-undo gap insertion, wrong-name replacement, find/replace, and wrapping.
+    private void OpenLookup()
+    {
+        _lookup.Open(_code, _overlay, InsertLookup, Say);
+        if (_unavailable != null) return;
+        Sync();
+        if (_ask is { } ask) { _lookupAt = Caret(); _checks.Ask(ask with { Caret = _lookupAt }); }
+    }
+
+    private void InsertLookup(RefEntry entry, (int Start, int End)? replace)
+    {
+        if (!_code.Editable) { Say(_unavailable ?? "cannot insert: text is read-only"); return; }
+        EditorLookupPopup.InsertForm(_code, entry.Template, replace);
+    }
+
+    private void ReplaceWrongName(string docId, string digest, int line, int column, string wrong, string replacement)
+    {
+        if (_script != docId || _document != digest || !_code.Editable) { Say("the text changed since that check"); return; }
+        if (line <= 0 || line > _code.GetLineCount() || EditorWords.Stands(_code.GetLine(line - 1), column, wrong) is not var (from, to)) { Say("the text changed since that check"); return; }
+        EditorLookupPopup.ReplaceWord(_code, line - 1, from, to, replacement);
+        Say($"replaced {wrong} with {replacement}");
+    }
+
+    private void OpenFind(bool withReplace) => _find.Open(_code, withReplace, Say);
+
+    private void ToggleWrap()
+    {
+        string? name = ShellAdapters.Services.Shows?.Name; bool next = !_wrap.For(name);
+        string? err = _wrap.Set(name, next); ApplyWrap(); Say(err ?? (next ? "line wrapping on" : "line wrapping off"));
+    }
+
+    private void ApplyWrap()
+    {
+        bool on = _wrap.For(ShellAdapters.Services.Shows?.Name);
+        _code.WrapMode = on ? TextEdit.LineWrappingMode.Boundary : TextEdit.LineWrappingMode.None;
+        var popup = _menu.GetPopup(); int idx = popup.GetItemIndex(3);
+        if (idx >= 0) popup.SetItemChecked(idx, on);
     }
 
     /// <summary>A button for each of the session's language rows, from the host's palette: one press runs one. A button that stays is
@@ -1210,6 +1291,9 @@ public sealed class EditorPanel : IShellModule
             _active.Clear();
             _runs.Clear();
             _lines.Forget();
+            ProblemFixes.Current.Forget();
+            _lookup.Close(false);
+            _find.Close(false);
             _voided.Reset();
             _shown = string.Empty;
             _goes = null;
@@ -1279,6 +1363,8 @@ public sealed class EditorPanel : IShellModule
         _aside = null;
         if (view.Other)
         {
+            _lookup.Close(false);
+            if (_script != null) ProblemFixes.Current.ClearDocument(_script);
             Leaves();
         }
         var (sets, anew) = view.Over(_code.Text);
@@ -1300,6 +1386,7 @@ public sealed class EditorPanel : IShellModule
         _offers.Visible = view.Unavailable == ScriptField.NoScript;
         _choice.Visible = view.Refused;
         _script = ShellAdapters.Services.Shows?.Id ?? (view.Other ? null : _script);
+        ApplyWrap();
         if (view.Other)
         {
             // What the line said was of the script before.

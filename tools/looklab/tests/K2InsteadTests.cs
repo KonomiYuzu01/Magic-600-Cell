@@ -18,12 +18,13 @@ internal static partial class Program
 
     // The rows of the list that the window's own code names all the same, and why each stays: a part of the window sends it to the
     // host or takes it with an argument of its own, only a sample answers it, or its name is an icon's. When a package answers one
-    // of them for the solver, its sentence goes and it leaves this table.
+    // of them for the solver, its sentence goes and it leaves this table. structure.compare is also the name of a read of the
+    // language, which the editor's reference lists: a script reads it, and the window still answers no row of that name.
     private static readonly string[] K2InsteadNamed =
     {
         "block.add_current", "block.remove", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit",
         "keymap.defaults", "macro.metadata.set", "macro.replace", "object.inspect.clear", "operation.execute", "operation.phase.append_twist", "palette.pin", "protection.position.protect",
-        "protection.position.release", "radial.edit", "session.branch.select", "session.scramble", "structure.filter.compose", "target.frame.set", "target.next.activate",
+        "protection.position.release", "radial.edit", "session.branch.select", "session.scramble", "structure.compare", "structure.filter.compose", "target.frame.set", "target.next.activate",
         "twist.apply", "view.names", "view.residuals", "work.surface.close", "work.surface.show",
     };
 
