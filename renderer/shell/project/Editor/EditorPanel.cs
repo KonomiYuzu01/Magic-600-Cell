@@ -751,7 +751,7 @@ public sealed class EditorPanel : IShellModule
         {
             return;
         }
-        Say(empty ? EditorWords.Empty : EditorWords.Of(root.GetProperty("verdict").GetString()!, _places.Count, Named(root.GetProperty("module").GetString(), _entries), _ran));
+        Say(empty ? EditorWords.Empty : EditorWords.Of(root.GetProperty("verdict").GetString()!, _places.Count, Named(root.GetProperty("module").GetString(), _entries), _ran, root.TryGetProperty("draws", out var draws) ? draws.GetString() : null));
         _found = _says;
     }
 

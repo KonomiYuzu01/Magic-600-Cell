@@ -41,6 +41,25 @@ impl Glsl {
     pub(crate) fn unread(text: &str, end: Span) -> Glsl {
         Glsl { text: text.to_owned(), unit: Unit { consts: Vec::new(), functions: Vec::new(), end: Loc(end) } }
     }
+
+    /// The functions of the text in its order. The stage gives out `main` and nothing else (RPI.68).
+    pub fn functions(&self) -> impl Iterator<Item = FunctionAt<'_>> {
+        self.unit.functions.iter().map(|f| FunctionAt {
+            name: &f.name.text,
+            name_span: f.name.loc.0,
+            span: f.loc.0,
+            exported: f.name.text == "main",
+        })
+    }
+}
+
+/// A function of a text in GLSL and its places in the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FunctionAt<'a> {
+    pub name: &'a str,
+    pub name_span: Span,
+    pub span: Span,
+    pub exported: bool,
 }
 
 /// A refusal of the text, at a place in the file.
@@ -1574,7 +1593,8 @@ impl<'u> Low<'u> {
     fn ex(&mut self, e: &'u Ex) -> R<Val> {
         let span = e.loc.0;
         match &e.kind {
-            ExKind::Float(text) => match text.trim_end_matches(['f', 'F']).trim_end_matches("lf").parse::<f32>() {
+            // GLSL ES 3.00, 4.1.4: one `f` or `F` at the end, or none. `lf` is a double of desktop GLSL.
+            ExKind::Float(text) => match text.strip_suffix(['f', 'F']).unwrap_or(text).parse::<f32>() {
                 Ok(v) if v.is_finite() => Ok(Val::new(G::Float, vec![At::F(v)])),
                 Ok(_) => refuse(span, format!("{text} is larger than a 32-bit number")),
                 Err(_) => refuse(span, format!("`{text}` is no number")),
@@ -1720,7 +1740,8 @@ impl<'u> Low<'u> {
         }
         if matches!(op, Op::Less | Op::More | Op::LessEq | Op::MoreEq | Op::Equal | Op::Differ) {
             let equal = matches!(op, Op::Equal | Op::Differ);
-            if a.at.len() != b.at.len() || (a.at.len() > 1 && !equal) {
+            let alike = a.ty == b.ty || (a.at.len(), b.at.len()) == (1, 1);
+            if !alike || (a.at.len() > 1 && !equal) {
                 return no(&a, &b);
             }
             let mut all: Option<At> = None;

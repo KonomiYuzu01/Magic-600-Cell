@@ -30,7 +30,7 @@ public sealed class OwnStageView
 {
     public const string Pane = "OwnView", Title = "My view", Icon = "view.own",
         NoSlotWords = "All four panes are in use. Close one to see your own view.",
-        NoRoomWords = "Resize the window to show your own view.",
+        NoRoomWords = "No room for your own view. Show Global, or make the window larger.",
         BuiltInWords = "Built-in picture.",
         UnreadWords = "The program gave no answer about your own view.";
 
@@ -48,6 +48,10 @@ public sealed class OwnStageView
 
     // Whether the 3D picture has a place: the pane is drawn also while a stage is refused or stopped.
     public bool CanDraw => IsOpen && HasSlot && Fits;
+
+    // The hole in the window for the core's picture, at the pane's place for it. Where the core draws none the window stays
+    // whole: a hole there shows what lies behind the program.
+    public PaneRect? Opening(PaneRect? stage) => CanDraw ? stage : null;
 
     // Opens the view if it is closed and asks for `text`, called `name`, in it. The answer says why nothing happened.
     public string? Show(string name, string text, IOwnStageHost host)

@@ -472,14 +472,29 @@ pub fn lower(files: &[ParsedFile]) -> Result<Lowered, LowerError> {
     let mut scopes = Vec::new();
     let mut capabilities = Vec::new();
     let mut kinds = Vec::new();
+    let mut written = Vec::new();
     for (file, header, _) in &headers {
         capabilities.push(requires(header)?);
-        kinds.push(module_kind(header)?);
-        scopes.push(declare(file, header, &digests)?);
+        let kind = module_kind(header)?;
+        let mut scope = declare(file, header, &digests)?;
+        // The functions of a stage in GLSL come from its text, and another module calls them as any others.
+        let glsl = match (header.stage.as_ref().and_then(|s| s.glsl.as_ref()), &kind) {
+            (Some(glsl), ModuleKind::Stage(stage)) => {
+                Some(crate::glsl::lower(glsl, stage.kind).map_err(|r| error(&scope.name, r.span, r.message))?)
+            }
+            _ => None,
+        };
+        for f in glsl.iter().flat_map(|w| &w.functions) {
+            scope.functions.insert(f.name.clone(), Signature { params: f.params.len(), exported: f.exported });
+        }
+        written.push(glsl);
+        kinds.push(kind);
+        scopes.push(scope);
     }
     let mut modules = Vec::new();
     let mut sources = Vec::new();
-    for ((((file, header, digest), scope), capabilities), kind) in headers.iter().zip(&scopes).zip(capabilities).zip(kinds) {
+    let headers = headers.iter().zip(&scopes).zip(capabilities).zip(kinds).zip(written);
+    for (((((file, _, digest), scope), capabilities), kind), written) in headers {
         let mut source = SourceMap { module: scope.name.clone(), digest: (*digest).clone(), ..SourceMap::default() };
         let mut types = Vec::new();
         for t in file.types() {
@@ -487,8 +502,7 @@ pub fn lower(files: &[ParsedFile]) -> Result<Lowered, LowerError> {
             types.push(body.type_decl(t)?);
         }
         let mut functions = Vec::new();
-        if let (Some(glsl), ModuleKind::Stage(stage)) = (header.stage.as_ref().and_then(|s| s.glsl.as_ref()), &kind) {
-            let written = crate::glsl::lower(glsl, stage.kind).map_err(|r| error(&scope.name, r.span, r.message))?;
+        if let Some(written) = written {
             (functions, source.declarations, source.paths) = (written.functions, written.declarations, written.paths);
         }
         for d in file.declarations() {

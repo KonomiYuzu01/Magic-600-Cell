@@ -192,8 +192,10 @@ internal static class EditorWords
             + alike[0].Why[(named.Index + named.Length)..];
     }
 
-    public static string Of(string verdict, int mistakes, string names, bool ran) =>
+    public static string Of(string verdict, int mistakes, string names, bool ran, string? draws = null) =>
         verdict != "checked" ? mistakes switch { 0 => verdict, 1 => "1 mistake", _ => $"{mistakes} mistakes" }
+        // A stage of the renderer (`map` or `colour`) is no program: Check makes no candidate of it (RPI.68, RPI.73).
+        : draws is { } stage ? $"no mistakes; a {stage} for your own 3D view, not a program to activate"
         : $"no mistakes; Check makes {names} a candidate" + (ran ? string.Empty : $". Once it is active, {RunKey}");
 }
 
