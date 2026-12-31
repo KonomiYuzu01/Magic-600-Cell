@@ -173,7 +173,8 @@ public sealed class FrameModel
     private void Cover(DockSide side, string id)
     {
         DockState dock = Docks[side];
-        if (dock.Revealed == null || dock.Revealed != dock.Open) dock.Beneath = dock.Open;
+        // A drawer that was pinned stands beside the views, and what is opened now lies over it.
+        if (dock.Revealed == null || dock.Revealed != dock.Open || (dock.Open != id && Pinned(dock.Open))) dock.Beneath = dock.Open;
         foreach (DockSide other in Docks.Keys) if (other != side) Uncover(other);
         dock.Revealed = id;
     }

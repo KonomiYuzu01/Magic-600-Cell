@@ -46,6 +46,8 @@ def panel(name, there=True):
 
 # (script, the shell's own settings, steps of (what the driver does, what must hold after it)).
 FRAME = [
+    # What the steps below must not find is there while no view is chosen.
+    ({"chord": "J"}, [has(FIRST)]),
     ({"chord": "F2"}, [has(CAPS)]),
     ({"chord": "J"}, [lacks(FIRST)]),
     # The band lies over the views and moves nothing; its button leaves the keys with the view, before and after its release.
@@ -94,6 +96,11 @@ FRAME = [
     ({"chord": "Escape"}, [panel("scripts", False), panel("library")]),
     ({"click_control": "DrawerPin"}, [panel("library")]),
     ({"chord": "Escape"}, [panel("library", False)]),
+    # So does one that was not the side's open panel before it was opened as a drawer and pinned there.
+    ({"click_control": "DockRail_scripts"}, [panel("scripts")]),
+    ({"click_control": "DrawerPin"}, [panel("scripts")]),
+    ({"click_control": "DockRail_library"}, [panel("library"), panel("scripts", False)]),
+    ({"chord": "Escape"}, [panel("library", False), panel("scripts")]),
 ]
 PREVIEW = [
     ({"command": "operation.preview", "argument": "macro:Three-cycle A"}, [has("Preview #1")]),
@@ -131,6 +138,7 @@ def problems(name: str, steps: list, dumps: list[dict]) -> list[str]:
             found.append(where + "the step found nothing to act on")
         for want in wanted:
             if want == RESTS:
+                found += [where + f"no place of {view} is known" for view in ("global", "local") if not (before["frame"].get(view) and now["frame"].get(view))]
                 moved = [view for view in ("global", "local") if before["frame"].get(view) != now["frame"].get(view)]
                 found += [where + f"{view} went from {before['frame'].get(view)} to {now['frame'].get(view)}" for view in moved]
             elif want[0] == "panel":

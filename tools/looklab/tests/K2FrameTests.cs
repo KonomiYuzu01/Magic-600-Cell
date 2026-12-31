@@ -21,6 +21,7 @@ internal static partial class Program
         (nameof(K2FrameWidthsAreOfAWorkspaceAndAPanel), K2FrameWidthsAreOfAWorkspaceAndAPanel), (nameof(K2FrameWidthsAndPinsComeBack), K2FrameWidthsAndPinsComeBack),
         (nameof(K2FrameADamagedWidthIsNoWidth), K2FrameADamagedWidthIsNoWidth),
         (nameof(K2FrameOneDrawerAtATime), K2FrameOneDrawerAtATime), (nameof(K2FrameAPinnedPanelComesBack), K2FrameAPinnedPanelComesBack),
+        (nameof(K2FrameAPanelPinnedAsADrawerComesBack), K2FrameAPanelPinnedAsADrawerComesBack),
         (nameof(K2FrameEscPutsTheDrawerAwayFirst), K2FrameEscPutsTheDrawerAwayFirst), (nameof(K2FrameTheChoiceOutlivesADrawer), K2FrameTheChoiceOutlivesADrawer),
     };
 
@@ -203,6 +204,26 @@ internal static partial class Program
         // What was pinned while it lay over the other one stays; and nothing that has no pin comes back.
         model.PutAway(DockSide.Right); Check(model.PressRail(DockSide.Left, "scripts", true), model.Refusal ?? ""); pin = "scripts"; model.PutAway(DockSide.Left); Equal(left.Open, "scripts", "the panel that was pinned gave way");
         pin = null; Check(model.PressRail(DockSide.Left, "library", true) && model.PutAway(DockSide.Left), "the fixture"); Equal(left.Open, "library");
+    }
+
+    // Never: a panel that was opened as a drawer, pinned there and lost once another one of its side was looked at.
+    private static void K2FrameAPanelPinnedAsADrawerComesBack()
+    {
+        foreach (string? before in new[] { null, "library" })
+        {
+            FrameModel model = K2FrameDocks(); var pins = new HashSet<string>(); model.Pinned = pins.Contains; DockState left = model.Docks[DockSide.Left];
+            if (before != null) model.ShowDock(DockSide.Left, before);
+            Check(model.PressRail(DockSide.Left, "scripts", true), model.Refusal ?? ""); pins.Add("scripts");
+            foreach (bool rail in new[] { true, false })
+            {
+                Check((rail ? model.PressRail(DockSide.Left, "library", true) : model.RevealDock(DockSide.Left, "library", true)) && left.Shown(true) == "library" && model.PutAway(DockSide.Left), "the fixture");
+                Equal((left.Open, left.Revealed), ("scripts", null), $"the pinned panel is gone; before it {before ?? "nothing"} was open");
+            }
+        }
+        // Its pin comes off, which opens it as a drawer again: the pinned panel under it is still the one that comes back.
+        FrameModel two = K2FrameDocks(); var both = new HashSet<string> { "library" }; two.Pinned = both.Contains; two.ShowDock(DockSide.Left, "library");
+        Check(two.PressRail(DockSide.Left, "scripts", true) && both.Add("scripts") && two.RevealDock(DockSide.Left, "scripts", true) && both.Remove("scripts") && two.PutAway(DockSide.Left), "the fixture");
+        Equal(two.Docks[DockSide.Left].Open, "library", "the panel whose pin came off took the pinned one with it");
     }
 
     // Never: Esc that drops a pending preview while a drawer lies over the views.
