@@ -1,5 +1,10 @@
 //! The layers of locks (ADR-D01.65): their records `lock/<n>` ([`super::kept::Lock`]), the three rows that keep, switch
-//! and take away a layer, and what the window reads of them. What a closed layer holds is judged in [`super::locks`].
+//! and take away a layer, the two older rows of a single place, and what the window reads of them. What a closed layer
+//! holds is judged in [`super::locks`].
+//!
+//! `protection.position.protect` gives a place to the layer named [`PLACES`], which it makes when there is none, and
+//! `protection.position.release` takes it out of there. A layer holds a place with the piece on it as it is turned, so the
+//! first takes `exact` alone: the weaker `position` is refused and never taken for that. The layer keeps its switch.
 //!
 //! Only the solver's own press changes a layer, and it stands in no history, so no step back or forward opens or closes
 //! one. Letting go of something that a closed layer holds asks once. An orbit that is locked by itself is no layer here:
@@ -9,13 +14,15 @@ use std::sync::{Mutex, PoisonError};
 
 use c600_kernel::{ORBITS, PIECES};
 
-use super::kept::{Block, Holds, Kept, Lock};
+use super::kept::{Block, BlockMode, Holds, Kept, Lock};
 use super::locks::*;
 use super::*;
 use crate::sets::{SavedSet, SAVED_SET_PREFIX};
 
 /// The most layers of a solve.
 const LAYERS: usize = 64;
+/// The layer of the places that are locked one by one.
+const PLACES: &str = "Places";
 
 /// What the command layer remembers of the layers beside their records.
 #[derive(Default)]
@@ -28,10 +35,36 @@ pub(super) struct Followed {
 }
 
 /// The members of a set or a block that a layer holds as a group.
-struct Group {
+pub(super) struct Group {
     kind: &'static str,
-    places: Vec<u64>,
-    pieces: Vec<u64>,
+    pub(super) places: Vec<u64>,
+    pub(super) pieces: Vec<u64>,
+}
+
+impl Group {
+    /// The members of the record `name` with this `payload` as a group, or why it is none in the puzzle `model`. A block
+    /// holds both its places and the pieces that it names.
+    pub(super) fn read(name: &str, payload: Option<&Value>, model: &str) -> Result<Group, String> {
+        if let Some(set) = name.strip_prefix(SAVED_SET_PREFIX) {
+            let payload = payload.ok_or_else(|| format!("the set {set} is missing"))?;
+            let stored = SavedSet::from_record(set, model, payload);
+            let SavedSet { kind, members, .. } =
+                stored.map_err(|error| format!("the set {set} cannot be read ({})", error.detail))?.set;
+            let (places, pieces) = if kind == "position" { (members, Vec::new()) } else { (Vec::new(), members) };
+            return Ok(Group { kind, places, pieces });
+        }
+        if let Some(block) = name.strip_prefix(BLOCK_PREFIX) {
+            let payload = payload.ok_or_else(|| format!("the block {block} is missing"))?;
+            let stored = Block::read(name, payload).map_err(|error| error.detail)?;
+            let member = |n: u64| n < PIECES as u64;
+            if !stored.members.iter().all(|one| member(one.place) && member(one.piece)) {
+                return Err(format!("the block {block} names a place that the puzzle does not have"));
+            }
+            let (places, pieces) = stored.members.iter().map(|one| (one.place, one.piece)).unzip();
+            return Ok(Group { kind: "block", places, pieces });
+        }
+        Err(format!("`{name}` has no fixed members: a group is a saved set or a block"))
+    }
 }
 
 /// What one press makes of a layer.
@@ -93,6 +126,13 @@ impl Holds {
     }
 }
 
+/// Whether `more` holds what `fewer` does and one place more.
+fn one_more(fewer: &Holds, more: &Holds) -> bool {
+    fewer.within(more)
+        && more.places.len() == fewer.places.len() + 1
+        && (&more.pieces, &more.groups, &more.orbits) == (&fewer.pieces, &fewer.groups, &fewer.orbits)
+}
+
 impl Change {
     /// Whether something that is held before is not held after.
     fn lets_go(&self) -> bool {
@@ -141,26 +181,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// The members of the record `name` as a group of a layer, or why it is none now.
     fn group(&self, name: &str) -> Result<Group, String> {
-        let payload = || self.record(name).map(|value| &value.payload);
-        if let Some(set) = name.strip_prefix(SAVED_SET_PREFIX) {
-            let payload = payload().ok_or_else(|| format!("the set {set} is missing"))?;
-            let stored = SavedSet::from_record(set, &self.revision.identity, payload);
-            let SavedSet { kind, members, .. } =
-                stored.map_err(|error| format!("the set {set} cannot be read ({})", error.detail))?.set;
-            let (places, pieces) = if kind == "position" { (members, Vec::new()) } else { (Vec::new(), members) };
-            return Ok(Group { kind, places, pieces });
-        }
-        if let Some(block) = name.strip_prefix(BLOCK_PREFIX) {
-            let payload = payload().ok_or_else(|| format!("the block {block} is missing"))?;
-            let stored = Block::read(name, payload).map_err(|error| error.detail)?;
-            let member = |n: u64| n < PIECES as u64;
-            if !stored.members.iter().all(|one| member(one.place) && member(one.piece)) {
-                return Err(format!("the block {block} names a place that the puzzle does not have"));
-            }
-            let (places, pieces) = stored.members.iter().map(|one| (one.place, one.piece)).unzip();
-            return Ok(Group { kind: "block", places, pieces });
-        }
-        Err(format!("`{name}` has no fixed members: a group is a saved set or a block"))
+        Group::read(name, self.record(name).map(|value| &value.payload), &self.revision.identity)
     }
 
     /// The layer `lock` with the members of its groups among its own, and with the first reason why nobody can say what it
@@ -268,21 +289,71 @@ impl<S: Store> CommandLayer<S> {
         match row {
             SAVE => Ok(()),
             SWITCH | REMOVE if self.kept_layers().is_empty() => Err(invalid("There is no layer of locks yet.")),
-            SWITCH | REMOVE => Ok(()),
-            _ => Err(not_built(row)),
+            RELEASE if self.layers_of_places().all(|(_, layer)| layer.holds.places.is_empty()) => {
+                Err(invalid("No place is locked by itself."))
+            }
+            SWITCH | REMOVE | PROTECT | RELEASE => Ok(()),
+            _ => self.block_gate(row),
         }
     }
 
     /// The check of the arguments of a row of this file, for its availability.
     pub(super) fn check_lock(&self, row: &str, args: &Value) -> Result<(), Error> {
         match row {
-            SAVE | SWITCH | REMOVE => self.lock_change(row, args).map(|_| ()),
+            _ if WRITERS.contains(&row) => self.lock_change(row, args).map(|_| ()),
+            ADD_CURRENT | ADD_HOME | TAKE_OUT => self.free(&BTreeSet::from([self.block_change(row, args)?.name])),
             _ => Ok(()),
         }
     }
 
+    /// The layers that the solver keeps under the name [`PLACES`].
+    fn layers_of_places(&self) -> impl Iterator<Item = (String, Lock)> + '_ {
+        let named = |(record, _, lock): (&str, u64, Result<Lock, Error>)| Some((record.to_owned(), lock.ok()?));
+        self.kept_layers().into_iter().filter_map(named).filter(|(_, lock)| lock.name == PLACES)
+    }
+
+    /// What the rows of a single place make of its layer.
+    fn place_change(&self, row: &str, args: &Value) -> Result<Change, Error> {
+        let form = || Error::new(code::ARGUMENT_FORM, format!("`{row}` was given another form"));
+        let place = args.get("position").and_then(blocks::position).ok_or_else(form)?;
+        let has = |lock: &Lock| lock.holds.places.binary_search(&place).is_ok();
+        let mut layers = self.layers_of_places();
+        if row == RELEASE {
+            let Some((record, before)) = layers.find(|(_, lock)| has(lock)) else {
+                return Err(invalid(format!("The layer {PLACES} does not hold the place {place}.")));
+            };
+            let mut after = before.clone();
+            after.holds.places.retain(|held| *held != place);
+            return Ok(Change { record, before: Some(before), after: Some(after) });
+        }
+        if args.get("mode").and_then(Value::as_str) != Some(BlockMode::Exact.name()) {
+            let why =
+                "A layer holds a place with the piece on it and with how that piece is turned, so a place is locked \
+                       with the mode `exact` and not with `position`.";
+            return Err(invalid(why));
+        }
+        let (record, before) = match layers.next() {
+            Some((record, before)) => (record, Some(before)),
+            None => (self.next_layer()?, None),
+        };
+        if before.as_ref().is_some_and(has) {
+            return Err(invalid(format!("The layer {PLACES} holds the place {place} already.")));
+        }
+        let new = || Lock { name: PLACES.to_owned(), on: true, holds: Holds::default() };
+        let mut after = before.clone().unwrap_or_else(new);
+        after.holds.places = sorted([after.holds.places, vec![place]].concat());
+        if after.holds.places.len() + after.holds.pieces.len() > MEMBERS {
+            return Err(invalid(format!("The layer {PLACES} holds {MEMBERS} places and pieces, and no layer more.")));
+        }
+        self.may_hold(&after, before.as_ref())?;
+        Ok(Change { record, before, after: Some(after) })
+    }
+
     /// What the row `row` with `args` makes of a layer.
     fn lock_change(&self, row: &str, args: &Value) -> Result<Change, Error> {
+        if [PROTECT, RELEASE].contains(&row) {
+            return self.place_change(row, args);
+        }
         let named = args.get("layer").map(|layer| self.named_layer(layer)).transpose()?;
         let on = args.get("on") == Some(&Value::Bool(true));
         let (record, before) = match named {
@@ -337,7 +408,8 @@ impl<S: Store> CommandLayer<S> {
         Ok(())
     }
 
-    /// Keeps, switches or takes away a layer: one durable write that no undo or redo reaches.
+    /// The rows of the layers and of the blocks. Keeping, switching or taking away a layer, and what a single place joins or
+    /// leaves, is one durable write that no undo or redo reaches.
     pub(super) fn write_lock(
         &mut self,
         caller: &Caller,
@@ -345,8 +417,8 @@ impl<S: Store> CommandLayer<S> {
         request: &str,
     ) -> Result<(Option<u64>, Status), Error> {
         let row = self.known(&invocation.row)?.clone();
-        if ![SAVE, SWITCH, REMOVE].contains(&&*row.id) {
-            return Err(not_built(&row.id));
+        if !WRITERS.contains(&&*row.id) {
+            return self.write_block(caller, invocation, request);
         }
         forms::check(&row, argument_names(&row, &invocation.args)?, &self.revision)?;
         let meta = Meta::of(caller, invocation, request);
@@ -364,10 +436,10 @@ impl<S: Store> CommandLayer<S> {
         self.transact(adoption)
     }
 
-    /// Whether a stored action under one of the three rows is one that the solver's press made there. A group that is
+    /// Whether a stored action under one of the rows is one that the solver's press made there. A group that is
     /// missing now is no fault of the action: the layer that holds it stops every change until it is open.
     pub(super) fn replay_lock(&self, stored: &Transaction) -> Result<(), String> {
-        if ![SAVE, SWITCH, REMOVE].contains(&&*stored.row) {
+        if !WRITERS.contains(&&*stored.row) {
             return Ok(());
         }
         let by_hand = stored.kind == TransactionKind::Workspace
@@ -398,6 +470,18 @@ impl<S: Store> CommandLayer<S> {
             (SAVE, None, Some(_)) => self.next_layer().is_ok_and(|next| next == write.name),
             (SWITCH, Some(before), Some(after)) => before.name == after.name && before.holds == after.holds,
             (REMOVE, Some(_), None) => true,
+            (PROTECT, None, Some(after)) => {
+                after.on
+                    && after.name == PLACES
+                    && one_more(&Holds::default(), &after.holds)
+                    && self.next_layer().is_ok_and(|next| next == write.name)
+            }
+            (PROTECT | RELEASE, Some(before), Some(after)) => {
+                let (fewer, more) = if stored.row == PROTECT { (before, after) } else { (after, before) };
+                before.on == after.on
+                    && [before, after].iter().all(|lock| lock.name == PLACES)
+                    && one_more(&fewer.holds, &more.holds)
+            }
             _ => false,
         };
         let change = Change { record: write.name.clone(), before, after };
@@ -455,7 +539,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The pieces that stand on `places` now, `None` for a place that no piece stands whole on.
-    fn on_places(&self, places: &[u32]) -> Result<Vec<Option<u32>>, Error> {
+    pub(super) fn on_places(&self, places: &[u32]) -> Result<Vec<Option<u32>>, Error> {
         if let Some(jumbled) = &self.jumbled {
             let on = self.standing_now(jumbled)?;
             return Ok(places.iter().map(|&place| Some(on[place as usize]).filter(|&piece| piece != NOBODY)).collect());

@@ -19,21 +19,20 @@ pub const SAVE: &str = "protection.layer.save";
 pub const SWITCH: &str = "protection.layer.switch";
 /// H-08's row that takes a layer away.
 pub const REMOVE: &str = "protection.layer.remove";
-/// The older rows of a single place, which nobody has built: the place joins or leaves a layer.
+/// The older rows of a single place: it joins or leaves the layer [`super::lock_rows`] keeps for them.
 pub const PROTECT: &str = "protection.position.protect";
 pub const RELEASE: &str = "protection.position.release";
-/// The older rows of the solver's blocks, which nobody has built either.
+/// The older rows of the solver's blocks ([`super::blocks`]).
 pub const ADD_CURRENT: &str = "block.add_current";
 pub const ADD_HOME: &str = "block.add_home";
 pub const TAKE_OUT: &str = "block.remove";
 /// The prefix of the records that a `LayerRef` names ([`super::kept::Lock`]).
 pub const PREFIX: &str = "lock/";
 const ROWS: [&str; 8] = [SAVE, SWITCH, REMOVE, PROTECT, RELEASE, ADD_CURRENT, ADD_HOME, TAKE_OUT];
-/// The rows that write under the prefix, and no other does ([`super::OWNERS`]). The two older rows of a single place write
-/// a layer as well once they are built.
+/// The rows that write under the prefix, and no other does ([`super::OWNERS`]).
 pub(super) const WRITERS: [&str; 5] = [SAVE, SWITCH, REMOVE, PROTECT, RELEASE];
 /// The prefix of the records that keep the solver's blocks, `block/current` and `block/home` ([`super::kept::Block`]), and
-/// the rows that write under it once they are built.
+/// the rows that write under it. Nobody has built the last one.
 pub const BLOCK_PREFIX: &str = "block/";
 pub(super) const BLOCK_WRITERS: [&str; 4] = [ADD_CURRENT, ADD_HOME, TAKE_OUT, "block.reference.set"];
 

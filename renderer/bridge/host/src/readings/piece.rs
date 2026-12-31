@@ -1,5 +1,5 @@
-//! The page of a piece, `solve.piece` (ADR-D01.24, revision 7; K2 P5-H): each step that moved it, the filters and the sets
-//! of the solver that hold it, and the solver's macros that move it from where it stands.
+//! The page of a piece, `solve.piece` (ADR-D01.24, revision 7; K2 P5-H): each step that moved it, the filters, the sets
+//! and the blocks of the solver that hold it, and the solver's macros that move it from where it stands.
 //!
 //! `{"read": "solve.piece", "piece", "before", "limit"}` → `{"piece", "steps": [{"step", "from", "to"}, ...], "next",
 //! "filters", "groups", "macros": [{"record", "version"}, ...], "pending"}`.
@@ -10,8 +10,8 @@
 //!   is no step but goes on at the mark, and what made a practice copy is none. `next` is the last step of the page when
 //!   more follow, for `before`. `from` and `to` are places, null for a piece that stands on none (off the lattice).
 //! - `filters` are the names of the saved filters that select the piece's place now, as work or for reference, and `groups`
-//!   the records of the saved sets that hold the piece or its place. A filter or a set that cannot be used now is not among
-//!   them.
+//!   the records of the blocks and the saved sets that hold the piece or its place: a block holds both the pieces and the
+//!   places of its members. A filter, a set or a block that cannot be used now is not among them.
 //! - `macros` are those whose word changes how the piece stands when it is started now, in the order of `macro.library`. No
 //!   count, no mark and no other order goes with them, for nothing here says which one fits. That a macro may not start for
 //!   another reason, as a lock, is its `refusal` in the library.
@@ -241,7 +241,7 @@ pub(super) fn page<S: Store>(
     let held_by = held_by.map(|(walked, holders)| holders.of(piece as usize, walked.place.map(|place| place as usize)));
     let waits = held_by.is_none() && (Part::pending(&page.walked) || Part::pending(&held.holders));
     let names = |names: Vec<String>| names.into_iter().map(Value::String).collect();
-    let (filters, groups) = held_by.map_or((None, None), |by| (by.filters.map(names), Some(names(by.sets))));
+    let (filters, groups) = held_by.map_or((None, None), |by| (by.filters.map(names), Some(names(by.groups))));
     let fields = [
         ("piece", Value::Int(piece.into())),
         ("steps", steps),

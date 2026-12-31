@@ -24,11 +24,12 @@ mod common;
 use c600_command::{
     code, draft_args, CommandLayer, Direction, Error, Fate, HeadlessFrames, JobOutput, Overlay, PlaybackState,
     Provenance, RecordValue, Recorder, Recording, Secret, Shell, Status, Store, Table, JUMBLE_OFF_ROW, JUMBLE_ON_ROW,
-    MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
+    JUMBLE_TWIST_ROW, MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
 };
 use c600_jumble::{twist::Menu, Context};
 use c600_kernel::{
     json::{self, object, Value},
+    request::{menu_request, Binding, MenuPin, Operation},
     ProtectedSet,
 };
 use c600_session::{
@@ -447,6 +448,69 @@ fn an_older_arrangement_by_hand_is_no_step_anywhere() {
             }
         }
     }
+}
+
+/// Never: a lock or a block of the solver makes a solve that no backup takes, or stands otherwise in its copy: each row that
+/// writes one, its steps back and forward at the desk, a set that the solver saves, and the turns that join a block, with
+/// Jumble on as well (K2 P5-H). `cycle` compares the records, the histories and the moments.
+#[test]
+fn the_locks_and_the_blocks_are_the_same_in_a_backup() {
+    let k = common::kernel();
+    let (from, to) = k.letter_pairs(3).unwrap();
+    let at = |slot: i32| k.slot_positions()[slot as usize];
+    let mut moved: Vec<i64> =
+        from.iter().zip(to).filter(|(from, to)| at(**from) != at(**to)).map(|(from, _)| at(*from).into()).collect();
+    moved.sort_unstable();
+    moved.dedup();
+    let still = (0..).find(|&place| !from.iter().any(|&slot| i64::from(at(slot)) == place)).unwrap();
+    let list = |numbers: &[i64]| Value::Array(numbers.iter().copied().map(Value::Int).collect());
+
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.layer.pin_menu(ctx(), menu()).unwrap();
+    let layer = |version: i64| ("layer", object([("record", text("lock/1")), ("version", Value::Int(version))]));
+    let yes = || ("confirm", Value::Bool(true));
+    s.act("set.save", object([("kind", text("position")), ("members", list(&[still])), ("name", text("ring"))]));
+    let groups = ("groups", Value::Array(vec![text("set/ring")]));
+    let holds = object([groups, ("orbits", list(&[])), ("pieces", list(&[])), ("places", list(&[still]))]);
+    s.act("protection.layer.save", object([("holds", holds), ("name", text("Cross")), ("on", Value::Bool(true))]));
+    for place in [still, still + 1] {
+        s.act("protection.position.protect", object([("mode", text("exact")), ("position", Value::Int(place))]));
+    }
+    s.act("protection.position.release", object([yes(), ("mode", text("both")), ("position", Value::Int(still + 1))]));
+    s.commit(word(&[3]));
+    let mut s = s.cycle(&tmp, "locked", true);
+    s.act("block.add_home", object([("mode", text("exact")), ("positions", list(&[moved[0], moved[1], still]))]));
+    let now = s.layer.revision().to_json();
+    let turned = [("mode", text("exact")), ("positions", list(&moved[..3])), ("revision", now)];
+    s.act("block.add_current", object(turned));
+    s.act("block.remove", object([("requirement", object([("block", text("home")), ("position", Value::Int(moved[1]))]))]));
+    s.step("desk.undo");
+    s.step("desk.redo");
+    s.commit(word(&[-3]));
+    s.commit(word(&[3]));
+    let joined = |s: &Solve| s.layer.completion().moments.iter().filter_map(|m| m.kind.block()).collect::<Vec<_>>();
+    assert_eq!(joined(&s), ["home", "current"]);
+    let mut s = s.cycle(&tmp, "joined", true);
+    assert_eq!(joined(&s), ["home", "current"]);
+
+    s.act("protection.layer.switch", object([yes(), layer(1), ("on", Value::Bool(false))]));
+    s.act("protection.layer.remove", object([yes(), layer(2)]));
+    s.act(JUMBLE_ON_ROW, object([("revision", s.layer.revision().to_json())]));
+    s.act("block.remove", object([("requirement", object([("position", Value::Int(moved[2]))]))]));
+    // Item 1 is a half turn, so twice leaves everything.
+    for _ in 0..2 {
+        let pin = MenuPin { set: menu().identity.clone(), order: menu().order.clone() };
+        let request = menu_request(&pin.set, &pin.order, 1);
+        let half = Binding { request, cap: 1, operation: Operation::MenuDirect, menu: Some(pin) };
+        let Value::Object(mut letter) = half.to_json() else { panic!("an object") };
+        let cap = ("cap", letter.remove("cap").unwrap());
+        let args = [cap, ("letter", Value::Object(letter)), ("revision", s.layer.revision().to_json())];
+        s.act(JUMBLE_TWIST_ROW, object(args));
+    }
+    assert_eq!(joined(&s), ["home", "current", "current"], "a block with other members");
+    let s = s.cycle(&tmp, "poses", true);
+    assert_eq!(joined(&s), ["home", "current", "current"]);
 }
 
 /// Never: a completion that wrote no record, which no undo reaches, is a step in the backup or in the log.

@@ -1940,7 +1940,8 @@ fn a_reading_of_the_solve_changes_nothing_and_a_closed_one_has_none() {
 }
 
 /// K2 SM-04: the turn that finishes the puzzle says so on its own receipt and on no other: also when the next turn comes
-/// before any frame, when only the reopening tells that its write landed, and after further reopenings.
+/// before any frame, when only the reopening tells that its write landed, and after further reopenings. So does the turn
+/// after which every member of a block of the solver stands right (K2 P5-H).
 #[test]
 fn a_finished_puzzle_is_told_once_on_its_receipt() {
     let run = Run::open("finished");
@@ -1975,6 +1976,13 @@ fn a_finished_puzzle_is_told_once_on_its_receipt() {
     };
     run.press();
     import();
+    let page = r#"{"after":null,"at":null,"limit":3,"read":"solve.completion"}"#;
+    // SAFETY: a live handle and readable bytes.
+    run.ok(unsafe { m6h_solve_read(run.host, page.as_ptr(), page.len()) });
+    let away = field(&run.answer(), "value/pieces").as_array().expect("a list").to_vec();
+    let away = away.iter().map(|piece| field(piece, "piece")).collect();
+    let block = [("positions", Value::Array(away)), ("mode", Value::String("exact".to_owned()))];
+    run.done("block.add_home", json::object(block));
     let mut turns = 0;
     while !complete().0 {
         assert!(all().is_empty() && turns < 5);
@@ -1992,8 +2000,11 @@ fn a_finished_puzzle_is_told_once_on_its_receipt() {
     let names: Vec<_> = last[1].iter().map(|one| word(one, "moment")).collect();
     let orbits: Vec<_> = last[1].iter().filter_map(|one| field(one, "orbit").as_i64()).collect();
     assert_eq!((&*names[0], &**names.last().unwrap()), ("piece_placed", "complete"));
-    assert!(names[1..names.len() - 1].iter().all(|name| name == "orbit_finished") && orbits.is_sorted());
-    assert_eq!(orbits.len(), names.len() - 2);
+    assert_eq!(names[1], "block_joined");
+    assert!(names[2..names.len() - 1].iter().all(|name| name == "orbit_finished") && orbits.is_sorted());
+    assert_eq!(orbits.len(), names.len() - 3);
+    let blocks: Vec<_> = last[1].iter().map(|one| field(one, "block")).filter(|block| *block != Value::Null).collect();
+    assert_eq!(blocks, [Value::String("home".to_owned())]);
     assert!(!orbits.is_empty() && orbits.iter().all(|orbit| (0..35).contains(orbit)));
     for one in &last[1] {
         assert_eq!(string(&format!("e{}", field(one, "entry").as_i64().unwrap())), entry);

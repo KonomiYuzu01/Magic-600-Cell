@@ -69,7 +69,7 @@ impl Marks {
     }
 }
 
-pub(super) fn nameable(name: &str) -> bool {
+pub(crate) fn nameable(name: &str) -> bool {
     (1..=NAME_LENGTH).contains(&name.chars().count()) && name.trim() == name && !name.chars().any(char::is_control)
 }
 

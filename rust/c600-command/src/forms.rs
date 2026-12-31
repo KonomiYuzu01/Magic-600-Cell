@@ -111,6 +111,9 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
         "PlanRef" => record_ref(value, crate::layer::plan::PREFIX).is_some(),
         "ClaimRef" => record_ref(value, CLAIM_PREFIX).is_some(),
         "LayerMembers" => crate::layer::kept::Holds::of(value).is_some(),
+        "PositionId" => piece(value),
+        "PositionIds" => crate::layer::blocks::positions(value).is_some(),
+        "BlockRequirementRef" => crate::layer::blocks::requirement_ref(value),
         "PlanEdits" | "SocketList" | "ClaimText" | "ClaimOrigin" => open(value),
         "ActionNumber" | "JournalHeadRef" => nat(value),
         "CheckpointRef" => crate::layer::marks::reference(value).is_some(),
@@ -167,6 +170,9 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 /// - `LayerMembers` is `{"places": [..], "pieces": [..], "groups": [..], "orbits": [..]}`: at most 4,096 places and pieces
 ///   from 0 to 177,119, at most 4,096 names of records, and orbits from 0 to 34 ([`crate::layer::kept::Holds`]). What the
 ///   names are is checked after the forms.
+/// - `PositionId` is a place, 0 to 177,119, and `PositionIds` a list of at least one. `BlockRequirementRef` is `{"position":
+///   PositionId, "block"?: "current" | "home"}`, a place in one of the solver's blocks, with the block's name when both have
+///   the place ([`crate::layer::blocks`]; draft).
 /// - `ActionNumber` is a `Nat`: an action of the journal, or the line of the solve that it opened. So is
 ///   `JournalHeadRef`, the action that `session.branch.select` goes to.
 /// - `CheckpointRef` is `{"record": "checkpoint/<name>", "version": Nat}` ([`crate::layer::marks`]; draft).

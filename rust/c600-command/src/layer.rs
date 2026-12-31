@@ -183,6 +183,7 @@ use marks::{MARK_PREFIX, RESTORE_ROW, SAVE_ROW};
 use solve_record::{COMPLETION_ROW, SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 
 mod ahead;
+pub(crate) mod blocks;
 pub mod branches;
 pub mod check;
 pub mod completion;
@@ -1778,6 +1779,7 @@ impl<S: Store> CommandLayer<S> {
         }
         self.replay_solve_note(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_lock(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_block(stored).map_err(|detail| unadmitted(&detail))?;
         if !self.timer_valid(stored) {
             return Err(unadmitted("invalid solve timer entry"));
         }
@@ -3189,6 +3191,9 @@ impl<S: Store> CommandLayer<S> {
     fn binding(&self, row: &Row, args: &Value) -> Result<(), Error> {
         self.gates(row)?;
         let named = argument_names(row, args)?;
+        if row.id == SET_SAVE_ROW && row.overlay.is_none() {
+            return self.pressed_set(named).map(|_| ());
+        }
         forms::check(row, named, &self.revision)?;
         if solving::row(&row.id) {
             self.solving_value(&row.id, args)?;
@@ -3438,6 +3443,7 @@ impl<S: Store> CommandLayer<S> {
             id if goals::row(id) => self.goal_gate(id),
             id if branches::row(id) => self.branch_gate(id),
             id if locks::row(id) => self.lock_gate(id),
+            SET_SAVE_ROW if row.overlay.is_none() => Ok(()),
             id if plan::row(id) => self.plan_gate(id),
             id if sockets::row(id) => self.socket_gate(id),
             START | STOP | REPORT => Ok(()),
@@ -3584,6 +3590,7 @@ impl<S: Store> CommandLayer<S> {
             && row.id != "protection.orbit.set"
             && row.id != POLICY_ROW
             && row.id != RECORD_ROW
+            && row.id != SET_SAVE_ROW
             && !solving::row(&row.id)
             && !roles::row(&row.id)
             && !setups::row(&row.id)
@@ -3823,6 +3830,7 @@ impl<S: Store> CommandLayer<S> {
             id if goals::row(id) => self.write_goal(caller, invocation, request),
             id if branches::row(id) => self.write_branch(caller, invocation, request),
             id if locks::row(id) => self.write_lock(caller, invocation, request),
+            SET_SAVE_ROW if row.overlay.is_none() => self.save_set(caller, invocation, request, args),
             id if plan::row(id) => self.write_plan(caller, invocation, request),
             id if sockets::row(id) => self.write_sockets(caller, invocation, request),
             START | STOP | REPORT => self.timer_action(Meta::of(caller, invocation, request)),
@@ -7520,6 +7528,33 @@ impl<S: Store> CommandLayer<S> {
         Ok((set.digest(model), vec![RecordWrite { name: saved_set_record(&set.name), value: Some(value) }]))
     }
 
+    /// What a press of `set.save` with `args` writes, and the digest of the set.
+    fn pressed_set(&self, args: &BTreeMap<String, Value>) -> Result<(String, RecordWrite), Error> {
+        let model = &self.revision.identity;
+        let set = SavedSet::pressed(args, model)?;
+        self.check_set_name(&set.name, args.get(REPLACE) == Some(&Value::Bool(true)))?;
+        let name = saved_set_record(&set.name);
+        self.free(&BTreeSet::from([name.clone()]))?;
+        let value = RecordValue { payload: set.payload(model, &self.revision), provenance: SET_SAVE_ROW.to_owned() };
+        Ok((set.digest(model), RecordWrite { name, value: Some(value) }))
+    }
+
+    /// `set.save` as the solver's own press, where no program serves the row: the set is saved at once, as one step of the
+    /// desk ([`crate::sets`]).
+    fn save_set(
+        &mut self,
+        caller: &Caller,
+        invocation: &Invocation,
+        request: &str,
+        args: &BTreeMap<String, Value>,
+    ) -> Result<(Option<u64>, Status), Error> {
+        let (result, write) = self.pressed_set(args)?;
+        let writes = self.checked_writes(SET_SAVE_ROW, &result, Cow::Owned(vec![write]))?;
+        let job = self.next_job();
+        let adoption = self.workspace_adoption(Meta::of(caller, invocation, request), job, writes, None);
+        self.transact(adoption)
+    }
+
     /// A save under `name` when the name holds a saved set is refused with `KN5:input.saved_set_exists`, unless it
     /// carries `replace: true` (U1-057; draft).
     fn check_set_name(&self, name: &str, replace: bool) -> Result<(), Error> {
@@ -7709,8 +7744,8 @@ mod tests {
         let (layer, _) = layer();
         let mut table = Table::h08().with_drafts();
         for row in layer.table().rows() {
-            // Customisation handlers are explicitly fallbacks for unserved rows.
-            if customisation::native(row) || layer.native_gates(row) == Ok(None) {
+            // Customisation handlers are explicitly fallbacks for unserved rows, and so is the solver's own `set.save`.
+            if customisation::native(row) || row.id == SET_SAVE_ROW || layer.native_gates(row) == Ok(None) {
                 continue;
             }
             let overlay = Overlay { module: "tools/test".into(), entry: "run".into() };
