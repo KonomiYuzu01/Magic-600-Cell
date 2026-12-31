@@ -1,6 +1,7 @@
 //! The kernel-backed `package::Replay` on the retained Full model (PS3.8; piece I4 of the LP6 plan).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use c600_kernel::codes::{PRIMITIVE_CEILING, UNKNOWN_MODEL};
 use c600_kernel::{json, Derivation, Kernel, ProtectedSet};
@@ -11,7 +12,7 @@ use crate::package::{Collateral, Replay, ReplayedPath, CHECKPOINT_REPLAY};
 
 /// Replays package checkpoints against the loaded 600-cell-Full model.
 pub struct KernelReplay {
-    kernel: Kernel,
+    kernel: Arc<Kernel>,
     model_id: String,
 }
 
@@ -21,14 +22,39 @@ impl KernelReplay {
         Kernel::load(assets).map(Self::new).map_err(|_| Refusal::new(UNKNOWN_MODEL))
     }
 
-    /// Uses an already loaded Full kernel.
-    pub fn new(kernel: Kernel) -> Self {
+    /// Uses an already loaded Full kernel, which a host may share.
+    pub fn new(kernel: impl Into<Arc<Kernel>>) -> Self {
+        let kernel = kernel.into();
         let model_id = kernel.identity().model_id;
         Self { kernel, model_id }
     }
 }
 
 impl KernelReplay {
+    /// [`Replay::replay`], which asks `goes_on` before each event with the number of events that are done, so that a
+    /// caller can count them and end the replay.
+    pub fn replay_while(
+        &self,
+        recipe_events: &[&[i32]],
+        goes_on: &mut dyn FnMut(usize) -> Result<(), Refusal>,
+    ) -> Result<ReplayedPath, Refusal> {
+        let mut state = self.kernel.solved();
+        let mut boundary_sha256 = vec![state.digest().to_owned()];
+        let protected = ProtectedSet::none();
+        for (done, &word) in recipe_events.iter().enumerate() {
+            goes_on(done)?;
+            let mut replay = self.kernel.replay(&state, &protected).map_err(|_| Refusal::new(CHECKPOINT_REPLAY))?;
+            let word: Vec<_> = word.iter().map(|&letter| i64::from(letter)).collect();
+            replay.push(&word).map_err(|_| Refusal::new(CHECKPOINT_REPLAY))?;
+            let Derivation::Derived(derived) = replay.finish() else {
+                return Err(Refusal::new(CHECKPOINT_REPLAY));
+            };
+            state = derived.state;
+            boundary_sha256.push(state.digest().to_owned());
+        }
+        Ok(ReplayedPath { labels: state.labels().to_vec(), boundary_sha256 })
+    }
+
     /// The kernel refuses a recipe whose expansion passes its primitive ceiling without stating the length. A star's
     /// expansion is far below the ceiling, so each step is measured on its own and the exact total is charged to FP.9's
     /// `recipe_primitives` row: the same resource refusal a word-only recipe gets, never a canonical-value refusal.
@@ -73,19 +99,6 @@ impl Replay for KernelReplay {
     }
 
     fn replay(&self, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
-        let mut state = self.kernel.solved();
-        let mut boundary_sha256 = vec![state.digest().to_owned()];
-        let protected = ProtectedSet::none();
-        for &word in recipe_events {
-            let mut replay = self.kernel.replay(&state, &protected).map_err(|_| Refusal::new(CHECKPOINT_REPLAY))?;
-            let word: Vec<_> = word.iter().map(|&letter| i64::from(letter)).collect();
-            replay.push(&word).map_err(|_| Refusal::new(CHECKPOINT_REPLAY))?;
-            let Derivation::Derived(derived) = replay.finish() else {
-                return Err(Refusal::new(CHECKPOINT_REPLAY));
-            };
-            state = derived.state;
-            boundary_sha256.push(state.digest().to_owned());
-        }
-        Ok(ReplayedPath { labels: state.labels().to_vec(), boundary_sha256 })
+        self.replay_while(recipe_events, &mut |_| Ok(()))
     }
 }

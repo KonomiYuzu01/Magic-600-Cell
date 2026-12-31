@@ -17,6 +17,7 @@
 //!   migration record (PS3.3 to PS3.7).
 //! - [`replay`]: the kernel-backed [`package::Replay`] on the retained Full model (PS3.4, PS3.5, PS3.8).
 //! - [`publish`]: FP.28's publication of a validated package through the session store's publisher (PS3.9).
+//! - [`import`]: what every import does, for the command-line tool and for the product's host.
 //! - [`report`]: the command-line importer's result and per-target outcomes (PS3.3).
 //!
 //! The crate adds no external crate (RTE.70).
@@ -24,6 +25,7 @@
 #![forbid(unsafe_code)]
 
 pub mod convert;
+pub mod import;
 pub mod package;
 pub mod publish;
 pub mod replay;

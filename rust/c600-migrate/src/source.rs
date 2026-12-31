@@ -87,6 +87,9 @@ pub trait Hooks {
     fn at(&mut self, _barrier: Barrier) {}
     /// Called with a source file's folder-relative name just before the stage opens it.
     fn opening(&mut self, _name: &OsStr) {}
+    /// Called with the error of a write to the staging folder that fails, before the stage refuses: a full disk is no
+    /// fault of the source, and the refusal's code does not tell them apart.
+    fn unstaged(&mut self, _error: &io::Error) {}
 }
 
 impl Hooks for () {}
@@ -110,7 +113,10 @@ pub fn stage(
     model_check: &mut dyn FnMut(&[u8], Option<&[u8]>) -> Result<(), Refusal>,
 ) -> Result<Staged, Refusal> {
     let (folder, staging) = discover(request)?;
-    fs::create_dir(&staging).map_err(|_| Refusal::unverified("A new staging folder could not be created."))?;
+    fs::create_dir(&staging).map_err(|error| {
+        hooks.unstaged(&error);
+        Refusal::unverified("A new staging folder could not be created.")
+    })?;
 
     let result = watch.arm(&folder).map_err(|_| Refusal::unverified("watch-error, watch-not-armed")).and_then(|()| {
         let collected = collect(request, &folder, &staging, hooks, model_check);
@@ -305,10 +311,10 @@ fn collect(
         let lock_digests = digests(&mut lock, &mut guards, || {})?;
         let database = staging.join("copy.sqlite3");
         let db = guards.get_mut(OsStr::new(DATABASE)).expect("the database is guarded");
-        copy_bytes(db, &database)?;
+        copy_bytes(db, &database, hooks)?;
         let wal = if let Some(file) = guards.get_mut(OsStr::new(WAL)) {
             let path = staging.join("copy.sqlite3-wal");
-            copy_bytes(file, &path)?;
+            copy_bytes(file, &path, hooks)?;
             Some(path)
         } else {
             None
@@ -373,13 +379,15 @@ fn stream_digest(input: &mut File, output: &mut impl Write) -> io::Result<[u8; 3
     }
 }
 
-fn copy_bytes(input: &mut File, staged: &Path) -> Result<(), Refusal> {
-    let mut output =
-        File::create_new(staged).map_err(|_| Refusal::unverified("A staged copy could not be created."))?;
-    input
-        .rewind()
-        .and_then(|()| io::copy(input, &mut output))
-        .map_err(|_| Refusal::unverified("The database or WAL could not be copied."))?;
+fn copy_bytes(input: &mut File, staged: &Path, hooks: &mut dyn Hooks) -> Result<(), Refusal> {
+    let mut output = File::create_new(staged).map_err(|error| {
+        hooks.unstaged(&error);
+        Refusal::unverified("A staged copy could not be created.")
+    })?;
+    input.rewind().and_then(|()| io::copy(input, &mut output)).map_err(|error| {
+        hooks.unstaged(&error);
+        Refusal::unverified("The database or WAL could not be copied.")
+    })?;
     Ok(())
 }
 
