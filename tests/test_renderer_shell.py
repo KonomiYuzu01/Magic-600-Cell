@@ -4954,6 +4954,8 @@ class ControlRows(unittest.TestCase):
         "Scene look": "theme.select takes the family and its look in one argument; this is the look alone",
         "HighContrast": "the draft row appearance.high_contrast.set",
         "PieceButtons": "the draft row appearance.piece_buttons.set",
+        "Names of buttons": "window setting for short names below icons (until I know them / always / never), kept in settings.json",
+        "ButtonNamesReset": "resets the window's per-button use counts back to zero so short names show again",
         "the two bodies to nudge": "a picture in the window for a new solve, with no state",
         "the window after a whole solve": "it follows an event of the session (T-13); its marks are reward.set's",
         "the position in an open replay": "a gesture of that view, like its camera; view.preview.scrub moves a preview only",
@@ -5021,7 +5023,7 @@ class ControlRows(unittest.TestCase):
         known = {control for control, *_ in self.CONTROLS} | self.NO_ROW.keys()
         self.assertEqual(named - known, set(), "a control of the panel has no row and no reason")
         self.assertLessEqual({"Rewards", "Rewards of one moment", "ReducedMotion", "HighContrast", "PieceButtons", "Knob"}, named)
-        self.assertEqual(len(re.findall(r"new (?:CheckButton|HSlider|OptionButton|Button)\b|ChromeWidgets\.Tool\(", panel)), 9, "a control of the panel has no name")
+        self.assertEqual(len(re.findall(r"new (?:CheckButton|HSlider|OptionButton|Button)\b|ChromeWidgets\.Tool\(", panel)), 10, "a control of the panel has no name")
         self.assertEqual([name for name, why in {**self.WINDOW_ROWS, **self.NO_ROW}.items() if len(why) < 30], [], "an exception without a reason")
 
     def test_a_program_is_refused_the_settings(self):

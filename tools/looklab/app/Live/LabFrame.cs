@@ -201,7 +201,7 @@ internal static class LabFrame
         frame.OverlayCommands.Add(PaletteSelection.ShowAllRow);
         Button find = ChromeWidgets.Tool("", $"Find a command ({keymap.KeysFor("command.find", null)})"); find.Name = "FindButton";
         Button help = ChromeWidgets.Tool("", $"Key map: hold {keymap.KeysFor("help.open", null)}, or press it shortly to pin"); help.Name = "ShortcutsButton";
-        void Glyphs() { ChromeIcons.Apply(find, "search", frame.Tokens.Px("icon.small")); ChromeIcons.Apply(help, "help.keys", frame.Tokens.Px("icon.small")); }
+        void Glyphs() { ChromeIcons.Apply(find, "command.find", frame.Tokens, frame.Tokens.Px("icon.small")); ChromeIcons.Apply(help, "help.open", frame.Tokens, frame.Tokens.Px("icon.small")); }
         Glyphs(); frame.Rebuilt += Glyphs;
         // The key map: shown while the help key is held, pinned by a short press or by this button.
         var keys = new KeyMapPanel(frame, registry); frame.Overlays.AddChild(keys); keys.List += sheet.Open; KeyMaps.Add(frame, keys);

@@ -11,6 +11,8 @@ public sealed partial class PieceButtonsUi : HBoxContainer
 {
     private readonly PieceButtons model; private readonly Func<TokenSet> tokens; private readonly Func<PieceButton, int, string?> why;
     private readonly Dictionary<PieceButton, Button> buttons = new();
+    // Q3.1: the short names, where the view beside the piece has the room for each of them.
+    private readonly NameGroup names; private bool roomy = true;
 
     // `why` is why a button's row cannot run now, or null. `act` runs it, or says why not.
     public PieceButtonsUi(PieceButtons model, Func<TokenSet> tokens, Func<PieceButton, int, string?> why, Action<PieceButton, int> act)
@@ -30,8 +32,13 @@ public sealed partial class PieceButtonsUi : HBoxContainer
             button.MouseEntered += Refresh;
             AddChild(button);
         }
+        names = NameGroup.On(this, null, () => roomy);
         Dress();
     }
+
+    // The place beside the piece for the buttons with their names, else for the icons alone.
+    public PieceBox? Placed(Func<Vector2, PieceBox?> beside) { Fit(true); if (beside(Room) is { } box) return box; Fit(false); return beside(Room); }
+    private void Fit(bool room) { if (roomy == room) return; roomy = room; names.Now(); }
 
     // Whether one of the buttons lies under a point of the window.
     public bool Has(Vector2 at) => Visible && buttons.Values.Any(button => button.GetGlobalRect().HasPoint(at));

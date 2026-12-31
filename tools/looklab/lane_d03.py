@@ -6,6 +6,8 @@ CHECKS = (
     ("d03-ui", r"LOOKLAB_D03_UI_PASS tracks=5"),
     # F33 of run 1: every number that a label, a button or a field of the frame draws is whole (app/Live/K2NumbersUi.cs).
     ("k2-numbers", r"LOOKLAB_K2_NUMBERS_PASS sizes=2 numbers=[1-9]\d{3}"),
+    # Q3.1: the short names below the icon buttons, driven by a pointer (app/Live/K2NamesUi.cs).
+    ("k2-names", r"LOOKLAB_K2_NAMES_PASS names=[1-9]\d{2,}"),
 )
 # ADR-D03.16 (C14): the Look Lab check of the history outline runs inside the d03-ui mode (track C) and prints its
 # result once: the History entries it saw and the pieces the selected entry's outline marked, which is at least one.
@@ -19,11 +21,12 @@ ALSO = {
     "k2-numbers": (r"LOOKLAB_K2_TIPS_PASS", r"LOOKLAB_K2_DOCKS_PASS", r"LOOKLAB_K2_WORDS_PASS texts=[1-9]\d{4} caps=[1-9]\d{2}"),
 }
 # A track that is not called must fail the count; a host that lets hover select a History entry must fail the
-# outline's check. Without the keeper of the numbers the frame shows parts of them.
+# outline's check. Without the keeper of the numbers the frame shows parts of them. A name without its room is cut.
 FAULTS = (
     ("d03-ui", "d03-track-skipped"),
     ("d03-ui", "d03-history-hover"),
     ("k2-numbers", "k2-numbers-raw"),
+    ("k2-names", "k2-names-cut"),
 )
 
 

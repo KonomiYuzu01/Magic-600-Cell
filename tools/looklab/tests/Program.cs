@@ -604,6 +604,8 @@ internal static partial class Program
         tests.AddRange(K2LookupTests());
         // k2-b-finder: Q3.3 (in-place forms, prerequisites, CallLine round-trip) and Q3.2 (unified finder, Ctrl+K).
         tests.AddRange(K2FinderTests());
+        // k2-b-names (Q3.1): short names under icon buttons until used five times, setting, deferral, fallback, and orbit rail words.
+        tests.AddRange(K2NamesTests());
         tests.AddRange(WindowTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)

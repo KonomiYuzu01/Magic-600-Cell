@@ -67,6 +67,8 @@ public sealed class Appearance
     public InactiveMode LeftOut { get; set; } = InactiveMode.Dimmed;
     // K2 hooks: how much of each command row's face controls show; Quiet matches today's picture.
     public FaceStep FaceStep { get; set; } = FaceStep.Quiet;
+    // Q3.1: short names under icon buttons until used five times, kept with the program's settings.
+    public ButtonNames ButtonNames { get; } = new();
     // The scale of the display the window is on, set by the host and not stored: the user's display scale
     // multiplies it, so the same stored appearance reads the same on a dense and on a plain screen.
     public double SystemScale { get; private set; } = 1;
@@ -124,7 +126,7 @@ public sealed class Appearance
     public void ResetOverrides() => overrides.Remove(Theme);
 
     public TokenSet Resolve() => new(system, Family, Density, EffectiveScale,
-        ThemeFamily.KnobIds.ToDictionary(id => id, Knob), Overrides.Count > 0 ? Overrides : null, HighContrast) { OtherCharacter = OtherCharacter, ReducedMotion = ReducedMotion, FaceStep = FaceStep };
+        ThemeFamily.KnobIds.ToDictionary(id => id, Knob), Overrides.Count > 0 ? Overrides : null, HighContrast) { OtherCharacter = OtherCharacter, ReducedMotion = ReducedMotion, FaceStep = FaceStep, ButtonNames = ButtonNames };
 
     private static string N(double v) => v.ToString("R", CultureInfo.InvariantCulture);
 

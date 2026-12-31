@@ -39,6 +39,10 @@ public interface IRailSource
     // The hover text and the words of a cell; null leaves them to the rail, which has the sample's. mark: over the lock.
     string? Tip(int orbit, bool mark) => null;
     string? Words(RailCell cell) => null;
+    // Q3.1: how far the working orbit is, for the words below the cells ("O33: 4 of 120 home"), or null.
+    string? BarSummary() => null;
+    // Raised where a press of the rail switched the orbit, by a rail that sends the switch itself.
+    event Action? Switched { add { } remove { } }
 }
 
 // The demo session behind the rail, with the question that it always had (OrbitGate).
@@ -62,6 +66,14 @@ public sealed class SampleRail : IRailSource
     }
 
     public int? Answer(bool yes) { if (yes) return gate.Confirm(); gate.Decline(); return null; }
+
+    public string? BarSummary()
+    {
+        SolvingState s = demo.State; OrbitFacts f = s.Atlas.Orbits[s.Orbit]; OrbitResidual r = s.Residuals[s.Orbit];
+        if (r.NotHome is not { } away) return null;
+        int home = Math.Max(0, f.Pieces - away);
+        return $"{OrbitAtlas.Name(s.Orbit)}: {(away == 0 ? $"finished, {f.Pieces} home" : $"{home} of {f.Pieces} home")}";
+    }
 }
 
 // What the host counts of one orbit, and of all 35 (solve.completion): null where it does not know them now. Solved is the
@@ -144,7 +156,7 @@ public sealed class SolveRail : IRailSource
 
     public SolveRail(OrbitAtlas atlas, IRailHost host) => (Atlas, this.host) = (atlas, host);
 
-    public event Action? Changed;
+    public event Action? Changed, Switched;
     public OrbitAtlas Atlas { get; }
     public bool Locks => !Off;
     public int? Finished => Due ? null : finished;
@@ -244,6 +256,14 @@ public sealed class SolveRail : IRailSource
 
     public string? Words(RailCell cell) => Tip(cell.Orbit, false)!.Replace("\n", " · ", StringComparison.Ordinal);
 
+    public string? BarSummary()
+    {
+        if (Off || roles.Shown?.Orbit is not { } orbit || Known is not { } known) return null;
+        OrbitCount count = known[orbit];
+        static string N(int number) => number.ToString("N0", CultureInfo.InvariantCulture);
+        return $"{OrbitAtlas.Name(orbit)}: {(count.Solved ? $"finished, {N(count.Pieces)} home" : $"{N(count.Home)} of {N(count.Pieces)} home")}";
+    }
+
     public RailQuestion? Question => asked is not var (orbit, row, words) ? null
         : row == SwitchRow ? new(orbit, words, "Switch", "Stay", "Keep the working orbit") : new(orbit, words, row == LockRow ? "Lock" : "Unlock", "Cancel", "Leave the lock as it is");
 
@@ -301,6 +321,8 @@ public sealed class SolveRail : IRailSource
         string args = row == LockRow ? $"{{\"orbits\":[{string.Join(",", now.Locked.Append(orbit).Distinct().Order())}]}}" : row == UnlockRow ? $"{{\"orbit\":{orbit},\"confirm\":true}}" : $"{{\"orbit\":{orbit}}}";
         SentCall sent = host.Send(row, args, row == UnlockRow);
         // A receipt says its own refusal.
-        if (sent.Receipt is null && SolveHistory.NotRun(sent) is { } not) host.Say(row, not);
+        string? not = SolveHistory.NotRun(sent);
+        if (not != null) { if (sent.Receipt is null) host.Say(row, not); }
+        else if (row == SwitchRow) Safe.Raise(Switched);
     }
 }
