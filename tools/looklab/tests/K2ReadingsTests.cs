@@ -113,7 +113,7 @@ internal static partial class Program
         })
         {
             K2ReadUntold(request.Read(answer, other), SolveRequests.Stale, "the answer of another moment, " + other);
-            K2ReadUntold(SolveRequests.Phases.Read(K2ReadCase("phases").Answer, other), SolveRequests.Stale, "the phases of another moment");
+            K2ReadUntold(SolveRequests.Phases.Read(K2ReadCase("phases committed").Answer, other), SolveRequests.Stale, "the phases of another moment");
         }
         // The refusal of an earlier moment is no answer of the present one either.
         K2ReadUntold(request.Read(answer, K2ReadCase("history empty").Present), SolveRequests.Stale, "an earlier solve");

@@ -73,6 +73,9 @@ internal sealed partial class StripCellView : PanelContainer
     private Tween? flashTween;
     public event Action<string, bool>? Hover;
     public event Action<string>? Chosen;
+    // K2: a role of an open solve is reached by Tab and pressed by Enter; a click leaves the keyboard where it is.
+    public event Action<string>? Keyed;
+    public void Reached() { FocusMode = FocusModeEnum.All; MouseEntered += () => { if (!HasFocus()) FocusMode = FocusModeEnum.None; }; MouseExited += () => FocusMode = FocusModeEnum.All; FocusEntered += QueueRedraw; FocusExited += QueueRedraw; }
 
     // live: the cell of an open solve has the mark that the views have.
     public StripCellView(StripCell cell, Func<TokenSet> tokens, bool live = false)
@@ -147,11 +150,13 @@ internal sealed partial class StripCellView : PanelContainer
         if (hovered || stressed) DrawRect(all.Grow(-1), t.C("strip.link"), false, stressed ? 2 : 1);
         // ADR-D03 B8: the edge of a change stays, at a fixed strength, until the next command; the motion settles onto it.
         if (flash > 0 || held) DrawRect(all.Grow(-1), t.C(StripGlyphs.Token(Cell.Slot), Math.Max(flash, held ? HeldEdge : 0f)), false, 2);
+        if (HasFocus()) DrawStyleBox(GetThemeStylebox("focus", "Button"), all);
     }
 
     public override void _GuiInput(InputEvent @event)
     {
         if (@event is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) { Safe.Raise(Chosen, Cell.Slot); AcceptEvent(); }
+        else if (HasFocus() && @event.IsActionPressed("ui_accept")) { Safe.Raise(Chosen, Cell.Slot); Safe.Raise(Keyed, Cell.Slot); AcceptEvent(); }
     }
 }
 
@@ -167,6 +172,7 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
     public MotionTable? Motions { get; set; }
     private readonly Func<TokenSet> tokens; private readonly Func<string, double> seconds;
     private readonly Dictionary<string, StripCellView> cells = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, RoleEntry> entries = new(StringComparer.Ordinal);
     private BoxContainer box = new VBoxContainer(); private bool vertical = true; private bool expanded; private string built = "";
     private Button? demoChip; private Label? problems; private Control? classes;
     // The item under the pointer, for the anchors' link; null when none.
@@ -264,8 +270,9 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
         string key = "live" + t.GetHashCode();
         if (key != built)
         {
+            var typed = entries.ToDictionary(one => one.Key, one => one.Value.Typed);
             foreach (Node child in GetChildren()) { RemoveChild(child); child.QueueFree(); }
-            cells.Clear(); box = new VBoxContainer(); box.AddThemeConstantOverride("separation", 1); AddChild(box); CustomMinimumSize = new Vector2(t.Px("strip.width"), 0);
+            cells.Clear(); entries.Clear(); box = new VBoxContainer(); box.AddThemeConstantOverride("separation", 1); AddChild(box); CustomMinimumSize = new Vector2(t.Px("strip.width"), 0);
             var line = new HBoxContainer(); box.AddChild(line);
             note = ChromeWidgets.Text("", "MicroLabel"); note.Name = NoteName; note.AutowrapMode = TextServer.AutowrapMode.WordSmart; note.SizeFlagsHorizontal = SizeFlags.ExpandFill; line.AddChild(note);
             again = ChromeWidgets.Tool("Name again", "Name the same Target for the puzzle as it is now"); again.Name = AgainName; again.Pressed += source.NameAgain; line.AddChild(again);
@@ -274,12 +281,18 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
             foreach (StripCell cell in now)
             {
                 var view = new StripCellView(cell, tokens, live: true); view.Hover += Link; view.Chosen += source.Press; cells[cell.Slot] = view; box.AddChild(view);
+                if (source.Roles is { } roles && IStripRoles.Is(cell.Slot))
+                {
+                    var entry = entries[cell.Slot] = new RoleEntry(cell.Slot, cell.Word, roles, t) { Typed = typed.GetValueOrDefault(cell.Slot, "") }; box.AddChild(entry);
+                    view.Reached(); view.Keyed += _ => entry.Edit();
+                }
                 if (cell.Slot == "target" && source.Setup is { } setup) box.AddChild(ways = new SetupWaysView(setup, tokens));
             }
+            if (source.Roles is { } both) box.AddChild(RoleEntry.Tools(both));
             AddProblems(t, 1);
         }
         built = key;
-        foreach (StripCell cell in now) { cells[cell.Slot].Tip = source.Tip(cell.Slot); cells[cell.Slot].Set(cell); cells[cell.Slot].Hold(null); cells[cell.Slot].Stress(source.Pressed == cell.Slot); }
+        foreach (StripCell cell in now) { cells[cell.Slot].Tip = source.Tip(cell.Slot); cells[cell.Slot].Set(cell); cells[cell.Slot].Hold(null); cells[cell.Slot].Stress(source.Pressed == cell.Slot); if (entries.TryGetValue(cell.Slot, out RoleEntry? entry)) entry.Show(cell, source.Pressed == cell.Slot); }
         note!.Text = source.Note ?? ""; again!.Visible = source.Again; Wrong(); ways?.Refresh();
     }
 

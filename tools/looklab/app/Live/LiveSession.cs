@@ -355,12 +355,14 @@ internal static class LiveChecks
         Require(commitBar.Commit.Disabled && commitBar.Reason.Text.Contains("protected", StringComparison.Ordinal) && frame.Press("Ctrl+Enter") && demo.Moves.Entries.Count == entries + 1 &&
             frame.Press("Escape") && demo.Preview.Pending == null, fault, "an impossible preview was committed, or Esc did not discard it");
         // Two histories: an undo in one never moves the other; an abandoned redo is kept as a branch.
-        int layoutAt = demo.Layout.Cursor, cursor = demo.Moves.Cursor;
+        int layoutAt = demo.Layout.Cursor, layoutSteps = demo.Layout.Steps.Count, cursor = demo.Moves.Cursor;
         Require(frame.Press("Ctrl+Z") && demo.Moves.Cursor == cursor - 1 && frame.Press("Ctrl+Y") && demo.Moves.Cursor == cursor && demo.Layout.Cursor == layoutAt, fault, "the move history keys did not act alone");
+        // The layout has no history (Q2.3 of the owner's picks of 31 December 2026): a theme chosen by hand is no step, and
+        // no press of either undo key takes it back.
         string themeWas = frame.Tokens.Theme.Id;
-        Require(frame.Press("T") && demo.Layout.Cursor == layoutAt + 1 && demo.Layout.Steps[^1].Name.StartsWith("Appearance: theme", StringComparison.Ordinal) &&
-            frame.Press("Ctrl+Alt+Z") && frame.Tokens.Theme.Id == themeWas && demo.Layout.Cursor == layoutAt && demo.Moves.Cursor == cursor &&
-            frame.Press("Ctrl+Alt+Y") && frame.Tokens.Theme.Id != themeWas && frame.Press("Ctrl+Alt+Z") && frame.Tokens.Theme.Id == themeWas, fault, "the layout history did not undo and redo the theme alone");
+        Require(frame.Press("T") && demo.Layout.Steps.Count == layoutSteps && frame.Tokens.Theme.Id is var themeNow && themeNow != themeWas &&
+            frame.Press("Ctrl+Alt+Z") && frame.Tokens.Theme.Id == themeNow && demo.Layout.Cursor == layoutAt && demo.Moves.Cursor == cursor, fault, "what the solver arranged is a step, or an undo took it back");
+        Require(frame.Press("T") && frame.Tokens.Theme.Id == themeWas, fault, "the theme key did not step back");
         demo.Execute("session.undo.partial", null); bool inside = demo.Moves.Inner == 1;
         demo.Execute("session.rollback", "2"); demo.Execute("operation.preview", "sample:2"); now += 1;
         Require(inside && demo.Moves.Cursor == 2 && frame.Press("Ctrl+Enter") && demo.Moves.Entries.Count == 3 && demo.Moves.Branches.Count == 1 &&

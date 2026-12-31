@@ -201,7 +201,7 @@ internal static partial class Program
     {
         var slice = new CutSlice(); var kept = new KeptChecks(new ReleaseRecord(), SilentCap, (int)SilentAt); slice.StepItem(17 - slice.Item); slice.Press(SilentCap, SilentAngle); slice.Release();
         slice.Check(SilentAt, kept.Release(17), 100, ""); LetGo? asked = slice.Checking; Check(slice.Judge(SilentCap, SilentAt, kept, _ => ClearAnswer(SilentCap, 17)), "no verdict");
-        Equal(slice.Ready, null, "Enter has no state to hold the turn against"); Equal(slice.Told(SilentCap, SilentAt), CutSlice.NoState(17)); Equal(SliceKeys.Ended(slice, asked, SilentCap, SilentAt), null, "a turn that was checked is called unchecked");
+        Equal(slice.Ready, null, "Enter has no state to hold the turn against"); Equal(slice.Told(SilentCap, SilentAt), CutSlice.NoState(SilentCap, 17)); Equal(SliceKeys.Ended(slice, asked, SilentCap, SilentAt), null, "a turn that was checked is called unchecked");
         Check(Repo(K2P4Shell + "D02/ShellSlice.cs").Contains("LayerRevision is { } read ? read() ?? \"\" : null;", StringComparison.Ordinal), "the slice is not told that the session named no state");
     }
 

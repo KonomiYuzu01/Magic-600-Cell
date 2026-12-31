@@ -24,6 +24,7 @@ public static class MotionUses
         new("Held slice preview ghost", "twist.preview", "view", MotionKind.Static),
         new("Wheel zoom", ViewTransition, "view", MotionKind.Animated),
         new("Raw chart clip", ViewTransition, "view", MotionKind.Animated),
+        new("Going to a marked piece", ViewTransition, "view", MotionKind.Animated),
         new("Chart, split and focus settings", ViewTransition, "view", MotionKind.Static),
         new("Palette and in-window chrome overlays", DockOpen, "view", MotionKind.Animated),
         new("Dock panels and centre panes", DockOpen, "view", MotionKind.Static),

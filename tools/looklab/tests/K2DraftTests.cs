@@ -64,6 +64,9 @@ internal static partial class Program
         public string? Busy, Fails, Refuses, NamingWhy;
         public ulong? Preview;
         public string? Answer;
+        // How many turns were just committed from the draft (solving.rs, just_committed), and the phases as they stood then.
+        public long? Committed;
+        private Dictionary<string, List<JsonObject>> committed = new();
         // The host works a preview out; a phase that does not read; the drafts that it was asked to preview.
         public bool Works;
         public string? Broken;
@@ -88,11 +91,20 @@ internal static partial class Program
         public static JsonObject Turns(params int[] letters) => new() { ["letters"] = JsonSerializer.SerializeToNode(letters) };
         public static JsonObject Kept(string record, bool inverse = false) { var part = new JsonObject { ["record"] = record, ["version"] = 2, ["digest"] = "x" }; if (inverse) part["inverse"] = true; return part; }
         // Something else changed the draft or the puzzle.
-        public void Writes(string phase, params JsonObject[] parts) { Phases[phase] = parts.ToList(); Workspace++; Line.Take(Receipt()); }
+        public void Writes(string phase, params JsonObject[] parts) { Phases[phase] = parts.ToList(); Committed = null; Workspace++; Line.Take(Receipt()); }
         public void Turn() { State++; Line.Take(Receipt(SolveDraft.TurnRow)); }
+        // The solver commits the draft's preview: the layer empties the phases with it.
+        public void Commits()
+        {
+            committed = Names.ToDictionary(name => name, name => Phases[name]); Committed = Names.Sum(name => Letters(Phases[name]).Length);
+            foreach (string name in Names) Phases[name] = new();
+            State++; Preview = null; Line.Take(Receipt(PreviewWords.CommitRow));
+        }
 
         public string? Prepare() { Action? now = OnPrepare; OnPrepare = null; now?.Invoke(); return Busy; }
         public void Say(string row, string why) => Said.Add(row + ": " + why);
+        public readonly List<string> Told = new();
+        public void Tell(string words) => Told.Add(words);
         public int Route() => At + (ToDraft ? 4 : 0);
         HostPreview? IDraftHost.Preview() => new(Preview, true, 0, null, Works ? new WordAtWork(99, 5000) : null);
         private int[] Letters(IEnumerable<JsonObject> parts) => parts.SelectMany(part => part["letters"] is JsonArray turns ? turns.Select(one => (int)one!) : new[] { 1, 2, 3, 4 }).ToArray();
@@ -136,6 +148,9 @@ internal static partial class Program
                     case SolveDraft.PhaseRow: At = Array.IndexOf(Names, (string)of["phase"]!) + 1; break;
                     case SolveDraft.PolicyRow: if (!confirms) why = "the policy is changed by a confirmed press"; else { PolicyName = (string)of["policy"]!; Protection++; writes = true; } break;
                     case SolveDraft.CleanupRow: if (Phases["Prepare"].Count == 0) why = "Prepare is empty, so there is nothing that Cleanup could undo"; else { Phases["Cleanup"] = new() { Turns(9) }; writes = true; } break;
+                    case SolveDraft.EditRow when (string?)of["word"]!["record"] == "solving/draft":
+                        if (Committed == null) why = "no steps of the draft were just committed"; else { foreach (string name in Names) Phases[name] = committed[name]; writes = true; }
+                        break;
                     case SolveDraft.EditRow:
                         int[]? letters = of["word"]!["text"] is { } text ? Letters((string)text!) : Array.Empty<int>();
                         if (letters == null) why = "the word does not read: word[...] with whole numbers between commas";
@@ -146,7 +161,7 @@ internal static partial class Program
                     case SolveDraft.CheckRow: Job++; return new SentCall(SentState.Running, Job);
                     default: throw new InvalidOperationException("the draft sent " + row);
                 }
-            if (writes) { Workspace++; Entry++; }
+            if (writes) { Workspace++; Entry++; Committed = null; }
             CommandReceipt receipt = Receipt(row, why != null ? CommandOutcome.Refused : writes ? CommandOutcome.Committed : CommandOutcome.NoEffect, why);
             Line.Take(receipt);
             return new SentCall(SentState.Ended) { Receipt = receipt };
@@ -176,7 +191,7 @@ internal static partial class Program
                 "history.page" => History(asked)!,
                 _ => new JsonObject
                 {
-                    ["phases"] = new JsonArray(Names.Select(name =>
+                    ["committed"] = Committed, ["phases"] = new JsonArray(Names.Select(name =>
                     {
                         // More than the host lists comes back as its length alone (readings.rs, PHASE_BYTES).
                         int[] letters = Letters(Phases[name]); bool whole = letters.Length <= 4000;
@@ -504,7 +519,7 @@ internal static partial class Program
     {
         // The recorded page's newest entry, 9, stands undone, as after an undo of a commit; the head is 8.
         var host = new K2DraftHost(); JsonNode head = K2DraftRecorded("history first")["entries"]!.AsArray().Single(row => (long)row!["entry"]! == 8)!; Equal((string)head["class"]!, "word");
-        string turns = SolveHistory.Counted((long)head["letters"]!, "turn"); Equal(host.View.Undo, "Undo: " + turns); Check(host.Asked.Count(read => read == "history.page") == 2, "the entry over the head is named");
+        string turns = "commit, " + SolveHistory.Counted((long)head["letters"]!, "turn"); Equal(host.View.Undo, "Undo: " + turns); Check(host.Asked.Count(read => read == "history.page") == 2, "the entry over the head is named");
         host.Line.Press(SolveDraft.RouteRow, "draft"); Equal(host.View.Undo, $"Undo: {turns} on the puzzle", "turns go to the draft, and the undo does not");
         // Not known any more after a change, until it is read again.
         host.State++; host.Line.Take(host.Receipt()); Equal(host.View.Undo, "Undo: …"); host.Settle(); Equal(host.View.Undo, $"Undo: {turns} on the puzzle", "read again");
@@ -560,8 +575,8 @@ internal static partial class Program
         string own = model.Arranged(); bool Changed() => model.Arranged() != own || furnished && !model.IsOpen(SolvingSteps.Pane);
         void Rebuilt(string layout = "solve") { if (steps.Stand(layout, Changed())) furnished = true; window.Tracker.Record(); if (steps.Owed) { steps.Give(layout); window.Tracker.Record(); } }
         model.SetPairArrangement(FrameModel.PairArrangements[1], .7); window.Tracker.Record(); string theirs = model.Arranged(); int before = window.Tracker.Layout.Cursor; Rebuilt();
-        Equal((K2EditorTree(model.Centre), model.PairRatio, window.Tracker.Layout.Cursor), ("(pair | steps)", .7, before + 1), "one step beside what they have"); Equal(model.Arranged(), theirs, "the solver's arrangement is told as another");
-        Rebuilt(); Equal(window.Tracker.Layout.Cursor, before + 1, "a second step"); window.Press(K2C1Undo); Equal((K2EditorTree(model.Centre), model.PairRatio), ("pair", .7), "undo takes it back"); Rebuilt(); Rebuilt(); Equal(K2EditorTree(model.Centre), "pair", "it came again after the undo");
+        Equal((K2EditorTree(model.Centre), model.PairRatio, window.Tracker.Layout.Cursor), ("(pair | steps)", .7, before), "the steps beside what they have, and no step of the layout"); Equal(model.Arranged(), theirs, "the solver's arrangement is told as another");
+        Rebuilt(); window.Press(K2C1Undo); Equal((K2EditorTree(model.Centre), model.PairRatio), ("(pair | steps)", .7), "an undo takes the pane that the window gave");
         // Closed by hand it stays closed, also after another layout was chosen; its reset brings it back.
         (window, model, _) = K2EditorOpened(); steps = new SolvingSteps(model); furnished = false; own = model.Arranged(); Rebuilt(); Equal(K2EditorTree(model.Centre), "(pair | steps)", "the layout's own"); model.Close(SolvingSteps.Pane); Rebuilt(); Equal(K2EditorTree(model.Centre), "pair", "closed by hand");
         furnished = false; Rebuilt("script"); Equal(K2EditorTree(model.Centre), "(pair | steps)", "another layout"); model.Itself(() => model.Close(SolvingSteps.Pane)); furnished = false; Rebuilt(); Rebuilt(); Equal(K2EditorTree(model.Centre), "pair", "chosen again");
@@ -659,7 +674,7 @@ internal static partial class Program
         string Key(string row, params string[] from) { list.From = from.Length == 0 ? null : from; return list.Rows(row).First(one => one.Command == row && one.Argument == null).Keys; }
         Equal((Key("operation.preview", "global"), Key("operation.execute", "global")), ("Shift+Enter", "Ctrl+Enter")); Equal((Key("operation.preview", "editor", "global"), Key("operation.execute", "editor", "global")), ("Ctrl+Enter", "Ctrl+Shift+Enter"));
         // A key that runs another row there is not named, nor one of a place where the solver is not.
-        Equal((Key("view.reset", "local-view", "global"), Key("view.reset", "global-view", "global"), Key("view.global", "global"), Key("view.global", "local-view", "global")), ("", "R", "", "G"));
+        Equal((Key("view.reset", "local-view", "global"), Key("view.reset", "global-view", "global"), Key("view.global", "global"), Key("view.global", "local-view", "global")), ("R", "R", "", "G"));
         Equal(Key("operation.preview"), "Ctrl+Enter, Shift+Enter", "a host that does not say where");
         // The place is taken before the list has the keys, and the editor's text is one.
         Check(Read("app/Chrome/Ui/CommandPalette.cs").Contains("{ if (!key.ShiftPressed) Accept(); }", StringComparison.Ordinal), "the preview's key runs the highlighted row");

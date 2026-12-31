@@ -1,0 +1,146 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "Stage 3 scenario catalogue",
+ "description": "docs/progress/1.0/stage3-scenarios.json, built by tools/stage3/build_scenarios.py from the command table, the accepted ADRs and tools/stage3/scenario_rules.json. It holds expected outcomes, never results. That each name in an entry is defined in its table is checked by tests/test_stage3_scenarios.py.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": ["format", "built_by", "command_table", "always", "contexts", "rules", "effects", "questions", "row_checks", "read_checks", "command_scenarios", "row_scenarios", "read_scenarios", "engine_rows", "items"],
+ "properties": {
+  "format": {"const": "magic600-stage3-scenarios/1"},
+  "built_by": {"const": "tools/stage3/build_scenarios.py"},
+  "command_table": {
+   "description": "The command table that the catalogue was built from.",
+   "type": "object",
+   "additionalProperties": false,
+   "required": ["path", "sha256"],
+   "properties": {"path": {"$ref": "#/$defs/text"}, "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+  },
+  "always": {"$ref": "#/$defs/statement", "description": "What holds for every command scenario, whatever its outcome."},
+  "contexts": {
+   "type": "array",
+   "minItems": 8,
+   "maxItems": 8,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "title", "setup"],
+    "properties": {
+     "id": {"$ref": "#/$defs/context"},
+     "title": {"$ref": "#/$defs/text"},
+     "setup": {"$ref": "#/$defs/text", "description": "How the program stands before the command is given."},
+     "as": {"$ref": "#/$defs/context", "description": "The context whose rules hold where this one has none of its own."},
+     "as_says": {"$ref": "#/$defs/text"},
+     "as_sources": {"$ref": "#/$defs/sources"}
+    }
+   }
+  },
+  "rules": {"type": "object", "additionalProperties": {"$ref": "#/$defs/statement"}},
+  "effects": {"type": "object", "additionalProperties": {"$ref": "#/$defs/statement"}},
+  "questions": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["asks", "see", "scenarios"],
+    "properties": {
+     "asks": {"$ref": "#/$defs/text"},
+     "see": {"$ref": "#/$defs/text", "description": "What bears on the question without settling it."},
+     "scenarios": {"type": "integer", "minimum": 1}
+    }
+   }
+  },
+  "row_checks": {"type": "object", "additionalProperties": {"$ref": "#/$defs/statement"}},
+  "read_checks": {"type": "object", "additionalProperties": {"$ref": "#/$defs/statement"}},
+  "command_scenarios": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "context", "command", "expect", "rule"],
+    "properties": {
+     "id": {"type": "string", "pattern": "^[a-z_]+/[a-z][a-z0-9_.]*$"},
+     "context": {"$ref": "#/$defs/context"},
+     "command": {"$ref": "#/$defs/text"},
+     "expect": {"enum": ["completes", "refused", "depends", "unstated"]},
+     "terminal": {"enum": ["committed", "completed(workspace)", "completed(query)", "completed(preview_ready)", "completed(view_published)", "completed(file)", "completed(app)"]},
+     "codes": {"$ref": "#/$defs/codes"},
+     "rule": {"$ref": "#/$defs/text", "description": "A key of `rules`."},
+     "effect": {"$ref": "#/$defs/text", "description": "A key of `effects`: what becomes of the open preview or the running program."},
+     "asks": {"$ref": "#/$defs/asks"}
+    }
+   }
+  },
+  "row_scenarios": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "command", "check"],
+    "properties": {
+     "id": {"type": "string", "pattern": "^[a-z][a-z0-9_.]*#[a-z-]+$"},
+     "command": {"$ref": "#/$defs/text"},
+     "check": {"$ref": "#/$defs/text", "description": "A key of `row_checks`."},
+     "asks": {"$ref": "#/$defs/asks"}
+    }
+   }
+  },
+  "read_scenarios": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "read", "check"],
+    "properties": {
+     "id": {"type": "string", "pattern": "^[a-z][a-z0-9_.]*#[a-z-]+$"},
+     "read": {"$ref": "#/$defs/text"},
+     "check": {"$ref": "#/$defs/text", "description": "A key of `read_checks`."},
+     "asks": {"$ref": "#/$defs/asks"}
+    }
+   }
+  },
+  "engine_rows": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "part", "clauses"],
+    "properties": {
+     "id": {"$ref": "#/$defs/text"},
+     "part": {"enum": ["services", "kernel_rows"]},
+     "clauses": {"type": "array", "items": {"$ref": "#/$defs/text"}}
+    }
+   }
+  },
+  "items": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["id", "source"],
+    "properties": {
+     "id": {"type": "string", "pattern": "^(ADR-D0[123]\\.[0-9]+|D02-ITEM-[0-9]+|D03-[A-Z]-[0-9]+)$"},
+     "source": {"$ref": "#/$defs/text"},
+     "part": {"enum": ["In", "Part", "Test", "Out"], "description": "How much of the row part 1 of ADR-D03's build took in."},
+     "step": {"$ref": "#/$defs/text", "description": "The build step that the framework gives for it."}
+    }
+   }
+  }
+ },
+ "$defs": {
+  "text": {"type": "string", "minLength": 1},
+  "context": {"enum": ["standard", "jumble_off", "jumble_on", "no_solve", "read_only", "preview_open", "program_running", "safe_mode"]},
+  "sources": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+  "codes": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[A-Z]{2}[0-9]:[a-z_]+\\.[a-z_]+$"}},
+  "asks": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text", "description": "A key of `questions`."}},
+  "statement": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "says": {"$ref": "#/$defs/text"},
+    "codes": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+    "sources": {"$ref": "#/$defs/sources"},
+    "ask": {"$ref": "#/$defs/text"}
+   }
+  }
+ }
+}

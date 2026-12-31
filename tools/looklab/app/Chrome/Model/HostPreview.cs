@@ -26,7 +26,11 @@ public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, Pr
     public (ulong Done, ulong Total)? Turned { get; init; }
     /// <summary>Whether a script made its word that has another text by now. It still commits: it is the word that is shown.</summary>
     public bool Older { get; init; }
-    public const string TextChanged = " \u00b7 its script has changed since";
+    /// <summary>Of which inputs its word is, where the controls of its script show others by now, in the host's words, or null.</summary>
+    public string? Others { get; init; }
+    /// <summary>What the commit line says after where the word came from: what changed since.</summary>
+    public string Since => string.Join(" \u00b7 ", new[] { Older ? TextChanged : null, Others }.OfType<string>());
+    public const string TextChanged = "its script has changed since";
     public const string NotShown = "the whole preview has not been on the screen yet, so nothing was committed; press again once it stands there";
     public const string Unread = "the session does not say which preview it holds, so nothing can be committed";
     public const string KeysFirst = "a key on its way goes first";
@@ -50,6 +54,7 @@ public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, Pr
             work.ValueKind == JsonValueKind.Null ? null : new WordAtWork(work.GetProperty("preview").GetUInt64(), work.GetProperty("letters").GetInt32()))
         {
             Older = root.TryGetProperty("older", out JsonElement older) && older.GetBoolean(),
+            Others = root.TryGetProperty("others", out JsonElement others) ? others.GetString() : null,
             Turned = work.ValueKind != JsonValueKind.Null && work.TryGetProperty("done", out JsonElement done) ? (done.GetUInt64(), work.GetProperty("letters").GetUInt64()) : null,
         };
     });
@@ -216,6 +221,8 @@ public static class PreviewWords
         { Working: { } word, Pending: null } => (HostPreview.WorkingOut(word.Letters), "text.dim"),
         { Working: not null } => ("Older preview", "state.stale"),
         { Done: true } => ("Preview committed", "severity.ok"),
+        // It can be committed, and it is not of what the script or its controls are now.
+        { Pending: { Status: PreviewStatus.Ready, Since.Length: > 0 } } => ("Preview ready", "state.stale"),
         { Pending: { Status: PreviewStatus.Ready } } => ("Preview ready", "state.preview"),
         { Pending: { Status: PreviewStatus.Stale } } => ("Preview out of date", "state.stale"),
         { Pending: not null } => ("Preview refused", "severity.error"),

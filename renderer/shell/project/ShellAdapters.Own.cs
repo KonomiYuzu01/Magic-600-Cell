@@ -114,7 +114,8 @@ public partial class Shell
         ShellAdapters.Own.Step();
         if (_ownOpening != ShellAdapters.Own.View.Openings)
             (_ownOpening, _panedOwn, _ownShape, _ownCamera) = (ShellAdapters.Own.View.Openings, null, null, null);
-        if (ShellAdapters.Own.StageRect() is not { } rect || global.Size.X <= 0 || global.Size.Y <= 0) return (area, main);
+        if (ShellAdapters.Own.StageRect() is not { } rect) return (area, main);
+        if (global.Size.X <= 0 || global.Size.Y <= 0) { ShellAdapters.Own.View.SetRoom(true, false); return (area, main); }
         PaneSpec At(PaneSpec pane) => pane with { Rect = pane.Rect.Offset(area.Position.X, area.Position.Y) };
         var primary = main is { } pair ? pair.Panes.Select(p => p with { Rect = p.Rect.Offset(pair.Surface.X, pair.Surface.Y) }).ToArray()
             : new[] { new PaneSpec("Global", new PaneRect(global.Position.X, global.Position.Y, global.Size.X, global.Size.Y)) };
@@ -149,7 +150,7 @@ public partial class Shell
     private void FollowOwnView(HostLibrary library)
     {
         if (_panedOwn is null || !ShellAdapters.Own.View.IsOpen) { (_ownShape, _ownCamera) = (null, null); return; }
-        if (D02.ShellShape.SentShape(HostLibrary.View) is { } shape && (_ownShape is null || !shape.SequenceEqual(_ownShape)))
+        if (D02.ShellShape.ChainShape(HostLibrary.View) is { } shape && (_ownShape is null || !shape.SequenceEqual(_ownShape)))
         {
             Require(library, "m6h_set_view_shape", library.SetViewShape(_host, HostLibrary.Own, shape));
             _ownShape = (float[])shape.Clone();

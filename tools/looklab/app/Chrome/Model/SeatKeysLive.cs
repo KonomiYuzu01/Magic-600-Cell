@@ -263,17 +263,17 @@ public static class SliceKeys
     {
         if (stop != null) return stop;
         if ((slice.Previewing ?? slice.Barred) != null) return LetGoToCheck;
-        if (slice.Checking is { } turn) return StillChecked(turn.Twist.Item);
+        if (slice.Checking is { } turn) return StillChecked(turn.Twist);
         if (slice.Ready is { } ready && ready.Cap == now.Cap && ready.Revision == now.Revision)
-            return now.Record ? RecordStands : now.Shown ? null : $"Twist {ready.Item} is clear now: press Enter again.";
+            return now.Record ? RecordStands : now.Shown ? null : $"{PinnedMenu.Turn(ready.Cap, ready.Item)} is clear now: press Enter again.";
         if (slice.Told(now.Cap, now.Revision) is { } told) return told;
         if (now.Preview) return PreviewWaits;
         if (!now.Named) return NotNamed;
         if (now.Bar != null) return $"Cap {CapNaming.Cell(now.Cap!.Value)}: {now.Bar}";
-        return slice.Item == 0 ? ItemZero : $"No turn is ready: hold {CutSlice.PreviewKey} to see twist {slice.Item}, and let go to have it checked.";
+        return slice.Item == 0 ? ItemZero : $"No turn is ready: hold {CutSlice.PreviewKey} to see {PinnedMenu.Turn(now.Cap!.Value, slice.Item)}, and let go to have it checked.";
     }
 
-    private static string StillChecked(int item) => $"Twist {item} is still being checked: press Enter once Local's line says that it is clear.";
+    private static string StillChecked(NamedTwist twist) => $"{PinnedMenu.Turn(twist.Cap, twist.Item)} is still being checked: press Enter once Local's line says that it is clear.";
 
     // Once the preview key is down: why nothing is previewed. A blocked cap has its answer when the key comes up.
     public static string? Held(CutSlice slice, int cap) => slice.Previewing is { } turn ? (turn.Item == 0 ? ItemZero : null)
@@ -282,5 +282,5 @@ public static class SliceKeys
     // Once the turn that was let go is judged: the check that ended without a verdict although nothing moved.
     public static string? Ended(CutSlice slice, LetGo? turn, int? cap, ulong revision) =>
         turn is { Twist: { Item: > 0 } twist } && twist.Cap == cap && turn.Revision == revision && slice.Ready == null && slice.Told(cap, revision) == null
-            ? $"Twist {twist.Item} was not checked: hold {CutSlice.PreviewKey} again." : null;
+            ? $"{PinnedMenu.Turn(twist.Cap, twist.Item)} was not checked: hold {CutSlice.PreviewKey} again." : null;
 }

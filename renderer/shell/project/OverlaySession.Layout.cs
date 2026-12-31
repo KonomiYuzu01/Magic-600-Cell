@@ -15,7 +15,11 @@ public sealed partial class OverlaySession
     private Func<string, bool>? _pane;
     private LayoutStep? _home;
     private UserEvent? _input;
-    private readonly List<(LayoutStep Step, UserEvent Press, long By)> _pending = new();
+    private readonly List<(LayoutStep Step, UserEvent Press, long By, bool Hand)> _pending = new();
+    // How the data of an arrangement by hand begin, which the solve keeps and which is no step of its history (layer.rs, BY_HAND).
+    private const string HandMark = "AAAA";
+    // Whether the open solve keeps such an arrangement.
+    private bool _held;
     private long _by;
     private bool _warned;
     // The steps that this window has sent to the open solve. They alone bring back the look that they were made in.
@@ -53,7 +57,7 @@ public sealed partial class OverlaySession
     {
         if (_solve?.Invoke() != true || _window?.Tracker is not { Tracking: true } tracker) return;
         _home = new LayoutStep("Opened", tracker.Capture());
-        tracker.Journal = ByHand;
+        (tracker.Journal, tracker.Arranged) = (Ran, Arranged);
         ReadLayouts();
     }
 
@@ -63,12 +67,12 @@ public sealed partial class OverlaySession
         _sent.Clear();
         _input = null;
         _by = 0;
-        _warned = false;
+        _warned = _held = false;
         if (_home != null && _window is { } window)
         {
-            window.Tracker.Journal = null;
+            (window.Tracker.Journal, window.Tracker.Arranged) = (null, null);
             var home = _home.State.Split(LayoutTracker.Cut);
-            home[0] = AsNow(InForce != null ? Over(Here().Look) : home[0]);
+            home[0] = AsNow(InForce != null ? Over(LaidLook()) : home[0]);
             if (window.Layouts.Stored.TryGetValue(InWindow(home[1]), out string? own)) home[2] = own;
             home[^1] = _mark;
             window.Tracker.Picture(new[] { _home with { State = string.Join(LayoutTracker.Cut, home) } }, 0);
@@ -77,23 +81,40 @@ public sealed partial class OverlaySession
         _home = null;
     }
 
-    // Changes with a new overlay mark already have their own transaction.
-    private bool ByHand(LayoutStep step)
+    // A named run is a step of the solve. Changes with a new overlay mark already have their own transaction.
+    private bool Ran(LayoutStep step)
     {
-        var tracker = _window!.Tracker;
-        if (MarkOf(tracker.Current) != MarkOf(step)) return false;
-        if (_input == null) return true;
+        if (MarkOf(_window!.Tracker.Current) != MarkOf(step)) return false;
+        Waits(step, false);
+        return true;
+    }
+
+    // What is arranged by hand is no step: the solve keeps it for its next opening. A run that waits to be stored has it too.
+    private void Arranged(string state)
+    {
+        if (_pending.Count > 0 && !_pending[^1].Hand) { _pending[^1].Step.State = state; return; }
+        _window!.Tracker.Layout.Arrange(state);
+        Waits(ByHand(state), true);
+    }
+
+    // What the customisations say of the look: nothing where none are in force.
+    private IReadOnlyDictionary<string, string> LaidLook() => InForce == null ? new Dictionary<string, string>() : Here().Look;
+    // An arrangement by hand has it, as it was then, in the place of a step's name.
+    private LayoutStep ByHand(string state) => new(string.Join("\n", LaidLook().Select(value => value.Key + "=" + value.Value)), state);
+
+    private void Waits(LayoutStep step, bool hand)
+    {
+        if (_input == null) return;
         long by = _by;
         _by = 0;
-        if (_pending.Count > 0 && ReferenceEquals(_pending[^1].Press, _input))
+        if (_pending.Count > 0 && ReferenceEquals(_pending[^1].Press, _input) && _pending[^1].Hand == hand)
         {
             if (by == 0) by = _pending[^1].By;
             _pending.RemoveAt(_pending.Count - 1);
         }
-        if (step.State != (_pending.Count == 0 ? tracker.Current : _pending[^1].Step).State)
-            _pending.Add((step, _input, by));
+        if (hand || step.State != (_pending.Count == 0 ? _window!.Tracker.Current : _pending[^1].Step).State)
+            _pending.Add((step, _input, by, hand));
         if (!_busy!() && !_dragging!()) Within(FlushLayout);
-        return true;
     }
 
     private void FlushLayout()
@@ -101,20 +122,21 @@ public sealed partial class OverlaySession
         var tracker = _window!.Tracker;
         while (_pending.Count > 0)
         {
-            var (step, press, by) = _pending[0];
+            var (step, press, by, hand) = _pending[0];
             _pending.RemoveAt(0);
-            string? data = Pack(tracker.Current, step);
+            string? data = !hand ? Pack(tracker.Current, step) : Pack(step, step) is { } kept ? HandMark + kept : null;
             TellsPress?.Invoke(by);
             var sent = data == null ? null : Send("work.layout.set", JsonSerializer.Serialize(new { layout = new { hand1 = data } }), press);
             if (sent?.Receipt is not { Outcome: CommandOutcome.Committed, Changed: HistoryChange.Workspace, Way: HistoryWay.Step })
             {
                 _pending.Clear();
-                tracker.Restore(tracker.Current);
+                // What stands in the window by the solver's own hand stays there.
+                if (!hand) tracker.Restore(tracker.Current);
                 _window.Say(sent?.Why ?? sent?.Receipt?.Message ?? "The layout change could not be recorded", true);
                 return;
             }
             _sent.Add(data!);
-            tracker.Layout.Record(step.Name, step.State);
+            if (hand) _held = true; else tracker.Layout.Record(step.Name, step.State);
         }
     }
 
@@ -124,7 +146,7 @@ public sealed partial class OverlaySession
     {
         static IEnumerable<string> Parts(LayoutStep step) => step.State.Split(LayoutTracker.Cut).Take(6);
         byte[] bytes = Encoding.UTF8.GetBytes(string.Join(LayoutTracker.Cut, Parts(from).Concat(Parts(to)).Prepend(to.Name)));
-        byte[] packed = new byte[6144];
+        byte[] packed = new byte[6141];
         return bytes.Length <= 65536 && BrotliEncoder.TryCompress(bytes, packed, out int n, 5, 16)
             ? Convert.ToBase64String(packed, 0, n) : null;
     }
@@ -177,13 +199,15 @@ public sealed partial class OverlaySession
         names[0] = "Opened";
         var states = new string[steps.Length + 1][];
         byte[] bytes = new byte[65536], compressed = new byte[6144];
+        string[]? Parts(string packed)
+        {
+            if (Convert.TryFromBase64String(packed, compressed, out int size) && BrotliDecoder.TryDecompress(compressed.AsSpan(0, size), bytes, out int n)
+                && Encoding.UTF8.GetString(bytes, 0, n).Split(LayoutTracker.Cut) is { Length: 13 } parts) return parts;
+            MissingPart(); return null;
+        }
         for (int i = 0; i < steps.Length; i++)
         {
-            if (steps[i] is not { } packed) continue;
-            if (!Convert.TryFromBase64String(packed, compressed, out int size)
-                || !BrotliDecoder.TryDecompress(compressed.AsSpan(0, size), bytes, out int n)
-                || Encoding.UTF8.GetString(bytes, 0, n).Split(LayoutTracker.Cut) is not { Length: 13 } parts)
-            { MissingPart(); continue; }
+            if (steps[i] is not { } packed || Parts(packed) is not { } parts) continue;
             names[i + 1] = parts[0];
             bool sent = _sent.Contains(packed);
             states[i] = Known(parts[1..7], sent);
@@ -202,6 +226,18 @@ public sealed partial class OverlaySession
             var parts = (states[i] ?? live).Take(6).Append(live[^2]).Append(run == segment ? _mark : "prepared " + run);
             picture.Add(new LayoutStep(names[i], string.Join(LayoutTracker.Cut, parts)));
         }
-        tracker.Picture(picture, at, states[at] != null);
+        string? now = page.TryGetProperty("now", out JsonElement hand) ? hand.GetString() : null;
+        tracker.Picture(picture, at, states[at] != null && now == null);
+        if (now == null) return;
+        // What the solver arranged by hand after that step stands over it.
+        _held = true;
+        if (Parts(now[HandMark.Length..]) is { } newest)
+        {
+            // The customisations may say something else of the look by now. That goes over the solver's own, as when it came into force.
+            var then = Values(string.Join("\n", newest[0].Split('\n').Where(line => line.Contains('='))));
+            newest[7] = ForSolve(LookOver(newest[7], _shippedLook, then, LaidLook()));
+            tracker.Layout.Arrange(string.Join(LayoutTracker.Cut, Known(newest[7..], _sent.Contains(now)).Append(live[^2]).Append(_mark)));
+        }
+        tracker.Restore(tracker.Current);
     }
 }

@@ -102,6 +102,7 @@
 
 pub mod archive;
 pub mod completion;
+mod compose;
 mod engine;
 pub mod exact;
 pub mod json;
@@ -110,6 +111,7 @@ pub mod parallel;
 pub mod request;
 mod structure;
 
+use std::borrow::Cow;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -151,11 +153,12 @@ pub const PROTECTED_MESSAGE: &str =
     "Protected orbit would move. Remove that protection explicitly or choose a different macro.";
 
 /// The sources of the kernel and its adapter, hashed into [`build`].
-pub const SOURCES: [(&str, &[u8]); 13] = [
+pub const SOURCES: [(&str, &[u8]); 14] = [
     ("c600-kernel/Cargo.toml", include_bytes!("../Cargo.toml")),
     ("c600-kernel/src/archive.rs", include_bytes!("archive.rs")),
     ("c600-kernel/src/bin/c600-oracle-adapter.rs", include_bytes!("bin/c600-oracle-adapter.rs")),
     ("c600-kernel/src/completion.rs", include_bytes!("completion.rs")),
+    ("c600-kernel/src/compose.rs", include_bytes!("compose.rs")),
     ("c600-kernel/src/engine.rs", include_bytes!("engine.rs")),
     ("c600-kernel/src/exact.rs", include_bytes!("exact.rs")),
     ("c600-kernel/src/json.rs", include_bytes!("json.rs")),
@@ -706,6 +709,29 @@ pub enum Derivation {
     Refused(Refused),
 }
 
+/// A recipe with the effect of its letters, played by [`Kernel::play_while`] before the state is known that it is derived
+/// from ([`Kernel::derive_played`]). Only the kernel puts the two together.
+#[derive(Clone, Debug)]
+pub struct Played {
+    recipe: Recipe,
+    effect: Effect,
+}
+
+impl Played {
+    pub fn recipe(&self) -> &Recipe {
+        &self.recipe
+    }
+}
+
+/// Home positions 0 to 177,119, refused with 0.4's `PuzzleState.piece` text.
+fn named_positions(positions: &[i64]) -> Result<Vec<usize>, Refusal> {
+    let named = |p: &i64| usize::try_from(*p).ok().filter(|&p| p < PIECES);
+    positions.iter().map(named).collect::<Option<_>>().ok_or_else(|| {
+        let text = format!("Position must be an integer in 0..{}", PIECES - 1);
+        Refusal::new(codes::NAMED_OBJECT_INVALID, text)
+    })
+}
+
 /// A cell named 0 to 599, with the refusal text of 0.4's `Model.cell_mask` (its `cell_distances` says `Color must be
 /// C1..C600` instead; one text serves every structure row here).
 fn named_cell(cell: i64) -> Result<usize, Refusal> {
@@ -889,26 +915,39 @@ impl Kernel {
     /// position, as 0.4's `PuzzleState.piece` names positions, with 0.4's refusal text; repeats are allowed.
     pub fn positions(&self, state: &Snapshot, pieces: &[i64]) -> Result<Vec<PiecePosition>, Refusal> {
         self.same_model(state.model_id())?;
-        let named = |p: &i64| usize::try_from(*p).ok().filter(|&p| p < PIECES);
-        let Some(pieces) = pieces.iter().map(named).collect::<Option<Vec<usize>>>() else {
-            let text = format!("Position must be an integer in 0..{}", PIECES - 1);
-            return Err(Refusal::new(codes::NAMED_OBJECT_INVALID, text));
-        };
+        let pieces = named_positions(pieces)?;
         let mut now = vec![0i32; SLOTS];
         for (slot, &label) in state.labels().iter().enumerate() {
             now[label as usize] = slot as i32;
         }
-        let piece_of = |slot: i32| self.model.slot_piece[slot as usize] as usize;
         let rows = pieces.into_iter().map(|piece| {
             let home = self.model.home_slots(piece).to_vec();
             let slots: Vec<i32> = home.iter().map(|&h| now[h as usize]).collect();
-            let place = piece_of(slots[0]);
-            let together =
-                self.model.home_slots(place).len() == slots.len() && slots.iter().all(|&slot| piece_of(slot) == place);
             let orbit = self.model.piece_orbit[piece];
-            PiecePosition { piece, orbit, home, slots, position: together.then_some(place) }
+            let position = self.filled(&slots);
+            PiecePosition { piece, orbit, home, slots, position }
         });
         Ok(rows.collect())
+    }
+
+    /// The piece whose stickers fill each named position in `state`, or `None` while no one piece fills it. That is where
+    /// the position's own piece is in the inverse state, so it is [`Kernel::positions`] there, with its refusals.
+    pub fn occupants(&self, state: &Snapshot, positions: &[i64]) -> Result<Vec<Option<usize>>, Refusal> {
+        self.same_model(state.model_id())?;
+        let labels = |position| {
+            let slots = self.model.home_slots(position).iter();
+            slots.map(|&slot| state.labels()[slot as usize]).collect::<Vec<i32>>()
+        };
+        Ok(named_positions(positions)?.into_iter().map(|position| self.filled(&labels(position))).collect())
+    }
+
+    /// The position whose slots are all of `slots`, if there is one.
+    fn filled(&self, slots: &[i32]) -> Option<usize> {
+        let piece_of = |slot: i32| self.model.slot_piece[slot as usize] as usize;
+        let place = piece_of(slots[0]);
+        let together =
+            self.model.home_slots(place).len() == slots.len() && slots.iter().all(|&slot| piece_of(slot) == place);
+        together.then_some(place)
     }
 
     /// Two cells compared (LP2 draft, the row `structure.compare` reads): the fewest face steps between them, as 0.4's
@@ -1010,21 +1049,25 @@ impl Kernel {
     }
 
     /// [`Kernel::effect`], which asks `go_on` before every letter of a word step and every star, and gives up with `None`
-    /// once it says no. The star cache is held for one star at a time, so a long word on one thread does not hold up
-    /// another thread's effect.
+    /// once it says no. Word steps that follow each other are composed together ([`compose`]). The star cache is held for
+    /// one star at a time, so a long word on one thread does not hold up another thread's effect.
     fn effect_while(&self, recipe: &Recipe, go_on: &mut dyn FnMut() -> bool) -> Result<Option<Effect>, Error> {
         self.same_model(&recipe.model_id)?;
         let mut map: Vec<i32> = (0..SLOTS as i32).collect();
         let mut scratch = Vec::new();
-        for step in &recipe.steps {
+        let mut steps = recipe.steps.iter().peekable();
+        while let Some(step) = steps.next() {
             match step {
                 Step::Word(word) => {
-                    for &m in word {
-                        if !go_on() {
-                            return Ok(None);
-                        }
-                        let (source, destination) = self.model.pairs(m);
-                        engine::apply(&mut map, source, destination, &mut scratch);
+                    let mut word = Cow::Borrowed(&word[..]);
+                    // No more letters at once than one step may have, which bounds what the search for repeats holds.
+                    let follows =
+                        |step: &&Step, length| matches!(step, Step::Word(w) if length + w.len() <= engine::MAX_WORD);
+                    while let Some(Step::Word(next)) = steps.next_if(|step| follows(step, word.len())) {
+                        word.to_mut().extend_from_slice(next);
+                    }
+                    if !compose::play(&self.model, &word, &mut map, go_on) {
+                        return Ok(None);
                     }
                 }
                 Step::Star(star) => {
@@ -1161,11 +1204,7 @@ impl Kernel {
     /// A protected set of pieces, any of 0 to 177,119 with the fixed cell centres; repeats are allowed. A bad piece is
     /// refused as [`Kernel::positions`] refuses it, with `KN2:input.named_object_invalid` and 0.4's text.
     pub fn protected_pieces(&self, pieces: &[i64]) -> Result<ProtectedPieces, Refusal> {
-        let named = |p: &i64| usize::try_from(*p).ok().filter(|&p| p < PIECES);
-        let Some(mut set) = pieces.iter().map(named).collect::<Option<Vec<usize>>>() else {
-            let text = format!("Position must be an integer in 0..{}", PIECES - 1);
-            return Err(Refusal::new(codes::NAMED_OBJECT_INVALID, text));
-        };
+        let mut set = named_positions(pieces)?;
         set.sort_unstable();
         set.dedup();
         let model_id = (!set.is_empty()).then(|| self.model.model_id.clone());
@@ -1297,6 +1336,38 @@ impl Kernel {
         self.same_model(base.model_id())?;
         self.same_set(protected)?;
         let Some(effect) = self.effect_while(recipe, go_on)? else { return Ok(None) };
+        Ok(Some(self.judged(mode, base, recipe, effect, protected)))
+    }
+
+    /// Plays `recipe` for a derivation that comes later, or `None` when `go_on` says no, as [`Kernel::derive_while`] asks
+    /// it: what the letters do does not depend on the state that they are applied to.
+    pub fn play_while(&self, recipe: Recipe, go_on: &mut dyn FnMut() -> bool) -> Result<Option<Played>, Error> {
+        Ok(self.effect_while(&recipe, go_on)?.map(|effect| Played { recipe, effect }))
+    }
+
+    /// [`Kernel::derive_while`] of the recipe that `played` holds, whose letters are played already.
+    pub fn derive_played(
+        &self,
+        mode: ProtectionMode,
+        base: &Snapshot,
+        played: &Played,
+        protected: &ProtectedSet,
+    ) -> Result<Derivation, Error> {
+        self.same_model(base.model_id())?;
+        self.same_model(&played.recipe.model_id)?;
+        self.same_set(protected)?;
+        Ok(self.judged(mode, base, &played.recipe, played.effect.clone(), protected))
+    }
+
+    /// The derivation of `recipe`, whose effect is `effect`, judged as `mode` says.
+    fn judged(
+        &self,
+        mode: ProtectionMode,
+        base: &Snapshot,
+        recipe: &Recipe,
+        effect: Effect,
+        protected: &ProtectedSet,
+    ) -> Derivation {
         let (protection, certificates) = match mode {
             ProtectionMode::Net => {
                 let certificates = self.certificates(&effect.source, &effect.destination, protected);
@@ -1304,7 +1375,7 @@ impl Kernel {
             }
             ProtectionMode::Strict => self.strict(&self.expansion(recipe), protected),
         };
-        Ok(Some(self.conclude(base.digest(), base.labels(), effect, protection, certificates)))
+        self.conclude(base.digest(), base.labels(), effect, protection, certificates)
     }
 
     /// The derivation from a judged effect: the refusal with its prefix and certificates, or the derived state.

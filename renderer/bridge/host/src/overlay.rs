@@ -490,6 +490,7 @@ pub fn activated(shell: &mut ShellHost, module: &str, closure: &str, reference: 
 
 /// A single host-owned launch record. The run keeps it with its job ([`crate::programs`]), and it goes into
 /// [`completed`] only when that job succeeds.
+#[derive(Clone)]
 pub struct Launch {
     at: Place,
     reference: String,
@@ -500,6 +501,11 @@ impl Launch {
     pub(crate) fn of(layer: &CommandLayer<JournalStore>, reference: &str) -> Launch {
         let at = Place { instance: Arc::clone(layer.instance()), epoch: layer.revision().epoch };
         Launch { at, reference: reference.to_owned() }
+    }
+
+    /// Whether the session of `layer` is still the opening and epoch of this launch.
+    pub(crate) fn stands(&self, layer: &CommandLayer<JournalStore>) -> bool {
+        Arc::ptr_eq(&self.at.instance, layer.instance()) && self.at.epoch == layer.revision().epoch
     }
 
     fn check(self, now: Option<Place>) -> Result<Self, Failure> {

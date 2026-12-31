@@ -16,7 +16,9 @@ use std::time::Duration;
 use c600_command::{Origin, Scramble, TableWay};
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
+use c600_shell_host::own_views::m6h_own_view_hold;
 use c600_shell_host::preview::{m6h_preview_build, m6h_preview_moved, m6h_preview_result, m6h_preview_scrub};
+use c600_shell_host::programs::m6h_program_result;
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
 use driver::*;
@@ -30,6 +32,9 @@ const READER: &str = "edition \"6cs-1\";\nmodule reader requires [];\n\n\
                       let rows = read_snapshot<List<record { home: List<Nat>, orbit: Int, piece: Nat, position: Int, \
                       slots: List<Nat> }>>(\"positions\", list<Nat>(364));\n    \
                       return match length(rows) {\n        0 => word[+1];\n        _ => word[+1, -2, +3];\n    };\n}\n";
+/// A word that a control has an input for.
+const ASKS: &str = "edition \"6cs-1\";\nmodule asks requires [];\n\n\
+                    export command shown(n: Nat) -> Word effects [] {\n    return word[+1, -2, +3];\n}\n";
 const PIECES: usize = 177_120;
 
 /// The answers so far, by the name of their case.
@@ -308,6 +313,36 @@ fn the_windows_tests_have_the_hosts_own_answers() {
     host.invoke("tool.reader.shown");
     assert_eq!(field(&host.ran().1, "state"), "preview");
     kept.case(&host, "program that read the state");
+    // So does the word of another input than its control shows by now. The panel reads that beside the run and its result.
+    let open = host.preview().get("preview").and_then(Value::as_i64).expect("the preview's number") as u64;
+    host.invoke_with("operation.preview.cancel", &named(open));
+    let (document, program) = editor.program(ASKS);
+    host.text(&document);
+    assert_eq!(host.set_program(&program), M6H_OK, "{}", host.error());
+    assert_eq!(host.register("asks", "shown", "Show the word", ""), M6H_OK, "{}", host.error());
+    let holds = |values: &str| {
+        let row = "tool.asks.shown";
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe {
+            m6h_own_view_hold(host.host, row.as_ptr(), row.len(), values.as_ptr(), values.len(), 0)
+        };
+        host.ok(code, "the control");
+    };
+    holds("[3]");
+    host.invoke("tool.asks.shown");
+    assert_eq!(field(&host.ran().1, "state"), "preview");
+    let panel = |kept: &mut Kept| {
+        // SAFETY: a live handle.
+        host.ok(unsafe { m6h_program_result(host.host) }, "program result");
+        let Value::Object(mut answer) = host.answer() else { panic!("an answer is an object") };
+        answer.insert("session".to_owned(), Value::Int(1));
+        kept.also("program", Value::Object(answer));
+    };
+    kept.case(&host, "program with an input");
+    panel(&mut kept);
+    holds("[4]");
+    kept.case(&host, "program, other input");
+    panel(&mut kept);
 
     // A word of the menu, which has a commit call of its own.
     let jumble = Host::open_puzzle("answers-jumble", Puzzle::JumbleOn);

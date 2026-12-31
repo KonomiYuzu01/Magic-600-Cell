@@ -60,6 +60,18 @@ A program never builds evidence. Verdicts `yes` and `no`, certificates, derivati
 and the loader refuse a program that constructs one. A program builds `unknown`, and the `open` or `promised` claim
 that `import` takes, which the host then checks (freeze packet, section 3; Astra IR-07, FREEZE-05).
 
+## Making a menu letter
+
+Use `menu[2:5]` when you know the indices in advance. Use `turn(cap, item)` when your script computes them.
+For example, `turn(exact_add(1, 1), exact_add(3, 2))` makes the same one-letter `MenuWord` as `menu[2:5]`.
+Both arguments must be exact natural numbers. Counting starts at zero.
+
+The run stops at the call if either number is 600 or greater and shows which number failed.
+Even a pair below 600 must belong to the run's pinned jumbling menu. You can combine letters with `concat`
+or pass the word to a [word check](reference/jumble_word_checks.md). Making the word turns nothing.
+Whether every turn is possible from a particular state takes a separate check. A standard puzzle `Word`
+uses a different alphabet.
+
 ## What a program may do
 
 - **Read state or prepare previews.** Under capability separation (LQ21, RTE.24), a program that reads state-derived

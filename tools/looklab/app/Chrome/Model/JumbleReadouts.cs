@@ -117,7 +117,7 @@ public sealed record CapReadout(int Cap, Numeral In, Numeral Out, Numeral A, Num
     // The fixed slots in their fixed order; the unit word follows N_c.
     public IReadOnlyList<ReadoutSlot> Slots(string unit) => new ReadoutSlot[]
     {
-        new("cap", Numeral.Of(Cap), null, CapNaming.Cell(Cap)), new("In", In), new("Out", Out), new("A", A), new("N_c", Nc, unit), new("floor", Floor), new("u", U),
+        new("cap", Numeral.Of(Cap), CapNotes.Number(Cap), CapNaming.Cell(Cap)), new("In", In), new("Out", Out), new("A", A), new("N_c", Nc, unit), new("floor", Floor), new("u", U),
     };
 }
 

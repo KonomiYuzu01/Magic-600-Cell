@@ -222,7 +222,8 @@ public sealed class SolveMacros
             Asked = null; Chosen.Fail(why); Draft.Fail(why); List.Fail(why);
         }
         else if (was == null || !Library(now).Equals(Library(was))) { List.Due(); Draft.Due(); }
-        else { List.Moved(); if (recDue) Draft.Due(); }
+        // A commit empties the draft.
+        else { List.Moved(); if (recDue || now.Head != was.Head && SolveDraft.Fills(receipt)) Draft.Due(); }
         if (draws || recDue) Safe.Raise(Changed);
         waited?.Invoke(SessionRows.OtherSession);
     }

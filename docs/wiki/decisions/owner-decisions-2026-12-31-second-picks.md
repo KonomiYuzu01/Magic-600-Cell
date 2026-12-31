@@ -13,7 +13,7 @@ claims:
 
 # Owner decisions: the picks on the second options page (31 December 2026)
 
-After run 1 the owner got 78 questions with pictures. 61 are answered. The 17 on the new styles (Q15 to Q18) wait for new drawings.
+After run 1 the owner got 78 questions with pictures. 61 are answered. The 17 on the new styles (Q15 to Q18) were answered later the same day: [the styles](owner-decisions-2026-12-31-styles.md).
 
 ## The picks (second-picks)
 

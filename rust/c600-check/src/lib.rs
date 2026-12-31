@@ -4581,7 +4581,7 @@ impl<'p> Checker<'p> {
         Ok((vals, s))
     }
 
-    /// A construction of a sum type's value ([`Checker::construct`]; T1 draft).
+    /// A computed menu letter (LB1.8) or a sum type's value ([`Checker::construct`]).
     #[inline(never)]
     fn construct_expr(
         &mut self,
@@ -4592,6 +4592,22 @@ impl<'p> Checker<'p> {
     ) -> Result<(Val, Summary), IrError> {
         self.bare(ty, false, "a constructed value")?;
         let (vals, s) = self.operands(args, env)?;
+        if *ty == Ty::MenuWord && ctor == c600_ir::MENU_TURN {
+            let [cap, item] = vals.as_slice() else {
+                return Err(self.err("turn takes a cap and an item".into()));
+            };
+            for (i, v) in vals.iter().enumerate() {
+                let what = ["the cap of turn", "the item of turn"][i];
+                self.at(i, |c| {
+                    if fits(&Ty::Nat, &v.ty) {
+                        c.exact_use(Site::Operand, v, what);
+                    } else {
+                        c.misfit_slot(&Ty::Nat, v, what);
+                    }
+                });
+            }
+            return Ok((Val::new(Ty::MenuWord, cap.qual.join(item.qual)), s));
+        }
         Ok((self.construct(ty, ctor, &vals), s))
     }
 

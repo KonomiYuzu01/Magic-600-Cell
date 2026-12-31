@@ -23,11 +23,13 @@ use std::thread::JoinHandle;
 
 use c600_ir::{ModuleKind, StageKind as IrKind};
 use c600_render::abi::{
-    Status, VIEW_STAGE_DEVICE_LOST, VIEW_STAGE_NONE, VIEW_STAGE_RAN, VIEW_STAGE_REPEATED, VIEW_STAGE_UNAVAILABLE,
+    Status, VIEW_STAGE_DEVICE_LOST, VIEW_STAGE_NONE, VIEW_STAGE_OVER, VIEW_STAGE_QUARANTINED, VIEW_STAGE_RAN,
+    VIEW_STAGE_REPEATED, VIEW_STAGE_UNAVAILABLE,
 };
 use c600_render::api::{CoreAbi, StageKind, StagePoll};
 use c600_render_ffi::StageFunctions;
 
+use c600_display::codes::{STAGE_QUARANTINED, STAGE_WORK_EXCEEDED};
 use c600_kernel::json::{self, Value};
 
 use crate::{utf8, with_host, Failure, Pane, ShellHost, M6H_E_CORE, M6H_E_INVALID_ARGUMENT, OWN};
@@ -77,7 +79,7 @@ impl State {
     }
 }
 
-/// A text that somebody asked to see. `source` is the SHA-256 of the text.
+/// A text that somebody asked to see, with plain line ends (LG1.3). `source` is the SHA-256 of that text.
 #[derive(Clone, Debug)]
 struct Request {
     name: String,
@@ -162,6 +164,13 @@ struct Held {
     handle: u64,
 }
 
+impl Held {
+    /// Whether it is one of a frame's two stages.
+    fn of(&self, drew: (u64, u64)) -> bool {
+        self.handle == drew.0 || self.handle == drew.1
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct OwnStage {
     bound: bool,
@@ -216,10 +225,12 @@ fn prepare(request: &Request) -> Result<Ready, Box<Told>> {
     };
     let limits = c600_render::stage::parse_limits(LIMITS.as_bytes()).map_err(|e| refused("", None, e))?;
     let file = c600_syntax::parse(request.text.as_bytes());
+    let place = |s: c600_syntax::Span| (s.line as u32, s.column as u32);
     if let Some(d) = file.diagnostics.first() {
-        return Err(refused(d.code, d.span.map(|s| (s.line as u32, s.column as u32)), d.message.clone()));
+        return Err(refused(d.code, d.span.map(place), d.message.clone()));
     }
-    let lowered = c600_syntax::lower(std::slice::from_ref(&file)).map_err(|e| refused("", None, e.to_string()))?;
+    let lowered =
+        c600_syntax::lower(std::slice::from_ref(&file)).map_err(|e| refused("", e.span.map(place), e.message))?;
     let modules = &lowered.program.modules;
     let stages: Vec<_> = modules.iter().filter(|m| matches!(m.kind, ModuleKind::Stage(_))).collect();
     let [module] = stages.as_slice() else {
@@ -233,7 +244,17 @@ fn prepare(request: &Request) -> Result<Ready, Box<Told>> {
         let (code, text) = error.map_or((String::new(), String::new()), |e| (e.code.to_string(), e.to_string()));
         refused(&code, None, text)
     };
-    c600_display::stage::take_up(&admission).map_err(first)?;
+    let source = lowered.source(&name);
+    let found = |d: &c600_check::Diagnostic| {
+        let source = source?;
+        source.span(&d.function, &d.path).or_else(|| source.declarations.get(&d.function).copied())
+    };
+    let at = admission.diagnostics.first().and_then(found).map(place);
+    c600_display::stage::take_up(&admission).map_err(|errors| {
+        let mut told = first(errors);
+        told.place = at;
+        told
+    })?;
     let Some(stage) = &admission.stage else {
         return Err(refused("", None, "The stage was not admitted.".to_owned()));
     };
@@ -282,10 +303,13 @@ impl ShellHost {
         let core = &mut self.host.backend.core;
         let held = [self.own.vertex.take(), self.own.fragment.take()];
         if held.iter().any(Option::is_some) {
-            // A core that lost its device forgot them already, and its answer changes nothing here.
-            let _ = core.view_stages_set(OWN.0, 0, 0, 1);
+            // A core whose device is lost keeps them until it is recovered ([`Self::own_recovered`]), and stops them then.
+            let lost = core.view_stages_set(OWN.0, 0, 0, 1) == Err(Status::DEVICE_REMOVED);
             for held in held.into_iter().flatten() {
                 let _ = core.stage_release(held.handle);
+                if lost {
+                    self.own.stopped.insert(held.digest);
+                }
             }
         }
         self.own.allowance = 0;
@@ -298,6 +322,8 @@ impl ShellHost {
         if !self.names_open_view(OWN) {
             return Err((M6H_E_INVALID_ARGUMENT, "open your own view first".to_owned()));
         }
+        // The editor checks a text with plain line ends, whatever its file has: that text is the one that is drawn.
+        let text = text.replace("\r\n", "\n");
         let source = c600_digest::sha256_hex(text.as_bytes());
         let mut request = Request { name: name.to_owned(), text: String::new(), source, barred: Vec::new() };
         let refusal = if self.overlay.as_ref().is_some_and(|o| o.is_safe_mode()) {
@@ -317,7 +343,7 @@ impl ShellHost {
             self.own.asked = Some(Told::new(state, &request, text));
             return Ok(());
         }
-        request.text = text.to_owned();
+        request.text = text;
         self.own.asked = Some(Told::new(State::Checking, &request, format!("{name} is being checked.")));
         self.own.wanted = Some(request);
         self.poll_own();
@@ -330,22 +356,43 @@ impl ShellHost {
         for request in self.own.job.iter_mut().map(|job| &mut job.request).chain(&mut self.own.wanted) {
             request.barred.push(kind);
         }
-        let held = match kind {
-            StageKind::Vertex => self.own.vertex.take(),
-            StageKind::Fragment => self.own.fragment.take(),
+        let (old, vertex, fragment) = match (self.own.handles(), kind) {
+            ((vertex, fragment), StageKind::Vertex) => (vertex, 0, fragment),
+            ((vertex, fragment), StageKind::Fragment) => (fragment, vertex, 0),
         };
-        let Some(held) = held else { return Ok(()) };
-        self.own.view = None;
-        if self.own.held().next().is_none() {
-            self.own.vertex = Some(held);
+        if old == 0 {
+            return Ok(());
+        }
+        if (vertex, fragment) == (0, 0) {
+            self.own.view = None;
             self.take_out();
             return Ok(());
         }
-        let (vertex, fragment) = self.own.handles();
-        let core = &mut self.host.backend.core;
-        let set = core.view_stages_set(OWN.0, vertex, fragment, self.own.allowance.max(1));
-        let _ = core.stage_release(held.handle);
-        set.map_err(|status| (M6H_E_CORE, format!("the renderer core answered {}", status.name())))
+        // The host lets go of the stage only when the core has: until then the view stands as it was.
+        match self.host.backend.core.view_stages_set(OWN.0, vertex, fragment, self.own.allowance.max(1)) {
+            Ok(()) => {}
+            Err(status) if self.says_stopped(status) => {
+                self.read_own_reports();
+                if self.own.held().next().is_some() {
+                    self.stop_own(State::Refused, (0, 0), "");
+                }
+                return Ok(());
+            }
+            Err(status) => return Err((M6H_E_CORE, format!("the renderer core answered {}", status.name()))),
+        }
+        let _ = self.host.backend.core.stage_release(old);
+        match kind {
+            StageKind::Vertex => self.own.vertex = None,
+            StageKind::Fragment => self.own.fragment = None,
+        }
+        self.tell_own(State::Waiting, |name| format!("{name} is in your view."));
+        Ok(())
+    }
+
+    /// Whether the core refused stages because it stopped one of them before. It looks at its frames when it is asked, so
+    /// it can know of a stop that nothing has told here yet.
+    fn says_stopped(&self, status: Status) -> bool {
+        status == Status::WRONG_STATE && self.host.backend.core.last_error().contains(STAGE_QUARANTINED)
     }
 
     /// Looks at the reports of the frames, then whether the request that runs has ended, and starts the next one.
@@ -377,10 +424,7 @@ impl ShellHost {
                     Some(Ok(Err(told))) => self.own.asked = Some(*told),
                     Some(Ok(Ok(ready))) if request.barred.contains(&ready.kind) => self.own.asked = None,
                     Some(Ok(Ok(ready))) if self.own.stopped.contains(&ready.digest) => {
-                        let name = &request.name;
-                        let text = format!("{name} was stopped before. Change it, then check it again.");
-                        let told = Told::new(State::Refused, &request, text);
-                        self.own.asked = Some(Told { code: c600_display::codes::STAGE_QUARANTINED.to_owned(), ..told });
+                        self.own.asked = Some(stopped_before(&request));
                     }
                     Some(Ok(Ok(ready))) => match self.host.backend.core.stage_begin(ready.kind, &ready.hlsl) {
                         Ok(()) => {
@@ -429,15 +473,26 @@ impl ShellHost {
         };
         let colour = (ready.kind == StageKind::Fragment).then_some(ready.ops);
         let allowed = self.own_allowance(colour).unwrap_or(1);
-        let core = &mut self.host.backend.core;
-        if let Err(status) = core.view_stages_set(OWN.0, vertex, fragment, allowed) {
-            let _ = core.stage_release(handle);
-            let text = format!("{} could not be put into your view, which stays as it was.", request.name);
-            self.own.asked = Some(Told { detail: status.name().to_owned(), ..Told::new(State::Unavailable, &request, text) });
+        if let Err(status) = self.host.backend.core.view_stages_set(OWN.0, vertex, fragment, allowed) {
+            let stopped = self.says_stopped(status);
+            let _ = self.host.backend.core.stage_release(handle);
+            let had = self.own.held().next().is_some();
+            self.read_own_reports();
+            let told = |text: String| Told {
+                detail: status.name().to_owned(),
+                ..Told::new(State::Unavailable, &request, text)
+            };
+            self.own.asked = Some(if had && self.own.held().next().is_none() {
+                told(format!("{} did not come into your view, whose stages were just stopped. Check it again.", request.name))
+            } else if stopped {
+                self.own.stopped.insert(ready.digest);
+                stopped_before(&request)
+            } else {
+                told(format!("{} could not be put into your view, which stays as it was.", request.name))
+            });
             return;
         }
         self.own.allowance = allowed;
-        self.own.drawn.clear();
         let text = format!("{} is in your view.", request.name);
         (self.own.asked, self.own.view) = (None, Some(Told::new(State::Waiting, &request, text)));
         let held = Some(Held { request, ops: ready.ops, digest: ready.digest, handle });
@@ -489,21 +544,26 @@ impl ShellHost {
             };
             self.own.drawn.pop_front();
             let Ok(row) = row else { continue };
-            // A frame of an older pair of stages says nothing about these.
-            if (row.draw.vertex_stage, row.draw.fragment_stage) != self.own.handles() {
+            // A frame of an older pair says nothing about the stages of now, but for a stop: that holds for each of its two.
+            let drew = (row.draw.vertex_stage, row.draw.fragment_stage);
+            let over = row.status == VIEW_STAGE_OVER && self.own.held().any(|h| h.of(drew));
+            if drew != self.own.handles() && !over {
                 continue;
             }
             match row.status {
+                // The own view has one pane at most, so no frame repeats it ([`crate::m6h_set_pane`]).
                 VIEW_STAGE_NONE | VIEW_STAGE_REPEATED => {}
                 VIEW_STAGE_RAN => self.tell_own(State::Shown, |names| format!("Your view is drawn by {names}.")),
                 VIEW_STAGE_UNAVAILABLE => self.tell_own(State::NoRoom, |names| {
                     format!("The graphics card had no room for {names}. This picture is the built-in one.")
                 }),
-                VIEW_STAGE_DEVICE_LOST => self.stop_own(State::DeviceLost, ""),
-                _ => {
+                VIEW_STAGE_DEVICE_LOST => self.stop_own(State::DeviceLost, drew, ""),
+                VIEW_STAGE_OVER => {
                     let (drawn, most) = (row.draw.bound, row.draw.allowance);
-                    self.stop_own(State::Over, &format!("{drawn} pixels to draw, {most} at most"));
+                    self.stop_own(State::Over, drew, &format!("{drawn} pixels to draw, {most} at most"));
                 }
+                VIEW_STAGE_QUARANTINED => self.stop_own(State::Refused, (0, 0), ""),
+                other => self.stop_own(State::Unavailable, (0, 0), &format!("the renderer core answered {other}")),
             }
         }
     }
@@ -515,19 +575,24 @@ impl ShellHost {
         self.own.view = Some(Told::new(state, &held.request, text(&names)));
     }
 
-    /// The stages in the view are stopped until the program ends, and the built-in picture is back.
-    fn stop_own(&mut self, state: State, detail: &str) {
-        let over = state == State::Over;
-        self.own.stopped.extend(self.own.held().map(|h| h.digest.clone()).collect::<Vec<_>>());
-        self.tell_own(state, |names| match over {
-            true => format!("Stopped {names}: too much to draw for this view. The built-in picture is back."),
-            false => format!("Stopped {names}: the graphics card failed while it drew. The built-in picture is back."),
-        });
-        if let Some(told) = &mut self.own.view {
-            told.detail = detail.to_owned();
-            if over {
-                told.code = c600_display::codes::STAGE_WORK_EXCEEDED.to_owned();
-            }
+    /// The stages of the frame `drew` are stopped until the program ends, and the built-in picture is back. Where no frame
+    /// names them, (0, 0), the core knows which one it stopped, and says so when it is asked for again.
+    fn stop_own(&mut self, state: State, drew: (u64, u64), detail: &str) {
+        let (why, code) = match state {
+            State::Over => ("too much to draw for this view", STAGE_WORK_EXCEEDED),
+            State::DeviceLost => ("the graphics card failed while it drew", ""),
+            State::Refused => ("a stage that was stopped before is not drawn again", STAGE_QUARANTINED),
+            _ => ("the graphics card did not draw it", ""),
+        };
+        let stopped: Vec<Held> = self.own.held().filter(|h| drew == (0, 0) || h.of(drew)).cloned().collect();
+        let names = stopped.iter().map(|h| h.request.name.as_str()).collect::<Vec<_>>().join(" and ");
+        if let Some(last) = stopped.last() {
+            let text = format!("Stopped {names}: {why}. The built-in picture is back.");
+            let told = Told::new(state, &last.request, text);
+            self.own.view = Some(Told { code: code.to_owned(), detail: detail.to_owned(), ..told });
+        }
+        if drew != (0, 0) {
+            self.own.stopped.extend(stopped.into_iter().map(|h| h.digest));
         }
         self.take_out();
     }
@@ -535,7 +600,10 @@ impl ShellHost {
     /// After a recovery of the device: nothing that was compiled for the old one is left.
     pub(crate) fn own_recovered(&mut self) {
         if self.own.held().next().is_some() {
-            self.stop_own(State::DeviceLost, "");
+            self.stop_own(State::DeviceLost, self.own.handles(), "");
+        } else if self.own.bound {
+            // Those of a view that closed while the device was lost are still the core's.
+            let _ = self.host.backend.core.view_stages_set(OWN.0, 0, 0, 1);
         }
         if let Some(Job { request, dropped, .. }) = self.own.job.take_if(|job| matches!(job.step, Step::Compile(_))) {
             if !dropped {
@@ -574,6 +642,12 @@ impl ShellHost {
         ])
         .canonical()
     }
+}
+
+/// The answer to a stage that was stopped before (RPI.77).
+fn stopped_before(request: &Request) -> Told {
+    let text = format!("{} was stopped before. Change it, then check it again.", request.name);
+    Told { code: STAGE_QUARANTINED.to_owned(), ..Told::new(State::Refused, request, text) }
 }
 
 /// What a compile record without a stage says. The text of the compiler stands in `detail`.
@@ -682,7 +756,7 @@ pub unsafe extern "C" fn m6h_own_stage_clear(handle: *mut ShellHost, kind: u32) 
 /// "fragment": likewise, "asked": null | {"state", "name", "source", "text", "code", "line", "column", "detail"}, "view":
 /// likewise}`: `asked` is about the newest request until its stage is in the view, `view` about the stages in the view or
 /// their stop.
-/// `source` is the SHA-256 of the text as it was handed over; `text` is one sentence for a person.
+/// `source` is the SHA-256 of the text that was handed over, with plain line ends; `text` is one sentence for a person.
 ///
 /// # Safety
 ///

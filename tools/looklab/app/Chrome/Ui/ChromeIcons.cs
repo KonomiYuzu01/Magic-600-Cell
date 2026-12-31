@@ -47,7 +47,8 @@ public static class ChromeIcons
         return glyph;
     }
 
-    public static void Apply(Button button, string icon, int size) { button.Text = Dress(button, icon, size); button.SetMeta("icon", icon); }
+    public static void Apply(Button button, string icon, int size) { IconMark.Drop(button); Put(button, icon, size); }
+    private static void Put(Button button, string icon, int size) { button.Text = Dress(button, icon, size); button.SetMeta("icon", icon); }
     public static void Apply(Label label, string icon, int size) { label.Text = Dress(label, icon, size); label.SetMeta("icon", icon); }
 
     public static RowFace FaceOf(string row, TokenSet tokens, string? place = null) =>
@@ -55,11 +56,12 @@ public static class ChromeIcons
 
     public static void Apply(Button button, string row, TokenSet tokens, int size, string? place = null, bool textSize = false)
     {
-        RowFace face = FaceOf(row, tokens, place);
-        if (face.Icon != null) Apply(button, face.Icon, size);
+        RowFace face = FaceOf(row, tokens, place); RowFaces faces = Faces ?? RowFaces.Empty;
+        if (face.Icon != null && faces.WordOf(row, place) is { } word) { Named(button, face.Icon, tokens, size, faces.KeyOf(row, place), word); }
+        else if (face.Icon != null) Apply(button, face.Icon, size);
         else
         {
-            button.RemoveThemeFontOverride("font");
+            IconMark.Drop(button); button.RemoveThemeFontOverride("font");
             if (textSize) button.AddThemeFontSizeOverride("font_size", size);
             else button.RemoveThemeFontSizeOverride("font_size");
             button.RemoveMeta("icon");
@@ -67,4 +69,24 @@ public static class ChromeIcons
         if (face.Text != null) { button.Text = face.Text; if (face.Icon != null) button.RemoveThemeFontOverride("font"); }
         button.SetMeta(RowMeta, row);
     }
+
+    // Q3.1: an icon with the short name that stands below it until its key is known (NameGroup). `suffix` goes with the name.
+    public static void Named(Button button, string icon, TokenSet tokens, int size, string key, string word, string suffix = "")
+    {
+        // The older switch that writes every face's words beside its icon has them there already.
+        if (tokens.FaceStep != FaceStep.Quiet) { Apply(button, icon, size); return; }
+        IconMark? mark = IconMark.Of(button); bool shown = mark is { Shown: true };
+        if (shown) mark!.Show(false);
+        Put(button, icon, size); string? glyph = Glyph(icon);
+        IconMark.Put(button, key, word + suffix, glyph, glyph == null ? null : font, size, tokens);
+        if (shown) mark!.Show(true);
+    }
+
+    // The same for a tab of the window: the row of the layouts has a face for each place, and a place without one its own title, if that is short.
+    public static void NamedPlace(Button button, string icon, TokenSet tokens, int size, string place, string title, string suffix = "")
+    {
+        if (((Faces ?? RowFaces.Empty).WordOf("workspace.set", place) ?? (title.Length <= RowFaces.MaxShort ? title : null)) is { } word) Named(button, icon, tokens, size, PlaceKey(place), word, suffix);
+        else Apply(button, icon, size);
+    }
+    public static string PlaceKey(string place) => "workspace.set@" + place;
 }

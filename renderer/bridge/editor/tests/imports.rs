@@ -480,9 +480,10 @@ fn a_pinned_import_is_the_same_program_whatever_is_in_use() {
 }
 
 /// The digests of what the library answered for [`TRY`] without an import (updated in K2 when `puzzle`, `identity`,
-/// and `profile` were added to check/activate answers): its diagnosis, its check and its program.
+/// and `profile` were added to check/activate answers, and whenever the source of `c600-check/src/lib.rs` changes,
+/// since its digest is the checker's pin in the check's reference): its diagnosis, its check and its program.
 const DIAGNOSED: &str = "a01f6135b323ec6e70f7fdec5293488c9d14f92ec1a39bda63bed4b8c19f354c";
-const CHECKED: &str = "e88415181d729b72d0f8390c0e65dc09f8f934053d6377a13c3721a0be539bde";
+const CHECKED: &str = "c95611d9e6208dd24a311363b9e3c62ce5621ecdc120238adb639163117485d2";
 const GIVEN: &str = "a64b88f1555419762e3850458b92144c660ac74d85fbe2c3f73c804810896395";
 
 // Must never 5: a script of today without an import gets another digest, another answer or needs a new activation.

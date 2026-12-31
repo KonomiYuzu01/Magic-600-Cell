@@ -307,6 +307,10 @@ fn the_note_of_a_macros_word_names_its_record_and_version() {
     let whole = || Origin::Macro { record: macro_record("m"), version: 2 };
     let mut frames = HeadlessFrames::new();
     let mut commit = |cut: Option<i64>, origin: Origin| {
+        if cut.is_some() {
+            // The first commit emptied the draft, and the solver takes the macro back into it.
+            f.write(EDIT, edit("Core", stored("solving/draft")));
+        }
         let asked = f.call("operation.preview", preview()).status;
         let Status::Running(mut id) = asked else { panic!("the preview: {asked:?}") };
         f.layer.run_jobs();
@@ -324,9 +328,11 @@ fn the_note_of_a_macros_word_names_its_record_and_version() {
         assert!(matches!(done.status, Status::Committed(_)), "{:?}", done.status);
         origin.to_json()
     };
-    let said = [commit(None, whole()), commit(Some(2), whole().part(2, 3))];
+    // The step between them took the macro back.
+    let mut said = vec![commit(None, whole()), commit(Some(2), whole().part(2, 3))];
+    said.insert(1, Origin::Workspace.to_json());
     for layer in [&f.layer, &open(f.layer.store().clone())] {
-        let page = [("history", text("moves")), ("limit", Value::Int(2)), ("before", Value::Null), ("at", Value::Null)];
+        let page = [("history", text("moves")), ("limit", Value::Int(3)), ("before", Value::Null), ("at", Value::Null)];
         let page = layer.history_page(&json::object(page)).unwrap();
         let entries = page.get("entries").and_then(Value::as_array).unwrap();
         let origins: Vec<_> = entries.iter().rev().map(|entry| entry.get("origin").unwrap().clone()).collect();
@@ -486,6 +492,7 @@ fn a_damaged_phase_is_no_empty_one() {
     f.layer.fault_replace_record(CORE, damaged);
     assert_eq!(phase(&f, 1).unwrap_err().code, code::NAMED_OBJECT_INVALID);
     assert_eq!(phase(&f, 0), Ok(Vec::new()));
+    assert_eq!(f.refused("operation.preview", preview(), code::NAMED_OBJECT_INVALID).detail, "invalid phase");
 }
 
 /// A preview that reads a saved phase still names a program's word in it, as a preview of the phase does (OV-5).
@@ -859,14 +866,15 @@ fn a_recorded_commit_of_the_draft_keeps_the_origin_of_its_word() {
     f.keep("tool", &[7], &tool);
     f.write(MACRO_SAVE_ROW, save("m", recipe(&[1, 2])));
     let (inline, mut frames) = (manual(&[]), HeadlessFrames::new());
+    // Each commit empties the draft, so each word stands in it by itself.
     let words = [
-        (typed("word[3]"), None),
-        (stored("tool"), Some(tool.clone())),
-        (revision("m", 1), Some(manual(&[&tool, &inline]))),
+        (vec![typed("word[3]")], None),
+        (vec![stored("tool")], Some(tool.clone())),
+        (vec![stored("tool"), revision("m", 1)], Some(manual(&[&tool, &inline]))),
     ];
     for (n, (word, block)) in words.into_iter().enumerate() {
         let name = format!("r{n}");
-        f.write(ADD, add("Core", word));
+        word.into_iter().for_each(|word| f.write(ADD, add("Core", word)));
         let (id, _) = f.shown();
         let literal = f.layer.preview().unwrap().literal.clone();
         frames.present(&mut f.shell, &mut f.layer, id).unwrap();

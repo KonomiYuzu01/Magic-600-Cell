@@ -109,7 +109,7 @@ const HANDS_ON: &str = r#"edition "6cs-1";
 module mine requires [];
 
 fn read() -> Nat effects [snapshot] {
-    return index(read_snapshot<record { entries: List<Nat>, next: Int }>("labels", record { from = 0, limit = 1 }).entries, 0);
+    return exact_add(7, index(read_snapshot<record { entries: List<Nat>, next: Int }>("labels", record { from = 0, limit = 1 }).entries, 0));
 }
 
 fn offer(n: Nat) -> Text effects [preview] {
@@ -137,8 +137,8 @@ export command uses() -> Text effects [preview, snapshot] {
 }
 "#;
 
-/// A value that a run read in portions reaches no other run with its record (OV-10): nothing fills a parameter with it, and
-/// what one run writes down is not there for the next one.
+/// A value that a run read in portions reaches no other run with its record (OV-10): a parameter gets what the solver's
+/// control shows and nothing else, and what one run writes down is not there for the next one.
 #[test]
 fn a_value_of_one_run_reaches_no_other_run() {
     let (host, editor) = (Host::open("portions-handed-on"), Editor::new());
@@ -153,13 +153,16 @@ fn a_value_of_one_run_reaches_no_other_run() {
         host.ran()
     };
     let (ran, result) = run("first");
-    assert_eq!((field(&ran, "status"), field(&result, "output").trim_end()), ("completed", r#"{"int":"0"}"#));
-    let (ran, _) = run("given");
-    assert_eq!(field(&ran, "status"), "failed", "{}", ran.canonical());
-    assert!(field(&ran, "detail").contains("nothing gives `n` a value"), "{}", ran.canonical());
+    assert_eq!((field(&ran, "status"), field(&result, "output").trim_end()), ("completed", r#"{"int":"7"}"#));
     let (kept, _) = run("keeps");
     let (ran, result) = run("uses");
     let told = format!("{}\n{}\n{}", kept.canonical(), ran.canonical(), result.canonical());
     assert_eq!((field(&ran, "status"), field(&ran, "code")), ("failed", "LG3:capability.not_granted"), "{told}");
     assert_ne!(result.get("state").and_then(Value::as_str), Some("preview"), "{told}");
+    // The control shows 0 until the solver sets it, and that is what the run gets.
+    let (ran, result) = run("given");
+    let told = format!("{}\n{}", ran.canonical(), result.canonical());
+    assert_eq!((field(&ran, "status"), field(&result, "state")), ("completed", "preview"), "{told}");
+    assert_eq!(ran.get("given").map(Value::canonical).as_deref(), Some(r#"[["n",0]]"#), "{told}");
+    assert_eq!(result.get("word").map(Value::canonical).as_deref(), Some("[1,3]"), "{told}");
 }

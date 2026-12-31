@@ -170,9 +170,9 @@ internal static partial class Program
             buttons = Shown(); buttons.Down(PieceButton.Protect); buttons.Follow(other, 1, false, true, 11, There); buttons.Follow((7, 4), 1, false, true, 12, There); if (other == null) Equal(buttons.Up(PieceButton.Protect), null, "the press outlived its button");
         }
         buttons = Shown(); buttons.Clear(); Equal(buttons.Up(PieceButton.Protect), null);
-        // Always these four, in this order, each with a row that the table has; the row runs, and asks and refuses, as it does without the button.
-        Sequence(PieceButtons.All.Select(one => one.Id), new[] { PieceButton.Target, PieceButton.Follow, PieceButton.Pin, PieceButton.Protect });
-        Sequence(PieceButtons.All.Select(one => one.Row + " " + PieceButtons.Argument(one.Id, 7)), new[] { "target.current.set ", "card.track 7", "card.pin ", "protection.position.protect " });
+        // Always these five, in this order, each with a row that the table has; the row runs, and asks and refuses, as it does without the button.
+        Sequence(PieceButtons.All.Select(one => one.Id), new[] { PieceButton.Turn, PieceButton.Target, PieceButton.Follow, PieceButton.Pin, PieceButton.Protect });
+        Sequence(PieceButtons.All.Select(one => one.Row + " " + PieceButtons.Argument(one.Id, 7)), new[] { "twist.radial ", "target.current.set ", "card.track 7", "card.pin ", "protection.position.protect " });
         // Protect has no build that carries it out: it stands in its place, off, and the reason is the window's own.
         Sequence(PieceButtons.All.Where(one => SampleRows.Has(one.Row)).Select(one => one.Id), new[] { PieceButton.Protect }); K2P4InOrder(Repo(K2P4Shell + "ShellChrome.cs"), "a row without a build", "_ when ShellJumble.Solving && SampleRows.Has(command) => NotHere,", "if (gated(command, argument) is { } why)", "frame.Say($\"{registry.Commands[command].Label}: {why}\", true);", "return;");
         // Pin takes the cell where the piece is now, never the one where it was picked, and never a cap that was named before it.
@@ -227,11 +227,11 @@ internal static partial class Program
     private static void K2PieceThePointerStaysThePuzzles()
     {
         string input = Repo(K2P4Shell + "Shell.Input.cs"), strip = Read("app/Chrome/Ui/PieceButtonsUi.cs");
-        K2P4InOrder(input, "a press on a button", "var beside = down.ButtonIndex == MouseButton.Left && over == null && !onMap && Besides(down.Position);", "if (beside) drawn = null;", "else if (over == null && !onMap && _frame.ViewUnder", "else if (!IsMenu(over)) Views.End();", "drawn != null && !onMap ? PressOn.View : PressOn.Panel;");
+        K2P4InOrder(input, "a press on a button", "var beside = down.ButtonIndex == MouseButton.Left && over == null && !onMap && Besides(down.Position);", "if (beside) drawn = null;", "else if (over == null && !onMap && _frame.ViewUnder", "else if (!IsMenu(over) && !_frame.KeepsChoice(down.Position)) Views.End();", "drawn != null && !onMap ? PressOn.View : PressOn.Panel;");
         // Such a press belongs to no view up to its release, whatever the pointer does; the next one is the view's again.
         var routes = new InputRoutes(); Check(!routes.Press(1, PressOn.Panel, null, false) && !routes.Dragging, "the view turns under a button"); Equal(routes.Release(1), null, "the release is a click in the view"); Check(routes.Press(1, PressOn.View, "Global", false) && routes.Dragging, "the view lost its own press"); Equal(routes.Release(1), "Global");
         // The wheel and the other buttons are not asked about it.
-        K2P4InOrder(input, "the wheel", "MouseButton.WheelUp or MouseButton.WheelDown", "others = routes.Covered(wheel.Position);", "case InputEventMouseMotion move:", "others = routes.Besides(move.Position);", "if (others) D02.ShellPick.Point(null);"); Check(input.Contains("internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at);", StringComparison.Ordinal), "the buttons cover the view");
+        K2P4InOrder(input, "the wheel", "MouseButton.WheelUp or MouseButton.WheelDown", "others = routes.Covered(wheel.Position);", "case InputEventMouseMotion move:", "others = routes.Besides(move.Position);", "if (others) D02.ShellPick.Point(null);"); Check(input.Contains("internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at) || OnCheckList(at);", StringComparison.Ordinal), "the buttons cover the view");
         Check(strip.Contains("(Name, Visible, MouseFilter) = (\"PieceButtons\", false, MouseFilterEnum.Ignore);", StringComparison.Ordinal) && strip.Contains("button.ButtonMask = MouseButtonMask.Left;", StringComparison.Ordinal) && strip.Contains("buttons.Values.Any(button => button.GetGlobalRect().HasPoint(at))", StringComparison.Ordinal), "the strip takes more than a left press on a button");
         Check(!strip.Contains("GrabFocus", StringComparison.Ordinal) && !strip.Contains("OwnedButton", StringComparison.Ordinal), "the strip takes the keyboard");
         K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Piece.cs"), "the strip lies under every overlay", "seat.Frame.Overlays.AddChild(strip);", "seat.Frame.Overlays.MoveChild(strip, 0);");

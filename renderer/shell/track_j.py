@@ -767,14 +767,14 @@ def j0_boundary(dumps: list[dict], ops: list[dict], entry: dict, state: str) -> 
 @j0_check("lattice")
 def j0_lattice(dumps: list[dict], ops: list[dict], entry: dict, state: str) -> list[str]:
     off = sample(state, "totals.json")["off_lattice"] > 0
-    cell = "Jumble · " + ("off the lattice" if off else "on the lattice")
+    cell = d02_run.JUMBLE_BAND[off]
     band = OFF_LATTICE_BAND if off else d02_run.nu_words(state)["band"]
     problems = []
     for ref in entry["at"]:
         dump = at(dumps, ops, ref)
         frame = d02_run.texts(dump, "frame")
         if cell not in frame:
-            problems.append(f"{ref}: the top bar does not read {cell!r}")
+            problems.append(f"{ref}: the band above the views does not read {cell!r}")
         if off and frame.count("undefined") < 2:
             problems.append(f"{ref}: the strip and the rail are not undefined off the lattice")
         if (dump.get("nu") or {}).get("band") != band:

@@ -62,6 +62,10 @@ public sealed class GripFrame
         Changed?.Invoke();
     }
 
+    // K2: the numbers that the views draw now at `cap`'s corners 1 to 4 of its first frame, or null where they draw none of its.
+    public IReadOnlyList<int>? NumbersOf(int cap) => current is { } now && Cap == cap && orders.FirstOrDefault(order => order.Frame == 0) is { } first
+        ? first.Marks.OrderBy(mark => mark.Index).Select(mark => now.Marks.First(at => at.Corner == mark.Corner).Index).ToArray() : null;
+
     public bool Next() => NextFrame is int next && Set(next);
     public bool Set(int frame) => Set(Cap, frame, orders);
 

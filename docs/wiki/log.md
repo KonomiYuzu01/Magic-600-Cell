@@ -2,6 +2,34 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-31] decision | The round of the ADR changes
+
+Recorded in [owner-decisions-2026-12-31-adr-round](decisions/owner-decisions-2026-12-31-adr-round.md): one round with one check, and the five points that the second picks left open.
+
+## [2026-12-31] decision | The last drawings of the four new styles
+
+Added to [owner-decisions-2026-12-31-styles](decisions/owner-decisions-2026-12-31-styles.md): the expanded Graphite style is final, the bold one is drawn once more without the machine, and both Paper styles gain exact geometry, detail and shaders.
+
+## [2026-12-31] decision | 72 hours of full work
+
+Recorded in [owner-decisions-2026-12-31-72-hours](decisions/owner-decisions-2026-12-31-72-hours.md): the order of the work up to 3 January 2027, the shares, cloud sessions for headless work, how USD 223 of Claude API credit is used, and that the formal run 2 moves to the owner's RTX 4070 laptop.
+
+## [2026-12-31] decision | The six window styles
+
+Recorded in [owner-decisions-2026-12-31-styles](decisions/owner-decisions-2026-12-31-styles.md): three of the four new styles are picked with changes, the bold Graphite style is drawn anew, and one last drawing each comes before the art round.
+
+## [2026-12-31] decision | The picks on the second options page
+
+Recorded in [owner-decisions-2026-12-31-second-picks](decisions/owner-decisions-2026-12-31-second-picks.md): 61 of 78 questions are answered; group B builds those that fit today's window, four amend the language or the policy table first, and the rest wait for the ADR step.
+
+## [2026-12-31] decision | Scripts set filters, GLSL in 600 Cell Script, no long frame-rate runs
+
+Recorded in [owner-decisions-2026-12-31-scripts-glsl-frame-rate](decisions/owner-decisions-2026-12-31-scripts-glsl-frame-rate.md): an own script may ask for a filter preset or a saved filter and bind either to a key, a stage may be written in GLSL, and only the two-minute look at the frame rate stays.
+
+## [2026-12-31] decision | The dark styles are drawn again; the integrator builds the user shaders
+
+Recorded in [owner-decisions-2026-12-30-dark-styles-again](decisions/owner-decisions-2026-12-30-dark-styles-again.md): Graphite's expanded style goes to information graphics at their extreme instead of the terminal, the bold one has to be far bolder and livelier, Astra and Neon advise with run 1's unspent Gemini budget, and the user shaders are the integrator's.
+
 ## [2026-12-30] decision | Directions of the expanded and the bold styles; no more Gemini Carbon
 
 Recorded in [owner-decisions-2026-12-30-style-directions](decisions/owner-decisions-2026-12-30-style-directions.md): Paper goes to retro technology in the interface of the future and to a more radical version of it, Graphite to terminal technology in full colour and to industrial technology with distinct parts; the drawings must look like a first-rate designer's work; Gemini Carbon gets no more work.

@@ -31,7 +31,7 @@ internal static partial class Program
         Check(said.Contains($"Z was unbound, now {z.After}", StringComparison.Ordinal) == (changes.ToList().IndexOf(z) < 3), said);
         Check(said.EndsWith($"; {changes.Count - 3} more marked on the key map", StringComparison.Ordinal) == (changes.Count > 3), said);
         Equal(KeyMapModel.Said("default", Array.Empty<KeyChange>()), "Key set: default · no key changed meaning");
-        Equal(KeyMapModel.Said("x", new[] { new KeyChange("R", "local-view", "Spin", null) }), "Key set: x · 1 key changed meaning: R was Spin, now unbound (pointer over Local)");
+        Equal(KeyMapModel.Said("x", new[] { new KeyChange("R", "local-view", "Spin", null) }), "Key set: x · 1 key changed meaning: R was Spin, now unbound (with Local chosen)");
         // The marks follow the modifiers held: the plain keys changed, their Ctrl layer did not.
         string[] none = { Keymap.Global };
         IEnumerable<KeyCap> Board(bool ctrl) => KeyMapModel.Mark(KeyMapModel.Caps(left, registry, none, ctrl, false, false, Array.Empty<string>()), changes, ctrl, false, false).SelectMany(r => r);

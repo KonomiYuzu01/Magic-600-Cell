@@ -3,10 +3,11 @@
 //! | Row | What it writes |
 //! | --- | --- |
 //! | `orbit.switch {orbit}` | `solving/orbit`, `{"orbit": n}`, and `null` as the Target and as both buffers |
-//! | `buffer.assign {role, position}` | `solving/buffer/a` or `solving/buffer/b`, `{"position": p}` |
+//! | `buffer.assign {role, position}` | `solving/buffer/a` or `solving/buffer/b`, `{"position": p}`; with the role `swap` and buffer B's position both, exchanged |
 //! | `protection.orbit.unlock {orbit}` | the protected orbits without this one, on a confirmed press |
 //!
-//! Each is one action, so one undo brings back all that it let go. A position's number is that of the piece whose home it
+//! Each is one action, so one undo brings back all that it let go. A switch to the orbit that is worked on lets the roles
+//! go and keeps the orbit; where none is named it changes nothing and is refused. A position's number is that of the piece whose home it
 //! is. The solver names every role and the program none: the certified buffers are told beside them as a fact of the
 //! model, and the unfinished positions come in the order of their numbers, which says nothing else.
 //!
@@ -32,6 +33,8 @@ const BUFFERS: [&str; 2] = ["solving/buffer/a", "solving/buffer/b"];
 /// ([`Transaction::from_json`]), so a role that was let go is a record whose payload is null.
 const SWITCHED: [&str; 4] = [BUFFERS[0], BUFFERS[1], ORBIT, TARGET];
 const ROLES: [&str; 2] = ["A", "B"];
+/// The role of `buffer.assign` that exchanges the two buffers.
+const SWAP: &str = "swap";
 
 /// A position, and the piece whose stickers fill it: `None` while that is not known, as with Jumble on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,7 +98,10 @@ pub fn reserved(name: &str) -> bool {
 pub(super) fn owns(transaction: &Transaction, name: &str) -> bool {
     match transaction.row.as_str() {
         SWITCH_ROW => SWITCHED.contains(&name),
-        ASSIGN_ROW => BUFFERS.contains(&name) && transaction.record.as_ref().is_some_and(|write| write.name == name),
+        ASSIGN_ROW => {
+            let one = transaction.record.as_ref().is_some_and(|write| write.name == name);
+            BUFFERS.contains(&name) && (one || transaction.kind == TransactionKind::Workspace)
+        }
         _ => false,
     }
 }
@@ -105,9 +111,10 @@ pub(super) fn judges(id: &str, name: &str) -> bool {
     reserved(name) || row(id)
 }
 
-/// Whether `row` completes with the records of a switch, which [`CommandLayer::replay_role_action`] has judged.
+/// Whether `row` completes with the records of a switch or an exchange, which [`CommandLayer::replay_role_action`] has
+/// judged.
 pub(super) fn switches(row: &str) -> bool {
-    row == SWITCH_ROW
+    row == SWITCH_ROW || row == ASSIGN_ROW
 }
 
 /// The orbit that the solver works on in the present solve, or none.
@@ -270,6 +277,7 @@ impl<S: Store> CommandLayer<S> {
     pub(super) fn check_role(&self, id: &str, args: &Value) -> Result<(), Error> {
         match id {
             SWITCH_ROW => self.switched(args).map(|_| ()),
+            ASSIGN_ROW if swaps(args) => self.swapped(args).map(|_| ()),
             ASSIGN_ROW => self.assigned(args).map(|_| ()),
             UNLOCK_ROW => self.unlocked(args).map(|_| ()),
             _ => Ok(()),
@@ -277,11 +285,13 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The writes of a switch to the orbit in `args`, for a press, its availability and its replay alike. The orbit that
-    /// is worked on already is refused: a press that changes nothing must not cost what a redo can bring back.
+    /// is worked on already is refused where no role is named: a press that changes nothing must not cost what a redo can
+    /// bring back.
     fn switched(&self, args: &Value) -> Result<Vec<RecordWrite>, Error> {
         self.roles_gate(SWITCH_ROW)?;
         let orbit = orbit_in(args)?;
-        if self.working_orbit() == Some(orbit) {
+        let named = self.named_target().is_some() || buffers(self).iter().any(Option::is_some);
+        if self.working_orbit() == Some(orbit) && !named {
             return Err(invalid(format!("O{orbit:02} is the working orbit already")));
         }
         let write = |name: &str| {
@@ -327,6 +337,21 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
+    /// The writes that exchange the two buffers. The position is the one that buffer A goes to, so a press on what was
+    /// shown earlier changes nothing else.
+    fn swapped(&self, args: &Value) -> Result<Vec<RecordWrite>, Error> {
+        self.roles_gate(ASSIGN_ROW)?;
+        let [Some(a), Some(b)] = buffers(self) else { return Err(invalid("name both buffers first")) };
+        if number(args, "position") != Some(b) {
+            return Err(invalid("buffer B is not there any more"));
+        }
+        let write = |(name, to): (&str, i64)| {
+            let payload = json::object([("position", Value::Int(to))]);
+            RecordWrite { name: name.to_owned(), value: Some(value(ASSIGN_ROW, payload)) }
+        };
+        Ok(BUFFERS.into_iter().zip([b, a]).map(write).collect())
+    }
+
     /// The protected orbits without the one in `args`, which must be among them.
     fn unlocked(&self, args: &Value) -> Result<ProtectedSet, Error> {
         let orbit = orbit_in(args)?;
@@ -352,6 +377,12 @@ impl<S: Store> CommandLayer<S> {
                 let job = self.next_job();
                 self.workspace_adoption(meta, job, writes, None)
             }
+            ASSIGN_ROW if swaps(args) => {
+                let writes = self.swapped(args)?;
+                let writes = self.checked_writes(ASSIGN_ROW, &swap_result(&writes), Cow::Owned(writes))?;
+                let job = self.next_job();
+                self.workspace_adoption(meta, job, writes, None)
+            }
             ASSIGN_ROW => {
                 let (name, value) = self.assigned(args)?;
                 self.plan_record(meta, name.to_owned(), value)
@@ -362,7 +393,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether a stored action under a role row is one that a press of the solver makes, before anything of it is
-    /// adopted: its kind, its caller, and for a switch all its records. The one record of an assignment is judged in
+    /// adopted: its kind, its caller, and for a switch and an exchange all its records. The one record of an assignment is judged in
     /// [`CommandLayer::replay_role`].
     pub(super) fn replay_role_action(&self, tx: &Transaction) -> Result<(), String> {
         let made = match (tx.row.as_str(), tx.kind) {
@@ -371,6 +402,14 @@ impl<S: Store> CommandLayer<S> {
                 let writes = orbit.and_then(|orbit| self.switched(orbit).ok());
                 let whole = |writes: &Vec<RecordWrite>| {
                     *writes == tx.records && tx.result.as_deref() == Some(&*switch_result(writes))
+                };
+                !tx.confirm && writes.as_ref().is_some_and(whole)
+            }
+            (ASSIGN_ROW, TransactionKind::Workspace) => {
+                let to = tx.records.first().and_then(|write| Some(&write.value.as_ref()?.payload));
+                let writes = to.and_then(|to| self.swapped(to).ok());
+                let whole = |writes: &Vec<RecordWrite>| {
+                    *writes == tx.records && tx.result.as_deref() == Some(&*swap_result(writes))
                 };
                 !tx.confirm && writes.as_ref().is_some_and(whole)
             }
@@ -396,6 +435,16 @@ impl<S: Store> CommandLayer<S> {
         let same = made.is_some_and(|(_, value)| value == *stored);
         same.then_some(()).ok_or_else(|| format!("invalid write of `{name}` by `{}`", tx.row))
     }
+}
+
+fn swaps(args: &Value) -> bool {
+    args.get("role").and_then(Value::as_str) == Some(SWAP)
+}
+
+/// What the completion of an exchange names as its result: the digest of both payloads.
+fn swap_result(writes: &[RecordWrite]) -> String {
+    let payloads = writes.iter().filter_map(|write| Some(write.value.as_ref()?.payload.clone()));
+    digest(&Value::Array(payloads.collect()))
 }
 
 /// What a switch wrote as its orbit.

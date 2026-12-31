@@ -163,17 +163,17 @@ internal static partial class Program
         Sequence(refused.OrderBy(k => k, StringComparer.Ordinal), SilentRefusedRows, "a refused row's key without words: " + string.Join(" ", refused));
     }
 
-    private static readonly string[] SilentRefusedRows = "1 2 3 4 5 A Alt+N B F F1 F2 F3 F6 G H M N P Shift+Enter Shift+N Shift+Slash Shift+V Space U V Y".Split(' ');
+    private static readonly string[] SilentRefusedRows = "1 2 3 4 5 A Alt+N B Ctrl+K F F1 F2 F3 F6 G H M N P Shift+Enter Shift+N Shift+Slash Shift+V Space U V Y".Split(' ');
 
     private static void K2SilentEnterSaysWhatIsInTheWay()
     {
         string Of(string state) { var w = SilentStates.First(s => s.Name == state).Make(); string said = w.Press("Enter"); Equal(w.Turns.Count, state == "turn clear" ? 1 : 0, state); return said; }
         Equal(Of("Down held"), "Let go of Down first. Its turn is checked then.");
-        Equal(Of("check running"), "Twist 17 is still being checked: press Enter once Local's line says that it is clear.");
-        Equal(Of("turn refused"), "Twist 17 cannot turn: 1 piece crosses the cut.");
+        Equal(Of("check running"), "C58(0adcb) 72° is still being checked: press Enter once Local's line says that it is clear.");
+        Equal(Of("turn refused"), "C58(0adcb) 72° cannot turn: 1 piece crosses the cut.");
         Equal(Of("turn clear"), "a turn");
-        Equal(Of("turn clear, not in the line yet"), "Twist 17 is clear now: press Enter again.");
-        Equal(Of("nothing asked"), "No turn is ready: hold Down to see twist 1, and let go to have it checked.");
+        Equal(Of("turn clear, not in the line yet"), "C58(0adcb) 72° is clear now: press Enter again.");
+        Equal(Of("nothing asked"), "No turn is ready: hold Down to see C58(ad)(bc), and let go to have it checked.");
         Equal(Of("item 0"), SliceKeys.ItemZero); Equal(Of("no cap named"), SliceKeys.NotNamed); Equal(Of("Jumble off"), SliceKeys.JumbleOff);
         Equal(Of("raw view"), SliceKeys.RawView); Equal(Of("no cap drawn"), SliceKeys.NoCap); Equal(Of("a preview waits"), SliceKeys.PreviewWaits); Equal(Of("the record stands"), SliceKeys.RecordStands);
         Equal(Of("cap blocked"), "Cap C58: blocked, so no turn preview · press Down to see which pieces cross the cut");
@@ -201,7 +201,7 @@ internal static partial class Program
         var slice = new CutSlice(); slice.Press(SilentCap, null, "Turn preview unavailable at this revision."); Equal(SliceKeys.Held(slice, SilentCap), "Turn preview unavailable at this revision.");
         // A check that ends without a verdict although nothing moved; when the solver has gone on, nothing is said.
         var window = new SilentWindow().LetGo(17); LetGo asked = window.Slice.Checking!; window.Slice.Judge(SilentCap, SilentAt, window.Kept, _ => SliceAnswer.Gone);
-        Equal(SliceKeys.Ended(window.Slice, asked, SilentCap, SilentAt), "Twist 17 was not checked: hold Down again."); Equal(SliceKeys.Ended(window.Slice, asked, SilentCap, SilentAt + 1), null);
+        Equal(SliceKeys.Ended(window.Slice, asked, SilentCap, SilentAt), "C58(0adcb) 72° was not checked: hold Down again."); Equal(SliceKeys.Ended(window.Slice, asked, SilentCap, SilentAt + 1), null);
         foreach (string judged in new[] { "turn clear", "turn refused" }) Equal(SliceKeys.Ended(SilentStates.First(s => s.Name == judged).Make().Slice, asked, SilentCap, SilentAt), null, judged);
     }
 
@@ -278,7 +278,7 @@ internal static partial class Program
         }
         // The turn is the one that the line names, whatever item is chosen for the next.
         var late = new SilentWindow().LetGo(17); late.Press("Shift+Up"); late.Slice.Judge(SilentCap, SilentAt, late.Kept, turn => ClearAnswer(SilentCap, turn.Twist.Item));
-        Check(late.Slice.Line(SilentCap, false).Contains("clear: C58 twist 17 (Enter)", StringComparison.Ordinal), "the line"); late.Press("Enter"); Sequence(late.Turns, new[] { 17 });
+        Check(late.Slice.Line(SilentCap, false).Contains("clear: C58(0adcb) 72° (Enter)", StringComparison.Ordinal), "the line"); late.Press("Enter"); Sequence(late.Turns, new[] { 17 });
     }
 
     // A-13 was read as a click on Local's footer that did not choose Local. The footer lies in the frame that the click is asked of.

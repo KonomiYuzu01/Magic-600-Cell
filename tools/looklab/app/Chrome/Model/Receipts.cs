@@ -181,9 +181,9 @@ public static class SessionRows
     // order of the keys, unless the receipts say there is none to take back; by any other chord it is the window's, which
     // sends the row. A row the window cannot run is the session's, whose receipt gives the refusal. With none open the key
     // is the window's, which says the reason. Sample mode carries out its rows and leaves every other key alone, as before. A row
-    // of the documents is always the window's: the session's router has no key for one (K2 P3), nor for the two of Alone, whose
-    // refusal nobody would say.
-    private static bool Alone(string command) => command is Found.NextRow or OwnView.AgainRow;
+    // of the documents is always the window's: the session's router has no key for one (K2 P3), nor for the rows of Alone, whose
+    // refusal nobody would say. A key that a script bound to a filter is one: its row carries an argument, and the router has none that does.
+    private static bool Alone(string command) => command is Found.NextRow or OwnView.AgainRow or SolveFilterRows.Preset or SolveFilterRows.Load or EdgeSigns.Row;
     public static bool ChromeTakes(string command, string? why, bool session, bool sample, string? chord)
     {
         if (sample) return why == null;
@@ -277,7 +277,7 @@ public sealed class SessionFeed
             wanted = receipt.EngineRevision; Settle();
             Follow(receipt, gap);
             Jobs.Ended(receipt);
-            if (Echo(receipt) is { } line) Console.Log(line);
+            Console.Followed(receipt, Echo(receipt));
             Safe.Raise(Received, receipt);
             if (Line(receipt) is { } said) Safe.Raise(Said, said.Text, said.Warns);
         }
@@ -291,7 +291,7 @@ public sealed class SessionFeed
     /// </summary>
     public void End()
     {
-        Last = null; session = null; Begin(0); Jobs.Reset();
+        Last = null; session = null; Begin(0); Jobs.Reset(); Console.Followed(null);
         Safe.Raise(Closed);
     }
 
@@ -396,7 +396,7 @@ public sealed class SessionFeed
     private string? Echo(CommandReceipt receipt)
     {
         if (receipt.Row is not { } row || receipt.Outcome is not (CommandOutcome.Committed or CommandOutcome.NoEffect)) return null;
-        if (receipt.Letters.Count > 0) return CallLine.Echo(row, string.Join(" ", receipt.Letters));
+        if (receipt.Letters.Count > 0) return CallLine.Echo(row, string.Join(" ", receipt.Letters.Select(letter => letter.Typed())));
         if (receipt.Args == null || !registry.Commands.TryGetValue(row, out ChromeCommand? command)) return CallLine.Echo(row, null);
         using JsonDocument args = J.Parse(receipt.Args);
         // A recording's name and what goes with it stay two arguments.

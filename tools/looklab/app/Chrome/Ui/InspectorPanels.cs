@@ -304,18 +304,21 @@ public sealed partial class FeedbackPanel : VBoxContainer
     // A row was chosen: the host opens its source line and marks its puzzle element.
     public event Action<Problem>? Opened;
     // The console's typed line (ADR-D01.57): Enter sends it to the host, Up and Down step its history.
-    public LineEdit Input { get; } = new() { PlaceholderText = "A 600 Cell Script line, then Enter. A line never commits.", Name = "ConsoleInput" };
+    public LineEdit Input { get; } = new() { PlaceholderText = "A 600 Cell Script line, then Enter. A line never commits.", Name = "ConsoleInput", KeepEditingOnTextSubmit = true };
     public LineHistory History { get; } = new();
     public event Action<string>? Entered;
     // Tab completes the typed word from what the host offers.
     public Func<string, IReadOnlyList<string>>? Completer { get; set; }
     // K2: copies what a run left, whole: by Copy on the first line of it, or by the key that copies on any. Null: a console without a host.
     public Action<RunLeft>? Copies { get => copies; set { copies = value; Refresh(); } }
+    // Q9.4: wrong-name replacement offers ("did you mean ...") for live Problems rows.
+    public ProblemFixes Fixes { get; set; } = ProblemFixes.Current;
     private Action<RunLeft>? copies;
     private static readonly IReadOnlyDictionary<ConsoleKind, (string Icon, string Colour)> RowShapes = new Dictionary<ConsoleKind, (string, string)>
     {
         [ConsoleKind.Echo] = ("console.echo", "text.dim"), [ConsoleKind.Typed] = ("console.typed", "accent.strong"), [ConsoleKind.Result] = ("console.result", "severity.ok"),
         [ConsoleKind.Error] = ("severity.error", "severity.error"), [ConsoleKind.Lock] = ("lock", "severity.warning"),
+        [ConsoleKind.Notice] = ("severity.info", "severity.info"), [ConsoleKind.Warning] = ("severity.warning", "severity.warning"),
     };
     public void Enter(string line)
     {
@@ -346,10 +349,11 @@ public sealed partial class FeedbackPanel : VBoxContainer
             AddChild(Input); Input.TextSubmitted += Enter;
             Input.GuiInput += e =>
             {
-                if (e is InputEventKey { Pressed: true, Keycode: Key.Tab } && Completer != null)
+                if (e is InputEventKey { Pressed: true, Keycode: Key.Tab, ShiftPressed: false } && Completer != null)
                 {
-                    if (Completer(Input.Text) is { Count: > 0 } found) { Input.Text = found[0]; Input.CaretColumn = Input.Text.Length; }
-                    Input.AcceptEvent(); return;
+                    // A line that is whole, or that nothing begins with, lets Tab go on to the next control.
+                    if (Input.Text.Length == 0 || Completer(Input.Text) is not { Count: > 0 } found || found[0] == Input.Text) return;
+                    Input.Text = found[0]; Input.CaretColumn = Input.Text.Length; Input.AcceptEvent(); return;
                 }
                 if (e is not InputEventKey { Pressed: true } key || key.Keycode is not (Key.Up or Key.Down)) return;
                 Input.Text = History.Step(key.Keycode == Key.Up ? -1 : 1); Input.CaretColumn = Input.Text.Length; Input.AcceptEvent();
@@ -364,18 +368,72 @@ public sealed partial class FeedbackPanel : VBoxContainer
     private void Follow()
     {
         long fresh = Model.Logged - drawn;
-        if (!IsInstanceValid(this) || Shows != Kind.Console || fresh >= Model.Console.Count) { Refresh(); return; }
-        if (fresh == 0) return;
-        foreach (int at in Enumerable.Range(0, Model.Console.Count).TakeLast((int)fresh)) List.AddChild(ConsoleRow(at));
-        while (List.GetChildCount() > Model.Console.Count + 1) { Node old = List.GetChild(1); List.RemoveChild(old); old.QueueFree(); }
-        Newest();
+        // In another solve no older row offers its call any more.
+        if (!IsInstanceValid(this) || Shows != Kind.Console || fresh >= Model.Console.Count || Registry != null && Model.Openings != openings) { Refresh(); return; }
+        foreach (int at in Enumerable.Range(0, Model.Console.Count).TakeLast((int)fresh)) List.AddChild(Row(at));
+        while (List.GetChildCount() > Rows + 1)
+        {
+            var old = (Control)List.GetChild(1); if (Read) scroll.ScrollVertical -= (int)old.Size.Y;
+            List.RemoveChild(old); old.QueueFree();
+        }
+        if (fresh > 0) Newest();
+        if (Registry == null) return;
+        // The row that lost its Undo, the one that got it, and the one whose words came after it.
+        if (Model.Undoable != undoable) { long before = undoable; undoable = Model.Undoable; Again(before); Again(undoable); }
+        if (Model.Reworded != reworded) { reworded = Model.Reworded; Again(Model.Logged); }
     }
+
+    // Q3.4: with the window's rows known the Console is a record in plain words (ConsoleRecord). A press on a row's button is raised here.
+    public CommandRegistry? Registry { get => registry; set { registry = value; Refresh(); } }
+    private CommandRegistry? registry;
+    // By the number of the row's line: RecordActs has the rest.
+    public event Action<long>? Repeats, Undoes;
+    private readonly HashSet<long> unfolded = new();
+    private long undoable;
+    private int reworded, openings;
+    private int Rows => Registry == null ? Model.Console.Count : Math.Min(Model.Console.Count, ConsoleRecord.Shown);
+    private Control Row(int at) => Registry == null || Model.Left(at) != null || ConsoleRows.Read(Model.Console[at]).Kind == ConsoleKind.Result ? ConsoleRow(at) : RecordLine(at, Registry);
+
+    // The row of a line by its number is made again in its place, and the keyboard stays on the button that it was on.
+    private void Again(long number)
+    {
+        int at = (int)(number - Model.Gone) - 1, child = at - (Model.Console.Count - Rows) + 1;
+        if (number <= 0 || child < 1 || child >= List.GetChildCount()) return;
+        Node old = List.GetChild(child); Control row = Row(at);
+        string? held = GetViewport()?.GuiGetFocusOwner() is { } focus && old.IsAncestorOf(focus) ? focus.Name : null;
+        List.RemoveChild(old); old.QueueFree(); List.AddChild(row); List.MoveChild(row, child);
+        if (held != null) ((row.FindChild(held, true, false) ?? row.FindChild("RecordUnfold", true, false)) as Control)?.GrabFocus();
+    }
+
+    private Control RecordLine(int at, CommandRegistry rows)
+    {
+        TokenSet t = tokens(); long number = Model.Gone + at + 1; string time = Model.Beside(at).Time;
+        RecordRow said = ConsoleRecord.Of(Model, at, rows); ConsoleKind kind = ConsoleRows.Read(Model.Console[at]).Kind;
+        var box = new VBoxContainer(); box.AddThemeConstantOverride("separation", 0); box.SetMeta("console", (int)kind);
+        var line = new HBoxContainer(); box.AddChild(line);
+        bool open = unfolded.Contains(number);
+        var fold = new OwnedButton("RecordUnfold", open ? "▾" : "▸", open ? "Fold this row" : "Show its .6cs form", true) { Disabled = said.Form == null };
+        if (said.Form == null) fold.TooltipText = "It has no .6cs form";
+        fold.SetPressedNoSignal(open); fold.Pressed += () => { if (!unfolded.Remove(number)) unfolded.Add(number); Again(number); }; line.AddChild(fold);
+        (string icon, string colour) = said.Worked == true ? ("task.ok", "severity.ok") : RowShapes[kind];
+        Label shape = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(shape, icon, t.Px("icon.small")); shape.AddThemeColorOverride("font_color", t.C(colour));
+        shape.TooltipText = said.Worked switch { true => "It worked", false => "It did not work", _ => "News" }; shape.MouseFilter = MouseFilterEnum.Pass; line.AddChild(shape);
+        Label when = ChromeWidgets.Text(time, "MicroLabel"); when.AddThemeColorOverride("font_color", t.C("text.dim")); line.AddChild(when);
+        Label words = ChromeWidgets.Text(said.What); (words.Name, words.AutowrapMode, words.SizeFlagsHorizontal) = ("RecordWords", TextServer.AutowrapMode.WordSmart, SizeFlags.ExpandFill); line.AddChild(words);
+        if (number == Model.Undoable) { var undo = new OwnedButton("RecordUndo", ConsoleRecord.UndoWord, "Take this step back"); undo.Pressed += () => Safe.Raise(Undoes, number); line.AddChild(undo); }
+        if (said.Again != null) { var again = new OwnedButton("RecordAgain", ConsoleRecord.AgainWord, "Do this again"); again.Pressed += () => Safe.Raise(Repeats, number); line.AddChild(again); }
+        if (open && said.Form is { } form) box.AddChild(new PlainField { Name = "RecordForm", Text = form, Editable = false, TooltipText = form, FocusMode = FocusModeEnum.All, SizeFlagsHorizontal = SizeFlags.ExpandFill });
+        return box;
+    }
+
+    // Nothing moves under the pointer or under the keyboard: the record goes to its newest row once both are elsewhere.
+    private bool Read => Registry != null && IsInsideTree() && (scroll.GetGlobalRect().HasPoint(scroll.GetGlobalMousePosition()) || GetViewport().GuiGetFocusOwner() is { } focus && List.IsAncestorOf(focus));
 
     // The newest line stays in view, and what went is said.
     private void Newest()
     {
-        drawn = Model.Logged; gone!.Visible = Model.Gone > 0; gone.Text = "  Older lines that went: " + Model.Gone.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        Callable.From(() => { if (IsInstanceValid(scroll)) scroll.ScrollVertical = (int)scroll.GetVScrollBar().MaxValue; }).CallDeferred();
+        drawn = Model.Logged; long went = Model.Logged - Rows; gone!.Visible = went > 0; gone.Text = "  Older lines that went: " + went.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!Read) Callable.From(() => { if (IsInstanceValid(scroll)) scroll.ScrollVertical = (int)scroll.GetVScrollBar().MaxValue; }).CallDeferred();
     }
 
     private HBoxContainer ConsoleRow(int at)
@@ -384,10 +442,6 @@ public sealed partial class FeedbackPanel : VBoxContainer
         TokenSet t = tokens();
         // What was typed, what the frame echoed, a result, an error and a refusal each have a shape.
         (ConsoleKind kind, string body) = ConsoleRows.Read(text); (string icon, string colour) = RowShapes[kind];
-        if (kind == ConsoleKind.Echo && body.StartsWith("operation.preview.cancel(\"", StringComparison.Ordinal) && copies != null)
-        {
-            left = new RunLeft(body, null); leads = true; body = "Cancel preview";
-        }
         var line = new HBoxContainer(); line.SetMeta("console", (int)kind);
         Label shape = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(shape, icon, t.Px("icon.small")); shape.AddThemeColorOverride("font_color", t.C(colour));
         shape.TooltipText = kind switch { ConsoleKind.Typed => "typed", ConsoleKind.Result => "result", ConsoleKind.Error => "error", ConsoleKind.Lock => "refused", _ => "done in the window" };
@@ -431,14 +485,14 @@ public sealed partial class FeedbackPanel : VBoxContainer
             foreach (Severity severity in Enum.GetValues<Severity>())
             {
                 (string icon, string colour) = Shapes[severity];
-                Button filter = ChromeWidgets.Tool("", $"Show {severity.ToString().ToLowerInvariant()} rows ({Model.Count(severity)})", true); ChromeIcons.Apply(filter, icon, t.Px("icon.small"));
+                Button filter = ChromeWidgets.Tool("", $"Show {severity.ToString().ToLowerInvariant()} rows ({Model.Count(severity)})", true); ChromeIcons.Named(filter, icon, t, t.Px("icon.small"), icon, severity switch { Severity.Error => "Errors", Severity.Warning => "Warnings", _ => "Notes" });
                 filter.AddThemeColorOverride("font_color", t.C(colour)); filter.AddThemeColorOverride("font_pressed_color", t.C(colour));
                 filter.SetPressedNoSignal(!Model.Hidden.Contains(severity)); filter.SetMeta("severity", (int)severity);
-                filter.Toggled += on => Model.Filter(severity, on);
+                filter.Toggled += on => { t.ButtonNames.Use(icon); Model.Filter(severity, on); };
                 bar.AddChild(filter); bar.AddChild(ChromeWidgets.Text(Model.Count(severity).ToString(), "MicroLabel"));
             }
             bar.AddChild(new VSeparator());
-            Button last = SessionWidgets.Tool("problems.last", "Find the last error", t, () => FindLastError()); last.Name = "FindLastError"; last.Disabled = Model.LastError == null; bar.AddChild(last);
+            Button last = SessionWidgets.Named("problems.last", "Last error", "Find the last error", t, () => FindLastError()); last.Name = "FindLastError"; last.Disabled = Model.LastError == null; bar.AddChild(last);
             // Outside the virtual rows so reading a whole message never changes their offsets.
             var detail = new ReadText
             {
@@ -461,12 +515,25 @@ public sealed partial class FeedbackPanel : VBoxContainer
                 var row = new PanelContainer { ThemeTypeVariation = p.Id == Found ? "RowSelected" : "Row", MouseFilter = MouseFilterEnum.Stop };
                 if (windowed) { row.CustomMinimumSize = new Vector2(0, rowHeight); row.ClipContents = true; }
                 row.SetMeta("problem", p.Id);
-                var line = new HBoxContainer(); row.AddChild(line);
+                ProblemFix? fix = Fixes.For(p);
+                var line = new HBoxContainer();
+                void AddOffers(Container target)
+                {
+                    target.AddChild(ChromeWidgets.Text("did you mean", "MicroLabel"));
+                    foreach (string name in fix!.Candidates.Take(NameSuggestions.MaxOffers))
+                    {
+                        string pick = name; Button offerBtn = ChromeWidgets.Tool(pick, $"Replace `{fix.Wrong}` with `{pick}`");
+                        offerBtn.Name = "Offer_" + pick; offerBtn.FocusMode = FocusModeEnum.All; offerBtn.Pressed += () => fix.Apply?.Invoke(pick); target.AddChild(offerBtn);
+                    }
+                }
+                if (fix is { Candidates.Count: > 0 } && !windowed) { var stack = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; var offer = new HFlowContainer { Name = "DidYouMean" }; stack.AddChild(line); AddOffers(offer); stack.AddChild(offer); row.AddChild(stack); }
+                else row.AddChild(line);
                 (string icon, string colour) = Shapes[p.Severity];
                 // K2 gap package 11: a row of a text that changed since is dim, in the words of its check (DocumentSet.Rows).
                 bool dim = p.At is { Dim: true }; if (dim) colour = "text.dim";
                 Label shape = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(shape, icon, t.Px("icon.small")); shape.AddThemeColorOverride("font_color", t.C(colour)); line.AddChild(shape);
                 Label words = ChromeWidgets.Text(p.Text, "", true); if (dim) words.AddThemeColorOverride("font_color", t.C(colour)); if (p.At?.Code is { } code) words.TooltipText = $"{p.Text}\n{code}"; line.AddChild(words);
+                if (fix is { Candidates.Count: > 0 } && windowed) AddOffers(line);
                 if (p.Count > 1) line.AddChild(SessionWidgets.Chip("×" + p.Count, t.C("text.dim"), $"Reported {p.Count} times"));
                 if (p.Element != null) line.AddChild(SessionWidgets.Chip(p.Element, t.C(colour), "The puzzle element this is about"));
                 Button all = ChromeWidgets.Tool("Show all", "Read or copy the whole message");
@@ -493,7 +560,8 @@ public sealed partial class FeedbackPanel : VBoxContainer
         else if (Shows == Kind.Console)
         {
             List.AddChild(gone = ChromeWidgets.Text("", "MicroLabel"));
-            for (int at = 0; at < Model.Console.Count; at++) List.AddChild(ConsoleRow(at));
+            (undoable, reworded, openings) = (Model.Undoable, Model.Reworded, Model.Openings);
+            for (int at = Model.Console.Count - Rows; at < Model.Console.Count; at++) List.AddChild(Row(at));
             if (Model.Console.Count == 0) List.AddChild(ChromeWidgets.Text("  The console is empty.", "MicroLabel"));
             Newest();
         }
@@ -518,7 +586,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
                 Label state = ChromeWidgets.Text(armed ? EscArm.Word : task.State == TaskState.Running ? $"{task.Progress * 100:0}%" : task.State.ToString().ToLowerInvariant(), "MicroLabel");
                 if (armed) { state.Name = "TaskArmed"; state.AddThemeColorOverride("font_color", t.C("severity.warning")); }
                 line.AddChild(state);
-                if (task.State == TaskState.Running) line.AddChild(SessionWidgets.Tool("task.cancel", Model.ArmsFirst ? EscArm.CancelTip : "Cancel this task (Esc cancels the latest)", t, () => Model.Cancel(task.Id)));
+                if (task.State == TaskState.Running) line.AddChild(SessionWidgets.Named("task.cancel", "Cancel", Model.ArmsFirst ? EscArm.CancelTip : "Cancel this task (Esc cancels the latest)", t, () => Model.Cancel(task.Id)));
                 // ADR-D03 D7 (ADR-D03.54): a stopped job offers Rerun where its host can run it again. The glyph is the
                 // restart glyph until the art line draws the row's own.
                 if (Model.CanRerun(task))

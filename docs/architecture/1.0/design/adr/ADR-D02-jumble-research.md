@@ -5,6 +5,8 @@ names are proposed for UI/UX freeze round 2, with K2 ([design and art path](../.
 Its acceptance is Track J (section 14). The owner's A4 picks of 26 November 2026 and the owner's direction that open
 research is ADR-D02's core are recorded in [the decision page](../../../../wiki/decisions/owner-decisions-2026-11-26-adr-d02-a4.md).
 
+**Read with [ADR-D01 revision 7](ADR-D01-rev7-owner-picks.md)** (owner, 31 December 2026), which wins where the two differ. It changes ADR-D02.5, .6, .10, .12, .13, .15, .22, .33, .34, .44 and .45.
+
 Rests on:
 - ADR-D01, the design system, revisions 3a to 6, accepted and frozen at A7 ([README](README.md)). ADR-D02 is hosted in
   ADR-D01's frame and edits none of its text. Revision 6 closed the host rules for these surfaces (J-3, J-4, J-6, J-7,
@@ -145,6 +147,10 @@ frame the researcher's freedom is as high as possible.
   never-hidden set draw on pieces; until then the legend shows them armed]
   Amended by the owner on 24 December 2026 ([decision](../../../../wiki/decisions/owner-decisions-2026-12-24-notation-conflicts.md)): on the screen a cap shows and accepts the number of its cell, so
   cap 0 reads C1 and cap 150 reads C151, here and in every clause below. The kernel's index stays in raw data and records.
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): a cap shows both names side by
+  side, the cell's number large and the script's number small, and the other way round in scripts. A stretch of a
+  cap's twists can be chosen and checked at once, in the pinned order.
 
 ### 4. The cap map
 
