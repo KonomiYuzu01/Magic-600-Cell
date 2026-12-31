@@ -5,7 +5,9 @@
 mod answers;
 #[path = "../../tests/common/mod.rs"]
 mod common;
+#[macro_use]
 mod openings;
+mod rescue;
 #[path = "../../../../rust/c600-session/tests/walk/mod.rs"]
 mod walk;
 

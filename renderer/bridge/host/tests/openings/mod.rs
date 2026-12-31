@@ -23,10 +23,10 @@ thread_local! {
 }
 
 /// While it lives, [`Run::send`] opens beside the frame whatever can, and takes it over once it stands.
-struct Beside;
+pub struct Beside;
 
 impl Beside {
-    fn on() -> Beside {
+    pub fn on() -> Beside {
         BESIDE.set(true);
         Beside
     }
