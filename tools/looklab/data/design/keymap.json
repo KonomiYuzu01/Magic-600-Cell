@@ -170,12 +170,12 @@
     {
       "key": "Ctrl+Alt+Z",
       "context": "global",
-      "command": "layout.undo"
+      "command": "desk.undo"
     },
     {
       "key": "Ctrl+Alt+Y",
       "context": "global",
-      "command": "layout.redo"
+      "command": "desk.redo"
     },
     {
       "key": "V",
@@ -195,7 +195,7 @@
     {
       "key": "R",
       "context": "local-view",
-      "command": "view.local.configure"
+      "command": "view.reset"
     },
     {
       "key": "G",

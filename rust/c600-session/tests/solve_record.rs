@@ -9,7 +9,8 @@ use std::sync::atomic::AtomicBool;
 
 use c600_command::{
     draft_args, CommandLayer, Direction, HeadlessFrames, LogFormat, Provenance, Receipt, Secret, Shell, Status, Table,
-    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, MACRO_METADATA_ROW, MACRO_SAVE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
+    DESK_REDO_ROW, DESK_UNDO_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, MACRO_METADATA_ROW, MACRO_SAVE_ROW,
+    SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{object, Value};
 use c600_kernel::ProtectedSet;
@@ -85,7 +86,8 @@ impl Solve {
     }
 
     fn step(&mut self, row: &str, direction: Direction) {
-        let hint = self.layer.undo_hint(direction).unwrap();
+        let desk = row.starts_with("desk");
+        let hint = if desk { self.layer.desk_hint(direction) } else { self.layer.undo_hint(direction) }.unwrap();
         self.done(row, object([("hint", hint.to_json())]));
     }
 
@@ -259,14 +261,27 @@ fn words_stay_at_home_when_a_solve_becomes_a_log() {
     let pin = object([("record", text("macro/m")), ("version", Value::Int(1))]);
     let note = object([("note", text(MINE)), ("tile", Value::Null)]);
     f.done(MACRO_METADATA_ROW, object([("macro", pin), ("metadata", note)]));
-    f.step("session.undo", Direction::Undo);
-    f.step("session.redo", Direction::Redo);
+    f.step(DESK_UNDO_ROW, Direction::Undo);
+    f.step(DESK_REDO_ROW, Direction::Redo);
     f.turn(&[5]);
 
     let history = f.layer.store().history_reader().history().unwrap();
     let log = session_log(&common::kernel(), &Table::h08(), &history).unwrap();
-    let rows: Vec<_> = log.moves.iter().filter(|entry| matches!(entry.action, MoveAction::Workspace(_))).collect();
-    assert_eq!(rows.len(), 2, "the macro and the step of its note, and no step for the words");
+    let nodes = log.moves.iter().filter_map(|entry| match &entry.action {
+        MoveAction::Workspace(step) => Some(step),
+        _ => None,
+    });
+    let nodes: Vec<_> = nodes.collect();
+    let [kept] = nodes[..] else { panic!("one node for what the desk comes to, and none for the words: {nodes:?}") };
+    let records: Vec<&str> = kept
+        .value
+        .get("records")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .map(|write| write.get("name").and_then(Value::as_str).unwrap())
+        .collect();
+    assert_eq!(records, ["macro/m"], "the macro without its note");
     for (name, format) in [("a.c600log", LogFormat::Log), ("a.c600", LogFormat::C600)] {
         let (answer, bytes) = exported(&mut f, name, format);
         assert_eq!(answer.get("left_out"), Some(&Value::Int(3)), "{name}");
@@ -288,7 +303,7 @@ fn words_stay_at_home_when_a_solve_becomes_a_log() {
     f.done(NOTE, words(0, Some(step), ""));
     assert_eq!(saved(&mut f), Some(Value::Int(2)));
     f.step("session.undo", Direction::Undo);
-    f.step("session.undo", Direction::Undo);
+    f.step(DESK_UNDO_ROW, Direction::Undo);
     let (answer, bytes) = exported(&mut f, "c.c600log", LogFormat::Log);
     assert_eq!((answer.get("left_out"), saved(&mut f)), (Some(&Value::Int(1)), Some(Value::Int(1))));
     assert!(!holds(&bytes, MINE));

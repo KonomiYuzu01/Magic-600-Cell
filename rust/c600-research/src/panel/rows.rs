@@ -1,7 +1,9 @@
-//! The eleven rows of the LP5 plan's section 6, LP5's own block of the command table, and the table a research host
-//! serves them from.
+//! The rows of the research panel and the table a research host serves them from: the eleven of the LP5 plan's section 6,
+//! LP5's own block of the command table, and the two of a claim (ADR-D02.44, revision 7; the round of the ADR changes).
 
-use c600_command::{Availability, Binding, CommandLayer, Kind, Lane, Store, Table, UndoClass};
+use c600_command::{
+    Availability, Binding, CommandLayer, Kind, Lane, Store, Table, UndoClass, CLAIM_EDIT_ROW, CLAIM_MAKE_ROW,
+};
 
 /// The overlay module that serves the rows; each row's entry is its own ID.
 pub const MODULE: &str = "research.panel";
@@ -21,12 +23,20 @@ pub const CHECK: &str = "research.check.run";
 pub const REPRODUCE: &str = "research.run.reproduce";
 pub const BUNDLE: &str = "research.bundle.export";
 pub const OBLIGATION: &str = "research.obligation.export";
+/// H-08's row that makes a claim of the researcher's own.
+pub const CLAIM_MAKE: &str = CLAIM_MAKE_ROW;
+/// H-08's row that edits one.
+pub const CLAIM_EDIT: &str = CLAIM_EDIT_ROW;
+
+/// The rows of [`ROWS`] that this host does not carry out yet. It serves none of them, so the command layer answers each
+/// with `KN5:input.row_not_built`, a palette included. The package that builds one takes it out.
+pub const UNBUILT: [&str; 2] = [CLAIM_MAKE, CLAIM_EDIT];
 
 /// The H-08 rows the panel invokes and the research host does not serve: the branch the panel shows, and a running
 /// job's stop.
 pub const H08_ROWS: [&str; 2] = ["session.branch.select", "job.stop"];
 
-/// One row of the block as the host serves it: its kind, lane and undo class, and its arguments with their H-08
+/// One of the panel's rows as the host serves it: its kind, lane and undo class, and its arguments with their H-08
 /// types. Every row takes no token, prepares no preview and has no gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PanelRow {
@@ -45,8 +55,9 @@ const fn job(id: &'static str, kind: Kind, arguments: &'static [(&'static str, &
     PanelRow { id, kind, lane: Lane::Program, undo: UndoClass::None, arguments }
 }
 
-/// The block's rows: the six reads, then the five rows that import, check, reproduce and export.
-pub const ROWS: [PanelRow; 11] = [
+/// The panel's rows: the six reads, the five rows that import, check, reproduce and export, and the two of a claim. The
+/// researcher's scripts, the palette and keys call all of them alike (ADR-D02.1).
+pub const ROWS: [PanelRow; 13] = [
     query(INVENTORY, &[("manifest", "Text?"), ("stage", "Nat?")]),
     query(CLAIMS, &[("group", "Text?"), ("stage", "Nat?")]),
     query(REPORT, &[("check", "Nat"), ("run", "Text")]),
@@ -70,21 +81,28 @@ pub const ROWS: [PanelRow; 11] = [
     job(REPRODUCE, Kind::Workspace, &[("run", "Text")]),
     job(BUNDLE, Kind::File, &[("destination", "Text"), ("records", "List<Text>")]),
     job(OBLIGATION, Kind::File, &[("destination", "Text"), ("statement", "Text")]),
+    write(CLAIM_MAKE, &[("claim", "ClaimText"), ("origin", "ClaimOrigin?")]),
+    write(CLAIM_EDIT, &[("claim", "ClaimRef"), ("edit", "ClaimText")]),
 ];
+
+/// A row that writes one record of the researcher's own, on no lane.
+const fn write(id: &'static str, arguments: &'static [(&'static str, &'static str)]) -> PanelRow {
+    PanelRow { id, kind: Kind::Workspace, lane: Lane::None, undo: UndoClass::None, arguments }
+}
 
 /// The command table a research host serves the rows from: H-08 with the command layer's draft rows
 /// ([`Table::with_drafts`]). H-08 holds [`DELTA`] as its fifth delta (owner, 23 November 2026, item 3.1), so every row
-/// of the block is read from H-08 as it stores it and none is added here a second time; a stored table without one
+/// of the panel is read from H-08 as it stores it and none is added here a second time; a stored table without one
 /// of them is a build error, and this panics.
 pub fn table() -> Table {
     let table = Table::h08().with_drafts();
     if let Some(row) = ROWS.iter().find(|row| table.row(row.id).is_none()) {
-        panic!("the stored H-08 table does not hold LP5's row `{}`", row.id);
+        panic!("the stored H-08 table does not hold the panel's row `{}`", row.id);
     }
     table
 }
 
-/// KN5.6's availability table for the panel's controls: every row of the block and the H-08 rows it invokes, bound as
+/// KN5.6's availability table for the panel's controls: every row of the panel and the H-08 rows it invokes, bound as
 /// computed arguments, since a control's arguments are the panel's selection when it is pressed. A palette reads it
 /// once per generation and answers each keystroke from it with no engine call; it grants nothing.
 pub fn palette<S: Store>(layer: &CommandLayer<S>) -> Availability {

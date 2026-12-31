@@ -9,7 +9,8 @@
 //!   that neither knows came from a file, so it is `imported`; nobody says who wrote it. While the record does not read,
 //!   it is `unknown`.
 //! - **Written down** is the text of a script that was saved or kept with the session ([`Bench::kept`]), after its file is,
-//!   and the text of a program that runs ([`Bench::ran`]), with the class that the text has. No caller names one.
+//!   the text of a program that is activated ([`Bench::activated`]) and of one that runs ([`Bench::ran`]), with the class that the
+//!   text has. No caller names one.
 //! - **The record's place** is the account's folder, which [`crate::overlay::m6h_overlay_open`] names, for the solver's own
 //!   solves. A measured run and a practice copy have one of their own, in their session's folder, and what this run of the
 //!   program met elsewhere is not known there. Without a folder the host knows only what it met in this run.
@@ -415,6 +416,15 @@ impl Bench {
             }
             texts.hold(id, &script.digest);
         }
+    }
+
+    /// The text with `digest`, which came as `came`, is the active version of `module` from now on, also in the next start of the
+    /// program: it has its class there although it may stand in no script by then.
+    pub(super) fn activated(&self, module: &str, digest: &str, came: &Came) {
+        let mut held = self.lock();
+        let (_, texts) = held.texts();
+        texts.note(digest, came);
+        texts.hold(&format!("active\0{module}"), digest);
     }
 
     /// A program runs whose text has `digest` and came as `came`, from the open script `id`. The text that an unsaved script

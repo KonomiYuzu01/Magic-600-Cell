@@ -34,8 +34,9 @@ use c600_kernel::Kernel;
 const SECRET: [u8; 32] = [7; 32];
 /// A view row on the view lane with no job flag: unattended under EV4.22. An entry serves it here.
 const ROTATE: &str = "camera.rotate";
-/// A workspace row with a `RevisionRef` argument and no job flag: unattended. An entry serves it here.
-const BLOCK: &str = "block.add_current";
+/// A workspace row with a `RevisionRef` argument and no job flag: unattended. An entry serves it here. H-08's one such
+/// row, `block.add_current`, is the layer's own, so this is its entry under another ID ([`table`]).
+const BLOCK: &str = "stored.block.add_current";
 /// A workspace row on the layout history (ADR-D01.14): unattended. An entry serves it here.
 const LAYOUT: &str = "work.layout.set";
 /// A no-job query on lane `none`: unattended by the integrator's default. An entry serves it here.
@@ -175,6 +176,19 @@ fn overlay(entry: &str) -> Overlay {
     Overlay { module: "tools/fixture".into(), entry: entry.into() }
 }
 
+/// H-08 with the draft rows and [`BLOCK`].
+fn table() -> Table {
+    let mut document = json::parse(c600_command::table::H08.as_bytes()).unwrap();
+    let Value::Object(fields) = &mut document else { panic!("the table is an object") };
+    let Some(Value::Array(commands)) = fields.get_mut("commands") else { panic!("the table has a command list") };
+    let id = BLOCK.strip_prefix("stored.").unwrap();
+    let block = commands.iter().find(|row| row.get("id").and_then(Value::as_str) == Some(id));
+    let Some(Value::Object(mut row)) = block.cloned() else { panic!("H-08 holds `{id}`") };
+    row.insert("id".into(), text(BLOCK));
+    commands.push(Value::Object(row));
+    Table::parse(document.canonical().as_bytes()).unwrap().with_drafts()
+}
+
 /// What the host does at every open: the reader, the rows its entries serve, the language-defined row, the recorder.
 fn equip(mut layer: CommandLayer, recorder: &MemoryRecorder) -> CommandLayer {
     layer.set_provenance(Box::new(Reader));
@@ -199,8 +213,7 @@ fn equip(mut layer: CommandLayer, recorder: &MemoryRecorder) -> CommandLayer {
 fn fixture() -> F {
     let k = kernel();
     let (start, protected) = (k.solved(), k.protected_set(&[]).unwrap());
-    let table = Table::h08().with_drafts();
-    let layer = CommandLayer::new(k, table, Secret::fixed(SECRET), MemoryStore::default(), "s1", start, protected);
+    let layer = CommandLayer::new(k, table(), Secret::fixed(SECRET), MemoryStore::default(), "s1", start, protected);
     let recorder = MemoryRecorder::new();
     let layer = equip(layer, &recorder);
     F { layer, shell: Shell::new(Secret::fixed(SECRET), "shell"), frames: HeadlessFrames::new(), recorder }
@@ -209,7 +222,7 @@ fn fixture() -> F {
 /// A reopen of `f`'s journal and recorder, as after a crash: the journal replays, the recorder's states recover.
 fn reopen(f: &F, prefix: &str) -> F {
     let store = f.layer.store().clone();
-    let layer = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+    let layer = CommandLayer::open(kernel(), table(), Secret::fixed(SECRET), store).unwrap();
     let layer = equip(layer, &f.recorder);
     F {
         layer,
@@ -514,7 +527,8 @@ fn an_exit_is_no_step_of_a_recording() {
 /// recording retains, and `c600-durable`'s `tests/ps1_44_carrier.rs`, which runs a source conversion through the real
 /// checker and the module set's grants: here, that playback has no rebinding operation; EV4.10 to EV4.14).
 /// The command table's recording rows are the four, and their arguments name a recording, a capture's name, a step and
-/// a target: none names a step's argument, module or revision to replace. An unattended step is played as a new
+/// a target: none names a step's argument, module or revision to replace. (`recording.stretch.set` marks a stretch of the
+/// move history. It names no recording and no step of one.) An unattended step is played as a new
 /// invocation of its recorded row with its recorded canonical arguments, and its job is bound to the module digest the
 /// step recorded. A user step's action submits the recorded arguments: one that submits other arguments is refused
 /// with `EV4:input.recording_state` and writes nothing, and the step action that follows plays the step as recorded.
@@ -526,6 +540,7 @@ fn ct_ev4_08_playback_has_no_rebinding_operation() {
     let named: Vec<&c600_command::Row> = table
         .rows()
         .filter(|row| row.id.starts_with("recording.") || row.arguments.values().any(|ty| ty == "RecordingRef"))
+        .filter(|row| row.id != recording::STRETCH_ROW)
         .collect();
     for row in &named {
         let kinds: Vec<&str> = row.arguments.values().map(String::as_str).collect();
@@ -1070,14 +1085,12 @@ fn kernel_revision() -> c600_command::Revision {
 
 // ----- CT-EV4-15: undo classification (X1: two histories)
 
-/// CT-EV4-15 (part: the edit and the layout step become undo targets, the rotation, the grip row and the cursor
+/// CT-EV4-15 (part: the edit becomes an undo target, the arrangement, the rotation, the grip row and the cursor
 /// invent none, and a later failure keeps earlier actions; not run: a no-job query step played, which
 /// `ct_ev4_15_a_query_an_edit_and_a_rotation_keep_their_undo_classes` runs). EV4.21; X1, owner decision of 23 November
-/// 2026, item 2.7. A playback of an undoable workspace edit
-/// (`workspace.set`, on the move history: EV4.15's single order would hold it in the same place), a camera rotation
-/// (`undo: none`), a no-job query and a layout step (`work.layout.set`, on the layout history, which EV4.15's single
-/// order would not keep apart): only the edit becomes the move history's undo target and only the layout step the
-/// layout history's; the rotation and the query invent none; the cursor's writes go to the recorder, never to the
+/// 2026, item 2.7. A playback of an undoable workspace edit (`workspace.set`, on the desk's history, ADR-D01.14), a camera
+/// rotation (`undo: none`), a no-job query and a change of the arrangement (`work.layout.set`, an action that stands in no
+/// history): only the edit becomes an undo target, the desk's; the cursor's writes go to the recorder, never to the
 /// journal, and take no action number. A later step that fails leaves the earlier completed actions applied.
 #[test]
 fn ct_ev4_15_each_played_step_keeps_its_undo_class() {
@@ -1098,7 +1111,7 @@ fn ct_ev4_15_each_played_step_keeps_its_undo_class() {
         ],
     );
     f.put(vec![r]);
-    assert!(f.layer.undo_hint(Direction::Undo).is_none() && f.layer.layout_hint(Direction::Undo).is_none());
+    assert!(f.layer.desk_hint(Direction::Undo).is_none() && f.layer.layout_hint(Direction::Undo).is_none());
     f.play("u", None);
     f.drive();
     let state = f.state("u");
@@ -1109,32 +1122,31 @@ fn ct_ev4_15_each_played_step_keeps_its_undo_class() {
     );
     assert_eq!(state.step, 2);
     let edit = state.actions.iter().find(|entry| entry.recorded == 1).map(|entry| entry.played).expect("mapped");
-    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(edit), "the move history");
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|hint| hint.target), Some(edit), "the desk's history");
     assert!(f.layer.layout_hint(Direction::Undo).is_none());
     assert_eq!(f.log(), 1, "one action: the edit; the cursor took none");
 
-    // From the layout step: the layout history's target is the layout step's action, the move history's is still the
-    // edit, and the grip row fails (nothing serves it) with the earlier actions kept.
+    // From the layout step: it is an action and no history's target, the desk's is still the edit, and the grip row fails
+    // (nothing serves it) with the earlier actions kept.
     let again = f.play("u", Some(3));
     assert!(matches!(again.status, Status::Running(_)), "{:?}", again.status);
     f.drive();
     let state = f.state("u");
     assert_eq!(state.status, PlayStatus::Stopped(Stop::Outcome(ChildOutcome::Refused)));
     assert_eq!(f.log(), 2);
-    assert_eq!(f.layer.layout_hint(Direction::Undo).map(|hint| hint.target), Some(2), "the layout history");
-    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(edit), "the move history");
+    assert_eq!((f.layer.store().log[1].row.as_str(), f.layer.layout_hint(Direction::Undo)), (LAYOUT, None));
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|hint| hint.target), Some(edit), "the desk's history");
     assert_eq!(f.layer.record("w").map(|v| v.payload.clone()), Some(letters(&[1])), "the earlier action stays");
 }
 
-/// CT-EV4-15 (whole; EV4.21; X1, owner decision of 23 November 2026, item 2.7: the move history, where EV4.15's
-/// single order would read the same, since no layout step is involved). A playback of a no-job query
-/// (`filter.preview`), an undoable workspace edit (`workspace.set`), a camera rotation and a grip row (both
-/// `undo: none`; an entry serves the grip row here), then a rotation whose entry fails: the query completes
-/// read-only and the rotation with a receipt, and neither takes an action; the grip row's completion is a durable
-/// workspace action of undo class none, so it too invents no undo target; only the edit becomes the move history's
-/// undo target; the later failure stops the playback and leaves the edit applied. The cursor is never an undo target:
-/// its writes take no action, and the undo after the edit's reaches the action before the playback, leaving the
-/// cursor where it was.
+/// CT-EV4-15 (whole; EV4.21; X1, owner decision of 23 November 2026, item 2.7, and
+/// ADR-D01.14 as amended: the desk's history, where EV4.15's single order would read the same). A playback of a no-job
+/// query (`filter.preview`), an undoable workspace edit (`workspace.set`), a camera rotation and a grip row (both
+/// `undo: none`; an entry serves the grip row here), then a rotation whose entry fails: the query completes read-only
+/// and the rotation with a receipt, and neither takes an action; the grip row's completion is a durable workspace
+/// action of undo class none, so it too invents no undo target; only the edit becomes the desk's undo target; the later
+/// failure stops the playback and leaves the edit applied. The cursor is never an undo target: its writes take no
+/// action, and the undo after the edit's reaches the action before the playback, leaving the cursor where it was.
 #[test]
 fn ct_ev4_15_a_query_an_edit_and_a_rotation_keep_their_undo_classes() {
     let mut f = fixture();
@@ -1144,7 +1156,7 @@ fn ct_ev4_15_a_query_an_edit_and_a_rotation_keep_their_undo_classes() {
     let grip = step("grip.select", json::object([("cap", Value::Int(1)), ("frame", Value::Int(0))]), Some(completed()));
     let steps = vec![query, completed_write("w", &[1], 1), completed_rotate(), grip, completed_rotate()];
     f.put(vec![recording("u", steps)]);
-    let (log, before) = (f.log(), f.layer.undo_hint(Direction::Undo).map(|hint| hint.target));
+    let (log, before) = (f.log(), f.layer.desk_hint(Direction::Undo).map(|hint| hint.target));
     assert_eq!(before, Some(log as u64), "the predicate's action");
     let writes = f.recorder.writes();
     f.play("u", None);
@@ -1160,7 +1172,7 @@ fn ct_ev4_15_a_query_an_edit_and_a_rotation_keep_their_undo_classes() {
             _ => Ok(JobOutput::of(Value::Null)),
         };
         let receipt = f.layer.finish_program_job_with(job.job, result).expect("reported");
-        let undo = f.layer.undo_hint(Direction::Undo).map(|hint| hint.target);
+        let undo = f.layer.desk_hint(Direction::Undo).map(|hint| hint.target);
         settled.push((at, job.row, receipt.status.name(), f.log(), undo));
     }
     let edit = log as u64 + 1;
@@ -1178,15 +1190,73 @@ fn ct_ev4_15_a_query_an_edit_and_a_rotation_keep_their_undo_classes() {
     assert_eq!(map, [(1, edit)], "the map holds the edit's action");
     assert_eq!(f.log(), log + 2, "the edit's and the grip row's actions; the query, rotation and cursor took none");
     assert!(f.recorder.writes() > writes, "the cursor's writes went to the recorder");
-    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(edit), "the move history");
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|hint| hint.target), Some(edit), "the desk's history");
     assert!(f.layer.layout_hint(Direction::Undo).is_none(), "and nothing on the layout history");
     assert_eq!(f.layer.record("w").map(|v| v.payload.clone()), Some(letters(&[1])), "kept after the failure");
 
-    let hint = f.layer.undo_hint(Direction::Undo).unwrap();
-    assert!(matches!(f.press("session.undo", json::object([("hint", hint.to_json())])).status, Status::Committed(_)));
+    let hint = f.layer.desk_hint(Direction::Undo).unwrap();
+    assert!(matches!(f.press("desk.undo", json::object([("hint", hint.to_json())])).status, Status::Committed(_)));
     assert!(f.layer.record("w").is_none(), "the edit is undone");
-    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), before, "next, the action before the play");
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|hint| hint.target), before, "next, the action before the play");
     assert_eq!(f.state("u"), state, "the cursor is no undo target and stays where it was");
+}
+
+/// Never: a played step back of the desk takes the played commit back, or another edit than the recorded one (EV4.18,
+/// ADR-D01.14). In a capture of an edit, a commit, the edit's undo and its redo, each step stands in its own history; the
+/// playback waits at the undo as at `session.undo`, checks that the desk's newest edit is the played one, and stops
+/// where the solver has made another since.
+#[test]
+fn a_played_step_of_the_desk_takes_back_the_played_edit() {
+    let mut f = fixture();
+    let desk = |f: &mut F, row: &str, direction| {
+        let hint = f.layer.desk_hint(direction).unwrap();
+        let receipt = f.press(row, json::object([("hint", hint.to_json())]));
+        assert!(matches!(receipt.status, Status::Committed(_)), "{row}: {:?}", receipt.status);
+    };
+    f.start("back");
+    f.write("w", &[1]);
+    f.commit(&[2]);
+    desk(&mut f, "desk.undo", Direction::Undo);
+    desk(&mut f, "desk.redo", Direction::Redo);
+    let kept = f.stop("back");
+    let rows: Vec<&str> = kept.steps.iter().map(|step| step.row.as_str()).collect();
+    assert_eq!(rows, [RECORD_ROW, "operation.preview", "operation.execute", "desk.undo", "desk.redo"]);
+
+    let w = |f: &F| f.layer.record("w").map(|value| value.payload.clone());
+    f.write("w", &[9]);
+    let to_the_undo = |f: &mut F, from: Option<i64>| {
+        let played = f.play("back", from);
+        f.drive();
+        assert_eq!(f.state("back").status, PlayStatus::Waiting(1), "{:?}", played.status);
+        let looked = f.shell.step(&mut f.layer, "back", false).unwrap();
+        assert!(matches!(looked.status, Status::Running(_)), "the recorded preview: {:?}", looked.status);
+        f.drive();
+        let fresh = f.shell.step_preview(&mut f.layer, "back").unwrap();
+        let Status::Running(id) = fresh.status else { panic!("{:?}", fresh.status) };
+        f.layer.run_jobs();
+        f.frames.present(&mut f.shell, &mut f.layer, id).unwrap();
+        let commit = f.shell.step(&mut f.layer, "back", false).unwrap();
+        assert!(matches!(commit.status, Status::Committed(_)), "{:?}", commit.status);
+        f.drive();
+        assert_eq!((w(f), &f.state("back").status), (Some(letters(&[1])), &PlayStatus::Waiting(3)));
+    };
+    to_the_undo(&mut f, None);
+    let turned = f.layer.revision().digest.clone();
+    for (value, status) in [(9, PlayStatus::Waiting(4)), (1, PlayStatus::Finished)] {
+        let stepped = f.shell.step(&mut f.layer, "back", false).unwrap();
+        assert!(matches!(stepped.status, Status::Committed(_)), "{:?}", stepped.status);
+        f.drive();
+        assert_eq!((w(&f), f.state("back").status), (Some(letters(&[value])), status));
+        assert_eq!(f.layer.revision().digest, turned, "the commit stays");
+    }
+
+    // An edit that the solver makes while the playback waits is not taken back in the place of the played one.
+    to_the_undo(&mut f, Some(0));
+    f.write("mine", &[7]);
+    let log = f.log();
+    let refused = f.shell.step(&mut f.layer, "back", false).unwrap_err();
+    assert_eq!((refused.code, f.log()), (code::STALE_RECORDING_STEP, log), "{refused:?}");
+    assert!(f.layer.record("mine").is_some() && w(&f) == Some(letters(&[1])));
 }
 
 // ----- CT-EV4-16: staleness and identity
@@ -1405,7 +1475,7 @@ fn ct_ev4_14_crash_points_recover_by_lookup_first() {
     g.play("c", None);
     g.drive();
     assert_eq!((g.state("c").status, g.log()), (PlayStatus::Finished, 3));
-    assert_eq!(g.layer.undo_hint(Direction::Undo).map(|h| h.target), Some(3), "the newest action, never the cursor");
+    assert_eq!(g.layer.desk_hint(Direction::Undo).map(|h| h.target), Some(3), "the newest action, never the cursor");
 
     // 3. A manual continuation: pending durable, the row never sent.
     let mut f = fixture();
@@ -1557,7 +1627,7 @@ fn ct_ev4_17_the_five_conversion_vectors_on_both_targets() {
 /// enter the draft report; source takes only calls an overlay row may invoke (KN5.4) with no `confirm` or `file_check`
 /// gate and refuses a file or app row and a row no overlay row may invoke. A successful draft conversion is one
 /// undoable action that writes a Macro-phase draft and keeps every contributing word's block in its block's parts,
-/// each once, two blocks included. X1: the conversion's record write is the move history's undo target, as
+/// each once, two blocks included. X1: the conversion's record write is the desk's undo target, as
 /// `workspace.set`'s is; EV4.15's single order would read the same.
 #[test]
 fn ct_ev4_18_conversion_details() {
@@ -1584,7 +1654,7 @@ fn ct_ev4_18_conversion_details() {
             vec![
                 completed_write("w", &[1], 1),
                 word_step(&[2], 2, None),
-                undo_step("session.undo", 1, 3),
+                undo_step("desk.undo", 1, 3),
                 checkpoint,
                 completed_rotate(),
             ],
@@ -1593,7 +1663,7 @@ fn ct_ev4_18_conversion_details() {
         recording("gated", vec![word_step(&[1], 1, None), gated]),
     ]);
 
-    // One undoable action, on the move history, keeping the contributing block.
+    // One undoable action, on the desk's history, keeping the contributing block.
     let before = f.log();
     assert!(f.layer.record("draft/recording/redo").is_none());
     let converted = f.convert("redo", "draft");
@@ -1604,9 +1674,9 @@ fn ct_ev4_18_conversion_details() {
     let sheet = c600_command::Worksheet::from_payload(&value.payload).expect("an operation draft");
     assert_eq!(sheet.phases, [vec![], vec![1, 2], vec![]], "the Macro phase holds the literal word");
     assert_eq!(Reader.parts(value.provenance.as_bytes()), [b1.clone()], "the part is kept");
-    let undo = f.layer.undo_hint(Direction::Undo).unwrap();
-    assert_eq!(undo.target, f.log() as u64, "the move history's target is the conversion");
-    let undone = f.press("session.undo", json::object([("hint", undo.to_json())]));
+    let undo = f.layer.desk_hint(Direction::Undo).unwrap();
+    assert_eq!(undo.target, f.log() as u64, "the desk's target is the conversion");
+    let undone = f.press("desk.undo", json::object([("hint", undo.to_json())]));
     assert!(matches!(undone.status, Status::Committed(_)), "{:?}", undone.status);
     assert!(f.layer.record("draft/recording/redo").is_none(), "the undo removes the draft");
 
@@ -1694,7 +1764,7 @@ fn ct_ev4_18_conversion_details() {
     let sheet = c600_command::Worksheet::from_payload(&value.payload).expect("an operation draft");
     assert_eq!(sheet.phases, [vec![], vec![1, 2, 3], vec![]], "the Macro phase holds the literal word");
     assert_eq!(Reader.parts(value.provenance.as_bytes()), [b1.clone(), b2.clone()], "both blocks are kept");
-    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(f.log() as u64), "undoable");
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|hint| hint.target), Some(f.log() as u64), "undoable");
     assert!(matches!(f.convert("blocks", "source").status, Status::Completed(_)));
     let source = f.layer.record("source/recording/blocks").unwrap().provenance.clone();
     assert_eq!(Reader.parts(source.as_bytes()), [b1, b2], "and the source's");
@@ -1710,14 +1780,14 @@ fn ct_ev4_18_conversion_details() {
 /// refuses with `EV4:input.recording_state` (a start while recording and a stop with none are in
 /// `ct_ev4_11_capture_appends_one_step_per_resolved_invocation`); each row of the table gives its outcome after
 /// reconciliation (`the_format_packets_playback_vectors` runs the table on the vectors, and the rows run live here): a
-/// rewind opens a new playback with an empty map, and W, rewind, W, undo undoes the second W only (the move history,
+/// rewind opens a new playback with an empty map, and W, rewind, W, undo undoes the second W only (the desk's history,
 /// X1; EV4.15's single order would read the same); a play ends at the next user step or the end; `job.stop` halts its
 /// job with `cancelled(by_user)` and keeps the pending child for the next reconciliation; every child has a command ID
 /// and a receipt of its own, and the captured step is never replaced.
 #[test]
 fn ct_ev4_19_the_play_table_rewinds_and_job_stop() {
     let mut f = fixture();
-    f.put(vec![recording("w", vec![completed_write("w", &[1], 10), undo_step("session.undo", 10, 11)])]);
+    f.put(vec![recording("w", vec![completed_write("w", &[1], 10), undo_step("desk.undo", 10, 11)])]);
     assert_eq!(code_of(&f.play("w", Some(2))), Some(code::RECORDING_STATE), "from = steps");
     assert_eq!(code_of(&f.play("w", Some(-1))), Some(code::RECORDING_STATE), "a negative from");
     assert_eq!(code_of(&f.play("nope", None)), Some(code::NAMED_OBJECT_INVALID));
@@ -1737,7 +1807,7 @@ fn ct_ev4_19_the_play_table_rewinds_and_job_stop() {
     let undone = f.shell.step(&mut f.layer, "w", false).unwrap();
     assert!(matches!(undone.status, Status::Committed(_)), "{:?}", undone.status);
     assert_eq!(f.state("w").status, PlayStatus::Finished, "the play ended at the end");
-    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|h| h.target), Some(w1), "the first W stays applied");
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|h| h.target), Some(w1), "the first W stays applied");
     assert_eq!(code_of(&f.play("w", None)), Some(code::RECORDING_STATE), "finished needs `from`");
 
     // Every child is a new invocation with its own command ID and receipt; the captured step keeps its own.
@@ -1810,9 +1880,8 @@ fn a_recording_that_takes_the_name_ends_the_playback_of_the_old_one() {
     }
 }
 
-/// CT-EV4-20 (whole; EV4.18, PS1.44; X1: `session.undo` and `session.redo` on the move history, which EV4.15's
-/// single order
-/// would read the same, since no layout step is involved). W recorded as action 1 plays as a new action; a
+/// CT-EV4-20 (whole; EV4.18, PS1.44; X1: `desk.undo` and `desk.redo` on the desk's history, where
+/// EV4.15's single order would read the same). W recorded as action 1 plays as a new action; a
 /// `workspace.set` of X outside the playback (in place of the vector's `macro.add(X)`, another record write) takes the
 /// next action and leaves the cursor; the undo user step's hint then targets X, not the action W played as, so the
 /// playback stops with `EV4:stale.recording_step`, X is not undone and W stays applied. Once the solver undoes X
@@ -1821,21 +1890,21 @@ fn a_recording_that_takes_the_name_ends_the_playback_of_the_old_one() {
 #[test]
 fn ct_ev4_20_the_action_map_guards_undo_and_redo() {
     let mut f = fixture();
-    let steps = vec![completed_write("w", &[1], 1), undo_step("session.undo", 1, 2), undo_step("session.redo", 1, 3)];
+    let steps = vec![completed_write("w", &[1], 1), undo_step("desk.undo", 1, 2), undo_step("desk.redo", 1, 3)];
     f.put(vec![recording("w", steps)]);
     f.play("w", None);
     f.drive();
     let played = f.state("w").actions[0].played;
     assert!(matches!(f.write("x", &[9]).status, Status::Completed(_)));
-    let x = f.layer.undo_hint(Direction::Undo).unwrap().target;
+    let x = f.layer.desk_hint(Direction::Undo).unwrap().target;
     assert_eq!((x, f.state("w").step), (played + 1, 1), "X leaves the cursor");
     let refused = f.shell.step(&mut f.layer, "w", false).unwrap_err();
     assert_eq!(refused.code, code::STALE_RECORDING_STEP);
     assert_eq!(f.state("w").status, PlayStatus::Stopped(Stop::Code(code::STALE_RECORDING_STEP.to_owned())));
     assert_eq!((f.layer.record("x").is_some(), f.layer.record("w").is_some()), (true, true), "nothing undone");
 
-    let hint = f.layer.undo_hint(Direction::Undo).unwrap();
-    let solver = f.press("session.undo", json::object([("hint", hint.to_json())]));
+    let hint = f.layer.desk_hint(Direction::Undo).unwrap();
+    let solver = f.press("desk.undo", json::object([("hint", hint.to_json())]));
     assert!(matches!(solver.status, Status::Committed(_)), "{:?}", solver.status);
     f.play("w", None);
     f.drive();
@@ -1844,7 +1913,7 @@ fn ct_ev4_20_the_action_map_guards_undo_and_redo() {
     assert!(f.layer.record("w").is_none(), "W undone");
     assert_eq!(f.state("w").status, PlayStatus::Waiting(2));
     assert_eq!(
-        f.layer.undo_hint(Direction::Redo).map(|h| h.target),
+        f.layer.desk_hint(Direction::Redo).map(|h| h.target),
         Some(played),
         "a redo targets the original action"
     );

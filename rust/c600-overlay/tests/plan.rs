@@ -357,9 +357,14 @@ fn an_entry_that_was_left_out_before_does_not_refuse_the_script() {
 fn no_script_reaches_the_kept_keys() {
     let product = product();
     let targets = ["session.undo", "operation.execute", "operation.phase.append_twist", "grip.next", "command.find"];
-    for target in
-        targets.into_iter().chain(["settings.show", "theme.select", "twist.apply", "camera.rotate", "layout.undo"])
-    {
+    for target in targets.into_iter().chain([
+        "settings.show",
+        "theme.select",
+        "twist.apply",
+        "camera.rotate",
+        "layout.undo",
+        "desk.undo",
+    ]) {
         let refused = from_empty(&[bind("editor", "Ctrl+Alt+F9", target)]);
         assert!(refused.is_err(), "{target}");
     }

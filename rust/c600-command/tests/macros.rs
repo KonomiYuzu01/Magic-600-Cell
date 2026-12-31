@@ -67,6 +67,10 @@ fn manual(parts: &[&str]) -> String {
 
 /// A program's block. A built-in tool's word is admitted, the solver's own tool's is not (BND.84).
 fn program(author: Author) -> String {
+    program_that(author, false)
+}
+
+fn program_that(author: Author, read_the_state: bool) -> String {
     let producer = Producer {
         contract: contract(),
         checker: None,
@@ -75,7 +79,7 @@ fn program(author: Author) -> String {
         entry: "run".into(),
         profile: Profile::Solving,
     };
-    block_text(&provenance::program(&producer, false, &[]))
+    block_text(&provenance::program(&producer, read_the_state, &[]))
 }
 
 #[derive(Clone, Default)]
@@ -231,9 +235,10 @@ impl Fixture {
         error
     }
 
+    /// A step of the history that macros, their notes and the draft stand in.
     fn step(&mut self, direction: Direction) {
-        let hint = self.layer.undo_hint(direction).unwrap();
-        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        let hint = self.layer.desk_hint(direction).unwrap();
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
         let answer = self.call(row, json::object([("hint", hint.to_json())]));
         assert_eq!(answer.status.code(), None, "{row}: {:?}", answer.status);
     }
@@ -303,6 +308,10 @@ fn the_note_of_a_macros_word_names_its_record_and_version() {
     let whole = || Origin::Macro { record: macro_record("m"), version: 2 };
     let mut frames = HeadlessFrames::new();
     let mut commit = |cut: Option<i64>, origin: Origin| {
+        if cut.is_some() {
+            // The first commit emptied the draft, and the solver takes the macro back into it.
+            f.write(EDIT, edit("Core", stored("solving/draft")));
+        }
         let asked = f.call("operation.preview", preview()).status;
         let Status::Running(mut id) = asked else { panic!("the preview: {asked:?}") };
         f.layer.run_jobs();
@@ -320,12 +329,13 @@ fn the_note_of_a_macros_word_names_its_record_and_version() {
         assert!(matches!(done.status, Status::Committed(_)), "{:?}", done.status);
         origin.to_json()
     };
+    // What takes the macro back between them is a step of the desk.
     let said = [commit(None, whole()), commit(Some(2), whole().part(2, 3))];
     for layer in [&f.layer, &open(f.layer.store().clone())] {
-        let page = [("history", text("moves")), ("limit", Value::Int(2)), ("before", Value::Null), ("at", Value::Null)];
+        let page = [("history", text("moves")), ("limit", Value::Int(3)), ("before", Value::Null), ("at", Value::Null)];
         let page = layer.history_page(&json::object(page)).unwrap();
         let entries = page.get("entries").and_then(Value::as_array).unwrap();
-        let origins: Vec<_> = entries.iter().rev().map(|entry| entry.get("origin").unwrap().clone()).collect();
+        let origins: Vec<_> = entries.iter().rev().map(|e| e.get("origin").unwrap().clone()).collect();
         assert_eq!(origins, said);
     }
 }
@@ -482,6 +492,7 @@ fn a_damaged_phase_is_no_empty_one() {
     f.layer.fault_replace_record(CORE, damaged);
     assert_eq!(phase(&f, 1).unwrap_err().code, code::NAMED_OBJECT_INVALID);
     assert_eq!(phase(&f, 0), Ok(Vec::new()));
+    assert_eq!(f.refused("operation.preview", preview(), code::NAMED_OBJECT_INVALID).detail, "invalid phase");
 }
 
 /// A preview that reads a saved phase still names a program's word in it, as a preview of the phase does (OV-5).
@@ -855,14 +866,15 @@ fn a_recorded_commit_of_the_draft_keeps_the_origin_of_its_word() {
     f.keep("tool", &[7], &tool);
     f.write(MACRO_SAVE_ROW, save("m", recipe(&[1, 2])));
     let (inline, mut frames) = (manual(&[]), HeadlessFrames::new());
+    // Each commit empties the draft, so each word stands in it by itself.
     let words = [
-        (typed("word[3]"), None),
-        (stored("tool"), Some(tool.clone())),
-        (revision("m", 1), Some(manual(&[&tool, &inline]))),
+        (vec![typed("word[3]")], None),
+        (vec![stored("tool")], Some(tool.clone())),
+        (vec![stored("tool"), revision("m", 1)], Some(manual(&[&tool, &inline]))),
     ];
     for (n, (word, block)) in words.into_iter().enumerate() {
         let name = format!("r{n}");
-        f.write(ADD, add("Core", word));
+        word.into_iter().for_each(|word| f.write(ADD, add("Core", word)));
         let (id, _) = f.shown();
         let literal = f.layer.preview().unwrap().literal.clone();
         frames.present(&mut f.shell, &mut f.layer, id).unwrap();
@@ -953,6 +965,12 @@ impl Fixture {
         self.play(json::object([("draft", recipe(moves))]))
     }
 
+    fn turn_back(&mut self) {
+        let hint = self.layer.undo_hint(Direction::Undo).unwrap();
+        let answer = self.call("session.undo", json::object([("hint", hint.to_json())]));
+        assert_eq!(answer.status.code(), None, "{:?}", answer.status);
+    }
+
     /// What the history answers for `save` at the entry `last`, or for the entries `first` to `last`.
     fn save_of(&mut self, last: u64, first: Option<u64>) -> Value {
         let page = [("history", text("moves")), ("limit", Value::Int(1)), ("before", Value::Null), ("at", Value::Null)];
@@ -1019,6 +1037,66 @@ fn a_programs_word_stays_the_programs_by_every_way_to_it() {
     }
     again.look(alone("both", 1));
     assert_eq!(again.label(), Some(mixed));
+}
+
+/// A preview says that a program read the state when any part of its word came from one (owner, 31 December 2026, Q9.5): a
+/// saved macro of it, a macro of several entries of the history, a draft of several records, and the entry that such a word
+/// became, also in the next opening.
+#[test]
+fn a_word_with_a_part_of_a_program_that_read_the_state_always_says_so() {
+    let says = |f: &Fixture, what: &str| {
+        let label = f.label().unwrap_or_else(|| panic!("{what}: a label"));
+        assert_eq!(label.get("read_state"), Some(&Value::Bool(true)), "{what}: {}", label.canonical());
+    };
+    let mut f = fixture();
+    let tool = program_that(Author::BuiltIn, true);
+    f.keep("tool", &[7, 8], &tool);
+    f.write(MACRO_SAVE_ROW, save("tooled", stored("tool")));
+    f.look(alone("tooled", 1));
+    says(&f, "a saved macro");
+    let entry = f.play(alone("tooled", 1));
+    let last = f.turn(&[5]);
+    f.write(MACRO_SAVE_ROW, save("both", entries(entry, last)));
+    f.look(alone("both", 1));
+    says(&f, "a macro of two entries");
+    // A macro of that macro and a turn: the program is two blocks deep.
+    let entry = f.play(alone("both", 1));
+    let last = f.turn(&[6]);
+    f.write(MACRO_SAVE_ROW, save("deep", entries(entry, last)));
+    f.look(alone("deep", 1));
+    says(&f, "a macro of a macro");
+    f.write(EDIT, edit("Prepare", typed("word[4]")));
+    f.write(ADD, add("Core", revision("both", 1)));
+    f.write(ADD, add("Core", typed("word[3]")));
+    f.shown();
+    says(&f, "a draft of several words");
+
+    let again = |f: &mut Fixture, what: &str| {
+        let page = [("history", text("moves")), ("limit", Value::Int(1)), ("before", Value::Null), ("at", Value::Null)];
+        let at = f.layer.history_page(&json::object(page)).unwrap().get("reading").unwrap().clone();
+        let asked =
+            [("history", text("moves")), ("at", at), ("entry", Value::Int(entry as i64)), ("action", text("preview"))];
+        let action = f.layer.history_action(&json::object(asked)).unwrap();
+        f.look(action.get("args").unwrap_or_else(|| panic!("{}", action.canonical())).clone());
+        says(f, what);
+    };
+    again(&mut f, "the entry of the history");
+    let mut next = reopened(f.layer.store().clone());
+    for name in ["tooled", "both", "deep"] {
+        next.look(alone(name, 1));
+        says(&next, &format!("{name} in the next opening"));
+    }
+    again(&mut next, "the entry in the next opening");
+
+    // The solver's own words, and those of a program that read nothing, say nothing of it.
+    let mut f = fixture();
+    f.keep("tool", &[7, 8], &program(Author::BuiltIn));
+    f.write(MACRO_SAVE_ROW, save("tooled", stored("tool")));
+    let entry = f.play(alone("tooled", 1));
+    let last = f.turn(&[5]);
+    f.write(MACRO_SAVE_ROW, save("both", entries(entry, last)));
+    f.look(alone("both", 1));
+    assert_eq!(f.label().expect("the program's part").get("read_state"), None);
 }
 
 /// Never: letters that are read from a program's macro, turn by turn, and typed again become the solver's own. The page
@@ -1127,7 +1205,7 @@ fn a_look_at_a_macro_shows_the_version_that_was_asked_for() {
     f.play(alone("m", 3));
     let origin = f.layer.store().notes.last_key_value().unwrap().1.origin.clone();
     assert_eq!(origin, Some(Origin::Macro { record: macro_record("m"), version: 3 }));
-    f.step(Direction::Undo);
+    f.turn_back();
     assert_eq!(f.layer.head_entry(), None);
     // The draft is another matter: a look does not touch it.
     assert!(f.layer.record(CORE).is_none());
@@ -1265,8 +1343,8 @@ fn entries_of_the_history_are_saved_with_what_they_are() {
     assert_eq!(f.saved("one").letters, [3]);
 
     // An entry that another one replaced still has its word, but none of them follow each other over the fork.
-    for _ in 0..4 {
-        f.step(Direction::Undo);
+    for _ in 0..2 {
+        f.turn_back();
     }
     let other = f.turn(&[11]);
     f.write(MACRO_SAVE_ROW, save("old", entries(second, second)));

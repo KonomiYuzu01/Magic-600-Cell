@@ -8,14 +8,29 @@ namespace Magic600.Shell.D03;
 
 /// <summary>K2 SM-01 and SM-12: the rows of the program's own settings, sound.set and reward.set, and the file that keeps them
 /// (<see cref="OwnSettings"/>). What the rows mean and who may ask for them is <see cref="SettingRows"/>'s. A change is one edit of
-/// the appearance, as the panel's own switches make it, so it is one step of the layout history. A mark's switch hides a drawing
-/// only.</summary>
+/// the appearance, as the panel's own switches make it. A mark's switch hides a drawing only.</summary>
 public sealed class RowsSettings : IShellRows
 {
     private IReadOnlyDictionary<string, bool>? _cues;
 
     /// <summary>Writes the settings after a change that is no change of the appearance panel's.</summary>
     internal static Action? Kept { get; private set; }
+
+    /// <summary>B-40: edits contrast, motion or piece buttons; a script's change (<paramref name="asked"/> == null) stays
+    /// for this run only, while a change by hand persists.</summary>
+    internal static void Edit(string path, UserEvent? asked, AppearancePanel panel, Action<Appearance> change, bool rebuild, bool scene)
+    {
+        if (asked == null && ShellAdapters.Overlay.Session.Settings is { } own)
+        {
+            own.Script(path, panel.Look, () => panel.Edit(change, rebuild, scene));
+        }
+        else
+        {
+            ShellAdapters.Overlay.Session.Settings?.ByHand(path);
+            panel.Edit(change, rebuild, scene);
+            Kept?.Invoke();
+        }
+    }
 
     /// <summary>Reads the settings and writes them after each change of the appearance, an undo's too. The window lays them
     /// (<see cref="OwnSettings.Lay"/>) once its appearance is followed.</summary>
@@ -24,7 +39,7 @@ public sealed class RowsSettings : IShellRows
         string shipped = appearance.Look.Store();
         var own = new OwnSettings(OverlaySession.ResolveFolder(System.Environment.GetEnvironmentVariable(OverlaySession.FolderVariable), OS.GetUserDataDir()))
         {
-            Given = () => overlay.InForce == null ? shipped : overlay.Look, Plain = overlay.InForce == null,
+            Given = () => overlay.InForce == null ? shipped : overlay.Look, Plain = overlay.InForce == null, Sides = frame.Sizes,
         };
         (overlay.Settings, OwnSettings.Sound) = (own, appearance.Look.Sound);
         void Say(string? line)
@@ -39,6 +54,8 @@ public sealed class RowsSettings : IShellRows
         static bool Held() => Input.IsMouseButtonPressed(MouseButton.Left);
         Kept = () => { waits = Held(); Say(own.Keep(appearance.Look, !waits)); };
         appearance.Changed += (_, _) => Kept();
+        appearance.Look.ButtonNames.Changed += () => Kept?.Invoke();
+        frame.Sizes.Changed += () => Kept?.Invoke();
         // What is kept in the customisations goes from this file.
         overlay.Changed += () => Kept?.Invoke();
         SceneTree tree = frame.GetTree();

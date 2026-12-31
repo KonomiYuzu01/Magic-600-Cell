@@ -66,9 +66,15 @@ internal interface ILifecycleAdapter : IShellAdapter
     /// <summary>The fixture file that the open practice copy was made from, or null while no copy is open.</summary>
     string? Fixture => null;
 
-    /// <summary>Asks for a practice copy of <paramref name="fixture"/> as session.practice does. <paramref name="opened"/>
-    /// runs once the solver's answer has opened the copy; an answer that opens none drops it.</summary>
-    void Practise(string fixture, Action opened) { }
+    /// <summary>Opens a practice copy of <paramref name="fixture"/> as session.practice does. <paramref name="opened"/>
+    /// runs once the copy is open (at once where nothing would be lost, or after the solver's answer).</summary>
+    void Practise(string fixture, Action opened, UserEvent? asked = null) { }
+
+    /// <summary>Requests the window's close via the same path as its close button.</summary>
+    void Leave() { }
+
+    /// <summary>The solver edited a script in the open solve.</summary>
+    void ScriptEdited() { }
 
     /// <summary>The window closes: every posted key is answered and the session is still open. Its correctness control, where
     /// a run asks for one, follows on a worker thread.</summary>
@@ -245,7 +251,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         seat.Frame.Overlays.AddChild(_sheet);
         if (seat.Library is not null && seat.Host != IntPtr.Zero)
         {
-            _time = new SolveTime(new TimeHost(seat), TimeZoneInfo.Local);
+            _time = new SolveTime(new TimeHost(seat, () => _lifecycle?.Folder), TimeZoneInfo.Local);
             seat.Feed.Received += TakeTime; seat.Feed.Closed += CloseTime;
             D02.ShellSession.Bind(_time);
             if (seat.Feed.Last is { } last) _time.Take(last);
@@ -262,6 +268,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     }
 
     public void Texts(ISolveTexts? texts) => _texts = texts;
+    public void ScriptEdited() => _time?.ScriptEdited();
 
     // A mix that still runs ends with the window, and leaves the solve solved and its draft empty. Nothing more is asked about it.
     // The practice copy's window is asked to close, and nobody waits for it.
@@ -287,7 +294,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         _sheet = null;
     }
 
-    private void TakeTime(CommandReceipt receipt) => _time?.Take(receipt);
+    private void TakeTime(CommandReceipt receipt) => _time?.Take(receipt, _lifecycle?.Mixed(receipt) == true);
     private void CloseTime() => _time?.Close();
 
     // SM-02, SM-12: what happens in the solve goes by the table of sound events to a sink that plays nothing yet. A table that
@@ -350,7 +357,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         if (_time is { } time && SolveTime.Handles(command)) { time.Press(command, asked, Now, seat.Waits()); return; }
         if (_lifecycle is not { } lifecycle)
         {
-            Leave(seat);
+            if (asked == null) Refuse(seat, command, SessionGate.SolverOnly);
+            else Leave(seat);
             return;
         }
         // What the row says is shown, and it goes on from there.
@@ -420,16 +428,27 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             () => Answered(question, (SessionLifecycle.CancelWord, null)));
     }
 
-    public void Practise(string fixture, Action opened)
+    public void Practise(string fixture, Action opened, UserEvent? asked = null)
     {
         if (_seat is not { } seat || _lifecycle is not { } lifecycle)
         {
             return;
         }
         var before = lifecycle.Question;
-        seat.Run(SessionLifecycle.Practice, fixture, null);
-        _practises = lifecycle.Question is { Row: SessionLifecycle.Practice } asked && !ReferenceEquals(asked, before)
-            ? (asked, opened) : null;
+        seat.Run(SessionLifecycle.Practice, fixture, asked);
+        if (lifecycle.Fixture != null)
+        {
+            _practises = null;
+            opened();
+            return;
+        }
+        _practises = lifecycle.Question is { Row: SessionLifecycle.Practice } asks && !ReferenceEquals(asks, before)
+            ? (asks, opened) : null;
+    }
+
+    public void Leave()
+    {
+        if (_seat is { } seat) Leave(seat);
     }
 
     public bool Follows(string? receipts)
@@ -502,9 +521,6 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             case SolveAsks.Row when word == SessionLifecycle.ConfirmWord:
                 seat.Run(question.Row, SessionLifecycle.ConfirmArgument, pressed);
                 Practised(lifecycle, opened);
-                break;
-            case SolveAsks.Copy when word != SessionLifecycle.CancelWord:
-                seat.Run(question.Row, word == SessionLifecycle.AgainWord ? SessionLifecycle.AgainArgument : SessionLifecycle.ConfirmArgument, pressed);
                 break;
             case SolveAsks.Ended when word == SessionLifecycle.CloseWord:
                 _quit?.Invoke();
@@ -602,7 +618,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
     }
 
-    private sealed class TimeHost(AdapterSeat seat) : ISolveTimeHost
+    private sealed class TimeHost(AdapterSeat seat, Func<string?> folder) : ISolveTimeHost
     {
         public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class =>
             seat.Library is not { } lib ? request.Failed(SessionRows.NoSession)
@@ -610,6 +626,9 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         public SentCall Send(string row, string args, UserEvent? asked, string expect) => seat.SendOn(row, args, asked, expect);
         public void Say(string words, bool warns) => seat.Frame.Say(words, warns);
         public void Unsay(Func<string, bool> match) => seat.Frame.Unsay(match);
+
+        public bool StoppedByHand(string session) => StoppedClock.Read(folder(), session);
+        public string? KeepStoppedByHand(string session, bool stopped) => StoppedClock.Keep(folder(), session, stopped);
     }
 
     /// <summary>The window as the mix of a new solve meets it.</summary>
@@ -634,6 +653,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             ? library.Answer(_seat.Host) : null;
         public SolveTold<SolveHistoryPage>? Head() => !_seat.Waits() && _seat.Library is { } library && _seat.Feed.Last?.Moment is { } present
             && library.SolveRead(_seat.Host, SolveRequests.History(false, 1), present) is var answer && !_seat.Follow() ? answer as SolveTold<SolveHistoryPage> : null;
+        public SolveTold<SolveHistoryPage>? Desk() => !_seat.Waits() && _seat.Library is { } library && _seat.Feed.Last?.Moment is { } present
+            && library.SolveRead(_seat.Host, SolveRequests.Desk(), present) is var answer && !_seat.Follow() ? answer as SolveTold<SolveHistoryPage> : null;
         public string? Held() => _seat.Why(D02.ShellPreview.CommitRow, null);
         // The sheet may be closing right now, or another one opening.
         public void Tell() => Callable.From(_tells).CallDeferred();

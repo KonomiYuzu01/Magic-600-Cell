@@ -623,3 +623,130 @@ fn the_windows_tests_read_the_answers_of_this_host() {
     let kept = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
     assert_eq!(made, kept, "record {} anew with M600_RECORD=1", path.display());
 }
+
+/// A file with Windows line ends is the same stage as with plain ones, as the editor reads it: it is drawn, it has the
+/// digest that the editor shows (LG1.3), and a mistake in it has its place.
+#[test]
+fn a_stage_with_windows_line_ends_is_the_stage_that_the_editor_checked() {
+    let run = Run::new();
+    let glsl = std::fs::read_to_string(checkout().join("renderer/bridge/editor/src/examples/glsl/01_angle_ball.6cs"));
+    for plain in [example(MAP), glsl.unwrap()].map(|text| text.replace("\r\n", "\n")) {
+        let windows = plain.replace('\n', "\r\n");
+        assert_ne!(plain, windows);
+        run.ask("windows.6cs", &windows);
+        assert_eq!(run.answered(), "waiting", "{}", run.told("text"));
+        assert_eq!(run.of("view", "source"), sha256_hex(plain.as_bytes()));
+        let drawn = run.fake().stages.values().cloned().collect::<Vec<_>>();
+        run.ask("plain.6cs", &plain);
+        assert_eq!(run.answered(), "waiting");
+        assert_eq!(run.fake().stages.values().cloned().collect::<Vec<_>>(), drawn, "two shader texts of one stage");
+    }
+    let places = [example(MAP).replacen('{', "{ ?", 1), example(MAP).replacen('{', "{ ?", 1).replace('\n', "\r\n")].map(|text| {
+        run.ask("broken.6cs", &text);
+        assert_eq!(run.answered(), "refused");
+        let told = run.state().as_object().unwrap()["asked"].as_object().unwrap().clone();
+        (told["line"].clone(), told["column"].clone(), told["text"].clone())
+    });
+    assert_eq!(places[0], places[1]);
+    assert!(matches!(places[0].0, Value::Int(line) if line > 1));
+}
+
+/// A core that stopped the stages by itself says so of a frame: that is a stop with its own reason, and no picture that
+/// took too much (RPI.77).
+#[test]
+fn a_frame_of_stages_that_were_stopped_before_says_so() {
+    let run = Run::new();
+    run.show(MAP);
+    let digests: Vec<String> = run.fake().stages.values().map(|(_, digest)| digest.clone()).collect();
+    run.fake().stopped_stages.extend(digests);
+    run.frame();
+    assert_eq!(run.of("view", "code"), "EV3:input.stage_quarantined");
+    let (text, detail) = (run.of("view", "text"), run.of("view", "detail"));
+    assert!(text.contains(MAP) && text.contains("built-in picture") && !text.contains("too much"), "{text}");
+    assert!(!detail.contains("pixels to draw"), "{detail}");
+    assert!(run.held("vertex").is_none() && run.fake().view_stages.is_none());
+}
+
+/// The core stops a stage that the host let go of before it knew: with a frame over its allowance whose report nobody
+/// read, and with a device that was lost and recovered after the view had closed. Whoever asks for it again reads that it
+/// was stopped, with the code (RPI.77), and another stage is drawn.
+#[test]
+fn a_stage_that_was_stopped_after_its_view_closed_is_refused_as_stopped() {
+    for lost in [false, true] {
+        let run = Run::new();
+        run.show(MAP);
+        if lost {
+            run.fake().remove_device();
+        } else {
+            run.fake().stage_outcome = VIEW_STAGE_OVER;
+        }
+        let mut frame = M6hFrame::default();
+        unsafe { m6h_frame(run.host, &mut frame) };
+        run.ok(unsafe { m6h_close_own_view(run.host) });
+        if lost {
+            unsafe { m6h_pump(run.host) };
+            run.ok(unsafe { m6h_recover(run.host) });
+        }
+        run.fake().stage_outcome = VIEW_STAGE_RAN;
+        run.fake().complete();
+        run.pump();
+        assert!(run.fake().view_stages.is_none(), "the core keeps the stages of a closed view, lost: {lost}");
+        run.ok(unsafe { m6h_open_own_view(run.host) });
+        run.panes();
+        run.ask(MAP, &example(MAP));
+        assert_eq!(run.answered(), "refused", "lost: {lost}: {}", run.told("text"));
+        assert_eq!(run.of("asked", "code"), "EV3:input.stage_quarantined", "lost: {lost}");
+        assert!(run.of("asked", "text").contains("stopped before"), "{}", run.of("asked", "text"));
+        assert!(run.fake().stages.is_empty(), "a refused stage stays in the core");
+        run.show(COLOUR);
+    }
+}
+
+/// One of two stages is taken out, or another one comes, while the core has stopped both and the host has not read it yet:
+/// the stop is told, and nothing of the view stands in the host that the core does not draw.
+#[test]
+fn a_change_of_the_stages_after_an_unread_stop_tells_the_stop() {
+    for clears in [true, false] {
+        let run = Run::new();
+        run.show(MAP);
+        run.show(COLOUR);
+        run.fake().stage_waits = 1;
+        if !clears {
+            run.ask(OTHER, &example(OTHER));
+            assert_eq!(run.checked(), "compiling");
+        }
+        run.fake().stage_outcome = VIEW_STAGE_OVER;
+        let mut frame = M6hFrame::default();
+        run.ok(unsafe { m6h_frame(run.host, &mut frame) });
+        (run.fake().stage_outcome, run.fake().ends_at_set) = (VIEW_STAGE_RAN, true);
+        if clears {
+            run.ok(unsafe { m6h_own_stage_clear(run.host, 2) });
+        } else {
+            run.pump();
+        }
+        run.fake().complete();
+        run.pump();
+        assert_eq!(run.of("view", "code"), "EV3:resource_limit.stage_work_exceeded", "clears: {clears}: {}", run.of("view", "text"));
+        assert_eq!((run.held("vertex"), run.held("fragment")), (None, None), "clears: {clears}");
+        assert!(run.fake().view_stages.is_none() && run.fake().stages.is_empty(), "clears: {clears}");
+        if !clears {
+            assert_eq!(run.of("asked", "name"), OTHER, "nothing says what became of the newer stage");
+            assert!(!run.of("asked", "text").contains("stays as it was"), "{}", run.of("asked", "text"));
+        }
+        run.show(OTHER);
+    }
+}
+
+/// A colour that is taken out leaves the map, and the view goes on to say that the map draws it.
+#[test]
+fn a_stage_that_stays_is_still_named_when_the_other_one_goes() {
+    let run = Run::new();
+    run.show(MAP);
+    run.show(COLOUR);
+    run.ok(unsafe { m6h_own_stage_clear(run.host, 2) });
+    assert_eq!(run.held("vertex").as_deref(), Some(MAP));
+    let text = run.of("view", "text");
+    assert!(text.contains(MAP) && !text.contains(COLOUR), "`{text}`");
+    run.frame();
+    assert_eq!(run.of("view", "text"), format!("Your view is drawn by {MAP}."));
+}

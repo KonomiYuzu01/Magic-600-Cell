@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -13,7 +12,7 @@ namespace Magic600.Shell;
 
 /// <summary>
 /// The program's own settings, in one small file beside the customisations (settings.json): sound, the small marks, high contrast,
-/// reduced motion, the buttons beside a piece and how the pieces outside the focus layer show. ADR-D01.4 keeps them out of the customisations, and no solve carries them. The
+/// reduced motion, the buttons beside a piece, how the pieces outside the focus layer show, and the side panels' widths and pins. ADR-D01.4 keeps them out of the customisations, and no solve carries them. The
 /// file is read once, at the start, and written after each change of the appearance, an undo's too. The window's appearance has
 /// the values; this class only reads and writes them.
 /// The theme, the text size and the fine tuning are the customisations'. What the person has chosen of them in the window, and has
@@ -29,14 +28,17 @@ internal sealed class OwnSettings
     public const string FileName = "settings.json", Format = "magic600-own-settings", NotRead = FileName + " is not read";
     public const int Version = 1;
     private const string Off = "Your settings of sound, marks and display are not in use: ", Damaged = FileName + " is damaged", Held = FileName + " cannot be read",
-        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/", Rest = "left_out", Worn = "look/";
-    private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { "high_contrast", "reduced_motion", "piece_buttons", Rest }).ToArray();
+        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/", Rest = "left_out", Names = "button_names", Uses = "button_uses/", Worn = "look/";
+    private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { "high_contrast", "reduced_motion", "piece_buttons", Rest, Names }).ToArray();
 
     private enum Found { None, Good, Damaged, Held }
     private readonly string _path;
     private readonly (string Path, JsonNode? Value)[] _start = Array.Empty<(string, JsonNode?)>();
     // The values that the file has, as far as this window knows. Null until they are laid.
     private Dictionary<string, string>? _kept;
+    // B-40: settings changed by a script stay for this run only and are not written to settings.json.
+    private readonly Dictionary<string, string> _scripted = new(StringComparer.Ordinal);
+    private string? _scripting;
     private string? _said, _aside;
 
     public OwnSettings(string folder)
@@ -56,6 +58,8 @@ internal sealed class OwnSettings
     public string? Why { get; private set; }
     /// <summary>The look without a choice in this window: the product's with the customisations on it. Null in a window that keeps none.</summary>
     public Func<string>? Given { get; init; }
+    /// <summary>The side panels' widths and pins, for each workspace and panel; null where no window has any.</summary>
+    public SideSizes? Sides { get; init; }
     /// <summary>The customisations are out of use, as in safe mode: this start comes up as the program ships it, and the file keeps what it has.</summary>
     public bool Plain { get; init; }
     /// <summary>Whether the next start has this place of the look again, although the customisations do not have it.</summary>
@@ -68,12 +72,47 @@ internal sealed class OwnSettings
     /// <summary>Whether a place in the list of own changes is one of these settings, and not the customisations'.</summary>
     public static bool Holds(string place) => Regex.IsMatch(place, @"\Atheme\.(contrast|motion|rewards|buttons|sound|cue)(\.|\z)");
 
+    /// <summary>Maps a settings id, own-change place, or file path to one of the three script run-only keys, or null.</summary>
+    public static string? RunOnlyPath(string place) => place switch
+    {
+        "high_contrast" or "theme.contrast" or "appearance.contrast" => "high_contrast",
+        "reduced_motion" or "theme.motion" or "motion.reduced" => "reduced_motion",
+        "piece_buttons" or "theme.buttons" or "appearance.buttons" => "piece_buttons",
+        _ => null,
+    };
+
+    /// <summary>Whether this setting currently holds a script's change for this run only (not persisted to <see cref="FileName"/>).</summary>
+    public bool IsRunOnly(string place) => RunOnlyPath(place) is { } p && _scripted.ContainsKey(p);
+
+    /// <summary>Runs <paramref name="edit"/> as a script change to <paramref name="path"/>: a change away from the saved
+    /// value stands for this run only and is not written to <see cref="FileName"/>.</summary>
+    public void Script(string path, Appearance look, Action edit)
+    {
+        string? prior = _scripting;
+        _scripting = path;
+        try { edit(); }
+        finally
+        {
+            if (_kept != null)
+            {
+                Dictionary<string, string> now = Values(look, true);
+                if (now.TryGetValue(path, out string? value) && value != _kept.GetValueOrDefault(path)) _scripted[path] = value;
+                else _scripted.Remove(path);
+            }
+            _scripting = prior;
+        }
+    }
+
+    /// <summary>Marks <paramref name="path"/> as set by the person's own hand so the next <see cref="Keep"/> persists it.</summary>
+    public void ByHand(string path) => _scripted.Remove(path);
+
     /// <summary>Puts the file's values into the appearance, at the start.</summary>
     public void Lay(Appearance look)
     {
         var worn = new List<(string Path, JsonNode? Value)>();
         foreach (var (path, value) in _start)
-            if (!path.StartsWith(Worn, StringComparison.Ordinal)) Set(look, path, value);
+            if (IsSide(path)) { if (path.StartsWith(SideSizes.PinPath, StringComparison.Ordinal)) Sides?.Lay(path, value!.GetValue<bool>()); else Sides?.Lay(path, value!.GetValue<int>()); }
+            else if (!path.StartsWith(Worn, StringComparison.Ordinal)) Set(look, path, value);
             else if (Given != null && !Plain && Wear(look, path[Worn.Length..], value?.GetValue<string>())) worn.Add((path, value));
         _kept = Values(look, true);
         // One that the customisations have by now is still in the file, and goes with the next change.
@@ -86,6 +125,16 @@ internal sealed class OwnSettings
     {
         if (_kept == null) return null;
         Dictionary<string, string> now = Values(look, rests);
+        if (_scripting is { } sc && now.TryGetValue(sc, out string? sv))
+        {
+            if (sv != _kept.GetValueOrDefault(sc)) _scripted[sc] = sv;
+            else _scripted.Remove(sc);
+        }
+        foreach (string path in _scripted.Keys.ToArray())
+        {
+            if (now.GetValueOrDefault(path) == _scripted[path] && _kept.TryGetValue(path, out string? kept)) now[path] = kept;
+            else _scripted.Remove(path);
+        }
         string[] changed = now.Keys.Union(_kept.Keys).Where(path => now.GetValueOrDefault(path) != _kept.GetValueOrDefault(path)).ToArray();
         var left = new List<string>();
         Why = changed.Length == 0 ? null : Write(now, changed, left);
@@ -114,6 +163,9 @@ internal sealed class OwnSettings
         };
         foreach (var (occasion, _) in Occasions.Each) values["marks/" + occasion] = Json(look.MarkOn(occasion));
         foreach (var cue in look.Sound.Cues) values[Cues + cue.Key] = Json(cue.Value);
+        if (look.ButtonNames.Mode != ButtonNameMode.UntilKnown) values[Names] = "\"" + ButtonNames.Word(look.ButtonNames.Mode) + "\"";
+        foreach (var use in look.ButtonNames.Counts) values[Uses + use.Key] = use.Value.ToString(CultureInfo.InvariantCulture);
+        if (Sides != null) foreach (var (path, json) in Sides.Kept()) values[path] = json;
         if (!rests) foreach (var (path, value) in _kept!.Where(entry => entry.Key.StartsWith(Worn, StringComparison.Ordinal))) values[path] = value;
         else if (Given?.Invoke() is { } given)
         {
@@ -136,10 +188,14 @@ internal sealed class OwnSettings
         catch (FormatException) { return false; }
     }
 
+    private static bool IsSide(string path) => path.StartsWith(SideSizes.WidthPath, StringComparison.Ordinal) || path.StartsWith(SideSizes.PinPath, StringComparison.Ordinal);
+
     private static void Set(Appearance look, string path, JsonNode? value)
     {
         if (path == "sound/level") { look.Sound.Level = value?.GetValue<int>(); return; }
         if (path == Rest) { FilterRest.Set(look, value!.GetValue<string>()); return; }
+        if (path == Names) { look.ButtonNames.SetMode(value!.GetValue<string>()); return; }
+        if (path.StartsWith(Uses, StringComparison.Ordinal)) { look.ButtonNames.SetCount(path[Uses.Length..], value!.GetValue<int>()); return; }
         bool on = value!.GetValue<bool>();
         if (path == "sound/on") look.Sound.Muted = !on;
         else if (path.StartsWith(Cues, StringComparison.Ordinal)) look.Sound.Set(path[Cues.Length..], on);
@@ -152,7 +208,12 @@ internal sealed class OwnSettings
 
     // ----- the file -----
 
-    private static bool Fits(string path, JsonNode? value) => path.StartsWith(Worn, StringComparison.Ordinal) ? value?.GetValueKind() is null or JsonValueKind.String : path == Rest ? value is JsonValue word && word.TryGetValue(out string? way) && FilterRest.Words.Contains(way) : path == "sound/level"
+    private static bool Fits(string path, JsonNode? value) => path.StartsWith(SideSizes.WidthPath, StringComparison.Ordinal) ? value is JsonValue wide && wide.GetValueKind() == JsonValueKind.Number && wide.TryGetValue(out int width) && width is >= 1 and <= SideSizes.Widest
+        : path.StartsWith(Worn, StringComparison.Ordinal) ? value?.GetValueKind() is null or JsonValueKind.String
+        : path == Rest ? value is JsonValue word && word.TryGetValue(out string? way) && FilterRest.Words.Contains(way)
+        : path == Names ? value is JsonValue mode && mode.TryGetValue(out string? name) && ButtonNames.IsMode(name)
+        : path.StartsWith(Uses, StringComparison.Ordinal) ? value is JsonValue used && used.GetValueKind() == JsonValueKind.Number && used.TryGetValue(out int n) && n is >= 1 and <= ButtonNames.KnownAfter
+        : path == "sound/level"
         ? value is null || value is JsonValue number && number.GetValueKind() == JsonValueKind.Number && number.TryGetValue(out int level) && level is >= 0 and <= SoundChoice.Loudest
         : value?.GetValueKind() is JsonValueKind.True or JsonValueKind.False;
 
@@ -160,8 +221,10 @@ internal sealed class OwnSettings
     private static IEnumerable<(string Path, JsonNode? Value, bool Fits)> Entries(JsonObject root)
     {
         IEnumerable<string> cues = root["sound"] is JsonObject sound && sound["cues"] is JsonObject set ? set.Select(cue => cue.Key).Where(SoundChoice.IsCue) : Array.Empty<string>();
+        IEnumerable<string> uses = root["button_uses"] is JsonObject used ? used.Select(u => u.Key).Where(ButtonNames.IsKey).Take(ButtonNames.MaxEntries) : Array.Empty<string>();
         IEnumerable<string> worn = root["look"] is JsonObject look ? look.Select(line => Worn + line.Key) : Array.Empty<string>();
-        foreach (string path in Fields.Concat(cues.Select(cue => Cues + cue)).Concat(worn))
+        IEnumerable<string> sides = new[] { SideSizes.WidthPath, SideSizes.PinPath }.SelectMany(part => root[part[..^1]] is JsonObject set ? set.Select(one => part + one.Key) : Array.Empty<string>());
+        foreach (string path in Fields.Concat(cues.Select(cue => Cues + cue)).Concat(uses.Select(use => Uses + use)).Concat(worn).Concat(sides))
         {
             JsonNode? at = root; bool there = true, fits = true;
             foreach (string name in path.Split('/'))
@@ -172,7 +235,9 @@ internal sealed class OwnSettings
             if (there) yield return (path, at, fits && Fits(path, at));
         }
         if (root["sound"] is JsonObject parts && parts.TryGetPropertyValue("cues", out JsonNode? all) && all is not JsonObject) yield return (Cues, all, false);
+        if (root.TryGetPropertyValue("button_uses", out JsonNode? counts) && counts is not JsonObject) yield return (Uses, counts, false);
         if (root.TryGetPropertyValue("look", out JsonNode? lines) && lines is not JsonObject) yield return (Worn, lines, false);
+        foreach (string part in new[] { SideSizes.WidthPath, SideSizes.PinPath }) if (root.TryGetPropertyValue(part[..^1], out JsonNode? sizes) && sizes is not JsonObject) yield return (part, sizes, false);
     }
 
     // The file as it is now. This version's own file with a value that is in another form is damaged; a later version's is not.
@@ -236,18 +301,13 @@ internal sealed class OwnSettings
             if (text == null) another |= group.Remove(names[^1]);
             else if (!group.ContainsKey(names[^1]) || !JsonNode.DeepEquals(group[names[^1]], value)) { group[names[^1]] = value; another = true; }
         }
-        string part = _path + ".part";
+        if (root["button_uses"] is JsonObject emptyUses && emptyUses.Count == 0) another |= root.Remove("button_uses");
         try
         {
             if (another)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-                using (var file = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None))
-                {
-                    file.Write(Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n"));
-                    file.Flush(true);
-                }
-                File.Move(part, _path, overwrite: true);
+                WholeFile.Write(_path, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
             }
         }
         catch (Exception e) when (Storage(e)) { return Unwritten; }

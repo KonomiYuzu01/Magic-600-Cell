@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use c600_run::interp::{self, Host};
+use c600_run::interp::{self, Host, Limit};
 use c600_run::meter::{Interruption, Outcome};
 
 use crate::child::{INTERNED_CODES, INTERNED_CODE_BYTES};
@@ -57,10 +57,10 @@ pub const STDERR_TAIL: usize = 8 << 10;
 pub const READ_AHEAD: usize = 1;
 
 /// The frames the parent queues for the child's input besides the one its writer is writing. The child reads its
-/// input on a thread of its own and is synchronous, so a run, the open answer and a `cancel` of this run and of the
-/// last are the most it leaves waiting. A child that leaves its input unread while it keeps calling fills the queue,
-/// and the run ends as a [`FaultKind::Protocol`] fault instead of the queue growing by one answer per call; the parent
-/// never waits for room.
+/// input on a thread of its own and is synchronous, so a run, the open answer, a `hold` with its end and a `cancel` of
+/// this run and of the last are the most it leaves waiting. A child that leaves its input unread while it keeps calling
+/// fills the queue, and the run ends as a [`FaultKind::Protocol`] fault instead of the queue growing by one answer per
+/// call; the parent never waits for room.
 pub const INPUT_QUEUE: usize = 8;
 
 /// The repeated deliveries of one call the parent answers from its KI.5 record. Over a pipe an answer is lost only
@@ -614,6 +614,7 @@ fn serve_call(host: &mut dyn Host, forwarded: &Forwarded, codes: &mut Codes) -> 
             Ok(()) => Answer::Delivered,
             Err(code) => refused(codes, code),
         },
+        Forwarded::More(given) => Answer::More(host.more(Limit::Steps, *given)),
     }
 }
 
@@ -715,6 +716,11 @@ impl Runtime {
     /// the run past it: a host call that blocks is not interrupted, and a deadline it passes is noticed after it
     /// returns, before the next message is handled.
     ///
+    /// At the deadline the child stands still while `host` is asked for one more share ([`Limit::Time`]): with a yes the
+    /// run goes on where it stood and gets the whole deadline again, and otherwise it ends as
+    /// [`FaultKind::Deadline`]. A yes at the run's step limit starts the clock again too, and after a no at either the
+    /// host is asked nothing more (KN7.10, OV-11).
+    ///
     /// A job that cannot be sent never reaches the child: arguments without a canonical transfer form are refused
     /// at the start stage with `PS1:input.noncanonical_value`, and a job above the frame bound is refused at the
     /// start stage with `KN7:resource_limit.host_exhausted`, as `run_in_process` refuses both (review finding
@@ -762,6 +768,13 @@ fn serve(
     // Published only once the run's frame is queued, so a cancel never overtakes its run on the way to the child.
     lock(&process.cancel_input).begin(run);
     let mut codes = Codes::default();
+    let hold = |still: bool| {
+        let mut e = Enc::new();
+        message::encode_hold(run, still, &mut e);
+        e.bytes
+    };
+    // When the clock last started, how many shares of time the run has had, and whether its host may still be asked.
+    let (mut started, mut given, mut asks) = (started, 0, true);
     loop {
         // Checked on every turn, before the next frame is taken: frames that keep arriving cannot hold the run past
         // its deadline.
@@ -775,7 +788,16 @@ fn serve(
         let frame = match event {
             Ok(Event::Frame(frame)) => frame,
             Ok(Event::End(e)) => return Err(stream_failure(e)),
-            Err(RecvTimeoutError::Timeout) => return Err(failure(FaultKind::Deadline, "the run passed its deadline")),
+            Err(RecvTimeoutError::Timeout) => {
+                // A child that cannot be held is ended as before.
+                let stands = asks && queue(&process.input, hold(true)).is_ok();
+                if !(stands && host.more(Limit::Time, given)) {
+                    return Err(failure(FaultKind::Deadline, "the run passed its deadline"));
+                }
+                (started, given) = (Instant::now(), given + 1);
+                queue(&process.input, hold(false))?;
+                continue;
+            }
             Err(RecvTimeoutError::Disconnected) => return Err(failure(FaultKind::Lost, "the output reader stopped")),
         };
         let message = message::decode_to_parent(&frame, &codes).map_err(|e| failure(FaultKind::Malformed, e.0))?;
@@ -804,6 +826,10 @@ fn serve(
                 let answer = serve_call(host, &forwarded, &mut codes);
                 if let Answer::Refused(code) | Answer::RefusedWithFact { code, .. } = &answer {
                     process.interned.admit(code)?;
+                }
+                if let Answer::More(more) = answer {
+                    // The time that the run stood at its step limit is not its own.
+                    (started, asks) = (Instant::now(), more);
                 }
                 let answer = encode_answer(run, call, &answer);
                 record.open = Some((digest, answer.clone()));

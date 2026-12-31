@@ -109,7 +109,7 @@ public sealed class SessionGate
 
     /// <summary>Whether a row reads the text that the solver types, or leaves the state that it was typed in: a macro's, and the
     /// ways back in the history, which may open another session.</summary>
-    public static bool Takes(string row) => row is SessionRows.Undo or SessionRows.Redo or "session.rollback" or SolveHistory.ReturnRow || row.StartsWith("tool.", StringComparison.Ordinal);
+    public static bool Takes(string row) => row is SessionRows.Undo or SessionRows.Redo or SessionRows.DeskUndo or SessionRows.DeskRedo or "session.rollback" or SolveHistory.ReturnRow || row.StartsWith("tool.", StringComparison.Ordinal);
 
     /// <summary>The sends so far, taken or not. A call that came here is echoed from its receipt and by nothing else, so one
     /// that still runs has no echo yet.</summary>
@@ -166,9 +166,9 @@ public sealed class SessionGate
             : new SentCall(SentState.Ended, sent.job != 0 ? sent.job : null) { Receipt = own }) with { Answer = answer };
     }
 
-    /// <summary>Whether a row writes to the session: the commits, the history's rows among them, and the rows of the workspace,
-    /// a release of protection among them. A row that the command table does not have is held to be one.</summary>
-    public bool Changes(string row) => !registry.Commands.TryGetValue(row, out ChromeCommand? command) || command.Kind is "commit" or "workspace";
+    /// <summary>Whether a row writes to the session: the commits, the history's rows among them, the rows of the workspace,
+    /// a release of protection among them, and app.exit. A row that the command table does not have is held to be one.</summary>
+    public bool Changes(string row) => row == "app.exit" || !registry.Commands.TryGetValue(row, out ChromeCommand? command) || command.Kind is "commit" or "workspace";
 
     private static bool Confirms(string args)
     {
@@ -188,6 +188,8 @@ public sealed class SessionGate
         if (unavailable(row, argument) is { } reason) return reason;
         // The stop of a job and the recovery need no newest receipt.
         if (row is not (SessionRows.Stop or SessionRows.Reconnect) && unread != null) return unread;
+        // The words on the button named one step. The newest one is another where a twist was on its way, or an undo just ran.
+        if (asked?.Step is { } named && NextSteps.Target(row == SessionRows.Undo ? feed.Last?.Moves.Undo : feed.Last?.Moves.Redo) != named) return Presses.Moved;
         switch (row)
         {
             case SessionRows.Stop: feed.Jobs.Stop(feed.Jobs.Named(argument)!); return null;

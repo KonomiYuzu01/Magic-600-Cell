@@ -207,6 +207,11 @@ impl ShellEditor {
         let wrong = read.wrong.iter().map(|why| told(why.code, &why.words, Some(&at(why))));
         let found = diagnosis.diagnostics.iter().filter(|d| read.wrong.is_empty() || d.code != DEPENDENCY_MISSING);
         let diagnostics = wrong.chain(found.map(|d| told(d.code, &d.summary, d.span.as_ref()))).collect();
+        // A stage is display only and never a program (RPI.68, RPI.73): the window promises it no candidate.
+        let draws = parsed.file.module.as_ref().and_then(|m| m.stage.as_ref()).map(|s| match s.kind.text.as_str() {
+            "vertex" => "map",
+            _ => "colour",
+        });
         let (verdict, stage, module) = match &diagnosis.verdict {
             Verdict::Checked(candidate) => ("checked", Json::Null, text(candidate.module.clone())),
             Verdict::Refused => ("refused", Json::Null, Json::Null),
@@ -220,7 +225,7 @@ impl ShellEditor {
                 ("not_checked", text(name), Json::Null)
             }
         };
-        self.answer = json::object([
+        let mut answer = json::object([
             ("digest", text(digest)),
             ("verdict", text(verdict)),
             ("stage", stage),
@@ -228,8 +233,11 @@ impl ShellEditor {
             ("exports", Json::Array(exports)),
             ("commands", Json::Array(commands)),
             ("diagnostics", Json::Array(diagnostics)),
-        ])
-        .canonical();
+        ]);
+        if let (Json::Object(fields), Some(draws)) = (&mut answer, draws) {
+            fields.insert("draws".to_owned(), text(draws));
+        }
+        self.answer = answer.canonical();
         Ok(())
     }
 
@@ -578,11 +586,12 @@ pub unsafe extern "C" fn m6e_edit(
 }
 
 /// Diagnoses the buffer (EV1.4, `c600_editor::diagnose`). [`m6e_answer`] gives `{"digest", "verdict", "stage",
-/// "module", "exports", "commands", "diagnostics"}`: the verdict `checked`, `refused` or `not_checked` (with the stage that
-/// stopped it: `encoding`, `syntax`, `dependencies` or `lowering`), the module a checked draft declares, the exported
-/// functions and commands, each exported command with the range of its item (`{"name", "at"}`), and each diagnostic as `{"code", "summary", "at"}`, `at` its range in the declared units
-/// with the start's line and column (`{"start", "end", "line", "column"}`) or null. A checked verdict is a candidate
-/// for the check, never a grant.
+/// "module", "exports", "commands", "diagnostics"}`: the verdict `checked`, `refused` or `not_checked` (with the
+/// stage that stopped it: `encoding`, `syntax`, `dependencies` or `lowering`), the module a checked draft declares, the
+/// exported functions and commands, each exported command with the range of its item (`{"name", "at"}`), and each
+/// diagnostic as `{"code", "summary", "at"}`, `at` its range in the declared units with the start's line and column
+/// (`{"start", "end", "line", "column"}`) or null. A checked verdict is a candidate for the check, never a grant. The
+/// answer for a stage of the renderer has "draws" too, `map` or `colour`: it is no program, and its check says so (RPI.68).
 ///
 /// # Safety
 ///

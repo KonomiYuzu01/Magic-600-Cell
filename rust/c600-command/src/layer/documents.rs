@@ -450,7 +450,7 @@ impl<S: Store> CommandLayer<S> {
     where
         S: Reopen,
     {
-        let layer = Self::open_inner(kernel, table, secret, store, pin, goes_on)?;
+        let layer = Self::open_inner(kernel, table, secret, store, pin, super::ahead::helpers(), goes_on)?;
         match &layer.recovery {
             None => Ok(layer),
             Some(error) => Err(error.clone()),
@@ -597,6 +597,7 @@ impl<S: Store> CommandLayer<S> {
             order: at.order,
             moves: at.moves,
             layout: at.layout,
+            desk: at.desk,
             protected: self.protected.orbits().to_vec(),
             policy: self.policy,
             menu: self.twists.as_ref().map(pinned),

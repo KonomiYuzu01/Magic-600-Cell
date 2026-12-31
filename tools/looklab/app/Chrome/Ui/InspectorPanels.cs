@@ -311,9 +311,11 @@ public sealed partial class FeedbackPanel : VBoxContainer
     public Func<string, IReadOnlyList<string>>? Completer { get; set; }
     // K2: copies what a run left, whole: by Copy on the first line of it, or by the key that copies on any. Null: a console without a host.
     public Action<RunLeft>? Copies { get => copies; set { copies = value; Refresh(); } }
+    // k2-small: opens the Library's naming question filled with a word that a script gave back.
+    public Action<RunLeft>? Saves { get => saves; set { saves = value; Refresh(); } }
     // Q9.4: wrong-name replacement offers ("did you mean ...") for live Problems rows.
     public ProblemFixes Fixes { get; set; } = ProblemFixes.Current;
-    private Action<RunLeft>? copies;
+    private Action<RunLeft>? copies, saves;
     private static readonly IReadOnlyDictionary<ConsoleKind, (string Icon, string Colour)> RowShapes = new Dictionary<ConsoleKind, (string, string)>
     {
         [ConsoleKind.Echo] = ("console.echo", "text.dim"), [ConsoleKind.Typed] = ("console.typed", "accent.strong"), [ConsoleKind.Result] = ("console.result", "severity.ok"),
@@ -449,7 +451,14 @@ public sealed partial class FeedbackPanel : VBoxContainer
         Label words = left == null ? ChromeWidgets.Text(body, "CodeLabel", true) : ChromeWidgets.Clipped(new RunLine(copies!), body, "CodeLabel"); if (kind is ConsoleKind.Echo) words.AddThemeColorOverride("font_color", t.C("text.dim")); line.AddChild(words);
         if (left == null) return line;
         ((RunLine)words).Holds(left, leads);
-        if (leads) { Button copy = ChromeWidgets.Tool(RunLeft.Word, RunLeft.Help); copy.Name = "CopyResult"; copy.Pressed += () => copies!(left); line.AddChild(copy); }
+        if (leads)
+        {
+            Button copy = ChromeWidgets.Tool(RunLeft.Word, RunLeft.Help); copy.Name = "CopyResult"; copy.Pressed += () => copies!(left); line.AddChild(copy);
+            if (saves != null && left.IsWord)
+            {
+                Button save = ChromeWidgets.Tool("Save to Library", "Save this word as a macro in the Library"); save.Name = "SaveResult"; save.Pressed += () => saves(left); line.AddChild(save);
+            }
+        }
         return line;
     }
 
@@ -485,14 +494,14 @@ public sealed partial class FeedbackPanel : VBoxContainer
             foreach (Severity severity in Enum.GetValues<Severity>())
             {
                 (string icon, string colour) = Shapes[severity];
-                Button filter = ChromeWidgets.Tool("", $"Show {severity.ToString().ToLowerInvariant()} rows ({Model.Count(severity)})", true); ChromeIcons.Apply(filter, icon, t.Px("icon.small"));
+                Button filter = ChromeWidgets.Tool("", $"Show {severity.ToString().ToLowerInvariant()} rows ({Model.Count(severity)})", true); ChromeIcons.Named(filter, icon, t, t.Px("icon.small"), icon, severity switch { Severity.Error => "Errors", Severity.Warning => "Warnings", _ => "Notes" });
                 filter.AddThemeColorOverride("font_color", t.C(colour)); filter.AddThemeColorOverride("font_pressed_color", t.C(colour));
                 filter.SetPressedNoSignal(!Model.Hidden.Contains(severity)); filter.SetMeta("severity", (int)severity);
-                filter.Toggled += on => Model.Filter(severity, on);
+                filter.Toggled += on => { t.ButtonNames.Use(icon); Model.Filter(severity, on); };
                 bar.AddChild(filter); bar.AddChild(ChromeWidgets.Text(Model.Count(severity).ToString(), "MicroLabel"));
             }
             bar.AddChild(new VSeparator());
-            Button last = SessionWidgets.Tool("problems.last", "Find the last error", t, () => FindLastError()); last.Name = "FindLastError"; last.Disabled = Model.LastError == null; bar.AddChild(last);
+            Button last = SessionWidgets.Named("problems.last", "Last error", "Find the last error", t, () => FindLastError()); last.Name = "FindLastError"; last.Disabled = Model.LastError == null; bar.AddChild(last);
             // Outside the virtual rows so reading a whole message never changes their offsets.
             var detail = new ReadText
             {
@@ -586,7 +595,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
                 Label state = ChromeWidgets.Text(armed ? EscArm.Word : task.State == TaskState.Running ? $"{task.Progress * 100:0}%" : task.State.ToString().ToLowerInvariant(), "MicroLabel");
                 if (armed) { state.Name = "TaskArmed"; state.AddThemeColorOverride("font_color", t.C("severity.warning")); }
                 line.AddChild(state);
-                if (task.State == TaskState.Running) line.AddChild(SessionWidgets.Tool("task.cancel", Model.ArmsFirst ? EscArm.CancelTip : "Cancel this task (Esc cancels the latest)", t, () => Model.Cancel(task.Id)));
+                if (task.State == TaskState.Running) line.AddChild(SessionWidgets.Named("task.cancel", "Cancel", Model.ArmsFirst ? EscArm.CancelTip : "Cancel this task (Esc cancels the latest)", t, () => Model.Cancel(task.Id)));
                 // ADR-D03 D7 (ADR-D03.54): a stopped job offers Rerun where its host can run it again. The glyph is the
                 // restart glyph until the art line draws the row's own.
                 if (Model.CanRerun(task))

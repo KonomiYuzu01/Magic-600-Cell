@@ -28,6 +28,7 @@ internal sealed class PuzzleMarksOverlay
     }
 
     public bool Hidden => _model.Hidden;
+    public IReadOnlyList<PuzzleMark> Shown => _model.Shown;
     public void ToggleHidden() => _model.ToggleHidden();
 
     public void Attach(AdapterSeat seat)

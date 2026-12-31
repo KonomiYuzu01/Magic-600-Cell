@@ -16,7 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("replay")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `52feff619ed89f9b4fbe55574a61f92ba25d7d39ef6c0ac92703b40c90ec46d4` line 4, column 1 (bytes 57..1888)
 
 ## `export fn step_flag(w: MenuWord, unit: List) -> Record`
@@ -26,7 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("word_check")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `52feff619ed89f9b4fbe55574a61f92ba25d7d39ef6c0ac92703b40c90ec46d4` line 23, column 1 (bytes 1890..2797)
 
 ## `fn larger(a: Nat, b: Nat) -> Nat`

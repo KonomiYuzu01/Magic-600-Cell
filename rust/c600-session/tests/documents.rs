@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use c600_command::{
     draft_args, CheckedFile, CommandLayer, Completion, CompletionKind, Direction, DocumentKind, Documents, Error,
-    HeadlessFrames, JobEnd, LogFormat, Receipt, Secret, Shell, Status, Table, TransactionKind, DOCUMENT_COMPILE_ROW,
-    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
-    WHOLE_SESSION,
+    HeadlessFrames, JobEnd, LogFormat, Provenance, Receipt, Secret, Shell, Status, Table, TransactionKind,
+    DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
+    SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
@@ -189,6 +189,83 @@ fn the_session_history_converts_to_a_log_that_compiles_to_the_session_state() {
     assert_eq!(cursors, [CursorAction::Undo, CursorAction::Undo, CursorAction::Redo]);
     let bytes = c600_log::write(&log).unwrap();
     assert_eq!(compiled_state(&bytes), Some(f.digest()), "the log compiles to the session's state");
+}
+
+/// The records of these tests cite no provenance block that has to be read.
+struct Unchecked;
+
+impl Provenance for Unchecked {
+    fn check(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn admit(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// Of the desk's history a log holds the results and not the steps (ADR-D01.14, ADR-D01.80). Never: an edit that was taken
+/// back stands in the log, or a step of the desk moves the log's cursor.
+#[test]
+fn a_log_holds_what_the_desk_comes_to_and_none_of_its_steps() {
+    let mut f = fixture(&MemFiles::new(), "{}");
+    f.layer.set_provenance(Box::new(Unchecked));
+    let kinds = |f: &Fixture| {
+        let log = session_log(&common::kernel(), &Table::h08(), &f.layer.store().clone_history()).unwrap();
+        let bytes = c600_log::write(&log).unwrap();
+        assert_eq!(compiled_state(&bytes), Some(f.digest()), "the log compiles to the session's state");
+        let nodes = log.moves.into_iter().map(|entry| match entry.action {
+            MoveAction::Workspace(step) => (step.what, step.value),
+            other => (other.kind().to_owned(), Value::Null),
+        });
+        nodes.collect::<Vec<_>>()
+    };
+    let names = |nodes: &[(String, Value)]| nodes.iter().map(|(what, _)| what.clone()).collect::<Vec<_>>();
+    let write = |f: &mut Fixture, record: &str, payload: &str| {
+        let args = [("payload", text(payload)), ("provenance", text("block")), ("record", text(record))];
+        let receipt = f.press("workspace.set", json::object(args));
+        assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    };
+    let desk = |f: &mut Fixture, direction: Direction| {
+        let hint = f.layer.desk_hint(direction).expect("a step of the desk");
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        let receipt = f.press(row, json::object([("confirm", Value::Bool(true)), ("hint", hint.to_json())]));
+        assert!(matches!(receipt.status, Status::Committed(_)), "{row}: {:?}", receipt.status);
+    };
+
+    f.commit(&[1]);
+    write(&mut f, "one", "first");
+    write(&mut f, "one", "second");
+    write(&mut f, "two", "gone");
+    f.commit(&[2, 3]);
+    desk(&mut f, Direction::Undo);
+    let nodes = kinds(&f);
+    assert_eq!(names(&nodes), ["commit", "commit", "workspace"]);
+    let records = nodes[2].1.get("records").and_then(Value::as_array).unwrap();
+    assert_eq!(records.len(), 1, "the record that was taken back does not stand there: {records:?}");
+    let payload = records[0].get("value").and_then(|value| value.get("payload"));
+    assert_eq!(payload, Some(&text("second")), "{records:?}");
+
+    // A lock and its release: the lock stands in the log while it stands in the solve, and its end leaves no lock.
+    let receipt = f.press("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(0)]))]));
+    assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    let nodes = kinds(&f);
+    assert_eq!(names(&nodes), ["commit", "commit", "workspace", "protection"]);
+    assert_eq!(nodes[3].1.get("orbits"), Some(&Value::Array(vec![Value::Int(0)])));
+    let receipt =
+        f.press("protection.orbit.unlock", json::object([("confirm", Value::Bool(true)), ("orbit", Value::Int(0))]));
+    assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    let nodes = kinds(&f);
+    assert_eq!(names(&nodes)[..3], ["commit", "commit", "workspace"]);
+    assert!(nodes[3..].iter().all(|(_, value)| value.get("orbits") == Some(&Value::Array(vec![]))), "{nodes:?}");
+
+    // Everything taken back, and the turns' own undo is the log's cursor as before.
+    desk(&mut f, Direction::Undo);
+    desk(&mut f, Direction::Undo);
+    f.step(Direction::Undo);
+    let nodes = names(&kinds(&f));
+    assert_eq!(nodes[..3], ["commit", "commit", "cursor"]);
+    assert!(!nodes.contains(&"workspace".to_owned()), "nothing of the desk stands: {nodes:?}");
 }
 
 /// ADR-D01.79: `app.exit` saves the live session at its file without a prompt, with every open document's contents,
@@ -978,4 +1055,28 @@ fn r4_12_the_document_fixture_reserves_at_admission() {
     f.layer.run_jobs();
     let result = f.layer.outcome(&started.command, &started.request).unwrap();
     assert_eq!(f.answer(&result).get("file"), Some(&text(LOG_FILE)));
+}
+
+/// A script whose file has Windows line ends compiles as the editor reads it, whose field has one form of line end, and
+/// the result is bound to the bytes of the file. A line end that no field makes is refused as before (LG1.3).
+#[test]
+fn a_script_with_windows_line_ends_compiles_as_the_editor_reads_it() {
+    let files = MemFiles::new();
+    let script = "edition \"6cs-1\";\nmodule m requires [];\n\nexport fn f() -> Nat effects [] {\n    return 1;\n}\n";
+    let mut f = fixture(&files, "{}");
+    let mut compiled = |name: &str, contents: String| {
+        files.put(name, contents.as_bytes());
+        f.press(DOCUMENT_OPEN_ROW, json::object([("file", text(name))]));
+        let compiled = f.job(DOCUMENT_COMPILE_ROW, json::object([("document", text(name))]));
+        assert_eq!(compiled.get("sha256"), Some(&text(&c600_digest::sha256_hex(contents.as_bytes()))), "{name}");
+        (compiled.get("passed").cloned(), compiled.get("problems").cloned())
+    };
+    let good = compiled("logs/unix.6cs", script.to_owned());
+    assert_eq!(good, (Some(Value::Bool(true)), Some(Value::Array(Vec::new()))));
+    assert_eq!(compiled("logs/windows.6cs", script.replace('\n', "\r\n")), good);
+    let bad = compiled("logs/unix-bad.6cs", script.replace("return 1", "return x"));
+    assert_eq!(bad.0, Some(Value::Bool(false)));
+    assert_eq!(compiled("logs/windows-bad.6cs", script.replace("return 1", "return x").replace('\n', "\r\n")), bad);
+    let lone = compiled("logs/lone.6cs", script.replace("return 1;\n", "return 1;\r"));
+    assert_eq!(lone.0, Some(Value::Bool(false)));
 }

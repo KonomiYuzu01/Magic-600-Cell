@@ -17,7 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("labels")]
 - Reads state: true
-- Base tier (policy table 1): in; state-dependent facts: readable only in a run that prepares no preview
+- Base tier (policy table 3): in; state-dependent facts: beside a preview only in a solver's own tool on Full
 - Declaration: `57435acba3cf9bbc003e35272f118c29ede20268f386613289072991474a488f` line 4, column 1 (bytes 49..283)
 
 ## `export fn identity_lock(pieces: List) -> Record`
@@ -27,7 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("positions")]
 - Reads state: true
-- Base tier (policy table 1): in; state-dependent facts: readable only in a run that prepares no preview
+- Base tier (policy table 3): in; state-dependent facts: beside a preview only in a solver's own tool on Full
 - Declaration: `57435acba3cf9bbc003e35272f118c29ede20268f386613289072991474a488f` line 8, column 1 (bytes 285..650)
 
 ## `export fn block_lock(pieces: List) -> Record`
@@ -37,7 +37,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("positions")]
 - Reads state: true
-- Base tier (policy table 1): in; state-independent facts
+- Base tier (policy table 3): in; state-independent facts
 - Declaration: `57435acba3cf9bbc003e35272f118c29ede20268f386613289072991474a488f` line 13, column 1 (bytes 652..1019)
 
 ## `export fn net_check(lock: Record, recipe: List) -> Record`
@@ -47,7 +47,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("protection")]
 - Reads state: true
-- Base tier (policy table 1): in; state-dependent facts: readable only in a run that prepares no preview
+- Base tier (policy table 3): in; state-dependent facts: beside a preview only in a solver's own tool on Full
 - Declaration: `57435acba3cf9bbc003e35272f118c29ede20268f386613289072991474a488f` line 19, column 1 (bytes 1021..1735)
 
 ## `export fn strict_check(lock: Record, recipe: List) -> Record`
@@ -57,7 +57,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("protection")]
 - Reads state: true
-- Base tier (policy table 1): in; state-dependent facts: readable only in a run that prepares no preview
+- Base tier (policy table 3): in; state-dependent facts: beside a preview only in a solver's own tool on Full
 - Declaration: `57435acba3cf9bbc003e35272f118c29ede20268f386613289072991474a488f` line 24, column 1 (bytes 1737..2492)
 
 ## `export fn strict_check_within(lock: Record, recipe: List, limit: Nat) -> Record`
@@ -67,7 +67,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("protection")]
 - Reads state: true
-- Base tier (policy table 1): in; state-dependent facts: readable only in a run that prepares no preview
+- Base tier (policy table 3): in; state-dependent facts: beside a preview only in a solver's own tool on Full
 - Declaration: `57435acba3cf9bbc003e35272f118c29ede20268f386613289072991474a488f` line 29, column 1 (bytes 2494..3283)
 
 ## `fn report(lock: Record, mode: Text, required: Nat, row: Record) -> Record`

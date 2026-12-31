@@ -48,6 +48,10 @@ pub enum Arg {
     LayoutUndoHint,
     /// The layout history's hint for `layout.redo` (ADR-D01.14).
     LayoutRedoHint,
+    /// The desk's history's hint for `desk.undo` (ADR-D01.14).
+    DeskUndoHint,
+    /// The desk's history's hint for `desk.redo` (ADR-D01.14).
+    DeskRedoHint,
     /// The layer's revision reference (KN0.2).
     Revision,
     /// The cap of grip slot `n` in the applied slot map (EV4.8).

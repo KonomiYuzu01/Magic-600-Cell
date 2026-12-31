@@ -1,5 +1,6 @@
 use super::*;
 use history::writes;
+use input::Input;
 use std::collections::HashSet;
 
 pub(crate) struct Fold<'a> {
@@ -28,6 +29,10 @@ pub(crate) struct Fold<'a> {
     policies: Vec<(u64, String)>,
 }
 
+/// The workspace rows whose undo class the round of the ADR changes took away, with the class before (`class_before` in
+/// `c600-command`). An action that does not say where it stands goes by it, whichever table lies beside the solve.
+const CHANGED: [(&str, &str); 2] = [("work.layout.set", "layout"), ("work.layout.reset", "layout")];
+
 /// An entrance and its inverse change mode only. Discard this proof on any other mechanical step.
 struct Entrance {
     parent: u64,
@@ -35,6 +40,19 @@ struct Entrance {
     witness: Value,
     full: String,
     jumble: String,
+}
+
+/// The command layer's own rule (`layer.rs`, `hand_record` and `by_hand`): the row of the layout stores it, and the data of
+/// such an arrangement begin with three zero bytes. The journal names the object that holds them.
+fn by_hand(input: &Input, tx: &Value) -> Result<bool> {
+    let written: Vec<_> = writes(tx).collect();
+    let [write] = written[..] else { return Ok(false) };
+    let layout = string(tx, "kind")? == "workspace" && string(tx, "row")? == "work.layout.set";
+    if !layout || write.get("name") != Some(&text("overlay/hand1")) {
+        return Ok(false);
+    }
+    let Some(name) = field(write, "value")?.get("object").and_then(Value::as_str) else { return Ok(false) };
+    Ok(input.object(name)?.get("payload").and_then(Value::as_str).is_some_and(|data| data.starts_with("AAAA")))
 }
 
 fn orbits(tx: &Value) -> Result<Vec<usize>> {
@@ -125,14 +143,39 @@ impl<'a> Fold<'a> {
     }
 
     pub fn resumed(&self, index: &Index, frame: u64) -> Value {
-        extend(self.boundary("epoch",frame), [
-            ("head",int(index.head)), ("moves",index.tops(0)), ("layout",index.tops(1)),
-            ("layout_digest",self.layout_digest()), ("protection",int(self.protection)),
-            ("orbits",Value::Array(self.locks.iter().map(|&o|int(o as u64)).collect())),
-        ])
+        extend(
+            self.boundary("epoch", frame),
+            [
+                ("head", int(index.head)),
+                ("moves", index.tops(0)),
+                ("layout", index.tops(1)),
+                ("desk", index.tops(2)),
+                ("layout_digest", self.layout_digest()),
+                ("protection", int(self.protection)),
+                ("orbits", Value::Array(self.locks.iter().map(|&o| int(o as u64)).collect())),
+            ],
+        )
     }
 
+    /// What the action is and the history that it stands in. A change of the desk says that it stands there, and a new
+    /// lock or a new arrangement that it stands in no history. An older build's action says nothing and stands where
+    /// its row's class put it then.
     pub fn classify(&self, tx: &Value) -> Result<Class> {
+        let (name, history) = self.class(tx)?;
+        match tx.get("history") {
+            None => Ok((name, history)),
+            Some(said) => {
+                let stands = match said.as_str() {
+                    Some("desk") if name == "record" && writes(tx).next().is_some() => "desk",
+                    Some("none") if matches!(name, "record" | "protection" | "layout_change") => "none",
+                    _ => return Err(bad("an action in a history that it cannot stand in")),
+                };
+                Ok((name, stands))
+            }
+        }
+    }
+
+    fn class(&self, tx: &Value) -> Result<Class> {
         let (kind, row) = (string(tx, "kind")?, string(tx, "row")?);
         let commands = field(&self.commands, "commands")?.as_array().unwrap();
         let known = commands.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(row));
@@ -144,6 +187,8 @@ impl<'a> Fold<'a> {
             ("undo" | "redo", "session.rollback") => "rollback_step",
             ("undo", "layout.undo") => return Ok(("undo", "layout")),
             ("redo", "layout.redo") => return Ok(("redo", "layout")),
+            ("undo", "desk.undo") => return Ok(("undo", "desk")),
+            ("redo", "desk.redo") => return Ok(("redo", "desk")),
             ("undo", "session.undo") => "undo",
             ("redo", "session.redo") => "redo",
             ("crossing", "jumble.on") => "jumble_on",
@@ -157,7 +202,8 @@ impl<'a> Fold<'a> {
             ("record", "session.new" | "session.practice" | "session.reset") => "record",
             ("record", _) if known.is_some_and(|c| c.get("kind") == Some(&text("workspace"))) => "record",
             ("workspace", _) if known.is_some_and(|c| c.get("kind") == Some(&text("workspace"))) => {
-                let undo = string(known.unwrap(), "undo")?;
+                let changed = CHANGED.iter().find(|(id, _)| *id == row);
+                let undo = changed.map_or_else(|| string(known.unwrap(), "undo"), |(_, before)| Ok(*before))?;
                 let history = if tx.get("records").is_none() {
                     "none"
                 } else {
@@ -344,10 +390,10 @@ impl<'a> Fold<'a> {
 
     pub fn action(
         &mut self,
+        input: &Input,
         index: &mut Index,
         tx: &Value,
-        offset: u64,
-        frame: u64,
+        (offset, frame): (u64, u64),
         (kind, history): Class,
         origin: Value,
     ) -> Result<Value> {
@@ -355,7 +401,9 @@ impl<'a> Fold<'a> {
         ensure(field(tx, "caller")? == &text("shell"), "an action whose caller is not the shell")?;
         let before = self.hash.clone();
         let domain = self.domain();
-        let (target, rollback) = index.advance(tx, offset, self.epoch, history)?;
+        // An arrangement that the solver made by hand is stored as a change of the layout, and is no step of a history.
+        let step = if by_hand(input, tx)? { "stored" } else { history };
+        let (target, rollback) = index.advance(tx, offset, self.epoch, step)?;
         let action = target.as_ref().unwrap_or(tx);
         let undo = string(tx, "kind")? == "undo";
         let original = string(action, "kind")?;
@@ -445,11 +493,15 @@ impl<'a> Fold<'a> {
         };
         let head = index.get(index.head)?;
         for write in writes(tx) {
-            let name = string(write,"name")?;
-            if history=="layout" || self.layout.contains_key(name) {
-                match field(write,"value")? {
-                    Value::Null => { self.layout.remove(name); }
-                    value => { self.layout.insert(name.to_owned(),value.clone()); }
+            let name = string(write, "name")?;
+            if history == "layout" || kind == "layout_change" || self.layout.contains_key(name) {
+                match field(write, "value")? {
+                    Value::Null => {
+                        self.layout.remove(name);
+                    }
+                    value => {
+                        self.layout.insert(name.to_owned(), value.clone());
+                    }
                 }
             }
         }
@@ -461,10 +513,16 @@ impl<'a> Fold<'a> {
             }
         }
         Ok(object([
-            ("home",Value::Object(home)),
-            ("stored_layout", Value::Bool(string(tx,"row")? == "work.layout.set" && history == "layout"
-                && writes(tx).map(|w| w.get("name")).eq([Some(&text("overlay/hand1"))]))),
-            ("orbits",field(tx,"orbits")?.clone()),
+            ("home", Value::Object(home)),
+            (
+                "stored_layout",
+                Value::Bool(
+                    string(tx, "row")? == "work.layout.set"
+                        && kind == "layout_change"
+                        && writes(tx).map(|w| w.get("name")).eq([Some(&text("overlay/hand1"))]),
+                ),
+            ),
+            ("orbits", field(tx, "orbits")?.clone()),
             ("frame", int(frame)),
             ("number", field(tx, "order")?.clone()),
             ("off_lattice", int(u64::from(self.on && self.poses.as_ref().is_some_and(Poses::off_lattice)))),
@@ -487,6 +545,7 @@ impl<'a> Fold<'a> {
             ("applied", int(head.applied)),
             ("moves", index.tops(0)),
             ("layout", index.tops(1)),
+            ("desk", index.tops(2)),
             ("layout_digest", self.layout_digest()),
             ("steps", Value::Array(effect.steps)),
             ("effect_size", int(effect.size as u64)),

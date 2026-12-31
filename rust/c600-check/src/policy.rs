@@ -2,14 +2,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use c600_digest::sha256_hex;
-use c600_ir::{Callee, Effect, EndTest, Expr, FnKind, Function, Goal, KernelOp, Level, Program, Puzzle};
+use c600_ir::{Callee, Effect, EndTest, Expr, FnKind, Function, Goal, KernelOp, Level, Program, Puzzle, Ty};
 
 use super::{
     check, entry_fn, stage_entry, Admission, Diagnostic, Grant, IrError, Policy, Row, Separation, StateRead,
     EFFECT_UNDECLARED, IR_VERSION_UNSUPPORTED, NEVER_GRANTED, NOT_GRANTED,
 };
 
+/// The table in force: version 3 (owner, 31 December 2026).
+pub const TABLE_V3: &[u8] = include_bytes!("../policy/table-v3.json");
+/// The table before it, whose verdicts and identity an older record names.
 pub const TABLE_V2: &[u8] = include_bytes!("../policy/table-v2.json");
+/// The base tier of both.
 pub const BASE_TIER_V2: &[u8] = include_bytes!("../policy/base-tier-v2.json");
 
 const DECLASSIFIERS: [&str; 4] = ["setup_search_named_target", "repair_pair", "solver_pick", "admitted_class"];
@@ -110,6 +114,9 @@ pub struct CapabilityRow {
     pub reads: Reads,
     pub preview: PreviewRule,
     pub display: DisplayRule,
+    /// The puzzle on which one program of the class may both read the state and prepare previews. `None` keeps the two
+    /// apart everywhere, as version 2 does for every class (LG3.13, BND.39).
+    pub reads_and_prepares: Option<Puzzle>,
 }
 
 /// OV-5's policy data, identified by the digest of the original table bytes (BND.27, BND.28).
@@ -120,6 +127,8 @@ pub struct PolicyTable {
     admitted: BTreeSet<AuthorClass>,
     declassifiers: BTreeSet<String>,
     capabilities: BTreeMap<AuthorClass, CapabilityRow>,
+    /// The rows that also answer in portions: a read declared with a record is one, and it is for observation only.
+    in_portions: BTreeSet<String>,
     base_tier: Vec<TierEntry>,
     base_tier_sha256: String,
 }
@@ -128,7 +137,7 @@ impl PolicyTable {
     pub fn load(table: &[u8], base_tier: &[u8]) -> Result<Self, PolicyError> {
         let mut root = Parser::parse(table, "table")?.object("table")?;
         let version = root.integer("policy_table")?;
-        if version != 2 {
+        if !matches!(version, 2 | 3) {
             return Err(error("table.policy_table", "unsupported version"));
         }
         root.expect_text("form", "capability_separation")?;
@@ -160,7 +169,9 @@ impl PolicyTable {
             return Err(error("table.transparent.sha256", "base-tier digest mismatch"));
         }
 
-        let capabilities = load_capabilities(root.array("capabilities")?, &admitted)?;
+        let capabilities = load_capabilities(root.array("capabilities")?, &admitted, version)?;
+        // Version 2 knows no portions, so a table of it with the key is refused as every unknown field is.
+        let in_portions = if version == 2 { Vec::new() } else { root.texts("in_portions")? };
         let mut sinks = root.take("sinks")?.object("table.sinks")?;
         let expected_sinks: [(&str, &[&str]); 2] = [
             ("preview", &["preview_word", "preview_target"]),
@@ -174,8 +185,15 @@ impl PolicyTable {
         sinks.finish()?;
         root.finish()?;
 
-        let base_tier = load_base_tier(base_tier, version, &admitted)?;
+        let base_tier = load_base_tier(base_tier, &admitted)?;
+        let read = |row: &String| {
+            base_tier.iter().any(|entry| matches!(&entry.item, TierItem::Row(name) if name == row) && entry.ruling == Ruling::In)
+        };
+        if let Some(row) = in_portions.iter().find(|row| !read(row)) {
+            return Err(error("table.in_portions", format_args!("`{row}` is no row that the base tier lets in")));
+        }
         Ok(Self {
+            in_portions: in_portions.into_iter().collect(),
             identity: sha256_hex(table),
             version,
             admitted,
@@ -186,8 +204,20 @@ impl PolicyTable {
         })
     }
 
+    /// The table in force.
+    pub fn v3() -> Result<Self, PolicyError> {
+        Self::load(TABLE_V3, BASE_TIER_V2)
+    }
+
+    /// The table before it, for the records that name it.
     pub fn v2() -> Result<Self, PolicyError> {
         Self::load(TABLE_V2, BASE_TIER_V2)
+    }
+
+    /// The table with this identity, of those that approvals name; None for one that this build does not know.
+    pub fn named(identity: &str) -> Result<Option<Self>, PolicyError> {
+        let known = [Self::v3()?, Self::v2()?];
+        Ok(known.into_iter().find(|table| table.identity == identity))
     }
 
     pub fn identity(&self) -> &str {
@@ -214,6 +244,17 @@ impl PolicyTable {
     pub fn capability(&self, class: AuthorClass) -> &CapabilityRow {
         // Loading requires exactly one row per author class.
         &self.capabilities[&class]
+    }
+
+    /// Whether one program of `class` may both read the state and prepare previews on `puzzle`. A puzzle that the host does
+    /// not name is no puzzle of the exception (BND.21).
+    pub fn reads_and_prepares(&self, class: AuthorClass, puzzle: Option<Puzzle>) -> bool {
+        puzzle.is_some() && self.capability(class).reads_and_prepares == puzzle
+    }
+
+    /// The rows that answer in portions too, for observation only (owner, 31 December 2026).
+    pub fn in_portions(&self) -> &BTreeSet<String> {
+        &self.in_portions
     }
 
     pub fn base_tier(&self) -> &[TierEntry] {
@@ -300,6 +341,7 @@ impl PolicyTable {
 fn load_capabilities(
     rows: Vec<Json>,
     admitted: &BTreeSet<AuthorClass>,
+    version: u64,
 ) -> Result<BTreeMap<AuthorClass, CapabilityRow>, PolicyError> {
     let mut capabilities = BTreeMap::new();
     for (index, row) in rows.into_iter().enumerate() {
@@ -329,8 +371,18 @@ fn load_capabilities(
             row.expect_text("display", display_text)?;
             (Reads::BaseTier, preview, display)
         };
+        // Version 3 states the rule in every row. Only the solver's own tools may have the exception, and only on Full.
+        let reads_and_prepares = if version == 2 {
+            None
+        } else {
+            match row.text("reads_and_prepares")?.as_str() {
+                "never" => None,
+                "full" if class == AuthorClass::Own && preview == PreviewRule::AdmittedClass => Some(Puzzle::Full),
+                _ => return Err(error(&row.field("reads_and_prepares"), "expected never, or full for the class own")),
+            }
+        };
         row.finish()?;
-        if capabilities.insert(class, CapabilityRow { class, reads, preview, display }).is_some() {
+        if capabilities.insert(class, CapabilityRow { class, reads, preview, display, reads_and_prepares }).is_some() {
             return Err(error(&format!("{field}.class"), format_args!("duplicate class `{name}`")));
         }
     }
@@ -342,12 +394,12 @@ fn load_capabilities(
 
 fn load_base_tier(
     bytes: &[u8],
-    version: u64,
     admitted: &BTreeSet<AuthorClass>,
 ) -> Result<Vec<TierEntry>, PolicyError> {
     let mut root = Parser::parse(bytes, "base_tier")?.object("base_tier")?;
-    if root.integer("policy_table")? != version {
-        return Err(error("base_tier.policy_table", "version differs from the table"));
+    // Version 3 changed no ruling, so both tables name version 2's list.
+    if root.integer("policy_table")? != 2 {
+        return Err(error("base_tier.policy_table", "version differs from the list's"));
     }
     let entries = root.array("entries")?;
     root.finish()?;
@@ -451,11 +503,26 @@ fn valid_source(source: &str) -> bool {
     })
 }
 
-/// Check a solving-profile tool under OV-5. The host vouches for `shipped` module names by source digest.
-/// Built-in tools use [`crate::admit_built_in`] with their reviewed class rows.
+/// [`admit_on`] for a puzzle that the caller does not name: no program both reads the state and prepares previews.
+pub fn admit_under(
+    table: &PolicyTable,
+    program: &Program,
+    module: &str,
+    function: &str,
+    author: AuthorClass,
+    grant: &Grant,
+    shipped: &BTreeSet<String>,
+) -> Result<Admission, IrError> {
+    admit_on(None, table, program, module, function, author, grant, shipped)
+}
+
+/// Check a solving-profile tool for a session of `puzzle` under OV-5. The host vouches for `shipped` module names by
+/// source digest. Built-in tools use [`crate::admit_built_in`] with their reviewed class rows.
 /// A reachable call to a missing function returns `Err`, as does a missing entry summary. The caller treats either
 /// error as a refusal.
-pub fn admit_under(
+#[allow(clippy::too_many_arguments)]
+pub fn admit_on(
+    puzzle: Option<Puzzle>,
     table: &PolicyTable,
     program: &Program,
     module: &str,
@@ -473,6 +540,7 @@ pub fn admit_under(
             diagnostics: report.diagnostics,
             separation: Separation::default(),
             open_cells: Vec::new(),
+            foreign: None,
         });
     }
     let summary = report
@@ -567,8 +635,25 @@ pub fn admit_under(
                     .is_some_and(|entry| entry.ruling == Ruling::In && entry.facts == Facts::StateDependent)
             }),
     };
+    let foreign = reached.functions.keys().map(|&(m, _)| m).find(|&m| m != module && !shipped.contains(m));
+    let foreign = foreign.map(str::to_owned);
     let capability = table.capability(author);
+    let reads_restricted_row = reached
+        .rows
+        .iter()
+        .any(|row| table.tier_row(row).is_some_and(|e| e.ruling == Ruling::In && e.classes.is_some()));
+    // A state that is read in portions is read for observation only (owner, 31 December 2026, Q11.3).
+    let in_portions = reached.record_reads.iter().any(|row| table.in_portions.contains(*row));
+    let observes_only = "a program that reads the state in portions prepares no preview and returns or writes no word: \
+                         name the pieces or slots that it needs instead (LG3.13, BND.39, OV-10)";
     if separation.prepares_previews {
+        // Version 3's exception opens reads of the state, and nothing else that separation keeps from a preview: what a
+        // run learns from its own preview (BND.42), a declassifier's result, an observation row of the jumbled solve, and
+        // a read that the walk could not judge.
+        let reads_state_alone = !unknown
+            && unattributed.is_empty()
+            && !reads_restricted_row
+            && !summary.state_reads.iter().any(|r| matches!(r, StateRead::Outcome | StateRead::Declassifier(_)));
         if capability.preview == PreviewRule::Refused {
             refuse(
                 NOT_GRANTED,
@@ -577,29 +662,32 @@ pub fn admit_under(
                     author.name()
                 ),
             );
-        } else if separation.reads_state {
+        } else if in_portions && table.reads_and_prepares(author, puzzle) {
+            refuse(NOT_GRANTED, observes_only.into());
+        } else if separation.reads_state && !(reads_state_alone && table.reads_and_prepares(author, puzzle)) {
             refuse(
                 NOT_GRANTED,
-                "a program in the solving profile reads state-derived data or prepares previews, never both \
-                 (LG3.13, BND.39, OV-5)"
+                "this program cannot both read the state and prepare a preview: write one tool that reads, and another \
+                 that prepares the preview (LG3.13, BND.39, OV-5)"
                     .into(),
+            );
+        } else if let (true, Some(m)) = (separation.reads_state, &foreign) {
+            refuse(
+                NOT_GRANTED,
+                format!(
+                    "this program cannot both read the state and prepare a preview, because it uses module `{m}`, which \
+                     is neither your own nor one of the built-in modules (LG3.13, BND.39, OV-9)"
+                ),
             );
         }
     }
-    let reads_restricted_row = reached
-        .rows
-        .iter()
-        .any(|row| table.tier_row(row).is_some_and(|e| e.ruling == Ruling::In && e.classes.is_some()));
-    if reads_restricted_row
+    if (reads_restricted_row || in_portions)
         && !separation.prepares_previews
         && (super::carries_word(&entry.result.ty) || reached.writes_word)
     {
-        refuse(
-            NOT_GRANTED,
-            "a program that reads a jumbled-solve observation row prepares no preview and returns or writes no word \
-             (LG3.13, BND.39, OV-5)"
-                .into(),
-        );
+        let of_the_jumbled_solve = "a program that reads a jumbled-solve observation row prepares no preview and returns \
+                                    or writes no word (LG3.13, BND.39, OV-5)";
+        refuse(NOT_GRANTED, if reads_restricted_row { of_the_jumbled_solve } else { observes_only }.into());
     }
     if capability.display == DisplayRule::NothingAfterStateRead
         && separation.reads_state
@@ -613,7 +701,7 @@ pub fn admit_under(
             ),
         );
     }
-    Ok(Admission { diagnostics, separation, open_cells: Vec::new() })
+    Ok(Admission { diagnostics, separation, open_cells: Vec::new(), foreign })
 }
 
 /// [`admit_under`] for a `forked_built_in` tool, with OV-5's first fork limit: in the solving profile a fork is
@@ -669,6 +757,9 @@ struct Reachable<'a> {
     rows: BTreeSet<String>,
     workspace_reads: BTreeSet<&'a str>,
     choice_readers: BTreeSet<&'a str>,
+    /// The rows of keyed reads whose declared answer is a record, or a type that the walk does not know: for a row that
+    /// answers a list otherwise, a portion.
+    record_reads: BTreeSet<&'a str>,
     writes_word: bool,
 }
 
@@ -696,8 +787,11 @@ impl<'a> Reachable<'a> {
                 match expr {
                     Expr::Call { callee: Callee::Fn { module: called, name }, .. }
                     | Expr::FnRef { module: called, name } => pending.push((called.as_deref().unwrap_or(module), name)),
-                    Expr::ReadSnapshotWith { query, .. } => {
+                    Expr::ReadSnapshotWith { query, ty, .. } => {
                         reached.rows.insert(query.clone());
+                        if matches!(ty.ty, Ty::Record(_) | Ty::Var(_)) {
+                            reached.record_reads.insert(query);
+                        }
                     }
                     // A typed kernel operation is a snapshot read of its own row (the checker's `kernel_expr`), so
                     // the base tier and capability separation judge it as they judge a keyed read of that row.

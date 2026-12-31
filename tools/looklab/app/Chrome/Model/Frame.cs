@@ -42,6 +42,8 @@ public sealed class DockState
     // B31: the panel an explicit open showed while the dock was folded to its rail; it shows over the fold until the
     // dock's open panel changes. The fold rule itself is the frame's.
     public string? Revealed { get; set; }
+    // Q2.1: the panel that stood there before the first one was opened over the fold.
+    public string? Beneath { get; set; }
     // The panel that is on the screen: a folded dock shows only the one that was opened over the fold. Its icon alone is lit.
     public string? Shown(bool folded) => !folded || Revealed == Open ? Open : null;
 }
@@ -66,9 +68,9 @@ public sealed class FrameModel
     // The side whose panel an act opened last. Where the window has no room for both side panels this one stays and the other gives
     // way (FrameFit.SidePanels). It is the window's own, and no part of an arrangement.
     public DockSide? Asked { get; private set; }
-    // How often a panel was asked for, so that the frame answers each time where even the panel alone has no room.
-    public int Asks { get; private set; }
-    private void Ask(DockSide side) { Asked = side; Asks++; }
+    private void Ask(DockSide side) => Asked = side;
+    // Whether a side panel stays open beside the views where the window has no room for it (its pin).
+    public Func<string, bool> Pinned { get; set; } = _ => false;
     public event Action? Changed;
 
     private bool Refuse(string reason) { Refusal = reason; Safe.Raise(Changed); return false; }
@@ -146,7 +148,8 @@ public sealed class FrameModel
     public bool RevealDock(DockSide side, string id, bool folded)
     {
         if (!Docks[side].Panels.Contains(id)) return Refuse($"{id} is not a panel of the {side.ToString().ToLowerInvariant()} dock");
-        Docks[side].Revealed = folded ? id : null; Docks[side].Open = id; Ask(side);
+        if (folded) Cover(side, id); else Docks[side].Revealed = null;
+        Docks[side].Open = id; Ask(side);
         return Accept(own => own.ShowDock(side, id));
     }
 
@@ -159,10 +162,43 @@ public sealed class FrameModel
         if (!dock.Panels.Contains(id)) return Refuse($"{id} is not a panel of the {side.ToString().ToLowerInvariant()} dock");
         // K2: another layout can have opened another panel since: then this one is not shown, and the press shows it.
         if (away && dock.Shown(folded) == id) { Ask(side); Refusal = null; Safe.Raise(Changed); return true; }
-        if (folded && dock.Shown(true) != id) { Ask(side); dock.Revealed = id; dock.Open = id; return Accept(own => own.ShowDock(side, id)); }
+        if (folded && dock.Shown(true) != id) { Ask(side); Cover(side, id); dock.Open = id; return Accept(own => own.ShowDock(side, id)); }
         dock.Revealed = null;
         if (dock.Open != id) Ask(side);
         return ToggleDock(side, id);
+    }
+
+    // Q2.1: a panel is opened over the views. There is one drawer at a time, so the one of the other side goes and does not come back
+    // by itself.
+    private void Cover(DockSide side, string id)
+    {
+        DockState dock = Docks[side];
+        // A drawer that was pinned stands beside the views, and what is opened now lies over it.
+        if (dock.Revealed == null || dock.Revealed != dock.Open || (dock.Open != id && Pinned(dock.Open))) dock.Beneath = dock.Open;
+        foreach (DockSide other in Docks.Keys) if (other != side) Uncover(other);
+        dock.Revealed = id;
+    }
+
+    // The window has room for one drawer alone, and it is the other side's.
+    public void GiveWay(DockSide side) => Uncover(side);
+
+    // It goes. A pinned panel that stood there before stands beside the views again, in the solver's arrangement too.
+    private void Uncover(DockSide side)
+    {
+        DockState dock = Docks[side]; string? over = dock.Revealed, under = dock.Beneath;
+        dock.Revealed = dock.Beneath = null;
+        if (over == null || over != dock.Open || under == null || under == over || Pinned(over) || !Pinned(under)) return;
+        dock.Open = under; if (hand?.Docks[side] is { } own && own.Open == over) own.Open = under;
+    }
+
+    // Q2.1: the drawer over the views closes. The arrangement keeps its panel, which a wider window shows beside the views again.
+    public bool PutAway(DockSide side)
+    {
+        DockState dock = Docks[side];
+        if (dock.Revealed == null && Asked != side) return false;
+        Uncover(side); if (Asked == side) Asked = null;
+        Refusal = null; Safe.Raise(Changed);
+        return true;
     }
 
     public bool ShowDock(DockSide side, string? id)

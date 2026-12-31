@@ -27,6 +27,9 @@ internal interface IStripAdapter : IPartAdapter
 
     /// <summary>The model's own tables, or null while they are read.</summary>
     StripPlaces? Places();
+
+    /// <summary>The positions that have a mark of the strip or of the orbit page in the views now.</summary>
+    IReadOnlyList<(string Slot, int Position)> Marked { get; }
 }
 
 internal static partial class ShellAdapters
@@ -58,7 +61,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
     {
         // A run that is watched or measured keeps its window as it is.
         if (!D02.ShellJumble.Solving) return null;
-        _model = new SolveStrip(this, position => Tables()?.Orbit(position));
+        _model = new SolveStrip(this, position => Tables()?.Orbit(position)) { Choice = Choice };
         // The names of the pieces come from the same tables, and a view names a piece before any role is there.
         _ = Tables();
         return _strip = new RelationStrip(_model, () => frame.Tokens, _ => 0);
@@ -96,10 +99,17 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
             seat.Frame.Recoloured -= marks.QueueRedraw;
         }
         _model?.Close();
-        (_seat, _model, _strip, _marks, _drawn, _sought) = (null, null, null, null, 0, null);
+        (_seat, _model, _strip, _marks, _drawn, _sought, Marked) = (null, null, null, null, 0, null, []);
     }
 
     private void Again() => _strip?.Refresh(false);
+
+    // What the solver chose last: a place in the list of the opened orbit's page, or the piece that is selected in a view.
+    private StripChoice? Choice()
+    {
+        if (ShellAdapters.Rail is { Listed: true, Chosen: { } place }) return new(null, place.Position, () => ReferenceEquals(ShellAdapters.Rail.Chosen, place));
+        return ShellAdapters.Piece.Picked is { } picked ? new(picked.Piece, picked.Slot is { } slot ? Tables()?.Position(slot) : null, () => ShellAdapters.Piece.Picked == picked) : null;
+    }
 
     /// <summary>At most one reading, after the frame is submitted, and none while the strip is out of sight, a turn moves or a
     /// key is on its way or waits for its turn. The marks follow the views in every frame.</summary>
@@ -119,7 +129,8 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
         // The position that is chosen on the opened orbit's page has its mark beside the strip's.
         var chosen = ShellAdapters.Rail.Chosen;
         var named = seen ? model.Marks() : [];
-        Mark(seat, model, marks, chosen is null ? named : [.. named, (SolveOrbit.Mark, chosen.Position)], strip.Linked, chosen);
+        Marked = chosen is null ? named : [.. named, (SolveOrbit.Mark, chosen.Position)];
+        Mark(seat, model, marks, Marked, strip.Linked, chosen);
     }
 
     public void Name(string row, string args, Func<bool> stands) => _model?.Name(row, args, stands);
@@ -131,6 +142,8 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
     public bool Reads => _model?.Reads == true;
 
     public StripPlaces? Places() => Tables();
+
+    public IReadOnlyList<(string Slot, int Position)> Marked { get; private set; } = [];
 
     private StripPlaces? Tables()
     {

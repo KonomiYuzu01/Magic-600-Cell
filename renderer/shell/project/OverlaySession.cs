@@ -89,7 +89,11 @@ public sealed record OverlayOutcome(string? Code, string? Recorded, string? Mess
 
 /// <summary>A change of the session's history that the solver's file does not have yet: the entry that made it, the step of
 /// the history (change, undo or redo), why it waits, and what it changes, in the window's words.</summary>
-public sealed record OverlayWaiting(string Name, string Step, string? Reason, IReadOnlyList<PreviewChange> Changes);
+public sealed record OverlayWaiting(string Name, string Step, string? Reason, IReadOnlyList<PreviewChange> Changes)
+{
+    /// <summary>Whether the layout history can go the other way over the change: one of the arrangement alone stands in no history.</summary>
+    public bool Turns { get; init; } = true;
+}
 
 /// <summary>How the customisations stand. <paramref name="Word"/> is how the session's last change does, in the window's words,
 /// or null without one, and <paramref name="Reason"/> why; <paramref name="NoEffect"/> has the parts of it that are not in use.
@@ -265,8 +269,9 @@ public sealed partial class OverlaySession
     /// frame takes over, or null: then the product stands as it is.</summary>
     public OverlayLaid? Lay(WorkspaceSet layouts, Keymap keys, CommandRegistry registry, Appearance look)
     {
+        _shippedLook = look.Store();
         if (!_open) return null;
-        (_registry, _shippedKeys, _appearance, _shippedLook, _shippedLayouts) = (registry, keys, look, look.Store(), layouts);
+        (_registry, _shippedKeys, _appearance, _shippedLayouts) = (registry, keys, look, layouts);
         if (_host!.Lay(BuildProductJson(layouts, keys, registry, look)) != Ok) Stop(Plain(_host.LastError()));
         else if (Read(Laid, out string? unread) is not { } laid) Stop(unread!);
         else { (InForce, Off, _mark) = (laid, null, laid.Digest); _marks[_mark] = new Mark(laid.Digest, null); Owes(laid); }
@@ -281,7 +286,7 @@ public sealed partial class OverlaySession
         foreach (OverlayLeft entry in left) window.Feed.Console.Log(Line(entry));
         if (_notice != null) window.Feed.Console.Log(_notice);
         window.Feed.Jobs.Changed += JobsChanged;
-        // Safe mode is already shown by its chip in the top bar, whose tooltip holds SafeModeLine; Console keeps the line.
+        // Safe mode is already said by the band above the views, in SafeModeLine; Console keeps the line.
         string? said = SafeMode ? null : _notice ?? (left.Count == 0 ? null : left.Count == 1 ? Line(left[0]) : left.Count + " customisations are not in use; the Console says why");
         _notice = null;
         // A warning of the start itself keeps its place; the Console has every line.
@@ -715,6 +720,8 @@ public sealed partial class OverlaySession
                     else Follow(null);
                     if (reload) ReadLayouts();
                 }
+                // The solve has gone back to what it kept before that step. What stands now is kept in the next frame.
+                if (_held && _input != null) _pending.Add((ByHand(_window!.Tracker.Capture()), _input, 0, true));
             }
             Came(receipt);
         });
@@ -792,7 +799,7 @@ public sealed partial class OverlaySession
 
     private string WaitingLine(OverlayWaiting waits, string? why) =>
         (waits.Step == "change" ? "" : "The " + waits.Step + " of ") + waits.Name + " is not in use yet" + (why == null ? "" : ": " + why)
-        + "; run " + RetryLabel + " or " + _registry!.Commands[waits.Step == "undo" ? RedoRow : UndoRow].Label;
+        + "; run " + RetryLabel + (waits.Turns ? " or " + _registry!.Commands[waits.Step == "undo" ? RedoRow : UndoRow].Label : "");
 
     // The window takes over what is in force, as one step of its layout history: the step that it went back or forth to, when
     // that one was made under the same customisations, else a new one under `name`.
@@ -842,7 +849,7 @@ public sealed partial class OverlaySession
     }
 
     private static Dictionary<string, string> Values(string stored) =>
-        stored.Split('\n').Select(line => line.Split('=', 2)).ToDictionary(line => line[0], line => line[1], StringComparer.Ordinal);
+        stored.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.Split('=', 2)).ToDictionary(line => line[0], line => line[1], StringComparer.Ordinal);
 
     private static Appearance LookIn(string stored, Appearance like, string? family)
     {
@@ -951,7 +958,8 @@ public sealed partial class OverlaySession
         };
         return new OverlayStanding(root.GetProperty("safe_mode").GetBoolean(), unreadable, Text(root, "line"), word, reason,
             At(root, "no_effect") is { ValueKind: JsonValueKind.Array } left ? left.EnumerateArray().Select(entry => new OverlayLeft(entry.GetProperty("place").GetString()!, Text(entry, "reason") ?? "")).ToArray() : Array.Empty<OverlayLeft>(),
-            Text(root, "fault"), word == NotYet ? new OverlayWaiting(pending.GetProperty("name").GetString()!, pending.GetProperty("step").GetString()!, reason, WaitingLines(pending)) : null,
+            Text(root, "fault"), word == NotYet ? new OverlayWaiting(pending.GetProperty("name").GetString()!, pending.GetProperty("step").GetString()!, reason, WaitingLines(pending))
+                { Turns = At(pending, "turns").ValueKind != JsonValueKind.False } : null,
             Text(root, "digest"), applied.ValueKind == JsonValueKind.Object ? Laid(applied) : null, At(root, "overlay") is { ValueKind: JsonValueKind.Object } own ? (JsonObject)JsonNode.Parse(own.GetRawText())! : null, Text(root, "base"));
     }
 

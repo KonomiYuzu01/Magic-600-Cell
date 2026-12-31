@@ -6,11 +6,13 @@ mod common;
 
 use c600_command::{
     code, draft_args, Caller, CommandLayer, Completion, CompletionKind, Direction, Error, HeadlessFrames, Invocation,
-    Kind, Overlay, Provenance, Receipt, Reopen, Revision, Secret, Shell, Status, Table, POLICY_ROW, RECORD_ROW,
+    Kind, Overlay, Provenance, Receipt, Reopen, Revision, Secret, Shell, Status, Table, DESK_UNDO_ROW, POLICY_ROW,
+    RECORD_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::{ProtectedSet, ProtectionMode};
 use c600_session::disk::{Fault, MemDisk};
+use c600_session::journal;
 use c600_session::JournalStore;
 
 const SECRET: [u8; 32] = [7; 32];
@@ -52,6 +54,22 @@ fn reopen(disk: &MemDisk, secret: [u8; 32]) -> Fixture {
         Err(error) => panic!("the session does not reopen: {error:?}"),
     };
     Fixture { layer, shell: Shell::new(Secret::fixed(secret), "shell"), frames: HeadlessFrames::new() }
+}
+
+/// Makes the disk's journal one of the build before the desk's history: no action says where it stands, so a lock and the
+/// policy are steps of the moves (ADR-D01.14).
+fn older(disk: &MemDisk) {
+    let mut bytes = Vec::new();
+    for payload in journal::scan(&disk.durable("journal").unwrap()).payloads {
+        let mut record = json::parse(&payload).unwrap();
+        if let Value::Object(fields) = &mut record {
+            if let Some(Value::Object(action)) = fields.get_mut("transaction") {
+                action.remove("history");
+            }
+        }
+        bytes.extend(journal::frame(record.canonical().as_bytes()));
+    }
+    disk.overwrite("journal", &bytes);
 }
 
 fn none() -> ProtectedSet {
@@ -172,7 +190,8 @@ fn a_reopened_session_keeps_its_moves_stacks_and_receipts() {
 }
 
 /// CT-ONE-21 (part: the protected set and its undo through the original permission path survive a reopen; not run:
-/// the shell's confirmation dialog), LI.26 (draft).
+/// the shell's confirmation dialog), LI.26 (draft). The undo is one of a solve of an earlier build. A lock of today stands
+/// in no history, and the undo after a reopen takes the commit beneath it, which the lock keeps (ADR-D01.14).
 #[test]
 fn a_protection_change_is_durable_and_its_release_needs_confirmation() {
     let disk = MemDisk::new();
@@ -186,6 +205,13 @@ fn a_protection_change_is_durable_and_its_release_needs_confirmation() {
     let mut g = reopen(&disk, SECRET);
     assert_eq!(g.kept(), kept);
     assert_eq!(g.layer.outcome(&set.command, &set.request), Some(set));
+    assert_eq!(code_of(&g.step(Direction::Undo, true)), code::ORBIT_WOULD_MOVE);
+    assert_eq!((g.layer.position().moves.undo, g.layer.position().desk.undo), (1, 0));
+    assert_eq!(g.kept(), kept);
+    drop(g);
+    older(&disk);
+    let mut g = reopen(&disk, SECRET);
+    assert_eq!(g.layer.protected().orbits(), [1]);
     // Undoing the change releases the orbit: it needs the solver's confirmation (LI.26).
     assert_eq!(code_of(&g.step(Direction::Undo, false)), code::CONFIRMATION_REQUIRED);
     let released = g.step(Direction::Undo, true);
@@ -199,7 +225,8 @@ fn a_protection_change_is_durable_and_its_release_needs_confirmation() {
 }
 
 /// CT-ONE-21 (part: the protection policy, its change's receipt and its undo survive a reopen from the journal, so a
-/// reopened session judges under the policy the live one had and redoes the change), KN5.20, LB2.3 (draft).
+/// reopened session judges under the policy the live one had and redoes the change), KN5.20, LB2.3 (draft). The undo is
+/// one of a solve of an earlier build: a change of the policy of today stands in no history (ADR-D01.14).
 #[test]
 fn a_policy_change_and_its_undo_are_durable_in_the_journal() {
     let disk = MemDisk::new();
@@ -212,9 +239,14 @@ fn a_policy_change_and_its_undo_are_durable_in_the_journal() {
     let kept = (f.kept(), f.layer.policy());
     assert_eq!(kept.1, ProtectionMode::Strict);
     drop(f);
-    let mut g = reopen(&disk, SECRET);
+    let g = reopen(&disk, SECRET);
     assert_eq!((g.kept(), g.layer.policy()), kept);
     assert_eq!(g.layer.outcome(&set.command, &set.request), Some(set));
+    assert_eq!((g.layer.position().moves.undo, g.layer.position().desk.undo), (1, 0));
+    drop(g);
+    older(&disk);
+    let mut g = reopen(&disk, SECRET);
+    assert_eq!(g.layer.policy(), ProtectionMode::Strict);
     let undone = g.step(Direction::Undo, false);
     assert!(matches!(undone.status, Status::Committed(_)), "{:?}", undone.status);
     assert_eq!(g.layer.policy(), ProtectionMode::Net);
@@ -450,8 +482,8 @@ fn a_record_write_and_its_undo_are_durable_in_the_journal() {
     let write = shell.prepare(&layer, RECORD_ROW, args).unwrap();
     let written = shell.send(&mut layer, write.clone());
     assert!(matches!(written.status, Status::Completed(Completion { kind: CompletionKind::Workspace, .. })));
-    let hint = layer.undo_hint(Direction::Undo).expect("the write is undoable");
-    let undone = shell.invoke(&mut layer, "session.undo", json::object([("hint", hint.to_json())])).unwrap();
+    let hint = layer.desk_hint(Direction::Undo).expect("the write is undoable");
+    let undone = shell.invoke(&mut layer, DESK_UNDO_ROW, json::object([("hint", hint.to_json())])).unwrap();
     assert!(matches!(undone.status, Status::Committed(_)), "{:?}", undone.status);
     let records = layer.records().clone();
     assert_eq!((records["w"].value.as_ref(), records["w"].version), (None, 2));

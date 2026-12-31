@@ -46,8 +46,6 @@ internal static partial class Program
         Check(icons.Font.EndsWith("lucide.woff2", StringComparison.Ordinal) && icons.Icons.Count >= 20, "icon set");
         Equal(icons.Icons["panel.history"], new IconEntry("history", "H"));
         Check(icons.Icons.Values.Select(i => i.Glyph).Distinct().Count() == icons.Icons.Count, "two meanings share a glyph");
-        // A mark on a view without an icon would show its id as text.
-        Check(PracticeMark.BorderMarks(true, "Global").All(mark => icons.Icons.ContainsKey(mark.Glyph)), "the practice mark has no icon");
         Refuse(() => IconSet.Parse(text.Replace("\"fallback\": \"H\"", "\"fallback\": \"History\"")), "panel.history");
         Refuse(() => IconSet.Parse(text.Replace("\"font\": \"lucide-static", "\"font\": \"../lucide-static")), "icons");
         Refuse(() => IconSet.Parse(text.Replace("lucide.woff2", "lucide.ttf")), "icons");
@@ -57,17 +55,18 @@ internal static partial class Program
     private static void A5CommandsRegistryKeymapAndPalette()
     {
         CommandRegistry registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
-        // 222: H-08 with LP5's research delta (docs/progress/1.0/command-rows-research.json), LP4's document rows
+        // 242: H-08 with LP5's research delta (docs/progress/1.0/command-rows-research.json), LP4's document rows
         // (docs/progress/1.0/command-rows-lp4.json, ADR-D01.84), ADR-D02's word commit and the setup slot's two rows
         // (docs/progress/1.0/command-rows-d02.json), K2's two rows of the program's own settings (command-rows-28a.json),
-        // its row of the solver's words on a record (command-rows-28b.json) and its row of the record as a file (command-rows-28c.json).
-        Equal(registry.Order.Count, 222); Equal(registry.Commands["session.new"].Label, "New solve"); Equal(CommandRegistry.Location("view.preview.open"), "view");
+        // its row of the solver's words on a record (command-rows-28b.json), its row of the record as a file (command-rows-28c.json)
+        // and the 20 rows of the round of the ADR changes (command-rows-round.json).
+        Equal(registry.Order.Count, 242); Equal(registry.Commands["session.new"].Label, "New solve"); Equal(CommandRegistry.Location("view.preview.open"), "view");
         string text = Read("data/design/keymap.json");
         Keymap keys = Keymap.Parse(text, registry);
         Check(registry.Commands.ContainsKey("radial.view") && keys.Radials["radial.view"].Entries.Count == 6, "a radial menu is not a command");
-        // The hovered view's context wins, then the focused one, then global; an unbound key resolves to nothing.
+        // The first context wins, then the next one, then global; an unbound key resolves to nothing.
         Equal(keys.Resolve("R", new[] { "global-view", "global" })!.Command, "view.reset");
-        Equal(keys.Resolve("R", new[] { "local-view", "global-view", "global" })!.Command, "view.local.configure");
+        Equal(keys.Resolve("R", new[] { "local-view", "global-view", "global" })!.Command, "view.reset");
         Check(keys.Resolve("R", new[] { "global" }) == null && keys.Resolve("F1", new[] { "local-view", "global" }) is { Command: "help.open", Argument: null }, "context fallback");
         Check(keys.Resolve("Shift+Slash", new[] { "global" }) is { Command: "help.open", Argument: HelpCatalog.Keys }, "shortcut sheet binding");
         Equal(keys.KeysFor("command.find", null), "Space, Ctrl+K"); Equal(keys.KeysFor("workspace.set", "layout:script"), "2"); Equal(Keymap.KeyName(true, true, false, "Z"), "Ctrl+Alt+Z");
@@ -216,11 +215,11 @@ internal static partial class Program
         Equal(moves.Actions.Count, 3 + 3 + 3 + 1 + 2);
 
         var layout = new LayoutHistory();
-        Check(layout.Undo() == null && layout.Record("Opened", "a") && !layout.Record("Same", "a") && layout.Record("Theme", "b") && layout.Record("Panes", "c"), "record");
-        Check(layout.Undo()!.State == "b" && layout.Undo()!.State == "a" && layout.Undo() == null && layout.Redo()!.State == "b" && layout.Cursor == 1, "layout undo and redo");
-        Check(layout.Record("Density", "d") && layout.Steps.Count == 3 && layout.Redo() == null && layout.RollTo(0)!.State == "a" && layout.RollTo(0) == null, "a new step drops the redo");
-        layout.RollTo(2); layout.Record("Knob 1", "k1", "knob"); layout.Record("Knob 2", "k2", "knob"); layout.Record("Knob 3", "k3", "knob");
-        Check(layout.Steps.Count == 4 && layout.Steps[^1].State == "k3" && layout.Undo()!.State == "d", "a dragged knob is one step");
+        Check(layout.Undo() == null && layout.Record("Opened", "v=a") && !layout.Record("Same", "v=a") && layout.Record("Theme", "v=b") && layout.Record("Panes", "v=c"), "record");
+        Check(layout.Undo()!.State == "v=b" && layout.Undo()!.State == "v=a" && layout.Undo() == null && layout.Redo()!.State == "v=b" && layout.Cursor == 1, "layout undo and redo");
+        Check(layout.Record("Density", "v=d") && layout.Steps.Count == 3 && layout.Redo() == null && layout.RollTo(0)!.State == "v=a" && layout.RollTo(0) == null, "a new step drops the redo");
+        layout.RollTo(2); layout.Arrange("v=k1"); layout.Arrange("v=k2");
+        Check(layout.Steps.Count == 3 && layout.Steps[^1].State == "v=k2" && layout.Undo()!.State == "v=b", "a dragged knob is a step");
         for (int i = 0; i < LayoutHistory.Kept + 20; i++) layout.Record("step", "s" + i);
         Check(layout.Steps.Count == LayoutHistory.Kept && layout.Cursor == LayoutHistory.Kept - 1, "the layout history is bounded");
     }

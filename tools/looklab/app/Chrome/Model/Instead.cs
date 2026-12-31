@@ -138,7 +138,7 @@ public static class Instead
         ["file.log.compare"] = "open both logs with \"Open document\"",
         ["script.bar"] = "\"Find command\" reaches every row", ["status.sample.show"] = "the views show the stickers of the open solve",
         ["target.block.next"] = "name each position with \"Set Target\"", ["orbit.jump"] = "use \"Switch working orbit\"",
-        [ArmedJump.Row] = "use \"Switch working orbit\"", [GripFrame.TwistRadialRow] = "turn with the keys",
+        [ArmedJump.Row] = "use \"Switch working orbit\"",
         [LocalPlans.DefaultRow] = Cell, [FreeViews.ReturnRow] = "use \"Close a view\"",
         [ResearchRows.RunView] = "\"Read research record\" shows what the run recorded", [ResearchRows.Trace] = "\"Run independent check\" checks the whole record",
         ["jumble.focus.straddlers"] = Try, ["jumble.corrections.mark"] = Try, ["jumble.seat.hold"] = "use \"Name a cap\", then turn with the keys",

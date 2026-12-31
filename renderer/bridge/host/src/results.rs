@@ -30,7 +30,7 @@
 //! | `status` | string or null | The layer's own status name (KN5.21). |
 //! | `code`, `message` | string or null | Why it was refused, had no effect or was cancelled. |
 //! | `before`, `after` | revision | The session's nine-field revision; its `digest` is the mechanical digest. `before` is null for the handle's first session. |
-//! | `history` | object | `{changed, how, steps, mechanical, workspace}`: see below. |
+//! | `history` | object | `{changed, how, steps, mechanical, workspace, desk}`: see below. |
 //! | `preview` | int or null | The preview the command made or used. |
 //! | `job` | int or null | The job it started. |
 //! | `result` | `{type, digest}` or null | The typed result [`m6h_job_result`] reads. |
@@ -39,11 +39,12 @@
 //! | `document` | object or null | The document that a row of the documents was about, answered or refused ([`crate::services`]); null for every other row. |
 //! | `display` | `{state, engine_revision}` | `state` is `current`, `pending` or `awaiting_recovery` when it is read; the first frame at `engine_revision` or later shows the state after the command. |
 //!
-//! `history.changed` is `mechanical` (`session.undo`'s history), `workspace` (`layout.undo`'s) or `none`; `how` is `step`,
-//! `undo`, `redo` or null, and `steps` how many. `mechanical` and `workspace` are each
-//! `{before: {cursor, length}, after: {cursor, length}, undo, redo}`: `cursor` counts the steps an undo can still take
-//! back, `length` those and the ones a redo can repeat, and `undo` and `redo` are the hints (`{order, target}`) that the
-//! next undo or redo command names, or null.
+//! `history.changed` is `mechanical` (`session.undo`'s history), `workspace` (`layout.undo`'s), `desk` (`desk.undo`'s) or
+//! `none`; `how` is `step`, `undo`, `redo` or null, and `steps` how many. A new step of one history can shorten
+//! another: the one that took the step is named. `mechanical`, `workspace` and `desk` are each `{before: {cursor,
+//! length}, after: {cursor, length}, undo, redo}`: `cursor` counts the steps an undo can still take back, `length`
+//! those and the ones a redo can repeat, and `undo` and `redo` are the hints (`{order, target}`) that the next undo or
+//! redo command names, or null.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
@@ -337,13 +338,14 @@ fn count(value: Option<u64>) -> Value {
 }
 
 /// How a history got from one position to another, and in how many steps: a new step when its newest action was done
-/// after `order`, else an undo or a redo by the way its cursor went.
+/// after `order`, else an undo or a redo by the way its cursor went. A step taken back waits to be repeated. One that is
+/// gone, since a later action wrote what it had written, was not taken back.
 fn how(before: &HistoryPosition, after: &HistoryPosition, order: u64) -> Option<(&'static str, u64)> {
     if before == after {
         None
     } else if after.undo_target.is_some_and(|newest| newest > order) {
         Some(("step", after.undo.saturating_sub(before.undo).max(1)))
-    } else if after.undo < before.undo {
+    } else if after.undo < before.undo && after.redo > before.redo {
         Some(("undo", before.undo - after.undo))
     } else if after.undo > before.undo {
         Some(("redo", after.undo - before.undo))
@@ -383,22 +385,25 @@ fn history_json(before: Option<&Position>, after: &Position) -> Value {
             ("redo", hint(of(after).redo_target)),
         ])
     };
+    // A new step is of the history whose newest step it is, also where it took steps of another one away. An action that
+    // stands in none changes none, whatever it took away.
     let change = before.and_then(|before| {
-        if before.moves != after.moves {
-            Some(("mechanical", how(&before.moves, &after.moves, before.order)))
-        } else if before.layout != after.layout {
-            Some(("workspace", how(&before.layout, &after.layout, before.order)))
-        } else {
-            None
-        }
+        let sides = [
+            ("mechanical", &before.moves, &after.moves),
+            ("workspace", &before.layout, &after.layout),
+            ("desk", &before.desk, &after.desk),
+        ];
+        let went = || sides.iter().filter_map(|(name, was, is)| Some((*name, how(was, is, before.order)?)));
+        went().find(|(_, (how, _))| *how == "step").or_else(|| went().next())
     });
-    let (changed, how) = change.unwrap_or(("none", None));
+    let (changed, how) = change.map_or(("none", None), |(name, how)| (name, Some(how)));
     json::object([
         ("changed", Value::String(changed.to_owned())),
         ("how", text(how.map(|(how, _)| how))),
         ("steps", number(how.map_or(0, |(_, steps)| steps))),
         ("mechanical", side(|at| &at.moves)),
         ("workspace", side(|at| &at.layout)),
+        ("desk", side(|at| &at.desk)),
     ])
 }
 

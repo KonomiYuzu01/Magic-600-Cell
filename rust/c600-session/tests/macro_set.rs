@@ -11,7 +11,7 @@ use std::time::Instant;
 use c600_command::assistance::Import;
 use c600_command::{
     code, draft_args, Caller, CommandLayer, Completion, Direction, Error, HeadlessFrames, Kind, Overlay, PickOrigin,
-    Provenance, Receipt, RecordValue, RunWord, Secret, Shell, Status, Store, Table,
+    Provenance, Receipt, RecordValue, RunWord, Secret, Shell, Status, Store, Table, DESK_UNDO_ROW,
 };
 use c600_digest::{sha256, sha256_hex};
 use c600_jumble::twist::Menu;
@@ -595,8 +595,8 @@ fn never_4_import_changes_no_state_draft_locks_selection_existing_macro_or_runs_
     assert!(dst.layer.preview().is_none());
 
     // One undo step removes both imported macros and their notes.
-    let hint = dst.layer.undo_hint(Direction::Undo).unwrap();
-    let undone = dst.press("session.undo", json::object([("hint", hint.to_json())]));
+    let hint = dst.layer.desk_hint(Direction::Undo).unwrap();
+    let undone = dst.press(DESK_UNDO_ROW, json::object([("hint", hint.to_json())]));
     assert!(matches!(undone.status, Status::Committed(_)));
     assert!(dst.layer.record("macro/added").is_none());
     assert!(dst.layer.record("macro/clash_2").is_none());
@@ -791,8 +791,8 @@ fn never_7_reopen_replays_imported_macros_and_blocks_identically() {
 
     // Undo after reopen still removes both imported macros in one step.
     let mut shell = Shell::new(Secret::fixed(SECRET), "shell");
-    let hint = reopened.undo_hint(Direction::Undo).unwrap();
-    let undone = shell.invoke(&mut reopened, "session.undo", json::object([("hint", hint.to_json())])).unwrap();
+    let hint = reopened.desk_hint(Direction::Undo).unwrap();
+    let undone = shell.invoke(&mut reopened, DESK_UNDO_ROW, json::object([("hint", hint.to_json())])).unwrap();
     assert!(matches!(undone.status, Status::Committed(_)));
     assert!(reopened.macro_library().is_empty());
 }

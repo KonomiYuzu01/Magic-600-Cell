@@ -287,6 +287,23 @@ pub trait Host {
     fn declared(&mut self, _request: &Request) -> Option<QTy> {
         None
     }
+
+    /// Whether the run, which stands at `limit`, gets one more share of it (KN7.7, KN7.10; OV-11). `given` is how many
+    /// shares of this limit it has had. The call returns once the solver has answered, and the run keeps what it has
+    /// until then. A share is one act of the solver, so a host that cannot ask the solver says no, as by default: then
+    /// the run ends at its limit. A host that wraps another forwards the question.
+    fn more(&mut self, _limit: Limit, _given: u64) -> bool {
+        false
+    }
+}
+
+/// A limit at which a run can stand until the solver gives it another share (OV-11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// The run's own step budget. A share is as many steps again.
+    Steps,
+    /// The host's safety stop, which only the host's clock knows. A share is as much time again.
+    Time,
 }
 
 /// A host's refusal with its optional ERR.8 context (IR-15 draft).
@@ -398,10 +415,14 @@ pub struct Options<'a> {
     /// The independence relation the run pins for its trace keys (LB1.10; LP2 draft). Without one the run holds no
     /// trace key.
     pub relation: Option<&'a Relation>,
+    /// How many shares of steps the run takes at its limit without asking ([`Host::more`]): a repeat of a run takes as
+    /// many as the solver gave that run ([`Summary::shares`]), and ends where it ended.
+    pub shares: u64,
 }
 
 impl<'a> Options<'a> {
-    /// Test tariffs, rows kept, no seed, no interruption, no source ranges, no menu alphabet and no trace relation.
+    /// Test tariffs, rows kept, no seed, no interruption, no source ranges, no menu alphabet, no trace relation and no
+    /// share.
     pub fn new(limits: Amounts) -> Options<'a> {
         Options {
             limits,
@@ -413,6 +434,7 @@ impl<'a> Options<'a> {
             sources: None,
             menu: None,
             relation: None,
+            shares: 0,
         }
     }
 }
@@ -1463,6 +1485,10 @@ struct Machine<'a> {
     children: u64,
     /// A stepped run's gate, which sees each boundary before its operation is admitted (EV2.12; LP4-5).
     gate: Option<&'a mut dyn Gate>,
+    /// How many steps a share is: the run's whole step budget.
+    share: u128,
+    /// How many shares the run takes without asking ([`Options::shares`]).
+    shares: u64,
 }
 
 /// The stop locator of an operation: the call path from the entry (each caller's call site, and each running loop's
@@ -1535,6 +1561,31 @@ impl<'a> Machine<'a> {
             let (at, source) = locate(loaded, frames, sources, node, op);
             return Err(self.meter.interrupted(why, &at, source.as_ref()));
         }
+        let ended = self.meter.charge_at(|| locate(loaded, frames, sources, node, op), kernel, memory, output);
+        match ended {
+            Err(stop) if stop.is_out_of_steps() => self.stand(stop, node, op, kernel, memory, output),
+            ended => ended,
+        }
+    }
+
+    /// The run stands at its step limit, before an operation that has cost nothing yet. With one more share, as many steps
+    /// as its budget had, the operation comes again; without one the run ends there with `stop` (KN7.7, KN7.10; OV-11).
+    #[cold]
+    fn stand(
+        &mut self,
+        stop: Stop,
+        node: Option<NodeId>,
+        op: &str,
+        kernel: u128,
+        memory: u128,
+        output: u128,
+    ) -> Result<(), Stop> {
+        let given = self.meter.shares();
+        if self.share == 0 || !(given < self.shares || self.host.more(Limit::Steps, given)) {
+            return Err(stop);
+        }
+        self.meter.share(self.share);
+        let (loaded, frames, sources) = (self.loaded, &self.frames, self.sources);
         self.meter.charge_at(|| locate(loaded, frames, sources, node, op), kernel, memory, output)
     }
 
@@ -3677,6 +3728,8 @@ impl Loaded {
                 Some(gate) => Some(gate),
                 None => None,
             },
+            share: options.limits.steps,
+            shares: options.shares,
         };
         let outcome = machine.start(f, input, options.seed);
         let Machine { meter, frames, values, .. } = machine;

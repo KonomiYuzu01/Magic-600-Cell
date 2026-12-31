@@ -39,5 +39,5 @@ public sealed partial class OwnStagePanel : VBoxContainer
         return w > 0 && h > 0 ? new PaneRect((int)MathF.Round(r.Position.X), (int)MathF.Round(r.Position.Y), w, h) : null;
     }
 
-    public IEnumerable<Rect2> Openings() => StageRect() is { } r ? new[] { new Rect2(r.X, r.Y, r.Width, r.Height) } : Array.Empty<Rect2>();
+    public IEnumerable<Rect2> Openings() => _view.Opening(StageRect()) is { } r ? new[] { new Rect2(r.X, r.Y, r.Width, r.Height) } : Array.Empty<Rect2>();
 }

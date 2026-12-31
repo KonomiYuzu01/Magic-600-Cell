@@ -5,7 +5,7 @@
  "title": "Choose a repair",
  "start": {
   "text": "Jumble on, after the first two records of the I_a journal, no cap named. Caps 57 and 86 are misaligned (rust/c600-command/tests/repair_list.rs).",
-  "sessions": {"solve": {"state": "j2", "jumble": true, "moves": ["crossing", "record 1", "record 2"], "layout": []}}
+  "sessions": {"solve": {"state": "j2", "jumble": true, "moves": ["crossing", "record 1", "record 2"], "desk": [], "layout": []}}
  },
  "twin": "A committed word that lowers N and is not in the list, or a list from an older state.",
  "operands": {"cap": {"type": "CapId", "given_by": "brief", "value": 57}},
@@ -19,6 +19,7 @@
     "outcome": "done",
     "state": "j2",
     "moves": ["record 2", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["G1 holds before anything else is done."]
    }
@@ -35,6 +36,7 @@
     "code": "KN5:input.argument_form",
     "state": "j2",
     "moves": ["record 2", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["No job starts."]
    }
@@ -50,6 +52,7 @@
     "outcome": "done",
     "state": "j2",
     "moves": ["record 2", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["No list starts."]
    }
@@ -65,6 +68,7 @@
     "outcome": "done",
     "state": "j2",
     "moves": ["record 2", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["It equals the kernel's list, every row, in the same order.", "No row is marked."]
    }
@@ -80,6 +84,7 @@
     "outcome": "done",
     "state": "j2",
     "moves": ["record 2", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["That row's step is shown."]
    },
@@ -97,6 +102,7 @@
     "outcome": "done",
     "state": "j2",
     "moves": ["record 2", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The staged word is (57, x), (d, y), and (57, z) only if z is not 0 (F5)."]
    },
@@ -114,6 +120,7 @@
     "outcome": "done",
     "state": "j2",
     "moves": ["record 2", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The staged word is presented with its poses."]
    },
@@ -135,6 +142,7 @@
     "outcome": "done",
     "state": "j2-repaired",
     "moves": ["repair", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["One entry.", "The poses are as predicted.", "N changed by the row's number."]
    },
@@ -153,6 +161,7 @@
     "outcome": "done",
     "state": "j2",
     "moves": ["record 2", "repair"],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The whole word is taken back."]
    }
@@ -167,6 +176,7 @@
     "outcome": "done",
     "state": "j2-repaired",
     "moves": ["repair", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The whole word is put back."]
    }

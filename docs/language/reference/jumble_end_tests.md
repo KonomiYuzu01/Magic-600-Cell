@@ -16,7 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("sticker_test")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `e07e03e2227b50f77c835ee226b274952015a3b57072be69ccbd1b85da58cece` line 4, column 1 (bytes 55..186)
 
 ## `export fn retained_checkpoint(w: Word) -> RetainedCheckpointVerdict`
@@ -26,7 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("retained_checkpoint")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `e07e03e2227b50f77c835ee226b274952015a3b57072be69ccbd1b85da58cece` line 8, column 1 (bytes 188..357)
 
 ## `export fn label_checkpoint() -> LabelCheckpointVerdict`
@@ -36,5 +36,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("label_checkpoint")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `e07e03e2227b50f77c835ee226b274952015a3b57072be69ccbd1b85da58cece` line 12, column 1 (bytes 359..506)

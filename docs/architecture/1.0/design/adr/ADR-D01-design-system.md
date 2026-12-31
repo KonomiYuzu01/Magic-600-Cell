@@ -2,10 +2,12 @@
 
 Status: **Accepted** (owner, 23 November 2026, at A7: UI/UX freeze round 1; [freeze record](../../../../wiki/decisions/owner-decisions-2026-11-23-a7-freeze.md)). Its
 framework items and slot names are frozen; defaults, tuned values and open items are not (freeze rounds 2 to 4).
-This file is revision 3a. Revisions 4, 5 and 6 beside it amend it, and a later revision wins where they differ
+This file is revision 3a. Revisions 4 to 7 beside it amend it, and a later revision wins where they differ
 ([README](README.md)). The owner approved the content and the dependency list on 22 November 2026 and decided that
 this record follows the owner's picks where they conflict with frozen clauses, without a versioned-change review
 ([overrules](../../../../wiki/decisions/owner-decisions-2026-11-22-adr-d01-overrules.md)). A5 built it in Look Lab, A6 reviewed it, and the owner froze it at A7.
+
+**Read with [revision 7](ADR-D01-rev7-owner-picks.md)** (owner, 31 December 2026). It changes ADR-D01.2, .4 (items 1, 3 and 7), .8 to .10, .12 to .16, .24, .31, .32, .36 to .40, .42 to .44, .47, .49, .50, .53, .55, .56 and .57 to .59.
 
 Revision 3a (22 November 2026, owner's approval of the design/art path): the two-cue sound cap in ADR-D01.27 and
 ADR-D01.56 is lifted (owner: "do not cut"); the full sound table comes in the third freeze round. A5's chrome is built as a

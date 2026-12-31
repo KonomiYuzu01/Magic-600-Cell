@@ -16,7 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `a78a00d93c55a91a889654c4e7fb80b4abe881bb03f5143f280716a7c37a4aab` line 5, column 1 (bytes 146..1564)
 
 ## `fn candidates(reference: List, piece: Record, at: Nat, gauge: List, done: List) -> List`

@@ -321,6 +321,53 @@ fn a_menu_word_is_previewed_and_committed_with_the_arguments_it_showed() {
 
 /// The preview row is available in both modes, and a binding of it answers for the mode that its draft needs, with the
 /// code of the invocation itself. A tool that needs the row waits for Jumble off, since a run previews no menu word.
+/// What the pending preview says of each orbit and of `pieces` before its commit is what the puzzle is after it, counted
+/// from the poses or the labels alone.
+#[track_caller]
+fn looks_like_its_commit(f: &mut Fixture, draft: Value, pieces: &[i64]) {
+    let stands = |f: &Fixture| pieces.iter().map(|&piece| f.layer.preview_goes(piece).unwrap().unwrap()).collect::<Vec<_>>();
+    let before = f.layer.completion().facts.unwrap();
+    assert_eq!(f.layer.preview_homes(), Ok(None), "without a preview nothing is told");
+    let id = f.preview(draft);
+    f.show(id);
+    f.wait(2000);
+    let (homes, goes) = (f.layer.preview_homes().unwrap().unwrap(), stands(f));
+    let args = if f.layer.word_preview().is_some() { f.commit_args() } else { json::object([("preview", int(id))]) };
+    let row = if f.layer.word_preview().is_some() { JUMBLE_WORD_ROW } else { EXECUTE };
+    assert!(committed(&f.call(row, args)));
+    let after = f.layer.completion().facts.unwrap();
+    assert_eq!(f.layer.preview_goes(pieces[0]), Ok(None), "a committed preview tells no more");
+    let row = |facts: &c600_jumble::completion::CompletionFacts, orbit: usize| facts.orbits[orbit + 1];
+    for orbit in 0..35 {
+        let (was, is) = (row(&before, orbit), row(&after, orbit));
+        match homes.iter().find(|home| home.orbit == orbit) {
+            Some(home) => assert_eq!((home.pieces, home.before, home.after), (was.pieces, was.home, is.home), "O{orbit}"),
+            None => assert_eq!(was, is, "O{orbit} changes and is not told"),
+        }
+    }
+    let (left, _) = f.layer.completion_left(None, 177_120).unwrap();
+    for goes in goes {
+        let stands = left.iter().find(|left| left.piece as i64 == goes.piece).map_or(Some(goes.piece as usize), |left| left.stands);
+        assert_eq!(goes.to, stands.map(|at| at as i64), "piece {}", goes.piece);
+    }
+}
+
+/// Never: the last look says another count or another place than the commit leaves, whichever puzzle it is.
+#[test]
+fn the_last_look_says_what_the_commit_leaves() {
+    let pieces: Vec<i64> = (0..177_120).step_by(997).collect();
+    let mut f = off(&[]);
+    for moves in [&[2, 5, 9][..], &[4, 9, 2], &[-2]] {
+        looks_like_its_commit(&mut f, recipe(moves), &pieces);
+    }
+    let mut f = on(&[]);
+    looks_like_its_commit(&mut f, json::object([("letters", letters(&journal(3)))]), &pieces);
+    let left = f.layer.completion_left(None, 177_120).unwrap().0;
+    let away: Vec<i64> = left.iter().filter(|left| left.stands.is_none()).map(|left| left.piece as i64).take(3).collect();
+    assert_eq!(away.len(), 3, "no piece is off the lattice");
+    looks_like_its_commit(&mut f, json::object([("letters", letters(&items([1])))]), &away);
+}
+
 #[test]
 fn the_preview_row_is_available_where_its_draft_works() {
     let menu = letters(&journal(2));
@@ -681,7 +728,7 @@ fn the_note_of_each_word_says_the_origin_that_its_preview_said() {
     f.keep("some", &[9, 10], UNSAID); // 4
     let record = |name: &str| json::object([("record", text(name))]);
     let script = || Origin::Script { document: None, source: Some(SOURCE.to_owned()) };
-    let mut expected = vec![Some(Origin::Workspace); 4];
+    let mut expected = Vec::new();
     let commit = |f: &mut Fixture, row: &str, draft: Value, cut: Option<i64>, origin: Option<Origin>| {
         let mut id = f.preview(draft);
         if let Some(first) = cut {
@@ -730,19 +777,22 @@ fn the_note_of_each_word_says_the_origin_that_its_preview_said() {
     }
 
     let check = |layer: &CommandLayer| {
-        let page = json::object([
-            ("history", text("moves")),
-            ("limit", int(200)),
-            ("before", Value::Null),
-            ("at", Value::Null),
-        ]);
-        let page = layer.history_page(&page).unwrap();
-        let mut entries: Vec<_> = at(&page, &["entries"]).as_array().unwrap().iter().collect();
-        entries.reverse();
-        let said: Vec<_> = entries.iter().map(|entry| at(entry, &["origin"]).clone()).collect();
+        let said = |history: &str| {
+            let page = json::object([
+                ("history", text(history)),
+                ("limit", int(200)),
+                ("before", Value::Null),
+                ("at", Value::Null),
+            ]);
+            let page = layer.history_page(&page).unwrap();
+            let entries = at(&page, &["entries"]).as_array().unwrap().iter().rev();
+            entries.map(|entry| at(entry, &["origin"]).clone()).collect::<Vec<_>>()
+        };
         let expected: Vec<_> =
             expected.iter().map(|origin| origin.as_ref().map_or(Value::Null, Origin::to_json)).collect();
-        assert_eq!(said, expected);
+        assert_eq!(said("moves"), expected);
+        // The four records stand in the desk's history (ADR-D01.14).
+        assert_eq!(said("desk"), vec![Origin::Workspace.to_json(); 4]);
     };
     check(&f.layer);
     let (table, store) = (Table::h08().with_drafts(), f.layer.store().clone());

@@ -25,6 +25,7 @@
     {"key": "Ctrl+B", "context": "global", "command": "file.document.compile"},
     {"key": "F5", "context": "global", "command": "program.again"},
     {"key": "Ctrl+I", "context": "global", "command": "orbit.unfinished.next"},
+    {"key": "Ctrl+M", "context": "global", "command": "view.mark.next"},
     {"key": "F2", "context": "global", "command": "view.global", "label": "Choose Global"},
     {"key": "F3", "context": "global", "command": "view.local", "argument": "choose", "label": "Choose Local"},
     {"key": "T", "context": "global", "command": ""},
