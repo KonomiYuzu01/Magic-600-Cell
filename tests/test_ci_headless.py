@@ -66,8 +66,9 @@ class SelectChecksTests(unittest.TestCase):
         rust |= {p for p in rh.HEAVY_AREAS if "rust_" in p or "command_route" in p}
         cuts = "tests/test_ci_rust_cuts.py"
         rust.remove(cuts)
+        player = "tests/test_stage3_player.py"
         j1 = set(rh.HEAVY_AREAS) - {"tests/test_language_rust.py", "tests/test_language_rust_checkers.py", ffi, core,
-                                    looklab, path_b, build, k2, cuts}
+                                    looklab, path_b, build, k2, cuts, player}
         self.assertEqual(heavy(["rust/c600-kernel/src/lib.rs"]), rust)
         self.assertEqual(heavy(["rust/c600-checkers/tests/kn6_s14.rs"]), rust | {cuts})
         self.assertEqual(heavy(["research/jumbling/differential/x.py"]), j1)
@@ -81,14 +82,15 @@ class SelectChecksTests(unittest.TestCase):
         self.assertEqual(heavy(["docs/progress/1.0/jumbling-midstage.md"]), {"tests/test_jumbling_word_check.py"})
         self.assertEqual(heavy(["rusty/a.rs", "core.pyx"]), set())
         # The renderer's two native halves and LookLab follow their own trees and the inputs they read.
-        self.assertEqual(heavy(["renderer/bridge/host/src/lib.rs"]), {ffi, k2})
+        self.assertEqual(heavy(["renderer/bridge/host/src/lib.rs"]), {ffi, k2, player})
+        self.assertEqual(heavy(["tools/stage3/sample_arguments.json"]), {ffi, player})
         self.assertEqual(heavy(["renderer/core/include/sa2_interop.h"]), {ffi, core})
         self.assertEqual(heavy(["renderer/core/src/interop.cpp"]), {core})
         self.assertEqual(heavy(["work/experiments/renderer-wj/ref_x.json"]), {core})
         self.assertEqual(heavy(["work/experiments/renderer-sb/cameras.json"]), {core, looklab})
         self.assertEqual(heavy(["tools/tastelab/page/geometry.js"]), {looklab})
         # The command table is also compiled into crates that renderer/bridge builds.
-        self.assertEqual(heavy(["docs/progress/1.0/command-table.json"]), {looklab, k2, ffi})
+        self.assertEqual(heavy(["docs/progress/1.0/command-table.json"]), {looklab, k2, ffi, player})
         self.assertEqual(heavy(["renderer/shell/k2_reference/fixtures.py"]), {k2})
         self.assertEqual(heavy(["tools/looklab/data/design/command-labels.json"]), {looklab, k2, ffi})
         self.assertEqual(heavy(["renderer/shell/x.cs", "tools/looklabx/a.py", "renderer/corex/a.cpp"]), set())
