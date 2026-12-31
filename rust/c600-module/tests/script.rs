@@ -611,12 +611,24 @@ fn a_script_gets_the_texts_that_it_uses_and_the_names_of_the_others() {
     library.save(&module("strange", &[], "3"), Ingress::Import).unwrap();
     library.save(&module("over", &[("strange", "strange@1")], "strange.go()"), Ingress::Local).unwrap();
     library.lose("low@3", "it is damaged");
+    for number in 1..5 {
+        library.lose(&format!("gone@{number}"), "it was removed");
+    }
     let text = module("m", &[("middle", "middle@1")], "middle.go()");
     let alone = needed(text.as_bytes(), &library.0);
-    assert_eq!(alone.keys().collect::<Vec<_>>(), library.0.keys().collect::<Vec<_>>());
+    // What cannot be used and is not named is no answer to this script, however many there are. That a module has versions and
+    // none of them can be used is one.
+    let names: Vec<_> = alone.keys().map(|name| &**name).collect();
+    assert_eq!(names, ["gone@1", "low@1", "low@2", "middle@1", "over@1", "strange@1"]);
+    let gone = Script::read(module("m", &[("gone", "gone")], "gone.go()").as_bytes()).unwrap();
+    let words = |stands: &Stands| gone.with(stands).1.remove(0).unwrap_err().words;
+    assert!(words(&alone).contains("none of its versions can be used"), "{}", words(&alone));
+    assert_eq!(words(&alone), words(&library.0));
+    let named = needed(module("m", &[("low", "low@3"), ("gone", "gone@4")], "1").as_bytes(), &library.0);
+    assert_eq!(named["low@3"].as_ref().unwrap_err(), "it is damaged");
+    assert_eq!(named["gone@4"].as_ref().unwrap_err(), "it was removed");
     let whole: Vec<_> = alone.iter().filter(|(_, stand)| stand.is_ok()).map(|(name, _)| &**name).collect();
     assert_eq!(whole, ["low@1", "middle@1"]);
-    assert_eq!(alone["low@3"].as_ref().unwrap_err(), "it is damaged");
     let read = |stands: &Stands| Script::read(text.as_bytes()).unwrap().with(stands).0;
     assert_eq!(read(&alone), read(&library.0));
     // Both tell the same of what is newest, and neither offers one that cannot be used.

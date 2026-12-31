@@ -403,7 +403,8 @@ pub fn classes(stands: &Stands) -> BTreeMap<String, Result<Author, String>> {
 }
 
 /// `stands` for the script `source` alone: the versions that it does not use, through any number of steps, have
-/// [`LEFT_OUT`] in the place of their texts.
+/// [`LEFT_OUT`] in the place of their texts. Those of them that cannot be used, which are many where many were removed, are
+/// left out, but for the first one of a module that has no other. So this is short enough for every change of a text.
 pub fn needed(source: &[u8], stands: &Stands) -> Stands {
     let (mut named, mut next) =
         (BTreeSet::new(), Script::read(source).map_or_else(Vec::new, |script| script.versions()));
@@ -412,11 +413,18 @@ pub fn needed(source: &[u8], stands: &Stands) -> Stands {
             next.extend(Script::read(&stand.kept.line()[0].1).iter().flat_map(Script::versions));
         }
     }
-    let of = |(name, stand): (&String, &Result<Stand, String>)| {
-        let whole = stand.is_err() || !name.contains('@') || named.contains(name);
-        (name.clone(), if whole { stand.clone() } else { Err(LEFT_OUT.to_owned()) })
-    };
-    stands.iter().map(of).collect()
+    let (last, mut told) = (newest(stands), BTreeSet::new());
+    let mut alone = Stands::new();
+    for (name, stand) in stands {
+        let stand = match version(name).filter(|_| !named.contains(name)) {
+            None => stand.clone(),
+            Some(_) if usable(stand) => Err(LEFT_OUT.to_owned()),
+            Some((module, _)) if !last.contains_key(module) && told.insert(module) => stand.clone(),
+            Some(_) => continue,
+        };
+        alone.insert(name.clone(), stand);
+    }
+    alone
 }
 
 /// Where the name stands that an import of `source` has between its quotes when the place `at` is in it or at one of its ends,
