@@ -136,6 +136,9 @@ fn a_refusal_names_the_place_and_what_to_write() {
         (main("bool b = p.x > 0.0 && p.y;"), "there is no `bool && float`", "p.x > 0.0 && p.y"),
         (main("bool b = p.x || true;"), "there is no `float || bool`", "p.x || true"),
         (main("float a = 7 / int(p.x);"), "use `floor`", "int(p.x)"),
+        (main("p.x = p.x ^^ 2.0;"), "there is no `float ^^ float`", "p.x ^^ 2.0"),
+        (main("p = p ^^ p;"), "there is no `vec4 ^^ vec4`", "p ^^ p"),
+        (main("p.x += float(7 ^^ 4);"), "there is no `int ^^ int`", "7 ^^ 4"),
         ("#define K 1.0\n".into(), "const float NAME", "#"),
         ("uniform float k;\n".into(), "nothing is declared `in`", "uniform"),
         ("float k;\nvec3 main(vec4 p) { return p.xyz; }".into(), "outside every function", ";"),
@@ -171,7 +174,14 @@ fn a_text_without_measure_is_refused_and_does_not_fall() {
             format!("{sum})").repeat(sums)
         )
     };
+    // The same with parts: each `.xyzw` stands on the one before it, and brackets do not start the count again.
+    let parts = |sums: usize, each: usize| {
+        let more = ".xyzw".repeat(each);
+        format!("vec3 main(vec4 p) {{ return ({}p{}).xyz; }}", "(".repeat(sums), format!("{more})").repeat(sums))
+    };
     for body in [
+        parts(42, 47),
+        parts(6, 47),
         nested(40, 250),
         nested(2, 200),
         deep("(", ")"),
@@ -191,7 +201,7 @@ fn a_text_without_measure_is_refused_and_does_not_fall() {
     }
     // What is just inside the bound still goes through the whole way.
     let long = format!("vec3 main(vec4 p) {{ {} return p.xyz; }}", "p.x = sin(p.x) + p.y;".repeat(150));
-    for body in [long, nested(2, 125)] {
+    for body in [long, nested(2, 125), parts(5, 47)] {
         lower(&[parsed(&text(&body))]).unwrap_or_else(|e| panic!("{e}"));
     }
 }

@@ -58,8 +58,8 @@ fn refuse<T>(span: Span, message: impl Into<String>) -> R<T> {
 
 /// The deepest nesting of blocks and expressions that is read.
 const DEPTH: usize = 48;
-/// The most operators in the expressions of one statement, over all its brackets. Every operator can nest the tree by one,
-/// and the walks over the tree run on the stack of a host's worker.
+/// The most operators, parts such as `.xy` and indices in the expressions of one statement, over all its brackets. Each
+/// can nest the tree by one, and the walks over the tree run on the stack of a host's worker.
 const TERMS: usize = 256;
 /// The most blocks and early returns that may be open at one place of a function.
 const WAYS: usize = 32;
@@ -645,13 +645,8 @@ impl Parser<'_> {
         let mut left = self.binary(level + 1)?;
         while let Some((_, op)) = here.iter().find(|(text, _)| self.at(text)) {
             self.pos += 1;
-            self.terms += 1;
-            if self.terms > TERMS {
-                let why = format!("this statement has more than {TERMS} operators: give parts of it names");
-                return refuse(self.tok().span, why);
-            }
             let right = self.binary(level + 1)?;
-            left = Ex { kind: ExKind::Bin(*op, Box::new(left), Box::new(right)), loc: self.since(start) };
+            left = self.over(ExKind::Bin(*op, Box::new(left), Box::new(right)), start)?;
         }
         Ok(left)
     }
@@ -668,13 +663,24 @@ impl Parser<'_> {
         };
         let Some(make) = make else { return self.postfix() };
         let value = self.deeper(Self::unary)?;
-        Ok(Ex { kind: make(Box::new(value)), loc: self.since(start) })
+        self.over(make(Box::new(value)), start)
+    }
+
+    /// An expression that stands on another one. Each makes the tree deeper by one, whatever brackets lie between, so
+    /// they are counted here and nowhere else ([`TERMS`]).
+    fn over(&mut self, kind: ExKind, start: Span) -> R<Ex> {
+        self.terms += 1;
+        if self.terms > TERMS {
+            let why = format!("this statement has more than {TERMS} operators and parts: give parts of it names");
+            return refuse(self.tok().span, why);
+        }
+        Ok(Ex { kind, loc: self.since(start) })
     }
 
     fn postfix(&mut self) -> R<Ex> {
         let start = self.tok().span;
         let mut value = self.atom()?;
-        for _ in 0..DEPTH {
+        loop {
             let kind = if self.accept(".") {
                 if self.tok().kind != Kind::Id {
                     return self.wrong("expected parts such as `.xy`");
@@ -688,9 +694,8 @@ impl Parser<'_> {
             } else {
                 return Ok(value);
             };
-            value = Ex { kind, loc: self.since(start) };
+            value = self.over(kind, start)?;
         }
-        self.wrong("expected the end of these parts")
     }
 
     fn atom(&mut self) -> R<Ex> {
@@ -1710,7 +1715,7 @@ impl<'u> Low<'u> {
             let (yes, not) = if op == Op::Equal { (same, differ) } else { (differ, same) };
             return Ok(Val::new(G::Bool, vec![self.pick(&a.at[0], yes, not)?]));
         }
-        if a.ty == G::Bool || b.ty == G::Bool {
+        if a.ty == G::Bool || b.ty == G::Bool || matches!(op, Op::And | Op::Or | Op::Xor) {
             return no(&a, &b);
         }
         if matches!(op, Op::Less | Op::More | Op::LessEq | Op::MoreEq | Op::Equal | Op::Differ) {
@@ -1757,7 +1762,8 @@ impl<'u> Low<'u> {
                     Op::Add => Self::add,
                     Op::Sub => Self::sub,
                     Op::Mul => Self::mul,
-                    _ => Self::div,
+                    Op::Div => Self::div,
+                    _ => return no(&a, &b),
                 };
                 let at = (0..ty.size()).map(|i| f(self, &a.part(i), &b.part(i))).collect::<R<_>>()?;
                 Ok(Val::new(ty, at))
@@ -1777,7 +1783,7 @@ impl<'u> Low<'u> {
             Op::Add => (ends(|a, b| a + b), self.add(&a.at[0], &b.at[0])?),
             Op::Sub => (ends(|a, b| a - b), self.sub(&a.at[0], &b.at[0])?),
             Op::Mul => (ends(|a, b| a * b), self.mul(&a.at[0], &b.at[0])?),
-            _ if a0 == a1 && b0 == b1 && b0 != 0 => {
+            Op::Div | Op::Mod if a0 == a1 && b0 == b1 && b0 != 0 => {
                 let n = if op == Op::Div { a0 / b0 } else { a0 % b0 };
                 return Ok(Val::whole(n));
             }
