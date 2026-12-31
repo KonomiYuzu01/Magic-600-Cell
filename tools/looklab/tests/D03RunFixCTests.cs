@@ -100,7 +100,7 @@ internal static partial class Program
     private static void D03RunFixA10ReadoutValuesCarryTheirNames()
     {
         var readout = new CapReadout(91, Numeral.Of(530), Numeral.Of(611), Numeral.Of(92), Numeral.Of(957), Numeral.Of(81), Numeral.Of(0));
-        Equal(ReadoutSlot.Line(readout.Slots("seams")), "cap C92 · In 530 · Out 611 · A 92 · N_c 957 seams · floor 81 · u 0", "the row's words");
+        Equal(ReadoutSlot.Line(readout.Slots("seams")), "cap C92 91 · In 530 · Out 611 · A 92 · N_c 957 seams · floor 81 · u 0", "the row's words");
         var pending = new CapReadout(5, Numeral.Pending, Numeral.Pending, Numeral.Pending, Numeral.Pending, Numeral.Pending, Numeral.Pending);
         Check(ReadoutSlot.Line(pending.Slots("seams")).Contains("A pending", StringComparison.Ordinal), "a pending value lost its name");
         Check(Read("app/Chrome/Ui/ScreenText.cs").Contains("ReadoutRow readout => readout.Words,", StringComparison.Ordinal), "the screen's text does not read the row's words");

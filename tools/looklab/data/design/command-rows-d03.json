@@ -313,7 +313,7 @@
    "contexts": [
     "any"
    ],
-   "note": "Sets how both views draw the pieces outside the focus layer. A faded or hidden one takes no click. Argument: shown, faded or hidden; none takes the next.",
+   "note": "Sets how both views draw the pieces outside the focus layer. A faint or hidden one takes no click. Argument: full, faint or hidden; none takes the next.",
    "request": "K2"
   },
   {

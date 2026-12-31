@@ -72,7 +72,7 @@ internal sealed class FindAdapter : IShellAdapter
         if (_seat is not { } seat) return;
         if (Palette(seat) is { } palette) palette.Model.Forms = LiveArguments.Form;
         if (_field != null || seat.Frame.FindChild("InspectorStrip", true, false) is not InspectorStrip strip) return;
-        var field = _field = new PlainField { Name = "FindField", PlaceholderText = "Find a piece or a place", TooltipText = $"The name of {Found.Form} (Enter)", CustomMinimumSize = new Vector2(220, 0) };
+        var field = _field = new PlainField { Name = "FindField", PlaceholderText = "Find a piece, a place or a cap", TooltipText = $"The name of {Found.Form}, or a cap as C58 or as 57 in a script (Enter)", CustomMinimumSize = new Vector2(220, 0) };
         PlainField.Search(field);
         field.TextSubmitted += name => seat.Run(Found.Row, name, UserEvent.Click("find field"));
         strip.Model.Changed += () => field.Visible = strip.Model.Piece == null;

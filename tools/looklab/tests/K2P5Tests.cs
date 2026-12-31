@@ -123,8 +123,8 @@ internal static partial class Program
     private static (K2P5Host Host, SolveFilter Panel) K2P5Counted()
     {
         var host = new K2P5Host(); var panel = new SolveFilter(); panel.Follow(host, 2);
-        panel.Choose(30); panel.Choose(34); panel.SetNear("C3");
-        host.Answers = _ => K2P5Answered("preview, sent"); panel.CountConditions(host);
+        panel.Choose(30); panel.Choose(34); panel.SetCell("C3");
+        host.Answers = _ => K2P5Answered("preview, sent"); panel.Place(host, FilterSentence.WhereWord, "adjacent", 0, false);
         host.Goes("counted"); Check(panel.Received(K2P5Receipt("preview, ended")), "the count's receipt is not the panel's"); panel.Follow(host, 2);
         Check(panel.Applicable != null, "the count is not there: " + panel.Problem);
         return (host, panel);
@@ -228,14 +228,14 @@ internal static partial class Program
         host.Twist(predicate); panel.Follow(host, 3); panel.Apply(host, shown);
         Equal((host.Sent.Count, panel.Problem), (0, SolveFilter.Late), "a count of the state before was applied");
         // The solver changed a condition after the count: the count on the panel is not of it.
-        foreach (Action<SolveFilter> edit in new Action<SolveFilter>[] { one => one.Choose(3), one => one.SetNear("C4"), one => one.SetText("solved") })
+        foreach (Action<SolveFilter> edit in new Action<SolveFilter>[] { one => one.Choose(3), one => one.Back(), one => one.SetText("solved") })
         {
             (host, panel) = K2P5Counted(); shown = panel.Applicable!; host.Sent.Clear(); edit(panel);
             Check(panel.Applicable == null && panel.Counted == null, "the count stays beside a condition that it is not of"); panel.Apply(host, shown); Equal(host.Sent.Count, 0);
         }
         // Counted once more while the first count runs: only the second one is shown.
         host = new K2P5Host(); panel = new SolveFilter(); panel.Follow(host, 2); panel.Choose(30); host.Answers = _ => K2P5Answered("preview, sent"); panel.CountConditions(host);
-        panel.Choose(34); panel.SetNear("C3"); host.Answers = _ => K2P5Answered("apply, sent"); host.Makes = _ => { JsonNode other = K2P5Real("prepared"); other["candidate"]!["predicate"]!["job"] = 77; return (other.ToJsonString(), null); };
+        panel.Choose(34); host.Answers = _ => K2P5Answered("apply, sent"); host.Makes = _ => { JsonNode other = K2P5Real("prepared"); other["candidate"]!["predicate"]!["job"] = 77; return (other.ToJsonString(), null); };
         panel.CountConditions(host); Check(!panel.Received(K2P5Receipt("preview, ended")), "the first count ended the second"); host.Goes("counted"); panel.Follow(host, 2);
         Check(panel.Counted == null && panel.Applicable == null, "the first count is shown as the second");
     }
@@ -288,7 +288,7 @@ internal static partial class Program
             Check(no is { Length: > 0 }, "a control has no reason"); call(); Equal(panel.Problem, no); Equal(host.Sent.Count + host.Prepared.Count, 0);
         }
         Check(panel.NoEdit is { Length: > 0 } && panel.NoEverything is { Length: > 0 }, "a control has no reason");
-        panel.SetNear("7"); panel.CountConditions(host); Equal(panel.Problem, CapNaming.BadCap);
+        panel.SetCell("7"); panel.Place(host, FilterSentence.WhereWord, "adjacent", 0, false); Equal(panel.Problem, CapNaming.BadCap);
         // A list that the host refuses, and a picture that is not there.
         (host, panel) = K2P5Counted(); host.Lists = _ => (K2P5Real("refused text").ToJsonString(), null); panel.Press(host, "count", "visible"); Equal((panel.Problem, panel.Marks), ("unknown word cel", null));
         host.NoPicture = true; panel.Press(host, "count", "visible"); Equal((panel.Problem, panel.Marks), (SolveFilter.OnItsWay, null));
@@ -306,7 +306,7 @@ internal static partial class Program
         foreach (string state in new[] { "nothing", "counting", "counted", "applied, counting", "applied", "saved", "staged", "preset, counted", "loaded", "twisted", "jumble on" })
         {
             host = new K2P5Host(); panel = new SolveFilter(); host.Goes(state); for (int i = 0; i < 5; i++) panel.Follow(host, 2);
-            Check(host.Sent.Count + host.Prepared.Count + host.Told.Count == 0 && panel.Orbits.Count == 0 && panel.Near == "" && panel.Text == "" && panel.Counted == null && panel.Marks == null, state + ": the panel chose something by itself");
+            Check(host.Sent.Count + host.Prepared.Count + host.Told.Count == 0 && panel.Sentence.Text == (panel.Now?.Filter?.Text ?? "all") && !panel.Differs && panel.Cell == "" && panel.Text == "" && panel.Counted == null && panel.Marks == null, state + ": the panel chose something by itself");
         }
         foreach (string file in new[] { "tools/looklab/app/Chrome/Model/SolveFilter.cs", K2P5Project + "D02/ShellFilter.cs", K2P5Project + "ShellAdapters.Filters.cs" })
             Check(!Regex.IsMatch(Repo(file), @"\b(best|suggest\w*|recommend\w*|target\w*|OrderByDescending|solving step)\b", RegexOptions.IgnoreCase), file + " ranks or picks");
@@ -403,7 +403,7 @@ internal static partial class Program
     private static void K2P5APresetAndASavedFilterAreCounted()
     {
         var host = new K2P5Host(); var panel = new SolveFilter(); host.Goes("saved"); panel.Follow(host, 2); host.Answers = row => K2P5Answered(row == "filter.preview" ? "preview, sent" : "preset, sent");
-        panel.Preset(host, "unsolved-in-orbit"); Equal(panel.Problem, panel.NoPreset); panel.Choose(30); panel.Choose(34); Check(panel.NoPreset != null, "a preset takes one orbit"); panel.Choose(34);
+        panel.Choose(30); Check(panel.NoPreset != null, "a preset without an orbit"); panel.Preset(host, "unsolved-in-orbit"); Equal(panel.Problem, panel.NoPreset); panel.Choose(30); panel.Choose(34); Check(panel.NoPreset != null, "a preset takes one orbit"); panel.Choose(34);
         panel.Preset(host, "unsolved-in-orbit"); Equal(host.Sent[0].Args, K2P5Real("preset, ended")["args"]!.ToJsonString());
         for (int i = 0; i < 5; i++) panel.Follow(host, 2); Equal(host.Sent.Count, 1, "something is counted before the preset is there");
         host.Goes("staged"); panel.Received(K2P5Receipt("preset, ended")); panel.Follow(host, 2); Equal(host.Sent[1].Row, "filter.preview");
@@ -413,7 +413,7 @@ internal static partial class Program
         host.Sent.Clear(); panel.Load(host, "near three"); Equal(host.Sent[0].Args, "{\"filter\":" + K2P5Real("preset, counted")["saved"]![0]!["filter"]!.ToJsonString() + "}"); Equal(host.Sent[0].Row, "filter.load");
         host.State["saved"]![0]!["usable"] = false; host.State["saved"]![0]!["message"] = "made for another puzzle"; host.Number++; panel.Follow(host, 2); Equal(panel.NoLoad("near three"), "made for another puzzle");
         // The two conditions as the host takes them, and the text of the applied filter back in the line.
-        (host, panel) = K2P5Counted(); Equal(host.Prepared[0], """{"conditions":{"orbits":[30,34],"near":{"cell":2}}}"""); panel.Choose(30); panel.Choose(34); panel.CountConditions(host); Equal(host.Prepared[1], """{"conditions":{"near":{"cell":2}}}""");
+        (host, panel) = K2P5Counted(); Equal(JsonNode.Parse(host.Prepared[0])!.ToJsonString(), JsonNode.Parse("""{"text":"(O30 | O34) & adjacent(C3)"}""")!.ToJsonString()); panel.Choose(30); panel.Choose(34); panel.CountConditions(host); Equal(host.Prepared[1], """{"text":"adjacent(C3)"}""");
         (host, panel) = K2P5Applied(); panel.Edit(); Equal(panel.Text, "(O30 | O34) & adjacent(C3)"); panel.CountText(host); Equal(JsonNode.Parse(host.Prepared[0])!["text"]!.GetValue<string>(), panel.Text);
         host.State["applied"]!["filter"]!["held"] = 104; host.Number++; panel.Follow(host, 2); Check(panel.NoEdit != null && panel.Now!.Filter!.Text.EndsWith("(frozen)", StringComparison.Ordinal), "a frozen filter passes for its text");
     }

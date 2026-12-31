@@ -506,14 +506,64 @@ public sealed class FeedbackModel
     public void Log(string line) => Log(new[] { line });
 
     // K2 gap package 11: several lines are one change, so the panel draws once for them. values: for each line, the value of the run whose result it shows.
-    public void Log(IReadOnlyCollection<string> lines, IReadOnlyList<RunLeft?>? values = null)
+    // did: the receipt that the line is of.
+    public void Log(IReadOnlyCollection<string> lines, IReadOnlyList<RunLeft?>? values = null, CommandReceipt? did = null)
     {
         if (lines.Count == 0) return;
         console.AddRange(lines); left.AddRange(values ?? new RunLeft?[lines.Count]); Logged += lines.Count;
-        int gone = Math.Max(0, console.Count - ConsoleKept); console.RemoveRange(0, gone); left.RemoveRange(0, gone);
+        string now = Clock?.Invoke() ?? ""; beside.AddRange(lines.Select(_ => (now, (string?)null, opening, did)));
+        int gone = Math.Max(0, console.Count - ConsoleKept); console.RemoveRange(0, gone); left.RemoveRange(0, gone); beside.RemoveRange(0, gone);
         // The newest value stays, however long it is.
         int kept = 0; foreach (RunLeft one in left.OfType<RunLeft>().Reverse().Distinct()) { if (kept > 0 && kept + one.Length > LeftKept) one.Drop(); kept += one.Length; }
         Safe.Raise(Changed);
+    }
+
+    // The owner's answer of 31 December 2026 (Q3.4), the record: when a line came, what the frame said with it, the opening that it is of
+    // and the receipt behind it.
+    public Func<string>? Clock { get; set; }
+    private readonly List<(string Time, string? Said, string? Opening, CommandReceipt? Did)> beside = new();
+    public (string Time, string? Said) Beside(int at) => (beside[at].Time, beside[at].Said);
+    // The opening of the solve that the window has, or null while it has none. What a row did is of its own opening alone. Openings
+    // grows with each other one, so that the rows are drawn again.
+    private string? opening;
+    public int Openings { get; private set; }
+    // A line by its number in all that was logged, or null once it went.
+    public int? At(long number) => number > Gone && number <= Logged ? (int)(number - Gone) - 1 : null;
+    public bool Stands(long number) => At(number) is int at && beside[at].Opening == opening;
+    public CommandReceipt? Did(long number) => At(number) is int at ? beside[at].Did : null;
+    // Grows when the newest line gets words, so that its row is drawn again.
+    public int Reworded { get; private set; }
+
+    // What the frame said in the step whose lines came after the first `since` ones. Words that a line has already are no second
+    // row, and news of the one command that has just run stands on its row.
+    public void Notice(string text, bool warns, long since)
+    {
+        string said = string.Join(" ", text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        int fresh = (int)Math.Clamp(Logged - since, 0, console.Count);
+        if (said.Length == 0 || console.TakeLast(fresh).Any(line => ConsoleRows.Read(line).Text == said)) return;
+        // A drag says one thing many times: that is one row in a second.
+        if (Clock != null && console.Count > 0 && ConsoleRows.Read(console[^1]).Text == said && beside[^1].Time == Clock()) return;
+        if (warns || fresh != 1 || beside[^1].Said != null || ConsoleRows.Read(console[^1]).Kind is not (ConsoleKind.Echo or ConsoleKind.Typed)) { Log(ConsoleRows.Write(warns ? ConsoleKind.Warning : ConsoleKind.Notice, said)); return; }
+        beside[^1] = beside[^1] with { Said = said }; Reworded++; Safe.Raise(Changed);
+    }
+
+    // The lines of the steps that an undo takes back, by their numbers in all that was logged, the newest last; 0 is a step without a line.
+    private readonly List<long> steps = new();
+    public long Undoable => steps.Count > 0 ? steps[^1] : 0;
+    // A receipt of the session with the line that it gives the record, or null: no solve is open any more.
+    public void Followed(CommandReceipt? receipt, string? line = null)
+    {
+        long before = Undoable; string? of = receipt == null ? null : receipt.Opening.Length > 0 ? receipt.Opening : receipt.Session + " " + receipt.Epoch;
+        bool other = of != opening; if (other) { opening = of; Openings++; }
+        if (other || receipt is not { Opens: false }) steps.Clear();
+        if (receipt is { Opens: false, Changed: HistoryChange.Mechanical })
+        {
+            if (receipt is { Way: HistoryWay.Undo, Steps: 1 }) { if (steps.Count > 0) steps.RemoveAt(steps.Count - 1); }
+            else if (receipt.Way is HistoryWay.Step or HistoryWay.Redo && receipt.Steps <= 1) steps.Add(line == null ? 0 : Logged + 1);
+            else steps.Clear();
+        }
+        if (steps.Count > ConsoleKept) steps.RemoveAt(0);
+        if (line != null) Log(new[] { line }, null, receipt); else if (other || Undoable != before) Safe.Raise(Changed);
     }
 
     // K2: the value of the run whose result line <paramref name="at"/> of the Console shows, or null, and whether that is the first line of it.

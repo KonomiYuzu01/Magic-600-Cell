@@ -10,7 +10,7 @@ namespace Magic600.Chrome;
 // hover, and each run of superseded releases folded in its place as "not checked:" with the twists' glyphs only.
 public sealed partial class TwistCheckList : VBoxContainer
 {
-    private static readonly int[] Widths = { 34, 64, 52, 46, 56, 132, 72 };
+    private static readonly int[] Widths = { 34, 128, 52, 46, 56, 132, 72 };
 
     public TwistCheckList(KeptChecks checks, Func<TokenSet> tokens)
     {
@@ -52,7 +52,7 @@ public sealed partial class TwistCheckList : VBoxContainer
             AddChild(ErrorOverlays.WithState(ChromeWidgets.Text($"Release {release}", "MicroLabel"), t, DiagnosticState.Pending));
     }
 
-    private static HBoxContainer Line(IReadOnlyList<string> cells, string variation, Color colour, string name)
+    internal static HBoxContainer Line(IReadOnlyList<string> cells, string variation, Color colour, string name)
     {
         var line = new HBoxContainer { Name = name, MouseFilter = MouseFilterEnum.Pass };
         for (int k = 0; k < cells.Count; k++)

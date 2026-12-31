@@ -185,19 +185,19 @@ internal static partial class Program
     // filter are the host's, by the ref that the host gives.
     private static void K2FindALayerIsCountedByTheHost()
     {
-        var host = new K2P5Host(); var panel = new SolveFilter(); host.Goes("saved"); panel.Follow(host, 2); host.Answers = row => K2P5Answered(row == "filter.preview" ? "preview, sent" : "preset, sent");
-        Equal(panel.NoLayer, "Type a cell first"); panel.SetAround("C3"); Equal(panel.NoLayer, "Choose a layer"); panel.CountLayer(host); Equal(panel.Problem, "Choose a layer"); panel.SetDepth(2); Equal(panel.NoLayer, null);
+        var host = new K2P5Host(); var panel = new SolveFilter(); panel.Follow(host, 2); host.Answers = row => K2P5Answered(row == "filter.preview" ? "preview, sent" : "preset, sent");
+        void Layer(int depth) => panel.Place(host, FilterSentence.WhereWord, "layer", depth, false); string no = panel.NoLayer!; panel.CountLayer(host); Equal(panel.Problem, no); Layer(2); Equal(panel.Problem, SolveFilter.NoCell);
         for (int i = 0; i < 5; i++) panel.Follow(host, 2); Equal(host.Sent.Count + host.Prepared.Count + host.Masked.Count(one => !one.Contains("applied", StringComparison.Ordinal)), 0, "typing a layer asks the host");
-        panel.SetAround("C601"); panel.CountLayer(host); Check(panel.Problem != null && host.Sent.Count == 0, "a cell that is none is sent"); panel.SetAround("C3"); panel.CountLayer(host);
+        panel.SetCell("C601"); Layer(2); Check(panel.Problem == CapNaming.BadCap && host.Sent.Count == 0, "a cell that is none is sent"); panel.SetCell("C3"); Layer(2); Layer(2);
         Equal((host.Sent[0].Row, host.Sent[0].Args), ("structure.layer", """{"cell":2,"layer":2}""")); for (int i = 0; i < 5; i++) panel.Follow(host, 2); Equal(host.Sent.Count, 1, "something is counted before the layer is there");
         // The draft that stands there too is not what was asked for.
         void Ready(int cell, int layer) { host.Goes("staged"); host.State["layer"] = new JsonObject { ["predicate"] = new JsonObject { ["id"] = "layer/1" }, ["cell"] = cell, ["layer"] = layer }; }
         Ready(2, 2); panel.Received(K2P5Receipt("preset, ended")); panel.Follow(host, 2); Equal(host.Sent[1].Row, "filter.preview"); Equal(JsonNode.Parse(host.Sent[1].Args)!["predicate"]!.ToJsonString(), """{"id":"layer/1"}"""); Equal(panel.AskedText, "layer(C3, L2)");
         // Another layer than that one is not counted for it, and a preset after it is the draft again.
-        panel.SetDepth(3); Equal(panel.AskedText, null); host.Sent.Clear(); panel.CountLayer(host); Ready(2, 2); panel.Received(K2P5Receipt("preset, ended")); panel.Follow(host, 2); Equal((host.Sent.Count, panel.Problem), (1, SolveFilter.Late));
+        host.Sent.Clear(); Layer(3); Equal(panel.AskedText, null); Ready(2, 2); panel.Received(K2P5Receipt("preset, ended")); panel.Follow(host, 2); Equal((host.Sent.Count, panel.Problem), (1, SolveFilter.Late));
         host.Sent.Clear(); panel.Only(30); panel.Preset(host, "orbit"); Ready(2, 3); panel.Received(K2P5Receipt("preset, ended")); panel.Follow(host, 2); Equal(JsonNode.Parse(host.Sent[1].Args)!["predicate"]!.ToJsonString(), K2P5Real("staged")["draft"]!["predicate"]!.ToJsonString());
-        panel.Forget(); Equal((panel.Around, panel.Depth), ("", null), "the layer goes into another solve");
-        string view = Repo("renderer/shell/project/D02/ShellFilter.cs"); Check(view.Contains("the pieces that are in them now", StringComparison.Ordinal) && view.Contains("home_layer(C##, L#)", StringComparison.Ordinal), "the control does not say which places it means");
+        panel.Forget(); Equal((panel.Cell, panel.Sentence.Text), ("", "all"), "the layer goes into another solve");
+        string view = Read("app/Chrome/Ui/FilterSentenceView.cs"); Check(view.Contains("with the pieces that are there now", StringComparison.Ordinal) && Repo("renderer/shell/project/D02/ShellFilter.cs").Contains("home_layer(C##, L#)", StringComparison.Ordinal), "the control does not say which places it means");
     }
 
     // Run 2: the private record of a unit hears of a found piece when a view comes to show it, once for each revision, and of no other.
@@ -222,7 +222,7 @@ internal static partial class Program
     {
         string own = Repo(K2FindOwn); Check(Repo("renderer/shell/project/ShellAdapters.cs").Contains(", Find", StringComparison.Ordinal), "the package has no seat");
         // The field stands only while nothing is selected, runs the same row as the palette, and hands on what was typed.
-        K2P4InOrder(own, "the field", "\"Find a piece or a place\"", "seat.Run(Found.Row, name, UserEvent.Click(\"find field\"))", "field.Visible = strip.Model.Piece == null;", "field.MinimumSizeChanged += () => strip.Tools.CustomMinimumSize", "strip.Tools.AddChild(field);");
+        K2P4InOrder(own, "the field", "\"Find a piece, a place or a cap\"", "seat.Run(Found.Row, name, UserEvent.Click(\"find field\"))", "field.Visible = strip.Model.Piece == null;", "field.MinimumSizeChanged += () => strip.Tools.CustomMinimumSize", "strip.Tools.AddChild(field);");
         // A place ends with the next click, and Local frames its cell only while no piece is selected.
         K2P4InOrder(own, "a step", "public void Step(ulong adopted)", "Clicked();", "Ring(seat);", "if (D02.ShellPick.Clicks != _clicks) { _find.Drop();"); Check(Repo("renderer/shell/project/D02/ShellLocal.cs").Contains("ShellPick.Selection is not { } picked ? ShellAdapters.Find.Cell", StringComparison.Ordinal), "Local does not frame a found place");
         // Off and in the sample it is not there, and a solve that is closed or another one takes it along.

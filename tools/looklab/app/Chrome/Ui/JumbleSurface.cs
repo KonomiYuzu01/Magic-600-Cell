@@ -28,6 +28,8 @@ public sealed partial class JumbleSurface : VBoxContainer
     private bool jumbleSections = true;
     // The named cap's kept twist checks (B10), shown in the Twist check section.
     private KeptChecks? checks;
+    // A live solve's stretch of turns (Q10.5), above them.
+    private TwistStretchView? stretch;
     // The named cap's covers (B11), shown in the Cap covers section, with its hover's inspect line and the table's fold.
     private CapCovers? covers;
     private CoversInspect? inspect;
@@ -88,6 +90,8 @@ public sealed partial class JumbleSurface : VBoxContainer
         RefreshOrHold();
     }
 
+    public void SetStretch(TwistStretchView value) { stretch = value; RefreshOrHold(); }
+
     public void SetCovers(CapCovers? value, CoversInspect inspect, Func<CapMapModel> map)
     {
         covers = value; this.inspect = inspect; this.map = map;
@@ -140,6 +144,14 @@ public sealed partial class JumbleSurface : VBoxContainer
         return true;
     }
 
+    // The number of a cap in scripts, small beside its cell.
+    internal static Label Script(int cap, TokenSet t)
+    {
+        Label number = ChromeWidgets.Text(CapNotes.Number(cap), "MicroLabel"); number.AddThemeColorOverride("font_color", t.C("text.dim"));
+        (number.TooltipText, number.MouseFilter) = ("The number of " + CapNaming.Cell(cap) + " in a script", MouseFilterEnum.Pass);
+        return number;
+    }
+
     private string Head(string section) => (Accordion.Open == section ? "▾ " : "▸ ") + Accordion.Header(section, names);
 
     public void Refresh()
@@ -154,6 +166,9 @@ public sealed partial class JumbleSurface : VBoxContainer
         AddThemeConstantOverride("separation", t.Px("space.2"));
         bool restoreRepairFocus = sections.GetNodeOrNull<RepairListControl>("LocalBody_repair_list") is { } oldList
             && oldList.Model == repair && oldList.HasFocus();
+        // The stretch is one control that goes from one build to the next, so that no typed number and no press is lost.
+        Control? held = stretch != null && GetViewport()?.GuiGetFocusOwner() is { } focus && stretch.IsAncestorOf(focus) ? focus : null;
+        stretch?.GetParent()?.RemoveChild(stretch);
         foreach (Node child in sections.GetChildren()) { sections.RemoveChild(child); child.QueueFree(); }
         foreach (string section in Accordion.Shown)
         {
@@ -173,12 +188,18 @@ public sealed partial class JumbleSurface : VBoxContainer
                 foreach ((string label, string fact) in facts)
                 {
                     Label name = ChromeWidgets.Text(label, "MicroLabel"); name.AddThemeColorOverride("font_color", t.C("text.dim")); grid.AddChild(name);
-                    grid.AddChild(ChromeWidgets.Text(fact, "ReadoutLabel"));
+                    Label shown = ChromeWidgets.Text(fact, "ReadoutLabel");
+                    if (label != "cap" || CapNaming.Typed(fact) is not int cap) { grid.AddChild(shown); continue; }
+                    var both = new HBoxContainer { Name = "NamedCapBoth" }; both.AddChild(shown); both.AddChild(Script(cap, t)); grid.AddChild(both);
                 }
                 sections.AddChild(grid);
             }
-            else if (open && section == "twist_check" && checks != null && checks.Entries.Count > 0)
-                sections.AddChild(new TwistCheckList(checks, tokens) { Name = "LocalBody_" + section });
+            else if (open && section == "twist_check" && (stretch != null || checks != null && checks.Entries.Count > 0))
+            {
+                var both = new VBoxContainer { Name = "LocalBody_" + section }; sections.AddChild(both);
+                if (stretch != null) { both.AddChild(stretch); stretch.Visible = true; stretch.Show(true); if (held?.IsVisibleInTree() == true) held.GrabFocus(); }
+                if (checks != null && checks.Entries.Count > 0) both.AddChild(new TwistCheckList(checks, tokens));
+            }
             else if (open && section == "repair_list" && liveRepairs != null && liveRepairs.Phase is RepairPhase.Idle or RepairPhase.Running or RepairPhase.Stopping or RepairPhase.Parsing or RepairPhase.Cancelled or RepairPhase.Failed)
                 sections.AddChild(RepairListControl.LiveState(liveRepairs, emptyBody, t,
                     asked => RepairRequested?.Invoke(asked), asked => RepairStopped?.Invoke(asked)));
@@ -198,6 +219,8 @@ public sealed partial class JumbleSurface : VBoxContainer
                 body.AddThemeColorOverride("font_color", t.C("text.dim")); sections.AddChild(body);
             }
         }
+        // While its section is closed it waits here, out of sight.
+        if (stretch != null && stretch.GetParent() == null) { stretch.Visible = false; AddChild(stretch); }
     }
 }
 
@@ -275,7 +298,7 @@ public sealed partial class CapMapPanel : VBoxContainer
         ThresholdCounts? c = Map.Threshold.Counts(Map.Map);
         counts.Text = said ?? (c is ThresholdCounts n ? CapThreshold.Line(n) : "no threshold");
         counts.AddThemeColorOverride("font_color", t.C(said != null ? "state.invalid" : "text.dim"));
-        status.Text = Map.Named is int cap && Map.Layout != null ? JumbleViews.Tier1(Tier1(cap) + " · " + MeetingCaps.Words(Map.Meeting.Count), State)
+        status.Text = Map.Named is int cap && Map.Layout != null ? JumbleViews.Tier1(Tier1(cap) + " · " + MeetingCaps.Words(Map.Meeting.Count), State) + CapNotes.InScript(cap)
             : Map.Typed.Length > 0 ? "cap " + Map.Typed + "…  Enter names it" : "no cap named";
         status.AddThemeColorOverride("font_color", t.C(Map.Named != null ? "text" : "text.dim"));
         // SF6 (27 Nov 2026): the class rows stay while a layout is drawn and change their words in place; a bind rebuilt

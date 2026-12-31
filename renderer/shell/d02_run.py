@@ -105,6 +105,12 @@ def turn_names(parameters: dict):
     return name
 
 
+def menu_turn(cap: int, item: int) -> str:
+    """A turn of the session's one menu, which is the pinned one, as the window writes it everywhere (owner, 31 December 2026, Q4.4)."""
+    pinned = dict(re.findall(r'^pub const (I_A_\w+): &str = "([0-9a-f]{64})";$', PINNED.read_text(encoding="utf-8"), re.MULTILINE))
+    return turn_names({"menu_identity": pinned["I_A_MENU_IDENTITY"], "order_digest": pinned["I_A_ORDER_DIGEST"]})(cap, item)
+
+
 def repair_cells(result: dict) -> list[list[str]]:
     """A repair result's rows as the Repair list shows them, column by column (REPAIR_COLUMNS)."""
     name, cap = turn_names(result["parameters"]), result["parameters"]["cap"]
@@ -708,7 +714,7 @@ def expect_name_cap(dumps: list[dict], source: dict, state: str | None) -> list[
         problems.append("step 1: a cap is named before any key")
     problems += local_problems(before, 1, 0, named=False)
     if row["status"] == "admissible":
-        tier1 = f"cap C31 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps"
+        tier1 = f"cap C31 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps · 30 in a script"
     else:
         tier1 = "cap C31 · N_c undefined · floor undefined"
     if not any(text.startswith(tier1) for text in texts(named, "panel:jumble.cap_map")):
@@ -772,7 +778,7 @@ def q3b_kept(record: dict) -> list[str]:
     lines = []
     for kind, value in entries:
         if kind == "fold":
-            lines.append("not checked: " + " ".join(f"{cell_name(cap)}·{item}" for _, _, item in value))
+            lines.append("not checked: " + " ".join(menu_turn(cap, item) for _, _, item in value))
             continue
         _, tried, item = value
         row = rows[item]
@@ -785,7 +791,7 @@ def q3b_kept(record: dict) -> list[str]:
         n_c = (row.get("rim_after") or {}).get("N_c")
         twisted = row.get("letter_cap")
         floor = row.get("floor")
-        lines.append(" | ".join([str(tried), f"{cell_name(cap if twisted is None else twisted)}·{item}", "undefined" if n_c is None else str(n_c),
+        lines.append(" | ".join([str(tried), menu_turn(cap if twisted is None else twisted, item), "undefined" if n_c is None else str(n_c),
                                   "undefined" if floor is None else str(floor), signed(row.get("delta_N")),
                                   (changed or "0") if delta_heights is not None else "undefined", signed(row.get("delta_u"))]))
     return lines
@@ -970,7 +976,7 @@ def expect_repair(dumps: list[dict], source: dict, state: str | None) -> list[st
     # B13: the pick staged row 2 as one sealed span with the whole-only bar, wrote one repair-pair record, and every
     # staging and focusing carried its key.
     letters = " ".join(f"{cap}·{item}" for cap, item in steps[2]["letters"])
-    shown = " ".join(f"{cell_name(cap)}·{item}" for cap, item in steps[2]["letters"])
+    shown = " ".join(menu_turn(cap, item) for cap, item in steps[2]["letters"])
     stage = picked.get("stage") or {}
     if stage.get("word") != f"[{letters}]" or stage.get("spans") != 1 or stage.get("records") != 1:
         problems.append(f"step 16: the stage is {stage}, not one sealed span [{letters}]")
@@ -1202,7 +1208,7 @@ def expect_slice(dumps: list[dict], source: dict, state: str | None) -> list[str
         problems.append(f"step 17: after the release the slice is {after}")
     checked = record["release_checks"]
     check = checked["rows"][checked["items"].index(2)]
-    prefix = f"1 | C151·2 | {check['rim_after']['N_c']} | {check['floor']} |"
+    prefix = f"1 | {menu_turn(150, 2)} | {check['rim_after']['N_c']} | {check['floor']} |"
     if not any(line.startswith(prefix) for line in dumps[17].get("kept", [])):
         problems.append("the released item 2 has no matching kept twist check")
     if dumps[8].get("bound") != dumps[17].get("bound") or not dumps[17].get("bound", {}).get("digest"):

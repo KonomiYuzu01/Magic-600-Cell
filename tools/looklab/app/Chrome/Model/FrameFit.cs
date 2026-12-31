@@ -203,15 +203,6 @@ public static class FrameFit
     public static int BottomDockBody(int tokenHeight, float windowHeight) =>
         windowHeight > 0 ? (int)Math.Min(tokenHeight, Math.Floor(windowHeight * BottomDockShare)) : tokenHeight;
 
-    // A menu starts below its field and spans the visible dock, even when the field's row scrolls sideways.
-    // The menu owns the scroll for any items that do not fit.
-    public static PaneRect? DropDown(PaneRect window, PaneRect dock, int below, int row, int padding)
-    {
-        if (Clip(new PaneRect(dock.X, below, dock.Width, window.Bottom - below), window) is not { } room) return null;
-        int rows = (room.Height - padding) / Math.Max(1, row);
-        return rows < 1 ? null : room with { Height = rows * row + padding };
-    }
-
     /// <summary>
     /// D02-CU-03: where a script's drawing over a view may go: the view's drawn opening inside its slot, in the slot's
     /// own pixels, or the whole slot when the view has no separate opening (Look Lab's own views; Global, whose slot is

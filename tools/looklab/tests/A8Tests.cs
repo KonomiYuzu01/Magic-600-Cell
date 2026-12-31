@@ -11,7 +11,7 @@ internal static partial class Program
         (nameof(A8Rail), A8Rail), (nameof(A8Least), A8Least), (nameof(A8Reach), A8Reach),
         (nameof(A8OneScroll), A8OneScroll), (nameof(A8Arrangement), A8Arrangement),
         (nameof(A8Release), A8Release), (nameof(A8Stable), A8Stable), (nameof(A8Drawer), A8Drawer),
-        (nameof(A8Layers), A8Layers), (nameof(A8Round), A8Round), (nameof(A8Refusal), A8Refusal), (nameof(A8Pressed), A8Pressed)
+        (nameof(A8Round), A8Round), (nameof(A8Refusal), A8Refusal), (nameof(A8Pressed), A8Pressed)
     };
 
     private static string A8Frame => Read("app/Chrome/Ui/ChromeFrame.cs");
@@ -167,18 +167,6 @@ internal static partial class Program
         Equal(FrameFit.Heights(low, 0, 216)[1], 88, "a floor between rows must leave a whole row");
         Equal(FrameFit.Heights(low, 0, 221)[1], 88, "five more pixels go to the pair");
         K2P4InOrder(A8Frame, "drawer does not supply line ends", "BottomDock(); centre.Add(bottom, natural, lines:", "CapMapPanel", "LineEnds(");
-    }
-
-    private static void A8Layers()
-    {
-        string choice = Read("app/Chrome/Ui/PieceFilterUi.cs");
-        K2P4InOrder(choice, "L0 to L15 have no downward window bound", "\"FilterDepth\"", "GetPopup()", "FrameFit.", "MaxSize", "Position");
-        var window = new PaneRect(0, 0, 1280, 720);
-        var dock = new PaneRect(1138, 38, 103, 648);
-        Equal(FrameFit.DropDown(window, dock, 526, 24, 10), new PaneRect(1138, 526, 103, 178), "seven items fit, the rest scroll");
-        Equal(FrameFit.DropDown(window, dock, 686, 24, 10), new PaneRect(1138, 686, 103, 34), "one item fits exactly");
-        Equal(FrameFit.DropDown(window, dock, 687, 24, 10), null, "no cut item");
-        Equal(FrameFit.DropDown(window, dock with { X = 1200 }, 302, 24, 10), new PaneRect(1200, 302, 80, 418), "the window edge bounds the list");
     }
 
     private static void A8Round()

@@ -24,7 +24,7 @@ internal static partial class Program
     // 1. The host lists the counts that wait or run, and such a one is waited for by the clock of the window's own frames.
     private static void K2D5ACountIsWaitedForWhileItRuns()
     {
-        var host = new K2P5Host(); var panel = new SolveFilter(); panel.Follow(host, 2); panel.Choose(30); panel.Choose(34); panel.SetNear("C3");
+        var host = new K2P5Host(); var panel = new SolveFilter(); panel.Follow(host, 2); panel.Choose(30); panel.Choose(34);
         host.Goes("counting"); ulong job = host.State["counting"]![0]!["job"]!.GetValue<ulong>(); host.Goes("nothing"); panel.Follow(host, 2);
         host.Answers = _ => K2P5Answered("preview, sent") with { Job = job }; panel.CountConditions(host); Check(panel.Busy, "nothing is counted: " + panel.Problem);
         void Frames(int count, long each) { for (int i = 0; i < count; i++) { host.Now += each; panel.Follow(host, 2); } }

@@ -20,6 +20,7 @@ use c600_render::{CoreAbi, EngineImage, FakeCore};
 use c600_session::disk::{Disk, FsDisk};
 use c600_shell_host::preload::load_exact;
 use c600_shell_host::results::*;
+use c600_shell_host::services::m6h_invoke_on;
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
@@ -468,6 +469,41 @@ fn the_closing_check_passes_after_an_undo() {
     let (pass, record) = run.close(3);
     assert!(pass, "{}", record.canonical());
     assert_eq!(field(&record, "reopened"), field(&record, "live"));
+}
+
+/// The Console's Again (owner, 31 December 2026): a key's turn of the full puzzle is made once more with the arguments of its own
+/// receipt, for the opening that the receipt names and for no other one.
+#[test]
+fn a_keyed_turn_is_made_once_more_by_the_arguments_of_its_receipt() {
+    let run = Run::open("again", M6H_PUZZLE_JUMBLE_OFF);
+    assert_eq!(run.press("KeyJ"), (M6H_PRESS_COMMITTED, 2));
+    let first = run.receipt();
+    let again = |opening: Value| {
+        let (expect, args) = (json::object([("opening", opening)]).canonical(), field(&first, "args").canonical());
+        let (row, mut job) = ("twist.apply", 0);
+        // SAFETY: a live handle, readable bytes and a writable job.
+        run.ok(unsafe {
+            m6h_invoke_on(
+                run.host,
+                expect.as_ptr(),
+                expect.len(),
+                row.as_ptr(),
+                row.len(),
+                args.as_ptr(),
+                args.len(),
+                &mut job,
+            )
+        });
+    };
+    again(string("another opening"));
+    assert_eq!(field(&run.receipt(), "sequence"), field(&first, "sequence"), "it turns in another solve");
+    again(field(&first, "opening"));
+    let second = run.receipt();
+    assert_eq!(did(&second), ["twist.apply", "committed", "mechanical", "step", "2", "2"]);
+    for part in ["args", "letters"] {
+        assert_eq!(field(&second, part), field(&first, part), "another turn");
+    }
+    run.settle();
 }
 
 /// Item 3 and item 1 together: a mixed session with Jumble on. Each receipt alone says what the command did to both
