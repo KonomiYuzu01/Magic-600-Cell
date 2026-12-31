@@ -769,9 +769,9 @@ pub use layer::{
     object_copy_args, rollback_step, run_is_stale, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm,
     ExpectedKind, FindResult, HistoryPosition, Invocation, JobOutput, LiveJob, MonotonicClock, NameReadError,
     NameReason, NamesBuild, NamesTable, Object, Played, Position, Preview, PreviewHead, PreviewState, ProgramJob,
-    ResolvedObject, Rollback, RunEnd, RunWord, TowerAtHead, WordPreview, CLAIM_EDIT_ROW, CLAIM_MAKE_ROW, DESK_REDO_ROW,
-    DESK_UNDO_ROW, EXPLORE_ROW, FIND_LIMIT, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, OBJECT_COPY_ROW, ONE_KEY_ROW,
-    PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
+    ResolvedObject, Rollback, RunEnd, RunWord, TowerAtHead, WayHere, WordPreview, CLAIM_EDIT_ROW, CLAIM_MAKE_ROW,
+    DESK_REDO_ROW, DESK_UNDO_ROW, EXPLORE_ROW, FIND_LIMIT, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, OBJECT_COPY_ROW,
+    ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
 };
 pub use macros::{Alphabet, Macro, MACRO_SAVE_ROW};
 pub use palette::{Palette, PaletteEntry, FIND_ROW};

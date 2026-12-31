@@ -22,23 +22,25 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{self, Path, PathBuf};
-use std::process::{self, ExitCode};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use c600_digest::{hex, sha256_hex, Sha256};
-use c600_migrate::convert::convert_reporting;
-use c600_migrate::package::{self, Options, Producer, Replay};
+use c600_digest::sha256_hex;
+#[cfg(test)]
+use c600_digest::{hex, Sha256};
+use c600_migrate::import::{
+    build_package, created_utc, generation_id, model_check, refusal, StagingFolder, SOURCE_UNVERIFIED,
+};
+use c600_migrate::package::{Options, Replay};
 use c600_migrate::publish::{publish, reconcile, PublishError, UNKNOWN_OUTCOME};
 use c600_migrate::replay::KernelReplay;
 use c600_migrate::report::{ImportResult, PackageInfo, Report, Stage};
-use c600_migrate::source::{self, Refusal, SourceRequest, Staged};
-use c600_migrate::sqlite::{Database, Value};
+use c600_migrate::source::{self, Refusal, SourceRequest};
 use c600_platform::legacy::{directory_watch, entry_metadata, DirectoryWatch};
 use c600_session::disk::{Disk, FsDisk, LOCK};
 use c600_session::persist::{codes::FORMAT, migrate::Publisher};
 use c600_session::{admission, code};
 
-const SOURCE_UNVERIFIED: &str = "PS3:input.source_preservation_unverified";
 const USAGE: &str = "Usage: c600-import --source <folder> --destination <folder> --assets <folder> \
                     [--no-raw-copy] [--log <file>]... [--report <new file>]\n\
                     Exit 4 means the import published but the requested report was not written.";
@@ -159,40 +161,8 @@ fn existing_output_ancestor(path: &Path) -> Result<PathBuf, &'static str> {
     fs::canonicalize(existing.ok_or(UNCHECKED)?).map_err(|_| UNCHECKED)
 }
 
-fn refusal(code: &'static str, reason: &str) -> Refusal {
-    Refusal { code, reason: reason.to_owned() }
-}
-
 fn storage_reason(operation: &str, error: &io::Error) -> String {
     format!("{operation} failed ({:?}).", error.kind())
-}
-
-/// The source stage cleans up its own failures. This guard owns the folder after a successful stage.
-struct StagingFolder(PathBuf);
-
-impl Drop for StagingFolder {
-    fn drop(&mut self) {
-        if fs::remove_dir_all(&self.0).is_err_and(|error| error.kind() != io::ErrorKind::NotFound) {
-            eprintln!("The temporary staging folder could not be removed.");
-        }
-    }
-}
-
-fn model_check(database: &[u8], wal: Option<&[u8]>, model_id: &str) -> Result<(), Refusal> {
-    let db = Database::open(database, wal).map_err(|_| refusal(FORMAT, "The staged SQLite database is invalid."))?;
-    let rows = db.rows("meta").map_err(|_| refusal(FORMAT, "The legacy database has no readable model metadata."))?;
-    if rows.iter().any(|row| {
-        matches!(row.values.as_slice(), [Value::Text(key), Value::Text(value)] if key == "model" && value == model_id)
-    }) {
-        return Ok(());
-    }
-    Err(refusal(FORMAT, "The legacy session model does not match the loaded model."))
-}
-
-/// The converter pin (FP.29, LP6-13), computed by `build.rs` over the crate's sources, the files they embed and the
-/// sources of the path dependencies that compute the conversion.
-fn producer_sha256() -> String {
-    env!("C600_PRODUCER_SHA256").to_owned()
 }
 
 /// The identity rule `build.rs` applies to `(name, bytes)` in name order.
@@ -206,82 +176,6 @@ fn source_identity(sources: &[(&str, &[u8])]) -> String {
         hash.update(bytes);
     }
     hex(&hash.finish())
-}
-
-fn created_utc(since_epoch: Duration) -> Option<String> {
-    let seconds = since_epoch.as_secs();
-    if seconds >= 253_402_300_800 {
-        return None; // 10000-01-01, beyond the four-digit UTC year.
-    }
-    let leap = |year: u64| year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    let days_in_year = |year| 365 + u64::from(leap(year));
-    let mut days = seconds / 86_400;
-    let mut year = 1970;
-    while days >= days_in_year(year) {
-        days -= days_in_year(year);
-        year += 1;
-    }
-    let mut month = 1;
-    for length in [31, 28 + u64::from(leap(year)), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
-        if days < length {
-            break;
-        }
-        days -= length;
-        month += 1;
-    }
-    let (day, hour, minute, second) = (days + 1, seconds / 3600 % 24, seconds / 60 % 60, seconds % 60);
-    let nanos = since_epoch.subsec_nanos();
-    Some(format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{nanos:09}Z"))
-}
-
-fn read_staged(path: &Path) -> Result<Vec<u8>, Refusal> {
-    fs::read(path).map_err(|_| refusal(SOURCE_UNVERIFIED, "A staged input could not be read."))
-}
-
-fn build_package(
-    staged: &Staged,
-    replay: &KernelReplay,
-    created_utc: &str,
-    report: &mut Report,
-) -> Result<Vec<u8>, Refusal> {
-    let database = read_staged(&staged.database)?;
-    let wal = staged.wal.as_deref().map(read_staged).transpose()?;
-    let logs = staged
-        .logs
-        .iter()
-        .map(|log| {
-            let name = log
-                .name
-                .to_str()
-                .ok_or_else(|| refusal(SOURCE_UNVERIFIED, "A selected log basename is not valid UTF-8."))?;
-            Ok((name, read_staged(&log.path)?))
-        })
-        .collect::<Result<Vec<_>, Refusal>>()?;
-    let logs: Vec<_> = logs.iter().map(|(name, bytes)| (*name, bytes.as_slice())).collect();
-
-    report.stage = Stage::Conversion;
-    let raw_copy = Database::open(&database, wal.as_deref())
-        .map_err(|_| refusal(FORMAT, "The staged SQLite database is invalid."))?
-        .image();
-    let source_sha256 = producer_sha256();
-    let producer = Producer { name: "c600-import", version: env!("CARGO_PKG_VERSION"), source_sha256: &source_sha256 };
-    let (converted, outcomes) = convert_reporting(
-        &database,
-        wal.as_deref(),
-        Some(&raw_copy),
-        &logs,
-        report.options,
-        producer,
-        created_utc,
-        replay,
-    );
-    report.outcomes = outcomes;
-    let converted = converted.map_err(|error| refusal(error.code, "The staged session could not be converted."))?;
-
-    report.stage = Stage::Package;
-    converted
-        .with_content(package::write)
-        .map_err(|error| refusal(error.code, "The migration package could not be built."))
 }
 
 fn import(
@@ -301,7 +195,7 @@ fn import(
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| refusal(SOURCE_UNVERIFIED, "The system clock could not name the staging folder."))?;
-    let staging = env::temp_dir().join(format!("c600-import-{}-{}", process::id(), now.as_nanos()));
+    let staging = StagingFolder::path(now);
     let request = SourceRequest { folder: args.source.clone(), staging, logs: args.logs.clone() };
     let mut staged =
         source::stage(&request, &mut *watch, &mut (), &mut |db, wal| model_check(db, wal, replay.model_id()))?;
@@ -310,7 +204,7 @@ fn import(
 
     let created_utc =
         created_utc(now).ok_or_else(|| refusal(FORMAT, "The system clock cannot supply a package timestamp."))?;
-    let bytes = build_package(&staged, &replay, &created_utc, report)?;
+    let bytes = build_package(&staged, &replay, &created_utc, report)?.bytes;
     let sha256 = sha256_hex(&bytes);
     report.package = Some(PackageInfo { size: bytes.len(), sha256: sha256.clone() });
 
@@ -343,8 +237,7 @@ fn import(
     admitted()?;
 
     report.stage = Stage::Publication;
-    let compact = created_utc.replace(['-', ':', '.'], "");
-    let id = format!("import-{compact}-{}", &sha256[..12]);
+    let id = generation_id(&created_utc, &sha256);
     let mut publisher = Publisher::new(disk);
     let published = publish(&mut publisher, &id, &bytes, &replay).map(|_| ());
     report_publication(report, &id, published, || reconcile(&mut publisher, &id, &bytes));
@@ -480,6 +373,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::process;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use c600_platform::legacy::EntryMetadata;
@@ -528,7 +422,11 @@ mod tests {
             names.iter().map(|name| (*name, fs::read(repository.join(name)).unwrap())).collect();
         let borrowed: Vec<(&str, &[u8])> = sources.iter().map(|(name, bytes)| (*name, bytes.as_slice())).collect();
         let identity = source_identity(&borrowed);
-        assert_eq!(producer_sha256(), identity, "the recorded identity is the identity of exactly these files");
+        assert_eq!(
+            c600_migrate::import::producer_sha256(),
+            identity,
+            "the recorded identity is the identity of exactly these files"
+        );
         for index in 0..borrowed.len() {
             let mut changed = sources.clone();
             changed[index].1.push(b'\n');
