@@ -32,6 +32,7 @@ pub mod import;
 mod last;
 mod openings;
 use openings::Ground;
+pub(crate) use import::Imports;
 pub(crate) use openings::Openings;
 pub use openings::{OpeningStep, Watch};
 
@@ -364,9 +365,10 @@ fn checkpoint(source: &Path, fresh: &Fresh, name: &str) -> Result<(), Failure> {
             fresh.file(&inner(file), &fs::read(source.join(file)).map_err(fail)?).map_err(fail)?;
         }
     }
-    // The notes and the words that runs handed out decide nothing: a copy without them is still the whole solve, with
-    // times and origins not recorded. So they come last, and one that is missing or does not read fails no copy.
-    for file in [NOTES, HANDED] {
+    // The notes, the words that runs handed out and the import that a solve came from decide nothing: a copy without them
+    // is still the whole solve, with times and origins not recorded. So they come last, and one that is missing or does
+    // not read fails no copy.
+    for file in [NOTES, HANDED, import::POINTER] {
         if let Ok(bytes) = fs::read(source.join(file)) {
             fresh.file(&inner(file), &bytes).map_err(fail)?;
         }

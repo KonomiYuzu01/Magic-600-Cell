@@ -515,7 +515,8 @@ pub struct JobRow {
     pub row: Option<String>,
     /// Whether it runs; otherwise it waits.
     pub running: bool,
-    /// How much of it is done and how much there is, in pairs for a repair list and in transactions for an opening;
+    /// How much of it is done and how much there is, in pairs for a repair list, in transactions for an opening and
+    /// in parts for an import;
     /// `None` where nothing counts it.
     pub progress: Option<(u64, u64)>,
 }
@@ -857,6 +858,8 @@ impl ShellHost {
         jobs.extend(self.trees.jobs());
         self.land_opening();
         jobs.extend(self.openings.job());
+        self.land_import();
+        jobs.extend(self.imports.job());
         Ok(jobs)
     }
 
@@ -946,6 +949,11 @@ impl ShellHost {
                 self.settle_views();
             }
             M6H_JOB_OPENING => self.stop_opening(),
+            M6H_JOB_IMPORT => {
+                if let Some(late) = self.stop_import() {
+                    return Ok((false, Some(late)));
+                }
+            }
             _ => unreachable!("validated job owner"),
         }
         Ok((!live(self.jobs()?), None))

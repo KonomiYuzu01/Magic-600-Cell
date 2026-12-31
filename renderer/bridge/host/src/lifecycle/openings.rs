@@ -103,6 +103,22 @@ impl Ground {
         }
     }
 
+    /// [`Ground::of`] for work beside the openings: it takes nothing out of the host, and loads the exact model itself
+    /// when the host has none yet.
+    pub(super) fn apart(shell: &ShellHost) -> Ground {
+        Ground {
+            kernel: shell.kernel.clone(),
+            origins: Vec::new(),
+            check: shell.overlay.as_ref().map(overlay::check_of),
+            model: shell.lifecycle.exact.clone().map(Model::Known),
+            assets: shell.assets.clone(),
+            course: Arc::default(),
+            part: (0, None),
+            watch: None,
+            held: Held::default(),
+        }
+    }
+
     /// Gives the host the exact model, or its load, back.
     pub(super) fn back(self, shell: &mut ShellHost) {
         match self.model {
@@ -407,7 +423,7 @@ impl ShellHost {
 }
 
 /// The position of a handle that has no solve open and had none, for a receipt that must name one.
-fn nowhere(kernel: &Kernel) -> Position {
+pub(super) fn nowhere(kernel: &Kernel) -> Position {
     let (none, at) = (String::new, HistoryPosition::default());
     let revision = Revision {
         session: none(),

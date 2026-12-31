@@ -21,9 +21,12 @@ use c600_kernel::json::{self, Value};
 use c600_platform::legacy::{entry_metadata, DirectoryWatch, EntryMetadata, WatchReport};
 use c600_render::FakeCore;
 use c600_session::{code::DISK_FULL, fresh};
-use c600_shell_host::lifecycle::import::{m6h_import_look, m6h_import_start, m6h_import_state, ImportStep, ImportWatch};
+use c600_shell_host::lifecycle::import::{
+    m6h_import_look, m6h_import_start, m6h_import_state, ImportStep, ImportWatch,
+};
 use c600_shell_host::lifecycle::m6h_lifecycle;
 use c600_shell_host::results::{m6h_job_cancel, m6h_jobs, m6h_receipts, M6H_JOB_IMPORT};
+use c600_shell_host::solves::m6h_solve_list;
 use c600_shell_host::*;
 use common::{functions, support::SIZE, Shim};
 
@@ -535,19 +538,100 @@ fn a_full_disk_leaves_nothing_whichever_write_it_meets() {
     assert!(ended);
 }
 
-/// N2: a panic of the worker is a refusal, and the next import works.
+/// N2: without room for the copy of the 0.4 solve the disk is named too.
+#[test]
+fn a_copy_that_cannot_be_written_is_the_disks_refusal() {
+    let home = Home::new();
+    let desk = Desk::new();
+    let (source, target) = (home.legacy("old", legacy!("fresh")), home.work.join("new"));
+    let before = everything(&source);
+    fs::remove_dir(&home.temp).unwrap();
+    assert_eq!((word(&desk.one(&source), "why"), word(&desk.one(&source), "code")), (Some("disk"), Some(DISK_FULL)));
+    refused(&desk.ends(desk.starts(&source, &target)), DISK_FULL, &target);
+    assert_eq!((word(&desk.state(), "import/why"), everything(&source)), (Some("disk"), before));
+}
+
+/// N4: when nobody can say whether the rename happened, the receipt says so, names the place and claims nothing.
+#[test]
+fn an_unknown_end_is_told_as_unknown() {
+    let home = Home::new();
+    let desk = Desk::new();
+    let (source, target) = (home.legacy("old", legacy!("fresh")), home.work.join("new"));
+    let away = home.work.join("away");
+    desk.watch(move |step| {
+        let away = away.clone();
+        match step {
+            ImportStep::Began => fresh::watch(Some(Box::new(move |step, at| match step {
+                fresh::Step::Publish => {
+                    let mut names = fs::read_dir(at.parent().unwrap())?.map(|entry| entry.unwrap().path());
+                    fs::rename(names.find(|name| name.extension().is_some_and(|new| new == "new")).unwrap(), &away)?;
+                    Err(io::Error::other("the connection is lost"))
+                }
+                _ => Ok(()),
+            }))),
+            ImportStep::Ended => fresh::watch(None),
+            _ => (),
+        }
+    });
+    let receipt = desk.ends(desk.starts(&source, &target));
+    assert_eq!(word(&receipt, "outcome"), Some("unknown"), "{receipt:?}");
+    assert_eq!(word(&receipt, "code"), Some("PS3:unknown_outcome.import_publication"));
+    assert_eq!(at(&receipt, "args/session"), &path(&target));
+    let state = at(&desk.state(), "import").clone();
+    assert_eq!((word(&state, "why"), at(&state, "origin")), (Some("unknown"), &Value::Null));
+}
+
+/// N2: a panic of the worker is a refusal, wherever it comes, and the next import works.
 #[test]
 fn a_panic_is_a_refusal_and_leaves_nothing() {
     let home = Home::new();
     let desk = Desk::new();
-    let (source, target) = (home.legacy("old", legacy!("fresh")), home.work.join("new"));
-    desk.watch(|step| assert_ne!(step, ImportStep::Published));
-    let receipt = desk.ends(desk.starts(&source, &target));
-    assert_eq!(word(&receipt, "outcome"), Some("refused"));
-    assert_eq!((word(&desk.state(), "import/why"), target.exists()), (Some("other"), false));
-    home.clean();
+    let (source, target) = (home.legacy("old", legacy!("linear")), home.work.join("new"));
+    let before = everything(&source);
+    use ImportStep::*;
+    for fails in [Began, Copied, Replaying, Packed, Published, Made, Placing] {
+        desk.watch(move |step| assert_ne!(step, fails));
+        let receipt = desk.ends(desk.starts(&source, &target));
+        assert_eq!(word(&receipt, "outcome"), Some("refused"), "{fails:?}");
+        assert_eq!((word(&desk.state(), "import/why"), target.exists()), (Some("other"), false), "{fails:?}");
+        assert_eq!(everything(&source), before, "{fails:?}");
+        home.clean();
+    }
+    // Also when the thread itself is lost.
+    desk.watch(|step| assert_ne!(step, Ended));
+    let receipt = desk.ends(desk.starts(&source, &home.work.join("lost")));
+    assert_eq!(word(&receipt, "outcome"), Some("unknown"));
     desk.watch(|_| ());
+    made(&desk.ends(desk.start(with(ask(&source, &target), "again", Value::Bool(true))).unwrap()), &target);
+}
+
+/// Build 2: the new solve's own record says which 0.4 file it was made of, also in the copy that the next solve keeps of it.
+#[test]
+fn the_record_of_the_new_solve_says_where_it_came_from() {
+    let home = Home::new();
+    let desk = Desk::new();
+    let (source, target) = (home.legacy("old", legacy!("linear")), home.work.join("new"));
     made(&desk.ends(desk.starts(&source, &target)), &target);
+    let told = at(&desk.state(), "import/origin").clone();
+    let read = |folder: &Path| {
+        let disk = c600_session::command_store::SessionDisk::read_only(folder).unwrap();
+        let mut publisher = c600_session::persist::migrate::Publisher::new(disk);
+        c600_migrate::import::origin(&mut publisher).unwrap().unwrap()
+    };
+    let origin = read(&target);
+    assert_eq!(word(&told, "source"), Some(sha256_hex(legacy!("linear")).as_str()));
+    let words = [&origin.generation, &origin.package_sha256, &origin.source_sha256, &origin.head];
+    assert_eq!(["generation", "package", "source", "head"].map(|name| word(&told, name).unwrap()), words);
+    // The whole package, with the 0.4 file in it, is one of the solve's objects.
+    let package = fs::read(target.join("objects").join(&origin.package_sha256)).unwrap();
+    assert_eq!(sha256_hex(&package), origin.package_sha256);
+
+    desk.resume(&target);
+    desk.key();
+    let next = home.work.join("next");
+    desk.create(&next);
+    assert_eq!(read(&target), origin);
+    assert_eq!(read(&next.join("previous")), origin);
 }
 
 /// N1, N7: a file of another program, a damaged one and a solve that 0.4 has open are told apart, by the look and by the
@@ -628,6 +712,19 @@ fn a_solve_is_imported_again_only_at_the_solvers_word() {
     let first = PathBuf::from(word(&receipt, "args/session").unwrap());
     made(&receipt, &first);
     assert_eq!(home.made(), std::slice::from_ref(&first));
+    // The list of the solver's solves has it as one that opens.
+    let page = loop {
+        let request = br#"{"look":1,"from":0}"#;
+        desk.ok(unsafe { m6h_solve_list(desk.0, request.as_ptr(), request.len()) });
+        let page = desk.answer();
+        if word(&page, "status") == Some("ready") {
+            break page;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let [entry] = list(&page, "solves") else { panic!("{}", page.canonical()) };
+    assert_eq!((at(entry, "folder"), at(entry, "why")), (&path(&first), &Value::Null));
+    assert_eq!((at(entry, "practice"), at(entry, "puzzle")), (&Value::Bool(false), &Value::Null));
 
     assert_eq!(list(&desk.one(&source), "same"), [path(&first)]);
     let receipt = desk.ends(desk.start(ask.clone()).unwrap());
@@ -871,6 +968,22 @@ fn the_end_of_the_window_ends_its_import() {
         assert!(!target.exists());
         home.clean();
     }
+}
+
+/// A measured run, which has no solve of the program open, is not disturbed by a look or an import.
+#[test]
+fn a_measured_run_imports_nothing() {
+    let home = Home::new();
+    let desk = Desk::new();
+    let source = home.legacy("old", legacy!("fresh"));
+    let (run, menu) = (home.work.join("run"), repo().join("research/jumbling/fixtures/wj-I_a.json"));
+    let (run, menu) = (run.to_str().unwrap(), menu.to_str().unwrap());
+    let (at_run, at_menu, none) = (run.as_ptr(), menu.as_ptr(), ptr::null());
+    desk.ok(unsafe { m6h_open_session(desk.0, 0, at_run, run.len(), at_menu, menu.len(), none, 0, ptr::null_mut()) });
+    desk.start(ask(&source, &home.work.join("new"))).unwrap_err();
+    let request = json::object([("source", path(&source))]).canonical();
+    assert_ne!(unsafe { m6h_import_look(desk.0, request.as_ptr(), request.len()) }, M6H_OK);
+    assert_eq!((at(&desk.state(), "look"), at(&desk.state(), "import")), (&Value::Null, &Value::Null));
 }
 
 /// A request that is not one is refused at the call, without a number.

@@ -505,6 +505,8 @@ pub struct ShellHost {
     pub lifecycle: lifecycle::Lifecycle,
     /// The solve that is being opened beside this one ([`lifecycle::m6h_lifecycle_start`]).
     openings: lifecycle::Openings,
+    /// The 0.4 solve that is looked at or imported ([`lifecycle::import`]).
+    imports: lifecycle::Imports,
     pub research: research::Research,
     pub observation: observation::Observation,
     /// K2: what the read of a piece's place keeps ([`place`]).
@@ -737,6 +739,7 @@ impl ShellHost {
             results: results::Results::default(),
             lifecycle: lifecycle::Lifecycle::default(),
             openings: lifecycle::Openings::default(),
+            imports: lifecycle::Imports::default(),
             research: research::Research::default(),
             observation: observation::Observation::default(),
             places: place::Places::default(),
@@ -1431,9 +1434,10 @@ impl ShellHost {
     }
 
     /// Delivers the view jobs that ended, polls the host, closes the runs it ended, and polls the research session, the
-    /// observation of the jumbled solve and the solve that is being opened.
+    /// observation of the jumbled solve, the solve that is being opened and the 0.4 solve that is being imported.
     fn poll(&mut self) -> Result<(), Failure> {
         self.land_opening();
+        self.land_import();
         self.observe(false);
         self.poll_jumble();
         self.poll_pose_trees();

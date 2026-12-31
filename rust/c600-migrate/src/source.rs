@@ -87,7 +87,7 @@ pub trait Hooks {
     fn at(&mut self, _barrier: Barrier) {}
     /// Called with a source file's folder-relative name just before the stage opens it.
     fn opening(&mut self, _name: &OsStr) {}
-    /// Called with the error of a write to the staging folder that fails, before the stage refuses: a full disk is no
+    /// Called with the error when the staging folder cannot be made or written, before the stage refuses: a full disk is no
     /// fault of the source, and the refusal's code does not tell them apart.
     fn unstaged(&mut self, _error: &io::Error) {}
 }
@@ -112,7 +112,7 @@ pub fn stage(
     hooks: &mut dyn Hooks,
     model_check: &mut dyn FnMut(&[u8], Option<&[u8]>) -> Result<(), Refusal>,
 ) -> Result<Staged, Refusal> {
-    let (folder, staging) = discover(request)?;
+    let (folder, staging) = discover(request, hooks)?;
     fs::create_dir(&staging).map_err(|error| {
         hooks.unstaged(&error);
         Refusal::unverified("A new staging folder could not be created.")
@@ -136,7 +136,7 @@ pub fn stage(
     })
 }
 
-fn discover(request: &SourceRequest) -> Result<(PathBuf, PathBuf), Refusal> {
+fn discover(request: &SourceRequest, hooks: &mut dyn Hooks) -> Result<(PathBuf, PathBuf), Refusal> {
     let missing_database = || Refusal {
         code: "PS1:input.persistence_format",
         reason: "The folder must contain a regular session.sqlite3 file.".into(),
@@ -158,8 +158,10 @@ fn discover(request: &SourceRequest) -> Result<(PathBuf, PathBuf), Refusal> {
 
     let name = request.staging.file_name().ok_or_else(|| Refusal::unverified("A staging folder name is required."))?;
     let parent = request.staging.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let parent =
-        fs::canonicalize(parent).map_err(|_| Refusal::unverified("The staging parent could not be opened."))?;
+    let parent = fs::canonicalize(parent).map_err(|error| {
+        hooks.unstaged(&error);
+        Refusal::unverified("The staging parent could not be opened.")
+    })?;
     let staging = parent.join(name);
     if parent.starts_with(&folder) || staging.parent() != Some(parent.as_path()) {
         return Err(Refusal::unverified("The staging folder must be outside the source folder."));
