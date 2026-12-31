@@ -144,6 +144,8 @@ pub struct SolveTree {
     solves: BTreeMap<u64, u64>,
     /// The step at which the solver stood from each action on that moved them.
     stood: BTreeMap<u64, u64>,
+    /// The partial undos of each step, in the order in which they were made.
+    parts: BTreeMap<u64, Vec<u64>>,
 }
 
 impl Default for SolveTree {
@@ -174,6 +176,7 @@ impl SolveTree {
             at,
             solves: BTreeMap::from([(0, 0)]),
             stood: BTreeMap::from([(0, 0)]),
+            parts: BTreeMap::new(),
         }
     }
 
@@ -230,6 +233,9 @@ impl SolveTree {
         let moved = goes || opens || begins || base != from;
         let step = Step { act, after, line, out, solve, from, to, moved, aside: goes, sums };
         self.steps.insert(order, step);
+        if let Act::Kept { of, .. } = act {
+            self.parts.entry(of).or_default().push(order);
+        }
         self.at = to;
         self.note(order);
     }
@@ -342,12 +348,19 @@ impl SolveTree {
     }
 
     /// Whether the way of `line` leads over `step`.
-    fn passes(&self, mut line: u64, step: u64) -> bool {
-        let held = &self.steps[&step];
-        let mut end = self.lines[&line].head;
-        while line != held.line {
+    fn passes(&self, line: u64, step: u64) -> bool {
+        self.leads(self.lines[&line].head, step)
+    }
+
+    /// Whether the way to `end` leads over `step`. It goes from line to line and not from step to step.
+    fn leads(&self, end: u64, step: u64) -> bool {
+        if step == end {
+            return true;
+        }
+        let (mut end, held) = (self.resolved(end), &self.steps[&step]);
+        while self.steps[&end].line != held.line {
             let Some(left) = self.steps[&end].out else { return false };
-            (line, end) = (left.line, left.step);
+            end = left.step;
         }
         // Within a line a step follows each one before it, but for those that it holds aside.
         step == end || step < end && !held.aside
@@ -369,21 +382,42 @@ impl SolveTree {
         Ok(Place { line, step })
     }
 
+    /// The steps between where the solver is and the step `to`: those that the way there goes back over and those that it goes
+    /// forward over, both in the order in which it goes. `None` when there is no such step.
+    pub fn path(&self, to: u64) -> Option<(Vec<u64>, Vec<u64>)> {
+        let (mut from, mut to) = (self.at.step, self.resolved(to));
+        self.steps.get(&to)?;
+        let (mut back, mut forward) = (Vec::new(), Vec::new());
+        while from != to {
+            let (end, passed) = if from > to { (&mut from, &mut back) } else { (&mut to, &mut forward) };
+            passed.push(*end);
+            *end = self.steps[end].after;
+        }
+        forward.reverse();
+        Some((back, forward))
+    }
+
+    /// What the act `order` is, or `None` for an action that is none.
+    pub fn act(&self, order: u64) -> Option<Act> {
+        self.steps.get(&order).map(|step| step.act)
+    }
+
     /// The way to the step `to`, or `None` when there is no such step.
     pub fn way(&self, to: u64) -> Option<Way> {
-        let (mut from, mut to, mut way) = (self.at.step, self.resolved(to), Way::default());
-        self.steps.get(&to)?;
-        while from != to {
-            let (end, steps) = if from > to { (&mut from, &mut way.back) } else { (&mut to, &mut way.forward) };
-            let step = &self.steps[end];
-            let turns = match step.act {
-                Act::Turns(turns) | Act::Given(turns) | Act::Kept { turns, .. } => turns,
-                _ => 0,
-            };
-            *steps += u64::from(turns > 0);
-            way.turns += turns;
-            way.crossings += u64::from(step.act == Act::Crossing);
-            *end = step.after;
+        let (back, forward) = self.path(to)?;
+        let mut way = Way::default();
+        for (passed, steps) in [(back, &mut way.back), (forward, &mut way.forward)] {
+            for step in passed {
+                let turns = match self.steps[&step].act {
+                    Act::Turns(turns) | Act::Given(turns) | Act::Kept { turns, .. } => turns,
+                    act => {
+                        way.crossings += u64::from(act == Act::Crossing);
+                        0
+                    }
+                };
+                *steps += u64::from(turns > 0);
+                way.turns += turns;
+            }
         }
         Some(way)
     }
@@ -457,8 +491,19 @@ impl SolveTree {
         ])
     }
 
+    /// The first step of [`SolveTree::steps_of`], without the steps between: `first` itself, or the partial undo that took
+    /// its place on the way to `last`.
+    pub fn first_of(&self, first: u64, last: u64) -> Option<u64> {
+        let solve = self.steps.get(&last)?.solve;
+        self.steps.get(&first)?;
+        let made = self.made(first);
+        let stood_for = std::iter::once(&made).chain(self.parts.get(&made).into_iter().flatten());
+        let mut found = stood_for.filter(|step| self.leads(last, **step)).copied();
+        found.next_back().filter(|step| self.steps[step].solve == solve)
+    }
+
     fn stretch_row(&self, stretch: &Stretch) -> Option<Value> {
-        let first = *self.steps_of(stretch.first, stretch.last)?.first()?;
+        let first = self.first_of(stretch.first, stretch.last)?;
         let shown = self.steps[&first].solve == self.solve() && self.lines.contains_key(&stretch.line);
         // What begins a solve is no step of the solver's, and nothing of the solve is before it.
         let after = Some(self.steps[&first].after).filter(|after| *after != first);

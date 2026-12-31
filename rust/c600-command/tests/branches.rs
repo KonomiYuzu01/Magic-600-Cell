@@ -876,7 +876,7 @@ fn act(dice: &mut Dice, tree: &mut Solve, model: &mut Model, made: &mut Made) {
 /// rows on pages of any size, and at every fiftieth the same way to every step.
 #[test]
 fn random_acts_leave_what_a_plain_model_has() {
-    let mut made = Made::new();
+    let (mut made, mut found) = (Made::new(), 0);
     for seed in 0..24 {
         let (mut dice, mut tree, mut model) = (Dice(seed), Solve::new(), Model::new());
         let mut stood = vec![0];
@@ -900,10 +900,18 @@ fn random_acts_leave_what_a_plain_model_has() {
                 assert_eq!(tree.holder(*step), Some(written.line), "seed {seed}: the line of {step}");
                 assert_eq!(tree.way(*step), Some(model.way(*step)), "seed {seed}: the way to {step}");
             }
+            for _ in 0..40 {
+                let [first, last] = [(); 2].map(|()| dice.below(model.clock + 1));
+                let steps = tree.steps_of(first, last);
+                let begins = steps.as_ref().map(|steps| steps[0]);
+                assert_eq!(tree.first_of(first, last), begins, "seed {seed}: from {first} to {last}");
+                found += usize::from(begins.is_some_and(|step| step != first));
+            }
         }
     }
     assert_eq!(made.len(), 12, "{made:?}");
     assert!(made.values().all(|times| *times > 80), "{made:?}");
+    assert!(found > 80, "{found} stretches begin at a partial undo of their first step");
 }
 
 /// A page of 20,000 steps on 200 lines with 200 goals and 200 stretches, for the record of what it costs.
@@ -936,7 +944,8 @@ fn measure_a_page_of_a_long_solve() {
     let last = acts.last().unwrap().0;
     let goals: Vec<Goal> =
         (0..200).map(|n| goal(n + 1, "a goal", n * last / 200, Some((n + 1) * last / 200))).collect();
-    let stretches: Vec<Stretch> = (0..200).map(|n| stretch(n + 1, "a stretch", 0, 1 + n % 50, 60)).collect();
+    // Each stretch goes from the first line over all the others to the newest step.
+    let stretches: Vec<Stretch> = (0..200).map(|n| stretch(n + 1, "a stretch", 0, 1 + n % 50, last)).collect();
     let mut told = Vec::new();
     let mut time = |name: &str, read: &dyn Fn() -> usize| {
         let mut times: Vec<_> = (0..50).map(|_| (std::time::Instant::now(), read()).0.elapsed()).collect();
