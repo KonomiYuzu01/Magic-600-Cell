@@ -92,7 +92,7 @@ The report joins the texts only. The pictures stay in the shards' artifacts, one
 reads them there ([stage3-screening.md](stage3-screening.md)). A second artifact with all pictures would only copy them.
 
 **The sets of the player.** A shard then also uploads the player's result lines (`id`, `lane`, `build`, `result`, `reason`), without which S3-16 has no results
-from the runners. The report asks for one line for each planned id and counts each `result`. `not played` is never a pass.
+from the runners. The report asks for one line for each planned id and counts each `result`. `not played` and `not shown` are never a pass.
 
 **The set `night`.** One job without shards runs `tools/stage3/night.ps1 -Rehearse` in the checkout that setup makes. The report then judges that job alone.
 

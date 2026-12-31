@@ -219,9 +219,10 @@ stops at every new command without a rule, and `--gaps` shows the new ADR items.
   | `tests/test_stage3_player.py` | Both on made entries |
 
 - **What it leaves.** `work/stage3/<round>/results.jsonl`, one line for each entry played: `id`, `lane`, `build`, `result` and `reason`. `result` is
-  `as stated`, `not as stated`, `not played`, or, for an entry whose outcome is `unstated`, `seen` with what happened. Read, never write:
+  `as stated`, `not as stated`, `not played`, `not shown` for an entry that was played and whose outcome nothing proves, or, for an entry whose outcome is
+  `unstated`, `seen` with what happened. Read, never write:
   `stage3-scenarios.json` and `stage3-journeys.json`. After the last line the player prints the left-over items: those of the 411 whose every check was
-  `not played` (S3-16 says what becomes of them).
+  `not played` or `not shown` (S3-16 says what becomes of them).
 - **Steps.** (1) Prove lane A with five commands in `standard`: `session.undo`, `macro.save`, `view.global`, `operation.preview.cancel` and one that is refused.
   Show the integrator the output. (2) Add the contexts one at a time, in the catalogue's order. (3) The 1,247 row checks and the 83 read checks. (4) Move
   to lane B only what lane A cannot see, and list it. (5) The journeys, once S3-03 has written them.

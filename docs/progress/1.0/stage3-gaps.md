@@ -146,3 +146,36 @@ program's window follows it on a real solve.
   (J-023), `mode-already-set` (J-025), `retained-turns-with-jumble-on` (J-031), the three of safe mode (J-057), `preview-at-session-switch` and
   `exit-with-a-job` (J-074). Two more steps are open in a brief: whether typed text outlives a kill (J-080, P7-H1), and which act binds a run to the sentence
   of a claim (J-084, P9-H).
+
+## 5. What the player no longer calls "as stated"
+
+The read of the player on 31 December 2026 found that it called two kinds of unproved outcome "as stated". Both have the result `not shown` now, and planted
+faults turn it red (`renderer/bridge/host/tests/stage3/planted.rs`, `tests/test_stage3_player.py`). Against the round before, 35 entries changed their
+result, and no entry became "not as stated".
+
+| Rows | Entries | From | To | Why |
+| --- | --- | --- | --- | --- |
+| `filter.open` | Seven contexts, all but `no_solve` | as stated | not shown | `completed(view_published)` is stated. The job's receipt names no kind, and the job gives nothing that shows one |
+| `operation.phase.select`, `macro.select`, `input.destination.set`, `command.find`, `session.history`, `session.completion`, `view.open`, `view.close`, `explore.set` | `undo-none` and `slot-map-kept`, 18 in all | as stated | not shown | The only receipt is `accepted` (finding F09), so no completed action is there whose undo or slot map could be looked at |
+| `session.resume` | `slot-map-kept` | as stated | not shown | As above |
+| `worksheet.save`, `worksheet.load`, `grip.rebind`, `filter.apply`, `jumble.scramble`, `workspace.set` | `undo-workspace` | as stated | not shown | One undo goes a step back, and nothing that the player reads had changed: it cannot tell whether the right thing came back |
+| `work.layout.set` | `undo-layout` | as stated | not shown | As above, in the history of the layout |
+| `worksheet.compare` | `job` | not played | not shown | The job runs and ends before a stop can reach it |
+| `recording.play` | `job` | not played | as stated | Its sample plays a step now that a stop can interrupt |
+
+The samples of `recording.play` and `research.archive.import` were made anew on the way: the first one's only step waited for the solver, and the second one
+brought in what was there already, so both showed nothing.
+
+**An entry that is not played** can turn red now. A reason that names a code is held against the host's palette, and each other reason must stand in `left_out`
+of `tools/stage3/player_findings.json`, for the entries that it is given for.
+
+**Still open in the player,** to be dealt with together:
+
+| What | What can slip through | What it takes |
+| --- | --- | --- |
+| A stated refusal without a code takes any code (`renderer/bridge/host/tests/stage3/judge.rs`) | A row that is refused for the wrong reason | The catalogue names the code of each refusal; the open questions `refusal-code` and `no-job-code` first |
+| The watch for a hang stands inside an entry only (`worker.rs` there) | A host that hangs while a context is made, or at its end | One watch over the whole worker |
+| A receipt names no completion kind, though the command layer knows it | `filter.open` cannot be judged, and no window can say what a job was | A field `kind` in the host's receipts, a change of the product |
+| Six of the seven `undo-` checks above | An undo that brings back the wrong value | A read for each: the work sheets, the applied filter, the scramble, a value of the workspace, the arrangement. `grip.rebind` needs none: its check `slot-map-new` shows that one undo brings the old map back |
+| No read says at which step a playback waits | A playback that stands at the wrong step | A read of the playback's state |
+| A recording with a step that only reached `accepted` cannot be played on | Follows from F09 | F09's repair |

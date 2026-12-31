@@ -1,6 +1,6 @@
 # Stage 3: what the catalogue player found (S3-05, lane A)
 
-The player presses every entry of the scenario catalogue in the real host, without a window and with the fake render core. This page reports its round of 31 December 2026 on `f981ba12` (release build, Linux, 291 s). It is headless evidence: it says nothing about Windows, DirectX, the picture or the input. The rules of a result line stand in [the package](stage3-packages.md) S3-05; the catalogue is [stage3-scenarios.md](stage3-scenarios.md). A run writes `work/stage3/<round>/results.jsonl`, and it is red for every entry that goes otherwise than stated and stands in no finding of `tools/stage3/player_findings.json`, and for every finding that no longer holds.
+The player presses every entry of the scenario catalogue in the real host, without a window and with the fake render core. This page reports its round of 31 December 2026 on `d1adc39f` (release build, Linux, 726 s beside other builds; 291 s alone in the round before). It is headless evidence: it says nothing about Windows, DirectX, the picture or the input. The rules of a result line stand in [the package](stage3-packages.md) S3-05; the catalogue is [stage3-scenarios.md](stage3-scenarios.md). A run writes `work/stage3/<round>/results.jsonl`, and it is red for every entry that goes otherwise than stated and stands in no finding of `tools/stage3/player_findings.json`, for every finding that no longer holds, and for every entry that is not played without a stated reason or for a reason that does not hold.
 
 ```bash
 cd renderer/bridge && C600_STAGE3_ROUND=<round> C600_STAGE3_ENTRIES=, cargo test --release --locked --offline -p c600-shell-host --test stage3_catalogue -- the_catalogue --nocapture
@@ -10,27 +10,29 @@ Without the two variables it plays five entries. `C600_STAGE3_FRESH=1` gives eac
 
 ## Counts
 
-| Part | as stated | not as stated | seen | not played | all |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `standard` | 83 | 59 | 7 | 73 | 222 |
-| `jumble_off` | 81 | 61 | 7 | 73 | 222 |
-| `jumble_on` | 72 | 58 | 16 | 76 | 222 |
-| `no_solve` | 11 | 98 | 26 | 87 | 222 |
-| `read_only` | 103 | 36 | 10 | 73 | 222 |
-| `preview_open` | 83 | 59 | 7 | 73 | 222 |
-| `program_running` | 84 | 58 | 7 | 73 | 222 |
-| `safe_mode` | 83 | 59 | 7 | 73 | 222 |
-| checks of the rows | 868 | 15 | 0 | 364 | 1247 |
-| checks of the reads | 61 | 12 | 0 | 10 | 83 |
-| **all** | **1529** | **515** | **87** | **975** | **3106** |
+| Part | as stated | not as stated | seen | not shown | not played | all |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `standard` | 82 | 59 | 7 | 1 | 73 | 222 |
+| `jumble_off` | 80 | 61 | 7 | 1 | 73 | 222 |
+| `jumble_on` | 71 | 58 | 16 | 1 | 76 | 222 |
+| `no_solve` | 11 | 98 | 26 | 0 | 87 | 222 |
+| `read_only` | 102 | 36 | 10 | 1 | 73 | 222 |
+| `preview_open` | 82 | 59 | 7 | 1 | 73 | 222 |
+| `program_running` | 83 | 58 | 7 | 1 | 73 | 222 |
+| `safe_mode` | 82 | 59 | 7 | 1 | 73 | 222 |
+| checks of the rows | 843 | 15 | 0 | 27 | 362 | 1247 |
+| checks of the reads | 61 | 12 | 0 | 0 | 10 | 83 |
+| **all** | **1497** | **515** | **87** | **34** | **973** | **3106** |
 
 `seen`: the catalogue states no outcome there (its open questions), so the line tells what happened and judges nothing.
+
+`not shown`: the entry was played, and nothing that a host without a window gives says whether it went as stated: the row never came to an end that the check could start from, its job gave nothing that shows of which kind it is, or an undo changed nothing that the player reads. No such line counts for an item of the catalogue. [stage3-gaps.md](stage3-gaps.md) section 5 lists them; before the read of 31 December 2026 the player called 33 of them "as stated".
 
 ## What a host without a window can answer
 
 It answers: receipts and their codes; undo and redo of both histories; the slot map; protection; what becomes of a preview; documents, exports and the import; jobs and their stop; the palette's availability; all 28 reads of a script with their price; the eleven research rows. It cannot answer: a row that the window carries out itself, focus, keys and the mouse, what a panel shows, and the picture.
 
-**Not played: 975.**
+**Not played: 973.** The player holds a reason with a code against the host's own palette; every other reason stands in `left_out` of `tools/stage3/player_findings.json`.
 
 | Entries | Reason |
 | ---: | --- |
@@ -38,7 +40,7 @@ It answers: receipts and their codes; undo and redo of both histories; the slot 
 | 499 | No value for one of 35 argument types, which only rows that this build does not have take. |
 | 120 | A check of a row that this build does not have: nothing comes to an end, so there is nothing to undo, stop or compare. |
 | 10 | A Jumble read that only a program that ships gets (OV-5), asked of a script with Jumble off. |
-| 21 | Single cases, each with its reason in its line: rows that need something of a solve in `no_solve`, three filter and setup rows whose start needs Jumble off, jobs that end before a stop can reach them (which ones differs a little from round to round), three `model-match` checks of rows that name no model, and one token that only the host's file reader can start. |
+| 19 | Single cases, each with its reason in its line: twelve rows that need something of a solve in `no_solve`, three filter and setup rows whose start needs Jumble off, three `model-match` checks of rows that name no model, and one token that only the host's file reader can start. |
 
 ## What only lane B can see
 
