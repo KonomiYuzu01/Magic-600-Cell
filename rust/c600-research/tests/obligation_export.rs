@@ -368,9 +368,10 @@ fn ct_ps1_26_refusal_vectors_refuse_through_the_row_and_write_nothing() {
 }
 
 /// The research host's sources and the translator the row calls, for the scan.
-const SOURCES: [(&str, &str); 13] = [
+const SOURCES: [(&str, &str); 14] = [
     ("src/lib.rs", include_str!("../src/lib.rs")),
     ("src/archived.rs", include_str!("../src/archived.rs")),
+    ("src/claims.rs", include_str!("../src/claims.rs")),
     ("src/evidence.rs", include_str!("../src/evidence.rs")),
     ("src/job.rs", include_str!("../src/job.rs")),
     ("src/record.rs", include_str!("../src/record.rs")),

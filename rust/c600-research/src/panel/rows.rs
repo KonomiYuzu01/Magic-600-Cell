@@ -28,10 +28,6 @@ pub const CLAIM_MAKE: &str = CLAIM_MAKE_ROW;
 /// H-08's row that edits one.
 pub const CLAIM_EDIT: &str = CLAIM_EDIT_ROW;
 
-/// The rows of [`ROWS`] that this host does not carry out yet. It serves none of them, so the command layer answers each
-/// with `KN5:input.row_not_built`, a palette included. The package that builds one takes it out.
-pub const UNBUILT: [&str; 2] = [CLAIM_MAKE, CLAIM_EDIT];
-
 /// The H-08 rows the panel invokes and the research host does not serve: the branch the panel shows, and a running
 /// job's stop.
 pub const H08_ROWS: [&str; 2] = ["session.branch.select", "job.stop"];

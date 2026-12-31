@@ -29,6 +29,11 @@
 //!   grant, its imports, the claim bindings and its check runs through [`job`]), and each answer's revision with
 //!   charter D2's state.
 //!
+//! # The solver's own claims (package P9-H, ADR-D02.44)
+//!
+//! - [`claims`]: the record `claim/<id>`, its rules, its page with a derived verdict and its list, as functions
+//!   over the command layer's records. [`panel::host`] serves them as rows and keeps the pictures' files.
+//!
 //! The crate reaches the engines through `c600_checkers::engines::Loaded` and the run record's types through
 //! `c600-session`; it has no edge of its own to the kernel, the jumbling engine or the runtime. Its drafts: a check
 //! job's key names the session's language edition and IR version `none`, its metering rule and the checkers' cost rule
@@ -38,6 +43,7 @@
 #![forbid(unsafe_code)]
 
 pub mod archived;
+pub mod claims;
 pub mod evidence;
 pub mod job;
 pub mod panel;

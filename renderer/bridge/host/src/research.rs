@@ -10,10 +10,13 @@
 //! - A new session of either kind is built beside its folder and published in one step ([`c600_session::fresh`]); then
 //!   it is opened as an existing one is. It is published, and an existing one is written ([`Held`]), only once no cancel
 //!   can win any more.
-//! - The built rows ([`panel::ROWS`] but those of [`panel::UNBUILT`]) run off the frame thread as jobs with
+//! - The built rows ([`panel::ROWS`]) run off the frame thread as jobs with
 //!   cooperative cancellation; earlier valid results stay until a newer run completes. Each answer carries its command
 //!   revision and research-data digest, and is marked stale whenever either moves. Rows that are not built say so
 //!   plainly; solving and Jumble rows are refused here so research stays apart from solving Jumble.
+//! - The solver's own claims need no function of their own: `research.claim.make` and `research.claim.edit` write one,
+//!   and `research.claims` reads them. A picture of one is granted with [`m6h_research_grant_read`] under the name
+//!   `picture/<sha256>` before the row that names it is invoked.
 //! - `research.obligation.export` is routed as built and is not extended; no label is added here.
 //!
 //! The host calls [`pump`] wherever it polls ([`crate::m6h_pump`], [`crate::m6h_frame`]), and folds [`jobs`],
@@ -36,7 +39,7 @@ use c600_command::{
 };
 use c600_kernel::json::{self, Value};
 use c600_research::panel::files;
-use c600_research::panel::{self, Grant, Host, Loaded, Read, ANSWERS, D2, H08_ROWS, ROWS, UNBUILT};
+use c600_research::panel::{self, Grant, Host, Loaded, Read, ANSWERS, D2, H08_ROWS, ROWS};
 use c600_research::Cancel;
 use c600_session::admission::{self, first_frame, MARKER};
 use c600_session::command_store::SessionDisk;
@@ -317,6 +320,13 @@ fn grant_names(row: &str, args: &Value) -> Vec<String> {
             if let Some(ins) = args.get("inputs").and_then(Value::as_object) {
                 names.extend(ins.values().filter_map(Value::as_str).map(str::to_owned));
             }
+        }
+        "research.claim.make" | "research.claim.edit" => {
+            let text = if row == "research.claim.make" { "claim" } else { "edit" };
+            let shots = args.get(text).and_then(|text| text.get("pictures")).and_then(Value::as_array);
+            let shots = shots.into_iter().flatten().filter_map(|shot| shot.get("digest"));
+            let digests = shots.chain(args.get("origin").and_then(|origin| origin.get("picture")));
+            names.extend(digests.filter_map(Value::as_str).map(|digest| format!("picture/{digest}")));
         }
         _ => {}
     }
@@ -1089,7 +1099,7 @@ impl Session {
                     let research_moved = value.get("research").and_then(Fp5::as_text) != Some(&self.research_digest);
                     let state = if research_moved || completion.revision != self.opened.as_ref().unwrap().revision {
                         D2::Stale { at: Some(completion.revision.clone()), research_moved }
-                    } else if answer_empty(value.get("answer")) {
+                    } else if panel::empty(value.get("answer")) {
                         D2::Empty
                     } else {
                         D2::Current
@@ -1212,22 +1222,6 @@ fn value_to_fp5(value: &Value) -> Result<Fp5, Failure> {
     }
 }
 
-fn answer_empty(answer: Option<&Fp5>) -> bool {
-    match answer {
-        None | Some(Fp5::Null) => true,
-        Some(Fp5::List(items)) => items.is_empty(),
-        Some(Fp5::Object(fields)) => {
-            let mut lists = fields.values().filter_map(|value| match value {
-                Fp5::List(items) => Some(items),
-                _ => None,
-            });
-            let first = lists.next();
-            first.is_some_and(|items| items.is_empty()) && lists.all(|items| items.is_empty())
-        }
-        Some(_) => false,
-    }
-}
-
 fn read_json(read: &Read, receipt: &Receipt, session: &Session) -> Value {
     let detail = match &receipt.status {
         Status::Refused(error) | Status::Failed(error) => Value::String(error.detail.clone()),
@@ -1258,7 +1252,7 @@ fn read_json(read: &Read, receipt: &Receipt, session: &Session) -> Value {
 
 /// Checks that `row` is one of the built research rows; otherwise explains plainly why it is refused.
 fn classify_row(layer: &Layer, row: &str) -> Result<(), Failure> {
-    if ROWS.iter().any(|built| built.id == row) && !UNBUILT.contains(&row) {
+    if ROWS.iter().any(|built| built.id == row) {
         return Ok(());
     }
     if row == "session.branch.select"
