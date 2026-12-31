@@ -61,6 +61,11 @@ internal static partial class Program
         Check(wordLeft.IsWord, "RunLeft Word result is not marked as a word");
         var natLeft = new RunLeft("""{"int":"5"}""", "Nat");
         Check(!natLeft.IsWord, "RunLeft Nat result is marked as a word");
+        // No run leaves a word of the menu: a script in a jumbled solve returns no word, and the Console has the host's sentence for it. One that was
+        // selected in the editor is saved as the host reads it (macros.rs, menu_codes).
+        Check(Repo("renderer/bridge/host/src/programs.rs").Contains("it cannot prepare a preview, return a word, stage", StringComparison.Ordinal), "a jumbled run may return a word now: offer Save to Library for it");
+        macros = K2MacOpen(host); Equal(macros.NameWord("menu[57:17, 0:3]"), null, "a menu word opens no naming question"); K2MacFrames(macros, host, 1);
+        K2MacArgs(macros.Press(LibraryModel.SaveRow, macros.Asked!.Argument("jumbled")), LibraryModel.SaveRow, """{"word":{"menu":[[57,17],[0,3]]},"name":"jumbled","confirm":true}""");
 
         // Window wiring: Editor selection menu and Console line both offer "Save to Library" through MacrosAdapter.
         string editor = Repo("renderer/shell/project/Editor/EditorPanel.cs");
@@ -73,50 +78,56 @@ internal static partial class Program
         Check(macrosAdapter.Contains("NameWord(", StringComparison.Ordinal), "MacrosAdapter lacks NameWord");
     }
 
-    // 2. A click on a cell of the orbit rail keeps the chosen view (Global or Local) and starts no view drag.
+    // 2. A click on a cell of the orbit rail keeps the chosen view (Global or Local) and starts no view drag. What floats over the cell has the
+    // click, and K2SmallUi presses there in the engine.
     private static void K2SmallRailCellClickKeepsViewChoice()
     {
-        Check(!InputRoutes.EndsChoice(PressOn.Rail), "a press on a rail cell ends the view choice");
+        for (int set = 0; set < 32; set++)
+        {
+            bool dialog = (set & 1) != 0, menu = (set & 2) != 0, floats = (set & 4) != 0, keyless = (set & 8) != 0, view = (set & 16) != 0;
+            PressOn on = InputRoutes.On(dialog, menu, floats, keyless, view);
+            Equal(on, dialog ? PressOn.Dialog : menu ? PressOn.Menu : floats ? PressOn.Panel : keyless ? PressOn.Keyless : view ? PressOn.View : PressOn.Panel, "the outermost has the press: " + set);
+            Equal(InputRoutes.EndsChoice(on), dialog || !menu && (floats || !keyless && !view), "which press ends the choice: " + set);
+        }
+        Check(!InputRoutes.EndsChoice(PressOn.Keyless), "a press on a rail cell ends the view choice");
         Check(!InputRoutes.EndsChoice(PressOn.View) && !InputRoutes.EndsChoice(PressOn.Menu), "a view or menu press ended choice");
         Check(InputRoutes.EndsChoice(PressOn.Panel) && InputRoutes.EndsChoice(PressOn.Dialog), "a panel or dialog press kept choice");
 
         // A press on a rail cell starts no view drag and keeps both Global and Local chosen.
         var routes = new InputRoutes();
-        Equal(routes.Press(1, PressOn.Rail, ViewChoice.Global, false), false, "rail cell press started a view drag");
+        Equal(routes.Press(1, PressOn.Keyless, ViewChoice.Global, false), false, "rail cell press started a view drag");
         Equal(routes.Dragging, false);
         Equal(routes.Release(1), null);
         foreach (string view in new[] { ViewChoice.Global, ViewChoice.Local })
         {
             var choice = new ViewChoice();
             choice.Take(view);
-            if (InputRoutes.EndsChoice(PressOn.Rail)) choice.End();
+            if (InputRoutes.EndsChoice(PressOn.Keyless)) choice.End();
             Equal(choice.Chosen, view, $"rail cell press lost {view}");
         }
 
-        // Window wiring: WindowInput.Press checks rail cells, leaves view choice intact, and routes PressOn.Rail.
-        string input = Repo("renderer/shell/project/Shell.Input.cs");
-        string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
-        string orbitRail = Read("app/Chrome/Ui/OrbitRail.cs");
-        Check(input.Contains("OnRailCell(", StringComparison.Ordinal) && input.Contains("PressOn.Rail", StringComparison.Ordinal) && input.Contains("else if (railCell) drawn = null;", StringComparison.Ordinal), "WindowInput.Press does not keep view choice on rail cells");
-        Check(frame.Contains("OnRailCell(", StringComparison.Ordinal) && orbitRail.Contains("OnCell(", StringComparison.Ordinal), "ChromeFrame or OrbitRail lacks rail cell hit test");
+        // The window asks these two and decides nothing by itself.
+        string press = K2P4Body(Repo("renderer/shell/project/Shell.Input.cs"), "internal bool Press(InputEventMouseButton down, string? drawn)\n    {");
+        K2P4InOrder(press, "a press", "InputRoutes.On(", "floats, beside || _frame.Keyless(down.Position), view != null);", "if (on == PressOn.View) Choose(", "else if (InputRoutes.EndsChoice(on)) Views.End();");
+        Equal(press.Split("Views.End()").Length - 1, 1, "a second place ends the choice");
     }
 
-    // 3. Keys step through an orbit's positions on the orbit page: arrows by 1 and by 1 row, Home/End to first/last,
-    // marked position drawn and told as a click would do, Enter does what a click does.
+    // 3. Keys go through the positions of the opened orbit: the arrows by one row, for the list has one column, Home and End to its ends.
+    // The marked position is chosen as a click would choose it, and Enter does what a click does.
     private static void K2SmallOrbitPageKeysStepPositions()
     {
         K2OrbitHost host = K2OrbitOpen();
         // Positions: [115, 237, 431, 512, 600]
         Equal(host.Page.Chosen, null);
 
-        // Down/Right move by 1 (and by 1 row when columns > 1); Chosen is updated as a click would do.
+        // The first step down goes to the first row. Chosen is as after a click.
         Equal(host.Page.StepKey(1), 0, "first Right/Down moves to index 0");
         Equal(host.Page.Chosen, new OrbitPlace(115, 77), "marked position not chosen/told");
         Equal(host.Page.StepKey(1), 1, "step by 1");
         Equal(host.Page.Chosen, new OrbitPlace(237, 237));
-        Equal(host.Page.StepKey(2), 3, "step by 1 row (columns=2)");
+        Equal(host.Page.StepKey(2), 3, "step by 2 rows");
         Equal(host.Page.Chosen, new OrbitPlace(512, 431));
-        Equal(host.Page.StepKey(-2), 1, "step up 1 row (columns=2)");
+        Equal(host.Page.StepKey(-2), 1, "step up 2 rows");
         Equal(host.Page.Chosen, new OrbitPlace(237, 237));
         Equal(host.Page.StepKey(-1), 0, "step back by 1");
         Equal(host.Page.Chosen, new OrbitPlace(115, 77));
@@ -134,6 +145,12 @@ internal static partial class Program
         host.Page.Enter();
         Equal(host.Page.Chosen, new OrbitPlace(115, 77), "second Enter did not choose the position again");
 
+        // Each key by its name. A held Enter acts once, and any other key does nothing here.
+        host.Page.JumpEnd(false);
+        foreach ((string key, int? row, int? place) in new (string, int?, int?)[] { ("Down", 1, 237), ("Right", 2, 431), ("End", 4, 600), ("Up", 3, 512), ("Left", 2, 431), ("Home", 0, 115), ("Enter", null, null), ("Kp Enter", null, 115), ("Shift+Down", null, 115), ("J", null, 115) })
+        { Equal(host.Page.Key(key, false), row, key); Equal(host.Page.Chosen?.Position, place, key); }
+        Equal(host.Page.Key("Enter", true), null); Equal(host.Page.Chosen?.Position, 115, "a held Enter acts again"); Equal(host.Page.Key("Down", true), 1, "a held arrow stops"); host.Page.JumpEnd(false);
+
         // Stale list after a turn refuses Enter with SolveRail.Moved, just as a click does.
         host.Turn();
         host.Page.Enter();
@@ -143,8 +160,7 @@ internal static partial class Program
         // Window wiring: OrbitLines is focusable by keyboard, handles arrows/Home/End/Enter, scrolls into view, and draws focus.
         string view = Read("app/Chrome/Ui/OrbitPage.cs");
         Check(view.Contains("FocusMode = FocusModeEnum.All", StringComparison.Ordinal), "OrbitLines is not keyboard-focusable");
-        foreach (string key in new[] { "Key.Up", "Key.Down", "Key.Left", "Key.Right", "Key.Home", "Key.End", "Key.Enter" })
-            Check(view.Contains(key, StringComparison.Ordinal), "OrbitLines does not handle " + key);
+        K2P4InOrder(view, "the list's keys", "class OrbitLines : Control, IKeepsKeys", "public bool Keeps(string key) => SolveOrbit.Keys.Contains(key);", "if (!Keeps(name)) return;", "AcceptEvent();", "page.Key(name, key.Echo)");
         Check(view.Contains("VirtualRows.Into(", StringComparison.Ordinal), "OrbitLines does not scroll the marked row into view");
     }
 
@@ -214,14 +230,25 @@ internal static partial class Program
             draft = new { part = new { preview = 7, first = 3 } }
         }));
 
+        // The three phases and the scramble by the names that the host's records have, a word of the menu, and a long word, of which the line has the beginning.
+        string draftRecords = Repo("rust/c600-command/src/layer/solving.rs"), scramble = Repo("rust/c600-command/src/layer/scramble.rs");
+        foreach (string record in new[] { "solving/draft/prepare", "solving/draft/core", "solving/draft/cleanup" }) { Check(draftRecords.Contains("\"" + record + "\"", StringComparison.Ordinal), "the host has no record " + record); feed.Take(session.Did("operation.preview", null, outcome: "no_effect", args: new { draft = new { record } })); }
+        Check(scramble.Contains("\"jumble/scramble\"", StringComparison.Ordinal), "the host has no scramble record"); feed.Take(session.Did("operation.preview", null, outcome: "no_effect", args: new { draft = new { record = "jumble/scramble" } }));
+        feed.Take(session.Did("operation.preview", null, outcome: "no_effect", args: new { draft = new { menu = new[] { new[] { 57, 17 }, new[] { 0, 3 } } } }));
+        foreach (int turns in new[] { 16, 17, 1300 }) feed.Take(session.Did("operation.preview", null, outcome: "no_effect", args: new { draft = new { letters = Enumerable.Range(0, turns).Select(n => new { cap = n % 600, letter = new { item = 5 } }).ToArray() } }));
+        string sixteen = string.Join(" ", Enumerable.Range(1, 16).Select(n => $"C{n}:5"));
+
         Sequence(feed.Console.Console, new[]
         {
-            "operation.preview(\"C58·17\");",
-            "operation.preview(\"C58·17 C1·3\");",
+            "operation.preview(\"C58:17\");",
+            "operation.preview(\"C58:17 C1:3\");",
             "operation.preview(\"word[+1, +8, -1]\");",
             "operation.preview(\"draft\");",
             "operation.preview(\"macro cycle\");",
             "operation.preview(\"first 3 turns\");",
+            "operation.preview(\"Prepare\");", "operation.preview(\"Core\");", "operation.preview(\"Cleanup\");", "operation.preview(\"scramble\");",
+            "operation.preview(\"C58:17 C1:3\");",
+            $"operation.preview(\"{sixteen}\");", $"operation.preview(\"{sixteen} … and 1 more\");", $"operation.preview(\"{sixteen} … and 1,284 more\");",
         }, "preview console lines: " + string.Join(" | ", feed.Console.Console));
 
         CommandRegistry registry = LabRegistry();

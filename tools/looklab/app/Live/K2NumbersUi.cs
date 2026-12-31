@@ -56,7 +56,7 @@ internal static class K2NumbersUi
             }
         }
         tree.Root.Size = Sizes[0]; await Frames(3);
-        if (fault.Length == 0) { await K2TipUi.Run(frame, fault); await K2DockUi.Run(frame); await K2FrameUi.Run(frame); await K2WordsUi.Run(frame); await K2EdgeUi.Run(frame); await Kept(frame, Frames); }
+        if (fault.Length == 0) { await K2TipUi.Run(frame, fault); await K2DockUi.Run(frame); await K2FrameUi.Run(frame); await K2WordsUi.Run(frame); await K2EdgeUi.Run(frame); await K2SmallUi.Run(frame, root); await Kept(frame, Frames); }
         else foreach (Node keeper in frame.GetChildren(true).OfType<NumberKeeper>()) keeper.Free();
         foreach (Vector2I size in Sizes)
         {

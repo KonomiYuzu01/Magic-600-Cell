@@ -25,8 +25,6 @@ public sealed partial class OrbitRail : PanelContainer
     public bool ByOrbitId { get; private set; }
     public int? Expanded { get; private set; }
     public int? Hovered => cells.Hover;
-    // Whether canvas point `at` lies on the rail's 35 cells.
-    public bool OnCell(Vector2 at) => IsVisibleInTree() && cells.IsVisibleInTree() && cells.GetGlobalRect().HasPoint(at);
     // ADR-D02.6: with Jumble on and pieces off the lattice the rail shows numeral.undefined as a whole.
     public bool Undefined { get; private set; }
     public void SetUndefined(bool on)

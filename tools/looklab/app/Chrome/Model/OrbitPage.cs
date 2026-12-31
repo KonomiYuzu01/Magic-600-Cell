@@ -196,7 +196,23 @@ public sealed class SolveOrbit(SeedTable table, IRailHost host, Action<string, s
     private int CurrentIndex(IReadOnlyList<OrbitLine> lines) =>
         Chosen is { } place && IndexOf(place.Position) is >= 0 and int found ? found : cursor >= 0 && cursor < lines.Count ? cursor : -1;
 
-    // Steps the marked position by `by` (arrows: by 1 or by 1 row) and marks it as a click does.
+    // The keys that the list has while the keyboard is on it, by their names in the key map. Every other key is the window's.
+    public static readonly IReadOnlyList<string> Keys = new[] { "Up", "Down", "Left", "Right", "Home", "End", "Enter", "Kp Enter" };
+
+    // One of them. The list has one column, so Left and Right go up and down in it too. The answer is the row to bring into view, or null.
+    public int? Key(string key, bool echo)
+    {
+        switch (key)
+        {
+            case "Up" or "Left": return StepKey(-1);
+            case "Down" or "Right": return StepKey(1);
+            case "Home" or "End": return JumpEnd(key == "End");
+            case "Enter" or "Kp Enter" when !echo: Enter(); return null;
+            default: return null;
+        }
+    }
+
+    // Moves the mark by so many rows, as a click there would, and stops at either end of the list.
     public int? StepKey(int by)
     {
         if (due) { host.Say(SolveStrip.TargetRow, SolveRail.Moved); return null; }

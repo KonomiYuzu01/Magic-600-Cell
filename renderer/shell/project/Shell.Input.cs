@@ -85,7 +85,7 @@ internal sealed class WindowInput
         var seatKey = !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed && !key.MetaPressed
             && _keyMap()?.Seats?.OfKey(bare) != null;
         return new(InputRoutes.Single(key.CtrlPressed, key.AltPressed, key.MetaPressed, bare, code),
-            key.Keycode is Key.Enter or Key.KpEnter && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed, viewOnly,
+            key.Keycode is Key.Enter or Key.KpEnter && !key.CtrlPressed && !key.AltPressed && !key.MetaPressed || _frame.ControlKeeps(name), viewOnly,
             rows.Length > 0 || _frame.HostKeys.ContainsKey(name) || seatKey || (code != null && ShellTurn.ItemOf(KeyChord.Chord(key, code)) != null));
     }
 
@@ -96,21 +96,20 @@ internal sealed class WindowInput
         _frame.Say(ViewChoice.First(Bound(ViewChoice.GlobalRow, null), _frame.LocalDrawn ? Bound(ViewChoice.LocalRow, ViewChoice.Choose) : null), true);
     }
 
-    /// <summary>A button of the pointer goes down: a press in a view chooses it, a press on anything else ends the choice, and
-    /// a menu of the view or a cell of the rail leaves it. True when the press, up to its release, is the view's. drawn: the view that is drawn
-    /// under the pointer.</summary>
+    /// <summary>A button of the pointer goes down: a press in a view chooses it, and one that gives the choice up ends it
+    /// (<see cref="InputRoutes.On"/>, <see cref="InputRoutes.EndsChoice(PressOn)"/>). True when the press, up to its release, is the view's.
+    /// drawn: the view that is drawn under the pointer.</summary>
     internal bool Press(InputEventMouseButton down, string? drawn)
     {
         var over = _frame.OverlayAt(down.Position);
-        var onMap = OnRecord(down.Position) || OnCheckList(down.Position) || KeyMapPinned && _keyMap()!.GetGlobalRect().HasPoint(_frame.GetCanvasTransform().AffineInverse() * down.Position);
+        var canvas = _frame.GetCanvasTransform().AffineInverse() * down.Position;
+        var floats = ShellAdapters.Record.Covers(canvas) || _frame.OnDrawer(down.Position) || OnCheckList(down.Position) || KeyMapPinned && _keyMap()!.GetGlobalRect().HasPoint(canvas);
         // K2: a left press on a button beside the piece is that button's, and the view that was chosen stays chosen.
-        var beside = down.ButtonIndex == MouseButton.Left && over == null && !onMap && Besides(down.Position);
-        var railCell = over == null && !onMap && !beside && _frame.OnRailCell(down.Position);
-        if (beside) drawn = null;
-        else if (railCell) drawn = null;
-        else if (over == null && !onMap && _frame.ViewUnder(down.Position) is { } view) Choose(view.ViewName);
-        else if (!IsMenu(over) && !_frame.KeepsChoice(down.Position)) Views.End();
-        var on = over != null ? (IsMenu(over) ? PressOn.Menu : PressOn.Dialog) : railCell ? PressOn.Rail : drawn != null && !onMap ? PressOn.View : PressOn.Panel;
+        var beside = down.ButtonIndex == MouseButton.Left && Besides(down.Position);
+        var view = _frame.ViewUnder(down.Position);
+        var on = InputRoutes.On(over != null && !IsMenu(over), IsMenu(over), floats, beside || _frame.Keyless(down.Position), view != null);
+        if (on == PressOn.View) Choose(view!.ViewName);
+        else if (InputRoutes.EndsChoice(on)) Views.End();
         var own = (MouseButtonMask)(1 << ((int)down.ButtonIndex - 1));
         return _routes.Press((long)down.ButtonIndex, on, drawn, (down.ButtonMask & ~own & (MouseButtonMask.Left | MouseButtonMask.Right | MouseButtonMask.Middle)) != 0);
     }

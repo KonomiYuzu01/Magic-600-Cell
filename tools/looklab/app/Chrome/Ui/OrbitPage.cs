@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Godot;
 
 namespace Magic600.Chrome;
@@ -85,7 +86,7 @@ public sealed partial class OrbitPageView : MarginContainer
 }
 
 // The list, drawn as one control of which only the rows in sight are drawn. No row is marked but the one that the solver chose.
-internal sealed partial class OrbitLines : Control
+internal sealed partial class OrbitLines : Control, IKeepsKeys
 {
     private readonly SolveOrbit page; private readonly Func<TokenSet> tokens; private readonly ScrollContainer scroll; private int hovered = -1;
 
@@ -111,30 +112,16 @@ internal sealed partial class OrbitLines : Control
     private void Show(int row) => scroll.ScrollVertical = (int)VirtualRows.Into(scroll.ScrollVertical, row, tokens().Px("row.height"), scroll.Size.Y);
     public void Refresh() { CustomMinimumSize = new Vector2(0, Rows.Count * tokens().Px("row.height")); Retip(); QueueRedraw(); }
 
+    public bool Keeps(string key) => SolveOrbit.Keys.Contains(key);
+
     public override void _GuiInput(InputEvent @event)
     {
-        if (@event is InputEventKey { Pressed: true, CtrlPressed: false, AltPressed: false, MetaPressed: false } key)
+        if (@event is InputEventKey { Pressed: true, MetaPressed: false } key)
         {
-            int? moved = key.Keycode switch
-            {
-                Key.Left or Key.Up => page.StepKey(-1),
-                Key.Right or Key.Down => page.StepKey(1),
-                Key.Home => page.JumpEnd(false),
-                Key.End => page.JumpEnd(true),
-                _ => null,
-            };
-            if (key.Keycode is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End)
-            {
-                AcceptEvent();
-                if (moved is { } atRow) Show(atRow);
-                return;
-            }
-            if (key.Keycode is Key.Enter or Key.KpEnter)
-            {
-                AcceptEvent();
-                if (!key.Echo) page.Enter();
-                return;
-            }
+            string name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+            if (!Keeps(name)) return;
+            AcceptEvent();
+            if (page.Key(name, key.Echo) is { } atRow) Show(atRow);
             return;
         }
         if (@event is not InputEventMouse at) return;

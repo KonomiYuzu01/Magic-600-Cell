@@ -420,12 +420,12 @@ public sealed class SessionFeed
     private static string? PreviewDraft(JsonElement draft)
     {
         if (draft.ValueKind != JsonValueKind.Object) return draft.ValueKind == JsonValueKind.String ? draft.GetString() : null;
-        if ((draft.TryGetProperty("letters", out JsonElement list) || draft.TryGetProperty("repair", out list)) && list.ValueKind == JsonValueKind.Array)
+        // The line has the beginning of a long word.
+        const int cap = 16;
+        if ((draft.TryGetProperty("letters", out JsonElement list) || draft.TryGetProperty("repair", out list) || draft.TryGetProperty("menu", out list)) && list.ValueKind == JsonValueKind.Array)
         {
-            var shown = new List<string>();
-            foreach (JsonElement entry in list.EnumerateArray())
-                if (PreviewLetter(entry) is { } turn) shown.Add(turn);
-            return shown.Count == 0 ? null : string.Join(" ", shown);
+            string[] shown = list.EnumerateArray().Take(cap).Select(PreviewLetter).OfType<string>().ToArray(); int more = list.GetArrayLength() - cap;
+            return shown.Length == 0 ? null : string.Join(" ", shown) + (more > 0 ? string.Create(CultureInfo.InvariantCulture, $" \u2026 and {more:N0} more") : "");
         }
         if (draft.TryGetProperty("recipe", out JsonElement recipe) && recipe.ValueKind == JsonValueKind.Array)
         {
@@ -443,7 +443,6 @@ public sealed class SessionFeed
             }
             if (allWords)
             {
-                const int cap = 16;
                 string body = string.Join(", ", moves.Take(cap).Select(m => m.ToString("+0;-0", CultureInfo.InvariantCulture)));
                 return moves.Count <= cap ? $"word[{body}]" : $"word[{body}, \u2026] ({SolveHistory.Counted(moves.Count, "turn")})";
             }
@@ -471,13 +470,16 @@ public sealed class SessionFeed
         return null;
     }
 
+    // A turn as it is typed (C58:17): an entry of letters or repair, or a pair of a word of the menu.
     private static string? PreviewLetter(JsonElement entry)
     {
+        if (entry.ValueKind == JsonValueKind.Array)
+            return entry.GetArrayLength() == 2 && entry[0].TryGetInt32(out int at) && at is >= 0 and < CapLayout.Caps && entry[1].TryGetInt32(out int of) ? new Letter(at, of).Typed() : null;
         if (entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("cap", out JsonElement capEl)
             || !capEl.TryGetInt32(out int cap) || cap < 0 || cap >= CapLayout.Caps) return null;
         if (entry.TryGetProperty("letter", out JsonElement bind))
         {
-            if (bind.ValueKind == JsonValueKind.Number && bind.TryGetInt32(out int direct)) return new Letter(cap, direct).ToString();
+            if (bind.ValueKind == JsonValueKind.Number && bind.TryGetInt32(out int direct)) return new Letter(cap, direct).Typed();
             if (bind.ValueKind == JsonValueKind.Object)
             {
                 if (bind.TryGetProperty("request", out JsonElement req) && req.ValueKind == JsonValueKind.String)
@@ -485,14 +487,14 @@ public sealed class SessionFeed
                     string text = req.GetString()!.TrimEnd('\r', '\n');
                     int bar = text.LastIndexOf('|');
                     if (bar >= 0 && int.TryParse(text[(bar + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out int parsed))
-                        return new Letter(cap, parsed).ToString();
+                        return new Letter(cap, parsed).Typed();
                 }
                 if (bind.TryGetProperty("item", out JsonElement itemEl) && itemEl.TryGetInt32(out int item))
-                    return new Letter(cap, item).ToString();
+                    return new Letter(cap, item).Typed();
             }
         }
         if (entry.TryGetProperty("item", out JsonElement flatItem) && flatItem.TryGetInt32(out int flat))
-            return new Letter(cap, flat).ToString();
+            return new Letter(cap, flat).Typed();
         return CapNaming.Cell(cap);
     }
 
