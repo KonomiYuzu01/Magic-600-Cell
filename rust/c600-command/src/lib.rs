@@ -760,6 +760,7 @@ pub use layer::scramble::{
 };
 pub use layer::setups::TableWay;
 pub use layer::solving;
+pub use layer::History as StepHistory;
 pub use layer::{
     object_copy_args, rollback_step, run_is_stale, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm,
     ExpectedKind, FindResult, HistoryPosition, Invocation, JobOutput, LiveJob, MonotonicClock, NameReadError,
