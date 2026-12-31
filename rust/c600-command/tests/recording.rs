@@ -514,7 +514,8 @@ fn an_exit_is_no_step_of_a_recording() {
 /// recording retains, and `c600-durable`'s `tests/ps1_44_carrier.rs`, which runs a source conversion through the real
 /// checker and the module set's grants: here, that playback has no rebinding operation; EV4.10 to EV4.14).
 /// The command table's recording rows are the four, and their arguments name a recording, a capture's name, a step and
-/// a target: none names a step's argument, module or revision to replace. An unattended step is played as a new
+/// a target: none names a step's argument, module or revision to replace. (`recording.stretch.set` marks a stretch of the
+/// move history. It names no recording and no step of one.) An unattended step is played as a new
 /// invocation of its recorded row with its recorded canonical arguments, and its job is bound to the module digest the
 /// step recorded. A user step's action submits the recorded arguments: one that submits other arguments is refused
 /// with `EV4:input.recording_state` and writes nothing, and the step action that follows plays the step as recorded.
@@ -526,6 +527,7 @@ fn ct_ev4_08_playback_has_no_rebinding_operation() {
     let named: Vec<&c600_command::Row> = table
         .rows()
         .filter(|row| row.id.starts_with("recording.") || row.arguments.values().any(|ty| ty == "RecordingRef"))
+        .filter(|row| row.id != recording::STRETCH_ROW)
         .collect();
     for row in &named {
         let kinds: Vec<&str> = row.arguments.values().map(String::as_str).collect();

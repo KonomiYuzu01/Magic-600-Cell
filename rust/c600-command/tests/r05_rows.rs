@@ -165,11 +165,11 @@ impl Fixture {
 
 /// CT-KN5-10 (whole): R-05 against the command layer, beside the session's rows in
 /// `c600-session/tests/conformance_rows.rs` and the layer's entry-point allowlist in `tests/kn5.rs`. With every orbit
-/// protected, each of the H-08 table's 222 rows (the 11 research panel rows of `command-rows-research.json` among them,
+/// protected, each of the H-08 table's 242 rows (the 11 research panel rows of `command-rows-research.json` among them,
 /// which no host serves here, the six document rows of `command-rows-lp4.json`, which need the host's document
 /// service, `command-rows-d02.json`'s word commit and setup rows, `command-rows-28a.json`'s two rows, which the window
-/// carries out, `command-rows-28b.json`'s words on a record, and `command-rows-28c.json`'s record as a file) is delivered from the shell, with its token where it takes one,
-/// and on a run's channel, with arguments of the forms the layer knows. No delivery changes the labels' digest or the
+/// carries out, `command-rows-28b.json`'s words on a record, `command-rows-28c.json`'s record as a file, and the 20 rows
+/// of `command-rows-round.json`) is delivered from the shell, with its token where it takes one, and on a run's channel, with arguments of the forms the layer knows. No delivery changes the labels' digest or the
 /// protected set. The table's `protection` gate names the seven rows the restriction blocks: `operation.execute`,
 /// `operation.preview.commit` (the solver's own macro kept in a record) and `twist.apply` are refused with the
 /// protection code for a word that would move an orbit, `session.undo.partial` has
@@ -254,8 +254,9 @@ fn every_table_row_from_the_shell_and_a_run_keeps_every_protected_orbit() {
     // 198 before LP5's 11 research panel rows of command-rows-research.json (owner, 23 November 2026, item 3.1), 215
     // with `command-rows-lp4.json`'s six document rows (ADR-D01.84), 218 with `command-rows-d02.json`'s word
     // commit and setup rows, 220 with `command-rows-28a.json`'s settings of sound and marks, 221 with
-    // `command-rows-28b.json`'s words on a record, and 222 with `command-rows-28c.json`'s record as a file.
-    assert_eq!(rows.len(), 222);
+    // `command-rows-28b.json`'s words on a record, 222 with `command-rows-28c.json`'s record as a file, and 242 with the
+    // rows of `command-rows-round.json`.
+    assert_eq!(rows.len(), 242);
     let mut tally: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (n, row) in rows.iter().enumerate() {
         let args = formed(row, &f.layer.revision().to_json());

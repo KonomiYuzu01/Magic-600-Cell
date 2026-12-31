@@ -132,6 +132,7 @@ use crate::assistance::Import;
 use crate::availability::Availability;
 use crate::budget::Budget;
 use crate::customisation::{self, OverlayStep, OVERLAY_PREFIX, OVERLAY_RECORD};
+use crate::documents::{BOX_ROW, LOG_SUMMARY_ROW};
 use crate::filter::{self, FilterPreview, FilterPreviewDeps, FRESH_FILTER_PREVIEW};
 use crate::forms;
 use crate::frame::{FrameChain, FrameStamp, PresentedFrame, ShownPreview};
@@ -170,6 +171,7 @@ use macro_notes::{MACRO_METADATA_ROW, NOTE_PREFIX};
 use marks::{MARK_PREFIX, RESTORE_ROW, SAVE_ROW};
 use solve_record::{COMPLETION_ROW, SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
 
+pub mod branches;
 pub mod check;
 pub mod completion;
 pub mod computing;
@@ -181,16 +183,19 @@ pub(crate) mod filter_eval;
 mod filter_preview;
 mod filter_writes;
 mod filters;
+pub mod goals;
 pub mod history;
 pub mod library;
 mod lifecycle;
 pub mod listing;
+pub mod locks;
 pub mod look;
 pub mod macro_notes;
 pub mod marks;
 mod names;
 pub mod notes;
 mod origins;
+pub mod plan;
 mod playback;
 pub mod preview;
 mod record_file;
@@ -198,6 +203,7 @@ pub mod roles;
 mod run_preview;
 pub mod scramble;
 pub mod setups;
+pub mod sockets;
 pub mod solve_record;
 pub mod solving;
 pub mod timer;
@@ -227,6 +233,14 @@ pub const POLICY_ROW: &str = "protection.policy.set";
 pub const LAYOUT_UNDO_ROW: &str = "layout.undo";
 /// ADR-D01.14's layout-history redo row (draft): it repeats the layout history's top undone step.
 pub const LAYOUT_REDO_ROW: &str = "layout.redo";
+/// The desk history's undo row (ADR-D01.14; owner, 31 December 2026): it takes back the newest change of the row of steps,
+/// of macros, roles, locks and records, as `session.undo` takes back the newest commit.
+pub const DESK_UNDO_ROW: &str = "desk.undo";
+/// The desk history's redo row.
+pub const DESK_REDO_ROW: &str = "desk.redo";
+/// H-08's rows of a claim, which the research host answers as it answers the rows of its panel (ADR-D02.1).
+pub const CLAIM_MAKE_ROW: &str = "research.claim.make";
+pub const CLAIM_EDIT_ROW: &str = "research.claim.edit";
 pub(crate) const HAND: &str = "overlay/hand1";
 
 // Opaque to the engine. Only the window decodes the two arrangements. The existing
@@ -977,6 +991,24 @@ fn agrees(planned: &Transaction, stored: &Transaction) -> bool {
 
 fn refused(code: &'static str, detail: impl Into<String>) -> Result<(Option<u64>, Status), Error> {
     Err(Error::new(code, detail))
+}
+
+/// Whether `id` is a row of the round of the ADR changes that is the solver's hand only: no program reaches it. The two rows
+/// of the desk history are commit rows, which no program reaches either.
+fn seated(id: &str) -> bool {
+    goals::row(id)
+        || branches::row(id)
+        || locks::row(id)
+        || plan::row(id)
+        || sockets::row(id)
+        || matches!(id, BOX_ROW | LOG_SUMMARY_ROW)
+}
+
+/// Whether no recording keeps `id`: what the solver says of a solve in words, where a document stands, and a line, whose
+/// action number means nothing in another solve. A lock is kept, and so are the steps of the desk history, so that a
+/// recording that undoes one plays as it was made.
+fn unrecorded(id: &str) -> bool {
+    goals::row(id) || branches::row(id) || matches!(id, plan::SET | BOX_ROW)
 }
 
 /// The refusal of a row that nothing here carries out.
@@ -3383,6 +3415,7 @@ impl<S: Store> CommandLayer<S> {
             && row.id != MACRO_METADATA_ROW
             && row.id != CHECK_ROW
             && !solve_record::row(&row.id)
+            && !seated(&row.id)
             && !matches!(&*row.id, START | STOP | REPORT)
             && row.id != WORKSHEET_SAVE_ROW
             && row.id != WORKSHEET_LOAD_ROW
@@ -3410,7 +3443,8 @@ impl<S: Store> CommandLayer<S> {
     /// Whether this session's profile lets a run invoke `row`, which [`CommandLayer::runtime_may`] allows: BND.16's
     /// table of rows by profile, from chapter 07 section 8 (draft). The kernel knows no profile, so the table sits here
     /// (KN2.6, BND.17).
-    /// - `solving`: every row `runtime_may` allows. At `operation.preview` the host's reader admits a record's word
+    /// - `solving`: every row `runtime_may` allows but the two of a claim, which is the researcher's (ADR-D02.1). At
+    ///   `operation.preview` the host's reader admits a record's word
     ///   (KN5.26), and a run's preview is admitted as the run's command allows.
     /// - `tool_authoring` and `research`: the same rows except `operation.preview`, refused with
     ///   `LG3:capability.not_granted`. A run's `propose` there goes to a capture in the runtime, and no engine preview
@@ -3421,7 +3455,10 @@ impl<S: Store> CommandLayer<S> {
     /// (BND.61) is the host's to set. The shell's rows are the same in every profile: a profile belongs to a run
     /// (BND.17), and the solver's own commands are no run's.
     fn profile_grants(&self, row: &Row) -> bool {
-        self.profile == Profile::Solving || row.id != "operation.preview"
+        match self.profile {
+            Profile::Solving => !matches!(&*row.id, CLAIM_MAKE_ROW | CLAIM_EDIT_ROW),
+            _ => row.id != "operation.preview",
+        }
     }
 
     /// `invoke(command, row, args) -> Receipt` (KN5.1) for an envelope that came on `caller`'s channel. The host stamps

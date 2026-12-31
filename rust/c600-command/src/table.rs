@@ -450,7 +450,7 @@ pub fn layer_row(id: &str) -> bool {
 }
 
 /// The stored rows the command layer builds itself; no entry serves them.
-const LAYER_ROWS: [&str; 66] = [
+const LAYER_ROWS: &[&str] = &[
     crate::layer::timer::START,
     crate::layer::timer::STOP,
     crate::layer::timer::REPORT,
@@ -462,6 +462,8 @@ const LAYER_ROWS: [&str; 66] = [
     "session.redo",
     crate::layer::LAYOUT_UNDO_ROW,
     crate::layer::LAYOUT_REDO_ROW,
+    crate::layer::DESK_UNDO_ROW,
+    crate::layer::DESK_REDO_ROW,
     crate::layer::history::ROW,
     crate::layer::solving::TARGET_ROW,
     crate::layer::solving::APPEND_ROW,
@@ -518,6 +520,25 @@ const LAYER_ROWS: [&str; 66] = [
     "setup.search",
     "setup.row.use",
     "operation.cleanup.from_prepare",
+    // The round of the ADR changes: branches, goals, marked stretches, the plan, lock layers, macro sockets and the box of
+    // documents are the solver's, built or not. The two rows of a claim are not here: the research host serves them as it
+    // serves the panel's rows.
+    crate::layer::branches::OPEN,
+    crate::layer::branches::NAME,
+    crate::layer::branches::TAKE,
+    crate::layer::branches::DROP,
+    crate::layer::goals::BEGIN,
+    crate::layer::goals::NAME,
+    crate::layer::goals::END,
+    crate::recording::STRETCH_ROW,
+    crate::layer::plan::SET,
+    crate::layer::plan::TAKE,
+    crate::layer::locks::SAVE,
+    crate::layer::locks::SWITCH,
+    crate::layer::locks::REMOVE,
+    crate::layer::sockets::SET,
+    crate::documents::BOX_ROW,
+    crate::documents::LOG_SUMMARY_ROW,
     // Where a turn goes, which the shell carries out itself: no entry says it.
     crate::shell::DESTINATION_ROW,
     crate::shell::PHASE_ROW,

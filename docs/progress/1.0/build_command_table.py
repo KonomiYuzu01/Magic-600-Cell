@@ -38,12 +38,18 @@ DELTA_FILES = ("command-rows-jumbling.json", "command-rows-language.json", "comm
                # K2: the solver's own words on the record of a solve (SM-03; owner, 25 December 2026).
                "command-rows-28b.json",
                # K2: the record of a solve as a file (SM-03, SM-11; owner, 25 December 2026).
-               "command-rows-28c.json")
+               "command-rows-28c.json",
+               # The round of the ADR changes: branches, goals, lock layers, the plan, macro sockets, marked stretches, the
+               # box of documents, claims and the desk history's two rows (owner, 31 December 2026).
+               "command-rows-round.json")
 ROW_FIELDS = {"id", "label", "kind", "inventory", "gates", "lane", "preview", "undo", "contexts",
               "repeat", "job", "key_0_4", "disposition", "note", "source", "arguments"}
 UNDO_ROWS = {"session.undo", "session.redo"}
 # ADR-D01.14's layout history: its own undo and redo rows, which only the layout undo class reaches.
 LAYOUT_UNDO_ROWS = {"layout.undo", "layout.redo"}
+# ADR-D01.14's desk history: the new actions of the workspace undo class (the row of steps, macros, roles and
+# records). These two rows step it and are no step of any history themselves.
+DESK_UNDO_ROWS = {"desk.undo", "desk.redo"}
 # ADR-D01.15's partial undo: a live commit inside the head's journal entry, with the protection recheck.
 PARTIAL_UNDO_ROW = "session.undo.partial"
 PARTIAL_UNDO_ARGUMENTS = {"entry": "ActionNumber", "move": "Nat", "token": "UserActionToken"}
@@ -128,6 +134,27 @@ DELTA_REQUIRED_ARGUMENTS = {
     "history.dock.mode": {"mode"},
     "layout.undo": {"hint", "token"},
     "layout.redo": {"hint", "token"},
+    # The round of the ADR changes (command-rows-round.json).
+    "session.branch.open": {"at", "token"},
+    "session.branch.name": {"line", "name"},
+    "session.branch.take": {"line"},
+    "session.branch.drop": {"line", "on"},
+    "solve.goal.begin": {"name"},
+    "solve.goal.name": {"goal", "name"},
+    "solve.goal.end": {"goal"},
+    "recording.stretch.set": {"line", "name"},
+    "protection.layer.save": {"name", "holds", "on"},
+    "protection.layer.switch": {"layer", "on"},
+    "protection.layer.remove": {"layer"},
+    "solve.plan.set": {"plan"},
+    "solve.plan.take": {"plan", "orbit", "tool", "buffers"},
+    "macro.socket.set": {"macro", "sockets"},
+    "file.box.set": {"document"},
+    "file.log.summary": {"file"},
+    "research.claim.make": {"claim"},
+    "research.claim.edit": {"claim", "edit"},
+    "desk.undo": {"hint", "token"},
+    "desk.redo": {"hint", "token"},
     "keymap.edit": {"keymap", "candidate"},
     "keymap.defaults": {"keymap"},
     "keymap.save": {"candidate"},
@@ -887,6 +914,12 @@ def validate_rows(candidate, inventory_ids):
                                         or arguments != {"hint": "ActionHint", "token": "UserActionToken"}
                                         or row.get("slot_map", "preserve") != "preserve" or row["undo"] != "layout"):
             raise TableError(f"{name}: layout undo/redo must be ungated with ActionHint and the layout undo class")
+        if name in DESK_UNDO_ROWS and (row["kind"] != "commit" or row["lane"] != "commit" or row["preview"] != "none"
+                                      or row["gates"] or row.get("action_guard") != "action_hint"
+                                      or arguments != {"hint": "ActionHint", "token": "UserActionToken"}
+                                      or row["key_0_4"] is not None or row.get("slot_map", "preserve") != "preserve"
+                                      or row["undo"] != "none"):
+            raise TableError(f"{name}: desk undo/redo must be ungated with ActionHint, no undo class and no default key")
         if row["undo"] == "layout" and row["kind"] != "workspace" and name not in LAYOUT_UNDO_ROWS:
             raise TableError(f"{name}: only a workspace row is a layout-history step (ADR-D01.14)")
         if name == PARTIAL_UNDO_ROW and (row["kind"] != "commit" or row["lane"] != "commit" or row["preview"] != "none"
@@ -1274,7 +1307,8 @@ def build_table(*, base_rows=None, join=None, aliases=None, sources=None,
                              "contexts": sorted(CONTEXTS), "lane": sorted(LANES), "preview": ["none", "required", "filter"]},
             "undo_dispatch": {"entry": {"undo": "session.undo", "redo": "session.redo"}, "classes": ["journal", "workspace"], "guard": "action_hint",
                               "stale": "KN5:stale.undo_superseded", "protection": "original_permission_path_including_release_confirmation",
-                              "layout": {"entry": {"undo": "layout.undo", "redo": "layout.redo"}, "classes": ["layout"]}},
+                              "layout": {"entry": {"undo": "layout.undo", "redo": "layout.redo"}, "classes": ["layout"]},
+                              "desk": {"entry": {"undo": "desk.undo", "redo": "desk.redo"}, "classes": ["workspace"]}},
             "commands": candidate, "services": services, "reads": reads,
             "kernel_rows": kernel_rows, "not_commands": NOT_COMMANDS}
 

@@ -181,8 +181,13 @@ fn ct_bnd_21_assistance_summary_is_recomputable_and_host_only() {
 
     // No program writes it. The summary is a function of the host's arguments alone, so a run record's bytes that
     // claim a summary change only `runs`. As a guard against a writer row, no row of the shipped table names a
-    // summary; this scan reads row names only, and the function's signature is what keeps programs out.
+    // summary; this scan reads row names only, and the function's signature is what keeps programs out. The one name
+    // that says summary is a query that sums up a log file and writes nothing.
     for row in Table::h08().with_drafts().rows() {
+        if row.id == "file.log.summary" {
+            assert_eq!(row.kind, c600_command::Kind::Query);
+            continue;
+        }
         let id = row.id.to_ascii_lowercase();
         assert!(!id.contains("assistance") && !id.contains("summary"), "row `{}`", row.id);
     }
