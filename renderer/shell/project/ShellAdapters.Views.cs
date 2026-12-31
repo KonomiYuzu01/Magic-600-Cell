@@ -181,7 +181,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
     private void Turned(HostLibrary library, AdapterSeat seat)
     {
         var now = Time.GetTicksMsec() / 1000.0;
-        if (Inputs.Next(now, _view.Run is { Status: "running" }, _view.Run is { Status: "cancelled" }) is not { } wish)
+        if (Inputs.Next(now, _view.Run is { Status: "running" }, _view.Run is { Stopped: true }) is not { } wish)
         {
             return;
         }
@@ -468,6 +468,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
         }
         else if (_seat is { } seat && _view.BusyJob is { } id && seat.Feed.Jobs.Named(id) is { } job)
         {
+            Inputs.Drop();
             seat.Feed.Jobs.Stop(job);
         }
     }

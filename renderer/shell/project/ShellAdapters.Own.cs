@@ -163,7 +163,7 @@ public partial class Shell
         }
     }
 
-    private static bool InOwn(Vector2 point) => ShellAdapters.Own.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;
+    private bool InOwn(Vector2 point) => _panedOwn is not null && ShellAdapters.Own.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;
 
     /// <summary>A drag that starts in the own view turns the camera that it shares with Global.</summary>
     private bool TurnOwn(InputEvent input, bool blocked) => TurnPane(_ownDrag, input, blocked, InOwn);
