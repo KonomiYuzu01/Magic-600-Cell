@@ -8,6 +8,8 @@ mod checks;
 mod effects;
 #[path = "stage3/judge.rs"]
 mod judge;
+#[path = "stage3/planted.rs"]
+mod planted;
 #[path = "stage3/play.rs"]
 mod play;
 #[path = "stage3/reads.rs"]

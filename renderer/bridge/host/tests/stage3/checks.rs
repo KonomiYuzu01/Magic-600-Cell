@@ -3,7 +3,7 @@ use std::path::Path;
 
 use c600_kernel::json::{self, Value};
 
-use crate::judge::{Sent, Verdict, AS_STATED, SEEN};
+use crate::judge::{Sent, Verdict, AS_STATED, NOT_BUILT};
 use crate::play::Place;
 use crate::research::is_research;
 use crate::samples::Sample;
@@ -99,6 +99,8 @@ fn contents(stand: &Stand) -> Value {
         ("roles", read(r#"{"read": "solve.roles"}"#)),
         ("filter", at(&filters, "applied/filter/predicate/digest")),
         ("filters", at(&filters, "saved")),
+        ("draft of a filter", at(&filters, "draft/predicate/digest")),
+        ("layer", at(&filters, "layer")),
         ("layout", at(&hand, &format!("steps/{}", at(&hand, "at").as_i64().unwrap_or(0) - 1))),
     ])
 }
@@ -138,17 +140,21 @@ fn undo_targets(sent: &Sent) -> [(Value, Value); 2] {
     })
 }
 
-/// Why a check cannot be made when the row does not do what the check starts from.
-fn done(sent: &Sent) -> Result<(), String> {
-    if ["refused", "failed", "unknown_outcome"].contains(&sent.terminal().as_str()) {
-        return Err(format!("the row does not come to its end here, so there is nothing to look at: {}", sent.told()));
+/// The line of a check that starts from a completed row, when the row does not complete: only a row that did what it does
+/// shows what it leaves alone. A row that this build does not have is not played; any other end shows nothing.
+pub fn unfinished(sent: &Sent) -> Option<Verdict> {
+    if sent.completed() {
+        None
+    } else if sent.code() == NOT_BUILT {
+        Some(Verdict::not_played(format!("the row is not in this build: {}", sent.told())))
+    } else {
+        Some(Verdict::not_shown(format!("the row does not come to its end here: {}", sent.told())))
     }
-    Ok(())
 }
 
 /// Whether the row was refused with one of `codes`, or with any typed code if there are none, and changed nothing.
 fn refused(sent: &Sent, codes: &[&str], what: &str) -> Result<Verdict, String> {
-    if sent.code() == "KN5:input.row_not_built" {
+    if sent.code() == NOT_BUILT {
         return Err(format!("the row is not in this build: {}", sent.told()));
     }
     let coded = if codes.is_empty() { !sent.code().is_empty() } else { codes.contains(&sent.code().as_str()) };
@@ -272,7 +278,7 @@ impl Worker {
             }
             "protection" => {
                 let sent = Worker::send(stand, row, &args);
-                if sent.code() == "KN5:input.row_not_built" {
+                if sent.code() == NOT_BUILT {
                     return Err(format!("the row is not in this build: {}", sent.told()));
                 }
                 // The rule names the head and the state; a blocked word's own preview may stand and show what blocks it.
@@ -303,7 +309,7 @@ impl Worker {
             "fresh-filter-preview" => {
                 place.steps(stand, &list("another layout"))?;
                 let kept = Worker::send(stand, row, &args);
-                if kept.terminal() == "refused" {
+                if !kept.completed() {
                     let told = format!("after an edit that the filter does not read: {}", kept.told());
                     return Ok((Verdict::when(false, told), false));
                 }
@@ -332,7 +338,9 @@ impl Worker {
             }
             "undo-none" => {
                 let sent = Worker::send(stand, row, &args);
-                done(&sent)?;
+                if let Some(other) = unfinished(&sent) {
+                    return Ok((other, false));
+                }
                 let [moves, layouts] = undo_targets(&sent);
                 let kept = moves.0 == moves.1 && layouts.0 == layouts.1;
                 let told = if kept { "both undo targets are the same" } else { "an undo target moved" };
@@ -340,14 +348,18 @@ impl Worker {
             }
             "slot-map-kept" => {
                 let sent = Worker::send(stand, row, &args);
-                done(&sent)?;
+                if let Some(other) = unfinished(&sent) {
+                    return Ok((other, false));
+                }
                 let kept = slot_map_kept(stand, place, &list("the slot map's probe"))?;
                 let told = if kept { "the slot map is the same" } else { "the slot map is another one" };
                 Ok((Verdict::when(kept, format!("{told}; {}", sent.told())), false))
             }
             "slot-map-new" => {
                 let sent = Worker::send(stand, row, &args);
-                done(&sent)?;
+                if let Some(other) = unfinished(&sent) {
+                    return Ok((other, false));
+                }
                 let probe = list("the slot map's probe");
                 let stays = slot_map_kept(stand, place, &probe)?;
                 let undo = json::object([("hint", open_place("status/mechanical/undo"))]);
@@ -366,7 +378,9 @@ impl Worker {
             "undo-new-session" => {
                 let hint = at(&stand.status(), "mechanical/undo");
                 let sent = Worker::send(stand, row, &args);
-                done(&sent)?;
+                if let Some(other) = unfinished(&sent) {
+                    return Ok((other, false));
+                }
                 if row == "session.practice" {
                     // The copy has nothing to undo and so no hint; the one of the solve that it was made of has the form.
                     let undone = Worker::send(stand, "session.undo", &json::object([("hint", hint)]));
@@ -418,7 +432,7 @@ impl Worker {
                         word(&receipt, "code") == "KN7:cancelled.by_user" && word(&receipt, "result/digest").is_empty();
                     return Ok((Verdict::when(clean, told), false));
                 }
-                Err(format!("{told}: it ended before a stop could reach it, so the stop is not shown"))
+                Ok((Verdict::not_shown(format!("{told}: it ended before a stop could reach it")), false))
             }
             other => Err(format!("the player does not know the check `{other}`")),
         }
@@ -428,7 +442,9 @@ impl Worker {
     fn undone(stand: &Stand, place: &mut Place, row: &str, check: &str, args: &Value) -> Result<Verdict, String> {
         let before = contents(stand);
         let sent = Worker::send(stand, row, args);
-        done(&sent)?;
+        if let Some(other) = unfinished(&sent) {
+            return Ok(other);
+        }
         let after = contents(stand);
         let [moves, layouts] = undo_targets(&sent);
         let layout = check == "undo-layout";
@@ -482,8 +498,11 @@ impl Worker {
         let moved = differ(&before, &after);
         let state = digest(&sent.before.status) != digest(&sent.after.status);
         let moved = state.then(|| "the state".to_owned()).into_iter().chain(moved).collect::<Vec<_>>();
-        let moved = if moved.is_empty() { "nothing that is read here".to_owned() } else { moved.join(", ") };
-        Ok(Verdict::when(true, format!("one {row} takes it back; it had changed {moved}")))
+        if moved.is_empty() {
+            let told = format!("one {row} goes a step back, but nothing that the player reads had changed");
+            return Ok(Verdict::not_shown(told));
+        }
+        Ok(Verdict::when(true, format!("one {row} takes it back; it had changed {}", moved.join(", "))))
     }
 
     /// The host's own list for the palette and its search. What the window draws of it is the window's.

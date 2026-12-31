@@ -1,4 +1,6 @@
 //! What happened to an entry against what the catalogue states of it.
+use std::collections::BTreeMap;
+
 use c600_kernel::json::Value;
 
 use crate::effects::effect as effect_of;
@@ -14,10 +16,12 @@ pub struct Verdict {
 pub const AS_STATED: &str = "as stated";
 pub const NOT_AS_STATED: &str = "not as stated";
 pub const NOT_PLAYED: &str = "not played";
+/// The row was sent and ended, but nothing that the player can read shows the point of the entry. It is no pass.
+pub const NOT_SHOWN: &str = "not shown";
 pub const SEEN: &str = "seen";
 /// A context's solve was made; no entry of the catalogue ends so.
 pub const MADE: &str = "made";
-pub const RESULTS: [&str; 5] = [AS_STATED, NOT_AS_STATED, NOT_PLAYED, SEEN, MADE];
+pub const RESULTS: [&str; 6] = [AS_STATED, NOT_AS_STATED, NOT_PLAYED, NOT_SHOWN, SEEN, MADE];
 
 impl Verdict {
     pub fn when(holds: bool, reason: String) -> Verdict {
@@ -33,6 +37,15 @@ impl Verdict {
     pub fn not_played(why: impl Into<String>) -> Verdict {
         Verdict { result: NOT_PLAYED, reason: why.into() }
     }
+
+    pub fn not_shown(why: impl Into<String>) -> Verdict {
+        Verdict { result: NOT_SHOWN, reason: why.into() }
+    }
+
+    /// Whether the entry's point was looked at, whatever came of it.
+    pub fn looked(&self) -> bool {
+        ![NOT_PLAYED, NOT_SHOWN].contains(&self.result)
+    }
 }
 
 /// What a solve holds at one moment, without what only names the opening.
@@ -47,6 +60,8 @@ pub struct Look {
     pub jobs: Value,
     /// The state, the revision and the data of the research session beside the solve.
     pub research: Value,
+    /// The files beside the solve, by their digests.
+    pub files: BTreeMap<String, String>,
 }
 
 impl Look {
@@ -95,12 +110,17 @@ pub struct Sent {
     pub all: Vec<Value>,
 }
 
+pub const NOT_BUILT: &str = "KN5:input.row_not_built";
+
+/// What stands for the kind of a completion that nothing shows.
+const NO_KIND: &str = "nothing that shows its kind";
+
 /// Codes that say that the row is closed in this state, whatever its arguments: the palette can know them before the press.
 const GATES: [&str; 7] = [
     "KN5:capability.",
     "KN5:input.menu_word_needs_jumble_on",
     "KN5:input.retained_tool_needs_jumble_off",
-    "KN5:input.row_not_built",
+    NOT_BUILT,
     "KN5:stale.no_fresh_preview",
     "KN5:stale.undo_superseded",
     "KN5:unknown_outcome.read_only_recovery",
@@ -149,18 +169,55 @@ impl Sent {
         match status.as_str() {
             "" => word(receipt, "outcome"),
             "completed" => {
-                let kind = word(&self.answer, "status/kind");
-                let kind = match (kind.as_str(), self.result.as_str()) {
-                    ("", "preview") => "preview_ready",
-                    ("", _) if word(receipt, "history/changed") != "none" => "workspace",
-                    // The receipt of a finished job names no completion kind (results.rs), so a query and a file look alike.
-                    ("", _) => "by its job",
-                    (kind, _) => kind,
+                let named = word(&self.answer, "status/kind");
+                let kind = match named.as_str() {
+                    "" => self.gave(),
+                    "preview_ready" if self.result != "preview" => "preview_ready, but there is no preview",
+                    named => named,
                 };
                 format!("completed({kind})")
             }
             _ => status,
         }
+    }
+
+    /// The kind of a finished job's completion. Its receipt names none (results.rs), so the kind is what the job really
+    /// gave: a preview, a file, a change of the workspace, or a typed answer and nothing else.
+    fn gave(&self) -> &'static str {
+        let (file, digest) = (word(&self.value, "file"), word(&self.value, "sha256"));
+        let is = |look: &Look| (look.status.clone(), look.documents.clone(), look.research.clone());
+        if self.result == "preview" {
+            "preview_ready"
+        } else if self.written() {
+            // A result that names its file names what lies there.
+            let fits = file.is_empty() || self.after.files.get(&file) == Some(&digest);
+            if fits {
+                "file"
+            } else {
+                "a file that is not the one of its result"
+            }
+        } else if word(self.receipt(), "history/changed") != "none" || is(&self.before) != is(&self.after) {
+            "workspace"
+        } else if self.value != Value::Null {
+            "query"
+        } else {
+            NO_KIND
+        }
+    }
+
+    /// Whether a file came or changed. The research session keeps its own store beside the files that it exports, and what
+    /// it imports is a file of its archive there.
+    fn written(&self) -> bool {
+        let own = |name: &str| name.starts_with("research_session/own/");
+        let archive = |name: &str| name.starts_with("research_session/own/research/files/");
+        let new = self.after.files.iter().filter(|(name, digest)| self.before.files.get(*name) != Some(*digest));
+        new.into_iter().any(|(name, _)| !own(name) || archive(name))
+    }
+
+    /// Whether the row did what it does, so that there is something to look at.
+    pub fn completed(&self) -> bool {
+        let terminal = self.terminal();
+        terminal == "committed" || terminal.starts_with("completed(")
     }
 
     /// What the rule for every entry asks: one typed terminal receipt, a refusal that changes nothing, an availability that
@@ -217,10 +274,10 @@ impl Sent {
         }
     }
 
-    /// Whether the end fits `stated`, a terminal of the catalogue.
-    fn ends(&self, stated: &str) -> bool {
-        let terminal = self.terminal();
-        terminal == stated || (terminal == "completed(by its job)" && stated.starts_with("completed("))
+    /// Whether a view that the row is stated to publish cannot be told from none: the job gave nothing at all, and the player
+    /// has no window that would show the view. Every other kind shows itself, so a job that gives nothing is not of it.
+    fn hidden(&self, stated: &str) -> bool {
+        stated == "completed(view_published)" && self.terminal() == format!("completed({NO_KIND})")
     }
 
     pub fn judge(&self, entry: &Value) -> Verdict {
@@ -241,20 +298,23 @@ impl Sent {
             .filter_map(Value::as_str)
             .collect();
         let refused = self.terminal() == "refused";
+        let (hidden, ends) = (self.hidden(&stated), self.terminal() == stated);
+        let ends = ends || hidden;
         let coded = codes.is_empty() || codes.contains(&self.code().as_str());
         let wrong = match expect.as_str() {
-            "completes" if !self.ends(&stated) => Some(format!("stated {stated}; {happened}")),
+            "completes" if !ends => Some(format!("stated {stated}; {happened}")),
             "refused" if !refused => Some(format!("stated refused; {happened}")),
             "refused" if !coded => Some(format!("stated refused with {}; {happened}", codes.join(" or "))),
             "depends" if refused && !coded => {
                 Some(format!("stated {stated} or refused with {}; {happened}", codes.join(" or ")))
             }
-            "depends" if !refused && !self.ends(&stated) => Some(format!("stated {stated} or refused; {happened}")),
+            "depends" if !refused && !ends => Some(format!("stated {stated} or refused; {happened}")),
             _ => None,
         };
         // The end is the point of the entry; what holds for every entry is told only when the end is as stated.
         match wrong.or_else(|| self.always()).or(effect.and_then(Result::err)) {
             Some(wrong) => Verdict { result: NOT_AS_STATED, reason: wrong },
+            None if hidden => Verdict::not_shown(format!("stated {stated}; {happened}")),
             None => Verdict { result: AS_STATED, reason: happened },
         }
     }

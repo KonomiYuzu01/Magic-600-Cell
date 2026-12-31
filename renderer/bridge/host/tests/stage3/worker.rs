@@ -34,6 +34,8 @@ pub struct Worker {
     count: u64,
     pub bench: Option<(Bench, PathBuf)>,
     model: Option<Model>,
+    /// What the host's palette says of each row on the standard solve: the code that it is unavailable with, or an empty text.
+    listed: Option<BTreeMap<String, String>>,
 }
 
 /// The open solve of one entry.
@@ -83,6 +85,7 @@ impl Worker {
             count: 0,
             bench: None,
             model: None,
+            listed: None,
         };
         let lines = std::fs::OpenOptions::new().create(true).append(true).open(named("lines"));
         let mut lines = lines.expect("the part's lines");
@@ -125,7 +128,35 @@ impl Worker {
             Some(check) => self.check(entry, &command, check),
             None => self.command(entry),
         };
-        played.unwrap_or_else(Verdict::not_played)
+        played.unwrap_or_else(|why| self.left_out(&command, why))
+    }
+
+    /// The line of an entry that is not played. The samples say why some rows are left out; a reason that names a code, as
+    /// `(KN5:...)`, is held against the host's palette, so that an entry turns red once its row is there.
+    fn left_out(&mut self, row: &str, why: String) -> Verdict {
+        let code = why.split_once("(KN5:").and_then(|(_, rest)| rest.split_once(')')).map(|(code, _)| code);
+        let Some(code) = code.map(|code| format!("KN5:{code}")) else { return Verdict::not_played(why) };
+        if self.listed.is_none() {
+            let listed = self.enter("standard", &[]).and_then(|open| {
+                let palette = open.stand.palette();
+                self.exit(open, true);
+                palette.map_err(|broken| format!("the palette: {broken:?}"))
+            });
+            let listed = match listed {
+                Ok(listed) => listed,
+                Err(broken) => return Verdict::when(false, format!("{why}; that cannot be checked: {broken}")),
+            };
+            let entries = find(&listed, "entries").and_then(Value::as_array).unwrap_or_default();
+            self.listed = Some(entries.iter().map(|one| (word(one, "row"), word(one, "unavailable"))).collect());
+        }
+        match self.listed.as_ref().expect("the palette").get(row) {
+            Some(is) if *is == code => Verdict::not_played(why),
+            Some(is) if is.is_empty() => {
+                Verdict::when(false, format!("the palette has the row as available, yet: {why}"))
+            }
+            Some(is) => Verdict::when(false, format!("the palette has the row as {is}, yet: {why}")),
+            None => Verdict::when(false, format!("the palette does not list the row, yet: {why}")),
+        }
     }
 
     /// The command layer over a copy of the solve of `context` that no entry changed.
@@ -211,6 +242,7 @@ impl Worker {
                 stand
             }
         };
+        stand.folder.replace(Some(folder.clone()));
         let place = Place {
             folder,
             from,
@@ -309,6 +341,7 @@ impl Worker {
             documents: json::object(lasting_documents),
             jobs: stand.jobs(),
             research: stand.research_data(),
+            files: stand.files(),
         }
     }
 

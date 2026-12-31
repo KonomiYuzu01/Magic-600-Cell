@@ -309,7 +309,7 @@ class PlayerFiles(unittest.TestCase):
     def setUpClass(cls):
         cls.table, cls.catalogue = bs.load(bs.TABLE), bs.load(bs.CATALOGUE)
         cls.samples = bs.load("tools/stage3/sample_arguments.json")
-        cls.findings = bs.load("tools/stage3/player_findings.json")["findings"]
+        cls.findings, cls.left_out = (bs.load("tools/stage3/player_findings.json")[part] for part in ("findings", "left_out"))
 
     def test_every_argument_type_has_a_value_or_a_reason(self):
         types = self.samples["types"]
@@ -338,13 +338,16 @@ class PlayerFiles(unittest.TestCase):
         ids = {entry["id"] for part in ("command_scenarios", "row_scenarios", "read_scenarios") for entry in catalogue[part]}
         # Two reads stand in the table once for each puzzle under one name, so their lines name the puzzle.
         ids |= {f"{name}@{puzzle}" for name in ids if "#" in name for puzzle in ("full", "jumbling")}
-        for finding in self.findings:
+        for finding in self.findings + self.left_out:
             for place, rows in finding["entries"].items():
                 for row in rows:
                     name = f"{row}{place}" if place.startswith("#") else f"{place}/{row}"
                     self.assertIn(name, ids, finding["id"])
                     self.assertNotIn(name, seen, finding["id"])
                     seen.add(name)
+        for left_out in self.left_out:
+            self.assertTrue(left_out["shows"] and left_out["why"], left_out["id"])
+        for finding in self.findings:
             self.assertTrue(finding["shows"] and finding["stated"] and finding["happened"], finding["id"])
             for where in finding["where"]:
                 # The words after the `#` stand in the line that decides, as long as the code is as the player met it.

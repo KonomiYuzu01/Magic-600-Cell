@@ -1,4 +1,6 @@
 //! One host without a window: the shell's C interface over the fake render core, and one solve in a folder of its own.
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::time::{Duration, Instant};
@@ -71,6 +73,8 @@ pub struct Broken(pub i32, pub String);
 pub struct Stand {
     pub host: *mut ShellHost,
     pub shim: *mut Shim,
+    /// The folder of the entry that has this handle now.
+    pub folder: RefCell<Option<PathBuf>>,
 }
 
 impl Drop for Stand {
@@ -93,7 +97,7 @@ impl Stand {
         // SAFETY: the table is the shim's, the context a live shim, and the path's bytes are readable.
         let code = unsafe { m6h_create(&table, shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
         assert_eq!(code, M6H_OK, "the host opens");
-        let stand = Stand { host, shim };
+        let stand = Stand { host, shim, folder: RefCell::new(None) };
         // SAFETY: a live handle and 16 readable floats.
         unsafe {
             stand.must(m6h_set_viewport(host, SIZE.0, SIZE.1));
@@ -146,6 +150,26 @@ impl Stand {
         // SAFETY: a live handle and readable bytes.
         self.ok(unsafe { m6h_lifecycle(self.host, request.as_ptr(), request.len()) })?;
         Ok(self.answer())
+    }
+
+    /// The files of the entry by their places in its folder, with the digest of what each holds. The solve's own folder is
+    /// the program's store, which no row names.
+    pub fn files(&self) -> BTreeMap<String, String> {
+        fn walk(root: &Path, at: &Path, found: &mut BTreeMap<String, String>) {
+            for file in std::fs::read_dir(at).into_iter().flatten().flatten().map(|file| file.path()) {
+                let name = file.strip_prefix(root).expect("inside").to_string_lossy().replace('\\', "/");
+                if file.is_dir() && name != "solve" {
+                    walk(root, &file, found);
+                } else if let Ok(bytes) = std::fs::read(&file) {
+                    found.insert(name, c600_digest::sha256_hex(&bytes));
+                }
+            }
+        }
+        let mut found = BTreeMap::new();
+        if let Some(root) = &*self.folder.borrow() {
+            walk(root, root, &mut found);
+        }
+        found
     }
 
     /// What the open solve holds: its revision, both histories, the protection and the inventory.

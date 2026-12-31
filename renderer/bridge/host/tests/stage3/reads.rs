@@ -156,7 +156,7 @@ impl Worker {
         for argument in &arguments {
             let argument = argument.as_str().unwrap_or_default();
             let source = source(read, &word(entry, "answer"), argument);
-            let mut verdict = self.program(entry, check, &source, at(&sample, "charge").as_i64())?;
+            let mut verdict = self.program(entry, check, &source, &sample)?;
             if arguments.len() > 1 {
                 verdict.reason = format!("{argument}: {}", verdict.reason);
             }
@@ -168,7 +168,7 @@ impl Worker {
         Ok(Verdict::when(true, told.join("; ")))
     }
 
-    fn program(&mut self, entry: &Value, check: &str, source: &str, charge: Option<i64>) -> Result<Verdict, String> {
+    fn program(&mut self, entry: &Value, check: &str, source: &str, sample: &Value) -> Result<Verdict, String> {
         let codes = at(entry, "codes");
         let stated = |words: &str| {
             let codes = codes.as_array().unwrap_or_default().iter().filter_map(Value::as_str);
@@ -185,8 +185,13 @@ impl Worker {
             Ok((status, code)) => format!("a script in the host: {status} with {code}"),
             Err(why) => format!("a script in the host: {why}"),
         };
-        // The policy gives some reads to no script of the solver's. The programs that ship get them, over the same bridge.
+        // The policy gives some reads, which the samples name, to no script of the solver's. The programs that ship get them,
+        // over the same bridge.
         let closed = matches!(&played, Err(why) if why.contains(NOT_GRANTED));
+        if closed != (at(sample, "shipped") == Value::Bool(true)) {
+            let whose = if closed { "every script" } else { "only a program that ships" };
+            return Ok(Verdict::when(false, format!("stated that {whose} gets it; {script}")));
+        }
         let Some(ran) = ran else {
             if closed {
                 return Err(
@@ -198,7 +203,7 @@ impl Worker {
         let charged = ran.charged.iter().map(u128::to_string).collect::<Vec<_>>().join(", ");
         let end = if ran.code.is_empty() { "answered" } else { ran.code.as_str() };
         let (held, fits, told) = if check == "served" {
-            let charge = charge.ok_or("the samples give no charge for it")?.to_string();
+            let charge = at(sample, "charge").as_i64().ok_or("the samples give no charge for it")?.to_string();
             let other = if charged == charge { String::new() } else { format!(", stated {charge}") };
             let fits = matches!(&played, Ok((status, _)) if status == "completed");
             (ran.code.is_empty() && charged == charge, fits, format!("{end}, charged {charged}{other}"))

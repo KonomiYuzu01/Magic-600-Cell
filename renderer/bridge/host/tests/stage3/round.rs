@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use c600_kernel::json::{self, Value};
 
-use crate::judge::{Verdict, MADE, NOT_AS_STATED, NOT_PLAYED, RESULTS};
+use crate::judge::{Verdict, MADE, NOT_AS_STATED, NOT_BUILT, NOT_PLAYED, NOT_SHOWN, RESULTS};
 use crate::research::{is_research, RESEARCH};
 use crate::stand::{at, checkout, find, path, text, word};
 
@@ -259,8 +259,9 @@ impl Round {
             }
         };
         let mut contexts: Vec<String> = Vec::new();
-        // The checks of the command layer are made on the standard solve, whatever the row's own context is.
-        let checked = entries.iter().any(|entry| entry.get("check").is_some());
+        // The checks of the command layer are made on the standard solve, whatever the row's own context is, and its palette
+        // says which rows are not in this build.
+        let checked = entries.iter().any(|entry| entry.get("command").is_some() || entry.get("check").is_some());
         for from in entries.iter().map(|entry| made_by(&context(entry))).chain(checked.then(|| "standard".to_owned())) {
             if !contexts.contains(&from) && find(&samples, &format!("contexts/{from}/steps")).is_some() {
                 contexts.push(from);
@@ -289,7 +290,8 @@ impl Round {
         }
         println!("{} entries played in {:.1} s in {parts} parts", entries.len(), start.elapsed().as_secs_f32());
         self.write(&entries, &done);
-        let mut wrong = self.report(&entries, &done, &known(&read(&self.asked.findings)));
+        let findings = read(&self.asked.findings);
+        let mut wrong = self.report(&entries, &done, &known(&findings, "findings"), &known(&findings, "left_out"));
         if self.asked.entries.iter().any(String::is_empty) {
             left_over(&catalogue, &entries, &done);
         }
@@ -319,16 +321,19 @@ impl Round {
     }
 
     /// Prints the counts. The answer is what is not known: an entry that does not go as stated and is in no finding, or goes
-    /// wrong otherwise than its finding says, and a finding's entry that goes as stated now.
+    /// wrong otherwise than its finding says, and a finding's entry that goes as stated now. In the same way an entry that is
+    /// not played needs its reason: the host says that the row is not in this build, or `left_out` has the entry.
     fn report(
         &self,
         entries: &[Value],
         done: &BTreeMap<String, Verdict>,
         known: &BTreeMap<String, (String, String)>,
+        left_out: &BTreeMap<String, (String, String)>,
     ) -> Vec<String> {
         let mut found: BTreeMap<&str, usize> = BTreeMap::new();
         let mut counts: BTreeMap<(String, &str), usize> = BTreeMap::new();
         let mut unplayed: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut unseen = Vec::new();
         let mut wrong = Vec::new();
         for entry in entries {
             let id = word(entry, "id");
@@ -336,8 +341,20 @@ impl Round {
             let check = word(entry, "check");
             let part = if check.is_empty() { word(entry, "context") } else { format!("#{check}") };
             *counts.entry((part, verdict.result)).or_default() += 1;
+            if verdict.result == NOT_SHOWN {
+                unseen.push(format!("{id}: {}", verdict.reason));
+            }
             if verdict.result == NOT_PLAYED {
                 *unplayed.entry(&verdict.reason).or_default() += 1;
+            }
+            match (left_out.get(&id), verdict.result == NOT_PLAYED) {
+                (Some((_, shows)), true) if verdict.reason.contains(shows) => {}
+                (None, true) if verdict.reason.contains(NOT_BUILT) => {}
+                (_, true) => wrong.push(format!("{id}: not played, and nobody states why: {}", verdict.reason)),
+                (Some((name, _)), false) => {
+                    wrong.push(format!("{id}: {} now, so it leaves {name}: {}", verdict.result, verdict.reason));
+                }
+                (None, false) => {}
             }
             match (known.get(&id), verdict.result == NOT_AS_STATED) {
                 (Some((finding, shows)), true) if verdict.reason.contains(shows) => {
@@ -357,6 +374,9 @@ impl Round {
         for (reason, count) in &unplayed {
             println!("not played {count}: {reason}");
         }
+        for line in &unseen {
+            println!("not shown: {line}");
+        }
         for (finding, count) in &found {
             println!("known {finding}: {count} not as stated");
         }
@@ -364,11 +384,12 @@ impl Round {
     }
 }
 
-/// The finding of each entry that is known not to go as stated, and the words that its reason has. A finding lists its entries
-/// as rows by their context, or by their check with a `#` before it.
-fn known(findings: &Value) -> BTreeMap<String, (String, String)> {
+/// The finding of each entry that is known not to go as stated, and the words that its reason has; with `left_out`, the same
+/// of the entries that are known not to be played. A finding lists its entries as rows by their context, or by their check
+/// with a `#` before it.
+fn known(findings: &Value, part: &str) -> BTreeMap<String, (String, String)> {
     let mut known = BTreeMap::new();
-    for finding in find(findings, "findings").and_then(Value::as_array).expect("the findings") {
+    for finding in find(findings, part).and_then(Value::as_array).unwrap_or_default() {
         let about = (word(finding, "id"), word(finding, "shows"));
         for (place, rows) in find(finding, "entries").and_then(Value::as_object).expect("a finding's entries") {
             for row in rows.as_array().expect("a list of rows").iter().filter_map(Value::as_str) {
@@ -386,7 +407,7 @@ fn known(findings: &Value) -> BTreeMap<String, (String, String)> {
 fn left_over(catalogue: &Value, entries: &[Value], done: &BTreeMap<String, Verdict>) {
     let mut named: BTreeMap<String, bool> = BTreeMap::new();
     for entry in entries {
-        let played = done[&word(entry, "id")].result != NOT_PLAYED;
+        let played = done[&word(entry, "id")].looked();
         let check = word(entry, "check");
         let kind = if word(entry, "command").is_empty() { "read_checks" } else { "row_checks" };
         // A rule's name has a stroke in it, so it is no path.
@@ -397,7 +418,7 @@ fn left_over(catalogue: &Value, entries: &[Value], done: &BTreeMap<String, Verdi
             }
         }
     }
-    let any = done.values().any(|verdict| verdict.result != NOT_PLAYED);
+    let any = done.values().any(Verdict::looked);
     for source in at(catalogue, "always/sources").as_array().unwrap_or_default().iter().filter_map(Value::as_str) {
         *named.entry(source.to_owned()).or_default() |= any;
     }
@@ -408,7 +429,7 @@ fn left_over(catalogue: &Value, entries: &[Value], done: &BTreeMap<String, Verdi
     };
     let (played, unplayed, unnamed) = (ids(Some(true)), ids(Some(false)), ids(None));
     println!("items: {} of {} have a played check", played.len(), items.len());
-    println!("left over {}: every check not played: {}", unplayed.len(), unplayed.join(" "));
+    println!("left over {}: every check not played or not shown: {}", unplayed.len(), unplayed.join(" "));
     println!("left over {}: no entry of the catalogue names them (build_scenarios.py --gaps)", unnamed.len());
 }
 

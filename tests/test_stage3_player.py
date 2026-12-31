@@ -23,6 +23,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 CRATE = ROOT / "renderer" / "bridge"
 CATALOGUE = ROOT / "docs" / "progress" / "1.0" / "stage3-scenarios.json"
+SAMPLES = ROOT / "tools" / "stage3" / "sample_arguments.json"
 # For all of it. The build is most of it on a runner.
 TIME_LIMIT_SECONDS = 2000
 
@@ -53,8 +54,9 @@ class Player(unittest.TestCase):
         cls.program = next(m["executable"] for m in messages
                            if m.get("executable") and m.get("target", {}).get("name") == "stage3_catalogue")
 
-    def play(self, *, commands=(), rows=(), reads=(), findings=(), parts=2, limit=60, change=None):
-        """Plays made entries in a copy of the catalogue: the exit code, the lines by id and what was printed."""
+    def play(self, *, commands=(), rows=(), reads=(), findings=(), left_out=(), parts=2, limit=60, change=None, samples=None):
+        """Plays made entries in a copy of the catalogue: the exit code, the lines by id and what was printed. `samples` changes
+        a copy of the arguments."""
         catalogue = load(CATALOGUE)
         catalogue |= {"command_scenarios": list(commands), "row_scenarios": list(rows), "read_scenarios": list(reads)}
         if change:
@@ -62,7 +64,10 @@ class Player(unittest.TestCase):
         name = f"test-{os.getpid()}"
         out = ROOT / "work" / "stage3" / name
         with tempfile.TemporaryDirectory() as folder:
-            files = {"CATALOGUE": catalogue, "FINDINGS": {"findings": list(findings)}}
+            files = {"CATALOGUE": catalogue, "FINDINGS": {"findings": list(findings), "left_out": list(left_out)}}
+            if samples:
+                files["SAMPLES"] = load(SAMPLES)
+                samples(files["SAMPLES"])
             env = {key: value for key, value in os.environ.items() if not key.startswith("C600_STAGE3_")}
             for part, content in files.items():
                 path = Path(folder, f"{part.lower()}.json")
@@ -120,6 +125,81 @@ class Player(unittest.TestCase):
         self.assertIn("no value for ExactFrameRef", lines["standard/no-value"]["reason"])
         self.assertIn("3 entries are not as stated", printed)
         self.assertIn("not played 1: no value for ExactFrameRef", printed)
+
+    def test_what_nothing_shows_is_never_as_stated(self):
+        def row(name, check):
+            return {"id": f"{name}#{check}", "command": name, "check": check}
+
+        code, lines, printed = self.play(
+            commands=[
+                scenario("query", "file.log.check", terminal="completed(query)"),
+                scenario("not-a-file", "file.log.check", terminal="completed(file)"),
+                scenario("not-a-preview", "operation.check", terminal="completed(preview_ready)"),
+                scenario("file", "file.log.export", terminal="completed(file)"),
+                scenario("not-a-query", "file.log.export", terminal="completed(query)"),
+                # Its job gives nothing, so nobody can tell whether a view came of it.
+                scenario("view", "filter.open", terminal="completed(view_published)"),
+                scenario("not-a-workspace", "filter.open", terminal="completed(workspace)"),
+            ],
+            # The first row's only receipt is `accepted`, so the check has nothing to look at.
+            rows=[row("macro.select", "undo-none"), row("macro.select", "slot-map-kept"), row("file.log.export", "undo-none")])
+        self.assertNotEqual(code, 0)
+        self.assertEqual({name: line["result"] for name, line in lines.items()}, {
+            "standard/query": "as stated",
+            "standard/not-a-file": "not as stated",
+            "standard/not-a-preview": "not as stated",
+            "standard/file": "as stated",
+            "standard/not-a-query": "not as stated",
+            "standard/view": "not shown",
+            "standard/not-a-workspace": "not as stated",
+            "macro.select#undo-none": "not shown",
+            "macro.select#slot-map-kept": "not shown",
+            "file.log.export#undo-none": "as stated",
+        }, printed)
+        self.assertIn("4 entries are not as stated", printed)
+        self.assertIn("#undo-none: 1 not shown", printed)
+        self.assertIn("not shown: macro.select#undo-none: the row does not come to its end here: accepted", printed)
+
+    def test_an_entry_is_left_out_only_for_a_reason_that_holds(self):
+        entry = scenario("session.undo", "session.undo", terminal="committed")
+
+        def carried(says):
+            return lambda samples: samples["carried"].update({"session.undo": {"by": "window", "says": says}})
+
+        # The reason says that the host does not have the row, and it has it.
+        code, lines, printed = self.play(commands=[entry], samples=carried("lane B: no answer (KN5:input.row_not_built)"))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(lines[entry["id"]]["result"], "not as stated", printed)
+        self.assertIn("the palette has the row as available, yet: lane B", printed)
+        # A reason without a code stands only for the entries that it is stated for.
+        code, lines, printed = self.play(commands=[entry], samples=carried("lane B"))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(lines[entry["id"]]["result"], "not played", printed)
+        self.assertIn("standard/session.undo: not played, and nobody states why: lane B", printed)
+        known = {"id": "L1", "shows": "lane B", "entries": {"standard": ["session.undo"]}}
+        code, _, printed = self.play(commands=[entry], left_out=[known], samples=carried("lane B"))
+        self.assertEqual(code, 0, printed)
+        code, _, printed = self.play(commands=[entry], left_out=[known])
+        self.assertNotEqual(code, 0)
+        self.assertIn("standard/session.undo: as stated now, so it leaves L1", printed)
+
+    def test_a_script_gets_the_reads_that_the_samples_give_it(self):
+        served = [{"id": f"{read}#served", "read": read, "check": "served"} for read in ("structure.compare", "classify")]
+
+        def swap(samples):
+            samples["reads"]["Full"]["structure.compare"]["shipped"] = True
+            del samples["reads"]["jumbling"]["classify"]["shipped"]
+
+        code, lines, printed = self.play(reads=served, samples=swap)
+        self.assertNotEqual(code, 0)
+        self.assertIn("stated that only a program that ships gets it", lines["structure.compare#served"]["reason"], printed)
+        self.assertIn("stated that every script gets it", lines["classify#served"]["reason"], printed)
+
+    def test_the_judge_takes_no_made_end_for_another(self):
+        run = subprocess.run([self.program, "planted::"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+                             timeout=self.end - time.monotonic())
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertRegex(run.stdout, r"test result: ok\. [1-9]")
 
     def test_an_entry_that_breaks_takes_no_other_with_it(self):
         broken = [scenario(f"made.{how}", f"made.{how}", terminal="committed") for how in ("hang", "panic", "abort")]
