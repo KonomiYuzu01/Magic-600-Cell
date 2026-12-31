@@ -910,7 +910,11 @@ fn a_run_that_is_started_from_a_claim_is_the_check_of_that_text_alone() {
     run.research_run(panel::rows::CLAIM_MAKE, claim);
     let (_, checked) = run.research_run(panel::rows::CHECK, check_from_claim("c1"));
     let checked = field(&checked, "answer/answer");
-    let text = json::object([("record", string("claim/c1")), ("claims", field(&page(&run), "claims"))]);
+    let text = json::object([
+        ("record", string("claim/c1")),
+        ("claims", field(&page(&run), "claims")),
+        ("started_by", string("solver")),
+    ]);
     assert_eq!((field(&checked, "claim"), field(&checked, "group")), (text.clone(), Value::Null));
 
     let sentence = |text: &str| json::object([("sentence", string(text))]);
@@ -927,6 +931,7 @@ fn a_run_that_is_started_from_a_claim_is_the_check_of_that_text_alone() {
     edit(&run, 2, sentence("text A"));
     assert_eq!(field(&edit(&run, 3, attach(&checked)), "answer/answer/claim/version"), int(4));
     assert_eq!(field(&page(&run), "verdict/kind"), string("pass"));
+    assert_eq!(field(&page(&run), "started_by"), string("solver"));
     run.research_close();
 
     run.research_open(&folder, true);
@@ -934,6 +939,7 @@ fn a_run_that_is_started_from_a_claim_is_the_check_of_that_text_alone() {
     assert_eq!(field(&array(&runs, "answer/answer/rows")[0], "claim"), text);
     run.research_run(panel::rows::REPRODUCE, json::object([("run", field(&checked, "run"))]));
     assert_eq!(field(&page(&run), "verdict/kind"), string("pass"));
+    assert_eq!(field(&page(&run), "checked/started_by"), string("solver"));
     edit(&run, 4, sentence("text B"));
     assert_eq!(field(&edit(&run, 5, of_b), "detail"), string(detail));
 }

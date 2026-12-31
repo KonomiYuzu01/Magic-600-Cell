@@ -2006,6 +2006,62 @@ fn a_script_starts_the_check_of_a_claim_and_the_session_opens_again() {
     assert_eq!(verdict_of(&p.page("c1")), ("pass", vec![]));
 }
 
+/// Never: a script checks a certificate of its own and the claim reads as if its solver had checked it. Who started the
+/// check stands beside every verdict of the claim, on its page, in the list and in what was checked, and with the run
+/// itself; a reopen changes nothing in it. A check that the solver started for that very text is the solver's, whoever
+/// repeats it before or after.
+#[test]
+fn a_verdict_says_whether_its_solver_or_a_script_started_the_check() {
+    let folder = scratch("claims-started-by");
+    let mut p = Panel::on_disk(&folder, false);
+    let run = script(&mut p.layer, &mut p.shell);
+    let done = |status: Status| assert!(matches!(status, Status::Completed(_)), "{status:?}");
+    let by_run = |p: &mut Panel<JournalStore>| -> Vec<String> {
+        let (_, runs) = p.answer(panel::rows::RUNS, obj(&[]));
+        let one =
+            |run: &Json| format!("{} {}", text_at(run, &["claim", "record"]), text_at(run, &["claim", "started_by"]));
+        items(at(&runs, &["rows"])).iter().map(one).collect()
+    };
+    for (n, id) in ["c1", "c2"].into_iter().enumerate() {
+        p.answer(CLAIM_MAKE, made(sentence("the word of R01 is an identity"), Json::Null));
+        done(p.called(&run, n, panel::rows::CHECK, &check_of(id)));
+    }
+    // The solver starts the second one as well, and then the script once more.
+    let (_, checked) = p.answer(panel::rows::CHECK, check_of("c2"));
+    assert_eq!(text_at(&checked, &["claim", "started_by"]), "solver");
+    done(p.called(&run, 2, panel::rows::CHECK, &check_of("c2")));
+    let of = text_at(&checked, &["run"]).to_owned();
+    assert_eq!(p.started_by("c1"), None, "nobody has attached it");
+    // Who attaches a run changes nothing: the solver takes the script's, and the script takes the solver's.
+    let claims = at(&p.page("c1"), &["claims"]).clone();
+    p.answer(CLAIM_EDIT, edited("c1", 1, attached(&of, &claims)));
+    done(p.called(&run, 3, CLAIM_EDIT, &edited("c2", 1, attached(&of, &claims))));
+    let runs = ["claim/c1 script", "claim/c2 script", "claim/c2 solver", "claim/c2 script"];
+    let expect = |p: &mut Panel<JournalStore>, one: &str, two: &str| {
+        for (id, by) in [("c1", one), ("c2", two)] {
+            assert_eq!(verdict_of(&p.page(id)), ("pass", vec![]));
+            assert_eq!(p.started_by(id).as_deref(), Some(by), "{id}");
+        }
+    };
+    expect(&mut p, "script", "solver");
+    assert_eq!(by_run(&mut p), runs);
+    drop(p);
+
+    let mut p = Panel::on_disk(&folder, true);
+    assert_eq!(by_run(&mut p), runs);
+    assert_eq!((p.started_by("c1"), p.started_by("c2")), (None, None), "no run of this launch speaks for them yet");
+    p.answer(panel::rows::REPRODUCE, obj(&[("run", t(&of))]));
+    expect(&mut p, "script", "solver");
+    // The solver checks the first one too, and the next launch still knows it.
+    p.host.grant_mut().add(grant(&folder));
+    p.answer(panel::rows::CHECK, check_of("c1"));
+    expect(&mut p, "solver", "solver");
+    drop(p);
+    let mut p = Panel::on_disk(&folder, true);
+    p.answer(panel::rows::REPRODUCE, obj(&[("run", t(&of))]));
+    expect(&mut p, "solver", "solver");
+}
+
 /// Never: a script that gives a claim a verdict, or that says it comes from where the script was not. A script of
 /// research has no solve, so it takes no value from one; a file it names is one that the researcher granted, with that
 /// name and those bytes. The researcher's own hand is not asked.
@@ -2117,6 +2173,22 @@ fn attached(run: &str, claims: &Json) -> Json {
     obj(&[("check", obj(&check))])
 }
 
+impl<S: Store> Panel<S> {
+    /// Who started the check that the verdict of the claim `id` comes from, as its page, its line in the list and what
+    /// was checked say: all three the same.
+    fn started_by(&mut self, id: &str) -> Option<String> {
+        let page = self.page(id);
+        let by = at(&page, &["started_by"]).as_text().map(str::to_owned);
+        let row = self.own().into_iter().find(|row| text_at(row, &["id"]) == id).expect("its line in the list");
+        assert_eq!(at(&row, &["started_by"]).as_text(), by.as_deref(), "the list");
+        match at(&page, &["checked"]) {
+            Json::Null => assert_eq!(by, None),
+            checked => assert_eq!(at(checked, &["started_by"]).as_text(), by.as_deref(), "what was checked"),
+        }
+        by
+    }
+}
+
 fn verdict_of(page: &Json) -> (&str, Vec<&str>) {
     let lines = items(at(page, &["verdict", "lines"])).iter().map(|line| line.as_text().expect("a line")).collect();
     (text_at(page, &["verdict", "kind"]), lines)
@@ -2153,7 +2225,8 @@ fn a_run_passes_only_the_text_that_it_was_started_for() {
     let (_, started) = p.answer(panel::rows::CHECK, check_of("c1"));
     assert_eq!(text_at(&started, &["run"]), run, "a run is named by what it says");
     assert_eq!(at(&started, &["group"]), &Json::Null);
-    assert_eq!(at(&started, &["claim"]), &obj(&[("record", t("claim/c1")), ("claims", a.clone())]));
+    let by_hand = obj(&[("record", t("claim/c1")), ("claims", a.clone()), ("started_by", t("solver"))]);
+    assert_eq!(at(&started, &["claim"]), &by_hand);
     p.answer(CLAIM_EDIT, edited("c1", 2, sentence("text B")));
     let b = digest(&mut p, "c1");
     let error = p.error(CLAIM_EDIT, &edited("c1", 3, attached(&run, &b)));
@@ -2175,7 +2248,7 @@ fn a_run_passes_only_the_text_that_it_was_started_for() {
     assert_eq!(p.stored("c1"), before);
     let (_, runs) = p.answer(panel::rows::RUNS, obj(&[]));
     let claims: Vec<&Json> = items(at(&runs, &["rows"])).iter().map(|run| at(run, &["claim"])).collect();
-    assert_eq!(claims, [&Json::Null, &obj(&[("record", t("claim/c1")), ("claims", a.clone())])]);
+    assert_eq!(claims, [&Json::Null, &by_hand]);
     p.answer(panel::rows::REPRODUCE, obj(&[("run", t(&run))]));
     assert_eq!(verdict_of(&p.page("c1")), ("pass", vec![]));
     assert_eq!(p.error(CLAIM_EDIT, &edited("c2", 1, attached(&run, &a))).detail, elsewhere.replace("c1", "c2"));
