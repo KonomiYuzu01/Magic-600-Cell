@@ -25,12 +25,13 @@ use c600_command::{CommandLayer, Table};
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
-use c600_migrate::import::{self as pipeline, Built, Origin, StagingFolder, Unlike};
+use c600_migrate::import::{self as pipeline, Built, Origin, Temporary, Unlike};
 use c600_migrate::package::{Collateral, Options, Replay, ReplayedPath};
 use c600_migrate::publish::publish;
 use c600_migrate::replay::KernelReplay;
 use c600_migrate::report::Report;
 use c600_migrate::source::{self, Barrier, Hooks, SourceRequest};
+use c600_platform::fault;
 use c600_platform::legacy::{directory_watch, DirectoryWatch};
 use c600_session::code::DISK_FULL;
 use c600_session::disk::Disk;
@@ -122,8 +123,22 @@ impl No {
         No::new(FORMAT, "other", message)
     }
 
+    /// A file or folder that could not be written, or not removed.
     fn disk(message: impl ToString) -> No {
         No::new(DISK_FULL, "disk", message)
+    }
+
+    /// Tells what stood in the way of the disk, if it is known. The contract has one code for all of it.
+    fn because(self, kind: Option<io::ErrorKind>) -> No {
+        use io::ErrorKind::*;
+        let why = match kind {
+            _ if self.why != "disk" => self.why,
+            Some(StorageFull | QuotaExceeded) => "full",
+            Some(PermissionDenied | ReadOnlyFilesystem) => "denied",
+            Some(ResourceBusy) => "held",
+            _ => "disk",
+        };
+        No { why, ..self }
     }
 
     /// A call of the lifecycle that failed. Its words begin with the code, if it has one.
@@ -262,13 +277,18 @@ impl Replay for Counted<'_> {
 /// What the stage tells besides its refusal.
 #[derive(Default)]
 struct Seen {
-    unstaged: Option<io::Error>,
+    unstaged: Option<No>,
+}
+
+fn uncopied(error: &io::Error) -> No {
+    let words = format!("the temporary copy of the 0.4 solve was not written: {error}");
+    No::disk(words).because(Some(fault::kind(error)))
 }
 
 impl Hooks for Seen {
     fn at(&mut self, _: Barrier) {}
     fn unstaged(&mut self, error: &io::Error) {
-        self.unstaged = Some(io::Error::new(error.kind(), error.to_string()));
+        self.unstaged = Some(uncopied(error));
     }
 }
 
@@ -279,7 +299,8 @@ struct Ready {
     created: String,
 }
 
-/// Copies the 0.4 solve in `folder` under its lock and converts the copy. Nothing of either is on the disk afterwards.
+/// Copies the 0.4 solve in `folder` under its lock and converts the copy. Nothing of either is on the disk afterwards, and
+/// the copy only until it is read.
 fn convert(order: &Order, folder: &Path, replay: &Counted) -> Result<Ready, No> {
     const UNVERIFIED: &str = pipeline::SOURCE_UNVERIFIED;
     order.part("copy")?;
@@ -288,7 +309,8 @@ fn convert(order: &Order, folder: &Path, replay: &Counted) -> Result<Ready, No> 
         open().ok_or_else(|| No::new(UNVERIFIED, "unwatched", "this system cannot watch the 0.4 folder"))?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(No::other)?;
     let created = pipeline::created_utc(now).ok_or_else(|| No::other("the clock gives no time for the package"))?;
-    let request = SourceRequest { folder: folder.to_owned(), staging: StagingFolder::path(now), logs: Vec::new() };
+    let temporary = Temporary::new(&std::env::temp_dir(), folder, now).map_err(|error| uncopied(&error))?;
+    let request = SourceRequest { folder: folder.to_owned(), staging: temporary.copy(), logs: Vec::new() };
     let (mut seen, mut unlike) = (Seen::default(), None);
     let staged = source::stage(&request, &mut *watch, &mut seen, &mut |database, wal| {
         // The copy stands and the source is still locked: the first moment at which a stop loses nothing.
@@ -310,21 +332,32 @@ fn convert(order: &Order, folder: &Path, replay: &Counted) -> Result<Ready, No> 
             refusal
         })
     });
-    let staged = staged.map_err(|error| match (&seen.unstaged, unlike) {
-        (Some(full), _) => No::disk(format!("the copy of the 0.4 solve was not written: {full}")),
+    let staged = staged.map_err(|error| match (seen.unstaged.take(), unlike) {
+        (Some(no), _) => no,
         (_, Some(no)) if no.code == error.code => no,
         _ if error.code == FORMAT => No::new(error.code, "foreign", error.reason),
         _ if error.code == UNVERIFIED => No::new(error.code, "changed", error.reason),
         // 0.4 makes its lock file with the solve and never removes it.
         _ if !folder.join("engine.lock").is_file() => No::new(error.code, "unlocked", error.reason),
         _ => No::new(error.code, "locked", error.reason),
-    })?;
-    let staging = StagingFolder(staged.staging.clone());
+    });
+    // The bytes of the copy are here, and the files go before anything takes long.
+    let gone = temporary.remove().map_err(|error| {
+        let words = format!("a temporary copy of the 0.4 solve stays in `{}`: {error}", request.staging.display());
+        No::disk(words).because(Some(fault::kind(&error)))
+    });
+    let staged = match (staged, gone) {
+        (Err(no), Err(stays)) => return Err(No { message: format!("{}; {}", no.message, stays.message), ..no }),
+        (staged, gone) => {
+            let staged = staged?;
+            gone?;
+            staged
+        }
+    };
 
     order.part("convert")?;
     let mut report = Report::new(Options { raw_copy: true, include_logs: false });
     let built = pipeline::build_package(&staged, replay, &created, &mut report);
-    staging.remove().map_err(No::disk)?;
     order.course.goes_on()?;
     let built = built.map_err(|error| {
         let refused = report.outcomes.iter().find(|outcome| outcome.status == "refused");
@@ -526,19 +559,19 @@ fn import(order: &Order, ground: &mut Ground, replay: &Counted, target: &Target)
     (told(folder.as_ref().unwrap_or(&order.source), Ok((&ready, &same))), end)
 }
 
-/// Whether a new solve may take `place`.
-fn free(place: &Path) -> bool {
-    let empty = match fs::read_dir(place) {
-        Ok(mut names) => names.next().is_none(),
-        Err(error) => error.kind() == io::ErrorKind::NotFound,
+/// A folder or file of the new solve that was not made: for its place, or for what stood in the way of the disk.
+fn unmade(place: &Path, kind: Option<io::ErrorKind>, why: impl ToString) -> No {
+    use io::ErrorKind::{NotFound, PermissionDenied, ResourceBusy};
+    let admitted = || c600_session::admission::solve(place).is_ok();
+    let (free, kind) = match fs::read_dir(place).map_err(|error| fault::kind(&error)) {
+        Ok(mut names) => (names.next().is_none() && admitted(), kind),
+        Err(NotFound) => (admitted(), kind),
+        // Nobody can say what is in it.
+        Err(shut @ (PermissionDenied | ResourceBusy)) => (true, Some(shut)),
+        Err(_) => (false, kind),
     };
-    empty && c600_session::admission::solve(place).is_ok()
-}
-
-/// A folder or file of the new solve that was not made: for its place, or for the disk.
-fn unmade(place: &Path, why: impl ToString) -> No {
-    if free(place) {
-        No::disk(why)
+    if free {
+        No::disk(why).because(kind)
     } else {
         No::new(SESSION_EXISTS, "place", why)
     }
@@ -555,7 +588,9 @@ fn make(
 ) -> Result<Placed, No> {
     order.part("publish")?;
     let place = &target.place;
-    let fresh = Fresh::start(place, research::SOLVE).map_err(|error| unmade(place, error))?;
+    let fresh =
+        Fresh::start(place, research::SOLVE).map_err(|error| unmade(place, Some(fault::kind(&error)), error))?;
+    let fault = fresh.fault();
     let filled = fill(order, ground, replay, target, ready, &fresh).and_then(|origin| {
         order.part("place")?;
         order.step(ImportStep::Made)?;
@@ -569,7 +604,7 @@ fn make(
     });
     let origin = match filled {
         Ok(origin) => origin,
-        Err(no) => return Err(No { message: fresh.fail(&no.message), ..no }),
+        Err(no) => return Err(No { message: fresh.fail(&no.message), ..no.because(fault.kind()) }),
     };
     let placed = fresh.publish(|| {
         if !order.course.to(RUNNING, PLACING) {
@@ -583,7 +618,7 @@ fn make(
         Err(NotOpen::Published(why)) => Some(why),
         Err(NotOpen::Uncertain(why)) => return Err(No::new(UNKNOWN_OUTCOME, "unknown", why)),
         Err(NotOpen::Refused(why)) if order.course.stopped() => return Err(No { message: why, ..No::stopped() }),
-        Err(NotOpen::Refused(why)) => return Err(unmade(place, why)),
+        Err(NotOpen::Refused(why)) => return Err(unmade(place, fault.kind(), why)),
     };
     order.at(ImportStep::Placed);
     Ok(Placed { origin, unsynced })
@@ -659,6 +694,8 @@ enum Done {
 }
 
 fn compute(Job { order, target }: Job) -> Done {
+    // What an import left that was killed: a whole copy of somebody's solve.
+    pipeline::sweep(&std::env::temp_dir());
     let replay = Counted(KernelReplay::new(order.kernel.clone()), &order);
     let done = match target {
         None => {

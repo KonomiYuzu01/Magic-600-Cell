@@ -533,10 +533,81 @@ fn a_full_disk_leaves_nothing_whichever_write_it_meets() {
             }
         } else {
             refused(&receipt, DISK_FULL, &target);
-            assert_eq!(word(&desk.state(), "import/why"), Some("disk"));
+            assert_eq!(word(&desk.state(), "import/why"), Some("full"), "write {fails}");
         }
     }
     assert!(ended);
+}
+
+/// N2: an access that is denied, a file that another program holds and a full disk are told apart, wherever the new solve
+/// meets them: where its folder is made, in the publication, in the journal, in its other files and at the rename.
+#[test]
+fn what_stood_in_the_way_of_the_new_solve_is_told() {
+    let home = Home::new();
+    let desk = Desk::new();
+    let (source, target) = (home.legacy("old", legacy!("fresh")), home.work.join("new"));
+    type At = fn(fresh::Step, &Path) -> bool;
+    let ways: [(&str, At); 5] = [
+        ("folder", |step, _| step == fresh::Step::Folder),
+        ("package", |step, at| step == fresh::Step::Write && at.parent().unwrap().ends_with("objects")),
+        ("journal", |step, at| step == fresh::Step::Write && at.ends_with("journal")),
+        ("notes", |step, at| step == fresh::Step::Write && at.ends_with(c600_session::NOTES)),
+        ("rename", |step, _| step == fresh::Step::Publish),
+    ];
+    for (way, here) in ways {
+        for (kind, why) in [
+            (io::ErrorKind::StorageFull, "full"),
+            (io::ErrorKind::QuotaExceeded, "full"),
+            (io::ErrorKind::PermissionDenied, "denied"),
+            (io::ErrorKind::ReadOnlyFilesystem, "denied"),
+            (io::ErrorKind::ResourceBusy, "held"),
+            (io::ErrorKind::TimedOut, "disk"),
+        ] {
+            desk.watch(move |step| match step {
+                ImportStep::Began => {
+                    fresh::watch(Some(Box::new(move |step, at| if here(step, at) { Err(kind.into()) } else { Ok(()) })))
+                }
+                ImportStep::Ended => fresh::watch(None),
+                _ => (),
+            });
+            let receipt = desk.ends(desk.starts(&source, &target));
+            assert_eq!(word(&desk.state(), "import/why"), Some(why), "{way}: {kind}");
+            refused(&receipt, DISK_FULL, &target);
+            home.clean();
+        }
+    }
+}
+
+/// N2: a folder that the solver may not write to, or not even look into, is a denied access and no solve that is there
+/// already.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_closed_to_the_solver_is_told_as_denied() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    let desk = Desk::new();
+    let (source, closed) = (home.legacy("old", legacy!("fresh")), home.work.join("closed"));
+    fs::create_dir_all(closed.join("empty")).unwrap();
+    for (at, mode) in [(&closed, 0o500), (&closed, 0), (&closed.join("empty"), 0)] {
+        fs::set_permissions(at, fs::Permissions::from_mode(mode)).unwrap();
+        // Nothing is closed to root.
+        let open = File::create(at.join("probe")).is_ok();
+        for target in [closed.join("new"), closed.join("empty")] {
+            if !open && (at == &closed || target.ends_with("empty")) {
+                match desk.start(ask(&source, &target)) {
+                    Ok(job) => {
+                        let receipt = desk.ends(job);
+                        assert_eq!(word(&receipt, "code"), Some(DISK_FULL), "{mode:o} {}", target.display());
+                        assert_eq!(word(&desk.state(), "import/why"), Some("denied"), "{mode:o} {}", target.display());
+                    }
+                    // The request is refused where the place cannot even be named.
+                    Err(why) => assert!(why.contains("denied"), "{why}"),
+                }
+            }
+        }
+        fs::set_permissions(at, fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = fs::remove_file(at.join("probe"));
+    }
 }
 
 /// N2: without room for the copy of the 0.4 solve the disk is named too.
@@ -550,6 +621,44 @@ fn a_copy_that_cannot_be_written_is_the_disks_refusal() {
     assert_eq!((word(&desk.one(&source), "why"), word(&desk.one(&source), "code")), (Some("disk"), Some(DISK_FULL)));
     refused(&desk.ends(desk.starts(&source, &target)), DISK_FULL, &target);
     assert_eq!((word(&desk.state(), "import/why"), everything(&source)), (Some("disk"), before));
+}
+
+/// N2: a program that is killed while its copy stands leaves it in the temporary folder, and the next look or import removes
+/// it. The 0.4 solve is as it was.
+#[test]
+fn what_a_killed_import_left_goes_with_the_next_one() {
+    const KILLED: &str = "C600_TEST_KILLED_IMPORT";
+    const NAME: &str = "what_a_killed_import_left_goes_with_the_next_one";
+    if let Some(work) = std::env::var_os(KILLED).map(PathBuf::from) {
+        let desk = Desk::new();
+        desk.watch(|step| {
+            if step == ImportStep::Copied {
+                std::process::abort();
+            }
+        });
+        desk.ends(desk.starts(&work.join("old"), &work.join("new")));
+        unreachable!("the import went on");
+    }
+    let home = Home::new();
+    let source = home.legacy("old", legacy!("linear"));
+    let before = everything(&source);
+    let left = || fs::read_dir(&home.temp).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+    for looks in [true, false] {
+        let mut killed = std::process::Command::new(std::env::current_exe().unwrap());
+        killed.args([NAME, "--exact"]).env(KILLED, &home.work).stdout(std::process::Stdio::null());
+        assert!(!killed.stderr(std::process::Stdio::null()).status().unwrap().success());
+        let [folder] = &left()[..] else { panic!("{:?}", left()) };
+        assert_eq!(fs::read(folder.join("copy/copy.sqlite3")).unwrap(), legacy!("linear"));
+        assert_eq!(everything(&source), before);
+
+        let desk = Desk::new();
+        if looks {
+            assert_eq!(word(&desk.one(&source), "why"), None);
+        } else {
+            made(&desk.ends(desk.starts(&source, &home.work.join("new"))), &home.work.join("new"));
+        }
+        assert_eq!(left(), [PathBuf::new(); 0]);
+    }
 }
 
 /// N4: when nobody can say whether the rename happened, the receipt says so, names the place and claims nothing.
@@ -1047,6 +1156,7 @@ fn a_practice_copy_of_an_imported_solve_is_the_solve_as_it_is() {
                 let entered = matches!(after.get("practice"), Some(Value::Object(_)));
                 assert_eq!((at(&after, "revision/digest"), entered), (at(&open, "revision/digest"), !beside));
                 assert_eq!(everything(&target), kept, "{name} after {turns} turns");
+                assert!(!copy.join("active").exists());
                 desk.close();
                 let copied = desk.resume(&copy);
                 for same in ["revision/digest", "protection"] {

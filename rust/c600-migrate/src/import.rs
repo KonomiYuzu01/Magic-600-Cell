@@ -2,13 +2,14 @@
 //! host run this one code (LP6, K2). It says what a staged database is, builds the package from the staged copy, names
 //! the generation, and reads back from a publication where it came from and which orbits it protects.
 
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Duration;
 
 use c600_digest::sha256_hex;
+use c600_platform::legacy::entry_metadata;
 use c600_session::disk::Disk;
 use c600_session::persist::codec::{read_canonical, sha_of, Json};
 use c600_session::persist::codes::FORMAT;
@@ -17,7 +18,7 @@ use c600_session::persist::migrate::{ImportedHead, PublishError, Publisher};
 use crate::convert::convert_reporting;
 use crate::package::{self, Producer, Replay, SESSION};
 use crate::report::{Report, Stage};
-use crate::source::{Refusal, Staged};
+use crate::source::{remove_staging, Refusal, Staged};
 use crate::sqlite::{Database, SqliteError, Value};
 
 pub const SOURCE_UNVERIFIED: &str = "PS3:input.source_preservation_unverified";
@@ -28,6 +29,13 @@ pub fn refusal(code: &'static str, reason: &str) -> Refusal {
     Refusal { code, reason: reason.to_owned() }
 }
 
+/// How the name of every temporary folder of an import begins.
+const STAGING: &str = "c600-import-";
+
+fn staging_name(since_epoch: Duration) -> String {
+    format!("{STAGING}{}-{}", process::id(), since_epoch.as_nanos())
+}
+
 /// The folder of the staged copy. The source stage cleans up its own failures; this guard owns the folder after a
 /// successful stage and removes it when it is dropped.
 pub struct StagingFolder(pub PathBuf);
@@ -35,22 +43,107 @@ pub struct StagingFolder(pub PathBuf);
 impl StagingFolder {
     /// The path for a new staging folder. `since_epoch` makes it unlike every other one of this process.
     pub fn path(since_epoch: Duration) -> PathBuf {
-        std::env::temp_dir().join(format!("c600-import-{}-{}", process::id(), since_epoch.as_nanos()))
-    }
-
-    /// Removes the folder now. One that is gone already is no error.
-    pub fn remove(&self) -> io::Result<()> {
-        match fs::remove_dir_all(&self.0) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+        std::env::temp_dir().join(staging_name(since_epoch))
     }
 }
 
 impl Drop for StagingFolder {
     fn drop(&mut self) {
-        if self.remove().is_err() {
+        if remove_staging(&self.0).is_err() {
             eprintln!("The temporary staging folder could not be removed.");
+        }
+    }
+}
+
+/// The file by which [`sweep`] knows a folder of [`Temporary`], and all its words.
+pub const MARK: &str = "c600-import.mark";
+pub const MARK_WORDS: &[u8] =
+    b"A temporary folder of \"Import from 0.4\" of Magic 600 Cell. The next import removes it when this one is over.\n";
+
+/// The staged copy's folder in one of [`Temporary`].
+const COPY: &str = "copy";
+
+/// A folder of an import for its staged copy, with a mark that is locked as long as the import has it. The copy holds a
+/// whole 0.4 solve, and a program that is killed cannot take it back: the lock ends with it, and [`sweep`] removes the folder.
+pub struct Temporary {
+    folder: PathBuf,
+    mark: Option<File>,
+}
+
+impl Temporary {
+    /// Makes the folder in `temp`, which must not lie in the 0.4 folder `source`: nothing is ever made there. `since_epoch`
+    /// makes its name unlike every other one of this process.
+    pub fn new(temp: &Path, source: &Path, since_epoch: Duration) -> io::Result<Temporary> {
+        let temp = temp.canonicalize()?;
+        if source.canonicalize().is_ok_and(|source| temp.starts_with(source)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the temporary folder lies in the 0.4 folder"));
+        }
+        let folder = temp.join(staging_name(since_epoch));
+        fs::create_dir(&folder)?;
+        let mut made = Temporary { folder, mark: None };
+        let mut mark = File::create_new(made.folder.join(MARK))?;
+        // The words come under the lock, so that nobody takes the folder for one that was left. Where the system has no
+        // locks it gets none, and is never swept.
+        if mark.try_lock().is_ok() {
+            mark.write_all(MARK_WORDS)?;
+        }
+        made.mark = Some(mark);
+        Ok(made)
+    }
+
+    /// The place for the staged copy, which the source stage makes.
+    pub fn copy(&self) -> PathBuf {
+        self.folder.join(COPY)
+    }
+
+    /// Removes the folder now, or says why it stays. This is the only try then.
+    pub fn remove(mut self) -> io::Result<()> {
+        self.end()
+    }
+
+    fn end(&mut self) -> io::Result<()> {
+        // Windows may keep a file that is open.
+        self.mark = None;
+        let folder = std::mem::take(&mut self.folder);
+        if folder.as_os_str().is_empty() {
+            return Ok(());
+        }
+        // The mark goes last: what stays of the copy is known by it.
+        remove_staging(&folder.join(COPY))?;
+        remove_staging(&folder)
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        // What stays is swept by the next import.
+        let _ = self.end();
+    }
+}
+
+/// Removes the folders that killed imports left in `temp`: those with the name and the whole mark of [`Temporary`], whose
+/// lock nobody has. Everything else stays, and so does what cannot be read or removed.
+pub fn sweep(temp: &Path) {
+    let left = |folder: &Path| -> io::Result<bool> {
+        let at = folder.join(MARK);
+        // Neither a link nor something that never ends when it is read.
+        if !entry_metadata(folder)?.directory || !entry_metadata(&at)?.regular {
+            return Ok(false);
+        }
+        let mark = File::open(at)?;
+        mark.try_lock()?;
+        let mut words = Vec::new();
+        mark.take(MARK_WORDS.len() as u64 + 1).read_to_end(&mut words)?;
+        Ok(words == MARK_WORDS)
+    };
+    for entry in fs::read_dir(temp).into_iter().flatten().flatten() {
+        let named = entry.file_name().to_str().is_some_and(|name| name.starts_with(STAGING));
+        if named && left(&entry.path()).unwrap_or(false) {
+            // In the order of `Temporary::end`, and without its patience: there is a next time.
+            match fs::remove_dir_all(entry.path().join(COPY)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {}
+                _ => drop(fs::remove_dir_all(entry.path())),
+            }
         }
     }
 }
@@ -136,10 +229,6 @@ pub fn generation_id(created_utc: &str, sha256: &str) -> String {
     format!("import-{}-{}", created_utc.replace(['-', ':', '.'], ""), &sha256[..12])
 }
 
-fn read_staged(path: &Path) -> Result<Vec<u8>, Refusal> {
-    fs::read(path).map_err(|_| refusal(SOURCE_UNVERIFIED, "A staged input could not be read."))
-}
-
 /// A package that was built and not yet read back.
 pub struct Built {
     pub bytes: Vec<u8>,
@@ -162,8 +251,7 @@ pub fn build_package(
     created_utc: &str,
     report: &mut Report,
 ) -> Result<Built, Refusal> {
-    let database = read_staged(&staged.database)?;
-    let wal = staged.wal.as_deref().map(read_staged).transpose()?;
+    let (database, wal) = (&staged.database_bytes, staged.wal_bytes.as_deref());
     let logs = staged
         .logs
         .iter()
@@ -172,27 +260,20 @@ pub fn build_package(
                 .name
                 .to_str()
                 .ok_or_else(|| refusal(SOURCE_UNVERIFIED, "A selected log basename is not valid UTF-8."))?;
-            Ok((name, read_staged(&log.path)?))
+            let bytes =
+                fs::read(&log.path).map_err(|_| refusal(SOURCE_UNVERIFIED, "A staged log could not be read."))?;
+            Ok((name, bytes))
         })
         .collect::<Result<Vec<_>, Refusal>>()?;
     let logs: Vec<_> = logs.iter().map(|(name, bytes)| (*name, bytes.as_slice())).collect();
 
     report.stage = Stage::Conversion;
-    let raw_copy = Database::open(&database, wal.as_deref())
-        .map_err(|_| refusal(FORMAT, "The staged SQLite database is invalid."))?
-        .image();
+    let raw_copy =
+        Database::open(database, wal).map_err(|_| refusal(FORMAT, "The staged SQLite database is invalid."))?.image();
     let source_sha256 = producer_sha256();
     let producer = Producer { name: "c600-import", version: env!("CARGO_PKG_VERSION"), source_sha256: &source_sha256 };
-    let (converted, outcomes) = convert_reporting(
-        &database,
-        wal.as_deref(),
-        Some(&raw_copy),
-        &logs,
-        report.options,
-        producer,
-        created_utc,
-        replay,
-    );
+    let (converted, outcomes) =
+        convert_reporting(database, wal, Some(&raw_copy), &logs, report.options, producer, created_utc, replay);
     report.outcomes = outcomes;
     let converted = converted.map_err(|error| refusal(error.code, "The staged session could not be converted."))?;
 

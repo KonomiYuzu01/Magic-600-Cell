@@ -7,7 +7,8 @@ use std::path::Path;
 
 use c600_kernel::Kernel;
 use c600_migrate::import::{
-    build_package, generation_id, imported_protection, model_check, origin, unlike, StagingFolder, Unlike,
+    build_package, generation_id, imported_protection, model_check, origin, sweep, unlike, StagingFolder, Temporary,
+    Unlike, MARK, MARK_WORDS,
 };
 use c600_migrate::package::{Options, Replay};
 use c600_migrate::publish::publish;
@@ -61,11 +62,134 @@ fn staged(folder: &StagingFolder, database: &[u8]) -> Staged {
     fs::create_dir(&folder.0).unwrap();
     let path = folder.0.join("copy.sqlite3");
     fs::write(&path, database).unwrap();
-    Staged { staging: folder.0.clone(), database: path, wal: None, source_files: vec![], logs: vec![] }
+    Staged {
+        staging: folder.0.clone(),
+        database: path,
+        wal: None,
+        database_bytes: database.to_vec(),
+        wal_bytes: None,
+        source_files: vec![],
+        logs: vec![],
+    }
 }
 
 fn folder(name: &str) -> StagingFolder {
     StagingFolder(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("import-{name}-{}", std::process::id())))
+}
+
+/// Another program that holds the temporary copy for a moment does not keep it on the disk. One that does not let go is told,
+/// and what stays has its mark still, by which the next import removes it.
+#[test]
+fn the_temporary_folder_is_removed_as_soon_as_nobody_holds_it() {
+    let made = |name: &str| {
+        let folder = folder(name);
+        fs::create_dir(&folder.0).unwrap();
+        let inner = Temporary::new(&folder.0, Path::new("missing"), std::time::Duration::ZERO).unwrap();
+        fs::create_dir(inner.copy()).unwrap();
+        fs::write(inner.copy().join("copy.sqlite3"), FRESH).unwrap();
+        (folder, inner)
+    };
+    for (name, time) in [("held-for-a-moment", 300), ("held", 6000)] {
+        let (temp, inner) = made(name);
+        let time = std::time::Duration::from_millis(time);
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new().read(true).share_mode(0).open(inner.copy().join("copy.sqlite3")).unwrap()
+        };
+        // Nothing can be taken from a folder that is closed, which root does all the same.
+        #[cfg(unix)]
+        let (held, at) = {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(inner.copy(), fs::Permissions::from_mode(0o500)).unwrap();
+            (fs::Permissions::from_mode(0o700), inner.copy())
+        };
+        let holds = std::thread::spawn(move || {
+            std::thread::sleep(time);
+            #[cfg(windows)]
+            drop(held);
+            #[cfg(unix)]
+            let _ = fs::set_permissions(at, held);
+        });
+        let at = inner.copy();
+        match inner.remove() {
+            Ok(()) => assert!(!at.exists()),
+            Err(error) => {
+                let busy = if cfg!(windows) { io::ErrorKind::ResourceBusy } else { io::ErrorKind::PermissionDenied };
+                assert_eq!((name, c600_platform::fault::kind(&error)), ("held", busy));
+                assert!(at.join("copy.sqlite3").exists());
+            }
+        }
+        holds.join().unwrap();
+        sweep(&temp.0);
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+    }
+    // One that is gone already is no error.
+    let (_folder, inner) = made("gone");
+    fs::remove_dir_all(inner.copy().parent().unwrap()).unwrap();
+    inner.remove().unwrap();
+}
+
+/// Only what an import left that is over goes: nothing that is in use, and nothing that only looks like it.
+#[test]
+fn a_sweep_removes_what_a_killed_import_left_and_nothing_else() {
+    let home = folder("sweep");
+    let temp = home.0.join("temp");
+    fs::create_dir_all(&temp).unwrap();
+    // As a killed import leaves it: the lock of the mark went with the process.
+    let left = |name: &str, mark: &[u8]| {
+        let folder = temp.join(name);
+        fs::create_dir_all(folder.join("copy")).unwrap();
+        fs::write(folder.join("copy/copy.sqlite3"), FRESH).unwrap();
+        fs::write(folder.join(MARK), mark).unwrap();
+        folder
+    };
+    let killed = [left("c600-import-1-1", MARK_WORDS), left("c600-import-1-2", MARK_WORDS)];
+    let source = home.0.join("0.4");
+    fs::create_dir(&source).unwrap();
+    let new = |temp: &Path| Temporary::new(temp, &source, std::time::Duration::from_nanos(3));
+    let runs = new(&temp).unwrap();
+    fs::create_dir(runs.copy()).unwrap();
+    let mut stays = vec![
+        runs.copy(),
+        left("c600-import-1-4", b""),
+        left("c600-import-1-5", b"mine"),
+        left("c600-import-1-6", &[MARK_WORDS, b"mine"].concat()),
+        left("my-files", MARK_WORDS),
+        temp.join("c600-import-1-7"),
+        temp.join("c600-import-1-8"),
+    ];
+    fs::write(temp.join("c600-import-1-7"), MARK_WORDS).unwrap();
+    fs::create_dir(temp.join("c600-import-1-8")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(temp.join("my-files"), temp.join("c600-import-1-9")).unwrap();
+        let marked = left("c600-import-1-10", MARK_WORDS);
+        fs::remove_file(marked.join(MARK)).unwrap();
+        symlink(temp.join("my-files").join(MARK), marked.join(MARK)).unwrap();
+        stays.extend([temp.join("c600-import-1-9"), marked]);
+    }
+    sweep(&temp);
+    assert!(killed.iter().all(|folder| !folder.exists()));
+    for at in &stays {
+        assert!(fs::symlink_metadata(at).is_ok(), "{}", at.display());
+    }
+    assert!(temp.join("my-files/copy/copy.sqlite3").exists());
+
+    // The import that ran takes its own folder with it, whichever way it ends.
+    let at = runs.copy().parent().unwrap().to_owned();
+    runs.remove().unwrap();
+    assert!(!at.exists());
+    drop(new(&temp).unwrap());
+    assert!(!at.exists());
+    sweep(&temp.join("missing"));
+    // Nothing is made in the 0.4 folder, even if the system's temporary folder is there.
+    fs::create_dir(source.join("temp")).unwrap();
+    for temp in [&source, &source.join("temp")] {
+        assert_eq!(new(temp).err().unwrap().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read_dir(&source).unwrap().count(), 1);
+    }
 }
 
 #[test]
