@@ -16,7 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("units")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `3b8ec6df89b1452b5fe61a776b81348ee8b2a7807b1c2556c14b21a531825ef0` line 4, column 1 (bytes 51..523)
 
 ## `export fn named_unit(pieces: List) -> Record`
@@ -26,7 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("units")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `3b8ec6df89b1452b5fe61a776b81348ee8b2a7807b1c2556c14b21a531825ef0` line 9, column 1 (bytes 525..891)
 
 ## `export fn clean_step(w: MenuWord, unit: List) -> Record`
@@ -36,5 +36,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("word_check")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `3b8ec6df89b1452b5fe61a776b81348ee8b2a7807b1c2556c14b21a531825ef0` line 14, column 1 (bytes 893..2103)

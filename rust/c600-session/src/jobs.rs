@@ -381,6 +381,7 @@ mod tests {
             live_after_cleanup: 0,
             rows: Vec::new(),
             children: Vec::new(),
+            shares: 0,
         }
     }
 

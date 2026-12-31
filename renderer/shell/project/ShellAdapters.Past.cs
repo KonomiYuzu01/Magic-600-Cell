@@ -16,6 +16,12 @@ internal sealed class PastAdapter : IPastHost
     private bool _openingPane;
     private Func<long, (int? Step, int Total)>? _describe;
     private Func<long?>? _selected, _present;
+    private Action<long?>? _told;
+    private long? _compared;
+
+    /// <summary>The entry whose state stands beside the present one, or null; Shown says that it is another now.</summary>
+    public long? Compared => _view.IsOpen ? _view.Wanted : null;
+    public Action? Shown { get; set; }
 
     public bool Handles(string command, string? arg) => PastView.Handles(command, arg);
     public string? Unavailable(string command, string? arg) => _view.Unavailable(command, arg, _seat?.Feed.Last != null);
@@ -26,10 +32,10 @@ internal sealed class PastAdapter : IPastHost
     public PaneRect? StageRect() => _panel?.StageRect();
     public void Room(bool hasSlot, bool fits) => _view.SetRoom(hasSlot, fits);
     public void BindFailed(string why) => _view.BindFailed(why);
-    public void Attach(AdapterSeat seat, Func<long, (int? Step, int Total)> describe, Func<long?> selected, Func<long?> present)
-    { (_seat, _describe, _selected, _present) = (seat, describe, selected, present); _view.Changed += Sync; seat.Frame.Model.Changed += LayoutChanged; if (seat.Feed.Last is { } last) _view.Take(last, this); }
+    public void Attach(AdapterSeat seat, Func<long, (int? Step, int Total)> describe, Func<long?> selected, Func<long?> present, Action<long?> told)
+    { (_seat, _describe, _selected, _present, _told) = (seat, describe, selected, present, told); _view.Changed += Sync; seat.Frame.Model.Changed += LayoutChanged; if (seat.Feed.Last is { } last) _view.Take(last, this); }
     public void Detach()
-    { if (_seat is { } seat) seat.Frame.Model.Changed -= LayoutChanged; _view.Changed -= Sync; _view.CloseSolve(this); DropPane(); Tell(); (_seat, _describe, _selected, _present) = (null, null, null, null); }
+    { if (_seat is { } seat) seat.Frame.Model.Changed -= LayoutChanged; _view.Changed -= Sync; _view.CloseSolve(this); DropPane(); Tell(); (_seat, _describe, _selected, _present, _told) = (null, null, null, null, null); }
 
     public void Execute(string command, string? arg, UserEvent? asked)
     {
@@ -51,7 +57,10 @@ internal sealed class PastAdapter : IPastHost
     private void LayoutChanged() { if (!_openingPane && _view.IsOpen && _seat is { } s && !s.Frame.Model.IsOpen(HistoryViews.Pane)) { _view.Close(this, UserEvent.Click("pane close")); DropPane(); } }
     private void Sync() { if (!_view.IsOpen) DropPane(); else _panel?.Refresh(); Tell(); }
     // Q1.4: the band above the views says that one view shows the past, and of when.
-    private void Tell() => _seat?.Frame.States.Say(Special.Past, StateBand.Past(_view.IsOpen, _view.IsOpen ? _view.HeadLine(_describe ?? (_ => (null, 0))) : ""), () => Execute(HistoryViews.CloseRow, null, UserEvent.Click("band")));
+    private void Band() => _seat?.Frame.States.Say(Special.Past, StateBand.Past(_view.IsOpen, _view.IsOpen ? _view.HeadLine(_describe ?? (_ => (null, 0))) : ""), () => Execute(HistoryViews.CloseRow, null, UserEvent.Click("band")));
+    // The list was read: the step's number may be known now.
+    public void Redraw() { _panel?.Refresh(); Band(); }
+    private void Tell() { Band(); if (Compared == _compared) return; _compared = Compared; _told?.Invoke(_compared); Shown?.Invoke(); }
 
     public string? OpenView(string view, string source, UserEvent? asked) => _seat is not { } seat ? SessionRows.NoSession
         : PastView.NotOpened(seat.Send(HistoryViews.OpenRow, $"{{\"view\":\"{view}\",\"source\":{{\"built_in\":\"{source}\"}}}}", asked));

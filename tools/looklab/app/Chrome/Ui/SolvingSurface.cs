@@ -59,7 +59,7 @@ public static class StripGlyphs
 }
 
 // One item of the strip: glyph, the owner's word, the value in the code face and a fact beside it.
-internal sealed partial class StripCellView : PanelContainer
+internal sealed partial class StripCellView : PanelContainer, IKeepsKeys
 {
     public StripCell Cell { get; private set; }
     private readonly Func<TokenSet> tokens; private readonly Control glyph; private readonly Label word, value, detail;
@@ -75,6 +75,7 @@ internal sealed partial class StripCellView : PanelContainer
     public event Action<string>? Chosen;
     // K2: a role of an open solve is reached by Tab and pressed by Enter; a click leaves the keyboard where it is.
     public event Action<string>? Keyed;
+    public bool Keeps(string key) => key is "Enter" or "Kp Enter" or "Space";
     public void Reached() { FocusMode = FocusModeEnum.All; MouseEntered += () => { if (!HasFocus()) FocusMode = FocusModeEnum.None; }; MouseExited += () => FocusMode = FocusModeEnum.All; FocusEntered += QueueRedraw; FocusExited += QueueRedraw; }
 
     // live: the cell of an open solve has the mark that the views have.

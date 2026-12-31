@@ -15,6 +15,11 @@
 //! each undone. Letters are written out. A kept word or a macro stays named by the same pin with `"inverse": true`, so
 //! the draft still says whose word it is ([`undoing`]); such a part is read as its record's letters, undone. A way of the
 //! table keeps its `way` for the same reason.
+//!
+//! A commit of the draft empties it (owner, 31 December 2026, Q5.3): what it holds is still to be done. No record is
+//! written for that, since the draft's records are the solver's own steps. [`Drafted`] derives it from the move history, so
+//! an undo of the commit brings the steps back. `operation.phase.edit` of the word `{"record": "solving/draft"}` takes the
+//! same steps into the draft again and undoes nothing: it writes its phase as it is, and names the draft as its writer.
 
 use super::library::{MACRO_ADD_ROW, MACRO_REPLACE_ROW};
 use super::scramble::{Scramble, SCRAMBLE_ROW};
@@ -96,6 +101,26 @@ pub struct DraftPhase {
     pub parts: Vec<Value>,
     /// The phase's turns, or why it gives none.
     pub word: Result<Vec<i64>, Error>,
+}
+
+/// What the draft shows of its three records after its commits ([the module](self)). A phase is empty from the commit of the
+/// draft on until a step above that commit writes it.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Drafted {
+    /// The commits of the draft, by their order, also those that an undo took off the stack.
+    taken: BTreeMap<u64, Taken>,
+    /// The newest commit of the draft that stands, and which phases no step has written since.
+    last: Option<u64>,
+    emptied: [bool; 3],
+}
+
+/// A commit of the draft: the phases that held its steps, how many turns they were, and the opening.
+#[derive(Clone, Copy, Debug)]
+struct Taken {
+    held: [bool; 3],
+    turns: usize,
+    epoch: u64,
+    scramble: bool,
 }
 
 /// What a practice copy takes over of the solver's draft ([`CommandLayer::carried_draft`]). Empty for an empty draft.
@@ -180,9 +205,18 @@ fn undoing(item: &Value) -> Option<Value> {
     Some(Value::Object(pin))
 }
 
+/// The parts that undo `items`, which stand in Prepare.
+fn cleanup_of(items: &[Value]) -> Result<Vec<Value>, Error> {
+    if items.is_empty() {
+        return Err(invalid("Prepare is empty, so there is nothing that Cleanup could undo"));
+    }
+    let undone = items.iter().rev().map(undoing).collect::<Option<_>>();
+    undone.ok_or_else(|| invalid("Prepare holds a scramble, which Cleanup does not undo"))
+}
+
 /// The parts of each phase of `layer`'s draft, with the phase's name.
 pub(super) fn phases<S: Store>(layer: &CommandLayer<S>) -> [(&'static str, &[Value]); 3] {
-    PHASES.map(|(phase, name)| (phase, layer.record(name).and_then(parts).unwrap_or_default()))
+    PHASES.map(|(phase, name)| (phase, layer.in_draft(name)))
 }
 
 /// The letters that the solver entered as the part `item`, which names no record and is no scramble and no way of the
@@ -215,7 +249,100 @@ pub(super) fn phase_value(row: &str, name: &str, parts: Vec<Value>) -> RecordVal
     RecordValue { payload, provenance }
 }
 
+/// Whether `value` is a phase that the solver took back into the draft after its commit.
+fn taken_back(value: &RecordValue) -> bool {
+    value
+        .provenance
+        .strip_prefix(EDIT_ROW)
+        .and_then(|rest| rest.strip_prefix('/')?.strip_prefix(DRAFT))
+        .is_some_and(|rest| rest.strip_prefix('/').is_some_and(|digest| !digest.contains('/')))
+}
+
 impl<S: Store> CommandLayer<S> {
+    /// The parts that stand in the draft in the phase of the record `name`: what the record holds, or nothing since the
+    /// commit of its steps.
+    pub(super) fn in_draft(&self, name: &str) -> &[Value] {
+        self.read_draft(name).unwrap_or_default()
+    }
+
+    /// The same, or why the record is no phase.
+    pub(super) fn read_draft(&self, name: &str) -> Result<&[Value], Error> {
+        let at = PHASES.iter().position(|(_, record)| *record == name);
+        let held = self.record(name).filter(|_| !at.is_some_and(|at| self.drafted.emptied[at]));
+        held.map_or(Ok(&[]), |value| parts(value).ok_or_else(|| invalid("invalid phase")))
+    }
+
+    /// The parts that the word with the digest `literal` was committed from: the draft as it stands, or its records as they
+    /// are, which an older build committed again from where they were.
+    pub(super) fn committed_phases(&self, literal: &str) -> Option<[&[Value]; 3]> {
+        let made = |held: &[&[Value]; 3]| {
+            let words: Result<Vec<_>, _> = held.iter().map(|items| self.read_phase(items, None)).collect();
+            words.is_ok_and(|words| crate::macros::literal_digest(Alphabet::Full, &words.concat()) == literal)
+        };
+        let records = || PHASES.map(|(_, name)| self.record(name).and_then(parts).unwrap_or_default());
+        let held = PHASES.map(|(_, name)| self.in_draft(name));
+        [held, records()].into_iter().find(made)
+    }
+
+    /// Step 10 for the draft, when the stacks stand as the action leaves them.
+    pub(super) fn follow_draft(&mut self, t: &Transaction) {
+        let committed = matches!((t.kind, &*t.row), (TransactionKind::Commit, "operation.execute"));
+        if let Some(held) = committed.then(|| self.committed_phases(&t.literal)).flatten() {
+            let turns = held.iter().filter_map(|items| self.read_phase(items, None).ok()).map(|word| word.len()).sum();
+            let scramble = held.concat().iter().any(|item| item.get(SCRAMBLED).is_some());
+            let held = held.map(|items| !items.is_empty());
+            self.drafted.taken.insert(t.order, Taken { held, turns, epoch: t.revision.epoch, scramble });
+        }
+        if t.kind != TransactionKind::Undo {
+            return self.draft_step(t.target.unwrap_or(t.order));
+        }
+        let Some(last) = self.drafted.last else { return };
+        let known = t.target.is_some_and(|target| self.drafted.taken.contains_key(&target));
+        if !known && !t.record.iter().chain(&t.records).any(|write| phase(&write.name)) {
+            return;
+        }
+        // Beneath the step that was undone the draft is as its newest commit left it, with the steps since.
+        let mut earlier = self.drafted.taken.range(..=last).rev().map(|(order, _)| *order);
+        let base = earlier.find_map(|order| self.undo.binary_search(&order).ok());
+        (self.drafted.last, self.drafted.emptied) = (None, [false; 3]);
+        for at in base.unwrap_or(self.undo.len())..self.undo.len() {
+            self.draft_step(self.undo[at]);
+        }
+    }
+
+    /// What the step `order`, on top of the others, makes of the draft.
+    fn draft_step(&mut self, order: u64) {
+        if self.drafted.taken.contains_key(&order) {
+            (self.drafted.last, self.drafted.emptied) = (Some(order), [true; 3]);
+            return;
+        }
+        let held =
+            self.drafted.last.and_then(|last| self.drafted.taken.get(&last)).map_or([false; 3], |taken| taken.held);
+        let emptied = &mut self.drafted.emptied;
+        let mut wrote = |name: &str, value: Option<&RecordValue>| {
+            let Some(at) = PHASES.iter().position(|(_, record)| *record == name) else { return };
+            match value.is_some_and(taken_back) {
+                true => (0..3).filter(|&at| held[at]).for_each(|at| emptied[at] = false),
+                false => emptied[at] = false,
+            }
+        };
+        match self.changes.get(&order) {
+            Some(Change::Record { name, after, .. }) => wrote(name, after.as_ref()),
+            Some(Change::Records { after, .. }) => {
+                after.iter().for_each(|write| wrote(&write.name, write.value.as_ref()));
+            }
+            _ => {}
+        }
+    }
+
+    /// The turns of the draft that the solver committed in this opening, while no step was drafted since: what they can
+    /// take back into it. A scramble is drawn again by its own row.
+    pub fn just_committed(&self) -> Option<usize> {
+        let taken = self.drafted.taken.get(&self.drafted.last?)?;
+        let fresh = self.drafted.emptied == [true; 3] && taken.epoch == self.revision.epoch && !taken.scramble;
+        fresh.then_some(taken.turns)
+    }
+
     pub fn current_target(&self) -> Option<CurrentTarget> {
         let value = &self.record(TARGET)?.payload;
         Some(CurrentTarget {
@@ -320,7 +447,7 @@ impl<S: Store> CommandLayer<S> {
             if args.get("draft") != Some(&draft_ref()) {
                 return Err(form("Cleanup is made from the Prepare of the draft in the window"));
             }
-            let items = self.cleanup_of_prepare()?;
+            let items = cleanup_of(self.in_draft(PREPARE))?;
             self.keeps_apart(id, &items)?;
             self.phases(Some(&mut Vec::new()), &[(CLEANUP, &items)])?;
             return Ok((CLEANUP, phase_value(id, CLEANUP, items)));
@@ -338,12 +465,12 @@ impl<S: Store> CommandLayer<S> {
             if letters.is_empty() {
                 return Err(Error::new(c600_kernel::codes::RECIPE_SHAPE, "the menu's identity item moves no piece"));
             }
-            let mut items = self.record(name).and_then(parts).unwrap_or_default().to_vec();
+            let mut items = self.in_draft(name).to_vec();
             items.push(literal(letters));
             items
         } else if id == MACRO_ADD_ROW {
             let operand = args.get("macro").ok_or_else(|| form("macro.add needs a macro or a word"))?;
-            let mut items = self.record(name).and_then(parts).unwrap_or_default().to_vec();
+            let mut items = self.in_draft(name).to_vec();
             items.push(self.added_part(operand)?);
             items
         } else if id == MACRO_REPLACE_ROW {
@@ -351,26 +478,20 @@ impl<S: Store> CommandLayer<S> {
             vec![self.macro_pin(reference)?.to_json()]
         } else if id == SCRAMBLE_ROW {
             vec![self.scramble_part(args)?]
+        } else if args.get("word") == Some(&draft_ref()) {
+            self.just_committed().ok_or_else(|| invalid("no steps of the draft were just committed"))?;
+            let items = self.record(name).and_then(parts).unwrap_or_default().to_vec();
+            return Ok((name, phase_value(id, DRAFT, items)));
         } else {
             let items = self.edit_parts(args.get("word").ok_or_else(|| form("a phase needs a word"))?)?;
             match items.first().map(entered) {
-                Some(Some(letters)) => keeping_ways(&letters, self.record(name).and_then(parts).unwrap_or_default()),
+                Some(Some(letters)) => keeping_ways(&letters, self.in_draft(name)),
                 _ => items,
             }
         };
         self.keeps_apart(id, &items)?;
         self.phases(Some(&mut Vec::new()), &[(name, &items)])?;
         Ok((name, phase_value(id, name, items)))
-    }
-
-    /// The parts that undo what stands in Prepare.
-    fn cleanup_of_prepare(&self) -> Result<Vec<Value>, Error> {
-        let items = self.record(PREPARE).and_then(parts).unwrap_or_default();
-        if items.is_empty() {
-            return Err(invalid("Prepare is empty, so there is nothing that Cleanup could undo"));
-        }
-        let undone = items.iter().rev().map(undoing).collect::<Option<_>>();
-        undone.ok_or_else(|| invalid("Prepare holds a scramble, which Cleanup does not undo"))
     }
 
     pub(super) fn write_solving(
@@ -516,8 +637,7 @@ impl<S: Store> CommandLayer<S> {
             letters.len() > 1 && self.ledger.proposed.get(&word()).is_some()
         };
         PHASES.iter().any(|(_, name)| {
-            let items = self.record(name).and_then(parts).unwrap_or_default();
-            let words: Vec<Vec<i64>> = items.iter().filter_map(entered).collect();
+            let words: Vec<Vec<i64>> = self.in_draft(name).iter().filter_map(entered).collect();
             words.iter().any(|word| listed(word)) || listed(&words.concat())
         })
     }
@@ -527,7 +647,7 @@ impl<S: Store> CommandLayer<S> {
     /// record says so, and the solver may enter them whoever made them, so nothing is refused here. `None` for another
     /// draft, of which its records say enough. The ways of the table are none of these words.
     pub(super) fn typed_again(&self) -> Option<(Option<notes::Origin>, String)> {
-        let phases = PHASES.map(|(_, name)| self.record(name).and_then(parts).unwrap_or_default());
+        let phases = PHASES.map(|(_, name)| self.in_draft(name));
         let words: Vec<Value> = phases.concat().into_iter().filter(|item| TableWay::of(item).is_none()).collect();
         if let Some(maker) = self.entered_again(&words) {
             return Some((self.maker_origin(maker), maker.block.clone()));
@@ -560,8 +680,8 @@ impl<S: Store> CommandLayer<S> {
         for ((_, name), word) in PHASES.into_iter().zip(&mut words) {
             if let Some((_, items)) = replacements.iter().find(|(phase, _)| *phase == name) {
                 *word = self.read_phase(items, reads.as_deref_mut())?;
-            } else if let Some(record) = self.record(name) {
-                let items = parts(record).ok_or_else(|| invalid("invalid phase"))?;
+            } else {
+                let items = self.read_draft(name)?;
                 let editing = !replacements.is_empty();
                 let admission = if editing { None } else { reads.as_deref_mut() };
                 match self.read_phase(items, admission) {
@@ -594,8 +714,7 @@ impl<S: Store> CommandLayer<S> {
     /// a changed source stops.
     pub fn draft_phases(&self) -> [DraftPhase; 3] {
         PHASES.map(|(phase, record)| {
-            let held = self.record(record).map(|value| parts(value).ok_or_else(|| invalid("invalid phase")));
-            let read = held.unwrap_or(Ok(&[]));
+            let read = self.read_draft(record);
             let word = self.retained_mode().and_then(|()| {
                 let items = read.as_ref().map_err(Error::clone)?;
                 self.read_phase(items, Some(&mut Vec::new()))
@@ -695,6 +814,11 @@ impl<S: Store> CommandLayer<S> {
             return Err(bad());
         }
         let items = parts(value).ok_or_else(bad)?;
+        let held = self.record(name).and_then(parts).unwrap_or_default();
+        if tx.row == EDIT_ROW && taken_back(value) {
+            let fresh = self.drafted.emptied == [true; 3] && phase_value(EDIT_ROW, DRAFT, held.to_vec()) == *value;
+            return fresh.then_some(()).ok_or_else(bad);
+        }
         self.keeps_apart(&tx.row, items).map_err(|_| bad())?;
         if items.iter().any(|item| item.get(SCRAMBLED).is_some()) != (tx.row == SCRAMBLE_ROW) {
             return Err(bad());
@@ -703,15 +827,21 @@ impl<S: Store> CommandLayer<S> {
         if tx.row != FROM_PREPARE_ROW && items.last().is_some_and(|item| item.get(INVERSE).is_some()) {
             return Err(bad());
         }
-        let before = self.record(name).and_then(parts).unwrap_or_default();
+        // An older build went on from the steps that the draft had committed.
+        let before = [self.in_draft(name), held];
+        let undoes = |items: &[Value], prepare: &[Value]| cleanup_of(prepare).as_deref() == Ok(items);
         match tx.row.as_str() {
             SCRAMBLE_ROW if items.len() == 1 => {}
-            FROM_PREPARE_ROW if name == CLEANUP && self.cleanup_of_prepare().as_deref() == Ok(items) => {}
+            FROM_PREPARE_ROW
+                if name == CLEANUP
+                    && (undoes(items, self.in_draft(PREPARE))
+                        || undoes(items, self.record(PREPARE).and_then(parts).unwrap_or_default())) => {}
             EDIT_ROW => {
                 let word = |item: &Value| item.get("record")?.as_str().map(|name| !name.starts_with(MACRO_PREFIX));
                 let kept = matches!(items, [item] if word(item) == Some(true));
                 let letters = items.iter().map(spelled).collect::<Option<Vec<_>>>().map(|words| words.concat());
-                if !kept && letters.is_none_or(|letters| keeping_ways(&letters, before) != items) {
+                let keeps = |letters: &Vec<i64>| before.iter().any(|before| keeping_ways(letters, before) == items);
+                if !kept && !letters.is_some_and(|letters| keeps(&letters)) {
                     return Err(bad());
                 }
             }
@@ -719,7 +849,7 @@ impl<S: Store> CommandLayer<S> {
             APPEND_ROW | MACRO_ADD_ROW => {
                 let (last, earlier) = items.split_last().ok_or_else(bad)?;
                 let typed = last.get("letters").is_some();
-                if earlier != before || (tx.row == APPEND_ROW && !typed) || last.get("way").is_some() {
+                if !before.contains(&earlier) || (tx.row == APPEND_ROW && !typed) || last.get("way").is_some() {
                     return Err(bad());
                 }
             }

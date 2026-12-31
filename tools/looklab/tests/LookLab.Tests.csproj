@@ -29,6 +29,8 @@
     <Compile Include="../../../renderer/shell/project/ServiceAnswers.cs" Link="ServiceAnswers.cs" />
     <Compile Include="../../../renderer/shell/project/ScriptField.cs" Link="ScriptField.cs" />
     <Compile Include="../../../renderer/shell/project/Editor/EditorModel.cs" Link="EditorModel.cs" />
+    <Compile Include="../../../renderer/shell/project/Editor/ScriptInputs.cs" Link="ScriptInputs.cs" />
+    <Compile Include="../../../renderer/shell/project/Editor/ScriptsKept.cs" Link="ScriptsKept.cs" />
     <Compile Include="../../../renderer/shell/project/SoundEvents.cs" Link="SoundEvents.cs" />
     <Compile Include="../../../renderer/shell/project/OwnSettings.cs" Link="OwnSettings.cs" />
     <Compile Include="../../../renderer/shell/project/SolveTexts.cs" Link="SolveTexts.cs" />

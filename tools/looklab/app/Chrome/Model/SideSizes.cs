@@ -22,6 +22,9 @@ public sealed class SideSizes
     public void Drag(string workspace, string panel, int width) { string key = Key(workspace, panel); if (widths.GetValueOrDefault(key) == width) return; widths[key] = Math.Clamp(width, 1, Widest); Safe.Raise(Changed); }
     public void Pin(string workspace, string panel, bool on) { if (Pinned(workspace, panel) == on) return; pins[Key(workspace, panel)] = on; Safe.Raise(Changed); }
 
+    /// <summary>Whether a person dragged or pinned a side panel there, so that there is something to reset.</summary>
+    public bool Has(string workspace) { string of = Key(workspace, ""); return widths.Keys.Concat(pins.Where(one => one.Value).Select(one => one.Key)).Any(key => key.StartsWith(of, StringComparison.Ordinal)); }
+
     /// <summary>A workspace that is reset has its panels as the program gives them.</summary>
     public void Forget(string workspace)
     {

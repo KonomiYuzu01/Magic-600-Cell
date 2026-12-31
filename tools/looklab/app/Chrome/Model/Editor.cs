@@ -655,14 +655,14 @@ public static class NameSuggestions
 {
     public const int MaxOffers = 3;
     private static readonly Regex Wrong = new(
-        @"(?:`([A-Za-z_][A-Za-z0-9_]*)` is not bound|(?:unknown (?:name|type|function|module)|unbound name|declares no function|does not export) `([A-Za-z_][A-Za-z0-9_]*)`)",
+        @"(?:`([A-Za-z_][A-Za-z0-9_]*)` is not bound|(?:unknown (?:name|type|function|module)|unbound name|declares no function|does not export|there is no function) `([A-Za-z_][A-Za-z0-9_]*)`|there is no `([A-Za-z_][A-Za-z0-9_]*)` here)",
         RegexOptions.CultureInvariant);
 
     public static string? WrongName(string? diagnostic)
     {
         if (string.IsNullOrEmpty(diagnostic) || diagnostic.Contains("is called with", StringComparison.Ordinal)) return null;
         Match m = Wrong.Match(diagnostic);
-        return !m.Success ? null : m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+        return !m.Success ? null : m.Groups.Values.Skip(1).First(g => g.Success).Value;
     }
 
     public static int MaxDistance(int length) => length <= 3 ? 1 : length <= 6 ? 2 : 3;

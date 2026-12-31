@@ -166,12 +166,12 @@ public sealed partial class ChromeFrame
         var row = new HBoxContainer { Name = "DrawerHead" };
         Label title = ChromeWidgets.Text(panel.Title.ToUpperInvariant(), "MicroLabel"); title.SizeFlagsHorizontal = SizeFlags.ExpandFill; title.ClipText = true; row.AddChild(title);
         Button pin = ChromeWidgets.Tool("", pinned ? "Pinned: the views give way to this panel. A press lays it over them again" : "Keep this panel open beside the views", true);
-        ChromeIcons.Apply(pin, "view.pin", Tokens.Px("icon.small")); pin.Name = "DrawerPin"; pin.SetPressedNoSignal(pinned); pin.FocusMode = FocusModeEnum.All;
+        ChromeIcons.Named(pin, "view.pin", Tokens, Tokens.Px("icon.small"), "view.pin", "Pin"); pin.Pressed += () => Tokens.ButtonNames.Use("view.pin"); pin.Name = "DrawerPin"; pin.SetPressedNoSignal(pinned); pin.FocusMode = FocusModeEnum.All;
         pin.Pressed += () => { if (pinned) Model.RevealDock(side, panel.Id, true); Sizes.Pin(Workspace, panel.Id, !pinned); Invalidate(); ChooseBack(row); };
         // In a wide window that is full of panes the pin would change nothing.
         if (Folds(side)) row.AddChild(pin); else pin.QueueFree();
         if (!over) return row;
-        Button close = ChromeWidgets.Tool("", "Close " + panel.Title); ChromeIcons.Apply(close, "pane.close", Tokens.Px("icon.small")); close.Name = "DrawerClose"; close.FocusMode = FocusModeEnum.All;
+        Button close = ChromeWidgets.Tool("", "Close " + panel.Title); ChromeIcons.Named(close, "pane.close", Tokens, Tokens.Px("icon.small"), "pane.close", "Close"); close.Pressed += () => Tokens.ButtonNames.Use("pane.close"); close.Name = "DrawerClose"; close.FocusMode = FocusModeEnum.All;
         close.Pressed += () => CloseDrawer(); row.AddChild(close);
         return row;
     }

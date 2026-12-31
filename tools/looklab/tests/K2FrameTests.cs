@@ -92,8 +92,8 @@ internal static partial class Program
 
     private static void K2FrameARailCellKeepsTheChoice()
     {
-        Check(InputRoutes.PressKeepsChoice(railCell: true, band: false), "a click on an orbit takes the choice from the view"); Check(InputRoutes.PressKeepsChoice(railCell: false, band: true), "a button of the band takes the choice");
-        Check(!InputRoutes.PressKeepsChoice(railCell: false, band: false), "a click on another panel leaves the keys in the view");
+        Check(!InputRoutes.EndsChoice(InputRoutes.On(false, false, floats: false, keyless: true, view: false)), "a click on an orbit or on the band takes the choice from the view");
+        Check(InputRoutes.EndsChoice(InputRoutes.On(false, false, floats: false, keyless: false, view: false)), "a click on another panel leaves the keys in the view");
     }
 
     private static readonly string[] K2FrameGlobal = { "global-view", Keymap.Global };

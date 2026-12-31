@@ -199,6 +199,7 @@ pub fn build(program: &Program, spec: &Spec, inputs: &mut dyn Inputs, grant: &Gr
         sources: None,
         menu: None,
         relation: None,
+        shares: 0,
     };
     let mut host = Builder { captured: &captured, written: BTreeMap::new() };
     let run = loaded.run(&spec.module, &spec.function, spec.args.clone(), &mut host, &options)?;

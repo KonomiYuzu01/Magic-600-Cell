@@ -184,6 +184,8 @@ pub struct FakeCore {
     pub view_stages: Option<ViewStages>,
     /// What the GPU makes of the stages in the frames that follow (`VIEW_STAGE_RAN` at first).
     pub stage_outcome: u32,
+    /// The GPU ends its frames when the next stages are set, between what the host read before and the core's answer.
+    pub ends_at_set: bool,
     /// ABI 7: the adopted revision's piece style by channel (fill, outline), dropped by an adoption.
     pub piece_styles: [Option<Vec<u8>>; 4], // fill, outline, slice and status
     /// ABI 7: the style slots 1 to 4 (index 0 is slot 1).
@@ -245,6 +247,7 @@ impl FakeCore {
             next_stage: 1,
             view_stages: None,
             stage_outcome: VIEW_STAGE_RAN,
+            ends_at_set: false,
             piece_styles: [None, None, None, None],
             view_styles: [None; 4],
             status_style: None,
@@ -1166,6 +1169,13 @@ impl CoreAbi for FakeCore {
     }
 
     fn view_stages_set(&mut self, view: u64, vertex: u64, fragment: u64, overdraw: u32) -> Result<(), Status> {
+        if self.removed {
+            return self.fail(Status::DEVICE_REMOVED, "the device is removed");
+        }
+        // The core looks here at the frames that have ended by now.
+        if std::mem::take(&mut self.ends_at_set) {
+            self.complete();
+        }
         if (vertex, fragment) == (0, 0) {
             if self.view_stages.is_some_and(|s| s.view == view) {
                 self.view_stages = None;

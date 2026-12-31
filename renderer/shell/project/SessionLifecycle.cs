@@ -176,6 +176,7 @@ internal sealed class SolveRows
     }
 
     public bool Add(string row) => rows.Add(row);
+    public bool Has(string row) => rows.Contains(row);
     public void Remove(string row) => rows.Remove(row);
 }
 
@@ -596,7 +597,7 @@ internal sealed class SessionLifecycle
         Practice => new[] { Open.Practice ? "Leave the practice copy and return to the solve." : given! },
         Resume => new[] { given! },
         _ => Array.Empty<string>(),
-    }).Concat(drops.Select(one => Loss.Lost + " " + one.Words)).ToArray();
+    }).Concat(Loss.Lines(drops)).ToArray();
 
     // What stops a switch before the host is asked for it, or null. It waits while the session does not have what was typed last, and
     // then the solver is asked about the unsaved texts of the solve that is left, and about what else would be lost, unless they agreed

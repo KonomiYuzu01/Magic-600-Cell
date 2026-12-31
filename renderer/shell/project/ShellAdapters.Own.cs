@@ -126,7 +126,7 @@ public partial class Shell
     private void FollowOwnView(HostLibrary library)
     {
         if (!_seats.Has("Own") || !ShellAdapters.Own.View.IsOpen) { (_ownShape, _ownCamera) = (null, null); return; }
-        if (D02.ShellShape.SentShape(HostLibrary.View) is { } shape && (_ownShape is null || !shape.SequenceEqual(_ownShape)))
+        if (D02.ShellShape.ChainShape(HostLibrary.View) is { } shape && (_ownShape is null || !shape.SequenceEqual(_ownShape)))
         {
             Require(library, "m6h_set_view_shape", library.SetViewShape(_host, HostLibrary.Own, shape));
             _ownShape = (float[])shape.Clone();

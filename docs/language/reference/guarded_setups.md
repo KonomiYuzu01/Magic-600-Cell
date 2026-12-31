@@ -17,5 +17,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("setups")]
 - Reads state: true
-- Base tier (policy table 1): in; state-independent facts
+- Base tier (policy table 3): in; state-independent facts
 - Declaration: `6d7b697579dd0c9ecd5addf85400ecb6233443e84da2a7f745d8eab9085dd9fc` line 4, column 1 (bytes 53..502)

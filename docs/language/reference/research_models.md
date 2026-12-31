@@ -16,7 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 4, column 1 (bytes 54..1359)
 
 ## `export fn quotient(action: List, blocks: List, block_count: Nat) -> Record`
@@ -26,7 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 25, column 1 (bytes 1361..2326)
 
 ## `export fn recognize_instance(region: List, point: Nat) -> Record`
@@ -36,7 +36,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 38, column 1 (bytes 2328..2537)
 
 ## `export fn conditional_bound(name: Text, value: Int, premises: List, scope: Text) -> Record`
@@ -46,7 +46,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 42, column 1 (bytes 2539..2896)
 
 ## `export fn combine(name: Text, a: Record, b: Record) -> Record`
@@ -56,7 +56,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 47, column 1 (bytes 2898..3380)
 
 ## `export fn discharge(bound: Record, statement: Record) -> Record`
@@ -66,7 +66,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 52, column 1 (bytes 3382..4394)
 
 ## `fn block_row(images: List, blocks: List, block_count: Nat) -> Record`

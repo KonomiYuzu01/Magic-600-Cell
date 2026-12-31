@@ -40,6 +40,8 @@ public partial class Shell
             SeatPast();
             SeatOwn();
         }
+        // The core draws nothing while Global is hidden, so the own view opens no hole in the window either.
+        else if (ShellAdapters.Own.StageRect() is not null) ShellAdapters.Own.View.SetRoom(true, false);
         var area = _seats.Surface;
         return (new Rect2I(area.X, area.Y, area.Width, area.Height), _seats.Pair);
     }

@@ -13,6 +13,7 @@ internal static partial class Program
         (nameof(K2OwnReadsTheHostsAnswers), K2OwnReadsTheHostsAnswers),
         (nameof(K2OwnOpensAsksAndCloses), K2OwnOpensAsksAndCloses),
         (nameof(K2OwnSaysWhyItCannotDraw), K2OwnSaysWhyItCannotDraw),
+        (nameof(K2OwnKeepsTheChainsZoom), K2OwnKeepsTheChainsZoom),
         (nameof(K2OwnIsWiredIntoTheWindow), K2OwnIsWiredIntoTheWindow),
     };
 
@@ -103,12 +104,31 @@ internal static partial class Program
         var view = new OwnStageView();
         view.Show("a.6cs", "text", host);
         Check(view.CanDraw, "an open view with room draws");
+        // Where the core draws nothing the window stays whole: an opening there shows what lies behind the window.
+        PaneRect? stage = new PaneRect(3, 4, 50, 60);
+        Equal(view.Opening(stage), stage);
         view.SetRoom(false, true);
         Equal((view.CanDraw, view.Line), (false, OwnStageView.NoSlotWords));
+        Equal(view.Opening(stage), (PaneRect?)null, "a hole without a pane slot");
         view.SetRoom(true, false);
         Equal((view.CanDraw, view.Line), (false, OwnStageView.NoRoomWords));
+        Equal(view.Opening(stage), (PaneRect?)null, "a hole beside or over the other panes");
         view.SetRoom(true, true);
         Equal((view.CanDraw, view.Line), (true, OwnStageView.BuiltInWords));
+        Equal((view.Opening(stage), view.Opening(null)), (stage, (PaneRect?)null));
+    }
+
+    // The own view has the chain's layout whatever Global draws: the ring sheet's zoom, which fits Global's pane, is not its own.
+    private static void K2OwnKeepsTheChainsZoom()
+    {
+        const double opening = 1.15, wheel = 1.6;
+        foreach (double? sheet in new double?[] { null, 0.5, 1.0, 2.4 })
+        {
+            double sent = JumbleViews.OpeningZoom(opening, sheet) * wheel;
+            Check(Math.Abs(JumbleViews.ChainZoom(sent, opening, sheet) - opening * wheel) < 1e-9, $"sheet {sheet}: {JumbleViews.ChainZoom(sent, opening, sheet)}");
+        }
+        string own = Repo("renderer/shell/project/ShellAdapters.Own.cs");
+        Check(own.Contains("D02.ShellShape.ChainShape(HostLibrary.View)") && !own.Contains("SentShape("), "the own view is sent Global's zoom as it is");
     }
 
     private static void K2OwnIsWiredIntoTheWindow()
@@ -121,6 +141,9 @@ internal static partial class Program
         string clear = Repo("renderer/shell/project/ShellAdapters.Lifecycle.cs");
         Check(clear.IndexOf("Services.Switched();", StringComparison.Ordinal) is >= 0 and var switched
             && clear.IndexOf("ShellAdapters.Own.Close();", switched, StringComparison.Ordinal) > switched, "the view outlives a switch of the solve");
+        Check(Repo("tools/looklab/app/Chrome/Ui/OwnStagePanel.cs").Contains("_view.Opening(StageRect())"), "the pane opens the window by a rule of its own");
+        Check(Repo("renderer/shell/project/HostPanes.cs").Contains("else if (ShellAdapters.Own.StageRect() is not null) ShellAdapters.Own.View.SetRoom(true, false);"),
+            "the pane opens the window while Global is hidden and the core draws nothing");
         // A stage goes into the own view and into no other: the window has no call that takes a view.
         Check(!Repo("renderer/shell/project/HostLibrary.Own.cs").Contains("ulong view"), "a stage call takes a view");
     }

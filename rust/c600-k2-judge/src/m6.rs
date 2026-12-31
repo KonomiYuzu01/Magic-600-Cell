@@ -864,7 +864,7 @@ fn practised_with(name: &str, folder: &Path, seal: &Value, index: File) -> Resul
                 if preparing { prepared = actions }
                 let noted = notes.origin(&frame.hash, actions, preparing);
                 let origin = noted.as_ref().map_or(Value::Null, |(origin, _)| origin.clone());
-                let row = fold.action(&mut index, tx, offset, number, class, origin)?;
+                let row = fold.action(&notes, &mut index, tx, (offset, number), class, origin)?;
                 // What takes a prepared action back has no note either, since the program takes its origin from that action.
                 unit::check_targets(std::slice::from_ref(&row), prepared, prepared)?;
                 let (origin, import) = noted?;

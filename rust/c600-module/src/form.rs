@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use c600_digest::sha256;
+use c600_ir::Puzzle;
 use c600_run::menu::MenuIdentity;
 use c600_run::provenance::{self, digest_ref, Json};
 
@@ -50,6 +51,16 @@ impl Identity {
 
     pub fn json(&self) -> &Json {
         &self.0
+    }
+
+    /// The puzzle of a session of this identity. Full is the retained model alone: another model under its name is no
+    /// puzzle that a rule may name.
+    pub fn puzzle(&self) -> Option<Puzzle> {
+        match self.field("puzzle") {
+            Some("full") => (*self == Identity::full()).then_some(Puzzle::Full),
+            Some(_) => Some(Puzzle::Jumbling),
+            None => None,
+        }
     }
 
     /// The first field in which two identity blocks differ, in KN1.4's order: `puzzle`, `model_id`, `menu_id`,

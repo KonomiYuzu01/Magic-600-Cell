@@ -2306,13 +2306,13 @@ class C19LayoutKeeps(unittest.TestCase):
         self.assertIn("private LayoutKeeps? keeps;", frame)
         self.assertIn("if (entered && id == Workspace) { dirty = true; return true; }", frame)
         self.assertIn("if (!keeps.Enter(Model, entered ? Workspace : null, baseline, id, WorkspaceName(id), stored, out baseline, out string? said)) return false;", frame)
-        self.assertIn("if (keeps == null) return id == Workspace && SelectWorkspace(id);", frame)
+        self.assertIn("if (keeps == null) return id == Workspace && SelectWorkspace(id) || sized;", frame)
         self.assertIn('public string ResetRow { get; set; } = "workspace.reset";', frame)
         self.assertIn("reset.Pressed += () => { if (RowCommand != null) RowCommand(ResetRow, null); else ResetWorkspace(); };", frame)
         self.assertIn("if (keeps is { } kept)\n", frame)
         self.assertIn("foreach (string id in keeps?.Saved ?? Array.Empty<string>())", frame)
         layout = text(LAB / "app" / "Chrome" / "Ui" / "FrameLayout.cs")
-        self.assertIn("new LayoutTracker(frame.WorkspaceName, frame.Flush, layout);", layout)
+        self.assertIn("new LayoutTracker(frame.Flush, layout);", layout)
         self.assertIn("if (frame.HasWorkspace(parts[1])) frame.SelectWorkspace(parts[1]);", layout)
 
     def test_the_console_tests_and_the_lane_check_are_registered(self):
@@ -2559,7 +2559,7 @@ class C20LayoutPreview(unittest.TestCase):
 class C21LayoutChange(unittest.TestCase):
     """C21 (ADR-D03.8; T1-Q7 (a); D03-F-11): a layout, focus, maximise, density or labels step that the pointer did
     not make is named in one line of the layout row, and each changed cell carries a one-time mark in the slot
-    layout.change; a burst is one line; the undo key shows only while the step is the newest. The rules are the
+    layout.change; a burst is one line; the line names no undo (Q2.3, owner, 31 December 2026). The rules are the
     console tests' (D03C21...), the line and the mark layer are the d03-ui lane's; these pin the frame's and the
     shell's wiring, the script and its expectation."""
 
@@ -2616,17 +2616,16 @@ class C21LayoutChange(unittest.TestCase):
         self.assertTrue(any("the frame names no layout change" in problem for problem in expect(absent, {}, None)))
         early = self.good(); early[0]["d03"]["c_views"]["layout_change"]["line"] = "Layout: Solve"
         self.assertTrue(any("step 0: a line or a mark stands before any change" in problem for problem in expect(early, {}, None)))
-        nokey = self.good(); nokey[1]["d03"]["c_views"]["layout_change"]["line"] = "Layout: Analyse; undo Ctrl+Alt+Z"
-        self.assertTrue(any("step 1: the line is 'Layout: Analyse; undo Ctrl+Alt+Z'" in problem for problem in expect(nokey, {}, None)))
+        nokey = self.good(); nokey[1]["d03"]["c_views"]["layout_change"]["line"] = "Layout: Analyse"
+        self.assertTrue(any("step 1: the line is 'Layout: Analyse', not" in problem for problem in expect(nokey, {}, None)))
         noburst = self.good(); noburst[3]["d03"]["c_views"]["layout_change"]["others"] = 0
         self.assertTrue(any("step 3: the line's parts are ('Focus', 'off', 0, 'F')" in problem for problem in expect(noburst, {}, None)))
-        # Maximise is a step of the layout history (ADR-D03.7; the outside review's A-8): its line carries the undo key.
-        self.assertEqual(self.good()[5]["d03"]["c_views"]["layout_change"]["line"], "Maximise: on by M; undo Ctrl+Alt+Z")
-        undo = self.good(); undo[5]["d03"]["c_views"]["layout_change"]["line"] = "Maximise: on by M"
-        self.assertTrue(any("step 5: the line is 'Maximise: on by M', not" in problem for problem in expect(undo, {}, None)))
+        # No line names an undo: what the solver arranges is no step.
+        undo = self.good(); undo[5]["d03"]["c_views"]["layout_change"]["line"] = "Maximise: on by M; undo Ctrl+Alt+Z"
+        self.assertTrue(any("step 5: the line is 'Maximise: on by M; undo Ctrl+Alt+Z', not" in problem for problem in expect(undo, {}, None)))
         named = self.good(); named[9]["d03"]["c_views"]["layout_change"]["line"] = "Labels: on"
         self.assertTrue(any("step 9: the line is 'Labels: on', not None" in problem for problem in expect(named, {}, None)))
-        stale = self.good(); stale[10]["d03"]["c_views"]["layout_change"]["line"] = "Labels: off by Ctrl+Alt+Z; undo Ctrl+Alt+Z"
+        stale = self.good(); stale[10]["d03"]["c_views"]["layout_change"]["line"] = "Labels: off by Ctrl+Alt+Z"
         self.assertTrue(any("step 10: the line is" in problem for problem in expect(stale, {}, None)))
         unmarked = self.good(); unmarked[2]["d03"]["c_views"]["layout_change"]["marked"] = []
         self.assertTrue(any("step 2: the two views do not carry the mark" in problem for problem in expect(unmarked, {}, None)))
@@ -2652,20 +2651,19 @@ class C21LayoutChange(unittest.TestCase):
 
     def test_the_words_the_script_expects_are_the_models(self):
         model = text(LAB / "app" / "Chrome" / "Model" / "LayoutChanges.cs")
-        self.assertIn('public const string Slot = "layout.change", UndoRow = "layout.undo";', model)
+        self.assertIn('public const string Slot = "layout.change";', model)
         self.assertIn('public const string LayoutKind = "Layout", FocusKind = "Focus", MaximiseKind = "Maximise", DensityKind = "Density", LabelsKind = "Labels";', model)
-        self.assertIn('line.Kind + ": " + line.What + (line.Others > 0 ? " (+" + line.Others + " more)" : "") + (line.Key != null ? " by " + line.Key : "") + (undoKey is { Length: > 0 } ? "; undo " + undoKey : "");', model)
-        self.assertIn("public string? Text(string? undoKey, bool newest) => Line is not { } line ? null : Words(line, line.Undoable && newest ? undoKey : null);", model)
+        self.assertIn('public string? Text => Line is not { } line ? null : line.Kind + ": " + line.What + (line.Others > 0 ? " (+" + line.Others + " more)" : "") + (line.Key != null ? " by " + line.Key : "");', model)
         self.assertIn('public static string OnOff(bool on) => on ? "on" : "off";', model)
         self.assertIn('public static string CellId(LayoutBox box) => box.Kind + ":" + string.Join("+", box.Panes);', model)
-        # The order of the facts: another layout, focus, maximise, the arrangement, density, labels. layout.undo takes
-        # each back (maximise too: the outside review's A-8); density and labels mark no cell.
-        order = ["if (now.Layout != before.Layout) return new Found(LayoutKind, now.Name, cells, true);",
-                 "if (now.Focus != before.Focus) return new Found(FocusKind, OnOff(now.Focus), cells, true);",
-                 "if (now.Maximised != before.Maximised) return new Found(MaximiseKind, OnOff(now.Maximised), cells, true);",
-                 "if (now.Arrangement != before.Arrangement) return new Found(LayoutKind, Arranged(before, now), cells, true);",
-                 "if (now.Density != before.Density) return new Found(DensityKind, now.Density, Array.Empty<string>(), true);",
-                 "if (now.Labels != before.Labels) return new Found(LabelsKind, OnOff(now.Labels), Array.Empty<string>(), true);"]
+        # The order of the facts: another layout, focus, maximise, the arrangement, density, labels. Density and labels
+        # mark no cell.
+        order = ["if (now.Layout != before.Layout) return new Found(LayoutKind, now.Name, cells);",
+                 "if (now.Focus != before.Focus) return new Found(FocusKind, OnOff(now.Focus), cells);",
+                 "if (now.Maximised != before.Maximised) return new Found(MaximiseKind, OnOff(now.Maximised), cells);",
+                 "if (now.Arrangement != before.Arrangement) return new Found(LayoutKind, Arranged(before, now), cells);",
+                 "if (now.Density != before.Density) return new Found(DensityKind, now.Density, Array.Empty<string>());",
+                 "if (now.Labels != before.Labels) return new Found(LabelsKind, OnOff(now.Labels), Array.Empty<string>());"]
         places = [model.index(line) for line in order]
         self.assertEqual(places, sorted(places))
         # Who made a change is read at the change: a key's row is the key's, and only a change with no key under
@@ -2678,11 +2676,12 @@ class C21LayoutChange(unittest.TestCase):
         boxes = text(LAB / "app" / "Chrome" / "Model" / "LayoutPreviews.cs")
         self.assertIn("if (shown.PairMaximised) Views(shown, left, 0, 1 - left - right, 1 - bottom, boxes);\n        else Walk(shown, shown.Centre, left, 0, 1 - left - right, 1 - bottom, boxes);", boxes)
 
-    def test_review_a8_maximise_is_a_step_of_the_layout_history(self):
-        """The outside review of 8 December 2026, A-8 (ADR-D03.7, CR-D03-5): maximise made no step of the layout
-        history, so layout.undo after it took back the step before. The maximised pair is the history's sixth part;
-        the console test D03ReviewA8MaximiseIsAStepOfTheLayoutHistory runs the model, the lane check runs the frame,
-        and these lines hold the frame's glue to it."""
+    def test_review_a8_the_maximised_pair_is_a_part_of_the_layout_history(self):
+        """The outside review of 8 December 2026, A-8 (ADR-D03.7, CR-D03-5): the maximised pair was no part of the layout
+        history. It is the sixth part of each step, so the undo of a run that maximised the pair brings the panes back; by
+        hand it is no step (Q2.3, owner, 31 December 2026). The console test
+        D03ReviewA8TheMaximisedPairIsAPartOfAStep runs the model, the lane check runs the frame, and these lines hold the
+        frame's glue to it."""
         glue = text(LAB / "app" / "Chrome" / "Ui" / "FrameLayout.cs")
         self.assertIn('() => new[] { appearance(), frame.Workspace, frame.Model.Store(), frame.Labels ? "on" : "off", keys(), '
                       'LayoutTracker.MaximisedPart(frame.Model) };', glue)
@@ -2692,23 +2691,19 @@ class C21LayoutChange(unittest.TestCase):
         self.assertIn('public static string MaximisedPart(FrameModel model) => model.PairMaximised ? Maximised : "";', tracker)
         self.assertIn("public static bool ApplyPanes(FrameModel model, IReadOnlyList<string> parts) => "
                       "model.Apply(parts[2], parts.Count > 5 && parts[5] == Maximised);", tracker)
-        self.assertIn("else if (now.Count > 5 && before.Length > 5 && now[5] != before[5] && now[2] == before[2]) "
-                      "name = now[5] == Maximised ? MaximiseStep : RestoreStep;", tracker)
         frame = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
         self.assertIn("    public bool Apply(string stored) => Put(stored, false, true);\n", frame)
         self.assertIn("    public bool Apply(string stored, bool maximised) => Put(stored, maximised, false);\n", frame)
         self.assertIn("FocusMode = focus; PairMaximised = maximised;", frame)
         tests = text(LAB / "tests" / "D03CTests.cs")
-        self.assertIn("(nameof(D03ReviewA8MaximiseIsAStepOfTheLayoutHistory), D03ReviewA8MaximiseIsAStepOfTheLayoutHistory),", tests)
+        self.assertIn("(nameof(D03ReviewA8TheMaximisedPairIsAPartOfAStep), D03ReviewA8TheMaximisedPairIsAPartOfAStep),", tests)
         lane = text(LAB / "app" / "Live" / "D03UiC.cs")
-        self.assertIn('fault, "maximise is not a step of the layout history");', lane)
-        self.assertIn('fault, "layout.undo after maximise did not restore the panes, or took back the layout switch: " + frame.Workspace);', lane)
+        self.assertIn('fault, "a named run is not one step of the layout history");', lane)
+        self.assertIn('fault, "layout.undo after the run did not restore the panes, or took back the layout switch: " + frame.Workspace);', lane)
         # The shell's two hosts of the history take the glue as it is, so the product's history has the part too.
         chrome = text(SHELL / "project" / "ShellChrome.cs")
         self.assertIn("tracker.Track(FrameLayout.State(frame, ", chrome)
         self.assertIn("FrameLayout.Apply(frame, ", chrome)
-        self.assertEqual(self.c.CHANGE_LINES[5], "Maximise: on by M; undo Ctrl+Alt+Z")
-        self.assertEqual(self.c.CHANGE_LINES[6], "Maximise: off (+1 more) by M; undo Ctrl+Alt+Z")
 
     def test_the_frame_names_a_change_only_for_a_host_that_gives_it_the_model(self):
         frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
@@ -2724,7 +2719,7 @@ class C21LayoutChange(unittest.TestCase):
         self.assertLess(build.index("Safe.Raise(Rebuilt);"), build.index("ShowLayoutMarks();"))
         self.assertIn("if (LayoutLine is { } changed)\n", frame)
         self.assertIn('layoutLine = ChromeWidgets.Text(changed, "DimLabel", true); layoutLine.Name = LayoutLineName;', frame)
-        self.assertIn("public string? LayoutLine => changes?.Text(keys?.KeysFor(LayoutChanges.UndoRow, null), LayoutStepNewest?.Invoke() ?? false);", frame)
+        self.assertIn("public string? LayoutLine => changes?.Text;", frame)
         # The pointer acts at a button and at a drag, until the frame's next process step; a key ends it.
         self.assertIn("if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left or MouseButton.Right or MouseButton.Middle } || input is InputEventMouseMotion { ButtonMask: not 0 }) changes.Pointer = true;", frame)
         self.assertIn("else if (input is InputEventKey { Pressed: true }) changes.Pointer = false;", frame)
@@ -2749,15 +2744,14 @@ class C21LayoutChange(unittest.TestCase):
         for host in ("LabFrame.cs", "SampleMount.cs", "LabDemo.cs"):
             self.assertNotIn("Changes =", text(LAB / "app" / "Live" / host), host)
 
-    def test_the_shell_names_the_key_and_says_when_the_step_is_the_newest(self):
+    def test_the_shell_names_the_key(self):
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertIn("if (frame.Changes is { } keyed) keyed.By = key;", chrome)
         self.assertIn("finally { if (_strip != null) _strip.By = null; if (frame.Changes is { } ran) ran.By = null; }", chrome)
-        self.assertIn("frame.LayoutStepNewest = () => (sample != null ? sample.Demo.Tracker : layoutTracker) is { Layout: { Cursor: > 0 } stepped } && stepped.Cursor == stepped.Steps.Count - 1;", chrome)
         # On with D02 only, and once the window's first arrangement stands.
         self.assertIn("Callable.From(() => { if (GodotObject.IsInstanceValid(frame)) frame.Changes = new LayoutChanges(); }).CallDeferred();", chrome)
         block = chrome[chrome.index("        // C21 (ADR-D03.8): with D02 on a layout change"):chrome.index("        RowsA.Owner = frame;")]
-        self.assertIn("if (ShellJumble.On)\n        {", block)
+        self.assertIn("        if (ShellJumble.On) Callable.From(", block)
         self.assertEqual(chrome.count("new LayoutChanges()"), 1)
         c = text(PROJECT / "D03" / "RowsC.cs")
         self.assertIn('["layout_change"] = Frame?.Invoke() is { Changes: { } changes } changing && GodotObject.IsInstanceValid(changing) ? new SortedDictionary<string, object?>(StringComparer.Ordinal)', c)
@@ -2766,7 +2760,7 @@ class C21LayoutChange(unittest.TestCase):
 
     def test_the_console_tests_and_the_lane_check_are_registered(self):
         tests = text(LAB / "tests" / "D03CTests.cs")
-        for name in ("D03C21AChangeThePointerDidNotMakeIsNamed", "D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest"):
+        for name in ("D03C21AChangeThePointerDidNotMakeIsNamed", "D03C21ABurstIsOneLineAndNamesNoUndo"):
             self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
         lane = text(LAB / "app" / "Live" / "D03UiC.cs")
         self.assertIn("        ALayoutChangeSaysWhatChanged(frame, fault);\n", lane)

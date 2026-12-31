@@ -187,13 +187,13 @@ public sealed class ShellChrome
 
         var registry = Registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(folder, "command-table.json")));
         Feed = new SessionFeed(registry, SampleOn ? () => DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture) : null);
-        // ADR-D01.14: the layout history, shared by History's dock and the layout rows.
+        // The steps that scripts and applied previews made of the layout, for the layout rows and the sample's History dock.
         var layouts = new LayoutHistory();
         HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);
         // ADR-D03 B9 (ADR-D03.35): with D02 on, a completion stands only while its step is applied, its mark sits on the
         // History entry that earned it, and rewards off hides only the mark's drawing.
         if (history != null) history.EarnedMarks = ShellJumble.On;
-        frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry, layouts));
+        frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));
         foreach (var panel in ShellParts.Panels)
         {
             // K2 P4: the Library is the open solve's own. The sample window puts its library there itself.
@@ -985,12 +985,8 @@ public sealed class ShellChrome
         // History carries out (on its sample moves, not on the history this dock shows), is off with its reason.
         // C21 (ADR-D03.8): with D02 on a layout change that the pointer did not make says what changed, in the layout
         // row and on each changed cell. It starts once the window's first arrangement stands, so opening the window
-        // names nothing. The line's undo key shows while its step is the newest of the layout history in force.
-        if (ShellJumble.On)
-        {
-            frame.LayoutStepNewest = () => (sample != null ? sample.Demo.Tracker : layoutTracker) is { Layout: { Cursor: > 0 } stepped } && stepped.Cursor == stepped.Steps.Count - 1;
-            Callable.From(() => { if (GodotObject.IsInstanceValid(frame)) frame.Changes = new LayoutChanges(); }).CallDeferred();
-        }
+        // names nothing.
+        if (ShellJumble.On) Callable.From(() => { if (GodotObject.IsInstanceValid(frame)) frame.Changes = new LayoutChanges(); }).CallDeferred();
         RowsA.Owner = frame;
         RowsA.Frame = frame;
         RowsA.Dock = history;
@@ -1306,6 +1302,7 @@ public sealed class ShellChrome
         // K2 P2: what they say is of the open solve, so they follow its opening and its end too.
         Feed.Closed += () => _pictureStale = true;
         Feed.Received += receipt => _pictureStale |= receipt.Opens;
+        ShellAdapters.Past.Shown = () => _pictureStale = true;
         frame.PressMarks.Add(RecoveryGlyph);
         frame.MarkPressed += (_, mark) => { if (mark.Glyph == RecoveryGlyph) execute(SessionRows.Reconnect, null); };
         (bool Undo, bool Redo)? offered = null;
@@ -1337,6 +1334,7 @@ public sealed class ShellChrome
             console.Completer = text => registry.Commands.Values.Where(row => row.Kind != "commit").Select(row => row.Id).Where(row => row.StartsWith(text, StringComparison.Ordinal)).Order(StringComparer.Ordinal).Take(1).ToArray();
             console.Repeats += row => acts.Again(row, UserEvent.Click("record again")); console.Undoes += row => acts.Undo(row, UserEvent.Click("record undo"));
             console.Copies = left => { var said = left.Copy(DisplayServer.ClipboardSet); frame.Say(said, said == RunLeft.Gone); };
+            console.Saves = left => { if (ShellAdapters.Macros.NameWord(left.Text, left.Text == null ? RunLeft.Gone : null) is { } why) frame.Say(why, true); };
             place.AddChild(console);
         };
         frame.SetContent("console", place);
@@ -1416,7 +1414,8 @@ public sealed class ShellChrome
         }
         else if (Feed.Marked == PictureState.Current)
         {
-            Frame.Global.AddMark("mark.committed", "committed", "state.committed", "This view shows the committed state.");
+            // Beside an earlier state the present one is headed by the word that tells the two apart.
+            Frame.Global.AddMark("mark.committed", ShellAdapters.Past.Compared == null ? "committed" : "now", "state.committed", "This view shows the committed state.");
         }
         Frame.Local.ClearMarks();
         DescribeViewLines();

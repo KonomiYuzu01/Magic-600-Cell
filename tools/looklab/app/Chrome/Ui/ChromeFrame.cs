@@ -9,6 +9,9 @@ namespace Magic600.Chrome;
 // context): the chrome claims them, so no key both acts there and reaches the session.
 public interface IOwnKeys { }
 
+// A control that takes some keys while it has the focus and leaves every other one to the window. key: its name in the key map.
+public interface IKeepsKeys { bool Keeps(string key); }
+
 public static class ChromeWidgets
 {
     public static Label Text(string text, string variation = "", bool clip = false) =>
@@ -412,7 +415,8 @@ public sealed partial class ChromeFrame : Control
     public ViewFrame? ViewUnder(Vector2 window) =>
         OverViews(window) ? null : new[] { Global, Local }.FirstOrDefault(v => v != null && IsInstanceValid(v) && v.IsVisibleInTree() && v.GetGlobalRect().HasPoint(Inside(window)));
     // Q2.2: a press on a cell of the orbit rail or on the band takes the choice from no view. Neither is a pane that takes keys.
-    public bool KeepsChoice(Vector2 window) => InputRoutes.PressKeepsChoice(GetViewport().GuiGetHoveredControl() is RailCells, OnBand(window));
+    // The control under the pointer says it, so what lies over the cell or the band has the press.
+    public bool Keyless(Vector2 window) => GetViewport().GuiGetHoveredControl() is { } on && (on is RailCells || OnBand(window) && (bandPart == on || bandPart!.IsAncestorOf(on)));
     // The commands that still act while an overlay is open; every other key waits until it is closed.
     public ISet<string> OverlayCommands { get; } = new HashSet<string>(StringComparer.Ordinal);
     private string Hint(string tooltip, string command, string? argument) =>
@@ -698,9 +702,6 @@ public sealed partial class ChromeFrame : Control
             changes.See(LayoutFacts());
         }
     }
-    // Whether the layout history's newest step is the one in force: the line's undo key shows only then. The host
-    // that tracks the layout gives it.
-    public Func<bool>? LayoutStepNewest { get; set; }
     public const string LayoutLineName = "LayoutChangeLine";
     private Label? layoutLine;
     private LayoutChangeLayer? changeMarks;
@@ -710,7 +711,7 @@ public sealed partial class ChromeFrame : Control
     public LayoutChangeLayer? ChangeMarks => changeMarks;
 
     private LayoutFacts LayoutFacts() =>
-        new(Workspace, WorkspaceName(Workspace), Model.Plain(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Tokens.Density, Labels, Model.Arranged());
+        new(Workspace, WorkspaceName(Workspace), Model.Plain(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Tokens.Density, Labels);
 
     // Who changes the layout is read at the change: a button that is down counts as the pointer acting.
     private void NoteLayoutChange() { changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0); previews?.Look(); }
@@ -725,7 +726,7 @@ public sealed partial class ChromeFrame : Control
     internal void DragEnds() { string? from = dragFrom; dragFrom = null; if (from != null && Model.Plain() != from) Safe.Raise(Dragged); }
     private void TellDrag(SplitContainer split) { split.DragStarted += DragBegins; split.DragEnded += DragEnds; }
 
-    public string? LayoutLine => changes?.Text(keys?.KeysFor(LayoutChanges.UndoRow, null), LayoutStepNewest?.Invoke() ?? false);
+    public string? LayoutLine => changes?.Text;
 
     private void ShowLayoutMarks()
     {
@@ -812,10 +813,11 @@ public sealed partial class ChromeFrame : Control
     public bool ResetWorkspace(string? id = null)
     {
         id ??= Workspace;
-        if (keeps == null) return id == Workspace && SelectWorkspace(id);
-        if (OwnArrangement(id) is not { } stored || !keeps.Reset(id == Workspace ? Model : null, id, stored)) return false;
+        bool sized = Sizes.Has(id); stands = null;
+        if (sized) { Sizes.Forget(id); dirty = true; }
+        if (keeps == null) return id == Workspace && SelectWorkspace(id) || sized;
+        if (OwnArrangement(id) is not { } stored || !keeps.Reset(id == Workspace ? Model : null, id, stored)) return sized;
         if (id == Workspace) { baseline = Model.Arranged(); furnished = null; }
-        Sizes.Forget(id); stands = null;
         naming = false; dirty = true;
         return true;
     }
@@ -834,7 +836,7 @@ public sealed partial class ChromeFrame : Control
         else if (changed.Contains(shown)) ResetWorkspace(shown);
     }
 
-    public string? ResetReason(string? argument) => keeps?.ResetReason(argument, Workspace, WorkspaceModified, HasWorkspace, WorkspaceName, Workspaces.Stored.ContainsKey, Model.Plain() != Model.Arranged());
+    public string? ResetReason(string? argument) => keeps?.ResetReason(argument, Workspace, Rearranged, HasWorkspace, WorkspaceName, Workspaces.Stored.ContainsKey, Model.Plain() != Model.Arranged());
 
     // "Save as": the arrangement in force becomes a named layout in the user's store, and the frame shows that layout.
     // The layout it leaves keeps its edits. Why the name was refused, or null.
@@ -868,8 +870,10 @@ public sealed partial class ChromeFrame : Control
         return null;
     }
 
-    // A workspace the solver has rearranged is marked on its tab and can be reset to its preset (ADR-D01.38).
+    // A workspace the solver has rearranged is marked on its tab, and one press brings it back as it was stored (ADR-D01.38).
     public bool WorkspaceModified => Model.Arranged() != baseline || furnished != null && !Model.IsOpen(furnished);
+    // The widths of the side panels stand in no layout, but the way back to the stored one takes them along.
+    private bool Rearranged => WorkspaceModified || Sizes.Has(Workspace);
     public void MarkBaseline() { baseline = Model.Arranged(); furnished = null; dirty = true; }
     // A pane that the window stands in every layout (the steps of a live solve): once it was open in the layout in use, that
     // layout without it is one that the solver rearranged. Reset brings it back.
@@ -1026,10 +1030,10 @@ public sealed partial class ChromeFrame : Control
     public Action<string>? KeyWaits { get; set; }
 
     // ADR-D03.32 (D03-P-24): the binding a pending preview takes for a key ahead of whatever holds the focus, or null.
-    // A key capture, an open overlay and a text field keep their keys, and the key's row must be one of the preview's;
-    // the host says which rows those are.
+    // A key capture, an open overlay, a text field and a control that keeps this key have it first, and the key's row must be
+    // one of the preview's; the host says which rows those are.
     public Binding? PreviewKey(string key, Func<string, bool> previewRow) =>
-        KeyCapture == null && OpenOverlay == null && GetViewport()?.GuiGetFocusOwner() is not (LineEdit or TextEdit)
+        KeyCapture == null && OpenOverlay == null && GetViewport()?.GuiGetFocusOwner() is not (LineEdit or TextEdit) && !ControlKeeps(key)
         && Keys?.Resolve(key, KeyContexts()) is { } binding && previewRow(binding.Command) ? binding : null;
 
     // While set, the next key goes to it instead of the keymap: the Scripts dock binds a key this way.
@@ -1085,11 +1089,16 @@ public sealed partial class ChromeFrame : Control
     // editing (a field that is focused and not editing leaves the key unhandled). Off by default; a host turns it on.
     public bool TextFocusKeepsKeys { get; set; }
 
+    // Whether the focused control has this key before the window's order: Tab and Shift+Tab, which move the keyboard on, are every
+    // control's, and a control may keep some more.
+    public bool ControlKeeps(string key) => GetViewport()?.GuiGetFocusOwner() is { } owner && (key is "Tab" or "Shift+Tab" || owner is IKeepsKeys some && some.Keeps(key));
+
     // Whether the chrome takes this key. A host that also routes keys elsewhere asks first, so that no key does both.
     public bool Claims(string key, Func<Binding, bool>? can = null)
     {
         if (KeyCapture != null || OpenOverlay != null || HostKeys.ContainsKey(key)) return true;
         if (GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit or IOwnKeys) return true;
+        if (ControlKeeps(key)) return true;
         return KeyHeldBack?.Invoke(key) != true && Keys?.Resolve(key, KeyContexts()) is { } binding && (can == null || can(binding));
     }
 
@@ -1210,8 +1219,7 @@ public sealed partial class ChromeFrame : Control
         if (keyEnded) EndKeyNotice();
         else if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { SeatNotice(); Notice.Text = ""; Notice.TooltipText = ""; message = null; ClearKeyNote(); }
         if (changes == null) return;
-        // C21: the pointer's act ends with the frame it came in; a mark clears by itself; the line's undo key shows
-        // only while its step is the layout history's newest, which the history says after the frame is laid out.
+        // C21: the pointer's act ends with the frame it came in; a mark and then the line clear by themselves.
         changes.Pointer = false; changes.Tick(delta);
         if (!ReferenceEquals(marksShown, changes.Marked)) ShowLayoutMarks();
         if (layoutLine != null && IsInstanceValid(layoutLine) && (LayoutLine ?? "") is var words && layoutLine.Text != words) { layoutLine.Text = words; layoutLine.TooltipText = words; layoutLine.Visible = words.Length > 0; }
@@ -1398,9 +1406,9 @@ public sealed partial class ChromeFrame : Control
             tab.Pressed += () => { if (!SelectWorkspace(id)) dirty = true; };
             row.AddChild(tab);
         }
-        if (WorkspaceModified)
+        if (Rearranged)
         {
-            Button reset = ChromeWidgets.Tool("", "Reset " + WorkspaceName(Workspace) + (Workspaces.Stored.ContainsKey(Workspace) ? " to its preset" : " to the layout as saved")); reset.Name = "WorkspaceReset"; ChromeIcons.Apply(reset, ResetRow, Tokens, Tokens.Px("icon.small"));
+            Button reset = ChromeWidgets.Tool("", "Back to " + WorkspaceName(Workspace) + " as it was stored"); reset.Name = "WorkspaceReset"; ChromeIcons.Apply(reset, ResetRow, Tokens, Tokens.Px("icon.small"));
             reset.Pressed += () => { if (RowCommand != null) RowCommand(ResetRow, null); else ResetWorkspace(); };
             row.AddChild(reset);
         }

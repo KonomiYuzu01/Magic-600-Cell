@@ -12,14 +12,14 @@ use std::sync::{Arc, Mutex};
 use c600_command::layer::roles::Roles;
 use c600_command::solving::{self, CarriedDraft};
 use c600_command::{
-    CommandLayer, Error, Fate, FrameChain, FrameStamp, History, PresentedFrame, Profile, Receipt, Revision, Secret,
+    CommandLayer, Error, Fate, FrameChain, FrameStamp, PresentedFrame, Profile, Receipt, Revision, Secret,
     Shell, ShownPreview, Status, Table,
 };
 use c600_digest::sha256_hex;
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{ProtectedSet, ProtectionMode};
-use c600_session::command_store::{PendingOpen, SessionDisk};
+use c600_session::command_store::{PendingOpen, Reading, SessionDisk};
 use c600_session::fresh::{self, barrier, step, Own};
 use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen, HANDED, NOTES};
 
@@ -370,18 +370,56 @@ fn checkpoint(source: &Path, fresh: &Fresh, name: &str) -> Result<(), Failure> {
             fresh.file(&inner(file), &bytes).map_err(fail)?;
         }
     }
-    intact(&fresh.view(name)).map(drop)
+    intact(&fresh.view(name), false).map(drop)
 }
 
-fn intact(disk: &SessionDisk) -> Result<History, Failure> {
-    let history = disk.inspect().map_err(store_error)?;
-    if let Some(e) = history.damaged {
-        return Err(store_error(e));
+/// The solve that `disk` holds, read once; a journal whose end is torn only where `torn` allows it.
+fn intact(disk: &SessionDisk, torn: bool) -> Result<Reading, Failure> {
+    let read = disk.read_once(torn).map_err(store_error)?;
+    if let Some(e) = read.damaged() {
+        return Err(store_error(e.clone()));
     }
-    if history.genesis.profile != Profile::Solving {
+    if read.genesis().profile != Profile::Solving {
         return Err(fail("the session profile is not solving"));
     }
-    Ok(history)
+    Ok(read)
+}
+
+/// What an opening compares or looks up in the journal that it replays.
+struct Recorded {
+    session: String,
+    /// How many actions there are, and the digest of the state after them.
+    count: u64,
+    end: String,
+    first: Option<String>,
+    /// The second action is a new solve's crossing into the jumbled puzzle.
+    crosses: bool,
+    /// How many actions the start of the solve made.
+    start: u64,
+    /// The twist menus that the rotations name, by set and order.
+    menus: BTreeSet<(Option<String>, Option<String>)>,
+}
+
+impl Recorded {
+    fn of(read: &Reading) -> Recorded {
+        let actions = read.transactions();
+        let mut menus = BTreeSet::new();
+        for rotation in actions.iter().flat_map(|t| t.rotation.iter().chain(&t.rotations)) {
+            if let Some(Value::Object(pin)) = rotation.get("binding").and_then(|b| b.get("menu")) {
+                let part = |key: &str| pin.get(key).and_then(Value::as_str).map(str::to_owned);
+                menus.insert((part("set"), part("order")));
+            }
+        }
+        Recorded {
+            session: read.genesis().session.clone(),
+            count: actions.len() as u64,
+            end: actions.last().map_or(&read.genesis().digest, |t| &t.post).clone(),
+            first: actions.first().map(|t| t.row.clone()),
+            crosses: actions.get(1).is_some_and(|t| t.row == "jumble.on" && t.command == "start/2"),
+            start: actions.iter().take_while(|t| t.command.starts_with("start/")).count() as u64,
+            menus,
+        }
+    }
 }
 
 fn hex(value: &str) -> bool {
@@ -510,25 +548,15 @@ fn prepare(
     allow_torn: bool,
 ) -> Result<Box<Ready>, Failure> {
     let seen = seen(folder, menu);
-    let (history, torn_journal) = if allow_torn {
-        let (history, torn) = disk.inspect_for_resume().map_err(store_error)?;
-        if let Some(e) = history.damaged {
-            return Err(store_error(e));
-        }
-        if history.genesis.profile != Profile::Solving {
-            return Err(fail("the session profile is not solving"));
-        }
-        (history, torn)
-    } else {
-        (intact(&disk)?, None)
-    };
-    let session = &history.genesis.session;
-    if session.is_empty() {
+    let read = intact(&disk, allow_torn)?;
+    let recorded = Recorded::of(&read);
+    if recorded.session.is_empty() {
         return Err(fail("missing session identity"));
     }
     let gate = ground.gate()?;
     let exact = ground.exact()?;
-    let pending = if torn_journal.is_some() { disk.prepare_torn() } else { disk.prepare() };
+    let torn_journal = read.torn().map(<[u8]>::to_vec);
+    let pending = read.prepare();
     let mut turns = Turns::resume_from(
         Opening {
             kernel: ground.kernel.clone(),
@@ -543,52 +571,30 @@ fn prepare(
     )
     .map_err(fail)?;
     turns.layer().map_err(fail)?.enable_journal_exit();
-    let receipt = checked(turns.invoke("session.resume", json::object([("session", text(session))])).map_err(fail)?)?;
+    let named = json::object([("session", text(&recorded.session))]);
+    let receipt = checked(turns.invoke("session.resume", named).map_err(fail)?)?;
     let pinned = turns.pinned_menu().map_err(fail)?;
-    for t in &history.transactions {
-        for rotation in t.rotation.iter().chain(&t.rotations) {
-            if let Some(Value::Object(pin)) = rotation.get("binding").and_then(|b| b.get("menu")) {
-                if pin.get("set").and_then(Value::as_str) != Some(&pinned.identity)
-                    || pin.get("order").and_then(Value::as_str) != Some(&pinned.order)
-                {
-                    return Err(fail("the session used a different twist menu"));
-                }
-            }
-        }
+    let pin = (Some(pinned.identity.clone()), Some(pinned.order.clone()));
+    if recorded.menus.iter().any(|menu| *menu != pin) {
+        return Err(fail("the session used a different twist menu"));
     }
     let head = turns.head().map_err(fail)?;
     let pos = turns.position();
-    let expected = history.transactions.last().map_or(&history.genesis.digest, |t| &t.post);
-    if pos.order != history.transactions.len() as u64 || pos.revision.digest != *expected || head.digest() != *expected
-    {
+    if pos.order != recorded.count || pos.revision.digest != recorded.end || head.digest() != recorded.end {
         return Err(fail("the replay did not reach the recorded head"));
     }
     let workspace = load_workspace(folder, &mut turns)?;
-    if history.transactions.first().is_some_and(|t| matches!(t.row.as_str(), "session.new" | "session.practice"))
-        && !folder.join(INVENTORY).try_exists().map_err(fail)?
-    {
+    let first = recorded.first.as_deref();
+    if matches!(first, Some("session.new" | "session.practice")) && !folder.join(INVENTORY).try_exists().map_err(fail)? {
         return Err(fail("missing session inventory"));
     }
-    let has_previous = history.transactions.first().is_some_and(|t| t.row == "session.new")
+    let new = first == Some("session.new");
+    let has_previous = new
         && (ground.origins.iter().any(|solve| solve == folder)
             || folder.join(PREVIOUS).try_exists().map_err(fail)?
             || !folder.join("start").join("journal").is_file());
-    let new_undo_target = match history.transactions.first() {
-        Some(first) if first.row == "session.new" => {
-            if history
-                .transactions
-                .get(1)
-                .is_some_and(|second| second.row == "jumble.on" && second.command == "start/2")
-            {
-                Some(2)
-            } else {
-                Some(1)
-            }
-        }
-        _ => None,
-    };
-    let made = history.transactions.iter().take_while(|t| t.command.starts_with("start/")).count() as u64;
-    let practice = history.transactions.first().filter(|t| t.row == "session.practice").map(|_| made);
+    let new_undo_target = new.then_some(if recorded.crosses { 2 } else { 1 });
+    let practice = (first == Some("session.practice")).then_some(recorded.start);
     let place =
         Place { folder: folder.into(), menu: menu.into(), disk, workspace, has_previous, new_undo_target, practice };
     Ok(Box::new(Ready { place, turns, head, receipt, pending, torn_journal, seen }))
@@ -1101,13 +1107,13 @@ fn fill(
         ground.part(0, 3 * steps + 1);
         let checked_fixture = prepare(ground, &directory, menu, disk, false)?;
         ground.part(steps, 3 * steps + 1);
-        let history = intact(&checked_fixture.place.disk)?;
+        let history = intact(&checked_fixture.place.disk, false)?;
         if checked_fixture.turns.puzzle() != fixture.puzzle
             || checked_fixture.head.digest() != fixture.digest
-            || !history.genesis.orbits.is_empty()
-            || history.transactions.iter().any(|t| !t.orbits.is_empty())
-            || history.genesis.digest != ground.kernel.solved().digest()
-            || history.transactions.len() != steps
+            || !history.genesis().orbits.is_empty()
+            || history.transactions().iter().any(|t| !t.orbits.is_empty())
+            || history.genesis().digest != ground.kernel.solved().digest()
+            || history.transactions().len() != steps
         {
             return Err(fail("the practice fixture does not match its solving journal"));
         }
@@ -1184,7 +1190,7 @@ fn fill(
     }
     let digest = head_digest(&layer);
     drop(layer);
-    intact(&fresh.view(""))?;
+    intact(&fresh.view(""), false)?;
     Ok(Filled { receipt, puzzle, digest })
 }
 
@@ -1670,10 +1676,6 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
         };
         shell.reconcile();
         let receipt = answer.map_err(|error| kept(shell, &recovery, error))?;
-        // The window forgets what it asked at a reset, though the opening and its epoch go on.
-        if let Some(turns) = shell.turns.as_mut() {
-            turns.programs.begun_anew();
-        }
         if matches!(receipt.status, Status::UnknownOutcome) {
             let folder = text(&recovery.to_string_lossy());
             self::answer(shell, json::object([("receipt", receipt.to_json()), ("recovery_folder", folder)]), None);
