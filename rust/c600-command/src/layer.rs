@@ -111,6 +111,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -124,8 +125,8 @@ use c600_jumble::twist::{Menu, Twist};
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{
-    CellComparison, Derivation, Effect, IdentityBlock, Kernel, LayerCounts, LayerMembers, PiecePosition, ProtectedSet,
-    Protection, ProtectionMode, Recipe, Snapshot, Step, SupportRow, Verdict,
+    parallel, CellComparison, Derivation, Effect, IdentityBlock, Kernel, LayerCounts, LayerMembers, PiecePosition,
+    ProtectedSet, Protection, ProtectionMode, Recipe, Snapshot, Step, SupportRow, Verdict,
 };
 
 use crate::assistance::Import;
@@ -1271,6 +1272,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     desk: customisation::Desk,
     /// What a host hears of the action that runs now ([`effort`]).
     told: effort::Told,
+    /// The threads that a derivation may take: one, except while an opening replays ([`Self::derive`]).
+    threads: NonZeroUsize,
     /// Mathematical names, working orbit and `object.copy` answers (K2, N1; [`names`]).
     names: names::NamesState,
     /// The macro `macro.select` marked (P4-04; [`library`]). It is view state: a reopen keeps none.
@@ -1381,6 +1384,7 @@ impl<S: Store> CommandLayer<S> {
             docs: documents::Docs::default(),
             desk: customisation::Desk::default(),
             told: effort::Told::default(),
+            threads: NonZeroUsize::MIN,
             names: names::NamesState::default(),
             selected: None,
             values,
@@ -1545,6 +1549,7 @@ impl<S: Store> CommandLayer<S> {
             layer.pin_menu(context, menu)?;
         }
         layer.epochs.extend(history.epochs.iter().copied());
+        layer.threads = parallel::beside_a_window();
         let (total, stopped) = (history.transactions.len(), || Error::new(code::BY_USER, "the opening was stopped"));
         for (done, transaction) in history.transactions.iter().enumerate() {
             if !goes_on(done, total) {
@@ -1555,6 +1560,7 @@ impl<S: Store> CommandLayer<S> {
                 break;
             }
         }
+        layer.threads = NonZeroUsize::MIN;
         if !goes_on(total, total) {
             return Err(stopped());
         }
@@ -2003,23 +2009,13 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// KN2.4's `labels` row at the head, read for whole positions (draft; a work sheet's position roles, U1-057): the
-    /// piece whose stickers fill each named position, or `None` while no one piece fills it. A position's occupant in
-    /// a state is where the position's own piece is in the inverse state, so this is [`Kernel::positions`] on the
-    /// inverse of the head's labels, with its refusal of a position outside 0 to 177,119. Jumble on refuses it, as it
-    /// refuses [`CommandLayer::positions`], even when no position is named. A read changes nothing.
+    /// piece whose stickers fill each named position, or `None` while no one piece fills it ([`Kernel::occupants`]), with
+    /// its refusal of a position outside 0 to 177,119. Jumble on refuses it, as it refuses [`CommandLayer::positions`],
+    /// even when no position is named. A read changes nothing.
     fn occupants(&self, positions: &[i64]) -> Result<Vec<Option<i64>>, Error> {
         self.retained_mode()?;
-        if positions.is_empty() {
-            return Ok(Vec::new());
-        }
-        let labels = self.current.labels();
-        let mut inverse = vec![0i32; labels.len()];
-        for (slot, &label) in labels.iter().enumerate() {
-            inverse[label as usize] = slot as i32;
-        }
-        let inverse = self.kernel.state_from_labels(inverse).expect("the inverse of a permutation of the slots");
-        let found = self.kernel.positions(&inverse, positions)?;
-        Ok(found.into_iter().map(|row| row.position.map(|piece| piece as i64)).collect())
+        let found = self.kernel.occupants(&self.current, positions)?;
+        Ok(found.into_iter().map(|piece| piece.map(|piece| piece as i64)).collect())
     }
 
     /// The structure row that `structure.compare` reads (draft; LP3's C6, step 1 item 3): two cells compared, as
@@ -2159,7 +2155,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Derives `recipe` from `base` under `protected` in the policy in force: Net judges the end of the complete
-    /// operation, Strict every executed literal prefix (KN2.7, LB2.3).
+    /// operation, Strict every executed literal prefix (KN2.7, LB2.3). An opening, which has nothing else to do, takes the
+    /// machine's threads for a long word; a live action keeps to its own, so that the window keeps its time.
     fn derive(
         &self,
         base: &Snapshot,
@@ -2172,7 +2169,7 @@ impl<S: Store> CommandLayer<S> {
             done += 1;
             true
         };
-        let derivation = self.kernel.derive_while(self.policy, base, recipe, protected, &mut next)?;
+        let derivation = self.kernel.derive_on(self.threads, self.policy, base, recipe, protected, &mut next)?;
         Ok(derivation.expect("nothing stops it"))
     }
 

@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use c600_kernel::json::{self, Value};
-use c600_kernel::{Derivation, Kernel, ProtectedSet, ProtectionMode, Recipe, Snapshot};
+use c600_kernel::{Derivation, Kernel, ProtectedSet, ProtectionMode, Recipe, Snapshot, PIECES};
 
 fn kernel() -> &'static Kernel {
     static KERNEL: OnceLock<Kernel> = OnceLock::new();
@@ -271,5 +271,45 @@ fn a_word_is_asked_for_every_letter_and_stops_at_a_no() {
                 assert_eq!(asked, last, "it asked again after a no");
             }
         }
+    }
+}
+
+/// N1: the piece in a position, read from the labels at once, is the one that the inverse state gives, in every position,
+/// after a scramble, after one turn and where a sticker of a position is another piece's.
+#[test]
+fn the_piece_in_a_position_is_that_of_the_inverse_state() {
+    let kernel = kernel();
+    let every: Vec<i64> = (0..PIECES as i64).collect();
+    let after = |word: &[i64]| {
+        let word = kernel.word(word).unwrap();
+        let Derivation::Derived(made) = kernel.derive(&kernel.solved(), &word, &ProtectedSet::none()).unwrap() else {
+            panic!("refused without a protection")
+        };
+        made.state
+    };
+    // Two stickers of different pieces change places, which no turn does.
+    let mut apart = after(&Drawn(2).word(50)).labels().to_vec();
+    let far = apart.len() - 1;
+    apart.swap(0, far);
+    let apart = kernel.state_from_labels(apart).unwrap();
+    let mut empty = 0;
+    for state in [kernel.solved(), after(&[-600]), after(&Drawn(1).word(300)), apart] {
+        let mut inverse = vec![0; state.labels().len()];
+        for (slot, &label) in state.labels().iter().enumerate() {
+            inverse[label as usize] = slot as i32;
+        }
+        let inverse = kernel.state_from_labels(inverse).unwrap();
+        let expected: Vec<_> =
+            kernel.positions(&inverse, &every).unwrap().into_iter().map(|row| row.position).collect();
+        assert_eq!(kernel.occupants(&state, &every).unwrap(), expected);
+        empty += expected.iter().filter(|piece| piece.is_none()).count();
+    }
+    assert!(empty > 0, "no state held a position without one piece");
+    for wrong in [-1, PIECES as i64] {
+        let [read, turned] = [
+            kernel.occupants(&kernel.solved(), &[3, wrong]).unwrap_err(),
+            kernel.positions(&kernel.solved(), &[3, wrong]).unwrap_err(),
+        ];
+        assert_eq!((read.code, read.message), (turned.code, turned.message));
     }
 }

@@ -708,3 +708,134 @@ fn an_interrupted_menu_word_commits_every_letter_or_none() {
         scope.spawn(|| unknown_fate(WORD));
     });
 }
+
+// ------------------------------------------------------------------- a long solve opens (K2, `k2-fast-resume.md`)
+
+/// The letters of one commit of a long solve: a seed in `count` setups, each its setup, the seed and the setup back.
+/// The kernel plays such a stretch once (`c600-kernel/src/compose.rs`), and an opening shares a word out to threads.
+fn conjugates(seed: &[i64], count: usize) -> Vec<i64> {
+    let setup = |n: usize| [(n * 7 % 1200 + 1) as i64, -((n * 31 % 1200 + 1) as i64), (n * 101 % 1200 + 1) as i64];
+    let one = |n| {
+        let there = setup(n);
+        there.into_iter().chain(seed.iter().copied()).chain(there.into_iter().rev().map(|g| -g)).collect::<Vec<_>>()
+    };
+    (0..count).flat_map(one).collect()
+}
+
+/// The seeds of the two long commits of [`long_solve`], and in how many setups each stands.
+fn seeds() -> [Vec<i64>; 2] {
+    [3, 11].map(|step| (0..60).map(|n| (n * step * 17 % 1200 + 1) as i64 * if n % 3 == 0 { -1 } else { 1 }).collect())
+}
+const COPIES: usize = 24;
+
+/// A solve with two long commits, a lock between them, an undo with its redo and an undo at its end. In the jumbled
+/// puzzle Jumble goes on after them, with a pose move, a menu word and an undo there.
+fn long_solve(disk: &MemDisk, jumbled: bool) -> Fixture {
+    let mut f = create(disk, true);
+    let [first, second] = seeds();
+    assert!(committed(&f.commit(&recipe(&conjugates(&first, COPIES)))));
+    assert!(committed(&f.step(Direction::Undo)));
+    assert!(committed(&f.step(Direction::Redo)));
+    assert!(committed(&f.commit(&recipe(&conjugates(&second, COPIES)))));
+    assert!(committed(&f.commit(&recipe(&[5, -9]))));
+    if jumbled {
+        assert!(committed(&f.enter()));
+        assert!(committed(&f.menu_twist(&item(12))));
+        let letter = item(12);
+        assert!(committed(&f.word(&[letter.clone(), letter])));
+    }
+    assert!(committed(&f.step(Direction::Undo)));
+    f
+}
+
+/// Every state on the way back to the start, by undo, and on the way forth again.
+fn walked(f: &mut Fixture) -> Vec<(String, Option<String>)> {
+    let mut states = Vec::new();
+    for direction in [Direction::Undo, Direction::Redo] {
+        while f.layer.undo_hint(direction).is_some() {
+            let receipt = f.step(direction);
+            assert!(committed(&receipt), "{:?}", receipt.status);
+            let poses = f.layer.jumbled().map(|derived| derived.digest(&ctx()));
+            states.push((f.layer.snapshot().digest().to_owned(), poses));
+        }
+    }
+    states
+}
+
+/// N4 (`k2-fast-resume.md`): a long solve opens at the head at which it was left, the last commit in it, and its undo and
+/// redo go as far and through the same states as in the solve that was never closed. In both puzzles.
+#[test]
+fn a_long_solve_opens_with_its_whole_history() {
+    for jumbled in [false, true] {
+        let (disk, left) = (MemDisk::new(), MemDisk::new());
+        let mut live = long_solve(&disk, jumbled);
+        drop(long_solve(&left, jumbled));
+        assert_eq!(left.durable("journal"), disk.durable("journal"));
+        let mut opened = reopen_pinned(&left);
+        assert!(opened.layer.recovery().is_none(), "jumbled {jumbled}: {:?}", opened.layer.recovery());
+        assert_eq!(kept(&opened.layer), kept(&live.layer), "jumbled {jumbled}");
+        let states = walked(&mut opened);
+        assert_eq!(states.len(), if jumbled { 5 + 6 } else { 2 + 3 }, "jumbled {jumbled}");
+        assert_eq!(states, walked(&mut live), "jumbled {jumbled}");
+    }
+}
+
+/// N2 and N6: whatever is wrong in a long commit, also in one letter of one copy of its seed and with every digest of the
+/// record made to fit that letter, the opening stops before that action, read-only, and names it, though a later action
+/// is wrong too. In both puzzles.
+#[test]
+fn a_wrong_letter_in_a_repeated_stretch_ends_the_opening_at_its_action() {
+    let letters = conjugates(&seeds()[1], COPIES);
+    let inside = 13 * (letters.len() / COPIES) + 40;
+    let mut turned = letters.clone();
+    turned[inside] = -turned[inside];
+    let mut dropped = letters.clone();
+    dropped.remove(inside);
+    let literal = |word: &[i64]| {
+        let kernel = common::kernel();
+        let c600_kernel::Derivation::Derived(made) =
+            kernel.derive(&kernel.solved(), &kernel.word(word).unwrap(), &ProtectedSet::none()).unwrap()
+        else {
+            panic!("refused without a protection")
+        };
+        made.word
+    };
+    for jumbled in [false, true] {
+        let disk = MemDisk::new();
+        drop(long_solve(&disk, jumbled));
+        let held = records(&disk.durable("journal").unwrap());
+        let at = held.iter().rposition(|r| r.canonical().contains(&format!("{letters:?}").replace(' ', ""))).unwrap();
+        assert_eq!(held[at].get("transaction").and_then(|t| t.get("order")), Some(&Value::Int(4)));
+        let other_end = text(&"5".repeat(64));
+        for (what, edits) in [
+            ("a letter turned", vec![("recipe", recipe(&turned))]),
+            (
+                "a letter turned, and the word's digest",
+                vec![("recipe", recipe(&turned)), ("literal", text(&literal(&turned)))],
+            ),
+            ("a letter gone", vec![("recipe", recipe(&dropped))]),
+            (
+                "a letter gone, and the word's digest",
+                vec![("recipe", recipe(&dropped)), ("literal", text(&literal(&dropped)))],
+            ),
+            ("another end", vec![("post", other_end)]),
+        ] {
+            let mut edited = held.clone();
+            for (key, value) in edits {
+                *field(&mut edited[at], &["transaction", key]) = value;
+            }
+            // The action after it carries a wrong letter too.
+            *field(&mut edited[at + 1], &["transaction", "recipe"]) = recipe(&[6]);
+            disk.overwrite("journal", &framed(&edited));
+            let opened = reopen_pinned(&disk);
+            let error = opened.layer.recovery().unwrap_or_else(|| panic!("{what} opens as intact, jumbled {jumbled}"));
+            assert!(error.detail.starts_with("e4: "), "{what}, jumbled {jumbled}: {}", error.detail);
+            // The head after the undo and the redo of the first commit is that commit again.
+            assert_eq!(
+                (opened.layer.position().order, &*opened.layer.revision().head),
+                (3, "e1"),
+                "{what}, jumbled {jumbled}"
+            );
+        }
+    }
+}

@@ -709,6 +709,15 @@ pub enum Derivation {
     Refused(Refused),
 }
 
+/// Home positions 0 to 177,119, refused with 0.4's `PuzzleState.piece` text.
+fn named_positions(positions: &[i64]) -> Result<Vec<usize>, Refusal> {
+    let named = |p: &i64| usize::try_from(*p).ok().filter(|&p| p < PIECES);
+    positions.iter().map(named).collect::<Option<_>>().ok_or_else(|| {
+        let text = format!("Position must be an integer in 0..{}", PIECES - 1);
+        Refusal::new(codes::NAMED_OBJECT_INVALID, text)
+    })
+}
+
 /// A cell named 0 to 599, with the refusal text of 0.4's `Model.cell_mask` (its `cell_distances` says `Color must be
 /// C1..C600` instead; one text serves every structure row here).
 fn named_cell(cell: i64) -> Result<usize, Refusal> {
@@ -892,26 +901,39 @@ impl Kernel {
     /// position, as 0.4's `PuzzleState.piece` names positions, with 0.4's refusal text; repeats are allowed.
     pub fn positions(&self, state: &Snapshot, pieces: &[i64]) -> Result<Vec<PiecePosition>, Refusal> {
         self.same_model(state.model_id())?;
-        let named = |p: &i64| usize::try_from(*p).ok().filter(|&p| p < PIECES);
-        let Some(pieces) = pieces.iter().map(named).collect::<Option<Vec<usize>>>() else {
-            let text = format!("Position must be an integer in 0..{}", PIECES - 1);
-            return Err(Refusal::new(codes::NAMED_OBJECT_INVALID, text));
-        };
+        let pieces = named_positions(pieces)?;
         let mut now = vec![0i32; SLOTS];
         for (slot, &label) in state.labels().iter().enumerate() {
             now[label as usize] = slot as i32;
         }
-        let piece_of = |slot: i32| self.model.slot_piece[slot as usize] as usize;
         let rows = pieces.into_iter().map(|piece| {
             let home = self.model.home_slots(piece).to_vec();
             let slots: Vec<i32> = home.iter().map(|&h| now[h as usize]).collect();
-            let place = piece_of(slots[0]);
-            let together =
-                self.model.home_slots(place).len() == slots.len() && slots.iter().all(|&slot| piece_of(slot) == place);
             let orbit = self.model.piece_orbit[piece];
-            PiecePosition { piece, orbit, home, slots, position: together.then_some(place) }
+            let position = self.filled(&slots);
+            PiecePosition { piece, orbit, home, slots, position }
         });
         Ok(rows.collect())
+    }
+
+    /// The piece whose stickers fill each named position in `state`, or `None` while no one piece fills it. That is where
+    /// the position's own piece is in the inverse state, so it is [`Kernel::positions`] there, with its refusals.
+    pub fn occupants(&self, state: &Snapshot, positions: &[i64]) -> Result<Vec<Option<usize>>, Refusal> {
+        self.same_model(state.model_id())?;
+        let labels = |position| {
+            let slots = self.model.home_slots(position).iter();
+            slots.map(|&slot| state.labels()[slot as usize]).collect::<Vec<i32>>()
+        };
+        Ok(named_positions(positions)?.into_iter().map(|position| self.filled(&labels(position))).collect())
+    }
+
+    /// The position whose slots are all of `slots`, if there is one.
+    fn filled(&self, slots: &[i32]) -> Option<usize> {
+        let piece_of = |slot: i32| self.model.slot_piece[slot as usize] as usize;
+        let place = piece_of(slots[0]);
+        let together =
+            self.model.home_slots(place).len() == slots.len() && slots.iter().all(|&slot| piece_of(slot) == place);
+        together.then_some(place)
     }
 
     /// Two cells compared (LP2 draft, the row `structure.compare` reads): the fewest face steps between them, as 0.4's
@@ -1174,11 +1196,7 @@ impl Kernel {
     /// A protected set of pieces, any of 0 to 177,119 with the fixed cell centres; repeats are allowed. A bad piece is
     /// refused as [`Kernel::positions`] refuses it, with `KN2:input.named_object_invalid` and 0.4's text.
     pub fn protected_pieces(&self, pieces: &[i64]) -> Result<ProtectedPieces, Refusal> {
-        let named = |p: &i64| usize::try_from(*p).ok().filter(|&p| p < PIECES);
-        let Some(mut set) = pieces.iter().map(named).collect::<Option<Vec<usize>>>() else {
-            let text = format!("Position must be an integer in 0..{}", PIECES - 1);
-            return Err(Refusal::new(codes::NAMED_OBJECT_INVALID, text));
-        };
+        let mut set = named_positions(pieces)?;
         set.sort_unstable();
         set.dedup();
         let model_id = (!set.is_empty()).then(|| self.model.model_id.clone());

@@ -28,13 +28,13 @@ The rule for anything that touches saves or recovery: these come first, and each
 
 | | Never | Test |
 | --- | --- | --- |
-| N1 | The opening shows a state that the replay turn by turn does not reach. | `c600-kernel/tests/compose.rs`: `a_composed_word_is_the_word_played_turn_by_turn`, `stars_between_the_steps_keep_their_place` |
-| N2 | A journal with one wrong letter, one wrong digest or one missing action opens as an intact solve, wherever in the solve it stands, also inside a stretch that its word repeats. | |
-| N3 | A commit that moves a protected orbit is let through, under Net or under Strict, because its word was composed and not walked. | |
-| N4 | The history, the undo or the redo is shorter than before the closing, or the last commit is lost. | |
+| N1 | The opening shows a state that the replay turn by turn does not reach. | `c600-kernel/tests/compose.rs`: `a_composed_word_is_the_word_played_turn_by_turn`, `stars_between_the_steps_keep_their_place`; `the_piece_in_a_position_is_that_of_the_inverse_state` |
+| N2 | A journal with one wrong letter, one wrong digest or one missing action opens as an intact solve, wherever in the solve it stands, also inside a stretch that its word repeats. | `c600-session/tests/persist_jumble.rs`: `a_wrong_letter_in_a_repeated_stretch_ends_the_opening_at_its_action` (both puzzles) |
+| N3 | A commit that moves a protected orbit is let through, under Net or under Strict, because its word was composed and not walked. | `c600-kernel/tests/compose.rs`: `a_composed_word_is_judged_by_its_literal_letters` |
+| N4 | The history, the undo or the redo is shorter than before the closing, or the last commit is lost. | `c600-session/tests/persist_jumble.rs`: `a_long_solve_opens_with_its_whole_history` (both puzzles) |
 | N5 | The journal is read once, changes before the opening is accepted, and is accepted all the same; or a torn end is cut without its copy, or taken for whole. | |
-| N6 | An error is reported at another action than the first bad one, or depends on the threads. | |
-| N7 | A stop waits for the end of the opening, or a stopped opening leaves a trace on the disk. | |
+| N6 | An error is reported at another action than the first bad one, or depends on the threads. | the test of N2, which has a second wrong action after the first |
+| N7 | A stop waits for the end of the opening, or a stopped opening leaves a trace on the disk. | `c600-kernel/tests/compose.rs`: `a_no_ends_the_work_on_every_thread`, `a_word_is_asked_for_every_letter_and_stops_at_a_no` |
 | N8 | One commit or one preview takes noticeably longer than before, or takes the processor away from the window. | |
 | N9 | Something that is kept beside the journal decides what an opening shows: of another journal, build, model or puzzle, or damaged. | |
 
