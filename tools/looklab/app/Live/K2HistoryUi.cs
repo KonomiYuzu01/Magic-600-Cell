@@ -36,7 +36,7 @@ internal static class K2HistoryUi
         async Task Size(int wide, int high) { tree.Root.Size = new Vector2I(wide, high); await Frames(4); }
         void Check(bool good, string what) { if (!good) throw new Exception("history: " + what); }
         static string? Label(string row) => row switch { "protection.orbit.set" => "Protect orbit", "macro.save" => "Save macro", _ => null };
-        var reader = new Reader(root); CommandReceipt receipt = reader.Receipt(); var history = new SolveHistory(); var next = new NextSteps();
+        var reader = new Reader(root); CommandReceipt receipt = reader.Receipt(); var history = new SolveHistory(); var next = new NextSteps(() => (long)Engine.GetFramesDrawn());
         history.Take(receipt); next.Take(receipt, Label); history.Step(reader, false); next.Step(reader, receipt.Moment, history.Moves.Shown);
         string undoes = next.Words(true, Label), redoes = next.Words(false, Label);
         Check(history.Moves.Stands && undoes.StartsWith("Undo: ", StringComparison.Ordinal) && redoes.StartsWith("Redo: ", StringComparison.Ordinal), $"the fixture: {undoes}, {redoes}");

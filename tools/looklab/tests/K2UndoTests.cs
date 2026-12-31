@@ -14,11 +14,15 @@ internal static partial class Program
         (nameof(K2UndoACommitEmptiesTheDraftAndOneLineStands), K2UndoACommitEmptiesTheDraftAndOneLineStands),
         (nameof(K2UndoTakeBackPutsTheStepsInAndUndoesNothing), K2UndoTakeBackPutsTheStepsInAndUndoesNothing),
         (nameof(K2UndoTheLineGoesWithTheNextStepOrTheSolve), K2UndoTheLineGoesWithTheNextStepOrTheSolve),
+        (nameof(K2UndoACommittedPartSaysWhatStays), K2UndoACommittedPartSaysWhatStays),
         (nameof(K2UndoTheLibrarySeesTheEmptiedDraft), K2UndoTheLibrarySeesTheEmptiedDraft),
         (nameof(K2UndoTheButtonsSayWhatTheNextPressDoes), K2UndoTheButtonsSayWhatTheNextPressDoes),
         (nameof(K2UndoAPressSaysWhatItDidAndWhatIsLeft), K2UndoAPressSaysWhatItDidAndWhatIsLeft),
+        (nameof(K2UndoAPressIsForTheStepThatItsWordsNamed), K2UndoAPressIsForTheStepThatItsWordsNamed),
+        (nameof(K2UndoTwoPressesBeforeAPictureAreOneStep), K2UndoTwoPressesBeforeAPictureAreOneStep),
         (nameof(K2UndoAnEntryIsReadOnce), K2UndoAnEntryIsReadOnce),
         (nameof(K2UndoOneRowIsComparedAtATime), K2UndoOneRowIsComparedAtATime),
+        (nameof(K2UndoAComparedStepIsCountedWithoutTheWholeList), K2UndoAComparedStepIsCountedWithoutTheWholeList),
     };
 
     private static K2DraftHost K2UndoDrafted()
@@ -64,6 +68,22 @@ internal static partial class Program
         host = K2UndoDrafted(); host.Commits(); host.Settle(); host.Line.Press(SolveDraft.PolicyRow, null); Check(host.View.Offer!.Row == SolveDraft.PolicyRow, "the question is hidden by the line");
     }
 
+    // Never: the first turns of the draft are on the puzzle, all its steps stand there still, and nothing says so.
+    private static void K2UndoACommittedPartSaysWhatStays()
+    {
+        K2DraftHost host = K2UndoDrafted();
+        void Built(ulong preview, string args) => host.Line.Take(host.Receipt(PreviewWords.BuildRow, CommandOutcome.NoEffect) with { Args = args, Preview = preview });
+        void Commits(ulong preview) { host.State++; host.Line.Take(host.Receipt(PreviewWords.CommitRow) with { Args = $"{{\"confirm\":true,\"preview\":{preview}}}" }); host.Settle(); }
+        string First(int turns, int of) => $"{{\"draft\":{{\"part\":{{\"first\":{turns},\"preview\":{of}}}}}}}";
+        // The host works the part out beside the frames, and holds no preview meanwhile.
+        Built(7, SolveDraft.DraftRecord); host.Settle(); Built(8, First(2, 7)); Commits(8);
+        Sequence(host.Told, new[] { "Committed the first 2 turns. The draft still holds all 5 steps." }, "after a part: " + string.Join(" | ", host.Told)); Equal((K2UndoCounts(host), host.View.Offer), ("1 turn | 3 turns | 1 turn", null));
+        // A part of a part is one of the draft too, and one turn is one.
+        host.Told.Clear(); Built(9, SolveDraft.DraftRecord); Built(10, First(4, 9)); Built(11, First(1, 10)); Commits(11); Sequence(host.Told, new[] { "Committed the first turn. The draft still holds all 5 steps." }, "after a part of a part: " + string.Join(" | ", host.Told));
+        // The part of another word, and the whole draft, leave nothing to say here.
+        host.Told.Clear(); Built(12, "{\"draft\":\"word[1, 2, 3]\"}"); Built(13, First(2, 12)); Commits(13); Built(14, SolveDraft.DraftRecord); host.Commits(); host.Settle(); Equal(host.Told.Count, 0, "said of another word: " + string.Join(" | ", host.Told));
+    }
+
     // The library shows the draft beside it: a question to save a phase ends when a commit empties it, and a turn ends none.
     private static void K2UndoTheLibrarySeesTheEmptiedDraft()
     {
@@ -83,7 +103,7 @@ internal static partial class Program
 
     private static void K2UndoTheButtonsSayWhatTheNextPressDoes()
     {
-        var next = new NextSteps(); var host = new K2HistHost { Now = new[] { "lived first" } }; int drawn = 0; next.Changed += () => drawn++;
+        var next = new NextSteps(() => 0); var host = new K2HistHost { Now = new[] { "lived first" } }; int drawn = 0; next.Changed += () => drawn++;
         Equal((next.Words(true, row => row), next.Words(false, row => row)), ("Undo", "Redo"), "no solve is open");
         CommandReceipt receipt = K2UndoReceipt(); Equal(next.Take(receipt, row => row), null, "a receipt that undid nothing is told");
         Equal((next.Words(true, row => row), next.Due), ("Undo: 1 step", true), "before it is read");
@@ -100,25 +120,73 @@ internal static partial class Program
 
     private static void K2UndoAPressSaysWhatItDidAndWhatIsLeft()
     {
-        var next = new NextSteps(); var host = new K2HistHost { Now = new[] { "lived first" } }; CommandReceipt first = K2UndoReceipt(); next.Take(first, row => row); next.Step(host, first.Moment, null);
+        var next = new NextSteps(() => 0); var host = new K2HistHost { Now = new[] { "lived first" } }; CommandReceipt first = K2UndoReceipt(); next.Take(first, row => row); next.Step(host, first.Moment, null);
         // The entry that is undone now is the one that a redo would do; the words are the entry's own.
         Equal(next.Take(K2UndoReceipt(SessionRows.Undo, HistoryWay.Undo, 54, 55, 54), row => row), $"Undone: {K2UndoName(55)}, 54 of 58 steps left");
         Equal(next.Take(K2UndoReceipt(SessionRows.Redo, HistoryWay.Redo, 55, 56, 55), row => row), $"Redone: {K2UndoName(55)}, now 55 of 58 steps");
         // Not read yet: it says that one step was undone, and never another one's name.
-        Equal(new NextSteps().Take(K2UndoReceipt(SessionRows.Undo, HistoryWay.Undo, 54, 55, 54), row => row), "Undone: 1 step, 54 of 58 steps left");
+        Equal(new NextSteps(() => 0).Take(K2UndoReceipt(SessionRows.Undo, HistoryWay.Undo, 54, 55, 54), row => row), "Undone: 1 step, 54 of 58 steps left");
         // One that was refused undid nothing, and an undo of the layout is none of the puzzle.
         Equal(next.Take(K2UndoReceipt(SessionRows.Undo, null) with { Outcome = CommandOutcome.Refused }, row => row), null); Equal(next.Take(K2UndoReceipt("layout.undo", HistoryWay.Undo), row => row), null);
         K2P4InOrder(Repo("renderer/shell/project/ShellAdapters.History.cs"), "the status line", "_next.Take(receipt", "SolveHistory.Jumped(receipt)", "Frame.Say(words)");
     }
 
+    // The buttons over a session's gate, as the window has them: a press gives the step that the button named in the last picture.
+    private sealed class K2UndoPressed
+    {
+        public readonly K2P1Session Session = new();
+        public readonly K2P1Host Host = new();
+        public readonly SessionFeed Feed = K2P1Feed();
+        private readonly NextSteps next; private readonly SessionGate gate; private int picture;
+        public K2UndoPressed(int twists)
+        {
+            next = new NextSteps(() => picture); gate = new SessionGate(LabRegistry(), Feed, Host); SolveMoment solve = K2HistReceipt("lived first").Moment!;
+            Feed.Received += receipt => next.Take(receipt with { Moment = solve }, row => row);
+            Host.Invokes = row => { Feed.Take(row == SessionRows.Undo ? Session.Undo() : Session.Redo()); return (true, 0, null); };
+            Feed.Take(Session.Open()); for (int i = 0; i < twists; i++) Feed.Take(Session.Twist(3 + i, 5)); Draws();
+        }
+        public void Draws() => picture++;
+        public string? Button(string row) => gate.Run(row, null, UserEvent.Click("history") with { Step = next.Named(row == SessionRows.Undo) }, (command, argument) => Feed.Why(command, argument));
+        public string? Key(string row) => gate.Run(row, null, UserEvent.Key("Ctrl+Z"), (command, argument) => Feed.Why(command, argument));
+        public int Stands => Feed.Moves!.Cursor;
+    }
+
+    // Never: the button says "Undo: A" and the press undoes C, since two quick twists were still on their way.
+    private static void K2UndoAPressIsForTheStepThatItsWordsNamed()
+    {
+        var on = new K2UndoPressed(1);
+        on.Host.Settles = () => { on.Host.Settles = null; on.Feed.Take(on.Session.Twist(4, 6)); on.Feed.Take(on.Session.Twist(5, 7)); };
+        Equal((on.Button(SessionRows.Undo), on.Host.Sent.Length, on.Stands), (Presses.Moved, 0, 3), "a press whose step is not the newest any more");
+        Equal((on.Button(SessionRows.Undo), on.Host.Sent.Length), (Presses.Moved, 0), "pressed again before the new words are drawn");
+        on.Draws(); Equal((on.Button(SessionRows.Undo), on.Stands), ((string?)null, 2), "the press on the words that are drawn");
+        // The key names no step: it undoes the newest one, whatever was drawn.
+        on.Host.Settles = () => { on.Host.Settles = null; on.Feed.Take(on.Session.Twist(6, 8)); };
+        Equal((on.Key(SessionRows.Undo), on.Stands), ((string?)null, 2), "Ctrl+Z after a twist on its way");
+        // Both pairs of buttons, in the top bar and in the dock, press by this one way, which asks before a waiting twist is sent.
+        string shell = Repo("renderer/shell/project/ShellAdapters.History.cs");
+        K2P4InOrder(shell, "both pairs of buttons", "panel.Command += Press;", "row => Press(row, null)", "private void Press(string row, string? argument)", "Step = _next.Named(row == SessionRows.Undo)");
+    }
+
+    // Never: two quick clicks undo a second step that no words have named yet, while the first one still holds the picture.
+    private static void K2UndoTwoPressesBeforeAPictureAreOneStep()
+    {
+        foreach (string row in new[] { SessionRows.Undo, SessionRows.Redo })
+        {
+            var on = new K2UndoPressed(3); if (row == SessionRows.Redo) { for (int i = 0; i < 3; i++) on.Key(SessionRows.Undo); on.Draws(); }
+            int sent = on.Host.Sent.Length;
+            Equal((on.Button(row), on.Button(row), on.Host.Sent.Length - sent), ((string?)null, Presses.Moved, 1), row + " twice before a picture");
+            on.Draws(); Equal((on.Button(row), on.Host.Sent.Length - sent), ((string?)null, 2), row + " after the picture");
+        }
+    }
+
     // Never: work in each frame, or a page for each undo of steps that were read already.
     private static void K2UndoAnEntryIsReadOnce()
     {
-        var next = new NextSteps(); var host = new K2HistHost { Now = new[] { "lived first" } }; CommandReceipt receipt = K2UndoReceipt(); next.Take(receipt, row => row);
+        var next = new NextSteps(() => 0); var host = new K2HistHost { Now = new[] { "lived first" } }; CommandReceipt receipt = K2UndoReceipt(); next.Take(receipt, row => row);
         for (int i = 0; i < 5; i++) next.Step(host, receipt.Moment, null); Equal(host.Reads, 1, "it reads in each frame");
         for (long at = 54; at > 40; at--) { next.Take(K2UndoReceipt(SessionRows.Undo, HistoryWay.Undo, at, at + 1, (int)at), row => row); Check(!next.Due, "entry " + at + " is asked for again"); }
         // What the History dock has read is not read here once more.
-        next = new NextSteps(); next.Take(receipt, row => row); next.Step(host, receipt.Moment, K2UndoPage()); Equal((host.Reads, next.Due, next.Words(true, row => row)), (1, false, "Undo: " + K2UndoName(55)));
+        next = new NextSteps(() => 0); next.Take(receipt, row => row); next.Step(host, receipt.Moment, K2UndoPage()); Equal((host.Reads, next.Due, next.Words(true, row => row)), (1, false, "Undo: " + K2UndoName(55)));
         // Another solve has other entries under the same numbers.
         next.Take(K2UndoReceipt(of: "opened first"), row => row); Equal((next.Words(true, row => row), next.Due), ("Undo: 1 step", true), "the words of the solve before");
         // A solve that cannot be read asks once, and the buttons say what is sure.
@@ -139,5 +207,24 @@ internal static partial class Program
         for (int i = 0; i < 10; i++) view.Step(host, false); Equal(drawn, before, "the list is drawn anew while nothing happens");
         Press(0); Equal(view.HeadLine(entry => ((int)entry, 10)), "At start (0 of 10)"); Press(0); Equal((history.Compared, view.IsOpen), ((long?)null, false), "a second press does not close it");
         K2P4InOrder(Repo("renderer/shell/project/ShellChrome.cs"), "the word over the present view", "ShellAdapters.Past.Shown = () => _pictureStale = true;", "ShellAdapters.Past.Compared == null ? \"committed\" : \"now\"");
+    }
+
+    // Never: the view says "After entry 57" until the solver has scrolled through the whole list, reads the list for its words, or
+    // counts an entry that is no step.
+    private static void K2UndoAComparedStepIsCountedWithoutTheWholeList()
+    {
+        var history = new SolveHistory(); var host = new K2HistHost { Now = new[] { "lived first" } }; CommandReceipt receipt = K2UndoReceipt(); history.Take(receipt);
+        // Out of sight nothing is read, and what the receipt says is enough for the start and for the step that stands.
+        Equal((history.StepOf(0), history.StepOf(55), history.StepOf(20), host.Reads), ((0, 58), (55, 58), ((int?)null, 58), 0), "before the list is read");
+        history.Step(host, false); Check(history.Moves.Stands && history.Moves.Shown!.Next != null, "the whole list is read");
+        Equal((history.StepOf(57), history.StepOf(9), history.StepOf(8), host.Reads), ((57, 58), (9, 58), ((int?)null, 58), 1), "in the first page");
+        // A turn is made: the list is read again, and the step that was named keeps its number.
+        history.StepOf(20); history.Take(receipt); Check(!history.Moves.Stands, "the list stands"); Equal(history.StepOf(20), (20, 58), "while the list is read again");
+        history.Take(K2UndoReceipt(of: "opened first", undo: null, redo: null)); Equal(history.StepOf(20).Step, null, "the step of another solve");
+        // An entry that no undo takes back is no step, and one that was replaced is none any more.
+        host.Says = (_, answer) => { JsonNode page = JsonNode.Parse(answer)!; foreach (JsonNode? row in page["value"]!["entries"]!.AsArray()) if ((long)row!["entry"]! is 40 or 30) row["state"] = (long)row["entry"]! == 40 ? "not_undoable" : "replaced"; return page.ToJsonString(); };
+        history = new SolveHistory(); history.Take(receipt with { Moves = receipt.Moves with { Length = 56 } }); history.Step(host, false);
+        Equal((history.StepOf(41), history.StepOf(40), history.StepOf(39), history.StepOf(30), history.StepOf(29)), ((39, 56), ((int?)null, 56), (38, 56), ((int?)null, 56), (29, 56)), "the entries between the steps");
+        K2P4InOrder(Repo("renderer/shell/project/ShellAdapters.History.cs"), "the words over the past state", "ShellAdapters.Past.Attach(seat, _history.StepOf,", "_history.Changed += ShellAdapters.Past.Redraw;");
     }
 }

@@ -20,6 +20,7 @@ internal static partial class Program
         (nameof(HandBothTargets), HandBothTargets),
         (nameof(HandMixedRoll), HandMixedRoll),
         (nameof(HandRestartsAfterPrepared), HandRestartsAfterPrepared),
+        (nameof(HandLeavesTheLookToTheCustomisation), HandLeavesTheLookToTheCustomisation),
         (nameof(HandPersonalSettings), HandPersonalSettings),
         (nameof(HandUnavailableTheme), HandUnavailableTheme),
         (nameof(HandRefusedAndSwitched), HandRefusedAndSwitched),
@@ -187,6 +188,30 @@ internal static partial class Program
         Equal((host.At, w.Model.PairRatio), (2, .6));
         w = HandWindow(host.Reopened());
         Equal((host.At, w.Model.PairRatio), (2, .6));
+    }
+
+    // Never: what a customisation says of the look goes with the next opening since the solver had arranged a pane before it, or stays
+    // after its undo since they arranged one under it. What they arranged stays, and so does a density that no customisation touches.
+    private static void HandLeavesTheLookToTheCustomisation()
+    {
+        void Stands(K2C1Window w, string? key, string theme, string density, double pair, string when) => Equal((w.Row("F8"), w.Look.Theme, w.Look.Density, w.Model.PairRatio), (key, theme, density, pair), when);
+        K2C1Window Next(K2C1Host host, bool safe = false) { var w = HandWindow(host.Reopened(), safe: safe); w.Frame(); return w; }
+        var host = new K2C1Host(); var w = HandWindow(host); w.Arrange(.7); w.Frame(); w.Script(K2C1Studio); w.Apply(); w.Frame(); w.Tracker.Record(); w.Frame();
+        Equal(w.Called("work.layout.set"), 1, "what the customisation changed is stored as the hand's");
+        w = Next(host); Stands(w, "display.frame.toggle", "paper", "comfortable", .7, "arranged before the customisation");
+        w.Press(K2C1Undo); w.Frame(); Stands(w, null, "graphite", "compact", .7, "its undo"); w.Press(K2C1Redo); w.Frame(); Stands(w, "display.frame.toggle", "paper", "comfortable", .7, "its redo");
+        host = new K2C1Host(); w = HandWindow(host); w.Script(K2C1Studio); w.Apply(); w.Arrange(.7); w.Frame();
+        w = Next(host); Stands(w, "display.frame.toggle", "paper", "comfortable", .7, "arranged under the customisation");
+        w.Press(K2C1Undo); w.Frame(); Stands(w, null, "graphite", "compact", .7, "the undo of the customisation under it");
+        w = Next(host); Stands(w, null, "graphite", "compact", .7, "the opening after that undo");
+        // The turn that ran held the arrangement back until the customisation was applied.
+        bool busy = true; host = new K2C1Host(); w = HandWindow(host, () => busy); w.Arrange(.7); w.Script(K2C1Studio); w.Apply(); busy = false; w.Frame();
+        Equal(w.Called("work.layout.set"), 1); Stands(Next(host), "display.frame.toggle", "paper", "comfortable", .7, "held back by a turn");
+        // A customisation of the keys alone leaves the density that the solver chose.
+        host = new K2C1Host(); w = HandWindow(host); w.Tune(a => a.SetDensity("comfortable")); w.Frame(); w.Script(new('k') { Keys = new() { ["F8"] = "display.frame.toggle" } }); w.Apply(); w.Frame();
+        Stands(Next(host), "display.frame.toggle", "graphite", "comfortable", .5, "the solver's own density");
+        // Without the customisations their density goes too.
+        host = new K2C1Host(); w = HandWindow(host); w.Script(K2C1Studio); w.Apply(); w.Arrange(.7); w.Frame(); Stands(Next(host, safe: true), null, "graphite", "compact", .7, "safe mode");
     }
 
     private static void HandPersonalSettings()

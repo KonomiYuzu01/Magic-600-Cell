@@ -222,7 +222,8 @@ internal static partial class Program
         // An answer without a number is no jump: the solver would not know how far it goes.
         JsonNode silent = JsonNode.Parse(K2HistRecord.Value["lived forward"].Answer)!; Check(silent["value"]!.AsObject().Remove("steps"), "the host's answer has no number of steps");
         Equal((SolveRequests.Action(page, 58, "rollback").Read(silent.ToJsonString(), history.Present!) as SolveTold<SolveAction>)?.Value.Steps, null, "a number that nobody gave");
-        Check(!Read("app/Chrome/Model/SolveHistory.cs").Contains(".Cursor", StringComparison.Ordinal), "the window counts the steps itself");
+        // The receipt's place is for the words over a compared state (StepOf) alone.
+        Check(Read("app/Chrome/Model/SolveHistory.cs").Split('\n').Where(line => line.Contains(".Cursor", StringComparison.Ordinal)).All(line => line.Contains("(steps, stands) =", StringComparison.Ordinal)), "the window counts the steps of a jump itself");
         // A jump that stopped: what is left of it, and the words of what was done, from the receipt.
         (history, host) = K2HistOpen(4, "stopped first", "stopped resume"); SolveRollback left = history.Moves.Shown!.Rollback!;
         Equal((SolveHistoryWords.Stopped(left), left.Target, history.Steps(1)), ("The jump stopped after 2 of 3 steps", 1L, 1L)); history.Press("session.rollback", "history:1", host); Equal(history.Asked!.Yes, "Go back 1 step");

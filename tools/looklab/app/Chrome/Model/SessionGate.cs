@@ -188,6 +188,8 @@ public sealed class SessionGate
         if (unavailable(row, argument) is { } reason) return reason;
         // The stop of a job and the recovery need no newest receipt.
         if (row is not (SessionRows.Stop or SessionRows.Reconnect) && unread != null) return unread;
+        // The words on the button named one step. The newest one is another where a twist was on its way, or an undo just ran.
+        if (asked?.Step is { } named && NextSteps.Target(row == SessionRows.Undo ? feed.Last?.Moves.Undo : feed.Last?.Moves.Redo) != named) return Presses.Moved;
         switch (row)
         {
             case SessionRows.Stop: feed.Jobs.Stop(feed.Jobs.Named(argument)!); return null;

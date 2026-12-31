@@ -153,6 +153,27 @@ public sealed class SolveHistory
     // The entry whose state stands beside the present one (0 for the start), or null.
     public long? Compared { get; private set; }
     public void Compare(long? entry) { if (Compared == entry) return; Compared = entry; Safe.Raise(Changed); }
+    // How many steps the newest receipt counts, the entry of the one that stands with its number, and the last one that StepOf counted.
+    private int steps;
+    private (long Entry, int? Step) stands, counted;
+    // Which step of how many an entry is, for the words over its state: the receipt counts the steps, and the rows that are read
+    // already say how many of them are later. Null where they do not reach the entry, or where it is no step. Nothing is read for it.
+    public (int? Step, int Total) StepOf(long entry)
+    {
+        if (entry == 0 || entry == stands.Entry) return (entry == 0 ? 0 : stands.Step, steps);
+        if (Moves is { Stands: true, Shown: { } page })
+        {
+            int later = 0;
+            foreach (SolveEntry row in page.Entries)
+            {
+                bool step = row.State is "applied" or "undone";
+                if (row.Entry == entry) { counted = (entry, step ? steps - later : null); break; }
+                if (step) later++;
+            }
+        }
+        // While the list is read again, a step keeps its number.
+        return (counted.Entry == entry ? counted.Step : null, steps);
+    }
     private (SolvePress Press, string Words, int Frames)? way;
     private bool unread;
     private bool watched = true;
@@ -200,6 +221,7 @@ public sealed class SolveHistory
         Naming &= receipt is not { Row: MarkRow, Outcome: CommandOutcome.Committed or CommandOutcome.NoEffect };
         bool same = watched && Moves.Shown != null && Asked == null && Refused == null && way == null;
         (Present, Asked, Refused, way) = (receipt.Moment, null, way == null ? null : Refusal(0, SessionGate.Changed), null);
+        (steps, stands) = (receipt.Moves.Length, (NextSteps.Target(receipt.Moves.Undo) ?? 0, receipt.Moves.Cursor));
         Moves.Due();
         if (Present == null) Moves.Fail();
         if (!same || Present == null) Safe.Raise(Changed);
@@ -212,6 +234,7 @@ public sealed class SolveHistory
     {
         (Present, Asked, Refused, Opened, Marked, way, held) = (null, null, null, null, null, null, null);
         (Marks, Unmarked, Naming) = (Array.Empty<SolveMark>(), null, false);
+        (steps, stands, counted) = (0, default, default);
         Moves.Forget();
     }
 

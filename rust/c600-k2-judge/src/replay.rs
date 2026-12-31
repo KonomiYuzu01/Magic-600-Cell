@@ -38,12 +38,13 @@ struct Entrance {
     jumble: String,
 }
 
-/// The command layer's own rule (`layer.rs`, `by_hand`): the data of such an arrangement begin with three zero bytes.
-/// The journal names the object that holds them.
+/// The command layer's own rule (`layer.rs`, `hand_record` and `by_hand`): the row of the layout stores it, and the data of
+/// such an arrangement begin with three zero bytes. The journal names the object that holds them.
 fn by_hand(input: &Input, tx: &Value) -> Result<bool> {
     let written: Vec<_> = writes(tx).collect();
     let [write] = written[..] else { return Ok(false) };
-    if string(tx, "kind")? != "workspace" || write.get("name") != Some(&text("overlay/hand1")) {
+    let layout = string(tx, "kind")? == "workspace" && string(tx, "row")? == "work.layout.set";
+    if !layout || write.get("name") != Some(&text("overlay/hand1")) {
         return Ok(false);
     }
     let Some(name) = field(write, "value")?.get("object").and_then(Value::as_str) else { return Ok(false) };

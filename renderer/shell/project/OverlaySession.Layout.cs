@@ -72,7 +72,7 @@ public sealed partial class OverlaySession
         {
             (window.Tracker.Journal, window.Tracker.Arranged) = (null, null);
             var home = _home.State.Split(LayoutTracker.Cut);
-            home[0] = AsNow(InForce != null ? Over(Here().Look) : home[0]);
+            home[0] = AsNow(InForce != null ? Over(LaidLook()) : home[0]);
             if (window.Layouts.Stored.TryGetValue(InWindow(home[1]), out string? own)) home[2] = own;
             home[^1] = _mark;
             window.Tracker.Picture(new[] { _home with { State = string.Join(LayoutTracker.Cut, home) } }, 0);
@@ -94,8 +94,13 @@ public sealed partial class OverlaySession
     {
         if (_pending.Count > 0 && !_pending[^1].Hand) { _pending[^1].Step.State = state; return; }
         _window!.Tracker.Layout.Arrange(state);
-        Waits(new LayoutStep("By hand", state), true);
+        Waits(ByHand(state), true);
     }
+
+    // What the customisations say of the look: nothing where none are in force.
+    private IReadOnlyDictionary<string, string> LaidLook() => InForce == null ? new Dictionary<string, string>() : Here().Look;
+    // An arrangement by hand has it, as it was then, in the place of a step's name.
+    private LayoutStep ByHand(string state) => new(string.Join("\n", LaidLook().Select(value => value.Key + "=" + value.Value)), state);
 
     private void Waits(LayoutStep step, bool hand)
     {
@@ -227,7 +232,12 @@ public sealed partial class OverlaySession
         // What the solver arranged by hand after that step stands over it.
         _held = true;
         if (Parts(now[HandMark.Length..]) is { } newest)
+        {
+            // The customisations may say something else of the look by now. That goes over the solver's own, as when it came into force.
+            var then = Values(string.Join("\n", newest[0].Split('\n').Where(line => line.Contains('='))));
+            newest[7] = ForSolve(LookOver(newest[7], _shippedLook, then, LaidLook()));
             tracker.Layout.Arrange(string.Join(LayoutTracker.Cut, Known(newest[7..], _sent.Contains(now)).Append(live[^2]).Append(_mark)));
+        }
         tracker.Restore(tracker.Current);
     }
 }

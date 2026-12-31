@@ -300,6 +300,7 @@ internal static partial class Program
         // Hidden dock with stale list: Opens() is true and Why() does not refuse with "the history is being read again".
         history.Take(K2HistReceipt("lived first"));
         Check(history.Opens("session.rollback", "history:55") && history.Why("session.rollback", "history:55") == null, "hidden dock refused typed row as being read");
+        Check(history.Moves.Shown != null && history.StepOf(50).Step == null, "the words over a past state count rows that are out of date");
         string? heldWhy = "unset";
         history.Hold("session.rollback", "history:55", why => heldWhy = why);
         history.Watch(true); history.Step(host, waits: false);
@@ -308,10 +309,6 @@ internal static partial class Program
         history.Take(K2HistReceipt("lived first")); history.Watch(false);
         string? closedWhy = "unset"; history.Hold("session.rollback", "history:55", why => closedWhy = why);
         history.Step(host, waits: true); Equal(closedWhy, SolveHistory.Shut, "closing dock did not end held row");
-        // Source check for DescribeEntry guarding Stands (requires Godot adapter wiring).
-        string adapter = Repo("renderer/shell/project/ShellAdapters.History.cs");
-        string describe = K2P4Body(adapter, "private (int? Step, int Total) DescribeEntry(long entry)");
-        Check(describe.Contains("Stands: true", StringComparison.Ordinal), "DescribeEntry reads stale Moves.Shown without checking Stands");
     }
 
     // D-155: double-clicking Copy into an empty phase opens the copy once and leaves no replace question.

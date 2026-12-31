@@ -56,6 +56,8 @@ internal sealed class PastAdapter : IPastHost
     private void DropPane() { if (_panel == null) return; _seat?.Frame.RemovePane(HistoryViews.Pane); if (GodotObject.IsInstanceValid(_panel)) _panel.QueueFree(); _panel = null; }
     private void LayoutChanged() { if (!_openingPane && _view.IsOpen && _seat is { } s && !s.Frame.Model.IsOpen(HistoryViews.Pane)) { _view.Close(this, UserEvent.Click("pane close")); DropPane(); } }
     private void Sync() { if (!_view.IsOpen) DropPane(); else _panel?.Refresh(); Tell(); }
+    // The list was read: the step's number may be known now.
+    public void Redraw() => _panel?.Refresh();
     private void Tell() { if (Compared == _compared) return; _compared = Compared; _told?.Invoke(_compared); Shown?.Invoke(); }
 
     public string? OpenView(string view, string source, UserEvent? asked) => _seat is not { } seat ? SessionRows.NoSession

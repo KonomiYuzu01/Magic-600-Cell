@@ -720,7 +720,11 @@ fn taken_back(f: &mut Fixture) {
 }
 
 fn commit(f: &mut Fixture, frames: &mut c600_command::HeadlessFrames) {
-    let Status::Running(id) = f.call("operation.preview", preview()).status else { panic!("no preview") };
+    commit_of(f, frames, preview());
+}
+
+fn commit_of(f: &mut Fixture, frames: &mut c600_command::HeadlessFrames, word: Value) {
+    let Status::Running(id) = f.call("operation.preview", word).status else { panic!("no preview") };
     f.layer.run_jobs();
     frames.present(&mut f.shell, &mut f.layer, id).unwrap();
     let built = f.layer.preview().unwrap().id as i64;
@@ -810,6 +814,35 @@ fn take_back_puts_the_same_steps_into_the_draft_again() {
     assert_eq!(draft(&f), [vec![6], vec![4], vec![]]);
     f.layer = reopen(f.layer.store().clone()).unwrap();
     assert_eq!(draft(&f), [vec![6], vec![4], vec![]]);
+}
+
+/// Never: the steps of an older solve that committed its draft twice stand in the draft after the second commit, as if they
+/// still had to be done. There the phases kept their steps, so the second word had those of the first one again. This build
+/// commits that word only as a typed one, and the journal has the same transaction for both.
+#[test]
+fn an_older_solve_that_committed_its_standing_draft_twice_has_none_of_it_left() {
+    let (mut f, mut frames) = (fixture(), c600_command::HeadlessFrames::new());
+    f.write(EDIT, edit("Prepare", typed("word[2]")));
+    f.write(EDIT, edit("Core", typed("word[3]")));
+    commit(&mut f, &mut frames);
+    f.write(EDIT, edit("Core", typed("word[3, 5]")));
+    let core = [vec![], vec![3, 5], vec![]];
+    assert_eq!(draft(&f), core);
+    let whole = json::parse(br#"{"draft": {"recipe": [{"kind": "word", "moves": [2, 3, 5]}]}}"#).unwrap();
+    commit_of(&mut f, &mut frames, whole);
+    let restored = reopen(f.layer.store().clone()).unwrap();
+    assert!(restored.recovery().is_none());
+    assert_eq!((draft(&f), restored.current_draft().unwrap()), (NONE, NONE));
+    // Each step back has the draft as it stood there.
+    for before in [core, NONE, [vec![2], vec![3], vec![]]] {
+        go(&mut f, Direction::Undo);
+        let restored = reopen(f.layer.store().clone()).unwrap();
+        assert_eq!((draft(&f), restored.current_draft().unwrap()), (before.clone(), before));
+    }
+    for after in [NONE, [vec![], vec![3, 5], vec![]], NONE] {
+        go(&mut f, Direction::Redo);
+        assert_eq!(draft(&f), after);
+    }
 }
 
 /// Never: a solve from before the draft was emptied does not open any more. There a turn went behind the committed ones.

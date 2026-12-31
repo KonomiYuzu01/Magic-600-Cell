@@ -681,13 +681,19 @@ fn an_arrangement_by_hand_is_no_step_of_the_layout() {
     s.step("layout.redo");
     s.send("work.layout.set", hand("AAAAZGVm"));
     s.step("layout.undo");
-    let report = copy.judge(&s.close(), 0);
+    let expect = s.close();
+    let report = copy.judge(&expect, 0);
     let a = actions(&report);
     for at in [3, 5] {
         assert_eq!(v(a[at], "layout"), v(a[at - 1], "layout"), "action {at}");
         assert_eq!((v(a[at], "stored_layout"), v(a[at], "history")), (&Value::Bool(true), &text("layout")));
         assert_ne!(v(a[at], "layout_digest"), v(a[at - 1], "layout_digest"));
     }
+    // The same data under another row is a step of that row's history, as the command layer's `hand_record` has it.
+    forge(&copy, 4, |tx| *change(tx, "row") = text("workspace.set"));
+    let report = copy.judge(&expect, 2);
+    let a = actions(&report);
+    assert_ne!(v(a[3], "moves"), v(a[2], "moves"), "a step of another row counts as an arrangement by hand");
 }
 
 /// A write cuts the steps of the other history that wrote the same record, and an undo gives back the value before.

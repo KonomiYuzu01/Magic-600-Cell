@@ -89,6 +89,8 @@ public interface IDraftHost : ISolveReader
     string? Prepare();
     SentCall Send(string row, string args, bool confirms);
     void Say(string row, string why);
+    // On the status line: what was done, which no row was refused for.
+    void Tell(string words);
     // Where the next key's turn goes, as the key itself will say it: 1 to 3 for the phase, 4 more while turns go to the draft;
     // 0 where the host does not say.
     int Route();
@@ -142,6 +144,9 @@ public sealed class SolveDraft : IDraftSource
     private SolveHistoryPage? behind;
     // The preview that was made of this draft, and what the host checked of it at this moment.
     private ulong? ours;
+    // The last preview that was made of this draft or of its first turns, and how many those are, or null for the whole.
+    private sealed record Cut(ulong Preview, int? First);
+    private Cut? drafted;
     private DraftCheck? check;
     private bool look, works;
     // The check of this draft that runs, by its job; the newest one that ended; and what that says, while it is of now. One that is
@@ -192,7 +197,14 @@ public sealed class SolveDraft : IDraftSource
         (present, opening) = (now, now?.Opening ?? opening);
         if (now == null) { var why = new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable); phases.Fail(why); policy.Fail(why); undo.Known = true; }
         bool ran = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect;
-        if (receipt.Row == PreviewWords.BuildRow && receipt.Preview is { } made && ran) { (ours, check) = (Same(receipt.Args) ? made : null, null); look = ours != null; }
+        if (receipt.Row == PreviewWords.BuildRow && receipt.Preview is { } made && ran)
+        {
+            (ours, check) = (Same(receipt.Args) ? made : null, null); look = ours != null;
+            drafted = ours != null ? new Cut(made, null) : Part(receipt.Args) is { } part && part.Preview == drafted?.Preview ? part with { Preview = made } : drafted;
+        }
+        // The session takes the steps out of the draft that was committed whole. Of a part it does not, and the next preview has them all again.
+        if (receipt is { Row: PreviewWords.CommitRow, Outcome: CommandOutcome.Committed } && drafted is { First: { } first } && Shown(receipt.Args) == drafted.Preview)
+            host.Tell(Holds(first));
         if (receipt.Row == CheckRow && (checking == null || receipt.Job == checking))
         {
             (checking, verdict) = (null, null);
@@ -211,7 +223,25 @@ public sealed class SolveDraft : IDraftSource
         if (receipt.Row == TurnRow) held = receipt is { Outcome: CommandOutcome.Refused, Code: LockRefusal } ? Words(receipt.Message) : null;
         Safe.Raise(Changed);
 
+        static ulong? Shown(string? args)
+        {
+            if (args == null) return null;
+            using JsonDocument of = J.Parse(args);
+            return of.RootElement.TryGetProperty("preview", out JsonElement id) && id.TryGetUInt64(out ulong number) ? number : null;
+        }
+        static Cut? Part(string? args) => args == null ? null : CommandReceipt.Tried(() =>
+        {
+            using JsonDocument of = J.Parse(args);
+            return of.RootElement.GetProperty("draft").TryGetProperty("part", out JsonElement part) ? new Cut(part.GetProperty("preview").GetUInt64(), part.GetProperty("first").GetInt32()) : null;
+        });
         static bool Same(string? args) => args != null && CommandReceipt.Tried(() => { using JsonDocument of = J.Parse(args); return of.RootElement.GetProperty("draft").TryGetProperty("record", out JsonElement record) ? record.GetString() : null; }) == "solving/draft";
+    }
+
+    // The line after a commit of the draft's first turns.
+    private string Holds(int first)
+    {
+        long? all = phases.Shown is { } now ? now.Prepare.Turns + now.Core.Turns + now.Cleanup.Turns : null;
+        return $"Committed the first {(first == 1 ? "turn" : SolveHistory.Counted(first, "turn"))}. The draft still holds all {(all is { } steps ? SolveHistory.Counted(steps, "step") : "its steps")}.";
     }
 
     private static string Words(string? why) => RowWords.Plain(why) ?? SolveAction.NotNow;
@@ -232,7 +262,7 @@ public sealed class SolveDraft : IDraftSource
     {
         filled = false;
         phases.Forget(); policy.Forget(); behind = null;
-        (present, route, undo, ours, check, look, works, held, asked, naming) = (null, 0, default, null, null, false, false, null, null, null);
+        (present, route, undo, ours, drafted, check, look, works, held, asked, naming) = (null, 0, default, null, null, null, false, false, null, null, null);
         (checking, tested, verdict) = (null, null, null);
     }
 

@@ -103,6 +103,8 @@ internal static partial class Program
 
         public string? Prepare() { Action? now = OnPrepare; OnPrepare = null; now?.Invoke(); return Busy; }
         public void Say(string row, string why) => Said.Add(row + ": " + why);
+        public readonly List<string> Told = new();
+        public void Tell(string words) => Told.Add(words);
         public int Route() => At + (ToDraft ? 4 : 0);
         HostPreview? IDraftHost.Preview() => new(Preview, true, 0, null, Works ? new WordAtWork(99, 5000) : null);
         private int[] Letters(IEnumerable<JsonObject> parts) => parts.SelectMany(part => part["letters"] is JsonArray turns ? turns.Select(one => (int)one!) : new[] { 1, 2, 3, 4 }).ToArray();

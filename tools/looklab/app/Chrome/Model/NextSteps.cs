@@ -18,6 +18,10 @@ public sealed class NextSteps
     private readonly Dictionary<long, SolveEntry> known = new();
     private string? opening;
     private (long? Undo, long? Redo) at;
+    // The two steps that the buttons were last given, the picture after which that was, and the two that a picture has shown.
+    private (long? Undo, long? Redo) words, drawn;
+    private long since;
+    private readonly Func<long> pictures;
     private SolveHistoryPage? behind;
     private int changes;
 
@@ -25,14 +29,18 @@ public sealed class NextSteps
     public bool Due { get; private set; }
     public event Action? Changed;
 
+    // `pictures` counts the frames that the window has drawn.
+    public NextSteps(Func<long> pictures) => this.pictures = pictures;
+
     public static bool HasRoom(float width, float control) => width >= WordsFrom * control;
 
     // Each receipt. What an undo or a redo did, for the status line, or null for every other one.
     public string? Take(CommandReceipt receipt, Func<string, string?> label)
     {
-        if (receipt.Moment?.Opening != opening) known.Clear();
+        if (receipt.Moment?.Opening != opening) { known.Clear(); (words, drawn) = (default, default); }
         opening = receipt.Moment?.Opening;
         (at, behind) = (opening == null ? default : (Target(receipt.Moves.Undo), Target(receipt.Moves.Redo)), null);
+        Give();
         changes++;
         Due = Missing;
         Safe.Raise(Changed);
@@ -44,11 +52,17 @@ public sealed class NextSteps
         return back ? $"Undone: {name}, {stand} left" : $"Redone: {name}, now {stand}";
     }
 
-    public void Close() { known.Clear(); (opening, at, behind, Due) = (null, default, null, false); changes++; Safe.Raise(Changed); }
+    public void Close() { known.Clear(); (opening, at, words, drawn, behind, Due) = (null, default, default, default, null, false); changes++; Safe.Raise(Changed); }
 
     // The words of a button: its row alone where there is nothing to undo or redo.
     public string Words(bool undo, Func<string, string?> label) => (undo ? "Undo" : "Redo") + ((undo ? at.Undo : at.Redo) is not { } entry ? ""
         : ": " + (known.TryGetValue(entry, out SolveEntry? next) ? SolveHistoryWords.Step(next, label) : "1 step"));
+
+    // The step that a button named in the last picture, for the press on it: other words are not seen before the next one. 0 names none.
+    public long Named(bool undo) { Settle(); return (undo ? drawn.Undo : drawn.Redo) ?? 0; }
+
+    private void Give() { if (at == words) return; Settle(); (words, since) = (at, pictures()); }
+    private void Settle() { if (pictures() > since) drawn = words; }
 
     // Once a frame, while something is due and no turn moves: what the History dock has read already, or one page.
     public void Step(ISolveReader reader, SolveMoment? present, SolveHistoryPage? shown)
@@ -75,7 +89,8 @@ public sealed class NextSteps
     private bool Missing => at.Undo is { } undo && !known.ContainsKey(undo) || at.Redo is { } redo && !known.ContainsKey(redo);
     private void Learn(SolveHistoryPage page) { foreach (SolveEntry entry in page.Entries) known[entry.Entry] = entry; }
 
-    private static long? Target(string? hint)
+    // The entry that a receipt's hint for an undo or a redo names.
+    internal static long? Target(string? hint)
     {
         if (hint == null) return null;
         using JsonDocument told = J.Parse(hint);

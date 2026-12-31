@@ -25,7 +25,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
 {
     private SolveHistory _history = new();
     private SolveHistoryPanel? _panel;
-    private readonly NextSteps _next = new();
+    private readonly NextSteps _next = new(() => (long)Engine.GetFramesDrawn());
     private StepButtons? _steps;
     private AdapterSeat? _seat;
     // What the solver did for the press that may be sent some frames later.
@@ -62,7 +62,8 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         seat.Frame.Rebuilt += panel.Refresh;
         seat.Frame.Recoloured += panel.Refresh;
         Place(seat);
-        ShellAdapters.Past.Attach(seat, DescribeEntry, () => _history.Opened, PresentEntry, _history.Compare);
+        ShellAdapters.Past.Attach(seat, _history.StepOf, () => _history.Opened, PresentEntry, _history.Compare);
+        _history.Changed += ShellAdapters.Past.Redraw;
         if (seat.Feed.Last is { } last)
         {
             _history.Take(last);
@@ -73,6 +74,7 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
 
     public void Detach()
     {
+        _history.Changed -= ShellAdapters.Past.Redraw;
         ShellAdapters.Past.Detach();
         if (_seat is { } seat && _panel is { } panel)
         {
@@ -249,18 +251,17 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         }
     }
 
-    private void Press(string row, string? argument) => _seat?.Run(row, argument, UserEvent.Click("history"));
+    // The button names the next step, and the press is for that one: what is on its way until the row runs may be another.
+    private void Press(string row, string? argument)
+    {
+        var press = UserEvent.Click("history");
+        _seat?.Run(row, argument, argument is null && row is SessionRows.Undo or SessionRows.Redo ? press with { Step = _next.Named(row == SessionRows.Undo) } : press);
+    }
 
     private void CloseAll() { _history.Close(); _next.Close(); ShellAdapters.Past.Closed(); }
     // The entry where the solve stands now, or 0 at its start. The list says it while it is read; out of sight it is not, and is asked.
     private long? PresentEntry() => _history.Moves is { Stands: true, Shown: { } page } ? page.At
         : _history.Present is { } present && Read(SolveRequests.History(false, 1), present) is SolveTold<SolveHistoryPage> told ? told.Value.At : null;
-    private (int? Step, int Total) DescribeEntry(long entry)
-    {
-        if (_history.Moves is not { Stands: true, Shown: { Next: null } page }) return (null, 0);
-        for (int i = 0; i < page.Entries.Count; i++) if (page.Entries[i].Entry == entry) return (page.Entries.Count - i, page.Entries.Count);
-        return (null, page.Entries.Count);
-    }
 
     private void Take(CommandReceipt receipt)
     {

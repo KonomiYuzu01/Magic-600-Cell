@@ -20,6 +20,8 @@ public sealed record UserEvent(string Kind, string Input)
     public bool Queued { get; init; }
     // K2 P4: the solver's second action, by which they agree to what the first one made the window ask.
     public bool Confirms { get; init; }
+    // The step that the words on the pressed button named (NextSteps.Named). The press is for that one and for no other.
+    public long? Step { get; init; }
 }
 
 // The boundary ledger (build step B13): every staging, focusing, ordering or applying names the user event that asked

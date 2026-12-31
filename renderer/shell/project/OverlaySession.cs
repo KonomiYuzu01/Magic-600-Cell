@@ -265,8 +265,9 @@ public sealed partial class OverlaySession
     /// frame takes over, or null: then the product stands as it is.</summary>
     public OverlayLaid? Lay(WorkspaceSet layouts, Keymap keys, CommandRegistry registry, Appearance look)
     {
+        _shippedLook = look.Store();
         if (!_open) return null;
-        (_registry, _shippedKeys, _appearance, _shippedLook, _shippedLayouts) = (registry, keys, look, look.Store(), layouts);
+        (_registry, _shippedKeys, _appearance, _shippedLayouts) = (registry, keys, look, layouts);
         if (_host!.Lay(BuildProductJson(layouts, keys, registry, look)) != Ok) Stop(Plain(_host.LastError()));
         else if (Read(Laid, out string? unread) is not { } laid) Stop(unread!);
         else { (InForce, Off, _mark) = (laid, null, laid.Digest); _marks[_mark] = new Mark(laid.Digest, null); Owes(laid); }
@@ -716,7 +717,7 @@ public sealed partial class OverlaySession
                     if (reload) ReadLayouts();
                 }
                 // The solve has gone back to what it kept before that step. What stands now is kept in the next frame.
-                if (_held && _input != null) _pending.Add((new LayoutStep("By hand", _window!.Tracker.Capture()), _input, 0, true));
+                if (_held && _input != null) _pending.Add((ByHand(_window!.Tracker.Capture()), _input, 0, true));
             }
             Came(receipt);
         });
@@ -844,7 +845,7 @@ public sealed partial class OverlaySession
     }
 
     private static Dictionary<string, string> Values(string stored) =>
-        stored.Split('\n').Select(line => line.Split('=', 2)).ToDictionary(line => line[0], line => line[1], StringComparer.Ordinal);
+        stored.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.Split('=', 2)).ToDictionary(line => line[0], line => line[1], StringComparer.Ordinal);
 
     private static Appearance LookIn(string stored, Appearance like, string? family)
     {
