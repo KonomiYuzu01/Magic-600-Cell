@@ -15,7 +15,7 @@ use c600_session::persist::codes::FORMAT;
 use c600_session::persist::migrate::{ImportedHead, PublishError, Publisher};
 
 use crate::convert::convert_reporting;
-use crate::package::{self, Producer, Replay};
+use crate::package::{self, Producer, Replay, SESSION};
 use crate::report::{Report, Stage};
 use crate::source::{Refusal, Staged};
 use crate::sqlite::{Database, SqliteError, Value};
@@ -145,6 +145,11 @@ pub struct Built {
     pub bytes: Vec<u8>,
     /// The labels of the live head, as the package holds them.
     pub head_labels: Vec<u8>,
+    /// [`crate::convert::Converted::head_events`] and `unmapped`.
+    pub head_events: usize,
+    pub unmapped: Vec<String>,
+    /// The orbits that the head protects.
+    pub protected: Vec<i64>,
     /// The digest of the database image that was converted: the source's contents, whatever the package was made for.
     pub source_sha256: String,
 }
@@ -191,10 +196,28 @@ pub fn build_package(
     let converted = converted.map_err(|error| refusal(error.code, "The staged session could not be converted."))?;
 
     report.stage = Stage::Package;
-    let (bytes, head_labels) =
-        converted.with_content(|content| (package::write(content), content.head_labels.to_vec()));
+    let (bytes, head_labels, protected) = converted.with_content(|content| {
+        let session = content.named_records.iter().find(|(name, _)| *name == SESSION).map(|(_, sha)| *sha);
+        let mut read = |sha: &str| {
+            let record = content.records.iter().find(|record| sha256_hex(record) == sha).ok_or_else(bad)?;
+            read_canonical(record).map_err(PublishError::Refused)
+        };
+        let protected = session.ok_or_else(bad).and_then(&mut read).and_then(|session| {
+            let preferences = follow(session.get("preferences"), &mut read)?;
+            protected_by(&preferences, &mut read)
+        });
+        (package::write(content), content.head_labels.to_vec(), protected)
+    });
     let bytes = bytes.map_err(|error| refusal(error.code, "The migration package could not be built."))?;
-    Ok(Built { bytes, head_labels, source_sha256: sha256_hex(&raw_copy) })
+    let protected = protected.map_err(|_| refusal(FORMAT, "The protected orbits could not be read back."))?;
+    Ok(Built {
+        bytes,
+        head_labels,
+        head_events: converted.head_events,
+        unmapped: converted.unmapped.clone(),
+        protected,
+        source_sha256: sha256_hex(&raw_copy),
+    })
 }
 
 /// Where a published session came from, as its FP.28 generation records it.
@@ -245,12 +268,23 @@ pub fn imported_protection<D: Disk>(
     publisher: &mut Publisher<D>,
     head: &ImportedHead,
 ) -> Result<Vec<i64>, PublishError> {
-    let mut follow = |record: &Json, name: &str| {
-        let reference = record.get("payload").and_then(|payload| payload.get(name));
-        record_of(publisher, reference.and_then(|reference| reference.get("content")))
-    };
-    let preferences = follow(&head.record, "preferences")?;
-    let protection = follow(&preferences, "protection")?;
+    let mut read =
+        |sha: &str| publisher.object(sha).and_then(|bytes| read_canonical(&bytes).map_err(PublishError::Refused));
+    let payload = head.record.get("payload").ok_or_else(bad)?;
+    let preferences = follow(payload.get("preferences"), &mut read)?;
+    protected_by(&preferences, &mut read)
+}
+
+type Records<'a> = &'a mut dyn FnMut(&str) -> Result<Json, PublishError>;
+
+/// The record that `reference` names.
+fn follow(reference: Option<&Json>, read: Records) -> Result<Json, PublishError> {
+    read(reference.and_then(|reference| reference.get("content")).and_then(sha_of).ok_or_else(bad)?)
+}
+
+/// The orbits of the protection set that a preferences record names.
+fn protected_by(preferences: &Json, read: Records) -> Result<Vec<i64>, PublishError> {
+    let protection = follow(preferences.get("payload").and_then(|payload| payload.get("protection")), read)?;
     let Some(Json::List(members)) = protection.get("payload").and_then(|payload| payload.get("members")) else {
         return Err(bad());
     };

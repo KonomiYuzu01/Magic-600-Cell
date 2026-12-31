@@ -43,6 +43,10 @@ pub struct Outcome {
 /// Owns the converted records and labels so the package writer can borrow them as `PackageContent`.
 pub struct Converted<'a> {
     pub outcomes: Vec<Outcome>,
+    /// The events from the solved root to the live head.
+    pub head_events: usize,
+    /// The items that no 1.0 record has a place for: the session record names them with their reasons.
+    pub unmapped: Vec<String>,
     producer: Producer<'a>,
     model_id: &'a str,
     created_utc: &'a str,
@@ -322,6 +326,7 @@ fn convert_staged<'a>(
         semantic_changes.push(Json::text("The legacy camera pose remains display-only source data."));
     }
     report.target("preferences", "The converted session record could not be stored.");
+    let unmapped = report.unmapped.keys().cloned().collect();
     let session = records.keep(
         Json::object([
             ("format", Json::text("c600-session-record")),
@@ -389,6 +394,8 @@ fn convert_staged<'a>(
 
     Ok(Converted {
         outcomes,
+        head_events: head.chain.len(),
+        unmapped,
         producer,
         model_id,
         created_utc,

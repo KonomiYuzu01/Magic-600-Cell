@@ -17,7 +17,7 @@ use crate::zip::{self, require, Member};
 const FORMAT_NAME: &str = "C600-MIGRATE";
 const LIMITS: &str = "c600-limits-1";
 const MANIFEST: &str = "manifest.json";
-const SESSION: &str = "session/record.json";
+pub(crate) const SESSION: &str = "session/record.json";
 const PATHS: &str = "session/checkpoint-paths.json";
 pub(crate) const MACROS: &str = "workspace/macros.json";
 const KEYMAP: &str = "workspace/keymap.json";
