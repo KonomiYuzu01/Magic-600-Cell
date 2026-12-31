@@ -226,7 +226,7 @@ impl Played<'_> {
         let others = self.others.iter().map(|rep| list(rep, "entries")).collect::<Result<Vec<_>>>()?;
         for (entries, skip) in std::iter::once((self.main, self.prepared)).chain(others.into_iter().map(|e| (e, 0))) {
             let mut creating = skip == 0;
-            let mut previous = "";
+            let mut previous: Option<&Value> = None;
             for e in entries {
                 for key in ["before", "after"] {
                     if let Some(state) = e.get(key).and_then(Value::as_str) {
@@ -239,9 +239,9 @@ impl Played<'_> {
                 // Held::stand publishes the start/ commands in epoch 1. SolveMix runs
                 // after reopening. An epoch boundary alone never starts another mix.
                 let row = string(e, "row")?;
-                let pair = (previous, row);
+                let pair = (previous.map_or(Ok(""), |e| string(e, "row"))?, row);
                 if creating && nat(e, "epoch")? == 1 && string(e, "command")?.starts_with("start/") {
-                    previous = row;
+                    previous = Some(e);
                     continue;
                 }
                 // The draw of the word, and what takes it back when the solver stops the mix and presses its button once more. The
@@ -249,9 +249,10 @@ impl Played<'_> {
                 let staging = !matches!(row, "operation.execute" | "jumble.word.commit") && e.get("before") == e.get("after");
                 let mixing = matches!(pair, ("session.scramble","operation.execute") | ("jumble.scramble","jumble.word.commit"))
                     && e.get("origin").and_then(|o| o.get("kind")) == Some(&text("scramble"));
-                // SolveMix carries the confirmation that opened the new solve through all three commands.
-                let setup = creating && (staging || mixing) && record.creation_mix(e, mixing);
-                if setup && staging { previous = row; continue }
+                // SolveMix carries the confirmation that opened the new solve through all three commands, or the press that has it go on
+                // after a restart of the program through the last two.
+                let setup = creating && (staging || mixing) && record.creation_mix(e, previous.filter(|_| mixing));
+                if setup && staging { previous = Some(e); continue }
                 creating = false;
                 let time = if setup {
                     let (launch, action, _) = record.action(e).map_err(|_| missing("unmatched initial mix"))?;

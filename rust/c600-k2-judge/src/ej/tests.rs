@@ -591,6 +591,60 @@ fn drill_a_later_scramble_is_play() {
     }
 }
 
+/// The mix of a new solve that a restart of the program cut behind its draw. The solver presses the button of the mix that stands
+/// there, and the window makes the preview and the commit in the next launch, again without naming a press.
+fn resumed_mix() -> Scene {
+    let mut s = new_solve(true, false);
+    let Some(Value::Object(solve)) = s.others.last_mut() else { panic!() };
+    let Some(Value::Array(entries)) = solve.get_mut("entries") else { panic!() };
+    put(entries.last_mut().unwrap(), "epoch", int(13));
+    let last = entries.len() - 1;
+    entries.insert(last, object([("kind", text("epoch")), ("epoch", int(13)), ("before", hash("home")), ("after", hash("home"))]));
+    s.launch = 3;
+    s.host(38, "opening", [("epoch", int(13)), ("opening", int(1)), ("genesis", hash("new"))]);
+    for r in s.rows.iter_mut().filter(|r| r.get("launch") == Some(&int(1)) && nat(r, "at").is_ok_and(|at| (40..60).contains(&at))) {
+        put(r, "launch", int(3));
+        if r.get("opening").is_some() { put(r, "opening", int(1)); }
+    }
+    s.host(39, "press", [("id", int(7))]);
+    s.driver(39, "press", [("press", int(7)), ("keys", int(1)), ("row", int(7))]);
+    s.driver(40, "pressed", [("press", int(7)), ("events", int(1)), ("outcome", text("done"))]);
+    s.host(60, "closing", [("opening", int(1))]);
+    // The unit's own solve is opened last, so that a turn here would come before the plan.
+    for r in s.rows.iter_mut().chain(&mut s.choices).filter(|r| r.get("launch") == Some(&int(2))) { put(r, "launch", int(4)); }
+    s.rows.sort_by_key(|r| (nat(r, "launch").unwrap(), nat(r, "at").unwrap()));
+    s.choices.sort_by_key(|r| (nat(r, "launch").unwrap(), nat(r, "at").unwrap()));
+    s.launch = 4;
+    s
+}
+
+#[test]
+fn a_mix_that_goes_on_after_a_restart_is_the_windows() {
+    let s = resumed_mix();
+    assert_eq!(s.judge().lines, [Passed; 4]);
+    let sent = |s: &mut Scene, row: &str, change: &dyn Fn(&mut Value)| {
+        let found: Vec<_> = s.rows.iter_mut().filter(|r| is(r, "dispatch") && r.get("row") == Some(&hash(row))).collect();
+        assert_eq!(found.len(), 1, "{row}");
+        found.into_iter().for_each(change);
+    };
+    // A command of the solver's own among the three, or none at all, and the word is not proven to be the window's.
+    for (row, id, wanted) in [("jumble.scramble", 3, Unprovable), ("operation.preview", 7, Unprovable), ("jumble.word.commit", 7, Failed)] {
+        let mut s = resumed_mix();
+        sent(&mut s, row, &|r| put(r, "press", int(id)));
+        assert_eq!(s.judge().lines[0], wanted, "{row}");
+    }
+    let mut s = resumed_mix();
+    sent(&mut s, "operation.preview", &|r| put(r, "row", hash("view.reset")));
+    assert_eq!(s.judge().lines[0], Unprovable);
+    // The preview of the launch before is not the one that this commit followed.
+    let mut s = resumed_mix();
+    let from = s.rows.iter().position(|r| is(r, "dispatch") && r.get("row") == Some(&hash("operation.preview"))).unwrap();
+    let mut early = s.rows.remove(from);
+    for (key, to) in [("launch", 1), ("at", 59), ("seq", 59)] { put(&mut early, key, int(to)); }
+    s.rows.insert(s.rows.iter().position(|r| r.get("launch") == Some(&int(3))).unwrap(), early);
+    assert_eq!(s.judge().lines[0], Unprovable);
+}
+
 /// The solver stops the mix of a new solve and presses its button again: the window takes its word back and draws another one.
 #[test]
 fn drill_a_mix_that_was_stopped_and_begun_again_is_the_windows_too() {

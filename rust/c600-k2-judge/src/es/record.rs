@@ -265,23 +265,28 @@ impl<'a> Record<'a> {
 
     /// Whether the window itself mixed a solve that it had just made (SolveMix.cs). It sends the three commands in the frames after the
     /// solver's one press, so none of them names a press or a ticket, and other commands can come between. What the solver sends does.
-    pub(crate) fn creation_mix(&self, entry: &Value, committing: bool) -> bool {
-        let (Ok(act), window) = (self.act(entry), |r: &Value| n(r,"press") == Ok(0) && n(r,"events") == Ok(0)) else { return false };
-        let Ok(host) = self.host(act.launch) else { return false };
+    /// `drawn` is the step before a commit: the draw of its word. The program can end between the two. The word stands in the journal
+    /// then, and the window of the next launch makes the preview and the commit alone.
+    pub(crate) fn creation_mix(&self, entry: &Value, drawn: Option<&Value>) -> bool {
+        let window = |r: &Value| n(r,"press") == Ok(0) && n(r,"events") == Ok(0);
+        let Ok(act) = self.act(entry) else { return false };
         if !window(act.route) { return false }
-        if !committing { return true }
-        let scramble = if s(entry,"row") == Ok("jumble.word.commit") { "jumble.scramble" } else { "session.scramble" };
-        let before = |name: &str, until: u64| {
-            let row = sha256_hex(name.as_bytes());
-            host.all("dispatch").iter().rev().copied().find(|r| n(r,"seq").is_ok_and(|seq| seq < until) && s(r,"row") == Ok(row.as_str()))
+        let Some(drawn) = drawn else { return true };
+        let chain = || -> Check<bool> {
+            let (host, draw) = (self.host(act.launch)?, self.act(drawn)?);
+            let opened = n(one(host.all("opening").iter().copied().filter(|r| r.get("opening") == Some(act.opening)))?, "seq")?;
+            let here = draw.launch == act.launch && draw.opening == act.opening;
+            let earlier = draw.launch < act.launch || draw.launch == act.launch && n(draw.action,"seq")? < opened;
+            let from = if here { n(draw.route,"seq")? } else { opened };
+            let row = [s(drawn,"row")?, "operation.preview"].map(|name| sha256_hex(name.as_bytes()));
+            let before = |row: &String, until: u64| host.all("dispatch").iter().rev().copied()
+                .find(|r| n(r,"seq").is_ok_and(|seq| seq < until) && s(r,"row") == Ok(row.as_str()));
+            let preview = before(&row[1], n(act.route,"seq")?).ok_or(Unprovable)?;
+            // Another draw between them, whose command names a press, would be the solver's.
+            let last = before(&row[0], n(preview,"seq")?);
+            Ok((here || earlier) && from < n(preview,"seq")? && window(draw.route) && window(preview) && last.is_none_or(window))
         };
-        let chain = || {
-            let preview = before("operation.preview", n(act.route,"seq").ok()?)?;
-            let drawn = before(scramble, n(preview,"seq").ok()?)?;
-            let opening = host.all("opening").iter().rev().find(|r| r.get("opening") == Some(act.opening))?;
-            Some(window(preview) && window(drawn) && n(opening,"seq").ok()? < n(drawn,"seq").ok()?)
-        };
-        chain() == Some(true)
+        chain() == Ok(true)
     }
 
     /// A completed job of the named tool, followed in this launch by the picture delivered to the solver.
@@ -321,10 +326,17 @@ impl<'a> Record<'a> {
         self.host.values().map(|host| host.all("previews").len() as u64).sum()
     }
 
-    /// The driver's last input before the next preview that came after an action, on the solve or on a practice copy of the program.
+    /// The driver's last input before the next preview that came after an action, on the solve or on a practice copy of the program. One
+    /// on another solve is none of these: the window makes one by itself there when it mixes a new solve or goes on with its mix.
     pub fn next_preview(&self, act: &Act) -> Option<u64> {
         let done = n(act.action, "at").ok()?;
-        let rows = self.host.iter().flat_map(|(&launch, host)| host.all("previews").iter().map(move |r| (parent(launch), r)));
+        let solve = |host: &Launch<'a>, opening: &Value| {
+            host.all("opening").iter().find(|r| r.get("opening") == Some(opening)).map(|r| r.get("genesis"))
+        };
+        let own = solve(self.host(act.launch).ok()?, act.opening)?;
+        let rows = self.host.iter().flat_map(|(&launch, host)| host.all("previews").iter()
+            .filter(move |r| launch != parent(launch) || r.get("opening").and_then(|opening| solve(host, opening)) == Some(own))
+            .map(move |r| (parent(launch), r)));
         let places = rows.filter_map(|(launch, r)| Some((launch, n(r, "at").ok()?)));
         let (launch, at) = places.filter(|&place| place > (act.launch, done)).min()?;
         n(self.driver.get(&launch)?.last("press", "at", at)?, "row").ok()

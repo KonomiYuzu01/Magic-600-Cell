@@ -116,6 +116,7 @@ struct Played {
     log: Vec<Value>,
     made: BTreeMap<u64, Made>,
     lost: Vec<Lost>,
+    prepared: u64,
     state: Snapshot,
     launch: usize,
     at: usize,
@@ -127,7 +128,7 @@ impl Played {
     /// The solver saves a plan, plays `steps` against the scramble that `solution` solves, locks, and saves a report.
     fn new(solution: &[Step], steps: &[Step], plain: bool) -> Self {
         let mut played = Self {
-            run: "run1", entries: vec![], rows: vec![], choices: vec![], pictures: vec![], log: vec![], made: BTreeMap::new(), lost: vec![],
+            run: "run1", entries: vec![], rows: vec![], choices: vec![], pictures: vec![], log: vec![], made: BTreeMap::new(), lost: vec![], prepared: 1,
             state: kernel().solved(), launch: 1, at: 1000, count: 100, revision: 10,
         };
         let word = scramble(solution, plain);
@@ -322,7 +323,7 @@ impl Played {
     fn judge(&self) -> Judged {
         let report = object([("entries", Value::Array(self.entries.clone())), ("exit", int(0))]);
         let unit = es::Unit {
-            run: self.run, report: &report, rows: &self.rows, choices: &self.choices, pictures: &self.pictures, log: &self.log, prepared: 1,
+            run: self.run, report: &report, rows: &self.rows, choices: &self.choices, pictures: &self.pictures, log: &self.log, prepared: self.prepared,
             made: &self.made, lost: &self.lost,
         };
         es::judge(&unit, model())
@@ -608,6 +609,41 @@ fn line_2_knows_the_scramble_and_its_seed() {
     played.only(2, Unprovable);
 }
 
+/// The start of ES is mixed before the solver has it, and the window goes on with a mix that a restart cut only where the solve still has
+/// no turn. So a scramble that is committed behind the start is an action like any other: the window that sends it by itself names no
+/// press, and nothing in the record makes it the start's.
+#[test]
+fn a_scramble_behind_the_start_belongs_to_the_solvers_part() {
+    for press in [false, true] {
+        let mut played = Played::solved();
+        played.prepared = 0;
+        let opened = v(&played.rows[0], "at").as_i64().unwrap();
+        let (command, state) = (hash("mix"), v(&played.entries[0], "after").clone());
+        let mut rows = vec![
+            object([("command", command), ("id", int(1)), ("kind", text("begin")), ("opening", int(1)), ("work", text("dispatch"))]),
+            object([("events", int(0)), ("id", int(1)), ("kind", text("dispatch")), ("press", int(0)), ("previews", int(0)), ("row", hash("operation.execute"))]),
+            object([("id", int(1)), ("kind", text("action")), ("order", int(1)), ("state", state), ("work", text("dispatch"))]),
+            object([("fate", text("committed")), ("id", int(1)), ("kind", text("end")), ("work", text("dispatch"))]),
+        ];
+        for (i, row) in rows.iter_mut().enumerate() {
+            for (key, to) in [("at", Value::Int(opened + 1 + i as i64)), ("from", text("host")), ("launch", int(1)), ("seq", Value::Int(opened + 1 + i as i64))] {
+                set(row, key, to);
+            }
+        }
+        if press {
+            let heard = v(played.rows.iter().find(|r| is(r, "press")).unwrap(), "id").clone();
+            set(&mut rows[1], "press", heard);
+        }
+        played.rows.splice(1..1, rows);
+        let judged = played.judge();
+        assert_eq!((judged.outcome, judged.lines[1], judged.lines[2]), (Failed, Failed, Failed), "{:?} {:?}", judged.failed, judged.open);
+        let nobodys = judged.failed.iter().any(|why| why.contains("commit 1 has no press"));
+        assert_eq!(nobodys, !press, "{:?}", judged.failed);
+        assert!(judged.open.iter().any(|why| why.contains("the start has no scramble")), "{:?}", judged.open);
+        assert!(judged.failed.iter().any(|why| why.contains("units of handwork")), "{:?}", judged.failed);
+    }
+}
+
 #[test]
 fn line_3_counts_what_no_script_made_as_handwork() {
     let mut played = Played::solved();
@@ -769,6 +805,31 @@ fn line_4_allows_ten_inputs_from_a_finished_orbit_to_the_next_preview() {
     play(&begun, &[begun[0], MIDDLE, Step::Keys(10), large]).only(4, Unprovable);
     // Behind the last orbit there is no next one.
     play(&both, &[MIDDLE, large, Step::Keys(20), Step::Preview(21, 0)]).lines([Passed; 4]);
+}
+
+/// The window makes a preview by itself when it mixes a new solve, also when it goes on with that after a restart. It is no preview of the
+/// next orbit, so it does not end the count.
+#[test]
+fn line_4_counts_on_over_a_preview_on_another_solve() {
+    let large = Step::Star(21, 0);
+    for (genesis, outcome) in [("another solve", Failed), ("this solve", Passed)] {
+        let mut played = Played::new(&[MIDDLE, large], &[MIDDLE, Step::Keys(9), Step::Note, large], false);
+        played.only(4, Failed);
+        set(&mut played.rows[0], "genesis", hash("this solve"));
+        // Right after the commit that finished the first orbit.
+        let done = played.rows.iter().position(|r| is(r, "action")).unwrap() + 1;
+        let at = v(&played.rows[done - 1], "at").as_i64().unwrap() + 1;
+        let own = |kind: &str, fields: [(&str, Value); 2]| {
+            let mut row = object(fields);
+            for (key, to) in [("at", Value::Int(at)), ("from", text("host")), ("kind", text(kind)), ("launch", int(1)), ("opening", int(2)), ("seq", Value::Int(at))] {
+                set(&mut row, key, to);
+            }
+            row
+        };
+        let rows = [own("opening", [("epoch", int(2)), ("genesis", hash(genesis))]), own("previews", [("id", int(9001)), ("order", int(3))])];
+        played.rows.splice(done..done, rows);
+        assert_eq!(played.judge().lines[3], outcome, "{genesis}");
+    }
 }
 
 #[test]
