@@ -159,9 +159,10 @@ fn the_stored_table_reads() {
     // command-rows-research.json (owner, 23 November 2026, item 3.1), 215 with `command-rows-lp4.json`'s six
     // document rows (ADR-D01.84), 218 with `command-rows-d02.json`'s `jumble.word.commit` (ADR-D01.12, revision 6)
     // and the setup slot's two rows (ADR-D01.68), 220 with `command-rows-28a.json`'s two rows of the program's own
-    // settings (K2 SM-01, SM-12), 221 with `command-rows-28b.json`'s row of the words on a record (K2 SM-03), and 222 with
-    // `command-rows-28c.json`'s row of the record as a file.
-    assert_eq!(table.rows().count(), 222);
+    // settings (K2 SM-01, SM-12), 221 with `command-rows-28b.json`'s row of the words on a record (K2 SM-03), 222 with
+    // `command-rows-28c.json`'s row of the record as a file, and 242 with the 20 rows of `command-rows-round.json` (the
+    // round of the ADR changes; owner, 31 December 2026).
+    assert_eq!(table.rows().count(), 242);
     let execute = table.row("operation.execute").unwrap();
     assert_eq!((execute.kind, execute.lane, execute.preview), (Kind::Commit, Lane::Commit, PreviewRule::Required));
     assert!(execute.has_gate("fresh_preview") && execute.has_gate("protection") && execute.takes_token());
@@ -169,7 +170,7 @@ fn the_stored_table_reads() {
     assert_eq!((preview.kind, preview.lane, preview.job), (Kind::Query, Lane::Exclusive, true));
     assert_eq!(table.row("session.undo").unwrap().action_guard.as_deref(), Some("action_hint"));
     assert!(table.services().iter().any(|s| s == "kernel.undo_hint"));
-    assert_eq!(table.rows().filter(|row| row.kind == Kind::Commit).count(), 20);
+    assert_eq!(table.rows().filter(|row| row.kind == Kind::Commit).count(), 23);
 }
 
 /// CT-ONE-01 (part: the command layer's H-08 rows, with the overlay rows that
@@ -269,8 +270,10 @@ fn no_row_takes_a_state_or_a_digest_to_adopt() {
     // record draft and a token, and session.rollback, which takes the shared undo rows' arguments and the gesture and
     // step the layer fills. 26 with `command-rows-lp4.json`'s two app rows, `file.document.new` and
     // `file.document.close` (ADR-D01.84), and 27 with `command-rows-d02.json`'s `jumble.word.commit`, which takes
-    // letters, a revision, the expected final pose digest, the protected orbits and a token.
-    assert_eq!(changing, 27);
+    // letters, a revision, the expected final pose digest, the protected orbits and a token. 30 with the three commit
+    // rows of `command-rows-round.json`: `desk.undo` and `desk.redo`, which take the shared undo rows' arguments, and
+    // `session.branch.open`, which takes an action number, a name and a token.
+    assert_eq!(changing, 30);
 }
 
 /// CT-KN5-07 (whole): registering an overlay row of kind `commit` or `app` is refused, as is an overlay row that takes
@@ -843,8 +846,9 @@ fn the_runtime_reaches_at_most_a_preview() {
         f.layer.table().rows().filter(|r| matches!(r.kind, Kind::Commit | Kind::App)).map(|r| r.id.clone()).collect();
     // 22 before ADR-D01's operation.preview.commit and session.rollback (owner, 22 November 2026, item 4); 26 with
     // `command-rows-lp4.json`'s app rows `file.document.new` and `file.document.close` (ADR-D01.84); 27 with
-    // `command-rows-d02.json`'s `jumble.word.commit`.
-    assert_eq!(rows.len(), 27);
+    // `command-rows-d02.json`'s `jumble.word.commit`; 30 with `command-rows-round.json`'s `desk.undo`, `desk.redo` and
+    // `session.branch.open`.
+    assert_eq!(rows.len(), 30);
     for row in rows {
         let receipt = f.layer.invoke(&runtime, call(&format!("rt/{row}"), &row, json::object([])));
         assert_eq!(code_of(&receipt), code::COMMIT_ROW_REFUSED, "{row}");

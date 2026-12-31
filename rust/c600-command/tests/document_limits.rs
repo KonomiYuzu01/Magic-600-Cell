@@ -583,8 +583,10 @@ impl Backups {
     }
 
     fn history(&mut self, row: &str) {
-        let direction = if row == "session.undo" { Direction::Undo } else { Direction::Redo };
-        let hint = self.h.layer.undo_hint(direction).unwrap().to_json();
+        let direction = if row.ends_with(".undo") { Direction::Undo } else { Direction::Redo };
+        let layer = &self.h.layer;
+        let hint = if row.starts_with("desk") { layer.desk_hint(direction) } else { layer.undo_hint(direction) };
+        let hint = hint.unwrap().to_json();
         let status = self.press(row, json::object([("hint", hint), ("confirm", Value::Bool(true))])).status;
         assert!(matches!(status, Status::Committed(_) | Status::Completed(_)), "{status:?}");
     }
@@ -592,6 +594,20 @@ impl Backups {
     fn protect(&mut self) {
         let status = self.press("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(1)]))]));
         assert!(matches!(status.status, Status::Completed(_)), "{:?}", status.status);
+    }
+
+    /// Lets the lock go, which no undo does (ADR-D01.14).
+    fn release(&mut self) {
+        let args = json::object([("confirm", Value::Bool(true)), ("orbits", Value::Array(vec![]))]);
+        let status = self.press("protection.orbit.set", args).status;
+        assert!(matches!(status, Status::Completed(_)), "{status:?}");
+    }
+
+    /// A step of the draft, which stands in the history of the desk.
+    fn draft(&mut self) {
+        let word = json::object([("text", text("word[2]"))]);
+        let status = self.press("operation.phase.edit", json::object([("phase", text("Core")), ("word", word)])).status;
+        assert!(matches!(status, Status::Completed(_)), "{status:?}");
     }
 
     fn owned(&self) -> Vec<String> {
@@ -681,16 +697,17 @@ fn a_backup_names_the_one_moment_of_its_admission() {
     b.turn(vec![5]);
     b.history("session.undo");
     b.protect();
+    b.draft();
     let at = b.h.layer.position();
     let (started, job) = b.admit();
     b.until("works");
 
     // The solver goes on: the document is typed in, and the solve comes back to the same state by an undo and a redo.
     b.h.docs.lock().backups.texts.as_mut().unwrap().documents += 1;
-    b.history("session.undo");
-    b.history("session.redo");
+    b.history("desk.undo");
+    b.history("desk.redo");
     let now = b.h.layer.position();
-    assert_eq!((now.revision.digest.clone(), now.moves), (at.revision.digest.clone(), at.moves));
+    assert_eq!((now.revision.digest.clone(), now.moves, now.desk), (at.revision.digest.clone(), at.moves, at.desk));
     b.go.send(()).unwrap();
     b.until("names");
     b.go.send(()).unwrap();
@@ -715,11 +732,12 @@ fn a_backup_names_the_one_moment_of_its_admission() {
     }
     let cursor = basis.get("moves").unwrap();
     assert_eq!((cursor.get("undo"), cursor.get("redo")), (Some(&number(at.moves.undo)), Some(&number(at.moves.redo))));
+    assert_eq!((at.desk.undo, basis.get("desk").unwrap().get("undo")), (1, Some(&number(1))));
     assert_eq!(basis.get("layout").unwrap().get("undo"), Some(&number(at.layout.undo)));
     assert!(!b.h.layer.backup_is_current(job), "what came after the admission is not in the backup");
 
     // A backup that nothing followed holds the present. Each change ends that, and the undo of it does not bring it back.
-    b.history("session.undo");
+    b.release();
     type Change = fn(&mut Backups);
     let changes: [(&str, Change); 7] = [
         ("a move", |b| b.turn(vec![9])),

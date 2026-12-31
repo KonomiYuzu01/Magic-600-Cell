@@ -3,10 +3,10 @@
 //! A workspace record is a named value with its provenance block (PS1.16). `workspace.set` ([`RECORD_ROW`]) writes one
 //! as a durable action whose receipt is `completed(workspace)`: the workspace revision and the record's version
 //! advance, and the state, the preview slot and the jobs stay (KN5.18, KN5.23). Its undo and redo are workspace
-//! inverses through `session.undo` and `session.redo` (LI.26). A draft `{"record": name}` is a `ResolvedDraftRef`: the
-//! preview reads the record's letters, or a work sheet's complete operation ([`crate::worksheet`]), at admission and
-//! keeps the record's content digest and version in its read set, so a later write of the record makes the preview
-//! stale (KN0.8).
+//! inverses through `desk.undo` and `desk.redo` (LI.26, ADR-D01.14). A draft `{"record": name}` is a
+//! `ResolvedDraftRef`: the preview reads the record's letters, or a work sheet's complete operation
+//! ([`crate::worksheet`]), at admission and keeps the record's content digest and version in its read set, so a later
+//! write of the record makes the preview stale (KN0.8).
 //!
 //! The layer depends on the kernel only and cannot read a provenance block itself. The host gives it a [`Provenance`]
 //! adapter ([`crate::CommandLayer::set_provenance`]), which reads a block when a record is written (PS1.16) and decides

@@ -5,7 +5,7 @@
  "title": "One turn, seen first",
  "start": {
   "text": "Solved, Jumble off, policy Net, no locks, both histories empty.",
-  "sessions": {"solve": {"state": "d0", "moves": [], "layout": []}}
+  "sessions": {"solve": {"state": "d0", "moves": [], "desk": [], "layout": []}}
  },
  "twin": "A live turn, undo and redo. It ends at d1 without any preview.",
  "operands": {
@@ -22,6 +22,7 @@
     "outcome": "done",
     "state": "d0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["G1 holds before anything else is done."]
    }
@@ -36,6 +37,7 @@
     "outcome": "refused",
     "state": "d0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["A message names the empty move history."]
    }
@@ -52,6 +54,7 @@
     "outcome": "done",
     "state": "d0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The help of that control is open."]
    }
@@ -67,6 +70,7 @@
     "outcome": "done",
     "state": "d0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The focus is back on the control."]
    }
@@ -81,7 +85,8 @@
    "expect": {
     "outcome": "done",
     "state": "d0",
-    "moves": ["draft", null],
+    "moves": [null, null],
+    "desk": ["draft", null],
     "layout": [null, null],
     "check": ["The draft holds one letter."]
    }
@@ -96,7 +101,8 @@
    "expect": {
     "outcome": "done",
     "state": "d0",
-    "moves": ["draft", null],
+    "moves": [null, null],
+    "desk": ["draft", null],
     "layout": [null, null],
     "check": ["The preview is presented.", "Its effect equals the kernel's."]
    }
@@ -112,6 +118,7 @@
     "outcome": "done",
     "state": "d1",
     "moves": ["turn", null],
+    "desk": ["draft", null],
     "layout": [null, null],
     "check": ["One commit, bound to the preview of step 4."]
    }
@@ -125,7 +132,8 @@
    "expect": {
     "outcome": "done",
     "state": "d0",
-    "moves": ["draft", "turn"],
+    "moves": [null, "turn"],
+    "desk": ["draft", null],
     "layout": [null, null],
     "check": ["The redo target is the commit of step 5."]
    }
@@ -140,6 +148,7 @@
     "outcome": "done",
     "state": "d1",
     "moves": ["turn", null],
+    "desk": ["draft", null],
     "layout": [null, null],
     "check": ["The state digest is d1 again."]
    }
@@ -153,6 +162,7 @@
     "outcome": "done",
     "state": "d1",
     "moves": ["turn", null],
+    "desk": ["draft", null],
     "layout": [null, null],
     "check": ["The camera moved.", "No history entry."]
    },
@@ -170,6 +180,7 @@
     "outcome": "done",
     "state": "d1",
     "moves": ["turn", null],
+    "desk": ["draft", null],
     "layout": [null, null],
     "check": ["The opening view is back.", "No history entry."]
    },

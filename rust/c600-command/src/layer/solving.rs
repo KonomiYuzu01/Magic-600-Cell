@@ -17,9 +17,12 @@
 //! table keeps its `way` for the same reason.
 //!
 //! A commit of the draft empties it (owner, 31 December 2026, Q5.3): what it holds is still to be done. No record is
-//! written for that, since the draft's records are the solver's own steps. [`Drafted`] derives it from the move history, so
-//! an undo of the commit brings the steps back. `operation.phase.edit` of the word `{"record": "solving/draft"}` takes the
-//! same steps into the draft again and undoes nothing: it writes its phase as it is, and names the draft as its writer.
+//! written for that, since the draft's records are the solver's own steps. [`Drafted`] derives it from the actions, so an
+//! undo of the commit brings the steps back. The steps stand in the history of the desk and the commits in that of the
+//! moves (ADR-D01.14), and either goes back without the other: the draft is as the newest one that still stands left
+//! it. So an undo of a commit leaves a draft that the solver has gone on with since as it is. `operation.phase.edit` of
+//! the word `{"record": "solving/draft"}` takes the same steps into the draft again and undoes nothing: it writes its
+//! phase as it is, and names the draft as its writer.
 
 use super::library::{MACRO_ADD_ROW, MACRO_REPLACE_ROW};
 use super::scramble::{Scramble, SCRAMBLE_ROW};
@@ -104,23 +107,45 @@ pub struct DraftPhase {
 }
 
 /// What the draft shows of its three records after its commits ([the module](self)). A phase is empty from the commit of the
-/// draft on until a step above that commit writes it.
+/// draft on until a later step writes it.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Drafted {
-    /// The commits of the draft, by their order, also those that an undo took off the stack.
+    /// The commits of the draft, by their order, also those that an undo took back.
     taken: BTreeMap<u64, Taken>,
-    /// The newest commit of the draft that stands, and which phases no step has written since.
+    /// The steps that wrote a phase, in the same way, and which phases stood empty after each.
+    steps: BTreeMap<u64, [bool; 3]>,
+    /// Those of both that an undo took back.
+    undone: BTreeSet<u64>,
+    /// The newest commit of the draft that stands, and the newest step.
     last: Option<u64>,
+    step: Option<u64>,
+    /// Which phases are empty, whatever their records hold: as the newer one of the two left them.
     emptied: [bool; 3],
 }
 
-/// A commit of the draft: the phases that held its steps, how many turns they were, and the opening.
+/// A commit of the draft: the step that the draft was at, the phases that held its steps, how many turns they were, and
+/// the opening.
 #[derive(Clone, Copy, Debug)]
 struct Taken {
+    step: Option<u64>,
     held: [bool; 3],
     turns: usize,
     epoch: u64,
     scramble: bool,
+}
+
+impl Drafted {
+    /// The draft as the newest of its commits and steps that still stand left it.
+    fn settle(&mut self) {
+        let stands = |order: &&u64| !self.undone.contains(order);
+        self.last = self.taken.keys().rev().find(stands).copied();
+        self.step = self.steps.keys().rev().find(stands).copied();
+        self.emptied = match self.step {
+            _ if self.last > self.step => [true; 3],
+            Some(step) => self.steps[&step],
+            None => [false; 3],
+        };
+    }
 }
 
 /// What a practice copy takes over of the solver's draft ([`CommandLayer::carried_draft`]). Empty for an empty draft.
@@ -284,62 +309,52 @@ impl<S: Store> CommandLayer<S> {
         [held, records()].into_iter().find(made)
     }
 
-    /// Step 10 for the draft, when the stacks stand as the action leaves them.
+    /// Step 10 for the draft, when the records stand as the action leaves them.
     pub(super) fn follow_draft(&mut self, t: &Transaction) {
+        if let (TransactionKind::Undo | TransactionKind::Redo, Some(order)) = (t.kind, t.target) {
+            if self.drafted.taken.contains_key(&order) || self.drafted.steps.contains_key(&order) {
+                match t.kind {
+                    TransactionKind::Undo => self.drafted.undone.insert(order),
+                    _ => self.drafted.undone.remove(&order),
+                };
+                self.drafted.settle();
+            }
+            return;
+        }
         let committed = matches!((t.kind, &*t.row), (TransactionKind::Commit, "operation.execute"));
         if let Some(held) = committed.then(|| self.committed_phases(&t.literal)).flatten() {
             let turns = held.iter().filter_map(|items| self.read_phase(items, None).ok()).map(|word| word.len()).sum();
             let scramble = held.concat().iter().any(|item| item.get(SCRAMBLED).is_some());
             let held = held.map(|items| !items.is_empty());
-            self.drafted.taken.insert(t.order, Taken { held, turns, epoch: t.revision.epoch, scramble });
+            let (step, epoch) = (self.drafted.step, t.revision.epoch);
+            self.drafted.taken.insert(t.order, Taken { step, held, turns, epoch, scramble });
         }
-        if t.kind != TransactionKind::Undo {
-            return self.draft_step(t.target.unwrap_or(t.order));
+        let mut wrote = t.record.iter().chain(&t.records).filter(|write| phase(&write.name)).peekable();
+        if wrote.peek().is_some() {
+            let held = self.drafted.last.map_or([false; 3], |last| self.drafted.taken[&last].held);
+            let mut emptied = self.drafted.emptied;
+            for write in wrote {
+                let back = write.value.as_ref().is_some_and(taken_back);
+                for (at, (_, name)) in PHASES.iter().enumerate() {
+                    // What is taken back has one phase as its writer, which need not be one that held steps.
+                    emptied[at] &= !if back { held[at] } else { *name == write.name };
+                }
+            }
+            self.drafted.steps.insert(t.order, emptied);
         }
-        let Some(last) = self.drafted.last else { return };
-        let known = t.target.is_some_and(|target| self.drafted.taken.contains_key(&target));
-        if !known && !t.record.iter().chain(&t.records).any(|write| phase(&write.name)) {
-            return;
-        }
-        // Beneath the step that was undone the draft is as its newest commit left it, with the steps since.
-        let mut earlier = self.drafted.taken.range(..=last).rev().map(|(order, _)| *order);
-        let base = earlier.find_map(|order| self.undo.binary_search(&order).ok());
-        (self.drafted.last, self.drafted.emptied) = (None, [false; 3]);
-        for at in base.unwrap_or(self.undo.len())..self.undo.len() {
-            self.draft_step(self.undo[at]);
+        if self.drafted.taken.contains_key(&t.order) || self.drafted.steps.contains_key(&t.order) {
+            self.drafted.settle();
         }
     }
 
-    /// What the step `order`, on top of the others, makes of the draft.
-    fn draft_step(&mut self, order: u64) {
-        if self.drafted.taken.contains_key(&order) {
-            (self.drafted.last, self.drafted.emptied) = (Some(order), [true; 3]);
-            return;
-        }
-        let held =
-            self.drafted.last.and_then(|last| self.drafted.taken.get(&last)).map_or([false; 3], |taken| taken.held);
-        let emptied = &mut self.drafted.emptied;
-        let mut wrote = |name: &str, value: Option<&RecordValue>| {
-            let Some(at) = PHASES.iter().position(|(_, record)| *record == name) else { return };
-            match value.is_some_and(taken_back) {
-                true => (0..3).filter(|&at| held[at]).for_each(|at| emptied[at] = false),
-                false => emptied[at] = false,
-            }
-        };
-        match self.changes.get(&order) {
-            Some(Change::Record { name, after, .. }) => wrote(name, after.as_ref()),
-            Some(Change::Records { after, .. }) => {
-                after.iter().for_each(|write| wrote(&write.name, write.value.as_ref()));
-            }
-            _ => {}
-        }
-    }
-
-    /// The turns of the draft that the solver committed in this opening, while no step was drafted since: what they can
-    /// take back into it. A scramble is drawn again by its own row.
+    /// The turns of the draft that the solver committed in this opening, while no step was drafted since and none of them
+    /// was taken back: what they can take back into it. A scramble is drawn again by its own row.
     pub fn just_committed(&self) -> Option<usize> {
         let taken = self.drafted.taken.get(&self.drafted.last?)?;
-        let fresh = self.drafted.emptied == [true; 3] && taken.epoch == self.revision.epoch && !taken.scramble;
+        let fresh = self.drafted.emptied == [true; 3]
+            && taken.step == self.drafted.step
+            && taken.epoch == self.revision.epoch
+            && !taken.scramble;
         fresh.then_some(taken.turns)
     }
 

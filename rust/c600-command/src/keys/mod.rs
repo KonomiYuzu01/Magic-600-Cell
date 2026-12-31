@@ -41,16 +41,16 @@
 //! - The commit keys (ADR-D03.32): `Ctrl+Enter` executes the presented preview outside the text fields; in the editor
 //!   `Ctrl+Shift+Enter` does, and `Ctrl+Enter` previews the draft. `operation.preview.commit` has no key.
 //! - The rest of the global map ([`default_specs`]):
-//!   `Ctrl+'z'` and `Ctrl+'y'` undo and redo; `Ctrl+Alt+'z'` and `Ctrl+Alt+'y'` undo and redo the layout history
-//!   (ADR-D01.14); `Escape` closes the innermost transient layer (`transient.close`) and, before that, a pending prefix
-//!   group (C4, K1), so it never cancels a preview; `Ctrl+Shift+Backspace` cancels the presented preview; `F9` toggles
-//!   the on-screen keyboard (0.4's key); the prefix group `Ctrl+KeyG` then `KeyF` or `KeyI` toggles the frame display
-//!   or the inverse; the arrows and `Equal`/`Minus` rotate and zoom the `global` view's camera;
-//!   `Alt+ArrowLeft`/`Alt+ArrowRight` scrub the presented preview; `KeyQ`, `KeyW`, `KeyE` and `KeyR` select grip slots
-//!   0 to 3; `KeyJ`, `KeyK` and `KeyL`, with Shift for the inverse, are three twist keys, which run `twist.apply` in
-//!   the live destination and `operation.phase.append_twist` in the draft one (C4, C7). The full slot block and the
-//!   seven axis keys (K2) wait for G6. A focused list or view: the arrows (`list.move`), Enter (`object.inspect`) and
-//!   Digit1 to Digit9 and Digit0 (`list.row.copy` of rows 1 to 10, DT-J1 O9).
+//!   `Ctrl+'z'` and `Ctrl+'y'` undo and redo; `Ctrl+Alt+'z'` and `Ctrl+Alt+'y'` undo and redo the desk history
+//!   (ADR-D01.14), and the layout history has no key; `Escape` closes the innermost transient layer (`transient.close`)
+//!   and, before that, a pending prefix group (C4, K1), so it never cancels a preview; `Ctrl+Shift+Backspace` cancels
+//!   the presented preview; `F9` toggles the on-screen keyboard (0.4's key); the prefix group `Ctrl+KeyG` then `KeyF`
+//!   or `KeyI` toggles the frame display or the inverse; the arrows and `Equal`/`Minus` rotate and zoom the `global`
+//!   view's camera; `Alt+ArrowLeft`/`Alt+ArrowRight` scrub the presented preview; `KeyQ`, `KeyW`, `KeyE` and `KeyR`
+//!   select grip slots 0 to 3; `KeyJ`, `KeyK` and `KeyL`, with Shift for the inverse, are three twist keys, which run
+//!   `twist.apply` in the live destination and `operation.phase.append_twist` in the draft one (C4, C7). The full slot
+//!   block and the seven axis keys (K2) wait for G6. A focused list or view: the arrows (`list.move`), Enter
+//!   (`object.inspect`) and Digit1 to Digit9 and Digit0 (`list.row.copy` of rows 1 to 10, DT-J1 O9).
 //! - Placeholder values: the camera rotations and zoom steps and the camera's view (`"global"`) are fixed JSON
 //!   placeholders.
 //! - The twist keys' exact requests (A6; KN3.7): a twist key types one item of the twist menu the host pins, pressed

@@ -17,7 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): in; no state facts
+- Base tier (policy table 3): in; no state facts
 - Declaration: `88c6565411c6b11f8b626e5c4be4e5433b6016b09b02b13230efb6125e70e1fd` line 4, column 1 (bytes 48..130)
 
 ## `export fn same_word(x: Word, y: Word) -> Bool`
@@ -27,5 +27,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): in; no state facts
+- Base tier (policy table 3): in; no state facts
 - Declaration: `88c6565411c6b11f8b626e5c4be4e5433b6016b09b02b13230efb6125e70e1fd` line 8, column 1 (bytes 132..241)

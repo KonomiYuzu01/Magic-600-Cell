@@ -6,8 +6,8 @@
  "start": {
   "text": "A known Full solve, and beside it the files that the separate empty research session of step 1b is granted: the archive manifest, the claim files, and the other files that the preflight and the check of claim record R01 read. The check passes and reproduces byte for byte in a test (rust/c600-research/tests/panel.rs).",
   "sessions": {
-   "solve": {"state": "w0", "moves": ["prepared"], "layout": []},
-   "research": {"state": "r0", "moves": [], "layout": []}
+   "solve": {"state": "w0", "moves": ["prepared"], "desk": [], "layout": []},
+   "research": {"state": "r0", "moves": [], "desk": [], "layout": []}
   }
  },
  "twin": "The sample panel, which repeats itself by construction.",
@@ -61,6 +61,7 @@
     "outcome": "done",
     "state": "w0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["G1 holds before anything else is done."]
    }
@@ -74,6 +75,7 @@
     "outcome": "done",
     "state": "w0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The Analyse layout is shown."]
    },
@@ -91,6 +93,7 @@
     "outcome": "done",
     "state": "r0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["Another session, with the profile research."]
    },
@@ -107,6 +110,7 @@
     "outcome": "done",
     "state": "r0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The members are imported."]
    },
@@ -123,6 +127,7 @@
     "outcome": "done",
     "state": "r0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The claim is ready."]
    }
@@ -147,6 +152,7 @@
     "outcome": "done",
     "state": "r0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The run completes with the verdict pass."]
    }
@@ -161,6 +167,7 @@
     "outcome": "done",
     "state": "r0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The busy sign is seen outside the panel."]
    },
@@ -177,6 +184,7 @@
     "outcome": "done",
     "state": "r0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The report is open."]
    }
@@ -192,6 +200,7 @@
     "outcome": "done",
     "state": "r0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The answer is same."]
    }
@@ -205,6 +214,7 @@
     "outcome": "done",
     "state": "w0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["Digest and histories are unchanged.", "The research answer cannot be previewed there."]
    },

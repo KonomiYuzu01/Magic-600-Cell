@@ -278,13 +278,14 @@ fn crossing_walk_on_turn_refused_exit_undo_exit_undo_redo_and_stale() {
     assert!(off_count > 0, "expected pieces off the lattice after jumbling turn, got {off_count}");
 
     // 3. Refused exit while pieces are off the lattice: lock a non-empty orbit set and verify the refusal
-    // reaches the host's receipts and changes nothing (draft phases, locked orbits, revision, both histories, digest).
+    // reaches the host's receipts and changes nothing (draft phases, locked orbits, revision, three histories, digest).
     let lock = run.invoke("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(0)]))]));
     assert_eq!(at(&lock, "status/name"), &string("completed"), "{}", lock.canonical());
     let lock_receipt = run.latest_receipt();
     let before_refusal_rev = run.revision();
     let before_refusal_mech = at(&lock_receipt, "history/mechanical/after").clone();
     let before_refusal_ws = at(&lock_receipt, "history/workspace/after").clone();
+    let before_refusal_desk = at(&lock_receipt, "history/desk/after").clone();
     let before_refusal_draft = run.solve_read(r#"{"read":"draft.phases"}"#);
     let before_refusal_core = &at(&before_refusal_draft, "value/phases").as_array().expect("phases")[1];
     assert_eq!(at(before_refusal_core, "phase"), &string("Core"));
@@ -311,16 +312,23 @@ fn crossing_walk_on_turn_refused_exit_undo_exit_undo_redo_and_stale() {
     assert_eq!(at(&refused_receipt, "after"), &before_refusal_rev);
     assert_eq!(at(&refused_receipt, "history/mechanical/after"), &before_refusal_mech);
     assert_eq!(at(&refused_receipt, "history/workspace/after"), &before_refusal_ws);
+    assert_eq!(at(&refused_receipt, "history/desk/after"), &before_refusal_desk);
     assert_eq!(run.state_digest(), off_digest);
     assert_eq!(run.solve_read(r#"{"read":"draft.phases"}"#), before_refusal_draft, "refused exit altered draft phases");
     assert_eq!(at(&run.lifecycle_status(), "protection"), &before_refusal_locks, "refused exit altered locked orbits");
 
-    // 4. Undo the lock step and the jumbling turn: pieces return to the lattice, mode stays jumble_on.
-    let undo_lock = run.undo(&refused_receipt);
-    assert_eq!(at(&undo_lock, "status/name"), &string("committed"), "{}", undo_lock.canonical());
+    // 4. The undo of the turn is judged against the lock, which stands in no history (ADR-D01.14). Once the solver opens
+    // it, the undo takes the turn back: pieces return to the lattice, mode stays jumble_on.
+    let kept = run.undo(&refused_receipt);
+    assert_eq!(at(&kept, "status/name"), &string("refused"), "{}", kept.canonical());
+    assert_eq!(at(&kept, "status/error/code"), &string("KN2:protection.piece_would_move"));
     run.settle();
-    let undo_lock_receipt = run.latest_receipt();
-    let undo_turn = run.undo(&undo_lock_receipt);
+    assert_eq!(run.state_digest(), off_digest);
+    let open = json::object([("confirm", Value::Bool(true)), ("orbit", Value::Int(0))]);
+    let open = run.invoke("protection.orbit.unlock", open);
+    assert_eq!(at(&open, "status/name"), &string("completed"), "{}", open.canonical());
+    run.settle();
+    let undo_turn = run.undo(&run.latest_receipt());
     assert_eq!(at(&undo_turn, "status/name"), &string("committed"), "{}", undo_turn.canonical());
     run.settle();
     let undo_turn_receipt = run.latest_receipt();

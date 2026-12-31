@@ -56,6 +56,10 @@ pub const RECORDING_STOP_ROW: &str = "recording.stop";
 pub const RECORDING_PLAY_ROW: &str = "recording.play";
 /// EV4.23's row that converts a recording to a draft or to source.
 pub const RECORDING_CONVERT_ROW: &str = "recording.convert";
+/// H-08's row that marks a stretch of a line of the solve, moves its ends or takes the mark away.
+pub const STRETCH_ROW: &str = "recording.stretch.set";
+/// The prefix of the records that a `StretchRef` names.
+pub const STRETCH_PREFIX: &str = "stretch/";
 /// H-08's row that halts a job; the layer builds it for a playback's job (EV4.22).
 pub const JOB_STOP_ROW: &str = "job.stop";
 /// FP.4's reserved descriptor of a recording (PS1.12).
@@ -71,9 +75,9 @@ pub const SOURCE_PREFIX: &str = "source/recording/";
 /// The source edition a conversion to source writes (chapter 02's draft edition).
 pub const SOURCE_EDITION: &str = "6cs-1";
 
-/// Whether `row` is one of the four `recording.*` rows, which capture never stores (EV4.11).
+/// Whether `row` is one of the five `recording.*` rows, which capture never stores (EV4.11).
 pub fn recording_row(row: &str) -> bool {
-    matches!(row, RECORDING_START_ROW | RECORDING_STOP_ROW | RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW)
+    matches!(row, RECORDING_START_ROW | RECORDING_STOP_ROW | RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW | STRETCH_ROW)
 }
 
 fn nat(value: &Value) -> Option<u64> {
@@ -754,8 +758,11 @@ pub fn convert(
             words.push((index, letters, step.block().map(str::to_owned), false));
             continue;
         }
-        // An undo or redo of either history (ADR-D01.14 under X1, owner, 23 November 2026, decision 2.7).
-        if matches!(row.id.as_str(), "session.undo" | "session.redo" | "layout.undo" | "layout.redo") {
+        // An undo or redo of a history (ADR-D01.14 under X1, owner, 23 November 2026, decision 2.7).
+        if matches!(
+            row.id.as_str(),
+            "session.undo" | "session.redo" | "layout.undo" | "layout.redo" | "desk.undo" | "desk.redo"
+        ) {
             let undo = row.id.ends_with(".undo");
             let Some(target_action) = step.hint_target() else {
                 return refuse(index, step, "its recorded hint names no target");

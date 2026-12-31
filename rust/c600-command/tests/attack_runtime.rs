@@ -337,7 +337,7 @@ fn b4_a_run_cannot_take_the_solvers_record_write_out_of_the_undo_order() {
     let args = json::object([("payload", solvers.clone()), ("provenance", text("solver")), ("record", text("macro"))]);
     let written = f.shell.invoke(&mut f.layer, RECORD_ROW, args).unwrap();
     assert!(matches!(written.status, Status::Completed(_)), "{:?}", written.status);
-    let hint = f.layer.undo_hint(Direction::Undo).expect("the solver's write is undoable");
+    let hint = f.layer.desk_hint(Direction::Undo).expect("the solver's write is undoable");
 
     let receipt = f.runtime("stray-run", "tool.notes.save", draft_args(&word(&[1])));
     if let Status::Running(job) = receipt.status {
@@ -346,16 +346,16 @@ fn b4_a_run_cannot_take_the_solvers_record_write_out_of_the_undo_order() {
         f.layer.finish_program_job_with(job, Ok(output(&[("macro", theirs)])));
     }
 
-    let now = f.layer.undo_hint(Direction::Undo);
+    let now = f.layer.desk_hint(Direction::Undo);
     assert_eq!(now.map(|hint| hint.target), Some(hint.target), "the solver's write left the undo stack");
     assert_eq!(f.layer.record("macro").map(|value| &value.payload), Some(&solvers), "the run's letters replaced it");
 }
 
-/// B4, the solver's side of it: after the run's write the undo key finds nothing to undo.
+/// B4, the solver's side of it: after the run's write the undo finds nothing to undo.
 ///
-/// Fixed with B3: the undo key undoes the solver's write.
+/// Fixed with B3: the undo undoes the solver's write, since ADR-D01.14's amendment that of the desk.
 #[test]
-fn b4_the_undo_key_still_undoes_the_solvers_write_after_a_runs_write() {
+fn b4_the_undo_still_undoes_the_solvers_write_after_a_runs_write() {
     let mut f = fixture();
     let overlay = Overlay { module: "notes".into(), entry: "save".into() };
     f.layer.register_overlay("tool.notes.save", Kind::Workspace, &[("draft", "Draft")], overlay).unwrap();
@@ -368,9 +368,13 @@ fn b4_the_undo_key_still_undoes_the_solvers_write_after_a_runs_write() {
         f.layer.take_program_job().expect("the job the run started");
         f.layer.finish_program_job_with(job, Ok(output(&[("macro", Value::Array(vec![Value::Int(3)]))])));
     }
-    let undo = f.shell.press(&mut f.layer, "Ctrl+KeyZ", false);
-    let undone = matches!(&undo, Ok(Some(receipt)) if matches!(receipt.status, Status::Committed(_)));
-    assert!(undone, "the undo key answered {undo:?}");
+    let hint = f.layer.desk_hint(Direction::Undo).expect("the solver's write is undoable");
+    let undo = f.shell.invoke(&mut f.layer, "desk.undo", json::object([("hint", hint.to_json())])).unwrap();
+    assert!(matches!(undo.status, Status::Committed(_)), "the desk's undo answered {undo:?}");
+    assert!(f.layer.record("macro").is_none());
+    // The undo key steps the moves, and none was made (ADR-D01.14).
+    let key = f.shell.press(&mut f.layer, "Ctrl+KeyZ", false);
+    assert_eq!(key.unwrap_err().code, code::UNDO_SUPERSEDED);
 }
 
 /// Guard (refuted, class A, attacker 1). KN5.15 [D], KN5.3 [D]: a run reaches no commit row, with or without a token it

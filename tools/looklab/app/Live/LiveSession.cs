@@ -293,7 +293,7 @@ internal static class LiveChecks
         // Icons: every dock button, the bottom tabs included, names an icon of the set; with the icon font installed it shows the glyph.
         Button[] rail = frame.FindChildren("*", "Button", true, false).Cast<Button>().Where(b => b.HasMeta("dock_panel") && b.HasMeta("icon")).ToArray();
         Require(rail.Length == 12 && rail.All(b => ChromeIcons.Set!.Icons.ContainsKey(b.GetMeta("icon").AsString()) &&
-            b.Text == (ChromeIcons.Glyph(b.GetMeta("icon").AsString()) ?? ChromeIcons.Fallback(b.GetMeta("icon").AsString()))), fault, "a rail button has no icon");
+            (b.Text == (ChromeIcons.Glyph(b.GetMeta("icon").AsString()) ?? ChromeIcons.Fallback(b.GetMeta("icon").AsString())) || b.Text.Length == 0 && IconMark.Of(b) is { Shown: true, Word.Length: > 0 })), fault, "a rail button has no icon");
         GD.Print("LOOKLAB_A5_ICONS installed=" + ChromeIcons.Installed + " set=" + ChromeIcons.Set!.Icons.Count);
         GD.Print("LOOKLAB_A5_SCALE system=" + panel.Look.SystemScale.ToString(System.Globalization.CultureInfo.InvariantCulture) + " body=" + frame.Theme.DefaultFontSize);
         GD.Print("LOOKLAB_A5_FACES " + string.Join(", ", specimen.Faces.Select(f => f.Key + "=" + f.Value)));
@@ -358,10 +358,12 @@ internal static class LiveChecks
         int layoutAt = demo.Layout.Cursor, layoutSteps = demo.Layout.Steps.Count, cursor = demo.Moves.Cursor;
         Require(frame.Press("Ctrl+Z") && demo.Moves.Cursor == cursor - 1 && frame.Press("Ctrl+Y") && demo.Moves.Cursor == cursor && demo.Layout.Cursor == layoutAt, fault, "the move history keys did not act alone");
         // The layout has no history (Q2.3 of the owner's picks of 31 December 2026): a theme chosen by hand is no step, and
-        // no press of either undo key takes it back.
+        // no undo of either history takes it back.
         string themeWas = frame.Tokens.Theme.Id;
-        Require(frame.Press("T") && demo.Layout.Steps.Count == layoutSteps && frame.Tokens.Theme.Id is var themeNow && themeNow != themeWas &&
-            frame.Press("Ctrl+Alt+Z") && frame.Tokens.Theme.Id == themeNow && demo.Layout.Cursor == layoutAt && demo.Moves.Cursor == cursor, fault, "what the solver arranged is a step, or an undo took it back");
+        bool chosen = frame.Press("T"); string themeNow = frame.Tokens.Theme.Id;
+        demo.Execute("layout.undo", null);
+        Require(chosen && demo.Layout.Steps.Count == layoutSteps && themeNow != themeWas &&
+            frame.Tokens.Theme.Id == themeNow && demo.Layout.Cursor == layoutAt && demo.Moves.Cursor == cursor, fault, "what the solver arranged is a step, or an undo took it back");
         Require(frame.Press("T") && frame.Tokens.Theme.Id == themeWas, fault, "the theme key did not step back");
         demo.Execute("session.undo.partial", null); bool inside = demo.Moves.Inner == 1;
         demo.Execute("session.rollback", "2"); demo.Execute("operation.preview", "sample:2"); now += 1;

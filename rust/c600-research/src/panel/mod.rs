@@ -2,7 +2,8 @@
 //! all through the command layer. The panel's look, layout, text and motion belong to ADR-D02 and K2; nothing here
 //! draws.
 //!
-//! - [`rows`]: the eleven rows of section 6 as LP5's own block of the command table,
+//! - [`rows`]: the panel's rows. Two are of a claim (ADR-D02.44, revision 7), in the delta of the round of the ADR
+//!   changes. The others are the eleven rows of section 6 as LP5's own block of the command table,
 //!   `docs/progress/1.0/command-rows-research.json` (format `c600-command-rows-delta-1`; owner's LP5-1: ordinary
 //!   additions after the LP3 freeze, CM.19 and CM.20, changing no frozen row). H-08 holds the block as its fifth delta
 //!   (owner, 23 November 2026, item 3.1), so [`rows::table`] is H-08 with the command layer's draft rows and adds no
@@ -73,6 +74,7 @@
 //! - The host keeps its exports in memory, and after a reopen it lists none; the written files stay. It does not read the
 //!   recorded reproductions back either: a recorded run shows one once it is reproduced again.
 //! - `session.branch.select` is the command layer's, which does not build it: it answers `KN5:input.row_not_built`.
+//! - The two rows of a claim ([`rows::UNBUILT`]): the host serves neither, and each gives the same answer.
 //!
 //! Tests: `tests/panel.rs`, the headless driver, and `tests/obligation_export.rs`, the export row's checks. R10 has no
 //! indexed conformance test of its own (LP5 plan, section 5); their markers name the parts they run of R8's and R9's
@@ -98,5 +100,5 @@ mod wire;
 pub use c600_checkers::engines::Loaded;
 pub use files::Grant;
 pub use host::{Computed, Host, Read, ANSWERS, D2};
-pub use rows::{palette, table, PanelRow, DELTA, H08_ROWS, MODULE, ROWS};
+pub use rows::{palette, table, PanelRow, DELTA, H08_ROWS, MODULE, ROWS, UNBUILT};
 pub use wire::invoke;

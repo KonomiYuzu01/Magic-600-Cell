@@ -327,8 +327,17 @@ internal static partial class Program
         Check(cleanRes.Part.Goes && !cleanRes.Unsaved, "clean outside close flagged unsaved or asked");
         Equal(Directory.GetFiles(folder.Path, "unsaved-*.txt").Length, 0, "clean outside close wrote fallback file");
 
-        // 1a: app.exit refused (Jumble on).
-        var refused = new K2P3Host { Jumble = true };
+        // With Jumble on the session has no log and keeps the draft with the solve: nothing is lost here either.
+        var logless = new K2P3Host { Jumble = true };
+        logless.Run("file.document.new", "script");
+        logless.Put(logless.Docs.Keys.First(), "logless-draft");
+        var loglessRes = RunOutside(logless);
+        Check(loglessRes.Part.Goes && !loglessRes.Unsaved && logless.Logged.SequenceEqual(new[] { "logless-draft" }), "an outside close without a log flagged unsaved or asked");
+        Equal(Directory.GetFiles(folder.Path, "unsaved-*.txt").Length, 0, "an outside close without a log wrote a fallback file");
+
+        // 1a: app.exit refused (nothing keeps the draft).
+        var refused = new K2P3Host();
+        refused.Refuse();
         refused.Run("file.document.new", "script");
         refused.Put(refused.Docs.Keys.First(), "refused-draft");
         var r1 = RunOutside(refused);
@@ -402,7 +411,8 @@ internal static partial class Program
         using UnitSignals? signals = UnitSignals.TryOpen(name => env.GetValueOrDefault(name), null, path => { tries++; return disk!(path); });
         int? Ends()
         {
-            var host = new K2P3Host { Jumble = true };
+            var host = new K2P3Host();
+            host.Refuse();
             host.Run("file.document.new", "script");
             host.Put(host.Docs.Keys.First(), "a draft");
             tries = 0;

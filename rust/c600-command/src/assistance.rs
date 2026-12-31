@@ -247,7 +247,9 @@ fn texts(items: impl IntoIterator<Item = String>) -> Value {
 
 /// The label of a shown preview (OV-5's labels; ADR-D01.8): `program` names the producing module's source digest and
 /// entry when a program produced the word, `author` is the block's author class, `producer` its producer kind, and
-/// `classes` the sorted author classes of the block and its parts through `kept`. Canonical JSON text.
+/// `classes` the sorted author classes of the block and its parts through `kept`. `read_state` is there, and true, only
+/// when a program produced the word and its block records that the program read the state (owner, 31 December 2026).
+/// Canonical JSON text.
 pub fn label(block: &[u8], kept: &BTreeMap<String, String>) -> String {
     let Some(value) = read(block) else {
         let unknown = texts(["unknown".to_string()]);
@@ -272,13 +274,20 @@ pub fn label(block: &[u8], kept: &BTreeMap<String, String>) -> String {
         }
         _ => Value::Null,
     };
-    object([
+    let read_state = match value.get("depends").and_then(|depends| depends.get("read_state")) {
+        Some(Value::String(told)) => program != Value::Null && told == "yes",
+        _ => false,
+    };
+    let mut text = object([
         ("author", Value::String(found.author)),
         ("classes", texts(classes(&value, kept))),
         ("producer", Value::String(found.producer)),
         ("program", program),
-    ])
-    .canonical()
+    ]);
+    if let (true, Value::Object(fields)) = (read_state, &mut text) {
+        fields.insert("read_state".to_owned(), Value::Bool(true));
+    }
+    text.canonical()
 }
 
 /// What a refused word shows (OV-5; ADR-D01.8): the refusal's code and its reason, canonical JSON text. A refusal

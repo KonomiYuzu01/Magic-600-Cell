@@ -10,7 +10,8 @@ use std::sync::{Arc, OnceLock};
 use c600_check::{admit_built_in, Grant, Policy, Row, TYPE_MISMATCH};
 use c600_command::{code, CommandLayer, Secret, Table};
 use c600_digest::sha256;
-use c600_kernel::{Derivation, Kernel, PiecePosition, ProtectedSet, Snapshot, PIECES};
+use c600_ir::{QTy, Ty};
+use c600_kernel::{Derivation, Kernel, PiecePosition, ProtectedSet, Snapshot, PIECES, SLOTS};
 use c600_run::boundary::{Boundary, Context, Store};
 use c600_run::encode::encode;
 use c600_run::interp::{load, Host, Loaded, Options, Request, Run};
@@ -19,7 +20,9 @@ use c600_run::meter::{Amounts, Outcome};
 use c600_run::provenance::{Author, Producer, Profile};
 use c600_run::value::{equal, Value};
 use c600_tools::bridge::{base, Bridge};
-use c600_tools::kernel_rows::{positions_tariff, positions_type, MAX_PIECE_STICKERS, POSITIONS};
+use c600_tools::kernel_rows::{
+    labels_type, positions_tariff, positions_type, LABELS, MAX_PIECE_STICKERS, POSITIONS,
+};
 use c600_tools::tool::{checker, class_rows, contract, lower_source, manifest, named_word_block, pins, Manifest};
 
 const MODULE: &str = "reader";
@@ -44,6 +47,12 @@ const SOURCE: &str = "edition \"6cs-1\";\nmodule reader requires [];\n\n\
     return read_snapshot<List<NAT_ORBIT>>(\"positions\", pieces);\n}\n\n\
     export fn one_piece(piece: Int) -> List<ROW> effects [snapshot] {\n    \
     return read_snapshot<List<ROW>>(\"positions\", piece);\n}\n\n\
+    export fn portion(from: Int, limit: Int) -> record { entries: List<ROW>, next: Int } effects [snapshot] {\n    \
+    return read_snapshot<record { entries: List<ROW>, next: Int }>(\"positions\", record { from = from, limit = limit });\n}\n\n\
+    export fn portion_of_a_list(pieces: List<Nat>) -> record { entries: List<ROW>, next: Int } effects [snapshot] {\n    \
+    return read_snapshot<record { entries: List<ROW>, next: Int }>(\"positions\", pieces);\n}\n\n\
+    export fn list_of_a_portion(from: Nat) -> List<ROW> effects [snapshot] {\n    \
+    return read_snapshot<List<ROW>>(\"positions\", record { from = from, limit = 8 });\n}\n\n\
     export fn rim_summary(pieces: List<Int>) -> List<ROW> effects [snapshot] {\n    \
     return read_snapshot<List<ROW>>(\"rim_summary\", pieces);\n}\n\n\
     export fn rim_summary_of(piece: Int) -> List<ROW> effects [snapshot] {\n    \
@@ -252,6 +261,98 @@ fn the_tariff_covers_the_largest_answer() {
     let answer = bridge.perform(&request).unwrap();
     assert!(answer.size() <= tariff.result_bound, "{} > {}", answer.size(), tariff.result_bound);
     assert!(bridge.sent.is_empty(), "a read sends no invocation");
+}
+
+/// The portion of `query` from `from` on, read as a program reads it: its bounds are its tariff's, and `next`.
+fn portion_of(layer: &mut CommandLayer, query: &str, list: &QTy, from: usize, limit: u64) -> (Vec<Value>, i64) {
+    let exact = |ty| QTy { ty, display: false };
+    let ty = exact(Ty::Record(vec![("entries".into(), list.clone()), ("next".into(), exact(Ty::Int))]));
+    let asked = Value::record(vec![("from", Value::int(from as u64)), ("limit", Value::int(limit))]);
+    let mut arg = Vec::new();
+    encode(&asked, &mut arg).expect("a canonical record");
+    let request = Request::SnapshotWith { query, arg: &arg, ty: &ty };
+    let mut bridge = Bridge::new(layer, "direct");
+    let tariff = bridge.tariff(&request).unwrap();
+    let answer = bridge.perform(&request).unwrap();
+    assert!(answer.size() <= tariff.result_bound, "{query} {from}: {} > {}", answer.size(), tariff.result_bound);
+    let Value::Record(answer) = &answer else { panic!("a record: {answer:?}") };
+    let [(_, Value::List(entries)), (_, next)] = answer.fields() else { panic!("a portion: {answer:?}") };
+    let next = (-1..=SLOTS as i64).find(|&n| equal(next, &Value::int(n))).expect("a place");
+    (entries.items().to_vec(), next)
+}
+
+/// Owner, 31 December 2026 (Q11.3): a script reads the whole state in portions. Each begins where the one before says,
+/// and together they hold every piece, and every slot's label, once and in the order of their numbers, whatever a
+/// portion's size.
+#[test]
+fn portions_skip_and_repeat_nothing() {
+    let mut layer = layer_at(scrambled());
+    let pieces: Vec<i64> = (0..PIECES as i64).collect();
+    let rows = kernel().positions(&layer.snapshot(), &pieces).unwrap();
+    let Value::List(rows) = in_the_rows_order(&rows) else { panic!("a list") };
+    let labels: Vec<Value> = layer.snapshot().labels().iter().map(|&label| Value::int(label)).collect();
+    for (query, list, whole) in [(POSITIONS, positions_type(), rows.items().to_vec()), (LABELS, labels_type(), labels)] {
+        for limit in [4096, 4095, 1000] {
+            let (mut all, mut from) = (Vec::new(), 0);
+            loop {
+                let (entries, next) = portion_of(&mut layer, query, &list, from, limit);
+                assert!(entries.len() as u64 <= limit, "{query}: at most {limit}");
+                all.extend(entries);
+                if next < 0 {
+                    break;
+                }
+                assert_eq!(next as usize, all.len(), "{query}: the next one begins behind the last");
+                from = next as usize;
+            }
+            assert_eq!(all.len(), whole.len(), "{query} by {limit}");
+            assert!(all.iter().zip(&whole).all(|(one, other)| equal(one, other)), "{query} by {limit}");
+        }
+        let last = whole.len() - 1;
+        for (from, count) in [(last, 1), (last + 1, 0), (last + 5, 0)] {
+            let (entries, next) = portion_of(&mut layer, query, &list, from, 8);
+            assert_eq!((entries.len(), next), (count, -1), "{query} from {from}");
+        }
+    }
+}
+
+/// The kernel's rows with their fields in the order of [`positions_type`].
+fn in_the_rows_order(rows: &[PiecePosition]) -> Value {
+    let ints = |values: &[i32]| Value::list(values.iter().map(|&n| Value::int(n)).collect());
+    let record = |row: &PiecePosition| {
+        Value::record(vec![
+            ("home", ints(&row.home)),
+            ("orbit", Value::int(row.orbit)),
+            ("piece", Value::int(row.piece as u64)),
+            ("position", Value::int(row.position.map_or(-1, |position| position as i64))),
+            ("slots", ints(&row.slots)),
+        ])
+    };
+    Value::list(rows.iter().map(record).collect())
+}
+
+/// A program reads a portion as any answer, and one of another form is refused before the kernel runs: a limit of 0 or
+/// above a page of the journal, a place below 0, a list where a portion is declared, and the reverse.
+#[test]
+fn a_program_reads_a_portion() {
+    let mut layer = layer_at(scrambled());
+    let read = |layer: &mut CommandLayer, from: i64, limit: i64| {
+        let context = context(layer, "portion");
+        let (mut bridge, mut store) = (Bridge::new(layer, "read"), Store::default());
+        let mut boundary = Boundary::new(&mut bridge, &mut store, context);
+        let args = vec![Value::int(from), Value::int(limit)];
+        loaded().run(MODULE, "portion", args, &mut boundary, &Options::new(LIMITS)).expect("the run starts")
+    };
+    let rows = kernel().positions(&layer.snapshot(), &[5, 6, 7]).unwrap();
+    let whole = Value::record(vec![("entries", expected(&rows)), ("next", Value::int(8))]);
+    let run = read(&mut layer, 5, 3);
+    assert!(equal(completed(&run), &whole), "{:?}", run.value);
+    for (from, limit) in [(0, 0), (0, 4097), (-1, 8), (0, -1)] {
+        let run = read(&mut layer, from, limit);
+        assert_eq!(run.summary.code, Some(code::ARGUMENT_FORM), "{from}, {limit}");
+        assert!(run.summary.used.kernel_cost < 1_000, "{from}, {limit}: before the kernel runs");
+    }
+    refused(&mut layer, "portion_of_a_list", &pieces(&[0]), code::ARGUMENT_FORM);
+    refused(&mut layer, "list_of_a_portion", &Value::int(0), code::ARGUMENT_FORM);
 }
 
 /// The built-in column admits an entry that reads the row only when its class lists `Row::Read("positions")`, and the

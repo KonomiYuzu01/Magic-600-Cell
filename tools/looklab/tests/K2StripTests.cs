@@ -405,7 +405,7 @@ internal static partial class Program
         strip.Use(way); Check(strip.Ways != null, "a refusal takes the list away"); strip.Preview(way); tape.Others(); Equal(strip.NoUse, null, "Core has the solver's macro"); Check(strip.Ways!.Same(list), "the list is another one");
         strip.Use(way); tape.Others(); Check(strip.Ways!.Same(list) && strip.Note == null, "the use takes the list away"); tape.Others(); Equal((strip.Note, strip.Ways, strip.Reason), (SolveStrip.Before, (StripWays?)null, SolveStrip.Turned)); Check(Says("target").StartsWith(place, StringComparison.Ordinal) && strip.Again, "the Target is not said as named before the commit");
         strip.Search("target"); Equal(strip.Reason, "the puzzle has turned since you named the Target, so name it again");
-        // One undo for the commit, and one for what the use wrote.
+        // One undo of the moves for the commit, and one of the desk for what the use wrote.
         for (int undo = 0; undo < 2; undo++) { tape.Others(); Equal((strip.Note, strip.Again, Says("wanted")), ((string?)null, false, $"{place} in the Target")); }
         Check(tape.Ended, "the strip did not come to the end"); Equal(tape.Said.Count, 0, string.Join("; ", tape.Said));
     }

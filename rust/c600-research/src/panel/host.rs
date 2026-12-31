@@ -23,7 +23,7 @@ use c600_session::persist::run::{codes as run_codes, Record, Reproduction};
 
 use super::files::saved::{self, Lost, Parts, Saved};
 use super::files::{checkpoint, Grant};
-use super::rows::{self, MODULE, ROWS};
+use super::rows::{self, MODULE, ROWS, UNBUILT};
 use super::wire::{
     arg_map, arg_opt_text, arg_sha, arg_text, arg_texts, int, json_of, list, object, revision_json, sha, texts, utf8,
 };
@@ -271,9 +271,9 @@ impl<'a> Host<'a> {
         &self.grant
     }
 
-    /// Serves the rows of [`ROWS`] on `layer`, each with the entry of its own ID in [`MODULE`]. A session of another
-    /// profile than `research` is refused with `LG3:capability.grant_mismatch` (draft), and a table without one of
-    /// the rows with `KN5:input.unknown_row`; either refusal serves nothing.
+    /// Serves the rows of [`ROWS`] on `layer`, each with the entry of its own ID in [`MODULE`], but those of
+    /// [`UNBUILT`]. A session of another profile than `research` is refused with `LG3:capability.grant_mismatch`
+    /// (draft), and a table without one of the rows with `KN5:input.unknown_row`; either refusal serves nothing.
     pub fn serve<S: Store>(&self, layer: &mut CommandLayer<S>) -> Result<(), Error> {
         if layer.profile() != Profile::Research {
             let detail = "the research panel's rows are served only in a session of the research profile";
@@ -286,7 +286,7 @@ impl<'a> Host<'a> {
         if self.origin.get_or_init(|| origin.clone()) != &origin {
             return Err(Error::new(run_codes::GRANT_MISMATCH, "another research session"));
         }
-        for row in &ROWS {
+        for row in ROWS.iter().filter(|row| !UNBUILT.contains(&row.id)) {
             layer.serve_row(row.id, Overlay { module: MODULE.to_owned(), entry: row.id.to_owned() })?;
         }
         Ok(())

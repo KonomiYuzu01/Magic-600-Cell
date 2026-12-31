@@ -49,11 +49,8 @@ impl MacroRevisionRef {
 
     /// Reads [`MacroRevisionRef::to_json`]'s form strictly.
     pub fn from_json(value: &Value) -> Option<MacroRevisionRef> {
-        let fields = value.as_object().filter(|fields| fields.len() == 2)?;
-        let record = fields.get("record")?.as_str()?;
-        let version = u64::try_from(fields.get("version")?.as_i64()?).ok().filter(|&version| version > 0)?;
-        let named = record.strip_prefix(MACRO_PREFIX).is_some_and(|name| !name.is_empty());
-        named.then(|| MacroRevisionRef { record: record.to_owned(), version })
+        let (record, version) = forms::record_ref(value, MACRO_PREFIX)?;
+        Some(MacroRevisionRef { record: record.to_owned(), version })
     }
 }
 

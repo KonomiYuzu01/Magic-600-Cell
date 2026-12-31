@@ -120,6 +120,8 @@ struct Solve {
     shell: Shell,
     frames: HeadlessFrames,
     path: PathBuf,
+    /// How many of the first actions have no note.
+    unnoted: usize,
 }
 impl Solve {
     fn new(tmp: &Temp) -> Self {
@@ -141,7 +143,7 @@ impl Solve {
         assert_eq!(layer.recovery(), None);
         layer.set_provenance(Box::new(Reader));
         layer.serve_row("theme.select", Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap();
-        Self { layer, path, shell: Shell::new(secret(), id), frames: HeadlessFrames::new() }
+        Self { layer, path, shell: Shell::new(secret(), id), frames: HeadlessFrames::new(), unnoted: 0 }
     }
     fn act(&mut self, row: &str, args: Value) -> Status {
         let answer = self.shell.invoke(&mut self.layer, row, args).unwrap().status;
@@ -170,9 +172,12 @@ impl Solve {
     }
     fn step(&mut self, row: &str) {
         let direction = if row.ends_with(".undo") { Direction::Undo } else { Direction::Redo };
-        let hint =
-            if row.starts_with("layout") { self.layer.layout_hint(direction) } else { self.layer.undo_hint(direction) };
-        self.act(row, object([("hint", hint.unwrap().to_json())]));
+        let hint = match row.split('.').next() {
+            Some("layout") => self.layer.layout_hint(direction),
+            Some("desk") => self.layer.desk_hint(direction),
+            _ => self.layer.undo_hint(direction),
+        };
+        self.act(row, object([("confirm", Value::Bool(true)), ("hint", hint.unwrap().to_json())]));
     }
     fn save(&self, b: &Backup<'_>, path: &Path) -> Json {
         b.write(&self.layer.store().history_reader(), &self.path, path, &mut |_| {}, &run()).unwrap()
@@ -199,12 +204,9 @@ impl Solve {
         let after = store.history_reader().history().unwrap();
         assert_eq!(before, after, "genesis, epochs and every transaction, target, witness and digest");
         let notes = store.notes();
-        assert_eq!(notes.len(), before.transactions.len());
-        let lines = if before.transactions.is_empty() {
-            String::new()
-        } else {
-            fs::read_to_string(self.path.join("notes")).unwrap()
-        };
+        // An older journal of the fixtures came without its notes.
+        assert_eq!(notes.len(), before.transactions.len() - self.unnoted);
+        let lines = if notes.is_empty() { String::new() } else { fs::read_to_string(self.path.join("notes")).unwrap() };
         for line in lines.lines().filter(|l| !l.is_empty()) {
             let (_, note) = c600_command::Note::read(line.as_bytes()).unwrap();
             assert_eq!(notes.get(&note.order), Some(&note));
@@ -224,8 +226,16 @@ impl Solve {
         assert_eq!(layer.protected().orbits(), self.layer.protected().orbits());
         assert_eq!(layer.records(), self.layer.records());
         let saved = manifest.get("payload").unwrap().get("saved").unwrap();
-        for (key, pos) in [("moves", expected.moves), ("layout", expected.layout)] {
-            let c = saved.get(key).unwrap();
+        // A backup of a session whose desk history was never begun is as it was before that history (ADR-D01.14).
+        assert_eq!(
+            saved.get("desk").is_some(),
+            before.transactions.iter().any(|t| t.history == Some(c600_command::Stands::Desk))
+        );
+        for (key, pos) in [("moves", expected.moves), ("layout", expected.layout), ("desk", expected.desk)] {
+            let Some(c) = saved.get(key) else {
+                assert_eq!((key, pos.undo, pos.redo), ("desk", 0, 0));
+                continue;
+            };
             for (field, v) in [
                 ("undo", Some(pos.undo)),
                 ("redo", Some(pos.redo)),
@@ -236,12 +246,70 @@ impl Solve {
             }
         }
         pending.accept(layer.revision().epoch).unwrap();
-        Self::serve(layer, folder, id)
+        Self { unnoted: self.unnoted, ..Self::serve(layer, folder, id) }
+    }
+    /// The solve that a journal of an earlier build holds (`old_journals.rs`).
+    fn older(tmp: &Temp, name: &str) -> Self {
+        let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/old-journals").join(format!("{name}.json"));
+        let kept = c600_kernel::json::parse(&fs::read(kept).unwrap()).unwrap();
+        let list = |field: &str| kept.get(field).unwrap().as_array().unwrap();
+        let (path, solved) = (tmp.empty("older"), common::kernel().solved());
+        fs::create_dir_all(path.join("objects")).unwrap();
+        let frames = list("frames").iter().flat_map(|frame| c600_session::journal::frame(frame.canonical().as_bytes()));
+        fs::write(path.join("journal"), frames.collect::<Vec<u8>>()).unwrap();
+        fs::write(path.join("lock"), b"").unwrap();
+        let labels: Vec<u8> = solved.labels().iter().flat_map(|label| label.to_le_bytes()).collect();
+        fs::write(path.join("objects").join(solved.digest()), labels).unwrap();
+        for object in list("objects") {
+            let bytes = object.canonical();
+            fs::write(path.join("objects").join(c600_digest::sha256_hex(bytes.as_bytes())), bytes).unwrap();
+        }
+        let store = JournalStore::open(Box::new(FsDisk::new(&path).unwrap())).unwrap();
+        let layer = CommandLayer::open(common::kernel(), Table::h08().with_drafts(), secret(), store).unwrap();
+        let unnoted = list("frames").iter().filter(|frame| frame.get("transaction").is_some()).count();
+        Self { unnoted, ..Self::serve(layer, path, "older") }
+    }
+}
+
+/// Never: the copy of an older solve says another place in the histories than the solve has. Its copy names no history
+/// of the desk before the solver's first new edit. That edit takes over what the moves hold of its records, in the copy
+/// as in the solve, and the copy goes back and forward from there.
+#[test]
+fn an_older_solve_is_backed_up_where_its_histories_stand() {
+    for name in ["a-draft-between-commits", "both-lists-and-a-tool"] {
+        let tmp = Temp::new();
+        let mut s = Solve::older(&tmp, name);
+        let older = s.layer.position().moves;
+        assert!(older.undo > 3, "{name}");
+        s.cycle(&tmp, "before", false);
+        let word = object([("recipe", word(&[11, 12]))]);
+        s.act("operation.phase.edit", object([("phase", text("Core")), ("word", word)]));
+        s.act(
+            "protection.orbit.set",
+            object([("confirm", Value::Bool(true)), ("orbits", Value::Array(vec![Value::Int(4)]))]),
+        );
+        let at = s.layer.position();
+        assert_eq!(at.moves.undo + at.desk.undo, older.undo + 1, "{name}: the edit, and no lock");
+        assert!(at.desk.undo > 1, "{name}: the older edits of the draft went over");
+        s.step("desk.undo");
+        let mut copy = s.cycle(&tmp, "after", false);
+        assert_eq!(copy.layer.protected().orbits(), [4], "{name}");
+        copy.act("protection.orbit.set", object([("confirm", Value::Bool(true)), ("orbits", Value::Array(vec![]))]));
+        copy.step("desk.redo");
+        while copy.layer.desk_hint(Direction::Undo).is_some() {
+            copy.step("desk.undo");
+        }
+        while copy.layer.undo_hint(Direction::Undo).is_some() {
+            copy.step("session.undo");
+        }
+        let end = copy.cycle(&tmp, "end", false);
+        assert_eq!(end.layer.snapshot().digest(), common::kernel().solved().digest(), "{name}");
+        assert_eq!((end.layer.position().moves.undo, end.layer.position().desk.undo), (0, 0), "{name}");
     }
 }
 
 #[test]
-fn mixed_branch_both_redo_stacks_marks_and_recorder_strictly_reopen() {
+fn mixed_branch_all_redo_stacks_marks_and_recorder_strictly_reopen() {
     let tmp = Temp::new();
     let mut s = Solve::new(&tmp);
     s.commit(word(&[1, 2, 3]));
@@ -250,13 +318,15 @@ fn mixed_branch_both_redo_stacks_marks_and_recorder_strictly_reopen() {
     s.step("session.undo");
     s.commit(word(&[4, 5]));
     s.layout("density");
+    s.step("session.undo");
     s.act("protection.orbit.set", object([("orbits", Value::Array(vec![Value::Int(1)]))]));
+    s.act("operation.phase.edit", object([("phase", text("Core")), ("word", object([("recipe", word(&[9]))]))]));
     s.act(
         "workspace.set",
         object([("record", text("note")), ("payload", text("mine")), ("provenance", text("block"))]),
     );
     s.step("layout.undo");
-    s.step("session.undo");
+    s.step("desk.undo");
     let mut recorder = s.layer.store().recorder();
     let recording = Recording {
         name: "rec".into(),
@@ -275,10 +345,11 @@ fn mixed_branch_both_redo_stacks_marks_and_recorder_strictly_reopen() {
     let mut restored = s.cycle(&tmp, "second", false);
     assert_eq!(restored.layer.position().moves.redo, 1);
     assert_eq!(restored.layer.position().layout.redo, 1);
+    assert_eq!((restored.layer.position().desk.undo, restored.layer.position().desk.redo), (1, 1));
     assert!(!restored.path.join("secret").exists());
     assert!(!restored.path.join("objects").join(orphan).exists());
     restored.step("layout.redo");
-    restored.step("session.redo");
+    restored.step("desk.redo");
     restored.cycle(&tmp, "third", false);
 }
 
@@ -296,13 +367,17 @@ fn a_way_of_the_table_is_the_same_in_a_backup() {
         let notes = s.layer.store_mut().notes();
         notes.into_values().map(|note| note.origin).collect::<Vec<_>>()
     };
+    let way = notes(&mut s).pop();
+    assert!(matches!(&way, Some(Some(c600_command::Origin::Way { ways, .. })) if ways.len() == 1));
+    // The commit emptied the draft, and the solver takes its steps back into it.
+    s.act("operation.phase.edit", object([("phase", text("Core")), ("word", draft.clone())]));
     let before = notes(&mut s);
-    assert!(matches!(before.last(), Some(Some(c600_command::Origin::Way { ways, .. })) if ways.len() == 1));
     let mut restored = s.cycle(&tmp, "second", false);
     assert_eq!(notes(&mut restored), before);
+    assert!(!s.layer.draft_phases()[0].parts.is_empty());
     assert_eq!(restored.layer.draft_phases()[0].parts, s.layer.draft_phases()[0].parts);
     restored.execute(object([("draft", draft)]));
-    assert_eq!(notes(&mut restored).last(), before.last(), "the draft of the backup still says it");
+    assert_eq!(notes(&mut restored).pop(), way, "the draft of the backup still says it");
 }
 
 #[test]

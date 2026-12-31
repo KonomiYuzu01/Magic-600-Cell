@@ -2317,6 +2317,7 @@ pub fn encode_summary(s: &Summary, e: &mut Enc) {
         e.u128(c.returned_memory);
         e.u128(c.live_after_return);
     }
+    e.u64(s.shares);
 }
 
 pub fn decode_summary(d: &mut Dec, codes: &Codes) -> Result<Summary, Malformed> {
@@ -2353,7 +2354,8 @@ pub fn decode_summary(d: &mut Dec, codes: &Codes) -> Result<Summary, Malformed> 
             live_after_return: d.u128()?,
         });
     }
-    Ok(Summary { outcome, code, stop, used, live_before_cleanup, live_after_cleanup, rows, children })
+    let shares = d.u64()?;
+    Ok(Summary { outcome, code, stop, used, live_before_cleanup, live_after_cleanup, rows, children, shares })
 }
 
 /// The transfer forms of LB1.10's jumbling relation and of its trace keys over menu letters (LP2 draft). LP3's protocol

@@ -488,10 +488,19 @@ impl JournalStore {
     /// its history is refused with `KN4:input.unknown_session`. A session whose lock another opener holds is refused
     /// with `KN4:busy.session_locked` (draft) before its journal is read (KN4.1).
     pub fn open(disk: Box<dyn Disk>) -> Result<JournalStore, Error> {
+        Self::open_inner(disk, true)
+    }
+
+    fn open_inner(disk: Box<dyn Disk>, sweep: bool) -> Result<JournalStore, Error> {
         let source = disk.backup_files();
         let opened = journal::Store::open(disk).map_err(open_io)?;
         let mut store = opened.store;
         let held = load(&mut store, opened.scan)?;
+        if sweep && held.damaged.is_none() {
+            if let Some(root) = source.as_ref().and_then(|s| s.root()) {
+                crate::place::sweep_solve_temps(root);
+            }
+        }
         Ok(Self::holding(store, source, held))
     }
 
@@ -513,7 +522,8 @@ impl JournalStore {
                 let journal = journal::Store::at(Box::new(opening.clone()), end);
                 Self::holding(journal, opening.backup_files(), held)
             }
-            None => Self::open(Box::new(opening.clone()))?,
+            // What an interrupted write left is swept after the opening is taken over, not before.
+            None => Self::open_inner(Box::new(opening.clone()), false)?,
         };
         store.inner().opening = Some(opening);
         store.1 = Some(disk);
@@ -1220,6 +1230,9 @@ impl PendingOpen {
             Written::Unknown => Error::new(c600_command::code::COMMIT_FATE, "the opening epoch needs recovery"),
         })?;
         *pending = None;
+        if let Some(root) = self.disk.backup_files().and_then(|s| s.root().map(Path::to_owned)) {
+            crate::place::sweep_solve_temps(&root);
+        }
         Ok(())
     }
 }

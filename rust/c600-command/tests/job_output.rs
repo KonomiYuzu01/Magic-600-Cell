@@ -185,6 +185,13 @@ impl Fixture {
         self.shell.invoke(&mut self.layer, row, json::object([("hint", hint.to_json())])).unwrap()
     }
 
+    /// The same in the history of the desk, where the records' writes stand (ADR-D01.14).
+    fn desk(&mut self, direction: Direction) -> Receipt {
+        let hint = self.layer.desk_hint(direction).expect("an eligible target");
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        self.shell.invoke(&mut self.layer, row, json::object([("hint", hint.to_json())])).unwrap()
+    }
+
     /// The record's version and value as the layer holds it.
     fn record(&self, name: &str) -> (u64, Option<Value>) {
         let record = self.layer.records().get(name).cloned().unwrap_or_default();
@@ -313,12 +320,13 @@ fn a_workspace_rows_records_are_written_in_its_one_durable_action() {
 #[test]
 fn a_language_defined_rows_completion_undoes_and_redoes_in_the_workspace() {
     let mut f = fixture(true);
-    let top = |f: &Fixture| f.layer.undo_hint(Direction::Undo).map(|hint| hint.target);
+    let top = |f: &Fixture| f.layer.desk_hint(Direction::Undo).map(|hint| hint.target);
     let same_after_reopen = |f: &Fixture, step: &str| {
         let g = reopen(&f.layer);
         assert_eq!(g.records(), f.layer.records(), "{step}");
         for direction in [Direction::Undo, Direction::Redo] {
-            assert_eq!(g.undo_hint(direction), f.layer.undo_hint(direction), "{step} {direction:?}");
+            assert_eq!(g.desk_hint(direction), f.layer.desk_hint(direction), "{step} {direction:?}");
+            assert_eq!((g.undo_hint(direction), f.layer.undo_hint(direction)), (None, None), "{step} {direction:?}");
         }
     };
     assert!(completed(&f.write("b", letters(&[1]))));
@@ -336,7 +344,7 @@ fn a_language_defined_rows_completion_undoes_and_redoes_in_the_workspace() {
     let revision = f.layer.revision().clone();
     same_after_reopen(&f, "the completion");
 
-    let undone = f.step(Direction::Undo);
+    let undone = f.desk(Direction::Undo);
     let Status::Committed(record) = &undone.status else { panic!("{:?}", undone.status) };
     assert_eq!(record.pre, record.post, "the undo keeps the puzzle");
     assert_eq!((f.record("a"), f.record("b")), ((2, None), (3, Some(letters(&[1])))));
@@ -344,7 +352,7 @@ fn a_language_defined_rows_completion_undoes_and_redoes_in_the_workspace() {
     assert_eq!(top(&f), below);
     same_after_reopen(&f, "the undo");
 
-    let redone = f.step(Direction::Redo);
+    let redone = f.desk(Direction::Redo);
     let Status::Committed(record) = &redone.status else { panic!("{:?}", redone.status) };
     assert_eq!(record.pre, record.post, "the redo keeps the puzzle");
     assert_eq!((f.record("a"), f.record("b")), ((3, Some(letters(&[3, 5]))), (4, Some(letters(&[2])))));
@@ -366,8 +374,8 @@ fn a_language_defined_rows_completion_undoes_and_redoes_in_the_workspace() {
         assert_eq!(Transaction::from_json(&transaction.to_json()).as_ref(), Some(transaction));
     }
 
-    assert!(committed(&f.step(Direction::Undo)));
-    assert!(committed(&f.step(Direction::Undo)));
+    assert!(committed(&f.desk(Direction::Undo)));
+    assert!(committed(&f.desk(Direction::Undo)));
     assert_eq!((f.record("a"), f.record("b")), ((4, None), (6, None)));
     assert!(top(&f).is_none(), "the earlier write was the last action beneath the completion");
 }
@@ -431,9 +439,9 @@ fn a_workspace_rows_records_pass_the_hosts_reader_or_nothing_is_written() {
 }
 
 /// No undo reaches the writes of a job of a stored row whose undo class is `none` (`grip.select`), so an undo or
-/// redo of an earlier write of the same record would write over them. Those earlier writes leave both stacks when the
-/// job's records are written, and the writes of other records and the commits keep their places. A reopen cuts the
-/// history the same way (draft).
+/// redo of an earlier write of the same record would write over them. Those earlier writes leave both stacks of the desk
+/// when the job's records are written, and the writes of other records and the commits keep their places. A reopen cuts
+/// the history the same way (draft).
 #[test]
 fn no_undo_or_redo_writes_over_a_jobs_records() {
     let mut f = fixture(true);
@@ -441,32 +449,36 @@ fn no_undo_or_redo_writes_over_a_jobs_records() {
     assert!(completed(&f.write("keep", letters(&[9]))));
     assert!(committed(&f.commit(&word(&[1]))));
     assert!(completed(&f.write("a", letters(&[2]))));
-    assert!(committed(&f.step(Direction::Undo)));
+    assert!(committed(&f.desk(Direction::Undo)));
     assert_eq!(f.record("a"), (3, Some(letters(&[1]))));
     let commit = f.layer.undo_hint(Direction::Undo).unwrap().target;
-    assert!(f.layer.undo_hint(Direction::Redo).is_some());
+    let kept = commit - 1;
+    assert_eq!(f.layer.desk_hint(Direction::Undo).unwrap().target, kept);
+    assert!(f.layer.desk_hint(Direction::Redo).is_some());
 
     let (job, _) = f.start(PLAY, play_args());
     let out = output(Value::Null, Vec::new(), &[("a", letters(&[5]), "block")]);
     assert!(completed(&f.layer.finish_program_job_with(job, Ok(out)).unwrap()));
     assert_eq!(f.record("a"), (4, Some(letters(&[5]))));
     assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(commit));
-    assert!(f.layer.undo_hint(Direction::Redo).is_none());
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|hint| hint.target), Some(kept));
+    assert!(f.layer.desk_hint(Direction::Redo).is_none());
 
     let g = reopen(&f.layer);
     for direction in [Direction::Undo, Direction::Redo] {
         assert_eq!(g.undo_hint(direction), f.layer.undo_hint(direction), "{direction:?}");
+        assert_eq!(g.desk_hint(direction), f.layer.desk_hint(direction), "{direction:?}");
     }
     assert!(committed(&f.step(Direction::Undo)));
-    assert!(committed(&f.step(Direction::Undo)));
-    assert!(f.layer.undo_hint(Direction::Undo).is_none());
+    assert!(committed(&f.desk(Direction::Undo)));
+    assert_eq!((f.layer.undo_hint(Direction::Undo), f.layer.desk_hint(Direction::Undo)), (None, None));
     assert_eq!((f.record("a"), f.record("keep")), ((4, Some(letters(&[5]))), (2, None)));
 }
 
 /// The journal form (draft): a workspace completion has its job's `budget` as an 18th key (`tests/budget.rs`); one
-/// with records has `records` as a 19th, a list of writes in the order of their names, and reads back to itself.
-/// `records` on another kind of action, an empty list, names out of order or repeated, a write with no value and a
-/// list that is not one do not read.
+/// with records has `records`, a list of writes in the order of their names, and `history`, the desk's, as a 19th and
+/// a 20th, and reads back to itself; a record write has `history` beside its record. `records` on another kind of
+/// action, an empty list, names out of order or repeated, a write with no value and a list that is not one do not read.
 #[test]
 fn a_workspace_completion_journals_its_records() {
     let mut f = fixture(true);
@@ -478,7 +490,7 @@ fn a_workspace_completion_journals_its_records() {
     assert!(completed(&f.write("w", letters(&[3]))));
     let log = f.layer.store().log.clone();
     let keys: Vec<usize> = log.iter().map(|t| t.to_json().as_object().unwrap().len()).collect();
-    assert_eq!(keys, [19, 18, 18]);
+    assert_eq!(keys, [20, 18, 19]);
     let names: Vec<Value> = log[0]
         .to_json()
         .get("records")

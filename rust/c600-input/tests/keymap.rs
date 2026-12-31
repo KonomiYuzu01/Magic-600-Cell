@@ -82,12 +82,12 @@ fn the_default_map_passes_every_check_under_both_declared_layouts() {
                 assert_eq!((&a.sequence, &b.sequence), (&vec![chord("Ctrl+KeyY")], &vec![chord("Ctrl+KeyY")]));
                 assert_eq!((a.layout, b.layout), (Some("us-qwerty"), Some("fr-azerty")));
             }
-            "layout.undo" => {
+            "desk.undo" => {
                 let (us, fr) = (vec![chord("Ctrl+Alt+KeyZ")], vec![chord("Ctrl+Alt+KeyW")]);
                 assert_eq!((&a.sequence, &b.sequence), (&us, &fr));
                 assert_eq!((a.layout, b.layout), (Some("us-qwerty"), Some("fr-azerty")));
             }
-            "layout.redo" => {
+            "desk.redo" => {
                 let both = vec![chord("Ctrl+Alt+KeyY")];
                 assert_eq!((&a.sequence, &b.sequence), (&both, &both));
                 assert_eq!((a.layout, b.layout), (Some("us-qwerty"), Some("fr-azerty")));

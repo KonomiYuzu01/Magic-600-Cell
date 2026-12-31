@@ -19,9 +19,12 @@
 //! `jumble.word.commit`) carries its letters' rotation records in order ([`Transaction::rotations`]), and only it names
 //! `rotations` (draft), so a journal without word commits reads unchanged. A commit of a word whose origin the host has
 //! carries that word's provenance block ([`Transaction::block`]), and only a word's commit names `block` (draft), so a
-//! journal written before commits kept their blocks reads unchanged.
+//! journal written before commits kept their blocks reads unchanged. A change that goes into the history of the desk
+//! (ADR-D01.14) names that history ([`Transaction::history`]), and only it names `history`: a journal written before the
+//! desk had one reads unchanged, and its changes stay in the histories that it was written with, whatever the table says
+//! of their rows now.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -33,6 +36,7 @@ use crate::layer::marks::RESTORE_ROW;
 use crate::layer::notes::Note;
 use crate::layer::{Caller, PARTIAL_UNDO_ROW};
 use crate::receipt::{CommitRecord, Completion, CompletionKind, Error, Receipt, ResultRef, Revision, Status};
+use crate::table::UndoClass;
 use crate::twist::{record_reads, TWIST_ROW};
 use crate::workspace::RecordWrite;
 
@@ -185,7 +189,155 @@ pub struct Transaction {
     /// A workspace row's completion: the budget its job was admitted under ([`crate::budget`]; draft). `None` for
     /// every other action.
     pub budget: Option<Budget>,
+    /// Where the action stands, when it says so (ADR-D01.14; owner, 31 December 2026): only a change of the protected set
+    /// or of its policy, a record write or a workspace row's completion that writes records does. An action that says
+    /// nothing stands in the history that its row had before there was a history of the desk ([`class_before`]), whatever
+    /// the command table says of the row now. The undo and redo of a change say nothing: their row does.
+    pub history: Option<Stands>,
 }
+
+/// The two places where an action can say that it stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stands {
+    /// In the history of the desk, which `desk.undo` and `desk.redo` step.
+    Desk,
+    /// In no history: no undo and no redo reaches it.
+    Nowhere,
+}
+
+impl Stands {
+    /// Its name in the journal.
+    pub fn name(self) -> &'static str {
+        match self {
+            Stands::Desk => DESK,
+            Stands::Nowhere => "none",
+        }
+    }
+
+    /// Reads [`Stands::name`]'s form.
+    pub fn from_name(name: &str) -> Option<Stands> {
+        [Stands::Desk, Stands::Nowhere].into_iter().find(|stands| stands.name() == name)
+    }
+}
+
+/// The name of the desk's history, in the journal and where a list is asked for.
+pub const DESK: &str = "desk";
+
+/// The undo class that each workspace row had in the command table of 222 rows, the last one before the desk had a history
+/// of its own. A later table may give a row another class, and these lists never change: a stored action that names no
+/// history is read by them ([`class_before`]).
+const WORKSPACE_BEFORE: [&str; 55] = [
+    "block.add_current",
+    "block.add_home",
+    "block.reference.set",
+    "block.remove",
+    "buffer.assign",
+    "endgame.configure",
+    "file.macro.import",
+    "filter.apply",
+    "filter.edit",
+    "filter.load",
+    "filter.preset",
+    "filter.save",
+    "grip.anchor.set",
+    "grip.behavior.set",
+    "grip.rebind",
+    "intent.set",
+    "jumble.scramble",
+    "jumble.twist.append",
+    "keyboard.disclosure.set",
+    "list.row.copy",
+    "macro.add",
+    "macro.compose",
+    "macro.metadata.set",
+    "macro.operand.set",
+    "macro.replace",
+    "macro.save",
+    "macro.variant.create",
+    "operation.cleanup.from_prepare",
+    "operation.new",
+    "operation.phase.append_twist",
+    "operation.phase.edit",
+    "operation.reuse",
+    "orbit.switch",
+    "protection.orbit.set",
+    "protection.orbit.unlock",
+    "protection.policy.set",
+    "protection.position.protect",
+    "protection.position.release",
+    "recording.convert",
+    "reference.set",
+    "session.scramble",
+    "set.save",
+    "setup.row.use",
+    "structure.filter.compose",
+    "structure.layer",
+    "structure.select",
+    "target.current.set",
+    "target.frame.set",
+    "target.next.activate",
+    "target.next.clear",
+    "target.next.set",
+    "worksheet.load",
+    "worksheet.save",
+    "workspace.reset",
+    "workspace.set",
+];
+const LAYOUT_BEFORE: [&str; 22] = [
+    "density.preset.set",
+    "file.keymap.apply",
+    "keymap.defaults",
+    "keymap.edit",
+    "keymap.name",
+    "keymap.save",
+    "motion.preset.set",
+    "motion.reduced.set",
+    "palette.alias",
+    "palette.pin",
+    "panel.mount",
+    "panel.unmount",
+    "radial.edit",
+    "reward.set",
+    "sound.set",
+    "theme.select",
+    "theme.tune",
+    "token.override.reset",
+    "token.override.set",
+    "type.scale.set",
+    "work.layout.reset",
+    "work.layout.set",
+];
+const NONE_BEFORE: [&str; 12] = [
+    "explore.set",
+    "grip.select",
+    "input.destination.set",
+    "operation.preview.cancel",
+    "recording.play",
+    "recording.start",
+    "recording.stop",
+    "research.check.run",
+    "research.run.reproduce",
+    "session.timer.start",
+    "session.timer.stop",
+    "solve.record.note",
+];
+
+/// The undo class of the workspace row `row` in the command table of 222 rows, and `None` for a row that it did not
+/// have as one: a commit row, a language-defined row or a later one.
+pub fn class_before(row: &str) -> Option<UndoClass> {
+    if WORKSPACE_BEFORE.contains(&row) {
+        Some(UndoClass::Workspace)
+    } else if LAYOUT_BEFORE.contains(&row) {
+        Some(UndoClass::Layout)
+    } else {
+        NONE_BEFORE.contains(&row).then_some(UndoClass::None)
+    }
+}
+
+/// What a change of the protected set and one of its policy write, beside the records ([`Transaction::writes`]): no
+/// record's name begins like this.
+pub(crate) const LOCKED: &str = "\0locked";
+pub(crate) const POLICY: &str = "\0policy";
 
 /// Whether an action of `kind` under `row` commits a word (BND.35): a commit or a menu word, but not a live twist, and
 /// not a partial undo, a reset or a return to a mark, which go over the session's own moves. A commit of a row that this
@@ -225,6 +377,15 @@ impl Transaction {
         commits_word(self.kind, &self.row)
     }
 
+    /// The names of all that the action writes beside the puzzle: its records', and one name each for the protected set
+    /// and for its policy. Two actions of different histories meet where they write the same.
+    pub fn writes(&self) -> BTreeSet<String> {
+        let records = self.record.iter().chain(&self.records).map(|write| write.name.clone());
+        let set = matches!(self.kind, TransactionKind::Protection).then(|| LOCKED.to_owned());
+        let policy = matches!(self.kind, TransactionKind::Policy).then(|| POLICY.to_owned());
+        records.chain(set).chain(policy).collect()
+    }
+
     /// The terminal receipt the action answers: `committed` for a commit, a crossing, a jumble move, a word commit, an
     /// exit, an undo or a redo, `completed(workspace)` for a protection or policy change, a record write or a workspace
     /// row. It is a function of the transaction, so it is durable with the effect (KN5.23).
@@ -258,7 +419,7 @@ impl Transaction {
     /// carries a policy, `records` only when a workspace row's job wrote records or an undo or redo inverts or repeats
     /// such a completion, `rotation` only on a twist, `rotations` only on a word commit, `crossing` only on a crossing
     /// or an exit, `block` only on a word's commit that has its word's, `blocks` only when the action keeps part blocks,
-    /// and `budget` only on a workspace row's completion.
+    /// `budget` only on a workspace row's completion, and `history` only on a change that says where it stands.
     pub fn to_json(&self) -> Value {
         let nat = |n: u64| Value::Int(n as i64);
         let text = |s: &str| Value::String(s.to_owned());
@@ -310,6 +471,9 @@ impl Transaction {
         if let (Value::Object(fields), Some(budget)) = (&mut value, &self.budget) {
             fields.insert("budget".to_owned(), budget.to_json());
         }
+        if let (Value::Object(fields), Some(history)) = (&mut value, self.history) {
+            fields.insert("history".to_owned(), Value::String(history.name().to_owned()));
+        }
         value
     }
 
@@ -328,6 +492,8 @@ impl Transaction {
     /// `blocks` belongs to a record write, to a workspace row's completion that writes records and to a commit that
     /// names its `block`, a non-empty list of texts whose SHA-256 strictly increases. `budget` belongs to a workspace
     /// row's completion, in [`Budget::from_json`]'s form; a completion journaled before budgets were declared has none.
+    /// `history` belongs to a protection or policy change, to a record write and to a workspace row's completion that
+    /// writes records, and says `desk` or `none`; one journaled before the desk had a history has none of the two.
     /// A crossing, a jumble move, a word commit and an exit derive no retained recipe and confirm nothing, so their
     /// `recipe` is `null` and their `confirm` false. A transaction that carries one where it does not belong, or both
     /// `record` and `policy`, or a twist without its rotation, or a word commit without its rotations, or a crossing or
@@ -397,6 +563,20 @@ impl Transaction {
             Some(budget) if kind == TransactionKind::Workspace => Some(Budget::from_json(budget)?),
             Some(_) => return None,
         };
+        let history = match value.get("history") {
+            None => None,
+            Some(history) => {
+                let stands = Stands::from_name(history.as_str()?)?;
+                let said = match kind {
+                    // No undo or redo opens or closes a lock, so a lock stands in no history once it says where it stands.
+                    TransactionKind::Protection | TransactionKind::Policy => stands == Stands::Nowhere,
+                    TransactionKind::Record => true,
+                    TransactionKind::Workspace => !records.is_empty(),
+                    _ => false,
+                };
+                Some(said.then_some(stands)?)
+            }
+        };
         let twist = match kind {
             TransactionKind::Commit => row == TWIST_ROW || row == JUMBLE_TWIST_ROW,
             TransactionKind::JumbleMove => true,
@@ -431,7 +611,8 @@ impl Transaction {
             + usize::from(crossing.is_some())
             + usize::from(block.is_some())
             + usize::from(!blocks.is_empty())
-            + usize::from(budget.is_some());
+            + usize::from(budget.is_some())
+            + usize::from(history.is_some());
         (carries && object.len() == keys).then_some(())?;
         let text = |key: &str| value.get(key)?.as_str().map(str::to_owned);
         let nat = |key: &str| value.get(key)?.as_i64().and_then(|n| u64::try_from(n).ok());
@@ -475,6 +656,7 @@ impl Transaction {
             block,
             blocks,
             budget,
+            history,
         })
     }
 }

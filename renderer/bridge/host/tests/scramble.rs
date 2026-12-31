@@ -302,7 +302,6 @@ fn a_jumble_scramble_runs_off_frame_thread_stays_hidden_and_reopens() {
     run.install();
 
     // 1. Start a jumble.scramble and stop it via job.stop while frames keep running off the worker thread.
-    let start_target = at(&run.status(), "mechanical/undo/target").as_i64().unwrap_or(0);
     let first = run.invoke("jumble.scramble", json::object([("seed", Value::Int(5)), ("length", Value::Int(200))]));
     assert_eq!(at(&first, "status/name"), &text("running"), "{first:?}");
     let job1 = at(&first, "job").as_i64().unwrap() as u64;
@@ -330,11 +329,11 @@ fn a_jumble_scramble_runs_off_frame_thread_stays_hidden_and_reopens() {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    // If job1 finished right before stop, undo only its staging action (never the opening `jumble.on`).
-    if let Some(undo_hint) = at(&run.status(), "mechanical/undo").as_object() {
-        if undo_hint.get("target").and_then(Value::as_i64).is_some_and(|t| t > start_target) {
-            let _ = run.invoke("session.undo", json::object([("hint", Value::Object(undo_hint.clone()))]));
-        }
+    // If job1 finished right before stop, its staging action is the one step on the desk; the opening `jumble.on` is a
+    // move.
+    if let Some(undo_hint) = at(&run.status(), "desk/undo").as_object() {
+        let back = run.invoke("desk.undo", json::object([("hint", Value::Object(undo_hint.clone()))]));
+        assert_eq!(at(&back, "status/name"), &text("committed"), "{back:?}");
     }
 
     // 2. Stage a real jumble scramble on the worker, verify frames never stall and progress is reported.
@@ -483,9 +482,10 @@ impl Run {
         self.invoke("session.undo", json::object([("hint", hint)]))
     }
 
-    /// The whole move history, as the program tells it.
-    fn moves(&self) -> String {
-        self.read(r#"{"at":null,"before":null,"history":"moves","limit":50,"read":"history.page"}"#).canonical()
+    /// The move history and the desk's, as the program tells them.
+    fn histories(&self) -> String {
+        let page = |of| format!(r#"{{"at":null,"before":null,"history":"{of}","limit":50,"read":"history.page"}}"#);
+        ["moves", "desk"].map(|of| self.read(&page(of)).canonical()).concat()
     }
 }
 
@@ -510,7 +510,7 @@ fn a_jumbled_scramble_on_the_lattice_is_left_and_copied() {
     let left = run.invoke("jumble.off", json::object([("revision", revision)]));
     assert_eq!(at(&left, "status/name"), &text("committed"), "{left:?}");
     assert_eq!(run.completion(), mixed, "Jumble off is a part of the same solve");
-    assert!(!run.moves().contains("c600-rot-1|"), "a letter in the history");
+    assert!(!run.histories().contains("c600-rot-1|"), "a letter in the history");
 
     let args = json::object([("session", text(copy.to_str().unwrap())), ("confirm", Value::Bool(true))]);
     let copied = run.go("session.practice", args);
