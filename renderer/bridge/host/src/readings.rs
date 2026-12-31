@@ -45,14 +45,16 @@
 //! starts at the first page again: no list goes on over a change.
 //!
 //! - A macro is `{"reference": {"record", "version"}, "name", "word": null | {"alphabet", "length", "literal"}, "refusal":
-//!   null | {"code", "message"}, "origin", "saved", "ways", "tile", "note", "effect", "pending"}`. `reference` is what
-//!   `macro.select`, `macro.add`, `macro.replace` and `macro.metadata.set` take. `word` is null for a record that gives no
-//!   macro, and `refusal` is what `macro.add` answers for this macro now. `next` is the last record of the page.
+//!   null | {"code", "message"}, "origin", "saved", "ways", "tile", "note", "sockets", "effect", "pending"}`. `reference`
+//!   is what every row that takes a macro takes, `macro.select` and `macro.add` as `macro.socket.set`. `word` is null for a
+//!   record that gives no macro, and `refusal` is what `macro.add` answers for this macro now. `next` is the last record of
+//!   the page.
 //!   - `origin` is `{"kind", "phase", "entries", "label"}`, or null with `word`. `kind` is `program`, `imported`, `typed`,
 //!     `phase`, `history`, `recorded` or `kept`; `phase` names the phase and `entries` is `{"first", "last"}` where it was
 //!     saved from one; `label` is OV-5's label when a program had a part in the word. `ways` are the ways of the program's
 //!     table in it. `saved` is the time of this version, or null when no note has it.
-//!   - `tile` is null or `{"lit", "colour"}`, and `note` a text, as `macro.metadata.set` keeps them.
+//!   - `tile` is null or `{"lit", "colour"}`, and `note` a text, as `macro.metadata.set` keeps them. `sockets` is the list
+//!     that `macro.socket.set` keeps, in the solver's order, empty without one ([`c600_command::layer::sockets`]).
 //!   - `effect` is `[[orbit, pieces, stickers], ...]`: how many of each orbit the word carries elsewhere, with -1 for the
 //!     centres. `pending` says that it is still worked out (`effects.rs`), and the window asks for the page again. Null
 //!     without that is a word whose effect this puzzle does not have, as one of the twist menu.
@@ -280,6 +282,7 @@ fn macro_json<S: Store>(layer: &CommandLayer<S>, effects: &Effects, held: &Libra
         ("ways", Value::Array(held.ways.iter().map(TableWay::to_json).collect())),
         ("tile", held.note.tile.map_or(Value::Null, Tile::to_json)),
         ("note", text(&held.note.note)),
+        ("sockets", Value::Array(held.sockets.iter().map(|socket| socket.to_json()).collect())),
         ("effect", effect),
         ("pending", Value::Bool(pending)),
     ])

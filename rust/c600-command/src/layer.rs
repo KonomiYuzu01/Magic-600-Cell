@@ -1887,6 +1887,10 @@ impl<S: Store> CommandLayer<S> {
                 {
                     return Err(unadmitted("a job's completion that writes a macro's note"));
                 }
+                let sockets = |write: &RecordWrite| sockets::read(&write.name, write.value.as_ref()?);
+                if stored.records.iter().any(|write| sockets(write).is_some()) {
+                    return Err(unadmitted("a job's completion that writes a macro's sockets"));
+                }
                 if stored.row == JUMBLE_SCRAMBLE_ROW {
                     self.replay_jumble_scramble(stored)?;
                 } else if stored.row == crate::documents::MACRO_IMPORT_ROW {
@@ -3175,6 +3179,9 @@ impl<S: Store> CommandLayer<S> {
         }
         if row.id == MACRO_METADATA_ROW {
             self.noted(args)?;
+        }
+        if sockets::row(&row.id) {
+            self.socketed(args)?;
         }
         if row.id == OBJECT_COPY_ROW {
             names::copy_arguments(named)?;
@@ -7663,6 +7670,9 @@ fn reserved_write(
     }
     if stored.row == MACRO_METADATA_ROW || macro_notes::read(name, value).is_some() {
         return layer.replay_macro_note(stored, name, value);
+    }
+    if sockets::row(&stored.row) || sockets::read(name, value).is_some() {
+        return layer.replay_sockets(stored, name, value);
     }
     let grip = name.starts_with(GRIP_PREFIX) || stored.row == GRIP_REBIND_ROW;
     let saved = name.starts_with(MACRO_PREFIX) || stored.row == MACRO_SAVE_ROW;

@@ -110,7 +110,8 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
         "LayerRef" => record_ref(value, crate::layer::locks::PREFIX).is_some(),
         "PlanRef" => record_ref(value, crate::layer::plan::PREFIX).is_some(),
         "ClaimRef" => record_ref(value, CLAIM_PREFIX).is_some(),
-        "LayerMembers" | "PlanEdits" | "SocketList" | "ClaimText" | "ClaimOrigin" => open(value),
+        "SocketList" => crate::layer::sockets::list(value).is_some(),
+        "LayerMembers" | "PlanEdits" | "ClaimText" | "ClaimOrigin" => open(value),
         "ActionNumber" | "JournalHeadRef" => nat(value),
         "CheckpointRef" => crate::layer::marks::reference(value).is_some(),
         "CompletionRecordRef" => crate::layer::solve_record::CompletionRecordRef::from_json(value).is_some(),
@@ -160,9 +161,10 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 /// - `MacroRevisionRef` is `{"record": "macro/<name>", "version": Nat}`, a version of at least 1
 ///   ([`crate::layer::library`]; draft). A union with it, `macro.add`'s operand, is read by its row.
 /// - `GoalRef`, `StretchRef`, `LayerRef`, `PlanRef` and `ClaimRef` have the same form with the prefixes `goal/`,
-///   `stretch/`, `lock/`, `plan/` and `claim/` ([`record_ref`]). `LayerMembers`, `PlanEdits`, `SocketList`, `ClaimText`
-///   and `ClaimOrigin` are an object or a list of at most 256 KiB (the round of the ADR changes; draft). The package that
+///   `stretch/`, `lock/`, `plan/` and `claim/` ([`record_ref`]). `LayerMembers`, `PlanEdits`, `ClaimText` and
+///   `ClaimOrigin` are an object or a list of at most 256 KiB (the round of the ADR changes; draft). The package that
 ///   builds a row narrows its open types here.
+/// - `SocketList` is a list of the sockets of a macro ([`crate::layer::sockets::list`]; draft).
 /// - `ActionNumber` is a `Nat`: an action of the journal, or the line of the solve that it opened. So is
 ///   `JournalHeadRef`, the action that `session.branch.select` goes to.
 /// - `CheckpointRef` is `{"record": "checkpoint/<name>", "version": Nat}` ([`crate::layer::marks`]; draft).

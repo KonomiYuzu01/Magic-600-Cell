@@ -34,7 +34,7 @@ const ROWS: [(&str, &str, bool); 20] = [
         r#"{"buffers": false, "orbit": 4, "plan": {"record": "plan/0", "version": 1}, "tool": true}"#,
         false,
     ),
-    ("macro.socket.set", r#"{"macro": {"record": "macro/m", "version": 1}, "sockets": []}"#, false),
+    ("macro.socket.set", r#"{"macro": {"record": "macro/m", "version": 1}, "sockets": []}"#, true),
     ("file.box.set", r#"{"document": "a.c600log", "pinned": true, "shelf": "rings"}"#, false),
     ("file.log.summary", r#"{"file": "a.c600log"}"#, false),
     ("research.claim.make", r#"{"claim": {"sentence": "s"}}"#, false),
@@ -522,7 +522,7 @@ fn the_rounds_arguments_have_closed_forms() {
             cases.push((ty, bad, false));
         }
     }
-    for ty in ["LayerMembers", "PlanEdits", "SocketList", "ClaimText", "ClaimOrigin"] {
+    for ty in ["LayerMembers", "PlanEdits", "ClaimText", "ClaimOrigin"] {
         let most = 256 * 1024;
         for good in ["{}".to_owned(), "[]".to_owned(), r#"{"a": [1]}"#.to_owned(), list(most - 4)] {
             cases.push((ty, good, true));
