@@ -145,6 +145,10 @@ frame the researcher's freedom is as high as possible.
   never-hidden set draw on pieces; until then the legend shows them armed]
   Amended by the owner on 24 December 2026 ([decision](../../../../wiki/decisions/owner-decisions-2026-12-24-notation-conflicts.md)): on the screen a cap shows and accepts the number of its cell, so
   cap 0 reads C1 and cap 150 reads C151, here and in every clause below. The kernel's index stays in raw data and records.
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): a cap shows both names side by
+  side, the cell's number large and the script's number small, and the other way round in scripts. A stretch of a
+  cap's twists can be chosen and checked at once, in the pinned order.
 
 ### 4. The cap map
 

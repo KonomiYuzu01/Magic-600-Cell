@@ -185,6 +185,11 @@ arrive without saying which key made them. Each of those findings has an item he
   content scrolls sideways when it is too narrow (A4's fix-first item O-2). The fold under half its width is the
   build's answer to the owner's fix-first item of 1 December 2026 on the views in a window ([plan](../../../../progress/1.0/adr-d03-plan.md), section 2).
   (default)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): a side panel that finds no room
+  is a drawer over the views, at least 300 px wide, and no longer a narrow dock (this ends A4's item O-2). A click in
+  a view, Esc, its close button or its rail button puts it away; one drawer stands at a time; pinned, it takes its
+  place beside the views.
 
 ### 2. Canvas
 
@@ -319,6 +324,9 @@ signed only where the two ends' depth differs by a margin, six cases, and a leng
   does. `operation.preview.commit` keeps no default key, as its frozen row says; the shared key map's Ctrl+Enter on
   that row is a build defect, and fixing it settles the build framework's PV-7. [K2: `operation.check` on the host]
   (default)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): the check list of ADR-D01.11
+  opens from this bar.
 - **ADR-D03.33** Cycles shows three panes, Before, Operation and After, side by side on one layout of fixed
   positions; only the middle pane draws operation arrows. [K2: the kernel's cycles read] [core: arrows anchored in the
   scene, after revision 4's experiment 5 on a 7,200-piece orbit] (default)
@@ -338,6 +346,9 @@ signed only where the two ends' depth differs by a margin, six cases, and a leng
 - **ADR-D03.37** In a view context Enter opens the focused view's command bar. F4 stays as its second key. (default)
 - **ADR-D03.38** A notebook cell is a declaration and a region of one module, and each cell runs by its key. Editing
   a cell re-runs nothing. (default)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): a script's declared inputs are
+  controls beside its cell; see ADR-D01.58.
 - **ADR-D03.39** Compile is Ctrl+B. (default)
 - **ADR-D03.40** An import is confirmed on a bar across the pane of the verified log, with Confirm and Cancel in the
   form of the branch switch's confirm gate. The views are not dimmed, so the log can be read while confirming.
@@ -355,6 +366,9 @@ signed only where the two ends' depth differs by a margin, six cases, and a leng
   key, the command, its arguments and the result, in about 12 words and in labels, not in `.6cs` lines; the same line
   shows in the status line of the view the key was routed to. [K2: dispatch carries the key that ran it, and an
   unbound key returns "no binding"] (framework for the key being named; wording default)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): the notice of a key goes to the
+  chosen view, and the row of key caps (ADR-D01.19) takes the place of Global's key gestures.
 - **ADR-D03.44** Every document row is offered in every mode and, outside sample mode, refuses with K2's reason
   (ADR-D03.2). (framework)
 
@@ -379,6 +393,9 @@ signed only where the two ends' depth differs by a margin, six cases, and a leng
   set. (framework for the path's meaning; arrangement default)
 - **ADR-D03.48** A twist radial holds the 11 twists of the gripped cap, for Draft only. The eight third-turns sit in
   inverse pairs and the three half-turns stand apart. (default)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): the ring opens from a button
+  beside the chosen piece as well.
 - **ADR-D03.49** A radial menu is edited in three ways (owner's pick): `radial.edit` from the palette's row menu, the
   keymap file, and a drag editor. An entry behaves exactly like its palette row (ADR-D01.20). [K2: the keymap store
   keeps the user's radials] (default)
@@ -386,6 +403,9 @@ signed only where the two ends' depth differs by a margin, six cases, and a leng
   contrast is. Moving the core loop's letters from the global context into the view contexts stays open until the
   acceptance run counts stray keys again (section 10). (default)
 - **ADR-D03.51** The finder has one key, Space. Ctrl+Shift+P is not added. (default)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): Ctrl+K opens the finder
+  everywhere, while writing too. Space stays where no text has the focus.
 - **ADR-D03.52** A line in the palette is a command call only when it begins with a whole command id. A label word
   with an argument, such as "orbit O14", is a search. The typed mode reads a call's several arguments and accepts the
   call form that the program itself echoes. (framework for what counts as a call; the rest default)
