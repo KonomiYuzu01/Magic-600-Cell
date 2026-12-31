@@ -126,6 +126,19 @@ pub fn said(e: &io::Error) -> String {
     }
 }
 
+/// The sentence that `tell` makes of `why`, with the code that `why` begins with in front of all of it: the window takes a
+/// code off the front of a sentence, and one in the middle is read as it stands.
+fn told(why: &str, tell: impl FnOnce(&str) -> String) -> String {
+    let is_code = |code: &str| {
+        let name = code.split_once(':').map_or("", |(_, name)| name);
+        name.contains('.') && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'.')
+    };
+    match why.split_once(": ").filter(|(code, _)| is_code(code)) {
+        Some((code, words)) => format!("{code}: {}", tell(words)),
+        None => tell(why),
+    }
+}
+
 /// Makes the names in `folder` durable.
 pub fn barrier(folder: &Path) -> io::Result<()> {
     step(Step::Barrier, folder)?;
@@ -379,7 +392,7 @@ struct State {
     files: BTreeMap<String, String>,
     /// The file whose write failed and all the bytes that it was to have: it may hold any beginning of them.
     part: Option<(String, Vec<u8>)>,
-    /// The write that failed: the store reports only that a record was not written.
+    /// The write that failed. Every later one gets its reason too, and so does the word of a caller that does not have it.
     cause: Option<(ErrorKind, String)>,
 }
 
@@ -596,12 +609,13 @@ impl State {
                     "Restore publication is uncertain. Check the destination before retrying.".into(),
                 ));
             }
-            return Err(NotOpen::Uncertain(format!(
-                "it is not certain that the session in `{}` was made: {}; look there and in `{}`, nothing was removed",
-                place.display(),
-                said(&e),
-                self.folder.display()
-            )));
+            return Err(NotOpen::Uncertain(told(&said(&e), |why| {
+                let (place, folder) = (place.display(), self.folder.display());
+                format!(
+                    "it is not certain that the session in `{place}` was made: {why}; look there and in `{folder}`, \
+                     nothing was removed"
+                )
+            })));
         }
         // From here on nothing takes the session back.
         self.keep();
@@ -609,7 +623,7 @@ impl State {
             if self.restoring {
                 NotOpen::Published("The restore was published but folder durability is uncertain.".into())
             } else {
-                made_but(&place, format!("its durability is not certain: {}", said(&e)))
+                made_but(&place, told(&said(&e), |why| format!("its durability is not certain: {why}")))
             }
         })
     }
@@ -622,7 +636,9 @@ impl State {
 }
 
 fn made_but(place: &Path, why: impl fmt::Display) -> NotOpen {
-    NotOpen::Published(format!("the session in `{}` was made, but it is not open: {why}", place.display()))
+    NotOpen::Published(told(&why.to_string(), |why| {
+        format!("the session in `{}` was made, but it is not open: {why}", place.display())
+    }))
 }
 
 /// The name of `at` in `folder`, with `/`.

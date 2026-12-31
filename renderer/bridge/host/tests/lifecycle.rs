@@ -2268,12 +2268,13 @@ fn on_a_full_disk(from: usize, act: impl FnOnce()) -> usize {
 
 const FULL: &str = "KN4:resource_limit.disk_full: ";
 
-/// The error of a write that found no room has the store's code once: in front when nothing was made, and otherwise in the
-/// sentence that says what stands.
+/// The error of a write that found no room has the store's code once and in front, where the window takes it off: what is
+/// left is a sentence that says what stands.
 fn told_as_full(run: &Run, what: &str, stands: bool) {
     let why = run.error();
-    assert_eq!(why.starts_with(FULL), !stands, "{what}: {why}");
-    assert_eq!(why.matches(FULL).count(), 1, "{what}: {why}");
+    let Some(said) = why.strip_prefix(FULL) else { panic!("{what}: {why}") };
+    assert!(!said.contains("KN4:"), "{what}: {why}");
+    assert_eq!(said.contains("was made") || said.contains("recovery folder"), stands, "{what}: {why}");
 }
 
 /// Makes a solve or a practice copy by `ask` beside an open solve, on a disk that is full from each of its writes on, until

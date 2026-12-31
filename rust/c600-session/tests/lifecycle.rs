@@ -2,7 +2,8 @@
 mod common;
 
 use c600_command::{
-    draft_args, CommandLayer, Direction, HeadlessFrames, JobOutput, Overlay, RecordValue, Secret, Shell, Status, Table,
+    draft_args, CommandLayer, Direction, Error, HeadlessFrames, JobOutput, Overlay, RecordValue, Secret, Shell, Status,
+    Table,
 };
 use c600_kernel::{
     json::{self, Value},
@@ -179,6 +180,13 @@ impl Disk for Interrupt {
     }
 }
 
+/// W14: every failure of the storage has one code, so its sentence says which one it was, in the system's own words.
+#[track_caller]
+fn said_why(error: &Error, what: &str) {
+    assert_eq!(error.code, c600_session::code::DISK_FULL, "{what}");
+    assert!(error.detail.ends_with(": interrupted"), "{what}: {}", error.detail);
+}
+
 #[test]
 fn interrupted_genesis_action_and_opening_epoch_never_publish_a_partial_action() {
     for n in 1..=4 {
@@ -214,11 +222,12 @@ fn interrupted_genesis_action_and_opening_epoch_never_publish_a_partial_action()
                 let gate = lock.prepare();
                 let store = JournalStore::open(Box::new(gate.clone())).unwrap();
                 let reopened = CommandLayer::open(common::kernel(), Table::h08(), Secret::launch(), store).unwrap();
-                assert!(gate.accept(reopened.revision().epoch).is_err());
+                said_why(&gate.accept(reopened.revision().epoch).unwrap_err(), &format!("{row} {n}"));
             } else {
                 let pos = layer.position();
                 let r = shell.invoke(&mut layer, row, args(row)).unwrap();
-                assert!(matches!(r.status, Status::Failed(_)), "{row} {n}: {:?}", r.status);
+                let Status::Failed(why) = &r.status else { panic!("{row} {n}: {:?}", r.status) };
+                said_why(why, &format!("{row} {n}"));
                 assert_eq!(layer.position(), pos);
             }
             assert_eq!(before, folder.journal());
