@@ -16,7 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
+use c600_check::Report;
 use c600_digest::sha256;
+use c600_ir::Program;
 use c600_run::provenance::{canonical, hex, Author, Json, Pin};
 use c600_syntax::ast::{Item, ParsedFile};
 use c600_syntax::{lexemes, Lexeme, LexemeKind, EDITION};
@@ -771,6 +773,9 @@ pub struct Shelved {
     pub uses: BTreeMap<String, String>,
     /// The class of the whole: the module's own, or that of a less trusted one that it uses.
     pub author: Author,
+    /// The module with all that it uses, and what the language finds of each function in it.
+    pub program: Program,
+    pub report: Report,
 }
 
 /// Whether the own module `kept` may be saved beside the versions of `stands`: each of its imports is there, no import leads
@@ -802,17 +807,16 @@ pub fn shelve(kept: &Kept, stands: &Stands) -> Result<Shelved, Misfit> {
         };
         refused(problem, &why)
     })?;
-    if let Some(why) = fault(name, &package, &used) {
-        return Err(refused(problem(IR_REJECTED, name), &why));
-    }
+    let (program, report) = whole(name, &package, &used).map_err(|why| refused(problem(IR_REJECTED, name), &why))?;
     let uses = used.iter().filter_map(|used| Some((used.called(), used.digest.clone()?))).collect();
     let author = used.iter().fold(record.class, |author, used| least(author, used.author));
-    Ok(Shelved { uses, author })
+    Ok(Shelved { uses, author, program, report })
 }
 
-/// The first thing in `package` that the language refuses, with the line of the text that it is in: a line alone is one of
-/// the module `name` itself. A fault in a module that another one uses comes first.
-fn fault(name: &str, package: &Materialized, used: &[Used]) -> Option<String> {
+/// The program of `package` with the language's report, or the first thing in it that the language refuses, with the line of
+/// the text that it is in: a line alone is one of the module `name` itself. A fault in a module that another one uses comes
+/// first.
+fn whole(name: &str, package: &Materialized, used: &[Used]) -> Result<(Program, Report), String> {
     let called = |module: &str| {
         let of = used.iter().flat_map(Used::all).find(|used| match &used.copy {
             Some((copy, _)) => copy == module,
@@ -832,16 +836,15 @@ fn fault(name: &str, package: &Materialized, used: &[Used]) -> Option<String> {
     let files: Vec<_> = package.files.entries.values().map(|text| c600_syntax::parse(text)).collect();
     let lowered = match c600_syntax::lower(&files) {
         Ok(lowered) => lowered,
-        Err(why) => return Some(told(why.module.as_deref(), why.span.map(|span| span.line), &why.message)),
+        Err(why) => return Err(told(why.module.as_deref(), why.span.map(|span| span.line), &why.message)),
     };
-    let report = match c600_check::check(&lowered.program) {
-        Ok(report) => report,
-        Err(why) => return Some(why.to_string()),
-    };
+    let report = c600_check::check(&lowered.program).map_err(|why| why.to_string())?;
     let found = report.diagnostics.iter();
-    let first = found.clone().find(|found| found.module != name).or_else(|| found.clone().next())?;
-    let line = lowered.source(&first.module).and_then(|map| map.span(&first.function, &first.path));
-    Some(told(Some(&first.module), line.map(|span| span.line), &first.note))
+    if let Some(first) = found.clone().find(|found| found.module != name).or_else(|| found.clone().next()) {
+        let line = lowered.source(&first.module).and_then(|map| map.span(&first.function, &first.path));
+        return Err(told(Some(&first.module), line.map(|span| span.line), &first.note));
+    }
+    Ok((lowered.program, report))
 }
 
 /// What the language refuses in `source` alone, before its imports are read, with its line.

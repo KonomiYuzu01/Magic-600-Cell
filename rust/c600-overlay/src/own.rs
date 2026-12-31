@@ -32,6 +32,8 @@
 //! - **Nothing goes by itself.** The bound is [`MAX_FILES`] files and [`MAX_ARCHIVE_BYTES`]; at it, a new module is refused
 //!   and all others stay. [`Archive::remove`] takes one away that the solver names and that nothing needs, or a file that was
 //!   set aside. What is in [`REMOVED`] does not count there and has a bound of its own, [`MAX_REMOVED`] files.
+//! - **What the solver agreed to** of the packages of other authors is in [`CONSENTS`] ([`Archive::agree`]). The versions of
+//!   such a module do not say it: the host asks for the consent of a text each time ([`Archive::consents`]).
 //!
 //! Safe mode has no archive ([`Store::archive`]).
 //!
@@ -60,6 +62,9 @@ use crate::form::{is_sha256_hex, Overlay, Product, Tool};
 use crate::lay::{lay, Dropped};
 use crate::read::{Reason, MAX_TEXT};
 
+mod consent;
+pub use consent::{Consent, Consents, CONSENTS, MAX_CONSENTS};
+
 /// The subfolder of the own modules.
 pub const MODULES: &str = "modules";
 /// The file in it that names the archive, so that a file of another one is known. It is written once.
@@ -72,8 +77,8 @@ pub const REMOVED: &str = "removed";
 const REMOVED_PLACE: &str = "modules/removed";
 /// The most files in it.
 pub const MAX_REMOVED: usize = 4096;
-/// The most files that the archive holds, modules and set-aside ones without [`IDENTITY`], [`LIBRARY`] and [`REMOVED`], and
-/// the most bytes of them.
+/// The most files that the archive holds, modules and set-aside ones without [`IDENTITY`], [`LIBRARY`], [`REMOVED`] and
+/// [`CONSENTS`], and the most bytes of them.
 pub const MAX_FILES: usize = 512;
 pub const MAX_ARCHIVE_BYTES: u64 = 64 << 20;
 /// The longest line: a module and those that it was copied from, without the shipped one at its end.
@@ -1057,8 +1062,7 @@ impl Archive {
         let row = rows.entry(own.module.clone()).or_default();
         let number = row.next.max(1);
         row.next = number.checked_add(1).ok_or("it has more versions than the program can count")?;
-        let saved = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
-        let made = Made { own: own.clone(), saved: i64::try_from(saved).unwrap_or(i64::MAX), uses: uses.clone() };
+        let made = Made { own: own.clone(), saved: seconds(), uses: uses.clone() };
         let file = made_bytes(&archive, number, &made);
         let digest = sha256_hex(&file);
         self.room_for(&file)?;
@@ -1237,8 +1241,7 @@ impl Archive {
         let guard = self.lock()?;
         hook(KeepStep::SyncFolder).and_then(|()| sync_directory(&self.folder)).map_err(failed)?;
         // Only a holder of the lock writes here, so a temporary file is one that a stop left.
-        let left = |name: &str| name.starts_with("overlay.own-") && name.ends_with(".tmp");
-        for (name, _) in files(&modules).map_err(failed)?.iter().filter(|(name, _)| left(name)) {
+        for (name, _) in files(&modules).map_err(failed)?.iter().filter(|(name, _)| is_left(name)) {
             fs::remove_file(modules.join(name)).map_err(failed)?;
         }
         Ok(guard)
@@ -1247,7 +1250,7 @@ impl Archive {
     /// Whether the archive has room for one more file, `file`.
     fn room_for(&self, file: &[u8]) -> Result<(), String> {
         let held = files(&self.modules()).map_err(|error| error.kind().to_string())?;
-        let counted = held.iter().filter(|(name, _)| ![IDENTITY, LIBRARY, REMOVED].contains(&&**name));
+        let counted = held.iter().filter(|(name, _)| ![IDENTITY, LIBRARY, REMOVED, CONSENTS].contains(&&**name));
         let (count, size) = counted.fold((0, file.len() as u64), |(count, size), (_, one)| (count + 1, size + one));
         if file.len() as u64 > MAX_BYTES || count >= MAX_FILES || size > MAX_ARCHIVE_BYTES {
             return Err(format!(
@@ -1469,6 +1472,17 @@ fn identity_bytes(id: &str) -> Vec<u8> {
     let text = |text: &str| Value::String(text.to_owned());
     let whole = json::object([("format", text(ARCHIVE_FORMAT)), ("id", text(id)), ("version", Value::Int(VERSION))]);
     (whole.canonical() + "\n").into_bytes()
+}
+
+/// The seconds since 1970 by the clock of the computer.
+fn seconds() -> i64 {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+    i64::try_from(now).unwrap_or(i64::MAX)
+}
+
+/// Whether `name` is a temporary file that a stop left, when the caller holds the lock.
+fn is_left(name: &str) -> bool {
+    name.starts_with("overlay.own-") && name.ends_with(".tmp")
 }
 
 /// A name that no other archive has. It is no secret.
