@@ -600,9 +600,11 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     {
         // Where the host left the solve by itself, nobody said yes to losing a typed word: it goes along into the same phase.
         var typed = lifecycle.ByHost ? ShellAdapters.Draft.Typed : Array.Empty<(string, string)>();
+        var filter = lifecycle.Unasked ? ShellAdapters.Filters.Typed : ("", "");
         Clear(seat, lifecycle);
         seat.Switched(lifecycle.Open.EngineRevision);
         ShellAdapters.Draft.Type(typed);
+        ShellAdapters.Filters.Type(filter);
     }
 
     private void Clear(AdapterSeat seat, SessionLifecycle lifecycle)

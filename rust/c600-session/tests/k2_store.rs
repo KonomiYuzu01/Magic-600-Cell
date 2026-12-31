@@ -2984,11 +2984,11 @@ fn k2_2_2_old_unheld_temp_leftovers_removed_and_others_or_links_kept() {
     assert!(!old_obj.exists(), "point 2: old leftover in objects/ must be removed");
     assert!(!old_saves.exists(), "point 2: old leftover in saves/ must be removed");
 
-    // External folder save cleans old unheld leftover in that folder.
+    // A folder of the solver's own is never cleaned: a file there may have such a name and be theirs.
     let grant = folders.grant(&out_dir).unwrap();
     let script_id = add_doc(&mut locked_docs, "hello");
     locked_docs.save_as(&script_id, &format!("{grant}/a.6cs")).unwrap();
-    assert!(!old_ext.exists(), "point 2: old leftover in destination folder must be removed");
+    assert_eq!(fs::read(&old_ext).unwrap(), b"crash leftover", "a save must not remove another file of its folder");
 
     // Every protected file/dir/link remains untouched.
     assert_eq!(fs::read(&fresh_saves).unwrap(), b"fresh temp");

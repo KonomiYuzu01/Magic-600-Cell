@@ -193,6 +193,9 @@ internal sealed class ScriptInputs
         _turns.Add(turn);
     }
 
+    /// <summary>Whether the host has everything that the solver turned.</summary>
+    public bool Given => _turns.TrueForAll(turn => turn.Told);
+
     /// <summary>Whether a turned control of that script runs it in a moment.</summary>
     public bool Comes(string row) => _turns.Exists(turn => turn.Row == row && turn.Run);
 

@@ -500,6 +500,22 @@ fn a_wait_ends_with_jumble_on() {
     assert!(give(&host, number, 7).is_err());
 }
 
+/// Another module that becomes active leaves the wait of a script alone whose own version stays, and the waiting script's own
+/// newer version ends it.
+#[test]
+fn a_wait_outlives_another_module() {
+    let (host, editor) = (Host::open("wait-beside"), Editor::new());
+    install(&host, &editor, &look(), ("look", "at"));
+    let number = waits(&host, LOOK);
+    install(&host, &editor, &table("plot", "draw", "", &["5"]), ("plot", "draw"));
+    assert_eq!(asks(&host).map(|asked| asked.0), Some(number), "it waits as before");
+    give(&host, number, 7).unwrap();
+    assert_eq!((run(&host, LOOK).as_str(), got(&host)), ("completed", vec!["7".to_owned()]));
+    waits(&host, LOOK);
+    install(&host, &editor, &table("look", "at", "piece: Nat", &["piece", "3"]), ("look", "at"));
+    assert_eq!(asks(&host), None, "the version that waited is gone");
+}
+
 /// The controls of the one script that has some.
 fn controls(host: &Host) -> Value {
     let view = read_view(host);
@@ -719,6 +735,34 @@ fn a_click_fills_one_control() {
     assert_eq!((run(&host, LOOK).as_str(), got(&host)), ("completed", vec!["57".to_owned(), "9".to_owned()]));
 }
 
+/// A number that the solver types while the script waits for a click goes to the script, and the click still comes to it. Only a value
+/// for what the wait asks takes its place.
+#[test]
+fn a_typed_number_ends_no_wait_for_a_click() {
+    let (host, editor) = (Host::open("typed-beside"), Editor::new());
+    install(&host, &editor, &table("look", "at", "n: Nat, piece: Nat, piece_b: Nat", &["n", "piece", "piece_b"]), ("look", "at"));
+    let number = waits(&host, LOOK);
+    assert_eq!(hold(&host, LOOK, "[12,null,null]", false), Ok(false));
+    assert_eq!(asks(&host), Some((number, "tool.look.at piece piece".to_owned())), "the same wait");
+    assert_eq!(give(&host, number, 5), Ok(false));
+    // A run by a control that has not all its inputs is refused, and ends no wait either.
+    assert_eq!(hold(&host, LOOK, "[13,null,null]", true).unwrap_err(), "piece is not set yet");
+    let (number, wanted) = asks(&host).unwrap();
+    assert_eq!(wanted, "tool.look.at piece_b piece");
+    assert_eq!(give(&host, number, 7), Ok(true));
+    let ran = (run(&host, LOOK), got(&host));
+    assert_eq!(ran, ("completed".to_owned(), vec!["13".to_owned(), "5".to_owned(), "7".to_owned()]), "the newest number");
+    // The same beside a control that waits for its click.
+    pick(&host, LOOK, 1).unwrap();
+    let number = asks(&host).unwrap().0;
+    assert_eq!(hold(&host, LOOK, "[14,5,7]", false), Ok(false));
+    assert_eq!(give(&host, number, 9), Ok(false));
+    assert_eq!(shown(&host), "n 14, piece 9, piece_b 7");
+    pick(&host, LOOK, 1).unwrap();
+    assert_eq!(hold(&host, LOOK, "[14,8,7]", false), Ok(false));
+    assert_eq!((asks(&host), shown(&host)), (None, "n 14, piece 8, piece_b 7".to_owned()), "typed instead of clicked");
+}
+
 /// With Jumble on nothing in the picture names a piece, and a number is a number.
 #[test]
 fn a_number_is_set_with_jumble_on_too() {
@@ -731,6 +775,10 @@ fn a_number_is_set_with_jumble_on_too() {
     install(&host, &editor, &table("look", "at", "n: Nat", &["n"]), ("look", "at"));
     assert_eq!(hold(&host, LOOK, "[5]", true), Ok(true));
     assert_eq!((run(&host, LOOK).as_str(), got(&host)), ("completed", vec!["5".to_owned()]));
+    // The key runs it once more with the inputs of that run, whatever its control shows by now, as with Jumble off.
+    assert_eq!(hold(&host, LOOK, "[6]", false), Ok(false));
+    assert_eq!(again(&host, ""), Ok(LOOK.to_owned()));
+    assert_eq!((run(&host, LOOK).as_str(), got(&host), inputs(&host).as_str()), ("completed", vec!["5".to_owned()], r#"[["n",5]]"#));
     install(&host, &editor, &look(), ("look", "at"));
     assert_eq!(pick(&host, LOOK, 0).unwrap_err(), "off while Jumble is on");
 }
