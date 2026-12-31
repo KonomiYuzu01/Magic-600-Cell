@@ -95,7 +95,7 @@ use c600_tools::workspace::Reader;
 use crate::own_views::{is_drawing, Drawn, Easel, Maker, OwnViews, Pad, Part};
 use crate::services::{script_named, script_with};
 use crate::turns::{row_id, Turns};
-use crate::{intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
+use crate::{evidence, intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
 
 mod customisation;
 mod ends;
@@ -416,6 +416,9 @@ pub(crate) struct Basis {
     moves: HistoryPosition,
     /// Whether the session stood at its solved state (Full or Jumble).
     solved: bool,
+    /// The solve that it was asked in ([`c600_command::CommandLayer::beginnings`]). It voids a filter's request alone: a
+    /// result, a drawing and a change of the shell are of a state or of none.
+    begun: u64,
 }
 
 impl Basis {
@@ -431,7 +434,8 @@ impl Basis {
             Some(jumbled) => jumbled.state().moved_count() == 0,
             None => layer.snapshot().digest() == layer.kernel().solved().digest(),
         };
-        Ok(Basis { script: None, texts, field, choices, revision, profile: layer.profile(), moves, solved })
+        let (profile, begun) = (layer.profile(), layer.beginnings());
+        Ok(Basis { script: None, texts, field, choices, revision, profile, moves, solved, begun })
     }
 
     /// The last change of the text of `script`. A run whose script is not known stands on whatever the field has.
@@ -612,8 +616,8 @@ struct Found {
     operations: Option<Json>,
     change: Option<u64>,
     /// The filter that the run asked for instead: the window presses its button, once for this job. It goes with the
-    /// opening, the epoch and the version of the script that it was asked in ([`track`]).
-    filter: Option<Box<(FilterAsk, overlay::Launch)>>,
+    /// opening, the epoch, the solve and the version of the script that it was asked in ([`track`]).
+    filter: Option<Box<Wanted>>,
     /// Why the word is no preview, or why the result is void.
     why: Option<LayerError>,
 }
@@ -621,8 +625,16 @@ struct Found {
 /// The changes of a completed run on their way to the overlay ([`deliver`]).
 struct Staged {
     job: u64,
+    command: String,
     answer: Json,
     launch: overlay::Launch,
+}
+
+/// The filter that a run asked for, and the command that began the run.
+struct Wanted {
+    ask: FilterAsk,
+    launch: overlay::Launch,
+    command: String,
 }
 
 /// A session's programs: the module set, the run in progress and the last results. The session holds it, so a session
@@ -647,7 +659,7 @@ pub struct Programs {
     run: Option<Run>,
     ends: Ends,
     result: Option<Found>,
-    staged: Option<Staged>,
+    staged: Option<Box<Staged>>,
     /// The session's provenance reader, which finds a run's blocks and picks there (BND.24); `None` in a session without
     /// one, whose layer takes no word of a run.
     reader: Option<Reader>,
@@ -664,13 +676,6 @@ impl Drop for Programs {
 }
 
 impl Programs {
-    /// The solve began anew: nobody presses a filter's button for a run from before it.
-    pub(crate) fn begun_anew(&mut self) {
-        if let Some(result) = &mut self.result {
-            result.filter_ends();
-        }
-    }
-
     /// The programs of a session whose layer has `reader` as its provenance reader.
     pub fn over(reader: Option<&Reader>) -> Programs {
         let policy = HostPolicy::v1();
@@ -1002,23 +1007,21 @@ impl Programs {
     }
 }
 
-impl Found {
-    /// The filter that the run asked for is void: it was asked for another opening, epoch or version of the script, or
-    /// before the solve began anew.
-    fn filter_ends(&mut self) {
-        if self.filter.take().is_some() {
-            let why = "the filter that this run asked for was for another opening or version of the script; run it again";
-            (self.stage, self.why) = (Stage::Void, Some(LayerError::new(code::REVISION_CHANGED, why)));
-        }
-    }
+/// Why the filter that a run asked for is void.
+fn filter_over() -> LayerError {
+    let why = "the filter that this run asked for was for another solve, mode or version of the script; run it again";
+    LayerError::new(code::REVISION_CHANGED, why)
+}
 
+impl Found {
     fn answer(&self) -> Json {
         let (code, detail) = words(self.why.as_ref());
         let optional = |value: Option<String>| value.map_or(Json::Null, Json::String);
         let parts = self.block.as_deref().and_then(|block| provenance::read(block.as_bytes()).ok());
         let parts = parts.map(|block| field::parts(&block)).unwrap_or_default();
-        let filter = self.filter.as_deref().map_or(Json::Null, |(ask, _)| {
-            json::object([("argument", text(ask.argument())), ("command", text(ask.row()))])
+        let filter = self.filter.as_deref().map_or(Json::Null, |Wanted { ask, command, .. }| {
+            let press = Json::Int(evidence::behind(command) as i64);
+            json::object([("argument", text(ask.argument())), ("command", text(ask.row())), ("press", press)])
         });
         let change = self.operations.as_ref().filter(|_| self.filter.is_none()).map_or(Json::Null, |operations| {
             let run = self.change.map_or(Json::Null, |run| Json::Int(run as i64));
@@ -1355,7 +1358,7 @@ fn keep(
     let operations = ran.staged.as_ref().and_then(|staged| staged.get("operations")).cloned();
     turns.programs.staged = ran.staged.zip(flight.launch.take()).map(|(answer, launch)| {
         // One proposal waits: a newer run's takes its place, as its result does.
-        Staged { job: flight.job, answer, launch }
+        Box::new(Staged { job: flight.job, command: std::mem::take(&mut flight.command), answer, launch })
     });
     turns.programs.result = Some(Found {
         job: flight.job,
@@ -1381,19 +1384,27 @@ fn keep(
 }
 
 /// Hands the changes that the last completed run staged to the overlay, once, and keeps the number that it gives the run,
-/// or why it takes none of them ([`overlay::completed`]). A run that asks for a filter leaves that filter instead.
+/// or why it takes none of them ([`overlay::completed`]). A run that asks for a filter leaves that filter instead, unless
+/// the solve that it was asked in is over.
 fn deliver(shell: &mut ShellHost) -> Result<(), Failure> {
-    let Some(Staged { job, answer, launch }) = shell.turns()?.programs.staged.take() else { return Ok(()) };
+    let Some(staged) = shell.turns()?.programs.staged.take() else { return Ok(()) };
+    let Staged { job, command, answer, launch } = *staged;
     let taken = overlay::asked(shell, &answer, launch.clone());
-    let programs = &mut shell.turns()?.programs;
-    let taken = taken.map_err(|(_, reason)| LayerError::new(code::REVISION_CHANGED, reason));
+    let turns = shell.turns()?;
+    let begun = turns.layer().map_err(|e| (M6H_E_HOST, e))?.beginnings();
+    let programs = &mut turns.programs;
+    let result = programs.result.as_mut().filter(|result| result.job == job);
+    let taken = match taken {
+        Ok(Asked::Filter(_)) if result.as_ref().is_some_and(|result| result.basis.begun != begun) => Err(filter_over()),
+        taken => taken.map_err(|(_, reason)| LayerError::new(code::REVISION_CHANGED, reason)),
+    };
     if let Err(why) = &taken {
         programs.ends.refused(job, why);
     }
-    if let Some(result) = programs.result.as_mut().filter(|result| result.job == job) {
+    if let Some(result) = result {
         match taken {
             Ok(Asked::Changes(run)) => result.change = Some(run),
-            Ok(Asked::Filter(ask)) => result.filter = Some(Box::new((ask, launch))),
+            Ok(Asked::Filter(ask)) => result.filter = Some(Box::new(Wanted { ask, launch, command })),
             Err(why) => (result.stage, result.why) = (Stage::Void, Some(why)),
         }
     }
@@ -1416,7 +1427,8 @@ fn track(turns: &mut Turns) -> Result<(), String> {
     turns.programs.views.follow(&now);
     let Some(mut result) = turns.programs.result.take() else { return Ok(()) };
     let layer = turns.layer()?;
-    let asked_here = result.filter.as_deref().is_none_or(|(_, launch)| launch.stands(layer));
+    let asked_here = result.filter.as_deref().is_none_or(|wanted| wanted.launch.stands(layer));
+    let asked_here = asked_here && result.basis.begun == now.begun;
     if let (Stage::Preview, Some(id)) = (result.stage, result.preview) {
         match layer.preview_state(id) {
             Some(PreviewState::Committed) => {
@@ -1441,8 +1453,9 @@ fn track(turns: &mut Turns) -> Result<(), String> {
     if result.filter.is_some() {
         let ran = &result.program;
         let now = turns.programs.installed.get(&row_id(&ran.module, &ran.entry));
-        if !asked_here || now.is_none_or(|now| now.closure != ran.closure) {
-            result.filter_ends();
+        let same = |now: &Installed| (&now.closure, &now.reference) == (&ran.closure, &ran.reference);
+        if !asked_here || !now.is_some_and(same) {
+            (result.filter, result.stage, result.why) = (None, Stage::Void, Some(filter_over()));
         }
     }
     turns.programs.result = Some(result);
@@ -2416,8 +2429,9 @@ pub unsafe extern "C" fn m6h_program_text(
 ///   the result is void. A `staged` result is a program's changes of the shell: `customisation` is
 ///   `{"operations", "run", "module", "entry"}`, what it asks for, the number by which
 ///   [`overlay::m6h_overlay_preview`] is asked for it and the script that asks; it is null for every other result. A
-///   `staged` result whose `customisation` is null asks for a filter: `filter` is `{"argument", "command"}`, the press on
-///   a preset's or a saved filter's button that the window makes; it is null for every other result.
+///   `staged` result whose `customisation` is null asks for a filter: `filter` is `{"argument", "command", "press"}`, the
+///   press on a preset's or a saved filter's button that the window makes; it is null for every other result. `press` is
+///   the solver's input that ran the script, for the record of a unit, and 0 without one ([`evidence::behind`]).
 ///
 /// # Safety
 ///

@@ -1260,7 +1260,14 @@ public sealed class EditorPanel : IShellModule
         }
         if (result.GetProperty("filter") is { ValueKind: JsonValueKind.Object } filter)
         {
-            if (ShellAdapters.Filters.Ask(result.GetProperty("job").GetUInt64(), filter.GetProperty("command").GetString()!, filter.GetProperty("argument").GetString()) is not { } asked)
+            var asks = ShellAdapters.Filters.Ask(result.GetProperty("job").GetUInt64(), filter.GetProperty("press").GetInt64(), filter.GetProperty("command").GetString()!,
+                filter.GetProperty("argument").GetString(), out var waits);
+            if (waits)
+            {
+                // The next frame reads the result anew: a request that the host has void by then is not pressed.
+                _shown = string.Empty;
+            }
+            if (asks is not { } asked)
             {
                 return;
             }

@@ -282,6 +282,7 @@ internal static partial class Program
         public bool Serial(out ulong serial) => inner.Serial(out serial);
         public string Opening => inner.Opening;
         public long Now => inner.Now;
+        public long Press { get; set; }
         public string? Filters() => inner.Filters();
         public (string? Answer, string? Why) Prepare(string request) => inner.Prepare(request);
         public (string? Answer, string? Why) Members(string request) => inner.Members(request);

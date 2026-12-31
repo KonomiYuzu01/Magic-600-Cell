@@ -244,6 +244,13 @@ impl Host {
         answer.get("receipts").and_then(Value::as_array).and_then(<[Value]>::last).expect("a receipt").clone()
     }
 
+    /// The jobs of the session and their results, which bring its runs up to date and read no result of one.
+    pub fn jobs(&self) -> Value {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_jobs(self.host) }, "jobs");
+        self.answer()
+    }
+
     /// The token of the open session.
     pub fn session(&self) -> i64 {
         // SAFETY: a live handle.
