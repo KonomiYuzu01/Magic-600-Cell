@@ -28,11 +28,13 @@ pub(crate) fn list<'a>(r:&'a Value, key:&str) -> Check<&'a [Value]> { get(r,key)
 fn written<'a>(e:&'a Value,name:&str) -> Option<&'a Value> { e.get("records")?.get(name) }
 pub(crate) fn verdict(ok:bool) -> Outcome { if ok { Passed } else { Failed } }
 /// Whether the solver made it here and imported nothing for it. A note that knows no origin and no import knows neither: the program
-/// writes it for a word that it had handed out and that somebody then entered. Only the row of a turn says it without the note, since
-/// the press gives the turn itself.
+/// writes it for a word that it had handed out and that somebody then entered, and for a draft that names a macro which a script had a
+/// part in beside other turns. The row of a turn says it without the note, since the press gives the turn itself. For another word the
+/// journal says it where nothing before it was imported: then the solver made it, or a script did, and neither is an import.
 fn own(e:&Value) -> Check<bool> {
     match get(e,"import")? {
-        Value::Null if get(e,"origin")?==&Value::Null && !is(e,"turn") => Err(Unprovable),
+        Value::Null if get(e,"origin")?==&Value::Null && !is(e,"turn")
+            && !(is(e,"word") && e.get("nothing_imported")==Some(&Value::Bool(true))) => Err(Unprovable),
         Value::Null => Ok(true),
         Value::String(v) if v=="whole" || v=="parts" => Ok(false),
         _ => Err(Unprovable),

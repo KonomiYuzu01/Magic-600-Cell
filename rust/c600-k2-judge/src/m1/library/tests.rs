@@ -150,6 +150,11 @@ fn m2_needs_to_know_where_a_word_came_from() {
         let mut all = words.clone();
         *change(&mut all[nth],"origin") = Value::Null;
         assert_eq!(judged(&all),(Unprovable,Ok(Unprovable)));
+        // Whoever made it, a word is no import where the journal has none before it.
+        for (free,line) in [(true,Passed),(false,Unprovable)] {
+            *change(&mut all[nth],"nothing_imported") = Value::Bool(free);
+            assert_eq!(judged(&all).0,line);
+        }
         // The other one was imported, so the two are no pair of the solver's own.
         *change(&mut all[1-nth],"import") = text("whole");
         assert_eq!(judged(&all),(Failed,Ok(Failed)));

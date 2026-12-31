@@ -909,6 +909,47 @@ fn attack_null_origin() {
     assert_eq!(v(actions(&copy.judge(&expect, 0))[0],"origin"), &Value::Null);
 }
 
+/// The program knows no origin for a draft that names a script's macro beside other turns, or for a word that it gave back and that
+/// somebody then entered. The note tells no import either, and it cannot tell that there is none. The journal before it can.
+#[test]
+fn a_draft_beside_a_scripts_macro_is_proven_free_of_imports_by_the_journal() {
+    use c600_command::macros::{literal_digest, Alphabet};
+    let producer = |kind: &str| object([("kind", text(kind)), ("entry", text("next")), ("module", object([("sha256", text(&c600_digest::sha256_hex(b"a script")))]))]);
+    let block = |kind: &str| object([
+        ("author", text("own")), ("block", text("fp17/1")), ("declassified", Value::Array(vec![])),
+        ("depends", object([("read_state", text("no"))])), ("legacy", Value::Null), ("parts", Value::Array(vec![])), ("pick", Value::Null),
+        ("producer", producer(kind)), ("profile", text("none")),
+    ]).canonical() + "\n";
+    let recipe = |moves: &[i64]| {
+        let moves = Value::Array(moves.iter().copied().map(Value::Int).collect());
+        object([("recipe", Value::Array(vec![object([("kind", text("word")), ("moves", moves)])]))])
+    };
+    let played = |name: &str, kind: &str| {
+        let copy = Copy::new(name);
+        let mut s = Solve::new(&copy.folder);
+        s.layer.run_handed_out(vec![literal_digest(Alphabet::Full, &[1, 3])], &block(kind), None);
+        s.save("tool", recipe(&[1, 3]));
+        // The macro alone is that macro. Two typed turns stand before it in the second draft.
+        s.play_saved("tool");
+        let word = object([("text", text("word[+5, +7]"))]);
+        s.send("operation.phase.edit", object([("phase", text("Prepare")), ("word", word)]));
+        s.play_saved("tool");
+        let expect = s.close();
+        let report = copy.judge(&expect, 0);
+        let words: Vec<Value> = actions(&report).into_iter().filter(|r| v(r, "kind") == &text("word")).cloned().collect();
+        let [alone, beside] = &words[..] else { panic!("{}", report.canonical()) };
+        assert_eq!(v(v(alone, "origin"), "kind"), &text("macro"));
+        (alone.clone(), beside.clone())
+    };
+    let (alone, beside) = played("scripts-macro", "program");
+    assert_eq!([v(&beside, "origin"), v(&beside, "import")], [&Value::Null; 2]);
+    assert_eq!([alone.get("nothing_imported"), beside.get("nothing_imported")], [Some(&Value::Bool(true)); 2]);
+    // The same draft with an imported macro.
+    let (alone, beside) = played("imported-macro", "import");
+    assert_eq!([alone.get("nothing_imported"), beside.get("nothing_imported")], [Some(&Value::Bool(false)); 2]);
+    assert_eq!(v(&beside, "import"), &text("parts"));
+}
+
 #[test]
 fn attack_forged_word() {
     let copy = Copy::new("forged-word");

@@ -48,6 +48,8 @@ pub(crate) struct Versions {
     /// Content pins retain the mark across a rename, another phase or a recording.
     imports: BTreeSet<String>,
     imported_actions: BTreeSet<u64>,
+    /// Whether an import can stand anywhere in the journal so far, by a mark, by its own row, or in what a practice copy brought along.
+    foreign: bool,
     held: BTreeMap<String, Held>,
     /// The last playback of each name, and the recording that it plays.
     plays: BTreeMap<String, (String, String)>,
@@ -218,6 +220,7 @@ impl Versions {
         }
         pin_mark |= origin_digest.as_str().is_some_and(|d| self.imports.contains(d));
         let mark = direct.or_else(|| pin_mark.then_some("parts"));
+        self.foreign |= mark.is_some() || matches!(string(tx, "row")?, "file.log.import" | "file.macro.import" | "session.practice");
         if mark.is_some() {
             self.imported_actions.insert(nat(tx, "order")?);
             for hash in written_hashes {
@@ -231,6 +234,7 @@ impl Versions {
             ("records", Value::Object(records)),
             ("origin_digest", origin_digest),
             ("import", mark.map_or(Value::Null, text)),
+            ("nothing_imported", Value::Bool(!self.foreign)),
         ]))
     }
 
