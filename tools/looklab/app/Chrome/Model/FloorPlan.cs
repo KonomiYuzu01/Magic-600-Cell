@@ -29,8 +29,9 @@ public readonly record struct PlanStep(string Seat, string To);
 
 public sealed record FloorPlan(string Style, Room Room, bool Jumble, PlanNode Tree, IReadOnlyList<PlanStep> Gives, string Small)
 {
-    // The seat that a part has here: the plan's, or where the plan does not name it the part's own.
-    public string? SeatOf(string part) => Tree.Leaves().FirstOrDefault(leaf => leaf.Parts.Contains(part))?.Seat ?? Parts.Of(part)?.Seat;
+    // The seat that a part has here: the plan's, or where the plan does not name it the part's own. With Jumble on the hand is the dial's,
+    // and the preview's slider, which a prepared repair needs, stands at the side.
+    public string? SeatOf(string part) => Tree.Leaves().FirstOrDefault(leaf => leaf.Parts.Contains(part))?.Seat ?? (Jumble && part == Parts.Stops ? Seats.Aside : Parts.Of(part)?.Seat);
 }
 
 // The window's client area in pixels and the size of its text.

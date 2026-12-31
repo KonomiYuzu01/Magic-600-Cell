@@ -200,6 +200,8 @@ internal static partial class Program
         PlanLeaf Leaf(string part) => plain.Of(Room.Solve, true).Tree.Leaves().Single(leaf => leaf.Parts.Contains(part));
         Equal((Leaf(Parts.Dial).Seat, Leaf(Parts.Stops).Seat), (K0Seats.Hand, K0Seats.Aside), "who has the hand with Jumble on");
         foreach (var size in K0Windows) { PlanWindow window = K0Window(size); FloorPlan jumble = plain.Of(Room.Solve, true); Places places = plain.Lay(plain.Fit(jumble, window), window, style); Check(places.Of(Parts.Dial)!.Seat.Id == K0Seats.Hand && (places.Of(Parts.Stops) ?? places.Drawers.Single(one => one.Parts.Contains(Parts.Stops))).Seat.Id == K0Seats.Aside, "the slider and the dial in " + size); }
+        // The plans of the styles do not name the slider with Jumble on. It still never goes to the hand, which the dial has.
+        foreach (var (name, plans) in K0Styles()) Equal((plans.Of(Room.Solve, true).SeatOf(Parts.Stops), plans.Of(Room.Solve, false).SeatOf(Parts.Stops)), (K0Seats.Aside, name == "graphite-bold" ? K0Seats.Aside : plans.Of(Room.Solve, false).Tree.Leaves().Single(leaf => leaf.Parts.Contains(Parts.Stops)).Seat), name + ": the seat of the slider");
         // An empty seat takes no room: without a macro on the shelf the views are wider.
         PlanWindow large = new(1920, 1080, 1); FloorPlan solve = plain.Of(Room.Solve, false); Func<string, bool> some = part => part != Parts.Shelf;
         Places all = plain.Lay(plain.Fit(solve, large), large, style), less = plain.Lay(plain.Fit(solve, large, null, some), large, style, some);
