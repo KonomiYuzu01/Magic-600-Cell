@@ -3,7 +3,8 @@
 //!
 //! Each kind is an extension of the record (FP.10), written only where the solve has any, so that a log without them keeps its
 //! bytes. A reader that does not know one keeps it unread, but for the closed layers: these it must refuse, or it would open
-//! the solve unlocked. A known extension that is damaged is a problem of the step `format`, required or not, and nothing of
+//! the solve unlocked. They are an addition and give the protected orbits of a log no other meaning: a build that does not
+//! know them refuses the file, and none reads it without them. A known extension that is damaged is a problem of the step `format`, required or not, and nothing of
 //! the log is taken over. The form of an extension never changes: another form gets another name.
 //!
 //! An action is named by the id of its entry in the move history, and the start by null. Where a time is meant and not an
@@ -133,14 +134,15 @@ pub struct Plan {
     pub order: Vec<u64>,
     pub orbits: BTreeMap<u64, OrbitPlan>,
     pub tomorrow: Option<String>,
-    pub told: bool,
+    /// Whether the sheet after a finished orbit is to come; `None` while the solver has not said it.
+    pub told: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrbitPlan {
     pub note: Option<String>,
     pub tool: Option<Tool>,
-    /// Two places that differ. One side may still be missing.
+    /// Two places that differ. One side may still be missing, and without both there are none.
     pub buffers: Option<[Option<u64>; 2]>,
     pub aside: bool,
 }
@@ -196,6 +198,16 @@ pub(crate) fn write(parts: &Parts) -> impl Iterator<Item = Extension> + '_ {
     })
 }
 
+/// Checks that the extensions `written` of `parts` say the same to a reader, so that nobody writes a log that no one reads.
+pub(crate) fn check(parts: &Parts, written: Vec<Extension>, moves: &[MoveEntry]) -> Result<(), Problem> {
+    if written.is_empty() {
+        return Ok(());
+    }
+    let (again, _) = read(written, moves)?;
+    let message = "these parts of the solve have no form in a log";
+    (again == *parts).then_some(()).ok_or_else(|| Problem::format("extensions", message))
+}
+
 /// Reads the known ones of a log's extensions, whose move history was checked before, and returns the others.
 pub(crate) fn read(extensions: Vec<Extension>, moves: &[MoveEntry]) -> Result<(Parts, Vec<Extension>), Problem> {
     let (moves, mut parts, mut others) = (Moves::new(moves), Parts::default(), Vec::new());
@@ -222,11 +234,32 @@ pub(crate) fn read(extensions: Vec<Extension>, moves: &[MoveEntry]) -> Result<(P
 struct Moves<'a> {
     entries: &'a [MoveEntry],
     at: HashMap<&'a str, usize>,
+    /// For each entry the numbers of itself and of all whose way from the start leads over it: the first one and the count.
+    /// So a stretch is judged in one look, however long its way is.
+    over: Vec<(usize, usize)>,
 }
 
 impl<'a> Moves<'a> {
     fn new(entries: &'a [MoveEntry]) -> Moves<'a> {
-        Moves { entries, at: entries.iter().enumerate().map(|(i, entry)| (entry.id.as_str(), i)).collect() }
+        let at: HashMap<_, _> = entries.iter().enumerate().map(|(i, entry)| (entry.id.as_str(), i)).collect();
+        // A parent stands before its child, so the children are counted from the end and numbered from the beginning.
+        let parent = |i: usize| at.get(entries[i].action.parent()??).copied().filter(|parent| *parent < i);
+        let parents: Vec<Option<usize>> = (0..entries.len()).map(parent).collect();
+        let mut over = vec![(0, 1); entries.len()];
+        for (i, parent) in parents.iter().enumerate().rev() {
+            if let Some(parent) = *parent {
+                over[parent].1 += over[i].1;
+            }
+        }
+        // The number that the next child of each entry gets, and the next one without a parent.
+        let (mut next, mut start) = (vec![0; entries.len()], 0);
+        for (i, parent) in parents.into_iter().enumerate() {
+            let number = parent.map_or(&mut start, |parent| &mut next[parent]);
+            over[i].0 = *number;
+            *number += over[i].1;
+            next[i] = over[i].0 + 1;
+        }
+        Moves { entries, at, over }
     }
 
     /// How many entries stood once the node `id` did, or none for the start.
@@ -248,10 +281,10 @@ impl<'a> Moves<'a> {
         found.ok_or_else(|| Problem::format(at, "a commit or a partial undo is named here"))
     }
 
-    /// Whether the way from the start to `last` leads over `first`. A parent stands before its child.
+    /// Whether the way from the start to `last` leads over `first`.
     fn leads(&self, first: usize, last: usize) -> bool {
-        let parent = |i: &usize| self.entries[*i].action.parent().flatten().map(|id| self.at[id]);
-        std::iter::successors(Some(last), parent).take_while(|i| *i >= first).last() == Some(first)
+        let (from, count) = self.over[first];
+        (from..from + count).contains(&self.over[last].0)
     }
 }
 
@@ -607,7 +640,7 @@ fn write_plans(parts: &Parts) -> Option<Value> {
             ("order", list(&plan.order, |n| number(*n))),
             ("orbits", Value::Object(plan.orbits.iter().map(|(n, plan)| (n.to_string(), orbit(plan))).collect())),
             ("tomorrow", text_or_null(plan.tomorrow.as_deref())),
-            ("told", Value::Bool(plan.told)),
+            ("told", plan.told.map_or(Value::Null, Value::Bool)),
         ])
     };
     (!parts.plans.is_empty()).then(|| list(&parts.plans, plan))
@@ -640,9 +673,18 @@ fn read_plans(value: &Value, at: &str, moves: &Moves<'_>, parts: &mut Parts) -> 
             orbits.insert(orbit, read_orbit(&mut f)?);
             f.finish()?;
         }
-        Ok(Plan { solve, order, orbits, tomorrow: f.text_or_null("tomorrow")?, told: f.boolean("told")? })
+        Ok(Plan { solve, order, orbits, tomorrow: f.text_or_null("tomorrow")?, told: read_told(f)? })
     })?;
     Ok(())
+}
+
+fn read_told(f: &mut Fields<'_>) -> Result<Option<bool>, Problem> {
+    let at = f.path("told");
+    match f.value("told")? {
+        Value::Null => Ok(None),
+        Value::Bool(told) => Ok(Some(*told)),
+        _ => Err(Problem::format(at, "a boolean or null is required here")),
+    }
 }
 
 fn read_orbit(f: &mut Fields<'_>) -> Result<OrbitPlan, Problem> {
@@ -671,6 +713,9 @@ fn read_orbit(f: &mut Fields<'_>) -> Result<OrbitPlan, Problem> {
         Value::Array(sides) if sides.len() == 2 => Some([side(&sides[0])?, side(&sides[1])?]),
         _ => return Err(Problem::format(buffers_at, "the buffers are two places")),
     };
+    if buffers == Some([None, None]) {
+        return Err(Problem::format(buffers_at, "where no buffer is planned, null stands here"));
+    }
     if buffers.is_some_and(|[one, other]| one.is_some() && one == other) {
         return Err(Problem::format(buffers_at, "the two buffers differ"));
     }

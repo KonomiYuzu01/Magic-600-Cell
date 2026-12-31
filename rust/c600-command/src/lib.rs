@@ -720,8 +720,8 @@ pub use availability::{Availability, AvailabilityKey};
 pub use budget::Budget;
 pub use disclosure::{key_of, Disclosure, Key, KEYS, STEPS};
 pub use documents::{
-    document_row, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Made, Reserved,
-    SolveMoment, TextsMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
+    document_row, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, Made,
+    Reserved, SolveMoment, TextsMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
     DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW,
     LOG_IMPORT_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
     WHOLE_SESSION,

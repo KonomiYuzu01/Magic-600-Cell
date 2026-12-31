@@ -15,8 +15,10 @@
 //!   later one with the turns that stay, which belong to the goal of the first.
 //! - **To go** to a step, by a return to a mark or a change of branch, adds no step to a way: the next one leads on from
 //!   the step that the solver went to.
+//! - **A dropped line** is hidden and stays. The one on which the solver is and those that stand are never dropped, so a
+//!   dropped line to which an undo or a redo leads is shown again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use c600_kernel::json::{self, Value};
 
@@ -42,6 +44,8 @@ pub enum Act {
     Go { to: u64 },
     /// The solver opens a line after the step `at`.
     Open { at: u64 },
+    /// Another act of the move history, such as a lock of an older journal: it is no step and leads nowhere.
+    Beside,
 }
 
 /// A line and a step on its way.
@@ -108,6 +112,9 @@ struct Step {
     /// The step before it on its way; of an [`Act::Go`] the one that it leads to.
     after: u64,
     line: u64,
+    /// Where its way left the line before its own. A partial undo can go back over the beginning of its line, so the steps
+    /// of one line can differ in this.
+    out: Option<Place>,
     solve: u64,
     /// Where the solver was before and after it.
     from: Place,
@@ -117,14 +124,12 @@ struct Step {
     moved: bool,
     /// The act before it of those that stood when it was made.
     prior: u64,
-    /// Whether its line holds it beside its way: an [`Act::Go`], and a step whose place a partial undo took.
+    /// Whether its line holds it beside its way: an act that is no step, and a step whose place a partial undo took.
     aside: bool,
     sums: Sums,
 }
 
 struct Line {
-    /// The line that it left, and the step after which it did.
-    leaves: Option<Place>,
     solve: u64,
     head: u64,
 }
@@ -136,6 +141,8 @@ pub struct SolveTree {
     /// The line that stands in each solve, by the action that began the solve.
     stands: BTreeMap<u64, u64>,
     said: BTreeMap<u64, Said>,
+    /// The dropped lines.
+    hidden: BTreeSet<u64>,
     at: Place,
     /// The newest act that no undo took back.
     last: u64,
@@ -151,19 +158,34 @@ impl Default for SolveTree {
 
 const HIDDEN: &str = "This line is hidden. Show it again first.";
 const ELSEWHERE: &str = "This is in another solve.";
+const NO_LINE: &str = "There is no such line.";
+const NOT_HERE: &str = "No step of this goal is on the way to here.";
+const NOT_MADE_LAST: &str = "You went to these steps, so an undo does not reach them. Go to the goal's start.";
 
 impl SolveTree {
     /// A session at its start.
     pub fn new() -> SolveTree {
         let at = Place { line: 0, step: 0 };
         let (act, sums) = (Act::Given(0), Sums::default());
-        let start =
-            Step { act, after: 0, line: 0, solve: 0, from: at, to: at, moved: true, prior: 0, aside: false, sums };
+        let start = Step {
+            act,
+            after: 0,
+            line: 0,
+            out: None,
+            solve: 0,
+            from: at,
+            to: at,
+            moved: true,
+            prior: 0,
+            aside: false,
+            sums,
+        };
         SolveTree {
             steps: BTreeMap::from([(0, start)]),
-            lines: BTreeMap::from([(0, Line { leaves: None, solve: 0, head: 0 })]),
+            lines: BTreeMap::from([(0, Line { solve: 0, head: 0 })]),
             stands: BTreeMap::from([(0, 0)]),
             said: BTreeMap::new(),
+            hidden: BTreeSet::new(),
             at,
             last: 0,
             solves: BTreeMap::from([(0, 0)]),
@@ -175,6 +197,7 @@ impl SolveTree {
     pub fn make(&mut self, order: u64, solve: u64, act: Act) {
         let from = self.at;
         let (goes, opens) = (matches!(act, Act::Go { .. }), matches!(act, Act::Open { .. }));
+        let aside = goes || act == Act::Beside;
         let begins = solve == order;
         // The place that the act is made at, and the step that it follows.
         let (base, after) = match act {
@@ -186,24 +209,34 @@ impl SolveTree {
             _ => (from, from.step),
         };
         let goes_on = !begins && !opens && self.lines[&base.line].head == base.step;
-        let line = if goes || goes_on { base.line } else { order };
+        let line = if aside || goes_on { base.line } else { order };
         if line == order {
-            // A scramble that is taken back in part begins with its solve, as the first line does.
-            let left = Some(&self.steps[&after]).filter(|left| left.solve == solve && !begins);
-            let leaves = left.map(|left| Place { line: left.line, step: after });
-            self.lines.insert(order, Line { leaves, solve, head: order });
+            self.lines.insert(order, Line { solve, head: order });
             if begins || !opens && self.stands[&solve] == base.line {
                 self.stands.insert(solve, order);
             }
-        } else if !goes {
+        } else if !aside {
             self.lines.get_mut(&line).expect("a line").head = order;
             if matches!(act, Act::Kept { .. }) && base == from {
                 self.steps.get_mut(&from.step).expect("a step").aside = true;
             }
         }
-        let owner = Place { line: self.steps[&after].line, step: after };
-        let to = if goes { self.going(after).unwrap_or(owner) } else { Place { line, step: order } };
-        let mut sums = if self.steps[&after].solve == solve { self.steps[&after].sums } else { Sums::default() };
+        let before = &self.steps[&after];
+        let owner = Place { line: before.line, step: after };
+        // A scramble that is taken back in part begins with its solve, as the first line does.
+        let out = if before.solve != solve || begins {
+            None
+        } else if before.line == line {
+            before.out
+        } else {
+            Some(owner)
+        };
+        let to = match act {
+            Act::Go { .. } => self.going(after).unwrap_or(owner),
+            Act::Beside => from,
+            _ => Place { line, step: order },
+        };
+        let mut sums = if before.solve == solve { before.sums } else { Sums::default() };
         let turns = match act {
             Act::Turns(turns) => turns,
             Act::Kept { of, turns } if matches!(self.steps[&of].act, Act::Turns(_)) => turns,
@@ -212,7 +245,7 @@ impl SolveTree {
         sums.steps += u64::from(turns > 0);
         sums.turns += turns;
         let moved = goes || opens || begins || base != from;
-        let step = Step { act, after, line, solve, from, to, moved, prior: self.last, aside: goes, sums };
+        let step = Step { act, after, line, out, solve, from, to, moved, prior: self.last, aside, sums };
         self.steps.insert(order, step);
         (self.at, self.last) = (to, order);
         self.note(order);
@@ -234,9 +267,10 @@ impl SolveTree {
         self.note(by);
     }
 
-    /// Remembers in which solve the solver is from the action `order` on.
+    /// Remembers in which solve the solver is from the action `order` on, and shows the line to which the act led.
     fn note(&mut self, order: u64) {
         let solve = self.solve();
+        self.hidden.remove(&self.at.line);
         if self.solve_at(order) != solve {
             self.solves.insert(order, solve);
         }
@@ -248,11 +282,18 @@ impl SolveTree {
 
     /// Follows what the solver said of a line.
     pub fn say(&mut self, line: u64, said: Said) {
+        if said.dropped && line != self.at.line && self.stands.values().all(|stands| *stands != line) {
+            self.hidden.insert(line);
+        } else {
+            self.hidden.remove(&line);
+        }
         self.said.insert(line, said);
     }
 
-    fn dropped(&self, line: u64) -> bool {
-        self.said.get(&line).is_some_and(|said| said.dropped)
+    /// Whether `line` is dropped. What the solver said last does not tell this alone: a line to which an undo leads is shown
+    /// again.
+    pub fn dropped(&self, line: u64) -> bool {
+        self.hidden.contains(&line)
     }
 
     /// Makes `line` the one that stands, or says why it cannot.
@@ -262,14 +303,16 @@ impl SolveTree {
         Ok(())
     }
 
-    /// Whether `line` is one of the present solve that is not dropped, or why it is none.
+    /// Whether `line` is one of the present solve, or why it is none.
+    pub fn here(&self, line: u64) -> Result<(), &'static str> {
+        let found = self.lines.get(&line).ok_or(NO_LINE)?;
+        (found.solve == self.solve()).then_some(()).ok_or(ELSEWHERE)
+    }
+
+    /// Whether `line` is one of them that is not dropped.
     fn shown(&self, line: u64) -> Result<(), &'static str> {
-        match self.lines.get(&line) {
-            None => Err("There is no such line."),
-            Some(found) if found.solve != self.solve() => Err(ELSEWHERE),
-            Some(_) if self.dropped(line) => Err(HIDDEN),
-            Some(_) => Ok(()),
-        }
+        self.here(line)?;
+        (!self.dropped(line)).then_some(()).ok_or(HIDDEN)
     }
 
     /// Why `line` cannot be dropped, if it cannot.
@@ -277,7 +320,8 @@ impl SolveTree {
         if line == self.at.line {
             return Some("You are on this line.");
         }
-        (line == self.stands()).then_some("This is the line that counts.")
+        let stands = (line == self.stands()).then_some("This is the line that counts.");
+        self.here(line).err().or(stands)
     }
 
     /// Where the solver is.
@@ -300,10 +344,10 @@ impl SolveTree {
         self.steps.get(&order).map(|step| step.line)
     }
 
-    /// The step that `step` is on a way: for an act that goes somewhere, where it leads.
+    /// The step that `step` is on a way: for an act that is none, the one at which the solver was after it.
     fn resolved(&self, step: u64) -> u64 {
         match self.steps.get(&step) {
-            Some(found) if matches!(found.act, Act::Go { .. }) => found.after,
+            Some(found) if matches!(found.act, Act::Go { .. } | Act::Beside) => found.after,
             _ => step,
         }
     }
@@ -313,7 +357,7 @@ impl SolveTree {
         let held = &self.steps[&step];
         let mut end = self.lines[&line].head;
         while line != held.line {
-            let Some(left) = self.lines[&line].leaves else { return false };
+            let Some(left) = self.steps[&end].out else { return false };
             (line, end) = (left.line, left.step);
         }
         // Within a line a step follows each one before it, but for those that it holds aside.
@@ -355,6 +399,27 @@ impl SolveTree {
         Some(way)
     }
 
+    /// The steps from `first` to `last`, both included, as the way to `last` has them: where a partial undo took the place of
+    /// a step, it stands for it. `None` when that way does not lead over `first`, or when it leaves the solve.
+    pub fn steps_of(&self, first: u64, last: u64) -> Option<Vec<u64>> {
+        let (solve, first) = (self.steps.get(&last)?.solve, self.steps.get(&first).map(|_| self.made(first))?);
+        let mut steps = Vec::new();
+        let mut at = last;
+        loop {
+            steps.push(at);
+            if self.made(at) == first {
+                steps.reverse();
+                return Some(steps);
+            }
+            // The acts have rising numbers, so what stands before the first one is no way to it.
+            let before = self.steps[&at].after;
+            if before == at || before < first || self.steps[&before].solve != solve {
+                return None;
+            }
+            at = before;
+        }
+    }
+
     /// The answer to `way`: how far the step `to` is, what `held` holds back, and whether the solver can go there. `barred`
     /// is a reason of the layer's own. `None` when there is no such step.
     pub fn way_answer(&self, to: u64, held: Vec<Value>, barred: Option<&str>) -> Option<Value> {
@@ -388,11 +453,12 @@ impl SolveTree {
     }
 
     fn line_row(&self, name: u64, line: &Line) -> Value {
-        let (own, said) = (self.between(line.leaves.map(|left| left.step), line.head), self.said.get(&name));
+        let (left, said) = (self.steps[&line.head].out, self.said.get(&name));
+        let own = self.between(left.map(|left| left.step), line.head);
         let leaves = |left: Place| json::object([("line", number(left.line)), ("after", number(left.step))]);
         json::object([
             ("line", number(name)),
-            ("leaves", line.leaves.map_or(Value::Null, leaves)),
+            ("leaves", left.map_or(Value::Null, leaves)),
             ("branch", said.map_or(Value::Null, |said| said.record.to_json())),
             ("name", text_or_null(said.and_then(|said| said.name.as_ref()))),
             ("head", number(line.head)),
@@ -403,10 +469,10 @@ impl SolveTree {
     }
 
     fn stretch_row(&self, stretch: &Stretch) -> Option<Value> {
-        let (first, last) = (self.steps.get(&stretch.first)?, self.steps.get(&stretch.last)?);
-        let shown = first.solve == self.solve() && last.solve == self.solve() && self.lines.contains_key(&stretch.line);
+        let first = *self.steps_of(stretch.first, stretch.last)?.first()?;
+        let shown = self.steps[&first].solve == self.solve() && self.lines.contains_key(&stretch.line);
         // What begins a solve is no step of the solver's, and nothing of the solve is before it.
-        let after = Some(first.after).filter(|after| *after != stretch.first);
+        let after = Some(self.steps[&first].after).filter(|after| *after != first);
         shown.then(|| {
             json::object([
                 ("stretch", stretch.record.to_json()),
@@ -432,6 +498,11 @@ impl SolveTree {
         matches!(self.steps[&self.made(order)].act, Act::Turns(_) | Act::Crossing)
     }
 
+    /// Whether an act is a step of a way that is more than a line's beginning.
+    fn is_step(&self, order: u64) -> bool {
+        !matches!(self.steps[&order].act, Act::Go { .. } | Act::Open { .. })
+    }
+
     /// The goals that the present solve shows, each with the action at which it begins and its row: those that began in it,
     /// and those that have steps in it.
     fn goal_rows(&self, goals: &[Goal]) -> Vec<(u64, Value)> {
@@ -452,8 +523,11 @@ impl SolveTree {
                 *sums = Sums { steps: sums.steps + 1, turns: sums.turns + turns };
             }
         }
-        let way: Vec<u64> = self.walk(self.at.step, |step| step.after).into_iter().rev().collect();
-        let acts: Vec<u64> = self.walk(self.last, |step| step.prior).into_iter().rev().collect();
+        let mut way = self.walk(self.at.step, |step| step.after);
+        way.truncate(way.iter().take_while(|step| self.steps[step].solve == solve).count());
+        way.reverse();
+        let mut acts = self.walk(self.last, |step| step.prior);
+        acts.reverse();
         let mut mine: Vec<Option<(usize, usize)>> = vec![None; goals.len()];
         for (at, step) in way.iter().enumerate().filter(|(_, step)| self.of_a_goal(**step)) {
             if let Some(n) = of(self.made(*step)) {
@@ -463,8 +537,13 @@ impl SolveTree {
         let shown = |n: &usize| self.solve_at(goals[*n].from) == solve || !on[*n].is_empty();
         let row = |n: usize| {
             let goal = &goals[n];
-            let (undo, later) =
-                mine[n].map_or((None, None), |(first, last)| self.end_of(goal, &way, first, last, &acts));
+            let end = mine[n].map(|(first, last)| self.end_of(goal, &way, first, last, &acts));
+            let (undo, later, why) = match end {
+                None => (None, None, Some(NOT_HERE)),
+                Some(Ok(undo)) => (Some(undo), None, None),
+                Some(Err(Some(later))) => (None, Some(later), None),
+                Some(Err(None)) => (None, None, Some(NOT_MADE_LAST)),
+            };
             let lines = on[n].iter().map(|(line, (first, last, sums))| {
                 json::object([
                     ("line", number(*line)),
@@ -482,6 +561,7 @@ impl SolveTree {
                 ("to", goal.to.map_or(Value::Null, number)),
                 ("undo", undo.map_or(Value::Null, number)),
                 ("later", later.map_or(Value::Null, number)),
+                ("why", why.map_or(Value::Null, |why| Value::String(why.to_owned()))),
                 ("on", Value::Array(lines.collect())),
             ]);
             (goal.from, row)
@@ -495,17 +575,16 @@ impl SolveTree {
     }
 
     /// For a goal with the steps `first` to `last` of the solver's `way`: the action to go back to so that all of them are
-    /// undone and nothing else is, or the first later act that stands in the way of it. `acts` are those that no undo took
-    /// back, in their order.
-    fn end_of(&self, goal: &Goal, way: &[u64], first: usize, last: usize, acts: &[u64]) -> (Option<u64>, Option<u64>) {
-        // A goal without an end has every act from its first on, so the newest act decides.
-        let begins = acts.binary_search(&self.made(way[first])).ok().filter(|_| goal.has(self.last));
-        if let Some(begins) = begins {
-            return (Some(acts[begins - 1]), None);
+    /// undone and no other step is, or the first later step that stands in the way of it. There is neither where the
+    /// solver did not make these steps last but went to them. `acts` are the acts that no undo took back, in their order.
+    fn end_of(&self, goal: &Goal, way: &[u64], first: usize, last: usize, acts: &[u64]) -> Result<u64, Option<u64>> {
+        let own = |act: u64| self.of_a_goal(act) && goal.has(self.made(act));
+        let other = |act: &&u64| self.is_step(**act) && !own(**act);
+        let begins = acts.binary_search(&self.made(way[first])).ok();
+        match way[last + 1..].iter().find(other).or_else(|| acts[begins?..].iter().find(other)) {
+            Some(later) => Err(Some(*later)),
+            None => begins.map(|begins| acts[begins - 1]).ok_or(None),
         }
-        let on_way = way[last + 1..].iter().copied().find(|step| !goal.has(self.made(*step)));
-        let after = |act: u64| acts.get(acts.partition_point(|other| *other <= act)).copied();
-        (None, on_way.or_else(|| after(goal.to?)).or_else(|| after(way[last])))
     }
 
     /// The rows of the goals of the present solve.

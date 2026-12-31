@@ -205,6 +205,46 @@ pub struct ImportPlan {
     pub state: String,
     /// The log's preferences as canonical JSON text, recorded and never applied (ADR-D01.80).
     pub preferences: Option<String>,
+    /// What the log has beside the moves, which stays in it.
+    pub left_out: LeftOut,
+}
+
+/// How much a log has of a solve beside its moves (ADR-D01.65 and .78). An import is one commit (ADR-D01.82), so it takes
+/// the turns over and leaves all of this in the file; the whole of a solve comes back from a backup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    pub goals: usize,
+    /// The lines of which the log says something, their names and that one stands among it.
+    pub lines: usize,
+    pub stretches: usize,
+    pub plans: usize,
+    /// The open layers of locks: an import refuses a log with a closed one.
+    pub layers: usize,
+}
+
+impl LeftOut {
+    fn counts(&self) -> [(&'static str, usize, [&'static str; 2]); 5] {
+        [
+            ("goals", self.goals, ["goal", "goals"]),
+            ("lines", self.lines, ["line", "lines"]),
+            ("stretches", self.stretches, ["stretch", "stretches"]),
+            ("plans", self.plans, ["plan", "plans"]),
+            ("layers", self.layers, ["open lock", "open locks"]),
+        ]
+    }
+
+    /// The members that an answer says it with, or none where nothing stays: `left_out`, each count by its name, and
+    /// `message`, the sentence for the solver.
+    pub fn told(&self) -> Vec<(&'static str, Value)> {
+        let there: Vec<_> = self.counts().into_iter().filter(|(_, n, _)| *n > 0).collect();
+        let mut said: Vec<String> =
+            there.iter().map(|(_, n, [one, more])| format!("{n} {}", if *n == 1 { one } else { more })).collect();
+        let Some(last) = said.pop() else { return Vec::new() };
+        let all = if said.is_empty() { last } else { format!("{} and {last}", said.join(", ")) };
+        let stay = if there.iter().map(|(_, n, _)| n).sum::<usize>() == 1 { "stays" } else { "stay" };
+        let left = json::object(self.counts().map(|(name, n, _)| (name, Value::Int(n as i64))));
+        vec![("left_out", left), ("message", Value::String(format!("{all} {stay} in the file.")))]
+    }
 }
 
 /// The solve at the moment when a backup of it was admitted (K2 P9). Every action takes a new `order`, an undo too, so a

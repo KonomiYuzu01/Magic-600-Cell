@@ -625,7 +625,7 @@ fn log_value(log: &Log) -> Value {
 }
 
 /// The record without its seal; the seal is the content digest of these FP.5 bytes.
-fn unsealed(log: &Log) -> Value {
+fn unsealed(log: &Log) -> Result<Value, Problem> {
     let mut fields = vec![
         ("format", Value::String(FORMAT.to_owned())),
         ("version", Value::Int(VERSION)),
@@ -633,7 +633,9 @@ fn unsealed(log: &Log) -> Value {
         ("payload", object(vec![("log", log_value(log))])),
         ("provenance", Value::Null),
     ];
-    let mut extensions: Vec<Extension> = solve::write(&log.solve).chain(log.extensions.iter().cloned()).collect();
+    let mut extensions: Vec<Extension> = solve::write(&log.solve).collect();
+    solve::check(&log.solve, extensions.clone(), &log.moves)?;
+    extensions.extend(log.extensions.iter().cloned());
     if !extensions.is_empty() {
         extensions.sort_by(|a, b| a.name.cmp(&b.name));
         let extension = |e: Extension| {
@@ -641,7 +643,7 @@ fn unsealed(log: &Log) -> Value {
         };
         fields.push(("extensions", Value::Array(extensions.into_iter().map(extension).collect())));
     }
-    object(fields)
+    Ok(object(fields))
 }
 
 fn seal(unsealed: &Value) -> Result<String, Problem> {
@@ -650,7 +652,7 @@ fn seal(unsealed: &Value) -> Result<String, Problem> {
 
 /// The record of a log as a JSON value, sealed.
 pub fn record(log: &Log) -> Result<Value, Problem> {
-    let mut record = unsealed(log);
+    let mut record = unsealed(log)?;
     let sealed = seal(&record)?;
     if let Value::Object(fields) = &mut record {
         if let Some(Value::Object(payload)) = fields.get_mut("payload") {
@@ -661,7 +663,7 @@ pub fn record(log: &Log) -> Result<Value, Problem> {
 }
 
 /// The stored bytes of a log (FP.5, or FP.7 above 250,000 bytes). Writing checks nothing about the moves: compile is
-/// the check.
+/// the check. Parts of a solve that a reader would refuse ([`solve`]) are a problem here already.
 pub fn write(log: &Log) -> Result<Vec<u8>, Problem> {
     wire::encode(&record(log)?)
 }

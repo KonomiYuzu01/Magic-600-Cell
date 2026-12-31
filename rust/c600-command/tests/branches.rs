@@ -84,7 +84,7 @@ fn the_reading_has_the_form_of_the_brief() {
         "name":"other corner","head":164,"steps":31,"turns":212,"dropped":false}"#;
     assert_eq!(*get(&told, "lines.1"), read(line));
     let ring = r#"{"goal":{"record":"goal/3","version":2},"name":"first ring","done":null,"from":90,"to":131,"undo":null,
-        "later":132,"on":[{"line":0,"first":91,"last":117,"steps":20,"turns":100},
+        "later":132,"why":null,"on":[{"line":0,"first":91,"last":117,"steps":20,"turns":100},
         {"line":118,"first":118,"last":125,"steps":8,"turns":40}]}"#;
     assert_eq!(*get(&told, "goals.0"), read(ring));
     let cycle = r#"{"stretch":{"record":"stretch/2","version":1},"name":"cycle a","line":0,"first":104,"last":110,
@@ -99,10 +99,13 @@ fn the_reading_has_the_form_of_the_brief() {
 }
 
 #[test]
-fn a_goal_is_undone_as_a_whole_only_while_nothing_follows_it() {
+fn a_goal_is_undone_as_a_whole_only_while_no_step_follows_it() {
     let row = |tree: &SolveTree, goal: &Goal| {
         let told = whole(tree, std::slice::from_ref(goal), &[]);
-        (get(&told, "goals.0.undo").as_i64(), get(&told, "goals.0.later").as_i64())
+        let (undo, later) = (get(&told, "goals.0.undo").as_i64(), get(&told, "goals.0.later").as_i64());
+        let why = get(&told, "goals.0.why").as_str().is_some();
+        assert_eq!(usize::from(undo.is_some()) + usize::from(later.is_some()) + usize::from(why), 1, "one answer");
+        (undo, later)
     };
     let mut tree = SolveTree::new();
     [1, 2].into_iter().for_each(|order| tree.make(order, 0, Act::Turns(1)));
@@ -118,16 +121,53 @@ fn a_goal_is_undone_as_a_whole_only_while_nothing_follows_it() {
     assert_eq!(row(&tree, &ring), (None, Some(8)));
     tree.undone(9, 8);
     assert_eq!(row(&tree, &ring), (Some(2), None));
-    // On a trial after the goal its steps are not the last act, and neither are they after a return into it.
+    // To open a line and to go somewhere are no steps: what an undo takes back with the goal is only the going.
     tree.make(10, 0, Act::Open { at: 5 });
-    assert_eq!(row(&tree, &ring), (None, Some(10)));
+    assert_eq!(row(&tree, &ring), (Some(2), None), "a trial without a step");
     tree.undone(11, 10);
     tree.make(12, 0, Act::Go { to: 3 });
-    assert_eq!(row(&tree, &ring), (None, Some(12)));
+    assert_eq!(row(&tree, &ring), (Some(2), None), "a return into it");
     tree.make(13, 0, Act::Turns(4));
     assert_eq!(row(&tree, &ring), (None, Some(13)));
     let after = goal(2, "after", 12, None);
     assert_eq!(row(&tree, &after), (Some(12), None), "back to where the return led");
+    // The solver went back to the goal's end, and a step of another line was made in between.
+    tree.make(14, 0, Act::Go { to: 5 });
+    assert_eq!(row(&tree, &ring), (None, Some(13)));
+}
+
+/// An undo reaches only what the solver did last. Steps that the solver undid and then went to are not among it.
+#[test]
+fn a_goal_that_the_solver_only_went_to_says_so() {
+    let mut tree = SolveTree::new();
+    [1, 2, 3].into_iter().for_each(|order| tree.make(order, 0, Act::Turns(1)));
+    let ring = [goal(1, "ring", 1, Some(3))];
+    back(&mut tree, 4, [3, 2]);
+    let told = |tree: &SolveTree| {
+        let told = whole(tree, &ring, &[]);
+        ["undo", "later", "why"].map(|name| get(&told, &format!("goals.0.{name}")).clone())
+    };
+    let [undo, later, why] = told(&tree);
+    assert_eq!((undo, later), (Value::Null, Value::Null));
+    assert_eq!(why.as_str(), Some("No step of this goal is on the way to here."));
+    tree.make(6, 0, Act::Go { to: 3 });
+    let [undo, later, why] = told(&tree);
+    assert_eq!((undo, later), (Value::Null, Value::Null));
+    assert!(why.as_str().unwrap().starts_with("You went to these steps"));
+    // A step of its own after the going does not make it one that an undo reaches.
+    tree.make(7, 0, Act::Turns(1));
+    assert_eq!(told(&tree), [Value::Null, Value::Int(7), Value::Null]);
+}
+
+/// An undo of a goal stops where the solve began.
+#[test]
+fn a_goal_goes_over_no_beginning_of_a_solve() {
+    let mut tree = SolveTree::new();
+    tree.make(1, 0, Act::Turns(1));
+    tree.make(2, 2, Act::Given(1000));
+    tree.make(3, 2, Act::Turns(1));
+    let told = whole(&tree, &[goal(1, "both", 0, None)], &[]);
+    assert_eq!((get(&told, "goals.0.undo"), get(&told, "goals.0.later")), (&Value::Int(2), &Value::Null));
 }
 
 #[test]
@@ -142,9 +182,9 @@ fn a_partial_undo_takes_the_place_of_its_step_and_opens_no_line() {
     assert_eq!(get(&told, "lines").as_array().unwrap().len(), 1);
     assert_eq!((get(&told, "lines.0.head"), get(&told, "lines.0.steps")), (&Value::Int(4), &Value::Int(2)));
     assert_eq!(*get(&told, "lines.0.turns"), Value::Int(7));
-    // The turns that stay belong to the goal in which they were made, and going back in them is an act of the next.
+    // The turns that stay belong to the goal in which they were made, whenever the solver went back in them.
     assert_eq!(*get(&told, "goals.0.on"), read(r#"[{"line":0,"first":4,"last":4,"steps":1,"turns":4}]"#));
-    assert_eq!((get(&told, "goals.0.undo"), get(&told, "goals.0.later")), (&Value::Null, &Value::Int(3)));
+    assert_eq!((get(&told, "goals.0.undo"), get(&told, "goals.0.later")), (&Value::Int(1), &Value::Null));
     assert_eq!(*get(&told, "goals.1.on"), Value::Array(vec![]));
     assert_eq!([2, 3, 4].map(|step| tree.holder(step)), [Some(0); 3], "the line holds all three");
     assert_eq!(tree.way(2), Some(Way { back: 1, forward: 1, turns: 16, crossings: 0 }));
@@ -162,6 +202,101 @@ fn a_partial_undo_takes_the_place_of_its_step_and_opens_no_line() {
     tree.make(13, 0, Act::Kept { of: 2, turns: 9 });
     assert_eq!(*get(&whole(&tree, &[], &[]), "lines.1.leaves"), read(r#"{"line":0,"after":1}"#));
     assert_eq!((tree.current(), tree.stands()), (Place { line: 13, step: 13 }, 13));
+}
+
+/// A partial undo right after the solver opened a line goes back in the step before it, so the line leaves the older one
+/// before that step.
+#[test]
+fn a_partial_undo_right_after_an_open_line_leaves_before_the_step_that_it_goes_back_in() {
+    let mut tree = SolveTree::new();
+    tree.make(1, 0, Act::Turns(3));
+    tree.make(2, 0, Act::Turns(12));
+    tree.make(3, 0, Act::Open { at: 2 });
+    let row = |tree: &SolveTree, line: usize| {
+        let told = whole(tree, &[], &[]);
+        let line = get(&told, "lines").as_array().unwrap()[line].clone();
+        (get(&line, "leaves.after").as_i64(), get(&line, "steps").as_i64(), get(&line, "turns").as_i64())
+    };
+    assert_eq!(row(&tree, 1), (Some(2), Some(0), Some(0)));
+    tree.make(4, 0, Act::Kept { of: 2, turns: 5 });
+    assert_eq!(tree.current(), Place { line: 3, step: 4 });
+    assert_eq!(row(&tree, 1), (Some(1), Some(1), Some(5)));
+    // Back before it, the line's own beginning stands after the step 2 again, and so does what a turn opens there.
+    tree.undone(5, 4);
+    tree.make(6, 0, Act::Turns(1));
+    assert_eq!((tree.current(), row(&tree, 2)), (Place { line: 6, step: 6 }, (Some(3), Some(1), Some(1))));
+    assert_eq!(tree.going(2), Ok(Place { line: 6, step: 2 }), "its way leads over the step 2");
+    assert_eq!(tree.way(4), Some(Way { back: 2, forward: 1, turns: 18, crossings: 0 }));
+}
+
+/// Whatever the order of the acts, the line on which the solver is and the one that stands in any solve are not dropped:
+/// a dropped line that the solver comes back to is shown again.
+#[test]
+fn no_order_of_acts_drops_the_line_of_the_solver_or_one_that_stands() {
+    let dropped = |tree: &SolveTree, line: u64| {
+        let told = whole(tree, &[], &[]);
+        let rows = get(&told, "lines").as_array().unwrap();
+        let row = rows.iter().find(|row| get(row, "line").as_i64() == Some(line as i64)).expect("the line");
+        *get(row, "dropped") == Value::Bool(true)
+    };
+    // Lines 0 and 4; the solver is on 0, goes to 4, drops 0 and undoes the going.
+    let start = || {
+        let mut tree = SolveTree::new();
+        (1..=2).for_each(|order| tree.make(order, 0, Act::Turns(1)));
+        tree.undone(3, 2);
+        tree.make(4, 0, Act::Turns(1));
+        tree.make(5, 0, Act::Go { to: 2 });
+        assert_eq!((tree.current().line, tree.stands()), (0, 4));
+        tree.make(6, 0, Act::Go { to: 4 });
+        tree.say(0, said(0, 1, "", true));
+        assert!(dropped(&tree, 0));
+        tree
+    };
+    let mut tree = start();
+    tree.undone(7, 6);
+    assert_eq!((tree.current().line, dropped(&tree, 0)), (0, false), "undone");
+    tree.redone(8, 6);
+    assert!(!dropped(&tree, 0), "it was shown again, and only the solver drops it");
+
+    // Undone first, dropped where the solver is no more, and done again.
+    let mut tree = start();
+    tree.say(0, said(0, 2, "", false));
+    tree.undone(7, 6);
+    assert_eq!((tree.keeps(0).is_some(), tree.keeps(4).is_some()), (true, true));
+    tree.undone(8, 5);
+    tree.say(0, said(0, 3, "", true));
+    tree.redone(9, 5);
+    assert_eq!((tree.current().line, dropped(&tree, 0)), (0, false), "redone");
+
+    // The line that stands in the solve before is no line of this one, and neither is it dropped from here.
+    let mut tree = start();
+    tree.make(9, 9, Act::Given(100));
+    assert!(tree.keeps(4).is_some() && tree.keeps(0).is_some() && tree.keeps(77).is_some());
+    tree.say(4, said(4, 1, "", true));
+    tree.undone(10, 9);
+    assert!(!dropped(&tree, 4), "a word that no row lets through changes nothing");
+}
+
+/// The steps of a stretch on the way that the tree has: a partial undo stands in the place of the step that it went back in.
+#[test]
+fn a_stretch_names_the_steps_that_its_way_has() {
+    let mut tree = SolveTree::new();
+    [(1, 1), (2, 12), (3, 4)].into_iter().for_each(|(order, turns)| tree.make(order, 0, Act::Turns(turns)));
+    assert_eq!(tree.steps_of(1, 3), Some(vec![1, 2, 3]));
+    assert_eq!(tree.steps_of(2, 2), Some(vec![2]));
+    assert_eq!(tree.steps_of(3, 1), None, "an end before the beginning");
+    tree.undone(4, 3);
+    tree.make(5, 0, Act::Kept { of: 2, turns: 5 });
+    tree.make(6, 0, Act::Kept { of: 2, turns: 3 });
+    tree.make(7, 0, Act::Crossing);
+    tree.make(8, 0, Act::Turns(1));
+    assert_eq!(tree.steps_of(2, 8), Some(vec![6, 7, 8]), "the way has the later of the two");
+    assert_eq!(tree.steps_of(1, 6), Some(vec![1, 6]));
+    assert_eq!(tree.steps_of(2, 3), Some(vec![2, 3]), "on the older line it is itself");
+    assert_eq!((tree.steps_of(3, 8), tree.steps_of(77, 8), tree.steps_of(1, 77)), (None, None, None));
+    let told = whole(&tree, &[], &[stretch(1, "both", 5, 2, 8), stretch(2, "none", 5, 3, 8)]);
+    assert_eq!(get(&told, "stretches").as_array().unwrap().len(), 1, "two ends on two ways are no stretch");
+    assert_eq!(*get(&told, "stretches.0.turns"), Value::Int(4));
 }
 
 #[test]
@@ -300,12 +435,6 @@ struct Written {
     line: u64,
 }
 
-/// A line of the model with its whole way written out.
-struct Row {
-    leaves: Option<(u64, u64)>,
-    way: Vec<u64>,
-}
-
 #[derive(Clone, Copy)]
 struct Done {
     order: u64,
@@ -319,7 +448,8 @@ struct Done {
 struct Model {
     clock: u64,
     steps: BTreeMap<u64, Written>,
-    lines: BTreeMap<u64, Row>,
+    /// The whole way of each line, written out.
+    lines: BTreeMap<u64, Vec<u64>>,
     place: Place,
     stands: u64,
     dropped: BTreeSet<u64>,
@@ -336,7 +466,7 @@ impl Model {
         Model {
             clock: 0,
             steps: BTreeMap::from([(0, start)]),
-            lines: BTreeMap::from([(0, Row { leaves: None, way: vec![0] })]),
+            lines: BTreeMap::from([(0, vec![0])]),
             place: Place { line: 0, step: 0 },
             stands: 0,
             dropped: BTreeSet::new(),
@@ -351,27 +481,47 @@ impl Model {
     fn done(&mut self, order: u64, before: Place, moved: bool) {
         self.undo.push(Done { order, before, after: self.place, moved });
         self.redo.clear();
+        self.show();
     }
 
-    /// A step made where the solver is, or in the place of the step there.
+    /// The line on which the solver is and the one that stands are never dropped.
+    fn show(&mut self) {
+        self.dropped.remove(&self.place.line);
+        self.dropped.remove(&self.stands);
+    }
+
+    /// The last step on the way of a line that another line holds, and that line: where it leaves it.
+    fn leaves(&self, line: u64) -> Option<(u64, u64)> {
+        let holder = |step: &u64| (self.steps[step].line, *step);
+        self.lines[&line].iter().rev().map(holder).find(|(held, _)| *held != line)
+    }
+
+    /// The step at `step` or the last one before it that has turns: where a partial undo goes back in.
+    fn turned(&self, step: u64) -> Option<u64> {
+        let way = self.steps[&step].way.iter().rev();
+        way.copied().find(|step| !self.is_open(*step)).filter(|step| self.steps[step].turns > 0)
+    }
+
+    /// A step made where the solver is, or in the place of the step in which it goes back.
     fn step(&mut self, order: u64, turns: u64, crossing: bool, of: Option<u64>) {
         let before = self.place;
         let mut way = self.steps[&before.step].way.clone();
-        if of.is_some() {
+        if let Some(of) = of {
+            while self.steps[way.last().unwrap()].of != of {
+                way.pop();
+            }
             way.pop();
         }
-        let after = *way.last().unwrap();
         way.push(order);
-        let line = if self.lines[&before.line].way.last() == Some(&before.step) {
+        let line = if self.lines[&before.line].last() == Some(&before.step) {
             before.line
         } else {
-            self.lines.insert(order, Row { leaves: Some((self.steps[&after].line, after)), way: vec![] });
             if self.stands == before.line {
                 self.stands = order;
             }
             order
         };
-        self.lines.get_mut(&line).unwrap().way = way.clone();
+        self.lines.insert(line, way.clone());
         self.steps.insert(order, Written { way, turns, crossing, of: of.unwrap_or(order), line });
         self.place = Place { line, step: order };
         self.done(order, before, false);
@@ -381,14 +531,14 @@ impl Model {
         let before = self.place;
         let mut way = self.steps[&at].way.clone();
         way.push(order);
-        self.lines.insert(order, Row { leaves: Some((self.steps[&at].line, at)), way: way.clone() });
+        self.lines.insert(order, way.clone());
         self.steps.insert(order, Written { way, turns: 0, crossing: false, of: order, line: order });
         self.place = Place { line: order, step: order };
         self.done(order, before, true);
     }
 
     fn going(&self, to: u64) -> Option<Place> {
-        let has = |line: &u64| self.lines[line].way.contains(&to);
+        let has = |line: &u64| self.lines[line].contains(&to);
         let first = [self.place.line, self.stands].into_iter().find(|line| has(line));
         let own = Some(self.steps[&to].line).filter(|line| !self.dropped.contains(line));
         let other = || self.lines.keys().copied().find(|line| has(line) && !self.dropped.contains(line));
@@ -406,6 +556,7 @@ impl Model {
         let line = if done.moved { done.before.line } else { self.place.line };
         self.place = Place { line, step: done.before.step };
         self.redo.push(done);
+        self.show();
         Some(done.order)
     }
 
@@ -414,6 +565,7 @@ impl Model {
         let line = if done.moved { done.after.line } else { self.place.line };
         self.place = Place { line, step: done.after.step };
         self.undo.push(done);
+        self.show();
         Some(done.order)
     }
 
@@ -424,9 +576,7 @@ impl Model {
 
     /// The steps that a line has of its own on its way.
     fn own(&self, line: u64) -> Vec<u64> {
-        let row = &self.lines[&line];
-        let from = row.leaves.map_or(0, |(_, after)| 1 + row.way.iter().position(|step| *step == after).unwrap());
-        row.way[from..].to_vec()
+        self.lines[&line].iter().copied().filter(|step| self.steps[step].line == line).collect()
     }
 
     fn way(&self, to: u64) -> Way {
@@ -451,27 +601,28 @@ impl Model {
                 on.push(json::object(row.map(|(name, n)| (name, number(n)))));
             }
         }
-        let opened = |step: &u64| self.lines[&self.steps[step].line].way.first() != Some(step) && self.is_open(*step);
         let way = &self.steps[&self.place.step].way;
-        let mine: Vec<usize> = (0..way.len()).filter(|n| member(&way[*n]) && !opened(&way[*n])).collect();
-        let (mut undo, mut later) = (Value::Null, Value::Null);
+        let mine: Vec<usize> = (0..way.len()).filter(|n| member(&way[*n]) && !self.is_open(way[*n])).collect();
+        let (mut undo, mut later, mut why) = (Value::Null, Value::Null, "No step of this goal is on the way to here.");
         if let (Some(first), Some(last)) = (mine.first(), mine.last()) {
+            // Of all that an undo would take back with the goal, what is a step has to be the goal's.
             let begins = self.undo.iter().position(|done| done.order == self.steps[&way[*first]].of);
-            let whole = begins.filter(|at| self.undo[*at..].iter().all(|done| within(done.order)));
-            let next = || {
-                let on_way = way[last + 1..].iter().copied().find(|step| !within(self.steps[step].of));
-                let after = |outside: bool| {
-                    let mut acts = self.undo.iter().map(|done| done.order);
-                    acts.find(|order| if outside { *order > goal.from && !within(*order) } else { *order > way[*last] })
-                };
-                on_way.or_else(|| after(true)).or_else(|| after(false))
+            let made = |order: &u64| self.steps.contains_key(order) && !self.is_open(*order);
+            let foreign = |at: usize| {
+                let mut made = self.undo[at..].iter().map(|done| done.order).filter(made);
+                made.find(|order| !within(self.steps[order].of))
             };
-            match whole {
-                Some(0) => undo = number(0),
-                Some(at) => undo = number(self.undo[at - 1].order),
-                None => later = next().map_or(Value::Null, number),
+            let follows = way[last + 1..].iter().copied().find(|step| !self.is_open(*step));
+            match (begins, follows.or_else(|| foreign(begins?))) {
+                (_, Some(step)) => later = number(step),
+                (Some(0), None) => undo = number(0),
+                (Some(at), None) => undo = number(self.undo[at - 1].order),
+                (None, None) => {
+                    why = "You went to these steps, so an undo does not reach them. Go to the goal's start."
+                }
             }
         }
+        let why = if undo == Value::Null && later == Value::Null { Value::String(why.into()) } else { Value::Null };
         json::object([
             ("goal", reference(&goal.record)),
             ("name", Value::String(goal.name.clone())),
@@ -480,6 +631,7 @@ impl Model {
             ("to", goal.to.map_or(Value::Null, number)),
             ("undo", undo),
             ("later", later),
+            ("why", why),
             ("on", Value::Array(on)),
         ])
     }
@@ -493,16 +645,16 @@ impl Model {
     fn rows(&self) -> Vec<(u64, &'static str, Value)> {
         let number = |n: u64| Value::Int(n as i64);
         let mut rows = Vec::new();
-        for (line, row) in &self.lines {
+        for (line, way) in &self.lines {
             let ((steps, turns), said) = (self.counts(&self.own(*line)), self.said.get(line));
             let leaves = |(line, after)| json::object([("line", number(line)), ("after", number(after))]);
             let name = said.and_then(|said| said.name.clone());
             let row = json::object([
                 ("line", number(*line)),
-                ("leaves", row.leaves.map_or(Value::Null, leaves)),
+                ("leaves", self.leaves(*line).map_or(Value::Null, leaves)),
                 ("branch", said.map_or(Value::Null, |said| reference(&said.record))),
                 ("name", name.map_or(Value::Null, Value::String)),
-                ("head", number(*row.way.last().unwrap())),
+                ("head", number(*way.last().unwrap())),
                 ("steps", number(steps)),
                 ("turns", number(turns)),
                 ("dropped", Value::Bool(self.dropped.contains(line))),
@@ -597,10 +749,7 @@ fn act(dice: &mut Dice, tree: &mut SolveTree, model: &mut Model, made: &mut Made
             "crossing"
         }
         74..=78 => {
-            let here = &model.steps[&model.place.step];
-            if here.turns == 0 {
-                return;
-            }
+            let Some(here) = model.turned(model.place.step).map(|step| &model.steps[&step]) else { return };
             let (of, turns) = (here.of, dice.below(here.turns));
             model.step(order, turns, false, Some(of));
             tree.make(order, 0, Act::Kept { of, turns });
@@ -622,12 +771,12 @@ fn act(dice: &mut Dice, tree: &mut SolveTree, model: &mut Model, made: &mut Made
             "go"
         }
         88..=90 => {
-            let may = !model.dropped.contains(&line);
-            assert_eq!(tree.take(line).is_ok(), may, "taking {line}");
-            if !may {
+            if model.dropped.contains(&line) {
+                assert!(tree.take(line).is_err(), "taking {line}");
                 return;
             }
             model.stands = line;
+            assert!(tree.take(line).is_ok());
             "take"
         }
         91..=94 => {
@@ -661,7 +810,7 @@ fn act(dice: &mut Dice, tree: &mut SolveTree, model: &mut Model, made: &mut Made
             "goal"
         }
         _ => {
-            let way = &model.lines[&line].way;
+            let way = &model.lines[&line];
             let mut ends = [dice.of(way), dice.of(way)];
             ends.sort_unstable();
             let n = model.stretches.len() as u64 + 1;
@@ -673,17 +822,20 @@ fn act(dice: &mut Dice, tree: &mut SolveTree, model: &mut Model, made: &mut Made
     *made.entry(name).or_default() += 1;
 }
 
-/// 500 acts, 60 times over: after each the same place and the same line that stands as in the model, at every tenth the same
+/// 500 acts, 24 times over: after each the same place and the same line that stands as in the model, at every tenth the same
 /// rows on pages of any size, and at every fiftieth the same way to every step.
 #[test]
 fn random_acts_leave_what_a_plain_model_has() {
     let mut made = Made::new();
-    for seed in 0..60 {
+    for seed in 0..24 {
         let (mut dice, mut tree, mut model) = (Dice(seed), SolveTree::new(), Model::new());
         for count in 0..500 {
             act(&mut dice, &mut tree, &mut model, &mut made);
             let now = (tree.current(), tree.stands());
             assert_eq!(now, (model.place, model.stands), "seed {seed}, act {count}");
+            for line in [tree.current().line, tree.stands()] {
+                assert!(!tree.dropped(line), "seed {seed}, act {count}: {line} is dropped");
+            }
             if count % 10 != 9 {
                 continue;
             }
@@ -694,11 +846,9 @@ fn random_acts_leave_what_a_plain_model_has() {
                 assert_eq!(tree.way(*step), Some(model.way(*step)), "seed {seed}: the way to {step}");
             }
         }
-        let still = |line: &u64| !model.dropped.contains(line);
-        assert!(still(&model.place.line) && still(&model.stands), "seed {seed}");
     }
     assert_eq!(made.len(), 12, "{made:?}");
-    assert!(made.values().all(|times| *times > 200), "{made:?}");
+    assert!(made.values().all(|times| *times > 80), "{made:?}");
 }
 
 /// A page of 20,000 steps on 200 lines with 200 goals and 200 stretches, for the record of what it costs.

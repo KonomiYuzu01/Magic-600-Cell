@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use c600_kernel::json::{self, Value};
 use c600_kernel::{ORBITS, PIECES};
 use c600_log::solve::{BlockMember, Goal, Group, Holds, Layer, Line, OrbitPlan, Parts, Plan, Stands, Stretch, Tool};
-use c600_log::{code, compile, read, record, write, Extension, Gate, Log, Problem, Recorder};
+use c600_log::{code, compile, read, record, write, Extension, Gate, Log, MoveAction, Problem, Recorder};
 
 use common::{kernel, sha256};
 
@@ -131,9 +131,9 @@ fn full() -> Log {
                     (0, orbit(None, None, None, false)),
                 ]),
                 tomorrow: some("finish the third ring"),
-                told: true,
+                told: Some(true),
             },
-            Plan { solve: some("5"), order: Vec::new(), orbits: BTreeMap::new(), tomorrow: None, told: false },
+            Plan { solve: some("5"), order: Vec::new(), orbits: BTreeMap::new(), tomorrow: None, told: None },
         ],
     };
     log
@@ -251,7 +251,7 @@ fn the_extensions_have_this_form() {
             "layers":[{"holds":{"groups":["set/own","set/ring"],"orbits":[],"pieces":[],"places":[]},"layer":"2","name":""}]}"#,
         r#"[{"orbits":{"0":{"aside":false,"buffers":null,"note":null,"tool":null},"34":{"aside":true,"buffers":[812,null],"note":null,"tool":{"module":"cycles@3"}},
             "4":{"aside":false,"buffers":[812,40],"note":"with the long cycle","tool":{"record":"macro/ring","version":"2"}}},
-            "order":[4,1,7],"solve":null,"told":true,"tomorrow":"finish the third ring"},{"orbits":{},"order":[],"solve":"5","told":false,"tomorrow":null}]"#,
+            "order":[4,1,7],"solve":null,"told":true,"tomorrow":"finish the third ring"},{"orbits":{},"order":[],"solve":"5","told":null,"tomorrow":null}]"#,
         r#"[{"first":"2","last":"3","line":null,"name":"cycle a"},{"first":"1","last":"9","line":"t1","name":null}]"#,
     ];
     for ((name, _, value), form) in written.iter().zip(form) {
@@ -294,8 +294,8 @@ fn a_damage_in_any_place_is_a_problem_of_the_format() {
             };
             damage("another kind of value", &|value| {
                 *value = match value {
-                    Value::Null | Value::Int(_) => Value::Bool(true),
-                    Value::Array(_) => json::object([]),
+                    Value::Int(_) => Value::Bool(true),
+                    Value::Null | Value::Array(_) => json::object([]),
                     Value::Object(_) => Value::Array(Vec::new()),
                     _ => Value::Int(1),
                 }
@@ -412,6 +412,7 @@ fn a_part_that_does_not_hold_together_is_a_problem_of_the_format() {
         ("solve.plans", "0.order", "[4,4]", "an orbit twice in the order"),
         ("solve.plans", "0.order", &format!("[{orbits}]"), "an orbit that is none"),
         ("solve.plans", "0.orbits.4.buffers", "[40,40]", "the same place twice"),
+        ("solve.plans", "0.orbits.4.buffers", "[null,null]", "no buffer in the form of two"),
         ("solve.plans", "0.orbits.4.buffers", "[40]", "one buffer"),
         ("solve.plans", "0.orbits.4.buffers", "[40,41,42]", "three buffers"),
         ("solve.plans", "0.orbits.4.buffers", &format!("[40,{pieces}]"), "a place that is none"),
@@ -498,4 +499,85 @@ fn a_reader_keeps_what_it_may_and_refuses_what_it_must() {
     let mut changed = whole;
     changed.swap(0, 1);
     refused(&with(&log, &changed), code::NONCANONICAL, "in another order");
+}
+
+/// The writer makes nothing that the reader refuses: what a solve must not hold is a problem of the export.
+#[test]
+fn the_writer_refuses_what_the_reader_would() {
+    let layer = |orbit: u64| Layer {
+        name: String::new(),
+        on: true,
+        holds: Holds { orbits: set(&[orbit]), ..Holds::default() },
+    };
+    let goal = |from, to| Goal { name: "a".to_owned(), done: None, from, to };
+    let stretch = |line: Option<&str>, first: &str, last: &str| Stretch {
+        name: None,
+        line: line.map(str::to_owned),
+        first: first.to_owned(),
+        last: last.to_owned(),
+    };
+    let orbit = OrbitPlan { note: None, tool: None, buffers: Some([None, None]), aside: false };
+    let plan = Plan { solve: None, order: vec![], orbits: BTreeMap::from([(1, orbit)]), tomorrow: None, told: None };
+    let parts = Parts::default;
+    let cases = [
+        ("65 layers", Parts { layers: (1..66).map(|n| (n, layer(n % 35))).collect(), ..parts() }),
+        (
+            "a group that no layer holds",
+            Parts { groups: BTreeMap::from([("set/a".to_owned(), Group::Missing)]), ..parts() },
+        ),
+        (
+            "a group that is not told",
+            Parts {
+                layers: BTreeMap::from([(
+                    1,
+                    Layer { holds: Holds { groups: set(&["set/a".to_owned()]), ..Holds::default() }, ..layer(1) },
+                )]),
+                ..parts()
+            },
+        ),
+        ("two goals at one time", Parts { goals: vec![goal(0, Some(3)), goal(2, None)], ..parts() }),
+        (
+            "a stretch whose way leads past its first step",
+            Parts { stretches: vec![stretch(None, "8", "9")], ..parts() },
+        ),
+        ("a stretch on no line", Parts { stretches: vec![stretch(some("t2").as_deref(), "2", "3")], ..parts() }),
+        ("no buffer in the form of two", Parts { plans: vec![plan], ..parts() }),
+    ];
+    for (why, solve) in cases {
+        let refused = write(&Log { solve, ..moves() });
+        let problem = refused.err().unwrap_or_else(|| panic!("{why}: it was written"));
+        assert_eq!((problem.code, problem.gate), (code::PERSISTENCE_FORMAT, Gate::Format), "{why}: {problem}");
+        assert!(problem.at.starts_with("extensions"), "{why}: {problem}");
+    }
+    // An action that is none, which no reader ever sees in the moves.
+    let mut torn = moves();
+    let MoveAction::Commit(commit) = &mut torn.moves[1].action else { panic!() };
+    commit.parent = some("77");
+    torn.solve = Parts { stretches: vec![stretch(None, "2", "3")], ..parts() };
+    assert!(write(&torn).is_ok(), "the moves are the check of a compile");
+}
+
+/// A log from outside with as many stretches as it has moves is read in the time of its length.
+#[test]
+fn many_stretches_over_a_long_way_do_not_hold_the_reader() {
+    const MOVES: usize = 40_000;
+    let mut log = moves();
+    let one = log.moves[0].clone();
+    log.moves = (1..=MOVES)
+        .map(|n| {
+            let mut entry = one.clone();
+            entry.id = n.to_string();
+            let MoveAction::Commit(commit) = &mut entry.action else { panic!() };
+            commit.parent = (n > 1).then(|| (n - 1).to_string());
+            entry
+        })
+        .collect();
+    log.saved.moves = some(&MOVES.to_string());
+    let stretch = |last: usize| Stretch { name: None, line: None, first: "1".to_owned(), last: last.to_string() };
+    log.solve = Parts { stretches: (1..=MOVES).map(stretch).collect(), ..Parts::default() };
+    let begun = std::time::Instant::now();
+    let bytes = write(&log).unwrap();
+    assert_eq!(read(&bytes).unwrap(), log);
+    // Some seconds in a debug build, and minutes if each stretch walked its way.
+    assert!(begun.elapsed().as_secs() < 60, "{:?}", begun.elapsed());
 }

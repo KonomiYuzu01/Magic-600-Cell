@@ -2,15 +2,19 @@
 
 mod common;
 
-use c600_command::{CheckedFile, Documents, Table};
-use c600_kernel::json::Value;
-use c600_log::solve::{Holds, Layer, Parts};
+use c600_command::{
+    Caller, CheckedFile, CommandLayer, Documents, LeftOut, Receipt, Secret, Shell, Status, Table, LOG_CHECK_ROW,
+    LOG_IMPORT_ROW,
+};
+use c600_kernel::json::{self, Value};
+use c600_kernel::ProtectedSet;
+use c600_log::solve::{Goal, Holds, Layer, Line, Parts, Plan, Stands, Stretch};
 use c600_log::{write, Recorder};
 use c600_session::disk::MemDisk;
-use c600_session::documents::{DocumentStore, MemFiles};
+use c600_session::documents::{DocumentStore, MemFiles, SharedDocuments};
 use c600_session::JournalStore;
 
-/// Until an import takes the layers of locks over, it refuses a log with a closed one, with the word of a build that does not
+/// An import takes no layer of locks over, so it refuses a log with a closed one, with the word of a build that does not
 /// know such layers: otherwise the solve would open unlocked. An open layer holds nothing, so it stops no import.
 #[test]
 fn no_import_opens_a_closed_layer_unseen() {
@@ -30,5 +34,98 @@ fn no_import_opens_a_closed_layer_unseen() {
         let checked = CheckedFile { file: file.to_owned(), sha256: c600_digest::sha256_hex(&bytes) };
         let plan = docs.import_plan(&checked);
         assert_eq!(plan.err().map(|e| e.code), on.then_some("PS2:input.persistence_version"), "{file}");
+    }
+}
+
+/// A solve at the solved state with the document service over `files`, as the window opens it.
+fn solve(files: &MemFiles) -> (CommandLayer<JournalStore>, Shell) {
+    let (k, secret) = (common::kernel(), Secret::fixed([7; 32]));
+    let store = JournalStore::create(Box::new(MemDisk::new())).unwrap();
+    let own = "sessions/s1.c600log";
+    let docs = DocumentStore::new(k.clone(), Table::h08(), store.history_reader(), Box::new(files.clone()), own);
+    let start = k.solved();
+    let mut layer = CommandLayer::new(k, Table::h08(), secret.clone(), store, "s1", start, ProtectedSet::none());
+    layer.set_documents(Box::new(SharedDocuments::new(docs)));
+    (layer, Shell::new(secret, "shell"))
+}
+
+/// An import is one commit (ADR-D01.82): the turns come over, and what the log has of the solve beside them stays in the
+/// file. The check of the file counts it and says so in one sentence before the solver agrees, and the import after it.
+#[test]
+fn an_import_says_what_stays_in_the_file() {
+    let k = common::kernel();
+    let files = MemFiles::new();
+    let mut recorder = Recorder::new(&k);
+    let word = json::parse(br#"[{"kind":"word","moves":[1]}]"#).unwrap();
+    let first = recorder.commit(&word, "hand", "turn", None).unwrap();
+    let last = recorder.commit(&word, "hand", "turn", None).unwrap();
+    let moves = recorder.finish();
+    let goal = |from, to| Goal { name: "Ring".to_owned(), done: None, from, to };
+    let line =
+        |line: Option<&String>| Line { line: line.cloned(), name: Some("A".to_owned()), dropped: false, opened: None };
+    let stretch = Stretch { name: None, line: None, first: first.clone(), last };
+    let plan = Plan { solve: None, order: vec![3], orbits: Default::default(), tomorrow: None, told: None };
+    let layer = |on| Layer { name: "Cross".to_owned(), on, holds: Holds { orbits: [3].into(), ..Holds::default() } };
+    let all = Parts {
+        goals: vec![goal(0, Some(1)), goal(1, None)],
+        // The first line is named and stands too: it is one line.
+        lines: vec![line(None)],
+        stands: vec![Stands { solve: None, line: None }],
+        stretches: vec![stretch],
+        plans: vec![plan],
+        layers: [(1, layer(false)), (2, layer(false)), (3, layer(false))].into(),
+        ..Parts::default()
+    };
+    let one = Parts { goals: vec![goal(0, None)], ..Parts::default() };
+    let counts = |goals, lines, stretches, plans, layers| LeftOut { goals, lines, stretches, plans, layers };
+    let cases = [
+        (
+            "logs/all.c600log",
+            all,
+            counts(2, 1, 1, 1, 3),
+            Some("2 goals, 1 line, 1 stretch, 1 plan and 3 open locks stay in the file."),
+        ),
+        ("logs/one.c600log", one, counts(1, 0, 0, 0, 0), Some("1 goal stays in the file.")),
+        ("logs/none.c600log", Parts::default(), counts(0, 0, 0, 0, 0), None),
+    ];
+    for (file, parts, left, sentence) in cases {
+        let (mut layer, mut shell) = solve(&files);
+        let log = c600_log::Log { solve: parts, ..moves.clone() };
+        let bytes = write(&log).unwrap();
+        files.put(file, &bytes);
+
+        let name = Value::String(file.to_owned());
+        let started = shell.invoke(&mut layer, LOG_CHECK_ROW, json::object([("file", name.clone())])).unwrap();
+        assert_eq!(layer.run_jobs(), 1);
+        let ended: Receipt = layer.kernel_outcome(&Caller::Shell, &started.command, &started.request);
+        let Status::Completed(done) = &ended.status else { panic!("{file}: {:?}", ended.status) };
+        let told = layer.document_result(&done.result.as_ref().unwrap().digest).unwrap().clone();
+        assert_eq!(told.get("passed"), Some(&Value::Bool(true)), "{file}");
+        assert_eq!(told.get("message").and_then(Value::as_str), sentence, "{file}");
+        let count = |name: &str| told.get("left_out").map(|left| left.get(name).cloned());
+        let number = |n: usize| sentence.map(|_| Some(Value::Int(n as i64)));
+        for (name, n) in [
+            ("goals", left.goals),
+            ("lines", left.lines),
+            ("stretches", left.stretches),
+            ("plans", left.plans),
+            ("layers", left.layers),
+        ] {
+            assert_eq!(count(name), number(n), "{file}: {name}");
+        }
+
+        let before = layer.store().history_reader().history().unwrap().transactions.len();
+        let sha256 = Value::String(c600_digest::sha256_hex(&bytes));
+        let import = [("checked", json::object([("file", name), ("sha256", sha256)])), ("confirm", Value::Bool(true))];
+        let receipt = shell.invoke(&mut layer, LOG_IMPORT_ROW, json::object(import)).unwrap();
+        assert!(matches!(receipt.status, Status::Committed(_)), "{file}: {:?}", receipt.status);
+        assert_eq!(layer.import_left_out(), left, "{file}");
+        assert_eq!(
+            layer.store().history_reader().history().unwrap().transactions.len(),
+            before + 1,
+            "{file}: one commit"
+        );
+        assert_eq!(files.get(file).as_deref(), Some(&bytes[..]), "{file}: the file is as it was");
+        assert_eq!(c600_log::read(&bytes).unwrap().solve, log.solve, "{file}: and has them whole");
     }
 }

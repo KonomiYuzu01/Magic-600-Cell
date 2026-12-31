@@ -1062,11 +1062,13 @@ pub(super) unsafe fn invoke(
                     fields.insert("scramble".to_owned(), Value::Object(made));
                 }
             }
-            // The solver is told where the solve from before the import is kept.
+            // The solver is told where the solve from before the import is kept, and what stays in the file.
             if row == LOG_IMPORT_ROW && matches!(receipt.status, Status::Committed(_)) {
-                let kept = shell.turns.as_mut().and_then(|turns| turns.layer().ok()?.import_checkpoint().map(text));
-                if let (Value::Object(fields), Some(kept)) = (&mut answer, kept) {
-                    fields.insert("checkpoint".to_owned(), kept);
+                let layer = shell.turns.as_mut().and_then(|turns| turns.layer().ok());
+                let kept = layer.map(|layer| (layer.import_checkpoint().map(text), layer.import_left_out().told()));
+                if let (Value::Object(fields), Some((kept, left))) = (&mut answer, kept) {
+                    let kept = kept.map(|kept| ("checkpoint", kept));
+                    fields.extend(kept.into_iter().chain(left).map(|(name, value)| (name.to_owned(), value)));
                 }
             }
             // The document's own file is no question of a yes: its text is shown first ([`m6h_document_file`]).

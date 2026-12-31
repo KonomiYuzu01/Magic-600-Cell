@@ -223,6 +223,7 @@ fn plan(letters: &[i64]) -> ImportPlan {
         line: word(letters),
         state: reached(letters),
         preferences: Some(r#"{"theme":"log's"}"#.to_owned()),
+        left_out: Default::default(),
     }
 }
 
