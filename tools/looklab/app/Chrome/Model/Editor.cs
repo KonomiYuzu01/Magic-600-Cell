@@ -646,3 +646,71 @@ public static class SymbolInput
         return SixCsService.Symbols.TryGetValue(name, out string? symbol) ? new SymbolEdit(at - 1 - name.Length - 1, at - 1, symbol) : null;
     }
 }
+
+/// <summary>Q9.4: one wrong-name diagnostic's nearest replacement offers (up to three) and callback to put a chosen name in place.</summary>
+public sealed record ProblemFix(string Wrong, int Line, int Column, IReadOnlyList<string> Candidates, Action<string>? Apply);
+
+/// <summary>Q9.4: extracts a wrong name from a diagnostic and picks up to three nearest possible names by plain Levenshtein edit distance.</summary>
+public static class NameSuggestions
+{
+    public const int MaxOffers = 3;
+    private static readonly Regex Wrong = new(
+        @"(?:`([A-Za-z_][A-Za-z0-9_]*)` is not bound|(?:unknown (?:name|type|function|module)|unbound name|declares no function|does not export) `([A-Za-z_][A-Za-z0-9_]*)`)",
+        RegexOptions.CultureInvariant);
+
+    public static string? WrongName(string? diagnostic)
+    {
+        if (string.IsNullOrEmpty(diagnostic) || diagnostic.Contains("is called with", StringComparison.Ordinal)) return null;
+        Match m = Wrong.Match(diagnostic);
+        return !m.Success ? null : m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+    }
+
+    public static int MaxDistance(int length) => length <= 3 ? 1 : length <= 6 ? 2 : 3;
+
+    public static int Distance(string a, string b)
+    {
+        if (a.Length == 0) return b.Length;
+        if (b.Length == 0) return a.Length;
+        int[] prev = new int[b.Length + 1], curr = new int[b.Length + 1];
+        for (int j = 0; j <= b.Length; j++) prev[j] = j;
+        for (int i = 1; i <= a.Length; i++)
+        {
+            curr[0] = i;
+            for (int j = 1; j <= b.Length; j++)
+                curr[j] = Math.Min(Math.Min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1));
+            (prev, curr) = (curr, prev);
+        }
+        return prev[b.Length];
+    }
+
+    public static IReadOnlyList<string> Nearest(string? wrong, IEnumerable<string> possible)
+    {
+        if (string.IsNullOrEmpty(wrong)) return Array.Empty<string>();
+        int limit = MaxDistance(wrong.Length);
+        return possible.Distinct(StringComparer.Ordinal)
+            .Where(name => !string.IsNullOrEmpty(name) && !string.Equals(name, wrong, StringComparison.Ordinal))
+            .Select(name => (Name: name, Dist: Distance(wrong, name)))
+            .Where(one => one.Dist <= limit).OrderBy(one => one.Dist).ThenBy(one => one.Name, StringComparer.Ordinal)
+            .Take(MaxOffers).Select(one => one.Name).ToArray();
+    }
+}
+
+/// <summary>Q9.4: maps live (non-stale) Problems rows to their "did you mean ..." replacement offers; cleared on solve switch.</summary>
+public sealed class ProblemFixes
+{
+    public static ProblemFixes Current { get; } = new();
+    private readonly Dictionary<(string Doc, string Digest, int Line, int Column), ProblemFix> byPlace = new();
+
+    public void Set(string documentId, string digest, IReadOnlyList<ProblemFix> fixes)
+    {
+        ClearDocument(documentId);
+        foreach (ProblemFix fix in fixes) if (fix.Candidates.Count > 0) byPlace[(documentId, digest, fix.Line, fix.Column)] = fix;
+    }
+
+    public void ClearDocument(string documentId) { foreach (var key in byPlace.Keys.Where(k => k.Doc == documentId).ToArray()) byPlace.Remove(key); }
+    public void Forget() { byPlace.Clear(); }
+
+    public ProblemFix? For(Problem problem) => problem.At is { } at
+        ? (at.Dim ? null : byPlace.TryGetValue((at.Of.Id, at.Digest, problem.Line, at.Column), out ProblemFix? live) ? live : null)
+        : (byPlace.TryGetValue((problem.Source, "", problem.Line, 0), out ProblemFix? plain) ? plain : null);
+}

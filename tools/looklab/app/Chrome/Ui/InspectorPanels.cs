@@ -311,6 +311,8 @@ public sealed partial class FeedbackPanel : VBoxContainer
     public Func<string, IReadOnlyList<string>>? Completer { get; set; }
     // K2: copies what a run left, whole: by Copy on the first line of it, or by the key that copies on any. Null: a console without a host.
     public Action<RunLeft>? Copies { get => copies; set { copies = value; Refresh(); } }
+    // Q9.4: wrong-name replacement offers ("did you mean ...") for live Problems rows.
+    public ProblemFixes Fixes { get; set; } = ProblemFixes.Current;
     private Action<RunLeft>? copies;
     private static readonly IReadOnlyDictionary<ConsoleKind, (string Icon, string Colour)> RowShapes = new Dictionary<ConsoleKind, (string, string)>
     {
@@ -461,12 +463,25 @@ public sealed partial class FeedbackPanel : VBoxContainer
                 var row = new PanelContainer { ThemeTypeVariation = p.Id == Found ? "RowSelected" : "Row", MouseFilter = MouseFilterEnum.Stop };
                 if (windowed) { row.CustomMinimumSize = new Vector2(0, rowHeight); row.ClipContents = true; }
                 row.SetMeta("problem", p.Id);
-                var line = new HBoxContainer(); row.AddChild(line);
+                ProblemFix? fix = Fixes.For(p);
+                var line = new HBoxContainer();
+                void AddOffers(Container target)
+                {
+                    target.AddChild(ChromeWidgets.Text("did you mean", "MicroLabel"));
+                    foreach (string name in fix!.Candidates.Take(NameSuggestions.MaxOffers))
+                    {
+                        string pick = name; Button offerBtn = ChromeWidgets.Tool(pick, $"Replace `{fix.Wrong}` with `{pick}`");
+                        offerBtn.Name = "Offer_" + pick; offerBtn.FocusMode = FocusModeEnum.All; offerBtn.Pressed += () => fix.Apply?.Invoke(pick); target.AddChild(offerBtn);
+                    }
+                }
+                if (fix is { Candidates.Count: > 0 } && !windowed) { var stack = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; var offer = new HFlowContainer { Name = "DidYouMean" }; stack.AddChild(line); AddOffers(offer); stack.AddChild(offer); row.AddChild(stack); }
+                else row.AddChild(line);
                 (string icon, string colour) = Shapes[p.Severity];
                 // K2 gap package 11: a row of a text that changed since is dim, in the words of its check (DocumentSet.Rows).
                 bool dim = p.At is { Dim: true }; if (dim) colour = "text.dim";
                 Label shape = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(shape, icon, t.Px("icon.small")); shape.AddThemeColorOverride("font_color", t.C(colour)); line.AddChild(shape);
                 Label words = ChromeWidgets.Text(p.Text, "", true); if (dim) words.AddThemeColorOverride("font_color", t.C(colour)); if (p.At?.Code is { } code) words.TooltipText = $"{p.Text}\n{code}"; line.AddChild(words);
+                if (fix is { Candidates.Count: > 0 } && windowed) AddOffers(line);
                 if (p.Count > 1) line.AddChild(SessionWidgets.Chip("×" + p.Count, t.C("text.dim"), $"Reported {p.Count} times"));
                 if (p.Element != null) line.AddChild(SessionWidgets.Chip(p.Element, t.C(colour), "The puzzle element this is about"));
                 Button all = ChromeWidgets.Tool("Show all", "Read or copy the whole message");
