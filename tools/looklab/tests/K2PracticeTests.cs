@@ -156,7 +156,7 @@ internal static partial class Program
         }
         // The solve's own window asks nothing of the kind.
         var plain = new K2P2Host(); var own = new SessionLifecycle(plain, null); own.Begins(false, folder); Equal(own.Start(), new SolveCall(SolveEnd.Switched));
-        Check(Repo("renderer/bridge/host/src/lifecycle.rs").Contains("history.transactions.first().filter(|t| t.row == \"session.practice\")", StringComparison.Ordinal), "the host tells a copy by something else than its first row");
+        Check(Repo("renderer/bridge/host/src/lifecycle.rs").Contains("(first == Some(\"session.practice\")).then_some(recorded.start)", StringComparison.Ordinal), "the host tells a copy by something else than its first row");
     }
 
     // Never 2: whatever the copy's process does, the solve's window goes on: it hangs, it ends by itself, it is closed, it never starts.
