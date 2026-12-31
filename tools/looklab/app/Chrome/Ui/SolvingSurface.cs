@@ -169,7 +169,7 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
     // The sample's solve. A live strip has none, so nothing of the sample can stand in it.
     public SolvingDemo Demo => source.Sample ?? throw new InvalidOperationException("the strip of an open solve has no sample");
     public const string NoteName = "StripNote", AgainName = "StripNameAgain";
-    private Label? note; private Button? again; private SetupWaysView? ways;
+    private Label? note; private Button? again; private SetupWaysView? ways; private Action? tools;
     public MotionTable? Motions { get; set; }
     private readonly Func<TokenSet> tokens; private readonly Func<string, double> seconds;
     private readonly Dictionary<string, StripCellView> cells = new(StringComparer.Ordinal);
@@ -289,12 +289,12 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
                 }
                 if (cell.Slot == "target" && source.Setup is { } setup) box.AddChild(ways = new SetupWaysView(setup, tokens));
             }
-            if (source.Roles is { } both) box.AddChild(RoleEntry.Tools(both));
+            tools = null; if (source.Roles is { } both) { (Control under, tools) = RoleEntry.Tools(both); box.AddChild(under); }
             AddProblems(t, 1);
         }
         built = key;
         foreach (StripCell cell in now) { cells[cell.Slot].Tip = source.Tip(cell.Slot); cells[cell.Slot].Set(cell); cells[cell.Slot].Hold(null); cells[cell.Slot].Stress(source.Pressed == cell.Slot); if (entries.TryGetValue(cell.Slot, out RoleEntry? entry)) entry.Show(cell, source.Pressed == cell.Slot); }
-        note!.Text = source.Note ?? ""; again!.Visible = source.Again; Wrong(); ways?.Refresh();
+        note!.Text = source.Note ?? ""; again!.Visible = source.Again; Wrong(); ways?.Refresh(); tools?.Invoke();
     }
 
     private void Build(TokenSet t, IReadOnlyList<StripCell> now)

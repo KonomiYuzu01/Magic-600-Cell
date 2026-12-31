@@ -52,6 +52,11 @@ internal interface ILifecycleAdapter : IShellAdapter
     /// says what was passed.</summary>
     bool Passes(Parting parting) => false;
 
+    /// <summary>The session's exit goes out, which stops the solve's clock; and the solver stays all the same, so that the clock goes
+    /// on (<see cref="SolveTime.Stays"/>).</summary>
+    void Exits() { }
+    void Stays() { }
+
     /// <summary>The host did not close the session, for <paramref name="error"/>. Whether a measured run leaves unsaved text with
     /// that.</summary>
     bool Abandons(bool stays, string error) => false;
@@ -201,7 +206,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     {
         string? folder = Named("M600_SESSION_DIR"), menu = Named("M600_TWIST_MENU");
         LetGo();
-        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { CopyWindow = PracticeWindow.Own, Frame = Engine.GetProcessFrames, Drops = ShellAdapters.Typed, Texts = () => _texts };
+        var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { CopyWindow = PracticeWindow.Own, Frame = Engine.GetProcessFrames, Drops = () => ShellAdapters.Services.AtStake(false), Texts = () => _texts };
         // The launcher's switch for every run that brings a session of its own. Any other window is the solver's.
         var measured = ShellChrome.SampleOn || Named("M600_MEASURED") == "1";
         lifecycle.Begins(measured, folder);
@@ -269,6 +274,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
 
     public void Texts(ISolveTexts? texts) => _texts = texts;
     public void ScriptEdited() => _time?.ScriptEdited();
+    public void Exits() => _time?.Exits();
+    public void Stays() => _time?.Stays();
 
     // A mix that still runs ends with the window, and leaves the solve solved and its draft empty. Nothing more is asked about it.
     // The practice copy's window is asked to close, and nobody waits for it.
@@ -412,14 +419,14 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         }
     }
 
-    // The standing question. One that gives texts up names each of them, in the sheet of a close (IServicesAdapter.Asks).
+    // The standing question. One that gives something up is asked in the sheet of a close (IServicesAdapter.Asks).
     private void Ask(AdapterSeat seat, SessionLifecycle lifecycle)
     {
         if (lifecycle.Question is not { } question)
         {
             return;
         }
-        if (question.Texts.Count == 0)
+        if (!question.Loses)
         {
             _sheet?.Ask(question);
             return;
@@ -524,6 +531,10 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
                 break;
             case SolveAsks.Ended when word == SessionLifecycle.CloseWord:
                 _quit?.Invoke();
+                break;
+            // The exit went out before the session was closed.
+            case SolveAsks.Ended:
+                Stays();
                 break;
             case SolveAsks.Mix when word == SessionLifecycle.StopWord:
                 // A press that stops nothing finds what is there, once whatever closed the question is done.
@@ -758,10 +769,12 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
         var column = new VBoxContainer();
         column.AddChild(ChromeWidgets.Text(question.Title, "TitleLabel", true));
         var row = new HFlowContainer { Alignment = FlowContainer.AlignmentMode.End };
+        Button? begins = null;
         foreach (var word in question.Answers)
         {
             var button = ChromeWidgets.Tool(word, word);
             button.Name = "SolveQuestion" + word;
+            if (question.Begins == word) begins = button;
             button.FocusMode = FocusModeEnum.All;
             // A replaced question detaches its buttons. A count update deliberately keeps them.
             bool drawn = false;
@@ -788,7 +801,7 @@ internal sealed partial class SolveQuestionSheet : ChromeOverlay
         Sheet(column, row);
         (_question, _lines) = (question, lines);
         Open();
-        first.GrabFocus();
+        (begins ?? first).GrabFocus();
     }
 
     private static void Tell(Control place, SolveQuestion question)

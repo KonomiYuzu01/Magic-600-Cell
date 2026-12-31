@@ -22,8 +22,12 @@ internal interface IServicesAdapter : IShellAdapter
     ISolveTexts? Solve { get; }
 
     /// <summary>The gate stands: the documents' rows go through it with what the solver saw, and it asks <see cref="Held"/>.
-    /// <paramref name="losses"/> is what the window's other parts would lose at a close.</summary>
-    void Follows(SessionGate gate, Func<IReadOnlyList<Loss>> losses);
+    /// <paramref name="losses"/> is what the window would lose beside the documents, at a close (true) or at a switch of the solve.
+    /// </summary>
+    void Follows(SessionGate gate, Func<bool, IReadOnlyList<Loss>> losses);
+
+    /// <summary>What <see cref="Follows"/> was given, as it is now.</summary>
+    IReadOnlyList<Loss> AtStake(bool closes);
 
     /// <summary>Why a step that would leave the field's text behind waits, or null: the session refused a text and the solver has
     /// not chosen yet.</summary>
@@ -32,8 +36,8 @@ internal interface IServicesAdapter : IShellAdapter
     /// <summary>Shows another open document (<see cref="SessionServices.Select"/>).</summary>
     string? Select(string id);
 
-    /// <summary>The one way out: whether the window may close now. It may once the session keeps every text and nothing else would
-    /// be lost, or once the solver decided on exactly what the question named. Until then a question stands in the window, and
+    /// <summary>The one way out: whether the window may close now. The solver is asked about what would be lost before anything is
+    /// done, and it may close once they decided on that and the session keeps every text. Until then a question stands in the window, and
     /// <paramref name="again"/> closes the window anew after that decision. Another close asks anew and decides nothing. A
     /// measured run asks nobody (<see cref="ILifecycleAdapter.Passes"/>).</summary>
     bool Leaves(Action again);
@@ -104,7 +108,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     private const string OpenRow = "file.document.open", SaveAsRow = "file.document.save_as", CloseRow = "file.document.close";
     private AdapterSeat? _seat;
     private SessionGate? _gate;
-    private Func<IReadOnlyList<Loss>>? _losses;
+    private Func<bool, IReadOnlyList<Loss>>? _losses;
     private SessionServices? _services;
     private CodeText? _code;
     private QuestionSheet? _sheet;
@@ -128,11 +132,13 @@ internal sealed class ServicesAdapter : IServicesAdapter
     public string? Unavailable(string command, string? argument) =>
         _services is not { } services ? SessionRows.NoSession : Escapes(command) || services.Closing(command, argument) != null ? null : services.Reason(command, argument);
 
-    public void Follows(SessionGate gate, Func<IReadOnlyList<Loss>> losses)
+    public void Follows(SessionGate gate, Func<bool, IReadOnlyList<Loss>> losses)
     {
         (_gate, _losses) = (gate, losses);
         gate.Guard = Held;
     }
+
+    public IReadOnlyList<Loss> AtStake(bool closes) => _losses?.Invoke(closes) ?? ShellAdapters.Typed();
 
     public void Attach(AdapterSeat seat)
     {
@@ -147,6 +153,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
         services.KnownMacros = ShellAdapters.Macros.KnownNames;
         services.Macros.Changed += () => ShowMacroSheet(services, seat);
         services.Field.Edited += ShellAdapters.Lifecycle.ScriptEdited;
+        services.Exits = ShellAdapters.Lifecycle.Exits;
+        services.Drops = () => AtStake(false);
         Solve = new SolveTexts(services);
         Edits(_code);
         services.Said += (refused, words) =>
@@ -318,9 +326,9 @@ internal sealed class ServicesAdapter : IServicesAdapter
         {
             return true;
         }
-        var parting = services.Leave(UserEvent.Click("window close"), _losses!(), _decided);
+        var parting = services.Leave(UserEvent.Click("window close"), AtStake(true), _decided, ShellAdapters.Lifecycle.Passes);
         _decided = null;
-        if (parting.Goes || ShellAdapters.Lifecycle.Passes(parting))
+        if (parting.Goes)
         {
             return true;
         }
@@ -328,7 +336,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         {
             _decided = parting;
             again();
-        }));
+        }), ShellAdapters.Lifecycle.Stays);
         return false;
     }
 
@@ -622,30 +630,28 @@ public partial class Shell
 
     string? ISessionHost.Answer => _answer;
 
-    /// <summary>What a close of the window would lose beside the documents (K2 P3): each part of the window adds its own here, by
-    /// name. A view's job makes only a picture.</summary>
-    private IReadOnlyList<Loss> Losses()
+    /// <summary>What a close of the window (<paramref name="closes"/>) or a switch of the solve would lose beside the documents, by the
+    /// one list of both (<see cref="AtStake"/>).</summary>
+    private IReadOnlyList<Loss> Losses(bool closes)
     {
-        var lost = new List<Loss>();
-        if (repairPreview is { Pending: true })
-        {
-            lost.Add(new Loss("A preview that is not committed"));
-        }
         // What waited for the session goes now, where that is free, and is not lost then.
-        ShellAdapters.Unsent.Go();
-        lost.AddRange(ShellAdapters.Typed());
-        if (_chrome is { } chrome)
-        {
-            lost.AddRange(chrome.Feed.Jobs.Live.Where(job => job.Owner != "view").Select(job =>
-                new Loss("A running job: " + (job.Row is { } row && chrome.Registry.Commands.TryGetValue(row, out var command) ? command.Label : $"{job.Owner} job {job.Job}"))));
-        }
+        if (closes) ShellAdapters.Unsent.Go();
+        return AtStake.Of(repairPreview?.Held, ShellAdapters.Typed(), _chrome?.Feed.Jobs.Live ?? Array.Empty<SessionJob>(),
+            row => _chrome!.Registry.Commands.TryGetValue(row, out var command) ? command.Label : null, closes ? OfTheWindow() : null);
+    }
+
+    // What goes on after a switch of the solve and ends with the window alone.
+    private static IEnumerable<Loss> OfTheWindow()
+    {
         // Where the settings keep the look, the next start has it again.
         if (D02.ShellJumble.TuningHost is { } tuning && IsInstanceValid(tuning) && tuning.Model.Pending && ShellAdapters.Overlay.Session.Settings?.Brings("theme.knob") != true)
         {
-            lost.Add(new Loss("A change of the appearance that was tried and not saved"));
+            yield return new Loss("A change of the appearance that was tried and not saved");
         }
         // K2 C2: the solver's changes of the layouts, the keys and the appearance that are not kept.
-        lost.AddRange(ShellAdapters.Overlay.Session.Lost);
-        return lost;
+        foreach (var lost in ShellAdapters.Overlay.Session.Lost)
+        {
+            yield return lost;
+        }
     }
 }

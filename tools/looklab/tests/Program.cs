@@ -563,6 +563,8 @@ internal static partial class Program
         tests.AddRange(K2LastTests());
         tests.AddRange(K2ResumeTests());
         tests.AddRange(K2LongActTests());
+        // A close and a switch of the solve ask about the same things, and before anything is done.
+        tests.AddRange(K2LeavingTests());
         // K2 gap package 8a: the fifth layout, Finish, with the plain map of the orbits.
         tests.AddRange(K2FinishTests());
         // K2 gap package 11w: the window of a solve's record.

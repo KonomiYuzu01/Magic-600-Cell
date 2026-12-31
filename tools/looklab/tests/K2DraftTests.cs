@@ -28,6 +28,7 @@ internal static partial class Program
         (nameof(K2DraftAPolicyIsAskedForOnce), K2DraftAPolicyIsAskedForOnce),
         (nameof(K2DraftTheWindowSendsNothingByItself), K2DraftTheWindowSendsNothingByItself),
         (nameof(K2DraftWithJumbleOnItIsOffAndSaysWhy), K2DraftWithJumbleOnItIsOffAndSaysWhy),
+        (nameof(K2DraftWithJumbleOnThePolicyWorks), K2DraftWithJumbleOnThePolicyWorks),
         (nameof(K2CheckAPressSendsACheckAndNothingElse), K2CheckAPressSendsACheckAndNothingElse),
         (nameof(K2CheckTheMarkSaysWhatTheHostSaid), K2CheckTheMarkSaysWhatTheHostSaid),
         (nameof(K2CheckTheMarkOutlivesNoChange), K2CheckTheMarkOutlivesNoChange),
@@ -413,10 +414,20 @@ internal static partial class Program
     private static void K2DraftWithJumbleOnItIsOffAndSaysWhy()
     {
         var host = new K2DraftHost(); host.Writes("Core", K2DraftHost.Turns(1)); host.Previews(); host.Settle(); host.Types("Core", "word[2]"); host.Mode = "jumble_on"; host.State++; host.Line.Take(host.Receipt()); int reads = host.Reads; host.Settle();
-        Equal((host.View.Off, host.Chip, host.View.Undo, host.View.Offer, host.Reads, host.View.NoPreview), (SolveDraft.JumbleOff, "none", null, null, reads, SolveDraft.JumbleOff)); Check(host.View.Phases.All(phase => phase is { Counts: "", Holds: "", Open: false, Filled: false }), "a phase still shows its turns");
-        foreach ((string row, string? argument) in new (string, string?)[] { (SolveDraft.RouteRow, "draft"), (SolveDraft.PhaseRow, "open:Core"), (SolveDraft.EditRow, "typed:Core"), (SolveDraft.CleanupRow, null), (SolveDraft.PolicyRow, null), (SolveDraft.SaveRow, "draft:Core"), (SolveDraft.PreviewRow, null), (SolveDraft.PreviewRow, "typed:Core") })
+        Equal((host.View.Off, host.Chip, host.View.Undo, host.View.Offer, host.Reads, host.View.NoPreview), (SolveDraft.JumbleOff, "Net · unchecked", null, null, reads + 1, SolveDraft.JumbleOff)); Check(host.View.Phases.All(phase => phase is { Counts: "", Holds: "", Open: false, Filled: false }), "a phase still shows its turns");
+        foreach ((string row, string? argument) in new (string, string?)[] { (SolveDraft.RouteRow, "draft"), (SolveDraft.PhaseRow, "open:Core"), (SolveDraft.EditRow, "typed:Core"), (SolveDraft.CleanupRow, null), (SolveDraft.CheckRow, null), (SolveDraft.SaveRow, "draft:Core"), (SolveDraft.PreviewRow, null), (SolveDraft.PreviewRow, "typed:Core") })
         { Equal(host.Line.Why(row, argument), SolveDraft.JumbleOff, row); host.Line.Press(row, argument); Check(host.Said[^1].EndsWith(SolveDraft.JumbleOff, StringComparison.Ordinal), row + " says nothing"); }
         Sequence(host.Sent, Array.Empty<string>()); host.Mode = "jumble_off"; host.State++; host.Line.Take(host.Receipt()); host.Settle(); Equal((host.View.Off, host.Phase("Core").Holds, host.Line.Field("Core").Text), (null, "+1", "word[2]"), "after Jumble");
+    }
+
+    // The layer opens the policy with Jumble on too, so the line names it there, asks for the change and sends it.
+    private static void K2DraftWithJumbleOnThePolicyWorks()
+    {
+        var host = new K2DraftHost(); host.Mode = "jumble_on"; host.State++; host.Line.Take(host.Receipt()); int reads = host.Reads; host.Settle(40); Equal((host.Chip, host.Reads), ("Net · unchecked", reads + 1), "the policy is not named, or it is read in each frame");
+        Equal((host.Line.Why(SolveDraft.PolicyRow, null), host.Line.Why(SolveDraft.PolicyRow, "loud")), (null, SolveDraft.NoPolicy)); host.Line.Press(SolveDraft.PolicyRow, null); Check(host.View.Offer is { Yes: "Strict", No: "Stay" } && host.Sent.Count == 0, "no question");
+        host.Line.Press(host.View.Offer!.Row, host.View.Offer.Argument); Sequence(host.Sent, new[] { """protection.policy.set {"policy":"strict","confirm":true} confirmed""" }); host.Settle(); Equal((host.Chip, host.View.Offer, host.View.Off), ("Strict · unchecked", null, SolveDraft.JumbleOff));
+        // A press before the reading reads it itself, and a question goes with its state.
+        host = new K2DraftHost(); host.Mode = "jumble_on"; host.State++; host.Line.Take(host.Receipt()); host.Line.Press(SolveDraft.PolicyRow, "strict"); Check(host.View.Offer != null, "no question"); host.Mode = "jumble_off"; host.State++; host.Line.Take(host.Receipt()); Equal(host.View.Offer, null);
     }
 
     private static K2DraftHost K2Checked(params int[] moves)
@@ -690,7 +701,7 @@ internal static partial class Program
         host.Types("Prepare", ""); host.Types("Prepare", "  "); Names("spaces", "Core"); host.Enters("Core"); host.Settle(); Names("entered"); host.Types("Core", "word[1, 2]"); host.Types("Core", "word[+1]"); Names("typed back to what the phase has");
         host.Types("Core", ""); Names("an emptied field"); host.Types("Core", "word[1, x]"); host.Enters("Core"); Names("a word that the host refused", "Core"); host.Line.Press(SolveDraft.EditRow, "drop:Core"); Names("thrown away"); host.Types("Core", "word[5]"); host.Line.Close(); Names("another solve");
         // The close of the window names each in its own question.
-        Check(Repo(K2P4Shell + "ShellAdapters.Services.cs").Contains("lost.AddRange(ShellAdapters.Typed());", StringComparison.Ordinal), "the close is silent about a typed word");
+        Check(Repo(K2P4Shell + "ShellAdapters.Services.cs").Contains("AtStake.Of(repairPreview?.Held, ShellAdapters.Typed(),", StringComparison.Ordinal), "the close and the switch are silent about a typed word");
         // A switch of the solve has one question, with a line for each under one heading; a yes to it is enough, and nothing typed asks nothing more.
         IReadOnlyList<Loss> typed = Array.Empty<Loss>(); const string two = @"C:\solves\two", line = "Core: a typed word that is not entered";
         K2P2Window Begin() { var one = new K2P2Window(); one.Life.Drops = () => typed; return one; }
@@ -702,7 +713,6 @@ internal static partial class Program
             window = Begin(); window.Text("let a = 1;"); window.Asks(row, argument); Equal((window.Life.Question!.Texts.Count, window.Life.Question.Lines[^1]), (1, line), "with an unsaved text"); Equal(window.Yes(row), new SolveCall(SolveEnd.Switched), row + " asks twice with a text");
         }
         window = Begin(); window.Asks(SessionLifecycle.Reset, null); Check(!window.Life.Question!.Lines.Contains(line), "a reset leaves the typed word where it is");
-        Check(Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Contains("Drops = ShellAdapters.Typed,", StringComparison.Ordinal), "the switch does not know of typed words");
     }
 
     // Never 5: the field of a long word gives a key to the window, and Ctrl+Z there undoes a turn. Its keys run in Godot (K2DraftUi).

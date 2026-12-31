@@ -247,7 +247,6 @@ internal static partial class Program
         var host = new K2RecHost(); host.Model.Type("Mine,\nfor good, and more than a line of a question can hold in its whole length"); Sequence(host.Model.Unsaved.Select(one => one.Name), new[] { "Words of the record: \u201cMine, for good, and more than a line of…\u201d" });
         host.Model.Choose(host.Of(20)); Equal(host.Model.Unsaved.Count, 0); host.Refuses = "no"; host.Model.Type("a"); host.Model.Choose(host.Of(30)); host.Model.Type("b"); Sequence(host.Model.Unsaved.Select(one => one.Name), new[] { "Words of the record: \u201ca\u201d", "Words of the record: \u201cb\u201d" });
         Check(Repo(K2RecShell + "ShellAdapters.Services.cs").Contains("Draft.Unentered.Concat(Record.Unsaved).Select(one => new Loss(one.Name, Of: one.Of)).Concat(Macros.Recording is { } recording", StringComparison.Ordinal), "the close is silent about them");
-        Check(Repo(K2RecShell + "ShellAdapters.Lifecycle.cs").Contains("Drops = ShellAdapters.Typed,", StringComparison.Ordinal), "a change of the solve is silent about them");
         string view = Repo("tools/looklab/app/Chrome/Ui/RecordView.cs"); foreach (string saves in new[] { "field.FocusExited += model.Save;", "save.Pressed += model.Save;", "TreeExiting += model.Save;" }) Check(view.Contains(saves, StringComparison.Ordinal), "the field does not save: " + saves);
     }
 

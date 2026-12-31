@@ -148,6 +148,7 @@ public sealed partial class SetupWaysView : VBoxContainer
     private readonly VBoxContainer rows = new() { Name = "Ways", SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly ScrollContainer scroll = new() { Name = ScrollName, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
     private readonly List<Button> uses = new();
+    private readonly List<(Button Button, string Tip)> searches = new();
     private StripWays? drawn;
 
     public SetupWaysView(ISetupSource source, Func<TokenSet> tokens)
@@ -157,7 +158,7 @@ public sealed partial class SetupWaysView : VBoxContainer
         var buttons = new HFlowContainer { Name = "WaysButtons" }; AddChild(buttons);
         foreach ((string name, string text, string tip) in new[] { (SolveStrip.ToTarget, "Ways", "Ways to the Target that keep A and B"), (SolveStrip.ToWanted, "From where the piece is", "Ways to the place where the wanted piece is now") })
         {
-            Button search = ChromeWidgets.Tool(text, tip); search.Name = "Ways_" + name; search.Pressed += () => source.Search(name); buttons.AddChild(search);
+            Button search = ChromeWidgets.Tool(text, tip); search.Name = "Ways_" + name; search.Pressed += () => source.Search(name); buttons.AddChild(search); searches.Add((search, tip));
         }
         head = ChromeWidgets.Text("", "MicroLabel", true); AddChild(head);
         hint = ChromeWidgets.Text(WaysHint, "MicroLabel", true); AddChild(hint);
@@ -178,6 +179,7 @@ public sealed partial class SetupWaysView : VBoxContainer
     public void Refresh()
     {
         StripWays? list = source.Ways; string? why = source.NoUse;
+        foreach ((Button search, string tip) in searches) { search.Disabled = source.NoSearch != null; search.TooltipText = source.NoSearch ?? tip; }
         head.Visible = scroll.Visible = covers.Visible = source.Opened; hint.Visible = source.Opened && list is { Ways.Count: > 0 };
         // Why Use is off stands under the list, in the list's own room: neither the lines nor what is below them move for it.
         needs.Visible = source.Opened && list is { Ways.Count: > 0 } && why != null; needs.Text = needs.TooltipText = UseNeeds + why;

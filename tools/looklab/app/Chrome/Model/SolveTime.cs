@@ -29,7 +29,7 @@ public sealed class SolveTime
     private long? hostSeconds, shown, lastShown;
     private long drift;
     private double anchorAt, lastReadAt, lastNow;
-    private bool hasReading, running, due, hasWork, older, mayMixed, interruptionTold, sending, stoppedByHand, autoStartPending, autoStartSent, inFlightAuto;
+    private bool hasReading, running, due, hasWork, older, mayMixed, interruptionTold, sending, stoppedByHand, autoStartPending, autoStartSent, inFlightAuto, left;
     private string? countedSince, lastRefusal;
     private ulong? inFlightJob;
     private (string Row, UserEvent Asked, string Opening)? pending;
@@ -55,7 +55,7 @@ public sealed class SolveTime
         ClearRefusal();
         (present, hostSeconds, shown, lastShown, drift, anchorAt, lastReadAt) = (null, null, null, null, 0, 0, 0);
         (hasReading, running, due, hasWork, older, mayMixed, interruptionTold, sending) = (false, false, false, false, false, false, false, false);
-        (stoppedByHand, autoStartPending, autoStartSent, inFlightAuto) = (false, false, false, false);
+        (stoppedByHand, autoStartPending, autoStartSent, inFlightAuto, left) = (false, false, false, false, false);
         (countedSince, lastRefusal, inFlightJob, pending) = (null, null, null, null);
         Safe.Raise(Changed);
     }
@@ -107,6 +107,20 @@ public sealed class SolveTime
     {
         if (present == null || running || stoppedByHand || autoStartSent || pending != null) return;
         autoStartPending = true;
+        Safe.Raise(Changed);
+    }
+
+    /// <summary>The session's exit goes out, which stops the clock in the host.</summary>
+    public void Exits() => left |= running;
+
+    /// <summary>The solver stays after all: a clock that the exit stopped goes on. One that stood before stands on.</summary>
+    public void Stays()
+    {
+        if (!left) return;
+        left = false;
+        if (present == null || stoppedByHand) return;
+        // The host is asked first: an exit that it refused has stopped nothing.
+        (due, autoStartPending) = (true, true);
         Safe.Raise(Changed);
     }
 

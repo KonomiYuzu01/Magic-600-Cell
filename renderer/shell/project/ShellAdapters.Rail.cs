@@ -239,8 +239,7 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
         // The key of the Target is the page's while a position is chosen from its list. A piece clicked in a view goes home itself.
         || command == SolveStrip.TargetRow && argument == null && Listed);
 
-    public string? Unavailable(string command, string? argument) => command == SolveStrip.TargetRow ? null : _model is not { } model ? SessionRows.NoSession : !model.Locks ? SolveRail.JumbleOff
-        : SolveRail.Named(argument) is null ? BlockKeys.BadOrbit : null;
+    public string? Unavailable(string command, string? argument) => _model is { } model ? model.Why(command, argument) : SessionRows.NoSession;
 
     /// <summary>A typed row, for the orbit that it names: the question stands on the rail, as after a press there.</summary>
     public void Execute(string command, string? argument, UserEvent? asked)

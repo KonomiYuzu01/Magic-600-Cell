@@ -146,7 +146,7 @@ public sealed class LogImport
     // K2: what the import will do to the live solve, as the bar that stands says it, or null.
     public string? Line { get; private set; }
 
-    public string AskLive(Document shown) { Line = LineOf(shown); return Ask(shown); }
+    public string AskLive(Document shown, string lost = "") { Line = LineOf(shown) + lost; return Ask(shown); }
 
     // The length is left out where the text does not say it.
     public static string LineOf(Document log) => FormattableString.Invariant(
