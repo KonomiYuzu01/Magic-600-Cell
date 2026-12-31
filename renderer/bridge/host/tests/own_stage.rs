@@ -172,10 +172,17 @@ impl Run {
         json::parse(&buffer[..size as usize - 1]).expect("JSON")
     }
 
-    fn told(&self, field: &str) -> String {
+    /// What is said of the newest request (`asked`) or of the view (`view`).
+    fn of(&self, slot: &str, field: &str) -> String {
         let state = self.state();
-        let told = state.as_object().unwrap()["told"].as_object().cloned().unwrap_or_default();
+        let told = state.as_object().unwrap()[slot].as_object().cloned().unwrap_or_default();
         told.get(field).and_then(|v| v.as_str()).unwrap_or_default().to_owned()
+    }
+
+    /// What is said of the newest request while there is something to say, else of the view.
+    fn told(&self, field: &str) -> String {
+        let slot = if self.state().as_object().unwrap()["asked"].as_object().is_some() { "asked" } else { "view" };
+        self.of(slot, field)
     }
 
     fn held(&self, kind: &str) -> Option<String> {
@@ -342,9 +349,11 @@ fn a_stage_that_draws_too_much_is_stopped_for_good_and_the_view_goes_on() {
     run.ask(MAP, &example(MAP));
     assert_eq!(run.answered(), "waiting");
     run.frame();
-    assert_eq!(run.told("state"), "over");
-    assert_eq!(run.told("code"), "EV3:resource_limit.stage_work_exceeded");
-    assert!(run.told("text").contains(MAP) && run.told("text").contains("built-in picture"), "{}", run.told("text"));
+    assert_eq!(run.of("view", "state"), "over");
+    assert_eq!(run.of("view", "code"), "EV3:resource_limit.stage_work_exceeded");
+    let text = run.of("view", "text");
+    assert!(text.contains(MAP) && text.contains("built-in picture"), "{text}");
+    assert!(run.of("view", "detail").ends_with("at most"), "the counts belong in the detail");
     assert!(run.fake().view_stages.is_none() && run.fake().stages.is_empty());
     let (first, second) = (run.frame(), run.frame());
     assert!(second.sequence > first.sequence && second.held == 0, "the view stands still after the stop");
@@ -352,8 +361,8 @@ fn a_stage_that_draws_too_much_is_stopped_for_good_and_the_view_goes_on() {
     run.fake().stage_outcome = VIEW_STAGE_RAN;
     for again in 0..2 {
         run.ask("the same map", &example(MAP));
-        assert_eq!(run.answered(), "over", "round {again}");
-        assert_eq!(run.told("code"), "EV3:input.stage_quarantined");
+        assert_eq!(run.answered(), "refused", "round {again}");
+        assert_eq!(run.of("asked", "code"), "EV3:input.stage_quarantined");
         assert!(run.fake().stages.is_empty());
         run.ok(unsafe { m6h_close_own_view(run.host) });
         run.ok(unsafe { m6h_open_own_view(run.host) });
@@ -361,6 +370,62 @@ fn a_stage_that_draws_too_much_is_stopped_for_good_and_the_view_goes_on() {
     }
     // Another stage is not affected.
     run.show(COLOUR);
+}
+
+#[test]
+fn a_stop_is_said_while_a_newer_request_runs_and_stays_beside_its_refusal() {
+    let run = Run::new();
+    run.show(MAP);
+    run.fake().stage_waits = 50;
+    run.ask(COLOUR, &example(COLOUR));
+    assert_eq!(run.checked(), "compiling");
+    run.fake().stage_outcome = VIEW_STAGE_OVER;
+    run.frame();
+    run.pump();
+    assert_eq!((run.of("asked", "state").as_str(), run.of("view", "state").as_str()), ("compiling", "over"));
+    run.ask("broken.6cs", "stage");
+    assert_eq!(run.answered(), "refused");
+    assert_eq!(run.of("asked", "name"), "broken.6cs");
+    assert!(run.of("view", "text").contains(MAP), "the refusal hid that {MAP} went");
+}
+
+#[test]
+fn a_refusal_stays_while_another_stage_is_drawn() {
+    let run = Run::new();
+    run.show(MAP);
+    run.fake().remove_device();
+    let mut frame = M6hFrame::default();
+    unsafe { m6h_frame(run.host, &mut frame) };
+    unsafe { m6h_pump(run.host) };
+    run.ok(unsafe { m6h_recover(run.host) });
+    run.fake().complete();
+    run.pump();
+    run.show(COLOUR);
+    run.ask(MAP, &example(MAP));
+    assert_eq!(run.answered(), "refused");
+    for _ in 0..3 {
+        run.frame();
+        run.pump();
+    }
+    assert!(run.of("asked", "text").contains(MAP), "the drawn view hid why {MAP} did not come");
+    assert_eq!(run.of("view", "text"), format!("Your view is drawn by {COLOUR}."));
+}
+
+#[test]
+fn a_kind_that_is_cleared_takes_nothing_that_was_asked_for_before() {
+    let run = Run::new();
+    run.show(COLOUR);
+    run.fake().stage_waits = 3;
+    run.ask(MAP, &example(MAP));
+    run.ok(unsafe { m6h_own_stage_clear(run.host, 1) });
+    clock::wait_until("the end of the request", || {
+        run.pump();
+        let state = run.of("asked", "state");
+        if state.is_empty() { Ok(()) } else { Err(state) }
+    });
+    assert_eq!((run.held("vertex"), run.held("fragment").as_deref()), (None, Some(COLOUR)));
+    assert_eq!(run.fake().stages.len(), 1, "the late stage stays in the core");
+    run.show(MAP);
 }
 
 #[test]
@@ -391,7 +456,8 @@ fn a_lost_device_takes_the_stage_and_it_does_not_come_back() {
     run.frame();
     assert_eq!(run.frame().held, 0, "the views stand still after the recovery");
     run.ask(MAP, &example(MAP));
-    assert_eq!(run.answered(), "over", "the stage that was drawn when the device failed is asked for again");
+    assert_eq!(run.answered(), "refused", "the stage that was drawn when the device failed is asked for again");
+    assert_eq!(run.of("asked", "code"), "EV3:input.stage_quarantined");
     run.show(COLOUR);
 }
 
@@ -420,7 +486,7 @@ fn a_refusal_names_the_place_and_the_view_keeps_its_stage() {
     run.ask("broken.6cs", &broken);
     assert_eq!(run.answered(), "refused");
     let state = run.state();
-    let told = state.as_object().unwrap()["told"].as_object().unwrap().clone();
+    let told = state.as_object().unwrap()["asked"].as_object().unwrap().clone();
     assert!(matches!(told["line"], Value::Int(line) if line > 0), "{told:?}");
     assert!(!run.told("code").is_empty() && !run.told("text").is_empty());
     run.frame();
@@ -484,7 +550,7 @@ fn the_allowance_follows_the_size_of_the_pane() {
     run.ok(unsafe { m6h_set_pane(run.host, 1, OWN.0, SIZE.0 as i32 / 2, 0, SIZE.0 / 4, SIZE.1 / 2, 0) });
     run.frame();
     let small = run.fake().view_stages.unwrap().overdraw;
-    assert!(small >= wide && small <= 1024, "{wide} then {small}");
+    assert!(small > wide, "{wide} then {small}");
     assert_eq!(run.told("state"), "shown", "a changed size lost the stage");
 }
 
@@ -533,7 +599,7 @@ fn the_windows_tests_read_the_answers_of_this_host() {
     rows.push(("compile_failed", run.state()));
     run.fake().stage_outcome = VIEW_STAGE_OVER;
     run.frame();
-    assert_eq!(run.told("state"), "over");
+    assert_eq!((run.of("asked", "state").as_str(), run.of("view", "state").as_str()), ("compile_failed", "over"));
     rows.push(("over", run.state()));
     let rows = rows.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
     let made = Value::Object(rows).canonical() + "\n";

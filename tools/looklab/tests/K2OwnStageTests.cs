@@ -44,9 +44,12 @@ internal static partial class Program
         {
             host.Answer = OwnAnswer(name);
             view.Follow(host);
-            Check(view.State?.Told?.State == name, $"{name}: read as {view.State?.Told?.State}");
+            string? said = name is "shown" or "over" ? view.State?.Drawn?.State : view.State?.Asked?.State;
+            Check(said == name, $"{name}: read as {said}");
             Check(view.Tone == tone && view.Line.Contains(words, StringComparison.Ordinal), $"{name}: {view.Tone}, {view.Line}");
         }
+        // A refusal and a stop stand side by side, each with its name.
+        Check(view.Line.Contains("refused") && view.Line.Contains("Stopped 01_hopf_rings.6cs"), view.Line);
         host.Answer = OwnAnswer("shown");
         view.Follow(host);
         Check(view.State is { Map: "01_hopf_rings.6cs", Colour: "05_cap_shell_colours.6cs" }, "the two stages of the view");
@@ -84,8 +87,14 @@ internal static partial class Program
         Check(host.Closes == 1 && !view.IsOpen && view.State == null && view.Line == "", "a closed view keeps something");
         // Nothing of the solve before it is left when it opens again.
         host.Refuses = null;
+        int before = view.Openings;
         view.Show("d.6cs", "x", host);
         Equal(view.Line, OwnStageView.BuiltInWords);
+        Check(view.Openings == before + 1, "what was sent to the earlier opening counts for the new one");
+        // The host closed it with its solve: the pane goes, and nothing more is asked of the host.
+        (host.Answer, int closes) = (OwnAnswer("built_in").Replace("\"open\":true", "\"open\":false"), host.Closes);
+        view.Follow(host);
+        Check(!view.IsOpen && view.State == null && !view.CanDraw && host.Closes == closes, "the view outlives the host's");
     }
 
     private static void K2OwnSaysWhyItCannotDraw()
@@ -109,6 +118,9 @@ internal static partial class Program
         Check(shell.IndexOf("FollowOwnView(library);", StringComparison.Ordinal) < shell.IndexOf("library.Frame(_host, out var frame)", StringComparison.Ordinal), "the camera comes before the frame");
         Check(Repo("renderer/shell/project/HostLibrary.cs").Contains("BindStages(host, stages);"), "the core's calls reach the host");
         Check(own.Contains("seat.Feed.Closed += Close;"), "the view closes with its solve");
+        string clear = Repo("renderer/shell/project/ShellAdapters.Lifecycle.cs");
+        Check(clear.IndexOf("Services.Switched();", StringComparison.Ordinal) is >= 0 and var switched
+            && clear.IndexOf("ShellAdapters.Own.Close();", switched, StringComparison.Ordinal) > switched, "the view outlives a switch of the solve");
         // A stage goes into the own view and into no other: the window has no call that takes a view.
         Check(!Repo("renderer/shell/project/HostLibrary.Own.cs").Contains("ulong view"), "a stage call takes a view");
     }
