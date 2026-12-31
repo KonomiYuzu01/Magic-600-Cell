@@ -1,7 +1,7 @@
 #[allow(dead_code)]
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -14,7 +14,7 @@ use c600_migrate::convert::{convert, convert_reporting, Converted, Outcome};
 use c600_migrate::package::{self, Options, Producer, Replay, ReplayedPath, ValidatedPackage, CHECKPOINT_REPLAY};
 use c600_migrate::sqlite::{Database, Value as Sql};
 use c600_migrate::zip;
-use c600_session::persist::codec::{bounds, digest_ref, parse, Json};
+use c600_session::persist::codec::{bounds, canonical, digest_ref, parse, Json};
 use c600_session::persist::{
     codes::{FORMAT, SIZE},
     Refusal,
@@ -23,13 +23,14 @@ use c600_session::persist::{
 use common::{get, list, model, ref_sha, text};
 
 const FRESH: &[u8] = include_bytes!("../fixtures/legacy/fresh.bin");
+const LINEAR: &[u8] = include_bytes!("../fixtures/legacy/linear.bin");
 const ABANDONED: &[u8] = include_bytes!("../fixtures/legacy/abandoned-branch.bin");
 const WAL_MAIN: &[u8] = include_bytes!("../fixtures/legacy/wal-only.bin");
 const WAL: &[u8] = include_bytes!("../fixtures/legacy/wal-only-wal.bin");
 const WAL_HEAD_HASH: &str = "567a53e062709e53178306a476baa52378a2a231a69ff053a0c43708850be38c";
 const CASES: &[(&str, &[u8])] = &[
     ("fresh", FRESH),
-    ("linear", include_bytes!("../fixtures/legacy/linear.bin")),
+    ("linear", LINEAR),
     ("abandoned-branch", ABANDONED),
     ("preferences", include_bytes!("../fixtures/legacy/preferences.bin")),
     ("workspace", include_bytes!("../fixtures/legacy/workspace.bin")),
@@ -115,6 +116,71 @@ fn edited_database(database: &[u8], sql: &str) -> Vec<u8> {
 
 fn assert_recorded(conversion: &Converted<'_>, item: &str) {
     assert!(conversion.outcomes.iter().any(|outcome| outcome.item == item && outcome.status == "recorded"), "{item}");
+}
+
+/// What the converter makes of each fixture, without and with its raw copy: the SHA-256 of the package, or the refusal. A
+/// change of how the converter works changes no byte of a package.
+#[test]
+fn the_packages_of_the_fixtures_keep_their_bytes() {
+    let expected = parse(include_bytes!("../fixtures/legacy/packages.json")).unwrap();
+    let packed = |database: &[u8], wal: Option<&[u8]>, raw: Option<&[u8]>| {
+        let options = Options { raw_copy: raw.is_some(), include_logs: false };
+        convert(database, wal, raw, &[], options, producer(), CREATED, model()).map_or_else(
+            |refusal| refusal.code.to_owned(),
+            |converted| sha256_hex(&converted.with_content(package::write).unwrap()),
+        )
+    };
+    let pair = |[without, with]: [String; 2]| Json::List(vec![Json::Text(without), Json::Text(with)]);
+    let mut all: BTreeMap<String, Json> = CASES
+        .iter()
+        .map(|&(case, database)| {
+            (case.to_owned(), pair([packed(database, None, None), packed(database, None, Some(database))]))
+        })
+        .collect();
+    let image = Database::open(WAL_MAIN, Some(WAL)).unwrap().image().to_vec();
+    all.insert("wal-only".into(), pair([packed(WAL_MAIN, Some(WAL), None), packed(WAL_MAIN, Some(WAL), Some(&image))]));
+    let all = Json::Object(all);
+    assert!(all == expected, "{}", String::from_utf8(canonical(&all)).unwrap());
+}
+
+/// Of the checkpoints on one path, the first, the middle and the last are each checked: one whose labels are those of
+/// another state, with their right hash, is refused without the raw copy and offered to nobody with it.
+#[test]
+fn a_wrong_checkpoint_is_refused_wherever_it_stands_on_the_path() {
+    let names = ["Solved root", "mid", "at head"];
+    for (at, name) in names.iter().enumerate() {
+        let other = names[(at + 1) % names.len()];
+        let wrong = edited_database(
+            LINEAR,
+            &format!(
+                "UPDATE snapshots SET labels=(SELECT labels FROM snapshots WHERE name='{other}'),
+                 hash=(SELECT hash FROM snapshots WHERE name='{other}') WHERE name='{name}'"
+            ),
+        );
+        let refusal = convert_fixture(&wrong, false).err().expect("a wrong checkpoint");
+        assert_eq!(refusal.code, CHECKPOINT_REPLAY, "{name}");
+        let conversion = convert_fixture(&wrong, true).unwrap();
+        for checked in names {
+            let item = format!("checkpoint:{checked}");
+            let outcome = conversion.outcomes.iter().find(|outcome| outcome.item == item).unwrap();
+            let expected = match checked == *name {
+                true => ("recorded", "Captured labels differ from the replay."),
+                false => ("converted", "Verified the checkpoint path and captured labels."),
+            };
+            assert_eq!((outcome.status, outcome.reason), expected, "{checked}, when {name} is wrong");
+        }
+        let archive = conversion.with_content(package::write).unwrap();
+        assert_eq!(package::read(&archive, model()).unwrap().checkpoints.len(), names.len(), "{name}");
+    }
+    // The same for each hash of each event on the way.
+    for (event, hash) in [(1, "pre"), (1, "post"), (2, "pre"), (2, "post")] {
+        let sql = format!("UPDATE events SET {hash}='{}' WHERE id={event}", "0".repeat(64));
+        for raw_copy in [false, true] {
+            let database = edited_database(LINEAR, &sql);
+            let refusal = convert_fixture(&database, raw_copy).err().expect("a wrong hash");
+            assert_eq!(refusal.code, CHECKPOINT_REPLAY, "{hash} of {event}");
+        }
+    }
 }
 
 /// CT-PS3-02 (part: every recipe of the sessions the retained 0.4 engine wrote for these fixtures, word and star steps,
