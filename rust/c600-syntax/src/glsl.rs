@@ -36,6 +36,13 @@ pub struct Glsl {
     unit: Unit,
 }
 
+impl Glsl {
+    /// The text of a stage that could not be read: its header stands, and nothing more is known of it.
+    pub(crate) fn unread(text: &str, end: Span) -> Glsl {
+        Glsl { text: text.to_owned(), unit: Unit { consts: Vec::new(), functions: Vec::new(), end: Loc(end) } }
+    }
+}
+
 /// A refusal of the text, at a place in the file.
 #[derive(Clone, Debug)]
 pub(crate) struct Refusal {
@@ -51,6 +58,9 @@ fn refuse<T>(span: Span, message: impl Into<String>) -> R<T> {
 
 /// The deepest nesting of blocks and expressions that is read.
 const DEPTH: usize = 48;
+/// The most operators in the expressions of one statement, over all its brackets. Every operator can nest the tree by one,
+/// and the walks over the tree run on the stack of a host's worker.
+const TERMS: usize = 256;
 /// The most blocks and early returns that may be open at one place of a function.
 const WAYS: usize = 32;
 /// The most operations that a function may write before what nothing reads is left out, and the most that may be left.
@@ -77,7 +87,7 @@ pub(crate) fn lex(source: &str, at: Span, tokens: &mut Vec<Token>, trivia: &mut 
         let blank = rest.len() - rest.trim_start_matches([' ', '\t', '\n']).len();
         let comment = match () {
             _ if rest.starts_with("//") => rest.find('\n').unwrap_or(rest.len()),
-            _ if rest.starts_with("/*") => rest.find("*/").map_or(0, |n| n + 2),
+            _ if rest.starts_with("/*") => rest[2..].find("*/").map_or(0, |n| n + 4),
             _ => 0,
         };
         let (kind, length) = match () {
@@ -322,17 +332,20 @@ struct Parser<'t> {
     tokens: &'t [Token],
     pos: usize,
     depth: usize,
+    /// The operators of the statement that is read, so far.
+    terms: usize,
 }
 
 /// Reads the GLSL text, whose tokens end with the end of the file.
 pub(crate) fn parse(text: &str, tokens: &[Token]) -> R<Glsl> {
-    let mut p = Parser { tokens, pos: 0, depth: 0 };
+    let mut p = Parser { tokens, pos: 0, depth: 0, terms: 0 };
     let mut unit = Unit { consts: Vec::new(), functions: Vec::new(), end: Loc(tokens[tokens.len() - 1].span) };
     while p.tok().kind != Kind::Eof {
         if p.accept(";") {
             continue;
         }
         if p.at("const") {
+            p.terms = 0;
             let stm = p.simple()?;
             p.expect(";")?;
             unit.consts.push(stm);
@@ -491,6 +504,7 @@ impl Parser<'_> {
 
     fn stm(&mut self) -> R<Stm> {
         let start = self.tok().span;
+        self.terms = 0;
         if self.at("{") {
             return Ok(Stm::Block(self.block()?));
         }
@@ -629,13 +643,12 @@ impl Parser<'_> {
         let Some(here) = LEVELS.get(level) else { return self.unary() };
         let start = self.tok().span;
         let mut left = self.binary(level + 1)?;
-        let mut long = 0;
         while let Some((_, op)) = here.iter().find(|(text, _)| self.at(text)) {
             self.pos += 1;
-            // Each round nests the tree by one, as a bracket would.
-            long += 1;
-            if long > WRITTEN / 8 {
-                return refuse(self.tok().span, "this expression is too long: give its parts names");
+            self.terms += 1;
+            if self.terms > TERMS {
+                let why = format!("this statement has more than {TERMS} operators: give parts of it names");
+                return refuse(self.tok().span, why);
             }
             let right = self.binary(level + 1)?;
             left = Ex { kind: ExKind::Bin(*op, Box::new(left), Box::new(right)), loc: self.since(start) };
@@ -909,16 +922,14 @@ impl Node {
                 Expr::Call { callee: Callee::Fn { module: None, name }, args: all(args, paths) }
             }
             Kd::Repeat { count, init, acc, ty, body } => {
-                let count = Node { kind: Kd::Unit, span: self.span }.counted(count);
+                // The count has the loop's place: a finding about too many rounds names it.
+                at(0, Node { kind: Kd::Unit, span: self.span }, paths);
+                let count = Expr::Lit(Lit::Nat(count.to_string()));
                 let init = Box::new(at(1, *init, paths));
                 let body = Box::new(at(2, *body, paths));
                 Expr::Repeat { count: Box::new(count), init, acc, result: ty, body }
             }
         }
-    }
-
-    fn counted(self, count: u64) -> Expr {
-        Expr::Lit(Lit::Nat(count.to_string()))
     }
 }
 
@@ -1563,6 +1574,9 @@ impl<'u> Low<'u> {
                 Ok(_) => refuse(span, format!("{text} is larger than a 32-bit number")),
                 Err(_) => refuse(span, format!("`{text}` is no number")),
             },
+            ExKind::Int(text) if text.len() > 1 && text.starts_with('0') => {
+                refuse(span, "a number that starts with 0 is an octal one in GLSL: write it without the 0")
+            }
             ExKind::Int(text) => match text.parse::<i64>() {
                 Ok(n) if n <= WHOLE => Ok(Val::whole(n)),
                 _ => refuse(span, format!("a whole number goes up to {WHOLE}: write {text}.0")),
@@ -1585,10 +1599,7 @@ impl<'u> Low<'u> {
                 let c = self.condition(of)?;
                 Ok(Val::new(G::Bool, vec![self.not(&c)?]))
             }
-            ExKind::Bin(op, a, b) => {
-                let (a, b) = (self.ex(a)?, self.ex(b)?);
-                self.binary(*op, a, b, span)
-            }
+            ExKind::Bin(..) => self.chain(e),
             ExKind::Pick(cond, then, els) => {
                 let c = self.condition(cond)?;
                 let side = |low: &mut Self, e: &'u Ex| -> R<(Val, Vec<(String, Node)>)> {
@@ -1627,6 +1638,51 @@ impl<'u> Low<'u> {
         }
     }
 
+    /// Operators from left to right. A long sum nests on its left side only, so that side is walked and not recursed into.
+    fn chain(&mut self, e: &'u Ex) -> R<Val> {
+        let (mut first, mut rest) = (e, Vec::new());
+        while let ExKind::Bin(op, a, b) = &first.kind {
+            rest.push((*op, &**b, first.loc.0));
+            first = a;
+        }
+        let mut val = self.ex(first)?;
+        for (op, b, span) in rest.into_iter().rev() {
+            val = if matches!(op, Op::And | Op::Or) {
+                self.blocks.push(Vec::new());
+                let right = self.ex(b)?;
+                let ops = self.blocks.pop().expect("the right side's block");
+                self.span = span;
+                self.either(op, val, right, ops, span)?
+            } else {
+                let right = self.ex(b)?;
+                self.binary(op, val, right, span)?
+            };
+        }
+        Ok(val)
+    }
+
+    /// `a && b` or `a || b`, where `ops` are what `b` needs: they run only where `a` leaves the answer open.
+    fn either(&mut self, op: Op, a: Val, b: Val, ops: Vec<(String, Node)>, span: Span) -> R<Val> {
+        if (a.ty, b.ty) != (G::Bool, G::Bool) {
+            return refuse(span, format!("there is no `{} {} {}`", a.ty.text(), op.text(), b.ty.text()));
+        }
+        let (a, b, decided) = (&a.at[0], &b.at[0], At::B(op == Op::Or));
+        if let At::B(v) = a {
+            if At::B(*v) == decided {
+                return Ok(Val::new(G::Bool, vec![decided]));
+            }
+        }
+        if ops.is_empty() || matches!(a, At::B(_)) {
+            self.blocks.last_mut().expect("an open block").extend(ops);
+            let at = if op == Op::And { self.and(a, b)? } else { self.pick(a, &decided, b)? };
+            return Ok(Val::new(G::Bool, vec![at]));
+        }
+        let (open, done) = ((vec![b.clone()], ops), (vec![decided], Vec::new()));
+        let (yes, no) = if op == Op::And { (open, done) } else { (done, open) };
+        let at = self.pick_all(a.clone(), yes, no, &fields(G::Bool))?;
+        Ok(Val::new(G::Bool, at))
+    }
+
     fn condition(&mut self, e: &'u Ex) -> R<At> {
         let val = self.ex(e)?;
         match val.ty {
@@ -1648,22 +1704,7 @@ impl<'u> Low<'u> {
         let no = |a: &Val, b: &Val| {
             refuse(span, format!("there is no `{} {} {}`", a.ty.text(), op.text(), b.ty.text()))
         };
-        if matches!(op, Op::And | Op::Or | Op::Xor) {
-            if (a.ty, b.ty) != (G::Bool, G::Bool) {
-                return no(&a, &b);
-            }
-            let (a, b) = (&a.at[0], &b.at[0]);
-            let at = match op {
-                Op::And => self.and(a, b)?,
-                Op::Or => self.pick(a, &At::B(true), b)?,
-                _ => {
-                    let other = self.not(b)?;
-                    self.pick(a, &other, b)?
-                }
-            };
-            return Ok(Val::new(G::Bool, vec![at]));
-        }
-        if (a.ty, b.ty) == (G::Bool, G::Bool) && matches!(op, Op::Equal | Op::Differ) {
+        if (a.ty, b.ty) == (G::Bool, G::Bool) && matches!(op, Op::Equal | Op::Differ | Op::Xor) {
             let other = self.not(&b.at[0])?;
             let (same, differ) = (&b.at[0], &other);
             let (yes, not) = if op == Op::Equal { (same, differ) } else { (differ, same) };
@@ -2053,6 +2094,13 @@ impl<'u> Low<'u> {
     fn builtin(&mut self, name: &str, vals: Vec<Val>, span: Span) -> R<Val> {
         let form = FUNCTIONS.iter().find(|f| f.0 == name).map_or("", |f| f.1);
         let wrong = || refuse(span, format!("`{name}` is used as `{form}`"));
+        let whole = !vals.is_empty() && vals.iter().all(|v| v.ty == G::Int);
+        if whole && matches!(name, "abs" | "sign" | "min" | "max" | "clamp") {
+            if vals.len() != form.matches(',').count() + 1 {
+                return wrong();
+            }
+            return self.whole_function(name, &vals);
+        }
         let vals: Vec<Val> =
             vals.into_iter().map(|v| if v.ty == G::Int { Val::new(G::Float, v.at) } else { v }).collect();
         if vals.is_empty() || vals.iter().any(|v| !v.ty.numbers()) {
@@ -2121,6 +2169,33 @@ impl<'u> Low<'u> {
             })
             .collect::<R<_>>()?;
         Ok(Val::new(widest, at))
+    }
+
+    /// `abs`, `sign`, `min`, `max` or `clamp` of whole numbers, which stay whole.
+    fn whole_function(&mut self, name: &str, vals: &[Val]) -> R<Val> {
+        let of = |f: fn(i64, i64, i64) -> i64| {
+            let ends = |k: usize| vals.get(k).map_or([0, 0], |v| [v.range.0, v.range.1]);
+            let mut all = Vec::new();
+            for a in ends(0) {
+                for b in ends(1) {
+                    all.extend(ends(2).map(|c| f(a, b, c)));
+                }
+            }
+            (all.iter().copied().min().unwrap_or(0), all.iter().copied().max().unwrap_or(0))
+        };
+        let crosses = vals[0].range.0 < 0 && vals[0].range.1 > 0;
+        let range = match name {
+            "abs" => (if crosses { 0 } else { of(|a, _, _| a.abs()).0 }, of(|a, _, _| a.abs()).1),
+            "sign" => of(|a, _, _| a.signum()),
+            "min" => of(|a, b, _| a.min(b)),
+            "max" => of(|a, b, _| a.max(b)),
+            _ => of(|a, b, c| a.max(b).min(c)),
+        };
+        if range.0 == range.1 {
+            return Ok(Val::whole(range.0));
+        }
+        let parts: Vec<At> = vals.iter().map(|v| v.at[0].clone()).collect();
+        Ok(Val { ty: G::Int, at: vec![self.each(name, &parts)?], range })
     }
 
     /// A function of numbers.

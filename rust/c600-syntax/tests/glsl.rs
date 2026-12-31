@@ -130,6 +130,11 @@ fn a_refusal_names_the_place_and_what_to_write() {
         (main("exclude(p.x, p.y);"), "fixed number above 0", "p.y"),
         (main("float a = 1.0lf0;"), "is no number", "1.0lf0"),
         (main("float a = 1e60;"), "larger than", "1e60"),
+        (main("float a = float(010);"), "an octal one", "010"),
+        (main("float a = float(7 / abs(int(1) - 2 + int(p.x)));"), "use `floor`", "int(p.x)"),
+        (main("for (int i = 0; i < 5; i++) { p.x += float(abs(i - 2) / 2); }"), "divide only where", "abs(i - 2) / 2"),
+        (main("bool b = p.x > 0.0 && p.y;"), "there is no `bool && float`", "p.x > 0.0 && p.y"),
+        (main("bool b = p.x || true;"), "there is no `float || bool`", "p.x || true"),
         (main("float a = 7 / int(p.x);"), "use `floor`", "int(p.x)"),
         ("#define K 1.0\n".into(), "const float NAME", "#"),
         ("uniform float k;\n".into(), "nothing is declared `in`", "uniform"),
@@ -157,7 +162,18 @@ fn a_text_without_measure_is_refused_and_does_not_fall() {
     let deep = |open: &str, close: &str| {
         format!("vec3 main(vec4 p) {{ return vec3({}p.x{}); }}", open.repeat(20_000), close.repeat(20_000))
     };
+    // Every pair of brackets with its own long sum: the operators of a statement count over all of them.
+    let nested = |sums: usize, each: usize| {
+        let sum = " + t".repeat(each);
+        format!(
+            "vec3 main(vec4 p, float t) {{ return vec3({}p.x{}); }}",
+            "(".repeat(sums),
+            format!("{sum})").repeat(sums)
+        )
+    };
     for body in [
+        nested(40, 250),
+        nested(2, 200),
         deep("(", ")"),
         deep("-", ""),
         deep("sin(", ")"),
@@ -175,5 +191,7 @@ fn a_text_without_measure_is_refused_and_does_not_fall() {
     }
     // What is just inside the bound still goes through the whole way.
     let long = format!("vec3 main(vec4 p) {{ {} return p.xyz; }}", "p.x = sin(p.x) + p.y;".repeat(150));
-    lower(&[parsed(&text(&long))]).unwrap_or_else(|e| panic!("{e}"));
+    for body in [long, nested(2, 125)] {
+        lower(&[parsed(&text(&body))]).unwrap_or_else(|e| panic!("{e}"));
+    }
 }

@@ -387,3 +387,62 @@ fn a_stage_past_its_declared_count_says_so() {
     ));
     assert!(stage.is_none() && !said.is_empty(), "a function that calls itself is admitted");
 }
+
+/// The right side of `&&` and `||` runs only where the left side leaves the answer open: a quotient behind a test for
+/// zero does not stop the point, and an `exclude` behind a test does not take it away.
+#[test]
+fn the_right_side_of_and_and_or_runs_only_where_it_decides() {
+    for (e, f) in [
+        ("x != 0.0 && 1.0 / x > 0.4 ? 1.0 : 0.0", (|x| x != 0.0 && 1.0 / x > 0.4) as fn(f32) -> bool),
+        ("x == 0.0 || 1.0 / x < 0.4 ? 1.0 : 0.0", |x| x == 0.0 || 1.0 / x < 0.4),
+        ("x >= 0.0 && sqrt(x) < 1.2 ? 1.0 : 0.0", |x| x >= 0.0 && x.sqrt() < 1.2),
+        ("x > 0.0 && (y > 9.0 || log2(x) < 1.5) ? 1.0 : 0.0", |x| x > 0.0 && x.log2() < 1.5),
+        ("!(x == 0.0 || !(1.0 / x > 0.4)) ^^ x > 90.0 ? 1.0 : 0.0", |x| x != 0.0 && 1.0 / x > 0.4),
+        ("true && x > 1.0 ? 1.0 : 0.0", |x| x > 1.0),
+        ("false && 1.0 / x > 0.0 ? 1.0 : 0.0", |_| false),
+        ("true || 1.0 / x > 0.0 ? 1.0 : 0.0", |_| true),
+        ("false || x > 1.0 ? 1.0 : 0.0", |x| x > 1.0),
+    ] {
+        same(e, |x, _, _| f32::from(u8::from(f(x))));
+    }
+    let near = "float hit(float v) { exclude(v, 0.5); return 1.0; }\n";
+    for (test, away) in [("p.w > 2.0 && hit(p.x) > 0.5", false), ("p.w < 2.0 || hit(p.x) > 0.5", false),
+        ("p.w < 2.0 && hit(p.x) > 0.5", true), ("p.w > 2.0 || hit(p.x) > 0.5", true)]
+    {
+        let body = format!("{near}vec3 main(vec4 p) {{ float a = {test} ? 1.0 : 2.0; return p.xyz * a; }}");
+        let out = run(&stage("vertex", 4096, &body), &at(0.1, 2.0, 3.0));
+        assert_eq!(out.coverage != Coverage::Point, away, "{test}");
+    }
+}
+
+#[test]
+fn whole_numbers_stay_whole_in_the_functions_of_numbers() {
+    for (e, want) in [
+        ("float(7 / min(2, 3))", 3.0),
+        ("float(7 / max(2, 3))", 2.0),
+        ("float(-7 / abs(-2))", -3.0),
+        ("float(7 / clamp(9, 1, 4))", 1.0),
+        ("float(5 / (sign(-3) * 2))", -2.0),
+        ("7.0 / min(2.0, 3.0)", 3.5),
+        ("min(1, 2.5) / 2.0", 0.5),
+    ] {
+        same(e, |_, _, _| want);
+    }
+    let body = "vec3 main(vec3 p) { float s = 0.0; for (int i = 0; i < 5; ++i) \
+                { s += float(abs(i - 2) * 10 + min(i, 3) + clamp(i, 1, 2) + sign(i - 1)); } return vec3(s, p.x, p.y); }";
+    let want: i32 = (0..5).map(|i: i32| (i - 2).abs() * 10 + i.min(3) + i.clamp(1, 2) + (i - 1).signum()).sum();
+    assert_eq!(colour(body, 1.0, 2.0, 3.0)[0], want as f32);
+}
+
+/// A comment ends at the first `*/` behind its `/*`, so that the usual way to switch two pieces of text works.
+#[test]
+fn a_comment_ends_behind_its_beginning() {
+    same("(1.0 /*/ + 10.0 /*/ + 2.0)", |_, _, _| 3.0);
+    same("(1.0 /**/ + 2.0 /***/)", |_, _, _| 3.0);
+    for (switch, want) in [("//*", 2.0), ("/*", 3.0)] {
+        let body = format!(
+            "vec3 main(vec3 p) {{ float a = 0.0;\n{switch}\na = 2.0;\n/*/\na = 3.0;\n//*/\nreturn vec3(a, p.x, p.y); }}"
+        );
+        assert_eq!(colour(&body, 1.0, 2.0, 3.0)[0], want, "{body}");
+    }
+}

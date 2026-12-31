@@ -68,6 +68,10 @@ vec3 main(vec4 p, float t) {
   radius)` in a map.
 - **There is no** picture to read, array, `uniform`, `in`, `out`, `discard`, `while`, `#define` or function that calls
   itself. An `int` counts and picks parts, and keeps the value it starts with.
+- A division by zero, or the root of a number below 0, takes the point out of the picture, also when a later line replaces
+  the value. Test first: `? :`, `if`, `&&` and `||` compute only the side that is needed, as in
+  `p.x != 0.0 && 1.0 / p.x > 0.4`.
+- `floor`, `ceil`, `fract` and `mod` are exact for numbers below 4,194,304.
 - The program counts the work and says so when `ops` is too small. Mistakes are shown at their place in the text.
 
 Two examples belong together: the map [angle ball](../../renderer/bridge/editor/src/examples/glsl/01_angle_ball.6cs) and the
