@@ -6,9 +6,9 @@
 //! - `file.document.new`, `.open`, `.save`, `.save_as` and `.close` and `app.exit` are answered at once from the
 //!   service: a transient `completed(app)` or `completed(file)` whose result digests the service's answer
 //!   ([`CommandLayer::document_result`]). They take no action number and change no live state.
-//! - `file.document.compile`, `file.log.check` and `file.log.export` queue a job on the exclusive lane, which
-//!   [`CommandLayer::run_jobs`] runs through the service. A commit does not cancel it: it reads documents and files,
-//!   not the state the commit replaced (LI.25's file jobs finish). With a second handle of the service
+//! - `file.document.compile`, `file.log.check`, `file.log.summary` and `file.log.export` queue a job on the exclusive
+//!   lane, which [`CommandLayer::run_jobs`] runs through the service. A commit does not cancel it: it reads documents and
+//!   files, not the state the commit replaced (LI.25's file jobs finish). With a second handle of the service
 //!   ([`CommandLayer::set_document_worker`]) the job runs on a thread of its own and each `run_jobs` looks after it; until
 //!   it ends it is a live job, which `job.stop` ends (K2 P3). It may take as long as it needs; only a job that waits for
 //!   the thread of an earlier one has a limit ([`crate::documents::TURN_LIMIT`]). An export takes its destination when its
@@ -41,8 +41,8 @@ use super::{kernel_error, refused, steps_json, Caller, CommandLayer, Invocation,
 use crate::documents::{
     basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, MacroSnap, Reserved,
     SolveMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
-    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_CHECK_ROW,
-    MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
+    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, LOG_SUMMARY_ROW,
+    MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
 };
 use crate::forms;
 use crate::macros::{macro_record, Macro, MACRO_PREFIX};
@@ -256,7 +256,7 @@ impl Drop for Worker {
 /// What a document job of `row` completes.
 fn kind(row: &str) -> CompletionKind {
     match row {
-        DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | MACRO_CHECK_ROW => CompletionKind::Query,
+        DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_SUMMARY_ROW | MACRO_CHECK_ROW => CompletionKind::Query,
         _ => CompletionKind::File,
     }
 }
@@ -267,6 +267,7 @@ fn answer(service: &mut dyn Documents, row: &str, args: &Value, reserved: &Reser
     let answer = match row {
         DOCUMENT_COMPILE_ROW => service.compile(field("document")),
         LOG_CHECK_ROW => service.check(field("file")),
+        LOG_SUMMARY_ROW => service.summary(field("file")),
         MACRO_CHECK_ROW => {
             let snap = reserved.inspect(|s: &MacroSnap| s.clone()).unwrap_or_default();
             service.check_macros(field("file"), &snap)
@@ -307,7 +308,7 @@ fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
 /// Whether `row` runs as a job on the exclusive lane.
 pub(super) fn document_job(row: &str) -> bool {
     matches!(row, DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_EXPORT_ROW | BACKUP_ROW | RECORD_FILE_ROW)
-        || matches!(row, MACRO_EXPORT_ROW | MACRO_CHECK_ROW)
+        || matches!(row, LOG_SUMMARY_ROW | MACRO_EXPORT_ROW | MACRO_CHECK_ROW)
 }
 
 impl<S: Store> CommandLayer<S> {

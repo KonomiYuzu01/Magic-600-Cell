@@ -79,7 +79,7 @@ pub const WHOLE_SESSION: &str = "session";
 pub const DOCUMENT_REF: &str = "DocumentRef";
 
 /// The rows this module's service answers, `app.exit` included.
-pub const DOCUMENT_ROWS: [&str; 15] = [
+pub const DOCUMENT_ROWS: [&str; 16] = [
     DOCUMENT_NEW_ROW,
     DOCUMENT_OPEN_ROW,
     DOCUMENT_SAVE_ROW,
@@ -88,6 +88,7 @@ pub const DOCUMENT_ROWS: [&str; 15] = [
     DOCUMENT_CLOSE_ROW,
     LOG_EXPORT_ROW,
     LOG_CHECK_ROW,
+    LOG_SUMMARY_ROW,
     LOG_IMPORT_ROW,
     EXIT_ROW,
     BACKUP_ROW,
@@ -361,6 +362,11 @@ pub trait Documents: Send {
     /// `file.log.check`'s job: checks `file`'s current bytes, records the result for the import's gate, and answers
     /// it with the file and the SHA-256 it checked ([`CheckedFile`]) and whether it passed.
     fn check(&mut self, file: &str) -> Result<Value, Error>;
+    /// `file.log.summary`'s job: what `file` says of its solve, without a replay, and whether a check of its current bytes
+    /// passed. What is not known is null. It opens no document, runs no script and records nothing.
+    fn summary(&mut self, _file: &str) -> Result<Value, Error> {
+        Err(Error::new(code::ROW_NOT_BUILT, "this document service sums up no log"))
+    }
     /// A direct export uses exactly the admission and execution of a queued one.
     fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
         let reserved = self.reserve(format, destination)?;

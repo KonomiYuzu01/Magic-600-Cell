@@ -10,6 +10,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use c600_command::documents::LOG_SUMMARY_ROW;
 use c600_command::{
     code, draft_args, ActionEntry, Caller, CancelReason, CheckedFile, CommandLayer, CompletionKind, Direction,
     DocumentKind, Documents, Error, Fate, HeadlessFrames, ImportPlan, JobEnd, LogFormat, MemoryRecorder, MemoryStore,
@@ -146,6 +147,10 @@ impl Documents for Fake {
         self.answer("check", vec![("file", text(file)), ("sha256", text(SHA)), ("passed", Value::Bool(true))])
     }
 
+    fn summary(&mut self, file: &str) -> Result<Value, Error> {
+        self.answer("summary", vec![("file", text(file)), ("steps", Value::Null)])
+    }
+
     fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
         self.answer("export", vec![("format", text(format.name())), ("file", text(destination))])
     }
@@ -248,7 +253,7 @@ fn args_of(row: &str) -> Value {
             ("format", text(LogFormat::Log.name())),
             ("history", text(WHOLE_SESSION)),
         ]),
-        LOG_CHECK_ROW => json::object([("file", text("logs/a.c600log"))]),
+        LOG_CHECK_ROW | LOG_SUMMARY_ROW => json::object([("file", text("logs/a.c600log"))]),
         LOG_IMPORT_ROW => import_args(true),
         EXIT_ROW => json::object([]),
         BACKUP_ROW => json::object([("session", text("cmd-documents")), ("destination", text("logs/a.zip"))]),
@@ -341,6 +346,7 @@ fn opening_saving_and_compiling_documents_change_no_live_state() {
     for (row, kind, asked) in [
         (DOCUMENT_COMPILE_ROW, CompletionKind::Query, "compile"),
         (LOG_CHECK_ROW, CompletionKind::Query, "check"),
+        (LOG_SUMMARY_ROW, CompletionKind::Query, "summary"),
         (LOG_EXPORT_ROW, CompletionKind::File, "export"),
     ] {
         let started = f.press(row, args_of(row));

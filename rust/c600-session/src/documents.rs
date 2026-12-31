@@ -48,6 +48,7 @@ pub mod backup;
 pub(crate) mod generation;
 mod links;
 mod pictures;
+mod summary;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read};
@@ -1321,6 +1322,8 @@ struct Check {
     passed: bool,
     /// Its first problem, when it did not pass.
     problem: Option<(&'static str, String)>,
+    /// How many problems it found.
+    problems: usize,
     plan: Option<ImportPlan>,
 }
 
@@ -1975,7 +1978,8 @@ impl Model {
             ("state", state.map_or(Value::Null, Value::String)),
             ("problems", problems_json(&problems)),
         ]);
-        Ok((checked, Check { passed, problem, plan }, answer))
+        let problems = problems.len().max(usize::from(!passed));
+        Ok((checked, Check { passed, problem, problems, plan }, answer))
     }
     /// A log in any format this service reads, as `c600-log` compiles it.
     fn compile_file(&self, file: &str, bytes: &[u8]) -> Result<(LogFormat, Compiled), Problem> {
@@ -2819,6 +2823,7 @@ macro_rules! documents {
             fn compile(&mut self, id: &str) -> Result<Value, Error> { compile_document(self, id) }
             fn close(&mut self, id: &str, discard: bool) -> Result<Value, Error> { close(self, id, discard) }
             fn check(&mut self, file: &str) -> Result<Value, Error> { check(self, file) }
+            fn summary(&mut self, file: &str) -> Result<Value, Error> { summary::summary(self, file) }
             fn reserve(&mut self, format: LogFormat, name: &str) -> Result<Reserved, Error> {
                 reserve(self, format, name)
             }

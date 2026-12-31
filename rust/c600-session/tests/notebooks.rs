@@ -18,13 +18,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use c600_command::{
-    code, CommandLayer, DocumentKind, Documents, Error, Secret, Shell, Status, Table, DOCUMENT_COMPILE_ROW,
-    DOCUMENT_NEW_ROW, SESSION_DOCUMENT,
+    code, CommandLayer, DocumentKind, Documents, Error, LogFormat, Secret, Shell, Status, Table, DOCUMENT_COMPILE_ROW,
+    DOCUMENT_NEW_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
 };
 use c600_digest::sha256_hex;
 use c600_editor::notebook::{self, Body, Cell, Edit, Notebook};
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
+use c600_log::notebooks;
 use c600_session::code::DISK_FULL;
 use c600_session::disk::FsDisk;
 use c600_session::documents::{
@@ -897,13 +898,14 @@ fn the_pictures_are_there_to_last_before_the_text_is() {
 #[derive(Clone)]
 struct Full {
     files: MemFiles,
-    left: Arc<AtomicUsize>,
+    left: Arc<Mutex<usize>>,
 }
 
 impl Full {
     fn takes(&self) -> Result<(), Error> {
-        let left = self.left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1));
-        left.map(drop).map_err(|_| Error::new(DISK_FULL, "the disk is full"))
+        let mut left = self.left.lock().unwrap();
+        *left = left.checked_sub(1).ok_or_else(|| Error::new(DISK_FULL, "the disk is full"))?;
+        Ok(())
     }
 }
 
@@ -946,7 +948,7 @@ fn a_full_disk_changes_nothing_and_loses_nothing() {
     for what in SAVES {
         let writes = if what.starts_with("save_as") { 4 } else { 3 };
         for room in 0..=writes {
-            let (files, left) = (MemFiles::new(), Arc::new(AtomicUsize::new(room)));
+            let (files, left) = (MemFiles::new(), Arc::new(Mutex::new(room)));
             start.iter().for_each(|(name, bytes)| files.put(name, bytes));
             let full = Box::new(Full { files: files.clone(), left: left.clone() });
             let history = desk.layer.store().history_reader();
@@ -970,7 +972,7 @@ fn a_full_disk_changes_nothing_and_loses_nothing() {
                 assert!(state() == before, "{what} {room}");
                 assert_eq!((contents(&docs, &id), dirty(&docs, &id)), (new.clone(), true));
                 shows(&docs, &id, "b.png", &picture(2));
-                left.store(100, Ordering::SeqCst);
+                *left.lock().unwrap() = 100;
                 save(&mut docs, what, &id).unwrap();
             }
             assert_eq!((there(target(what)), dirty(&docs, &id)), (Some(new), false));
@@ -1007,4 +1009,45 @@ fn a_folder_that_does_not_sync_leaves_a_whole_notebook() {
         docs.save(&id).unwrap();
         assert_eq!(whole(&desk.root.join("home/ring.6nb")), new);
     }
+}
+
+/// A whole log out and in, once the session's log carries the notebooks of the box: `session_log` (P3-H's) then calls
+/// [`c600_log::notebooks::put`], and an import takes in what [`c600_log::notebooks::read`] gives. Until both are joined no
+/// log has a notebook that the session does not have open, and no picture.
+#[test]
+#[ignore = "waits for P3-H: session_log does not carry the notebooks of the box yet"]
+fn a_whole_log_out_and_in_keeps_the_notebooks_and_their_pictures() {
+    let (red, blue) = (picture(1), picture(2));
+    let book = notebook("the rings", &[("red.png", &red), ("blue.png", &blue)]);
+    let carried = |bytes: &[u8]| {
+        let log = c600_log::read(bytes).unwrap();
+        let notebooks::Held::Here(all) = notebooks::read(&log).unwrap() else { panic!("no notebooks in the log") };
+        all.into_iter().map(|one| (one.name, one.text.into_bytes(), one.pictures)).collect::<Vec<_>>()
+    };
+    let pictures = BTreeMap::from([("red.png".to_owned(), red.clone()), ("blue.png".to_owned(), blue.clone())]);
+    let expected = [("a.6nb".to_owned(), book.clone(), pictures)];
+
+    let out = Desk::new();
+    for (file, bytes) in [("a.6nb", &book), ("a.files/red.png", &red), ("a.files/blue.png", &blue)] {
+        out.put(&format!("home/{file}"), bytes);
+    }
+    let mut docs = out.start();
+    docs.open("home/a.6nb").unwrap();
+    docs.export(LogFormat::Log, "home/solve.c600log").unwrap();
+    let log = out.get("home/solve.c600log");
+    assert_eq!(carried(&log), expected);
+
+    // Another solve takes the log in, and its own log has the same notebooks with the same bytes.
+    let mut into = Desk::new();
+    into.put("home/solve.c600log", &log);
+    let mut docs = into.start();
+    into.layer.set_documents(Box::new(docs.clone()));
+    let checked = docs.check("home/solve.c600log").unwrap();
+    assert_eq!(checked.get("passed"), Some(&Value::Bool(true)), "{checked:?}");
+    let checked = json::object(["file", "sha256"].map(|name| (name, checked.get(name).unwrap().clone())));
+    let args = json::object([("checked", checked), ("confirm", Value::Bool(true))]);
+    let receipt = Shell::new(Secret::fixed([7; 32]), "solver").invoke(&mut into.layer, LOG_IMPORT_ROW, args).unwrap();
+    assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
+    docs.export(LogFormat::Log, "home/again.c600log").unwrap();
+    assert_eq!(carried(&into.get("home/again.c600log")), expected);
 }
