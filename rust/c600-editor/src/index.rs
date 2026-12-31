@@ -456,7 +456,9 @@ impl<'a> Index<'a> {
         let value = || {
             if let Some(i) = self.module_binding(name) {
                 Some(Target::Binding(i))
-            } else if builtins().iter().chain(indexed_operations()).chain(constructors()).any(|b| *b == name) {
+            } else if name == c600_ir::MENU_TURN
+                || builtins().iter().chain(indexed_operations()).chain(constructors()).any(|b| *b == name)
+            {
                 // The tower's indexed operations and the built-in constructors are no reserved names; unbound, they
                 // name the operation (T1 drafts).
                 Some(Target::Builtin)

@@ -972,6 +972,12 @@ impl Body<'_> {
                     let ty = Ty::Named { module: self.scope.name.clone(), name: ty.clone() };
                     return Ok(Ir::Construct { ty, ctor: n.clone(), args: self.args(args, path)? });
                 }
+                // A fallback only, after locals, functions and declared constructors. An import keeps its alias.
+                if n == c600_ir::MENU_TURN && !self.scope.aliases.contains_key(n) {
+                    self.untyped(type_args, span)?;
+                    self.takes(n, 2, args, span)?;
+                    return Ok(Ir::Construct { ty: Ty::MenuWord, ctor: n.clone(), args: self.args(args, path)? });
+                }
             }
         }
         if let ExprKind::Field { value, field } = &callee.kind {

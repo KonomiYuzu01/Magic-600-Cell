@@ -317,6 +317,9 @@ pub fn complete(
             for b in builtins() {
                 found.push(simple(b, CandidateKind::Builtin, "builtin"));
             }
+            if !found.iter().any(|c| c.label == c600_ir::MENU_TURN) {
+                found.push(simple(c600_ir::MENU_TURN, CandidateKind::Builtin, "builtin"));
+            }
             for o in orders() {
                 found.push(simple(o, CandidateKind::Order, "order"));
             }
