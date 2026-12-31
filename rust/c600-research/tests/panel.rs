@@ -22,7 +22,7 @@ use c600_checkers::engines::Loaded;
 use c600_command::{
     code, CommandLayer, Kind, Lane, MemoryStore, PreviewRule, Profile, Receipt, Secret, Shell, Status, Store, UndoClass,
 };
-use c600_research::panel::{self, invoke, Grant, Host, Read, D2, H08_ROWS, MODULE, ROWS};
+use c600_research::panel::{self, invoke, Grant, Host, Read, D2, H08_ROWS, MODULE, ROWS, UNBUILT};
 use c600_session::disk::FsDisk;
 use c600_session::persist::codec::Json;
 use c600_session::JournalStore;
@@ -288,10 +288,10 @@ fn completion_kind(receipt: &Receipt, layer: &CommandLayer<MemoryStore>) -> &'st
 
 // ------------------------------------------------------------------------------------------------------ tests
 
-/// The panel's rows are LP5's block of the command table as the host serves it: eleven rows with the section 6
-/// shapes, none a commit or app row, none taking a token, preparing a preview or having a gate; H-08 holds them as its
-/// fifth delta (owner, 23 November 2026, item 3.1), so the table is H-08's rows as H-08 has them, none added twice, and
-/// the H-08 rows the panel invokes are in the table.
+/// The panel's rows are LP5's block of the command table as the host serves it, eleven rows with the section 6 shapes,
+/// and the two rows of a claim: none a commit or app row, none taking a token, preparing a preview or having a gate;
+/// H-08 holds them as its fifth delta (owner, 23 November 2026, item 3.1), so the table is H-08's rows as H-08 has
+/// them, none added twice, and the H-08 rows the panel invokes are in the table.
 ///
 /// CT-LB5-11 (source, part: `research.obligation.export` is a `file` row that takes no token and has no gate, action
 /// guard or preview, so an export reaches no commit gate; not run here: the export, which `panel_driver_end_to_end`
@@ -309,7 +309,8 @@ fn panel_rows_are_lp5s_block_of_the_command_table() {
     assert_eq!(text_at(&delta, &["format"]), "c600-command-rows-delta-1");
     assert!(items(at(&delta, &["amend"])).is_empty(), "the block amends no row");
     let ids: Vec<&str> = items(at(&delta, &["add"])).iter().map(|row| text_at(row, &["id"])).collect();
-    assert_eq!(ids, ROWS.iter().map(|row| row.id).collect::<Vec<_>>());
+    let claims = [panel::rows::CLAIM_MAKE, panel::rows::CLAIM_EDIT];
+    assert_eq!([&ids[..], &claims].concat(), ROWS.iter().map(|row| row.id).collect::<Vec<_>>());
     for row in &ROWS {
         let stored = table.row(row.id).expect("the row is in the table");
         assert_eq!(h08.row(row.id), Some(stored), "{} is H-08's own row", row.id);
@@ -319,8 +320,9 @@ fn panel_rows_are_lp5s_block_of_the_command_table() {
         assert!(!matches!(row.kind, Kind::Commit | Kind::App), "{}", row.id);
         assert!(!stored.takes_token() && stored.gates.is_empty() && stored.action_guard.is_none(), "{}", row.id);
         assert_eq!(stored.preview, PreviewRule::None, "{}", row.id);
-        assert_eq!(stored.job, row.kind != Kind::Query, "{}", row.id);
-        assert_eq!(row.lane == Lane::Program, row.kind != Kind::Query, "{}", row.id);
+        // A claim is written at once, as a record is; the other rows that are no reads are jobs.
+        let job = row.kind != Kind::Query && !claims.contains(&row.id);
+        assert_eq!((stored.job, row.lane), (job, if job { Lane::Program } else { Lane::None }), "{}", row.id);
         assert_eq!(row.undo, UndoClass::None, "{}", row.id);
     }
     for id in H08_ROWS {
@@ -417,12 +419,16 @@ fn a_queued_row_reads_loading_and_a_full_lane_reads_busy() {
 fn panel_driver_end_to_end() {
     let mut p = Panel::new();
 
-    // The palette: every panel row is available once served; it grants nothing.
+    // The palette: every panel row is available once served, and one that is not built says so; it grants nothing.
     let palette = panel::palette(&p.layer);
     assert_eq!(&palette.revision, p.layer.revision());
     for row in &ROWS {
-        assert_eq!(palette.answer(row.id, &c600_command::Binding::Computed), Some(Ok(())), "{}", row.id);
+        let expected = if UNBUILT.contains(&row.id) { Err(code::ROW_NOT_BUILT) } else { Ok(()) };
+        assert_eq!(palette.answer(row.id, &c600_command::Binding::Computed), Some(expected), "{}", row.id);
     }
+    let claim = obj(&[("claim", obj(&[("sentence", t("s"))]))]);
+    let pressed = invoke(&mut p.shell, &mut p.layer, panel::rows::CLAIM_MAKE, &claim).expect("sent");
+    assert_eq!(pressed.status.code(), Some(code::ROW_NOT_BUILT), "{:?}", pressed.status);
     for id in H08_ROWS {
         // The command layer builds no `session.branch.select`, and `job.stop` has no job to end yet.
         let answer = palette.answer(id, &c600_command::Binding::Computed);

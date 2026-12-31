@@ -653,6 +653,8 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             ? library.Answer(_seat.Host) : null;
         public SolveTold<SolveHistoryPage>? Head() => !_seat.Waits() && _seat.Library is { } library && _seat.Feed.Last?.Moment is { } present
             && library.SolveRead(_seat.Host, SolveRequests.History(false, 1), present) is var answer && !_seat.Follow() ? answer as SolveTold<SolveHistoryPage> : null;
+        public SolveTold<SolveHistoryPage>? Desk() => !_seat.Waits() && _seat.Library is { } library && _seat.Feed.Last?.Moment is { } present
+            && library.SolveRead(_seat.Host, SolveRequests.Desk(), present) is var answer && !_seat.Follow() ? answer as SolveTold<SolveHistoryPage> : null;
         public string? Held() => _seat.Why(D02.ShellPreview.CommitRow, null);
         // The sheet may be closing right now, or another one opening.
         public void Tell() => Callable.From(_tells).CallDeferred();

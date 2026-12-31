@@ -133,6 +133,8 @@ public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source
         string Named(string field) => string.Join(", ", effect.GetProperty(field).EnumerateArray().Select(orbit => orbit.GetInt32()));
         string held = Named("protected"), against = Named("conflicts");
         string? source = SourceOf(effect.GetProperty("origin"));
+        // A program that read the state had a part in the word, whatever the word is by now.
+        if (source != null && effect.GetProperty("source") is { ValueKind: JsonValueKind.Object } made && made.TryGetProperty("read_state", out JsonElement told) && told.GetBoolean()) source += " \u00b7 read the state";
         string? importMark = MacroFiles.ImportLabel(MacroFiles.ReadImport(effect) ?? MacroFiles.ReadImport(value));
         string? refusal = source == null || importMark == MacroFiles.UnknownSource ? UnknownSource : against.Length == 0 ? null : "it moves the protected orbit" + (against.Contains(',') ? "s " : " ") + against;
         string protection = held.Length == 0 ? "No protected orbits" : (against.Length == 0 ? "Protected and not moved: orbit " : "Protected: orbit ") + held;

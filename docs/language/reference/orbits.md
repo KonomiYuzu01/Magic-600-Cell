@@ -17,7 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("orbits")]
 - Reads state: true
-- Base tier (policy table 1): in; state-independent facts
+- Base tier (policy table 3): in; state-independent facts
 - Declaration: `922a10eb20f33c229ae72533edeef7131992c1ae592e4004a685f495899d799a` line 4, column 1 (bytes 45..252)
 
 ## `export fn orbit_progress(orbit: Int, positions: List) -> Record`
@@ -27,7 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): in; no state facts
+- Base tier (policy table 3): in; no state facts
 - Declaration: `922a10eb20f33c229ae72533edeef7131992c1ae592e4004a685f495899d799a` line 8, column 1 (bytes 254..2097)
 
 ## `export fn orbit_residuals(members: Record, buffer_a: Nat, buffer_b: Nat, positions: List) -> Record`
@@ -37,7 +37,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Base tier (policy table 1): in; no state facts
+- Base tier (policy table 3): in; no state facts
 - Declaration: `922a10eb20f33c229ae72533edeef7131992c1ae592e4004a685f495899d799a` line 25, column 1 (bytes 2099..4333)
 
 ## `fn at_home(s: Record, at: Record, complete: Bool, buffer_a: Nat, buffer_b: Nat) -> Record`

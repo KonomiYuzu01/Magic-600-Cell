@@ -52,7 +52,7 @@ use c600_jumble_tool::library::{
     WORD_CHECKS,
 };
 use c600_jumble_tool::rows::{
-    repair_passes, Rows, LABEL_FIELDS, MEETING_CAPS, RESULT_BOUND, RETAINED_FIELDS, STICKER_FIELDS,
+    repair_passes, Rows, LABEL_FIELDS, MEETING_CAPS, PORTIONS, RESULT_BOUND, RETAINED_FIELDS, STICKER_FIELDS,
 };
 use c600_jumble_tool::word::{Alphabet, LiteralWord};
 use c600_kernel::json::Value as JsonValue;
@@ -376,6 +376,108 @@ fn the_bridge_grants_its_rows_only_and_prices_each_pass() {
         assert_eq!(rows.tariff(&other).map(|t| t.kernel_cost), Err(ARGUMENT_FORM), "a word of primitive ids only");
     }
     assert!(rows.asked().is_empty(), "a tariff reads no row");
+}
+
+/// The declared answer of row `query` with its long lists, each entry as little as names it, and `next` in portions.
+fn long_lists(query: &str, in_portions: bool) -> QTy {
+    let exact = |ty| QTy { ty, display: false };
+    let list = |ty| Ty::List(Box::new(exact(ty)));
+    let one = |name: &str, ty| Ty::Record(vec![(name.to_owned(), exact(ty))]);
+    let mut fields = match query {
+        "covers" => vec![("answers", list(one("cap", Ty::Nat)))],
+        "heights" => vec![("poses", Ty::Map(Box::new(exact(Ty::Text)), Box::new(exact(one("count", Ty::Nat)))))],
+        "rim_summary" => vec![("rows", list(one("cap", Ty::Nat)))],
+        "straddlers" => vec![("certificates", list(one("piece", Ty::Nat))), ("pieces", list(Ty::Nat))],
+        _ => vec![("units", list(one("members", list(Ty::Nat))))],
+    };
+    fields.extend(in_portions.then_some(("next", Ty::Int)));
+    exact(Ty::Record(fields.into_iter().map(|(name, ty)| (name.to_owned(), exact(ty))).collect()))
+}
+
+/// The fields of an answer, each a list of its entries' canonical bytes; `next` is one entry.
+fn parts(answer: &RunValue) -> Vec<(String, Vec<Vec<u8>>)> {
+    let bytes = |value: &RunValue| {
+        let mut out = Vec::new();
+        encode(value, &mut out).expect("a canonical value");
+        out
+    };
+    let RunValue::Record(answer) = answer else { panic!("a record: {answer:?}") };
+    let part = |value: &RunValue| match value {
+        RunValue::List(items) | RunValue::Map(items) => items.items().iter().map(bytes).collect(),
+        other => vec![bytes(other)],
+    };
+    answer.fields().iter().map(|(name, value)| (name.as_str().to_owned(), part(value))).collect()
+}
+
+/// Owner, 31 December 2026 (Q11.3): the long observation rows in portions. Each portion begins where the one before says,
+/// and together they hold every entry of the whole answer once and in its order, whatever a portion's size.
+#[test]
+fn portions_skip_and_repeat_nothing() {
+    let fixture = Fixture::load("I_a");
+    let start = witnessed(&fixture, 12);
+    let mut rows = Rows::on(engine(), Base::Snapshot(&start));
+    let mut read = |query: &str, arg: Option<String>, in_portions: bool| {
+        let (arg, ty) = (arg.map(String::into_bytes), long_lists(query, in_portions));
+        let request = match &arg {
+            Some(arg) => Request::SnapshotWith { query, arg, ty: &ty },
+            None => Request::Snapshot { query, ty: &ty },
+        };
+        let cost = rows.tariff(&request).expect("granted").kernel_cost;
+        (parts(&rows.perform(&request).expect("an answer")), cost)
+    };
+    for (query, named, lists) in PORTIONS {
+        // The first cap whose answer has something to cut.
+        let caps = 0..if named { POLES } else { 1 };
+        let whole = |cap: usize| match query {
+            "units" => Some("\"all\"".to_owned()),
+            _ => named.then(|| format!("{{\"int\":\"{cap}\"}}")),
+        };
+        let found = caps.into_iter().map(|cap| (cap, read(query, whole(cap), false))).find(|(_, (all, _))| all[0].1.len() > 1);
+        let (cap, (whole, cost)) = found.expect("a long answer");
+        assert_eq!(whole.iter().map(|(name, _)| &**name).collect::<Vec<_>>(), lists, "{query}");
+        for limit in [1, 7, 4096] {
+            let mut all: Vec<(String, Vec<Vec<u8>>)> = lists.iter().map(|name| (name.to_string(), Vec::new())).collect();
+            let mut from = 0;
+            loop {
+                let named = if named { format!("\"cap\":{{\"int\":\"{cap}\"}},") } else { String::new() };
+                let arg = format!("{{{named}\"from\":{{\"int\":\"{from}\"}},\"limit\":{{\"int\":\"{limit}\"}}}}");
+                let (mut portion, price) = read(query, Some(arg), true);
+                assert_eq!(price, cost, "{query}: a portion costs what the whole does");
+                let at = portion.iter().position(|(name, _)| name == "next").expect("next");
+                let next = portion.remove(at).1.remove(0);
+                for ((_, all), (_, entries)) in all.iter_mut().zip(portion) {
+                    assert!(entries.len() <= limit, "{query}: at most {limit}");
+                    all.extend(entries);
+                }
+                if next == b"{\"int\":\"-1\"}\n" {
+                    break;
+                }
+                from = all[0].1.len();
+                assert_eq!(next, format!("{{\"int\":\"{from}\"}}\n").into_bytes(), "{query}: behind the last");
+            }
+            assert!(all == whole, "{query} by {limit}");
+        }
+    }
+    // Behind the last entry there is nothing, and a portion of another form, or of another row, is refused.
+    let behind = br#"{"from":{"int":"4000000"},"limit":{"int":"8"}}"#;
+    let answer = rows.perform(&Request::SnapshotWith { query: "units", arg: behind, ty: &long_lists("units", true) });
+    let answer = parts(&answer.expect("an empty portion"));
+    assert_eq!(answer, [("units".into(), vec![]), ("next".into(), vec![b"{\"int\":\"-1\"}\n".to_vec()])]);
+    let nat = QTy { ty: Ty::Nat, display: false };
+    for (query, arg) in [
+        ("units", &br#"{"from":{"int":"0"},"limit":{"int":"0"}}"#[..]),
+        ("units", br#"{"from":{"int":"0"},"limit":{"int":"4097"}}"#),
+        ("units", br#"{"from":{"int":"-1"},"limit":{"int":"8"}}"#),
+        ("units", br#"{"limit":{"int":"8"}}"#),
+        ("covers", br#"{"from":{"int":"0"},"limit":{"int":"8"}}"#),
+        ("heights", br#"{"cap":{"int":"7"},"from":{"int":"0"},"limit":{"int":"8"}}"#),
+        ("height_counts", br#"{"from":{"int":"0"},"limit":{"int":"8"}}"#),
+        ("nu", br#"{"from":{"int":"0"},"limit":{"int":"8"}}"#),
+        ("repair_list", br#"{"cap":{"int":"57"},"from":{"int":"0"},"limit":{"int":"8"}}"#),
+    ] {
+        let refused = rows.tariff(&Request::SnapshotWith { query, arg, ty: &nat }).map(|t| t.kernel_cost);
+        assert_eq!(refused, Err(ARGUMENT_FORM), "{query} {}", String::from_utf8_lossy(arg));
+    }
 }
 
 /// The `seam_facts` row at the I_a walk's state after three records: a misaligned admissible cap and a blocked cap, the

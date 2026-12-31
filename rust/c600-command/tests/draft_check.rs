@@ -157,10 +157,16 @@ impl Fixture {
         self.call("operation.execute", json::object([("preview", Value::Int(id as i64))]))
     }
 
+    /// A step over the last change of the draft.
     fn step(&mut self, direction: Direction) {
-        let hint = self.layer.undo_hint(direction).expect("a step to take");
-        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        let hint = self.layer.desk_hint(direction).expect("a step to take");
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
         self.done(row, json::object([("hint", hint.to_json())]));
+    }
+
+    fn turn_back(&mut self) {
+        let hint = self.layer.undo_hint(Direction::Undo).expect("a commit");
+        self.done("session.undo", json::object([("hint", hint.to_json())]));
     }
 
     fn lock(&mut self, orbits: &[i64]) {
@@ -361,7 +367,7 @@ fn never_3_no_check_outlives_a_change_of_what_it_was_made_from() {
         ("the head there and back", |f| {
             f.preview();
             assert!(matches!(f.commit().status, Status::Committed(_)));
-            f.step(Direction::Undo);
+            f.turn_back();
         }),
         ("a lock", |f| f.lock(&[7])),
         ("a lock and its release", |f| {

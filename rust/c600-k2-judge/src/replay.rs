@@ -29,6 +29,10 @@ pub(crate) struct Fold<'a> {
     policies: Vec<(u64, String)>,
 }
 
+/// The workspace rows whose undo class the round of the ADR changes took away, with the class before (`class_before` in
+/// `c600-command`). An action that does not say where it stands goes by it, whichever table lies beside the solve.
+const CHANGED: [(&str, &str); 2] = [("work.layout.set", "layout"), ("work.layout.reset", "layout")];
+
 /// An entrance and its inverse change mode only. Discard this proof on any other mechanical step.
 struct Entrance {
     parent: u64,
@@ -139,14 +143,39 @@ impl<'a> Fold<'a> {
     }
 
     pub fn resumed(&self, index: &Index, frame: u64) -> Value {
-        extend(self.boundary("epoch",frame), [
-            ("head",int(index.head)), ("moves",index.tops(0)), ("layout",index.tops(1)),
-            ("layout_digest",self.layout_digest()), ("protection",int(self.protection)),
-            ("orbits",Value::Array(self.locks.iter().map(|&o|int(o as u64)).collect())),
-        ])
+        extend(
+            self.boundary("epoch", frame),
+            [
+                ("head", int(index.head)),
+                ("moves", index.tops(0)),
+                ("layout", index.tops(1)),
+                ("desk", index.tops(2)),
+                ("layout_digest", self.layout_digest()),
+                ("protection", int(self.protection)),
+                ("orbits", Value::Array(self.locks.iter().map(|&o| int(o as u64)).collect())),
+            ],
+        )
     }
 
+    /// What the action is and the history that it stands in. A change of the desk says that it stands there, and a new
+    /// lock or a new arrangement that it stands in no history. An older build's action says nothing and stands where
+    /// its row's class put it then.
     pub fn classify(&self, tx: &Value) -> Result<Class> {
+        let (name, history) = self.class(tx)?;
+        match tx.get("history") {
+            None => Ok((name, history)),
+            Some(said) => {
+                let stands = match said.as_str() {
+                    Some("desk") if name == "record" && writes(tx).next().is_some() => "desk",
+                    Some("none") if matches!(name, "record" | "protection" | "layout_change") => "none",
+                    _ => return Err(bad("an action in a history that it cannot stand in")),
+                };
+                Ok((name, stands))
+            }
+        }
+    }
+
+    fn class(&self, tx: &Value) -> Result<Class> {
         let (kind, row) = (string(tx, "kind")?, string(tx, "row")?);
         let commands = field(&self.commands, "commands")?.as_array().unwrap();
         let known = commands.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(row));
@@ -158,6 +187,8 @@ impl<'a> Fold<'a> {
             ("undo" | "redo", "session.rollback") => "rollback_step",
             ("undo", "layout.undo") => return Ok(("undo", "layout")),
             ("redo", "layout.redo") => return Ok(("redo", "layout")),
+            ("undo", "desk.undo") => return Ok(("undo", "desk")),
+            ("redo", "desk.redo") => return Ok(("redo", "desk")),
             ("undo", "session.undo") => "undo",
             ("redo", "session.redo") => "redo",
             ("crossing", "jumble.on") => "jumble_on",
@@ -171,7 +202,8 @@ impl<'a> Fold<'a> {
             ("record", "session.new" | "session.practice" | "session.reset") => "record",
             ("record", _) if known.is_some_and(|c| c.get("kind") == Some(&text("workspace"))) => "record",
             ("workspace", _) if known.is_some_and(|c| c.get("kind") == Some(&text("workspace"))) => {
-                let undo = string(known.unwrap(), "undo")?;
+                let changed = CHANGED.iter().find(|(id, _)| *id == row);
+                let undo = changed.map_or_else(|| string(known.unwrap(), "undo"), |(_, before)| Ok(*before))?;
                 let history = if tx.get("records").is_none() {
                     "none"
                 } else {
@@ -461,11 +493,15 @@ impl<'a> Fold<'a> {
         };
         let head = index.get(index.head)?;
         for write in writes(tx) {
-            let name = string(write,"name")?;
-            if history=="layout" || self.layout.contains_key(name) {
-                match field(write,"value")? {
-                    Value::Null => { self.layout.remove(name); }
-                    value => { self.layout.insert(name.to_owned(),value.clone()); }
+            let name = string(write, "name")?;
+            if history == "layout" || kind == "layout_change" || self.layout.contains_key(name) {
+                match field(write, "value")? {
+                    Value::Null => {
+                        self.layout.remove(name);
+                    }
+                    value => {
+                        self.layout.insert(name.to_owned(), value.clone());
+                    }
                 }
             }
         }
@@ -477,10 +513,16 @@ impl<'a> Fold<'a> {
             }
         }
         Ok(object([
-            ("home",Value::Object(home)),
-            ("stored_layout", Value::Bool(string(tx,"row")? == "work.layout.set" && history == "layout"
-                && writes(tx).map(|w| w.get("name")).eq([Some(&text("overlay/hand1"))]))),
-            ("orbits",field(tx,"orbits")?.clone()),
+            ("home", Value::Object(home)),
+            (
+                "stored_layout",
+                Value::Bool(
+                    string(tx, "row")? == "work.layout.set"
+                        && kind == "layout_change"
+                        && writes(tx).map(|w| w.get("name")).eq([Some(&text("overlay/hand1"))]),
+                ),
+            ),
+            ("orbits", field(tx, "orbits")?.clone()),
             ("frame", int(frame)),
             ("number", field(tx, "order")?.clone()),
             ("off_lattice", int(u64::from(self.on && self.poses.as_ref().is_some_and(Poses::off_lattice)))),
@@ -503,6 +545,7 @@ impl<'a> Fold<'a> {
             ("applied", int(head.applied)),
             ("moves", index.tops(0)),
             ("layout", index.tops(1)),
+            ("desk", index.tops(2)),
             ("layout_digest", self.layout_digest()),
             ("steps", Value::Array(effect.steps)),
             ("effect_size", int(effect.size as u64)),

@@ -373,7 +373,8 @@ fn a_recorded_step_keeps_its_own_word() {
 #[test]
 fn an_import_gives_a_script_no_right() {
     let desk = Desk::new("imports-rights");
-    // What an own tool may not do itself, it may not do through a module: a preview from what it read of the state.
+    // What an own tool may do itself on this puzzle, and no more, it may do through a module: a preview from what it read of
+    // the state. An imported text may not, by itself or through a module.
     let offer = "let r = propose(word[1, 3], target(\"operation.preview\"));\n    return record { id = receipt_id(r), n = n };\n}\n";
     let direct = format!(
         "export command both(slots: List<Nat>) -> record {{ id: Text, n: Nat }} effects [preview, snapshot] {{\n    \
@@ -384,11 +385,41 @@ fn an_import_gives_a_script_no_right() {
         "export command both(slots: List<Nat>) -> record {{ id: Text, n: Nat }} effects [preview, snapshot] {{\n    \
          let n = length(p.position_lock(slots).labels);\n    {offer}"
     );
-    let alone = desk.check(&script("", &direct)).unwrap_err();
-    let imported = desk.check(&script("import p \"protection\";\n", &through)).unwrap_err();
-    let code = |why: &str| field(&parse(why), "code").to_owned();
-    assert_eq!(code(&alone), code(&imported), "{alone}\n{imported}");
-    assert!(code(&alone).contains("not_granted"), "{alone}");
+    for source in [script("", &direct), script("import p \"protection\";\n", &through)] {
+        desk.check(&source).unwrap_or_else(|why| panic!("{why}"));
+        desk.host.came(&sha256_hex(source.as_bytes()), "imported", "");
+        assert_eq!((desk.editor.set_author("imported"), desk.hand(&desk.stands())), (M6E_OK, M6E_OK));
+        let (code, why) = desk.editor.check();
+        assert_ne!(code, M6E_OK, "{why}");
+        assert!(field(&parse(&why), "code").contains("not_granted"), "{why}");
+        desk.host.came(&sha256_hex(b""), "typed", "");
+        assert_eq!(desk.editor.set_author("own"), M6E_OK, "{}", desk.editor.error());
+    }
+
+    // Nor may a script that the solver wrote do it through a copy of a module: the copy is neither theirs nor the program's.
+    // It may still use the copy to read alone, and then what it returns is no preview.
+    let source = script("import p \"protection\";\n", &through);
+    let looks = script(
+        "import p \"protection\";\n",
+        "export command look() -> Word effects [snapshot] {\n    let n = length(p.position_lock(list<Nat>(1)).labels);\n    \
+         return match exact_less(n, 100) {\n        true => word[1, 3];\n        _ => word[3, 1];\n    };\n}\n",
+    );
+    desk.install(&looks);
+    assert_eq!(desk.word("tool.mine.look"), ONCE);
+    let read = "labels = read_snapshot<List<Nat>>(\"labels\", slots)";
+    let other = "labels = match index(read_snapshot<List<Nat>>(\"labels\", slots), 0) { 1 => list<Nat>(1); _ => list<Nat>(2); }";
+    let copy = desk.copy("protection", read, other);
+    desk.put("protection", &copy);
+    let why = desk.check(&source).unwrap_err();
+    assert!(field(&parse(&why), "code").contains("not_granted"), "{why}");
+    assert!(why.contains(&format!("uses module `{}`", field(&copy, "module"))), "{why}");
+    desk.install(&looks);
+    let (run, result) = desk.run("tool.mine.look");
+    let told = format!("{} {}", run.canonical(), result.canonical());
+    assert_ne!(field(&result, "state"), "preview", "{told}");
+    assert!(told.contains(&format!("the tool uses module `{}`", field(&copy, "module"))), "{told}");
+    desk.back("protection");
+    desk.check(&source).unwrap_or_else(|why| panic!("{why}"));
 
     // A preview is all that a script with an import prepares, and only the solver's key commits it.
     let head = desk.host.digest();
@@ -452,7 +483,7 @@ fn a_pinned_import_is_the_same_program_whatever_is_in_use() {
 /// and `profile` were added to check/activate answers, and whenever the source of `c600-check/src/lib.rs` changes,
 /// since its digest is the checker's pin in the check's reference): its diagnosis, its check and its program.
 const DIAGNOSED: &str = "a01f6135b323ec6e70f7fdec5293488c9d14f92ec1a39bda63bed4b8c19f354c";
-const CHECKED: &str = "1de1ede37062106898019ba6214aefbdc77fc791819c17715bec598a9a1156db";
+const CHECKED: &str = "c95611d9e6208dd24a311363b9e3c62ce5621ecdc120238adb639163117485d2";
 const GIVEN: &str = "a64b88f1555419762e3850458b92144c660ac74d85fbe2c3f73c804810896395";
 
 // Must never 5: a script of today without an import gets another digest, another answer or needs a new activation.

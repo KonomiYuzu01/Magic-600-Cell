@@ -109,8 +109,8 @@ impl Fixture {
     }
 
     fn step(&mut self, direction: Direction) {
-        let hint = self.layer.undo_hint(direction).unwrap();
-        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        let hint = self.layer.desk_hint(direction).unwrap();
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
         let before = self.layer.revision().clone();
         let answer = self.call(row, json::object([("hint", hint.to_json())]));
         assert_eq!(answer.status.code(), None, "{row}: {:?}", answer.status);
@@ -531,6 +531,28 @@ fn agt03_manual_setup_preserves_a_later_program_label() {
     assert_eq!(entries("tools"), [text("run"), text("list")]);
 }
 
+/// A draft of several words read the state when the program of one of them did (owner, 31 December 2026, Q9.5): the label
+/// that stands for the preview says so, whichever word comes first.
+#[test]
+fn a_draft_with_one_word_of_a_program_that_read_the_state_says_so() {
+    let mut f = fixture();
+    f.layer.set_provenance(Box::new(Reader));
+    let read = PROGRAM.replace("imported", "own").replace(r#""entry":"run""#, r#""entry":"reader""#);
+    let read = read.replace(r#""profile""#, r#""depends":{"choices":[],"read_state":"yes"},"profile""#);
+    f.write(RECORD_ROW, stored("blind", PROGRAM));
+    f.write(RECORD_ROW, stored("reader", &read));
+    f.write(EDIT, edit("Prepare", reference("blind")));
+    f.write(EDIT, edit("Core", reference("blind")));
+    for (core, told) in [("blind", None), ("reader", Some(Value::Bool(true)))] {
+        f.write(EDIT, edit("Core", reference(core)));
+        assert!(matches!(f.call("operation.preview", preview()).status, Status::Running(_)));
+        f.layer.run_jobs();
+        let source = f.layer.preview().unwrap().source.as_ref().expect("program origin");
+        assert_eq!(source.get("program").unwrap().get("entry"), Some(&text("run")));
+        assert_eq!(source.get("read_state"), told.as_ref(), "{core}: {}", source.canonical());
+    }
+}
+
 #[test]
 fn agt04_target_tracks_the_restored_state() {
     let mut f = fixture();
@@ -702,7 +724,9 @@ fn the_shells_key_route_goes_by_the_route() {
     f.call(DESTINATION, to("live"));
     assert_eq!(press(&mut f, "F7", Some(cleanup)).unwrap_err().code, code::REVISION_CHANGED);
     assert_eq!((f.layer.revision().digest.clone(), draft(&f)[2].len()), (head, 2 * retained(2).len()));
-    assert_eq!(press(&mut f, "Ctrl+KeyZ", Some(cleanup)).unwrap().status.code(), None, "an undo is no turn");
+    let hint = f.layer.desk_hint(Direction::Undo).unwrap();
+    let undone = f.call("desk.undo", json::object([("hint", hint.to_json())]));
+    assert_eq!(undone.status.code(), None, "an undo is no turn: {:?}", undone.status);
     assert_eq!(draft(&f)[2], retained(2));
 }
 
@@ -779,8 +803,57 @@ fn a_commit_empties_the_draft_and_an_undo_of_it_brings_the_steps_back() {
     assert_eq!((draft(&f), f.layer.just_committed()), ([vec![], vec![5], vec![]], None));
     let restored = reopen(f.layer.store().clone()).unwrap();
     assert_eq!(restored.current_draft().unwrap(), draft(&f));
-    go(&mut f, Direction::Undo);
+    f.step(Direction::Undo);
     assert_eq!((draft(&f), f.layer.just_committed()), (NONE, Some(3)));
+}
+
+/// The draft as it stands in `f` and in the solve opened again.
+fn stood(f: &Fixture) -> [Vec<i64>; 3] {
+    let restored = reopen(f.layer.store().clone()).unwrap();
+    assert!(restored.recovery().is_none());
+    assert_eq!(restored.current_draft().unwrap(), draft(f));
+    draft(f)
+}
+
+/// Never: an undo of a commit changes the draft that the solver has gone on with since, or mixes the committed steps into
+/// it; or an undo of a draft step puts committed steps into the draft that are on the puzzle.
+#[test]
+fn the_moves_and_the_draft_go_back_without_each_other() {
+    let (mut f, mut frames) = (fixture(), c600_command::HeadlessFrames::new());
+    f.write(EDIT, edit("Prepare", typed("word[2]")));
+    f.write(EDIT, edit("Core", typed("word[3]")));
+    let first = stood(&f);
+    commit(&mut f, &mut frames);
+    f.write(EDIT, edit("Core", typed("word[5]")));
+    let second = [vec![], vec![5], vec![]];
+    assert_eq!(stood(&f), second);
+    // The commit goes back and forward beneath the new step. The draft is what the solver works on.
+    let head = f.layer.revision().digest.clone();
+    go(&mut f, Direction::Undo);
+    assert_eq!((stood(&f), f.layer.just_committed()), (second.clone(), None));
+    go(&mut f, Direction::Redo);
+    assert_eq!((stood(&f), f.layer.just_committed()), (second.clone(), None));
+    assert_eq!(f.layer.revision().digest, head);
+    // Without its commit the draft goes back to the steps of that commit, and forward again.
+    go(&mut f, Direction::Undo);
+    f.step(Direction::Undo);
+    assert_eq!(stood(&f), first);
+    f.step(Direction::Redo);
+    assert_eq!(stood(&f), second);
+    // With it, to an empty draft: its steps are on the puzzle.
+    go(&mut f, Direction::Redo);
+    f.step(Direction::Undo);
+    assert_eq!((stood(&f), f.layer.just_committed()), (NONE, Some(2)));
+    // A step of the commit that was taken back since is in the draft no more, and what is left is not what was committed.
+    f.step(Direction::Undo);
+    assert_eq!((stood(&f), f.layer.just_committed()), (NONE, None));
+    f.refused(EDIT, take_back(), code::NAMED_OBJECT_INVALID);
+    go(&mut f, Direction::Undo);
+    assert_eq!(stood(&f), [vec![2], vec![], vec![]]);
+    f.step(Direction::Redo);
+    assert_eq!(stood(&f), first);
+    go(&mut f, Direction::Redo);
+    assert_eq!((stood(&f), f.layer.just_committed()), (NONE, Some(2)));
 }
 
 /// Never: the press undoes something, brings back a step that was not in the commit, or a second one doubles the steps.
@@ -803,10 +876,10 @@ fn take_back_puts_the_same_steps_into_the_draft_again() {
         let restored = reopen(f.layer.store().clone()).unwrap();
         assert!(restored.recovery().is_none());
         assert_eq!(restored.current_draft().unwrap(), only);
-        go(&mut f, Direction::Undo);
+        f.step(Direction::Undo);
         assert_eq!((draft(&f), f.layer.just_committed()), (NONE, Some(1)));
     }
-    go(&mut f, Direction::Redo);
+    f.step(Direction::Redo);
     f.write(EDIT, edit("Prepare", typed("word[6]")));
     assert_eq!(draft(&f), [vec![6], vec![4], vec![]]);
     commit(&mut f, &mut frames);
@@ -833,7 +906,11 @@ fn an_older_solve_that_committed_its_standing_draft_twice_has_none_of_it_left() 
     let restored = reopen(f.layer.store().clone()).unwrap();
     assert!(restored.recovery().is_none());
     assert_eq!((draft(&f), restored.current_draft().unwrap()), (NONE, NONE));
-    // Each step back has the draft as it stood there.
+    // Each step back has the draft as it stood there. In that build the steps stand among the moves.
+    let mut old = f.layer.store().clone();
+    old.log.iter_mut().for_each(|action| action.history = None);
+    f.layer = reopen(old).unwrap();
+    assert!(f.layer.recovery().is_none() && f.layer.desk_hint(Direction::Undo).is_none());
     for before in [core, NONE, [vec![2], vec![3], vec![]]] {
         go(&mut f, Direction::Undo);
         let restored = reopen(f.layer.store().clone()).unwrap();

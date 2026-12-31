@@ -28,7 +28,9 @@
 //! ([`crate::results`]), and so has [`crate::m6h_invoke`]'s answer, with `made`: whether the row made the document, and not
 //! found it open. A save tells the text that it wrote (`sha256`, `edit`), and `dirty` whether the document has another one
 //! by now. `new` adds `untitled`, `close` adds `discarded`, and an exit adds `documents`, how many were open, and
-//! `unwritten`, null or the log that was not written and why (`{"file", "code", "message"}`). For the live session,
+//! `unwritten`, null or the log that was not written and why (`{"file", "code", "message"}`). A save or an exit of a
+//! session that converts to no log, one with Jumble on, has null as `file`, `sha256` and `dirty`: every open document is
+//! kept with the solve, for its next opening. One that cannot keep them is refused. For the live session,
 //! `document` is `session`, and `number`, `edit` and `readable` are null: it has no text of its own here. A row that was
 //! refused tells the document and the file that it named, with `made` false; the receipt's `code` and `message` say why.
 //! Where the folder could not confirm that a file which was written and read back outlasts a power cut, as a network folder
@@ -674,7 +676,11 @@ session.undo.partial operation.preview.commit session.rollback research.archive.
 research.check.report evidence.word research.runs research.obligations research.archive.import research.check.run
 research.run.reproduce research.bundle.export research.obligation.export file.document.new file.document.open
 jumble.word.commit setup.search setup.row.use sound.set reward.set
-solve.record.note file.solve.record.export";
+solve.record.note file.solve.record.export
+session.branch.open session.branch.name session.branch.take session.branch.drop solve.goal.begin solve.goal.name
+solve.goal.end recording.stretch.set protection.layer.save protection.layer.switch protection.layer.remove
+solve.plan.set solve.plan.take macro.socket.set file.box.set file.log.summary research.claim.make research.claim.edit
+desk.undo desk.redo";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Needs {

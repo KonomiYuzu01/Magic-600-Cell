@@ -17,7 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("filter.preview"), View]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `47d00bb8260e59b32a95166a7484db84add570039c7e97b2bccf0cef02bfff9c` line 4, column 1 (bytes 54..289)
 
 ## `export command apply_filter(preview: Record) -> Unit`
@@ -27,7 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Workspace("filter.apply")]
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `47d00bb8260e59b32a95166a7484db84add570039c7e97b2bccf0cef02bfff9c` line 8, column 1 (bytes 291..478)
 
 ## `export command effect_scope(scope: Text) -> Unit`
@@ -37,7 +37,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [View]
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `47d00bb8260e59b32a95166a7484db84add570039c7e97b2bccf0cef02bfff9c` line 12, column 1 (bytes 480..579)
 
 ## `export command save_set(kind: Text, members: List, name: Text) -> Unit`
@@ -47,7 +47,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Workspace("set.save")]
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `47d00bb8260e59b32a95166a7484db84add570039c7e97b2bccf0cef02bfff9c` line 16, column 1 (bytes 581..854)
 
 ## `export command compare_cells(first: Nat, second: Nat) -> Unit`
@@ -57,7 +57,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("structure.compare"), View]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `47d00bb8260e59b32a95166a7484db84add570039c7e97b2bccf0cef02bfff9c` line 21, column 1 (bytes 856..1098)
 
 ## `export command layer_predicate(cell: Nat, layer: Nat) -> Unit`
@@ -67,5 +67,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Workspace("structure.layer")]
 - Reads state: false
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `47d00bb8260e59b32a95166a7484db84add570039c7e97b2bccf0cef02bfff9c` line 25, column 1 (bytes 1100..1305)

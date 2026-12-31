@@ -253,7 +253,7 @@ fn to_the_commit(host: &Host, program: &Value, document: &str) {
     assert_eq!(receipt.get("before"), receipt.get("after"), "{receipt:?}");
     let history = receipt.get("history").expect("the histories");
     assert_eq!(field(history, "changed"), "none");
-    for side in ["mechanical", "workspace"] {
+    for side in ["mechanical", "workspace", "desk"] {
         let side = history.get(side).unwrap();
         assert_eq!(side.get("before"), side.get("after"));
     }
@@ -732,15 +732,16 @@ fn a_cancelled_run_leaves_the_last_result_and_the_puzzle() {
     assert_eq!((field(&run, "status"), run.get("job")), ("cancelled", Some(&Value::Int(job as i64))), "{run:?}");
     assert_eq!((&result, host.digest()), (&before, solved.clone()), "the last valid result and the puzzle stay");
 
-    // Left alone, the run ends at its step budget. The frame thread goes on while it runs, and a failed run leaves the
-    // last result and the puzzle too.
+    // Left alone, the run stands at its step budget, and without a share it ends there. The frame thread goes on while it
+    // runs, and a failed run leaves the last result and the puzzle too.
     begin(&host, SPIN_ROW);
     let mut frames = 0;
-    while field(&host.programs().0, "status") == "running" {
+    while host.programs().0.get("stands") == Some(&Value::Null) {
         host.present();
         frames += 1;
     }
     assert!(frames > 10, "{frames} frames");
+    no_share(&host);
     let (run, result) = host.ran();
     assert_eq!((field(&run, "status"), field(&run, "code")), ("failed", "KN7:budget.steps"), "{run:?}");
     assert_eq!((&result, host.digest()), (&before, solved));
@@ -755,6 +756,17 @@ fn a_cancelled_run_leaves_the_last_result_and_the_puzzle() {
     // The preview still commits.
     assert_eq!(host.commit(), M6H_PRESS_OTHER);
     assert_eq!(field(&host.programs().1, "state"), "committed");
+}
+
+/// Waits until the newest run stands at its limit, and stops it there: the solver gives it no more (OV-11).
+fn no_share(host: &Host) {
+    let job = clock::wait_until("the run stands", || {
+        host.present();
+        let run = host.programs().0;
+        let stands = run.get("stands").is_some_and(|stands| *stands != Value::Null);
+        run.get("job").and_then(Value::as_i64).filter(|_| stands).ok_or_else(|| run.canonical())
+    });
+    assert!(host.cancel(job as u64), "{}", host.answer().canonical());
 }
 
 /// A run that left nothing says in words which limit or which error ended it, and at which line of the script. One that
@@ -782,6 +794,9 @@ fn a_run_that_left_nothing_says_why_and_at_which_line() {
         begin(&host, &format!("tool.slow.{entry}"));
         let job = host.programs().0.get("job").and_then(Value::as_i64).unwrap();
         assert!(!stop || host.cancel(job as u64), "{}", host.answer().canonical());
+        if !stop && entry == "forever" {
+            no_share(&host);
+        }
         let run = host.ran().0;
         (field(&run, "status").to_owned(), run.get("detail").and_then(Value::as_str).map(str::to_owned))
     };
@@ -1323,6 +1338,7 @@ fn the_reason_of_an_end_is_kept_when_the_next_run_starts() {
         (number, entry.to_owned(), status.to_owned(), String::new(), code.map(str::to_owned))
     };
     begin(&host, "tool.several.endless");
+    no_share(&host);
     next(&host, "tool.several.one");
     host.ran();
     let read = told(&host.ends(session, 0).1);

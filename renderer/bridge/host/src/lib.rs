@@ -176,8 +176,10 @@ use turns::{Head, Opening, Pending, Press, Puzzle, Turns};
 /// brief SF2); version 16 a view's pan ([`m6h_set_view_pan`], the owner's item of 1 December 2026, over the core's
 /// ABI 11); version 17 the receipts, the jobs and the checker's record ([`results`], K2 P1), and the facts of a press
 /// ([`m6h_press_facts`] and [`m6h_key_post_as`], K2 P4); version 18 where a turn goes, in each key's answer
-/// ([`M6hKey::route`], [`M6hKeyAnswer::route`]) and in the facts of a press ([`M6hPressFacts::route`]), whose row grew.
-pub const M6H_ABI_VERSION: u32 = 18;
+/// ([`M6hKey::route`], [`M6hKeyAnswer::route`]) and in the facts of a press ([`M6hPressFacts::route`]), whose row grew;
+/// version 19 the third history (ADR-D01.14): what an action answers has the desk's place beside those of the moves and of
+/// the layout, a page of history lists it, and [`readings`] has the kinds of the round of the ADR changes.
+pub const M6H_ABI_VERSION: u32 = 19;
 
 pub const M6H_OK: i32 = 0;
 /// A null or malformed argument.

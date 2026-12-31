@@ -10,10 +10,10 @@
 //! - A new session of either kind is built beside its folder and published in one step ([`c600_session::fresh`]); then
 //!   it is opened as an existing one is. It is published, and an existing one is written ([`Held`]), only once no cancel
 //!   can win any more.
-//! - The eleven built rows ([`panel::ROWS`]) run off the frame thread as jobs with cooperative cancellation; earlier
-//!   valid results stay until a newer run completes. Each answer carries its command revision and research-data
-//!   digest, and is marked stale whenever either moves. Rows that are not built say so plainly; solving and Jumble
-//!   rows are refused here so research stays apart from solving Jumble.
+//! - The built rows ([`panel::ROWS`] but those of [`panel::UNBUILT`]) run off the frame thread as jobs with
+//!   cooperative cancellation; earlier valid results stay until a newer run completes. Each answer carries its command
+//!   revision and research-data digest, and is marked stale whenever either moves. Rows that are not built say so
+//!   plainly; solving and Jumble rows are refused here so research stays apart from solving Jumble.
 //! - `research.obligation.export` is routed as built and is not extended; no label is added here.
 //!
 //! The host calls [`pump`] wherever it polls ([`crate::m6h_pump`], [`crate::m6h_frame`]), and folds [`jobs`],
@@ -36,7 +36,7 @@ use c600_command::{
 };
 use c600_kernel::json::{self, Value};
 use c600_research::panel::files;
-use c600_research::panel::{self, Grant, Host, Loaded, Read, ANSWERS, D2, H08_ROWS, ROWS};
+use c600_research::panel::{self, Grant, Host, Loaded, Read, ANSWERS, D2, H08_ROWS, ROWS, UNBUILT};
 use c600_research::Cancel;
 use c600_session::admission::{self, first_frame, MARKER};
 use c600_session::command_store::SessionDisk;
@@ -1256,9 +1256,9 @@ fn read_json(read: &Read, receipt: &Receipt, session: &Session) -> Value {
     ])
 }
 
-/// Checks that `row` is one of the eleven built research rows; otherwise explains plainly why it is refused.
+/// Checks that `row` is one of the built research rows; otherwise explains plainly why it is refused.
 fn classify_row(layer: &Layer, row: &str) -> Result<(), Failure> {
-    if ROWS.iter().any(|built| built.id == row) {
+    if ROWS.iter().any(|built| built.id == row) && !UNBUILT.contains(&row) {
         return Ok(());
     }
     if row == "session.branch.select"
@@ -1483,7 +1483,7 @@ pub unsafe extern "C" fn m6h_research_palette(handle: *mut ShellHost) -> i32 {
     }
 }
 
-/// Invokes one of the eleven built research rows (`row`, UTF-8) with JSON object arguments `args` (UTF-8; null/empty
+/// Invokes one of the built research rows (`row`, UTF-8) with JSON object arguments `args` (UTF-8; null/empty
 /// for `{}`) in the research session and schedules its job off the frame thread. Returns immediately without waiting
 /// for the job. `*out_job` receives the research job ID (or 0 if refused by the layer). [`crate::m6h_answer`] gives
 /// the layer's receipt JSON. Rows that are not built or belong to the solving session are refused with

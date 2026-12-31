@@ -113,7 +113,7 @@ public sealed class SolveTime
     private static bool IsAct(CommandReceipt r) =>
         r.Outcome == CommandOutcome.Committed && r.Source != "session" && !r.Opens
         && r.Row is not ("session.reset" or "file.log.import" or StartRow or StopRow)
-        && (r.Changed == HistoryChange.Mechanical
+        && (r.Changed is HistoryChange.Mechanical or HistoryChange.Desk
             || r.Row is "twist.apply" or "jumble.twist.menu" or "operation.execute" or "jumble.word.commit" or "session.undo" or "session.redo" or "session.rollback" or "session.undo.partial");
 
     /// <param name="busy">Why the session does nothing now, or null: a press that waits for it would come at a moment that the solver

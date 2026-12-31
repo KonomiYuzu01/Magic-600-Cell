@@ -16,7 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("classify")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `f3d91326c6fef7f6370da576648995fa1dd32de957307a1e681e9fcff75c79c8` line 4, column 1 (bytes 59..797)
 
 ## `export fn grip_status(grip: Nat) -> Record`
@@ -26,5 +26,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("survey")]
 - Reads state: true
-- Base tier (policy table 1): not listed
+- Base tier (policy table 3): not listed
 - Declaration: `f3d91326c6fef7f6370da576648995fa1dd32de957307a1e681e9fcff75c79c8` line 8, column 1 (bytes 799..968)
