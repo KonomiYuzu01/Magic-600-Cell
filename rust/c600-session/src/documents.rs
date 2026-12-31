@@ -960,6 +960,25 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
     noted_log(kernel, table, history, &BTreeMap::new())
 }
 
+/// `value` as the log's `c600-json-1` holds it (FP.5, FP.6). A record of the session may have a number that is no integer, as
+/// the share of a pane in a layout or the size of a theme's text: the log has it as the display value `{"f64": …}`, bit for
+/// bit. An integer beyond 53 bits is `{"int": …}`.
+fn in_log(value: Value) -> Value {
+    let exact = |digits: String| json::object([("int", Value::String(digits))]);
+    match value {
+        Value::Int(n) if n.unsigned_abs() > (1 << 53) - 1 => exact(n.to_string()),
+        Value::Number(lexeme) => match lexeme.parse::<f64>().ok().filter(|number| number.is_finite()) {
+            _ if lexeme.bytes().all(|b| b.is_ascii_digit() || b == b'-') => exact(lexeme),
+            // Either zero is the positive one.
+            Some(number) => json::object([("f64", Value::String(format!("{:016x}", (number + 0.0).to_bits())))]),
+            None => Value::String(lexeme),
+        },
+        Value::Array(items) => Value::Array(items.into_iter().map(in_log).collect()),
+        Value::Object(fields) => Value::Object(fields.into_iter().map(|(name, value)| (name, in_log(value))).collect()),
+        other => other,
+    }
+}
+
 /// The records of the solver's own words: on a solve, on a step of it and on a macro, and the name of a marked place.
 const WORDS: [&str; 3] = [SOLVE_NOTE_PREFIX, NOTE_PREFIX, MARK_PREFIX];
 
@@ -1081,7 +1100,7 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         };
         let state = c.state(&genesis.digest);
         let (what, value) = step;
-        let node = WorkspaceStep { parent: c.head.clone(), what, value };
+        let node = WorkspaceStep { parent: c.head.clone(), what, value: in_log(value) };
         c.node(&mut log, t.order, MoveAction::Workspace(node), state);
     }
     let state = c.state(&genesis.digest);
@@ -1208,7 +1227,7 @@ impl Conversion {
             parent: self.layout_head.clone(),
             what: row.to_owned(),
             origin: HAND_ORIGIN.to_owned(),
-            value,
+            value: in_log(value),
         };
         self.layout_parents.insert(id.clone(), self.layout_head.clone());
         self.layouts.insert(order, id.clone());
