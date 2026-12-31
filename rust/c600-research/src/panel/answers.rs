@@ -16,6 +16,7 @@ use super::host::{Evidence, ExportEntry, Host, RunEntry};
 use super::rows;
 use super::wire::{arg_nat, arg_opt_nat, arg_opt_text, arg_sha, arg_text, int, list, object, opt_text, sha, texts};
 use crate::archived::archived_runs;
+use crate::claims;
 use crate::evidence::{admit, covered};
 use crate::job::Det30;
 use crate::record::{certificate_name, kind_token, report_json};
@@ -343,8 +344,17 @@ impl Host<'_> {
 
     /// `research.claims`: per claim group, its family, statement and scope phrase, the original label word for word,
     /// check mode, data status, LB5.14's preflight and the latest check verdict beside it. Preflight is no verdict.
+    /// Without a group the solver's own claims stand beside them, and a group that is the record of one gives its page.
     pub(super) fn claims(&self, args: &Json) -> Result<Json, Error> {
-        let rows = selected(self, arg_opt_text(args, "group")?, arg_opt_nat(args, "stage")?)?;
+        let (group, stage) = (arg_opt_text(args, "group")?, arg_opt_nat(args, "stage")?);
+        if let Some(id) = group.and_then(|group| group.strip_prefix(claims::RECORD)) {
+            if stage.is_some() {
+                return Err(Error::new(code::ARGUMENT_FORM, "a claim of the solver's own belongs to no stage"));
+            }
+            return claims::page(&self.own, self, id);
+        }
+        let own = group.is_none().then(|| ("own", claims::list(&self.own, self)));
+        let rows = selected(self, group, stage)?;
         let rows = rows.into_iter().map(|row| {
             let latest = self.shown().rev().find(|entry| entry.group.as_deref() == Some(row.group.as_str())).map_or(
                 Json::Null,
@@ -380,7 +390,8 @@ impl Host<'_> {
                 ("latest_check", latest),
             ])
         });
-        Ok(object(vec![("bindings", Json::text(&self.bindings.sha256)), ("rows", list(rows))]))
+        let shipped = [("bindings", Json::text(&self.bindings.sha256)), ("rows", list(rows))];
+        Ok(object(shipped.into_iter().chain(own).collect()))
     }
 
     /// `research.check.report`: check `check` of run `run`, with its KN6 report when it reached one (KN6.4). A recorded

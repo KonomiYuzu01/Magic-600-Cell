@@ -32,7 +32,7 @@
 //! # The solver's own claims (package P9-H, ADR-D02.44)
 //!
 //! - [`claims`]: the record `claim/<id>`, its rules, its page with a derived verdict and its list, as functions
-//!   over the command layer's records. No row and no host calls them yet.
+//!   over the command layer's records. [`panel::host`] serves them as rows and keeps the pictures' files.
 //!
 //! The crate reaches the engines through `c600_checkers::engines::Loaded` and the run record's types through
 //! `c600-session`; it has no edge of its own to the kernel, the jumbling engine or the runtime. Its drafts: a check

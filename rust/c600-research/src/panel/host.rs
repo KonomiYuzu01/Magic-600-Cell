@@ -23,10 +23,12 @@ use c600_session::persist::run::{codes as run_codes, Record, Reproduction};
 
 use super::files::saved::{self, Lost, Parts, Saved};
 use super::files::{checkpoint, Grant};
-use super::rows::{self, MODULE, ROWS, UNBUILT};
+use super::rows::{self, MODULE, ROWS};
 use super::wire::{
-    arg_map, arg_opt_text, arg_sha, arg_text, arg_texts, int, json_of, list, object, revision_json, sha, texts, utf8,
+    arg_map, arg_nat, arg_opt_text, arg_sha, arg_text, arg_texts, int, json_of, list, object, revision_json, sha,
+    texts, utf8,
 };
+use crate::claims::{self, HeldRun};
 use crate::job::{codes as job_codes, Budget, Cancel, Check, CheckJob, CheckRun, Granted, Pinned};
 use crate::record::{certificate_name, kind_from, provenance, sources};
 use std::sync::{Arc, OnceLock};
@@ -36,6 +38,21 @@ pub const ANSWERS: usize = 64;
 
 /// The name of a run's workspace record before the run's SHA-256.
 const RUN_RECORD: &str = "research.run/";
+
+/// FP.17's block of a claim's record: as [`provenance`], but made by the rules of [`claims`] in the job of `row`.
+fn claim_provenance(row: &str) -> Json {
+    let source = c600_digest::sha256_hex(include_bytes!("../claims.rs"));
+    let producer = object(vec![
+        ("kind", Json::text("program")),
+        ("module", object(vec![("role", Json::text("source")), ("sha256", Json::text(&source))])),
+        ("entry", Json::text(row)),
+    ]);
+    let mut block = provenance();
+    if let Json::Object(fields) = &mut block {
+        fields.insert("producer".to_owned(), producer);
+    }
+    block
+}
 
 /// A published import: its report, which holds the granted members' bytes, and its files' names and digests.
 pub(super) struct Import {
@@ -170,6 +187,10 @@ pub struct Host<'a> {
     pub(super) runs: Vec<RunEntry>,
     pub(super) reproductions: Vec<ReproEntry>,
     pub(super) exports: Vec<ExportEntry>,
+    /// The records of the solver's own claims as the command layer has them, so that a job reads them without it.
+    pub(super) own: claims::Records,
+    /// The runs whose record did not read when the session was reopened.
+    torn: BTreeSet<String>,
     answers: BTreeMap<u64, Stored>,
     pinned: BTreeMap<String, u64>,
     origin: OnceLock<(String, u64)>,
@@ -193,6 +214,8 @@ struct Pending {
     export: Option<ExportEntry>,
     bytes: Option<Vec<u8>>,
     files: Vec<Vec<u8>>,
+    /// The files that the job has prepared already.
+    parts: Parts,
 }
 
 /// A job the host ran and has not reported yet.
@@ -248,6 +271,8 @@ impl<'a> Host<'a> {
             runs: Vec::new(),
             reproductions: Vec::new(),
             exports: Vec::new(),
+            own: claims::Records::new(),
+            torn: BTreeSet::new(),
             answers: BTreeMap::new(),
             cancel: Cancel::new(),
             saved: None,
@@ -271,9 +296,9 @@ impl<'a> Host<'a> {
         &self.grant
     }
 
-    /// Serves the rows of [`ROWS`] on `layer`, each with the entry of its own ID in [`MODULE`], but those of
-    /// [`UNBUILT`]. A session of another profile than `research` is refused with `LG3:capability.grant_mismatch`
-    /// (draft), and a table without one of the rows with `KN5:input.unknown_row`; either refusal serves nothing.
+    /// Serves the rows of [`ROWS`] on `layer`, each with the entry of its own ID in [`MODULE`]. A session of another
+    /// profile than `research` is refused with `LG3:capability.grant_mismatch` (draft), and a table without one of the
+    /// rows with `KN5:input.unknown_row`; either refusal serves nothing.
     pub fn serve<S: Store>(&self, layer: &mut CommandLayer<S>) -> Result<(), Error> {
         if layer.profile() != Profile::Research {
             let detail = "the research panel's rows are served only in a session of the research profile";
@@ -286,7 +311,7 @@ impl<'a> Host<'a> {
         if self.origin.get_or_init(|| origin.clone()) != &origin {
             return Err(Error::new(run_codes::GRANT_MISMATCH, "another research session"));
         }
-        for row in ROWS.iter().filter(|row| !UNBUILT.contains(&row.id)) {
+        for row in &ROWS {
             layer.serve_row(row.id, Overlay { module: MODULE.to_owned(), entry: row.id.to_owned() })?;
         }
         Ok(())
@@ -308,7 +333,8 @@ impl<'a> Host<'a> {
     }
 
     /// The SHA-256 of the host's research data: its grant, the imports it published, the runs and reproductions it
-    /// made and the exports it wrote or refused. An answer made from other research data is stale.
+    /// made, the exports it wrote or refused and the solver's own claims. An answer made from other research data is
+    /// stale.
     pub fn research(&self) -> String {
         let imports = self.imports.iter().map(|import| {
             let members = import.report.members.iter().filter(|m| m.present).map(|m| Json::text(&m.name));
@@ -318,6 +344,10 @@ impl<'a> Host<'a> {
             object(vec![("run", Json::text(&entry.run)), ("answer", super::answers::reproduction_json(&entry.answer))])
         });
         let exports = self.exports.iter().map(super::answers::export_json);
+        // The version counts every write of a record, so it says as much as its bytes.
+        let own = self.own.iter().map(|(name, record)| {
+            object(vec![("record", Json::text(name)), ("version", int(record.version as usize))])
+        });
         sha(&object(vec![
             ("grant", self.grant.json()),
             ("imports", list(imports)),
@@ -332,6 +362,7 @@ impl<'a> Host<'a> {
             ),
             ("reproductions", list(reproductions)),
             ("exports", list(exports)),
+            ("own", list(own)),
         ]))
     }
 
@@ -420,10 +451,17 @@ impl<'a> Host<'a> {
             done = Err(Error::new(code::NOT_GRANTED, "research grant changed before publication"));
         }
         let mut staged = None;
-        let mut parts = Parts::default();
+        let mut parts = pending.parts;
         if let Ok(result) = &mut done {
             let prepare = (|| {
                 checkpoint(&self.cancel)?;
+                for (name, _) in result.records.iter().filter(|(name, _)| name.starts_with(claims::RECORD)) {
+                    let version = |records: &claims::Records| records.get(name).map(|record| record.version);
+                    if version(layer.records()) != version(&self.own) {
+                        let detail = format!("`{name}` was written since the host read the claims; ask once more");
+                        return Err(Error::new(code::REVISION_CHANGED, detail));
+                    }
+                }
                 if let Some(saved) = &self.saved {
                     for bytes in &pending.files {
                         saved.input(&mut parts, bytes)?;
@@ -486,6 +524,22 @@ impl<'a> Host<'a> {
                 imported = Some(same.map(|at| (at, self.imports.remove(at))));
                 self.imports.push(entry);
             }
+            let mut records = BTreeMap::new();
+            let block = match job.row.as_str() {
+                row @ (rows::CLAIM_MAKE | rows::CLAIM_EDIT) => claim_provenance(row),
+                _ => provenance(),
+            };
+            let block = String::from_utf8(canonical(&block)).unwrap_or_default();
+            for (name, payload) in done.records {
+                let value = RecordValue { payload: kernel_value!(payload)?, provenance: block.clone() };
+                if name.starts_with(claims::RECORD) {
+                    // As the layer will have it; what it has in the end is read below.
+                    let record = self.own.entry(name.clone()).or_default();
+                    record.version += 1;
+                    record.value = Some(value.clone());
+                }
+                records.insert(name, value);
+            }
             research = self.research();
             let value = object(vec![
                 ("row", Json::text(&job.row)),
@@ -493,11 +547,6 @@ impl<'a> Host<'a> {
                 ("research", Json::text(&research)),
                 ("answer", done.answer),
             ]);
-            let mut records = BTreeMap::new();
-            let block = String::from_utf8(canonical(&provenance())).unwrap_or_default();
-            for (name, payload) in done.records {
-                records.insert(name, RecordValue { payload: kernel_value!(payload)?, provenance: block.clone() });
-            }
             let output = JobOutput { value: kernel_value!(value)?, views: Vec::new(), records };
             kept = Some((value, output.digest()));
             if let Some(file) = staged {
@@ -511,6 +560,7 @@ impl<'a> Host<'a> {
         });
         let output = output.map_err(|error| parts.made.fail(error));
         let mut receipt = layer.finish_program_job_with(job.job, output);
+        self.see_own(layer);
         match receipt.as_mut().map(|r| &mut r.status) {
             // A record whose fate is unknown may be in the journal, and then it names these files.
             Some(Status::Completed(_) | Status::UnknownOutcome) => match &mut self.saved {
@@ -573,6 +623,8 @@ impl<'a> Host<'a> {
             rows::REPRODUCE => self.reproduce(args),
             rows::BUNDLE => self.bundle(args),
             rows::OBLIGATION => self.obligation(args),
+            rows::CLAIM_MAKE => self.make_claim(args),
+            rows::CLAIM_EDIT => self.edit_claim(args),
             other => Err(Error::new(code::ROW_NOT_BUILT, format!("the research host has no entry for `{other}`"))),
         }
     }
@@ -652,6 +704,7 @@ impl<'a> Host<'a> {
         if layer.profile() != Profile::Research || !self.belongs(layer.revision()) || self.saved.is_some() {
             return;
         }
+        self.see_own(layer);
         let (saved, error) = Saved::open(folder, &self.cancel);
         let import = |manifest: Json, lost: Option<Lost>| {
             let Lost { code, missing } = match lost {
@@ -694,11 +747,14 @@ impl<'a> Host<'a> {
             let (Some(sha), Some(value)) = (name.strip_prefix(RUN_RECORD), &held.value) else { continue };
             match self.recorded(&saved, sha, value) {
                 Ok(entries) => recorded.extend(entries),
-                Err(code) => runs.push(object(vec![
-                    ("run", Json::text(sha)),
-                    ("state", Json::text("not_available")),
-                    ("code", Json::text(code)),
-                ])),
+                Err(code) => {
+                    self.torn.insert(sha.to_owned());
+                    runs.push(object(vec![
+                        ("run", Json::text(sha)),
+                        ("state", Json::text("not_available")),
+                        ("code", Json::text(code)),
+                    ]));
+                }
             }
         }
         recorded.sort_by_key(|entry| entry.order);
@@ -714,6 +770,16 @@ impl<'a> Host<'a> {
         }
         self.saved = Some(saved);
         self.restored = object(vec![("imports", list(imports)), ("runs", list(runs))]);
+    }
+
+    /// Reads the solver's own claims from `layer` again: those whose record it wrote since.
+    fn see_own<S: Store>(&mut self, layer: &CommandLayer<S>) {
+        let records = layer.records();
+        self.own.retain(|name, held| records.get(name).is_some_and(|record| record.version == held.version));
+        let own = records.range(claims::RECORD.to_owned()..).take_while(|(name, _)| name.starts_with(claims::RECORD));
+        for (name, record) in own {
+            self.own.entry(name.clone()).or_insert_with(|| record.clone());
+        }
     }
 
     /// What [`Host::restore`] found: `{imports, runs}`, each import `{manifest, state}` with `restored`, or
@@ -1068,6 +1134,54 @@ impl<'a> Host<'a> {
         Ok(Done { answer: answer.clone(), records: vec![(format!("research.reproduction/{run}"), answer)] })
     }
 
+    /// `research.claim.make`: a new claim of the solver's own, by the rules of [`claims`]; its record is the row's.
+    fn make_claim(&mut self, args: &Json) -> Result<Done, Error> {
+        let given = |name: &str| args.get(name).unwrap_or(&Json::Null);
+        let (name, record) = claims::make(&self.own, self, given("claim"), given("origin"))?;
+        self.pending.parts = self.claim_pictures(&record, &[])?;
+        Ok(claim_written(name, record))
+    }
+
+    /// `research.claim.edit`: the claim at the revision that the solver read, with the members the edit names. The
+    /// pictures are looked at only when it names them.
+    fn edit_claim(&mut self, args: &Json) -> Result<Done, Error> {
+        let given = |name: &str| args.get(name).unwrap_or(&Json::Null);
+        let (claim, change) = (given("claim"), given("edit"));
+        let id = arg_text(claim, "record")?.strip_prefix(claims::RECORD).unwrap_or_default();
+        let (name, record) = claims::edit(&self.own, self, id, arg_nat(claim, "version")?, change)?;
+        if change.get("pictures").is_some() {
+            let present = self.own.get(&name).and_then(|record| json_of(&record.value.as_ref()?.payload.canonical()));
+            self.pending.parts =
+                self.claim_pictures(&record, &present.as_ref().map(claims::pictures).unwrap_or_default())?;
+        }
+        Ok(claim_written(name, record))
+    }
+
+    /// The files of the pictures that a claim's `record` names, ready to be published with it. A new picture is granted,
+    /// or another claim has it. One of `present`, which the claim had, is only put back: when its file is gone and it is
+    /// granted again.
+    fn claim_pictures(&self, record: &Json, present: &[&str]) -> Result<Parts, Error> {
+        let mut parts = Parts::default();
+        for digest in claims::pictures(record) {
+            checkpoint(&self.cancel)?;
+            let granted = self.grant.has_picture(digest);
+            let gone = || self.saved.as_ref().is_some_and(|saved| saved.has_picture(digest) == Some(false));
+            if present.contains(&digest) && !(granted && gone()) {
+                continue;
+            }
+            let Some(saved) = &self.saved else {
+                return Err(Error::new(code::PERSISTENCE_FORMAT, "this session keeps no files, so no picture either"));
+            };
+            if granted {
+                saved.picture(&mut parts, self.grant.picture(digest)?)?;
+            } else if !saved.known_picture(&mut parts, digest)? {
+                // Nobody has it: the grant's own refusal says under which name it is missing.
+                self.grant.picture(digest)?;
+            }
+        }
+        Ok(parts)
+    }
+
     /// `research.bundle.export`: PS3.17's check bundle of records of published imports, written to a granted file.
     fn bundle(&mut self, args: &Json) -> Result<Done, Error> {
         let destination = arg_text(args, "destination")?;
@@ -1178,6 +1292,25 @@ impl<'a> Host<'a> {
     }
 }
 
+/// What a claim's page asks: the host's own runs before the recorded ones, the claim groups that ship with the program,
+/// and the pictures that the session keeps.
+impl claims::Held for Host<'_> {
+    fn run(&self, sha: &str) -> Option<HeldRun<'_>> {
+        match self.held_run(sha) {
+            Ok(at) => Some(self.runs[at].live().map_or(HeldRun::Recorded, HeldRun::Ran)),
+            Err(_) => self.torn.contains(sha).then_some(HeldRun::Damaged),
+        }
+    }
+
+    fn obligation(&self, group: &str) -> bool {
+        self.bindings.find(group).is_some()
+    }
+
+    fn picture(&self, digest: &str) -> bool {
+        self.saved.as_ref().and_then(|saved| saved.has_picture(digest)) == Some(true)
+    }
+}
+
 /// LB5.14's host questions, answered from the KN6 registry and the files the host holds.
 struct RestoredInputs<'a, 'b> {
     host: &'a Host<'b>,
@@ -1217,6 +1350,13 @@ impl PreflightHost for Host<'_> {
     }
 }
 
+/// What a row of a claim did: its record, and the reference that the next edit takes.
+fn claim_written(name: String, record: Json) -> Done {
+    let version = record.get("revision").cloned().unwrap_or(Json::Null);
+    let claim = object(vec![("record", Json::text(&name)), ("version", version)]);
+    Done { answer: object(vec![("claim", claim)]), records: vec![(name, record)] }
+}
+
 /// `research.obligation.export`'s `statement` argument (PS1.46): a typed StatementId, given as its content's SHA-256,
 /// or a named StatementId, given as the text of its FP.19 form, an object of exactly `kind` (`named`), `stage`,
 /// `commit` and `name`. A named ID is accepted here only so that the translator refuses it with
@@ -1242,11 +1382,13 @@ fn statement_id(text: &str) -> Result<StatementId, Error> {
 }
 
 /// Whether an answer has nothing to list: null, an empty list, or an object with at least one list field whose list
-/// fields are all empty (`research.runs`' `rows` and `archived`, `research.obligations`' `rows` and `exports`).
-fn empty(answer: Option<&Json>) -> bool {
+/// fields are all empty (`research.runs`' `rows` and `archived`, `research.obligations`' `rows` and `exports`). An
+/// answer with an `id` is about that one thing, a claim's page, and says something whatever its lists have.
+pub fn empty(answer: Option<&Json>) -> bool {
     match answer {
         None | Some(Json::Null) => true,
         Some(Json::List(items)) => items.is_empty(),
+        Some(Json::Object(fields)) if fields.contains_key("id") => false,
         Some(Json::Object(fields)) => {
             let mut lists = fields.values().filter_map(|value| match value {
                 Json::List(items) => Some(items),
