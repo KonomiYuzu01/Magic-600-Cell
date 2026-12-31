@@ -52,7 +52,7 @@
   "Shell.Switched > ShellMotion.Forget": "ShellMotion: Posted",
   "Shell.Switched > ShellMotion.Forget > MotionQueue.Forget": "MotionQueue: Clicking Waiting held lastQueuedSeconds pending",
   "Shell.Switched > KeyGroup.Forget": "KeyGroup: Open second",
-  "Shell.Switched > EditorPanel.Forget": "EditorPanel: _active _goes _keyed _newest _shown",
+  "Shell.Switched > EditorPanel.Forget": "EditorPanel: _active _goes _keyDue _keyed _newest _shown",
   "Shell.Switched > EditorPanel.Forget > VoidOnce.Reset": "VoidOnce: _job",
   "Shell.Switched > EditorPanel.Forget > RunScripts.Clear": "RunScripts: _newest _versions",
   "Shell.Switched > EditorPanel.Forget > ScriptLines.Forget": "ScriptLines: _kept",
