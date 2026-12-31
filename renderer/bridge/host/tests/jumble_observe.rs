@@ -5,6 +5,7 @@
 
 mod clock;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_char, c_void};
 use std::mem::size_of;
@@ -500,12 +501,17 @@ impl Harness {
     }
 
     fn read_answer(&self) -> (String, Value) {
+        self.read_json(m6h_answer)
+    }
+
+    fn read_json(&self, read: unsafe extern "C" fn(*mut ShellHost, *mut u8, u32, *mut u32) -> i32) -> (String, Value) {
         let mut needed = 0u32;
         // SAFETY: live handle.
-        let rc = unsafe { m6h_answer(self.host, ptr::null_mut(), 0, &mut needed) };
+        let rc = unsafe { read(self.host, ptr::null_mut(), 0, &mut needed) };
         assert_eq!(rc, M6H_E_INVALID_ARGUMENT);
         let mut buf = vec![0u8; needed as usize];
-        let rc = unsafe { m6h_answer(self.host, buf.as_mut_ptr(), needed, &mut needed) };
+        // SAFETY: live handle and as many writable bytes as it asked for.
+        let rc = unsafe { read(self.host, buf.as_mut_ptr(), needed, &mut needed) };
         assert_eq!(rc, M6H_OK);
         let text = std::str::from_utf8(&buf[..needed as usize - 1]).expect("utf8").to_owned();
         let val = json::parse(text.as_bytes()).expect("valid JSON answer");
@@ -1591,8 +1597,13 @@ fn an_answer_of_an_older_head_is_not_delivered() {
 #[test]
 fn no_worker_outlives_its_solve() {
     let mut h = Harness::new("outlives");
-    let letters = fixture_letters(&menu_ia_path(), 40);
-    let requests = [after_request(&letters[..1], Some(57)), r#"{"kind":"trend"}"#.to_owned()];
+    let letters = fixture_letters(&menu_ia_path(), 4);
+    let requests = [after_request(&letters[3..], Some(57)), r#"{"kind":"trend"}"#.to_owned()];
+    // The control at the close counts the turns that the host has shown, so they are made while the solve is open.
+    let open = |h: &mut Harness, tag: &str| {
+        h.open_fresh(tag, Puzzle::JumbleOn, &menu_ia_path(), &[]);
+        letters[..3].iter().for_each(|&letter| h.turn(letter));
+    };
     let held = || {
         let at_work = Arc::new(AtomicBool::new(false));
         let seen = at_work.clone();
@@ -1612,17 +1623,22 @@ fn no_worker_outlives_its_solve() {
         (probe, at_work)
     };
     for (at, (request, close)) in requests.iter().flat_map(|request| [(request, false), (request, true)]).enumerate() {
-        h.open_fresh(&format!("outlives-{at}"), Puzzle::JumbleOn, &menu_ia_path(), &letters);
+        open(&mut h, &format!("outlives-{at}"));
         let (probe, at_work) = held();
         h.host_mut().jumble.probe = Some(probe.clone());
-        assert_eq!(field(&h.observe(request).1, "state").as_str(), Some("pending"));
+        let (_, answer) = h.observe(request);
+        assert_eq!(field(&answer, "state").as_str(), Some("pending"));
         wait_until(|| at_work.load(Ordering::SeqCst), "the worker is at work");
         h.host_mut().jumble.probe = None;
         assert_eq!(Arc::strong_count(&probe), 2, "the worker holds the other one");
         if close {
-            let mut pass = 0;
+            // The control opens the folder again, which a reader of the journal would keep locked.
+            let (mut pass, shown) = (0, field(&answer, "revision").as_i64().expect("a revision") as u64);
             // SAFETY: live handle and writable result.
-            assert_eq!(unsafe { m6h_close_session(h.host, 0, &mut pass) }, M6H_OK, "{}", h.last_error());
+            assert_eq!(unsafe { m6h_close_session(h.host, shown, &mut pass) }, M6H_OK, "{}", h.last_error());
+            let (raw, check) = h.read_json(m6h_check);
+            assert_eq!((pass, field(&check, "pass")), (1, &Value::Bool(true)), "{request}: {raw}");
+            assert_eq!(field(&check, "reopen_error"), &Value::Null);
         } else {
             h.host_mut().retire_session().expect("retire_session");
         }
@@ -1631,7 +1647,7 @@ fn no_worker_outlives_its_solve() {
         assert_eq!((field(&off, "state").as_str(), field(&off, "result")), (Some("off"), &Value::Null));
     }
     // A host that goes while its worker works ends it, too.
-    h.open_fresh("outlives-host", Puzzle::JumbleOn, &menu_ia_path(), &letters);
+    open(&mut h, "outlives-host");
     let (probe, at_work) = held();
     h.host_mut().jumble.probe = Some(probe.clone());
     h.observe(&requests[1]);
@@ -1922,8 +1938,8 @@ fn the_trend_says_null_for_what_is_not_counted_yet() {
     assert_eq!(seen.lock().unwrap().iter().map(String::as_str).collect::<Vec<_>>(), ["nu", "trend"]);
 }
 
-/// Three rows, a preview and the trend asked for at every frame are all answered, one after another: a word goes ahead of
-/// the trend, and no two of them are computed at once. A word that is asked for again is not computed again, and of five
+/// Three rows, a preview and six pages of the trend asked for at every frame are all answered, one after another: a word
+/// goes ahead of the trend, and no two of them are computed at once. A word that is asked for again is not computed again, and of five
 /// words the four that were asked for last are kept.
 #[test]
 fn three_rows_a_preview_and_the_trend_are_answered_together_and_four_words_are_kept() {
@@ -1942,8 +1958,9 @@ fn three_rows_a_preview_and_the_trend_are_answered_together_and_four_words_are_k
     let mut draw = Draw(3);
     let state = h.current_state();
     let words: Vec<_> = (0..5).map(|_| after_request(&draw.word(&state, 3), Some(57))).collect();
-    let mut asked = words[..4].to_vec();
-    asked.insert(1, r#"{"kind":"trend"}"#.to_owned());
+    // The window asks for every page that it shows, so more questions than one belong to the trend.
+    let pages = (0..6).map(|page| format!(r#"{{"kind":"trend","after_step":{},"limit":2}}"#, 2 * page));
+    let asked: Vec<_> = words[..4].iter().cloned().chain(pages).collect();
     let mut answers = vec![None; asked.len()];
     let deadline = Instant::now() + Duration::from_secs(120);
     while answers.iter().any(Option::is_none) {
@@ -1973,6 +1990,184 @@ fn three_rows_a_preview_and_the_trend_are_answered_together_and_four_words_are_k
     assert!(!complete(&words[1]), "of five words four are kept");
     assert!(h.observe_settled(&words[1]).0.contains("complete"));
     assert_eq!(computed(), 6);
+}
+
+/// A word that the window asked for once, while another one was computed, does not keep the trend from its turn when only
+/// the trend is asked for after that; neither do more words than answers are kept.
+#[test]
+fn a_word_that_nobody_asks_for_again_does_not_hold_up_the_trend() {
+    let h = Harness::new("let-go");
+    let letters = fixture_letters(&menu_ia_path(), 7);
+    h.open_session(Puzzle::JumbleOn, &menu_ia_path(), &letters[..5]);
+    let mut draw = Draw(4);
+    for (words, &letter) in [2, 7].iter().zip(&letters[5..]) {
+        h.turn(letter);
+        let state = h.current_state();
+        for _ in 0..*words {
+            let (raw, answer) = h.observe(&after_request(&draw.word(&state, 3), None));
+            assert_eq!(field(&answer, "state").as_str(), Some("pending"), "{raw}");
+        }
+        assert_eq!(whole_trend(&h, 500).last().map(|step| step.at), Some(h.head_step()));
+    }
+}
+
+/// How often a read asks whether it is to stop.
+fn looks(read: impl FnOnce(Cancel)) -> u64 {
+    let looks = Cell::new(0);
+    let count = || {
+        looks.set(looks.get() + 1);
+        false
+    };
+    read(Cancel(Some(&count)));
+    looks.get()
+}
+
+/// Lets each walk of the trend look at its flag only so many times. Then it waits until it is told to end.
+#[derive(Default)]
+struct Leash {
+    looks: AtomicU64,
+    held: AtomicBool,
+}
+
+impl Leash {
+    fn on(h: &Harness) -> Arc<Leash> {
+        let leash = Arc::new(Leash::default());
+        let worker = leash.clone();
+        h.host_mut().jumble.probe = Some(Arc::new(move |_, _, look, stop| {
+            if look >= worker.looks.load(Ordering::SeqCst) {
+                worker.held.store(true, Ordering::SeqCst);
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+            Ok(())
+        }));
+        leash
+    }
+
+    /// Asks for the trend until its walk has looked `looks` times, or until every step is known; gives the last answer.
+    fn walk(&self, h: &Harness, looks: u64) -> Value {
+        self.looks.store(looks, Ordering::SeqCst);
+        self.held.store(false, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let (raw, answer) = h.observe(r#"{"kind":"trend"}"#);
+            if self.held.load(Ordering::SeqCst) || field(&answer, "state").as_str() == Some("complete") {
+                return h.observe(r#"{"kind":"trend"}"#).1;
+            }
+            assert!(Instant::now() < deadline, "neither held nor whole: {raw}");
+            // SAFETY: live handle.
+            assert_eq!(unsafe { m6h_pump(h.host) }, M6H_OK);
+        }
+    }
+}
+
+/// Turns that come while the walk goes back do not send it back to the head: it counts what is new and goes on where it
+/// was. Here no walk is long enough to undo the long word at once, and each ends with a new turn, so the steps below the
+/// word are only reached by walks that go on.
+#[test]
+fn steady_turns_do_not_keep_the_old_steps_from_being_counted() {
+    let h = Harness::new("steady");
+    let mut draw = Draw(6);
+    h.open_session(Puzzle::JumbleOn, &menu_ia_path(), &[]);
+    let mut way = Vec::new();
+    let turn = |way: &mut Vec<Step>, draw: &mut Draw| {
+        h.turn(draw.word(&h.current_state(), 1)[0]);
+        way.push(Step::slow(h.head_step(), &h.current_state()));
+    };
+    (0..3).for_each(|_| turn(&mut way, &mut draw));
+    h.commit_word(&draw.word(&h.current_state(), 40));
+    h.settle();
+    way.push(Step::slow(h.head_step(), &h.current_state()));
+    turn(&mut way, &mut draw);
+
+    // One walk can count a new head and undo a few turns more.
+    let (exact, state) = (&models().1, h.current_state());
+    let count = looks(|cancel| drop(cuts::counts_until(exact, &state, cancel).expect("counts")));
+    let back = {
+        let (cap, item) = draw.word(&state, 1)[0];
+        let twist = state.menu().expect("a menu").item_at(exact, cap as usize, item as usize).expect("an item");
+        looks(|cancel| drop(state.clone().apply_until(exact, &twist, None, &[], cancel).expect("a turn")))
+    };
+    let leash = Leash::on(&h);
+    let old = way.len();
+    let mut walks = 0;
+    loop {
+        let answer = leash.walk(&h, count + 4 * back);
+        let rows = field(&answer, "result/steps").as_array().expect("rows").to_vec();
+        assert_eq!(rows.len(), way.len());
+        let unknown = rows[..old].iter().filter(|row| row.as_array().unwrap()[1] == Value::Null).count();
+        if unknown == 0 {
+            break;
+        }
+        walks += 1;
+        assert!(walks < 15, "{unknown} of {old} old steps are not counted (a count {count} looks, a turn {back})");
+        turn(&mut way, &mut draw);
+    }
+    assert!(walks > 3, "the long word was undone at once, in {walks} walks (a count {count} looks, a turn {back})");
+    leash.looks.store(u64::MAX, Ordering::SeqCst);
+    turn(&mut way, &mut draw);
+    assert_eq!(whole_trend(&h, 500), way);
+}
+
+/// Whatever comes while the trend is walked, turns, words, undo and redo, and wherever it is then: the rows are what a
+/// slow count says.
+#[test]
+fn the_trend_is_right_whatever_comes_while_it_is_walked() {
+    let h = Harness::new("whatever");
+    h.open_session(Puzzle::JumbleOn, &menu_ia_path(), &[]);
+    let (mut way, mut undone, mut draw) = (Vec::<Step>::new(), Vec::new(), Draw(7));
+    let leash = Leash::on(&h);
+    let mut state = h.current_state();
+    play(&mut state, &fixture_letters(&menu_ia_path(), 3));
+    // The first read of all builds tables, and looks far more often than the later ones.
+    let read = |cancel: Cancel| drop(cuts::counts_until(&models().1, &state, cancel).expect("counts"));
+    let [_, count] = [looks(read), looks(read)];
+    for round in 0..60 {
+        match draw.below(8) {
+            0 | 1 if !way.is_empty() => {
+                h.step("undo");
+                undone.extend(way.pop());
+            }
+            2 | 3 if !undone.is_empty() => {
+                h.step("redo");
+                way.extend(undone.pop());
+            }
+            other => {
+                match draw.word(&h.current_state(), if other == 4 { 6 } else { 1 })[..] {
+                    [turn] => h.turn(turn),
+                    ref word => {
+                        h.commit_word(word);
+                        h.settle();
+                    }
+                }
+                undone.clear();
+                way.push(Step::slow(h.head_step(), &h.current_state()));
+            }
+        }
+        if draw.below(10) > 0 {
+            // Most walks end before they have counted one state, and leave a place to go on from.
+            let most = if draw.below(4) > 0 { count } else { 12 * count };
+            let answer = leash.walk(&h, 1 + draw.below(most as usize) as u64);
+            // What is there already is right, too.
+            let rows = answer.get("result").and_then(|result| result.get("steps")).and_then(Value::as_array);
+            for (row, step) in rows.into_iter().flatten().zip(&way) {
+                let known = row.as_array().expect("a row")[1] != Value::Null;
+                assert!(!known || Step::read(row) == *step, "round {round}: {} is not {step:?}", row.canonical());
+            }
+        }
+    }
+    // Turns so quick that none is counted leave more places than are kept.
+    for _ in 0..8 {
+        h.turn(draw.word(&h.current_state(), 1)[0]);
+        way.push(Step::slow(h.head_step(), &h.current_state()));
+        leash.walk(&h, count / 2);
+    }
+    leash.looks.store(u64::MAX, Ordering::SeqCst);
+    h.step("undo");
+    way.pop();
+    assert_eq!(whole_trend(&h, 7), way);
 }
 
 /// Never: a question changes the solve, its journal, its files, its caches or its preview, or the repair list (test 6; its
@@ -2022,6 +2217,47 @@ fn the_gauges_change_nothing_and_the_repair_list_stays() {
     assert!(preview() == shown, "the preview is another one");
     let after = stands(&h);
     assert!(before == after, "a question changed the solve, its journal, its files, its caches or the repair list");
+}
+
+/// How long the end of a solve waits for the gauges' worker at height 8, from the flag to the worker's end, at moments
+/// that are drawn (run explicitly with `--release -- --ignored --nocapture`).
+#[test]
+#[ignore = "a measurement, for a release build"]
+fn measure_how_long_an_end_waits_for_the_worker() {
+    let h = Harness::new("waits");
+    let start = visible_start("EJ8");
+    let (long, short) = start.split_at(start.len() - 10);
+    h.open_after(long);
+    short.iter().for_each(|&turn| h.turn(turn));
+    let (state, mut draw) = (h.current_state(), Draw(10));
+    let blocked = slowly(&state, 0).blocked[0] as u32;
+    for (kind, longest) in [("after", 1300), ("trend", 400)] {
+        let mut waits = Vec::new();
+        while waits.len() < 100 {
+            let request = match kind {
+                "after" => after_request(&draw.word(&state, 3), Some(blocked)),
+                _ => r#"{"kind":"trend"}"#.to_owned(),
+            };
+            // The worker holds the probe as long as it lives.
+            let probe: Probe = Arc::new(|_, _, _, _| Ok(()));
+            h.host_mut().jumble.probe = Some(probe.clone());
+            let (raw, answer) = h.observe(&request);
+            assert_eq!(field(&answer, "state").as_str(), Some("pending"), "the walk is too short: {raw}");
+            h.host_mut().jumble.probe = None;
+            thread::sleep(Duration::from_millis(draw.below(longest) as u64));
+            let works = Arc::strong_count(&probe) == 2;
+            let start = Instant::now();
+            h.observe(&request.replacen('{', r#"{"cancel":true,"#, 1));
+            while Arc::strong_count(&probe) == 2 {
+                thread::yield_now();
+            }
+            if works {
+                waits.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        waits.sort_by(f64::total_cmp);
+        println!("{kind}: middle {:.1} ms, longest {:.1} ms of {}", waits[50], waits[99], waits.len());
+    }
 }
 
 /// What the questions cost through the host (run explicitly with `--release -- --ignored --nocapture`).

@@ -8,9 +8,10 @@
 //!   not known yet is `null`.
 //!
 //! Both have one worker beside that of the five other questions, so neither side stops the other. An `after` goes ahead of
-//! the trend, which later goes on where it was. No answer compares two words or says which of them is better, and nothing
-//! here changes the solve, its journal or its preview.
+//! the trend, which later goes on where it was, also when a commit came meanwhile. No answer compares two words or says
+//! which of them is better, and nothing here changes the solve, its journal or its preview.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -34,8 +35,10 @@ use super::{Outcome, Page, Payload, Present, QueryKey, QueryKind, Run, WorkKey};
 /// The answers to `after` that are kept: those of the three rows that stand side by side, and that of the one preview that
 /// stands in the views.
 const ANSWERS: usize = 4;
-/// A word that none of the last so many questions named is not waited for any more.
+/// A word that none of the last so many questions about words named is not waited for any more.
 const RECENT: usize = 8;
+/// How many places of the walk back are kept. A place is a whole state, of some 2 MB.
+const PLACES: usize = 4;
 /// How many actions of the journal are read before others may have it.
 const READ_AT_ONCE: usize = 256;
 
@@ -79,14 +82,41 @@ struct Line {
     known: HashMap<String, Counts>,
     /// The commits up to a head, ascending: each commit's number and the digest of the state after it.
     steps: Option<(u64, Vec<(u64, String)>)>,
-    reached: Option<Reached>,
+    /// Where walks back stopped. A commit that comes meanwhile leaves its own way down to what is known, and below that a
+    /// walk goes on from here.
+    places: Vec<Place>,
 }
 
-/// Where the walk back stopped: at `state`, which is the state after the commit `step` less its last `undone` turns.
-struct Reached {
+/// A place on the way back: `state` is the one after the commit `step` less its last `undone` turns.
+struct Place {
     step: u64,
     undone: usize,
     state: State,
+}
+
+impl Line {
+    /// The newest of `steps` that is not counted, and the nearest place from which the way back meets it, taken out of
+    /// those that are kept; both by their index in `steps`. A place that no such step needs is let go.
+    fn next(&mut self, steps: &[Step]) -> Option<(usize, usize, Place)> {
+        let mut places: Vec<_> = std::mem::take(&mut self.places)
+            .into_iter()
+            .filter_map(|place| Some((steps.binary_search_by_key(&place.step, |step| step.order).ok()?, place)))
+            .collect();
+        places.sort_by_key(|(at, place)| (*at, Reverse(place.undone)));
+        let unknown = |step: &Step| !self.known.contains_key(&step.post);
+        // The steps that are met from a lower place are met sooner from there.
+        let mut below = 0;
+        places.retain(|(at, place)| {
+            let meets = at + usize::from(place.undone == 0);
+            steps[std::mem::replace(&mut below, meets)..meets].iter().any(unknown)
+        });
+        let (at, place) = places.pop()?;
+        let goal = steps[..below].iter().rposition(unknown)?;
+        // The lowest ones are the farthest from the head, and so took the longest.
+        places.truncate(PLACES - 1);
+        self.places = places.into_iter().map(|(_, place)| place).collect();
+        Some((goal, at, place))
+    }
 }
 
 fn open(line: &Mutex<Line>) -> MutexGuard<'_, Line> {
@@ -97,6 +127,8 @@ fn open(line: &Mutex<Line>) -> MutexGuard<'_, Line> {
 #[derive(Default)]
 pub(super) struct Gauges {
     run: Option<Run>,
+    /// What the last questions about words asked for, the newest at the end. The trend's have no place here: a window asks
+    /// for several of its pages at every frame.
     recent: VecDeque<WorkKey>,
     /// The kept answers to `after`, the one that was asked for last at the end.
     answers: VecDeque<(WorkKey, Outcome)>,
@@ -138,31 +170,34 @@ impl Gauges {
         }
         self.answers.push_back((key, outcome));
         while self.answers.len() > ANSWERS {
-            self.answers.pop_front();
+            // This word is computed again only when it is asked for again.
+            let gone = self.answers.pop_front();
+            self.recent.retain(|key| gone.as_ref().is_none_or(|(gone, _)| gone != key));
         }
     }
 
-    /// Notes the question `key`, whose answer is then the newest of those that are kept, and says whether its work starts
-    /// now. Only a question starts work.
-    pub(super) fn starts(&mut self, key: &WorkKey) -> bool {
-        let kept = self.answers.iter().position(|(kept, _)| kept == key);
-        let kept = kept.and_then(|at| self.answers.remove(at));
-        self.answers.extend(kept);
-        self.recent.push_back(key.clone());
-        while self.recent.len() > RECENT {
-            self.recent.pop_front();
-        }
-        let waits = |key: &WorkKey| key.query.kind == QueryKind::After && self.answer(key).is_none();
-        match (&self.run, key.query.kind) {
-            (Some(run), _) => {
-                if waits(key) && run.key.query.kind == QueryKind::Trend {
-                    run.cancel.store(true, Ordering::Relaxed);
-                }
-                false
+    /// Notes the question `key`, whose answer is then the newest of those that are kept, and gives the question whose work
+    /// starts now. That is the word without an answer that was asked for last, and the trend when no word waits. So a word
+    /// that is not asked for any more never holds up the trend. Only a question starts work.
+    pub(super) fn asked(&mut self, key: &WorkKey) -> Option<WorkKey> {
+        let trend = key.query.kind == QueryKind::Trend;
+        if !trend {
+            let kept = self.answers.iter().position(|(kept, _)| kept == key);
+            let kept = kept.and_then(|at| self.answers.remove(at));
+            self.answers.extend(kept);
+            self.recent.push_back(key.clone());
+            while self.recent.len() > RECENT {
+                self.recent.pop_front();
             }
-            (None, QueryKind::Trend) => self.walked.is_none() && !self.recent.iter().any(waits),
-            (None, _) => waits(key),
         }
+        let word = self.recent.iter().rev().find(|word| self.answer(word).is_none());
+        if let Some(run) = &self.run {
+            if word.is_some() && run.key.query.kind == QueryKind::Trend {
+                run.cancel.store(true, Ordering::Relaxed);
+            }
+            return None;
+        }
+        word.or((trend && self.walked.is_none()).then_some(key)).cloned()
     }
 
     /// What the worker of `key` takes along: `journal` gives the reader and its newest action.
@@ -443,60 +478,44 @@ impl Way {
 pub(super) fn trend(exact: &Exact, state: &State, given: Given, cancel: Cancel) -> Result<Outcome, Halt> {
     let way = given.trend.ok_or_else(|| Halt::Failed("the trend needs the journal".to_owned()))?;
     let steps = way.steps(cancel)?;
-    let (first, reached) = {
+    {
         let mut line = open(&way.line);
         line.steps = Some((way.head, steps.iter().map(|step| (step.order, step.post.clone())).collect()));
-        let unknown = |step: &Step| !line.known.contains_key(&step.post);
-        let first = steps.iter().position(unknown);
-        // The walk goes on where an earlier one stopped if that is on this way and nothing above it is unknown.
-        let last = steps.iter().rposition(unknown);
-        let reached = line.reached.take().and_then(|reached| {
-            let at = steps.iter().position(|step| step.order == reached.step)?;
-            last.is_none_or(|last| last < at || (last == at && reached.undone == 0)).then_some((at, reached))
-        });
-        (first, reached)
-    };
-    let Some(first) = first else {
-        // Everything is known: the walk's place is still the nearest one to what a later head may ask for.
-        open(&way.line).reached = reached.map(|(_, reached)| reached);
-        return Ok(Outcome::Complete(Payload::Trend));
-    };
-    let (at, mut reached) = reached.unwrap_or_else(|| {
-        let last = steps.len() - 1;
-        (last, Reached { step: steps[last].order, undone: 0, state: state.clone() })
-    });
-    let ended = back(exact, &way, &steps[first..=at], &mut reached, cancel);
-    if !matches!(ended, Err(Halt::Failed(_))) {
-        open(&way.line).reached = Some(reached);
+        let head = steps.last().map(|step| Place { step: step.order, undone: 0, state: state.clone() });
+        line.places.extend(head);
     }
-    ended.map(|()| Outcome::Complete(Payload::Trend))
+    loop {
+        let next = open(&way.line).next(&steps);
+        let Some((goal, at, mut place)) = next else { return Ok(Outcome::Complete(Payload::Trend)) };
+        let counted = back(exact, &way, &steps[goal..=at], &mut place, cancel);
+        // A stop leaves the place where the walk was.
+        if !matches!(counted, Err(Halt::Failed(_))) {
+            open(&way.line).places.push(place);
+        }
+        counted?;
+    }
 }
 
-/// Walks back from `reached`, which is in the last of `steps`, to the state after the first one, and keeps the counts that
-/// are not known. A stop leaves `reached` where the walk was.
-fn back(exact: &Exact, way: &Way, steps: &[Step], reached: &mut Reached, cancel: Cancel) -> Result<(), Halt> {
+/// Walks back from `place`, which is in the last of `steps`, to the state after the first one, and counts that.
+fn back(exact: &Exact, way: &Way, steps: &[Step], place: &mut Place, cancel: Cancel) -> Result<(), Halt> {
     for (at, step) in steps.iter().enumerate().rev() {
-        if reached.undone == 0 {
-            if reached.state.digest(exact) != step.post {
-                return Err(Halt::Failed(format!("the way back does not meet the state after e{}", step.order)));
-            }
-            if !open(&way.line).known.contains_key(&step.post) {
-                let counts = counts_until(exact, &reached.state, cancel)?;
-                open(&way.line).known.insert(step.post.clone(), counts);
-            }
+        if place.undone == 0 && place.state.digest(exact) != step.post {
+            return Err(Halt::Failed(format!("the way back does not meet the state after e{}", step.order)));
         }
         let Some(before) = at.checked_sub(1) else { break };
-        while let Some(turn) = way.turn(exact, step, reached.undone)? {
+        while let Some(turn) = way.turn(exact, step, place.undone)? {
             let failed = |why: &str| Halt::Failed(format!("a turn of e{} is not undone: {why}", step.order));
             let inverse =
                 Twist::new(exact, turn.grip, transpose(&turn.matrix)).map_err(|why| failed(&why.to_string()))?;
-            let undone = reached.state.apply_until(exact, &inverse, None, &[], cancel)?;
+            let undone = place.state.apply_until(exact, &inverse, None, &[], cancel)?;
             if undone.status != Status::Admissible {
                 return Err(failed(undone.status.as_str()));
             }
-            reached.undone += 1;
+            place.undone += 1;
         }
-        (reached.step, reached.undone) = (steps[before].order, 0);
+        (place.step, place.undone) = (steps[before].order, 0);
     }
+    let counts = counts_until(exact, &place.state, cancel)?;
+    open(&way.line).known.insert(steps[0].post.clone(), counts);
     Ok(())
 }
