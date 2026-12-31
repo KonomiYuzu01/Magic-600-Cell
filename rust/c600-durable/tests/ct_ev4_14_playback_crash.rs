@@ -136,7 +136,7 @@ fn ct_ev4_14_child_durable_before_the_advance() {
     disk.fail_from(disk.writes() + 4);
     f.layer.run_jobs();
     assert_eq!(actions(&disk), before + 1, "the first child's action is durable, and no other");
-    let played = f.layer.undo_hint(Direction::Undo).expect("the played write").target;
+    let played = f.layer.desk_hint(Direction::Undo).expect("the played write").target;
     assert_eq!(played, recorded + 2, "the first step played as the third action");
 
     let g = crash(f, &disk);
@@ -155,7 +155,7 @@ fn ct_ev4_14_child_durable_before_the_advance() {
     h.layer.run_jobs();
     let finished = state(&h, "r");
     assert_eq!(finished.status, PlayStatus::Finished);
-    assert_eq!(h.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(played + 2), "the newest write");
+    assert_eq!(h.layer.desk_hint(Direction::Undo).map(|hint| hint.target), Some(played + 2), "the newest write");
     let i = crash(h, &disk);
     assert_eq!(state(&i, "r"), finished);
 }

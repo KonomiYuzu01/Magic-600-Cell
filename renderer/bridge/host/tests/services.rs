@@ -2113,12 +2113,12 @@ fn macro_set_export_check_import_and_overwrite_ask_through_host() {
         ("rename", json::object([("beta", string("beta_in"))])),
     ]);
     let imp = b.done("file.macro.import", imp_args);
-    let undo_hint = field(&imp, "history/mechanical/undo");
+    let undo_hint = field(&imp, "history/desk/undo");
 
     // One undo removes both imported macros; redo puts both back; reopen replays identically.
-    let undone = b.done("session.undo", json::object([("hint", undo_hint)]));
-    let redo_hint = field(&undone, "history/mechanical/redo");
-    b.done("session.redo", json::object([("hint", redo_hint)]));
+    let undone = b.done("desk.undo", json::object([("hint", undo_hint)]));
+    let redo_hint = field(&undone, "history/desk/redo");
+    b.done("desk.redo", json::object([("hint", redo_hint)]));
     b.reopen(|| ());
     // After reopen, grant the docs folder again and verify checking reports `alpha` as `same`.
     let b_file = format!("{}/pack.c600macros", b.docs());

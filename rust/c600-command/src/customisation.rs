@@ -16,7 +16,8 @@
 //! - An admitted change is one workspace transaction with `confirm: true` that writes the one record
 //!   [`OVERLAY_RECORD`]: the whole value of each part of the overlay that changes, before and after, the content
 //!   digests of the overlay it leads from and to, and the run that asked for it. Its result is the payload's digest,
-//!   which a replay computes again. Names under `overlay/` are this record's: no other row or job writes one. A session
+//!   which a replay computes again. A choice of a layout alone writes [`LAYOUT_RECORD`] in the same form. Names under
+//!   `overlay/` are the customisations': no other row or job writes one. A session
 //!   from before this rule may hold one that another row wrote, or an entry that served one of the nine; it is plain
 //!   data there, and never a step.
 //! - One answer decides whether a step may be made, for a new change, an undo and a redo alike: none is while the
@@ -69,6 +70,10 @@ pub const CUSTOMISATION_ROWS: [&str; 9] = [
 pub const OVERLAY_PREFIX: &str = "overlay/";
 /// The record that holds the last customisation.
 pub const OVERLAY_RECORD: &str = "overlay/change";
+/// The record that holds the last choice of a layout that changed no setting, since such a choice stands in no history
+/// (ADR-D01.14; owner, 31 December 2026). It has a name of its own, so that the choice writes over no step of the
+/// settings. An older journal's choice is a step of the layout history and wrote [`OVERLAY_RECORD`].
+pub const LAYOUT_RECORD: &str = "overlay/layout";
 /// The provenance block of the record: the solver's own confirmation wrote it.
 pub const OVERLAY_PROVENANCE: &str = "overlay.change";
 /// The format of the record's payload.
@@ -371,7 +376,7 @@ fn nat(value: Option<&Value>) -> Option<u64> {
 ///
 /// - `LayoutRef` and `CheckedBindingsRef`: a [`Reference`].
 /// - `KeymapRevisionRef`: `{"digest": 64 hexadecimal digits, "revision": Nat}`, the digest of the overlay's key part and
-///   the version of [`OVERLAY_RECORD`].
+///   how often the customisations' two records were written.
 /// - `DensityPresetId`: one of [`DENSITIES`]. `ThemeFamilyId`: lower-case letters, digits, `-` and `_`.
 /// - `ThemeSeedKnobs`: an object with one knob or more, each a whole number of millionths.
 /// - `BindingEdits`: a list of one to [`OPERATIONS`] edits, each `{"chord", "context", "target"}`, for a key that
@@ -414,7 +419,7 @@ pub(crate) fn form(ty: &str, value: &Value) -> Option<bool> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reference {
     pub id: u64,
-    /// The version of [`OVERLAY_RECORD`] that the change was staged at.
+    /// How often the customisations' two records had been written when the change was staged.
     pub revision: u64,
     /// The digest of the operations, the change, the session and the epoch.
     pub digest: String,
@@ -522,6 +527,11 @@ impl Change {
     /// A choice with no settings to write or restore.
     pub fn layout_only(&self) -> bool {
         self.base == self.next && self.after.len() == 1 && self.after.contains_key(LAYOUT)
+    }
+
+    /// Whether it sets the keys or the look, and not the arrangement alone.
+    pub fn sets(&self) -> bool {
+        self.after.keys().any(|part| part != LAYOUT && part != LAYOUTS)
     }
 
     /// The record's payload.
@@ -657,7 +667,8 @@ impl OverlayStep {
 /// The one record of a confirmed change.
 pub(crate) fn record(change: &Change) -> RecordWrite {
     let value = RecordValue { payload: change.to_payload(), provenance: OVERLAY_PROVENANCE.to_owned() };
-    RecordWrite { name: OVERLAY_RECORD.to_owned(), value: Some(value) }
+    let name = if change.layout_only() { LAYOUT_RECORD } else { OVERLAY_RECORD };
+    RecordWrite { name: name.to_owned(), value: Some(value) }
 }
 
 /// The change that `transaction` is: a completion of one of the nine rows that writes under [`OVERLAY_PREFIX`] with this
@@ -677,16 +688,18 @@ pub(crate) fn change_in(transaction: &Transaction) -> Result<Option<Change>, ()>
         return Ok(None);
     }
     let [RecordWrite { name, value: Some(value) }] = transaction.records.as_slice() else { return Err(()) };
-    let sound =
-        transaction.confirm && name == OVERLAY_RECORD && transaction.result.as_ref() == Some(&digest(&value.payload));
-    Change::from_payload(&value.payload).filter(|_| sound).map(Some).ok_or(())
+    let change = Change::from_payload(&value.payload).ok_or(())?;
+    // A choice of a layout that stands in the layout history is an older journal's.
+    let own = if change.layout_only() && transaction.history.is_some() { LAYOUT_RECORD } else { OVERLAY_RECORD };
+    let sound = transaction.confirm && name == own && transaction.result.as_ref() == Some(&digest(&value.payload));
+    sound.then_some(Some(change)).ok_or(())
 }
 
 /// Where a change is staged and invoked: what a [`Reference`] is bound to.
 pub(crate) struct Place<'a> {
     pub session: &'a str,
     pub epoch: u64,
-    /// The version of [`OVERLAY_RECORD`].
+    /// How often the customisations' two records were written.
     pub revision: u64,
 }
 

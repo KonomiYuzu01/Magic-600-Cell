@@ -19,6 +19,7 @@ use c600_shell_editor::*;
 use c600_shell_host::overlay::{
     m6h_overlay_commit, m6h_overlay_lay, m6h_overlay_open, m6h_overlay_preview, m6h_overlay_state,
 };
+use c600_shell_host::results::m6h_receipts;
 use c600_shell_host::services::m6h_documents;
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
@@ -36,7 +37,7 @@ const KEY: &str = "Ctrl+Shift+KeyR";
 #[test]
 fn the_abi_versions() {
     assert_eq!(m6e_abi_version(), 5);
-    assert_eq!(m6h_abi_version(), 18);
+    assert_eq!(m6h_abi_version(), 19);
 }
 
 #[test]
@@ -542,7 +543,18 @@ fn the_shipped_template_goes_the_whole_way() {
     assert_eq!(operations(&again), STUDIO, "the new key runs the approved entry");
     assert_ne!(number(&again), number(&result), "another run is another proposal");
 
-    host.press("Ctrl+Alt+KeyZ");
+    // The layout history has no key: a button sends its row with the hint of the last receipt.
+    // SAFETY: a live handle; the number is not asked for.
+    host.ok(unsafe { m6h_receipts(host.host, 0, std::ptr::null_mut()) }, "receipts");
+    let hint = host
+        .answer()
+        .get("receipts")
+        .and_then(Value::as_array)
+        .and_then(|all| all.last())
+        .and_then(|last| last.get("history")?.get("workspace")?.get("undo"))
+        .expect("a step")
+        .canonical();
+    assert_eq!(status(&host.invoke_with("layout.undo", &format!(r#"{{"hint": {hint}}}"#)).0), "committed");
     let undone = state();
     assert_eq!(field(&undone, "recorded"), "in-use");
     assert_eq!(row(undone.get("applied").expect("the window is told")), None, "the undo takes the key back");

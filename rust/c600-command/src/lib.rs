@@ -666,7 +666,7 @@
 //!     [`CommandLayer::applied_filter_stands`] says whether the present is still what it captured.
 //!   - A workspace completion of a row whose undo class is `workspace` is one undoable action: a language-defined
 //!     workspace row's (LG3.5, LB7.2; LP2's reading 18), `filter.apply`'s, and since the command table's freeze
-//!     `set.save`'s, `filter.save`'s and `structure.layer`'s too (LB7.2, CM.17). `session.undo` and `session.redo`
+//!     `set.save`'s, `filter.save`'s and `structure.layer`'s too (LB7.2, CM.17). `desk.undo` and `desk.redo`
 //!     write each of its records' values before or after it again as one action, answering `committed` with equal
 //!     puzzle hashes and advancing the workspace revision and the records' versions (LI.26). The journal keeps the
 //!     writes in `records`, where an undo's value is `null` when it leaves the record empty. A replay decides
@@ -747,6 +747,7 @@ pub use layer::check::{BuiltCheck, CheckJob, CHECK_ROW};
 pub use layer::completion::{CompletionReading, Moment, MomentKind};
 pub use layer::computing::{BuiltPreview, PreviewJob};
 pub use layer::effort::{Effort, Far, Watch as EffortWatch};
+pub use layer::kept;
 pub use layer::library::{
     LibraryMacro, LibraryWord, MacroRevisionRef, MACRO_ADD_ROW, MACRO_REPLACE_ROW, MACRO_SELECT_ROW,
 };
@@ -760,12 +761,15 @@ pub use layer::scramble::{
 };
 pub use layer::setups::TableWay;
 pub use layer::solving;
+/// One of the three histories of ADR-D01.14, by the name of the type inside the layer.
+pub use layer::History as StepHistory;
 pub use layer::{
     object_copy_args, rollback_step, run_is_stale, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm,
     ExpectedKind, FindResult, HistoryPosition, Invocation, JobOutput, LiveJob, MonotonicClock, NameReadError,
     NameReason, NamesBuild, NamesTable, Object, Played, Position, Preview, PreviewHead, PreviewState, ProgramJob,
-    ResolvedObject, Rollback, RunEnd, RunWord, TowerAtHead, WordPreview, EXPLORE_ROW, FIND_LIMIT, LAYOUT_REDO_ROW,
-    LAYOUT_UNDO_ROW, OBJECT_COPY_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
+    ResolvedObject, Rollback, RunEnd, RunWord, TowerAtHead, WordPreview, CLAIM_EDIT_ROW, CLAIM_MAKE_ROW, DESK_REDO_ROW,
+    DESK_UNDO_ROW, EXPLORE_ROW, FIND_LIMIT, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, OBJECT_COPY_ROW, ONE_KEY_ROW,
+    PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
 };
 pub use macros::{Alphabet, Macro, MACRO_SAVE_ROW};
 pub use palette::{Palette, PaletteEntry, FIND_ROW};
@@ -785,8 +789,8 @@ pub use shell::{
     draft_args, refresh_display, report, word_draft, DisplayStatus, Refresh, Report, Shell, DISPLAY_OUT_OF_DATE,
 };
 pub use store::{
-    identity_from_json, identity_json, policy_from_name, policy_name, Fate, Genesis, History, MemoryStore, Profile,
-    Reopen, Store, Transaction, TransactionKind,
+    class_before, identity_from_json, identity_json, policy_from_name, policy_name, Fate, Genesis, History,
+    MemoryStore, Profile, Reopen, Stands, Store, Transaction, TransactionKind,
 };
 pub use table::{
     Binding, Dependency, Grant, Kind, Lane, Metadata, Overlay, PreviewRule, Registration, Row, Table, UndoClass,
@@ -828,6 +832,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/keys/mod.rs", include_bytes!("keys/mod.rs")),
     ("c600-command/src/layer.rs", include_bytes!("layer.rs")),
     ("c600-command/src/layer/ahead.rs", include_bytes!("layer/ahead.rs")),
+    ("c600-command/src/layer/branches.rs", include_bytes!("layer/branches.rs")),
     ("c600-command/src/layer/check.rs", include_bytes!("layer/check.rs")),
     ("c600-command/src/layer/completion.rs", include_bytes!("layer/completion.rs")),
     ("c600-command/src/layer/computing.rs", include_bytes!("layer/computing.rs")),
@@ -839,16 +844,20 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/filter_preview.rs", include_bytes!("layer/filter_preview.rs")),
     ("c600-command/src/layer/filter_writes.rs", include_bytes!("layer/filter_writes.rs")),
     ("c600-command/src/layer/filters.rs", include_bytes!("layer/filters.rs")),
+    ("c600-command/src/layer/goals.rs", include_bytes!("layer/goals.rs")),
     ("c600-command/src/layer/history.rs", include_bytes!("layer/history.rs")),
+    ("c600-command/src/layer/kept.rs", include_bytes!("layer/kept.rs")),
     ("c600-command/src/layer/library.rs", include_bytes!("layer/library.rs")),
     ("c600-command/src/layer/lifecycle.rs", include_bytes!("layer/lifecycle.rs")),
     ("c600-command/src/layer/listing.rs", include_bytes!("layer/listing.rs")),
+    ("c600-command/src/layer/locks.rs", include_bytes!("layer/locks.rs")),
     ("c600-command/src/layer/look.rs", include_bytes!("layer/look.rs")),
     ("c600-command/src/layer/macro_notes.rs", include_bytes!("layer/macro_notes.rs")),
     ("c600-command/src/layer/marks.rs", include_bytes!("layer/marks.rs")),
     ("c600-command/src/layer/names.rs", include_bytes!("layer/names.rs")),
     ("c600-command/src/layer/notes.rs", include_bytes!("layer/notes.rs")),
     ("c600-command/src/layer/origins.rs", include_bytes!("layer/origins.rs")),
+    ("c600-command/src/layer/plan.rs", include_bytes!("layer/plan.rs")),
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),
     ("c600-command/src/layer/preview.rs", include_bytes!("layer/preview.rs")),
     ("c600-command/src/layer/record_file.rs", include_bytes!("layer/record_file.rs")),
@@ -856,6 +865,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/run_preview.rs", include_bytes!("layer/run_preview.rs")),
     ("c600-command/src/layer/scramble.rs", include_bytes!("layer/scramble.rs")),
     ("c600-command/src/layer/setups.rs", include_bytes!("layer/setups.rs")),
+    ("c600-command/src/layer/sockets.rs", include_bytes!("layer/sockets.rs")),
     ("c600-command/src/layer/solve_record.rs", include_bytes!("layer/solve_record.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
     ("c600-command/src/layer/timer.rs", include_bytes!("layer/timer.rs")),

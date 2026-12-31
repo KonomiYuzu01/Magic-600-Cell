@@ -244,10 +244,22 @@ fn home(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof, nam
     if let Some(i) = brought {
         lines[3] = Passed;
         for e in &actions[i..] {
-            if written(e,TARGET).is_some() {
-                let allowed = !is(e,"word") && proof.input(e)?
-                    && matches!(s(e,"row")?,"target.current.set"|"orbit.switch"|"session.undo"|"session.redo"|"session.rollback");
-                if !allowed { lines[3]=Failed }
+            if written(e, TARGET).is_some() {
+                let allowed = !is(e, "word")
+                    && proof.input(e)?
+                    && matches!(
+                        s(e, "row")?,
+                        "target.current.set"
+                            | "orbit.switch"
+                            | "session.undo"
+                            | "session.redo"
+                            | "session.rollback"
+                            | "desk.undo"
+                            | "desk.redo"
+                    );
+                if !allowed {
+                    lines[3] = Failed
+                }
             }
         }
     }

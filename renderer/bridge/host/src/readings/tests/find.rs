@@ -99,7 +99,7 @@ fn a_short_name_is_of_the_solves_orbit() {
     assert_eq!(id(&mut solve), 1000);
     solve.on(5);
     assert_eq!(id(&mut solve), 932);
-    solve.back();
+    solve.desk_back();
     assert_eq!(id(&mut solve), 1000, "the switch is undone");
     let mut again = solve.reopened();
     assert_eq!(id(&mut again), 1000, "opened again");

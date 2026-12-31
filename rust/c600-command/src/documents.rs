@@ -66,6 +66,13 @@ pub const MACRO_EXPORT_ROW: &str = "file.macro.export";
 pub const MACRO_CHECK_ROW: &str = "file.macro.check";
 pub const MACRO_IMPORT_ROW: &str = "file.macro.import";
 pub const MACRO_SET_SUFFIX: &str = ".c600macros";
+/// H-08's row that keeps on which shelf a document stands and whether it is pinned (the round of the ADR changes).
+pub const BOX_ROW: &str = "file.box.set";
+/// The prefix of the records that say where a file of the solve lies in its box: `box/<the file's name as the list of the
+/// documents gives it>` ([`crate::layer::kept::Boxed`]).
+pub const BOX_PREFIX: &str = "box/";
+/// H-08's query that sums up a log file, a job as [`LOG_CHECK_ROW`] is (the round of the ADR changes).
+pub const LOG_SUMMARY_ROW: &str = "file.log.summary";
 /// The live session's document id: the first document, always open (ADR-D01.79).
 pub const SESSION_DOCUMENT: &str = "session";
 /// The one journal range `file.log.export` takes (`JournalRangeRef`; draft): the live session's whole journal, at its
@@ -210,6 +217,7 @@ pub struct SolveMoment {
     pub order: u64,
     pub moves: HistoryPosition,
     pub layout: HistoryPosition,
+    pub desk: HistoryPosition,
     pub protected: Vec<usize>,
     pub policy: ProtectionMode,
     /// The identity and the order of the pinned twist menu.
@@ -247,6 +255,7 @@ pub(crate) fn basis(solve: &SolveMoment, texts: &TextsMoment) -> Value {
         ("order", number(solve.order)),
         ("moves", cursor(&solve.moves)),
         ("layout", cursor(&solve.layout)),
+        ("desk", cursor(&solve.desk)),
         ("protected", Value::Array(solve.protected.iter().map(|&orbit| number(orbit as u64)).collect())),
         ("policy", text(crate::store::policy_name(solve.policy))),
         ("menu", solve.menu.as_ref().map_or(Value::Null, menu)),

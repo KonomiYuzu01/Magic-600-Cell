@@ -1694,8 +1694,21 @@ mod tests {
                 session: "read".into(), epoch: 1, identity: String::new(), mode: JUMBLE_ON_MODE, head: format!("e{head}"),
                 state: order, workspace: 0, protection: 0, digest: String::new(),
             },
-            recipe: Json::Null, orbits: vec![], confirm: false, job: None, result: None, record: None, policy: None,
-            records: vec![], rotation: None, rotations: vec![], crossing: None, block: None, blocks: vec![], budget: None,
+            recipe: Json::Null,
+            orbits: vec![],
+            confirm: false,
+            job: None,
+            result: None,
+            record: None,
+            policy: None,
+            records: vec![],
+            rotation: None,
+            rotations: vec![],
+            crossing: None,
+            block: None,
+            blocks: vec![],
+            budget: None,
+            history: None,
         };
         // Commits, the crossing, a word of two turns, one that is taken back, single turns, and a word that is longer than a part.
         let mut actions: Vec<Transaction> = (1..=600).map(|n| of(n, TransactionKind::Commit, n)).collect();

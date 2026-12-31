@@ -309,7 +309,10 @@ fn the_default_map_follows_the_design_row_by_row() {
     }
     assert_eq!(held, HELD, "the rows that differ from the design");
     assert_eq!(absent, ABSENT, "the design's rows without a key here");
-    assert_eq!(agreed, 9, "Escape, undo and redo of both histories, the three commit and preview keys, and J");
+    assert_eq!(
+        agreed, 9,
+        "Escape, undo and redo of the moves and of the desk, the three commit and preview keys, and J"
+    );
 }
 
 // ----- the keys that no script changes (K2, package C2) -----
@@ -339,7 +342,15 @@ fn protected_targets_and_chords_are_immutable() {
     for row in table.rows().filter(|row| row.kind == Kind::Commit) {
         assert!(guard.keeps_row(&row.id) && !bindable(&table, &row.id), "{}", row.id);
     }
-    for row in ["session.undo", "session.redo", "layout.undo", "operation.preview.cancel", "grip.next", "twist.apply"] {
+    for row in [
+        "session.undo",
+        "session.redo",
+        "layout.undo",
+        "desk.redo",
+        "operation.preview.cancel",
+        "grip.next",
+        "twist.apply",
+    ] {
         assert!(guard.keeps_row(row), "{row}");
     }
     for spec in &specs {
