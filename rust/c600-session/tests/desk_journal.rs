@@ -219,7 +219,7 @@ impl Solve {
         let records: BTreeMap<String, Value> = layer
             .records()
             .iter()
-            .map(|(name, held)| (name.clone(), held.value.as_ref().map_or(Value::Null, RecordValue::to_json)))
+            .map(|(name, held)| (name.clone(), held.value.as_deref().map_or(Value::Null, RecordValue::to_json)))
             .collect();
         object([
             ("state", text(&at.revision.digest)),

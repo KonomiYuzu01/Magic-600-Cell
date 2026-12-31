@@ -482,7 +482,7 @@ fn a_record_drafts_preview_goes_stale_when_its_record_changes() {
                 assert!(completed(&f.write("w", letters(&[2, 1]), BLOCK)));
                 assert!(committed(&f.desk_step(Direction::Undo)));
                 let restored = f.layer.records()["w"].clone();
-                assert_eq!((restored.value.map(|v| v.payload), restored.version), (Some(letters(&[1, 2])), 3));
+                assert_eq!((restored.value.map(|v| v.payload.clone()), restored.version), (Some(letters(&[1, 2])), 3));
             }
             _ => assert!(completed(&f.write("v", letters(&[3]), BLOCK))),
         }

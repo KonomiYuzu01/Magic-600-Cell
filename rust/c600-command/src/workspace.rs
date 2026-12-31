@@ -22,6 +22,7 @@
 //! reader ([`Provenance::admit_kept`]).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use c600_kernel::json::{self, Value};
 
@@ -98,11 +99,12 @@ impl RecordWrite {
     }
 }
 
-/// A record as the layer holds it: its version, which every write advances (an undo's too), and its value.
+/// A record as the layer holds it: its version, which every write advances (an undo's too), and its value, which a thread
+/// beside the layer can share and read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceRecord {
     pub version: u64,
-    pub value: Option<RecordValue>,
+    pub value: Option<Arc<RecordValue>>,
 }
 
 /// One record a draft read at admission: the record, its content digest (empty when it holds no value) and its version
@@ -119,7 +121,7 @@ impl RecordRead {
     pub fn of(name: &str, record: Option<&WorkspaceRecord>) -> RecordRead {
         RecordRead {
             record: name.to_owned(),
-            digest: record.and_then(|r| r.value.as_ref()).map_or_else(String::new, RecordValue::digest),
+            digest: record.and_then(|r| r.value.as_deref()).map_or_else(String::new, RecordValue::digest),
             version: record.map_or(0, |r| r.version),
         }
     }

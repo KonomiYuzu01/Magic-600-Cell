@@ -387,7 +387,7 @@ impl<S: Store> CommandLayer<S> {
     #[doc(hidden)]
     pub fn fault_replace_record(&mut self, name: &str, value: RecordValue) {
         let version = self.records.get(name).map_or(0, |held| held.version) + 1;
-        self.records.insert(name.to_owned(), WorkspaceRecord { version, value: Some(value) });
+        self.records.insert(name.to_owned(), WorkspaceRecord { version, value: Some(Arc::new(value)) });
     }
 
     /// The block of an inline macro: the host's own, or [`MACRO_PROVENANCE`] while the host gives none.

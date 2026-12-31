@@ -669,6 +669,26 @@ impl SyncFilterEvaluator {
         FilterTables { kernel: &self.kernel, homes: &self.homes, names: Some(&self.names) }
     }
 
+    pub(super) fn names(&self) -> &Names {
+        &self.names
+    }
+
+    pub(super) fn places_of(&self, slots: &[i32]) -> Vec<usize> {
+        self.homes.places_of(slots)
+    }
+
+    /// The places that the rules of `definition` select on `inputs`, as its work or for reference.
+    pub(super) fn selected(
+        &self,
+        definition: &StoredFilter,
+        inputs: &FilterInputs,
+    ) -> Result<impl Iterator<Item = usize>, Error> {
+        let tables = self.tables();
+        let sets = tables.named_sets(inputs)?;
+        let scopes = tables.scopes(definition, &inputs.situation(&sets))?;
+        Ok(scopes.into_iter().enumerate().filter_map(|(place, scope)| scope.map(|_| place)))
+    }
+
     /// What the applied filter shows on the captured state: its `Work`, its `ReferenceOnly` and both, `Visible`.
     pub fn applied(&self, request: &AppliedFilterRequest) -> Result<Selection, Error> {
         self.tables().applied(request)
@@ -733,6 +753,14 @@ impl HomeSlots {
     /// The position whose home slots `slot` is among.
     pub(super) fn position_of(&self, slot: usize) -> usize {
         self.position[slot] as usize
+    }
+
+    /// The positions of `slots`, ascending and each once.
+    pub(super) fn places_of(&self, slots: &[i32]) -> Vec<usize> {
+        let mut positions: Vec<usize> = slots.iter().map(|&slot| self.position_of(slot as usize)).collect();
+        positions.sort_unstable();
+        positions.dedup();
+        positions
     }
 
     /// The home slots of `position`.

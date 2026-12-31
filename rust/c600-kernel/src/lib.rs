@@ -889,6 +889,23 @@ impl Kernel {
         protected.model_id.as_deref().map_or(Ok(()), |model_id| self.same_model(model_id))
     }
 
+    /// What the literal letter `letter` moves: the slots that it takes stickers from and, in the same places of the second
+    /// list, the slots that it takes them to. A letter and its inverse move the same slots. `None` for a number that names
+    /// no letter.
+    pub fn letter_pairs(&self, letter: i32) -> Option<(&[i32], &[i32])> {
+        (1..=GENERATORS as u32).contains(&letter.unsigned_abs()).then(|| self.model.pairs(letter))
+    }
+
+    /// The position that every slot is a part of.
+    pub fn slot_positions(&self) -> &[i32] {
+        &self.model.slot_piece
+    }
+
+    /// The orbit of every position, and so of the piece whose home it is; -1 for a fixed cell centre.
+    pub fn position_orbits(&self) -> &[i32] {
+        &self.model.piece_orbit
+    }
+
     /// The solved state.
     pub fn solved(&self) -> Snapshot {
         self.solved.clone()

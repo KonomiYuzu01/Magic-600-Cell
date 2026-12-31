@@ -296,7 +296,7 @@ fn a_taken_name_is_refused_unless_the_save_replaces_it() {
     let args = replacing("position", &[7], "pair", Value::Bool(true));
     assert!(completed(&f.save(args, entry("position", &["7"], "pair"))));
     let record = f.layer.records().get("set/pair").cloned().expect("the saved set");
-    let payload = record.value.expect("a value").payload;
+    let payload = record.value.expect("a value").payload.clone();
     assert_eq!((record.version, payload.get("kind")), (2, Some(&text("position"))));
     assert_eq!(payload.get("members"), Some(&Value::Array(vec![int("7")])));
 
