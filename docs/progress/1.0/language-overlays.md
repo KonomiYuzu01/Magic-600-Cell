@@ -51,8 +51,9 @@ The command layer's readings of 23 November 2026 are recorded with their rows in
   - The file is plain canonical JSON, or stored gzip above 250,000 bytes, with the extension `.c600log`.
   - ADR-D01.80 as revision 7 has it adds goals, branches with their names and states, marked stretches, layers of
     locks, the plan of the orbits and notebooks. They stand in extensions of version 1 of `c600-log-draft`, each only
-    where the solve has any. A layer that locks places or pieces is a required extension, so an earlier build refuses
-    such a log and never opens it unlocked. The others are not required.
+    where the solve has any. A closed layer is a required extension, with the sets and blocks that it holds, so an earlier
+    build refuses such a log and never opens it unlocked. The others are not required, open layers included. Orbits that
+    are locked by themselves stand in the log as before.
 - **What it changes.**
   - The log is a product exchange file written from the session store. It adds no session-store record kind.
   - It changes no byte of the frozen migration format or of chapter 05.
@@ -266,8 +267,9 @@ The command layer's readings of 23 November 2026 are recorded with their rows in
   (`recording.start` and `recording.stop`).
 - **Reading.**
   - `recording.start` marks the place in the move history where a stretch begins, and `recording.stop` the place where
-    it ends. Both ends can be moved afterwards, also before the start and past the end. The name is asked for at the
-    end, and a stretch without a name stays a stretch.
+    it ends. Both ends can be moved afterwards, also before the start and past the end, with `recording.stretch.set`,
+    which also marks a stretch in the history without a recording. The name is asked for at the end, and a stretch
+    without a name stays a stretch.
   - A stretch names a first and a last commit of one line of the tree. Its steps are the commits between them, read
     from the history and not stored a second time: commands with resolved arguments, canonical IDs with their
     identities, and the revisions they depend on, as EV4.10 has them.
@@ -279,7 +281,8 @@ The command layer's readings of 23 November 2026 are recorded with their rows in
   - A recording that an earlier build stored stays what it was: it can be read, played and converted, and it cannot be
     edited into a stretch.
 - **What it changes.** No frozen text. The stored form of a recording stays the one of OV-4 for the old ones. A stretch
-  is one record of the solve: its name, its first and its last action number, and its branch.
+  is one record of the solve, `stretch/<n>`: its name, its first and its last action number, and its line, named by the
+  action that opened that line.
 - **Tests.** `rust/c600-command/tests/recording.rs`: a stretch and a recording of the same turns convert to the same
   word and the same source; moved ends; a stretch across a step back; old recordings read, played and converted to the
   same bytes as before.
@@ -293,14 +296,17 @@ The command layer's readings of 23 November 2026 are recorded with their rows in
   - An own module may import own modules, beside the shipped ones. In the solver's text the import names the module and
     its version: `import c "cycles@3";`. The program puts the digest of that version in its place before the text is
     parsed, as it does for the names of shipped modules, so manifest, lockfile and run record name digests as before.
-  - Every save of an own module makes a new version, counted from 1 for each name. Earlier versions stay. A version that
-    a module or a stored run still names cannot be removed.
+  - Every save of an own module makes a new version, counted from 1 for each name. Earlier versions stay.
+  - Removing a version puts it aside and never deletes it: its text stays in the archive's folder `removed`, its number
+    is never given again, an import that names it is refused and says that it was removed, and the solver can bring it
+    back. It is refused while another version or a script that is open uses it. The program cannot look into solves
+    that are closed; that is why nothing is deleted.
   - An importer stays on the version that its text names. Taking a newer one is an edit of that text at the solver's
     press, one step of the text's own way back. Nothing moves to a newer version by itself.
   - A shipped name belongs to the shipped module. A circle of imports is refused when the module is saved.
   - Classes: a program is `own` only if every module of its closure is `own`, `forked_built_in` or shipped, and
     `forked_built_in` as before where one of them is a fork. One `imported` or `unknown` module makes the program that
-    class. Keeping, renaming or importing a module never improves its class (BND.19).
+    class. A confirmed copy of a shipped module counts as shipped in this rule, as before. Keeping, renaming or importing a module never improves its class (BND.19).
   - An imported own module has the rights of a script of its class and never those of a shipped module. The policy table
     (OV-5) reads the class of the whole program.
 - **What it changes.** No frozen text. The grammar `6cs-1` and the IR `c600-ir-1` stay: a version stands inside the
@@ -321,11 +327,16 @@ The command layer's readings of 23 November 2026 are recorded with their rows in
   - Action numbers stay one durable order for all actions, and an undo carries the action that its hint named and is
     refused when another action superseded it.
   - Which action is next to undo is read from two lists. `session.undo` and `session.redo` step the commits.
-    `desk.undo` and `desk.redo` step the workspace actions: the row of steps, macros, sets, roles, locks and records.
-  - A new workspace action says in its transaction that it belongs to the second list. An action without that word, as
-    in a solve from an earlier build, belongs to the list that it was written for, and a replay reads it from there.
+    `desk.undo` and `desk.redo` step the workspace actions: the row of steps, macros and their sockets, sets, blocks
+    and roles.
+  - Some actions stand in neither list: the layers of locks, the locks of orbits and places, Net or Strict, the room and
+    the arrangement, and what has its own way back in its place, such as a name or a line of the plan. No undo and no
+    redo opens or closes a lock.
+  - A new workspace action says in its transaction that it belongs to the second list or to none. An action without that
+    word, as in a solve from an earlier build, belongs to the list that it was written for, and a replay reads it from
+    there.
   - A text editor keeps its own text undo. The debugger's cursor stays outside both.
-- **What it changes.** No frozen text and no format version: the transaction has one optional member more, under the
-  journal's rule that such a member is named only by the actions that have it.
+- **What it changes.** No frozen text and no format version: the transaction has one optional member more, with two
+  values, under the journal's rule that such a member is named only by the actions that have it.
 - **Tests.** `rust/c600-command/tests/{history,journal}.rs` and `rust/c600-session/tests/crash.rs`: a solve from before
   replays to the same digest, hints and lists; ten draft edits between two commits; both lists after a reopen.
