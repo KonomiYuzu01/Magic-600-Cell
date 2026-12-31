@@ -15,8 +15,10 @@
 //!   name, once the language takes it with all that it imports ([`shelve`]). The program keeps the versions in memory
 //!   ([`Overlay::library`]) beside the copies in use: they are read at the first lay, and again beside the frame by each job
 //!   that looks at the archive. A script names the version in its own text, so no save changes what an importer uses.
-//! - **Nothing goes away by itself.** Each text that was kept stays in the archive, whatever the overlay names. In safe mode
-//!   nothing is read or written there, and only the names of the shipped modules are listed.
+//! - **Nothing goes away by itself.** Each text that was kept stays in the archive, whatever the overlay names. A version that
+//!   the solver removes is only taken off the library: the scripts of closed solves and the saved runs may name it, which
+//!   nobody sees here, so the archive keeps its text and [`restore`] brings it back. In safe mode nothing is read or written
+//!   there, and only the names of the shipped modules are listed.
 //! - **No frame waits** (K2 gap 26w). Whatever reads a file or waits for a lock is a job of one thread ([`Jobs`]), which has
 //!   what it needs of the program from the call that asked ([`Ground`]). Its answer goes out by its number, and a text only in
 //!   the session in which it was asked for, since that one's record says what the text is. The end of the handle stops the job
@@ -372,6 +374,15 @@ pub(super) fn ask(shell: &mut ShellHost, request: &str) -> Result<Value, Failure
                 Err(why) => after(&on, Err(why)),
             })
         }
+        ("restore", ["digest", "do", "name", "version"]) => {
+            let number = fields.and_then(|fields| u32::try_from(fields.get("version")?.as_i64()?).ok());
+            let number = number.ok_or((M6H_E_INVALID_ARGUMENT, "`version` is no number of a version".to_owned()))?;
+            let name = word("name");
+            Box::new(move |on| match on.archive().and_then(|archive| archive.restore(&name, number, &digest)) {
+                Ok(()) => list(on),
+                Err(why) => after(&on, Err(why)),
+            })
+        }
         _ => return Err((M6H_E_INVALID_ARGUMENT, "this is no request about your own copies".to_owned())),
     };
     shell.drain_keys()?;
@@ -547,17 +558,23 @@ fn list(on: Ground) -> Told {
     Told { answer: Ok(answer), moved, library: Some(Arc::new(read)) }
 }
 
-/// The solver's library for the window: each module with its versions, and which versions use it.
+/// The solver's library for the window: each module with its versions, those that were removed too, and which versions use it.
 fn shelf(library: &Library, stands: &Stands) -> Value {
     let (class, last) = (classes(stands), newest(stands));
     let number = |number: u32| Value::Int(number.into());
     let version = |module: &str, of: u32, version: &Version| {
         let class = class.get(&versioned(module, of));
-        let why = class.and_then(|class| class.as_ref().err()).map(String::as_str);
+        // Of a removed one it is said why it cannot be brought back, since none can be used.
+        let (saved, why) = match &version.removed {
+            Some(removed) => (removed.saved, removed.why.as_ref()),
+            None => (version.held.as_ref().ok().map(|made| made.saved), class.and_then(|class| class.as_ref().err())),
+        };
+        let why = why.map(String::as_str);
         json::object([
             ("version", number(of)),
             ("digest", text(&version.digest)),
-            ("saved", version.held.as_ref().map_or(Value::Null, |made| Value::Int(made.saved))),
+            ("removed", Value::Bool(version.removed.is_some())),
+            ("saved", saved.map_or(Value::Null, Value::Int)),
             ("origin", class.and_then(|class| class.as_ref().ok()).map_or(Value::Null, |class| text(class.name()))),
             ("reason", why.map_or(Value::Null, text)),
         ])
@@ -649,8 +666,8 @@ fn copy(on: &Ground, module: &str, digest: Option<&str>) -> Result<Value, String
 }
 
 /// The answer of what stands in for the shipped modules and of the solver's library, for the editor's library
-/// (`m6e_set_modules`). For the script `source` it has the texts of the versions that this one uses and only the names of the
-/// others, and the edits that take newer ones.
+/// (`m6e_set_modules`). For the script `source` it has the texts of the versions that this one uses, only the names of the
+/// others that can be used ([`needed`]), and the edits that take newer ones.
 fn standing(stands: &Stands, source: Option<&str>) -> Value {
     let row = |(place, stand): (&String, &Result<Stand, String>)| {
         let of = |own: &Own| json::object([("record", text(&own.record)), ("text", text(&own.text))]);
@@ -774,13 +791,14 @@ fn open_scripts(shell: &mut ShellHost) -> Vec<(String, String)> {
     services.scripts().into_iter().filter_map(one).collect()
 }
 
-/// Removes the file `name`: a version of the library that nothing names, or one that was set aside. The scripts of the solves
-/// that are not open are not looked at, since the program keeps no list of them.
+/// Removes the file `name`: a version of the library that no other version and no open script names, or one that was set
+/// aside. Nobody knows here what the scripts of closed solves and the saved runs name, since the program keeps no list of
+/// them; so the archive keeps the text of a version.
 fn remove(on: &Ground, name: &str, open: &[(String, String)]) -> Result<(), String> {
     let archive = on.archive()?;
     let library = archive.library()?;
     let mut all = library.iter().flat_map(|(module, of)| of.iter().map(move |(number, one)| (module, number, one)));
-    if let Some((module, number, _)) = all.find(|(.., one)| one.digest == name) {
+    if let Some((module, number, _)) = all.find(|(.., one)| one.digest == name && one.removed.is_none()) {
         let name = versioned(module, *number);
         let uses = |text: &str| Script::read(text.as_bytes()).is_some_and(|script| script.versions().contains(&name));
         if let Some((script, _)) = open.iter().find(|(_, text)| uses(text)) {

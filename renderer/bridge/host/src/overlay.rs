@@ -1661,8 +1661,9 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 ///   [{"replaces", "digest", "line": [{"record", "text"}], "reason"}]}`, with a `reason` and no line for a copy that cannot be
 ///   used. It is the same until the overlay in force or the library changes. Each version of the library stands under the name
 ///   that an import has for it, such as `cycles@3`. With `text`, a script, only the versions that this one uses have their
-///   texts, and `take` has the edits of it that take newer ones, as in the list but without a `reason`. A window asks so at
-///   every change of a text, since the texts of a whole library are too long for a frame.
+///   texts, and those that cannot be used are left out unless it names them or their module has no other; `take` has the edits
+///   of it that take newer ones, as in the list but without a `reason`. A window asks so at every change of a text, since the
+///   texts of a whole library are too long for a frame.
 /// - `{"do": "take"}` has the oldest finished answer to one of the others, once: `{"version", "number", "answer", "refused",
 ///   "waits"}`. `refused` is the sentence for the solver where there is no `answer`. Without a finished one `number` is null,
 ///   and `waits` says whether another call may have one.
@@ -1681,6 +1682,7 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 /// | `{"do": "keep", "module", "digest", "text"}` | keeps the changed text beside the one before, with a digest of its own; answers as `text` |
 /// | `{"do": "save", "text"}` | saves the text of a script as the next version of the module that it names: `{"version", "module", "number", "digest", "origin", "told"}` |
 /// | `{"do": "remove", "name"}` | removes a file that was set aside, or a version by its digest that no other one and no open script uses, and answers the list |
+/// | `{"do": "restore", "name", "version", "digest"}` | brings a removed version back with its number and its text, and answers the list |
 ///
 /// - `modules` are the names of the shipped modules that may be copied. `entries` is what the overlay names, each as
 ///   `{"replaces", "module", "digest", "in_use", "reason"}`: with a reason the shipped module works in its place.
@@ -1688,10 +1690,12 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 ///   `state` is `whole`, `damaged` or `set-aside`, and `name` its digest, or the file's name for one that was set aside. `line`
 ///   is what it was copied from, its parent first and the shipped module last. `outdated` says that the shipped module has
 ///   another text by now. `reason` says why it cannot be used, and is null for one that can.
-/// - `library` is each module that was saved, as `{"name", "versions": [{"version", "digest", "saved", "origin", "reason"}],
-///   "used_by": [{"name", "version", "on", "newest"}]}`. `saved` is in seconds since 1970. `origin` is the class of the version
-///   with all that it uses, `own` or `imported`, and null where `reason` says why it cannot be used. `used_by` has each version
-///   of another module that imports the version `on` of this one.
+/// - `library` is each module that was saved, as `{"name", "versions": [{"version", "digest", "removed", "saved", "origin",
+///   "reason"}], "used_by": [{"name", "version", "on", "newest"}]}`. `saved` is in seconds since 1970. `origin` is the class of
+///   the version with all that it uses, `own` or `imported`, and null where `reason` says why it cannot be used. `used_by` has
+///   each version of another module that imports the version `on` of this one. A version with `removed` true was removed: it
+///   cannot be used and has no `origin`, its number is never given again, and `reason` says why it cannot be brought back, and
+///   is null for one that can.
 /// - `take` has, for the newest version of each module and each module of which it imports an earlier version than the newest,
 ///   `{"name", "module", "from", "to", "edit": {"start", "end", "text"}, "reason"}`: the edit of its text that takes the
 ///   newest, with places in Unicode scalars. `reason` says why the text would be refused after that edit alone.

@@ -180,6 +180,13 @@ impl Desk {
         self.ask(&request("remove", &[("name", field(&self.version(name, number), "digest"))]))
     }
 
+    /// The answer to bringing the version `number` of `name` back, which has the digest `digest`.
+    fn restore(&self, name: &str, number: i64, digest: &str) -> Result<Value, String> {
+        let of =
+            [("do", text("restore")), ("name", text(name)), ("version", Value::Int(number)), ("digest", text(digest))];
+        self.ask(&json::object(of))
+    }
+
     /// What the host has for the script `source`, as the panel asks for it.
     fn stands(&self, source: &str) -> Value {
         self.call(&request("stands", &[("text", source)]))
@@ -233,16 +240,31 @@ impl Desk {
 
     /// Every file of the archive, by its name.
     fn files(&self) -> Vec<(String, Vec<u8>)> {
-        let there = std::fs::read_dir(Path::new(&self.user).join("modules")).expect("the archive");
-        let one = |entry: std::io::Result<std::fs::DirEntry>| {
-            let entry = entry.unwrap();
-            (entry.file_name().to_string_lossy().into_owned(), std::fs::read(entry.path()).unwrap())
-        };
-        let mut files: Vec<_> = there.map(one).collect();
+        let modules = Path::new(&self.user).join("modules");
+        let mut files = Vec::new();
+        for (folder, before) in [(modules.clone(), ""), (modules.join("removed"), "removed/")] {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().map(Result::unwrap) {
+                if entry.path().is_file() {
+                    let name = format!("{before}{}", entry.file_name().to_string_lossy());
+                    files.push((name, std::fs::read(entry.path()).unwrap()));
+                }
+            }
+        }
         files.sort();
         files
     }
 }
+
+/// The versions of a module's row in the list, each with whether it was removed.
+fn versions(row: &Value) -> Vec<(i64, bool)> {
+    let removed = |one: &Value| match one.get("removed") {
+        Some(Value::Bool(removed)) => *removed,
+        _ => panic!("{} does not say whether it was removed", one.canonical()),
+    };
+    rows(row, "versions").iter().map(|one| (number(one, "version"), removed(one))).collect()
+}
+
+const REMOVED: &str = "it was removed; bring it back from the list of your modules, or name another version";
 
 /// The labels of a completion, by their headings in the order of the answer.
 fn offered(answer: &Value) -> Vec<(String, Vec<String>)> {
@@ -540,7 +562,7 @@ fn a_module_with_the_name_of_a_copy_is_not_saved_and_a_copy_takes_no_name_of_a_m
     assert!(why.starts_with("words_3 was not saved: your copy of a module of the program has this name"), "{why}");
 }
 
-// Must never: a version that something still names is gone.
+// Must never: a version that something still names is gone, or a removed one with its text.
 
 #[test]
 fn a_version_that_something_uses_stays() {
@@ -563,16 +585,123 @@ fn a_version_that_something_uses_stays() {
 
     // What nothing names goes, and the answer is the list after it; its number is not given again.
     let after = desk.remove("cycles", 2).unwrap();
-    let left: Vec<_> = rows(&rows(&after, "library")[0], "versions").iter().map(|one| number(one, "version")).collect();
-    assert_eq!(left, [1, 3]);
+    assert_eq!(versions(&rows(&after, "library")[0]), [(1, false), (2, true), (3, false)]);
     let why = desk.check(&mine).unwrap_err();
-    assert!(why.contains("there is no version 2 of your module cycles; the newest is \\\"cycles@3\\\""), "{why}");
+    assert!(why.contains(&format!("cycles@2 cannot be used: {REMOVED}")), "{why}");
+    assert_eq!(desk.remove("cycles", 2).unwrap_err(), "your module cycles@2 was removed already");
     desk.remove("finder", 1).unwrap();
     desk.remove("cycles", 1).unwrap();
     desk.host.edit_script(&id, &caller("words"));
     desk.remove("cycles", 3).unwrap();
-    assert_eq!(rows(&desk.list(), "library"), []);
+    assert_eq!(versions(&desk.row("cycles")), [(1, true), (2, true), (3, true)]);
     assert_eq!(number(&desk.save(&cycles(1)).unwrap(), "number"), 4);
+}
+
+/// The script of a solve that is closed names a version, which the program cannot see: the version can be removed, and it
+/// comes back as it was, also at another start.
+#[test]
+fn a_removed_version_comes_back_and_a_script_that_names_it_runs_as_before() {
+    let desk = Desk::new("library-restore");
+    for source in [cycles(1), cycles(2)] {
+        desk.save(&source).unwrap();
+    }
+    let mine = caller("cycles@2");
+    let checked = desk.install(&mine);
+    assert_eq!(desk.word(), times(2));
+    let had = desk.version("cycles", 2);
+    let digest = field(&had, "digest").to_owned();
+    let row = |list: &Value| rows(&rows(list, "library")[0], "versions")[1].clone();
+
+    let after = row(&desk.remove("cycles", 2).unwrap());
+    let told =
+        (after.get("removed"), after.get("digest"), after.get("saved"), after.get("origin"), after.get("reason"));
+    let null = Some(&Value::Null);
+    assert_eq!(told, (Some(&Value::Bool(true)), had.get("digest"), had.get("saved"), null, null));
+    let why = desk.check(&mine).unwrap_err();
+    assert!(why.contains(&format!("cycles@2 cannot be used: {REMOVED}")), "{why}");
+    let why = desk.save(&passes("near", "cycles@2")).unwrap_err();
+    assert_eq!(why, format!("near was not saved: cycles@2 cannot be used: {REMOVED}"));
+    let of = [("module", "cycles@2"), ("digest", &*digest)];
+    assert_eq!(desk.ask(&request("text", &of)).unwrap_err(), format!("cycles@2 cannot be used: {REMOVED}"));
+    // Nothing offers it, neither the completion nor an edit; one that is newer than it is offered.
+    let head = "edition \"6cs-1\";\nmodule other requires [];\nimport c \"";
+    desk.show(head);
+    let own = offered(&desk.editor.complete(head.chars().count()));
+    assert_eq!(own.last(), Some(&("Your modules".to_owned(), vec!["cycles@1".to_owned()])));
+    assert_eq!(rows(&desk.stands(&caller("cycles@1")), "take"), []);
+
+    let user = desk.user.clone();
+    drop(desk);
+    let desk = Desk::over("library-restore-again", &user, false);
+    let why = desk.check(&mine).unwrap_err();
+    assert!(why.contains(&format!("cycles@2 cannot be used: {REMOVED}")), "{why}");
+    assert_eq!(number(&desk.save(&cycles(3)).unwrap(), "number"), 3);
+    let offers = rows(&desk.stands(&mine), "take");
+    assert_eq!((offers.len(), number(&offers[0], "from"), number(&offers[0], "to")), (1, 2, 3));
+
+    // What does not name it as the list does brings nothing back.
+    let files = desk.files();
+    let one = field(&desk.version("cycles", 1), "digest").to_owned();
+    for (name, number, digest) in [("cycles", 2, &one), ("cycles", 9, &digest), ("rings", 2, &digest)] {
+        let why = desk.restore(name, number, digest).unwrap_err();
+        assert_eq!(why, format!("there is no {name}@{number} with this digest; look at the list again"));
+    }
+    assert_eq!(desk.restore("cycles", 1, &one).unwrap_err(), "your module cycles@1 is there already");
+    for wrong in [Value::Int(-1), Value::Int(1 << 40), text("2"), Value::Null] {
+        let of = [("do", text("restore")), ("name", text("cycles")), ("version", wrong), ("digest", text(&digest))];
+        let request = json::object(of).canonical();
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe { m6h_overlay_copies(desk.host.host, request.as_ptr(), request.len()) };
+        assert_eq!(code, M6H_E_INVALID_ARGUMENT, "{request}");
+    }
+    assert_eq!(desk.files(), files);
+
+    assert_eq!(row(&desk.restore("cycles", 2, &digest).unwrap()), had);
+    assert_eq!(desk.install(&mine).get("candidate"), checked.get("candidate"));
+    assert_eq!(desk.word(), times(2));
+}
+
+#[test]
+fn a_strangers_module_is_one_after_a_removal_and_back() {
+    let desk = Desk::new("library-stranger-back");
+    let had = desk.save_from(&cycles(2), "imported").unwrap();
+    desk.remove("cycles", 1).unwrap();
+    desk.restore("cycles", 1, field(&had, "digest")).unwrap();
+    assert_eq!(field(&desk.version("cycles", 1), "origin"), "imported");
+    assert_eq!(field(&desk.save(&passes("near", "cycles@1")).unwrap(), "origin"), "imported");
+}
+
+/// Somebody else's file in the empty folder of a new account: no start, list or save makes it the solver's own.
+#[test]
+fn a_file_that_somebody_put_into_an_empty_folder_is_not_the_solvers() {
+    let desk = Desk::new("library-foreign");
+    let digest = field(&desk.save(&cycles(2)).unwrap(), "digest").to_owned();
+    let name = format!("{digest}.txt");
+    let theirs = desk.files().into_iter().find(|(file, _)| *file == name).unwrap().1;
+    drop(desk);
+    let user = fresh("library-foreign-mine-user");
+    let modules = Path::new(&user).join("modules");
+    std::fs::create_dir_all(&modules).unwrap();
+    std::fs::write(modules.join(&name), &theirs).unwrap();
+    let desk = Desk::over("library-foreign-mine", &user, false);
+    for _ in 0..2 {
+        assert!(desk.check(&caller("cycles@1")).unwrap_err().contains("you have saved no module cycles"));
+        let list = desk.list();
+        assert_eq!(rows(&list, "library"), []);
+        let [one] = &rows(&list, "copies")[..] else { panic!("{}", list.canonical()) };
+        assert_eq!((field(one, "name"), field(one, "state")), (&*digest, "damaged"));
+        assert!(field(one, "reason").contains("comes from another folder"), "{}", one.canonical());
+        let told = rows(&list, "told");
+        assert!(told[0].as_str().unwrap().contains("move the modules that are not yours out of modules"), "{told:?}");
+        assert!(desk.save(&cycles(1)).unwrap_err().contains("they may come from another folder"));
+        assert_eq!(desk.files(), [(name.clone(), theirs.clone())]);
+    }
+    std::fs::remove_file(modules.join(&name)).unwrap();
+    assert_eq!(number(&desk.save(&cycles(1)).unwrap(), "number"), 1);
+    std::fs::write(modules.join(&name), &theirs).unwrap();
+    desk.list();
+    desk.install(&caller("cycles@1"));
+    assert_eq!(desk.word(), times(1));
 }
 
 /// No call of a frame waits for another window's lock or reads a file.
@@ -610,7 +739,8 @@ fn a_save_and_a_removal_wait_beside_the_frame() {
     }
     assert_eq!(answers, asked);
     let left = rows(&desk.stands(&caller("cycles@1")), "stands");
-    assert_eq!(left.iter().map(|row| field(row, "replaces")).collect::<Vec<_>>(), ["cycles@2"]);
+    assert_eq!(left.iter().map(|row| field(row, "replaces")).collect::<Vec<_>>(), ["cycles@1", "cycles@2"]);
+    assert_eq!(field(&left[0], "reason"), REMOVED);
 }
 
 // The editor: what fits in an import, and a fault in an imported module.
