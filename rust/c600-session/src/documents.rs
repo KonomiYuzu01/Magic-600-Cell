@@ -48,6 +48,7 @@ pub mod backup;
 pub(crate) mod generation;
 mod links;
 mod pictures;
+mod shelves;
 mod summary;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -61,8 +62,9 @@ use c600_command::assistance::Import;
 use c600_command::customisation::OVERLAY_PREFIX;
 use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, MacroExport, MacroImportPlan, MacroSnap, Made,
-    Reserved, SESSION_DOCUMENT,
+    Opened, Reserved, BOX_PREFIX, SESSION_DOCUMENT,
 };
+use c600_command::layer::kept::Boxed;
 use c600_command::layer::macro_notes::NOTE_PREFIX;
 use c600_command::layer::marks::{MARK_PREFIX, SAVE_ROW as MARK_ROW};
 use c600_command::layer::solve_record::{SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
@@ -302,6 +304,26 @@ pub trait Files: Send + Sync {
     /// Opens the folder of the file at `path`, which [`Files::whole_path`] gave, and answers the file's name in it.
     fn reopen(&self, path: &str) -> Result<String, Error> {
         Err(Error::new(layer_code::NOT_GRANTED, format!("the folder of `{path}` is not open")))
+    }
+
+    /// The folders that the files' names begin with, each with its whole path, the open ones first: for files whose folders
+    /// keep their names over a restart ([`Files::know`]). The file system is not asked.
+    fn folders(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    /// Takes the names that [`Files::folders`] gave at an earlier opening of the session. No folder is opened for that.
+    fn know(&self, _folders: &BTreeMap<String, String>) {}
+
+    /// Reads `file` when it has at most `max` bytes.
+    fn read_most(&self, file: &str, max: usize) -> Result<Vec<u8>, Error> {
+        let place = self.place(file, false)?;
+        if let Some(folder) = place.folder {
+            return folder.read_bounded(&place.name, max);
+        }
+        let bytes = self.read(file)?;
+        let large = || Error::new(crate::persist::codes::SIZE, format!("`{file}` > {max} B"));
+        (bytes.len() <= max).then_some(bytes).ok_or_else(large)
     }
 
     /// Reads the file at `place`, which [`Files::place`] gave for `file`.
@@ -805,26 +827,38 @@ impl Files for FsFiles {
 /// path in it, `<folder>/<path>`, so that no name holds where the folder is. Any other name is refused, and so is one in a
 /// session's folder: a session's journal, log and checkpoints are no documents. Clones share the folders, so the host
 /// keeps one and the store takes another.
+///
+/// A folder keeps its name as long as the solve knows it, also over a restart ([`Files::know`]), so that a name means the
+/// same file at every sitting. One that is known and not open is opened when a document takes a place in it; a look at a
+/// file there holds it only meanwhile. It is opened only where it was, at its real path, and by the rules of a new one.
 #[derive(Clone)]
 pub struct Folders {
     /// The session's own folder.
     session: PathBuf,
-    open: Arc<Mutex<BTreeMap<String, Root>>>,
+    named: Arc<Mutex<Named>>,
+}
+
+#[derive(Default)]
+struct Named {
+    open: BTreeMap<String, Root>,
+    /// The folders of earlier sittings that are not open, each with its whole path.
+    known: BTreeMap<String, PathBuf>,
 }
 
 impl Folders {
     /// No folder yet, for the session whose folder is `session`.
     pub fn new(session: &Path) -> io::Result<Folders> {
-        Ok(Folders { session: std::fs::canonicalize(session)?, open: Arc::default() })
+        Ok(Folders { session: std::fs::canonicalize(session)?, named: Arc::default() })
     }
 
-    fn open(&self) -> MutexGuard<'_, BTreeMap<String, Root>> {
-        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    fn all(&self) -> MutexGuard<'_, Named> {
+        self.named.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Opens `folder`, which the solver picked, and answers the name its documents begin with: the folder's own name, with
-    /// a number when another open folder has it. A folder that is, holds or lies in this session's folder, or lies in
-    /// another session's, is refused. A folder that took the place of an open one is another folder.
+    /// Opens `folder`, which the solver picked, and answers the name its documents begin with: the one that it had in the
+    /// solve before, or else the folder's own name, with a number when another folder of the solve has it. A folder that is,
+    /// holds or lies in this session's folder, or lies in another session's, is refused. A folder that took the place of an
+    /// open one is another folder.
     pub fn grant(&self, folder: &Path) -> Result<String, Error> {
         let refused = |detail: &str| Err(Error::new(layer_code::ARGUMENT_FORM, detail.to_owned()));
         let folder = match place::folder(folder).and_then(Root::at) {
@@ -832,13 +866,19 @@ impl Folders {
             Err(e) if e.kind() == io::ErrorKind::NotADirectory => return refused("documents are kept in a folder"),
             Err(e) => return refused(&format!("the folder does not open: {e}")),
         };
-        if self.session.starts_with(&folder.path) || self.of_session(&folder.path) {
+        if self.holds_a_session(&folder.path) {
             return refused("a session's folder holds no documents");
         }
-        let mut open = self.open();
+        let mut all = self.all();
         let same = |held: &Root| held.path == folder.path && held.mark == folder.mark;
-        if let Some((name, _)) = open.iter().find(|(_, held)| same(held)) {
+        if let Some((name, _)) = all.open.iter().find(|(_, held)| same(held)) {
             return Ok(name.clone());
+        }
+        let earlier = all.known.iter().find(|(_, path)| **path == folder.path).map(|(name, _)| name.clone());
+        if let Some(name) = earlier {
+            all.known.remove(&name);
+            all.open.insert(name.clone(), folder);
+            return Ok(name);
         }
         let own = match folder.path.file_name().map(|name| name.to_str()) {
             Some(Some(name)) => name.to_owned(),
@@ -846,14 +886,40 @@ impl Folders {
             None => "root".to_owned(),
         };
         let numbered = (2u64..).map(|n| format!("{own}-{n}"));
-        let name = std::iter::once(own.clone()).chain(numbered).find(|name| !open.contains_key(name)).unwrap_or(own);
-        open.insert(name.clone(), folder);
+        let free = |name: &String| !all.open.contains_key(name) && !all.known.contains_key(name);
+        let name = std::iter::once(own.clone()).chain(numbered).find(free).unwrap_or(own);
+        all.open.insert(name.clone(), folder);
         Ok(name)
+    }
+
+    /// Whether documents may not be kept in the folder `path`: it is, holds or lies in this session's, or lies in another's.
+    fn holds_a_session(&self, path: &Path) -> bool {
+        self.session.starts_with(path) || self.of_session(path)
+    }
+
+    /// The folder `name`, open already or opened now where an earlier sitting had it. That one stays open when a document
+    /// takes a place in it (`stays`).
+    fn folder(&self, name: &str, stays: bool) -> Option<Root> {
+        let path = {
+            let all = self.all();
+            if let Some(root) = all.open.get(name) {
+                return Some(root.clone());
+            }
+            all.known.get(name)?.clone()
+        };
+        // The root takes a real path alone, so none that a link or a `..` leads on from.
+        let root = Root::at(path).ok().filter(|root| !self.holds_a_session(&root.path))?;
+        if !stays {
+            return Some(root);
+        }
+        let mut all = self.all();
+        all.known.remove(name);
+        Some(all.open.entry(name.to_owned()).or_insert(root).clone())
     }
 
     /// The names of the open folders.
     pub fn names(&self) -> Vec<String> {
-        self.open().keys().cloned().collect()
+        self.all().open.keys().cloned().collect()
     }
 
     /// Whether `path` is in this session's folder or in any other session's: a folder that holds a journal is one, with
@@ -862,13 +928,13 @@ impl Folders {
         place::outside(path, Some(&self.session)).is_err()
     }
 
-    /// The files of the open folder that `file` names, and the file's name in it.
-    fn named<'a>(&self, file: &'a str) -> Result<(FsFiles, &'a str), Error> {
+    /// The files of the folder that `file` names, and the file's name in it. [`Folders::folder`] says what `stays` is.
+    fn named<'a>(&self, file: &'a str, stays: bool) -> Result<(FsFiles, &'a str), Error> {
         let named = file.split_once('/').filter(|(_, rest)| !rest.is_empty() && !file.contains('\\'));
         let Some((folder, rest)) = named else {
             return Err(Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` is not a file of an open folder")));
         };
-        let Some(root) = self.open().get(folder).cloned() else {
+        let Some(root) = self.folder(folder, stays) else {
             return Err(Error::new(layer_code::NOT_GRANTED, format!("the folder of `{file}` is not open")));
         };
         let files = FsFiles::of(root);
@@ -882,32 +948,40 @@ impl Folders {
 
 impl Files for Folders {
     fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
-        let (files, rest) = self.named(file)?;
+        let (files, rest) = self.named(file, false)?;
         files.read(rest)
     }
 
+    fn read_most(&self, file: &str, max: usize) -> Result<Vec<u8>, Error> {
+        let (files, rest) = self.named(file, false)?;
+        files.read_most(rest, max)
+    }
+
     fn existing(&self, file: &str) -> Result<Option<FilePlace>, Error> {
-        let (files, rest) = self.named(file)?;
+        let (files, rest) = self.named(file, false)?;
         files.existing(rest)
     }
 
     fn exists(&self, file: &str) -> Result<bool, Error> {
-        let (files, rest) = self.named(file)?;
+        let (files, rest) = self.named(file, false)?;
         files.exists(rest)
     }
 
     fn place(&self, file: &str, make: bool) -> Result<FilePlace, Error> {
-        let (files, rest) = self.named(file)?;
+        let (files, rest) = self.named(file, true)?;
         files.place(rest, make)
     }
 
     fn reached(&self, file: &str) -> Result<(), Error> {
-        self.named(file).map(|_| ())
+        self.named(file, false).map(|_| ())
     }
 
     fn whole_path(&self, file: &str) -> Option<String> {
         let (folder, rest) = file.split_once('/')?;
-        let mut path = self.open().get(folder)?.path.clone();
+        let mut path = {
+            let all = self.all();
+            all.open.get(folder).map(|root| &root.path).or_else(|| all.known.get(folder))?.clone()
+        };
         path.extend(rest.split('/'));
         path.to_str().map(str::to_owned)
     }
@@ -919,6 +993,22 @@ impl Files for Folders {
             return Err(Error::new(layer_code::ARGUMENT_FORM, "not the whole path of a file"));
         };
         Ok(format!("{}/{name}", self.grant(folder)?))
+    }
+
+    fn folders(&self) -> Vec<(String, String)> {
+        let all = self.all();
+        let open = all.open.iter().map(|(name, root)| (name, &root.path));
+        open.chain(&all.known).filter_map(|(name, path)| Some((name.clone(), path.to_str()?.to_owned()))).collect()
+    }
+
+    fn know(&self, folders: &BTreeMap<String, String>) {
+        let mut all = self.all();
+        for (name, path) in folders {
+            let plain = !name.is_empty() && !name.contains(['/', '\\']);
+            if plain && !all.open.contains_key(name) && !all.known.contains_key(name) {
+                all.known.insert(name.clone(), PathBuf::from(path));
+            }
+        }
     }
 }
 
@@ -1047,7 +1137,8 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         log.start = Start::Labels(genesis.labels.clone());
     }
     let mut c = Conversion::default();
-    let goes = |write: &&RecordWrite| !words(write);
+    // The box says where files of this computer lie, which no log tells another.
+    let goes = |write: &&RecordWrite| !words(write) && !write.name.starts_with(BOX_PREFIX);
     let blocks = history.transactions.iter().flat_map(|t| {
         let recs = t.record.iter().chain(&t.records).filter_map(|w| Some(&w.value.as_ref()?.provenance));
         t.blocks.iter().chain(&t.block).chain(recs)
@@ -1344,6 +1435,8 @@ struct Doc {
     detached: Option<String>,
     /// The whole path of the file that it had when the session was last kept, while it has none ([`links`]).
     link: Option<String>,
+    /// That file's name among the session's files, while it has none.
+    was: Option<String>,
     /// Why it has no file, or none that has its text, when that is not the solver's own doing ([`links`]).
     note: Option<&'static str>,
     contents: Arc<Vec<u8>>,
@@ -1368,6 +1461,11 @@ impl Doc {
     /// text was in one once.
     fn lacks(&self, digest: &str) -> bool {
         self.file.is_none() || !self.sure || self.saved.as_deref() != Some(digest)
+    }
+
+    /// The name of its file, or of the one that it had when it came back without it.
+    fn named(&self) -> Option<&str> {
+        self.file.as_ref().map(|file| file.name.as_str()).or(self.was.as_deref())
     }
 }
 
@@ -1493,6 +1591,10 @@ pub struct DocumentStore {
     macro_checks: VecDeque<(String, CheckedFile, Result<MacroImportPlan, Error>)>,
     /// The digests of the pictures that were kept since the session opened ([`pictures`]).
     pictures: BTreeSet<String>,
+    /// The names and the whole paths of the folders, as `saves/places.json` has them ([`links`]).
+    folders: BTreeMap<String, String>,
+    /// What the last look at the files in the box found ([`shelves`]).
+    looks: Arc<shelves::Looks>,
     inventory: u64,
 }
 
@@ -1531,6 +1633,8 @@ impl DocumentStore {
             checks: BTreeMap::new(),
             macro_checks: VecDeque::new(),
             pictures: BTreeSet::new(),
+            folders: BTreeMap::new(),
+            looks: Arc::default(),
             inventory: 0,
         }
     }
@@ -1762,6 +1866,7 @@ impl DocumentStore {
             file,
             detached: None,
             link: None,
+            was: None,
             note: None,
             contents: Arc::new(contents),
             digest,
@@ -2176,9 +2281,16 @@ trait Held {
 
     /// Called by a long answer as soon as the file that it writes has its name, with what it will answer.
     fn tell(&mut self, _answer: &Value) {}
+
+    /// What [`Documents::opened`] answers.
+    fn opened(&self) -> Vec<Opened>;
 }
 
 impl Held for DocumentStore {
+    fn opened(&self) -> Vec<Opened> {
+        shelves::opened(self)
+    }
+
     fn with<T>(&mut self, f: impl FnOnce(&mut DocumentStore) -> Result<T, Error>) -> Result<T, Error> {
         f(self)
     }
@@ -2272,6 +2384,17 @@ fn create(held: &mut impl Held, kind: DocumentKind) -> Result<Value, Error> {
 }
 
 /// Opens `file`, or gives the open document whose file it is. The live session is one, once it was saved as a document.
+/// `work`, after which a document has `file`: the name of its folder is kept before the box can say it ([`links::remember`]).
+fn in_its_folder<H: Held>(
+    held: &mut H,
+    file: &str,
+    work: impl FnOnce(&mut H) -> Result<Value, Error>,
+) -> Result<Value, Error> {
+    let answer = work(held)?;
+    links::remember(held, file);
+    Ok(answer)
+}
+
 fn open(held: &mut impl Held, file: &str) -> Result<Value, Error> {
     let Some(kind) = kind_of(file) else {
         return Err(Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` is not a log, a script or a notebook")));
@@ -2452,7 +2575,7 @@ fn write_document(
         let written = [("made", Value::Bool(false)), ("sha256", text(&sha256)), ("edit", Value::Int(edit as i64))];
         store.inventory += 1;
         let current = store.current(document, number).map(|doc| {
-            (doc.detached, doc.link, doc.note) = (None, None, None);
+            (doc.detached, doc.link, doc.was, doc.note) = (None, None, None, None);
             (doc.file, doc.saved, doc.sure) = (Some(place), Some(sha256), true);
         });
         let told = filled(store.told(current.ok().map(|()| document), Some(&file)), written);
@@ -2804,18 +2927,9 @@ fn import_plan(held: &mut impl Held, checked: &CheckedFile) -> Result<ImportPlan
     Ok(plan)
 }
 
-fn read_bounded(files: &dyn Files, file: &str, max: usize) -> Result<Vec<u8>, Error> {
-    let p = files.place(file, false)?;
-    if let Some(f) = p.folder {
-        return f.read_bounded(&p.name, max);
-    }
-    let b = files.read(file)?;
-    (b.len() <= max).then_some(b).ok_or_else(|| Error::new(crate::persist::codes::SIZE, format!("`{file}` > {max} B")))
-}
-
 fn check_macros(held: &mut impl Held, file: &str, snap: &MacroSnap) -> Result<Value, Error> {
     let (files, model) = held.with(|s| Ok((s.files.clone(), s.model.clone())))?;
-    let bytes = read_bounded(&*files, file, crate::persist::macro_set::MAX_BYTES)?;
+    let bytes = files.read_most(file, crate::persist::macro_set::MAX_BYTES)?;
     let (answer, plan) = crate::persist::macro_set::check(file, &bytes, &model.kernel, snap);
     held.decide()?;
     held.with(|s| {
@@ -2833,7 +2947,7 @@ fn macro_import_plan(held: &mut impl Held, ch: &CheckedFile, check: &str) -> Res
         let r = s.macro_checks.iter().find(|(id, file, _)| id == check && file == ch).map(|(_, _, plan)| plan);
         Ok((s.files.clone(), r.ok_or_else(|| Error::new(layer_code::RESULT_GONE, "no check"))?.clone()?))
     })?;
-    let b = read_bounded(&*files, &ch.file, crate::persist::macro_set::MAX_BYTES)?;
+    let b = files.read_most(&ch.file, crate::persist::macro_set::MAX_BYTES)?;
     (sha256_hex(&b) == ch.sha256).then_some(plan).ok_or_else(|| Error::new(code::DIGEST_MISMATCH, "changed"))
 }
 
@@ -2928,9 +3042,11 @@ macro_rules! documents {
     ($($holder:ty),*) => {$(
         impl Documents for $holder {
             fn create(&mut self, kind: DocumentKind) -> Result<Value, Error> { create(self, kind) }
-            fn open(&mut self, file: &str) -> Result<Value, Error> { open(self, file) }
+            fn open(&mut self, file: &str) -> Result<Value, Error> { in_its_folder(self, file, |held| open(held, file)) }
             fn save(&mut self, id: &str) -> Result<Value, Error> { save(self, id) }
-            fn save_as(&mut self, id: &str, name: &str) -> Result<Value, Error> { save_as(self, id, name) }
+            fn save_as(&mut self, id: &str, name: &str) -> Result<Value, Error> {
+                in_its_folder(self, name, |held| save_as(held, id, name))
+            }
             fn compile(&mut self, id: &str) -> Result<Value, Error> { compile_document(self, id) }
             fn close(&mut self, id: &str, discard: bool) -> Result<Value, Error> { close(self, id, discard) }
             fn check(&mut self, file: &str) -> Result<Value, Error> { check(self, file) }
@@ -2951,6 +3067,7 @@ macro_rules! documents {
             fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> { import_plan(self, checked) }
             fn checkpoint(&mut self) -> Result<String, Error> { checkpoint(self) }
             fn exit(&mut self) -> Result<Value, Error> { exit(self) }
+            fn opened(&self) -> Vec<Opened> { Held::opened(self) }
         }
     )*};
 }
@@ -3036,6 +3153,19 @@ impl SharedDocuments {
         pictures::picture(&mut self.clone(), document, name)
     }
 
+    /// Looks which of `files`, those in the box, are on the disk now, and which pictures the notebooks among them have, on a
+    /// thread of its own ([`DocumentStore::in_the_box`] tells it). One look runs at a time; the newest list that is asked for
+    /// meanwhile is looked at after it.
+    pub fn look_at(&self, files: Vec<String>) {
+        let (through, looks) = self.with(|s| (s.files.clone(), s.looks.clone()));
+        shelves::look_at(through, &looks, files);
+    }
+
+    /// Whether a look at the files in the box is under way.
+    pub fn looking(&self) -> bool {
+        self.with(|s| s.looks.clone()).running()
+    }
+
     /// Runs `work`, in which a Save As and an export do not write over a file that is there and that their document does not
     /// have: they are refused with `KN5:input.confirmation_required` and write nothing. For a caller that asks the solver
     /// first. A file that comes to be there before an admitted export writes ends its job with the same code. A document's own
@@ -3075,6 +3205,10 @@ impl SharedDocuments {
 }
 
 impl Held for SharedDocuments {
+    fn opened(&self) -> Vec<Opened> {
+        shelves::opened(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     fn with<T>(&mut self, f: impl FnOnce(&mut DocumentStore) -> Result<T, Error>) -> Result<T, Error> {
         f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -3092,6 +3226,10 @@ fn cancelled() -> Error {
 }
 
 impl Held for DocumentWorker {
+    fn opened(&self) -> Vec<Opened> {
+        self.store.upgrade().map_or_else(Vec::new, |store| Held::opened(&SharedDocuments(store)))
+    }
+
     fn input(&mut self, document: &str) -> Result<Source, Error> {
         match self.with(|store| Ok(store.admitted.clone()))? {
             Some((id, input)) if id == document => input,

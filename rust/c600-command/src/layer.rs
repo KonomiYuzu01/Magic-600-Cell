@@ -215,6 +215,7 @@ pub mod roles;
 mod run_preview;
 pub mod scramble;
 pub mod setups;
+mod shelves;
 pub mod sockets;
 pub mod solve_record;
 pub mod solving;
@@ -1762,6 +1763,9 @@ impl<S: Store> CommandLayer<S> {
             return Err(unadmitted("a return that was not confirmed, or that ends at no mark of the solve"));
         }
         self.replay_mark(stored).map_err(|detail| unadmitted(&detail))?;
+        if stored.row == BOX_ROW {
+            self.replay_box(stored).map_err(|detail| unadmitted(&detail))?;
+        }
         let planned = match stored.kind {
             _ if lifecycle::commit_row(&stored.row) => {
                 let plan = self.plan_lifecycle(meta)?;
@@ -3456,12 +3460,12 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether read-only recovery refuses `row`. The rows of the open documents change nothing of the session, and what
-    /// only a document holds must still be saved or discarded there (K2 P3); an import and an exit write the session, and a
-    /// backup vouches for it.
+    /// only a document holds must still be saved or discarded there (K2 P3); an import, an exit and a change of the box write
+    /// the session, and a backup vouches for it.
     fn mutates(row: &Row) -> bool {
         use crate::documents::{document_row, BACKUP_ROW, EXIT_ROW, LOG_IMPORT_ROW, MACRO_IMPORT_ROW};
         if document_row(&row.id) {
-            return matches!(row.id.as_str(), LOG_IMPORT_ROW | MACRO_IMPORT_ROW | EXIT_ROW | BACKUP_ROW);
+            return matches!(row.id.as_str(), LOG_IMPORT_ROW | MACRO_IMPORT_ROW | EXIT_ROW | BACKUP_ROW | BOX_ROW);
         }
         row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
     }

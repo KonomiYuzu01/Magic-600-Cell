@@ -35,7 +35,7 @@ const ROWS: [(&str, &str, bool); 20] = [
         false,
     ),
     ("macro.socket.set", r#"{"macro": {"record": "macro/m", "version": 1}, "sockets": []}"#, false),
-    ("file.box.set", r#"{"document": "a.c600log", "pinned": true, "shelf": "rings"}"#, false),
+    ("file.box.set", r#"{"document": "docs/a.c600log", "pinned": true, "shelf": "results"}"#, true),
     ("file.log.summary", r#"{"file": "a.c600log"}"#, true),
     ("research.claim.make", r#"{"claim": {"sentence": "s"}}"#, false),
     ("research.claim.edit", r#"{"claim": {"record": "claim/c1", "version": 1}, "edit": {}}"#, false),

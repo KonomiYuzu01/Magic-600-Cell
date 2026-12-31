@@ -989,8 +989,9 @@ fn the_pictures_are_there_to_last_before_the_text_is() {
     let steps: Arc<Mutex<Vec<String>>> = Arc::default();
     let (seen, home) = (steps.clone(), fs::canonicalize(desk.root.join("home")).unwrap());
     on_durable_step(Some(Box::new(move |tag, at| {
-        let name = at.strip_prefix(&home).map(|at| at.to_str().unwrap().replace('\\', "/"));
-        seen.lock().unwrap().push(format!("{tag} {}", name.unwrap_or_default()));
+        // What the session keeps of its own, as the name of the folder, is no step of the notebook.
+        let Ok(name) = at.strip_prefix(&home) else { return };
+        seen.lock().unwrap().push(format!("{tag} {}", name.to_str().unwrap().replace('\\', "/")));
     })));
     save(&mut docs, "first", &id).unwrap();
     on_durable_step(None);

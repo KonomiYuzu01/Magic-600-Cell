@@ -2604,7 +2604,8 @@ fn r3_5_a_damaged_log_does_not_stop_a_backup_that_says_so() {
     assert!(matches!(made, Publication::Published(_)), "{made:?}");
 }
 
-/// D-016: the program stopped after the log and the places of the files were written, and before the first selection.
+/// D-016: the program stopped after the log and the places of the files were written, and before the first selection. The
+/// places have the folder since the first opening, and the files from the exit on.
 #[test]
 fn r3_6_a_saved_document_of_an_exit_log_has_its_file_again() {
     let tmp = Temp::new("r3_6");
@@ -2621,7 +2622,8 @@ fn r3_6_a_saved_document_of_an_exit_log_has_its_file_again() {
     let to = copy.clone();
     on_durable_step(Some(Box::new(move |_, _| {
         let saves = solve.join("saves");
-        if saves.join("places.json").exists() && !saves.join("recovery.json").exists() && !to.exists() {
+        let placed = fs::read_to_string(saves.join("places.json")).is_ok_and(|places| places.contains("same.6cs"));
+        if placed && !saves.join("recovery.json").exists() && !to.exists() {
             copy_tree(&solve, &to);
         }
     })));

@@ -351,6 +351,7 @@ pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: 
         let (dir, history, kernel, places, _, _) = held.with(|s| Ok(store_ctx(s)))?;
         let place = claim(held, make)?;
         let Some(folder) = dir else { return standalone(held, place, stop, make) };
+        links::know(held, &folder);
         let disk = Fs::new(places, crate::fresh::one_name);
         let (head, tabs) = load(&history, &Backup::new(&kernel, eff_menu.as_ref(), &disk), &folder, stop)?;
         let c = head.current.as_ref().zip(tabs.as_ref()).map(|(c, t)| (c.digest.clone(), t.tabs.clone()));
@@ -716,8 +717,8 @@ impl Hashed {
             }
             let (number, sure) = (s.number(), !tab.dirty || tab.saved.as_ref() != Some(&digest));
             let (kind, detached, contents, saved) = (tab.kind, tab.name, tab.contents, tab.saved);
-            let (edit, file, link, note) = (number, None, None, None);
-            let d = Doc { number, edit, kind, file, detached, link, note, contents, saved, digest, sure };
+            let (edit, file, link, was, note) = (number, None, None, None, None);
+            let d = Doc { number, edit, kind, file, detached, link, was, note, contents, saved, digest, sure };
             (s.drafts.back.push(id.clone()), s.documents.insert(id, d));
         }
         s.inventory += 1;
@@ -947,6 +948,10 @@ mod tests {
                 self.1.store(true, Ordering::Release);
             }
             f(self.0)
+        }
+
+        fn opened(&self) -> Vec<Opened> {
+            Held::opened(self.0)
         }
     }
 

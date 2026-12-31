@@ -51,7 +51,7 @@ pub(super) fn summary(held: &mut impl Held, file: &str) -> Result<Value, Error> 
         LogFormat::C600 => c600::MAX_LOG_BYTES,
         LogFormat::Mpult => mpult::MAX_LOG_BYTES,
     };
-    let bytes = read_bounded(&*files, file, most)?;
+    let bytes = files.read_most(file, most)?;
     let read = match format {
         LogFormat::Log => of_log(&model.kernel, &bytes),
         LogFormat::C600 => of_c600(&model.kernel, &bytes),

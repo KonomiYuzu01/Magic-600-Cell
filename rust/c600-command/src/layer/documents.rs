@@ -5,7 +5,8 @@
 //!   before LP4-14, or the host's own reason ([`CommandLayer::refuse_documents`]; K2 P3), and writes nothing.
 //! - `file.document.new`, `.open`, `.save`, `.save_as` and `.close` and `app.exit` are answered at once from the
 //!   service: a transient `completed(app)` or `completed(file)` whose result digests the service's answer
-//!   ([`CommandLayer::document_result`]). They take no action number and change no live state.
+//!   ([`CommandLayer::document_result`]). They take no action number and change no live state. Only where `.open` or
+//!   `.save_as` puts a file into the box, that is an action of its own (`layer/shelves.rs`, `file.box.set` too).
 //! - `file.document.compile`, `file.log.check`, `file.log.summary` and `file.log.export` queue a job on the exclusive
 //!   lane, which [`CommandLayer::run_jobs`] runs through the service. A commit does not cancel it: it reads documents and
 //!   files, not the state the commit replaced (LI.25's file jobs finish). With a second handle of the service
@@ -39,10 +40,10 @@ use c600_kernel::{Derivation, Kernel};
 use super::macro_notes::{self, MACRO_METADATA_ROW, NOTE_PREFIX};
 use super::{kernel_error, refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
 use crate::documents::{
-    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, MacroSnap, Reserved,
-    SolveMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
-    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, LOG_SUMMARY_ROW,
-    MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
+    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, MacroSnap, Opened,
+    Reserved, SolveMoment, BACKUP_ROW, BOX_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
+    DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW,
+    LOG_IMPORT_ROW, LOG_SUMMARY_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
 };
 use crate::forms;
 use crate::macros::{macro_record, Macro, MACRO_PREFIX};
@@ -390,6 +391,11 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
+    /// The open documents with their files, as the host's service knows them.
+    pub(super) fn open_documents(&self) -> Vec<Opened> {
+        self.docs.service.as_ref().map(|service| service.opened()).unwrap_or_default()
+    }
+
     /// The service's answer that a document or log row's result digest names, while this layer runs (draft).
     pub fn document_result(&self, hash: &str) -> Option<&Value> {
         self.docs.results.get(hash).or_else(|| {
@@ -509,6 +515,9 @@ impl<S: Store> CommandLayer<S> {
         if row.id == BACKUP_ROW {
             return self.admit_backup(caller, invocation, row, args);
         }
+        if row.id == BOX_ROW {
+            return self.set_box(caller, invocation, request, args);
+        }
         if document_job(&row.id) {
             self.exclusive_free()?;
             let made = (row.id == RECORD_FILE_ROW).then(|| self.record_file(&invocation.args)).transpose()?;
@@ -544,10 +553,16 @@ impl<S: Store> CommandLayer<S> {
                 };
                 (CompletionKind::App, service.create(kind)?)
             }
-            DOCUMENT_OPEN_ROW => (CompletionKind::File, service.open(text(args, "file"))?),
+            DOCUMENT_OPEN_ROW => {
+                let answer = service.open(text(args, "file"))?;
+                (CompletionKind::File, self.put_in_box(invocation, None, answer))
+            }
             DOCUMENT_SAVE_ROW => (CompletionKind::File, service.save(text(args, "document"))?),
             DOCUMENT_SAVE_AS_ROW => {
-                (CompletionKind::File, service.save_as(text(args, "document"), text(args, "destination"))?)
+                let document = text(args, "document");
+                let old = service.opened().into_iter().find(|of| of.document == document).and_then(|of| of.file);
+                let answer = service.save_as(document, text(args, "destination"))?;
+                (CompletionKind::File, self.put_in_box(invocation, old.as_deref(), answer))
             }
             DOCUMENT_CLOSE_ROW => {
                 let discard = args.get("discard") == Some(&Value::Bool(true));

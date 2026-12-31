@@ -91,7 +91,7 @@ type Found = (PictureState, Vec<u8>);
 
 /// The file `at` as a picture with the digest `sha256`; its bytes only when it reads.
 fn look(files: &dyn Files, at: &str, sha256: &str) -> Found {
-    match read_bounded(files, at, MAX_PICTURE_BYTES as usize) {
+    match files.read_most(at, MAX_PICTURE_BYTES as usize) {
         Ok(bytes) if sha256_hex(&bytes) == sha256 => (PictureState::Whole, bytes),
         Ok(bytes) => (PictureState::Changed, bytes),
         Err(_) => match files.exists(at) {

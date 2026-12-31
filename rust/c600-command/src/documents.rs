@@ -82,7 +82,7 @@ pub const WHOLE_SESSION: &str = "session";
 pub const DOCUMENT_REF: &str = "DocumentRef";
 
 /// The rows this module's service answers, `app.exit` included.
-pub const DOCUMENT_ROWS: [&str; 16] = [
+pub const DOCUMENT_ROWS: [&str; 17] = [
     DOCUMENT_NEW_ROW,
     DOCUMENT_OPEN_ROW,
     DOCUMENT_SAVE_ROW,
@@ -99,6 +99,7 @@ pub const DOCUMENT_ROWS: [&str; 16] = [
     MACRO_EXPORT_ROW,
     MACRO_CHECK_ROW,
     MACRO_IMPORT_ROW,
+    BOX_ROW,
 ];
 
 /// Whether `row` is one of [`DOCUMENT_ROWS`]: no run invokes one (the documents are the solver's).
@@ -347,6 +348,15 @@ fn no_backup<T>() -> Result<T, Error> {
     Err(Error::new(code::ROW_NOT_BUILT, "this document service makes no backup"))
 }
 
+/// An open document by its id ([`Documents::opened`]). Its file is the name that every answer gives it, and that of the file
+/// that it had for one which came back without it; it is none where the solver chose none yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub document: String,
+    pub kind: DocumentKind,
+    pub file: Option<String>,
+}
+
 /// The host's document service (ADR-D01.79 to .84; draft). Every method answers the value the layer digests into its
 /// receipt's result ([`crate::CommandLayer::document_result`]), or an error that the layer answers as a refusal
 /// (`Refused`) for a row that runs no job and as a failure (`Failed`) for a job. A refusal changes nothing; a write is
@@ -356,6 +366,10 @@ pub trait Documents: Send {
     fn create(&mut self, kind: DocumentKind) -> Result<Value, Error>;
     /// `file.document.open`: reads `file` into a tab. It runs no script and binds a log to no state.
     fn open(&mut self, file: &str) -> Result<Value, Error>;
+    /// The open documents, the live session among them, for their places in the box ([`BOX_ROW`]). It reads no file.
+    fn opened(&self) -> Vec<Opened> {
+        Vec::new()
+    }
     /// `file.document.save`: writes the document's bytes to its file; the live session writes the session's log.
     fn save(&mut self, document: &str) -> Result<Value, Error>;
     /// `file.document.save_as`: writes the document's bytes to `destination`, which becomes its file.
