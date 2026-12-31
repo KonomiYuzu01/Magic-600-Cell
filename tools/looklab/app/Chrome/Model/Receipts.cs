@@ -34,6 +34,10 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
 {
     public const int Version = 1;
     public string Epoch { get; init; } = "";
+    // Whether work.layout.set kept what was sent. A change of the layout is one step of its history. What the solver arranged
+    // by hand is kept too and is no step (ADR-D01.14), so the host then says that no history changed.
+    public bool KeptLayout(bool hand) => Outcome == CommandOutcome.Committed
+        && (hand ? Changed == HistoryChange.None : Changed == HistoryChange.Workspace && Way == HistoryWay.Step);
     // The opening of the session that the command ended in. The host gives none twice, and a call names the one it is for (Expect).
     public string Opening { get; init; } = "";
     public string? Command { get; init; }

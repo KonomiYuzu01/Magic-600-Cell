@@ -137,8 +137,9 @@ public sealed record SolveWord(string Alphabet, long Length, string Literal);
 // turns do together, as the host's text of [orbit, pieces, stickers], or null: not known, or, while Pending, still worked out.
 public sealed record SolveMacro(string Record, long Version, string Name, string Reference, SolveWord? Word, SolveRefusal? Refusal,
     SolveMacroOrigin? Origin = null, string? Saved = null, SolveMacroTile? Tile = null, string Note = "", string? Effect = null, bool Pending = false);
-// How it was saved, from which phase or entries, whether a program had a part in it, and how many ways of the program's table it has.
-public sealed record SolveMacroOrigin(string Kind, string? Phase, long? First, long? Last, bool Program, int Ways, string? Import = null);
+// How it was saved, from which phase or entries, whether a program had a part in it, how many ways of the program's table it has,
+// and whether a program that had a part in it read the state (Q9.5).
+public sealed record SolveMacroOrigin(string Kind, string? Phase, long? First, long? Last, bool Program, int Ways, string? Import = null, bool ReadState = false);
 public sealed record SolveMacroTile(int Lit, int Colour);
 // One turn of a macro's word: its letter, the cell that it turns, and how.
 public sealed record SolveTurn(int Letter, int Cell, string Turn);
@@ -324,7 +325,8 @@ public static class SolveRequests
     {
         if (of.ValueKind == JsonValueKind.Null) return rowImport == null ? null : new("", null, null, null, false, ways, rowImport);
         JsonElement? entries = of.GetProperty("entries") is { ValueKind: JsonValueKind.Object } some ? some : null;
-        return new(of.GetProperty("kind").GetString()!, Words(of, "phase"), entries?.GetProperty("first").GetInt64(), entries?.GetProperty("last").GetInt64(), of.GetProperty("label").ValueKind != JsonValueKind.Null, ways, rowImport ?? MacroFiles.ReadImport(of));
+        return new(of.GetProperty("kind").GetString()!, Words(of, "phase"), entries?.GetProperty("first").GetInt64(), entries?.GetProperty("last").GetInt64(), of.GetProperty("label").ValueKind != JsonValueKind.Null, ways, rowImport ?? MacroFiles.ReadImport(of),
+            of.GetProperty("label") is { ValueKind: JsonValueKind.Object } label && label.TryGetProperty("read_state", out JsonElement read) && read.ValueKind == JsonValueKind.True);
     }
 
     private static SolvePhase Phase(JsonElement p)
