@@ -343,6 +343,21 @@ pub(crate) fn exit_reads(value: &Value) -> bool {
         && named("contract_revision")
 }
 
+/// Whether two exit records are of one exit made again: the same in all but how the certificate shows ν. A state that a
+/// jumbling turn and its undo led through shows ν = 0 by the ν row, and the same state without the two by its retained way.
+pub(crate) fn same_exit(one: &Value, other: &Value) -> bool {
+    let but_the_source = |record: &Value| {
+        let mut record = record.clone();
+        if let Value::Object(fields) = &mut record {
+            if let Some(Value::Object(certificate)) = fields.get_mut("certificate") {
+                certificate.remove("nu_source");
+            }
+        }
+        record
+    };
+    but_the_source(one) == but_the_source(other)
+}
+
 /// An exit at A5's label checkpoint: the retained state at the exit's labels, the exit's record and the digest of the
 /// journal that the record names, which a later exit's journal goes on from.
 pub(crate) struct Exit {

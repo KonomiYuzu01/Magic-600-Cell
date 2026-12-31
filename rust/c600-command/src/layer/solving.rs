@@ -311,7 +311,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Step 10 for the draft, when the records stand as the action leaves them.
     pub(super) fn follow_draft(&mut self, t: &Transaction) {
-        if let (TransactionKind::Undo | TransactionKind::Redo, Some(order)) = (t.kind, t.target) {
+        if let Some(order) = t.steps_over() {
             if self.drafted.taken.contains_key(&order) || self.drafted.steps.contains_key(&order) {
                 match t.kind {
                     TransactionKind::Undo => self.drafted.undone.insert(order),
@@ -790,8 +790,11 @@ impl<S: Store> CommandLayer<S> {
         // Without its mark a way would be the solver's typed word. On this list it is a word that nobody is said to have made:
         // each way, the phase that it stands in, and the whole draft.
         for ((_, items), word) in held.iter().zip(words) {
-            let ways: Vec<Vec<i64>> =
-                items.iter().filter(|item| TableWay::of(item).is_some()).map(|item| turns(std::slice::from_ref(item))).collect();
+            let ways: Vec<Vec<i64>> = items
+                .iter()
+                .filter(|item| TableWay::of(item).is_some())
+                .map(|item| turns(std::slice::from_ref(item)))
+                .collect();
             if !ways.is_empty() {
                 let phase = made(items).is_none().then(|| word.clone());
                 hand(self.inline_macro_block(), None, &ways.into_iter().chain(phase).collect::<Vec<_>>());

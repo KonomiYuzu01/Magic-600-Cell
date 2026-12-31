@@ -461,7 +461,7 @@ fn a_copy_beside_the_solve_waits_for_no_unsaved_text() {
 }
 
 /// Practice ends where it began, for a copy of the present state and for one of a fixture, also when it is opened again
-/// by itself: an undo, a part of an undo, a rollback and a jump stop there and say so.
+/// by itself: an undo, a part of an undo, a rollback, a jump and a way to another step stop there and say so.
 #[test]
 fn nothing_goes_back_past_the_start_of_a_copy() {
     let tmp = Temp::new("floor");
@@ -502,6 +502,10 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
             }
             now
         };
+        let ways = |step: u64| {
+            let to = json::object([("head", number(step)), ("confirm", Value::Bool(true))]);
+            [("session.branch.select", to), ("session.branch.open", json::object([("at", number(step))]))]
+        };
         let ends = |run: &Run, what: &str| {
             let now = the_start(run, what);
             let order = at(&now, "revision").clone();
@@ -517,6 +521,14 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
                     let part = json::object([("entry", number(target)), ("move", number(0))]);
                     let why = refused(run, "session.undo.partial", part);
                     assert!(why.contains(START), "{name}: {what}: a part of {target}: {why}");
+                }
+                for (row, args) in ways(target) {
+                    // What the copy was made with ends at the start itself, where the solver is.
+                    if target == 0 || row == "session.branch.select" {
+                        let why = refused(run, row, args);
+                        let there = target > 0 && why.contains("You are there already.");
+                        assert!(there || why.contains(START), "{name}: {what}: {row} to {target}: {why}");
+                    }
                 }
             }
             let (undo, mut key) = ("Ctrl+KeyZ", M6hKey::default());
@@ -565,6 +577,19 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
         same_state(&left, &alone);
         other.invoke("session.undo", step(&alone, "undo"));
         ends(&other, "opened again by itself");
+        // The solver's own two turns are still there. A way leads to them and back to the start, and no further.
+        for (step, state) in [(made + 2, &ahead), (made, &start)] {
+            let [(row, args), _] = ways(step);
+            other.invoke(row, args);
+            assert_eq!(at(&other.status(), "revision/digest"), at(state, "revision/digest"), "{name}: to {step}");
+            assert!(ways(0).into_iter().all(|(row, args)| refused(&other, row, args).contains(START)), "{name}: {step}");
+        }
+        let [_, (row, args)] = ways(made);
+        other.invoke(row, args);
+        (0..3).for_each(|_| {
+            other.invoke("session.undo", step(&other.status(), "undo"));
+        });
+        ends(&other, "after ways to other steps");
         other.close();
     }
     run.close();

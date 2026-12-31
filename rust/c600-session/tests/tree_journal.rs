@@ -99,11 +99,24 @@ impl Solve {
         self.done("session.undo", object([("hint", hint.to_json())]));
     }
 
+    fn go(&mut self, to: u64) {
+        let receipt = go(self, to);
+        assert!(landed(&receipt), "{:?}", receipt.status);
+    }
+
     /// The state, the journal's length and all that the tree says.
     fn stands(&self) -> (String, u64, String) {
-        let told = self.layer.solve_goals(&object([])).unwrap().canonical();
+        let told = self.layer.solve_tree(&object([])).unwrap().canonical();
         (self.layer.revision().digest.clone(), self.layer.position().order, told)
     }
+}
+
+fn go(f: &mut Solve, to: u64) -> Receipt {
+    f.press("session.branch.select", object([("confirm", Value::Bool(true)), ("head", number(to))]))
+}
+
+fn of(line: u64) -> (&'static str, Value) {
+    ("line", number(line))
 }
 
 struct Temp(PathBuf);
@@ -133,12 +146,34 @@ fn acts() -> Vec<Act> {
         f.done("solve.goal.begin", object([("name", text("ring"))]));
         f.turn(&[3]);
     }
+    /// Two lines, the first from step 1 to step 2 and the other, 3, from there to step 4, where the solver is.
+    fn parted(f: &mut Solve) {
+        f.turn(&[1, 2]);
+        f.turn(&[3]);
+        f.done("session.branch.open", object([("at", number(1)), ("name", text("another way"))]));
+        f.turn(&[4]);
+    }
     vec![
         ("a goal that ends another", begun, |f| {
             f.press("solve.goal.begin", object([("name", text("next")), ("done", text("when it is closed"))]))
         }),
         ("a goal's name", begun, |f| f.press("solve.goal.name", object([goal(1, 1), ("name", text("outer"))]))),
         ("a goal's end", begun, |f| f.press("solve.goal.end", object([goal(1, 1)]))),
+        ("a line that opens", begun, |f| f.press("session.branch.open", object([("at", number(1))]))),
+        ("a line that opens with a name", begun, |f| {
+            f.press("session.branch.open", object([("at", number(1)), ("name", text("another way"))]))
+        }),
+        ("a way to another line", parted, |f| go(f, 2)),
+        ("a line that is taken", parted, |f| f.press("session.branch.take", object([of(3)]))),
+        ("a line's name", parted, |f| f.press("session.branch.name", object([of(3), ("name", text("the way"))]))),
+        (
+            "a line that is dropped",
+            |f| {
+                parted(f);
+                f.go(2);
+            },
+            |f| f.press("session.branch.drop", object([of(3), ("on", Value::Bool(true))])),
+        ),
     ]
 }
 
@@ -202,13 +237,62 @@ fn a_backup_brings_the_whole_tree_back() {
         act(&mut f);
         f.turn(&[5]);
     }
+    // Two lines more, of which one is dropped, and the solver on a third, which does not stand.
+    let left = f.layer.position().order;
+    f.done("session.branch.open", object([("at", number(1)), ("name", text("dropped"))]));
+    f.turn(&[6]);
+    f.go(left);
+    f.done("session.branch.drop", object([of(left + 1), ("on", Value::Bool(true))]));
+    f.done("session.branch.open", object([("at", number(1))]));
+    f.turn(&[7, 8]);
     let (k, fs_disk, run) = (common::kernel(), Fs::default(), AtomicBool::new(false));
     let backup = Backup::new(&k, None, &fs_disk);
     let (zip, folder) = (tmp.0.join("backup.zip"), tmp.0.join("restored"));
     backup.write(&f.layer.store().history_reader(), &tmp.0.join("first"), &zip, &mut |_| {}, &run).unwrap();
     fs::create_dir(&folder).unwrap();
     backup.unpack(&zip, &folder, &mut |_| {}, &run).unwrap();
-    let store = JournalStore::open_pending(SessionDisk::existing(&folder).unwrap().prepare()).unwrap();
-    let restored = Solve::over(CommandLayer::open(k, Table::h08(), secret(), store).unwrap());
+    let pending = SessionDisk::existing(&folder).unwrap().prepare();
+    let store = JournalStore::open_pending(pending.clone()).unwrap();
+    let mut restored = Solve::over(CommandLayer::open(k, Table::h08(), secret(), store).unwrap());
     assert_eq!(restored.stands(), f.stands());
+    pending.accept(restored.layer.revision().epoch).unwrap();
+    for f in [&mut restored, &mut f] {
+        f.undo();
+        f.undo();
+        f.go(1);
+    }
+    assert_eq!(restored.stands(), f.stands());
+}
+
+/// The budget of a backup counts the turns of a way, as a reopening goes over them, and those of its undo and its redo.
+#[test]
+fn a_backups_budget_counts_the_ways() {
+    let tmp = Temp::new("ways");
+    let mut f = Solve::new(Box::new(FsDisk::new(&tmp.0).unwrap()));
+    let (k, fs_disk) = (common::kernel(), Fs::default());
+    let backup = Backup::new(&k, None, &fs_disk);
+    let reader = f.layer.store().history_reader();
+    let mut meter = backup.meter(&reader, &tmp.0);
+    let mut used = 0;
+    let mut costs = |more: u64, what: &str| {
+        used += more;
+        assert_eq!(meter.room().unwrap()["archive_replay"].used, used, "{what}");
+    };
+    f.turn(&[1, 2]);
+    f.turn(&[3]);
+    costs(3, "the turns");
+    f.done("session.branch.open", object([("at", number(1))]));
+    costs(1, "one step back");
+    f.turn(&[4, 5, 6]);
+    costs(3, "the turns there");
+    f.go(2);
+    costs(3 + 1, "back to where the lines part, and forward");
+    f.undo();
+    costs(3 + 1, "the undo of the way");
+    f.done("session.branch.take", object([of(3)]));
+    costs(0, "a word on a line");
+    f.go(0);
+    costs(3 + 2, "to the start");
+    f.go(4);
+    costs(3 + 2, "and forward");
 }

@@ -47,8 +47,8 @@ const LAYER_ROWS: [&str; 26] = [
     "recording.convert",
     "operation.phase.edit",
     "session.scramble",
-    // Older rows that nobody has built, whose handlers stand in the layer.
     "session.branch.select",
+    // Older rows that nobody has built, whose handlers stand in the layer.
     "protection.position.protect",
     "protection.position.release",
     "block.add_current",

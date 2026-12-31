@@ -332,7 +332,8 @@ impl Locks {
         self.orbits().is_empty()
     }
 
-    fn names(&self) -> Vec<Closed> {
+    /// The closed locks in the order in which an answer names them.
+    pub(super) fn names(&self) -> Vec<Closed> {
         self.orbits().iter().map(|&orbit| Closed::Orbit(orbit)).collect()
     }
 

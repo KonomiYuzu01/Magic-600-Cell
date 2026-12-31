@@ -58,7 +58,7 @@ impl FilmInputs {
         unread: impl Fn(u64) -> E,
     ) -> Result<(), E> {
         let log = &self.0.transactions;
-        let source = |t: &Transaction| &log[t.target.unwrap_or(t.order) as usize - 1];
+        let source = |t: &Transaction| &log[t.steps_over().unwrap_or(t.order) as usize - 1];
         let start = || self.start().ok_or_else(|| unread(0));
         let mut layer = start()?;
         let (mut here, mut spans, mut entries) = (solve == 0, 0, Vec::new());
@@ -72,7 +72,7 @@ impl FilmInputs {
                 _ if !before || !here => continue,
                 Kind::Commit => self.1.recipe(&src.recipe).map_err(|_| unread(t.order))?.primitive_count().max(1),
                 Kind::JumbleWord => src.rotations.len(),
-                Kind::JumbleMove | Kind::Crossing | Kind::Exit => 1,
+                Kind::JumbleMove | Kind::Crossing | Kind::Exit | Kind::Branch => 1,
                 _ => continue,
             };
             entries.push(t.order);

@@ -1,10 +1,28 @@
 //! P3-H: the solve as a tree of lines (ADR-D01.15, .16): lines, heads and counts against a plain model, the pages of the
-//! reading and the way to a step. The tree is numbers only, so no kernel is loaded here.
+//! reading and the way to a step, first of the tree itself, which is numbers only, and then of the rows. What must never
+//! happen, each with its test here; `c600-session`'s `tree_journal.rs` has a kill at each write boundary and a backup.
+//!
+//! - A step that no line holds any more, two lines that stand, or none.
+//! - The line of the solver or the one that stands is dropped.
+//! - A move to another line counts turns, ends in another state than its step had, or is made by halves.
+//! - A closed lock lets a part of a way through, or the undo of one.
+//! - A journal in which such an action was changed afterwards opens as if nothing was.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use c600_command::tree::{Act, Goal, Place, Ref, Said, SolveTree, Stretch, Way, LONGEST};
+use c600_command::{
+    code, draft_args, solving, Caller, CommandLayer, Direction, Error, HeadlessFrames, Invocation, MemoryStore,
+    Provenance, Receipt, Secret, Shell, Status, Table, Transaction, TransactionKind, JUMBLE_OFF_ROW, JUMBLE_ON_ROW,
+    JUMBLE_TWIST_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, SCRAMBLE_ROW,
+};
+use c600_jumble::{twist::Menu, Context};
 use c600_kernel::json::{self, Value};
+use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
+use c600_kernel::{Kernel, ProtectedSet};
 
 fn at(record: &str, version: u64) -> Ref {
     Ref { record: record.to_owned(), version }
@@ -734,11 +752,11 @@ fn reference(at: &Ref) -> Value {
     json::object([("record", Value::String(at.record.clone())), ("version", Value::Int(at.version as i64))])
 }
 
-/// Reads all pages of `limit` rows and checks each against the model's rows.
-fn pages_are(tree: &Solve, model: &Model, limit: usize) {
+/// Reads all pages of `limit` rows, each from the action at which it begins, and checks them against the model's rows.
+fn pages_are(read: &dyn Fn(u64, usize) -> Value, model: &Model, limit: usize) {
     let (rows, mut from, mut at) = (model.rows(), 0, 0);
     loop {
-        let page = tree.page(&model.goals, &model.stretches, from, limit);
+        let page = read(from, limit);
         let place = json::object([
             ("line", Value::Int(model.place.line as i64)),
             ("step", Value::Int(model.place.step as i64)),
@@ -891,8 +909,9 @@ fn random_acts_leave_what_a_plain_model_has() {
             if count % 10 != 9 {
                 continue;
             }
-            pages_are(&tree, &model, 500);
-            pages_are(&tree, &model, 1 + dice.below(12) as usize);
+            let read = |from: u64, limit: usize| tree.page(&model.goals, &model.stretches, from, limit);
+            pages_are(&read, &model, 500);
+            pages_are(&read, &model, 1 + dice.below(12) as usize);
             for (order, step) in stood.iter().enumerate() {
                 assert_eq!(tree.after(order as u64), *step, "seed {seed}: where the solver stood after {order}");
             }
@@ -961,4 +980,969 @@ fn measure_a_page_of_a_long_solve() {
     let page = tree.page(&goals, &stretches, from, 500);
     assert_eq!(*get(&page, "current.step"), Value::Int(last as i64));
     println!("20,000 steps on 200 lines, built in {built:?}\n{}", told.join("\n"));
+}
+
+// ----- the rows
+
+const OPEN: &str = "session.branch.open";
+const SELECT: &str = "session.branch.select";
+const NAME: &str = "session.branch.name";
+const TAKE: &str = "session.branch.take";
+const DROP: &str = "session.branch.drop";
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn kernel() -> Arc<Kernel> {
+    static KERNEL: OnceLock<Arc<Kernel>> = OnceLock::new();
+    KERNEL.get_or_init(|| Arc::new(Kernel::load(&repository().join("assets")).unwrap())).clone()
+}
+
+fn ctx() -> Arc<Context> {
+    static CTX: OnceLock<Arc<Context>> = OnceLock::new();
+    CTX.get_or_init(|| Arc::new(Context::load(&repository().join("assets")).unwrap())).clone()
+}
+
+fn menu() -> Menu {
+    static RECORD: OnceLock<Value> = OnceLock::new();
+    let read = || {
+        let fixture = std::fs::read(repository().join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+        json::parse(&fixture).unwrap().get("menu").unwrap().clone()
+    };
+    Menu::from_record(&ctx(), RECORD.get_or_init(read)).unwrap()
+}
+
+fn secret() -> Secret {
+    Secret::fixed([7; 32])
+}
+
+fn text(s: &str) -> Value {
+    Value::String(s.to_owned())
+}
+
+fn number(n: u64) -> Value {
+    Value::Int(n as i64)
+}
+
+fn word(letters: &[i64]) -> Value {
+    let moves = Value::Array(letters.iter().copied().map(Value::Int).collect());
+    Value::Array(vec![json::object([("kind", text("word")), ("moves", moves)])])
+}
+
+/// The letters of a star of `orbit`, which carries three of its pieces round and leaves every other piece at home.
+fn star(orbit: i64) -> Vec<i64> {
+    let fields =
+        [("kind", text("star")), ("node", Value::Int(1)), ("orbit", Value::Int(orbit)), ("sign", Value::Int(1))];
+    let k = kernel();
+    let recipe = k.recipe(&Value::Array(vec![json::object(fields)])).unwrap();
+    k.letters(&recipe).unwrap().into_iter().map(i64::from).collect()
+}
+
+/// A provenance reader that accepts every block.
+struct Reader;
+
+impl Provenance for Reader {
+    fn check(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+    fn admit(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// A solve that the solver plays through the rows.
+struct Game {
+    layer: CommandLayer,
+    shell: Shell,
+    frames: HeadlessFrames,
+}
+
+fn landed(receipt: &Receipt) -> bool {
+    matches!(receipt.status, Status::Committed(_) | Status::Completed(_))
+}
+
+/// What a stretch of the solve looks like from outside: the state, its mode, the head, the undo and the redo target, the
+/// journal's length and the tree.
+type Stands = (String, String, String, [Option<u64>; 2], usize, Value);
+
+impl Game {
+    fn new() -> Game {
+        let (k, start) = (kernel(), kernel().solved());
+        let store = MemoryStore::default();
+        let mut layer = CommandLayer::new(k, Table::h08(), secret(), store, "solve", start, ProtectedSet::none());
+        layer.pin_menu(ctx(), menu()).unwrap();
+        Game::over(layer)
+    }
+
+    fn over(mut layer: CommandLayer) -> Game {
+        layer.set_settle(Duration::ZERO);
+        layer.set_provenance(Box::new(Reader));
+        Game { layer, shell: Shell::new(secret(), "shell"), frames: HeadlessFrames::new() }
+    }
+
+    fn opened(log: Vec<Transaction>, from: &MemoryStore) -> CommandLayer {
+        let store = MemoryStore { log, ..from.clone() };
+        CommandLayer::open_with_menu(kernel(), Table::h08(), secret(), store, ctx(), menu()).unwrap()
+    }
+
+    /// The solve as the next opening of the program finds it, which must be the solve that stands.
+    fn reopened(&self) -> Game {
+        let layer = Game::opened(self.log(), self.layer.store());
+        assert_eq!(layer.recovery(), None);
+        let other = Game::over(layer);
+        assert_eq!(other.stands(), self.stands(), "the solve opened again");
+        other
+    }
+
+    fn press(&mut self, row: &str, args: Value) -> Receipt {
+        self.shell.invoke(&mut self.layer, row, args).unwrap()
+    }
+
+    fn done(&mut self, row: &str, args: Value) -> u64 {
+        let before = self.log().len();
+        let receipt = self.press(row, args);
+        assert!(landed(&receipt), "{row}: {:?}", receipt.status);
+        assert_eq!(self.log().len(), before + 1, "{row}: one act is one action");
+        self.layer.position().order
+    }
+
+    fn turn(&mut self, letters: &[i64]) -> u64 {
+        let args = draft_args(&word(letters));
+        let Status::Running(id) = self.press("operation.preview", args).status else { panic!("no preview") };
+        self.layer.run_jobs();
+        self.frames.present(&mut self.shell, &mut self.layer, id).unwrap();
+        self.done("operation.execute", json::object([("preview", number(id))]))
+    }
+
+    fn step(&mut self, direction: Direction) -> Receipt {
+        let hint = self.layer.undo_hint(direction).expect("a target");
+        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        self.press(row, json::object([("confirm", Value::Bool(true)), ("hint", hint.to_json())]))
+    }
+
+    fn undo(&mut self) {
+        assert!(landed(&self.step(Direction::Undo)));
+    }
+
+    fn redo(&mut self) {
+        assert!(landed(&self.step(Direction::Redo)));
+    }
+
+    fn part(&mut self, entry: u64, keep: u64) -> u64 {
+        self.done(PARTIAL_UNDO_ROW, json::object([("entry", number(entry)), ("move", number(keep))]))
+    }
+
+    fn lock(&mut self, orbits: &[i64]) {
+        let orbits = Value::Array(orbits.iter().copied().map(Value::Int).collect());
+        self.done("protection.orbit.set", json::object([("confirm", Value::Bool(true)), ("orbits", orbits)]));
+    }
+
+    fn policy(&mut self, policy: &str) {
+        self.done(POLICY_ROW, json::object([("confirm", Value::Bool(true)), ("policy", text(policy))]));
+    }
+
+    fn jumble(&mut self, on: bool) -> u64 {
+        let revision = self.layer.revision().to_json();
+        self.done(if on { JUMBLE_ON_ROW } else { JUMBLE_OFF_ROW }, json::object([("revision", revision)]))
+    }
+
+    /// Menu item `item` at cap 0, where the items 1 to 11 are turns of the puzzle without Jumble.
+    fn twist(&mut self, item: u64) -> u64 {
+        let menu = menu();
+        let pin = MenuPin { set: menu.identity.clone(), order: menu.order.clone() };
+        let request = menu_request(&menu.identity, &menu.order, item);
+        let binding = Binding { request, cap: 0, operation: Operation::MenuDirect, menu: Some(pin) };
+        let Value::Object(mut fields) = binding.to_json() else { panic!("an object") };
+        let (cap, revision) = (fields.remove("cap").unwrap(), self.layer.revision().to_json());
+        let args = json::object([("cap", cap), ("letter", Value::Object(fields)), ("revision", revision)]);
+        self.done(JUMBLE_TWIST_ROW, args)
+    }
+
+    /// Goes to the state after the action `head`.
+    fn go(&mut self, head: u64) -> u64 {
+        self.done(SELECT, to(head))
+    }
+
+    /// Opens a line at the step `at` and gives its number.
+    fn open_at(&mut self, at: u64) -> u64 {
+        self.done(OPEN, json::object([("at", number(at))]))
+    }
+
+    fn digest(&self) -> String {
+        self.layer.revision().digest.clone()
+    }
+
+    fn log(&self) -> Vec<Transaction> {
+        self.layer.store().log.clone()
+    }
+
+    fn page(&self) -> Value {
+        self.layer.solve_tree(&json::object([])).unwrap()
+    }
+
+    fn told(&self, path: &str) -> Value {
+        get(&self.page(), path).clone()
+    }
+
+    /// The solver's line and step, and the line that stands.
+    fn place(&self) -> (u64, u64, u64) {
+        let n = |path: &str| self.told(path).as_i64().unwrap() as u64;
+        (n("current.line"), n("current.step"), n("stands"))
+    }
+
+    /// What the reading says of the way to `step`.
+    fn way(&self, step: u64) -> Value {
+        self.layer.solve_tree(&json::object([("way", number(step))])).unwrap()
+    }
+
+    fn stands(&self) -> Stands {
+        let revision = self.layer.revision();
+        let hints = [Direction::Undo, Direction::Redo].map(|way| self.layer.undo_hint(way).map(|hint| hint.target));
+        let (digest, mode, head) = (revision.digest.clone(), revision.mode.to_owned(), revision.head.clone());
+        (digest, mode, head, hints, self.log().len(), self.page())
+    }
+
+    fn refuses(&mut self, row: &str, args: Value, code: &str, said: &str) {
+        let before = self.stands();
+        let receipt = self.press(row, args.clone());
+        let Status::Refused(error) = &receipt.status else { panic!("{row} is not refused: {:?}", receipt.status) };
+        assert_eq!(error.code, code, "{row} {}: {error:?}", args.canonical());
+        assert!(error.detail.contains(said), "{row} {}: {error:?}", args.canonical());
+        assert_eq!(self.stands(), before, "{row} {}", args.canonical());
+    }
+
+    /// Requires that no press leads to `step`, that the reading says so too with the same words, and that nothing changed.
+    fn bars(&mut self, step: u64, code: &str, said: &str) {
+        let told = self.way(step);
+        assert_eq!(get(&told, "possible"), &Value::Bool(false), "{}", told.canonical());
+        let why = get(&told, "why").as_str().unwrap().to_owned();
+        assert!(why.contains(said), "the reading says: {why}");
+        self.refuses(SELECT, to(step), code, &why);
+        self.refuses(OPEN, json::object([("at", number(step))]), code, &why);
+    }
+}
+
+fn to(head: u64) -> Value {
+    json::object([("confirm", Value::Bool(true)), ("head", number(head))])
+}
+
+fn named(line: u64, name: &str) -> Value {
+    json::object([("line", number(line)), ("name", text(name))])
+}
+
+fn on(line: u64, on: bool) -> Value {
+    json::object([("line", number(line)), ("on", Value::Bool(on))])
+}
+
+fn of(line: u64) -> Value {
+    json::object([("line", number(line))])
+}
+
+/// Going to a line stands the solver at its step in the state of then, as one action that is no turn; an undo leads back.
+#[test]
+fn a_way_to_another_line_moves_the_solver_and_counts_no_turn() {
+    let mut f = Game::new();
+    let base = f.turn(&star(20));
+    let old = f.turn(&star(33));
+    let there = f.digest();
+    f.undo();
+    let other = f.turn(&star(5));
+    let here = f.stands();
+    assert_eq!(f.place(), (other, other, other));
+
+    let told = f.way(old);
+    let [back, forward] = [star(5).len() as u64, star(33).len() as u64];
+    let expected = [
+        ("back", number(1)),
+        ("forward", number(1)),
+        ("turns", number(back + forward)),
+        ("crossings", number(0)),
+        ("held", Value::Array(Vec::new())),
+        ("possible", Value::Bool(true)),
+        ("why", Value::Null),
+    ];
+    assert_eq!(told, json::object(expected));
+
+    let moment = f.layer.completion().moments;
+    let order = f.go(old);
+    assert_eq!((f.digest(), f.place()), (there.clone(), (0, old, other)));
+    assert_eq!(f.layer.completion().moments, moment, "no moment");
+    let made = f.log().pop().unwrap();
+    assert_eq!((made.kind, &*made.row, made.target, made.confirm), (TransactionKind::Branch, SELECT, Some(old), true));
+    assert_eq!((&made.recipe, &*made.literal, &made.post), (&Value::Null, "", &there));
+    assert_eq!((made.revision.head.clone(), made.revision.state), (format!("e{old}"), 5));
+    f.reopened();
+    // Nobody typed it, whoever made the step to which it leads.
+    let page = f.layer.history_page(&read(r#"{"history":"moves","limit":10,"before":null,"at":null}"#)).unwrap();
+    let from = |entry: u64| {
+        let rows = get(&page, "entries").as_array().unwrap();
+        get(rows.iter().find(|row| get(row, "entry") == &number(entry)).unwrap(), "origin").clone()
+    };
+    assert_ne!(from(order), from(old));
+    assert_eq!(get(&from(order), "kind"), &text("workspace"));
+
+    f.undo();
+    let back = f.stands();
+    assert_eq!((&back.0, &back.2, back.3), (&here.0, &here.2, [Some(other), Some(order)]));
+    assert_eq!(f.place(), (other, other, other));
+    f.redo();
+    assert_eq!((f.digest(), f.place()), (there, (0, old, other)));
+    let mut f = f.reopened();
+    // Turning on goes on with the line, and a way leads to the middle of one.
+    let next = f.turn(&star(7));
+    assert_eq!(f.place(), (0, next, other));
+    f.go(base);
+    let split = f.turn(&star(9));
+    assert_eq!(f.place(), (split, split, other), "turning where another line stands leaves that one standing");
+    f.reopened();
+}
+
+/// The solver may open a line at any step and say its name at once. It has no turns yet and is a trial until it is taken.
+#[test]
+fn a_line_opens_at_any_step_and_is_a_trial_until_it_is_taken() {
+    let mut f = Game::new();
+    let first = f.turn(&star(20));
+    let then = f.digest();
+    f.turn(&star(33));
+    let args = json::object([("at", number(first)), ("name", text("other corner"))]);
+    let line = f.done(OPEN, args);
+    assert_eq!((f.digest(), f.place()), (then, (line, line, 0)));
+    let expected = format!(
+        r#"{{"line":{line},"leaves":{{"line":0,"after":{first}}},"branch":{{"record":"branch/{line}","version":1}},
+            "name":"other corner","head":{line},"steps":0,"turns":0,"dropped":false}}"#
+    );
+    assert_eq!(f.told("lines.1"), read(&expected));
+    let made = f.log().pop().unwrap();
+    assert_eq!((made.kind, &*made.row, made.target, made.confirm), (TransactionKind::Branch, OPEN, Some(first), false));
+    f.reopened();
+    let one = f.turn(&star(5));
+    assert_eq!(f.place(), (line, one, 0));
+    f.done(TAKE, of(line));
+    assert_eq!(f.place(), (line, one, line));
+    // Where the solver stands, a line opens too: nothing moves.
+    let here = f.digest();
+    let second = f.open_at(one);
+    assert_eq!((f.digest(), f.place()), (here.clone(), (second, second, line)));
+    f.reopened();
+    // An undo leads back from the line, which stays as it is, and forward again.
+    f.undo();
+    assert_eq!((f.digest(), f.place()), (here.clone(), (line, one, line)));
+    f.redo();
+    assert_eq!(f.place(), (second, second, line));
+    let two = f.turn(&star(7));
+    f.go(one);
+    f.go(second);
+    assert_eq!((f.digest(), f.place()), (here, (second, second, line)));
+    f.go(two);
+    f.reopened();
+}
+
+/// Never: the line of the solver or the one that stands is dropped, or a hidden line is gone.
+#[test]
+fn a_dropped_line_is_hidden_and_can_be_shown_again() {
+    let mut f = Game::new();
+    f.turn(&star(20));
+    let old = f.turn(&star(33));
+    f.undo();
+    let new = f.turn(&star(5));
+    f.done(NAME, named(0, "the first way"));
+    f.done(NAME, named(new, "the second way"));
+    let state = f.digest();
+    f.refuses(DROP, on(new, true), code::NAMED_OBJECT_INVALID, "");
+    f.done(DROP, on(0, true));
+    let (dropped, name) = (f.told("lines.0.dropped"), f.told("lines.0.name"));
+    assert_eq!((dropped, name, f.digest()), (Value::Bool(true), text("the first way"), state));
+    f.bars(old, code::NAMED_OBJECT_INVALID, "hidden");
+    f.refuses(TAKE, of(0), code::NAMED_OBJECT_INVALID, "hidden");
+    f.reopened();
+    f.done(DROP, on(0, false));
+    f.go(old);
+    // The solver is on one line while the other one stands: neither can be dropped.
+    f.refuses(DROP, on(0, true), code::NAMED_OBJECT_INVALID, "");
+    f.refuses(DROP, on(new, true), code::NAMED_OBJECT_INVALID, "");
+    f.done(TAKE, of(0));
+    assert_eq!(f.place(), (0, old, 0));
+    f.done(DROP, on(new, true));
+    // An empty name takes the name away, and the line stays hidden.
+    f.done(NAME, named(new, ""));
+    let row = f.told("lines.1");
+    assert_eq!((get(&row, "name"), get(&row, "dropped")), (&Value::Null, &Value::Bool(true)));
+    let version = Value::Int(3);
+    assert_eq!(get(&row, "branch.version"), &version);
+    f.reopened();
+    // An undo that leads the solver onto a hidden line shows it.
+    f.undo();
+    assert_eq!((f.place(), f.told("lines.1.dropped")), ((new, new, 0), Value::Bool(false)));
+    f.reopened();
+}
+
+/// Each of these is refused, writes nothing and leaves everything as it was.
+#[test]
+fn what_cannot_be_is_refused_and_writes_nothing() {
+    let mut f = Game::new();
+    let one = f.turn(&star(20));
+    let two = f.turn(&star(33));
+    f.undo();
+    let head = |head: Value| json::object([("confirm", Value::Bool(true)), ("head", head)]);
+    f.refuses(SELECT, json::object([("head", number(two))]), code::CONFIRMATION_REQUIRED, "");
+    let unsure = json::object([("confirm", Value::Bool(false)), ("head", number(two))]);
+    f.refuses(SELECT, unsure, code::CONFIRMATION_REQUIRED, "");
+    let forms = [
+        (SELECT, head(text("2"))),
+        (SELECT, head(Value::Int(-1))),
+        (SELECT, json::object([("confirm", Value::Bool(true))])),
+        (OPEN, json::object([("at", number(two)), ("confirm", Value::Bool(true))])),
+        (OPEN, json::object([("at", number(two)), ("name", Value::Null)])),
+        (OPEN, json::object([("at", number(two)), ("name", text(" x"))])),
+        (OPEN, json::object([("at", number(two)), ("name", text(&"x".repeat(81)))])),
+        (OPEN, json::object([("name", text("x"))])),
+        (NAME, of(0)),
+        (NAME, named(0, "two\nlines")),
+        (NAME, json::object([("confirm", Value::Bool(true)), ("line", number(0)), ("name", text("x"))])),
+        (TAKE, json::object([])),
+        (TAKE, on(0, true)),
+        (DROP, of(0)),
+        (DROP, json::object([("line", number(0)), ("on", text("true"))])),
+    ];
+    for (row, args) in forms {
+        f.refuses(row, args, code::ARGUMENT_FORM, "");
+    }
+    // The solver stands after 1 and 3, there is no action 9, and 1 and 2 opened no line.
+    for here in [one, 3] {
+        f.refuses(SELECT, to(here), code::NAMED_OBJECT_INVALID, "there already");
+    }
+    f.refuses(SELECT, to(9), code::REVISION_GONE, "no such step");
+    f.refuses(OPEN, json::object([("at", number(9))]), code::REVISION_GONE, "no such step");
+    for line in [one, two, 9] {
+        for (row, args) in [(NAME, named(line, "x")), (TAKE, of(line)), (DROP, on(line, true))] {
+            f.refuses(row, args, code::REVISION_GONE, "no such line");
+        }
+    }
+    f.refuses(TAKE, of(0), code::NAMED_OBJECT_INVALID, "stands already");
+    f.refuses(DROP, on(0, false), code::NAMED_OBJECT_INVALID, "not hidden");
+    f.refuses(NAME, named(0, ""), code::NAMED_OBJECT_INVALID, "no name");
+    f.done(NAME, named(0, "x"));
+    f.refuses(NAME, named(0, "x"), code::NAMED_OBJECT_INVALID, "has this name");
+    // A solve that is over is another tree.
+    let args = [("seed", Value::Int(7)), ("length", Value::Int(3)), ("phase", text("Core"))];
+    f.done(SCRAMBLE_ROW, json::object(args));
+    let draft = json::object([("draft", solving::draft_ref())]);
+    let Status::Running(id) = f.press("operation.preview", draft).status else { panic!("no preview") };
+    f.layer.run_jobs();
+    f.frames.present(&mut f.shell, &mut f.layer, id).unwrap();
+    let begun = f.done("operation.execute", json::object([("preview", number(id))]));
+    assert_eq!(f.place(), (begun, begun, begun));
+    f.bars(two, code::REVISION_GONE, "another solve");
+    for (row, args) in [(NAME, named(0, "y")), (TAKE, of(0)), (DROP, on(0, true))] {
+        f.refuses(row, args, code::REVISION_GONE, "another solve");
+    }
+    f.reopened();
+}
+
+/// Never: a way goes through a closed lock, in either mode, or an undo of it does. What it would move stands in the
+/// reading.
+#[test]
+fn a_closed_lock_refuses_the_whole_act() {
+    let mut f = Game::new();
+    f.turn(&star(20));
+    let old = f.turn(&star(33));
+    f.undo();
+    f.turn(&star(5));
+    f.lock(&[33]);
+    f.bars(old, code::ORBIT_WOULD_MOVE, "lock");
+    let held = read(r#"[{"layer":null,"orbit":33}]"#);
+    let told = f.way(old);
+    let held_there = get(&told, "held").as_array().unwrap();
+    assert_eq!(held_there.len(), 1);
+    for name in ["layer", "orbit"] {
+        assert_eq!(get(&held_there[0], name), get(&held, &format!("0.{name}")));
+    }
+    // Under Net a way that brings every locked piece back to where it was is free, under Strict no turn is.
+    f.lock(&[20]);
+    assert_eq!(get(&f.way(old), "possible"), &Value::Bool(true));
+    f.policy("strict");
+    f.bars(old, code::ORBIT_WOULD_MOVE, "lock");
+    f.policy("net");
+    let order = f.go(old);
+    f.lock(&[5]);
+    let before = f.stands();
+    let refused = f.step(Direction::Undo);
+    assert_eq!(refused.status.code(), Some(code::ORBIT_WOULD_MOVE), "{:?}", refused.status);
+    assert_eq!(f.stands(), before);
+    f.lock(&[]);
+    f.undo();
+    assert_eq!(f.layer.undo_hint(Direction::Redo).unwrap().target, order);
+    f.lock(&[5]);
+    let before = f.stands();
+    let refused = f.step(Direction::Redo);
+    assert_eq!(refused.status.code(), Some(code::ORBIT_WOULD_MOVE), "{:?}", refused.status);
+    assert_eq!(f.stands(), before);
+    f.reopened();
+}
+
+/// The steps of a solve that turned Jumble on and off, on three lines.
+struct Crossed {
+    game: Game,
+    /// Each step with the state and the mode after it.
+    steps: Vec<(u64, String, String)>,
+}
+
+impl Crossed {
+    fn new() -> Crossed {
+        Crossed { game: Game::new(), steps: Vec::new() }
+    }
+
+    fn keep(&mut self, step: u64) -> u64 {
+        let revision = self.game.layer.revision();
+        self.steps.push((step, revision.digest.clone(), revision.mode.to_owned()));
+        step
+    }
+
+    fn turn(&mut self, orbit: i64) -> u64 {
+        let order = self.game.turn(&star(orbit));
+        self.keep(order)
+    }
+
+    fn twist(&mut self, item: u64) -> u64 {
+        let order = self.game.twist(item);
+        self.keep(order)
+    }
+
+    fn jumble(&mut self, on: bool) -> u64 {
+        let order = self.game.jumble(on);
+        self.keep(order)
+    }
+
+    /// Goes to the step `n` of the list and requires the state and the mode of then.
+    fn go(&mut self, n: usize) {
+        let (step, digest, mode) = self.steps[n].clone();
+        self.game.go(step);
+        self.is_at(n);
+        assert_eq!((&self.game.digest(), self.game.layer.revision().mode), (&digest, &*mode), "step {step}");
+    }
+
+    fn is_at(&self, n: usize) {
+        let (step, digest, mode) = &self.steps[n];
+        let revision = self.game.layer.revision();
+        assert_eq!((&revision.digest, revision.mode), (digest, &**mode), "step {step}");
+        assert_eq!(self.game.place().1, *step);
+        assert_eq!(self.game.layer.jumbled().is_some(), mode == "jumble_on");
+    }
+}
+
+/// A way over one, two, three and four changes of the mode ends in the state, the digest and the mode of its step, there and
+/// back, and so does its undo. It is one action, and what follows goes on from there as if nothing had been between.
+#[test]
+fn a_way_over_crossings_ends_where_it_says() {
+    let mut f = Crossed::new();
+    let start = f.turn(20);
+    f.jumble(true);
+    f.twist(1);
+    f.twist(12);
+    let deep = f.steps.len() - 1;
+    f.game.undo();
+    f.jumble(false);
+    f.turn(33);
+    let off = f.steps.len() - 1;
+    f.jumble(true);
+    f.twist(2);
+    let far = f.steps.len() - 1;
+    // Another line from the first step, with crossings of its own.
+    f.game.go(start);
+    f.turn(5);
+    f.jumble(true);
+    f.twist(3);
+    f.jumble(false);
+    f.turn(7);
+    let other = f.steps.len() - 1;
+    let count = f.steps.len();
+    let crossings = |f: &Crossed, n: usize| get(&f.game.way(f.steps[n].0), "crossings").as_i64().unwrap();
+    assert_eq!([deep, off, far].map(|n| crossings(&f, n)), [3, 4, 5]);
+    for (n, from) in [(deep, other), (off, deep), (far, off), (0, far), (other, 0)] {
+        let before = f.game.stands();
+        f.go(n);
+        assert_eq!(f.game.log().len(), before.4 + 1, "one action");
+        f.game.reopened();
+        f.game.undo();
+        f.is_at(from);
+        let back = f.game.stands();
+        assert_eq!((&back.0, &back.1, &back.2, back.3[0]), (&before.0, &before.1, &before.2, before.3[0]));
+        f.game.redo();
+        f.is_at(n);
+        f.game = f.game.reopened();
+    }
+    // From every step to every other one: the mode and the state are always those of the step.
+    for n in (0..count).flat_map(|n| [n, (n + 3) % count]) {
+        if f.game.place().1 != f.steps[n].0 {
+            f.go(n);
+        }
+    }
+    f.game.reopened();
+    // Work goes on from a step with Jumble on: out of Jumble, on, and back in.
+    f.go(far);
+    f.jumble(false);
+    f.turn(9);
+    f.jumble(true);
+    f.twist(12);
+    let last = f.steps.len() - 1;
+    f.go(deep);
+    f.game.reopened();
+    f.go(last);
+    let game = f.game.reopened();
+    assert_eq!(game.digest(), f.steps[last].1);
+}
+
+/// Each part of a way over a crossing is judged in its own puzzle, under the locks that are closed now.
+#[test]
+fn a_lock_that_any_part_of_a_way_would_move_refuses_all_of_it() {
+    let mut f = Crossed::new();
+    let start = f.turn(20);
+    f.jumble(true);
+    f.twist(1);
+    f.jumble(false);
+    f.turn(33);
+    let far = f.steps.last().unwrap().0;
+    f.game.go(start);
+    // The star of orbit 33 leaves orbit 5 alone, and the twist with Jumble on before it does not.
+    f.game.lock(&[5]);
+    f.game.bars(far, code::ORBIT_WOULD_MOVE, "lock");
+    f.game.lock(&[]);
+    f.game.go(far);
+    f.game.lock(&[33]);
+    f.game.bars(start, code::ORBIT_WOULD_MOVE, "lock");
+    let refused = f.game.step(Direction::Undo);
+    assert!(refused.status.code().is_some(), "{:?}", refused.status);
+    f.game.lock(&[]);
+    f.game.undo();
+    f.game.reopened();
+}
+
+/// The first part of a way is free and a later one is not. The way leads over an exit from Jumble that no redo reaches any
+/// more.
+#[test]
+fn a_later_part_of_a_way_is_judged_like_the_first() {
+    let mut f = Game::new();
+    f.turn(&star(7));
+    f.jumble(true);
+    f.jumble(false);
+    let far = f.turn(&star(33));
+    (0..3).for_each(|_| f.undo());
+    let here = f.turn(&star(20));
+    assert!(f.layer.undo_hint(Direction::Redo).is_none());
+    f.lock(&[33]);
+    f.bars(far, code::ORBIT_WOULD_MOVE, "lock");
+    let told = f.way(far);
+    assert_eq!((get(&told, "held.0.orbit"), get(&told, "crossings")), (&number(33), &number(2)));
+    f.lock(&[5]);
+    f.go(far);
+    f.go(here);
+    f.go(far);
+    f.reopened();
+}
+
+/// Never: a journal in which a move of the head was changed afterwards opens as if nothing was.
+#[test]
+fn a_journal_has_only_the_ways_that_the_solver_pressed() {
+    let mut f = Game::new();
+    let first = f.turn(&star(20));
+    let old = f.turn(&star(33));
+    f.undo();
+    let other = f.turn(&star(5));
+    let go = f.go(old);
+    let open = f.done(OPEN, json::object([("at", number(first)), ("name", text("a trial"))]));
+    let name = f.done(NAME, named(other, "b"));
+    let take = f.done(TAKE, of(0));
+    let drop = f.done(DROP, on(other, true));
+    f.reopened();
+    let log = f.log();
+    type Fault = (&'static str, u64, fn(&mut Transaction));
+    let faults: Vec<Fault> = vec![
+        ("a way that nobody confirmed", go, |t| t.confirm = false),
+        ("a way by a script", go, |t| t.caller = Caller::Runtime { run: "job-1".into() }),
+        ("a way under another row", go, |t| t.row = "session.checkpoint.restore".to_owned()),
+        ("a way without its step", go, |t| t.target = None),
+        ("a way to another step", go, |t| t.target = Some(1)),
+        ("a way to where the solver stands", go, |t| t.target = Some(4)),
+        ("a way to no step", go, |t| t.target = Some(40)),
+        ("a way that ends in another state", go, |t| t.post = t.pre.clone()),
+        ("a way with another head", go, |t| t.revision.head = "e1".to_owned()),
+        ("a line that opens by a select", open, |t| t.row = SELECT.to_owned()),
+        ("a line with another line's name", open, |t| t.records[0].name = "branch/0".to_owned()),
+        ("a line that opens hidden", open, |t| hide(t)),
+        ("a name for a line that is none", name, |t| t.records[0].name = "branch/2".to_owned()),
+        ("a name that hides a line", name, |t| hide(t)),
+        ("a take of no line", take, |t| t.target = Some(2)),
+        ("a take without its line", take, |t| t.target = None),
+        ("a take of the line that stands", take, |t| t.target = Some(4)),
+        ("a drop of the line of the solver", drop, |t| t.records[0].name = "branch/6".to_owned()),
+        ("a drop that is a name", drop, |t| t.row = NAME.to_owned()),
+    ];
+    for (name, order, fault) in faults {
+        let mut log = log.clone();
+        fault(&mut log[order as usize - 1]);
+        let layer = Game::opened(log, f.layer.store());
+        assert!(layer.recovery().is_some(), "{name}");
+        assert!(layer.position().order < order, "{name}");
+    }
+}
+
+/// Says in the record that `t` writes that its line is hidden, or that it is not.
+fn hide(t: &mut Transaction) {
+    let value = t.records[0].value.as_mut().unwrap();
+    let Value::Object(fields) = &mut value.payload else { panic!("a line's record") };
+    let Some(Value::Bool(dropped)) = fields.get_mut("dropped") else { panic!("whether it is hidden") };
+    *dropped = !*dropped;
+}
+
+/// No script goes to a line, opens, names, takes or drops one, and a practice copy has no way past where it began.
+#[test]
+fn only_the_solver_moves_between_lines_and_never_past_the_start_of_a_practice() {
+    let mut f = Game::new();
+    f.turn(&star(20));
+    let script = Caller::Runtime { run: "job-1".into() };
+    for (row, args) in [
+        (SELECT, to(0)),
+        (OPEN, json::object([("at", number(0))])),
+        (NAME, named(0, "x")),
+        (TAKE, of(0)),
+        (DROP, on(0, true)),
+    ] {
+        let before = f.log().len();
+        let (command, epoch) = (format!("c-{row}"), f.layer.revision().epoch);
+        let invocation = Invocation { command, epoch, row: row.into(), args, token: None, budget: None };
+        let receipt = f.layer.invoke(&script, invocation);
+        assert!(matches!(receipt.status, Status::Refused(_)), "{row}: {:?}", receipt.status);
+        assert_eq!(f.log().len(), before);
+    }
+
+    // The host makes a copy with commands of its own and opens it again.
+    let mut f = Game::new();
+    f.shell = Shell::new(secret(), "start");
+    let args = [("confirm", Value::Bool(true)), ("fixture", text("start")), ("session", text("solve"))];
+    let begun = f.done("session.practice", json::object(args));
+    let given = f.turn(&star(20));
+    // A lock that the solve had is given behind its turns.
+    f.lock(&[33]);
+    f.lock(&[]);
+    let mut f = Game::over(Game::opened(f.log(), f.layer.store()));
+    f.press("session.resume", json::object([("session", text("solve"))]));
+    let start = f.stands();
+    let one = f.turn(&star(33));
+    // Before the copy there is another solve, and before the solver's first turn there are the ones that it was given.
+    for (before, code, why) in
+        [(0, code::REVISION_GONE, "another solve"), (begun, code::UNDO_SUPERSEDED, "the practice starts here")]
+    {
+        f.bars(before, code, why);
+    }
+    f.go(given);
+    assert_eq!(f.digest(), start.0);
+    f.turn(&star(5));
+    f.go(one);
+    assert!(f.layer.completion().practice && f.layer.completion().moments.is_empty());
+    let part = json::object([("entry", number(given)), ("move", number(1))]);
+    f.go(given);
+    f.refuses(PARTIAL_UNDO_ROW, part, code::UNDO_SUPERSEDED, "the practice starts here");
+    let open = Game::opened(f.log(), f.layer.store());
+    assert_eq!((open.recovery(), &open.revision().digest), (None, &start.0));
+}
+
+/// Never: the pages of a tree go on over a change of the solve. What asks in no form of the reading is refused.
+#[test]
+fn a_page_is_read_on_only_while_nothing_has_changed() {
+    let mut f = Game::new();
+    f.turn(&star(20));
+    f.undo();
+    f.turn(&star(33));
+    let one = f.layer.solve_tree(&read(r#"{"from":null,"limit":1,"at":null}"#)).unwrap();
+    let next = get(&one, "next").clone();
+    assert_eq!(next, number(3));
+    let after = |at: Value| json::object([("at", at), ("from", next.clone()), ("limit", number(1))]);
+    let asked = after(f.layer.reading());
+    let two = f.layer.solve_tree(&asked).unwrap();
+    assert_eq!((get(&two, "lines.0.line"), get(&two, "next")), (&number(3), &Value::Null));
+    f.done(NAME, named(0, "a name is a change, too"));
+    assert_eq!(f.layer.solve_tree(&asked).unwrap_err().code, code::REVISION_CHANGED);
+    for form in [
+        r#"{"limit":0}"#,
+        r#"{"limit":501}"#,
+        r#"{"limit":null}"#,
+        r#"{"from":0}"#,
+        r#"{"way":1,"limit":1}"#,
+        r#"{"way":null}"#,
+        r#"{"line":0}"#,
+        "[]",
+    ] {
+        assert_eq!(f.layer.solve_tree(&read(form)).unwrap_err().code, code::ARGUMENT_FORM, "{form}");
+    }
+    assert_eq!(f.layer.solve_tree(&after(Value::Int(1))).unwrap_err().code, code::ARGUMENT_FORM);
+}
+
+/// 500 acts through the rows against the plain model: the same lines, heads, counts and places on the same pages, and at
+/// every step the state that it had when it was made, however the solver comes there.
+#[test]
+fn random_acts_through_the_rows_leave_what_a_plain_model_has() {
+    let (mut dice, mut f, mut model, mut made) = (Dice(29), Game::new(), Model::new(), Made::new());
+    let mut digests = BTreeMap::from([(0, f.digest())]);
+    for count in 0..500 {
+        let name = play(&mut dice, &mut f, &mut model);
+        if name.is_empty() {
+            continue;
+        }
+        *made.entry(name).or_default() += 1;
+        assert_eq!(model.clock, f.log().len() as u64, "act {count}, {name}: one act is one action");
+        let place = (model.place.line, model.place.step, model.stands);
+        assert_eq!(f.place(), place, "act {count}, {name}");
+        let digest = digests.entry(model.place.step).or_insert_with(|| f.digest());
+        assert_eq!(*digest, f.digest(), "act {count}, {name}: the state of step {}", model.place.step);
+        if count % 10 == 9 {
+            let read = |from: u64, limit: usize| {
+                let at = f.layer.reading();
+                let asked = json::object([("at", at), ("from", number(from)), ("limit", number(limit as u64))]);
+                f.layer.solve_tree(&asked).unwrap()
+            };
+            pages_are(&read, &model, 500);
+            pages_are(&read, &model, 1 + dice.below(12) as usize);
+            for step in (0..5).map(|_| dice.of(&model.steps.keys().copied().collect::<Vec<_>>())) {
+                let (told, way) = (f.way(step), model.way(step));
+                let n = |name: &str| get(&told, name).as_i64().unwrap() as u64;
+                let told = Way { back: n("back"), forward: n("forward"), turns: n("turns"), crossings: n("crossings") };
+                assert_eq!(told, way, "act {count}: the way to {step}");
+            }
+        }
+        if count % 60 == 59 {
+            f = f.reopened();
+        }
+    }
+    assert_eq!(made.len(), 11, "{made:?}");
+    assert!(made.values().all(|times| *times > 5), "{made:?}");
+    let kept = f.layer.completion();
+    let fresh = f.reopened().layer.completion();
+    assert_eq!((kept.facts, kept.moments), (fresh.facts, fresh.moments));
+}
+
+/// One act through a row and in the model; an empty name when the dice asked for one that cannot be.
+fn play(dice: &mut Dice, f: &mut Game, model: &mut Model) -> &'static str {
+    let order = model.clock + 1;
+    let steps: Vec<u64> = model.steps.keys().copied().collect();
+    let lines: Vec<u64> = model.lines.keys().copied().collect();
+    let line = dice.of(&lines);
+    let name = match dice.below(100) {
+        0..=34 => {
+            let letters: Vec<i64> = (0..1 + dice.below(4)).map(|_| 1 + dice.below(600) as i64).collect();
+            model.step(order, letters.len() as u64, false, None);
+            f.turn(&letters);
+            "turn"
+        }
+        35..=54 => {
+            if model.back().is_none() {
+                return "";
+            }
+            f.undo();
+            "back"
+        }
+        55..=62 => {
+            if model.forward().is_none() {
+                return "";
+            }
+            f.redo();
+            "forward"
+        }
+        63..=69 => {
+            let Some(here) = model.turned(model.place.step).map(|step| &model.steps[&step]) else { return "" };
+            let (of, keep) = (here.of, dice.below(here.turns));
+            model.step(order, keep, false, Some(of));
+            f.part(of, keep);
+            "part"
+        }
+        70..=74 => {
+            let at = dice.of(&steps);
+            model.open(order, at);
+            f.open_at(at);
+            "open"
+        }
+        75..=82 => {
+            let to = dice.of(&steps);
+            let Some(place) = model.going(to).filter(|place| *place != model.place) else { return "" };
+            model.go(order, place);
+            f.go(to);
+            "go"
+        }
+        83..=86 => {
+            if model.dropped.contains(&line) || line == model.stands {
+                return "";
+            }
+            model.stands = line;
+            f.done(TAKE, of(line));
+            "take"
+        }
+        87..=93 => {
+            let hidden = model.dropped.contains(&line);
+            let kept = line == model.stands || line == model.place.line;
+            let said = model.said.get(&line).cloned();
+            let version = said.as_ref().map_or(1, |said| said.record.version + 1);
+            let name = said.and_then(|said| said.name).unwrap_or_default();
+            if !kept && dice.below(2) == 0 {
+                f.done(DROP, on(line, !hidden));
+                if hidden {
+                    model.dropped.remove(&line);
+                } else {
+                    model.dropped.insert(line);
+                }
+                model.said.insert(line, self::said(line, version, &name, !hidden));
+                "drop"
+            } else {
+                let other = dice.of(&["", "a corner", "Ring \"2\""]);
+                if other == name {
+                    return "";
+                }
+                f.done(NAME, named(line, other));
+                model.said.insert(line, self::said(line, version, other, hidden));
+                "name"
+            }
+        }
+        _ => {
+            let open = model.goals.last().is_some_and(|goal| goal.to.is_none());
+            let last = model.goals.last().map(|goal| goal.record.clone());
+            if open {
+                let goal = model.goals.last_mut().unwrap();
+                (goal.to, goal.record.version) = (Some(model.clock), goal.record.version + 1);
+            }
+            if open && dice.below(2) == 0 {
+                f.done("solve.goal.end", json::object([("goal", reference(&last.unwrap()))]));
+                "end"
+            } else {
+                let n = model.goals.len() as u64 + 1;
+                model.goals.push(goal(n, &format!("goal {n}"), model.clock, None));
+                f.done("solve.goal.begin", json::object([("name", text(&format!("goal {n}")))]));
+                "goal"
+            }
+        }
+    };
+    model.clock = order;
+    name
+}
+
+/// The longest way: 3,000,000 turns, and one turn more is refused with the reason. It says how long each took.
+#[test]
+#[ignore = "a measurement of minutes; run it alone"]
+fn the_longest_way() {
+    let mut f = Game::new();
+    let stars: Vec<i64> = [20, 33, 5, 7].iter().flat_map(|&orbit| star(orbit)).collect();
+    let letters: Vec<i64> = stars.iter().copied().cycle().take(100_000).collect();
+    let last = (0..30).map(|_| f.turn(&letters)).last().unwrap();
+    let begun = Instant::now();
+    f.go(0);
+    println!("back over 3,000,000 turns: {:?}", begun.elapsed());
+    let begun = Instant::now();
+    f.undo();
+    println!("its undo: {:?}", begun.elapsed());
+    let begun = Instant::now();
+    f.redo();
+    f.go(last);
+    println!("its redo, and forward over them: {:?}", begun.elapsed());
+    let one = f.turn(&[1]);
+    f.bars(0, c600_kernel::codes::PRIMITIVE_CEILING, "3000001 turns");
+    f.go(1);
+    f.go(one);
 }

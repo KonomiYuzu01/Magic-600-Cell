@@ -882,6 +882,42 @@ fn the_goals_give_what_their_rows_take() {
     solve.refused(&more, c600_command::code::ARGUMENT_FORM);
 }
 
+/// `solve.tree`: a page and its cursor as every list here has them, and what a way says before the solver goes it.
+#[test]
+fn the_tree_is_read_in_pages_and_says_how_far_a_step_is() {
+    let mut solve = Solve::new();
+    solve.commit(&[1, 2]);
+    solve.commit(&[3]);
+    solve.run("session.branch.open", json::object([("at", number(1)), ("name", text("other corner"))]));
+    solve.commit(&[4, 5]);
+    let page = |from: Value, limit: u64, at: Value| {
+        json::object([("read", text("solve.tree")), ("from", from), ("limit", number(limit)), ("at", at)])
+    };
+    let first = solve.value(&page(Value::Null, 1, Value::Null));
+    assert_eq!(rows(&first, "value.lines").len(), 1);
+    let more = page(get(&first, "value.next").clone(), 9, get(&first, "reading").clone());
+    let next = solve.value(&more);
+    let line = &rows(&next, "value.lines")[0];
+    assert_eq!((get(line, "name"), get(line, "leaves.after"), get(line, "turns")), (&text("other corner"), &number(1), &number(2)));
+    assert_eq!(get(&next, "value.next"), &Value::Null);
+    let way = json::object([("read", text("solve.tree")), ("way", number(2))]);
+    let told = solve.value(&way);
+    let known = [("back", 1), ("forward", 1), ("turns", 3), ("crossings", 0)];
+    assert!(known.iter().all(|(name, n)| get(&told, &format!("value.{name}")) == &number(*n)), "{}", told.canonical());
+    assert_eq!(get(&told, "value.possible"), &Value::Bool(true));
+    assert_eq!(rows(&solve.value(&bare("solve.tree")), "value.lines").len(), 2);
+    for wrong in [
+        page(Value::Null, 0, Value::Null),
+        page(get(&first, "value.next").clone(), 1, Value::Null),
+        page(Value::Null, 1, get(&first, "reading").clone()),
+        json::object([("read", text("solve.tree")), ("way", number(2)), ("limit", number(1))]),
+    ] {
+        solve.refused(&wrong, c600_command::code::ARGUMENT_FORM);
+    }
+    solve.commit(&[6]);
+    solve.refused(&more, c600_command::code::REVISION_CHANGED);
+}
+
 /// `tests/data/solve-readings.json` is what this module answers now, but for the epoch, which is random: 7 stands for it.
 /// Run with `C600_WRITE_READINGS=1` to write it anew, and run LookLab's tests on it then.
 #[cfg(debug_assertions)]

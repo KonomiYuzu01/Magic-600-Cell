@@ -172,7 +172,7 @@ impl<S: Store> CommandLayer<S> {
     /// on in it.
     pub(super) fn commits_in(&self, solve: u64) -> (BTreeMap<u64, usize>, bool) {
         let (mut commits, mut jumbled) = (BTreeMap::new(), false);
-        for order in self.line().iter().filter(|order| self.completion.solve_at(**order) == solve) {
+        for order in self.line().iter().filter(|order| self.lines.tree.solve_of(**order) == Some(solve)) {
             let Some(node) = self.nodes.get(order) else { continue };
             jumbled |= node.recipe.is_none() && node.exit.is_none();
             let turns = node.recipe.as_ref().map_or(node.twists.len(), Recipe::primitive_count);

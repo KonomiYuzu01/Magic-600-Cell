@@ -437,6 +437,27 @@ fn an_orbit_is_finished_by_the_step_since_which_it_stands() {
     assert_eq!(f.finished(later), [(later, but(&[5]))]);
 }
 
+/// Never: a way to another line makes an orbit younger or older than it is there.
+#[test]
+fn a_way_to_another_line_takes_the_orbits_as_they_were_there() {
+    let (mut f, begun) = Solve::mixed();
+    let first = f.turn(&back(&star(20)));
+    let last = f.turn(&back(&star(33)));
+    f.undo();
+    f.undo();
+    let other = f.turn(&back(&star(33)));
+    let (given, here) = ((begun, but(&[20, 33])), (other, vec![33]));
+    assert_eq!(f.finished(begun), [given.clone(), here.clone()]);
+    f.done("session.branch.select", json::object([("confirm", Value::Bool(true)), ("head", number(last))]));
+    assert_eq!(f.finished(begun), [given.clone(), (first, vec![20]), (last, vec![33])]);
+    assert_eq!(f.reopened().read(begun), f.read(begun));
+    f.undo();
+    assert_eq!(f.finished(begun), [given.clone(), here]);
+    f.done("session.branch.open", json::object([("at", number(first))]));
+    assert_eq!(f.finished(begun), [given, (first, vec![20])]);
+    assert_eq!(f.reopened().read(begun), f.read(begun));
+}
+
 /// Never: words stand on another solve or another step than the one they were written for, also after undo of the
 /// scramble and a new one.
 #[test]

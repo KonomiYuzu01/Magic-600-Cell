@@ -1337,8 +1337,8 @@ pub(super) fn routed(shell: &ShellHost, row: &str, args: &Value) -> bool {
         || past_the_start(shell, row, args)
 }
 
-/// Whether an undo, of a step, of many or of a part of one, would take a practice copy back past the state that it was
-/// made with.
+/// Whether an undo, of a step, of many or of a part of one, or a way to another step would take a practice copy back past
+/// the state that it was made with.
 fn past_the_start(shell: &ShellHost, row: &str, args: &Value) -> bool {
     let Some(start) = shell.lifecycle.active.as_ref().and_then(|place| place.practice) else { return false };
     let number = |value: Option<&Value>| value.and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok());
@@ -1350,6 +1350,10 @@ fn past_the_start(shell: &ShellHost, row: &str, args: &Value) -> bool {
             target => target.is_some_and(|target| target <= start),
         },
         "session.undo.partial" => number(args.get("entry")).is_some_and(|entry| entry <= start),
+        "session.branch.select" | "session.branch.open" => {
+            let to = number(args.get(if row == "session.branch.open" { "at" } else { "head" }));
+            to.zip(shell.turns.as_ref()).is_some_and(|(to, turns)| turns.is_before_the_practice(to))
+        }
         _ => false,
     }
 }

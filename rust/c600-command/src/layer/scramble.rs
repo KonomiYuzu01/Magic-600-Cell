@@ -805,8 +805,11 @@ impl<S: Store> CommandLayer<S> {
         if self.marks.of(entry).is_some() {
             return Err(form("a return is undone only as a whole"));
         }
-        // What the head is inside stands on the undo stack, but for what made a practice copy.
-        if !self.undo.contains(&entry) {
+        // What the head is inside stands on the undo stack or, after a move to its step, in the present solve. What made a
+        // practice copy does neither.
+        let here =
+            self.lines.tree.solve_of(entry) == Some(self.lines.tree.solve()) && !self.practice_start().contains(&entry);
+        if !here && !self.undo.contains(&entry) {
             return Err(self.nothing_to_undo());
         }
         match self.scramble_at(entry) {

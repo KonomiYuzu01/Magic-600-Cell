@@ -152,7 +152,7 @@ impl<S: Store> CommandLayer<S> {
         let row = self.known(&invocation.row)?;
         forms::check(row, argument_names(row, &invocation.args)?, &self.revision)?;
         let writes = self.goal_writes(&invocation.row, &invocation.args)?;
-        self.write_kept(Meta::of(caller, invocation, request), writes)
+        self.write_kept(Meta::of(caller, invocation, request), writes, None)
     }
 
     /// Whether a stored action under one of the rows, or one that writes a goal, is one that the solver's press made where

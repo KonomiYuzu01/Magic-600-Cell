@@ -68,6 +68,10 @@ pub enum TransactionKind {
     /// A menu word with Jumble on through `jumble.word.commit`, committed whole as one action (ADR-D01.12, revision 6;
     /// ADR-D02's finding D02-01; draft).
     JumbleWord,
+    /// A move of the head to a step of the solve through `session.branch.select`, or `session.branch.open`, which opens a
+    /// line there (ADR-D01.15, revision 7; P3-H; draft). `target` is the step. The action makes no turn, and the one that
+    /// opens a line can write its name.
+    Branch,
 }
 
 impl TransactionKind {
@@ -84,6 +88,7 @@ impl TransactionKind {
             TransactionKind::JumbleMove => "jumble_move",
             TransactionKind::Exit => "exit",
             TransactionKind::JumbleWord => "jumble_word",
+            TransactionKind::Branch => "branch",
         }
     }
 
@@ -100,6 +105,7 @@ impl TransactionKind {
             TransactionKind::JumbleMove,
             TransactionKind::Exit,
             TransactionKind::JumbleWord,
+            TransactionKind::Branch,
         ]
         .into_iter()
         .find(|kind| kind.name() == name)
@@ -386,9 +392,15 @@ impl Transaction {
         records.chain(set).chain(policy).collect()
     }
 
+    /// The action that this one takes back or repeats; `None` for an act of its own, also where its `target` names a step or
+    /// a line.
+    pub fn steps_over(&self) -> Option<u64> {
+        self.target.filter(|_| matches!(self.kind, TransactionKind::Undo | TransactionKind::Redo))
+    }
+
     /// The terminal receipt the action answers: `committed` for a commit, a crossing, a jumble move, a word commit, an
-    /// exit, an undo or a redo, `completed(workspace)` for a protection or policy change, a record write or a workspace
-    /// row. It is a function of the transaction, so it is durable with the effect (KN5.23).
+    /// exit, a move to another step, an undo or a redo, `completed(workspace)` for a protection or policy change, a record
+    /// write or a workspace row. It is a function of the transaction, so it is durable with the effect (KN5.23).
     pub fn receipt(&self) -> Receipt {
         let status = match self.kind {
             TransactionKind::Commit
@@ -396,6 +408,7 @@ impl Transaction {
             | TransactionKind::JumbleMove
             | TransactionKind::JumbleWord
             | TransactionKind::Exit
+            | TransactionKind::Branch
             | TransactionKind::Undo
             | TransactionKind::Redo => Status::Committed(CommitRecord {
                 event: self.event.clone(),
@@ -487,6 +500,8 @@ impl Transaction {
     /// belongs to a word commit, which always carries a non-empty list of records in that form and no `rotation`.
     /// `crossing` belongs to a crossing and to an exit, which always carry one in the form [`crate::jumble`] reads for
     /// their kind.
+    /// A move to another step ([`TransactionKind::Branch`]) always has a `target`, no recipe and at most one write in its
+    /// `records`.
     /// `block` belongs to a word's commit ([`Transaction::commits_word`]), a text in FP.5's canonical form that is no
     /// larger than a record's value may be; a commit journaled before commits kept their blocks has none.
     /// `blocks` belongs to a record write, to a workspace row's completion that writes records and to a commit that
@@ -589,6 +604,9 @@ impl Transaction {
                 | TransactionKind::JumbleWord
                 | TransactionKind::Exit
         ) || (value.get("recipe")? == &Value::Null && value.get("confirm")? == &Value::Bool(false));
+        let recipe = value.get("recipe")?;
+        let leads = kind != TransactionKind::Branch
+            || (recipe == &Value::Null && value.get("target")? != &Value::Null && records.len() <= 1);
         let carries = match kind {
             TransactionKind::Record => record.as_ref().is_some_and(|record| record.value.is_some()) && policy.is_none(),
             TransactionKind::Policy => policy.is_some() && record.is_none(),
@@ -597,7 +615,11 @@ impl Transaction {
             }
             _ => record.is_none() && policy.is_none(),
         } && (records.is_empty()
-            || matches!(kind, TransactionKind::Workspace | TransactionKind::Undo | TransactionKind::Redo))
+            || matches!(
+                kind,
+                TransactionKind::Workspace | TransactionKind::Undo | TransactionKind::Redo | TransactionKind::Branch
+            ))
+            && leads
             && rotation.is_some() == twist
             && rotations.is_empty() != (kind == TransactionKind::JumbleWord)
             && crossing.is_some() == matches!(kind, TransactionKind::Crossing | TransactionKind::Exit)
@@ -642,7 +664,7 @@ impl Transaction {
             pre: text("pre")?,
             post: text("post")?,
             revision: Revision::from_json(value.get("revision")?)?,
-            recipe: value.get("recipe")?.clone(),
+            recipe: recipe.clone(),
             orbits,
             confirm: *confirm,
             job: optional("job")?,

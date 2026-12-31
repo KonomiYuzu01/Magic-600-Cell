@@ -17,10 +17,10 @@ const SECRET: [u8; 32] = [7; 32];
 
 /// The rows with arguments of their forms. `built` is for the package that builds a row: it then has tests of its own.
 const ROWS: [(&str, &str, bool); 20] = [
-    ("session.branch.open", r#"{"at": 0, "name": "the long way"}"#, false),
-    ("session.branch.name", r#"{"line": 0, "name": "n"}"#, false),
-    ("session.branch.take", r#"{"line": 0}"#, false),
-    ("session.branch.drop", r#"{"line": 0, "on": true}"#, false),
+    ("session.branch.open", r#"{"at": 0, "name": "the long way"}"#, true),
+    ("session.branch.name", r#"{"line": 0, "name": "n"}"#, true),
+    ("session.branch.take", r#"{"line": 0}"#, true),
+    ("session.branch.drop", r#"{"line": 0, "on": true}"#, true),
     ("solve.goal.begin", r#"{"name": "the first ring", "done": "when it is closed"}"#, true),
     ("solve.goal.name", r#"{"goal": {"record": "goal/1", "version": 1}, "name": "n"}"#, true),
     ("solve.goal.end", r#"{"goal": {"record": "goal/1", "version": 1}}"#, true),
@@ -67,14 +67,14 @@ const SHEET: &str = r#"{"payload": [1, 2], "provenance": "block", "record": "own
 const RESERVED: [&str; 9] =
     ["branch/", "goal/", "stretch/", "lock/", "block/", "plan/", "macro-socket/", "box/", "claim/"];
 
-/// The older rows that nobody has built, which go to the handlers of the round's packages, with arguments of their forms.
-const OLDER: [(&str, &str); 6] = [
-    ("session.branch.select", r#"{"head": 0}"#),
-    ("protection.position.protect", r#"{"mode": "exact", "position": 7}"#),
-    ("protection.position.release", r#"{"mode": "both", "position": 7}"#),
-    ("block.add_current", r#"{"mode": "exact", "positions": [7]}"#),
-    ("block.add_home", r#"{"mode": "position", "positions": [7]}"#),
-    ("block.remove", r#"{"requirement": "r"}"#),
+/// The older rows that nobody had built, which go to the handlers of the round's packages, as in [`ROWS`].
+const OLDER: [(&str, &str, bool); 6] = [
+    ("session.branch.select", r#"{"head": 0}"#, true),
+    ("protection.position.protect", r#"{"mode": "exact", "position": 7}"#, false),
+    ("protection.position.release", r#"{"mode": "both", "position": 7}"#, false),
+    ("block.add_current", r#"{"mode": "exact", "positions": [7]}"#, false),
+    ("block.add_home", r#"{"mode": "position", "positions": [7]}"#, false),
+    ("block.remove", r#"{"requirement": "r"}"#, false),
 ];
 
 struct Reader;
@@ -164,8 +164,7 @@ fn the_rounds_rows_are_the_tables() {
 #[test]
 fn a_row_that_is_not_built_says_so_and_writes_nothing() {
     let mut f = fixture();
-    let new = ROWS.into_iter().filter(|row| !row.2).map(|(id, args, _)| (id, args));
-    for (id, args) in new.chain(OLDER) {
+    for (id, args, _) in ROWS.into_iter().chain(OLDER).filter(|row| !row.2) {
         let mut args = parse(args);
         if id == "block.add_current" {
             let Value::Object(given) = &mut args else { unreachable!("an object") };
@@ -333,7 +332,7 @@ fn no_program_reaches_the_rounds_rows() {
     let started = f.press("tool.m.run", json::object([]));
     assert!(matches!(started.status, Status::Running(_)), "{:?}", started.status);
     let run = Caller::Runtime { run: f.layer.take_program_job().expect("the job").run() };
-    for (n, (id, args)) in ROWS.into_iter().map(|(id, args, _)| (id, args)).chain(OLDER).enumerate() {
+    for (n, (id, args, _)) in ROWS.into_iter().chain(OLDER).enumerate() {
         let commit = Table::h08().row(id).unwrap().kind == Kind::Commit;
         let invocation = Invocation {
             command: format!("run-{n}"),
@@ -465,7 +464,7 @@ fn a_researchers_script_makes_and_edits_a_claim_and_writes_nothing_else() {
 /// of a claim.
 #[test]
 fn no_entry_takes_the_place_of_the_solvers_rows() {
-    for id in ROWS.into_iter().map(|row| row.0).chain(OLDER.map(|row| row.0)) {
+    for id in ROWS.into_iter().chain(OLDER).map(|row| row.0) {
         let mut table = Table::h08();
         let served = table.serve_row(id, overlay("entry"));
         match CLAIMS.contains(&id) {

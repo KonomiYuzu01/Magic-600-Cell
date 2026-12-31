@@ -20,7 +20,7 @@ use c600_command::{
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
-use c600_log::{CursorAction, DocumentIdentity, LayoutAction, MoveAction};
+use c600_log::{CursorAction, DocumentIdentity, LayoutAction, Log, MoveAction};
 use c600_session::disk::MemDisk;
 use c600_session::documents::{
     session_log, DocumentStore, Files, Folders, FsFiles, MemFiles, Place, Places, SharedDocuments,
@@ -202,6 +202,48 @@ impl Provenance for Unchecked {
     fn admit(&self, _block: &[u8]) -> Result<(), Error> {
         Ok(())
     }
+}
+
+/// The log of a solve with several lines follows the solver to each step (ADR-D01.15, revision 7). Never: its cursor
+/// stands on another step than the solver, so that an import would take over another state, or a way makes a turn there.
+#[test]
+fn a_log_follows_the_solver_between_the_lines() {
+    let mut f = fixture(&MemFiles::new(), "{}");
+    let commits = |log: &Log| log.moves.iter().filter(|entry| matches!(entry.action, MoveAction::Commit(_))).count();
+    let looked = |f: &Fixture, turned: usize| {
+        let log = session_log(&common::kernel(), &Table::h08(), &f.layer.store().clone_history()).unwrap();
+        assert_eq!((log.saved.state.as_str(), commits(&log)), (f.digest().as_str(), turned));
+        let bytes = c600_log::write(&log).unwrap();
+        assert_eq!(compiled_state(&bytes), Some(f.digest()), "the log compiles to the session's state");
+        log.saved.moves
+    };
+    let confirm = ("confirm", Value::Bool(true));
+    let go = |f: &mut Fixture, row: &str, args: [(&str, Value); 2]| {
+        let receipt = f.press(row, json::object(args));
+        assert!(matches!(receipt.status, Status::Committed(_)), "{row}: {:?}", receipt.status);
+    };
+    f.commit(&[1, 2]); // 1
+    let parting = looked(&f, 1);
+    f.commit(&[3]); // 2
+    let left = looked(&f, 2);
+    go(&mut f, "session.branch.open", [("at", Value::Int(1)), ("name", text("another way"))]); // 3
+    assert_eq!(looked(&f, 2), parting);
+    f.commit(&[4]); // 4
+    let other = looked(&f, 3);
+    go(&mut f, "session.branch.select", [confirm.clone(), ("head", Value::Int(2))]); // 5
+    assert_eq!(looked(&f, 3), left);
+    f.step(Direction::Undo);
+    assert_eq!(looked(&f, 3), other, "the undo of a way goes back to where the solver stood");
+    f.step(Direction::Undo);
+    assert_eq!(looked(&f, 3), parting);
+    f.step(Direction::Redo);
+    f.step(Direction::Redo);
+    assert_eq!(looked(&f, 3), left);
+    f.step(Direction::Undo);
+    go(&mut f, "session.branch.select", [confirm, ("head", Value::Int(0))]);
+    assert_eq!(looked(&f, 3), None);
+    f.commit(&[5]);
+    looked(&f, 4);
 }
 
 /// Of the desk's history a log holds the results and not the steps (ADR-D01.14, ADR-D01.80). Never: an edit that was taken
@@ -446,7 +488,10 @@ fn a_record_with_a_number_that_is_no_integer_goes_into_the_log() {
     kept.target = None;
     kept.records = vec![RecordWrite {
         name: "overlay/change".into(),
-        value: Some(RecordValue { payload: json::parse(payload.as_bytes()).unwrap(), provenance: "overlay.change".into() }),
+        value: Some(RecordValue {
+            payload: json::parse(payload.as_bytes()).unwrap(),
+            provenance: "overlay.change".into(),
+        }),
     }];
     for (order, row) in [(1000, "work.layout.set"), (1001, "tool.fixture.inspect")] {
         history.transactions.push(Transaction { order, row: row.into(), ..kept.clone() });
@@ -458,7 +503,8 @@ fn a_record_with_a_number_that_is_no_integer_goes_into_the_log() {
     let LayoutAction::Step(step) = &read.layout_history[0].action else { panic!("no step") };
     let Some(MoveAction::Workspace(node)) = read.moves.last().map(|entry| &entry.action) else { panic!("no record") };
     for value in [&step.value, &node.value] {
-        let payload = value.get("records").unwrap().as_array().unwrap()[0].get("value").unwrap().get("payload").unwrap();
+        let payload =
+            value.get("records").unwrap().as_array().unwrap()[0].get("value").unwrap().get("payload").unwrap();
         assert_eq!(
             payload.canonical(),
             r#"{"far":{"int":"9007199254740993"},"ratio":{"f64":"3fe3333333333333"},"sizes":[{"f64":"3ff4000000000000"},{"f64":"0000000000000000"},3],"wide":{"int":"123456789012345678901234567890"}}"#

@@ -35,7 +35,7 @@ use c600_kernel::completion::{self as retained, CompletionTracker};
 use c600_kernel::json::Value;
 use c600_kernel::{Kernel, Recipe, Snapshot, ORBITS, PIECES};
 
-use super::marks::{Marks, RESTORE_ROW};
+use super::marks::RESTORE_ROW;
 use super::scramble::{self, Scramble, JUMBLE_SCRAMBLE_RECORD, JUMBLE_SCRAMBLE_ROW, SCRAMBLE_ROW};
 use super::{solving, CommandLayer, Tree, JUMBLE_WORD_ROW, PARTIAL_UNDO_ROW};
 use crate::documents::LOG_IMPORT_ROW;
@@ -187,8 +187,11 @@ pub(super) struct Completion {
     /// The rows of the facts at the head: the fixed centres and the orbits 0 to 34. When the facts are lost these are too,
     /// until another solve begins.
     finished: Option<Vec<Since>>,
-    /// What an action on the line or in the redo changed of them: the row, and since when before and after.
+    /// What an action of the moves changed of them: the row, and since when before and after.
     finishes: BTreeMap<u64, Vec<(usize, Since, Since)>>,
+    /// The rows as each action of the moves left them. The solver can go back to every step, and most steps share them
+    /// with the one before.
+    stood: BTreeMap<u64, Arc<Option<Vec<Since>>>>,
     /// The macros in a commit's word, where the journal tells them ([`CommandLayer::named_macros`]).
     pub(super) macros: BTreeMap<u64, BTreeSet<String>>,
     /// The solver's words that the newest write of a record took the place of ([`super::solve_record`]).
@@ -216,12 +219,13 @@ impl Completion {
             imports: BTreeSet::new(),
             finished: None,
             finishes: BTreeMap::new(),
+            stood: BTreeMap::new(),
             macros: BTreeMap::new(),
             earlier: BTreeMap::new(),
         };
         kept.follow_labels(kernel, initial);
         kept.begin(0, StepKind::New, kept.state_facts());
-        kept.settle(0, &[], None, &Marks::default(), kept.facts());
+        kept.settle(0, None, None, kept.facts());
         kept
     }
 
@@ -322,23 +326,37 @@ impl Completion {
         finished
     }
 
-    /// Follows the new action `order` at the end of `line` to the orbits that are finished with these facts. One that goes
-    /// back into the entry `inside` finishes nothing itself: the orbits are again as that entry's first turns left them.
-    /// A return takes them as they were at its mark.
-    fn settle(&mut self, order: u64, line: &[u64], inside: Option<u64>, marks: &Marks, facts: Option<CompletionFacts>) {
+    /// Follows the new action `order` to the orbits that are finished with these facts. One that goes back into the entry
+    /// `inside` finishes nothing itself: the orbits are again as that entry's first turns left them. One that leads to
+    /// another step, by a return to a mark or a move to a line, takes them as they were there: `there`.
+    fn settle(
+        &mut self,
+        order: u64,
+        inside: Option<u64>,
+        there: Option<Option<Vec<Since>>>,
+        facts: Option<CompletionFacts>,
+    ) {
         let left = self.finished.take();
         let begun = || self.solves.contains_key(&order).then(|| vec![None; 36]);
-        let undone = line.iter().rev().take_while(|order| inside.is_some_and(|entry| **order >= entry));
-        let undone = || undone.fold(left.clone(), |finished, order| self.before(*order, finished));
-        let kept = marks.of(order).map_or_else(undone, |mark| mark.finished.clone()).or_else(begun);
-        let Some((mut finished, facts)) = kept.zip(facts) else { return };
-        for (since, row) in finished.iter_mut().zip(&facts.orbits) {
-            *since = (row.home == row.pieces).then(|| since.unwrap_or(inside.unwrap_or(order)));
+        let undone = || inside.map_or_else(|| left.clone(), |entry| self.before(entry, self.stood_at(entry)));
+        let kept = there.unwrap_or_else(undone).or_else(begun);
+        if let Some((mut finished, facts)) = kept.zip(facts) {
+            for (since, row) in finished.iter_mut().zip(&facts.orbits) {
+                *since = (row.home == row.pieces).then(|| since.unwrap_or(inside.unwrap_or(order)));
+            }
+            let before = |row: usize| left.as_ref().and_then(|left| left[row]);
+            let changed = finished.iter().enumerate().map(|(row, after)| (row, before(row), *after));
+            self.finishes.insert(order, changed.filter(|(_, before, after)| before != after).collect());
+            self.finished = Some(finished);
         }
-        let before = |row: usize| left.as_ref().and_then(|left| left[row]);
-        let changed = finished.iter().enumerate().map(|(row, after)| (row, before(row), *after));
-        self.finishes.insert(order, changed.filter(|(_, before, after)| before != after).collect());
-        self.finished = Some(finished);
+        let shared = self.stood.last_key_value().map(|(_, last)| last).filter(|last| ***last == self.finished);
+        let stood = shared.cloned().unwrap_or_else(|| Arc::new(self.finished.clone()));
+        self.stood.insert(order, stood);
+    }
+
+    /// The orbits as the action `order` of the moves left them.
+    fn stood_at(&self, order: u64) -> Option<Vec<Since>> {
+        self.stood.get(&order).and_then(|stood| (**stood).clone())
     }
 
     /// Takes the solver's committed action `order` to what the present solve has earned: the facts before and after it, and
@@ -657,8 +675,6 @@ impl<S: Store> CommandLayer<S> {
                 for order in &self.redo {
                     self.completion.solves.remove(order);
                     self.completion.turnovers.remove(order);
-                    self.completion.finishes.remove(order);
-                    self.completion.macros.remove(order);
                 }
                 let scramble = self.keep_whole(t);
                 match self.solve_step(t, scramble) {
@@ -680,7 +696,13 @@ impl<S: Store> CommandLayer<S> {
                     }
                 }
                 let inside = node.as_ref().and_then(|(_, node)| node.partial).map(|(entry, _)| entry);
-                self.completion.settle(t.order, &self.undo, inside, &self.marks, facts);
+                let there = match self.marks.of(t.order) {
+                    Some(mark) => Some(mark.finished.clone()),
+                    None => {
+                        t.target.filter(|_| t.kind == TransactionKind::Branch).map(|to| self.completion.stood_at(to))
+                    }
+                };
+                self.completion.settle(t.order, inside, there, facts);
             }
             Tree::Undo => {
                 if let Some(over) = self.undo.last().and_then(|order| self.completion.turnovers.get(order)) {
@@ -724,12 +746,9 @@ impl<S: Store> CommandLayer<S> {
     /// The solve of the state after the first `keep` turns of the entry `entry`, which the head was inside: the one that
     /// stood when the entry was made, or the one that the entry began.
     pub(super) fn solve_inside(&self, entry: u64, keep: usize) -> u64 {
-        let kept = &self.completion;
-        let later = self.undo.iter().rev().take_while(|order| **order > entry);
-        let first = later.filter_map(|order| kept.turnovers.get(order)).last();
-        match kept.turnovers.get(&entry) {
+        match self.completion.turnovers.get(&entry) {
             Some(begun) if keep == 0 => begun.before,
-            _ => first.map_or(kept.solve, |over| over.before),
+            _ => self.lines.tree.solve_of(entry).unwrap_or(self.completion.solve),
         }
     }
 
