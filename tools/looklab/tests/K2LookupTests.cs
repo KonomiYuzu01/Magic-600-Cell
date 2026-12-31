@@ -109,6 +109,11 @@ internal static partial class Program
         Equal(NameSuggestions.WrongName("unbound name `swep` in a closure"), "swep");
         Equal(NameSuggestions.WrongName("module `recipes` declares no function `word_stp`"), "word_stp");
         Equal(NameSuggestions.WrongName("unknown name `swep`"), "swep");
+        // A stage in GLSL (rust/c600-syntax/src/glsl.rs): a name and a function, and no sentence about what GLSL has here.
+        Equal(NameSuggestions.WrongName("there is no `dept` here"), "dept");
+        Equal(NameSuggestions.WrongName("there is no function `awya`"), "awya");
+        Equal(NameSuggestions.WrongName("there is no `switch`: use `if` and `else`"), null, "a word that GLSL lacks here is no slip");
+        Equal(NameSuggestions.WrongName("there is no `vec4 == mat2`"), null, "an operation is no name");
         Equal(NameSuggestions.WrongName("`total` is not bound; the built-in constructor `total` is called with its type"), null, "constructor hint is not a wrong name");
         Equal(NameSuggestions.Distance("lenth", "length"), 1);
         Equal(NameSuggestions.Distance("lenght", "length"), 2);

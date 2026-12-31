@@ -659,3 +659,30 @@ fn a_job_from_a_jumble_on_session_is_refused_before_its_entry_runs() {
     let (ran, result) = host.ran();
     assert_eq!((field(&ran, "status"), result.get("word")), ("completed", Some(&word(&WORD))), "{ran:?}");
 }
+
+/// A stage reads without a mistake, in 600 Cell Script and in GLSL, and is no program: the diagnosis names what it draws,
+/// so that the window promises no candidate, and its check answers why there is none (RPI.68, RPI.73).
+#[test]
+fn a_stage_is_read_and_its_check_says_why_it_is_no_program() {
+    let editor = Editor::new();
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/examples");
+    for (file, module, draws) in [
+        ("stages/01_hopf_rings.6cs", "hopf_rings", "map"),
+        ("stages/05_cap_shell_colours.6cs", "cap_shell_colours", "colour"),
+        ("glsl/01_angle_ball.6cs", "angle_ball", "map"),
+        ("glsl/02_angle_rings.6cs", "angle_rings", "colour"),
+    ] {
+        editor.set_text(&std::fs::read_to_string(examples.join(file)).unwrap().replace("\r\n", "\n"));
+        let read = editor.diagnose();
+        assert_eq!((field(&read, "verdict"), field(&read, "module")), ("checked", module), "{}", read.canonical());
+        assert_eq!(read.get("exports"), Some(&Value::Array(vec![Value::String("main".into())])), "{file}");
+        assert_eq!(read.get("draws"), Some(&Value::String(draws.into())), "{file}");
+        let (code, error) = editor.check();
+        assert_eq!(code, M6E_E_REFUSED, "{error}");
+        assert_eq!(field(&parse(&error), "code"), "LG2:type.stage_rule_violation", "{file}: {error}");
+        assert!(error.contains("a stage is never a run's entry"), "{file}: {error}");
+    }
+    editor
+        .set_text("edition \"6cs-1\";\nmodule m requires [];\n\nexport fn f() -> Nat effects [] {\n    return 1;\n}\n");
+    assert_eq!(editor.diagnose().get("draws"), None);
+}

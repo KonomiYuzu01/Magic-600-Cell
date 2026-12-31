@@ -27,6 +27,10 @@ internal static partial class Program
     {
         Equal(EditorWords.Of("refused", 1, "", false), "1 mistake"); Equal(EditorWords.Of("refused", 3, "", true), "3 mistakes"); Equal(EditorWords.Of("refused", 0, "", true), "refused", "a refusal without a place");
         Equal(EditorWords.Of("checked", 0, "words.once", true), "no mistakes; Check makes words.once a candidate");
+        // A stage is no program: no candidate is promised, and no run (RPI.68, RPI.73).
+        foreach (bool ran in new[] { false, true })
+            Equal(EditorWords.Of("checked", 0, "ball.main", ran, "map"), "no mistakes; a map for your own 3D view, not a program to activate");
+        Equal(EditorWords.Of("refused", 2, "ball.main", true, "colour"), "2 mistakes");
         Equal(EditorWords.Of("checked", 0, "words.once", false), "no mistakes; Check makes words.once a candidate. Once it is active, Ctrl+Enter runs the command at the cursor");
         Equal(EditorWords.RunKey, "Ctrl+Enter runs the command at the cursor");
         foreach (string empty in new[] { "", "\n \t\n", "# to do", "# one\n\n  # two # three\n", new string('#', 200_000) }) Check(EditorWords.IsEmpty(empty), "something to run: " + empty[..Math.Min(empty.Length, 20)]);
