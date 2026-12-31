@@ -25,21 +25,10 @@ const NONE: u32 = u32::MAX;
 /// Plays `word` on `map`. `go_on` is asked once for each letter, and before the letter is played; once it says no, the
 /// answer is `false` and `map` holds no result.
 pub(crate) fn play(model: &Model, word: &[i32], map: &mut [i32], go_on: &mut dyn FnMut() -> bool) -> bool {
-    let mut scratch = Vec::new();
-    let mut letters = |range: Range<usize>, map: &mut [i32], go_on: &mut dyn FnMut() -> bool| {
-        word[range].iter().all(|&m| {
-            let on = go_on();
-            if on {
-                let (source, destination) = model.pairs(m);
-                apply(map, source, destination, &mut scratch);
-            }
-            on
-        })
-    };
     let (mut nets, mut places) = (Vec::new(), Vec::new());
     for (stretch, found) in stretches(word).into_iter().enumerate() {
         let mut net: Vec<i32> = (0..SLOTS as i32).collect();
-        if !letters(found[0].clone(), &mut net, go_on) {
+        if !letters(model, &word[found[0].clone()], &mut net, go_on) {
             return false;
         }
         nets.push(net_from_map(&net));
@@ -49,13 +38,26 @@ pub(crate) fn play(model: &Model, word: &[i32], map: &mut [i32], go_on: &mut dyn
     let (mut at, mut moved) = (0, Vec::new());
     for (place, stretch, first) in places {
         // The first place's letters were asked for where they were played.
-        if !letters(at..place.start, map, go_on) || !first && !place.clone().all(|_| go_on()) {
+        if !letters(model, &word[at..place.start], map, go_on) || !first && !place.clone().all(|_| go_on()) {
             return false;
         }
         apply(map, &nets[stretch].0, &nets[stretch].1, &mut moved);
         at = place.end;
     }
-    letters(at..word.len(), map, go_on)
+    letters(model, &word[at..], map, go_on)
+}
+
+/// [`play`], turn by turn.
+fn letters(model: &Model, word: &[i32], map: &mut [i32], go_on: &mut dyn FnMut() -> bool) -> bool {
+    let mut scratch = Vec::new();
+    for &m in word {
+        if !go_on() {
+            return false;
+        }
+        let (source, destination) = model.pairs(m);
+        apply(map, source, destination, &mut scratch);
+    }
+    true
 }
 
 /// The stretches of `word` that stand in several places, with all their places in the word's order: no two places

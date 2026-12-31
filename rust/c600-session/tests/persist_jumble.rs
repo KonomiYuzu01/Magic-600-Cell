@@ -781,6 +781,35 @@ fn a_long_solve_opens_with_its_whole_history() {
     }
 }
 
+/// How long a fully scrambled jumbled solve takes to open: 727 twists from solved, drawn once and for all and committed
+/// one by one, as many as the longest start state of `docs/progress/1.0/k2-expert-units.md` has.
+#[test]
+#[ignore = "times an opening, in a release build"]
+fn a_scrambled_jumbled_solve_opens() {
+    let disk = MemDisk::new();
+    let mut f = create(&disk, true);
+    assert!(committed(&f.enter()));
+    let (mut drawn, mut made, mut refused) = (7_303_u64, 0, 0);
+    let start = std::time::Instant::now();
+    while made < 727 {
+        drawn = drawn.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        let letter = ((drawn >> 40) as u16 % 120, (drawn >> 20) as u16 % 60);
+        match committed(&f.menu_twist(&press(menu(), letter))) {
+            true => made += 1,
+            false => refused += 1,
+        }
+    }
+    println!("made in {:?}, {refused} twists refused", start.elapsed());
+    let live = (kept(&f.layer), f.layer.jumbled().unwrap().digest(&ctx()));
+    drop(f);
+    for _ in 0..2 {
+        let start = std::time::Instant::now();
+        let f = reopen_pinned(&disk);
+        println!("opened in {:?}", start.elapsed());
+        assert_eq!((kept(&f.layer), f.layer.jumbled().unwrap().digest(&ctx())), live);
+    }
+}
+
 /// N2 and N6: whatever is wrong in a long commit, also in one letter of one copy of its seed and with every digest of the
 /// record made to fit that letter, the opening stops before that action, read-only, and names it, though a later action
 /// is wrong too. In both puzzles.
