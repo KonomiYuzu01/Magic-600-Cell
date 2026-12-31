@@ -2007,26 +2007,45 @@ fn split_tabs_are_complete_or_refused() {
     }
 }
 
+/// The solver turns, and a run of a program hands words out, before the worker comes to the copy: it is the one that would have
+/// been written at the admission, byte for byte.
 #[test]
-fn stale_basis_never_mixes_inputs() {
+fn what_comes_after_the_admission_neither_enters_nor_stops_a_backup() {
     let tmp = Temp::new();
     let mut s = Solve::new(&tmp);
-    let disk = Fs::default();
-    let k = common::kernel();
+    let (k, disk) = (common::kernel(), Fs::default());
     let reader = s.layer.store().history_reader();
     let docs = tabs(vec![1]);
-    for evidence in [true, false] {
+    let words = |n: u8| vec![(n as char).to_string().repeat(64)];
+    let path = s.path.clone();
+    s.commit(word(&[3]));
+    // First without any word handed out, then behind one.
+    for round in 0..2 {
         let pin = reader.basis().unwrap();
-        if evidence {
-            s.layer.run_handed_out(vec!["0".repeat(64)], "{}\n", None);
-        } else {
-            s.commit(word(&[3]));
-        }
         let b = Backup::new(&k, None, &disk).documents(&docs, &pin);
-        let file = tmp.file("old");
-        assert!(b.write(&reader, &s.path, &file, &mut |_| {}, &run()).is_err());
-        assert!(!file.exists());
+        let written = |name: &str| {
+            let file = tmp.file(&format!("{name}-{round}"));
+            b.write(&reader, &path, &file, &mut |_| {}, &run()).map(|_| fs::read(&file).unwrap())
+        };
+        let early = written("early").unwrap();
+        s.layer.run_handed_out(words(b'1' + round), "{}\n", None);
+        assert_eq!(written("handed").as_ref(), Ok(&early), "{round}");
+        s.commit(word(&[5]));
+        assert_eq!(written("turned").as_ref(), Ok(&early), "{round}");
+        let dir = tmp.empty(&format!("copy-{round}"));
+        b.unpack(&tmp.file(&format!("turned-{round}")), &dir, &mut |_| {}, &run()).unwrap();
+        let handed = fs::read_to_string(dir.join("handed")).unwrap_or_default();
+        assert_eq!((handed.contains(&words(b'1')[0]), handed.contains(&words(b'2')[0])), (round == 1, false));
+        assert!(fs::metadata(dir.join("journal")).unwrap().len() < fs::metadata(path.join("journal")).unwrap().len());
     }
+    // Another opening of the solve is not the one that was admitted.
+    let pin = reader.basis().unwrap();
+    drop((s, reader));
+    let other = JournalStore::open_pending(SessionDisk::existing(&path).unwrap().prepare()).unwrap();
+    let file = tmp.file("other");
+    let b = Backup::new(&k, None, &disk).documents(&docs, &pin);
+    assert!(b.write(&other.history_reader(), &path, &file, &mut |_| {}, &run()).is_err());
+    assert!(!file.exists());
 }
 
 #[test]

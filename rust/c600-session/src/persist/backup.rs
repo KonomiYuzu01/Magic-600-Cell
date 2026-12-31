@@ -1060,12 +1060,14 @@ impl<'a> Source<'a> {
         let mut waiting: Option<(u64, std::time::Instant)> = None;
         loop {
             job.check()?;
-            let before = reader.prefix()?;
-            if let Some((_, basis)) = b.documents {
-                if !basis.matches(reader, &before) {
-                    return Err(Error::new(code::LANE_FULL, "backup admission changed"));
+            // With the documents, the moment is the one of their admission, whatever came after it.
+            let moment = || match b.documents {
+                Some((_, basis)) => {
+                    reader.since(basis).ok_or_else(|| Error::new(code::LANE_FULL, "backup admission changed"))
                 }
-            }
+                None => reader.prefix().map(|now| (now, 0)),
+            };
+            let (before, later) = moment()?;
             if let Some(order) = before.pending_note {
                 // An invalid clock can prevent a Store::note call altogether.
                 // Never silently declare the pending write absent or wait forever.
@@ -1100,7 +1102,7 @@ impl<'a> Source<'a> {
                 Disclosure { given: matches!(b.drafts, Drafts::Given(_)), complete: b.complete, ..Default::default() };
             let mut handed = vec![];
             if let Some(mut file) = optional(HANDED)? {
-                let end = file.seek(SeekFrom::End(0)).map_err(storage)?;
+                let end = file.seek(SeekFrom::End(0)).map_err(storage)?.saturating_sub(later);
                 let start = end.saturating_sub(evidence::LIMIT as u64 + 1);
                 let bytes = slice(&mut *file, start, (end - start) as usize)?;
                 // The extra byte distinguishes a complete first line from a suffix.
@@ -1196,10 +1198,11 @@ impl<'a> Source<'a> {
                     disclosure.omit(format!("saves/{item}"));
                 }
             }
-            let prefix = reader.prefix()?;
+            let (prefix, since) = moment()?;
             if before.end == prefix.end
                 && before.notes_revision == prefix.notes_revision
                 && prefix.pending_note.is_none()
+                && later == since
             {
                 held.extend(saves);
                 return Ok(Self {
