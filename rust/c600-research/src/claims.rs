@@ -1,9 +1,10 @@
-//! The solver's own claims: one sentence with a page of its own (ADR-D02.44; package P9-H, first part).
+//! The solver's own claims: one sentence with a page of its own (ADR-D02.44; package P9-H).
 //!
 //! A claim is the workspace record `claim/<id>` of a research session: the sentence, what it assumes, what was
 //! tried, pictures by digest, the check, links and the origin. This module has the record's rules and four functions
 //! over the command layer's records: [`make`] and [`edit`] answer the record to write, [`page`] and [`list`] read. They
-//! write nothing themselves, and no row or host calls them yet (the second part of the package).
+//! write nothing themselves. The research host ([`crate::panel::host`]) calls them for the rows `research.claim.make`,
+//! `research.claim.edit` and `research.claims`, and keeps the pictures' files.
 //!
 //! # The verdict
 //!
@@ -37,8 +38,9 @@
 //!   name, and the value taken from the window has no absolute path, drive, share, home folder or file address. What
 //!   the solver writes is mathematics and is taken as typed, a path that they type included.
 //! - A number is one more than the highest in the store, whatever became of that claim's record. A claim whose making
-//!   was undone keeps its number and is otherwise not there: a redo brings it back.
+//!   was undone keeps its number and is otherwise not there: a redo brings it back. No history has a claim today.
 //! - A record's provenance block is not read here; who may write a claim's record is the command layer's rule.
+//! - `origin_picture` on a page is this module's: the origin's picture is a file as the others are, and may be gone.
 
 // Every row answers a refusal with the command layer's `Error`, whose size is not this module's to change.
 #![allow(clippy::result_large_err)]
@@ -90,6 +92,8 @@ pub enum HeldRun<'a> {
     Ran(&'a CheckRun),
     /// Only the session's record of an earlier launch tells of it.
     Recorded,
+    /// The session has a record under its name, and no run could be read from it.
+    Damaged,
 }
 
 /// What a claim's links and its page ask the research host.
@@ -98,6 +102,8 @@ pub trait Held {
     fn run(&self, sha: &str) -> Option<HeldRun<'_>>;
     /// Whether a claim group is there for a link to its obligation.
     fn obligation(&self, group: &str) -> bool;
+    /// Whether the file of the picture with this SHA-256 is there with those bytes.
+    fn picture(&self, digest: &str) -> bool;
 }
 
 // ---------------------------------------------------------------------------------------------- make and edit
@@ -238,35 +244,42 @@ fn unknown(id: &str) -> Error {
 /// `read` when the checks that gave it read the run's start state, `not read` when one of them did not and its
 /// certificate speaks for itself only; it is null beside every other verdict. `checked` says what the run was about, and
 /// is null unless there is a run made for this very sentence. `links` gives the state of what each link leads to and
-/// `tried` that of each line's run: `there`, `put_away`, `damaged` or `missing`.
+/// `tried` that of each line's run: `there`, `put_away`, `damaged` or `missing`. `pictures` says of each of the record's
+/// pictures whether its file is `there` or `missing`, and `origin_picture` the same of the one that the origin has; one
+/// that was changed is missing.
 ///
 /// A damaged claim's page has the reason and no record.
 pub fn page(records: &Records, held: &dyn Held, id: &str) -> Result<Json, Error> {
     let record = match stored(records, id).ok_or_else(|| unknown(id))? {
         Ok(record) => record,
         Err(reason) => {
-            let nothing = ["record", "claims", "checked", "links", "tried"].map(|name| (name.to_owned(), Json::Null));
-            let mut page = BTreeMap::from(nothing);
+            let nothing = ["record", "claims", "checked", "links", "tried", "pictures", "origin_picture"];
+            let mut page = BTreeMap::from(nothing.map(|name| (name.to_owned(), Json::Null)));
             page.extend(entry(id, Err(&reason), Answer::none(&[])));
             return Ok(Json::Object(page));
         }
     };
-    let answer = answer(records, held, &record);
+    let answer = answer(held, &record);
     let checked = answer.checked.clone();
     let state =
         |link: &str| Json::object([("link", Json::text(link)), ("state", Json::text(link_state(records, held, link)))]);
     let links = texts(&record, "links").unwrap_or_default().into_iter().map(state).collect();
     let run_state = |line: &Json| match line.get("run").and_then(Json::as_text).and_then(|run| run.strip_prefix(RUN)) {
-        Some(sha) => Json::text(run_state(records, held, sha)),
+        Some(sha) => Json::text(run_state(held, sha)),
         None => Json::Null,
     };
     let tried = items(&record, "tried").unwrap_or_default().iter().map(run_state).collect();
+    let picture_state = |digest: &str| Json::text(if held.picture(digest) { "there" } else { "missing" });
+    let shown = shown(&record).into_iter().map(picture_state).collect();
+    let taken = taken_along(&record).map_or(Json::Null, picture_state);
     let mut page = entry(id, Ok(&record), answer);
     page.extend([
         ("claims".to_owned(), Json::text(&claims(&record))),
         ("checked".to_owned(), checked),
         ("links".to_owned(), Json::List(links)),
         ("tried".to_owned(), Json::List(tried)),
+        ("pictures".to_owned(), Json::List(shown)),
+        ("origin_picture".to_owned(), taken),
         ("record".to_owned(), record),
     ]);
     Ok(Json::Object(page))
@@ -280,7 +293,7 @@ pub fn list(records: &Records, held: &dyn Held) -> Json {
     ids.sort_by_key(|id| (number(id).unwrap_or(i64::MAX), *id));
     let rows = ids.into_iter().filter_map(|id| {
         Some(Json::Object(match stored(records, id)? {
-            Ok(record) => entry(id, Ok(&record), answer(records, held, &record)),
+            Ok(record) => entry(id, Ok(&record), answer(held, &record)),
             Err(reason) => entry(id, Err(&reason), Answer::none(&[])),
         }))
     });
@@ -317,12 +330,28 @@ fn link_state(records: &Records, held: &dyn Held, link: &str) -> &'static str {
     }
 }
 
-fn run_state(records: &Records, held: &dyn Held, sha: &str) -> &'static str {
+fn run_state(held: &dyn Held, sha: &str) -> &'static str {
     match held.run(sha) {
+        Some(HeldRun::Damaged) => "damaged",
         Some(_) => "there",
-        None if there(records, &format!("{RUN}{sha}")).is_some() => "damaged",
         None => "missing",
     }
+}
+
+/// The digests of the pictures that a claim's record names, its origin's last.
+pub fn pictures(record: &Json) -> Vec<&str> {
+    shown(record).into_iter().chain(taken_along(record)).collect()
+}
+
+/// The digests of the record's own pictures, in their order.
+fn shown(record: &Json) -> Vec<&str> {
+    let pictures = items(record, "pictures").unwrap_or_default();
+    pictures.iter().filter_map(|picture| picture.get("digest")?.as_text()).collect()
+}
+
+/// The digest of the picture that the origin took along.
+fn taken_along(record: &Json) -> Option<&str> {
+    record.get("origin")?.get("picture")?.as_text()
 }
 
 // ------------------------------------------------------------------------------------------------ the verdict
@@ -364,7 +393,7 @@ impl Answer {
     }
 }
 
-fn answer(records: &Records, held: &dyn Held, record: &Json) -> Answer {
+fn answer(held: &dyn Held, record: &Json) -> Answer {
     let check = |name: &str| record.get("check").and_then(|check| check.get(name)).and_then(Json::as_text);
     let Some(name) = check("run") else { return Answer::none(&[]) };
     if check("claims") != Some(claims(record).as_str()) {
@@ -378,7 +407,7 @@ fn answer(records: &Records, held: &dyn Held, record: &Json) -> Answer {
         }
         Some(HeldRun::Ran(_)) => "The run that is there is not the one the claim names.",
         Some(HeldRun::Recorded) => "The run is only a record of an earlier launch; it has to be reproduced first.",
-        None if there(records, name).is_some() => "The run's record is there, but the run could not be read from it.",
+        Some(HeldRun::Damaged) => "The run's record is there, but the run could not be read from it.",
         None => "The run is not there.",
     }])
 }
@@ -487,8 +516,10 @@ fn read(record: &Json) -> Result<(), String> {
     if let Some(name) = own.iter().chain(&TEXT).find(|name| !members.contains_key(**name)) {
         return Err(format!("{name}: it is missing"));
     }
-    if members.keys().any(|name| name != "away" && !own.iter().chain(&TEXT).any(|own| own == name)) {
-        return Err("the record has a member that no claim has".into());
+    let known = |name: &str| name == "away" || own.iter().chain(&TEXT).any(|own| *own == name);
+    let unknown: Vec<&str> = members.keys().map(String::as_str).filter(|name| !known(name)).collect();
+    if !unknown.is_empty() {
+        return Err(newer(&unknown));
     }
     let of = |name: &'static str, result: Result<(), String>| result.map_err(|reason| format!("{name}: {reason}"));
     if members["format"].as_text() != Some(FORMAT) {
@@ -509,6 +540,23 @@ fn read(record: &Json) -> Result<(), String> {
         None | Some(Json::Bool(true)) => Ok(()),
         Some(_) => Err("away: it is no yes or no".into()),
     }
+}
+
+/// Why a record with members of these names is damaged: this build does not know them. It names the first few, so that the
+/// solver sees that a newer program may have written the record. A name that is no plain word is not repeated.
+fn newer(unknown: &[&str]) -> String {
+    const NAMED: usize = 4;
+    let plain = |name: &&str| {
+        (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    };
+    let named: Vec<&str> = unknown.iter().copied().filter(plain).take(NAMED).collect();
+    let names = match unknown.len() - named.len() {
+        _ if named.is_empty() => "a member without a plain name".to_owned(),
+        0 => named.join(", "),
+        more => format!("{} and {more} more", named.join(", ")),
+    };
+    let them = if unknown.len() == 1 || named.is_empty() { "it" } else { "them" };
+    format!("{names}: no claim of this program has {them}; a newer program may have written it")
 }
 
 fn items<'a>(record: &'a Json, name: &str) -> Result<&'a [Json], String> {

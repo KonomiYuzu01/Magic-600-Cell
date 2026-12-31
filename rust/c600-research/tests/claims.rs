@@ -6,7 +6,7 @@
 //! cut without saying so; a path of the solver's disk where a machine writes the text.
 //!
 //! The runs are real check jobs on the owned engines. The reopened session is on the product's disk, in a scratch
-//! folder. What is not run: the two rows of package R0, the host and the window, which join in the second part.
+//! folder. The rows, the research host and the pictures' files are `tests/panel.rs`'s; the window is not run here.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,11 +17,11 @@ use c600_archive::bindings::Bindings;
 use c600_checkers::engines::Loaded;
 use c600_checkers::{CheckerKind, Verdict};
 use c600_command::{
-    code, CommandLayer, Direction, Error, Macro, MemoryStore, Profile, RecordValue, Secret, Shell, Status, Store,
-    StoredFilter, Worksheet, WorkspaceRecord, RECORD_ROW,
+    code, CommandLayer, Error, JobOutput, Macro, MemoryStore, Overlay, Profile, RecordValue, Secret, Shell, Status,
+    Store, StoredFilter, Worksheet, WorkspaceRecord, RECORD_ROW,
 };
 use c600_research::claims::{edit, list, make, page, Held, HeldRun, Records};
-use c600_research::panel::{self, invoke};
+use c600_research::panel::{self, invoke, rows};
 use c600_research::{Budget, Cancel, Check, CheckJob, CheckRun, Pinned};
 use c600_session::disk::FsDisk;
 use c600_session::persist::codec::{canonical, parse, Json};
@@ -186,28 +186,36 @@ fn ran(checks: Vec<Check>, budget: Budget) -> CheckRun {
 
 // ---------------------------------------------------------------------------------------------------- the store
 
-/// What the host keeps of the runs, and the claim groups that are obligations.
+/// What the host keeps of the runs and pictures, and the claim groups that are obligations.
 #[derive(Default)]
 struct Runs {
     ran: BTreeMap<String, CheckRun>,
     recorded: Vec<String>,
+    damaged: Vec<String>,
+    pictures: Vec<String>,
 }
 
 impl Runs {
     fn of(run: CheckRun) -> (Runs, String) {
         let name = sha(run.bytes());
-        (Runs { ran: BTreeMap::from([(name.clone(), run)]), recorded: Vec::new() }, name)
+        (Runs { ran: BTreeMap::from([(name.clone(), run)]), ..Runs::default() }, name)
     }
 }
 
 impl Held for Runs {
     fn run(&self, sha: &str) -> Option<HeldRun<'_>> {
+        let one_of = |runs: &[String]| runs.iter().any(|run| run == sha);
         let ran = self.ran.get(sha).map(HeldRun::Ran);
-        ran.or_else(|| self.recorded.iter().any(|run| run == sha).then_some(HeldRun::Recorded))
+        ran.or_else(|| one_of(&self.recorded).then_some(HeldRun::Recorded))
+            .or_else(|| one_of(&self.damaged).then_some(HeldRun::Damaged))
     }
 
     fn obligation(&self, group: &str) -> bool {
         group == GROUP
+    }
+
+    fn picture(&self, digest: &str) -> bool {
+        self.pictures.iter().any(|picture| picture == digest)
     }
 }
 
@@ -222,6 +230,10 @@ impl Held for AnyGroup {
     fn obligation(&self, _: &str) -> bool {
         true
     }
+
+    fn picture(&self, _: &str) -> bool {
+        false
+    }
 }
 
 /// The claim groups the program ships.
@@ -234,6 +246,10 @@ impl Held for Shipped {
 
     fn obligation(&self, group: &str) -> bool {
         self.0.find(group).is_some()
+    }
+
+    fn picture(&self, _: &str) -> bool {
+        false
     }
 }
 
@@ -249,11 +265,11 @@ fn put(records: &mut Records, (name, payload): (String, Json)) {
     record.value = Some(value_of(&payload));
 }
 
-/// The store after an undo of the first write of `name`: the record is there without a value.
-fn with_no_value(records: &Records, name: &str) -> Records {
-    let mut records = records.clone();
-    records.insert(name.to_owned(), WorkspaceRecord { version: 2, value: None });
-    records
+/// The record `name` with an earlier value, or with none, as an undo leaves a record. No row of the solver's takes a
+/// claim back today; what the store may hold reads the same whoever wrote it.
+fn undone(records: &mut Records, name: &str, value: Option<RecordValue>) {
+    let record = records.get_mut(name).expect("the record");
+    *record = WorkspaceRecord { version: record.version + 1, value };
 }
 
 /// The claim `id` as the store has it.
@@ -396,24 +412,28 @@ fn on_disk(folder: &Path, reopened: bool) -> (CommandLayer<JournalStore>, Shell)
     };
     assert_eq!(layer.recovery(), None);
     c600_tools::workspace::install(&mut layer);
+    for row in [rows::CLAIM_MAKE, rows::CLAIM_EDIT] {
+        layer.serve_row(row, Overlay { module: "test".into(), entry: row.into() }).expect("a row of a claim");
+    }
     (layer, Shell::new(secret, "claims"))
 }
 
-/// Writes a record as the store takes it today: through `workspace.set`, under the block of what the solver typed.
+/// Writes a claim's record as the store takes it: as the output of the row that makes or edits it, for which this test
+/// stands in.
 fn write<S: Store>(layer: &mut CommandLayer<S>, shell: &mut Shell, (name, payload): (String, Json)) {
-    let block = String::from_utf8(c600_tools::tool::named_word_block()).expect("a block is text");
-    let args = obj(&[("record", t(&name)), ("payload", payload), ("provenance", t(&block))]);
-    let receipt = invoke(shell, layer, RECORD_ROW, &args).expect("the shell sends the invocation");
+    let reference = obj(&[("record", t(&name)), ("version", Json::Int(1))]);
+    let (row, args) = match layer.records().contains_key(&name) {
+        true => (rows::CLAIM_EDIT, obj(&[("claim", reference), ("edit", obj(&[]))])),
+        false => (rows::CLAIM_MAKE, obj(&[("claim", obj(&[]))])),
+    };
+    let receipt = invoke(shell, layer, row, &args).expect("the shell sends the invocation");
+    let job = layer.take_program_job().unwrap_or_else(|| panic!("no job: {receipt:?}"));
+    let value = c600_checkers::claims::document(b"null").expect("null");
+    let provenance = String::from_utf8(c600_tools::tool::named_word_block()).expect("a block is text");
+    let record = RecordValue { provenance, ..value_of(&payload) };
+    let output = JobOutput { value, views: Vec::new(), records: BTreeMap::from([(name, record)]) };
+    let receipt = layer.finish_program_job_with(job.job, Ok(output)).expect("the job ends");
     assert!(matches!(receipt.status, Status::Completed(_)), "{receipt:?}");
-}
-
-/// Takes the newest write back, or writes it again: the solver's own `session.undo` and `session.redo`.
-fn step<S: Store>(layer: &mut CommandLayer<S>, shell: &mut Shell, direction: Direction) {
-    let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
-    let hint = layer.undo_hint(direction).expect("a step").to_json().canonical();
-    let hint = parse(hint.as_bytes()).expect("canonical JSON");
-    let receipt = invoke(shell, layer, row, &obj(&[("hint", hint)])).expect("the shell sends the invocation");
-    assert_eq!(receipt.status.code(), None, "{receipt:?}");
 }
 
 fn ids(records: &Records) -> Vec<String> {
@@ -497,88 +517,66 @@ fn the_second_of_two_edits_at_one_revision_is_refused_and_names_the_present_one(
     assert_eq!(revision(&records, &id), 3);
 }
 
-/// A claim whose making was undone is not there: it is not listed, not even as damaged, it has no page, and no new link
-/// leads to it. Its number is not given to another claim, and a redo brings it back. So it is after a reopen too.
+/// A claim whose record has no value is not there: it is not listed, not even as damaged, it has no page, and no new link
+/// leads to it. Its number is not given to another claim, and with its value it is there again.
 #[test]
-fn a_claim_whose_making_was_undone_is_not_there() {
-    let folder = scratch("undone");
-    let (mut layer, mut shell) = on_disk(&folder, false);
+fn a_claim_without_a_value_is_not_there() {
     let held = Runs::default();
+    let mut records = Records::new();
     for text in ["the lemma", "the theorem"] {
-        let write_it = make(layer.records(), &held, &sentence(text), &Json::Null).expect("made");
-        write(&mut layer, &mut shell, write_it);
+        made(&mut records, &sentence(text), &Json::Null);
     }
-    step(&mut layer, &mut shell, Direction::Undo);
+    let whole = records["claim/c2"].value.clone();
+    undone(&mut records, "claim/c2", None);
     let link = obj(&[("links", texts(&["c2"]))]);
-    let gone = |records: &Records| {
-        assert!(records["claim/c2"].value.is_none(), "the undo leaves the record without a value");
-        assert_eq!(ids(records), ["c1"]);
-        let errors = [
-            refused(page(records, &held, "c2")),
-            refused(edit(records, &held, "c2", 1, &sentence("x"))),
-            refused(edit(records, &held, "c1", 1, &link)),
-            refused(make(records, &held, &with(&link, "sentence", t("x")), &Json::Null)),
-        ];
-        let unknown = (code::NAMED_OBJECT_INVALID, "there is no claim c2");
-        let no_link = (code::ARGUMENT_FORM, "links: c2 is not there");
-        let found: Vec<(&str, &str)> = errors.iter().map(|error| (error.code, error.detail.as_str())).collect();
-        assert_eq!(found, [unknown, unknown, no_link, no_link]);
-        // A link from before says that it leads nowhere, and the claim that has it can still be edited.
-        let mut before = records.clone();
-        let linked = with(&with(&stored(records, "c1"), "links", texts(&["c2"])), "revision", Json::Int(2));
-        put(&mut before, ("claim/c1".into(), linked));
-        let page = shown(&before, &held, "c1");
-        assert_eq!(text_at(&items(at(&page, &["links"]))[0], &["state"]), "missing");
-        edit(&before, &held, "c1", 2, &sentence("x")).expect("another member");
-    };
-    gone(layer.records());
-    drop(layer);
-    let (mut layer, mut shell) = on_disk(&folder, true);
-    gone(layer.records());
+    assert_eq!(ids(&records), ["c1"]);
+    let errors = [
+        refused(page(&records, &held, "c2")),
+        refused(edit(&records, &held, "c2", 1, &sentence("x"))),
+        refused(edit(&records, &held, "c1", 1, &link)),
+        refused(make(&records, &held, &with(&link, "sentence", t("x")), &Json::Null)),
+    ];
+    let unknown = (code::NAMED_OBJECT_INVALID, "there is no claim c2");
+    let no_link = (code::ARGUMENT_FORM, "links: c2 is not there");
+    let found: Vec<(&str, &str)> = errors.iter().map(|error| (error.code, error.detail.as_str())).collect();
+    assert_eq!(found, [unknown, unknown, no_link, no_link]);
+    // A link from before says that it leads nowhere, and the claim that has it can still be edited.
+    let mut before = records.clone();
+    let linked = with(&with(&stored(&records, "c1"), "links", texts(&["c2"])), "revision", Json::Int(2));
+    put(&mut before, ("claim/c1".into(), linked));
+    let shown_before = shown(&before, &held, "c1");
+    assert_eq!(text_at(&items(at(&shown_before, &["links"]))[0], &["state"]), "missing");
+    edit(&before, &held, "c1", 2, &sentence("x")).expect("another member");
+    let third = make(&records, &held, &sentence("another"), &Json::Null).expect("made");
+    assert_eq!(third.0, "claim/c3", "the number is not used again");
 
-    step(&mut layer, &mut shell, Direction::Redo);
-    assert_eq!(ids(layer.records()), ["c1", "c2"]);
-    assert_eq!(text_at(&shown(layer.records(), &held, "c2"), &["sentence"]), "the theorem");
-    edit(layer.records(), &held, "c1", 1, &link).expect("a link to a claim that is there again");
-
-    step(&mut layer, &mut shell, Direction::Undo);
-    let third = make(layer.records(), &held, &sentence("another"), &Json::Null).expect("made");
-    assert_eq!(third.0, "claim/c3", "the number of the undone claim is not used again");
-    write(&mut layer, &mut shell, third);
-    assert_eq!(ids(layer.records()), ["c1", "c3"]);
+    undone(&mut records, "claim/c2", whole);
+    assert_eq!(ids(&records), ["c1", "c2"]);
+    assert_eq!(text_at(&shown(&records, &held, "c2"), &["sentence"]), "the theorem");
+    edit(&records, &held, "c1", 1, &link).expect("a link to a claim that is there again");
 }
 
-/// An edit that was undone gives its revision to no other text: an edit made on the undone text is refused, and names
-/// the present revision, whatever was written in its place.
+/// A text that was taken back gives its revision to no other text: an edit made on it is refused, and names the present
+/// revision, whatever was written in its place.
 #[test]
-fn an_undone_edit_leaves_its_revision_to_no_other() {
-    let folder = scratch("undone-edit");
-    let (mut layer, mut shell) = on_disk(&folder, false);
+fn a_text_that_was_taken_back_leaves_its_revision_to_no_other() {
     let held = Runs::default();
-    let write_it = make(layer.records(), &held, &sentence("the first text"), &Json::Null).expect("made");
-    write(&mut layer, &mut shell, write_it);
-    let write_it = edit(layer.records(), &held, "c1", 1, &sentence("the undone text")).expect("edited");
-    write(&mut layer, &mut shell, write_it);
-    let undone = revision(layer.records(), "c1");
-    step(&mut layer, &mut shell, Direction::Undo);
-    assert_eq!(text_at(&shown(layer.records(), &held, "c1"), &["sentence"]), "the first text");
-    assert_eq!(revision(layer.records(), "c1"), 1, "the text of revision 1 is back, and so is its number");
-    drop(layer);
+    let mut records = Records::new();
+    let id = made(&mut records, &sentence("the first text"), &Json::Null);
+    let first = records["claim/c1"].value.clone();
+    edited(&mut records, &id, &sentence("the text that is taken back"));
+    let gone = revision(&records, &id);
+    undone(&mut records, "claim/c1", first);
+    assert_eq!(text_at(&shown(&records, &held, &id), &["sentence"]), "the first text");
+    assert_eq!(revision(&records, &id), 1, "the text of revision 1 is back, and so is its number");
 
-    let (mut layer, mut shell) = on_disk(&folder, true);
-    let write_it = edit(layer.records(), &held, "c1", 1, &sentence("the text in its place")).expect("edited");
-    write(&mut layer, &mut shell, write_it);
-    let present = revision(layer.records(), "c1");
-    assert_ne!(present, undone);
-    let late = refused(edit(layer.records(), &held, "c1", undone, &sentence("made on the undone text")));
+    edited(&mut records, &id, &sentence("the text in its place"));
+    let present = revision(&records, &id);
+    assert_ne!(present, gone);
+    let late = refused(edit(&records, &held, &id, gone, &sentence("made on the text that was taken back")));
     assert_eq!(late.code, code::REVISION_CHANGED);
-    assert_eq!(late.detail, format!("c1 is at revision {present}; this edit was made at revision {undone}"));
-
-    // Undone and redone, it is the same text at the same revision, and an edit made on it is taken.
-    step(&mut layer, &mut shell, Direction::Undo);
-    step(&mut layer, &mut shell, Direction::Redo);
-    assert_eq!(revision(layer.records(), "c1"), present);
-    edit(layer.records(), &held, "c1", present, &sentence("the next")).expect("at the present revision");
+    assert_eq!(late.detail, format!("c1 is at revision {present}; this edit was made at revision {gone}"));
+    edit(&records, &held, &id, present, &sentence("the next")).expect("at the present revision");
 }
 
 /// An edit replaces the members it names and leaves every other one byte for byte.
@@ -790,7 +788,7 @@ fn a_run_that_failed_was_stopped_or_did_not_finish_never_reads_as_passed() {
 #[test]
 fn a_run_that_is_not_there_never_reads_as_passed() {
     let (held, run) = Runs::of(finished_run());
-    let mut records = checked_by(&run);
+    let records = checked_by(&run);
     let empty = Runs::default();
     assert_eq!(verdict(&records, &empty, "c1"), ("not_checked".into(), vec!["The run is not there.".into()]));
     assert_eq!(at(&shown(&records, &empty, "c1"), &["checked"]), &Json::Null);
@@ -799,11 +797,9 @@ fn a_run_that_is_not_there_never_reads_as_passed() {
     let line = "The run is only a record of an earlier launch; it has to be reproduced first.";
     assert_eq!(verdict(&records, &recorded, "c1"), ("not_checked".into(), vec![line.into()]));
 
-    put(&mut records, (run_name(&run), t("torn")));
+    let damaged = Runs { damaged: vec![run.clone()], ..Runs::default() };
     let line = "The run's record is there, but the run could not be read from it.";
-    let without_value = with_no_value(&records, &run_name(&run));
-    assert_eq!(verdict(&without_value, &empty, "c1"), ("not_checked".into(), vec!["The run is not there.".into()]));
-    assert_eq!(verdict(&records, &empty, "c1"), ("not_checked".into(), vec![line.into()]));
+    assert_eq!(verdict(&records, &damaged, "c1"), ("not_checked".into(), vec![line.into()]));
 
     let other = ran(vec![short_check(&[9])], WIDE);
     let swapped = Runs { ran: BTreeMap::from([(run, other)]), ..Runs::default() };
@@ -1473,7 +1469,8 @@ fn a_link_to_no_claim_group_is_refused_and_one_that_is_there_stays() {
 /// What was tried names its runs, and the page says of each whether it is there.
 #[test]
 fn a_run_that_was_tried_says_whether_it_is_there() {
-    let (held, run) = Runs::of(finished_run());
+    let (mut held, run) = Runs::of(finished_run());
+    held.damaged.push(hex_of("torn"));
     let mut records = Records::new();
     let lines = vec![
         tried("a", t(&run_name(&run))),
@@ -1482,11 +1479,28 @@ fn a_run_that_was_tried_says_whether_it_is_there() {
         tried("d", t(&run_name(&hex_of("torn")))),
     ];
     let id = made(&mut records, &with(&sentence("x"), "tried", Json::List(lines)), &Json::Null);
-    put(&mut records, (run_name(&hex_of("torn")), t("torn")));
     let page = shown(&records, &held, &id);
     assert_eq!(at(&page, &["tried"]), &Json::List(vec![t("there"), t("missing"), Json::Null, t("damaged")]));
-    let page = shown(&with_no_value(&records, &run_name(&hex_of("torn"))), &held, &id);
-    assert_eq!(at(&page, &["tried"]), &Json::List(vec![t("there"), t("missing"), Json::Null, t("missing")]));
+}
+
+/// A page says of each picture whether its file is there, in the order of the record's pictures, and the same of the one
+/// that the origin took along. A picture that is missing takes nothing else of the claim away.
+#[test]
+fn a_page_says_of_each_picture_whether_it_is_there() {
+    let shot = |tag: &str| obj(&[("digest", t(&hex_of(tag))), ("caption", t(tag))]);
+    let mut records = Records::new();
+    let pictures = Json::List(["a", "b", "c", "a"].map(shot).to_vec());
+    let id = made(&mut records, &with(&sentence("x"), "pictures", pictures), &solve_origin());
+    let bare = made(&mut records, &sentence("y"), &file_origin("a.txt"));
+    let mut held = Runs { pictures: vec![hex_of("a"), hex_of("c")], ..Runs::default() };
+    let page = shown(&records, &held, &id);
+    assert_eq!(at(&page, &["pictures"]), &texts(&["there", "missing", "there", "there"]));
+    assert_eq!(at(&page, &["origin_picture"]), &t("missing"));
+    assert_eq!((text_at(&page, &["state"]), at(&page, &["reason"])), ("there", &Json::Null));
+    held.pictures.push(hex_of("picture"));
+    assert_eq!(at(&shown(&records, &held, &id), &["origin_picture"]), &t("there"));
+    let page = shown(&records, &held, &bare);
+    assert_eq!((at(&page, &["pictures"]), at(&page, &["origin_picture"])), (&texts(&[]), &Json::Null));
 }
 
 // ------------------------------------------------------------------------------------------ 5. damaged records
@@ -1505,6 +1519,7 @@ fn a_damaged_claim_says_so_and_the_others_still_list() {
         ("no object", t("{\"format\":\"research-claim-1\",\"sen")),
         ("no member", without(&good, "assumes")),
         ("one member more", with(&good, "note", t("x"))),
+        ("members more", with(&with(&good, "zeta", t("x")), "alpha\nC:\\Users\\someone", t("x"))),
         ("a verdict typed into it", with(&good, "verdict", obj(&[("kind", t("pass"))]))),
         ("another format", with(&good, "format", t("research-claim-2"))),
         ("a sentence over its limit", with(&good, "sentence", t(&wide(501)))),
@@ -1522,7 +1537,9 @@ fn a_damaged_claim_says_so_and_the_others_still_list() {
         assert_eq!(text_at(&page, &["state"]), "damaged", "{what}");
         let reason = text_at(&page, &["reason"]);
         assert!(!reason.is_empty() && !reason.contains("someone") && reason.len() < 200, "{what}: {reason}");
-        assert_eq!(at(&page, &["record"]), &Json::Null, "{what}");
+        for name in ["record", "claims", "checked", "links", "tried", "pictures", "origin_picture"] {
+            assert_eq!(at(&page, &[name]), &Json::Null, "{what}: {name}");
+        }
         assert_eq!(text_at(&page, &["verdict", "kind"]), "not_checked", "{what}");
         assert_eq!(start_of(&records, &held, &id), Json::Null, "{what}");
         let refusal = refused(edit(&records, &Runs::default(), &id, 2, &sentence("x")));
@@ -1548,6 +1565,30 @@ fn a_damaged_claim_says_so_and_the_others_still_list() {
     }
     let last = &rows[count + 2];
     assert_eq!((text_at(last, &["id"]), text_at(last, &["state"])), ("15/macro:a.json#", "damaged"));
+}
+
+/// The reason names the member that no claim of this build has, so that the solver sees that a newer program may have
+/// written the record. A name that is no plain word is not repeated.
+#[test]
+fn a_member_that_this_build_does_not_know_is_named() {
+    let mut records = Records::new();
+    let id = made(&mut records, &sentence(SENTENCE), &Json::Null);
+    let good = stored(&records, &id);
+    let mut reason = |record: Json| {
+        put(&mut records, ("claim/c1".into(), record));
+        text_at(&shown(&records, &Runs::default(), "c1"), &["reason"]).to_owned()
+    };
+    let newer = "a newer program may have written it";
+    assert_eq!(reason(with(&good, "weight", t("x"))), format!("weight: no claim of this program has it; {newer}"));
+    let several = with(&with(&good, "weight", t("x")), "area_2", t("x"));
+    assert_eq!(reason(several), format!("area_2, weight: no claim of this program has them; {newer}"));
+    for odd in ["", " ", "a b", "C:\\a\\b", "/home/a/b", "x\ny", &"m".repeat(65)] {
+        let said = reason(with(&good, odd, t("x")));
+        assert_eq!(said, format!("a member without a plain name: no claim of this program has it; {newer}"));
+    }
+    let many = (0..40).fold(good.clone(), |record, n| with(&record, &format!("m{n:02}"), t("x")));
+    let said = reason(many);
+    assert_eq!(said, format!("m00, m01, m02, m03 and 36 more: no claim of this program has them; {newer}"));
 }
 
 /// A payload that the claim's own reader cannot take, a number no JSON of the store may have, is a damaged claim too.
@@ -1601,8 +1642,13 @@ fn nothing_of_a_claim_can_enter_a_solve() {
     c600_tools::workspace::install(&mut layer);
     let mut shell = Shell::new(secret, "solve");
     let word = Json::List([3, -7, 12].map(Json::Int).to_vec());
-    write(&mut layer, &mut shell, ("a word".into(), word));
-    write(&mut layer, &mut shell, ("claim/c1".into(), stored(&records, &id)));
+    let block = String::from_utf8(c600_tools::tool::named_word_block()).expect("a block is text");
+    let mut set = |name: &str, payload: Json| {
+        let args = obj(&[("record", t(name)), ("payload", payload), ("provenance", t(&block))]);
+        invoke(&mut shell, &mut layer, RECORD_ROW, &args).expect("the shell sends the invocation").status
+    };
+    assert!(matches!(set("a word", word), Status::Completed(_)));
+    assert!(matches!(set("claim/c1", stored(&records, &id)), Status::Refused(_)), "a solve has no claim");
     let mut ask = |record: &str| {
         let args = obj(&[("draft", obj(&[("record", t(record))]))]);
         invoke(&mut shell, &mut layer, "operation.preview", &args).expect("sent").status
