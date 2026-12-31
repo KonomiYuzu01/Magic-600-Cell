@@ -51,11 +51,11 @@ public sealed class Presses
     public static bool Commits(string row) => row is "operation.execute" or "operation.preview.commit" or WordCommit.Row;
     /// <summary>The rows that are about the preview on the screen.</summary>
     public static bool OfPreview(string row) => Commits(row) || row == "operation.preview.cancel";
-    /// <summary>The rows that are about what the views draw: a commit, and a row that takes the picked cap. A turn, an undo and
+    /// <summary>The rows that are about what the views draw: a commit, a row that takes the picked cap, and the ring that shows its turns. Another turn, an undo and
     /// a redo are about the state that they meet: they act in the order of the presses.</summary>
-    public static bool OfPicture(string row, string? argument) => Commits(row) || Picks(row, argument);
+    public static bool OfPicture(string row, string? argument) => Commits(row) || row == TurnRing.Row || Picks(row, argument);
     /// <summary>The rows that take the picked piece. Until a click on its way is answered that is not the piece the solver means.</summary>
-    public static bool Picks(string row, string? argument) => argument == null && row is "target.current.set" or "grip.select";
+    public static bool Picks(string row, string? argument) => argument == null && row is "target.current.set" or "grip.select" || argument == null && row == TurnRing.Row;
 
     public Sight Look() => seen();
     public string? Why(string row, string? argument) => why(row, argument);

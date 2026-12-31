@@ -687,7 +687,7 @@ internal static partial class Program
         private bool unchecked_ = true;
         public string? Found { get; private set; }
         public void Step() { if (unchecked_ && Editable) (unchecked_, Found) = (false, Text); }
-        private void Set(string text, bool told) { Text = text; unchecked_ = true; if (told) host.Services.Field.Read(); }
+        private void Set(string text, bool told) { Text = text; unchecked_ = true; if (told) host.Services.Field.Typed(); }
         public void Type(string text, bool told = true) { if (!Editable) return; back.Push((Text, Others)); ahead.Clear(); Set(text, told); }
         // One step back in the history or, where there is none, one forward: null where nothing is left or the field takes no change,
         // else whether the text is one of the script that the field shows.

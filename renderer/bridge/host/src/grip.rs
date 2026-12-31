@@ -98,6 +98,19 @@ fn meaning(corners: &[&Corner; 4], matrix: &Mat4) -> String {
     "infinite order".into()
 }
 
+// The corners `there` of `cap` in the order that the views number them at frame 0.
+fn ordered<'a>(exact: &Context, cap: usize, there: &'a [Corner; 4]) -> Result<[&'a Corner; 4], String> {
+    let transport = exact.kplus.matrix(exact.kplus.frame_idx[cap], &exact.model);
+    let ordered = base_order(exact)?
+        .iter()
+        .map(|c| {
+            let point = matvec(transport, &c.point);
+            there.iter().find(|c| c.point == point).ok_or("The retained frame misses a cap corner")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ordered.try_into().ok().expect("four corners"))
+}
+
 pub(crate) struct KeyMeaning {
     pub chord: String,
     pub item: u64,
@@ -120,17 +133,8 @@ impl Grip {
         if cap >= POLES {
             return Err("Caps are 0 to 599".into());
         }
-        let transport = exact.kplus.matrix(exact.kplus.frame_idx[cap], &exact.model);
-        let base = base_order(exact)?;
         let there = corners(exact, cap)?;
-        let ordered = base
-            .iter()
-            .map(|c| {
-                let point = matvec(transport, &c.point);
-                there.iter().find(|c| c.point == point).ok_or("The retained frame misses a cap corner")
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let ordered: [&Corner; 4] = ordered.try_into().ok().expect("four corners");
+        let ordered = ordered(exact, cap, &there)?;
         let twists = menu.for_cap(exact, cap).map_err(|e| e.to_string())?;
         let frames = exact
             .kplus
@@ -213,5 +217,39 @@ impl Grip {
                 })
                 .collect(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// K2 Q4.1: the ring of turns at a piece names a turn by its item of the pinned menu. The eleven that move something
+    /// and keep the cap's corners are the same items with the same cycles at every cap: TurnRing.cs holds this table.
+    #[test]
+    fn the_ring_s_eleven_turns_are_the_same_items_at_every_cap() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let exact = Context::load(&root.join("assets")).unwrap();
+        let record = std::fs::read(root.join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+        let menu = Menu::from_record(&exact, json::parse(&record).unwrap().get("menu").unwrap()).unwrap();
+        let source = std::fs::read_to_string(root.join("tools/looklab/app/Chrome/Model/TurnRing.cs")).unwrap();
+        for cap in [0, 58, 91, 150, 599] {
+            let there = corners(&exact, cap).unwrap();
+            let marks = ordered(&exact, cap, &there).unwrap();
+            let twists = menu.for_cap(&exact, cap).unwrap();
+            let mut turns: Vec<String> = Vec::new();
+            for (item, twist) in twists.iter().enumerate() {
+                let cycle = meaning(&marks, &twist.matrix);
+                if cycle.starts_with('(') && cycle != "()" {
+                    turns.push(format!("({item}, \"{cycle}\")"));
+                }
+            }
+            println!("cap {cap}: {}", turns.join(", "));
+            assert_eq!(turns.len(), 11);
+            for turn in &turns {
+                assert!(source.contains(turn.as_str()), "cap {cap}: {turn} is not in the ring's table");
+            }
+        }
     }
 }

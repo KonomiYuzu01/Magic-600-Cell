@@ -904,8 +904,8 @@ fn every_keys_answer_says_the_route() {
 }
 
 /// The window's draft line (SolveDraft.cs) sends these texts. A typed word stands in its phase as the layer reads it, the
-/// preview and the commit are of exactly that draft, one undo takes the commit back, and the draft stays. A wrong word
-/// leaves the phase as it was, and the long word of 12,286 letters is taken whole and told by its length.
+/// preview and the commit are of exactly that draft, and the commit empties it. One undo takes the commit back, and the
+/// draft is as it was. A wrong word leaves the phase as it was, and the long word of 12,286 letters is taken whole and told by its length.
 #[test]
 fn a_typed_word_is_read_back_previewed_committed_and_undone() {
     let run = Run::open("typed-draft");
@@ -944,10 +944,10 @@ fn a_typed_word_is_read_back_previewed_committed_and_undone() {
     };
     commits(r#"{"draft":{"record":"solving/draft"}}"#);
     let (after, parts) = run.stands();
-    assert_eq!((run.commits(), after != start, parts), (1, true, [0, 1, 0]));
+    assert_eq!((run.commits(), after != start, parts), (1, true, [0, 0, 0]));
     let digest = after.clone();
     run.window("Ctrl+KeyZ");
-    assert_eq!(run.stands(), (start.clone(), [0, 1, 0]), "one undo takes the whole word back and leaves the draft");
+    assert_eq!(run.stands(), (start.clone(), [0, 1, 0]), "one undo takes the whole word back, into the draft too");
     run.settle();
     // The same two turns, not typed, end in the same puzzle.
     commits(r#"{"draft":{"recipe":[{"kind":"word","moves":[1,-12]}]}}"#);

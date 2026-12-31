@@ -7,6 +7,7 @@
 //! context. Every slice length is checked before a call, because the core reads `SA2_SLOTS`, `SA2_PIECES` and
 //! `pose_count` entries through the pointers it receives.
 
+use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void};
 use std::mem::size_of;
 
@@ -155,6 +156,8 @@ pub struct DllCore {
     stages: Option<StageFunctions>,
     role_style_set: Option<RoleStyleSet>,
     context: *mut c_void,
+    /// The stages that each view was given last, and how often it got others.
+    given: BTreeMap<u64, ([u64; 2], u64)>,
 }
 
 /// The first JSON buffer; a longer report is read again at the size the core names.
@@ -178,7 +181,8 @@ impl DllCore {
         if unsafe { (functions.abi_version)() } != ABI_VERSION {
             return Err(Status::UNSUPPORTED);
         }
-        Ok(DllCore { functions, references: None, stages: None, role_style_set: None, context })
+        let given = BTreeMap::new();
+        Ok(DllCore { functions, references: None, stages: None, role_style_set: None, context, given })
     }
 
     /// # Safety
@@ -234,6 +238,11 @@ fn capacity(len: usize) -> u32 {
 }
 
 impl DllCore {
+    /// How often the view `view` got other stages, or lost them. An allowance alone is no other stage.
+    pub fn stage_changes(&self, view: u64) -> u64 {
+        self.given.get(&view).map_or(0, |(_, changes)| *changes)
+    }
+
     fn image_row(image: &EngineImage<'_>) -> Result<Sa2EngineImage, Status> {
         if image.labels.len() != SLOTS {
             return Err(Status::INVALID_ARGUMENT);
@@ -579,7 +588,10 @@ impl CoreAbi for DllCore {
             (self.stages()?.view_stages_set)(
                 self.context, view, vertex, fragment, overdraw, std::ptr::null(), 0, std::ptr::null(), 0,
             )
-        }).check()
+        }).check()?;
+        let (given, changes) = self.given.entry(view).or_default();
+        *changes += u64::from(std::mem::replace(given, [vertex, fragment]) != [vertex, fragment]);
+        Ok(())
     }
 
     fn view_stage_report(&mut self, frame: u64) -> Result<Sa2ViewStageFrame, Status> {

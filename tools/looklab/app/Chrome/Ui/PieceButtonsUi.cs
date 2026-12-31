@@ -5,12 +5,14 @@ using Godot;
 
 namespace Magic600.Chrome;
 
-// K2: the four buttons beside the selected piece (PieceButtons has the rules). They take the left press on themselves and nothing
+// K2: the buttons beside the selected piece (PieceButtons has the rules). They take the left press on themselves and nothing
 // else of the pointer, never the keyboard, and the room between them belongs to the view.
 public sealed partial class PieceButtonsUi : HBoxContainer
 {
     private readonly PieceButtons model; private readonly Func<TokenSet> tokens; private readonly Func<PieceButton, int, string?> why;
     private readonly Dictionary<PieceButton, Button> buttons = new();
+    // Q3.1: the short names, where the view beside the piece has the room for each of them.
+    private readonly NameGroup names; private bool roomy = true;
 
     // `why` is why a button's row cannot run now, or null. `act` runs it, or says why not.
     public PieceButtonsUi(PieceButtons model, Func<TokenSet> tokens, Func<PieceButton, int, string?> why, Action<PieceButton, int> act)
@@ -21,7 +23,7 @@ public sealed partial class PieceButtonsUi : HBoxContainer
         foreach (var (id, _, icon, words) in PieceButtons.All)
         {
             PieceButton own = id;
-            Button button = buttons[own] = ChromeWidgets.Tool("", words, false, "");
+            Button button = buttons[own] = ChromeWidgets.Tool(icon.Length == 0 ? own.ToString() : "", words, false, "");
             button.Name = "Piece" + own; button.ButtonMask = MouseButtonMask.Left;
             button.ButtonDown += () => model.Down(own);
             // Godot says the press before the release, and says the release also where the press ended elsewhere.
@@ -30,8 +32,13 @@ public sealed partial class PieceButtonsUi : HBoxContainer
             button.MouseEntered += Refresh;
             AddChild(button);
         }
+        names = NameGroup.On(this, null, () => roomy);
         Dress();
     }
+
+    // The place beside the piece for the buttons with their names, else for the icons alone.
+    public PieceBox? Placed(Func<Vector2, PieceBox?> beside) { Fit(true); if (beside(Room) is { } box) return box; Fit(false); return beside(Room); }
+    private void Fit(bool room) { if (roomy == room) return; roomy = room; names.Now(); }
 
     // Whether one of the buttons lies under a point of the window.
     public bool Has(Vector2 at) => Visible && buttons.Values.Any(button => button.GetGlobalRect().HasPoint(at));
@@ -50,7 +57,7 @@ public sealed partial class PieceButtonsUi : HBoxContainer
     public void Dress()
     {
         TokenSet t = tokens();
-        foreach (var (id, row, _, _) in PieceButtons.All) ChromeIcons.Apply(buttons[id], row, t, t.Px("icon.small"));
+        foreach (var (id, row, icon, _) in PieceButtons.All) if (icon.Length > 0) ChromeIcons.Apply(buttons[id], row, t, t.Px("icon.small"));
         Refresh();
     }
 

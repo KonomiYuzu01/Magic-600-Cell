@@ -64,8 +64,8 @@ internal sealed class PracticeWindow
     /// <summary>The variable that says to a window that it is a practice copy's.</summary>
     public const string Variable = "M600_PRACTICE";
     public const string EvidenceVariable = "M600_EVIDENCE";
-    public const string TryWords = "Try it on a practice copy", LeaveWords = "Leave the practice copy", MakingWords = "The practice copy is being made",
-        OpenWords = "The practice copy is open: show its window", CopyWords = "This is a practice copy.", OwnWords = CopyWords + " Close this window to return to your solve.",
+    public const string TryWords = "Try it on a practice copy", AgainWords = "Open the last practice copy again", MakingWords = "The practice copy is being made",
+        OpenWords = "The practice copy is open: show its window",
         NoWindowYet = "the practice copy's window is just opening or closing", Gone = "that practice copy is not there any more", Unlike = "the host made another folder than the one it was asked for",
         LostWords = "The practice copy ended by itself. Your solve is as it was, and the copy can be opened again.", NotOpened = "The practice copy did not open: ",
         UnsavedWords = "The practice copy closed over unsaved text.", Held = "another window has it open";
@@ -87,6 +87,8 @@ internal sealed class PracticeWindow
     private (ulong Job, string Folder) making;
     // The solve that the copy is of, by its folder.
     private string of = "";
+    // The solve whose folder was looked at for its last copy, and whether one was there.
+    private (string? Of, bool There) last;
     private int steps;
     private bool asked, leaving;
     // The launch of the copy whose end the record does not have yet, or 0.
@@ -277,7 +279,8 @@ internal sealed class PracticeWindow
         return false;
     }
 
-    private static string SolveOf(string copy) => copy.LastIndexOf(FolderTail, StringComparison.Ordinal) is > 0 and int end ? copy.Substring(0, end) : copy;
+    /// <summary>The folder of the solve that the copy in this folder was made of.</summary>
+    internal static string SolveOf(string copy) => copy.LastIndexOf(FolderTail, StringComparison.Ordinal) is > 0 and int end ? copy.Substring(0, end) : copy;
 
     // The words of a copy beside another solve than its own say whose it is.
     private string Whose(string words, OpenSolve open) => open.Folder is not { } here || Path.GetFullPath(of) == Path.GetFullPath(Path.TrimEndingDirectorySeparator(here)) ? words
@@ -289,11 +292,27 @@ internal sealed class PracticeWindow
         if (words != null) Says(words);
     }
 
-    /// <summary>What stands under Local, and whether a press of it runs the row, or null for no line. <paramref name="own"/>: this
-    /// is the copy's window.</summary>
-    public (string Words, bool Runs)? Line(OpenSolve open, bool own) =>
-        own ? (OwnWords, false) : open.Practice ? (LeaveWords, true) : At == CopyAt.Making ? (Whose(MakingWords, open), true) : At == CopyAt.Open ? (Whose(OpenWords, open), true)
-        : open.Copy ? (CopyWords, false) : open.IsOpen ? (TryWords, true) : null;
+    /// <summary>The words of the button under Local, or null for none, as in a copy, which the band above the views names.
+    /// <paramref name="own"/>: this is the copy's window.</summary>
+    public string? Line(OpenSolve open, bool own) =>
+        own || open.Practice || open.Copy ? null : At == CopyAt.Making ? Whose(MakingWords, open) : At == CopyAt.Open ? Whose(OpenWords, open) : open.IsOpen ? TryWords : null;
+
+    /// <summary>The words of the way back to the solve's last copy, beside the line that makes a new one, or null where none is there.
+    /// The disk is asked once for each solve, and once more after each copy.</summary>
+    public string? Back(OpenSolve open, bool own)
+    {
+        if (Line(open, own) != TryWords || open.Folder is not { } solve) { last = default; return null; }
+        if (last.Of != solve) Newest(solve);
+        return last.There ? AgainWords : null;
+    }
+
+    /// <summary><see cref="Last"/>, for a press of that way: where the copy is gone meanwhile, the way goes too.</summary>
+    public string? Newest(string solve)
+    {
+        string? copy = Last(solve);
+        last = (solve, copy != null);
+        return copy;
+    }
 
     /// <summary>The newest copy of the solve in <paramref name="solve"/>, or null: NAME-practice-N beside its folder NAME.</summary>
     public static string? Last(string solve) => Copies(solve).Where(copy => File.Exists(Path.Combine(copy.Folder, Journal))).OrderBy(copy => copy.Number).LastOrDefault().Folder;

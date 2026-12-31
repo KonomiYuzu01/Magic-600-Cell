@@ -312,6 +312,10 @@ internal static partial class Program
         host = K2RailOpen(); Turns(9, nine, false); Is(null, "nobody told of it"); int drawn = 0; host.Rail.Changed += () => drawn++; host.Rail.Done(null, 9); Equal((host.Rail.Finished, drawn), ((int?)9, 1), "told after the answers");
         // A switch to another orbit lets it go, but not one that was told of after the switch. Another solve has none of it.
         host = K2RailOpen(one => (one.Target, one.A, one.B) = (null, null, null)); Turns(9, nine, true); Is(9, "before the switch"); host.Rail.Press(7); Is(null, "it stands beside another orbit's work"); host.Rail.Press(33); Turns(7, seven, true); Is(7, "after the switch");
+        // The strip's Clear is a switch to the orbit that is worked on already: it lets nothing go. One after an undo may be to another.
+        void Switched(int orbit) { host.State++; host.Rail.Take(host.Receipt() with { Row = SolveRail.SwitchRow, Args = $"{{\"orbit\":{orbit}}}" }); }
+        host = K2RailOpen(); Turns(9, nine, true); Is(9, "before Clear"); Switched(33); Is(9, "Clear forgets a finished orbit"); Switched(7); Is(null, "it stands beside another orbit's work");
+        host = K2RailOpen(); Turns(9, nine, true); Is(9, "before the undo"); host.State++; host.Rail.Take(host.Receipt() with { Way = HistoryWay.Undo }); Switched(33); Is(null, "nobody knows where the undo led");
         host = K2RailOpen(); Turns(9, nine, true); SolveMoment before = host.Moment; host.Opening = "o2"; host.Rail.Take(host.Receipt()); Is(null, "another solve's orbit"); host.Rail.Done(before, 9); Is(null, "a late one of another solve");
         // An orbit that the counts do not know as finished is not said, whoever told of it; and none with Jumble on.
         host = K2RailOpen(); Turns(9, nine - 1, true); Is(null, "against the counts"); host = K2RailOpen(); Turns(9, nine, true); host.Mode = "jumble_on"; host.Change(); Is(null, "with Jumble on");

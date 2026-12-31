@@ -107,7 +107,16 @@ fn a_reader_that_comes_late_hears_that_rows_were_lost() {
     }
     open.dispatch(None).end(Fate::Refused);
     drop(open);
-    record.stop();
+    // The reader is there, however late the machine lets it read: the end's patience stands still, and only a guard ends it.
+    let (asked, rests) = (Instant::now(), std::cell::Cell::new(Duration::ZERO));
+    record.stop_by(
+        || asked,
+        |pause| {
+            rests.set(rests.get() + pause);
+            assert!(rests.get() < Duration::from_secs(300), "the last row found no place though the reader reads");
+            std::thread::sleep(pause);
+        },
+    );
     let mut rows = reads.join().unwrap();
     rows.retain(|row| row.get("seq") != Some(&Value::Int(0)));
     let [.., before, stop, last] = &rows[..] else { panic!("{} rows", rows.len()) };
@@ -331,6 +340,43 @@ fn ended_copies() {
             m6h_evidence(16, 7 << 32 | copy, fate as u64 | code << 8);
         }
     });
+}
+
+#[cfg(windows)]
+#[test]
+fn presses_behind_runs() {
+    own_program("presses_behind_runs", || {
+        let mut open = Solve { genesis: Some([1; 32]), ..Solve::default() };
+        open.open(1);
+        let run = |command: &str, ticket: Option<u64>, repeat: bool, row: &str| {
+            let work = open.dispatch(Some(command));
+            let key = crate::results::KeyInput { chord: "F6".to_owned(), repeat, ticket };
+            work.route(ticket.map(|_| &key), None, row, &Value::Null, Some(command));
+            work.end(Fate::Completed);
+        };
+        // The window names the ticket's press after the run was sent, or before it; the presses since then are of other acts.
+        run("late", Some(5), false, "tool.a.b");
+        assert_eq!(behind("late"), 0, "a ticket that nobody named yet has no press");
+        m6h_evidence(1, 77, 0);
+        m6h_evidence(2, 41, 5);
+        m6h_evidence(2, 42, 6);
+        run("early", Some(6), false, "tool.a.b");
+        run("button", None, false, "tool.a.b");
+        m6h_evidence(8, 0, 0);
+        run("nobody", None, false, "tool.a.b");
+        run("held", Some(6), true, "tool.a.b");
+        run("another row", Some(6), false, "filter.apply");
+        let told = ["late", "early", "button", "nobody", "held", "another row", "unknown"].map(behind);
+        assert_eq!(told, [41, 42, 77, 0, 0, 0, 0]);
+    });
+}
+
+/// Never: what a script asks the window for is told as the act of nobody, or of another press than the one that ran the script.
+#[cfg(windows)]
+#[test]
+fn a_run_keeps_the_press_that_began_it() {
+    let rows = own_rows("evidence::tests::presses_behind_runs", None);
+    assert_eq!(rows.iter().filter(|row| row.get("kind") == Some(&text("dispatch"))).count(), 6);
 }
 
 /// Never: a copy that died, was asked to close with the program or never started stands in the record as one that the solver closed.

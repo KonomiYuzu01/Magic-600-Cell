@@ -127,10 +127,12 @@ public sealed class SolveMacros
     public const string Again = "the library is being read again", Shut = "the Library was closed", NeedsMacro = "choose a macro in the Library", NoMacro = "the library has no such macro",
         NamesUnread = "the names in the library are still being read", NoPhase = "choose Prepare, Core or Cleanup", NeedsPhase = "choose in the Library which phase to save",
         Empty = "this phase is empty", NoDraft = "the draft is empty", NotAsked = "look at the question again", DraftMoved = "the draft changed; look at what would be saved again",
-        WentOn = "the solve went on; choose again in the History what to save";
+        WentOn = "the solve went on; choose again in the History what to save",
+        BadWord = "That text is not a word; select a word such as word[+1, +8, -1]", NoWordTurns = "There are no turns to save";
+    private const int Generators = 1200, WordShown = 12;
     private static readonly string[] Phases = { "Prepare", "Core", "Cleanup" };
     private static readonly Regex Versioned = new(@"\Amacro:([0-9]{1,18}):(.+)\z", RegexOptions.CultureInvariant | RegexOptions.Singleline),
-        Saves = new(@"\A(phase:(?:Prepare|Core|Cleanup)|entries:[0-9]{1,18}-[0-9]{1,18}|rec:[^:]+)(?::([0-9]{1,18}):(.*))?\z", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+        Saves = new(@"\A(phase:(?:Prepare|Core|Cleanup)|entries:[0-9]{1,18}-[0-9]{1,18}|rec:[^:]+|word)(?::([0-9]{1,18}):(.*))?\z", RegexOptions.CultureInvariant | RegexOptions.Singleline);
 
     // The question whether to replace a macro takes the place of the button that raised it. So it takes no press until this many
     // milliseconds after it was drawn, or after the last press that came too early: longer than any double click of Windows.
@@ -208,7 +210,7 @@ public sealed class SolveMacros
     {
         SolveMoment? was = Present, now = receipt.Moment;
         // The entries that a question names are of the history as it stood then.
-        bool other = now?.Opening != was?.Opening, went = !other && Asked is { Phase: null, DraftDigest: null } && now?.Head != was?.Head,
+        bool other = now?.Opening != was?.Opening, went = !other && Asked is { Phase: null, DraftDigest: null } && Asked.Key.StartsWith("entries:", StringComparison.Ordinal) && now?.Head != was?.Head,
             jumble = now is { Mode: not "jumble_off" }, dropRecAsk = jumble && Asked?.DraftDigest != null,
             draws = other || went || dropRecAsk || now == null || Refused != null;
         Action<string?>? waited = other ? held?.Then : null;
@@ -222,7 +224,8 @@ public sealed class SolveMacros
             Asked = null; Chosen.Fail(why); Draft.Fail(why); List.Fail(why);
         }
         else if (was == null || !Library(now).Equals(Library(was))) { List.Due(); Draft.Due(); }
-        else { List.Moved(); if (recDue) Draft.Due(); }
+        // A commit empties the draft.
+        else { List.Moved(); if (recDue || now.Head != was.Head && SolveDraft.Fills(receipt)) Draft.Due(); }
         if (draws || recDue) Safe.Raise(Changed);
         waited?.Invoke(SessionRows.OtherSession);
     }
@@ -359,6 +362,62 @@ public sealed class SolveMacros
         JsonNode word = JsonNode.Parse(args)!["word"]!; string first = word["history"]!["first"]!.ToJsonString(), last = word["history"]!["last"]!.ToJsonString();
         (Asked, Refused) = (new MacroNaming($"entries:{first}-{last}", word.ToJsonString(), $"{(first == last ? "entry " + first : $"entries {first} to {last}")}, {SolveHistory.Counted(letters, "turn")}", null), null);
         Safe.Raise(Changed);
+    }
+
+    // Reads a literal word[+1, +8, -1] or menu[0:1, 57:17] as macro.save's word argument, or gives one sentence why it is not one.
+    public static (string? WordJson, string? Display, int Turns, string? Why) ParseWord(string? text)
+    {
+        string trimmed = (text ?? "").Trim();
+        if (trimmed.Length == 0 || !trimmed.EndsWith(']')) return (null, null, 0, BadWord);
+        if (trimmed.StartsWith("word", StringComparison.Ordinal))
+        {
+            string rest = trimmed[4..].TrimStart();
+            if (!rest.StartsWith('[')) return (null, null, 0, BadWord);
+            string body = rest[1..^1].Trim();
+            if (body.Length == 0) return (null, null, 0, NoWordTurns);
+            var moves = new List<int>();
+            foreach (string part in body.Split(','))
+            {
+                if (!int.TryParse(part.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int letter) || letter == 0 || Math.Abs(letter) > Generators)
+                    return (null, null, 0, BadWord);
+                moves.Add(letter);
+            }
+            string json = $"{{\"recipe\":[{{\"kind\":\"word\",\"moves\":[{string.Join(",", moves.Select(m => m.ToString(CultureInfo.InvariantCulture)))}]}}]}}";
+            string shown = "word[" + string.Join(", ", moves.Take(WordShown).Select(m => m.ToString("+0;-0", CultureInfo.InvariantCulture))) + (moves.Count > WordShown ? ", \u2026]" : "]");
+            return (json, shown, moves.Count, null);
+        }
+        if (trimmed.StartsWith("menu", StringComparison.Ordinal))
+        {
+            string rest = trimmed[4..].TrimStart();
+            if (!rest.StartsWith('[')) return (null, null, 0, BadWord);
+            string body = rest[1..^1].Trim();
+            if (body.Length == 0) return (null, null, 0, NoWordTurns);
+            var pairs = new List<(int Cap, int Item)>();
+            foreach (string part in body.Split(','))
+            {
+                string[] both = part.Trim().Split(':');
+                if (both.Length != 2
+                    || !int.TryParse(both[0].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int cap) || cap < 0 || cap >= CapLayout.Caps
+                    || !int.TryParse(both[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int item) || item < 1 || item >= 60)
+                    return (null, null, 0, BadWord);
+                pairs.Add((cap, item));
+            }
+            string json = $"{{\"menu\":[{string.Join(",", pairs.Select(p => FormattableString.Invariant($"[{p.Cap},{p.Item}]")))}]}}";
+            string shown = "menu[" + string.Join(", ", pairs.Take(WordShown).Select(p => FormattableString.Invariant($"{p.Cap}:{p.Item}"))) + (pairs.Count > WordShown ? ", \u2026]" : "]");
+            return (json, shown, pairs.Count, null);
+        }
+        return (null, null, 0, BadWord);
+    }
+
+    // The solver saves a word from the editor or the Console: opens the Library's naming question filled with the word, or returns one sentence.
+    public string? NameWord(string? text)
+    {
+        if (Present == null) return SessionRows.NoSession;
+        var (wordJson, display, turns, why) = ParseWord(text);
+        if (why != null) return why;
+        (Asked, Refused) = (new MacroNaming("word", wordJson!, $"{display} ({SolveHistory.Counted(turns, "turn")})", null), null);
+        Safe.Raise(Changed);
+        return null;
     }
 
     // ----- what can be asked -----

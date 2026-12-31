@@ -33,7 +33,7 @@ internal static partial class Program
         private TextFound One(TextAsk ask)
         {
             Most = Math.Max(Most, Interlocked.Increment(ref now)); lock (Read) Read.Add(ask.Digest);
-            began.Release(); bool went = go.Wait(TimeSpan.FromMilliseconds(500)); Interlocked.Decrement(ref now);
+            began.Release(); bool went = go.Wait(TimeSpan.FromSeconds(20)); Interlocked.Decrement(ref now);
             if (Fails?.Invoke(ask) is { } why) throw new InvalidOperationException(why);
             return new TextFound(ask, went ? "read " + ask.Text : "stood", ask.Candidate ? "candidate of " + ask.Text : null);
         }
@@ -48,10 +48,10 @@ internal static partial class Program
     private static void K2EditorALongTextHoldsNoFrame()
     {
         var reads = new K2EditorReads(); TextAsk ask = K2EditorText(new string('a', 200_000)); int frame = Environment.CurrentManagedThreadId;
-        var clock = System.Diagnostics.Stopwatch.StartNew(); reads.Checks.Ask(ask); IReadOnlyList<TextFound> early = reads.Checks.Take(ask);
-        Check(clock.ElapsedMilliseconds < 250 && early.Count == 0, $"the frame waited {clock.ElapsedMilliseconds} ms for the check of a long text");
+        reads.Checks.Ask(ask); Equal(reads.Checks.Take(ask).Count, 0, "the frame waited for the check of a long text");
         reads.Began(); Check(reads.Checks.Busy, "a check that runs is not known"); reads.Go(); reads.Idle();
-        Equal(reads.Checks.Take(ask).Count, 1, "the answer of a long text"); Equal(reads.Checks.Take(ask).Count, 0, "an answer is taken twice");
+        // The read stood until the line before: a frame that had waited for it would have the answer of a read that was never let go.
+        Check(reads.Checks.Take(ask).Single().Diagnosis == "read " + ask.Text, "the answer of a long text"); Equal(reads.Checks.Take(ask).Count, 0, "an answer is taken twice");
         int worker = 0; var other = new TextChecks(one => { worker = Environment.CurrentManagedThreadId; return new TextFound(one, ""); }); other.Ask(ask); for (int at = 0; other.Busy && at < 4000; at++) Thread.Sleep(5);
         Check(worker != 0 && worker != frame, "the check runs in the frame's own thread");
     }
@@ -209,8 +209,8 @@ internal static partial class Program
         (window, model, asks) = K2EditorOpened(); new SolvingSteps(model).Show(); model.MoveToEdge(FrameModel.Pair, DropZone.Right); Equal((K2EditorTree(model.Centre), asks()), ("(steps | pair)", K2EditorSolve), "the views moved to the other side of the steps");
         // A layout's file has one arrangement, whoever made it.
         (window, model, asks) = K2EditorOpened(); model.Bring("editor"); Check(LayoutKeeps.ArrangementReason(model.Plain()) == null && LayoutKeeps.ArrangementReason(model.Arranged()) == null && LayoutKeeps.ArrangementReason(model.Store()) != null, "a file with two arrangements is read");
-        // The layout history has both: its undo takes back the solver's step and leaves the script the window's.
-        (window, model, asks) = K2EditorOpened(); model.Bring("editor"); window.Tracker.Record(); window.Arrange(.7); window.Press(K2C1Undo); Equal((K2EditorTree(model.Centre), asks()), ("(pair | editor)", ""), "the undo of the solver's step"); window.Press(K2C1Redo); Equal(asks(), K2EditorSolve, "its redo");
+        // The undo of a run that moved the divider leaves the script the window's.
+        (window, model, asks) = K2EditorOpened(); model.Bring("editor"); window.Tracker.Record(); window.RunPair(.7); window.Press(K2C1Undo); Equal((K2EditorTree(model.Centre), asks()), ("(pair | editor)", ""), "the undo of the run"); window.Press(K2C1Redo); Equal(asks(), K2EditorSolve, "its redo");
         // "Save as" takes what is shown, with the script's pane.
         (window, model, asks) = K2EditorOpened(); model.Bring("editor"); window.SaveAs("Mine"); window.Pick("solve"); Equal(K2EditorTree(model.Centre), "(pair | editor)", "the layout that Save as left"); window.Pick("user:Mine"); Equal(K2EditorTree(model.Centre), "(pair | editor)", "the saved layout");
         Equal(asks(), "Layout Mine: new", "a saved layout beside the one it was made of");
@@ -274,15 +274,15 @@ internal static partial class Program
         }
         string panel = Repo("renderer/shell/project/Editor/EditorPanel.cs"), adapter = Repo("renderer/shell/project/ShellAdapters.Editor.cs"), documents = Repo("renderer/shell/project/D02/ShellDocuments.cs"), shell = Repo("renderer/shell/project/Shell.cs");
         // Never 6: the library reads a text in one place, which the worker calls.
-        Equal(Regex.Matches(panel, @"_library\.(SetText|Diagnose|Check|Complete)\(").Count, 4, "a call of the library beside the worker's"); string read = Body(panel, "private TextFound Read(TextAsk ask)");
+        Equal(Regex.Matches(panel, @"_library\.(SetText|Diagnose|Check|Complete)\(").Count, 4, "a call of the library beside the worker's"); string read = Body(panel, "private TextFound Read(IntPtr editor, TextAsk ask)");
         foreach (string call in new[] { "_library.SetText(", "_library.Diagnose(", "_library.Check(", "_library.Complete(" }) Check(read.Contains(call, StringComparison.Ordinal), "the worker does not have " + call);
         Check(!Regex.IsMatch(read, @"Context\.|_code|_status|Say\("), "the worker touches the window or the host");
         // The editor is in every frame now, and its question for a run's end routes each waiting key in the frame's own thread (m6h_program_result,
         // ShellHost::turns): it is asked only while no key is on its way, so a turn never holds a frame.
         InOrder(Body(panel, "public void OnFrame("), "a run's end is asked for between the keys", "Sync();", "Take();", "if (Away)", "return;", "Pump();");
         // Never 2: the library read the bytes whose digest the host knows, or the read fails.
-        InOrder(read, "the bytes that are read", "_library.SetText(_editor, ask.Text)", "!= ask.Digest", "throw", "_library.SetAuthor(_editor, ", "_library.Diagnose(_editor)", "_library.Check(_editor)");
-        InOrder(Body(panel, "private void Activate()"), "an activation is of the shown text", "SyncNow();", "_press.Step(", "ask, _checked?.Of, _checks.Busy)", "step != ActivateStep.Switch", "return;", "_library.Activate(");
+        InOrder(read, "the bytes that are read", "_library.SetText(editor, ask.Text)", "!= ask.Digest", "throw", "_library.SetAuthor(editor, ", "_library.Diagnose(editor)", "_library.Check(editor)");
+        InOrder(Body(panel, "private void Activate()"), "an activation is of the shown text", "SyncNow();", "_press.Step(", "ask, _checked?.Of, _checks.Busy)", "step != ActivateStep.Switch", "return;", "Switch(_editor, ");
         // The puzzle of the open solve goes with each text, and a crossing has the text read again and drops the candidate for the other puzzle.
         InOrder(Body(panel, "private void Sync("), "the puzzle of a text", "GetProperty(\"identity\").GetRawText()", "ScriptImports.With(puzzle, stands)", "ask.Same(_ask)");
         InOrder(panel, "a crossing", "Lifecycle.ModeChanged += Crossed;", "private void Crossed(string? was, string? now) => (_dirty, _checked) = (true, null);", "Lifecycle.ModeChanged -= Crossed;");

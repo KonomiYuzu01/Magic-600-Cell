@@ -145,8 +145,8 @@ public sealed record OwnDrawing(ulong Generation, string Name, string Layout, do
 public sealed record OwnRun(ulong Job, string Row, string Status, string? View, string? Code, string? Detail);
 
 /// <summary>The script that waits for the solver's click: the number of this wait, its row, the name of the parameter that the
-/// click fills, what that is (piece, place or orbit), and the inputs that it has.</summary>
-public sealed record OwnAsk(ulong Number, string Row, string Name, string Kind, IReadOnlyList<(string Name, int Value)> Given)
+/// click fills, what that is (piece, place, orbit, cell or cap), and the inputs that it has.</summary>
+public sealed record OwnAsk(ulong Number, string Row, string Name, string Kind, IReadOnlyList<(string Name, long Value)> Given)
 {
     public string Text => $"{OwnView.Name(Row)} wants {(Kind == "orbit" ? "an" : "a")} {Kind}{(Name == Kind ? "" : $" ({Name})")}: click one";
     /// <summary>What it has so far, and the way out.</summary>
@@ -154,7 +154,7 @@ public sealed record OwnAsk(ulong Number, string Row, string Name, string Kind, 
 }
 
 /// <summary>What the solver gave it: a row of the drawing <paramref name="Drawing"/>, or with 0 the piece whose sticker they
-/// clicked in the puzzle's picture of <paramref name="Revision"/>.</summary>
+/// clicked in the puzzle's picture of <paramref name="Revision"/>; for a cell or a cap that is the sticker's slot.</summary>
 public readonly record struct OwnGift(ulong Drawing, uint Id, ulong Revision);
 
 /// <summary>What the panel asks of the host each frame. No call waits.</summary>
@@ -213,6 +213,8 @@ public sealed class OwnView
     /// <summary>The script that waits for a click, or null; and the script that one key runs again, or null before the first.</summary>
     public OwnAsk? Asks { get; private set; }
     public string? Last { get; private set; }
+    /// <summary>The controls of the active scripts as the host writes them (<c>ScriptControls.Of</c> in the editor), or null.</summary>
+    public string? Inputs { get; private set; }
     /// <summary>What the solver gave the script that waits, until the host has it (<see cref="Took"/>).</summary>
     public OwnGift? Gift { get; private set; }
     /// <summary>The mark in focus, as an index of the drawing's marks, or -1.</summary>
@@ -270,7 +272,8 @@ public sealed class OwnView
             Text(run, "view"), Text(run, "code"), Text(run, "detail"));
         JsonElement asks = document.RootElement.GetProperty("asks"), again = document.RootElement.GetProperty("again");
         Asks = asks.ValueKind == JsonValueKind.Null ? null : new OwnAsk(asks.GetProperty("number").GetUInt64(), Text(asks, "row")!, Text(asks, "name")!, Text(asks, "kind")!,
-            asks.GetProperty("given").EnumerateArray().Select(one => (one[0].GetString()!, one[1].GetInt32())).ToArray());
+            asks.GetProperty("given").EnumerateArray().Select(one => (one[0].GetString()!, one[1].GetInt64())).ToArray());
+        Inputs = document.RootElement.TryGetProperty("inputs", out JsonElement inputs) ? inputs.GetRawText() : null;
         Last = again.ValueKind == JsonValueKind.Null ? null : Text(again, "row");
         if (shown.ValueKind == JsonValueKind.Null) { Clear(); return; }
         ulong generation = shown.GetProperty("generation").GetUInt64(); string row = Text(shown, "row")!;
@@ -292,16 +295,17 @@ public sealed class OwnView
     }
 
     /// <summary>The session or the host is gone: nothing of it stays, and its next answer is read whatever its number.</summary>
-    public void Forget() { Clear(); (Run, Asks, Last, Gift) = (null, null, null, null); seen = default; change = 0; Fit(); }
+    public void Forget() { Clear(); (Run, Asks, Last, Gift, Inputs) = (null, null, null, null, null); seen = default; change = 0; Fit(); }
 
     // ---- what a script waits for
 
     /// <summary>Once a frame, after <see cref="Follow"/>: how many clicks the views had so far, and the piece that the last one
-    /// chose with the revision of its picture, or null. Only a click after the wait was shown is for the script that waits.</summary>
-    public void Clicked(int count, (uint Piece, ulong Revision)? chosen)
+    /// chose with the revision of its picture, or null. Only a click after the wait was shown is for the script that waits.
+    /// slot: that of the sticker under the click, which names a cell.</summary>
+    public void Clicked(int count, (uint Piece, ulong Revision)? chosen, uint? slot = null)
     {
         if (Asks?.Number != asked) (asked, Gift) = (Asks?.Number, null);
-        else if (count != clicks && Asks != null) Gift = chosen is { } one ? new OwnGift(0, one.Piece, one.Revision) : null;
+        else if (count != clicks && Asks != null) Gift = chosen is { } one && (Asks.Kind is "cell" or "cap" ? slot : one.Piece) is { } id ? new OwnGift(0, id, one.Revision) : null;
         clicks = count;
     }
 

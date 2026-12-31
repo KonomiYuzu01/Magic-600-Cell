@@ -1347,9 +1347,12 @@ fn hand_journal_is_small_and_reopens_in_safe_mode() {
     let (run, _) = scripted("hand-journal");
     let folder = run.folder.clone();
     let old = run.journal("one");
-    let (row, args, mut job) = ("work.layout.set", r#"{"layout":{"hand1":"YWJj"}}"#, 0);
-    // SAFETY: a live handle, readable arguments and a writable job number.
-    run.ok(unsafe { m6h_invoke(run.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+    let store = |run: &Run, data: &str| {
+        let (row, args, mut job) = ("work.layout.set", format!(r#"{{"layout":{{"hand1":"{data}"}}}}"#), 0);
+        // SAFETY: a live handle, readable arguments and a writable job number.
+        run.ok(unsafe { m6h_invoke(run.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+    };
+    store(&run, "YWJj");
     let written = run.journal("one");
     let bytes = written.len() - old.len();
     println!("hand journal frame: {bytes} bytes");
@@ -1361,15 +1364,25 @@ fn hand_journal_is_small_and_reopens_in_safe_mode() {
     let again = Run::again(&folder, 1);
     again.enter("one");
     assert!(again.journal("one").starts_with(&undone));
-    let read = || {
+    let read = |run: &Run| {
         let request = r#"{"read":"layout.hand"}"#;
         // SAFETY: a live handle and readable JSON.
-        again.ok(unsafe { readings::m6h_solve_read(again.host, request.as_ptr(), request.len()) });
-        field(&again.answer(), "value")
+        run.ok(unsafe { readings::m6h_solve_read(run.host, request.as_ptr(), request.len()) });
+        field(&run.answer(), "value")
     };
-    assert_eq!(read(), json::object([("at", Value::Int(0)), ("steps", Value::Array(vec![string("YWJj")]))]));
+    let told = |at: i64, now: Value| {
+        json::object([("at", Value::Int(at)), ("now", now), ("steps", Value::Array(vec![string("YWJj")]))])
+    };
+    assert_eq!(read(&again), told(0, Value::Null));
+    // What the solver arranges by hand is no step: the redo still stands after it, and the next opening has it.
+    store(&again, "AAAAYWJj");
+    assert_eq!(read(&again), told(0, string("AAAAYWJj")));
+    drop(again);
+    let again = Run::again(&folder, 1);
+    again.enter("one");
+    assert_eq!(read(&again), told(0, string("AAAAYWJj")));
     again.press(REDO);
-    assert_eq!(field(&read(), "at"), Value::Int(1));
+    assert_eq!(field(&read(&again), "at"), Value::Int(1));
     assert_eq!(again.file(), None);
 }
 
@@ -2015,6 +2028,26 @@ fn a_filter_comes_from_a_run_of_the_version_and_the_opening_in_use() {
     run.enter("one");
     run.activate("customise", &closure, CHECK);
     assert!(ask(&one, late).unwrap_err().contains("another opening or epoch"));
+    assert_eq!(run.file(), None);
+}
+
+/// Safe mode leaves the solver's file out and nothing else: a script that the solver runs there asks for a filter as
+/// anywhere, whole, since the filter's button is the program's own and the request reads and writes no customisation.
+#[test]
+fn a_script_asks_for_a_filter_in_safe_mode_too() {
+    let run = Run::again(&folder("c2-filter-safe"), 1);
+    run.enter("one");
+    let preset = r#"{"op": "filter_preset", "orbit": 33, "preset": "orbit", "version": 1}"#;
+    let answer = field(&json::parse(script(preset).as_bytes()).unwrap(), "customisation");
+    run.activate("customise", field(&answer, "closure").as_str().unwrap(), CHECK);
+    // SAFETY: the fixture holds the only reference to this idle host.
+    let host = unsafe { &mut *run.host };
+    let job = launched(host, CHECK).unwrap();
+    match asked(host, &answer, job) {
+        Ok(Asked::Filter(ask)) => assert_eq!((ask.row(), ask.argument()), ("filter.preset", "orbit O33".to_owned())),
+        Ok(Asked::Changes(_)) => panic!("a filter is no change of the shell"),
+        Err((_, why)) => panic!("{why}"),
+    }
     assert_eq!(run.file(), None);
 }
 

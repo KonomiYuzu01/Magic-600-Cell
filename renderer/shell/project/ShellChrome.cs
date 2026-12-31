@@ -203,13 +203,13 @@ public sealed class ShellChrome
 
         var registry = Registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(folder, "command-table.json")));
         Feed = new SessionFeed(registry, SampleOn ? () => DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture) : null);
-        // ADR-D01.14: the layout history, shared by History's dock and the layout rows.
+        // The steps that scripts and applied previews made of the layout, for the layout rows and the sample's History dock.
         var layouts = new LayoutHistory();
         HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);
         // ADR-D03 B9 (ADR-D03.35): with D02 on, a completion stands only while its step is applied, its mark sits on the
         // History entry that earned it, and rewards off hides only the mark's drawing.
         if (history != null) history.EarnedMarks = ShellJumble.On;
-        frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry, layouts));
+        frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));
         foreach (var panel in Panels)
         {
             // K2 P4: the Library is the open solve's own. The sample window puts its library there itself.
@@ -353,6 +353,7 @@ public sealed class ShellChrome
             "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : "it takes no argument here; type what you look for",
             PaletteSelection.ShowAllRow => listed?.Selection != null ? null : PaletteSelection.NotOver,
             "command.find" or "transient.close" or "help.open" or "motion.reduced.set" or "workspace.reset" => null,
+            SessionLifecycle.Exit => null,
             "menu.context.open" when contextMenus != null => null,
             "target.current.set" when pickedTarget != null && argument == null => null,
             // K2 P4-09: Reset view is the window's own in every start, so it asks no switch.
@@ -449,7 +450,7 @@ public sealed class ShellChrome
         // help; its List button opens the list, and the key sets are the keymaps folder's presets.
         if (sample == null)
         {
-            keyMap = new KeyMapPanel(frame, registry) { ShowArgument = HelpCatalog.Keys };
+            keyMap = new KeyMapPanel(frame, registry) { ShowArgument = HelpCatalog.Keys, Refuses = (row, argument) => gated(row, argument) is { } why && why != HostPreview.KeysFirst ? why : null, SeatsTurn = () => ShellJumble.Host?.Naming.Named != null };
             keyMap.List += sheet.Open;
             frame.Overlays.AddChild(keyMap);
             keySets = KeySets.Load(Path.Combine(folder, "keymaps"), registry, keymap);
@@ -664,6 +665,8 @@ public sealed class ShellChrome
                     if (frame.OpenOverlay is { } open) open.Close();
                     else if (ShellAdapters.Record.Escape()) { }
                     else if (keyMap is { Shown.Pinned: true }) keyMap.Shown.Pin(false);
+                    // Q2.1: a side panel that lies over the views lies under the key map.
+                    else if (frame.CloseDrawer()) { }
                     // ADR-D01.50: Esc reverts the tuning panel's live change and is spent on it; the other transients
                     // close only when no change is pending.
                     else if (Tuning != null && Tuning.Escape()) { }
@@ -697,7 +700,11 @@ public sealed class ShellChrome
                 case "workspace.set":
                     if (!frame.SelectWorkspace(argument!.Substring(argument.IndexOf(':') + 1))) frame.Say("No workspace is named " + argument, true);
                     break;
-                case "motion.reduced.set": appearance.Edit(a => a.ReducedMotion = argument == null ? !a.ReducedMotion : argument == "on", true, false); break;
+                case SessionLifecycle.Exit:
+                    if (asked == null) frame.Say($"{registry.Commands[command].Label}: {SessionGate.SolverOnly}", true);
+                    else ShellAdapters.Lifecycle.Leave();
+                    break;
+                case "motion.reduced.set": RowsSettings.Edit("reduced_motion", asked, appearance, a => a.ReducedMotion = argument == null ? !a.ReducedMotion : argument == "on", true, false); break;
                 case "theme.select" when argument == "preset.next": NextPreset(); break;
                 case "theme.select": appearance.Edit(a => a.SetTheme(ThemeRows.Family(themes.Select(t => t.Id).ToArray(), a.Theme, argument)), true, true); break;
                 case "density.preset.set": NextDensity(); break;
@@ -713,6 +720,9 @@ public sealed class ShellChrome
             }
             // K2 P2: whichever call of the host the row made, the keys on their way may have ended with it.
             turns?.FollowSolve();
+            // Q3.1: a press of the row's button or key that was carried out: its short name goes when it is known.
+            if (ButtonNames.IsUse(asked) && !CallResult.Refused(saidBefore, (frame.Said, frame.Message, frame.MessageWarns)))
+                ButtonNames.Record(look.ButtonNames, registry.Faces, command, argument);
             // K2 P1: a call that went to the session is echoed from its receipt, so one that still runs is not echoed yet; any
             // other by its handler's result. The receipt of a key that was on its way says nothing of this call.
             sentBefore += besides;
@@ -865,7 +875,7 @@ public sealed class ShellChrome
             if (Tuning != null) Tuning.DefaultMarks = true;
             KeySettings? KeysNow() => keyMap == null ? null : new KeySettings(sample != null ? sample.Scripts.Preset : keySets?.Name ?? KeySets.Default, keyMap.Disclosure.On, keyMap.Disclosure.Default,
                 sample != null, sample?.Scripts.Overrides.Bindings.Count ?? 0, sample?.Scripts.Overrides.Radials.Count ?? 0);
-            IReadOnlyList<Setting> SettingsNow() => SettingsList.Of(appearance.Look, KeysNow(), Tuning != null, startTheme);
+            IReadOnlyList<Setting> SettingsNow() => SettingsList.Of(appearance.Look, KeysNow(), Tuning != null, startTheme, id => overlay.Settings?.IsRunOnly(id) == true);
             commands.Settings = SettingsNow; RowsA.Settings = SettingsNow;
             if (keyMap != null) { keyMap.Settings = () => KeysNow()!; keyMap.Ask += (askedRow, askedWith) => Execute(askedRow, askedWith); }
             RowsA.ShowSetting = picked =>
@@ -880,7 +890,7 @@ public sealed class ShellChrome
         void RunEntry(string command, string? argument, string from) =>
             ExecuteAt(command, argument, null, command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click(from) with { Saw = menuSaw });
         helpCard.Learn += link => { RunEntry(link.Command, link.Argument, "help card"); learnPane.Select(link.TopicId); };
-        if (ShellJumble.On) learnPane.Command += Execute;
+        if (ShellJumble.On) learnPane.Command += (command, argument) => RunEntry(command, argument, "learn pane");
         radial.Chosen += entry => RunEntry(entry.Command, entry.Argument, "radial menu");
         radial.Let += menu => frame.Say(RadialHold.Let(menu.Label));
         if (contextMenu != null) contextMenu.Chosen += entry => RunEntry(entry.Command, entry.Argument, "context menu");
@@ -962,7 +972,7 @@ public sealed class ShellChrome
         {
             if (what == "preset") NextPreset();
             // ADR-D03 A3: with D02 on, the gallery's ask runs the high contrast row (CR-D03-1).
-            else if (what == "contrast" && ShellRows.Handles(RowsA.ContrastRow, null)) Execute(RowsA.ContrastRow, null);
+            else if (what == "contrast" && ShellRows.Handles(RowsA.ContrastRow, null)) ExecuteAt(RowsA.ContrastRow, null, null, UserEvent.Click("gallery"));
             else if (what == "contrast") appearance.Edit(a => a.HighContrast = !a.HighContrast, true, false);
             else if (what == "character") appearance.Edit(a => a.OtherCharacter = !a.OtherCharacter, true, false);
             else NextDensity();
@@ -991,12 +1001,8 @@ public sealed class ShellChrome
         // History carries out (on its sample moves, not on the history this dock shows), is off with its reason.
         // C21 (ADR-D03.8): with D02 on a layout change that the pointer did not make says what changed, in the layout
         // row and on each changed cell. It starts once the window's first arrangement stands, so opening the window
-        // names nothing. The line's undo key shows while its step is the newest of the layout history in force.
-        if (ShellJumble.On)
-        {
-            frame.LayoutStepNewest = () => (sample != null ? sample.Demo.Tracker : layoutTracker) is { Layout: { Cursor: > 0 } stepped } && stepped.Cursor == stepped.Steps.Count - 1;
-            Callable.From(() => { if (GodotObject.IsInstanceValid(frame)) frame.Changes = new LayoutChanges(); }).CallDeferred();
-        }
+        // names nothing.
+        if (ShellJumble.On) Callable.From(() => { if (GodotObject.IsInstanceValid(frame)) frame.Changes = new LayoutChanges(); }).CallDeferred();
         RowsA.Owner = frame;
         RowsA.Frame = frame;
         RowsA.Dock = history;
@@ -1021,16 +1027,17 @@ public sealed class ShellChrome
         bar.ShowCheck = ShellJumble.Watched;
         if (sample != null) sample.Demo.Bar.Unavailable = BarUnavailable;
 
-        var find = SessionWidgets.RowTool("command.find", $"Find a command ({keymap.KeysFor("command.find", null)})", frame.Tokens, (_, _) => palette.Open());
+        void Pressed(string command, string? argument) => ExecuteAt(command, argument, null, UserEvent.Click("frame"));
+        var find = SessionWidgets.RowTool("command.find", $"Find a command ({keymap.KeysFor("command.find", null)})", frame.Tokens, Pressed);
         find.Name = "FindButton";
         HelpTopics.Mark(find, "command.find");
         // ADR-D01.74: the shortcuts button pins the key map, or lets it go, as a short press of its key does.
         string KeysTip() => $"Key map: hold {keyMap?.ShowKey ?? keymap.KeysFor("help.open", HelpCatalog.Keys)} to see it, press it shortly to pin it";
-        var help = SessionWidgets.RowTool("help.open", KeysTip(), frame.Tokens, Execute, HelpCatalog.Keys);
+        var help = SessionWidgets.RowTool("help.open", KeysTip(), frame.Tokens, Pressed, HelpCatalog.Keys);
         help.Name = "ShortcutsButton";
         HelpTopics.Mark(help, "help.open");
         keysTaken += k => { find.TooltipText = $"Find a command ({k.KeysFor("command.find", null)})"; help.TooltipText = KeysTip(); };
-        var preset = SessionWidgets.RowTool("theme.select", $"Next of the six presets ({keymap.KeysFor("theme.select", "preset.next")})", frame.Tokens, (_, _) => NextPreset(), "preset.next", "preset.next");
+        var preset = SessionWidgets.RowTool("theme.select", $"Next of the six presets ({keymap.KeysFor("theme.select", "preset.next")})", frame.Tokens, Pressed, "preset.next", "preset.next");
         preset.Name = "PresetButton";
         HelpTopics.Mark(preset, "theme.select");
         _revision = new Readout("RevisionReadout", "readout.revision", "Engine revision, counted since this opening", () => frame.Tokens);
@@ -1168,9 +1175,6 @@ public sealed class ShellChrome
             // A key that types runs no row while a text field holds the focus.
             frame.TextFocusKeepsKeys = true;
             if (keyMap != null && !host.Samples && ShellLocal.Plan.Jumble) keyMap.Seats = _seatKeys;
-            // ADR-D03.36: on a rail cell a view key goes to Global although no view was hovered yet, so X there is the
-            // orbit's lock from the first press. Nothing else changes the chain: a run driven by keys alone keeps its keys.
-            frame.ViewKeysWithoutHover = () => sample?.Solve.Rail.Hovered != null;
             frame.LocalBusy = () => ShellSlice.Previews || _liveSeats.Active;
             host.CoversSource = ShellJumble.Covers;
             host.RecordSource = ShellJumble.Record;
@@ -1251,7 +1255,7 @@ public sealed class ShellChrome
             ChromeIcons.Apply(preset, "theme.select", frame.Tokens, frame.Tokens.Px("icon.small"), "preset.next");
         }
         // The views are new ones then, without the lines that stood below the old.
-        frame.Rebuilt += () => { _liveSeats.Cancel(); (_sliceShown, _localWords) = (null, null); Icons(); Dress(); };
+        frame.Rebuilt += () => { _liveSeats.Cancel(); (_sliceShown, _localWords) = (null, null); Icons(); ViewReset.Dress(frame, Execute); Dress(); };
         frame.Recoloured += Dress;
         ShellExplore.Changed += Describe;
         frame.TreeExiting += () => ShellExplore.Changed -= Describe;
@@ -1313,6 +1317,7 @@ public sealed class ShellChrome
         // K2 P2: what they say is of the open solve, so they follow its opening and its end too.
         Feed.Closed += () => _pictureStale = true;
         Feed.Received += receipt => _pictureStale |= receipt.Opens;
+        ShellAdapters.Past.Shown = () => _pictureStale = true;
         frame.PressMarks.Add(RecoveryGlyph);
         frame.MarkPressed += (_, mark) => { if (mark.Glyph == RecoveryGlyph) execute(SessionRows.Reconnect, null); };
         (bool Undo, bool Redo)? offered = null;
@@ -1323,8 +1328,8 @@ public sealed class ShellChrome
             offered = now;
             if (GodotObject.IsInstanceValid(history)) history!.Refresh();
         }
-        Feed.Received += _ => Offer();
-        Feed.Closed += Offer;
+        Feed.Received += _ => { Offer(); frame.LookAtKeys(); };
+        Feed.Closed += () => { Offer(); frame.LookAtKeys(); };
         if (!own) return;
         var tasks = new FeedbackPanel(Feed.Jobs.Feedback, FeedbackPanel.Kind.Tasks, () => frame.Tokens);
         frame.SetContent("tasks", tasks);
@@ -1344,6 +1349,7 @@ public sealed class ShellChrome
             console.Completer = text => registry.Commands.Values.Where(row => row.Kind != "commit").Select(row => row.Id).Where(row => row.StartsWith(text, StringComparison.Ordinal)).Order(StringComparer.Ordinal).Take(1).ToArray();
             console.Repeats += row => acts.Again(row, UserEvent.Click("record again")); console.Undoes += row => acts.Undo(row, UserEvent.Click("record undo"));
             console.Copies = left => { var said = left.Copy(DisplayServer.ClipboardSet); frame.Say(said, said == RunLeft.Gone); };
+            console.Saves = left => { if (ShellAdapters.Macros.NameWord(left.Text, left.Text == null ? RunLeft.Gone : null) is { } why) frame.Say(why, true); };
             place.AddChild(console);
         };
         frame.SetContent("console", place);
@@ -1363,21 +1369,21 @@ public sealed class ShellChrome
     }
 
     // ADR-D03 C23 (ADR-D01.36, .45; D03-F-02): each drawn view's line. Its gestures are the shell's own, as icons
-    // with their words on the line's row: the pointer's with D02 on, the pick and the menu with a session, and
-    // Global's twist keys last. Its values end with the view's zoom, set and effective where the two differ. Local
-    // has the same line as Global, without the keys and the revision.
+    // with their words on the line's row: the pointer's with D02 on, the pick and the menu with a session. The keys
+    // stand in the row of key caps (Q2.2). Its values end with the view's zoom, set and effective where the two differ. Local
+    // has the same line as Global, without the revision.
     private void DescribeViewLines()
     {
         if (!GodotObject.IsInstanceValid(Frame)) return;
         _linesSaid = LinesNow();
         bool session = _linesSaid.Session;
         if (_live)
-            Frame.Global.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, true),
+            Frame.Global.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session),
                 ViewValues.Join(Revision is { } shown ? "revision " + shown.ToString(CultureInfo.InvariantCulture) : null, ViewLines.Zoom(HostLibrary.View)));
         else
             Frame.Global.SetStatus("not drawn", Array.Empty<ViewGesture>(), null);
         if (Frame.LocalDrawn)
-            Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, false), ViewLines.Zoom(HostLibrary.Local));
+            Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session), ViewLines.Zoom(HostLibrary.Local));
         else
             Frame.Local.SetStatus("not drawn yet", Array.Empty<ViewGesture>(), null);
     }
@@ -1423,7 +1429,8 @@ public sealed class ShellChrome
         }
         else if (Feed.Marked == PictureState.Current)
         {
-            Frame.Global.AddMark("mark.committed", "committed", "state.committed", "This view shows the committed state.");
+            // Beside an earlier state the present one is headed by the word that tells the two apart.
+            Frame.Global.AddMark("mark.committed", ShellAdapters.Past.Compared == null ? "committed" : "now", "state.committed", "This view shows the committed state.");
         }
         Frame.Local.ClearMarks();
         DescribeViewLines();
@@ -1435,11 +1442,8 @@ public sealed class ShellChrome
         Jumble?.Marks(Frame.Local);
         Sample?.Marks(Frame.Global);
         Sample?.Marks(Frame.Local);
-        ShellSession.Marks(Frame.Global);
-        ShellSession.Marks(Frame.Local);
         foreach (ViewFrame view in new[] { Frame.Global, Frame.Local })
         {
-            ShellExplore.Marks(view);
             foreach (ViewMark mark in ColourMark.BorderMarks(Frame.Tokens, view.ViewName))
                 view.AddMark(mark.Glyph, mark.Words, mark.Colour, mark.Tooltip).SetMeta("slot", ColourMark.Slot);
         }

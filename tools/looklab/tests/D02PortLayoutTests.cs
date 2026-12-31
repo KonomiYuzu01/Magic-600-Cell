@@ -13,34 +13,35 @@ internal static partial class Program
         public int Flushed;
         public LayoutTracker Tracker(LayoutHistory? layout = null)
         {
-            var tracker = new LayoutTracker(id => id == "solve" ? "Solve" : id == "script" ? "Script" : id, () => Flushed++, layout);
+            var tracker = new LayoutTracker(() => Flushed++, layout);
             tracker.Track(() => Parts.ToArray(), parts => Parts = parts.ToArray());
             return tracker;
         }
     }
 
-    // Each change is one step named by the first part that changed; a knob dragged is one step; undo, redo and roll put
-    // the arrangement back and record nothing; a named run is one step; the refusals say why.
+    // What is arranged by hand is no step (owner, 31 December 2026, Q2.3) and stands in the step in force; a named run is one step;
+    // undo, redo and roll put the arrangement back, take back what their step did and leave the hand's beside it; the refusals say why.
     private static void D02PortLayoutTrackerNamesAndRestoresSteps()
     {
         var room = new Arrangement(); var shared = new LayoutHistory();
         LayoutTracker tracker = room.Tracker(shared);
         Check(ReferenceEquals(tracker.Layout, shared) && tracker.Tracking && shared.Steps.Select(s => s.Name).SequenceEqual(new[] { "Opened" }), "the history does not start Opened on the host's history");
         room.Parts[1] = "script"; tracker.Record();
-        room.Parts[0] = "theme=paper\ndensity=compact"; tracker.Record();
-        room.Parts[0] = "theme=paper\ndensity=compact\nknob.paper.tone=0.1"; tracker.Record();
+        Check(shared.Steps.Count == 1 && tracker.Execute("layout.undo", null) == "No layout change to undo" && room.Parts[1] == "script", "a change by hand is a step");
+        tracker.Run("Theme", () => room.Parts[0] = "theme=paper\ndensity=compact");
         room.Parts[0] = "theme=paper\ndensity=compact\nknob.paper.tone=0.2"; tracker.Record();
-        room.Parts[2] = "panes:b"; tracker.Record();
-        room.Parts[4] = "keys:2"; tracker.Record();
+        tracker.Run("Panes", () => room.Parts[2] = "panes:b");
+        tracker.Run("Keys", () => room.Parts[4] = "keys:2");
+        room.Parts[3] = "off"; tracker.Record();
         tracker.Record();
-        Sequence(shared.Steps.Select(s => s.Name), new[] { "Opened", "Workspace: Script", "Appearance: theme paper", "Appearance: knob.paper.tone 0.2", "Arrange panes", "Key bindings" }, "the steps are " + string.Join(" | ", shared.Steps.Select(s => s.Name)));
+        Sequence(shared.Steps.Select(s => s.Name), new[] { "Opened", "Theme", "Panes", "Keys" }, "the steps are " + string.Join(" | ", shared.Steps.Select(s => s.Name)));
         int restored = 0; tracker.Restored += () => restored++;
-        Check(tracker.Execute("layout.undo", null) == null && room.Parts[4] == "keys:1" && room.Parts[2] == "panes:b" && room.Flushed == 1, "undo did not put the key bindings back");
+        Check(tracker.Execute("layout.undo", null) == null && room.Parts[4] == "keys:1" && room.Parts[2] == "panes:b" && room.Parts[3] == "off", "undo did not put the key bindings back, or took what was arranged by hand");
         // The rebuild after a restore records nothing.
         tracker.Record();
-        Check(tracker.Execute("layout.roll", "1") == null && room.Parts[1] == "script" && room.Parts[0] == "theme=graphite\ndensity=compact" && shared.Cursor == 1, "roll did not go to step 1");
-        Check(tracker.Execute("layout.redo", null) == null && room.Parts[0] == "theme=paper\ndensity=compact" && shared.Steps.Count == 6 && restored == 3, "redo did not go forward");
-        Check(tracker.Execute("layout.roll", "2") == "The layout history is already there" && tracker.Execute("layout.roll", null) == "Roll the layout: it needs the number of a layout step", "a roll in place was not refused");
+        Check(tracker.Execute("layout.roll", "0") == null && room.Parts[1] == "script" && room.Parts[0] == "theme=graphite\ndensity=compact\nknob.paper.tone=0.2" && shared.Cursor == 0, "roll did not go to the start: " + room.Parts[0]);
+        Check(tracker.Execute("layout.redo", null) == null && room.Parts[0] == "theme=paper\ndensity=compact\nknob.paper.tone=0.2" && shared.Steps.Count == 4 && restored == 3, "redo did not go forward");
+        Check(tracker.Execute("layout.roll", "1") == "The layout history is already there" && tracker.Execute("layout.roll", null) == "Roll the layout: it needs the number of a layout step", "a roll in place was not refused");
         tracker.Execute("layout.roll", "0");
         Check(tracker.Execute("layout.undo", null) == "No layout change to undo", "an undo past the start was not refused");
         // A named run, made by a script, is one step and drops the redo steps.
@@ -48,7 +49,7 @@ internal static partial class Program
         Check(shared.Steps.Count == 2 && shared.Steps[^1].Name == "Script: stacked" && tracker.Execute("layout.redo", null) == "No layout change to redo", "the named run is not one step");
         Check(LayoutTracker.Handles("layout.undo") && LayoutTracker.Handles("layout.redo") && LayoutTracker.Handles("layout.roll") && !LayoutTracker.Handles("session.undo"), "the tracker's commands are wrong");
         // A move never moves it: a host that is not tracking records nothing.
-        var idle = new LayoutTracker(id => id, () => { });
+        var idle = new LayoutTracker(() => { });
         idle.Record(); Check(!idle.Tracking && idle.Layout.Steps.Count == 0 && idle.Execute("layout.undo", null) != null, "an idle tracker recorded");
     }
 

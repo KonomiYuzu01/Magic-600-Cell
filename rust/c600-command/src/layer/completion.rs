@@ -422,6 +422,11 @@ fn stand(ctx: &Context, piece: usize, pose: u16) -> u8 {
     }
 }
 
+/// Whether every sticker of a piece at `pose` is home.
+pub(super) fn pose_home(ctx: &Context, piece: usize, pose: &Pose) -> bool {
+    stand(ctx, piece, pose.kidx().unwrap_or(OFF)) & HOME != 0
+}
+
 /// Adds a piece with these flags to its orbit's row, or takes it away.
 fn count(row: &mut OrbitCompletion, flags: u8, by: isize) {
     let put = |number: &mut usize, flag: u8| {
@@ -597,8 +602,9 @@ impl<S: Store> CommandLayer<S> {
             return Some(BTreeSet::new());
         }
         let (mut word, mut names) = (Vec::new(), BTreeSet::new());
-        let phases = solving::phases(self);
-        for part in phases.iter().flat_map(|(_, parts)| *parts) {
+        let whole = self.committed_phases(&t.literal);
+        let phases = whole.unwrap_or_else(|| solving::phases(self).map(|(_, parts)| parts));
+        for part in phases.into_iter().flatten() {
             if t.row != "operation.execute" || word.len() >= turns {
                 break;
             }

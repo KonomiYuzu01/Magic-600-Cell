@@ -5,18 +5,21 @@ using System.Linq;
 namespace Magic600.Chrome;
 
 // K2 P2: who gets a key or a drag, by the owner's picks of 25 December 2026 (B1.3, B1.5, B1.6, B1.7). They stand over
-// ADR-D01.19, ADR-D03.30 and ADR-D03.50 (keys went to the view under the pointer) and over ADR-D03.53 (with nothing open
+// ADR-D01.19, ADR-D03.30 and ADR-D03.50 (keys went to the view under the pointer; since the owner's answer Q2.2 of 31 December 2026
+// they do so nowhere any more, in a measured run and in Look Lab neither) and over ADR-D03.53 (with nothing open
 // the first Esc readied the stop of a job, also while a preview stood).
 //
 //   the keyboard is ...            | letter, digit          | Enter      | Esc        | every other key
 //   in a view that was chosen      | the window's order     | the same   | EscOrder   | the window's order
 //   nowhere                        | nobody, with words     | nobody (1) | EscOrder   | the window's order (1)
-//   on a control of a panel        | nobody, with words     | the control| EscOrder   | the window's order (1)
+//   on a control of a panel        | nobody, with words     | the control| EscOrder   | the window's order (1) (2)
 //   on a panel with its own keys   | the panel              | the window's order, which asks the preview, then the panel
 //   in a field, in the editor      | the field, the editor; what it leaves runs a row as it always did
 //   in a menu of the view          | the menu, and the view stays chosen
 //   in a dialog                    | the dialog, and no view is chosen any more
 //   (1) A key that is bound in the views alone is nobody's here either, with the same words.
+//   (2) Tab and Shift+Tab move the keyboard on from there, and a key that the control keeps (IKeepsKeys) is the control's, also
+//   before a preview that waits.
 //
 // The window's order: the pending preview's keys, the frame's rows, the session's keys. The receiver is fixed when the
 // key goes down: its repeats and its release go nowhere else, whatever opens or closes meanwhile. A letter or a digit
@@ -26,14 +29,17 @@ namespace Magic600.Chrome;
 //   on the picture of a view       | the drag is the view's: the selected piece's reference (ViewDrag), else a turn of the
 //                                  | view (left: 3D, right: 4D), with Ctrl a pan; none of them turns the puzzle
 //   in a panel, a menu, a dialog   | nothing of it is the view's, wherever it comes up
+//   on a part that takes no key    | the same, and the view that was chosen stays chosen
 //   while another button is down   | nothing of it is the view's
 public enum InputPlace { Nowhere, View, Panel, OwnPanel, Field, Editor, Menu, Dialog }
 
 public enum InputTo { Nobody, Window, Panel, Field, Editor, Menu, Dialog }
 
-public enum PressOn { View, Panel, Menu, Dialog }
+// Keyless: a cell of the orbit rail, the band of special states or a button beside the piece, which take no key.
+public enum PressOn { View, Panel, Menu, Dialog, Keyless }
 
-// What a key is. Single: a letter or a digit without Ctrl, Alt or Meta. Accept: Enter, which presses a focused control.
+// What a key is. Single: a letter or a digit without Ctrl, Alt or Meta. Accept: Enter, which presses a focused control, or a key
+// that this control keeps.
 // ViewOnly: bound in the views and nowhere else. Means: something would have run had a view been chosen.
 public readonly record struct KeyAsk(bool Single, bool Accept = false, bool ViewOnly = false, bool Means = false);
 
@@ -49,6 +55,8 @@ public sealed class ViewChoice
     public const string Global = "Global", Local = "Local", GlobalRow = "view.global", LocalRow = "view.local", Choose = "choose";
     public string? Chosen { get; private set; }
     public string Last { get; private set; } = Global;
+    // Whether a view was chosen at all.
+    public bool Ever { get; private set; }
     public bool Kept { get; }
     public event Action? Changed;
 
@@ -57,7 +65,7 @@ public sealed class ViewChoice
     public void Take(string view)
     {
         if (Chosen == view) return;
-        Chosen = Last = view; Safe.Raise(Changed);
+        Chosen = Last = view; Ever = true; Safe.Raise(Changed);
     }
 
     public void End()
@@ -96,6 +104,14 @@ public sealed class InputRoutes
 
     // Whether being there gives up the view that was chosen.
     public static bool EndsChoice(InputPlace place) => place is not (InputPlace.View or InputPlace.Menu or InputPlace.Nowhere);
+
+    // What a pointer press is on, from the outside in: a dialog or a menu, a window that floats over the frame (floats: a drawer, the
+    // record, the check list, the pinned key map), a part that takes no key, a view.
+    public static PressOn On(bool dialog, bool menu, bool floats, bool keyless, bool view) =>
+        dialog ? PressOn.Dialog : menu ? PressOn.Menu : floats ? PressOn.Panel : keyless ? PressOn.Keyless : view ? PressOn.View : PressOn.Panel;
+
+    // Whether a pointer press there gives up the view that was chosen (Q2.2).
+    public static bool EndsChoice(PressOn on) => on is PressOn.Panel or PressOn.Dialog;
 
     // A letter or a digit by its name in the key map or, on another layout, by its place on the keyboard.
     public static bool Single(bool ctrl, bool alt, bool meta, string name, string? code) => !ctrl && !alt && !meta
@@ -203,18 +219,18 @@ public sealed class KeyGroup
 }
 
 // What one Esc does, from the inside out (B1.3): exactly one of these, the first that is there.
-public enum EscAct { PopUp, KeyMap, Tuning, Preview, Ready, Stop, Frame, Nothing }
+public enum EscAct { PopUp, KeyMap, Drawer, Tuning, Preview, Ready, Stop, Frame, Nothing }
 
 public static class EscOrder
 {
-    // popUp: an overlay; keyMap: the key map is pinned; tuning: a live change of the tuning panel; job: one runs; readied:
+    // popUp: an overlay; keyMap: the key map is pinned; drawer: a side panel lies over the views; tuning: a live change of the tuning panel; job: one runs; readied:
     // its stop is ready and the solver saw that; frame: focus mode or a maximised pair.
-    public static EscAct Next(bool popUp, bool keyMap, bool tuning, bool preview, bool job, bool readied, bool frame) =>
-        popUp ? EscAct.PopUp : keyMap ? EscAct.KeyMap : tuning ? EscAct.Tuning : preview ? EscAct.Preview
+    public static EscAct Next(bool popUp, bool keyMap, bool drawer, bool tuning, bool preview, bool job, bool readied, bool frame) =>
+        popUp ? EscAct.PopUp : keyMap ? EscAct.KeyMap : drawer ? EscAct.Drawer : tuning ? EscAct.Tuning : preview ? EscAct.Preview
         : job ? (readied ? EscAct.Stop : EscAct.Ready) : frame ? EscAct.Frame : EscAct.Nothing;
 
     // Whether something nearer than the preview is there, so that this Esc is not the preview's.
-    public static bool BeforePreview(bool popUp, bool keyMap, bool tuning) => Next(popUp, keyMap, tuning, true, false, false, false) != EscAct.Preview;
+    public static bool BeforePreview(bool popUp, bool keyMap, bool drawer, bool tuning) => Next(popUp, keyMap, drawer, tuning, true, false, false, false) != EscAct.Preview;
 }
 
 // A stop that is ready counts only once a frame has shown it, so an Esc that came before that frame stops nothing.

@@ -128,7 +128,7 @@ internal sealed class RecordAdapter : IRecordAdapter, IRecordHost
         {
             if (!ReferenceEquals(_seat, seat) || seat.Library is not { } library) return;
             var opened = library.OpenFolder(seat.Host, Path.GetDirectoryName(paths[0]) ?? "") == HostLibrary.Ok;
-            if (opened && ServiceAnswers.Folder(library.Answer(seat.Host)) is { } folder) _model.Write(file, folder + "/" + Path.GetFileName(paths[0]));
+            if (opened && ServiceAnswers.Folder(library.Answer(seat.Host)) is { } folder) _model.Write(file, folder + "/" + Path.GetFileName(paths[0]), FileDialogs.Files.DialogConfirmed);
             else Say(opened ? ServiceAnswers.Unreadable : ServiceAnswers.Plain(library.LastError(seat.Host)), true);
         });
     }

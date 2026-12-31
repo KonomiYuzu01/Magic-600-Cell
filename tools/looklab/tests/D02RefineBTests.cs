@@ -27,7 +27,7 @@ internal static partial class Program
         }
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
         string host = Read("app/Chrome/Ui/JumbleHost.cs");
-        Check(frame.Contains("Model.RevealDock(side, id, Folds(side))") && Regex.IsMatch(frame, @"Flush\(\);\n            if \(!IsInstanceValid\(target\) \|\| !target\.IsVisibleInTree\(\)\) return;\n( +//[^\n]*\n)*            target\.GrabFocus\(\); InSight\.Bring\(target, target\);"),
+        Check(frame.Contains("Model.RevealDock(side, id, Folds(side) && !Sizes.Pinned(Workspace, id))") && Regex.IsMatch(frame, @"Flush\(\);\n            if \(!IsInstanceValid\(target\) \|\| !target\.IsVisibleInTree\(\)\) return;\n( +//[^\n]*\n)*            target\.GrabFocus\(\); InSight\.Bring\(target, target\);"),
             "the panel needs to be built and visible when it takes keys");
         Check(host.Contains("RevealAndFocus(DockSide.Right, FocusLayerEditor.PanelId, FilterEditor.Expression)")
             && host.Contains("RevealAndFocus(DockSide.Left, NuCorrectionsPanel.PanelId, Corrections)")

@@ -789,6 +789,30 @@ fn a_solve_is_finished_with_jumble_on() {
     f.reopens("off");
 }
 
+/// Never: what was asked for in a solve that is over is taken for one of this solve, because the two look the same.
+#[test]
+fn another_solve_and_another_mode_begin_anew() {
+    let mut f = Solve::new();
+    let mut last = f.layer.beginnings();
+    let mut began = |f: &Solve, by: u64, what: &str| {
+        let now = f.layer.beginnings();
+        assert_eq!(now - std::mem::replace(&mut last, now), by, "{what}");
+    };
+    f.turn(&[1]);
+    f.undo();
+    began(&f, 0, "a turn and its undo");
+    f.session("session.reset");
+    began(&f, 1, "a reset");
+    f.session("session.reset");
+    began(&f, 1, "a reset of a solve without a turn");
+    f.jumble(true);
+    began(&f, 1, "Jumble on");
+    f.jumble(false);
+    began(&f, 1, "Jumble off");
+    f.undo();
+    began(&f, 1, "the undo of the crossing back");
+}
+
 /// 3. The undo of the session's opening, planned beside the head and written as one gesture, leaves the same solve as a
 /// reopen, and the session's moments stand.
 #[test]
@@ -893,10 +917,10 @@ fn a_reset_is_undone_only_as_a_whole() {
     f.reopens("inside the log");
 }
 
-/// 4. Each whole execution of a standing scramble begins a solve from the state it leads to, also one that the same
-/// scramble began before: after a reset it is scrambled again, and who solves it again has earned it again.
+/// 4. Each whole execution of a scramble begins a solve from the state it leads to, also one that the same scramble, drawn
+/// again since its commit emptied the draft, began before: after a reset it is scrambled again, and who solves it again has earned it again.
 #[test]
-fn each_execution_of_a_standing_scramble_begins_a_solve() {
+fn each_execution_of_a_scramble_begins_a_solve() {
     let solve = |f: &Solve| (f.layer.completion().solve, f.layer.completion().start);
     let mut f = Solve::new();
     f.session("session.new");
@@ -905,6 +929,7 @@ fn each_execution_of_a_standing_scramble_begins_a_solve() {
     let turn = f.turn(&back(&word));
     assert_eq!((solve(&f), f.moments()), ((first, SolveStart::Mixed), vec![(Complete, turn)]));
     let reset = f.session("session.reset");
+    assert_eq!(f.stage(7, 3), word);
     let again = f.scramble();
     assert_eq!((solve(&f), f.moments()), ((again, SolveStart::Mixed), vec![]));
     f.reopens("scrambled again");
@@ -916,6 +941,7 @@ fn each_execution_of_a_standing_scramble_begins_a_solve() {
     f.undo();
     f.undo();
     assert_eq!((solve(&f), f.moments()), ((reset, SolveStart::AtHome), vec![]));
+    assert_eq!(f.layer.current_draft().unwrap().concat(), word, "an undo of its commit brings the scramble back");
     f.reopens("the second undone");
     f.redo();
     assert_eq!((solve(&f), f.moments()), ((again, SolveStart::Mixed), vec![(Complete, turn)]));
@@ -929,6 +955,7 @@ fn each_execution_of_a_standing_scramble_begins_a_solve() {
     f.session("session.new");
     assert_eq!(f.stage(2104, 1), [1]);
     let first = f.scramble();
+    f.stage(2104, 1);
     let home = f.scramble();
     assert_eq!((solve(&f), f.moments()), ((home, SolveStart::AtHome), vec![]));
     f.reopens("home by the scramble");

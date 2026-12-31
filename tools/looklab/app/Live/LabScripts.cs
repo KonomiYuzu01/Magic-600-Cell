@@ -145,11 +145,11 @@ internal sealed class LabScripts
         Bar.Entered += RunLine;
         presetButton = ChromeWidgets.Tool("", "Keymap preset: click for the next one. Your own bindings stay on top."); presetButton.Name = "KeymapPreset";
         presetButton.Pressed += () => { IReadOnlyList<string> all = Presets; SetPreset(all[(all.ToList().IndexOf(Preset) + 1) % all.Count]); };
-        Button export = SessionWidgets.Tool("keymap.export", "Export your own bindings as a keymap file", frame.Tokens, () => run("file.keymap.export", null)); export.Name = "KeymapExport";
-        Button back = SessionWidgets.Tool("keymap.defaults", "Drop your own bindings", frame.Tokens, () => run("keymap.defaults", null)); back.Name = "KeymapDefaults";
-        Button restart = SessionWidgets.Tool("scripts.restart", "Restart scripts: load every program again", frame.Tokens, () => run("script.restart", null)); restart.Name = "ScriptsRestart";
-        safeButton = SessionWidgets.Tool("scripts.safe", "Safe mode: scripts stay off, also at the next start", frame.Tokens, () => run("script.safe", null)); safeButton.Name = "SafeMode"; safeButton.ToggleMode = true;
-        solvingButton = SessionWidgets.Tool("lock", "Solving session: a package prepares no preview", frame.Tokens, () => { Solving = !Solving; Apply(); }); solvingButton.Name = "SolvingSession"; solvingButton.ToggleMode = true;
+        Button export = SessionWidgets.Named("keymap.export", "Export keys", "Export your own bindings as a keymap file", frame.Tokens, () => run("file.keymap.export", null)); export.Name = "KeymapExport";
+        Button back = SessionWidgets.Named("keymap.defaults", "Default keys", "Drop your own bindings", frame.Tokens, () => run("keymap.defaults", null)); back.Name = "KeymapDefaults";
+        Button restart = SessionWidgets.Named("scripts.restart", "Restart", "Restart scripts: load every program again", frame.Tokens, () => run("script.restart", null)); restart.Name = "ScriptsRestart";
+        safeButton = SessionWidgets.Named("scripts.safe", "Safe mode", "Safe mode: scripts stay off, also at the next start", frame.Tokens, () => run("script.safe", null)); safeButton.Name = "SafeMode"; safeButton.ToggleMode = true;
+        solvingButton = SessionWidgets.Named("lock", "Solving", "Solving session: a package prepares no preview", frame.Tokens, () => { Solving = !Solving; Apply(); }); solvingButton.Name = "SolvingSession"; solvingButton.ToggleMode = true;
         foreach (Button b in new[] { presetButton, export, back, restart, safeButton, solvingButton }) List.Tools.AddChild(b);
         inspect.Console.Entered += RunLine; EditorConsole.Entered += RunLine;
         inspect.Problems.Opened += p =>

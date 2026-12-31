@@ -971,6 +971,7 @@ public partial class Shell : Control
         camera.Reset();
         D02.ShellJumble.Zoom.Reset(core);
         D02.ShellJumble.Pan.Reset(core);
+        if (local) D02.ShellLocal.Plan.Go(null);
         D02.ShellPick.DropClicks();
         return _localOpen && D02.ShellLocal.Linked;
     }

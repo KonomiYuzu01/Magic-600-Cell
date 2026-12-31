@@ -9,7 +9,7 @@ namespace Magic600.Shell;
 internal interface IHistoryAdapter : IShellAdapter, ISolveReader
 {
     /// <summary>The History dock of this frame. The sample window has a dock of its own and never asks.</summary>
-    Control Dock(ChromeFrame frame, CommandRegistry registry, LayoutHistory window);
+    Control Dock(ChromeFrame frame, CommandRegistry registry);
     /// <summary>The macros that the entries name are read.</summary>
     void Redraw();
 }
@@ -25,22 +25,27 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
 {
     private SolveHistory _history = new();
     private SolveHistoryPanel? _panel;
+    private readonly NextSteps _next = new(() => (long)Engine.GetFramesDrawn());
+    private StepButtons? _steps;
     private AdapterSeat? _seat;
     // What the solver did for the press that may be sent some frames later.
     private UserEvent? _by;
 
     public string? Missing => null;
 
-    public Control Dock(ChromeFrame frame, CommandRegistry registry, LayoutHistory window)
+    public Control Dock(ChromeFrame frame, CommandRegistry registry)
     {
         _history = new SolveHistory();
-        _panel = new SolveHistoryPanel(_history, window, () => frame.Tokens, row => registry.Commands.TryGetValue(row, out var command) ? command.Label : null)
+        _panel = new SolveHistoryPanel(_history, () => frame.Tokens, Label(registry))
         {
             Unavailable = (row, argument) => _seat is not { } seat ? SessionRows.NoSession : registry.Commands.ContainsKey(row) ? seat.Why(row, argument) : RowWords.NotBuilt,
             MacroOf = record => ShellAdapters.Macros.Macro(record),
+            Next = undo => _next.Words(undo, Label(registry)),
         };
         return _panel;
     }
+
+    private static Func<string, string?> Label(CommandRegistry registry) => row => registry.Commands.TryGetValue(row, out var command) ? command.Label : null;
 
     public void Redraw() => _panel?.Refresh();
 
@@ -56,17 +61,21 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         seat.Feed.Closed += CloseAll;
         seat.Frame.Rebuilt += panel.Refresh;
         seat.Frame.Recoloured += panel.Refresh;
-        ShellAdapters.Past.Attach(seat, DescribeEntry, () => _history.ShowsLayout ? null : _history.Opened, PresentEntry);
+        Place(seat);
+        ShellAdapters.Past.Attach(seat, _history.StepOf, () => _history.Opened, PresentEntry, _history.Compare);
+        _history.Changed += ShellAdapters.Past.Redraw;
         ShellAdapters.Own.Attach(seat);
         if (seat.Feed.Last is { } last)
         {
             _history.Take(last);
+            _next.Take(last, Label(seat.Registry));
         }
         panel.Refresh();
     }
 
     public void Detach()
     {
+        _history.Changed -= ShellAdapters.Past.Redraw;
         ShellAdapters.Past.Detach();
         ShellAdapters.Own.Detach();
         if (_seat is { } seat && _panel is { } panel)
@@ -76,10 +85,33 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
             seat.Feed.Closed -= CloseAll;
             seat.Frame.Rebuilt -= panel.Refresh;
             seat.Frame.Recoloured -= panel.Refresh;
+            _next.Changed -= SayNext;
+            if (_steps is { } steps)
+            {
+                seat.Frame.Rebuilt -= steps.Dress;
+                seat.Frame.Recoloured -= steps.Dress;
+                if (GodotObject.IsInstanceValid(steps)) steps.QueueFree();
+            }
         }
+        _steps = null;
         _history.Close();
+        _next.Close();
         (_seat, _panel) = (null, null);
     }
+
+    // Beside the place in the history, which counts the same steps.
+    private void Place(AdapterSeat seat)
+    {
+        _steps = new StepButtons(() => seat.Frame.Tokens, undo => _next.Words(undo, Label(seat.Registry)), row => RowGate.Tip(seat.Why, row, null), row => Press(row, null));
+        var bar = seat.Frame.BarTools;
+        bar.AddChild(_steps);
+        if (bar.GetNodeOrNull("PositionReadout") is { } place) bar.MoveChild(_steps, place.GetIndex());
+        seat.Frame.Rebuilt += _steps.Dress;
+        seat.Frame.Recoloured += _steps.Dress;
+        _next.Changed += SayNext;
+    }
+
+    private void SayNext() { _panel?.SayNext(); _steps?.Refresh(); }
 
     public bool Handles(string command, string? argument) => SolveHistory.Handles(command, argument) || (!ShellChrome.SampleOn && ShellAdapters.Past.Handles(command, argument));
     public string? Unavailable(string command, string? argument) => !ShellChrome.SampleOn && ShellAdapters.Past.Handles(command, argument) ? ShellAdapters.Past.Unavailable(command, argument) : _history.Why(command, argument);
@@ -94,8 +126,11 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
             Send(seat, SolveHistory.ReturnRow, press, _by);
         }
         _history.Watch(_panel?.IsVisibleInTree() == true);
-        _history.Step(this, _panel?.IsVisibleInTree() != true || D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
-        ShellAdapters.Past.Step(D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0);
+        bool seen = _panel?.IsVisibleInTree() == true, waits = D02.ShellTurn.Runs || D02.ShellMotion.Posted + D02.ShellMotion.Keys.Count > 0;
+        _history.Step(this, !seen || waits);
+        // The dock's own page names the two steps as well, so nothing is read twice while it is in sight.
+        if (_next.Due && !waits && (!seen || _history.Moves.Stands)) _next.Step(this, _history.Present, _history.Moves is { Stands: true, Shown: { } page } ? page : null);
+        ShellAdapters.Past.Step(waits);
     }
 
     /// <summary>K2 P2: the host ends the keys on their way before it answers, and one of them may open another solve. The window
@@ -115,13 +150,13 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         if (!ShellChrome.SampleOn && ShellAdapters.Past.Handles(command, argument)) { ShellAdapters.Past.Execute(command, argument, asked); return; }
         if (command == SolveHistory.ShowRow)
         {
-            _history.Show(argument == "layout");
+            // The moves are all that the dock shows.
             return;
         }
         if (command == SolveHistory.ToggleRow)
         {
             _history.Toggle(argument);
-            if (!_history.ShowsLayout && _history.Opened is { } chosen) ShellAdapters.Past.SelectionChanged(chosen);
+            if (_history.Opened is { } chosen) ShellAdapters.Past.SelectionChanged(chosen);
             return;
         }
         if (_seat is not { } seat)
@@ -142,7 +177,6 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
             }
             ShellAdapters.Reveal(seat, command, () => _panel, OpenPanel, () =>
             {
-                _history.Show(false);
                 _history.Name();
                 ShellAdapters.Focus(panel.PlaceName);
             });
@@ -219,24 +253,24 @@ internal sealed class HistoryAdapter : IHistoryAdapter, ISolveReader
         }
     }
 
-    private void Press(string row, string? argument) => _seat?.Run(row, argument, UserEvent.Click("history"));
+    // The button names the next step, and the press is for that one: what is on its way until the row runs may be another.
+    private void Press(string row, string? argument)
+    {
+        var press = UserEvent.Click("history");
+        _seat?.Run(row, argument, argument is null && row is SessionRows.Undo or SessionRows.Redo ? press with { Step = _next.Named(row == SessionRows.Undo) } : press);
+    }
 
-    private void CloseAll() { _history.Close(); ShellAdapters.Past.Closed(); }
+    private void CloseAll() { _history.Close(); _next.Close(); ShellAdapters.Past.Closed(); }
     // The entry where the solve stands now, or 0 at its start. The list says it while it is read; out of sight it is not, and is asked.
     private long? PresentEntry() => _history.Moves is { Stands: true, Shown: { } page } ? page.At
         : _history.Present is { } present && Read(SolveRequests.History(false, 1), present) is SolveTold<SolveHistoryPage> told ? told.Value.At : null;
-    private (int? Step, int Total) DescribeEntry(long entry)
-    {
-        if (_history.Moves is not { Stands: true, Shown: { Next: null } page }) return (null, 0);
-        for (int i = 0; i < page.Entries.Count; i++) if (page.Entries[i].Entry == entry) return (page.Entries.Count - i, page.Entries.Count);
-        return (null, page.Entries.Count);
-    }
 
     private void Take(CommandReceipt receipt)
     {
         _history.Take(receipt);
         ShellAdapters.Past.Take(receipt);
-        if (SolveHistory.Jumped(receipt) is { } words)
+        string? stepped = _seat is { } seat ? _next.Take(receipt, Label(seat.Registry)) : null;
+        if ((stepped ?? SolveHistory.Jumped(receipt)) is { } words)
         {
             _seat?.Frame.Say(words);
         }

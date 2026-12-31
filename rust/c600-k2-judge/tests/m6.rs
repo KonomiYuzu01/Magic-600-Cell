@@ -617,9 +617,15 @@ fn the_original_keeps_its_state_and_its_moves() {
     *change(&mut stored, "before") = v(&last, "after").clone();
     entries(&mut layout.report).push(stored);
     assert_eq!(layout.m6(), (Passed, [Passed; 6]), "the solver opened the editor there");
+    // The solver types in the original's editor, which starts its clock, and the clock stops with the window.
+    for row in ["session.timer.start", "session.timer.stop"] {
+        let stored = entries(&mut layout.report).last_mut().unwrap();
+        *change(stored, "row") = text(row);
+        *change(stored, "history") = text("none");
+        assert_eq!(layout.m6(), (Passed, [Passed; 6]), "{row}: the program's own clock");
+    }
     let stored = entries(&mut layout.report).last_mut().unwrap();
-    *change(stored, "row") = text("session.timer.start");
-    *change(stored, "history") = text("none");
+    *change(stored, "row") = text("target.current.set");
     assert_eq!(layout.m6(), only(6, Failed), "any other entry counts");
     let mut turned = practice();
     let last = entries(&mut turned.report).iter_mut().rfind(|e| e.get("after").is_some()).unwrap();

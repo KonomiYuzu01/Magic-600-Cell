@@ -16,6 +16,10 @@ public static class JumbleViews
     public static double OpeningZoom(double zoom, double? sheetAspect) =>
         sheetAspect is double aspect ? RingSheetFit(aspect) : zoom;
 
+    // The zoom of the projection chain for a view whose zoom `sent` stands on its opening zoom or on the ring sheet's fit.
+    public static double ChainZoom(double sent, double opening, double? sheetAspect) =>
+        sent * opening / OpeningZoom(opening, sheetAspect);
+
     // The core's sheet centres span 30 columns and 20 rows. Bound each projected chart by the
     // 600-cell circumradius in inradius units, scaled by the core's sheet scale, plus a 2% margin.
     public static double RingSheetFit(double aspect)

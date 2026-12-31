@@ -263,7 +263,7 @@ impl<S: Store> CommandLayer<S> {
 
     pub(super) fn setups_gate(&self, id: &str) -> Result<(), Error> {
         self.setup_mode()?;
-        match id == USE && self.record(CORE).and_then(parts).unwrap_or_default().is_empty() {
+        match id == USE && self.in_draft(CORE).is_empty() {
             true => Err(invalid("put your macro into Core first")),
             false => Ok(()),
         }
@@ -309,7 +309,8 @@ impl<S: Store> CommandLayer<S> {
         self.fits_around(&writes)?;
         // As with the working orbit: a press that changes nothing must not cost what a redo can bring back.
         let stands = |write: &RecordWrite| {
-            self.record(&write.name).map(|held| &held.payload) == write.value.as_ref().map(|value| &value.payload)
+            let parts = write.value.as_ref().and_then(parts).unwrap_or_default();
+            self.record(&write.name).is_some() && self.in_draft(&write.name) == parts
         };
         if writes.iter().all(stands) {
             return Err(invalid("this way stands in the draft already"));
@@ -406,7 +407,9 @@ impl<S: Store> CommandLayer<S> {
             around(&way, mark.as_ref()) == stored.records && mark.is_none_or(|mark| self.is_marked(&mark, &way))
         });
         let result = stored.result.as_deref() == Some(&*result_of(&stored.records));
-        if stored.row != USE || !shell || !own || !result || self.setups_gate(USE).is_err() {
+        // An older build put a way around a Core that was committed already.
+        let core = self.record(CORE).and_then(parts).is_some_and(|items| !items.is_empty());
+        if stored.row != USE || !shell || !own || !result || !core || self.setup_mode().is_err() {
             return Err(bad());
         }
         self.fits_around(&stored.records).map_err(|_| bad())
