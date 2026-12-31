@@ -437,6 +437,36 @@ impl Host {
         self.ok(code, "text");
     }
 
+    /// What the host says of an empty text: the open puzzle is in it.
+    pub fn answer_of_text(&self) -> Value {
+        self.known(&c600_digest::sha256_hex(b""))
+    }
+
+    /// Whose the text with `digest` is, without a script that shows it.
+    pub fn known(&self, digest: &str) -> Value {
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_known_text(self.host, digest.as_ptr(), digest.len()) }, "known text");
+        self.answer()
+    }
+
+    /// Makes `program` active again as the version `kept` of a solve that was closed.
+    pub fn restore(&self, program: &Value, kept: &str) -> Result<Value, String> {
+        let program = program.canonical();
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe {
+            m6h_restore_program(
+                self.host,
+                program.as_ptr(),
+                program.len(),
+                RUNTIME.as_ptr(),
+                RUNTIME.len(),
+                kept.as_ptr(),
+                kept.len(),
+            )
+        };
+        if code == M6H_OK { Ok(self.answer()) } else { Err(self.error()) }
+    }
+
     /// The newest run and the last valid result.
     pub fn programs(&self) -> (Value, Value) {
         // SAFETY: a live handle.

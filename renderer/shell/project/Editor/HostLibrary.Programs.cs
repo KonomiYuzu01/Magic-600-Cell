@@ -17,6 +17,8 @@ public sealed unsafe partial class HostLibrary
         "m6h_program_text",
         "m6h_program_result",
         "m6h_program_ends",
+        "m6h_restore_program",
+        "m6h_known_text",
     };
 
     /// <summary>
@@ -66,6 +68,33 @@ public sealed unsafe partial class HostLibrary
     /// session it gives all.</summary>
     public int ProgramEnds(IntPtr host, ulong session, ulong after) =>
         ((delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong, int>)Program("m6h_program_ends"))(host, session, after);
+
+    /// <summary>Makes a version active again that was active when the solve was closed: its program from a new check of its text, and what the
+    /// window kept of it (<c>ActiveScript.Kept</c>), without which the host refuses it. It runs nothing, and the editor's document stays.</summary>
+    public int RestoreProgram(IntPtr host, string program, string runtime, string kept)
+    {
+        var p = Encoding.UTF8.GetBytes(program);
+        var r = Encoding.UTF8.GetBytes(runtime);
+        var k = Encoding.UTF8.GetBytes(kept);
+        fixed (byte* pb = p)
+        fixed (byte* rb = r)
+        fixed (byte* kb = k)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, byte*, nuint, byte*, nuint, int>)Program("m6h_restore_program"))(
+                host, pb, (nuint)p.Length, r.Length == 0 ? null : rb, (nuint)r.Length, kb, (nuint)k.Length);
+        }
+    }
+
+    /// <summary>Whose the text with <paramref name="digest"/> is, as <see cref="ProgramText"/> answers it, while the editor's document stays
+    /// as it is.</summary>
+    public int KnownText(IntPtr host, string digest)
+    {
+        var d = Encoding.UTF8.GetBytes(digest);
+        fixed (byte* db = d)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, int>)Program("m6h_known_text"))(host, db, (nuint)d.Length);
+        }
+    }
 
     private IntPtr Program(string export)
     {

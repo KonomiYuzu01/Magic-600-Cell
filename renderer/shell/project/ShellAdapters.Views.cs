@@ -1,7 +1,9 @@
 using System;
 using System.Globalization;
 using System.Linq;
+using Godot;
 using Magic600.Chrome;
+using Magic600.Shell.Editor;
 
 namespace Magic600.Shell;
 
@@ -14,6 +16,16 @@ internal interface IViewsAdapter : IShellAdapter
 
     /// <summary>Whether a script waits for a click, as the views last read it.</summary>
     bool Waits { get; }
+
+    /// <summary>The controls of the active scripts (K2, the owner's pick Q9.3 a). A turn of one goes to the host in the next frame, and runs the
+    /// script where it only reads.</summary>
+    ScriptInputs Inputs { get; }
+
+    /// <summary>The parameter that the next click on the puzzle fills, with the row of its script, or null.</summary>
+    (string Row, string Name)? Wants { get; }
+
+    /// <summary>The next click on the puzzle is for the control <paramref name="at"/> of the script <paramref name="row"/>. Why not, or null.</summary>
+    string? Picks(string row, int at);
 }
 
 internal static partial class ShellAdapters
@@ -24,7 +36,8 @@ internal static partial class ShellAdapters
 /// <summary>Script panel 1 shows the drawing. Each frame asks the host for one number, and only another number is read
 /// further (<see cref="OwnView.Follow"/>): no frame waits for a program or its layout, which the host makes on the run's own
 /// thread. A script that waits for a piece, a place or an orbit gets the solver's next click, and the row program.again runs the
-/// last script once more with its inputs. Both send the script's own row; neither commits.</summary>
+/// last script once more with its inputs. The turn of a script's control runs it too, where it only reads. All of them send the script's own
+/// row; none commits.</summary>
 internal sealed class ViewsAdapter : IViewsAdapter
 {
     private const string Panel = "slot.1", AgainRow = OwnView.AgainRow, Line = "OwnViewAsks";
@@ -39,6 +52,8 @@ internal sealed class ViewsAdapter : IViewsAdapter
     private string? _line;
     // The run that the solver asked for again, until what they chose before it is settled.
     private (string Row, UserEvent? By)? _wish;
+
+    public ScriptInputs Inputs { get; } = new();
 
     public string? Missing => null;
 
@@ -113,6 +128,7 @@ internal sealed class ViewsAdapter : IViewsAdapter
     {
         _marks.Detach(_seat);
         _view.Forget();
+        Inputs.Forget();
         if (_seat is { } seat && _panel is { } panel)
         {
             seat.Frame.Recoloured -= panel.Refresh;
@@ -131,11 +147,12 @@ internal sealed class ViewsAdapter : IViewsAdapter
         }
         if (_view.Follow(host))
         {
+            Inputs.Read(_view.Inputs, _view.Asks != null);
             panel.Refresh();
         }
         Pick(library, seat, panel);
         _marks.Step(seat, _view, adopted);
-        _view.Clicked(D02.ShellPick.Pressed.Count, D02.ShellPick.Pressed.Found is { } chosen ? (chosen.Piece, chosen.Revision) : null);
+        _view.Clicked(D02.ShellPick.Pressed.Count, D02.ShellPick.Pressed.Found is { } chosen ? (chosen.Piece, chosen.Revision) : null, D02.ShellPick.Pressed.Found?.Slot);
         Dress(seat);
         // What the solver chose before a run is the run's: a click that has not come back, a piece that is being found, and the
         // host's word of either, which would void a run that reads the solver's choices. Behind a long act nothing waits: what comes
@@ -146,6 +163,42 @@ internal sealed class ViewsAdapter : IViewsAdapter
         }
         Give(library, seat);
         Again(library, seat);
+        Turned(library, seat);
+    }
+
+    // The turn of a control: the host has its value at once and says from then on of the drawing that it is of another one, and the script's
+    // row is sent when nothing runs.
+    private void Turned(HostLibrary library, AdapterSeat seat)
+    {
+        var now = Time.GetTicksMsec() / 1000.0;
+        if (Inputs.Next(now, _view.Run is { Status: "running" }, _view.Run is { Status: "cancelled" }) is not { } wish)
+        {
+            return;
+        }
+        var no = wish.Run ? seat.Busy() ?? ShellAdapters.Services.Held() : null;
+        wish = wish with { Run = wish.Run && no == null };
+        var code = library.OwnViewHold(seat.Host, wish.Row, wish.Values, wish.Run);
+        if (code == HostLibrary.Unavailable)
+        {
+            Inputs.Later(now);
+            return;
+        }
+        if (code != HostLibrary.Ok)
+        {
+            Inputs.Refused(wish);
+            seat.Frame.Say(RowWords.Plain($"{OwnView.Name(wish.Row)}: {library.LastError(seat.Host)}"), true);
+            return;
+        }
+        Inputs.Took(wish, now);
+        if (no != null)
+        {
+            Inputs.Drop();
+            seat.Frame.Say(RowWords.Plain($"{OwnView.Name(wish.Row)}: {no}"), true);
+        }
+        else if (wish.Run && OwnView.Ready(library.Answer(seat.Host)) is { } row && !Sent(seat, row, UserEvent.Click("script input")))
+        {
+            library.OwnViewLeave(seat.Host, 0, false);
+        }
     }
 
     // The gift goes to the script that waits, and with the last one its row is sent.
@@ -172,6 +225,10 @@ internal sealed class ViewsAdapter : IViewsAdapter
             seat.Frame.Say(RowWords.Plain($"{OwnView.Name(asks.Row)}: {library.LastError(seat.Host)}"), true);
             return;
         }
+        if (OwnView.Ready(library.Answer(seat.Host)) == null)
+        {
+            Inputs.Clicked(asks.Row);
+        }
         if (OwnView.Ready(library.Answer(seat.Host)) is { } row && !Sent(seat, row, UserEvent.Click("script input")))
         {
             library.OwnViewLeave(seat.Host, asks.Number, true);
@@ -197,8 +254,22 @@ internal sealed class ViewsAdapter : IViewsAdapter
 
     public bool Waits => _view.Asks != null;
 
+    public (string Row, string Name)? Wants => _view.Asks is { } asks ? (asks.Row, asks.Name) : null;
+
+    public string? Picks(string row, int at)
+    {
+        if (_seat is not { Library: { } library } seat)
+        {
+            return SessionRows.NoSession;
+        }
+        return (seat.Prepare() ?? ShellAdapters.Services.Held()) is { } no ? RowWords.Plain(no)
+            : library.OwnViewPickInput(seat.Host, row, at) == HostLibrary.Ok ? null : RowWords.Plain($"{OwnView.Name(row)}: {library.LastError(seat.Host)}");
+    }
+
     public bool Escape()
     {
+        // The turn that waits behind a run goes with the stop of that run, for which the same press goes on.
+        Inputs.Drop();
         if (_seat is not { Library: { } library } seat || _view.Asks is not { } asks)
         {
             return false;

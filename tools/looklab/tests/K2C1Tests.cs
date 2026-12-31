@@ -1975,9 +1975,10 @@ internal static partial class Program
         // A row without such a key changes nothing, the layout history neither.
         int step = window.Tracker.Layout.Cursor; window.Overlay.Registered(); Equal((window.Tracker.Layout.Cursor, window.Said.Count), (step, said), "a step for nothing");
         // The panel asks after the last row, and before it says that one was refused.
-        string activate = Repo("renderer/shell/project/Editor/EditorPanel.cs").Split("private void Activate()")[1].Split("\n    }\n")[0], refused = activate.Split("if (!taken)")[1].Split("return;")[0];
+        string activate = Repo("renderer/shell/project/Editor/EditorPanel.cs").Split("private void Activate()")[1].Split("\n    }\n")[0];
         const string asks = "ShellAdapters.Overlay.Session.Registered();"; string[] parts = activate.Split(asks);
-        Check(parts.Length == 3 && refused.Contains(asks, StringComparison.Ordinal) && parts[1].Contains("return;", StringComparison.Ordinal) && parts[2].TrimStart().StartsWith("RefreshPalette();", StringComparison.Ordinal), "the window does not follow a registration");
+        Check(parts.Length == 2 && parts[0].Contains("var no = Register(candidate.Module, candidate.Entries);", StringComparison.Ordinal) && !parts[0].Contains("no != null", StringComparison.Ordinal) && parts[1].TrimStart().StartsWith("if (no != null)", StringComparison.Ordinal)
+            && parts[1].Split("return;")[1].Contains("RefreshPalette();", StringComparison.Ordinal), "the window does not follow a registration");
     }
 
     // ----- the join with P3: the question of a close -----

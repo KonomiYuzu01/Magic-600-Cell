@@ -62,7 +62,7 @@ use c600_command::{
     Table, JOURNAL_ROW, POLICY_ROW,
 };
 use c600_digest::{hex, sha256_hex};
-use c600_ir::{Expr, FnKind, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
+use c600_ir::{Effect, Expr, FnKind, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
 use c600_jumble::levels::Derived as JumbleDerived;
 use c600_jumble::Context as Exact;
 use c600_jumble_tool::rows::Rows as JumbleRows;
@@ -106,7 +106,7 @@ mod why;
 use crate::overlay::Asked;
 use customisation::Collector;
 use ends::{End as RunEnd, Ends, Left};
-use inputs::{Filled, Inputs, Want};
+use inputs::{Filled, Inputs, Taken, Want};
 use texts::{Changes, Document, Texts};
 use why::{Met, Watched};
 
@@ -137,6 +137,10 @@ const FULL_ONLY_ROWS: [&str; 9] = [
 const JUMBLE_OBSERVE_ONLY: &str =
     "a script on a jumbled solve can only observe or draw a view; it cannot prepare a preview, return a word, stage \
      shell changes, or write a draft or record";
+
+/// Why a run that a control started leaves nothing: it did more than read.
+const CONTROL_ONLY_READS: &str =
+    "a control runs a script that only reads, and this one did more: its own key or button runs it";
 
 /// The logical size of a Full state's handle, as the bridge declares it (DET.57).
 const STATE_SIZE: u128 = c600_kernel::SLOTS as u128 * 4;
@@ -355,6 +359,16 @@ fn end(workers: Vec<Worker>) {
     drop(workers);
 }
 
+/// What the window kept of a version that was active when the solve was closed.
+struct KeptVersion {
+    /// The digests of its text and of its closure, and the author class that it had.
+    text: String,
+    closure: String,
+    author: String,
+    /// The open script that the text came from, by its id then.
+    script: Option<String>,
+}
+
 /// A program the solver activated, as the module set of this session holds it.
 #[derive(Clone, Debug)]
 struct Installed {
@@ -379,10 +393,14 @@ struct Installed {
     /// The name of its one parameter when that takes the rows that the solver marked in its drawing: a `List<Nat>` of an
     /// entry that may publish.
     takes: Option<String>,
-    /// The parameters that the solver fills with clicks; none for a program that is not the solver's own or a fork.
+    /// The parameters that the solver fills ([`inputs`]); none for a program that is not the solver's own or a fork.
     wants: Vec<Want>,
-    /// The name of a parameter that nothing here fills, so that no run can begin.
+    /// Why nothing here fills one of its parameters, so that no run can begin.
     unfilled: Option<String>,
+    /// Whether it only reads, as far as its check can say: it prepares no preview, returns no word and writes nothing. It may publish
+    /// a view, which can be more than a drawing.
+    reads: bool,
+    publishes: bool,
     /// The shipped modules that it imports by name, each with the digest of the copy that it was checked with.
     uses: Vec<(String, Option<String>)>,
     /// The puzzle/menu identity this installed version was checked for.
@@ -390,6 +408,17 @@ struct Installed {
 }
 
 impl Installed {
+    /// Why the turning of a control does not run it, or `None` for one that only reads.
+    fn held_back(&self) -> Option<&'static str> {
+        if !self.reads {
+            Some("it does more than read, so only its own key or button runs it")
+        } else if self.publishes && !self.draws {
+            Some("whether it only draws is known once its own key or button has run it")
+        } else {
+            None
+        }
+    }
+
     /// Why it does not run: another text of an import is in use than at its check. The solver checks it again; nothing takes
     /// the other text for it.
     fn outdated(&self, stands: &Stands, code: &'static str) -> Option<LayerError> {
@@ -482,8 +511,9 @@ struct Flight {
     program: Installed,
     /// The name of the program's script at the start.
     script: Option<String>,
-    /// The inputs that the solver gave it.
+    /// The inputs that the solver gave it, and whether the turning of a control started it.
     filled: Filled,
+    control: bool,
     basis: Basis,
     /// The runtime's program that the run started with.
     path: PathBuf,
@@ -561,6 +591,8 @@ struct Ran {
 struct Run {
     job: u64,
     row: String,
+    /// The inputs that it had.
+    filled: Filled,
     status: &'static str,
     error: Option<LayerError>,
     part: Part,
@@ -653,7 +685,7 @@ pub struct Programs {
     /// What the programs drew.
     pub(crate) views: OwnViews,
     /// What the script that waits asks for, and the kept inputs.
-    inputs: Inputs,
+    inputs: Box<Inputs>,
 }
 
 impl Drop for Programs {
@@ -683,7 +715,7 @@ impl Programs {
             staged: None,
             reader: reader.cloned(),
             views: OwnViews::new(),
-            inputs: Inputs::default(),
+            inputs: Box::default(),
         }
     }
 
@@ -715,13 +747,15 @@ impl Programs {
     }
 
     /// Checks and activates the program of the editor's answer `bundle` ([`m6h_set_program`]), whose text the open script
-    /// `document` holds, for the host-selected `session_identity` and `session_profile`. Its answer, and the reference
-    /// of its check.
+    /// `document` holds, for the host-selected `session_identity` and `session_profile`. With `kept` it is a version that was
+    /// active when the solve was closed, whose text the editor's field need not have ([`m6h_restore_program`]). Its answer, and
+    /// the reference of its check.
     fn install(
         &mut self,
         bundle: &Json,
         runtime: &str,
         document: Option<String>,
+        kept: Option<&KeptVersion>,
         session_identity: &Identity,
         session_profile: Profile,
     ) -> Result<(Json, String), Failure> {
@@ -764,14 +798,30 @@ impl Programs {
                 )));
             }
         }
-        let (digest, came) = {
-            let held = self.bench.lock();
-            (held.document.digest.clone(), held.document.came.clone())
-        };
         let written = sha256_hex(code);
-        if digest.as_ref() != Some(&written) {
-            return Err(differs("the program's text is not the text in the editor".to_owned()));
-        }
+        let came = match kept {
+            None => {
+                let held = self.bench.lock();
+                if held.document.digest.as_ref() != Some(&written) {
+                    return Err(differs("the program's text is not the text in the editor".to_owned()));
+                }
+                held.document.came.clone()
+            }
+            Some(kept) => {
+                if kept.text != written {
+                    return Err(differs("its text is not the one that was active".to_owned()));
+                }
+                if self.modules.of(session_identity).active(module).is_some() {
+                    return Err(differs(format!("a version of {module} is active already")));
+                }
+                // Whose it is says the host's own record, as of a text that is opened. The kept word can only refuse.
+                let came = self.bench.lock().texts().1.find(&written);
+                if texts::author(&came).name() != kept.author {
+                    return Err(differs("nothing says any more whose script it is".to_owned()));
+                }
+                came
+            }
+        };
         let class = texts::author(&came);
         // An author the bundle does not name is unknown, never the solver.
         let named = bundle.get("author").and_then(Json::as_str).unwrap_or(Author::Unknown.name());
@@ -831,16 +881,21 @@ impl Programs {
             let why = format!("another text of {names} is in use now than at this script's check; check it again");
             return Err(differs(why));
         }
+        if kept.is_some_and(|kept| kept.closure != closure) {
+            return Err(differs("what it imports is not what it was active with".to_owned()));
+        }
         let report = c600_check::check(&verified.program).map_err(|error| differs(error.to_string()))?;
         let expected = modules.active(module);
         let activation = modules
             .activate_module(module, expected, candidate.digest, CheckReference(candidate.reference.0))
             .map_err(refused)?;
+        // The next start of the program knows whose text it is, also when it never ran.
+        self.bench.activated(module, &written, &came);
         // An entry that the new version does not export has no program any more.
         self.installed.retain(|_, program| program.module != module);
         let reference = hex(&candidate.reference.0);
         let drawing = drawing(&verified.program, module, &report);
-        let reads = |entry: &str, row: &str| {
+        let reads_row = |entry: &str, row: &str| {
             report.summary(module, entry).is_some_and(|summary| summary.rows.contains(&Row::Read(row.into())))
         };
         let functions = || verified.program.modules.iter().filter(|m| m.name == module).flat_map(|m| &m.functions);
@@ -850,7 +905,10 @@ impl Programs {
             let params = function.map(|f| f.params.as_slice()).unwrap_or_default();
             let own = matches!(class, Author::Own | Author::ForkedBuiltIn);
             let wants = if own { inputs::wants(params) } else { Vec::new() };
-            let unfilled = params.first().filter(|_| takes.is_none() && wants.is_empty()).map(|one| one.name.clone());
+            let unfilled = inputs::without(params, own).filter(|_| takes.is_none());
+            let summary = report.summary(module, entry);
+            let publishes = summary.is_some_and(|summary| summary.rows.contains(&Row::View));
+            let reads = summary.is_some_and(only_reads) && function.is_some_and(|f| !may_hold_word(&f.result.ty));
             let program = Installed {
                 module: module.to_owned(),
                 entry: entry.clone(),
@@ -861,18 +919,22 @@ impl Programs {
                 reference: reference.clone(),
                 document: document.clone(),
                 draws,
-                reads_choices: reads(entry, kernel_rows::CHOICES),
-                reads_setups: reads(entry, kernel_rows::SETUPS),
+                reads_choices: reads_row(entry, kernel_rows::CHOICES),
+                reads_setups: reads_row(entry, kernel_rows::SETUPS),
                 returns: function.and_then(|f| literal_type(&f.result)),
                 takes,
                 wants,
                 unfilled,
+                reads,
+                publishes,
                 uses: uses.clone(),
                 identity: session_identity.clone(),
             };
             self.installed.insert(row_id(module, entry), program);
         }
         self.follow_inputs(true);
+        // The window has other controls to show.
+        self.views.changed();
         let runtime = (!runtime.is_empty()).then(|| PathBuf::from(runtime));
         if runtime != self.runtime {
             self.set_idle(None);
@@ -908,6 +970,7 @@ impl Programs {
                 ("row", text(run.row.clone())),
                 ("status", text(run.status)),
                 ("view", run.part.answer()),
+                ("given", inputs::filled_json(&run.filled)),
                 ("code", code),
                 ("detail", detail),
             ])
@@ -978,19 +1041,22 @@ impl Programs {
     ) {
         self.learn(flight);
         let (program, script, filled) = (flight.program.clone(), flight.script.clone(), flight.filled.clone());
-        self.ends.push(RunEnd { job: flight.job, program, script, filled, status, left, why: error.clone() });
+        let (run, control) = (filled.clone(), flight.control);
+        self.ends.push(RunEnd { job: flight.job, program, script, filled, control, status, left, why: error.clone() });
         let error = error.filter(|_| status != "completed");
         let Installed { module, entry, closure, takes, .. } = &flight.program;
         let row = row_id(module, entry);
         let begun = self.run.as_ref().filter(|run| run.job == flight.job).map_or(Part::Other, |run| run.part);
         let part = if drawn.is_some() { Part::Drew } else { begun };
         match (&error, status) {
-            (_, "completed") => self.views.completed(row.clone(), closure, takes.as_deref(), &flight.basis, drawn),
+            (_, "completed") => {
+                self.views.completed(row.clone(), closure, takes.as_deref(), (&flight.basis, &run), drawn);
+            }
             (Some(error), "failed") => self.views.failed(&row, error),
             _ => {}
         }
         self.views.changed();
-        self.run = Some(Run { job: flight.job, row, status, error, part });
+        self.run = Some(Run { job: flight.job, row, filled: run, status, error, part });
     }
 }
 
@@ -1090,6 +1156,25 @@ fn entries(program: &c600_ir::Program, module: &str) -> Vec<String> {
         functions().filter(|f| f.exported && f.kind == FnKind::Helper).map(|f| f.name.clone()).collect()
     } else {
         runnable
+    }
+}
+
+/// Whether an entry with the effects of `summary` changes nothing and prepares nothing, whatever it publishes to the view.
+fn only_reads(summary: &c600_check::Summary) -> bool {
+    let more = |row: &Row| matches!(row, Row::Workspace(_) | Row::Preview(_) | Row::Unknown);
+    summary.vars.is_empty()
+        && summary.unresolved.is_empty()
+        && !summary.effects.contains(&Effect::PreparePreview)
+        && !summary.effects.contains(&Effect::ChangeWorkspace)
+        && !summary.rows.iter().any(more)
+}
+
+/// Whether a value of type `ty` may hold a word. A type that says nothing of its parts may.
+fn may_hold_word(ty: &Ty) -> bool {
+    match ty {
+        Ty::Word | Ty::MenuWord | Ty::CompressedWord | Ty::Var(_) | Ty::Fn(_) | Ty::Named { .. } => true,
+        Ty::Record(fields) => fields.iter().any(|(_, field)| may_hold_word(&field.ty)),
+        _ => ty.parts().into_iter().any(|part| may_hold_word(&part.ty)),
     }
 }
 
@@ -1460,12 +1545,12 @@ fn start(turns: &mut Turns) -> Result<(), String> {
     let program = turns.programs.installed.get(&row).cloned();
     let document = program.as_ref().and_then(|program| program.document.as_deref());
     let script = document.and_then(|id| turns.services().document_name(id));
-    let mut filled = Filled::new();
+    let (mut filled, mut control) = (Filled::new(), false);
     let started = ready(turns, &job).and_then(|program| {
         // A script that has to ask first runs nothing yet.
-        let Some(values) = turns.programs.inputs.of_run(job.job, &row, &program) else { return Ok(None) };
-        filled = inputs::named(&program.wants, &values);
-        launch(turns, &job, program, filled.clone(), request.unwrap_or_default(), script.clone()).map(Some)
+        let Some(taken) = turns.programs.inputs.of_run(job.job, &row, &program) else { return Ok(None) };
+        (filled, control) = (inputs::named(&program.wants, &taken.values), taken.control);
+        launch(turns, &job, program, taken, request.unwrap_or_default(), script.clone()).map(Some)
     });
     let (status, error) = match started {
         Ok(Some(flight)) => {
@@ -1481,14 +1566,23 @@ fn start(turns: &mut Turns) -> Result<(), String> {
             turns.finish_job(job.job, Err(error.clone()));
             turns.programs.views.failed(&row, &error);
             let (left, why) = (Left::default(), Some(error.clone()));
-            let end =
-                program.map(|program| RunEnd { job: job.job, program, script, filled, status: "failed", left, why });
+            let given = filled.clone();
+            let end = program.map(|program| RunEnd {
+                job: job.job,
+                program,
+                script,
+                filled: given,
+                control,
+                status: "failed",
+                left,
+                why,
+            });
             end.into_iter().for_each(|end| turns.programs.ends.push(end));
             ("failed", Some(error))
         }
     };
     turns.programs.views.changed();
-    turns.programs.run = Some(Run { job: job.job, row, status, error, part });
+    turns.programs.run = Some(Run { job: job.job, row, filled, status, error, part });
     Ok(())
 }
 
@@ -1499,6 +1593,8 @@ struct Given {
     gate: overlay::Gate,
     setups: Option<Arc<Setups>>,
     deadline: Duration,
+    /// Whether the turning of a control started the run, which then may only read.
+    control: bool,
 }
 
 /// Starts the runtime's child for a run, the first one and each one after a child that ended: the only place that starts
@@ -1539,25 +1635,21 @@ fn ready(turns: &Turns, job: &ProgramJob) -> Result<Installed, LayerError> {
     if let Some(why) = program.outdated(&turns.programs.bench.stands(), MODULE_NOT_CHECKED) {
         return Err(why);
     }
-    if jumbled && !program.wants.is_empty() {
+    if jumbled && inputs::needs_jumble_off(&program.wants) {
         return Err(LayerError::new(code::ARGUMENT_FORM, "a script that waits for a click runs with Jumble off"));
     }
-    if let Some(name) = &program.unfilled {
-        let detail = format!(
-            "nothing gives `{name}` a value: a click fills a number named piece, place or orbit of a script of your \
-             own, and the marked rows fill one List<Nat>"
-        );
-        return Err(LayerError::new(code::ARGUMENT_FORM, detail));
+    if let Some(why) = &program.unfilled {
+        return Err(LayerError::new(code::ARGUMENT_FORM, why.clone()));
     }
     Ok(program)
 }
 
-/// Binds `job` to the active version of its `program` and starts its thread, with the inputs `filled` by the solver.
+/// Binds `job` to the active version of its `program` and starts its thread, with the inputs `taken` from the solver.
 fn launch(
     turns: &mut Turns,
     job: &ProgramJob,
     program: Installed,
-    filled: Filled,
+    taken: Taken,
     request: String,
     script: Option<String>,
 ) -> Result<Flight, LayerError> {
@@ -1598,7 +1690,7 @@ fn launch(
     }
     let args = match &program.takes {
         Some(_) => vec![turns.programs.views.input(job.job, &program.closure, &basis)?],
-        None => filled.iter().map(|(_, value)| Value::int(*value)).collect(),
+        None => taken.values.iter().map(|&value| Value::int(value)).collect(),
     };
     if !program.reads_choices {
         basis.choices = None;
@@ -1606,7 +1698,8 @@ fn launch(
     // Nothing refuses the run from here on: a refused one leaves the idle runtime to the next.
     let runtime = turns.programs.idle.take().unwrap_or_else(|| runtime_at(&path, turns.programs.deadline));
     let setups = (!jumbled_mode && program.reads_setups).then(|| turns.programs.bench.lock().setups.clone());
-    let given = Given { program: path.clone(), gate: turns.gate().clone(), setups, deadline: turns.programs.deadline };
+    let (gate, deadline, control) = (turns.gate().clone(), turns.programs.deadline, taken.control);
+    let given = Given { program: path.clone(), gate, setups, deadline, control };
     let easel = turns.programs.views.easel();
     let mut run = ModuleRun::of_job(job, args, session_identity);
     run.menu = menu;
@@ -1643,6 +1736,7 @@ fn launch(
     bench.hold(Some(stop.clone()), thread);
     bench.ran(&program.text, &program.came, program.document.as_deref(), turns.services());
     let (job, command) = (job.job, job.command.clone());
+    let filled = inputs::named(&program.wants, &taken.values);
     let over = false;
     Ok(Flight {
         job,
@@ -1651,6 +1745,7 @@ fn launch(
         program,
         script,
         filled,
+        control,
         basis,
         path,
         launch,
@@ -1817,6 +1912,8 @@ struct Desk<'a> {
     frame: &'a Sender<Message>,
     stop: &'a Stop,
     proposed: bool,
+    /// Whether the turning of a control started the run: it proposes nothing then.
+    control: bool,
 }
 
 impl Host for Desk<'_> {
@@ -1827,6 +1924,10 @@ impl Host for Desk<'_> {
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str> {
         match request {
             Request::Propose { target, .. } if *target != PREVIEW_ROW => Err(NOT_GRANTED),
+            Request::Propose { .. } | Request::ProposeMenu { .. } if self.control => {
+                self.proposed = true;
+                Err(NOT_GRANTED)
+            }
             // One run gives one preview: the first proposal stands (KN5.12).
             Request::Propose { .. } if self.proposed => Err(code::LANE_FULL),
             Request::Propose { .. } => {
@@ -1990,7 +2091,8 @@ fn execute(
         None => (None, None),
     };
     let bridge = copied.bridge(&mut layer, &run.run).with_setups(setups).with_budget(budget);
-    let desk = Desk { bridge, changes: Collector::default(), pad, copied, frame, stop, proposed: false };
+    let control = given.control;
+    let desk = Desk { bridge, changes: Collector::default(), pad, copied, frame, stop, proposed: false, control };
     let mut desk = Watched::new(desk);
     let mut store = RunStore::default();
     let started = ensure_runtime(runtime, given);
@@ -2017,7 +2119,7 @@ fn execute(
             Err(fault) => return Err(Cause::Lost(fault)),
         };
         // A returned word gets its block, and the policy's answer, from the boundary that a proposed one gets it from.
-        if let (Some(_), Some(Value::Word(word))) = (&ran.output, &ran.value) {
+        if let (Some(_), Some(Value::Word(word)), false) = (&ran.output, &ran.value, control) {
             let _ = host.perform(&Request::Propose { word, target: PREVIEW_ROW, request: &[] });
         }
         Ok(ran)
@@ -2028,6 +2130,10 @@ fn execute(
     })?;
     let (ran, shown, end) = (bound.outcome.run, bound.outcome.shell, bound.outcome.block);
     let (mut desk, met) = desk.ended(&ran.summary);
+    let more = desk.proposed || !shown.is_empty() || !desk.changes.is_empty() || !store.records.is_empty();
+    if control && (more || ran.value.as_ref().is_some_and(has_word)) {
+        return Err(LayerError::new(NOT_GRANTED, CONTROL_ONLY_READS));
+    }
     if let Some(refusal) = desk.pad.refusal() {
         return Err(refusal);
     }
@@ -2268,32 +2374,118 @@ pub unsafe extern "C" fn m6h_set_program(
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let bundle = json::parse(utf8(program, program_len, "program")?.as_bytes());
-            let bundle = bundle.map_err(|_| (M6H_E_INVALID_ARGUMENT, "the program is not JSON".to_owned()))?;
+            let program = utf8(program, program_len, "program")?;
             let runtime = if runtime_len == 0 { "" } else { utf8(runtime, runtime_len, "runtime program path")? };
-            let named = |key: &str| bundle.get(key).and_then(Json::as_str).unwrap_or_default();
-            let easel = (!shell.turns()?.programs.views.has_easel()).then(|| Easel::of(shell));
-            let turns = shell.turns()?;
-            if let Some(easel) = easel {
-                turns.programs.views.set_easel(easel);
-            }
-            // Of several scripts with this text it is the one that the field shows.
-            let shown = turns.programs.bench.lock().document.script.clone();
-            let digest = sha256_hex(named("text").as_bytes());
-            let document = turns.services().documents().ok().and_then(|(_, documents)| {
-                shown.and_then(|id| script_named(documents, &id, &digest)).or_else(|| script_with(documents, &digest))
-            });
-            let (session_identity, session_profile) =
-                session_context(turns).map_err(|e| (M6H_E_HOST, format!("{}: {}", e.code, e.detail)))?;
-            let (answer, reference) =
-                turns.programs.install(&bundle, runtime, document, &session_identity, session_profile)?;
-            // The overlay takes a change of the shell only from a run of the version that is active here.
-            overlay::activated(shell, named("module"), named("closure"), &reference);
-            shell.turns()?.services().activated(named("module"), named("closure"));
-            shell.answer = answer.canonical();
+            set(shell, program, runtime, None)
+        })
+    }
+}
+
+/// Makes `program` active in the open session, or with `kept` a version that was active when the solve was closed.
+fn set(shell: &mut ShellHost, program: &str, runtime: &str, kept: Option<&KeptVersion>) -> Result<(), Failure> {
+    let bundle = json::parse(program.as_bytes());
+    let bundle = bundle.map_err(|_| (M6H_E_INVALID_ARGUMENT, "the program is not JSON".to_owned()))?;
+    let named = |key: &str| bundle.get(key).and_then(Json::as_str).unwrap_or_default();
+    let easel = (!shell.turns()?.programs.views.has_easel()).then(|| Easel::of(shell));
+    let turns = shell.turns()?;
+    if let Some(easel) = easel {
+        turns.programs.views.set_easel(easel);
+    }
+    // Of several scripts with this text it is the one that the field shows. A kept version belongs to the script that it came from,
+    // also where that has another text by now: a preview of it says so.
+    let then = kept.and_then(|kept| kept.script.clone()).filter(|id| turns.services().script(id).is_some());
+    let shown = turns.programs.bench.lock().document.script.clone();
+    let digest = sha256_hex(named("text").as_bytes());
+    let document = then.or_else(|| {
+        let (_, documents) = turns.services().documents().ok()?;
+        shown.and_then(|id| script_named(documents, &id, &digest)).or_else(|| script_with(documents, &digest))
+    });
+    let (session_identity, session_profile) =
+        session_context(turns).map_err(|e| (M6H_E_HOST, format!("{}: {}", e.code, e.detail)))?;
+    let (answer, reference) =
+        turns.programs.install(&bundle, runtime, document, kept, &session_identity, session_profile)?;
+    // The overlay takes a change of the shell only from a run of the version that is active here.
+    overlay::activated(shell, named("module"), named("closure"), &reference);
+    shell.turns()?.services().activated(named("module"), named("closure"));
+    shell.answer = answer.canonical();
+    Ok(())
+}
+
+/// Makes a version active again that was active when the open solve was closed. `program` and `runtime` are those of
+/// [`m6h_set_program`], from a new check of its text, and `kept` (UTF-8 JSON, `kept_len` bytes) is what the window kept at the
+/// activation: `{"text", "closure", "author", "script"}`, the digests of its text and its closure, its author class, and the id of
+/// the open script that it came from or null. The text need not be the one in the editor, whose document stays as it is.
+/// [`M6H_E_HOST`] with the reason, and nothing changes, when the text or the closure is another one; when the host's own record
+/// of the solver's texts gives it another class than the kept one; when a version of the module is active already; and for all that
+/// [`m6h_set_program`] refuses. Its rows are registered as after an activation. It runs nothing and writes nothing into the solve.
+/// [`crate::m6h_answer`] is that of [`m6h_set_program`].
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `program` and `kept` point to their readable bytes; `runtime` is null
+/// with length 0 or points to its readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_restore_program(
+    handle: *mut ShellHost,
+    program: *const u8,
+    program_len: usize,
+    runtime: *const u8,
+    runtime_len: usize,
+    kept: *const u8,
+    kept_len: usize,
+) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let program = utf8(program, program_len, "program")?;
+            let runtime = if runtime_len == 0 { "" } else { utf8(runtime, runtime_len, "runtime program path")? };
+            let malformed = || (M6H_E_INVALID_ARGUMENT, "the kept version is malformed".to_owned());
+            let kept = json::parse(utf8(kept, kept_len, "kept version")?.as_bytes()).map_err(|_| malformed())?;
+            let field = |key: &str| kept.get(key).and_then(Json::as_str).map(str::to_owned);
+            let version = KeptVersion {
+                text: field("text").ok_or_else(malformed)?,
+                closure: field("closure").ok_or_else(malformed)?,
+                author: field("author").ok_or_else(malformed)?,
+                script: field("script"),
+            };
+            set(shell, program, runtime, Some(&version))
+        })
+    }
+}
+
+/// Whose the text with `digest` (UTF-8, `digest_len` bytes) is, as the host knows it, for the check of a text that no script of the
+/// editor shows: [`crate::m6h_answer`] gives `{"version", "author", "lineage", "puzzle", "identity", "profile"}`, as
+/// [`m6h_program_text`] does. The editor's document stays as it is.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `digest` points to its readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_known_text(handle: *mut ShellHost, digest: *const u8, digest_len: usize) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let digest = utf8(digest, digest_len, "text digest")?;
+            let context = shell.known().and_then(|known| known.context);
+            let came = shell.bench.lock().texts().1.find(digest);
+            shell.answer = whose(&came, context).canonical();
             Ok(())
         })
     }
+}
+
+/// How the host knows a text that came as `came`, and the puzzle and the profile that it is checked for.
+fn whose(came: &Came, context: Option<(Identity, Profile)>) -> Json {
+    let lineage = texts::lineage(came).iter().cloned().map(Json::String).collect();
+    let (identity, profile) = context.unwrap_or((Identity::full(), Profile::Solving));
+    json::object([
+        ("version", Json::Int(PROGRAMS_VERSION)),
+        ("author", text(texts::author(came).name())),
+        ("lineage", Json::Array(lineage)),
+        ("puzzle", text(puzzle_name(&identity))),
+        ("identity", identity_json(&identity)),
+        ("profile", text(profile.name())),
+    ])
 }
 
 /// Tells the host that the editor's document changed, with or without a session: `digest` (UTF-8, `digest_len` bytes) is
@@ -2354,19 +2546,11 @@ pub unsafe extern "C" fn m6h_program_text(
             held.tell(digest, route, lineage, script);
             let (document, texts) = held.texts();
             let notice = digest.and_then(|_| texts.take_line()).map_or(Json::Null, Json::String);
-            let lineage = texts::lineage(&document.came).iter().cloned().map(Json::String).collect();
-            let context = known.and_then(|known| known.context);
-            let (identity, profile) = context.unwrap_or((Identity::full(), Profile::Solving));
-            shell.answer = json::object([
-                ("version", Json::Int(PROGRAMS_VERSION)),
-                ("author", self::text(texts::author(&document.came).name())),
-                ("lineage", Json::Array(lineage)),
-                ("notice", notice),
-                ("puzzle", self::text(puzzle_name(&identity))),
-                ("identity", identity_json(&identity)),
-                ("profile", self::text(profile.name())),
-            ])
-            .canonical();
+            let mut answer = whose(&document.came, known.and_then(|known| known.context));
+            if let Json::Object(fields) = &mut answer {
+                fields.insert("notice".to_owned(), notice);
+            }
+            shell.answer = answer.canonical();
             Ok(())
         })
     }
@@ -2375,11 +2559,12 @@ pub unsafe extern "C" fn m6h_program_text(
 /// The newest run of a program and the last valid result, `{"version", "session", "run", "result"}`; `session` is a number
 /// that another session's answer never has, and `run` and `result` are null before the first.
 ///
-/// - `run` is `{"job", "row", "status", "view", "code", "detail"}`: `running` (also while the preview of its word is
+/// - `run` is `{"job", "row", "status", "view", "given", "code", "detail"}`: `running` (also while the preview of its word is
 ///   computed), `completed`, `failed`, `cancelled`, `void` (the run's script, session, mode, state, protection or profile
 ///   changed while it ran) or `asks` (nothing ran, since the script
 ///   waits for its inputs first: [`inputs`]), with the code and reason of a failed or void one; `view` is `drawn` when the run drew the view that the panel shows, `none` when its program draws and there is
-///   no drawing of this run, and null when the run is not the panel's ([`crate::own_views`]).
+///   no drawing of this run, and null when the run is not the panel's ([`crate::own_views`]); `given` are its inputs, as
+///   `[name, number]`.
 /// - `result` is `{"job", "module", "entry", "author", "profile", "closure", "source", "document", "word", "block",
 ///   "parts", "output", "type", "state", "preview", "label", "commit", "customisation", "filter", "code", "detail"}`: the program and the
 ///   digests of the version that ran, the word's provenance block and its parts' digests, and how far the word came.
@@ -2412,10 +2597,10 @@ pub unsafe extern "C" fn m6h_program_result(handle: *mut ShellHost) -> i32 {
 
 /// The ends of the open session's last runs after the one with the number `after`, `{"version", "session", "ends"}`, the
 /// oldest first. `after` is a number of the session `session` (as [`m6h_program_result`] names it); of another open session
-/// the answer has all. Each is `{"number", "job", "module", "entry", "document", "script", "inputs", "status", "output", "type", "cut",
-/// "code", "detail"}`: `number` rises by one, so a missing one is an end that is not kept any more; `document` is the open script of
+/// the answer has all. Each is `{"number", "job", "module", "entry", "document", "script", "inputs", "control", "status", "output", "type",
+/// "cut", "code", "detail"}`: `number` rises by one, so a missing one is an end that is not kept any more; `document` is the open script of
 /// the program and `script` its file's name at the run's start, or null; `inputs` are those that the solver gave the run, as
-/// `[name, number]`; `output` is what a completed run left, without the
+/// `[name, number]`, and `control` says whether the turning of a control started it; `output` is what a completed run left, without the
 /// `cut` bytes that are gone, and `type` is as in a result; `code` and `detail` say why it failed or is void, or why what it left is no preview.
 ///
 /// # Safety
