@@ -3,10 +3,119 @@
   "says": "What lane A of the catalogue player sends (S3-05): one valid value for each argument type in each context, the solve that each context starts from, and who carries out the rows that the host does not. A type without a value makes its entries `not played`.",
   "places": "{\"@\": \"status/revision\"} is read from the open solve before the row is sent; {\"@file\": ...} lies in the entry's own folder; {\"@menu\": true} is the pinned twist menu's file; {\"@block\": true} is the provenance block of a word made by hand.",
   "contexts": {
-    "standard": {"says": "A solve with a step to undo and a step to redo in the move history and in the layout history, a macro, a work sheet, a saved filter, a checkpoint and files beside it.", "puzzle": "jumble-off", "steps": ["work", "turns", "histories", {"row": "twist.apply", "args": {"cap": 5, "rotation": {"menu": {"order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c", "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"}, "operation": {"kind": "menu_direct"}, "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|2\n"}}}, "back"]}
+    "standard": {
+      "says": "Orbit 33 with its buffers and a target, a draft, a macro, a work sheet, a saved filter, a checkpoint, files beside the solve, and a step to undo and one to redo in both histories.",
+      "puzzle": "jumble-off",
+      "steps": ["work", "turns", "histories", "last", "back"]
+    },
+    "jumble_off": {
+      "says": "The same, with Jumble turned on and off again in between, so that the solve has an exit.",
+      "puzzle": "jumble-off",
+      "steps": ["work", "turns", "crossing", "histories", "last", "back"]
+    },
+    "jumble_on": {
+      "says": "Jumble on: pieces off the lattice, a macro with a menu word, a saved filter, a checkpoint and both histories.",
+      "puzzle": "jumble-off",
+      "steps": ["jumbled", "histories", "back"]
+    },
+    "no_solve": {
+      "says": "No solve is open. A value that only an open solve has comes from the standard one.",
+      "from": "standard",
+      "solve": false
+    },
+    "read_only": {
+      "says": "A turn is sent while the journal can neither be written nor cut back, so nobody can say whether it landed. A journal whose last record is cut off, as the catalogue has it, opens writable: the tail is cut and kept.",
+      "from": "standard",
+      "standing": [
+        {
+          "lose": "twist.apply",
+          "args": {
+            "cap": 3,
+            "rotation": {
+              "menu": {
+                "order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c",
+                "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"
+              },
+              "operation": {"kind": "menu_direct"},
+              "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"
+            }
+          }
+        }
+      ]
+    },
+    "preview_open": {
+      "says": "The draft's preview, computed and shown by a confirmed frame.",
+      "from": "standard",
+      "standing": [{"row": "operation.preview", "args": {"draft": {"record": "solving/draft"}}}, {"present": true}]
+    },
+    "program_running": {
+      "says": "A registered tool's job that the player took and does not finish.",
+      "from": "standard",
+      "standing": [{"program": "go"}]
+    },
+    "safe_mode": {
+      "says": "A new host whose settings were opened in safe mode, with a settings file that a usual start would load.",
+      "from": "standard",
+      "safe_mode": "{\"format\": \"magic600-overlay\", \"version\": 1, \"layouts\": [], \"keymap\": [{\"key\": \"F9\", \"context\": \"global\", \"command\": \"\"}], \"tools\": [], \"theme\": {}}"
+    },
+    "research_session": {
+      "says": "A research session of its own beside the solve: four files of the archive imported and one certificate checked. Every entry opens a copy of it and grants the files again.",
+      "read": {
+        "work/experiments/language-lx/envelope-facts/MANIFEST.json": "work/experiments/language-lx/envelope-facts/MANIFEST.json",
+        "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json": "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json",
+        "research/jumbling/restoration/15-lowering-machine/results/certificates/R01-check.json": "research/jumbling/restoration/15-lowering-machine/results/certificates/R01-check.json",
+        "research/jumbling/restoration/15-lowering-machine/results/runs/s7305-pstar.json": "research/jumbling/restoration/15-lowering-machine/results/runs/s7305-pstar.json",
+        "research/jumbling/restoration/16-six-jams/jams.json": "research/jumbling/restoration/16-six-jams/jams.json",
+        "research/jumbling/restoration/13-tutorial-runner/runs/dev/d2-s7302/component-checkpoint/tables/00021.json": "research/jumbling/restoration/13-tutorial-runner/runs/dev/d2-s7302/component-checkpoint/tables/00021.json",
+        "fixtures/wj-I_a.menu.json": {"file": "research/jumbling/fixtures/wj-I_a.json", "part": "menu"},
+        "obligations/supported-statement.json": {
+          "file": "docs/architecture/1.0/language/format-packet/vectors.json",
+          "part": "obligations/0/given/body",
+          "end": "\n"
+        }
+      },
+      "write": ["out/bundle.zip", "out/obligation.lean"],
+      "steps": [
+        {
+          "row": "research.archive.import",
+          "args": {
+            "manifest": "work/experiments/language-lx/envelope-facts/MANIFEST.json",
+            "members": [
+              "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json",
+              "research/jumbling/restoration/15-lowering-machine/results/certificates/R01-check.json",
+              "research/jumbling/restoration/15-lowering-machine/results/runs/s7305-pstar.json",
+              "research/jumbling/restoration/16-six-jams/jams.json"
+            ]
+          }
+        },
+        {
+          "row": "research.check.run",
+          "args": {
+            "checker": "s15.macro",
+            "certificate": "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json",
+            "inputs": {
+              "table": "research/jumbling/restoration/13-tutorial-runner/runs/dev/d2-s7302/component-checkpoint/tables/00021.json",
+              "menu": "fixtures/wj-I_a.menu.json",
+              "jams": "research/jumbling/restoration/16-six-jams/jams.json"
+            },
+            "level": "poses",
+            "digest": "2430f4cc99ea121a6d3476ec21b66fc401e277d13809ad5e1c979e6e0abe1472",
+            "puzzle": "jumbling"
+          }
+        }
+      ]
+    }
   },
   "steps": {
     "work": [
+      {
+        "row": "grip.rebind",
+        "args": {
+          "anchor": 17,
+          "map": [{"cap": 3, "frame": "f0"}],
+          "expected_map": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        }
+      },
       {"row": "workspace.set", "args": {"record": "own", "payload": [1, 2], "provenance": {"@block": true}}},
       {"row": "worksheet.save", "args": {"name": "sheet", "draft": {"record": "own"}}},
       {"row": "orbit.switch", "args": {"orbit": 33}},
@@ -21,21 +130,128 @@
       {"row": "filter.apply", "args": {"preview": {"@": "filters/previews/0/preview"}}},
       {"row": "filter.save", "args": {"predicate": {"@": "filters/applied/filter/predicate"}, "name": "mine"}},
       {"file": "docs/a.6cs", "text": "// a script\n"},
-      {"row": "file.macro.export", "args": {"destination": "docs/macros.c600macros", "macros": [{"record": "macro/first", "version": 1}]}}
+      {"row": "file.macro.export", "args": {"destination": "docs/macros.c600macros", "macros": [{"record": "macro/first", "version": 1}]}},
+      {"row": "macro.save", "args": {"name": "other", "word": {"recipe": [{"kind": "word", "moves": [3, 4]}]}, "confirm": true}},
+      {"row": "file.macro.export", "args": {"destination": "docs/other.c600macros", "macros": [{"record": "macro/other", "version": 1}]}},
+      {"row": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "confirm": true}}
     ],
     "turns": [
-      {"row": "twist.apply", "args": {"cap": 3, "rotation": {"menu": {"order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c", "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"}, "operation": {"kind": "menu_direct"}, "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"}}},
+      {
+        "row": "twist.apply",
+        "args": {
+          "cap": 3,
+          "rotation": {
+            "menu": {
+              "order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c",
+              "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"
+            },
+            "operation": {"kind": "menu_direct"},
+            "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"
+          }
+        }
+      },
       {"row": "session.checkpoint.save", "args": {"name": "mark", "revision": {"@": "status/revision"}, "confirm": true}},
-      {"row": "file.log.export", "args": {"history": "session", "format": "c600log", "destination": "docs/log.c600log"}},
-      {"row": "operation.preview.commit", "args": {"draft": {"record": "own"}}}
+      {"row": "file.log.export", "args": {"history": "session", "format": "c600log", "destination": "docs/log.c600log"}}
+    ],
+    "crossing": [
+      {"row": "jumble.on", "args": {"revision": {"@": "status/revision"}}},
+      {"row": "jumble.off", "args": {"revision": {"@": "status/revision"}}}
     ],
     "histories": [
       {"row": "work.layout.set", "args": {"layout": {"hand1": "AAAA"}}},
       {"row": "work.layout.set", "args": {"layout": {"hand1": "AAAB"}}},
       {"row": "layout.undo", "args": {"hint": {"@": "status/workspace/undo"}}}
     ],
-    "back": [
-      {"row": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "confirm": true}}
+    "last": [
+      {"row": "operation.preview.commit", "args": {"draft": {"record": "own"}}},
+      {
+        "row": "twist.apply",
+        "args": {
+          "cap": 5,
+          "rotation": {
+            "menu": {
+              "order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c",
+              "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"
+            },
+            "operation": {"kind": "menu_direct"},
+            "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|2\n"
+          }
+        }
+      }
+    ],
+    "back": [{"row": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "confirm": true}}],
+    "jumbled": [
+      {
+        "row": "grip.rebind",
+        "args": {
+          "anchor": 17,
+          "map": [{"cap": 3, "frame": "f0"}],
+          "expected_map": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+        }
+      },
+      {"filter": {"text": "O34"}},
+      {"row": "filter.preview", "args": {"predicate": {"@": "answers/filter/candidate/predicate"}, "revision": {"@": "status/revision"}}},
+      {"row": "filter.apply", "args": {"preview": {"@": "filters/previews/0/preview"}}},
+      {"row": "filter.save", "args": {"predicate": {"@": "filters/applied/filter/predicate"}, "name": "mine"}},
+      {
+        "row": "twist.apply",
+        "args": {
+          "cap": 3,
+          "rotation": {
+            "menu": {
+              "order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c",
+              "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"
+            },
+            "operation": {"kind": "menu_direct"},
+            "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"
+          }
+        }
+      },
+      {"row": "file.log.export", "args": {"history": "session", "format": "c600log", "destination": "docs/log.c600log"}},
+      {"row": "jumble.on", "args": {"revision": {"@": "status/revision"}}},
+      {"row": "macro.save", "args": {"name": "first", "word": {"menu": [[3, 1]]}, "confirm": true}},
+      {"row": "file.macro.export", "args": {"destination": "docs/macros.c600macros", "macros": [{"record": "macro/first", "version": 1}]}},
+      {"row": "macro.save", "args": {"name": "other", "word": {"menu": [[5, 1]]}, "confirm": true}},
+      {"row": "file.macro.export", "args": {"destination": "docs/other.c600macros", "macros": [{"record": "macro/other", "version": 1}]}},
+      {"row": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "confirm": true}},
+      {"file": "docs/a.6cs", "text": "// a script\n"},
+      {"row": "jumble.twist.menu", "args": {"cap": 3, "letter": 1, "revision": {"@": "status/revision"}}},
+      {"row": "jumble.twist.menu", "args": {"cap": 5, "letter": 1, "revision": {"@": "status/revision"}}},
+      {"row": "session.checkpoint.save", "args": {"name": "mark", "revision": {"@": "status/revision"}, "confirm": true}},
+      {"row": "jumble.twist.menu", "args": {"cap": 57, "letter": 17, "revision": {"@": "status/revision"}}},
+      {"row": "jumble.twist.menu", "args": {"cap": 86, "letter": 35, "revision": {"@": "status/revision"}}}
+    ],
+    "a turn": [
+      {
+        "row": "twist.apply",
+        "args": {
+          "cap": 7,
+          "rotation": {
+            "menu": {
+              "order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c",
+              "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"
+            },
+            "operation": {"kind": "menu_direct"},
+            "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"
+          }
+        }
+      }
+    ],
+    "the slot map's probe": [
+      {
+        "row": "grip.rebind",
+        "args": {
+          "anchor": 17,
+          "map": [{"cap": 3, "frame": "f0"}],
+          "expected_map": "bd420306a10bbd9a7f2af464665a5c23b4e87bd6b1ff7e4cc9c7ace792ff6ddb"
+        }
+      }
+    ],
+    "another layout": [{"row": "work.layout.set", "args": {"layout": {"hand1": "AAAC"}}}],
+    "another draft": [{"row": "operation.phase.edit", "args": {"phase": "Core", "word": {"recipe": [{"kind": "word", "moves": [2]}]}}}],
+    "a counted filter": [
+      {"filter": {"text": "O34"}},
+      {"row": "filter.preview", "args": {"predicate": {"@": "answers/filter/candidate/predicate"}, "revision": {"@": "status/revision"}}}
     ]
   },
   "types": {
@@ -73,7 +289,16 @@
     "EntryId": {"none": "only rows that this build does not have take one, and nothing in it reads the form"},
     "ExactFamilyParameters": {"none": "only rows that this build does not have take one, and nothing in it reads the form"},
     "ExactFrameRef": {"none": "only rows that this build does not have take one, and nothing in it reads the form"},
-    "ExactRotationRef": {"value": {"menu": {"order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c", "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"}, "operation": {"kind": "menu_direct"}, "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"}},
+    "ExactRotationRef": {
+      "value": {
+        "menu": {
+          "order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c",
+          "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"
+        },
+        "operation": {"kind": "menu_direct"},
+        "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"
+      }
+    },
     "ExactTransformRef": {"none": "only rows that this build does not have take one, and nothing in it reads the form"},
     "FamilyId": {"none": "only rows that this build does not have take one, and nothing in it reads the form"},
     "FileDigestRef": {"value": "docs/log.c600log"},
@@ -186,27 +411,158 @@
   "rows": {
     "buffer.assign": {"args": {"role": "A", "position": 115}},
     "command.find": {"args": {"query": "undo"}},
+    "evidence.word": {"args": {"group": "15/macro:research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json#"}},
     "explore.set": {"args": {"on": true}},
     "file.document.close": {"args": {"discard": true}, "prepare": [{"row": "file.document.new", "args": {"kind": "script"}}]},
     "file.document.compile": {"prepare": [{"row": "file.document.new", "args": {"kind": "script"}}]},
     "file.document.new": {"args": {"kind": "script"}},
     "file.document.open": {"args": {"file": "docs/a.6cs"}},
-    "file.document.save": {"prepare": [{"row": "file.document.new", "args": {"kind": "script"}}, {"row": "file.document.save_as", "args": {"document": {"@": "answers/file.document.new/answer/document/document"}, "destination": "docs/b.6cs"}}]},
+    "file.document.save": {
+      "prepare": [
+        {"row": "file.document.new", "args": {"kind": "script"}},
+        {
+          "row": "file.document.save_as",
+          "args": {"document": {"@": "answers/file.document.new/answer/document/document"}, "destination": "docs/b.6cs"}
+        }
+      ]
+    },
     "file.document.save_as": {"args": {"destination": "docs/c.6cs"}, "prepare": [{"row": "file.document.new", "args": {"kind": "script"}}]},
     "file.log.import": {"args": {"confirm": true}, "prepare": [{"row": "file.log.check", "args": {"file": "docs/log.c600log"}}]},
     "file.macro.check": {"args": {"file": "docs/macros.c600macros"}},
     "file.macro.export": {"args": {"destination": "docs/new.c600macros"}},
-    "file.macro.import": {"args": {"checked": {"file": {"@": "answers/file.macro.check/value/file"}, "sha256": {"@": "answers/file.macro.check/value/sha256"}, "check": {"@": "answers/file.macro.check/value/check"}}, "confirm": true}, "prepare": [{"row": "file.macro.check", "args": {"file": "docs/macros.c600macros"}}]},
+    "file.macro.import": {
+      "args": {
+        "checked": {
+          "file": {"@": "answers/file.macro.check/value/file"},
+          "sha256": {"@": "answers/file.macro.check/value/sha256"},
+          "check": {"@": "answers/file.macro.check/value/check"}
+        },
+        "confirm": true
+      },
+      "prepare": [{"row": "file.macro.check", "args": {"file": "docs/other.c600macros"}}]
+    },
     "file.solve.record.export": {"args": {"destination": "docs/record.json"}},
-    "filter.apply": {"prepare": [{"filter": {"text": "O34"}}, {"row": "filter.preview", "args": {"predicate": {"@": "answers/filter/candidate/predicate"}, "revision": {"@": "status/revision"}}}]},
+    "filter.apply": {
+      "prepare": [
+        {"filter": {"text": "O34"}},
+        {"row": "filter.preview", "args": {"predicate": {"@": "answers/filter/candidate/predicate"}, "revision": {"@": "status/revision"}}}
+      ]
+    },
     "filter.edit": {"prepare": [{"filter": {"text": "O34"}}]},
     "filter.preset": {"args": {"object": {"kind": "orbit", "id": 30}}},
     "filter.preview": {"prepare": [{"filter": {"text": "O34"}}]},
-    "filter.save": {"args": {"predicate": {"@": "filters/applied/filter/predicate"}, "name": "theirs"}, "prepare": [{"filter": {"text": "O34"}}, {"row": "filter.preview", "args": {"predicate": {"@": "answers/filter/candidate/predicate"}, "revision": {"@": "status/revision"}}}, {"row": "filter.apply", "args": {"preview": {"@": "filters/previews/0/preview"}}}]},
-    "grip.rebind": {"args": {"anchor": 17}},
+    "filter.save": {
+      "args": {"predicate": {"@": "filters/applied/filter/predicate"}, "name": "theirs"},
+      "prepare": [
+        {"filter": {"text": "O34"}},
+        {"row": "filter.preview", "args": {"predicate": {"@": "answers/filter/candidate/predicate"}, "revision": {"@": "status/revision"}}},
+        {"row": "filter.apply", "args": {"preview": {"@": "filters/previews/0/preview"}}}
+      ]
+    },
+    "grip.rebind": {
+      "args": {
+        "anchor": 17,
+        "map": [{"cap": 5, "frame": "f0"}],
+        "expected_map": "bd420306a10bbd9a7f2af464665a5c23b4e87bd6b1ff7e4cc9c7ace792ff6ddb"
+      }
+    },
     "input.destination.set": {"args": {"destination": "draft", "phase": "Core"}},
-    "jumble.scramble": {"args": {"seed": 7, "length": 10}, "leave_out": ["policy"]},
-    "jumble.word.commit": {"args": {"letters": [{"cap": 3, "letter": {"menu": {"order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c", "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"}, "operation": {"kind": "menu_direct"}, "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"}}], "orbits": [], "post": {"@": "status/revision/digest"}, "preview": 1}, "in": {"jumble_on": {"whole": {"@": "answers/word/commit_args"}, "prepare": [{"word": [[3, 1], [5, 1]]}, {"present": true}]}}},
+    "job.stop": {"checked_in": "program_running"},
+    "jumble.certificate.inspect": {"checked_in": "jumble_on"},
+    "jumble.checkpoint.check": {"checked_in": "jumble_on"},
+    "jumble.correction.lookup": {"checked_in": "jumble_on"},
+    "jumble.corrections.check": {"checked_in": "jumble_on"},
+    "jumble.covers": {"checked_in": "jumble_on"},
+    "jumble.nu": {"checked_in": "jumble_on"},
+    "jumble.observe": {"checked_in": "jumble_on"},
+    "jumble.off": {
+      "checked_in": "jumble_on",
+      "checks": {
+        "undo-journal": {"prepare": [{"row": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "confirm": true}}]},
+        "slot-map-kept": {"prepare": [{"row": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "confirm": true}}]}
+      }
+    },
+    "jumble.release.check": {"checked_in": "jumble_on"},
+    "jumble.repair.list": {"checked_in": "jumble_on"},
+    "jumble.scramble": {"args": {"seed": 7, "length": 10}, "leave_out": ["policy"], "checked_in": "jumble_on"},
+    "jumble.straddlers": {"checked_in": "jumble_on"},
+    "jumble.survey": {"checked_in": "jumble_on"},
+    "jumble.twist.append": {"checked_in": "jumble_on"},
+    "jumble.twist.menu": {
+      "checks": {
+        "token-once": {
+          "args": {
+            "letter": {
+              "menu": {
+                "order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c",
+                "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"
+              },
+              "operation": {"kind": "menu_direct"},
+              "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"
+            }
+          }
+        }
+      },
+      "checked_in": "jumble_on"
+    },
+    "jumble.word.commit": {
+      "args": {
+        "letters": [
+          {
+            "cap": 3,
+            "letter": {
+              "menu": {
+                "order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c",
+                "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"
+              },
+              "operation": {"kind": "menu_direct"},
+              "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"
+            }
+          }
+        ],
+        "orbits": [],
+        "post": {"@": "status/revision/digest"},
+        "preview": 1
+      },
+      "in": {"jumble_on": {"whole": {"@": "answers/word/commit_args"}, "prepare": [{"word": [[86, 35], [173, 59]]}, {"present": true}]}},
+      "checks": {
+        "protection": {
+          "prepare": [
+            {"word": [[86, 35], [173, 59]]},
+            {"present": true},
+            {
+              "row": "protection.orbit.set",
+              "args": {
+                "orbits": [
+                  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+                  33, 34
+                ],
+                "confirm": true
+              }
+            }
+          ]
+        },
+        "token-once": {
+          "whole": {"@": "preview/commit_args"},
+          "draft": {
+            "letters": [
+              {
+                "cap": 3,
+                "letter": {
+                  "menu": {
+                    "order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c",
+                    "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"
+                  },
+                  "operation": {"kind": "menu_direct"},
+                  "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "checked_in": "jumble_on"
+    },
     "layout.redo": {"args": {"hint": {"@": "status/workspace/redo"}}},
     "layout.undo": {"args": {"hint": {"@": "status/workspace/undo"}}},
     "macro.replace": {},
@@ -214,72 +570,368 @@
     "object.copy": {"args": {"form": "typed"}},
     "operation.check": {"leave_out": ["unit", "cap"]},
     "operation.cleanup.from_prepare": {},
+    "operation.execute": {"checks": {"token-once": {"draft": {"record": "solving/draft"}}}, "checked_in": "preview_open"},
+    "operation.preview.cancel": {"checked_in": "preview_open"},
     "operation.preview.commit": {"args": {"draft": {"record": "own"}}},
-    "protection.orbit.unlock": {"args": {"orbit": 5, "confirm": true}, "prepare": [{"row": "protection.orbit.set", "args": {"orbits": [5]}}]},
+    "protection.orbit.set": {
+      "checks": {"confirm": {"args": {"orbits": []}, "prepare": [{"row": "protection.orbit.set", "args": {"orbits": [5]}}]}}
+    },
+    "protection.orbit.unlock": {
+      "args": {"orbit": 5, "confirm": true},
+      "prepare": [{"row": "protection.orbit.set", "args": {"orbits": [5]}}],
+      "in": {"read_only": {"prepare": []}}
+    },
     "protection.policy.set": {"args": {"policy": "strict", "confirm": true}},
-    "recording.convert": {"args": {"target": "draft"}, "prepare": [{"row": "recording.start", "args": {"name": "take"}}, {"row": "twist.apply", "args": {"cap": 3, "rotation": {"menu": {"order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c", "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"}, "operation": {"kind": "menu_direct"}, "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"}}}, {"row": "recording.stop", "args": {"recording": "take"}}]},
-    "recording.play": {"prepare": [{"row": "recording.start", "args": {"name": "take"}}, {"row": "twist.apply", "args": {"cap": 3, "rotation": {"menu": {"order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c", "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"}, "operation": {"kind": "menu_direct"}, "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"}}}, {"row": "recording.stop", "args": {"recording": "take"}}]},
+    "recording.convert": {
+      "args": {"target": "draft"},
+      "prepare": [
+        {"row": "recording.start", "args": {"name": "take"}},
+        {
+          "row": "twist.apply",
+          "args": {
+            "cap": 3,
+            "rotation": {
+              "menu": {
+                "order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c",
+                "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"
+              },
+              "operation": {"kind": "menu_direct"},
+              "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"
+            }
+          }
+        },
+        {"row": "recording.stop", "args": {"recording": "take"}}
+      ],
+      "in": {
+        "jumble_on": {
+          "prepare": [
+            {"row": "recording.start", "args": {"name": "take"}},
+            {"row": "jumble.twist.menu", "args": {"cap": 3, "letter": 1, "revision": {"@": "status/revision"}}},
+            {"row": "recording.stop", "args": {"recording": "take"}}
+          ]
+        }
+      }
+    },
+    "recording.play": {
+      "prepare": [
+        {"row": "recording.start", "args": {"name": "take"}},
+        {
+          "row": "twist.apply",
+          "args": {
+            "cap": 3,
+            "rotation": {
+              "menu": {
+                "order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c",
+                "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"
+              },
+              "operation": {"kind": "menu_direct"},
+              "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"
+            }
+          }
+        },
+        {"row": "recording.stop", "args": {"recording": "take"}}
+      ],
+      "in": {
+        "jumble_on": {
+          "prepare": [
+            {"row": "recording.start", "args": {"name": "take"}},
+            {"row": "jumble.twist.menu", "args": {"cap": 3, "letter": 1, "revision": {"@": "status/revision"}}},
+            {"row": "recording.stop", "args": {"recording": "take"}}
+          ]
+        }
+      }
+    },
     "recording.start": {"args": {"name": "take"}},
-    "session.checkpoint.restore": {"args": {"confirm": true}},
+    "recording.stop": {"checks": {"any": {"prepare": [{"row": "recording.start", "args": {"name": "take"}}]}}},
+    "research.archive.import": {
+      "args": {
+        "manifest": "work/experiments/language-lx/envelope-facts/MANIFEST.json",
+        "members": [
+          "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json",
+          "research/jumbling/restoration/15-lowering-machine/results/certificates/R01-check.json",
+          "research/jumbling/restoration/15-lowering-machine/results/runs/s7305-pstar.json",
+          "research/jumbling/restoration/16-six-jams/jams.json"
+        ]
+      }
+    },
+    "research.archive.inventory": {"args": {"stage": 15}},
+    "research.bundle.export": {
+      "args": {
+        "records": ["research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json"],
+        "destination": "out/bundle.zip"
+      }
+    },
+    "research.check.report": {
+      "args": {"run": {"@": "answers/research_session/research.check.run/value/run"}, "check": 0},
+      "late": [{"row": "research.run.reproduce", "args": {"run": {"@": "answers/research_session/research.check.run/value/run"}}}]
+    },
+    "research.check.run": {
+      "args": {
+        "checker": "s15.macro",
+        "certificate": "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json",
+        "inputs": {
+          "table": "research/jumbling/restoration/13-tutorial-runner/runs/dev/d2-s7302/component-checkpoint/tables/00021.json",
+          "menu": "fixtures/wj-I_a.menu.json",
+          "jams": "research/jumbling/restoration/16-six-jams/jams.json"
+        },
+        "level": "poses",
+        "digest": "2430f4cc99ea121a6d3476ec21b66fc401e277d13809ad5e1c979e6e0abe1472",
+        "puzzle": "jumbling"
+      }
+    },
+    "research.claims": {"args": {"stage": 15}},
+    "research.obligation.export": {
+      "args": {"statement": "ecf70842ed806e448f142e2c65665b6119c8fe1220af5579e2ae1f1dbaeace76", "destination": "out/obligation.lean"}
+    },
+    "research.run.reproduce": {"args": {"run": {"@": "answers/research_session/research.check.run/value/run"}}},
+    "session.checkpoint.restore": {
+      "args": {"confirm": true},
+      "in": {
+        "jumble_off": {
+          "args": {"checkpoint": {"record": "checkpoint/later", "version": 1}, "confirm": true},
+          "prepare": [
+            {"row": "session.checkpoint.save", "args": {"name": "later", "revision": {"@": "status/revision"}, "confirm": true}},
+            {
+              "row": "twist.apply",
+              "args": {
+                "cap": 7,
+                "rotation": {
+                  "menu": {
+                    "order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c",
+                    "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"
+                  },
+                  "operation": {"kind": "menu_direct"},
+                  "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
     "session.checkpoint.save": {"args": {"name": "second", "confirm": true}},
-    "session.new": {"args": {"session": {"@file": "new"}, "confirm": true}, "in": {"no_solve": {"args": {"session": {"@file": "new"}, "menu": {"@menu": true}, "confirm": true}}}},
+    "session.new": {
+      "args": {"session": {"@file": "new"}, "confirm": true},
+      "in": {"no_solve": {"args": {"session": {"@file": "new"}, "menu": {"@menu": true}, "confirm": true}}}
+    },
     "session.practice": {"args": {"confirm": true}, "prepare": [{"fixture": "start"}]},
     "session.redo": {"args": {"hint": {"@": "status/mechanical/redo"}}},
     "session.reset": {"args": {"session": {"@": "status/revision/session"}, "confirm": true}},
-    "session.resume": {"prepare": [{"solve": "other"}], "in": {"no_solve": {"args": {"session": {"@file": "other"}, "menu": {"@menu": true}}, "prepare": [{"solve": "other"}]}}},
+    "session.resume": {
+      "prepare": [{"solve": "other"}],
+      "in": {"no_solve": {"args": {"session": {"@file": "other"}, "menu": {"@menu": true}}, "prepare": [{"solve": "other"}]}}
+    },
     "session.rollback": {"args": {"hint": {"order": {"@": "status/mechanical/undo/order"}, "target": 1}, "confirm": true}},
-    "session.scramble": {"args": {"length": 20}, "prepare": [{"row": "operation.phase.edit", "args": {"phase": "Prepare", "word": {"recipe": []}}}, {"row": "operation.phase.edit", "args": {"phase": "Core", "word": {"recipe": []}}}, {"row": "operation.phase.edit", "args": {"phase": "Cleanup", "word": {"recipe": []}}}]},
+    "session.scramble": {
+      "args": {"length": 20},
+      "prepare": [
+        {"row": "operation.phase.edit", "args": {"phase": "Prepare", "word": {"recipe": []}}},
+        {"row": "operation.phase.edit", "args": {"phase": "Core", "word": {"recipe": []}}},
+        {"row": "operation.phase.edit", "args": {"phase": "Cleanup", "word": {"recipe": []}}}
+      ],
+      "in": {
+        "jumble_on": {"prepare": []},
+        "preview_open": {
+          "prepare": [],
+          "late": [
+            {"row": "operation.phase.edit", "args": {"phase": "Prepare", "word": {"recipe": []}}},
+            {"row": "operation.phase.edit", "args": {"phase": "Core", "word": {"recipe": []}}},
+            {"row": "operation.phase.edit", "args": {"phase": "Cleanup", "word": {"recipe": []}}}
+          ]
+        }
+      }
+    },
     "session.timer.stop": {"prepare": [{"row": "session.timer.start"}]},
-    "session.undo.partial": {"args": {"move": 1}},
-    "setup.row.use": {"prepare": [{"row": "target.current.set", "args": {"piece": 168971, "destination": 168971}}, {"row": "setup.search", "args": {"for": "target"}}, {"read": {"read": "setup.rows", "for": "target"}}]},
-    "setup.search": {"args": {"for": "target"}, "prepare": [{"row": "target.current.set", "args": {"piece": 168971, "destination": 168971}}]},
+    "session.undo.partial": {
+      "args": {"move": 1},
+      "checks": {"protection": {"args": {"entry": {"@": "made/mechanical/undo/target"}, "move": 1}}}
+    },
+    "setup.row.use": {
+      "prepare": [
+        {"row": "target.current.set", "args": {"piece": 168971, "destination": 168971}},
+        {"row": "setup.search", "args": {"for": "target"}},
+        {"read": {"read": "setup.rows", "for": "target"}}
+      ]
+    },
+    "setup.search": {
+      "args": {"for": "target"},
+      "prepare": [{"row": "target.current.set", "args": {"piece": 168971, "destination": 168971}}],
+      "in": {"jumble_on": {"prepare": []}}
+    },
     "solve.record.note": {"args": {"text": "a note"}},
     "target.current.set": {"args": {"piece": 168971, "destination": 168971}},
     "view.close": {"prepare": [{"row": "view.open", "args": {"view": "third", "source": {"built_in": "orbits/0"}}}]},
     "worksheet.compare": {"args": {"draft": {"record": "own"}}},
+    "worksheet.load": {
+      "in": {"preview_open": {"late": [{"row": "operation.preview", "args": {"draft": {"record": "sheet"}}}, {"present": true}]}}
+    },
     "worksheet.save": {"args": {"name": "second", "draft": {"record": "own"}}},
     "workspace.set": {"args": {"record": "theirs"}}
   },
   "carried": {
-    "app.reconnect": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "camera.center": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "camera.zoom": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "density.preset.set": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "evidence.word": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "file.keymap.apply": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "grip.select": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "help.open": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "keyboard.disclosure.set": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "list.row.copy": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "macro.base.open": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "motion.reduced.set": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "object.inspect": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "object.locate": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "research.archive.import": {"by": "research", "says": "to do: the research session"},
-    "research.archive.inventory": {"by": "research", "says": "to do: the research session"},
-    "research.bundle.export": {"by": "research", "says": "to do: the research session"},
-    "research.check.report": {"by": "research", "says": "to do: the research session"},
-    "research.check.run": {"by": "research", "says": "to do: the research session"},
-    "research.claims": {"by": "research", "says": "to do: the research session"},
-    "research.obligation.export": {"by": "research", "says": "to do: the research session"},
-    "research.obligations": {"by": "research", "says": "to do: the research session"},
-    "research.run.reproduce": {"by": "research", "says": "to do: the research session"},
-    "research.runs": {"by": "research", "says": "to do: the research session"},
-    "reward.set": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "sound.set": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "theme.select": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "theme.tune": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "token.override.reset": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "token.override.set": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "transient.close": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "view.compare.wipe": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "view.global": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "view.local": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "view.pin": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "view.preview.open": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "view.preview.scrub": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "view.reset": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "work.layout.reset": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"},
-    "workspace.reset": {"by": "window", "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"}
+    "app.reconnect": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "camera.center": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "camera.zoom": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "density.preset.set": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "file.keymap.apply": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "grip.select": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "help.open": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "keyboard.disclosure.set": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "list.row.copy": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "macro.base.open": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "motion.reduced.set": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "object.inspect": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "object.locate": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "reward.set": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "sound.set": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "theme.select": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "theme.tune": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "token.override.reset": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "token.override.set": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "transient.close": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "view.compare.wipe": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "view.global": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "view.local": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "view.pin": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "view.preview.open": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "view.preview.scrub": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "view.reset": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "work.layout.reset": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    },
+    "workspace.reset": {
+      "by": "window",
+      "says": "lane B: the window carries this row out itself, and the host has no answer to it (KN5:input.row_not_built)"
+    }
+  },
+  "reads": {
+    "Full": {
+      "positions": {"argument": "list<Nat>(0, 5, 177119)", "malformed": "7", "charge": 259860},
+      "labels": {"argument": "list<Nat>(0, 259799)", "malformed": "7", "charge": 2},
+      "effect": {"argument": "word[+1, +3, -1, -3]", "malformed": "\"word\"", "charge": 259804},
+      "protection": {
+        "argument": "record { lock = record { kind = \"slots\", labels = list<Nat>(), slots = list<Nat>() }, mode = \"net\", recipe = word[+1] }",
+        "malformed": "\"lock\"",
+        "charge": 259801
+      },
+      "replay": {"argument": "word[+1, +3]", "malformed": "\"word\"", "charge": 519604},
+      "setups": {"argument": "record { orbit = 33, position = 168971 }", "malformed": "7", "charge": 1039200},
+      "structure.compare": {"argument": "record { first = 0, second = 5 }", "malformed": "7", "charge": 1},
+      "filter.preview": {"argument": "record { cell = 0, layer = 1 }", "malformed": "7", "charge": 259800},
+      "structure.layer": {"argument": "record { cell = 0, layer = 1 }", "malformed": "7", "charge": 696720},
+      "orbits": {"argument": "list<Int>(33, -1)", "malformed": "7", "charge": 274200}
+    },
+    "both": {"journal": {"argument": "record { cursor = \"\", from = \"\", limit = 8 }", "malformed": "7", "charge": 8}},
+    "jumbling": {
+      "heights": {"argument": "", "charge": 177120},
+      "height_counts": {"argument": "", "charge": 177120},
+      "replay": {"argument": "menu[3:1]", "malformed": "\"word\"", "charge": 354240},
+      "word_check": {"argument": "record { unit = list<Nat>(680), word = menu[3:1] }", "malformed": "7", "charge": 354240},
+      "protection": {
+        "argument": "record { mode = \"net\", pieces = list<Nat>(0, 7), word = menu[3:1] }",
+        "malformed": "7",
+        "charge": 354240
+      },
+      "nu": {"argument": "", "charge": 177120},
+      "correction_set_check": {
+        "argument": "list<record { id: Nat, m: Int }>(record { id = 2, m = 1 })",
+        "malformed": "7",
+        "charge": 354240
+      },
+      "seam_facts": {"argument": ["57", "\"all\""], "malformed": "\"some\"", "charge": 354240},
+      "rim_summary": {"argument": "", "charge": 106449120},
+      "covers": {"argument": "57", "malformed": "\"all\"", "charge": 14523840},
+      "correction_lookup": {"argument": "27", "malformed": "\"all\"", "charge": 177120},
+      "classify": {"argument": "menu[57:1]", "malformed": "menu[57:1, 58:1]", "charge": 354240},
+      "survey": {"argument": "57", "malformed": "\"all\"", "charge": 354240},
+      "straddlers": {"argument": "57", "malformed": "\"all\"", "charge": 354240},
+      "units": {"argument": ["\"all\"", "list<Nat>(680)"], "malformed": "7", "charge": 354240},
+      "repair_list": {"argument": "57", "malformed": "\"all\"", "charge": 2532993120},
+      "sticker_test": {"argument": "", "charge": 177120},
+      "retained_checkpoint": {"argument": "word[+1, -2]", "malformed": "7", "charge": 531360},
+      "label_checkpoint": {"argument": "", "charge": 354240}
+    }
   }
 }

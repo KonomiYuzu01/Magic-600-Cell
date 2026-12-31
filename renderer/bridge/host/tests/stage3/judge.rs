@@ -1,6 +1,7 @@
 //! What happened to an entry against what the catalogue states of it.
 use c600_kernel::json::Value;
 
+use crate::effects::effect as effect_of;
 use crate::stand::{at, find, said, word};
 
 /// A line of the results without the fields that every entry shares.
@@ -19,6 +20,16 @@ pub const MADE: &str = "made";
 pub const RESULTS: [&str; 5] = [AS_STATED, NOT_AS_STATED, NOT_PLAYED, SEEN, MADE];
 
 impl Verdict {
+    pub fn when(holds: bool, reason: String) -> Verdict {
+        Verdict { result: if holds { AS_STATED } else { NOT_AS_STATED }, reason }
+    }
+
+    /// The line of an entry that brought the player down: a fault, unless the catalogue states no outcome for it.
+    pub fn broke(entry: &Value, reason: String) -> Verdict {
+        let unstated = word(entry, "expect") == "unstated";
+        Verdict { result: if unstated { SEEN } else { NOT_AS_STATED }, reason }
+    }
+
     pub fn not_played(why: impl Into<String>) -> Verdict {
         Verdict { result: NOT_PLAYED, reason: why.into() }
     }
@@ -29,7 +40,13 @@ impl Verdict {
 pub struct Look {
     pub status: Value,
     pub preview: Value,
+    /// The draft's phases while a preview stands, or null.
+    pub phases: Value,
     pub documents: Value,
+    /// The live jobs and the finished jobs' results.
+    pub jobs: Value,
+    /// The state, the revision and the data of the research session beside the solve.
+    pub research: Value,
 }
 
 impl Look {
@@ -51,6 +68,9 @@ impl Look {
         if self.documents != after.documents {
             parts.push("the documents");
         }
+        if self.research != after.research {
+            parts.push("the research session");
+        }
         (!parts.is_empty()).then(|| parts.join(", "))
     }
 }
@@ -67,8 +87,12 @@ pub struct Sent {
     pub receipts: Vec<Value>,
     /// The type of the job's result, or an empty text.
     pub result: String,
+    /// The result itself, or null.
+    pub value: Value,
     pub before: Look,
     pub after: Look,
+    /// Every receipt of the opening, the running program's among them.
+    pub all: Vec<Value>,
 }
 
 /// Codes that say that the row is closed in this state, whatever its arguments: the palette can know them before the press.
@@ -172,6 +196,13 @@ impl Sent {
         }
     }
 
+    /// Whether the row was refused and nothing that the player reads moved, so that the solve serves the next entry too.
+    pub fn untouched(&self) -> bool {
+        self.terminal() == "refused"
+            && self.before.changed(&self.after).is_none()
+            && self.before.jobs == self.after.jobs
+    }
+
     /// What happened, in one line.
     pub fn told(&self) -> String {
         let terminal = self.terminal();
@@ -193,7 +224,12 @@ impl Sent {
     }
 
     pub fn judge(&self, entry: &Value) -> Verdict {
-        let happened = self.told();
+        let effect = find(entry, "effect").and_then(Value::as_str);
+        let effect = effect.map(|name| effect_of(name, &self.before, &self.after, &self.all));
+        let mut happened = self.told();
+        if let Some(Ok(effect) | Err(effect)) = &effect {
+            happened = format!("{happened}; {effect}");
+        }
         let (expect, stated) = (word(entry, "expect"), word(entry, "terminal"));
         if expect == "unstated" {
             return Verdict { result: SEEN, reason: happened };
@@ -217,7 +253,7 @@ impl Sent {
             _ => None,
         };
         // The end is the point of the entry; what holds for every entry is told only when the end is as stated.
-        match wrong.or_else(|| self.always()) {
+        match wrong.or_else(|| self.always()).or(effect.and_then(Result::err)) {
             Some(wrong) => Verdict { result: NOT_AS_STATED, reason: wrong },
             None => Verdict { result: AS_STATED, reason: happened },
         }

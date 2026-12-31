@@ -1,0 +1,333 @@
+{
+  "format": "c600-stage3-findings-1",
+  "says": "What lane A of the catalogue player (S3-05) found, worst first. The entries of a finding are known not to go as stated, and their reasons have the words in `shows`; the player turns red for any other entry that goes wrong, for one that goes wrong otherwise, and for one of these that goes as stated again. `entries` lists rows by context, or by check after a `#`.",
+  "findings": [
+    {
+      "id": "F01",
+      "title": "A solve that ever had Jumble on has no log",
+      "stated": "file.log.export writes the solve's log, with Jumble on and after leaving it.",
+      "happened": "Failed: the session converts to no log. With the next finding, such a solve can leave the program in no file, and the window names this very export as the way when the backup is missing (Instead.cs).",
+      "where": ["rust/c600-session/src/documents.rs:1058", "tools/looklab/app/Chrome/Model/Instead.cs:21"],
+      "weight": "ordinary use; no copy of the work",
+      "shows": "converts to no log",
+      "entries": {"jumble_off": ["file.log.export"], "jumble_on": ["file.log.export"]}
+    },
+    {
+      "id": "F02",
+      "title": "The backup row makes no backup",
+      "stated": "file.session.backup writes a backup of the solve.",
+      "happened": "Refused in every context: the host's document service has none.",
+      "where": ["rust/c600-command/src/documents.rs:324", "rust/c600-command/src/documents.rs:370"],
+      "weight": "ordinary use; no copy of the work",
+      "shows": "makes no backup",
+      "entries": {
+        "standard": ["file.session.backup"],
+        "jumble_off": ["file.session.backup"],
+        "jumble_on": ["file.session.backup"],
+        "preview_open": ["file.session.backup"],
+        "program_running": ["file.session.backup"]
+      }
+    },
+    {
+      "id": "F03",
+      "title": "A log cannot be imported into a solve that crossed to Jumble and back",
+      "stated": "file.log.import is committed with Jumble off, whether or not the solve has an exit.",
+      "happened": "Refused with KN4:input.branch_path_unproved: the crossing holds no retained recipe.",
+      "where": ["rust/c600-command/src/layer/documents.rs:761", "rust/c600-command/src/layer.rs:4802"],
+      "weight": "ordinary use",
+      "shows": "KN4:input.branch_path_unproved",
+      "entries": {"jumble_off": ["file.log.import"]}
+    },
+    {
+      "id": "F04",
+      "title": "The menu twist is offered while Jumble is off",
+      "stated": "A row that the state refuses is unavailable in the palette, with its reason.",
+      "happened": "jumble.twist.menu is available with Jumble off, and the press is refused with KN5:input.menu_word_needs_jumble_on.",
+      "where": ["rust/c600-command/src/layer.rs:3209"],
+      "weight": "ordinary use",
+      "shows": "the palette has the row as available, and yet it is refused",
+      "entries": {
+        "standard": ["jumble.twist.menu"],
+        "jumble_off": ["jumble.twist.menu"],
+        "preview_open": ["jumble.twist.menu"],
+        "program_running": ["jumble.twist.menu"]
+      }
+    },
+    {
+      "id": "F05",
+      "title": "The layout row is listed as not built, and yet it works",
+      "stated": "The palette's answer agrees with the row's.",
+      "happened": "work.layout.set is listed with KN5:input.row_not_built until the host has staged a value for it, which it does at the press; the press completes.",
+      "where": ["rust/c600-command/src/layer.rs:3259"],
+      "weight": "the list only: the window sends the row itself",
+      "shows": "and yet it is completed",
+      "entries": {
+        "standard": ["work.layout.set"],
+        "jumble_off": ["work.layout.set"],
+        "jumble_on": ["work.layout.set"],
+        "preview_open": ["work.layout.set"],
+        "program_running": ["work.layout.set"]
+      }
+    },
+    {
+      "id": "F06",
+      "title": "Rows of the command table that this build does not have",
+      "stated": "The row completes.",
+      "happened": "Refused with KN5:input.row_not_built. The program lists these rows with a reason and another way (tools/looklab/app/Chrome/Model/Instead.cs).",
+      "where": ["rust/c600-command/src/layer.rs:984", "tools/looklab/app/Chrome/Model/Instead.cs"],
+      "weight": "known gap; nothing is lost",
+      "shows": "is not in this build yet",
+      "entries": {
+        "standard": [
+          "file.keymap.check", "solve.open", "operation.new", "operation.reuse", "view.forecast.select", "view.cycle.mode",
+          "view.effect.scope", "target.next.set", "object.actions", "object.inspect.clear", "buffer.analyse", "block.add_current",
+          "block.add_home", "view.residuals", "view.names", "macro.compare", "protection.position.protect", "protection.position.release",
+          "keyboard.toggle", "twist.inverse.toggle", "grip.anchor.set", "display.frame.toggle", "display.adaptive.toggle",
+          "view.cell_views", "set.save", "file.proof.export", "file.certificate.export", "work.fullscreen.toggle", "grip.behavior.set",
+          "grip.frames", "grip.rotations", "grip.members", "structure.select", "structure.adjacency", "structure.vertex",
+          "macro.library.check", "macro.compose", "reference.set", "view.journal.delta", "palette.pin", "palette.alias",
+          "history.dock.mode"
+        ],
+        "jumble_off": [
+          "file.keymap.check", "solve.open", "operation.new", "operation.reuse", "view.forecast.select", "view.cycle.mode",
+          "view.effect.scope", "target.next.set", "object.actions", "object.inspect.clear", "buffer.analyse", "block.add_current",
+          "block.add_home", "view.residuals", "view.names", "macro.compare", "protection.position.protect", "protection.position.release",
+          "keyboard.toggle", "twist.inverse.toggle", "grip.anchor.set", "display.frame.toggle", "display.adaptive.toggle",
+          "view.cell_views", "set.save", "file.proof.export", "file.certificate.export", "work.fullscreen.toggle", "grip.behavior.set",
+          "grip.frames", "grip.rotations", "grip.members", "structure.select", "structure.adjacency", "structure.vertex",
+          "macro.library.check", "macro.compose", "reference.set", "view.journal.delta", "palette.pin", "palette.alias",
+          "history.dock.mode"
+        ],
+        "jumble_on": [
+          "file.keymap.check", "solve.open", "operation.new", "object.actions", "object.inspect.clear", "view.names", "keyboard.toggle",
+          "twist.inverse.toggle", "grip.anchor.set", "display.frame.toggle", "display.adaptive.toggle", "view.cell_views", "set.save",
+          "file.proof.export", "file.certificate.export", "work.fullscreen.toggle", "grip.behavior.set", "grip.frames", "grip.rotations",
+          "grip.members", "structure.select", "structure.adjacency", "structure.vertex", "view.journal.delta", "jumble.twist.append",
+          "jumble.survey", "jumble.straddlers", "jumble.release.check", "jumble.covers", "jumble.nu", "jumble.checkpoint.check",
+          "palette.pin", "palette.alias", "history.dock.mode"
+        ],
+        "read_only": [
+          "file.keymap.check", "buffer.analyse", "view.residuals", "macro.compare", "grip.frames", "grip.rotations", "grip.members",
+          "structure.adjacency", "structure.vertex", "macro.library.check", "view.journal.delta"
+        ],
+        "preview_open": [
+          "file.keymap.check", "solve.open", "operation.new", "operation.reuse", "view.forecast.select", "view.cycle.mode",
+          "view.effect.scope", "target.next.set", "object.actions", "object.inspect.clear", "buffer.analyse", "block.add_current",
+          "block.add_home", "view.residuals", "view.names", "macro.compare", "protection.position.protect", "protection.position.release",
+          "keyboard.toggle", "twist.inverse.toggle", "grip.anchor.set", "display.frame.toggle", "display.adaptive.toggle",
+          "view.cell_views", "set.save", "file.proof.export", "file.certificate.export", "work.fullscreen.toggle", "grip.behavior.set",
+          "grip.frames", "grip.rotations", "grip.members", "structure.select", "structure.adjacency", "structure.vertex",
+          "macro.library.check", "macro.compose", "reference.set", "view.journal.delta", "palette.pin", "palette.alias",
+          "history.dock.mode"
+        ],
+        "program_running": [
+          "file.keymap.check", "solve.open", "operation.new", "operation.reuse", "view.forecast.select", "view.cycle.mode",
+          "view.effect.scope", "target.next.set", "object.actions", "object.inspect.clear", "buffer.analyse", "block.add_current",
+          "block.add_home", "view.residuals", "view.names", "macro.compare", "protection.position.protect", "protection.position.release",
+          "keyboard.toggle", "twist.inverse.toggle", "grip.anchor.set", "display.frame.toggle", "display.adaptive.toggle",
+          "view.cell_views", "set.save", "file.proof.export", "file.certificate.export", "work.fullscreen.toggle", "grip.behavior.set",
+          "grip.frames", "grip.rotations", "grip.members", "structure.select", "structure.adjacency", "structure.vertex",
+          "macro.library.check", "macro.compose", "reference.set", "view.journal.delta", "palette.pin", "palette.alias",
+          "history.dock.mode"
+        ]
+      }
+    },
+    {
+      "id": "F07",
+      "title": "Rows that never reach a terminal receipt",
+      "stated": "Exactly one typed terminal receipt (KN5.21).",
+      "happened": "The only receipt is `accepted`, which is no terminal: nobody can tell that the row has ended.",
+      "where": [
+        "rust/c600-command/src/receipt.rs:337", "rust/c600-command/src/layer.rs:3596", "rust/c600-command/src/layer.rs:3691",
+        "rust/c600-command/src/layer.rs:3715", "rust/c600-command/src/layer.rs:5270", "rust/c600-command/src/layer/library.rs:336",
+        "rust/c600-command/src/shell.rs:368"
+      ],
+      "weight": "contract; the effect itself happens",
+      "shows": "accepted",
+      "entries": {
+        "standard": [
+          "session.resume", "operation.phase.select", "macro.select", "input.destination.set", "command.find", "session.history",
+          "session.completion", "view.open", "view.close", "explore.set"
+        ],
+        "jumble_off": [
+          "session.resume", "operation.phase.select", "macro.select", "input.destination.set", "command.find", "session.history",
+          "session.completion", "view.open", "view.close", "explore.set"
+        ],
+        "jumble_on": [
+          "session.resume", "operation.phase.select", "macro.select", "command.find", "session.history", "view.open", "view.close",
+          "explore.set"
+        ],
+        "read_only": ["session.history", "session.completion"],
+        "preview_open": [
+          "session.resume", "operation.phase.select", "macro.select", "input.destination.set", "command.find", "session.history",
+          "session.completion", "view.open", "view.close", "explore.set"
+        ],
+        "program_running": [
+          "session.resume", "operation.phase.select", "macro.select", "input.destination.set", "command.find", "session.history",
+          "session.completion", "view.open", "view.close", "explore.set"
+        ]
+      }
+    },
+    {
+      "id": "F08",
+      "title": "Solving rows that stay closed with Jumble on",
+      "stated": "The row completes with Jumble on.",
+      "happened": "Refused or failed with KN5:input.retained_tool_needs_jumble_off: with Jumble on there is no draft, no filter count and no import. The table's `contexts` say `any` for them.",
+      "where": ["rust/c600-command/src/layer.rs:2128", "rust/c600-command/src/layer/filter_eval.rs:906"],
+      "weight": "table and build differ; nothing is lost",
+      "shows": "KN5:input.retained_tool_needs_jumble_off",
+      "entries": {
+        "jumble_on": [
+          "file.log.import", "operation.phase.edit", "operation.preview", "macro.add", "input.destination.set", "filter.preview",
+          "operation.preview.commit"
+        ]
+      }
+    },
+    {
+      "id": "F09",
+      "title": "The check of a draft is not built with Jumble on",
+      "stated": "operation.check completes with Jumble on.",
+      "happened": "Refused with KN5:input.row_not_built.",
+      "where": ["rust/c600-command/src/layer/check.rs:118"],
+      "weight": "known gap",
+      "shows": "a check with Jumble on is not built",
+      "entries": {"jumble_on": ["operation.check"]}
+    },
+    {
+      "id": "F10",
+      "title": "A recording with a menu word does not convert",
+      "stated": "recording.convert completes with Jumble on.",
+      "happened": "Refused with EV4:input.recording_not_convertible: a menu word has no retained letters.",
+      "where": ["rust/c600-command/src/recording.rs:751"],
+      "weight": "probably the catalogue's rule is too wide",
+      "shows": "EV4:input.recording_not_convertible",
+      "entries": {"jumble_on": ["recording.convert"]}
+    },
+    {
+      "id": "F11",
+      "title": "The seam facts of one cap do not fit the table's answer",
+      "stated": "The read `seam_facts` answers for one cap or for \"all\" in the table's form.",
+      "happened": "For any cap that can turn the run stops with LG2:type.mismatch after it was charged: the engine's totals of one cap have other fields. Only \"all\" fits.",
+      "where": ["rust/c600-jumble/src/observe.rs:1494", "rust/c600-jumble-tool/src/rows.rs:859"],
+      "weight": "a read of the table that no program can use",
+      "shows": "LG2:type.mismatch",
+      "entries": {"#served": ["seam_facts"]}
+    },
+    {
+      "id": "F12",
+      "title": "A script's Jumble read with Jumble off gets the wrong reason",
+      "stated": "Refused with KN5:input.menu_word_needs_jumble_on.",
+      "happened": "Refused with LG3:capability.not_granted, which says that the script may not read it at all.",
+      "where": ["rust/c600-tools/src/bridge.rs:279"],
+      "weight": "misleading reason",
+      "shows": "LG3:capability.not_granted",
+      "entries": {"#needs-jumble-on": ["heights", "height_counts", "nu", "rim_summary", "covers", "straddlers", "units"]}
+    },
+    {
+      "id": "F13",
+      "title": "A read that both puzzles have gets a form error in the other mode",
+      "stated": "`replay` and `protection` for one puzzle are refused in the other mode with the reason that names Jumble.",
+      "happened": "Refused with KN5:input.argument_form or LB1:input.incompatible_alphabet: with Jumble on the other puzzle's read of the same name gets the argument, and with Jumble off the interpreter stops at the menu word.",
+      "where": ["rust/c600-jumble-tool/src/rows.rs:323", "rust/c600-run/src/interp.rs:1738"],
+      "weight": "misleading reason",
+      "shows": "a script in the host: failed with",
+      "entries": {"#needs-jumble-off": ["replay", "protection"], "#needs-jumble-on": ["replay", "protection"]}
+    },
+    {
+      "id": "F14",
+      "title": "Rows that begin or mark a solve end as workspace rows",
+      "stated": "session.new, session.practice and session.checkpoint.save are committed.",
+      "happened": "They end as completed(workspace).",
+      "where": ["rust/c600-command/src/store.rs:249"],
+      "weight": "the table's kind and the receipt differ",
+      "shows": "stated committed; completed(workspace)",
+      "entries": {
+        "standard": ["session.new", "session.checkpoint.save", "session.practice"],
+        "jumble_off": ["session.new", "session.checkpoint.save", "session.practice"],
+        "jumble_on": ["session.new", "session.checkpoint.save", "session.practice"],
+        "preview_open": ["session.new", "session.checkpoint.save", "session.practice"],
+        "program_running": ["session.new", "session.checkpoint.save", "session.practice"]
+      }
+    },
+    {
+      "id": "F15",
+      "title": "The second use of a checkpoint's token gets another code",
+      "stated": "A used token is refused with KN5:stale.token_used.",
+      "happened": "Refused with KN5:stale.revision_changed: the checkpoint itself moved the revision, which is looked at first.",
+      "where": ["rust/c600-command/src/forms.rs:170"],
+      "weight": "code only",
+      "shows": "KN5:stale.revision_changed",
+      "entries": {"#token-once": ["session.checkpoint.save"]}
+    },
+    {
+      "id": "F16",
+      "title": "The rows that open and close solves refuse without a typed code",
+      "stated": "A refusal carries a typed code; an unknown argument KN5:input.argument_form.",
+      "happened": "The call fails with `unknown lifecycle argument` and no code; a wrong session gets `another session is open` in the same way.",
+      "where": ["renderer/bridge/host/src/lifecycle.rs:1602", "renderer/bridge/host/src/lifecycle.rs:1650"],
+      "weight": "no reason for the solver",
+      "shows": "unknown lifecycle argument",
+      "entries": {"#form": ["session.new", "session.resume", "session.reset", "session.practice"]}
+    },
+    {
+      "id": "F17",
+      "title": "A new or a practice solve starts with the default slot map",
+      "stated": "The table's `slot_map` is `preserve` for session.new and session.practice.",
+      "happened": "The map that the solver had set is gone in the new solve: only the preferences go with them.",
+      "where": ["renderer/bridge/host/src/lifecycle.rs:1166"],
+      "weight": "ordinary use; the owner's or the table's word is needed",
+      "shows": "the slot map is another one",
+      "entries": {"#slot-map-kept": ["session.new", "session.practice"]}
+    },
+    {
+      "id": "F18",
+      "title": "Practice opens with every orbit protected",
+      "stated": "The protection gate stands in the table for session.practice.",
+      "happened": "It completes: it leaves the solve and opens another one, and moves nothing in the first.",
+      "where": ["renderer/bridge/host/src/lifecycle.rs:1248"],
+      "weight": "probably the table's gate is too wide",
+      "shows": "with what it moves protected: completed",
+      "entries": {"#protection": ["session.practice"]}
+    },
+    {
+      "id": "F19",
+      "title": "In read-only recovery two rows name another reason first",
+      "stated": "Refused with KN5:unknown_outcome.read_only_recovery.",
+      "happened": "operation.execute says KN5:stale.no_fresh_preview and jumble.twist.menu KN5:input.menu_word_needs_jumble_on.",
+      "where": ["rust/c600-command/src/layer.rs:3528"],
+      "weight": "order of the gates; still refused",
+      "shows": "stated refused with KN5:unknown_outcome.read_only_recovery",
+      "entries": {"read_only": ["operation.execute", "jumble.twist.menu"]}
+    },
+    {
+      "id": "F20",
+      "title": "Another model in the revision is refused as stale",
+      "stated": "Refused with KN1:input.identity_mismatch.",
+      "happened": "The five Jumble rows say KN5:stale.revision_changed, or KN2:input.menu_binding_mismatch for a word.",
+      "where": ["rust/c600-command/src/forms.rs:170", "rust/c600-jumble/src/rotation.rs:498"],
+      "weight": "code only; still refused",
+      "shows": "with another",
+      "entries": {"#model-match": ["jumble.on", "jumble.off", "jumble.twist.menu", "jumble.repair.list", "jumble.word.commit"]}
+    },
+    {
+      "id": "F21",
+      "title": "A protected menu word is refused as stale",
+      "stated": "Refused with the protection's own code.",
+      "happened": "KN5:stale.revision_changed: a change of protection makes the word's revision stale, which is looked at first.",
+      "where": ["rust/c600-command/src/forms.rs:170"],
+      "weight": "code only; still refused",
+      "shows": "KN5:stale.revision_changed",
+      "entries": {"#protection": ["jumble.word.commit"]}
+    },
+    {
+      "id": "F22",
+      "title": "The setup search takes an argument that it does not have",
+      "stated": "Refused with KN5:input.argument_form.",
+      "happened": "Completes: the host reads `for` and drops the rest.",
+      "where": ["renderer/bridge/host/src/setups.rs:46"],
+      "weight": "form only",
+      "shows": "completed(query)",
+      "entries": {"#form": ["setup.search"]}
+    }
+  ]
+}

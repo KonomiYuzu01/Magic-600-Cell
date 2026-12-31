@@ -275,5 +275,53 @@ class CatalogueTests(unittest.TestCase):
                 self.assertIn(part, text)
 
 
+class PlayerFiles(unittest.TestCase):
+    """What the catalogue player reads beside the catalogue (S3-05, lane A): its arguments and its findings. The player itself
+    is tested in tests/test_stage3_player.py."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.table, cls.catalogue = bs.load(bs.TABLE), bs.load(bs.CATALOGUE)
+        cls.samples = bs.load("tools/stage3/sample_arguments.json")
+        cls.findings = bs.load("tools/stage3/player_findings.json")["findings"]
+
+    def test_every_argument_type_has_a_value_or_a_reason(self):
+        types = self.samples["types"]
+        wanted = {kind.removesuffix("?") for row in self.table["commands"] for kind in (row.get("arguments") or {}).values()}
+        self.assertEqual(sorted(wanted - set(types) - {"UserActionToken"}), [])
+        for kind, given in types.items():
+            for one in [given, *given.get("in", {}).values()]:
+                self.assertTrue("value" in one or one.get("none") or given.get("in"), kind)
+
+    def test_the_samples_know_the_catalogues_contexts_rows_and_reads(self):
+        samples, catalogue, table = self.samples, self.catalogue, self.table
+        contexts = {context["id"] for context in catalogue["contexts"]}
+        self.assertEqual(contexts - set(samples["contexts"]), set())
+        rows = {row["id"] for row in table["commands"]}
+        self.assertEqual((set(samples["rows"]) | set(samples["carried"])) - rows, set())
+        for name, row in samples["rows"].items():
+            self.assertLessEqual(set(row.get("in", {})), contexts, name)
+        reads = {(row["puzzle"], row["id"]) for row in table["reads"]["rows"]}
+        self.assertEqual({(puzzle, read) for puzzle, of in samples["reads"].items() for read in of}, reads)
+
+    def test_the_findings_name_entries_of_the_catalogue_and_lines_of_the_code(self):
+        catalogue, seen = self.catalogue, set()
+        ids = {entry["id"] for part in ("command_scenarios", "row_scenarios", "read_scenarios") for entry in catalogue[part]}
+        # Two reads stand in the table once for each puzzle under one name, so their lines name the puzzle.
+        ids |= {f"{name}@{puzzle}" for name in ids if "#" in name for puzzle in ("full", "jumbling")}
+        for finding in self.findings:
+            for place, rows in finding["entries"].items():
+                for row in rows:
+                    name = f"{row}{place}" if place.startswith("#") else f"{place}/{row}"
+                    self.assertIn(name, ids, finding["id"])
+                    self.assertNotIn(name, seen, finding["id"])
+                    seen.add(name)
+            self.assertTrue(finding["shows"] and finding["stated"] and finding["happened"], finding["id"])
+            for where in finding["where"]:
+                file, _, line = where.partition(":")
+                lines = (ROOT / file).read_text(encoding="utf-8").splitlines()
+                self.assertLessEqual(int(line or 1), len(lines), where)
+
+
 if __name__ == "__main__":
     unittest.main()
