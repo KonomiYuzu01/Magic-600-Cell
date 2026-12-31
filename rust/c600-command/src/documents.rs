@@ -66,6 +66,10 @@ pub const MACRO_EXPORT_ROW: &str = "file.macro.export";
 pub const MACRO_CHECK_ROW: &str = "file.macro.check";
 pub const MACRO_IMPORT_ROW: &str = "file.macro.import";
 pub const MACRO_SET_SUFFIX: &str = ".c600macros";
+/// H-08's row that keeps on which shelf a document stands and whether it is pinned (the round of the ADR changes).
+pub const BOX_ROW: &str = "file.box.set";
+/// H-08's query that sums up a log file, a job as [`LOG_CHECK_ROW`] is (the round of the ADR changes).
+pub const LOG_SUMMARY_ROW: &str = "file.log.summary";
 /// The live session's document id: the first document, always open (ADR-D01.79).
 pub const SESSION_DOCUMENT: &str = "session";
 /// The one journal range `file.log.export` takes (`JournalRangeRef`; draft): the live session's whole journal, at its

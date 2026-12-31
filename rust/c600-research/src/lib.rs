@@ -24,7 +24,7 @@
 //!
 //! # Piece R10: the research output panel's rows
 //!
-//! - [`panel`]: the eleven rows of the LP5 plan's section 6 as LP5's block of the command table, the research host
+//! - [`panel`]: the eleven rows of the LP5 plan's section 6 as LP5's block of the command table and the two of a claim, the research host
 //!   that serves them through the command layer and answers each from its own data (its file grant, its imports,
 //!   the claim bindings and its check runs through [`job`]), and each answer's revision with charter D2's state.
 //!

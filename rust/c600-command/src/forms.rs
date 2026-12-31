@@ -65,6 +65,27 @@ fn revision(value: &Value) -> bool {
     })
 }
 
+/// The most bytes, as canonical JSON, of an argument whose type is open until the package that builds its row narrows it.
+const OPEN_BYTES: usize = 256 * 1024;
+
+/// The prefix of the records that a `ClaimRef` names, the solver's own claims, which the research host keeps. The window's
+/// `research.claim/` is something else: a group of the claims that the program ships with.
+pub(crate) const CLAIM_PREFIX: &str = "claim/";
+
+/// Reads `{"record": "<prefix><name>", "version": n}` strictly, one version of one record, with a name and a version of at
+/// least 1: H-08's `MacroRevisionRef`, `GoalRef`, `StretchRef`, `LayerRef`, `PlanRef` and `ClaimRef`, each with its own prefix.
+pub(crate) fn record_ref<'a>(value: &'a Value, prefix: &str) -> Option<(&'a str, u64)> {
+    let fields = value.as_object().filter(|fields| fields.len() == 2)?;
+    let record = fields.get("record")?.as_str()?;
+    let version = u64::try_from(fields.get("version")?.as_i64()?).ok().filter(|&version| version > 0)?;
+    record.strip_prefix(prefix).is_some_and(|name| !name.is_empty()).then_some((record, version))
+}
+
+/// Whether `value` is a JSON object or list of at most [`OPEN_BYTES`].
+fn open(value: &Value) -> bool {
+    matches!(value, Value::Object(_) | Value::Array(_)) && value.canonical().len() <= OPEN_BYTES
+}
+
 /// Whether `value` has the form of `ty`, or `None` when the layer does not know the type's form yet.
 fn form(ty: &str, value: &Value) -> Option<bool> {
     let ty = ty.strip_suffix('?').unwrap_or(ty);
@@ -83,6 +104,13 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
             crate::layer::CanonicalObjectRef::from_json(value).map_or_else(|e| e.code != code::ARGUMENT_FORM, |_| true)
         }
         "MacroRevisionRef" => crate::layer::library::MacroRevisionRef::from_json(value).is_some(),
+        "GoalRef" => record_ref(value, crate::layer::goals::PREFIX).is_some(),
+        "StretchRef" => record_ref(value, crate::recording::STRETCH_PREFIX).is_some(),
+        "LayerRef" => record_ref(value, crate::layer::locks::PREFIX).is_some(),
+        "PlanRef" => record_ref(value, crate::layer::plan::PREFIX).is_some(),
+        "ClaimRef" => record_ref(value, CLAIM_PREFIX).is_some(),
+        "LayerMembers" | "PlanEdits" | "SocketList" | "ClaimText" | "ClaimOrigin" => open(value),
+        "ActionNumber" | "JournalHeadRef" => nat(value),
         "CheckpointRef" => crate::layer::marks::reference(value).is_some(),
         "CompletionRecordRef" => crate::layer::solve_record::CompletionRecordRef::from_json(value).is_some(),
         "ViewId" => crate::view::view_id(value),
@@ -130,6 +158,12 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 ///   Nat}`, a job and the epoch it ran in ([`crate::filter`]; draft). What they name is checked after the forms.
 /// - `MacroRevisionRef` is `{"record": "macro/<name>", "version": Nat}`, a version of at least 1
 ///   ([`crate::layer::library`]; draft). A union with it, `macro.add`'s operand, is read by its row.
+/// - `GoalRef`, `StretchRef`, `LayerRef`, `PlanRef` and `ClaimRef` have the same form with the prefixes `goal/`,
+///   `stretch/`, `lock/`, `plan/` and `claim/` ([`record_ref`]). `LayerMembers`, `PlanEdits`, `SocketList`, `ClaimText`
+///   and `ClaimOrigin` are an object or a list of at most 256 KiB (the round of the ADR changes; draft). The package that
+///   builds a row narrows its open types here.
+/// - `ActionNumber` is a `Nat`: an action of the journal, or the line of the solve that it opened. So is
+///   `JournalHeadRef`, the action that `session.branch.select` goes to.
 /// - `CheckpointRef` is `{"record": "checkpoint/<name>", "version": Nat}` ([`crate::layer::marks`]; draft).
 /// - `CompletionRecordRef` is `{"solve": Nat, "entry": Nat | null}`: the action that began a solve, and one of its steps
 ///   ([`crate::layer::solve_record`]; draft).

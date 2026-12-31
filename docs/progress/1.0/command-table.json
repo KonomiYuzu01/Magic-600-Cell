@@ -75,6 +75,15 @@
    "classes": [
     "layout"
    ]
+  },
+  "desk": {
+   "entry": {
+    "undo": "desk.undo",
+    "redo": "desk.redo"
+   },
+   "classes": [
+    "workspace"
+   ]
   }
  },
  "commands": [
@@ -8999,6 +9008,520 @@
     "destination": "FileRef",
     "words": "Bool"
    },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "session.branch.open",
+   "label": "Open a branch",
+   "kind": "commit",
+   "inventory": [],
+   "gates": [],
+   "lane": "commit",
+   "preview": "none",
+   "undo": "journal",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Goes to the state just after the action named and begins a line of its own there, under the name that the solver gives. No line that is there goes away. The solver's hand only: no program and no recording reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "at": "ActionNumber",
+    "name": "Text?",
+    "token": "UserActionToken"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "session.branch.name",
+   "label": "Name a branch",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Gives a line of the solve the solver's own name; an empty name takes it away. A line is named by the action that opened it: the first commit that leaves the older line, or for the first line of a solve the action that began the solve. It is no step of a history. The solver's hand only: no program and no recording reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "line": "ActionNumber",
+    "name": "Text"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "session.branch.take",
+   "label": "Take a branch",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Marks a line of the solve as the one that the solver keeps. It turns nothing and is no step of a history. The solver's hand only: no program and no recording reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "line": "ActionNumber"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "session.branch.drop",
+   "label": "Drop a branch",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Hides a line of the solve with on true, and shows it again with on false. The line and its turns stay in the journal. It is no step of a history. The solver's hand only: no program and no recording reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "line": "ActionNumber",
+    "on": "Bool"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "solve.goal.begin",
+   "label": "Begin a goal",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Begins a goal of the solver's own with its name and, in their own words, when it is done. The program sets, judges and completes no goal. The solver's hand only: no program and no recording reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "name": "Text",
+    "done": "Text?"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "solve.goal.name",
+   "label": "Name a goal",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Gives a goal another name. The solver's hand only: no program and no recording reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "goal": "GoalRef",
+    "name": "Text"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "solve.goal.end",
+   "label": "End a goal",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Ends a goal at the solver's word, not at a judgement of the program. The solver's hand only: no program and no recording reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "goal": "GoalRef"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "recording.stretch.set",
+   "label": "Mark a stretch",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Marks a stretch of a line of the solve by its first and last action, new without a stretch and in place of the one named with it. With neither first nor last the mark goes away, and no step with it. It is no step of a history. The solver's hand only: no program and no recording reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "stretch": "StretchRef?",
+    "line": "ActionNumber",
+    "name": "Text",
+    "first": "ActionNumber?",
+    "last": "ActionNumber?"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "protection.layer.save",
+   "label": "Save a lock layer",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [
+    "confirm"
+   ],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Keeps a named layer of locks and what it holds, new without a layer and in place of the one named with it. on says whether it holds at once. It asks only where something is let go, as protection.orbit.set does, and no undo or redo opens or closes a lock. The solver's hand only: no program reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "layer": "LayerRef?",
+    "name": "Text",
+    "holds": "LayerMembers",
+    "on": "Bool"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "protection.layer.switch",
+   "label": "Switch a lock layer",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [
+    "confirm"
+   ],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Turns a layer of locks on or off. Its members stay as they are. It asks only where something is let go, as protection.orbit.set does, and no undo or redo opens or closes a lock. The solver's hand only: no program reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "layer": "LayerRef",
+    "on": "Bool"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "protection.layer.remove",
+   "label": "Remove a lock layer",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [
+    "confirm"
+   ],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Takes a layer of locks away. It asks only where something is let go, as protection.orbit.set does, and no undo or redo opens or closes a lock. The solver's hand only: no program reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "layer": "LayerRef"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "solve.plan.set",
+   "label": "Edit the plan",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Writes the solver's own plan for the solve. The program proposes and orders nothing in it. The solver's hand only: no program and no recording reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "plan": "PlanEdits"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "solve.plan.take",
+   "label": "Take over from the plan",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [
+    "confirm"
+   ],
+   "lane": "none",
+   "preview": "none",
+   "undo": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Takes over what the solver's own plan says for an orbit: the orbit to work on and, each only where the solver ticks it, the tool and the buffers. It is one step. What the plan leaves empty stays empty. The solver's hand only: no program reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "plan": "PlanRef",
+    "orbit": "OrbitId",
+    "tool": "Bool",
+    "buffers": "Bool"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "macro.socket.set",
+   "label": "Set macro sockets",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Keeps with a macro the places where the solver joins it to others. The macro's word stays as it is. The solver's hand only: no program reaches it.",
+   "source": "ADR-D01.68 (revision 7); the round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "macro": "MacroRevisionRef",
+    "sockets": "SocketList"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "file.box.set",
+   "label": "Shelve document",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Keeps on which shelf a document stands and whether it is pinned. The document itself stays as it is. The solver's hand only: no program and no recording reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "document": "DocumentRef",
+    "shelf": "Text?",
+    "pinned": "Bool?"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "file.log.summary",
+   "label": "Sum up a log file",
+   "kind": "query",
+   "inventory": [],
+   "gates": [],
+   "lane": "exclusive",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": true,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Answers what a log file holds, as a job, because a log can be long. It reads the file and changes nothing. The solver's hand only: no program reaches it.",
+   "source": "The round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "file": "FileDigestRef"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "research.claim.make",
+   "label": "Make a claim",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Makes a claim: one sentence with a page of its own and, with origin, where its number came from. Nothing goes from a claim back into a solve. The research host answers it. The researcher's own scripts, the palette and keys call it as they call the other research rows (ADR-D02.1); a run of the solving profile never does.",
+   "source": "ADR-D02.44 (revision 7); the round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "claim": "ClaimText",
+    "origin": "ClaimOrigin?"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "research.claim.edit",
+   "label": "Edit a claim",
+   "kind": "workspace",
+   "inventory": [],
+   "gates": [],
+   "lane": "none",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Edits a claim at the version named; another version is refused. The origin and the verdict are no part of an edit, and putting a claim away is one. The research host answers it. The researcher's own scripts, the palette and keys call it as they call the other research rows (ADR-D02.1); a run of the solving profile never does.",
+   "source": "ADR-D02.44 (revision 7); the round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "claim": "ClaimRef",
+    "edit": "ClaimText"
+   },
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "desk.undo",
+   "label": "Undo desk change",
+   "kind": "commit",
+   "inventory": [],
+   "gates": [],
+   "lane": "commit",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Undoes the desk history's newest step, a new action of a workspace row whose undo class is workspace: the row of steps, macros, roles and records. It takes LI.9's ActionHint of that history, as session.undo does for the move history, and neither the move history nor the layout history reaches its steps (ADR-D01.14). It journals as an undo whose row is desk.undo, a workspace inverse with equal puzzle hashes. An action that an older journal holds without the history's name stays a step of the move history. It has no default key. A recording keeps the step as it keeps a step of the move history. The solver's hand only: no program reaches it.",
+   "source": "ADR-D01.14; the round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "hint": "ActionHint",
+    "token": "UserActionToken"
+   },
+   "action_guard": "action_hint",
+   "slot_map": "preserve",
+   "decisions": []
+  },
+  {
+   "id": "desk.redo",
+   "label": "Redo desk change",
+   "kind": "commit",
+   "inventory": [],
+   "gates": [],
+   "lane": "commit",
+   "preview": "none",
+   "undo": "none",
+   "contexts": [
+    "any"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "Redoes the desk history's newest undone step, a new action of a workspace row whose undo class is workspace: the row of steps, macros, roles and records. It takes LI.9's ActionHint of that history, as session.redo does for the move history, and neither the move history nor the layout history reaches its steps (ADR-D01.14). It journals as a redo whose row is desk.redo, a workspace inverse with equal puzzle hashes. An action that an older journal holds without the history's name stays a step of the move history. It has no default key. A recording keeps the step as it keeps a step of the move history. The solver's hand only: no program reaches it.",
+   "source": "ADR-D01.14; the round of the ADR changes (owner, 31 Dec 2026)",
+   "arguments": {
+    "hint": "ActionHint",
+    "token": "UserActionToken"
+   },
+   "action_guard": "action_hint",
    "slot_map": "preserve",
    "decisions": []
   }
