@@ -5863,11 +5863,29 @@ impl<S: Store> CommandLayer<S> {
     /// Says which overlay is in force, by the digest of its content: none while the customisations are not in use, as in
     /// safe mode. An unavailable file cannot release a protected history entry.
     pub fn set_overlay(&mut self, digest: Option<String>, behind: bool) {
-        let observed = digest.map(|digest| (digest, behind));
-        if self.desk.overlay != observed {
-            self.desk.overlay = observed;
+        self.stands_in_force(digest.map(|digest| customisation::InForce::new(digest, behind, None)));
+    }
+
+    /// [`Self::set_overlay`] with the settings themselves, so that a step of them is found also where the solve arranged
+    /// the window since ([`customisation::arranged`]).
+    pub fn set_settings(&mut self, settings: Value, behind: bool) {
+        self.stands_in_force(Some(customisation::InForce::new(digest(&settings), behind, Some(settings))));
+    }
+
+    fn stands_in_force(&mut self, now: Option<customisation::InForce>) {
+        let same = match (&self.desk.overlay, &now) {
+            (Some(before), Some(now)) => before.same(now),
+            (before, now) => before.is_none() && now.is_none(),
+        };
+        if !same {
+            self.desk.overlay = now;
             self.generation += 1;
         }
+    }
+
+    /// The stored arrangements that this solve's changes of the customisations led from and to.
+    pub fn arrangements(&self) -> Vec<Value> {
+        self.desk.arrangements()
     }
 
     /// How often the customisations' two records were written: a prepared change holds only until the next write.
@@ -5920,9 +5938,10 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The latest selection, when it is one of a layout alone or its settings are known to have stood in the file: they
-    /// do now, by `digest`, or a later change was made from them. An unpublished selection is not owed.
-    pub fn owed_selection(&self, digest: &str) -> Option<&OverlayStep> {
-        self.selection_step().filter(|s| s.change.layout_only() || s.to() == digest || self.desk.continued(s))
+    /// do now, by the content digest that `now` finds for the step, or a later change was made from them. An unpublished
+    /// selection is not owed.
+    pub fn owed_selection(&self, now: impl Fn(&OverlayStep) -> String) -> Option<&OverlayStep> {
+        self.selection_step().filter(|s| s.change.layout_only() || self.desk.continued(s) || s.to() == now(s))
     }
 
     /// Whether a step of this run waits for the host to take it.

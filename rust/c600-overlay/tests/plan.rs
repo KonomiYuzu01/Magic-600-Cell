@@ -6,7 +6,7 @@ use c600_command::customisation::{Change, FilterAsk, Operation, OverlayStep, Run
 use c600_command::keys::{default_specs, BindingSpec, RoutingClass};
 use c600_kernel::json::{self, Value};
 use c600_overlay::{
-    content, lay, plan, step, stored_changes, with_parts, without_effect, Binding, Overlay, Plan, Product,
+    content, lay, plan, stored_changes, with_parts, without_effect, Binding, Laid, Overlay, Plan, Product,
     LAYOUT_IN_USE,
 };
 use common::{PRODUCT, WITH_TOOL as FULL};
@@ -166,6 +166,11 @@ fn an_entry_left_out_before_does_not_hide_another() {
     assert_eq!(planned(&current, &[density("comfortable")]).unwrap().overlay.keymap, current.keymap);
 }
 
+/// A step of a solve that arranged nothing since.
+fn step(product: &Product, current: &Overlay, one: &OverlayStep) -> Result<(Overlay, Laid), String> {
+    c600_overlay::step(product, current, one, &[])
+}
+
 fn stepped(change: &Change, back: bool) -> OverlayStep {
     OverlayStep { order: 1, action: 1, back, change: change.clone() }
 }
@@ -218,6 +223,45 @@ fn a_step_is_checked_as_a_whole_each_time() {
     let tool = BindingSpec::new(&["F9"], RoutingClass::Global, "tool.mine.see", vec![]);
     taken.tool_bindings = vec![vec![tool.clone()], vec![tool]];
     assert!(step(&taken, &cleared.overlay, &undo).is_err(), "F9 held before the change, so its undo must put it back");
+}
+
+/// The solver arranged the window after a step. The step is put in force under that arrangement, both ways, also where it
+/// brought an arrangement of its own, since nothing brings the later one back. An arrangement that the solve does not
+/// know is a change from elsewhere.
+#[test]
+fn a_step_stays_under_a_later_arrangement() {
+    let product = product();
+    let pair = |share_permille: i64| Operation::Pair { stacked: true, share_permille };
+    // The arrangements that a solve knows: those of its changes.
+    let layouts = |change: &Change| {
+        [&change.before, &change.after].into_iter().filter_map(|part| part.get("layouts").cloned()).collect::<Vec<_>>()
+    };
+    let (look, both) = (vec![density("compact")], vec![density("compact"), pair(400)]);
+    for operations in [look, both] {
+        let settings = from_empty(&operations).unwrap();
+        let later = planned(&settings.overlay, &[pair(600)]).unwrap();
+        assert_eq!(later.change.after.keys().collect::<Vec<_>>(), ["layouts"]);
+        let known = [layouts(&settings.change), layouts(&later.change)].concat();
+        let step = |current: &Overlay, back: bool, known: &[Value]| {
+            c600_overlay::step(&product, current, &stepped(&settings.change, back), known).map(|(next, _)| next)
+        };
+        let undone = step(&later.overlay, true, &known).unwrap();
+        assert_eq!(undone, Overlay { layouts: later.overlay.layouts.clone(), ..Overlay::default() });
+        assert_eq!(step(&undone, false, &known), Ok(later.overlay.clone()));
+        for known in [&[][..], &known[..known.len() - 1]] {
+            let refused = step(&later.overlay, true, known).unwrap_err();
+            assert!(refused.contains("changed since this change was made"), "{refused}");
+        }
+        // Where its own arrangement stands, the step takes it along.
+        assert_eq!(step(&settings.overlay, true, &known), Ok(Overlay::default()));
+        assert_eq!(step(&Overlay::default(), false, &known), Ok(settings.overlay.clone()));
+    }
+    // An older solve holds an arrangement as a step. Its undo and its redo do what they say.
+    let older = from_empty(&[pair(400)]).unwrap();
+    let later = planned(&older.overlay, &[pair(600)]).unwrap();
+    let known = layouts(&later.change);
+    let undone = c600_overlay::step(&product, &later.overlay, &stepped(&older.change, true), &known);
+    assert_eq!(undone.map(|(next, _)| next), Ok(Overlay::default()));
 }
 
 /// A key that a file by hand binds twice is one place with one entry: the change is made over the binding that counts, so
