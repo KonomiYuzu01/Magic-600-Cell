@@ -17,7 +17,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::thread::JoinHandle;
 
 use c600_ir::{ModuleKind, StageKind as IrKind};
 use c600_render::abi::{
@@ -112,8 +112,33 @@ struct Ready {
 }
 
 enum Step {
-    Check(Receiver<Result<Ready, Box<Told>>>),
+    Check(Check),
     Compile(Ready),
+}
+
+/// The check of a text on a thread of its own. Whoever lets go of it waits for the thread: none may run on when the
+/// program frees this library.
+struct Check(Option<JoinHandle<Checked>>);
+
+type Checked = Result<Ready, Box<Told>>;
+
+impl Check {
+    fn start(check: impl FnOnce() -> Checked + Send + 'static) -> std::io::Result<Check> {
+        std::thread::Builder::new().name("c600-own-stage-check".to_owned()).spawn(check).map(|thread| Check(Some(thread)))
+    }
+
+    /// What the check found once its thread has ended; `Err` when it broke off.
+    fn take(&mut self) -> Option<std::thread::Result<Checked>> {
+        self.0.take_if(|thread| thread.is_finished()).map(JoinHandle::join)
+    }
+}
+
+impl Drop for Check {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// The one request that is being worked on. `dropped`: its result is thrown away when it ends.
@@ -309,38 +334,33 @@ impl ShellHost {
         loop {
             let Some(Job { request, step, dropped }) = self.own.job.take() else {
                 let Some(request) = self.own.wanted.take() else { return };
-                let (sender, receiver) = channel();
                 let asked = request.clone();
-                let started = std::thread::Builder::new()
-                    .name("c600-own-stage-check".to_owned())
-                    .spawn(move || sender.send(prepare(&asked)));
-                if started.is_err() {
+                let Ok(check) = Check::start(move || prepare(&asked)) else {
                     let text = format!("{} could not be checked: Windows started no thread for it.", request.name);
                     self.own.told = Some(Told::new(State::Unavailable, &request, text));
                     return;
-                }
-                self.own.job = Some(Job { request, step: Step::Check(receiver), dropped: false });
+                };
+                self.own.job = Some(Job { request, step: Step::Check(check), dropped: false });
                 return;
             };
             match step {
-                Step::Check(receiver) => match receiver.try_recv() {
-                    // Nothing outside waits for a dropped check: its thread ends by itself.
-                    _ if dropped => {}
-                    Err(TryRecvError::Empty) => {
-                        self.own.job = Some(Job { request, step: Step::Check(receiver), dropped });
+                Step::Check(mut check) => match check.take() {
+                    None => {
+                        self.own.job = Some(Job { request, step: Step::Check(check), dropped });
                         return;
                     }
-                    Err(TryRecvError::Disconnected) => {
+                    Some(_) if dropped => {}
+                    Some(Err(_)) => {
                         let text = format!("The check of {} broke off.", request.name);
                         self.own.told = Some(Told::new(State::Refused, &request, text));
                     }
-                    Ok(Err(told)) => self.own.told = Some(*told),
-                    Ok(Ok(ready)) if self.own.stopped.contains(&ready.digest) => {
+                    Some(Ok(Err(told))) => self.own.told = Some(*told),
+                    Some(Ok(Ok(ready))) if self.own.stopped.contains(&ready.digest) => {
                         let text = format!("{} was stopped before. Change it, then check it again.", request.name);
                         let told = Told::new(State::Over, &request, text);
                         self.own.told = Some(Told { code: c600_display::codes::STAGE_QUARANTINED.to_owned(), ..told });
                     }
-                    Ok(Ok(ready)) => match self.host.backend.core.stage_begin(ready.kind, &ready.hlsl) {
+                    Some(Ok(Ok(ready))) => match self.host.backend.core.stage_begin(ready.kind, &ready.hlsl) {
                         Ok(()) => {
                             let text = format!("{} is being compiled for the graphics card.", request.name);
                             self.own.told = Some(Told::new(State::Compiling, &request, text));
@@ -647,9 +667,29 @@ pub unsafe extern "C" fn m6h_own_stage(handle: *mut ShellHost) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::allowance;
+    use super::{allowance, Check, Request, State, Told};
 
     /// The needs measured on WARP on 30 December 2026 fit with room, and no pane gets more than the ceiling.
+    #[test]
+    fn whoever_lets_go_of_a_check_waits_for_its_thread() {
+        for _ in 0..200 {
+            let held = std::sync::Arc::new(());
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let mine = held.clone();
+            let request = Request { name: String::new(), text: String::new(), source: String::new() };
+            let mut check = Check::start(move || {
+                let _ = wait.recv();
+                let _mine = mine;
+                Err(Box::new(Told::new(State::Refused, &request, String::new())))
+            })
+            .unwrap();
+            assert!(check.take().is_none());
+            go.send(()).unwrap();
+            drop(check);
+            assert_eq!(std::sync::Arc::strong_count(&held), 1, "the check's thread runs on");
+        }
+    }
+
     #[test]
     fn the_allowance_covers_the_measured_views_and_ends_at_its_ceiling() {
         for (width, height, need) in [(640, 360, 468), (960, 600, 296), (1280, 720, 227)] {

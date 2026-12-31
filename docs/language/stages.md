@@ -4,7 +4,8 @@ A **stage** is a pure, display-only 600 Cell Script (`.6cs`) module that defines
 colour for a view ([chapter 10](../architecture/1.0/language/architecture/10-renderer-platform.md), RPI.68 to RPI.80).
 The host checks a stage and translates its checked definition into portable HLSL (`m600-stage-hlsl/1`), and the CPU
 reference evaluates the same definition in IEEE binary32 (RPI.68, RPI.69, RPI.74, RPI.78). Raw shader text has no upload
-path. The window has no entry for stages yet; stages are checked and evaluated headless.
+path. Stages are checked and evaluated headless, and the window can draw one map and one colour in a view of your own
+(below). No control opens that view yet.
 
 ## The two stage kinds
 
@@ -36,8 +37,20 @@ stage computes RPI.72's raster bound `U` over clipped 2x2-widened triangle boxes
 surface). If `U` exceeds surface pixels times `overdraw`, no user-stage rasterization or fragment work runs: the view
 falls back to the built-in chain with `EV3:resource_limit.stage_work_exceeded` and quarantines the chain's digests for
 the session (`EV3:input.stage_quarantined`), as a device fault also does (RPI.72, RPI.77). Host compile failures give
-`EV3:input.stage_compile_failed` (RPI.78). Production ceilings wait for an unrelaxed gate run, and shipping a run-time
-compiler remains an owner decision (RPI.79, RPI.80).
+`EV3:input.stage_compile_failed` (RPI.78). Production ceilings wait for an unrelaxed gate run (RPI.79). The compiler for
+the graphics card ships with the program (owner, 18 November 2026).
+
+## Your own view
+
+A stage is drawn in **My view** and nowhere else: Global, Local, a preview and a past state keep the built-in picture. The
+view shows the live state with Global's shape, camera and marks, and dragging in it turns both.
+
+The text is checked first, then compiled away from the frames, so the window keeps moving. A line under the picture says
+which stages draw, what is being compiled, or what went wrong and where in the text. Until a new stage is ready, the old
+picture stays. A map and a colour are asked for one after the other, and a new one replaces the one of its kind.
+
+If the stages draw too much for the view, or the graphics card fails while they draw, both are stopped until the program
+is started again, and the built-in picture comes back. Change the text to try again. Safe mode draws no stage.
 
 ## What is refused and why
 
