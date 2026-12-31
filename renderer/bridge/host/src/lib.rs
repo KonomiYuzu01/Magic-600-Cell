@@ -1059,6 +1059,7 @@ impl ShellHost {
     // the switch. Picture failures use the same recovery path as a committed turn.
     fn finish_retirement(&mut self) {
         self.trees.close();
+        self.end_gauges();
         self.past.on_session_end(&mut self.host.backend);
         self.close_own();
         let mut turns = self.turns.take().expect("an open session");
@@ -1194,6 +1195,7 @@ impl ShellHost {
                 self.retired = self.keys.away.take().map(|away| away.position);
                 self.opening = services::fresh_opening();
                 // The solve went with the worker. Its folder is let go, or nobody could open it again here.
+                self.end_gauges();
                 let _ = lifecycle::closing(&mut self.lifecycle);
                 return Err((M6H_E_SESSION, error));
             }
@@ -3718,6 +3720,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             shell.finish_opening();
             Refusal::optional(lifecycle::closing(&mut shell.lifecycle)).map_err(refused)?;
             shell.trees.close();
+            shell.end_gauges();
             shell.past.on_session_end(&mut shell.host.backend);
             shell.close_own();
             let mut turns = shell.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
