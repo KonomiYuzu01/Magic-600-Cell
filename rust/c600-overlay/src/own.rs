@@ -12,19 +12,26 @@
 //!   synced under another name and renamed once, and the folder synced before the answer. A stop leaves whole files that
 //!   nothing names. [`Store::commit`] publishes no new entry whose line it cannot read and sync under the same lock.
 //! - **What is damaged** is renamed when its place is needed, and every answer after that tells the new name, also one that
-//!   refuses. The archive's own name is made again only when all whole modules say the same one ([`Archive::mend`]).
+//!   refuses. The archive's own name is made again only when [`LIBRARY`] and all whole copies say the same one
+//!   ([`Archive::mend`]).
 //! - **The library** ([`Archive::library`], P7-H2) is what the solver wrote from nothing: each [`Archive::save`] of a module is
 //!   a version of its own, a file like the others with its number and the versions that it uses, each by its digest.
 //!   [`LIBRARY`] lists which file is which version, so that a number is given once, also after a removal or when a file is
 //!   lost. A version's file comes first and the list after it: a stop between them leaves a whole file that the next
 //!   reading takes in. A version that another one uses stays. A program from before the library knows none of the two forms:
 //!   it lists the versions as files that it cannot use and changes nothing of them.
+//! - **A removed version keeps its text and its number.** A saved run or a script of a closed solve may name it, which nobody
+//!   sees here, so [`Archive::remove`] only moves its file to [`REMOVED`], and [`Archive::restore`] moves it back. The place
+//!   of the file says what the version is, and the list only tells it where there is no file: so a stop between the move and
+//!   the list leaves a version that is there or that is removed, and never one that is missing.
+//! - **Whose the files are** says [`IDENTITY`]. When it is lost, a version's file does not say it: only [`LIBRARY`] does, or
+//!   a copy ([`Archive::mend`]). Otherwise a file that somebody put into the folder would be the solver's own.
 //! - **The entry** is one of the overlay's, with its preview, its confirmed write and its undo. It holds only while the
 //!   program finds the module fit ([`Archive::found`], [`crate::Laid::tools`]), which the host asks at every start. An undo
 //!   goes through without an entry whose module is gone, and says so ([`crate::Prepared::without`]).
 //! - **Nothing goes by itself.** The bound is [`MAX_FILES`] files and [`MAX_ARCHIVE_BYTES`]; at it, a new module is refused
 //!   and all others stay. [`Archive::remove`] takes one away that the solver names and that nothing needs, or a file that was
-//!   set aside.
+//!   set aside. What is in [`REMOVED`] does not count there and has a bound of its own, [`MAX_REMOVED`] files.
 //!
 //! Safe mode has no archive ([`Store::archive`]).
 //!
@@ -59,8 +66,14 @@ pub const MODULES: &str = "modules";
 pub const IDENTITY: &str = "archive.json";
 /// The file in it that says which file is which version of the solver's library.
 pub const LIBRARY: &str = "library.json";
-/// The most files that the archive holds, modules and set-aside ones without [`IDENTITY`] and [`LIBRARY`], and the most
-/// bytes of them.
+/// The folder in it that has the files of the versions that were removed.
+pub const REMOVED: &str = "removed";
+/// [`REMOVED`] in the overlay's folder.
+const REMOVED_PLACE: &str = "modules/removed";
+/// The most files in it.
+pub const MAX_REMOVED: usize = 4096;
+/// The most files that the archive holds, modules and set-aside ones without [`IDENTITY`], [`LIBRARY`] and [`REMOVED`], and
+/// the most bytes of them.
 pub const MAX_FILES: usize = 512;
 pub const MAX_ARCHIVE_BYTES: u64 = 64 << 20;
 /// The longest line: a module and those that it was copied from, without the shipped one at its end.
@@ -79,6 +92,7 @@ const SAVED_VERSION: i64 = 2;
 const PATIENCE: Duration = Duration::from_secs(5);
 const STEP: Duration = Duration::from_millis(10);
 const HELD: &str = "another window of the program is writing in this folder; try again";
+const OF_A_COPY: &str = "your copy of a module of the program has this name";
 
 /// An own module as the host gives it and gets it back. `record` is one line with its end, which this crate does not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,10 +102,11 @@ pub struct Own {
     pub text: String,
 }
 
-/// The steps of [`Archive::keep`], [`Archive::save`] and [`Archive::remove`]. A write makes the folder, locks and syncs the
-/// overlay's folder, then for each file sets a damaged one aside, writes and publishes, and syncs the archive's folder at
-/// the end. A version is synced before the list that names it is written, and the folder once more after that. A removal
-/// locks, removes and syncs; the one of a version writes and syncs the list before.
+/// The steps of [`Archive::keep`], [`Archive::save`], [`Archive::remove`] and [`Archive::restore`]. A write makes the folder,
+/// locks and syncs the overlay's folder, then for each file sets a damaged one aside, writes and publishes, and syncs the
+/// archive's folder at the end. A version is synced before the list that names it is written, and the folder once more after
+/// that. A removal locks, removes and syncs. The one of a version makes [`REMOVED`] when it is not there, moves the file and
+/// syncs both folders before the list is written and synced; the way back is the same without the folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeepStep {
     MakeFolder,
@@ -101,6 +116,7 @@ pub enum KeepStep {
     WriteTemp,
     Publish,
     Remove,
+    Move,
     SyncModules,
 }
 
@@ -129,8 +145,34 @@ pub struct Made {
 pub struct Version {
     /// The digest of its file.
     pub digest: String,
-    /// The version, or why it cannot be used.
+    /// The version, or why it cannot be used. A removed one cannot be.
     pub held: Result<Made, String>,
+    /// Set for one that was removed.
+    pub removed: Option<Removed>,
+}
+
+/// What is known of the file of a removed version. [`Archive::all`] reads each, and [`Archive::library`] only those that
+/// [`LIBRARY`] does not tell.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Removed {
+    /// [`Made::saved`], where the file was read and is whole.
+    pub saved: Option<i64>,
+    /// Why it cannot be brought back, where that is known.
+    pub why: Option<String>,
+}
+
+impl Version {
+    fn there(digest: &str, held: Result<Made, String>) -> Version {
+        Version { digest: digest.to_owned(), held, removed: None }
+    }
+
+    fn gone(digest: &str, removed: Removed) -> Version {
+        let held = Err(match &removed.why {
+            None => "it was removed; bring it back from the list of your modules, or name another version".to_owned(),
+            Some(why) => format!("it was removed, and {why}; name another version"),
+        });
+        Version { digest: digest.to_owned(), held, removed: Some(removed) }
+    }
 }
 
 /// The solver's library: the versions of each module by their numbers.
@@ -176,8 +218,8 @@ enum Name {
     Lost(&'static str),
 }
 
-/// What [`LIBRARY`] says of a module: the number that its next version gets, the file of each version, and the files of
-/// versions that a removal took off the list and may have left.
+/// What [`LIBRARY`] says of a module: the number that its next version gets, the file of each version, and the file of each
+/// one that was removed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Row {
     next: u32,
@@ -201,13 +243,13 @@ struct Survey {
     library: Library,
     /// What is no version of the library, as [`Archive::list`] tells it.
     others: Vec<(String, Held)>,
-    /// Files that a removal left, by their digests.
-    left: Vec<String>,
-    /// Why nobody can say what one of the files is: it cannot be read now, or has a form that is not known.
+    /// Why nobody can say what one of the files is: it cannot be read now, or has a form that is not known. Those that were
+    /// removed use nothing, so they do not count here.
     unread: Option<String>,
     /// Why the files alone do not tell which versions there were, which matters when the list is lost.
     unclear: Option<String>,
-    /// Whether a damaged file was the one of a version, by what is left of it.
+    /// Whether a file was the one of a version, or may have been: by what is left of a damaged one, or since nobody can read
+    /// it now.
     had: bool,
 }
 
@@ -217,6 +259,11 @@ impl Survey {
         let mut all =
             self.library.iter().flat_map(|(module, of)| of.iter().map(move |(number, one)| (module, number, one)));
         all.find(|(.., one)| one.digest == digest).map(|(module, number, _)| (module.clone(), *number))
+    }
+
+    /// Whether a copy in the archive has the name `module`.
+    fn copied(&self, module: &str) -> bool {
+        self.others.iter().any(|(_, held)| matches!(held, Held::Whole(copy) if copy.module == module))
     }
 
     /// The versions that import the version `name`.
@@ -380,7 +427,8 @@ fn parse_library(file: &[u8]) -> Option<(String, Rows)> {
         let next = u32::try_from(row.get("next")?.as_i64()?).ok()?;
         let (versions, removed) = (numbers(row.get("versions")?)?, numbers(row.get("removed")?)?);
         let last = versions.keys().chain(removed.keys()).max().copied().unwrap_or(0);
-        (last < next).then(|| (module.clone(), Row { next, versions, removed }))
+        let once = !versions.keys().any(|number| removed.contains_key(number));
+        (once && last < next).then(|| (module.clone(), Row { next, versions, removed }))
     };
     let rows = whole.get("modules")?.as_object()?.iter().map(row).collect::<Option<Rows>>()?;
     let archive = whole.get("archive")?.as_str()?.to_owned();
@@ -442,18 +490,23 @@ impl Archive {
 
     /// The file of `digest`, whatever archive it says to be of.
     fn file(&self, digest: &str) -> Look {
-        let at = |why: &str| format!("{MODULES}/{} {why}", file_name(digest));
+        self.file_in(MODULES, digest)
+    }
+
+    /// The same in the folder `place`, which is [`MODULES`] or [`REMOVED_PLACE`].
+    fn file_in(&self, place: &str, digest: &str) -> Look {
+        let at = |why: &str| format!("{place}/{} {why}", file_name(digest));
         if !is_sha256_hex(digest) {
             return Look::Bad("its digest is not a SHA-256 digest".to_owned());
         }
         if self.stop.load(Ordering::Relaxed) {
             return Look::Bad(at("was not read, since the program is closing"));
         }
-        // Neither the folder nor the file is a link to another place.
-        let path = self.modules().join(file_name(digest));
-        for (path, is) in
-            [(self.modules(), fs::Metadata::is_dir as fn(&_) -> bool), (path.clone(), fs::Metadata::is_file)]
-        {
+        // Neither a folder nor the file is a link to another place.
+        let path = self.folder.join(place).join(file_name(digest));
+        let folders = if place == MODULES { &[MODULES][..] } else { &[MODULES, place] };
+        let folders = folders.iter().map(|folder| (self.folder.join(folder), fs::Metadata::is_dir as fn(&_) -> bool));
+        for (path, is) in folders.chain([(path.clone(), fs::Metadata::is_file as fn(&_) -> bool)]) {
             match fs::symlink_metadata(path) {
                 Ok(meta) if is(&meta) => {}
                 Ok(_) => return Look::Bad(at("is not a file of the archive")),
@@ -483,11 +536,24 @@ impl Archive {
 
     /// The same, where a whole module is one of this archive.
     fn look(&self, digest: &str) -> Look {
-        let look = self.file(digest);
+        self.look_in(MODULES, digest)
+    }
+
+    fn look_in(&self, place: &str, digest: &str) -> Look {
+        let look = self.file_in(place, digest);
         let (Look::Whole(archive, ..) | Look::Made(archive, ..)) = &look else { return look };
+        let foreign = || format!("{place}/{} comes from another folder", file_name(digest));
         match self.identity() {
             Ok(Name::Known(id)) if id == *archive => look,
-            Ok(Name::Known(_)) => Look::Bad(format!("{MODULES}/{} comes from another folder", file_name(digest))),
+            Ok(Name::Known(_)) => Look::Bad(foreign()),
+            // Without a list that says otherwise it is a file that anybody may have put there.
+            Ok(Name::Lost(what)) if matches!(look, Look::Made(..)) && self.listed().as_ref() != Some(archive) => {
+                Look::Bad(format!(
+                    "{}, or it is yours and what says so is lost: {MODULES}/{IDENTITY} is {what}, and {MODULES}/{LIBRARY} \
+                     does not say it either",
+                    foreign()
+                ))
+            }
             Ok(Name::Lost(what)) => Look::Bad(format!(
                 "{MODULES}/{IDENTITY} is {what}, so nothing tells whose the module is; the program makes it again at its \
                  next start when all whole modules say the same"
@@ -496,22 +562,49 @@ impl Archive {
         }
     }
 
-    /// The name that every whole module says, for an [`IDENTITY`] that is `what`; none when there is no module.
+    /// The archive that [`LIBRARY`] says to be of, where it is whole.
+    fn listed(&self) -> Option<String> {
+        Some(parse_library(&read(&self.modules().join(LIBRARY)).ok()??)?.0)
+    }
+
+    /// The digests of the files of the versions that were removed. A link in the place of the folder is none.
+    fn removed_files(&self) -> io::Result<BTreeSet<String>> {
+        let folder = self.folder.join(REMOVED_PLACE);
+        match fs::symlink_metadata(&folder) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            _ => return Ok(BTreeSet::new()),
+        }
+        Ok(files(&folder)?.iter().filter_map(|(name, _)| module_of(name).map(str::to_owned)).collect())
+    }
+
+    /// The name that [`LIBRARY`] and every whole copy say, for an [`IDENTITY`] that is `what`; none when there is no module.
+    /// A version's file never says it: one that somebody put there would make itself the solver's own.
     fn agreed(&self, what: &str) -> Result<Option<String>, String> {
         let wrong = |why: &str| format!("{MODULES}/{IDENTITY} is {what}, and {why}");
-        let there =
-            files(&self.modules()).map_err(|error| wrong(&format!("{MODULES} cannot be read ({})", error.kind())))?;
-        let (mut names, mut damaged) = (BTreeSet::new(), false);
-        names.extend(read(&self.modules().join(LIBRARY)).ok().flatten().and_then(|file| Some(parse_library(&file)?.0)));
-        for digest in there.iter().filter_map(|(name, _)| module_of(name)) {
-            match self.file(digest) {
-                Look::Whole(archive, ..) | Look::Made(archive, ..) => drop(names.insert(archive)),
+        let unread = |place: &str, error: io::Error| wrong(&format!("{place} cannot be read ({})", error.kind()));
+        let there = files(&self.modules()).map_err(|error| unread(MODULES, error))?;
+        let there = there.iter().filter_map(|(name, _)| module_of(name)).map(|digest| (MODULES, digest.to_owned()));
+        let away = self.removed_files().map_err(|error| unread(REMOVED_PLACE, error))?;
+        let mut names: BTreeSet<_> = self.listed().into_iter().collect();
+        let (listed, mut said, mut damaged) = (names.clone(), BTreeSet::new(), false);
+        for (place, digest) in there.chain(away.into_iter().map(|digest| (REMOVED_PLACE, digest))) {
+            match self.file_in(place, &digest) {
+                Look::Whole(archive, ..) if place == MODULES => drop(names.insert(archive)),
+                Look::Made(archive, ..) if !listed.contains(&archive) => drop(said.insert(archive)),
+                Look::Whole(..) | Look::Made(..) | Look::Missing => {}
                 Look::Damaged(_) => damaged = true,
                 Look::Bad(why) => {
                     return Err(wrong(&format!("{why}; try again later, or move that file out of {MODULES}")));
                 }
-                Look::Missing => {}
             }
+        }
+        // Files of another folder than all the rest is from are no question: they stay what they are.
+        if !said.is_empty() && names.iter().all(|name| said.contains(name)) {
+            return Err(wrong(&format!(
+                "{MODULES}/{LIBRARY} does not say whose the saved modules in {MODULES} are, so they may come from another \
+                 folder; put one of the two back from a copy, or move the modules that are not yours out of {MODULES}"
+            )));
         }
         match (names.len(), damaged) {
             (0, true) => Err(wrong(&format!(
@@ -551,14 +644,19 @@ impl Archive {
         Ok(id)
     }
 
-    /// Makes [`IDENTITY`] again when it is lost and every whole module says the same name, and tells what was done, in
-    /// sentences for the solver; nothing when there is nothing to do. The host asks at each start, before
+    /// Makes [`IDENTITY`] again when it is lost and [`LIBRARY`] and every whole copy say the same name, and tells what was
+    /// done, in sentences for the solver; nothing when there is nothing to do. The versions of the library say no name: with
+    /// both files lost they stay what nobody can say, and the refusal says so. The host asks at each start, before
     /// [`Archive::found`], and with each list. It waits for no lock: while another window writes, it says so, and the next
     /// call tries again. The refusal says what the solver can do.
     pub fn mend(&self) -> Result<Vec<String>, String> {
         let failed = |error: io::Error| format!("{MODULES}/{IDENTITY} cannot be looked at ({})", error.kind());
+        if matches!(self.identity()?, Name::Known(_)) {
+            return Ok(Vec::new());
+        }
         let there = files(&self.modules()).map_err(failed)?;
-        if matches!(self.identity()?, Name::Known(_)) || !there.iter().any(|(name, _)| module_of(name).is_some()) {
+        if !there.iter().any(|(name, _)| module_of(name).is_some()) && self.removed_files().map_err(failed)?.is_empty()
+        {
             return Ok(Vec::new());
         }
         let _guard = FolderLock::try_acquire(&self.folder, LOCK).map_err(|error| match error.kind() {
@@ -629,17 +727,20 @@ impl Archive {
     /// Every copy in the archive by its digest, and every damaged file that was set aside by its name: what
     /// [`Archive::remove`] takes. A file that is no version of the library, though it says so, is here too.
     pub fn list(&self) -> Result<Vec<(String, Held)>, String> {
-        Ok(self.all()?.0)
+        Ok(self.survey(false)?.others)
     }
 
-    /// Every version of the solver's library, those included that cannot be used, each with the reason.
+    /// Every version of the solver's library, those included that cannot be used or were removed, each with the reason. The
+    /// files of the removed ones are not read as long as [`LIBRARY`] tells which they are, since the program asks this at its
+    /// start.
     pub fn library(&self) -> Result<Library, String> {
-        Ok(self.all()?.1)
+        Ok(self.survey(false)?.library)
     }
 
-    /// What [`Archive::list`] and [`Archive::library`] give, from one reading.
+    /// What [`Archive::list`] and [`Archive::library`] give, from one reading, which looks at the files of the removed
+    /// versions too.
     pub fn all(&self) -> Result<(Vec<(String, Held)>, Library), String> {
-        self.survey().map(|survey| (survey.others, survey.library))
+        self.survey(true).map(|survey| (survey.others, survey.library))
     }
 
     /// [`LIBRARY`], where it is one of this archive.
@@ -662,13 +763,28 @@ impl Archive {
         }
     }
 
-    fn survey(&self) -> Result<Survey, String> {
+    /// The file in [`REMOVED`] of the version `number` of `module`, whole and of this archive.
+    fn removed_version(&self, module: &str, number: u32, digest: &str) -> Result<Made, String> {
+        let is = |what: &str| Err(format!("{REMOVED_PLACE}/{} {what}", file_name(digest)));
+        match self.look_in(REMOVED_PLACE, digest) {
+            Look::Made(_, of, made) if of == number && made.own.module == module => Ok(made),
+            Look::Made(_, of, made) => is(&format!("holds {}", versioned(&made.own.module, of))),
+            Look::Whole(_, own, _) => is(&format!("holds {}", own.module)),
+            Look::Missing => is("is missing"),
+            Look::Damaged(why) | Look::Bad(why) => Err(why),
+        }
+    }
+
+    /// Reads the archive. Where a version's file lies says whether the version is there or was removed. The list says which
+    /// file has which number, and of a file that is in neither folder what the version was. The files of removed versions that
+    /// the list tells are read only when `deep`.
+    fn survey(&self, deep: bool) -> Result<Survey, String> {
         let there =
             files(&self.modules()).map_err(|error| format!("your modules cannot be listed: {}", error.kind()))?;
         let list = self.rows();
         let rows = if let List::Known(rows) = &list { rows.clone() } else { Rows::new() };
-        let (library, others, left) = (Library::new(), Vec::new(), Vec::new());
-        let mut survey = Survey { list, library, others, left, unread: None, unclear: None, had: false };
+        let (library, others) = (Library::new(), Vec::new());
+        let mut survey = Survey { list, library, others, unread: None, unclear: None, had: false };
         let (mut made, mut lost) = (BTreeMap::new(), BTreeMap::new());
         for (name, _) in there {
             let Some(digest) = module_of(&name) else {
@@ -688,45 +804,92 @@ impl Archive {
                 }
                 Look::Bad(why) => {
                     survey.unread.get_or_insert_with(|| why.clone());
+                    survey.had |= !self.reads(MODULES, digest);
                     lost.insert(digest.to_owned(), why);
                 }
                 Look::Missing => {}
             }
         }
-        let missing = |digest: &str| format!("{MODULES}/{} is missing", file_name(digest));
+        let (mut away, unseen) = match self.removed_files() {
+            Ok(away) => (away, None),
+            Err(error) => (BTreeSet::new(), Some(format!("{REMOVED_PLACE} cannot be read ({})", error.kind()))),
+        };
+        if let Some(why) = &unseen {
+            survey.unclear.get_or_insert_with(|| why.clone());
+            survey.had = true;
+        }
+        let missing = |digest: &str| unseen.clone().unwrap_or(format!("{MODULES}/{} is missing", file_name(digest)));
         for (module, row) in &rows {
-            for (number, digest) in &row.versions {
-                let held = match made.remove(digest) {
-                    Some((is, one)) if is == *number && one.own.module == *module => Ok(one),
-                    Some((is, one)) => {
-                        let holds = versioned(&one.own.module, is);
-                        Err(format!("{MODULES}/{} holds {holds}", file_name(digest)))
-                    }
-                    None => Err(lost.remove(digest).unwrap_or_else(|| missing(digest))),
+            let there = row.versions.iter().map(|one| (one, false));
+            for ((number, digest), taken) in there.chain(row.removed.iter().map(|one| (one, true))) {
+                let is_away = away.remove(digest);
+                let known = |why: Result<Made, String>| match why {
+                    Ok(made) => Removed { saved: Some(made.saved), why: None },
+                    Err(why) => Removed { saved: None, why: Some(why) },
                 };
-                let version = Version { digest: digest.clone(), held };
+                let version = match (made.remove(digest), lost.remove(digest)) {
+                    (Some((is, one)), _) if is == *number && one.own.module == *module => {
+                        Version::there(digest, Ok(one))
+                    }
+                    (Some((is, one)), _) => {
+                        let holds = versioned(&one.own.module, is);
+                        Version::there(digest, Err(format!("{MODULES}/{} holds {holds}", file_name(digest))))
+                    }
+                    (None, Some(why)) => Version::there(digest, Err(why)),
+                    (None, None) if is_away && !deep => Version::gone(digest, Removed::default()),
+                    (None, None) if is_away => {
+                        Version::gone(digest, known(self.removed_version(module, *number, digest)))
+                    }
+                    (None, None) if taken => {
+                        let why = format!("{REMOVED_PLACE}/{} is missing", file_name(digest));
+                        Version::gone(digest, known(Err(unseen.clone().unwrap_or(why))))
+                    }
+                    (None, None) => Version::there(digest, Err(missing(digest))),
+                };
                 survey.library.entry(module.clone()).or_default().insert(*number, version);
             }
-            for digest in row.removed.values() {
-                if made.remove(digest).is_some() | lost.remove(digest).is_some() {
-                    survey.left.push(digest.clone());
+        }
+        // A whole file that the list does not have is one whose save stopped before the list, or one that was put back. One
+        // that was removed has lost its list.
+        let mut unlisted: Vec<_> = made.into_iter().map(|(digest, one)| (MODULES, digest, one)).collect();
+        for digest in away {
+            match self.look_in(REMOVED_PLACE, &digest) {
+                Look::Made(_, number, one) => unlisted.push((REMOVED_PLACE, digest, (number, one))),
+                Look::Damaged(why) | Look::Bad(why) => {
+                    survey.unclear.get_or_insert(why);
+                    survey.had |= !self.reads(REMOVED_PLACE, &digest);
                 }
+                // A copy is no version, whoever put it there.
+                Look::Whole(..) | Look::Missing => {}
             }
         }
-        // A whole file that the list does not have is one whose save stopped before the list, or one that was put back.
-        for (digest, (number, one)) in made {
-            let name = versioned(&one.own.module, number);
-            match survey.library.entry(one.own.module.clone()).or_default().entry(number) {
-                Entry::Vacant(place) => drop(place.insert(Version { digest, held: Ok(one) })),
-                Entry::Occupied(place) => {
-                    let (this, other) = (file_name(&digest), file_name(&place.get().digest));
-                    let two = format!("{MODULES}/{this} and {MODULES}/{other} both say to be {name}");
+        for (at, digest, (number, one)) in unlisted {
+            let (module, name) = (one.own.module.clone(), versioned(&one.own.module, number));
+            let version = match at {
+                MODULES => Version::there(&digest, Ok(one)),
+                _ => Version::gone(&digest, Removed { saved: Some(one.saved), why: None }),
+            };
+            match survey.library.entry(module.clone()).or_default().entry(number) {
+                Entry::Vacant(place) => drop(place.insert(version)),
+                // The same file in both folders is one version, which is there.
+                Entry::Occupied(place) if place.get().digest == digest => {}
+                Entry::Occupied(mut place) => {
+                    let other = place.get();
+                    let of = if other.removed.is_some() { REMOVED_PLACE } else { MODULES };
+                    let (this, other) = (file_name(&digest), file_name(&other.digest));
+                    let two = format!("{at}/{this} and {of}/{other} both say to be {name}");
                     // The list settles which one it is.
-                    if !rows.get(&one.own.module).is_some_and(|row| row.versions.contains_key(&number)) {
+                    let listed = |row: &Row| row.versions.contains_key(&number) || row.removed.contains_key(&number);
+                    if !rows.get(&module).is_some_and(listed) {
                         survey.unclear = Some(two.clone());
-                        place.into_mut().held = Err(format!("{two}; move the wrong one out of {MODULES}"));
+                        let why = format!("{two}; move the wrong one out of {MODULES}");
+                        let had = place.get().digest.clone();
+                        place.insert(match of {
+                            MODULES => Version::there(&had, Err(why)),
+                            _ => Version::gone(&had, Removed { saved: None, why: Some(why) }),
+                        });
                     }
-                    survey.others.push((digest, Held::Damaged(two)));
+                    survey.others.extend((at == MODULES).then_some((digest, Held::Damaged(two))));
                 }
             }
         }
@@ -739,7 +902,7 @@ impl Archive {
             let (module, number) = module_and_number(&name).expect("the form was read");
             if let Entry::Vacant(place) = survey.library.entry(module.to_owned()).or_default().entry(number) {
                 let held = Err(lost.remove(&digest).unwrap_or_else(|| missing(&digest)));
-                place.insert(Version { digest, held });
+                place.insert(Version::there(&digest, held));
             }
         }
         let digests: BTreeMap<_, _> = survey
@@ -756,6 +919,11 @@ impl Archive {
         survey.others.extend(lost.into_iter().map(|(digest, why)| (digest, Held::Damaged(why))));
         survey.others.sort_by_key(|(name, _)| if is_set_aside(name) { name.clone() } else { file_name(name) });
         Ok(survey)
+    }
+
+    /// Whether the file can be read, so that it is known whose it is.
+    fn reads(&self, place: &str, digest: &str) -> bool {
+        matches!(self.file_in(place, digest), Look::Whole(..) | Look::Made(..))
     }
 
     /// The form that the damaged file of `digest` had, where its first line still says it.
@@ -784,7 +952,12 @@ impl Archive {
         for (module, versions) in &survey.library {
             let row = rows.entry(module.clone()).or_default();
             for (number, version) in versions {
-                row.versions.entry(*number).or_insert_with(|| version.digest.clone());
+                let (is, was) = match version.removed {
+                    Some(_) => (&mut row.removed, &mut row.versions),
+                    None => (&mut row.versions, &mut row.removed),
+                };
+                was.remove(number);
+                is.insert(*number, version.digest.clone());
                 row.next = row.next.max(number + 1);
             }
         }
@@ -800,6 +973,22 @@ impl Archive {
     ) -> io::Result<()> {
         self.put(LIBRARY, &library_bytes(archive, rows), hook)?;
         hook(KeepStep::SyncModules).and_then(|()| sync_directory(&self.modules()))
+    }
+
+    /// Writes [`LIBRARY`] after a version's file was moved, which counts already.
+    fn list_moved(
+        &self,
+        list: &List,
+        archive: &str,
+        rows: &Rows,
+        hook: &mut dyn FnMut(KeepStep) -> io::Result<()>,
+    ) -> Result<(), String> {
+        if matches!(list, List::Lost(DAMAGED)) {
+            self.set_aside(LIBRARY, LIBRARY_STEM, &mut Vec::new(), hook)?;
+        }
+        self.list_versions(archive, rows, hook).map_err(|error| {
+            format!("{MODULES}/{LIBRARY} does not say so yet ({}); the next save does that", error.kind())
+        })
     }
 
     /// Saves `own`, which the solver wrote and copied from nothing, as the next version of its name, and tells its number.
@@ -836,29 +1025,21 @@ impl Archive {
         }
         let _guard = self.begin(hook)?;
         let archive = self.named(told, hook)?;
-        let survey = self.survey()?;
+        let survey = self.survey(false)?;
         if self.stop.load(Ordering::Relaxed) {
             return Err("the program is closing".to_owned());
         }
         let mut rows = Self::merged(&survey)?;
-        let copied = |held: &Held| matches!(held, Held::Whole(copy) if copy.module == own.module);
-        if survey.others.iter().any(|(_, held)| copied(held)) {
-            return Err("your copy of a module of the program has this name; give yours another".to_owned());
+        if survey.copied(&own.module) {
+            return Err(format!("{OF_A_COPY}; give yours another"));
         }
         for (name, digest) in uses {
             let (module, number) = module_and_number(name).expect("looked at above");
             match survey.library.get(module).and_then(|versions| versions.get(&number)) {
-                Some(Version { held: Ok(_), digest: is }) if is == digest => {}
+                Some(Version { held: Ok(_), digest: is, .. }) if is == digest => {}
                 Some(Version { held: Err(why), .. }) => return Err(format!("{name} cannot be used: {why}")),
                 Some(_) => return Err(format!("{name} is another one now than when it was looked at; save it again")),
                 None => return Err(format!("{name} is not there any more")),
-            }
-        }
-        // What a removal left goes now, and the list forgets it once the folder is synced below.
-        for digest in &survey.left {
-            match fs::remove_file(self.modules().join(file_name(digest))) {
-                Err(error) if error.kind() != ErrorKind::NotFound => return Err(failed(error)),
-                _ => {}
             }
         }
         match &survey.list {
@@ -889,7 +1070,6 @@ impl Archive {
             return Ok((number, digest));
         }
         row.versions.insert(number, digest.clone());
-        rows.values_mut().for_each(|row| row.removed.clear());
         if let Err(error) = self.list_versions(&archive, &rows, hook) {
             told.push(format!(
                 "{name} was written, and {MODULES}/{LIBRARY} does not list it yet ({}); the next save does that",
@@ -899,22 +1079,58 @@ impl Archive {
         Ok((number, digest))
     }
 
-    /// Takes the version `name` of the library out of the archive, unless another version uses it or a recording names it.
-    fn remove_version(
-        &self,
-        digest: &str,
-        recorded: Option<&BTreeSet<String>>,
-        hook: &mut dyn FnMut(KeepStep) -> io::Result<()>,
-    ) -> Result<(), String> {
+    /// Moves the file of `digest` to [`REMOVED`]; the caller holds the lock. The text is in one of the two folders at each
+    /// step, and what is there already stays: a file that is not whole never takes the place of another one. The refusal
+    /// comes with whether the file has its new place.
+    fn move_away(&self, digest: &str, hook: &mut dyn FnMut(KeepStep) -> io::Result<()>) -> Result<(), (bool, String)> {
+        let (file, folder) = (file_name(digest), self.folder.join(REMOVED_PLACE));
+        let not_yet = |why: String| (false, why);
+        let failed = |error: io::Error| not_yet(error.kind().to_string());
+        let there = match fs::symlink_metadata(&folder) {
+            Ok(meta) if meta.is_dir() => files(&folder).map_err(failed)?,
+            Ok(_) => return Err(not_yet(format!("{REMOVED_PLACE} is no folder; move it out of {MODULES}"))),
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(failed(error)),
+            Err(_) => {
+                let made = hook(KeepStep::MakeFolder).and_then(|()| fs::create_dir(&folder));
+                made.and_then(|()| sync_directory(&self.modules())).map_err(failed)?;
+                Vec::new()
+            }
+        };
+        if there.iter().any(|(name, _)| *name == file) {
+            if !matches!(self.file(digest), Look::Made(..)) {
+                return Err(not_yet(format!(
+                    "{MODULES}/{file} is not whole, and {REMOVED_PLACE}/{file} is there already; move one of the two out of \
+                     {MODULES}"
+                )));
+            }
+        } else if there.len() >= MAX_REMOVED {
+            return Err(not_yet(format!(
+                "{REMOVED_PLACE} holds {MAX_REMOVED} files, which is the most; move those that you do not need any more out \
+                 of {MODULES}"
+            )));
+        }
+        let moved = hook(KeepStep::Move).and_then(|()| fs::rename(self.modules().join(&file), folder.join(&file)));
+        moved.map_err(failed)?;
+        self.sync_both([&folder, &self.modules()], hook).map_err(|error| (true, error.kind().to_string()))
+    }
+
+    /// Syncs the folder that got a file and then the one that had it, so that a power cut leaves it in one of them.
+    fn sync_both(&self, folders: [&Path; 2], hook: &mut dyn FnMut(KeepStep) -> io::Result<()>) -> io::Result<()> {
+        hook(KeepStep::SyncModules)?;
+        folders.into_iter().try_for_each(sync_directory)
+    }
+
+    /// Takes the version with the file `digest` off the library, unless another version uses it. Its file goes to
+    /// [`REMOVED`] and its number stays its own.
+    fn remove_version(&self, digest: &str, hook: &mut dyn FnMut(KeepStep) -> io::Result<()>) -> Result<(), String> {
         hook(KeepStep::Lock).map_err(|error| format!("your module was not removed: {}", error.kind()))?;
         let _guard = self.lock().map_err(|why| format!("your module was not removed: {why}"))?;
-        let survey = self.survey()?;
+        let survey = self.survey(false)?;
         let (module, number) = survey.slot(digest).ok_or_else(|| format!("there is no module {digest}"))?;
         let name = versioned(&module, number);
         let stays = |why: &str| format!("your module {name} stays: {why}");
-        let failed = |error: io::Error| format!("your module {name} was not removed: {}", error.kind());
-        if recorded.is_some_and(|recorded| recorded.contains(digest)) {
-            return Err(stays("a saved recording needs it"));
+        if survey.library[&module][&number].removed.is_some() {
+            return Err(format!("your module {name} was removed already"));
         }
         let users = survey.users(&name);
         if !users.is_empty() {
@@ -925,32 +1141,72 @@ impl Archive {
                 format!("{why}, so nothing tells whether that uses it; try again later, or move that file out of");
             return Err(stays(&format!("{what} {MODULES}")));
         }
-        let archive = match self.identity() {
-            Ok(Name::Known(archive)) => archive,
-            Ok(Name::Lost(what)) => return Err(stays(&format!("{MODULES}/{IDENTITY} is {what}"))),
-            Err(why) => return Err(stays(&why)),
-        };
+        let archive = self.known().map_err(|why| stays(&why))?;
         let mut rows = Self::merged(&survey).map_err(|why| stays(&why))?;
+        // A version whose file is gone already is only taken off the list.
+        if fs::symlink_metadata(self.modules().join(file_name(digest))).is_ok() {
+            self.move_away(digest, hook).map_err(|(moved, why)| match moved {
+                false => stays(&why),
+                true => format!("your module {name} was removed, but a power cut may bring it back ({why})"),
+            })?;
+        }
         let row = rows.get_mut(&module).expect("the version is in it");
         row.versions.remove(&number);
         row.removed.insert(number, digest.to_owned());
-        if matches!(survey.list, List::Lost(DAMAGED)) {
-            self.set_aside(LIBRARY, LIBRARY_STEM, &mut Vec::new(), hook).map_err(|why| stays(&why))?;
+        self.list_moved(&survey.list, &archive, &rows, hook)
+            .map_err(|why| format!("your module {name} was removed, but {why}"))
+    }
+
+    /// The archive's own name, for a change that does not make it.
+    fn known(&self) -> Result<String, String> {
+        match self.identity()? {
+            Name::Known(archive) => Ok(archive),
+            Name::Lost(what) => Err(format!("{MODULES}/{IDENTITY} is {what}")),
         }
-        self.list_versions(&archive, &rows, hook).map_err(failed)?;
-        let gone =
-            hook(KeepStep::Remove).and_then(|()| match fs::remove_file(self.modules().join(file_name(digest))) {
-                Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-                done => done,
-            });
-        gone.map_err(|error| {
-            let kind = error.kind();
-            format!("your module {name} was removed, but its file is still there ({kind}); the next save deletes it")
-        })?;
-        // The list says already that it is gone, so a file that a power cut brings back goes with the next save.
-        hook(KeepStep::SyncModules)
-            .and_then(|()| sync_directory(&self.modules()))
-            .map_err(|error| format!("your module {name} was removed, but its file may come back ({})", error.kind()))
+    }
+
+    /// Brings the version `number` of `module` back that a removal took away, with the file `digest`. It has its number and
+    /// its text as before.
+    pub fn restore(&self, module: &str, number: u32, digest: &str) -> Result<(), String> {
+        self.restore_with_hook((module, number, digest), &mut |_| Ok(()))
+    }
+
+    /// As [`Archive::restore`], invoking `hook` before each [`KeepStep`].
+    pub fn restore_with_hook(
+        &self,
+        (module, number, digest): (&str, u32, &str),
+        hook: &mut dyn FnMut(KeepStep) -> io::Result<()>,
+    ) -> Result<(), String> {
+        let name = versioned(module, number);
+        let refused = |why: &str| format!("your module {name} was not brought back: {why}");
+        let failed = |error: io::Error| refused(&error.kind().to_string());
+        hook(KeepStep::Lock).map_err(failed)?;
+        let _guard = self.lock().map_err(|why| refused(&why))?;
+        let survey = self.survey(false)?;
+        let version = survey.library.get(module).and_then(|versions| versions.get(&number));
+        let removed = match version.filter(|version| version.digest == digest) {
+            None => return Err(format!("there is no {name} with this digest; look at the list again")),
+            Some(Version { removed: None, .. }) => return Err(format!("your module {name} is there already")),
+            Some(Version { removed: Some(removed), .. }) => removed,
+        };
+        removed.why.as_ref().map_or(Ok(()), |why| Err(refused(why)))?;
+        if survey.copied(module) {
+            return Err(refused(OF_A_COPY));
+        }
+        let archive = self.known().map_err(|why| refused(&why))?;
+        let mut rows = Self::merged(&survey).map_err(|why| refused(&why))?;
+        let made = self.removed_version(module, number, digest).map_err(|why| refused(&why))?;
+        self.room_for(&made_bytes(&archive, number, &made)).map_err(|why| refused(&why))?;
+        let (file, folder, modules) = (file_name(digest), self.folder.join(REMOVED_PLACE), self.modules());
+        hook(KeepStep::Move).and_then(|()| fs::rename(folder.join(&file), modules.join(&file))).map_err(failed)?;
+        // It is there from here on.
+        let back = |why: String| format!("your module {name} is back, but {why}");
+        self.sync_both([&modules, &folder], hook)
+            .map_err(|error| back(format!("a power cut may take it away again ({})", error.kind())))?;
+        let row = rows.get_mut(module).expect("the version is in it");
+        row.removed.remove(&number);
+        row.versions.insert(number, digest.to_owned());
+        self.list_moved(&survey.list, &archive, &rows, hook).map_err(back)
     }
 
     /// Keeps the first module of `line` with those that it was copied from, nearest first. A module that is there already is
@@ -991,7 +1247,7 @@ impl Archive {
     /// Whether the archive has room for one more file, `file`.
     fn room_for(&self, file: &[u8]) -> Result<(), String> {
         let held = files(&self.modules()).map_err(|error| error.kind().to_string())?;
-        let counted = held.iter().filter(|(name, _)| name != IDENTITY && name != LIBRARY);
+        let counted = held.iter().filter(|(name, _)| ![IDENTITY, LIBRARY, REMOVED].contains(&&**name));
         let (count, size) = counted.fold((0, file.len() as u64), |(count, size), (_, one)| (count + 1, size + one));
         if file.len() as u64 > MAX_BYTES || count >= MAX_FILES || size > MAX_ARCHIVE_BYTES {
             return Err(format!(
@@ -1029,7 +1285,7 @@ impl Archive {
                 return Err(refused(&format!("{why}; try again later, or move that file out of {MODULES}")));
             }
             if !matches!(look, Look::Whole(..)) {
-                if self.survey()?.library.contains_key(&own.module) {
+                if self.survey(false)?.library.contains_key(&own.module) {
                     let why =
                         format!("your library has a module {} of its own; give the copy another name", own.module);
                     return Err(refused(&why));
@@ -1068,8 +1324,10 @@ impl Archive {
     /// none of `recorded`, the digests of modules or of texts that the saved recordings name. `None` says that the host
     /// cannot tell those. What cannot be read counts as a need, and a module that is damaged needs none.
     ///
-    /// A version of the library goes unless another version uses it, which the refusal names. No recording names versions, so
-    /// one goes also when `recorded` is `None`.
+    /// A version of the library goes unless another version uses it, which the refusal names. Its file is only moved, to
+    /// [`REMOVED`]: a saved run or a script that is not open may name it, which nobody can say here, so `recorded` is not
+    /// asked either, and [`Archive::restore`] brings it back. A file that says to be a version and that the library does not have, or what is
+    /// left of a damaged one, is moved there too, since it may be the only one with its text.
     pub fn remove(&self, name: &str, recorded: Option<&BTreeSet<String>>) -> Result<(), String> {
         self.remove_with_hook(name, recorded, &mut |_| Ok(()))
     }
@@ -1082,8 +1340,8 @@ impl Archive {
         hook: &mut dyn FnMut(KeepStep) -> io::Result<()>,
     ) -> Result<(), String> {
         let modules = self.modules();
-        if !is_set_aside(name) && self.survey()?.slot(name).is_some() {
-            return self.remove_version(name, recorded, hook);
+        if !is_set_aside(name) && self.survey(false)?.slot(name).is_some() {
+            return self.remove_version(name, hook);
         }
         let (file, called) = match is_set_aside(name) {
             true => (name.to_owned(), format!("the file {MODULES}/{name}")),
@@ -1101,8 +1359,13 @@ impl Archive {
         match is_set_aside(name) {
             true if fs::symlink_metadata(modules.join(name)).is_err() => return Err(format!("there is no {name}")),
             true => {}
-            // No recording names a file that is no version, though it says so.
-            false if matches!(self.file(name), Look::Made(..)) => {}
+            // It says to be a version, or what is left of it does, and may be the only file with its text.
+            false if matches!(self.file(name), Look::Made(..)) || self.form_of_damaged(name) == Some(SAVED_VERSION) => {
+                return self.move_away(name, hook).map_err(|(moved, why)| match moved {
+                    false => format!("{called} stays: {why}"),
+                    true => format!("{called} was removed, but a power cut may bring it back ({why})"),
+                });
+            }
             false => self.unneeded(name, recorded).map_err(|why| format!("{called} stays: {why}"))?,
         }
         hook(KeepStep::Remove).and_then(|()| fs::remove_file(modules.join(file))).map_err(failed)?;

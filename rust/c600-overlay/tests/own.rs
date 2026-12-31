@@ -11,6 +11,8 @@
 //! 9. A store from before the versions no longer opens, or lists otherwise.
 //! 10. A number of the library stands for two texts, whatever was removed, damaged, lost or stopped between.
 //! 11. A version goes that another one uses, or a version of a copy's name comes.
+//! 12. The text of a removed version is in no file, wherever the removal or the way back stops, or its number comes again.
+//! 13. A file that somebody put into the folder counts as the solver's own.
 
 mod common;
 
@@ -22,10 +24,10 @@ use std::sync::{Arc, Barrier, Once};
 use std::time::{Duration, Instant};
 
 use c600_command::customisation::{Operation, OverlayStep, Run};
-use c600_overlay::own::{MAX_ARCHIVE_BYTES, MAX_FILES, MAX_LINE};
+use c600_overlay::own::{MAX_ARCHIVE_BYTES, MAX_FILES, MAX_LINE, MAX_REMOVED};
 use c600_overlay::{
     changes, content, lay, plan, replace, step, take_back, versioned, Archive, Copies, Held, KeepStep, Laid, Overlay,
-    Own, Product, Store, Tool, WriteStep, FILE, IDENTITY, LIBRARY, LOCK, MODULES, VERSIONS,
+    Own, Product, Store, Tool, WriteStep, FILE, IDENTITY, LIBRARY, LOCK, MODULES, REMOVED, VERSIONS,
 };
 use common::{folder, PRODUCT};
 
@@ -860,16 +862,40 @@ fn digest(archive: &Archive, name: &str) -> String {
     archive.library().unwrap()[module][&number.parse().unwrap()].digest.clone()
 }
 
-/// Every version of the library with the last line of its text, or with why it cannot be used.
+/// Every version of the library that is there with the last line of its text, or with why it cannot be used.
 fn shelf(archive: &Archive) -> Vec<(String, Result<String, String>)> {
     let mut all = Vec::new();
     for (module, versions) in archive.library().unwrap() {
-        for (number, version) in versions {
+        for (number, version) in versions.into_iter().filter(|(_, version)| version.removed.is_none()) {
             let text = version.held.map(|made| made.own.text.lines().last().unwrap().to_owned());
             all.push((versioned(&module, number), text));
         }
     }
     all
+}
+
+/// Every removed version that can be brought back, by its name, or why one cannot be. The reading of a start knows the same
+/// ones without their files.
+fn gone(archive: &Archive) -> Vec<Result<String, String>> {
+    let of = |library: c600_overlay::Library| {
+        let all = library.into_iter().flat_map(|(module, of)| of.into_iter().map(move |one| (module.clone(), one)));
+        let removed = all.filter_map(|(module, (number, one))| Some((versioned(&module, number), one.removed?)));
+        removed.collect::<Vec<_>>()
+    };
+    let (read, known) = (of(archive.all().unwrap().1), of(archive.library().unwrap()));
+    let names = |all: &[(String, _)]| all.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&read), names(&known));
+    assert!(read.iter().all(|(_, one)| one.saved.is_some() != one.why.is_some()), "{read:?}");
+    read.into_iter().map(|(name, one)| one.why.map_or(Ok(name), Err)).collect()
+}
+
+fn restore(archive: &Archive, name: &str) -> Result<(), String> {
+    let (module, number) = name.split_once('@').unwrap();
+    archive.restore(module, number.parse().unwrap(), &digest(archive, name))
+}
+
+fn away(folder: &Path, digest: &str) -> PathBuf {
+    folder.join(MODULES).join(REMOVED).join(format!("{digest}.txt"))
 }
 
 fn whole(rows: &[(&str, &str)]) -> Vec<(String, Result<String, String>)> {
@@ -1064,7 +1090,7 @@ fn n10_a_number_is_never_given_twice() {
     for (name, _) in shelf(&archive) {
         archive.remove(&digest(&archive, &name), None).unwrap();
     }
-    assert_eq!(archive.library().unwrap(), BTreeMap::new());
+    assert_eq!(shelf(&archive), []);
     assert_eq!(save(&archive, "b", "seven", &[]).unwrap(), "b@7");
     // A file that the solver puts back is the version that it was.
     let two = own("b", "eight");
@@ -1217,63 +1243,27 @@ fn n11_a_version_that_another_one_uses_stays() {
         std::fs::write(&file, &bytes).unwrap();
     }
     assert_eq!(tree(&folder), before);
-    // A saved recording that names it keeps it, and one that nobody can tell of does not.
-    let two = digest(&archive, "low@2");
-    let why = archive.remove(&two, Some(&BTreeSet::from([two.clone()]))).unwrap_err();
-    assert_eq!(why, "your module low@2 stays: a saved recording needs it");
-    // What nobody uses goes, and then what only that one used.
+    // What nobody uses goes, and then what only that one used; a removed version uses nothing.
     remove("low@2").unwrap();
-    assert_eq!(archive.remove(&two, None).unwrap_err(), format!("there is no module {two}"));
+    assert_eq!(remove("low@2").unwrap_err(), "your module low@2 was removed already");
     remove("top@1").unwrap();
     remove("middle@1").unwrap();
     remove("low@1").unwrap();
-    assert_eq!(archive.library().unwrap(), BTreeMap::new());
-    let left: Vec<_> = tree(&folder).into_iter().map(|(name, _)| name).filter(|name| name != LOCK).collect();
-    assert_eq!(left, [format!("{MODULES}/{IDENTITY}"), format!("{MODULES}/{LIBRARY}")]);
-}
-
-#[test]
-fn n11_a_removal_that_stops_leaves_the_version_or_removes_it() {
-    let steps = [
-        KeepStep::Lock,
-        KeepStep::WriteTemp,
-        KeepStep::Publish,
-        KeepStep::SyncModules,
-        KeepStep::Remove,
-        KeepStep::SyncModules,
-    ];
-    for at in 0..=steps.len() {
-        for kill in [true, false] {
-            let folder = folder("own-n11-stop");
-            let archive = Store::open(&folder, false).archive().unwrap();
-            save(&archive, "b", "one", &[]).unwrap();
-            save(&archive, "b", "two", &[]).unwrap();
-            let two = digest(&archive, "b@2");
-            if kill {
-                killed(|hook| drop(archive.remove_with_hook(&two, None, hook)), at);
-            } else {
-                let mut seen = Vec::new();
-                let done = archive.remove_with_hook(&two, None, &mut |step| {
-                    seen.push(step);
-                    if seen.len() > at {
-                        Err(io::Error::from(io::ErrorKind::StorageFull))
-                    } else {
-                        Ok(())
-                    }
-                });
-                assert_eq!(done.is_ok(), at == steps.len(), "{at}: {done:?}");
-                assert_eq!(seen, steps[..steps.len().min(at + 1)]);
-            }
-            let archive = Store::open(&folder, false).archive().unwrap();
-            let gone = at >= 3;
-            let left = if gone { vec![("b@1", "one")] } else { vec![("b@1", "one"), ("b@2", "two")] };
-            assert_eq!(shelf(&archive), whole(&left), "{at} {kill}");
-            assert_eq!(archive.list().unwrap(), Vec::new(), "{at} {kill}");
-            // The next save deletes what the stop left, and gives another number.
-            assert_eq!(save(&archive, "b", "three", &[]).unwrap(), "b@3", "{at} {kill}");
-            assert_eq!(path(&folder, &two).exists(), !gone, "{at} {kill}");
-        }
+    assert_eq!(shelf(&archive), []);
+    let all = ["low@1", "low@2", "middle@1", "top@1"].map(|name| Ok(name.to_owned()));
+    assert_eq!(gone(&archive), all);
+    // Each comes back by itself, in any order, and is whole once what it uses is there too.
+    restore(&archive, "top@1").unwrap();
+    assert_eq!(shelf(&archive), whole(&[("top@1", "over both")]));
+    let why = save(&archive, "more", "text", &["middle@1"]).unwrap_err();
+    let removed = "it was removed; bring it back from the list of your modules, or name another version";
+    assert_eq!(why, format!("more was not saved: middle@1 cannot be used: {removed}; what you had stays as it is"));
+    for name in ["middle@1", "low@2", "low@1"] {
+        restore(&archive, name).unwrap();
     }
+    assert_eq!(remove("low@1").unwrap_err(), stays);
+    let names = |all: Vec<(String, Vec<u8>)>| all.into_iter().filter(|(name, _)| name != LOCK).collect::<Vec<_>>();
+    assert_eq!(names(tree(&folder)), names(before));
 }
 
 #[test]
@@ -1343,5 +1333,436 @@ fn n1_a_version_that_is_damaged_cut_exchanged_or_gone_is_told_and_no_other_one_s
         assert!(why.starts_with(&format!("d was not saved: b@1 cannot be used: modules/{one}.txt {words}")), "{why}");
         assert_eq!(save(&archive, "b", "four", &["b@2"]).unwrap(), "b@3", "{what}");
         assert_eq!(shelf(&archive)[1], left[1], "{what}: the next save repairs nothing either");
+    }
+}
+
+/// The bytes of the version with the digest `digest`, wherever the archive has them.
+fn bytes_of(folder: &Path, digest: &str) -> Vec<Vec<u8>> {
+    [path(folder, digest), away(folder, digest)].iter().filter_map(|place| std::fs::read(place).ok()).collect()
+}
+
+/// Runs `act` with a program that ends before its step `at`, or with a disk that is full from there on.
+fn stopped_at(at: usize, kill: bool, act: impl FnOnce(&mut dyn FnMut(KeepStep) -> io::Result<()>)) {
+    if kill {
+        killed(act, at);
+        return;
+    }
+    let mut left = at;
+    act(&mut |_| match left {
+        0 => Err(io::Error::from(io::ErrorKind::StorageFull)),
+        _ => {
+            left -= 1;
+            Ok(())
+        }
+    });
+}
+
+const REMOVAL: [KeepStep; 7] = [
+    KeepStep::Lock,
+    KeepStep::MakeFolder,
+    KeepStep::Move,
+    KeepStep::SyncModules,
+    KeepStep::WriteTemp,
+    KeepStep::Publish,
+    KeepStep::SyncModules,
+];
+
+/// Wherever a removal or the way back stops, the version is there or it is removed, its text is whole in one file, no later
+/// save has its number, and another try goes on. So it is when the list is lost after the stop, or was damaged before it.
+#[test]
+fn n12_a_stop_at_any_step_leaves_a_version_that_is_there_or_removed() {
+    for back in [false, true] {
+        // The way back needs no folder.
+        let steps: Vec<_> = REMOVAL.into_iter().filter(|step| !back || *step != KeepStep::MakeFolder).collect();
+        let moved = 1 + steps.iter().position(|step| *step == KeepStep::Move).unwrap();
+        for at in 0..=steps.len() {
+            for (kill, list) in [(true, "whole"), (false, "whole"), (true, "lost"), (false, "lost"), (false, "damaged")]
+            {
+                let case = format!("{back} {at} {kill} {list}");
+                let folder = folder("own-n12-stop");
+                let archive = Store::open(&folder, false).archive().unwrap();
+                save(&archive, "b", "one", &[]).unwrap();
+                save(&archive, "b", "two", &[]).unwrap();
+                let two = digest(&archive, "b@2");
+                let had = bytes_of(&folder, &two);
+                if back {
+                    archive.remove(&two, None).unwrap();
+                }
+                let library = folder.join(MODULES).join(LIBRARY);
+                if list == "damaged" {
+                    std::fs::write(&library, "{").unwrap();
+                }
+                let (mut seen, mut done) = (Vec::new(), Ok(()));
+                stopped_at(at, kill, |hook| {
+                    let hook = &mut |step| {
+                        seen.push(step);
+                        hook(step)
+                    };
+                    done = match back {
+                        true => archive.restore_with_hook(("b", 2, &two), hook),
+                        false => archive.remove_with_hook(&two, None, hook),
+                    };
+                });
+                if list != "damaged" {
+                    assert_eq!(seen, steps[..steps.len().min(at + 1)], "{case}");
+                    assert_eq!(done.is_ok(), at == steps.len() || kill, "{case}: {done:?}");
+                }
+                if let Err(why) = &done {
+                    let not = if back { "was not brought back: " } else { " was not removed: " };
+                    let (before, after) = (why.contains(not) || why.contains(" stays: "), why.contains(", but "));
+                    assert_eq!((before, after), (at < moved, at >= moved), "{case}: {why}");
+                }
+                assert_eq!(bytes_of(&folder, &two), had, "{case}");
+                if list == "lost" {
+                    let _ = std::fs::remove_file(&library);
+                }
+
+                let archive = Store::open(&folder, false).archive().unwrap();
+                let there = back == (at >= moved);
+                let all = [("b@1", "one"), ("b@2", "two")];
+                assert_eq!(shelf(&archive), whole(&all[..1 + usize::from(there)]), "{case}");
+                let removed = if there { vec![] } else { vec![Ok("b@2".to_owned())] };
+                assert_eq!(gone(&archive), removed, "{case}");
+                // The next save has another number and changes nothing of that, and the version still goes both ways.
+                assert_eq!(save(&archive, "b", "three", &[]).unwrap(), "b@3", "{case}");
+                assert_eq!((gone(&archive), digest(&archive, "b@2")), (removed, two.clone()), "{case}");
+                if there {
+                    archive.remove(&two, None).unwrap();
+                    assert_eq!(gone(&archive), [Ok("b@2".to_owned())], "{case}");
+                }
+                restore(&archive, "b@2").unwrap();
+                assert_eq!(shelf(&archive), whole(&[all[0], all[1], ("b@3", "three")]), "{case}");
+                assert_eq!((bytes_of(&folder, &two), gone(&archive)), (had, vec![]), "{case}");
+            }
+        }
+    }
+}
+
+/// Its number stays its own, whatever happens to the list, and what names it is told what to do.
+#[test]
+fn n12_a_removed_version_keeps_its_number_without_the_list() {
+    for lose in [None, Some("{"), Some("")] {
+        let (folder, archive) = archive_in("own-n12-number");
+        for text in ["one", "two", "three"] {
+            save(&archive, "b", text, &[]).unwrap();
+        }
+        save(&archive, "c", "alone", &[]).unwrap();
+        for name in ["b@2", "b@3", "c@1"] {
+            archive.remove(&digest(&archive, name), None).unwrap();
+        }
+        let library = folder.join(MODULES).join(LIBRARY);
+        match lose {
+            None => std::fs::remove_file(&library).unwrap(),
+            Some(text) => std::fs::write(&library, text).unwrap(),
+        }
+        let archive = Store::open(&folder, false).archive().unwrap();
+        let removed = ["b@2", "b@3", "c@1"].map(|name| Ok(name.to_owned()));
+        assert_eq!((shelf(&archive), gone(&archive)), (whole(&[("b@1", "one")]), removed.to_vec()));
+        assert_eq!(save(&archive, "b", "four", &[]).unwrap(), "b@4");
+        assert_eq!(save(&archive, "c", "again", &[]).unwrap(), "c@2");
+        assert_eq!(gone(&archive), removed);
+        // A copy cannot take the name either, since the version may come back.
+        archive.remove(&digest(&archive, "c@2"), None).unwrap();
+        assert!(archive.keep(&[own("c", "a copy")]).unwrap_err().contains("your library has a module c of its own"));
+        restore(&archive, "b@3").unwrap();
+        assert_eq!(shelf(&archive), whole(&[("b@1", "one"), ("b@3", "three"), ("b@4", "four")]));
+    }
+}
+
+#[test]
+fn n12_what_cannot_be_brought_back_is_refused_and_stays() {
+    let (folder, archive) = archive_in("own-n12-refused");
+    for text in ["one", "two", "three", "four"] {
+        save(&archive, "b", text, &[]).unwrap();
+    }
+    let digests = [1, 2, 3, 4].map(|number| digest(&archive, &versioned("b", number)));
+    let [one, two, three, four] = &digests;
+    for digest in &digests[1..] {
+        archive.remove(digest, None).unwrap();
+    }
+    let refused = |module: &str, number: u32, digest: &str| {
+        let before = tree(&folder);
+        let why = archive.restore(module, number, digest).unwrap_err();
+        assert_eq!(tree(&folder), before, "{why}");
+        why
+    };
+    let none = |name: &str| format!("there is no {name} with this digest; look at the list again");
+    assert_eq!(refused("b", 1, one), "your module b@1 is there already");
+    assert_eq!(refused("b", 2, three), none("b@2"));
+    assert_eq!(refused("b", 9, two), none("b@9"));
+    assert_eq!(refused("c", 2, two), none("c@2"));
+    assert_eq!(refused("b", 2, "../../overlay"), none("b@2"));
+    // One is damaged, one is gone, and one has the text of another one.
+    let cut = std::fs::read(away(&folder, two)).unwrap();
+    std::fs::write(away(&folder, two), &cut[..cut.len() - 1]).unwrap();
+    std::fs::remove_file(away(&folder, three)).unwrap();
+    std::fs::write(away(&folder, four), &cut).unwrap();
+    let words = [
+        format!("modules/removed/{two}.txt is damaged: it does not match its digest"),
+        format!("modules/removed/{three}.txt is missing"),
+        format!("modules/removed/{four}.txt is damaged: it does not match its digest"),
+    ];
+    assert_eq!(gone(&archive), words.clone().map(Err));
+    for ((number, digest), why) in [(2, two), (3, three), (4, four)].into_iter().zip(&words) {
+        assert_eq!(refused("b", number, digest), format!("your module b@{number} was not brought back: {why}"));
+    }
+    // An import of the one that is gone for good is not told to bring it back.
+    let held = |number: u32| archive.library().unwrap()["b"][&number].held.clone().unwrap_err();
+    assert_eq!(held(3), format!("it was removed, and {}; name another version", words[1]));
+    assert_eq!(held(2), "it was removed; bring it back from the list of your modules, or name another version");
+    // The numbers stay theirs, and what is whole goes on.
+    assert_eq!(save(&archive, "b", "five", &["b@1"]).unwrap(), "b@5");
+    std::fs::write(away(&folder, two), &cut).unwrap();
+    restore(&archive, "b@2").unwrap();
+    assert_eq!(shelf(&archive), whole(&[("b@1", "one"), ("b@2", "two"), ("b@5", "five")]));
+}
+
+/// The bound of the archive counts what is there, and what was removed has one of its own.
+#[test]
+fn n12_what_was_removed_has_a_bound_of_its_own() {
+    let (folder, archive) = archive_in("own-n12-bound");
+    for text in ["one", "two", "three"] {
+        save(&archive, "b", text, &[]).unwrap();
+    }
+    let modules = folder.join(MODULES);
+    let filler = |at: &Path, i: usize| at.join(format!("{i:064x}.set-aside-1.json"));
+    for i in 3..MAX_FILES {
+        std::fs::write(filler(&modules, i), "").unwrap();
+    }
+    let full = "holds up to 512 files";
+    assert!(save(&archive, "b", "four", &[]).unwrap_err().contains(full));
+    let two = digest(&archive, "b@2");
+    archive.remove(&two, None).unwrap();
+    assert_eq!(save(&archive, "b", "four", &[]).unwrap(), "b@4", "the removed one counts no more");
+    let before = tree(&folder);
+    let why = restore(&archive, "b@2").unwrap_err();
+    assert!(why.starts_with("your module b@2 was not brought back: ") && why.contains(full), "{why}");
+    assert_eq!(tree(&folder), before);
+    std::fs::remove_file(filler(&modules, 3)).unwrap();
+    restore(&archive, "b@2").unwrap();
+
+    let removed = modules.join(REMOVED);
+    for i in 0..MAX_REMOVED - 1 {
+        std::fs::write(filler(&removed, i), "").unwrap();
+    }
+    archive.remove(&two, None).unwrap();
+    let before = tree(&folder);
+    let why = archive.remove(&digest(&archive, "b@3"), None).unwrap_err();
+    let most =
+        "modules/removed holds 4096 files, which is the most; move those that you do not need any more out of modules";
+    assert_eq!(why, format!("your module b@3 stays: {most}"));
+    assert_eq!(tree(&folder), before);
+    assert_eq!(shelf(&archive).len(), 3);
+}
+
+/// A file that says to be a version and is none by the list may still be the only one with its text, and so may what is left
+/// of a damaged one.
+#[test]
+fn n12_a_stray_file_of_a_version_is_moved_too() {
+    let (folder, archive) = archive_in("own-n12-stray");
+    save(&archive, "b", "one", &[]).unwrap();
+    let (two, stray) = (save(&archive, "b", "two", &[]).unwrap(), "stray");
+    let bytes = String::from_utf8(std::fs::read(path(&folder, &digest(&archive, &two))).unwrap()).unwrap();
+    let bytes = bytes.replace("\ntwo", &format!("\n{stray}"));
+    let twin = c600_digest::sha256_hex(bytes.as_bytes());
+    std::fs::write(path(&folder, &twin), &bytes).unwrap();
+    assert_eq!(archive.list().unwrap().len(), 1);
+    archive.remove(&twin, None).unwrap();
+    assert_eq!((archive.list().unwrap(), std::fs::read_to_string(away(&folder, &twin)).unwrap()), (vec![], bytes));
+    assert_eq!((shelf(&archive), gone(&archive)), (whole(&[("b@1", "one"), ("b@2", "two")]), vec![]));
+    // Without the list nobody knows which of the two is b@2, and no number is given.
+    let library = folder.join(MODULES).join(LIBRARY);
+    let list = std::fs::read(&library).unwrap();
+    std::fs::remove_file(&library).unwrap();
+    let why = shelf(&archive).pop().unwrap().1.unwrap_err();
+    let two = digest(&archive, "b@2");
+    let both = format!("modules/removed/{twin}.txt and modules/{two}.txt both say to be b@2");
+    assert_eq!(why, format!("{both}; move the wrong one out of modules"));
+    assert!(save(&archive, "b", "three", &[]).unwrap_err().contains("nothing tells which versions you had"));
+    // Also when both were removed, and then neither is offered back.
+    std::fs::rename(path(&folder, &two), away(&folder, &two)).unwrap();
+    let [Err(why)] = &gone(&archive)[..] else { panic!() };
+    assert!(why.contains(" both say to be b@2; move the wrong one out of modules"), "{why}");
+    let held = archive.library().unwrap()["b"][&2].held.clone().unwrap_err();
+    assert!(held.ends_with("move the wrong one out of modules; name another version"), "{held}");
+    std::fs::rename(away(&folder, &two), path(&folder, &two)).unwrap();
+    std::fs::write(&library, list).unwrap();
+
+    // What is left of a damaged version.
+    let had = std::fs::read(path(&folder, &two)).unwrap();
+    std::fs::write(path(&folder, &two), &had[..had.len() - 2]).unwrap();
+    archive.remove(&two, None).unwrap();
+    assert_eq!(std::fs::read(away(&folder, &two)).unwrap(), had[..had.len() - 2]);
+    let damaged = c600_digest::sha256_hex(b"another one");
+    std::fs::write(path(&folder, &damaged), &had[..had.len() - 2]).unwrap();
+    archive.remove(&damaged, None).unwrap();
+    assert_eq!(std::fs::read(away(&folder, &damaged)).unwrap(), had[..had.len() - 2]);
+}
+
+/// The solver, or a copy of the folder, put a file back by hand: it is there again, and a second removal loses nothing.
+#[test]
+fn n12_a_file_in_both_folders_is_one_version() {
+    let (folder, archive) = archive_in("own-n12-both");
+    save(&archive, "b", "one", &[]).unwrap();
+    let one = digest(&archive, "b@1");
+    archive.remove(&one, None).unwrap();
+    std::fs::copy(away(&folder, &one), path(&folder, &one)).unwrap();
+    assert_eq!((shelf(&archive), gone(&archive)), (whole(&[("b@1", "one")]), vec![]));
+    let had = std::fs::read(path(&folder, &one)).unwrap();
+    // A damaged one does not take the place of the whole one.
+    std::fs::write(path(&folder, &one), "cut").unwrap();
+    let before = tree(&folder);
+    let why = archive.remove(&one, None).unwrap_err();
+    assert!(why.starts_with("your module b@1 stays: ") && why.contains("move one of the two out of modules"), "{why}");
+    assert_eq!(tree(&folder), before);
+    std::fs::write(path(&folder, &one), &had).unwrap();
+    archive.remove(&one, None).unwrap();
+    assert_eq!((bytes_of(&folder, &one), gone(&archive)), (vec![had], vec![Ok("b@1".to_owned())]));
+}
+
+/// With the list lost, a file that nobody can read now may have been any version: no number is given until it is known.
+#[test]
+fn n10_an_unread_file_without_the_list_gives_no_number() {
+    for removed in [false, true] {
+        let (folder, archive) = archive_in("own-n10-unread");
+        save(&archive, "b", "one", &[]).unwrap();
+        let one = digest(&archive, "b@1");
+        let mut file = path(&folder, &one);
+        if removed {
+            archive.remove(&one, None).unwrap();
+            file = away(&folder, &one);
+        }
+        std::fs::remove_file(folder.join(MODULES).join(LIBRARY)).unwrap();
+        // A folder in its place cannot be read as a file, on every system.
+        let aside = folder.join("aside");
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let why = save(&archive, "b", "another", &[]).unwrap_err();
+        assert!(why.contains("so nothing tells which versions you had"), "{removed}: {why}");
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        assert_eq!(save(&archive, "b", "another", &[]).unwrap(), "b@2", "{removed}");
+    }
+}
+
+/// Somebody else's file in a folder without an archive stays what it is, at a start, in a list and at a save.
+#[test]
+fn n13_a_strangers_file_does_not_name_the_archive() {
+    let ((_, other), folder) = (archive_in("own-n13-away"), folder("own-n13"));
+    save(&other, "b", "theirs", &[]).unwrap();
+    let foreign = digest(&other, "b@1");
+    let theirs = std::fs::read(path(other.folder(), &foreign)).unwrap();
+    for place in [path(&folder, &foreign), away(&folder, &foreign)] {
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        std::fs::write(&place, &theirs).unwrap();
+        let archive = Store::open(&folder, false).archive().unwrap();
+        let before = tree(&folder);
+        let why = archive.mend().unwrap_err();
+        assert!(why.contains("modules/archive.json is missing, and modules/library.json does not say whose"), "{why}");
+        assert!(why.contains("move the modules that are not yours out of modules"), "{why}");
+        assert_eq!((shelf(&archive), gone(&archive)), (vec![], vec![]));
+        if place == path(&folder, &foreign) {
+            let [(name, Held::Damaged(why))] = &archive.list().unwrap()[..] else { panic!() };
+            assert!(*name == foreign && why.contains("comes from another folder"), "{why}");
+        }
+        for why in [save(&archive, "a", "mine", &[]).unwrap_err(), archive.keep(&[own("a", "x")]).unwrap_err()] {
+            assert!(why.contains("they may come from another folder"), "{why}");
+        }
+        let after: Vec<_> = tree(&folder).into_iter().filter(|(name, _)| name != LOCK).collect();
+        assert_eq!(after, before.into_iter().filter(|(name, _)| name != LOCK).collect::<Vec<_>>());
+        std::fs::remove_file(place).unwrap();
+    }
+    // Once it is out of the way the archive begins as ever, and then the same file is from another folder.
+    let archive = Store::open(&folder, false).archive().unwrap();
+    assert_eq!(save(&archive, "b", "mine", &[]).unwrap(), "b@1");
+    std::fs::write(path(&folder, &foreign), &theirs).unwrap();
+    assert_eq!(archive.mend().unwrap(), Vec::<String>::new());
+    assert_eq!(archive.list().unwrap()[0].1, Held::Damaged(format!("modules/{foreign}.txt comes from another folder")));
+    assert_eq!(shelf(&archive), whole(&[("b@1", "mine")]));
+}
+
+/// With the archive's name lost, a stranger's version beside the solver's copies or beside their own list changes nothing of
+/// whose the files are, and a copy of the same stranger does not vouch for it.
+#[test]
+fn n13_the_name_comes_back_from_the_list_or_the_copies_only() {
+    let (away_folder, other) = archive_in("own-n13-other");
+    save(&other, "b", "theirs", &[]).unwrap();
+    let foreign = digest(&other, "b@1");
+    let copy = other.keep(&[own("words_2", "their copy")]).unwrap().digest;
+    let put = |folder: &Path, digest: &str| std::fs::copy(path(&away_folder, digest), path(folder, digest)).unwrap();
+    let start = |name: &str| {
+        let (folder, archive) = archive_in(name);
+        archive.keep(&[own("words_3", "a copy")]).unwrap();
+        (folder, archive)
+    };
+    let foreign_words = format!("modules/{foreign}.txt comes from another folder");
+    let lose = |folder: &Path| {
+        let name = folder.join(MODULES).join(IDENTITY);
+        let had = std::fs::read(&name).unwrap();
+        std::fs::remove_file(&name).unwrap();
+        (name, had)
+    };
+
+    // The solver's copy names the archive, and the stranger's version stays the stranger's.
+    let (folder, archive) = start("own-n13-copies");
+    let (name, had) = lose(&folder);
+    put(&folder, &foreign);
+    assert!(archive.mend().unwrap()[0].contains("made again"));
+    assert_eq!(std::fs::read(&name).unwrap(), had);
+    assert!(archive.list().unwrap().contains(&(foreign.clone(), Held::Damaged(foreign_words.clone()))));
+    assert_eq!(shelf(&archive), []);
+
+    // So does the solver's list.
+    let (folder, archive) = archive_in("own-n13-list");
+    save(&archive, "a", "mine", &[]).unwrap();
+    let (name, had) = lose(&folder);
+    put(&folder, &foreign);
+    assert!(archive.mend().unwrap()[0].contains("made again"));
+    assert_eq!(std::fs::read(&name).unwrap(), had);
+    assert_eq!(shelf(&archive), whole(&[("a@1", "mine")]));
+    assert_eq!(archive.list().unwrap(), [(foreign.clone(), Held::Damaged(foreign_words))]);
+
+    // A copy and a version of one stranger, in a folder without an archive.
+    let folder = common::folder("own-n13-both");
+    std::fs::create_dir_all(folder.join(MODULES)).unwrap();
+    put(&folder, &foreign);
+    put(&folder, &copy);
+    let archive = Store::open(&folder, false).archive().unwrap();
+    assert!(archive.mend().unwrap_err().contains("they may come from another folder"));
+    assert!(!folder.join(MODULES).join(IDENTITY).exists());
+    assert_eq!(shelf(&archive), []);
+}
+
+/// The way back of a solver who lost one of the two files that say what is theirs: the other one is enough.
+#[test]
+fn n13_the_solvers_own_files_stay_theirs_when_one_list_is_lost() {
+    for removed in [false, true] {
+        for lost in [LIBRARY, IDENTITY] {
+            for damaged in [false, true] {
+                let (folder, archive) = archive_in("own-n13-own");
+                save(&archive, "b", "one", &[]).unwrap();
+                if removed {
+                    archive.remove(&digest(&archive, "b@1"), None).unwrap();
+                }
+                let file = folder.join(MODULES).join(lost);
+                if damaged {
+                    std::fs::write(&file, "{").unwrap()
+                } else {
+                    std::fs::remove_file(&file).unwrap()
+                }
+                let archive = Store::open(&folder, false).archive().unwrap();
+                let told = archive.mend().unwrap();
+                assert_eq!(told.is_empty(), lost == LIBRARY, "{told:?}");
+                match removed {
+                    true => assert_eq!(gone(&archive), [Ok("b@1".to_owned())]),
+                    false => assert_eq!(shelf(&archive), whole(&[("b@1", "one")])),
+                }
+                assert_eq!(save(&archive, "b", "two", &[]).unwrap(), "b@2");
+                if removed {
+                    restore(&archive, "b@1").unwrap();
+                }
+                assert_eq!(shelf(&archive), whole(&[("b@1", "one"), ("b@2", "two")]));
+            }
+        }
     }
 }

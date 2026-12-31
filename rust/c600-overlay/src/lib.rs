@@ -46,8 +46,8 @@ pub use file::{CommitError, Found, Prepared, SetAsideStep, Store, WriteStep, FIL
 pub use form::{shipped_seat_keys, Binding, Layout, Overlay, Product, Theme, Tool, FORMAT, VERSION};
 pub use lay::{changes, lay, Change, Dropped, Laid, KEPT_ROWS, LAYOUT_ORDER_PLACE};
 pub use own::{
-    replace, take_back, versioned, Archive, Copies, Held, KeepStep, Library, Made, Own, Saved, Version, IDENTITY,
-    LIBRARY, MODULES,
+    replace, take_back, versioned, Archive, Copies, Held, KeepStep, Library, Made, Own, Removed, Saved, Version,
+    IDENTITY, LIBRARY, MODULES, REMOVED,
 };
 pub use plan::{content, plan, step, with_parts, without_effect, Plan, LAYOUT_IN_USE};
 pub use read::{Fault, Reason};
