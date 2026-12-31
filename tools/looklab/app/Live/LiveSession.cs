@@ -358,10 +358,12 @@ internal static class LiveChecks
         int layoutAt = demo.Layout.Cursor, layoutSteps = demo.Layout.Steps.Count, cursor = demo.Moves.Cursor;
         Require(frame.Press("Ctrl+Z") && demo.Moves.Cursor == cursor - 1 && frame.Press("Ctrl+Y") && demo.Moves.Cursor == cursor && demo.Layout.Cursor == layoutAt, fault, "the move history keys did not act alone");
         // The layout has no history (Q2.3 of the owner's picks of 31 December 2026): a theme chosen by hand is no step, and
-        // no press of either undo key takes it back.
+        // no undo of either history takes it back.
         string themeWas = frame.Tokens.Theme.Id;
-        Require(frame.Press("T") && demo.Layout.Steps.Count == layoutSteps && frame.Tokens.Theme.Id is var themeNow && themeNow != themeWas &&
-            frame.Press("Ctrl+Alt+Z") && frame.Tokens.Theme.Id == themeNow && demo.Layout.Cursor == layoutAt && demo.Moves.Cursor == cursor, fault, "what the solver arranged is a step, or an undo took it back");
+        bool chosen = frame.Press("T"); string themeNow = frame.Tokens.Theme.Id;
+        demo.Execute("layout.undo", null);
+        Require(chosen && demo.Layout.Steps.Count == layoutSteps && themeNow != themeWas &&
+            frame.Tokens.Theme.Id == themeNow && demo.Layout.Cursor == layoutAt && demo.Moves.Cursor == cursor, fault, "what the solver arranged is a step, or an undo took it back");
         Require(frame.Press("T") && frame.Tokens.Theme.Id == themeWas, fault, "the theme key did not step back");
         demo.Execute("session.undo.partial", null); bool inside = demo.Moves.Inner == 1;
         demo.Execute("session.rollback", "2"); demo.Execute("operation.preview", "sample:2"); now += 1;

@@ -289,9 +289,9 @@ fn completion_kind(receipt: &Receipt, layer: &CommandLayer<MemoryStore>) -> &'st
 // ------------------------------------------------------------------------------------------------------ tests
 
 /// The panel's rows are LP5's block of the command table as the host serves it, eleven rows with the section 6 shapes,
-/// and the two rows of a claim: none a commit or app row, none taking a token, preparing a preview or having a gate; H-08 holds them as its
-/// fifth delta (owner, 23 November 2026, item 3.1), so the table is H-08's rows as H-08 has them, none added twice, and
-/// the H-08 rows the panel invokes are in the table.
+/// and the two rows of a claim: none a commit or app row, none taking a token, preparing a preview or having a gate;
+/// H-08 holds them as its fifth delta (owner, 23 November 2026, item 3.1), so the table is H-08's rows as H-08 has
+/// them, none added twice, and the H-08 rows the panel invokes are in the table.
 ///
 /// CT-LB5-11 (source, part: `research.obligation.export` is a `file` row that takes no token and has no gate, action
 /// guard or preview, so an export reaches no commit gate; not run here: the export, which `panel_driver_end_to_end`

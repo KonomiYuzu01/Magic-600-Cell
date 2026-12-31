@@ -278,6 +278,21 @@ impl Solve {
         self.done(row, json::object([("hint", hint.to_json())]));
     }
 
+    /// The undo or redo of the solver's last change of a record, a role or a lock.
+    fn desk_step(&mut self, direction: Direction) {
+        let hint = self.layer.desk_hint(direction).expect("a target");
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        self.done(row, json::object([("hint", hint.to_json())]));
+    }
+
+    fn desk_undo(&mut self) {
+        self.desk_step(Direction::Undo);
+    }
+
+    fn desk_redo(&mut self) {
+        self.desk_step(Direction::Redo);
+    }
+
     fn undo(&mut self) {
         self.step(Direction::Undo);
     }
@@ -563,11 +578,13 @@ fn a_write_of_words_changes_no_step_no_preview_and_no_target() {
     let other = rows.iter().find(|row| row.orbit == one.orbit && row.piece != one.piece).unwrap();
     let target = [("destination", Value::Int(other.piece as i64)), ("piece", Value::Int(one.piece as i64))];
     f.done(solving::TARGET_ROW, json::object(target));
-    f.undo();
-    f.redo();
+    f.desk_undo();
+    f.desk_redo();
     let hints = |f: &Solve| {
-        [Direction::Undo, Direction::Redo]
-            .map(|way| f.layer.undo_hint(way).map(|hint| hint.to_json().get("target").cloned()))
+        [Direction::Undo, Direction::Redo].map(|way| {
+            [f.layer.undo_hint(way), f.layer.desk_hint(way)]
+                .map(|hint| hint.map(|hint| hint.to_json().get("target").cloned()))
+        })
     };
     let before = hints(&f);
     assert!(f.layer.current_target().unwrap().current);
@@ -582,6 +599,9 @@ fn a_write_of_words_changes_no_step_no_preview_and_no_target() {
     // The undo of the moves and that of the layout never reach the words.
     while f.layer.undo_hint(Direction::Undo).is_some() {
         f.undo();
+    }
+    while f.layer.desk_hint(Direction::Undo).is_some() {
+        f.desk_undo();
     }
     assert_eq!(said_at(&f.read(begun), first).as_deref(), Some("a step"));
     assert_eq!(f.layer.layout_hint(Direction::Undo), None);
@@ -1089,8 +1109,9 @@ fn a_file_changes_nothing() {
     f.serve();
     let now = |f: &Solve| {
         let at = f.layer.position();
-        let hints = [Direction::Undo, Direction::Redo].map(|way| f.layer.undo_hint(way).map(|hint| hint.to_json()));
-        let stands = (f.layer.revision().clone(), at.order, at.moves, at.layout, hints);
+        let hints = [Direction::Undo, Direction::Redo]
+            .map(|way| [f.layer.undo_hint(way), f.layer.desk_hint(way)].map(|hint| hint.map(|hint| hint.to_json())));
+        let stands = (f.layer.revision().clone(), at.order, at.moves, at.layout, at.desk, hints);
         (stands, f.layer.store().log.len(), f.read(begun))
     };
     let before = now(&f);

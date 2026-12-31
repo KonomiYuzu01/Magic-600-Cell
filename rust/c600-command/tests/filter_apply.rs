@@ -277,10 +277,10 @@ impl Fixture {
         self.shell.send(&mut self.layer, press)
     }
 
-    /// The undo or redo of the action on top of its stack.
+    /// The undo or redo of the solver's last change of a record.
     fn step(&mut self, direction: Direction) -> Receipt {
-        let hint = self.layer.undo_hint(direction).expect("an eligible target");
-        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        let hint = self.layer.desk_hint(direction).expect("an eligible target");
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
         self.shell.invoke(&mut self.layer, row, json::object([("hint", hint.to_json())])).unwrap()
     }
 
@@ -536,12 +536,12 @@ fn an_apply_that_writes_no_record_takes_no_undo_entry() {
     let mut f = fixture();
     assert!(completed(&f.write("w", letters(&[1]))));
     let _predicate = f.predicate(letters(&[1]));
-    let top = f.layer.undo_hint(Direction::Undo).map(|hint| hint.target);
+    let top = f.layer.desk_hint(Direction::Undo).map(|hint| hint.target);
     let job = f.start(WORKSPACE_APPLY, json::object([]));
     assert!(completed(&f.finish(job, JobOutput::of(Value::Null))));
-    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), top);
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|hint| hint.target), top);
     let g = reopen(&f.layer);
-    assert_eq!(g.undo_hint(Direction::Undo), f.layer.undo_hint(Direction::Undo));
+    assert_eq!(g.desk_hint(Direction::Undo), f.layer.desk_hint(Direction::Undo));
 }
 
 /// A predicate row's completion is an undoable action of its own: H-08 gives `structure.layer` the undo class
@@ -554,20 +554,20 @@ fn a_job_that_writes_over_an_applied_filter_is_its_own_undo_entry() {
         let mut f = fixture();
         assert!(completed(&f.write("w", letters(&[1]))));
         let _predicate = f.predicate(letters(&[1]));
-        let below = f.layer.undo_hint(Direction::Undo).map(|hint| hint.target);
+        let below = f.layer.desk_hint(Direction::Undo).map(|hint| hint.target);
         assert!(completed(&f.workspace_apply(&[(FILTERED, letters(&[7]))])));
         if undone {
             assert!(committed(&f.step(Direction::Undo)));
-            assert!(f.layer.undo_hint(Direction::Redo).is_some());
+            assert!(f.layer.desk_hint(Direction::Redo).is_some());
         }
         let args = if writer == LAYER { layer_args(1, 2) } else { json::object([]) };
         let job = f.start(writer, args);
         assert!(completed(&f.finish(job, output(Value::Null, &[(FILTERED, letters(&[9]))]))));
         assert_eq!(f.record(FILTERED).1, Some(letters(&[9])), "{writer} {undone}");
-        assert!(f.layer.undo_hint(Direction::Redo).is_none(), "{writer} {undone}");
+        assert!(f.layer.desk_hint(Direction::Redo).is_none(), "{writer} {undone}");
         let g = reopen(&f.layer);
         for direction in [Direction::Undo, Direction::Redo] {
-            assert_eq!(g.undo_hint(direction), f.layer.undo_hint(direction), "{writer} {undone} {direction:?}");
+            assert_eq!(g.desk_hint(direction), f.layer.desk_hint(direction), "{writer} {undone} {direction:?}");
         }
         assert!(committed(&f.step(Direction::Undo)));
         let applied = if undone { None } else { Some(letters(&[7])) };
@@ -576,7 +576,7 @@ fn a_job_that_writes_over_an_applied_filter_is_its_own_undo_entry() {
             assert!(committed(&f.step(Direction::Undo)));
             assert_eq!(f.record(FILTERED).1, None, "{writer}: the apply's undo");
         }
-        assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), below, "{writer} {undone}");
+        assert_eq!(f.layer.desk_hint(Direction::Undo).map(|hint| hint.target), below, "{writer} {undone}");
         assert_eq!(f.record("w").1, Some(letters(&[1])), "{writer} {undone}");
     }
 }
@@ -586,7 +586,7 @@ fn a_job_that_writes_over_an_applied_filter_is_its_own_undo_entry() {
 fn a_cut_runs_on_through_the_other_records_of_an_applied_filter() {
     for case in ["plain", "written after", "undone"] {
         let mut f = fixture();
-        let top = |f: &Fixture| f.layer.undo_hint(Direction::Undo).map(|hint| hint.target);
+        let top = |f: &Fixture| f.layer.desk_hint(Direction::Undo).map(|hint| hint.target);
         let _predicate = f.predicate(letters(&[1]));
         let first = top(&f);
         assert!(completed(&f.write("w", letters(&[1]))));
@@ -607,10 +607,10 @@ fn a_cut_runs_on_through_the_other_records_of_an_applied_filter() {
             _ => {}
         }
         assert!(completed(&f.play(FILTERED, letters(&[9]))));
-        assert!(f.layer.undo_hint(Direction::Redo).is_none(), "{case}");
+        assert!(f.layer.desk_hint(Direction::Redo).is_none(), "{case}");
         let g = reopen(&f.layer);
         for direction in [Direction::Undo, Direction::Redo] {
-            assert_eq!(g.undo_hint(direction), f.layer.undo_hint(direction), "{case} {direction:?}");
+            assert_eq!(g.desk_hint(direction), f.layer.desk_hint(direction), "{case} {direction:?}");
         }
         match case {
             "plain" => assert_eq!(top(&f), below),
@@ -638,7 +638,7 @@ fn a_cut_runs_on_through_the_other_records_of_an_applied_filter() {
 #[test]
 fn the_cut_runs_on_through_the_redo_stack() {
     let mut f = fixture();
-    let top = |f: &Fixture| f.layer.undo_hint(Direction::Undo).map(|hint| hint.target);
+    let top = |f: &Fixture| f.layer.desk_hint(Direction::Undo).map(|hint| hint.target);
     let _predicate = f.predicate(letters(&[1]));
     assert!(completed(&f.write("w", letters(&[1]))));
     let below = top(&f);
@@ -647,13 +647,13 @@ fn the_cut_runs_on_through_the_redo_stack() {
     assert!(committed(&f.step(Direction::Undo)));
     assert!(committed(&f.step(Direction::Undo)));
     assert_eq!((f.record("z").1, f.record(FILTERED).1), (None, None));
-    assert!(f.layer.undo_hint(Direction::Redo).is_some());
+    assert!(f.layer.desk_hint(Direction::Redo).is_some());
     assert!(completed(&f.play(FILTERED, letters(&[9]))));
-    assert!(f.layer.undo_hint(Direction::Redo).is_none(), "both undone actions leave the redo stack");
+    assert!(f.layer.desk_hint(Direction::Redo).is_none(), "both undone actions leave the redo stack");
     assert_eq!(top(&f), below);
     let g = reopen(&f.layer);
     for direction in [Direction::Undo, Direction::Redo] {
-        assert_eq!(g.undo_hint(direction), f.layer.undo_hint(direction), "{direction:?}");
+        assert_eq!(g.desk_hint(direction), f.layer.desk_hint(direction), "{direction:?}");
     }
 }
 
@@ -662,7 +662,7 @@ fn the_cut_runs_on_through_the_redo_stack() {
 fn an_applied_filter_undoes_and_redoes_in_the_workspace() {
     let mut f = fixture();
     let _predicate = f.predicate(letters(&[1]));
-    let first = f.layer.undo_hint(Direction::Undo).map(|hint| hint.target);
+    let first = f.layer.desk_hint(Direction::Undo).map(|hint| hint.target);
     assert!(completed(&f.write(FILTERED, letters(&[1]))));
     assert!(completed(&f.workspace_apply(&[(FILTERED, letters(&[7])), ("count", letters(&[5]))])));
     assert_eq!((f.record(FILTERED), f.record("count")), ((2, Some(letters(&[7]))), (1, Some(letters(&[5])))));
@@ -674,7 +674,7 @@ fn an_applied_filter_undoes_and_redoes_in_the_workspace() {
     let g = reopen(&f.layer);
     assert_eq!(g.records(), f.layer.records());
     for direction in [Direction::Undo, Direction::Redo] {
-        assert_eq!(g.undo_hint(direction), f.layer.undo_hint(direction), "{direction:?}");
+        assert_eq!(g.desk_hint(direction), f.layer.desk_hint(direction), "{direction:?}");
     }
 
     assert!(committed(&f.step(Direction::Redo)));
@@ -683,13 +683,13 @@ fn an_applied_filter_undoes_and_redoes_in_the_workspace() {
     let g = reopen(&f.layer);
     assert_eq!(g.records(), f.layer.records());
     for direction in [Direction::Undo, Direction::Redo] {
-        assert_eq!(g.undo_hint(direction), f.layer.undo_hint(direction), "{direction:?}");
+        assert_eq!(g.desk_hint(direction), f.layer.desk_hint(direction), "{direction:?}");
     }
 
     assert!(committed(&f.step(Direction::Undo)));
     assert!(committed(&f.step(Direction::Undo)));
     assert_eq!((f.record(FILTERED), f.record("count")), ((6, None), (4, None)));
-    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), first, "the predicate's completion");
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|hint| hint.target), first, "the predicate's completion");
 }
 
 /// The journal form (draft): an applied filter's workspace completion, its undo and its redo carry `records` and read
@@ -1140,8 +1140,8 @@ mod p5 {
         assert_eq!(f.mechanics(), before_mech);
 
         // Undo restores def1; replace the live layer with the reopened instance BEFORE redo (P5-17)!
-        let hint = f.layer.undo_hint(Direction::Undo).unwrap();
-        let r = f.shell.invoke(&mut f.layer, "session.undo", json::object([("hint", hint.to_json())])).unwrap();
+        let hint = f.layer.desk_hint(Direction::Undo).unwrap();
+        let r = f.shell.invoke(&mut f.layer, "desk.undo", json::object([("hint", hint.to_json())])).unwrap();
         assert!(matches!(r.status, Status::Committed(_)));
         assert_eq!(f.layer.applied_filter().unwrap(), Some(def1.clone()));
         assert_eq!(f.mechanics(), before_mech);
@@ -1152,8 +1152,8 @@ mod p5 {
         assert_eq!(f.mechanics(), before_mech);
 
         // Redo on the REOPENED layer restores def2 and survives another reopen!
-        let hint = f.layer.undo_hint(Direction::Redo).unwrap();
-        let r = f.shell.invoke(&mut f.layer, "session.redo", json::object([("hint", hint.to_json())])).unwrap();
+        let hint = f.layer.desk_hint(Direction::Redo).unwrap();
+        let r = f.shell.invoke(&mut f.layer, "desk.redo", json::object([("hint", hint.to_json())])).unwrap();
         assert!(matches!(r.status, Status::Committed(_)));
         assert_eq!(f.layer.applied_filter().unwrap(), Some(def2.clone()));
         assert_eq!(reopen_p5(&f.layer).applied_filter().unwrap(), Some(def2));
@@ -1161,8 +1161,8 @@ mod p5 {
 
         // Undoing both on the reopened layer returns to no applied filter.
         for _ in 0..2 {
-            let hint = f.layer.undo_hint(Direction::Undo).unwrap();
-            let r = f.shell.invoke(&mut f.layer, "session.undo", json::object([("hint", hint.to_json())])).unwrap();
+            let hint = f.layer.desk_hint(Direction::Undo).unwrap();
+            let r = f.shell.invoke(&mut f.layer, "desk.undo", json::object([("hint", hint.to_json())])).unwrap();
             assert!(matches!(r.status, Status::Committed(_)));
         }
         assert_eq!(f.layer.applied_filter().unwrap(), None);
@@ -1811,7 +1811,7 @@ mod p5 {
         assert_eq!(v2_ref.version, 2);
 
         // Undo applied filter back to `applied_ref` so predicate matches, leaving "Edges" at v2!
-        let hint = f.layer.undo_hint(Direction::Undo).unwrap();
+        let hint = f.layer.desk_hint(Direction::Undo).unwrap();
         // Wait: top of undo stack is the save of v2; let's test the race directly without changing applied filter!
         let _ = hint;
         // Completing J1 must fail (applied ref changed or destination version changed) and leave "Edges" at v2!
@@ -2180,10 +2180,10 @@ mod p5 {
                     f.layer.take_program_job().unwrap();
                     let eval = f.evaluator.evaluate(f.layer.filter_preview_request(pjob).unwrap()).unwrap();
                     // Undo ONLY `filter.apply`.
-                    let hint = f.layer.undo_hint(Direction::Undo).unwrap();
+                    let hint = f.layer.desk_hint(Direction::Undo).unwrap();
                     assert!(matches!(
                         f.shell
-                            .invoke(&mut f.layer, "session.undo", json::object([("hint", hint.to_json())]))
+                            .invoke(&mut f.layer, "desk.undo", json::object([("hint", hint.to_json())]))
                             .unwrap()
                             .status,
                         Status::Committed(_)
@@ -2201,10 +2201,10 @@ mod p5 {
                         .unwrap();
                     let Status::Running(ajob) = r.status else { panic!("{r:?}") };
                     f.layer.take_program_job().unwrap();
-                    let hint = f.layer.undo_hint(Direction::Undo).unwrap();
+                    let hint = f.layer.desk_hint(Direction::Undo).unwrap();
                     assert!(matches!(
                         f.shell
-                            .invoke(&mut f.layer, "session.undo", json::object([("hint", hint.to_json())]))
+                            .invoke(&mut f.layer, "desk.undo", json::object([("hint", hint.to_json())]))
                             .unwrap()
                             .status,
                         Status::Committed(_)
@@ -2405,11 +2405,11 @@ mod p5 {
             f3.shell = Shell::new(Secret::fixed(SECRET), "shell");
         }
         let step = |f: &mut P5Fixture, row: &str, direction| {
-            let hint = f.layer.undo_hint(direction).unwrap();
+            let hint = f.layer.desk_hint(direction).unwrap();
             let r = f.shell.invoke(&mut f.layer, row, json::object([("hint", hint.to_json())])).unwrap();
             assert!(matches!(r.status, Status::Committed(_)), "{r:?}");
         };
-        step(&mut f3, "session.undo", Direction::Undo);
+        step(&mut f3, "desk.undo", Direction::Undo);
         assert_eq!(f3.layer.saved_filter_ref("Outer"), Some(outer.clone()), "the undo gives `Inner`'s own write back");
         assert!(matches!(load(&mut f3), Status::Running(_)));
 
@@ -2435,8 +2435,8 @@ mod p5 {
         assert!(matches!(f5.save_set("identity", "TempSet", &[1000], false).status, Status::Completed(_)));
         let applied = f5.apply_expression("set(\"TempSet\")", FilterKind::Query, FilterComposition::Replace);
         let reference = f5.layer.applied_filter_ref().unwrap();
-        step(&mut f5, "session.undo", Direction::Undo);
-        step(&mut f5, "session.undo", Direction::Undo);
+        step(&mut f5, "desk.undo", Direction::Undo);
+        step(&mut f5, "desk.undo", Direction::Undo);
         assert!(f5.layer.record(&saved_set_record("TempSet")).is_none());
         let gen = f5.next_gen;
         f5.next_gen += 1;
@@ -2446,8 +2446,8 @@ mod p5 {
             .unwrap();
         let (_, absent) = f5.run_preview(named.to_json());
         assert_eq!(absent.status.code(), Some(code::NAMED_OBJECT_INVALID), "no such set: {absent:?}");
-        step(&mut f5, "session.redo", Direction::Redo);
-        step(&mut f5, "session.redo", Direction::Redo);
+        step(&mut f5, "desk.redo", Direction::Redo);
+        step(&mut f5, "desk.redo", Direction::Redo);
         for layer in [&f5.layer, &reopen_p5(&f5.layer)] {
             assert_eq!(layer.applied_filter_state(), AppliedFilterState::Active(applied.clone()));
             assert_eq!(layer.applied_filter_ref().as_ref(), Some(&reference));
@@ -2957,17 +2957,25 @@ mod p5 {
         }
 
         fn step(f: &mut P5Fixture, row: &str, direction: Direction) {
-            let hint = f.layer.undo_hint(direction).expect("an eligible target");
+            let hint = f.layer.desk_hint(direction).expect("an eligible target");
             let r = f.shell.invoke(&mut f.layer, row, json::object([("hint", hint.to_json())])).unwrap();
             assert!(matches!(r.status, Status::Committed(_)), "{row}: {r:?}");
         }
 
         fn undo(f: &mut P5Fixture) {
-            step(f, "session.undo", Direction::Undo);
+            step(f, "desk.undo", Direction::Undo);
         }
 
         fn redo(f: &mut P5Fixture) {
-            step(f, "session.redo", Direction::Redo);
+            step(f, "desk.redo", Direction::Redo);
+        }
+
+        /// Takes the last twist back.
+        fn untwist(f: &mut P5Fixture) {
+            let hint = f.layer.undo_hint(Direction::Undo).expect("a twist");
+            let args = json::object([("hint", hint.to_json())]);
+            let r = f.shell.invoke(&mut f.layer, "session.undo", args).unwrap();
+            assert!(matches!(r.status, Status::Committed(_)), "{r:?}");
         }
 
         fn candidate(f: &mut P5Fixture, expr: &str, kind: FilterKind) -> FilterRef {
@@ -3110,12 +3118,12 @@ mod p5 {
             let job = start(&mut f, FILTER_SAVE_ROW, args).unwrap();
             undo(&mut f);
             assert!(f.layer.record(&saved_filter_record("Edges")).is_none());
-            let (log, redo_top) = (f.layer.store().log.len(), f.layer.undo_hint(Direction::Redo));
+            let (log, redo_top) = (f.layer.store().log.len(), f.layer.desk_hint(Direction::Redo));
             let out = out_record(FILTER_SAVE_ROW, Value::Null);
             let receipt = f.layer.finish_program_job_with(job, Ok(out)).unwrap();
             assert_eq!(receipt.status.code(), Some(code::REVISION_CHANGED), "{receipt:?}");
             assert_eq!(f.layer.store().log.len(), log);
-            assert_eq!(f.layer.undo_hint(Direction::Redo), redo_top);
+            assert_eq!(f.layer.desk_hint(Direction::Redo), redo_top);
         }
 
         /// Rule 3.
@@ -3233,7 +3241,7 @@ mod p5 {
 
         /// The state that a refused step leaves as it was.
         fn standing(layer: &CommandLayer) -> (usize, String, [Option<c600_command::ActionHint>; 2]) {
-            let hints = [layer.undo_hint(Direction::Undo), layer.undo_hint(Direction::Redo)];
+            let hints = [layer.desk_hint(Direction::Undo), layer.desk_hint(Direction::Redo)];
             (layer.store().log.len(), format!("{:?} {:?}", layer.revision(), layer.records()), hints)
         }
 
@@ -4162,9 +4170,10 @@ mod p5 {
                     same(&f.layer, "after a redo");
                     same(&reopen_p5(&f.layer), "after a reopen");
                     // Back to the state of the capture, for the next kind.
-                    for _ in 0..4 {
+                    for _ in 0..3 {
                         undo(&mut f);
                     }
+                    untwist(&mut f);
                 }
             }
         }
@@ -4280,7 +4289,7 @@ mod p5 {
 
                 // An undo of the apply gives the earlier filter back, or none; what was captured says nothing of it.
                 undo(&mut f);
-                undo(&mut f);
+                untwist(&mut f);
                 assert!(!f.layer.applied_filter_stands(&now) && !f.layer.applied_filter_stands(&before));
                 assert!(f.layer.applied_filter_request(Some(&now)).unwrap().is_none(), "no filter is applied again");
             }
@@ -4532,10 +4541,16 @@ mod p5 {
             log: usize,
             records: BTreeMap<String, WorkspaceRecord>,
             revision: Revision,
-            hints: [Option<ActionHint>; 2],
+            hints: [Option<ActionHint>; 4],
             mechanics: (String, Vec<usize>),
             applied: AppliedFilterState,
             reference: Option<FilterRef>,
+        }
+
+        /// The undo and redo targets of the moves and of the desk.
+        fn hints(layer: &CommandLayer) -> [Option<ActionHint>; 4] {
+            let [undo, redo] = [Direction::Undo, Direction::Redo];
+            [layer.undo_hint(undo), layer.undo_hint(redo), layer.desk_hint(undo), layer.desk_hint(redo)]
         }
 
         struct Walk {
@@ -4620,7 +4635,7 @@ mod p5 {
                     log: layer.store().log.len(),
                     records: layer.records().clone(),
                     revision: layer.revision().clone(),
-                    hints: [layer.undo_hint(Direction::Undo), layer.undo_hint(Direction::Redo)],
+                    hints: hints(layer),
                     mechanics: self.f.mechanics(),
                     applied: layer.applied_filter_state(),
                     reference: layer.applied_filter_ref(),
@@ -5203,14 +5218,28 @@ mod p5 {
                         assert!(matches!(r.status, Status::Completed(_)), "{r:?}");
                     }
                     Op::Undo | Op::Redo => {
-                        let (row, direction) = match op {
-                            Op::Undo => ("session.undo", Direction::Undo),
-                            _ => ("session.redo", Direction::Redo),
+                        let direction = if matches!(op, Op::Undo) { Direction::Undo } else { Direction::Redo };
+                        // The newest action first back and the oldest first forward, of the desk's changes and the moves.
+                        let mut hints = [
+                            (self.f.layer.desk_hint(direction), ["desk.undo", "desk.redo"]),
+                            (self.f.layer.undo_hint(direction), ["session.undo", "session.redo"]),
+                        ];
+                        hints.sort_by_key(|(hint, _)| hint.as_ref().map_or(0, |hint| hint.target));
+                        let next = match direction {
+                            Direction::Undo => hints.iter().rev().find(|(hint, _)| hint.is_some()),
+                            Direction::Redo => hints.iter().find(|(hint, _)| hint.is_some()),
                         };
-                        let Some(hint) = self.f.layer.undo_hint(direction) else { return };
+                        let Some((Some(hint), rows)) = next else { return };
+                        let row = rows[usize::from(direction == Direction::Redo)];
                         let draft = self.version(FILTER_DRAFT_RECORD);
                         let args = json::object([("confirm", Value::Bool(true)), ("hint", hint.to_json())]);
                         let r = self.f.shell.invoke(&mut self.f.layer, row, args).unwrap();
+                        if row.starts_with("session.") && !self.f.layer.protected().orbits().is_empty() {
+                            // A lock that came after a twist was taken back is in the way of its redo.
+                            assert_eq!(r.status.code(), Some(code::ORBIT_WOULD_MOVE), "{r:?}");
+                            assert_eq!(self.standing(), before, "{}", self.trace());
+                            return;
+                        }
                         assert!(matches!(r.status, Status::Committed(_)), "{r:?}");
                         mechanical = true;
                         if self.version(FILTER_DRAFT_RECORD) != draft
@@ -5325,8 +5354,7 @@ mod p5 {
                     assert_eq!(reopened.applied_filter_ref(), after.reference, "{trace}");
                     assert_eq!(reopened.draft_filter(), self.f.layer.draft_filter(), "{trace}");
                     assert_eq!(reopened.saved_filter_ref("Edges"), self.f.layer.saved_filter_ref("Edges"), "{trace}");
-                    let hints = [reopened.undo_hint(Direction::Undo), reopened.undo_hint(Direction::Redo)];
-                    assert_eq!(hints, after.hints, "{trace}");
+                    assert_eq!(hints(&reopened), after.hints, "{trace}");
                     assert_eq!(reopened.snapshot().digest(), after.mechanics.0, "{trace}");
                     assert_eq!(reopened.protected().orbits(), after.mechanics.1, "{trace}");
                 }

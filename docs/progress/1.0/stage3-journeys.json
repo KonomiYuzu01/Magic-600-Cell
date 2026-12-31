@@ -512,12 +512,12 @@
    "id": "J-022",
    "title": "Flows 2, 4 and 6: the grip map goes back with one undo, a checkpoint comes back with a question",
    "kind": "multi_flow",
-   "source": ["grip.rebind", "twist.apply", "session.undo", "session.checkpoint.save", "session.checkpoint.restore"],
+   "source": ["grip.rebind", "desk.undo", "twist.apply", "session.undo", "session.checkpoint.save", "session.checkpoint.restore"],
    "start": "standard",
    "steps": [
     {"do": {"command": "grip.rebind", "args": {"anchor": 17, "map": [{"cap": 0, "frame": "f0"}, {"cap": 3, "frame": "f1"}], "expected_map": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"}}, "expect": "completed(workspace); the map in force has slots 0 and 3; digest s0."},
     {"do": {"command": "grip.rebind", "args": {"anchor": 17, "map": [{"cap": 1, "frame": "f0"}], "expected_map": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"}}, "expect": "Refused, KN5:stale.revision_changed: the map in force is not the one that this act expects."},
-    {"do": {"command": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "token": "solver-action-1"}}, "expect": "committed; the default map is in force again; digest s0."},
+    {"do": {"command": "desk.undo", "args": {"hint": {"@": "status/desk/undo"}, "token": "solver-action-1"}}, "expect": "committed; the default map is in force again; digest s0, and the move history has no step."},
     {"do": {"command": "session.checkpoint.save", "args": {"name": "before-turns", "revision": {"@": "status/revision"}, "token": "solver-action-2"}}, "expect": "committed; the checkpoint names s0; the move history has no step for it."},
     {"do": {"command": "twist.apply", "args": {"cap": 0, "rotation": 2, "token": "solver-action-3"}}, "expect": "committed; s0 to s1."},
     {"do": {"command": "session.checkpoint.restore", "args": {"checkpoint": {"record": "checkpoint/before-turns", "version": 1}, "token": "solver-action-4"}, "answer": "cancel"}, "expect": "The program asks (KN5:input.confirmation_required); after the no the digest is s1."},
@@ -526,7 +526,7 @@
    ],
    "ends": "Digest s1; the default grip map is in force; the checkpoint still names s0.",
    "runs": "headless",
-   "must_fail": "Leave the new map in force after session.undo (rust/c600-command/src/grip.rs); step 3 turns red."
+   "must_fail": "Leave the new map in force after desk.undo (rust/c600-command/src/grip.rs); step 3 turns red."
   },
   {
    "id": "J-023",
@@ -704,7 +704,7 @@
    "id": "J-033",
    "title": "Long day: the program is killed after turns, a macro and a lock",
    "kind": "long_day",
-   "source": ["ADR-D01.14", "D03-P-26", "twist.apply", "macro.save", "protection.orbit.set", "session.resume", "session.history", "session.undo", "session.redo"],
+   "source": ["ADR-D01.14", "D03-P-26", "twist.apply", "macro.save", "protection.orbit.set", "session.resume", "session.history", "desk.undo", "session.undo", "session.redo"],
    "start": "standard",
    "steps": [
     {"do": {"command": "twist.apply", "args": {"cap": 0, "rotation": 2, "token": "solver-action-1"}}, "expect": "committed; s0 to s1."},
@@ -714,11 +714,11 @@
     {"do": {"action": "process", "event": "kill"}, "expect": "The process is gone: no handle on the solve folder is left, and nothing more is written there."},
     {"do": {"action": "process", "event": "start"}, "expect": "A new process runs; the epoch in status/revision differs from the one before."},
     {"do": {"command": "session.resume", "args": {"session": {"@file": "solve"}}}, "expect": "Digest s2; orbits 6 and 22 are locked; macro/day1-star version 1 has the letters of step 3; the undo hint is the one after step 4."},
-    {"do": {"command": "session.history", "args": {}}, "expect": "completed(query); the entries of steps 1 to 4 with their digests."},
-    {"do": {"command": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "token": "solver-action-3"}}, "expect": "committed; orbits 6 and 22 are open again; digest s2."},
-    {"do": {"command": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "token": "solver-action-4"}}, "expect": "committed; the macro is gone; digest s2."},
-    {"do": {"command": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "token": "solver-action-5"}}, "expect": "committed; the digest is s1."},
-    {"do": {"command": "session.redo", "args": {"hint": {"@": "status/mechanical/redo"}, "token": "solver-action-6"}}, "expect": "committed; the digest is s2."}
+    {"do": {"command": "session.history", "args": {}}, "expect": "completed(query); the entries of steps 1 and 2 in the move history with their digests, and the one of step 3 in the Desk history; the lock of step 4 is a step of neither."},
+    {"do": {"command": "protection.orbit.set", "args": {"orbits": []}, "answer": "confirm"}, "expect": "completed(workspace); orbits 6 and 22 are open again; digest s2, and both histories stand where they stood."},
+    {"do": {"command": "desk.undo", "args": {"hint": {"@": "status/desk/undo"}, "token": "solver-action-3"}}, "expect": "committed; the macro is gone; digest s2."},
+    {"do": {"command": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "token": "solver-action-4"}}, "expect": "committed; the digest is s1."},
+    {"do": {"command": "session.redo", "args": {"hint": {"@": "status/mechanical/redo"}, "token": "solver-action-5"}}, "expect": "committed; the digest is s2."}
    ],
    "ends": "Digest s2; nothing that had a committed or completed receipt before the kill was missing after it.",
    "runs": "headless",
@@ -1857,7 +1857,7 @@
    "id": "J-088",
    "title": "Two histories that never mix, over a night",
    "kind": "rev7_adr",
-   "source": ["ADR-D01.14", "D03-P-26", "twist.apply", "operation.phase.append_twist", "buffer.assign", "target.current.set", "session.undo", "session.redo", "app.exit", "session.resume"],
+   "source": ["ADR-D01.14", "D03-P-26", "twist.apply", "operation.phase.append_twist", "buffer.assign", "target.current.set", "session.undo", "desk.undo", "desk.redo", "session.redo", "app.exit", "session.resume"],
    "start": "standard",
    "steps": [
     {"do": {"command": "twist.apply", "args": {"cap": 0, "rotation": 2, "token": "solver-action-1"}}, "expect": "committed; s0 to s1; one move entry."},
@@ -1865,13 +1865,13 @@
     {"do": {"command": "target.current.set", "args": {"piece": 364, "destination": 364}}, "expect": "completed(workspace); a second entry in the Desk history."},
     {"do": {"command": "twist.apply", "args": {"cap": 2, "rotation": 2, "token": "solver-action-2"}}, "expect": "committed; s1 to s2; the draft and the target are as before."},
     {"do": {"command": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "token": "solver-action-3"}}, "expect": "committed; the digest is s1; the draft holds its letter and the target is piece 364."},
-    {"do": {"action": "row", "row": "desk.undo", "args": {"hint": "the undo of the Desk history"}}, "expect": "committed; no target is set; the digest is s1 and the redo of the turn of step 4 is still there."},
-    {"do": {"action": "row", "row": "desk.undo", "args": {"hint": "the undo of the turn of step 1"}}, "expect": "Refused, KN5:stale.undo_superseded: a hint of the other history steps nothing."},
+    {"do": {"command": "desk.undo", "args": {"hint": {"@": "status/desk/undo"}, "token": "solver-action-4"}}, "expect": "committed; no target is set; the digest is s1 and the redo of the turn of step 4 is still there."},
+    {"do": {"command": "desk.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "token": "solver-action-5"}}, "expect": "Refused, KN5:stale.undo_superseded: a hint of the other history steps nothing."},
     {"do": {"command": "app.exit", "args": {}}, "expect": "The process ends by itself with exit code 0; no question is shown."},
     {"do": {"action": "process", "event": "start"}, "expect": "A new process runs; the epoch in status/revision differs from the one before."},
     {"do": {"command": "session.resume", "args": {"session": {"@file": "solve"}}}, "expect": "Digest s1; the redo of the turn and the redo of the target are both there."},
-    {"do": {"command": "session.redo", "args": {"hint": {"@": "status/mechanical/redo"}, "token": "solver-action-4"}}, "expect": "committed; the digest is s2; the target is still not set."},
-    {"do": {"action": "row", "row": "desk.redo", "args": {"hint": "the redo of the Desk history"}}, "expect": "committed; the target is piece 364; the digest is s2."}
+    {"do": {"command": "session.redo", "args": {"hint": {"@": "status/mechanical/redo"}, "token": "solver-action-6"}}, "expect": "committed; the digest is s2; the target is still not set."},
+    {"do": {"command": "desk.redo", "args": {"hint": {"@": "status/desk/redo"}, "token": "solver-action-7"}}, "expect": "committed; the target is piece 364; the digest is s2."}
    ],
    "ends": "Digest s2, target 364, one letter in the draft: each history went back and forward without the other.",
    "runs": "headless",

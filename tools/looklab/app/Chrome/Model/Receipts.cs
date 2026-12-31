@@ -14,10 +14,10 @@ namespace Magic600.Chrome;
 
 public enum CommandOutcome { Committed, NoEffect, Refused, Cancelled, Unknown }
 public enum PictureState { Current, Pending, AwaitingRecovery }
-public enum HistoryChange { None, Mechanical, Workspace }
+public enum HistoryChange { None, Mechanical, Workspace, Desk }
 public enum HistoryWay { Step, Undo, Redo }
 
-// One of the session's two histories after a command: Cursor counts the steps an undo can take back, Length those and
+// One of the session's three histories after a command: Cursor counts the steps an undo can take back, Length those and
 // the ones a redo can repeat. The two before it are null at a session's opening. Undo and Redo are the hints that the next
 // undo or redo command names, as JSON text, or null when there is none.
 public sealed record HistoryPlace(int? CursorBefore, int? LengthBefore, int Cursor, int Length, string? Undo, string? Redo);
@@ -42,6 +42,8 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
     public string? Document { get; init; }
     // Where the solve stood after the command, which a reading of it is checked against (SolveRequest.Read).
     public SolveMoment? Moment { get; init; }
+    // The third history (ADR-D01.14): the changes of the row of steps, of macros, roles and records. No undo opens or closes a lock.
+    public HistoryPlace Desk { get; init; } = new(null, null, 0, 0, null, null);
 
     // The command that the answer of a call names (m6h_invoke), or null where it names none or does not read.
     public static string? CommandOf(string answer) => Tried(() =>
@@ -91,7 +93,7 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
                 "cancelled" => CommandOutcome.Cancelled, _ => CommandOutcome.Unknown,
             },
             Words(r, "code"), Words(r, "message"), Of(after, "session"), moved,
-            Of(history, "changed") switch { "mechanical" => HistoryChange.Mechanical, "workspace" => HistoryChange.Workspace, _ => HistoryChange.None },
+            Of(history, "changed") switch { "mechanical" => HistoryChange.Mechanical, "workspace" => HistoryChange.Workspace, "desk" => HistoryChange.Desk, _ => HistoryChange.None },
             Words(history, "how") switch { "step" => HistoryWay.Step, "undo" => HistoryWay.Undo, "redo" => HistoryWay.Redo, _ => null },
             history.GetProperty("steps").GetInt32(), Place(history.GetProperty("mechanical")), Place(history.GetProperty("workspace")),
             Number(r, "preview"), Number(r, "job"), PictureOf(Of(display, "state")), display.GetProperty("engine_revision").GetUInt64(), opens)
@@ -99,7 +101,7 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
             Epoch = after.GetProperty("epoch").GetRawText(), Opening = Given(r, "opening") ?? "", Command = Given(r, "command"), Request = Given(r, "request"),
             Result = r.TryGetProperty("result", out JsonElement made) && made.ValueKind == JsonValueKind.Object && Given(made, "type") is { } type && Given(made, "digest") is { } digest ? (type, digest) : null,
             Document = r.TryGetProperty("document", out JsonElement about) && about.ValueKind == JsonValueKind.Object ? about.GetRawText() : null,
-            Moment = Tried(() => SolveMoment.Of(Given(r, "opening")!, after)),
+            Moment = Tried(() => SolveMoment.Of(Given(r, "opening")!, after)), Desk = history.TryGetProperty("desk", out JsonElement desk) ? Place(desk) : new(null, null, 0, 0, null, null),
         };
     }
 
@@ -162,15 +164,17 @@ public sealed class RecoveryLimit
     public void Drawn() { Tried = 0; next = 0; }
 }
 
-// The rows of the session that the shell itself sends: the history's two, the stop of a job and the recovery of the picture.
+// The rows of the session that the shell itself sends: two of the moves, two of the desk (ADR-D01.14), the stop of a job and the
+// recovery of the picture.
 public static class SessionRows
 {
     public const string Undo = "session.undo", Redo = "session.redo", Stop = "job.stop", Reconnect = "app.reconnect";
+    public const string DeskUndo = "desk.undo", DeskRedo = "desk.redo", NoDeskUndo = "no change of steps, macros, roles or records to undo", NoDeskRedo = "no change of steps, macros, roles or records to redo";
     public const string NoSession = "no session is open", NothingToUndo = "the move history has nothing to undo", NothingToRedo = "the move history has nothing to redo", NoJob = "no job is running",
         NoRecovery = "the picture needs no recovery";
     // K2 P2: the host's own words (renderer/bridge/host/src/lifecycle.rs) for a row that was asked for in another solve.
     public const string OtherSession = "another session is open";
-    public static bool Handles(string command) => command is Undo or Redo or Stop or Reconnect;
+    public static bool Handles(string command) => command is Undo or Redo or DeskUndo or DeskRedo or Stop or Reconnect;
 
     // Whether the host's own key map binds this physical chord to this row of the history
     // (rust/c600-command/src/keys/keymap.rs, lines 326 and 327). No other chord of a preset reaches the row there.
@@ -531,6 +535,11 @@ public sealed class SessionFeed
                 if (argument != null) return "nothing to do for " + argument;
                 return waiting ? null : command == SessionRows.Undo ? Last.Moves.Undo == null ? SessionRows.NothingToUndo : null
                     : Last.Moves.Redo == null ? SessionRows.NothingToRedo : null;
+            case SessionRows.DeskUndo or SessionRows.DeskRedo:
+                if (Last == null) return SessionRows.NoSession;
+                if (argument != null) return "nothing to do for " + argument;
+                return waiting ? null : command == SessionRows.DeskUndo ? Last.Desk.Undo == null ? SessionRows.NoDeskUndo : null
+                    : Last.Desk.Redo == null ? SessionRows.NoDeskRedo : null;
             default: return RowWords.NotBuilt;
         }
     }
@@ -539,7 +548,10 @@ public sealed class SessionFeed
     /// no confirmation: an undo that lets a protected orbit go is refused by the host, whose reason the solver sees.</summary>
     public string? Args(string command)
     {
-        string? hint = command == SessionRows.Undo ? Last?.Moves.Undo : command == SessionRows.Redo ? Last?.Moves.Redo : null;
+        string? hint = command switch
+        {
+            SessionRows.Undo => Last?.Moves.Undo, SessionRows.Redo => Last?.Moves.Redo, SessionRows.DeskUndo => Last?.Desk.Undo, SessionRows.DeskRedo => Last?.Desk.Redo, _ => null,
+        };
         return hint == null ? null : "{\"hint\":" + hint + "}";
     }
 

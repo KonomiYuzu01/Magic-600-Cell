@@ -1177,8 +1177,9 @@ impl Audit {
             block: tx.block.clone(),
             blocks: tx.blocks.clone(),
             budget: tx.budget,
+            history: None,
         };
-        self.layer.replay(&stand_in)
+        self.layer.replay_unseen(&stand_in)
     }
 
     fn moved(

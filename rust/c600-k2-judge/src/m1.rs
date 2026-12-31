@@ -414,16 +414,30 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
         }
         let mut rollback = None;
         for e in actions {
-            let order = n(e,"number")?;
-            let action = one(host("action").filter(|a| n(a,"order") == Ok(order)))?;
-            if s(e,"caller")? != "shell" || e.get("epoch") != opening.get("epoch")
-                || action.get("state") != e.get("after") { return Err(Contradiction) }
-            let append = s(e,"row")? == "operation.phase.append_twist";
-            let target = s(e,"row")? == "target.current.set";
-            let choice = library && (library::choice(e)? || unit.as_ref().is_some_and(|u|u.histories)
-                && s(e,"history")?=="layout");
-            let gesture = e.get("rollback").and_then(|r|r.get("gesture"));
-            if !append && !target && !choice && gesture.is_none() && !(library && is(e,"word")) && e.get("before") == e.get("after") { continue }
+            let order = n(e, "number")?;
+            let action = one(host("action").filter(|a| n(a, "order") == Ok(order)))?;
+            if s(e, "caller")? != "shell"
+                || e.get("epoch") != opening.get("epoch")
+                || action.get("state") != e.get("after")
+            {
+                return Err(Contradiction);
+            }
+            let append = s(e, "row")? == "operation.phase.append_twist";
+            let target = s(e, "row")? == "target.current.set";
+            let choice = library
+                && (library::choice(e)?
+                    || unit.as_ref().is_some_and(|u| u.histories)
+                        && (s(e, "history")? == "layout" || is(e, "layout_change")));
+            let gesture = e.get("rollback").and_then(|r| r.get("gesture"));
+            if !append
+                && !target
+                && !choice
+                && gesture.is_none()
+                && !(library && is(e, "word"))
+                && e.get("before") == e.get("after")
+            {
+                continue;
+            }
             let route = one(host("dispatch").filter(|d| d.get("id") == action.get("id")))?;
             if s(action,"work")? != "dispatch" || s(route,"row")? != sha256_hex(s(e,"row")?.as_bytes()) {
                 return Err(Contradiction)
@@ -606,7 +620,7 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
             if n(frame,"actions")? & 2 == 0 { continue }
             if s(frame,"state")? != s(previous.0,"state")? {
                 moved_view = true;
-                // Camera/view rows never belong in history. A stream-attributed non-camera moves/layout
+                // Camera/view rows never belong in history. A stream-attributed non-camera moves/layout/desk
                 // action between two camera looks is allowed; an unattributed history entry is unprovable.
                 for entry in entries {
                     let at = n(entry,"frame")?;
@@ -615,7 +629,7 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
                         if row.is_some_and(|r| r.starts_with("camera.") || r.starts_with("view.")) {
                             return Err(Failed);
                         }
-                        if matches!(s(entry,"history"), Ok("layout" | "moves")) {
+                        if matches!(s(entry, "history"), Ok("layout" | "moves" | "desk")) {
                             let attributed = entry.get("number").is_some()
                                 && n(entry, "number").ok().is_some_and(|ord| {
                                     host("action").find(|a| n(a, "order") == Ok(ord)).is_some_and(|act| {

@@ -22,7 +22,7 @@ public static class KeyRow
         ("view.preview.scrub", "back", "one move back", false), ("view.preview.scrub", "forward", "one move on", false), ("view.compare.flip", null, "compare", false),
         ("operation.phase.append_twist", null, Turn, false),
         ("target.current.set", null, "target", false), ("target.block.next", null, "next in the block", false), ("operation.preview", null, "preview", true),
-        ("session.undo", null, "undo", true), ("session.redo", null, "redo", false), ("layout.undo", null, "undo the layout", false), ("layout.redo", null, "redo the layout", false),
+        ("session.undo", null, "undo", true), ("session.redo", null, "redo", false), ("desk.undo", null, "undo the desk change", false), ("desk.redo", null, "redo the desk change", false),
         ("command.find", null, "commands", false), ("radial.view", null, "view menu", false), ("view.reset", null, "reset the view", false), ("view.preset.radial", null, "saved views", false),
         ("protection.position.protect", null, "protect the piece", false), ("protection.position.release", null, "release the piece", false),
         ("block.add_current", null, "add to the block", false), ("block.remove", null, "take from the block", false),

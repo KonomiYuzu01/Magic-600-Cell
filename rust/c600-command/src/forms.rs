@@ -73,7 +73,8 @@ const OPEN_BYTES: usize = 256 * 1024;
 pub(crate) const CLAIM_PREFIX: &str = "claim/";
 
 /// Reads `{"record": "<prefix><name>", "version": n}` strictly, one version of one record, with a name and a version of at
-/// least 1: H-08's `MacroRevisionRef`, `GoalRef`, `StretchRef`, `LayerRef`, `PlanRef` and `ClaimRef`, each with its own prefix.
+/// least 1: H-08's `MacroRevisionRef`, `GoalRef`, `StretchRef`, `LayerRef`, `PlanRef` and `ClaimRef`, each with its own
+/// prefix.
 pub(crate) fn record_ref<'a>(value: &'a Value, prefix: &str) -> Option<(&'a str, u64)> {
     let fields = value.as_object().filter(|fields| fields.len() == 2)?;
     let record = fields.get("record")?.as_str()?;

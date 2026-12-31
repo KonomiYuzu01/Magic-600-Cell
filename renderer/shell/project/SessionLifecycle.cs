@@ -669,7 +669,12 @@ internal sealed class SessionLifecycle
         {
             looks = window.Now + SolveMix.Patience;
             // While the host takes no step for now, it is looked at again.
-            if (window.Head() is { } head && !SolveMix.Paused(head)) (looks, Mix) = (null, SolveMix.Found(window, head));
+            if (window.Head() is { } head && !SolveMix.Paused(head))
+            {
+                // A staged scramble stands on the desk; a mixed solve, and what an earlier build staged, with the moves.
+                SolveTold<SolveHistoryPage>? desk = window.Desk();
+                if (desk == null || !SolveMix.Paused(desk)) (looks, Mix) = (null, SolveMix.Found(window, head) ?? (desk == null ? null : SolveMix.Found(window, desk)));
+            }
         }
         Mix?.Step();
     }

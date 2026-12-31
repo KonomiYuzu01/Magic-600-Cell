@@ -231,9 +231,10 @@ impl Fixture {
         error
     }
 
+    /// A step of the history that macros, their notes and the draft stand in.
     fn step(&mut self, direction: Direction) {
-        let hint = self.layer.undo_hint(direction).unwrap();
-        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        let hint = self.layer.desk_hint(direction).unwrap();
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
         let answer = self.call(row, json::object([("hint", hint.to_json())]));
         assert_eq!(answer.status.code(), None, "{row}: {:?}", answer.status);
     }
@@ -324,14 +325,13 @@ fn the_note_of_a_macros_word_names_its_record_and_version() {
         assert!(matches!(done.status, Status::Committed(_)), "{:?}", done.status);
         origin.to_json()
     };
-    // The step between them took the macro back.
-    let mut said = vec![commit(None, whole()), commit(Some(2), whole().part(2, 3))];
-    said.insert(1, Origin::Workspace.to_json());
+    // What takes the macro back between them is a step of the desk.
+    let said = [commit(None, whole()), commit(Some(2), whole().part(2, 3))];
     for layer in [&f.layer, &open(f.layer.store().clone())] {
         let page = [("history", text("moves")), ("limit", Value::Int(3)), ("before", Value::Null), ("at", Value::Null)];
         let page = layer.history_page(&json::object(page)).unwrap();
         let entries = page.get("entries").and_then(Value::as_array).unwrap();
-        let origins: Vec<_> = entries.iter().rev().map(|entry| entry.get("origin").unwrap().clone()).collect();
+        let origins: Vec<_> = entries.iter().rev().map(|e| e.get("origin").unwrap().clone()).collect();
         assert_eq!(origins, said);
     }
 }
@@ -961,6 +961,12 @@ impl Fixture {
         self.play(json::object([("draft", recipe(moves))]))
     }
 
+    fn turn_back(&mut self) {
+        let hint = self.layer.undo_hint(Direction::Undo).unwrap();
+        let answer = self.call("session.undo", json::object([("hint", hint.to_json())]));
+        assert_eq!(answer.status.code(), None, "{:?}", answer.status);
+    }
+
     /// What the history answers for `save` at the entry `last`, or for the entries `first` to `last`.
     fn save_of(&mut self, last: u64, first: Option<u64>) -> Value {
         let page = [("history", text("moves")), ("limit", Value::Int(1)), ("before", Value::Null), ("at", Value::Null)];
@@ -1135,7 +1141,7 @@ fn a_look_at_a_macro_shows_the_version_that_was_asked_for() {
     f.play(alone("m", 3));
     let origin = f.layer.store().notes.last_key_value().unwrap().1.origin.clone();
     assert_eq!(origin, Some(Origin::Macro { record: macro_record("m"), version: 3 }));
-    f.step(Direction::Undo);
+    f.turn_back();
     assert_eq!(f.layer.head_entry(), None);
     // The draft is another matter: a look does not touch it.
     assert!(f.layer.record(CORE).is_none());
@@ -1273,8 +1279,8 @@ fn entries_of_the_history_are_saved_with_what_they_are() {
     assert_eq!(f.saved("one").letters, [3]);
 
     // An entry that another one replaced still has its word, but none of them follow each other over the fork.
-    for _ in 0..4 {
-        f.step(Direction::Undo);
+    for _ in 0..2 {
+        f.turn_back();
     }
     let other = f.turn(&[11]);
     f.write(MACRO_SAVE_ROW, save("old", entries(second, second)));

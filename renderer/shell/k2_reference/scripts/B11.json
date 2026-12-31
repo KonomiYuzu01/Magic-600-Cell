@@ -5,7 +5,7 @@
  "title": "Find the tools",
  "start": {
   "text": "A Full session with several history entries, at the density preset Default, which is not the densest.",
-  "sessions": {"solve": {"state": "h3", "moves": ["entry 1", "entry 2", "entry 3"], "layout": ["wider density"]}}
+  "sessions": {"solve": {"state": "h3", "moves": ["entry 1", "entry 2", "entry 3"], "desk": [], "layout": ["wider density"]}}
  },
  "twin": "Typed command names that work while the visible control is hidden.",
  "operands": {
@@ -22,6 +22,7 @@
     "outcome": "done",
     "state": "h3",
     "moves": ["entry 3", null],
+    "desk": [null, null],
     "layout": ["wider density", null],
     "check": ["G1 holds before anything else is done."]
    }
@@ -38,6 +39,7 @@
     "outcome": "done",
     "state": "h3",
     "moves": ["entry 3", null],
+    "desk": [null, null],
     "layout": ["wider density", null],
     "check": ["Its help is open and no other."]
    }
@@ -52,6 +54,7 @@
     "outcome": "done",
     "state": "h3",
     "moves": ["entry 3", null],
+    "desk": [null, null],
     "layout": ["denser", null],
     "check": ["One layout step for the preset, which is a denser one than that of the start."]
    }
@@ -68,6 +71,7 @@
     "outcome": "done",
     "state": "h3",
     "moves": ["entry 3", null],
+    "desk": [null, null],
     "layout": ["denser", null],
     "check": ["Two bindings and two pictures: the earlier state beside the present one."]
    },

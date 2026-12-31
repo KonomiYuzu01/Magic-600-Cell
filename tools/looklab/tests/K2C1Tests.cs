@@ -529,7 +529,7 @@ internal static partial class Program
                 Calls.Add(row);
                 string hand = JsonNode.Parse(args)!["layout"]!["hand1"]!.GetValue<string>();
                 // rust/c600-command (layer.rs, BY_HAND): what is arranged by hand is kept and is no step.
-                if (hand.StartsWith("AAAA", StringComparison.Ordinal)) { record = hand; Receipt(row, "step"); return (true, 0, null); }
+                if (hand.StartsWith("AAAA", StringComparison.Ordinal)) { record = hand; Receipt(row, null); return (true, 0, null); }
                 Steps.RemoveRange(At + 1, Steps.Count - At - 1);
                 Steps.Add(File);
                 Hand[++At] = hand; (earlier[At], record) = (record, hand);
@@ -604,7 +604,7 @@ internal static partial class Program
             const string revision = "{\"session\":\"s\",\"mode\":\"full\",\"digest\":\"d\",\"epoch\":1}", none = "{\"cursor\":0,\"length\":0}";
             static string Text(string? text) => text == null ? "null" : "\"" + text + "\"";
             receipts.Add("{\"version\":1,\"sequence\":" + ++sequence + ",\"command\":\"c" + sequence + "\",\"source\":" + Text(row == null ? "session" : "invoke") + ",\"ticket\":null,\"row\":" + Text(row) + ",\"args\":null,\"letters\":null,\"outcome\":" + Text(outcome) + ",\"code\":null,\"message\":null,\"preview\":null,\"job\":" + (job == 0 ? "null" : job) + ",\"before\":" + (row == null ? "null" : revision)
-                + ",\"after\":" + revision + ",\"display\":{\"state\":\"current\",\"engine_revision\":" + sequence + "},\"history\":{\"changed\":" + Text(row == null || outcome != "committed" ? "none" : "workspace") + ",\"how\":" + Text(how) + ",\"steps\":1,\"mechanical\":{\"before\":null,\"after\":" + none + ",\"undo\":null,\"redo\":null},"
+                + ",\"after\":" + revision + ",\"display\":{\"state\":\"current\",\"engine_revision\":" + sequence + "},\"history\":{\"changed\":" + Text(row == null || how == null || outcome != "committed" ? "none" : "workspace") + ",\"how\":" + Text(how) + ",\"steps\":1,\"mechanical\":{\"before\":null,\"after\":" + none + ",\"undo\":null,\"redo\":null},"
                 + "\"workspace\":{\"before\":null,\"after\":{\"cursor\":" + At + ",\"length\":" + (Steps.Count - 1) + "},\"undo\":" + Hint(At - 1) + ",\"redo\":" + Hint(At + 1) + "}}}");
         }
     }

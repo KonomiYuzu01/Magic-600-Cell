@@ -520,6 +520,11 @@ impl Router {
                     let hint = layer.layout_hint(direction);
                     hint.ok_or_else(|| Error::new(code::UNDO_SUPERSEDED, "no eligible target"))?.to_json()
                 }
+                Arg::DeskUndoHint | Arg::DeskRedoHint => {
+                    let direction = if *arg == Arg::DeskUndoHint { Direction::Undo } else { Direction::Redo };
+                    let hint = layer.desk_hint(direction);
+                    hint.ok_or_else(|| Error::new(code::UNDO_SUPERSEDED, "no eligible target"))?.to_json()
+                }
                 Arg::Revision => layer.revision().to_json(),
                 Arg::SlotCap(n) => slot(*n)?.cap.clone(),
                 Arg::SlotFrame(n) => slot(*n)?.frame.clone(),

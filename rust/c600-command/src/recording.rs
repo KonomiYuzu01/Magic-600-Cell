@@ -758,8 +758,11 @@ pub fn convert(
             words.push((index, letters, step.block().map(str::to_owned), false));
             continue;
         }
-        // An undo or redo of either history (ADR-D01.14 under X1, owner, 23 November 2026, decision 2.7).
-        if matches!(row.id.as_str(), "session.undo" | "session.redo" | "layout.undo" | "layout.redo") {
+        // An undo or redo of a history (ADR-D01.14 under X1, owner, 23 November 2026, decision 2.7).
+        if matches!(
+            row.id.as_str(),
+            "session.undo" | "session.redo" | "layout.undo" | "layout.redo" | "desk.undo" | "desk.redo"
+        ) {
             let undo = row.id.ends_with(".undo");
             let Some(target_action) = step.hint_target() else {
                 return refuse(index, step, "its recorded hint names no target");

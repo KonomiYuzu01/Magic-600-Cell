@@ -101,6 +101,8 @@ public interface IMixHost
     string? PreviewResult(ulong id) => null;
     /// <summary>The newest step of the open solve's history (<see cref="MixWay.Stands"/>), or null while the host cannot be asked.</summary>
     SolveTold<SolveHistoryPage>? Head() => null;
+    /// <summary>The newest step of the desk's history, where a staged scramble stands, or null as above.</summary>
+    SolveTold<SolveHistoryPage>? Desk() => null;
 }
 
 /// <summary>The mix of one new solve. A commit is the last thing that it can still fail to do: until then the solve is solved, and what the
@@ -125,6 +127,8 @@ public sealed class SolveMix
     private UserEvent? asked;
     private ulong draw, preview;
     private string? drawCommand, drawRequest, drawUndo;
+    // The row that takes the staged scramble back: the desk's, but the moves' for one that an earlier build staged.
+    private string drawBack = SessionRows.DeskUndo;
     private CommandReceipt? drawReceipt;
     private double? began, waits, drawPolled;
     // Whether the scramble stands staged (in the draft or jumble/scramble record).
@@ -149,7 +153,7 @@ public sealed class SolveMix
     }
 
     private SolveMix(IMixHost host, MixWay way, MixAt at, SolveHistoryPage page, MixMade? made) : this(host, way, new MixWish(made?.Turns, made?.Seed), null!) =>
-        (At, Made, staged, found, drawUndo, Left) = (at, made, true, at == MixAt.Stopped, Hint(page.Undo.Args), way.UsesDraft ? "" : null);
+        (At, Made, staged, found, drawUndo, drawBack, Left) = (at, made, true, at == MixAt.Stopped, Hint(page.Undo.Args), page.Undo.Row ?? SessionRows.DeskUndo, way.UsesDraft ? "" : null);
 
     /// <summary>The mix that another window left in the middle, by the newest step of the solve that is open now, or null. It has ended:
     /// the solve is still solved and the scramble stands staged, or the solve is mixed and the draft still holds the scramble. The
@@ -224,7 +228,7 @@ public sealed class SolveMix
         }
         // A scramble of which nobody knows whether it came counts as one that did, so that it is cleared.
         staged = Took(sent) || Lost(sent);
-        if (Took(sent) && !way.UsesDraft) drawUndo = sent.Receipt?.Moves.Undo;
+        if (Took(sent) && !way.UsesDraft) (drawUndo, drawBack) = (sent.Receipt?.Desk.Undo, SessionRows.DeskUndo);
         Made = Took(sent) ? Read(sent.Answer, way.Lattice != null) ?? ReadJob(sent.Receipt) : null;
         if (Made == null) Fail(Reason(sent)); else At = MixAt.Preview;
     }
@@ -310,7 +314,10 @@ public sealed class SolveMix
         waits = host.Now;
         // A host that cannot be asked now, or takes no step for now, says nothing of the solve.
         if (host.Head() is not { } head || way.Paused(head)) return;
-        MixAt? stands = way.Stands(head);
+        // That it is mixed stands with the moves, and that the scramble is only staged on the desk.
+        SolveTold<SolveHistoryPage>? desk = host.Desk();
+        if (desk != null && way.Paused(desk)) return;
+        MixAt? stands = way.Stands(head) ?? (desk == null ? null : way.Stands(desk));
         if (stands == MixAt.Mixed) Whole(); else if (stands == MixAt.Stopped) Fail(null); else Shut = true;
     }
 
@@ -350,7 +357,7 @@ public sealed class SolveMix
             return staged ? Reason(sent) : null;
         }
         if (drawUndo == null) { staged = false; return null; }
-        SentCall undone = Send(SessionRows.Undo, "{\"hint\":" + drawUndo + "}");
+        SentCall undone = Send(drawBack, "{\"hint\":" + drawUndo + "}");
         if (!Took(undone)) return Reason(undone);
         (staged, drawUndo) = (false, null);
         return null;
@@ -398,7 +405,7 @@ public sealed class SolveMix
         if (job == draw && draw != 0)
         {
             drawReceipt = receipt;
-            if (receipt.Outcome == CommandOutcome.Committed) (staged, drawUndo) = (true, receipt.Moves.Undo);
+            if (receipt.Outcome == CommandOutcome.Committed) (staged, drawUndo, drawBack) = (true, receipt.Desk.Undo, SessionRows.DeskUndo);
         }
         if (receipt.Outcome is not (CommandOutcome.Committed or CommandOutcome.NoEffect)) refused = (job, receipt.Message);
     }

@@ -193,7 +193,7 @@ public sealed class SolveEvents
     // The number of the newest action after a receipt: each hint names it. Null where nothing was done yet.
     private static long? OrderOf(CommandReceipt receipt)
     {
-        if ((receipt.Moves.Undo ?? receipt.Moves.Redo ?? receipt.Layout.Undo ?? receipt.Layout.Redo) is not { } hint) return null;
+        if ((receipt.Moves.Undo ?? receipt.Moves.Redo ?? receipt.Layout.Undo ?? receipt.Layout.Redo ?? receipt.Desk.Undo ?? receipt.Desk.Redo) is not { } hint) return null;
         using JsonDocument document = J.Parse(hint);
         return document.RootElement.TryGetProperty("order", out JsonElement order) && order.ValueKind == JsonValueKind.Number ? order.GetInt64() : null;
     }

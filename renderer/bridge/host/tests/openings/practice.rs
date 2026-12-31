@@ -125,10 +125,15 @@ fn names_and_drafts(run: &Run, place: &str) {
     edit(run, "Prepare", &[&[9][..], &way].concat());
 }
 
-/// Why the row is refused.
+/// Why the row is refused: the call itself is, or its receipt says so.
 fn refused(run: &Run, row: &str, args: Value) -> String {
     let args = args.canonical();
     let code = unsafe { m6h_invoke(run.0, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut 0) };
+    if code == M6H_OK {
+        let status = at(&run.answer(), "status").clone();
+        assert_eq!(at(&status, "name"), &text("refused"), "{row} {args} is not refused");
+        return at(&status, "error").canonical();
+    }
     assert_eq!(code, M6H_E_SESSION, "{row} {args} is not refused");
     run.error()
 }
@@ -253,16 +258,21 @@ fn copies_have_what_was_named(run: &Run, tmp: &Temp, solve: &Path, name: &str) {
         assert_eq!(named(run), kept, "{what}");
         if !beside {
             assert_eq!(at(&answer, "revision/digest"), at(&before, "revision/digest"), "{what}");
-            assert_eq!((at(&answer, "mechanical/cursor"), at(&answer, "mechanical/undo")), (&number(0), &Value::Null));
+            for side in ["mechanical", "desk"] {
+                let stands = ["cursor", "undo"].map(|what| at(&answer, &format!("{side}/{what}")).clone());
+                assert_eq!(stands, [number(0), Value::Null], "{what}");
+            }
             assert_eq!(notes(&practice), [""; 0], "{what}: what made the copy is no action of the solver's");
             // Practice changes the copy, and an undo gives back what it began with and no more.
             edit(run, "Cleanup", &[]);
             run.invoke("orbit.switch", json::object([("orbit", number(6))]));
             assert_ne!(named(run), kept, "{what}");
-            run.invoke("session.undo", step(&run.status(), "undo"));
-            run.invoke("session.undo", step(&run.status(), "undo"));
+            run.invoke("desk.undo", desk(&run.status(), "undo"));
+            run.invoke("desk.undo", desk(&run.status(), "undo"));
             assert_eq!(named(run), kept, "{what}: after two undos");
-            assert_eq!(at(&run.status(), "mechanical/undo"), &Value::Null, "{what}");
+            for side in ["mechanical", "desk"] {
+                assert_eq!(at(&run.status(), &format!("{side}/undo")), &Value::Null, "{what}");
+            }
             same(&before, &run.request(back(&answer)));
             assert_eq!(named(run), kept, "{what}: back in the solve");
             bytes = contents(solve);
@@ -486,8 +496,10 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
         let the_start = |run: &Run, what: &str| {
             let now = run.status();
             assert_eq!(at(&now, "revision/digest"), at(&start, "revision/digest"), "{name}: {what}");
-            assert_eq!(at(&now, "mechanical/undo"), &Value::Null, "{name}: {what}");
-            assert_eq!(at(&now, "mechanical/cursor"), &Value::Int(0), "{name}: {what}");
+            for side in ["mechanical", "desk"] {
+                assert_eq!(at(&now, &format!("{side}/undo")), &Value::Null, "{name}: {what}");
+                assert_eq!(at(&now, &format!("{side}/cursor")), &Value::Int(0), "{name}: {what}");
+            }
             now
         };
         let ends = |run: &Run, what: &str| {
@@ -497,7 +509,7 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
             for target in 0..=made {
                 // The host's reading names no target here: a caller that names one made it up.
                 let hint = json::object([("order", number(made)), ("target", number(target))]);
-                for row in ["session.undo", "session.rollback"] {
+                for row in ["session.undo", "session.rollback", "desk.undo"] {
                     let why = refused(run, row, json::object([("hint", hint.clone()), ("confirm", Value::Bool(true))]));
                     assert!(why.contains(START), "{name}: {what}: {row} to {target}: {why}");
                 }
@@ -540,8 +552,9 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
         // A change that turns nothing leaves the head inside what the copy was made with.
         protect(&run, "strict", &[]);
         assert!(refused(&run, "session.undo.partial", inside).contains(START), "{name}");
-        run.invoke("session.undo", step(&run.status(), "undo"));
-        ends(&run, "after the undo of a change of the policy");
+        // The policy stands in no history, so there is still nothing to take back.
+        ends(&run, "after a change of the policy");
+        run.invoke("protection.policy.set", json::object([("confirm", Value::Bool(true)), ("policy", text("net"))]));
         run.key();
         let left = run.status();
         run.request(back(&start));

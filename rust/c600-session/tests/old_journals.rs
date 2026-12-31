@@ -4,7 +4,8 @@
 //! `data/old-journals/*.json` holds two journals as the code before the change wrote them, frame by frame, the record
 //! objects that they cite, and what that code read of them: where the session stands after each action, what its lists of
 //! the two histories say, and every state that its undo and redo reach from there. The start state's object is the solved
-//! state's, which the test writes itself.
+//! state's, which the test writes itself. The first version of this file, of the last commit before the change, holds the
+//! code that wrote them (`write_the_fixtures`); run now, it would keep what the later code writes.
 
 mod common;
 
@@ -12,11 +13,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use c600_command::{
-    draft_args, CommandLayer, Direction, Error, HeadlessFrames, HistoryPosition, JobOutput, Kind, Overlay, Provenance,
-    Receipt, RecordValue, Secret, Shell, Status, Table,
+    CommandLayer, Direction, Error, HistoryPosition, Kind, Overlay, Provenance, Receipt, Secret, Shell, Status, Table,
 };
 use c600_kernel::json::{self, object, Value};
-use c600_kernel::ProtectedSet;
 use c600_session::disk::MemDisk;
 use c600_session::{journal, JournalStore};
 
@@ -88,9 +87,10 @@ impl Solve {
     #[track_caller]
     fn step(&mut self, row: &str) {
         let direction = if row.ends_with(".undo") { Direction::Undo } else { Direction::Redo };
-        let hint = match row.starts_with("layout.") {
-            true => self.layer.layout_hint(direction),
-            false => self.layer.undo_hint(direction),
+        let hint = match row.split('.').next() {
+            Some("layout") => self.layer.layout_hint(direction),
+            Some("desk") => self.layer.desk_hint(direction),
+            _ => self.layer.undo_hint(direction),
         };
         let hint = hint.unwrap_or_else(|| panic!("{row} has no target"));
         self.ok(row, object([("confirm", Value::Bool(true)), ("hint", hint.to_json())]));
@@ -218,9 +218,10 @@ impl Journal {
 impl Solve {
     fn has(&self, row: &str) -> bool {
         let direction = if row.ends_with(".undo") { Direction::Undo } else { Direction::Redo };
-        match row.starts_with("layout.") {
-            true => self.layer.layout_hint(direction).is_some(),
-            false => self.layer.undo_hint(direction).is_some(),
+        match row.split('.').next() {
+            Some("layout") => self.layer.layout_hint(direction).is_some(),
+            Some("desk") => self.layer.desk_hint(direction).is_some(),
+            _ => self.layer.undo_hint(direction).is_some(),
         }
     }
 }
@@ -259,199 +260,62 @@ fn an_older_solve_keeps_its_states_its_histories_and_its_undo_and_redo() {
     }
 }
 
-// ----- how the fixtures were made -----
-
-/// Writes the two fixtures. It ran once, on the code before the desk history; run later, it would keep what the later
-/// code writes.
+/// An older solve goes on in this build. Its new edits are steps of the desk, its older ones stay steps of the moves, and
+/// no step is lost, doubled or thrown away: all of them undone, the session stands where the code before the change came
+/// to when it undid all that it had written.
 #[test]
-#[ignore = "writes the fixtures"]
-fn write_the_fixtures() {
-    for (name, solve) in SOLVES.into_iter().zip([a_draft_between_commits as fn(&mut Maker), both_lists_and_a_tool]) {
-        let mut maker = Maker::new();
-        solve(&mut maker);
-        let journal = maker.journal();
-        let read = journal.read();
-        let kept =
-            [("frames", Value::Array(journal.frames)), ("objects", Value::Array(journal.objects)), ("read", read)];
-        std::fs::create_dir_all(file(name).parent().unwrap()).unwrap();
-        std::fs::write(file(name), lines(&object(kept))).unwrap();
-    }
-}
+fn an_older_solve_goes_on_with_a_history_of_the_desk() {
+    for name in SOLVES {
+        let (journal, then) = fixture(name);
+        let disk = journal.disk(journal.frames.len());
+        let mut solve = open(&disk);
+        let (before, older) = (stands(&solve), solve.layer.position());
+        let redo = older.moves.redo;
+        assert_eq!((older.desk.undo, older.desk.redo), (0, 0), "{name}: an older journal has no steps of the desk");
 
-/// The canonical form with a line break after each member of the three lists, which the diff of a fixture can show.
-fn lines(kept: &Value) -> String {
-    let field = |name: &str| kept.get(name).unwrap();
-    let list = |name: &str| {
-        let items: Vec<String> = field(name).as_array().unwrap().iter().map(Value::canonical).collect();
-        format!("\"{name}\":[\n{}\n]", items.join(",\n"))
-    };
-    format!("{{{},\n{},\n\"read\":{}}}\n", list("frames"), list("objects"), field("read").canonical())
-}
+        let word = |moves: &str| parse(&format!(r#"{{"recipe": [{{"kind": "word", "moves": {moves}}}]}}"#));
+        solve.ok("operation.phase.edit", object([("phase", text("Core")), ("word", word("[11, 12]"))]));
+        solve.ok("operation.phase.edit", object([("phase", text("Core")), ("word", word("[13]"))]));
+        let args = [("confirm", Value::Bool(true)), ("name", text("a new one")), ("word", word("[3, 4]"))];
+        solve.ok("macro.save", object(args));
+        let at = solve.layer.position();
+        let steps = older.moves.undo + 3;
+        assert_eq!(at.moves.undo + at.desk.undo, steps, "{name}: every step stands in one history");
+        assert!(at.desk.undo >= 3 && at.moves.redo <= redo, "{name}: {at:?}");
+        let commits = |solve: &Solve| {
+            let page = solve.page("moves");
+            let entries = page.get("entries").unwrap().as_array().unwrap().to_vec();
+            let undone = |e: &Value| {
+                let is = |name: &str, what: &str| e.get(name).and_then(Value::as_str) == Some(what);
+                is("state", "undone") && !is("class", "record") && !is("class", "workspace")
+            };
+            entries.iter().filter(|e| undone(e)).count()
+        };
+        let waiting = commits(&open(&journal.disk(journal.frames.len())));
+        assert_eq!(commits(&solve), waiting, "{name}: no redo of a turn was thrown away");
 
-struct Maker {
-    disk: MemDisk,
-    solve: Solve,
-    frames: HeadlessFrames,
-}
-
-fn letters(moves: &[i64]) -> Value {
-    Value::Array(moves.iter().copied().map(Value::Int).collect())
-}
-
-fn recipe(moves: &[i64]) -> Value {
-    Value::Array(vec![object([("kind", text("word")), ("moves", letters(moves))])])
-}
-
-impl Maker {
-    fn new() -> Maker {
-        let disk = MemDisk::new();
-        let (k, store) = (common::kernel(), JournalStore::create(Box::new(disk.clone())).unwrap());
-        let (table, secret) = (Table::h08().with_drafts(), Secret::fixed(SECRET));
-        let mut layer = CommandLayer::new(k.clone(), table, secret, store, "solve", k.solved(), ProtectedSet::none());
-        serve(&mut layer);
-        Maker {
-            disk,
-            solve: Solve { layer, shell: Shell::new(Secret::fixed(SECRET), "shell") },
-            frames: HeadlessFrames::new(),
+        let now = stands(&solve);
+        let mut again = open(&disk);
+        assert_eq!(differs(name, &stands(&again), &now), None);
+        // The three new steps taken back, the solve stands as it did.
+        (0..3).for_each(|_| again.step("desk.undo"));
+        for field in ["state", "orbits", "policy"] {
+            assert_eq!(stands(&again).get(field), before.get(field), "{name}: {field}");
         }
-    }
-
-    /// The program ends and starts again.
-    fn again(&mut self) {
-        self.solve = open(&self.disk);
-        self.frames = HeadlessFrames::new();
-    }
-
-    fn commit(&mut self, moves: &[i64]) {
-        self.commit_draft(draft_args(&recipe(moves)));
-    }
-
-    fn commit_draft(&mut self, args: Value) {
-        let solve = &mut self.solve;
-        let Status::Running(id) = solve.press("operation.preview", args).status else { panic!("no preview") };
-        assert_eq!(solve.layer.run_jobs(), 1);
-        self.frames.present(&mut solve.shell, &mut solve.layer, id).unwrap();
-        solve.ok("operation.execute", object([("preview", number(id))]));
-    }
-
-    /// Writes a word in a phase of the operation's draft.
-    fn edit(&mut self, phase: &str, moves: &[i64]) {
-        let word = object([("recipe", recipe(moves))]);
-        self.solve.ok("operation.phase.edit", object([("phase", text(phase)), ("word", word)]));
-    }
-
-    fn save(&mut self, name: &str, moves: &[i64]) {
-        let word = object([("recipe", recipe(moves))]);
-        let args = [("confirm", Value::Bool(true)), ("name", text(name)), ("word", word)];
-        self.solve.ok("macro.save", object(args));
-    }
-
-    fn lock(&mut self, orbits: &[i64]) {
-        let args = object([("confirm", Value::Bool(true)), ("orbits", letters(orbits))]);
-        self.solve.ok("protection.orbit.set", args);
-    }
-
-    /// Runs a row that a program serves, which writes the record `name`.
-    fn tool(&mut self, row: &str, args: Value, name: &str, payload: &str) {
-        let layer = &mut self.solve.layer;
-        let Status::Running(job) = self.solve.shell.invoke(layer, row, args).unwrap().status else { panic!("no job") };
-        assert_eq!(layer.take_program_job().unwrap().job, job);
-        let record = RecordValue { payload: text(payload), provenance: "{\"author\":\"unknown\"}\n".into() };
-        let output = JobOutput { value: Value::Null, views: Vec::new(), records: [(name.into(), record)].into() };
-        let done = layer.finish_program_job_with(job, Ok(output)).unwrap();
-        assert!(matches!(done.status, Status::Completed(_)), "{row}: {:?}", done.status);
-    }
-
-    fn theme(&mut self, family: &str) {
-        self.tool("theme.select", object([("family", text("dawn"))]), "theme", family);
-    }
-
-    fn journal(&self) -> Journal {
-        let payloads = journal::scan(&self.disk.durable("journal").unwrap()).payloads;
-        let frames: Vec<Value> = payloads.iter().map(|payload| json::parse(payload).unwrap()).collect();
-        let mut names = Vec::new();
-        frames.iter().for_each(|payload| cited(payload, &mut names));
-        names.sort();
-        names.dedup();
-        let bytes = |name: &String| self.disk.durable(&format!("objects/{name}")).unwrap();
-        let objects = names.iter().map(|name| json::parse(&bytes(name)).unwrap()).collect();
-        Journal { frames, objects }
-    }
-}
-
-/// The record objects that a frame cites.
-fn cited(value: &Value, names: &mut Vec<String>) {
-    match value {
-        Value::Object(fields) if fields.len() == 1 && fields.contains_key("object") => {
-            names.push(fields["object"].as_str().unwrap().to_owned());
+        let written = |of: &Value| of.get("records").and_then(Value::as_object).unwrap().clone();
+        let (now, stood) = (written(&stands(&again)), written(&before));
+        assert!(stood.iter().all(|(record, value)| now.get(record) == Some(value)), "{name}: {now:?} {stood:?}");
+        // And everything taken back, in this build and in the one before.
+        for row in ["desk.undo", "session.undo", "layout.undo"] {
+            while again.has(row) {
+                again.step(row);
+            }
         }
-        Value::Object(fields) => fields.values().for_each(|value| cited(value, names)),
-        Value::Array(items) => items.iter().for_each(|value| cited(value, names)),
-        _ => {}
+        let undone = |row: &str| then.get("ways").unwrap().get(row).unwrap().as_array().unwrap().last().cloned();
+        let end = undone("session.undo").unwrap();
+        for field in ["state", "orbits", "policy"] {
+            assert_eq!(stands(&again).get(field), end.get(field), "{name}: {field} at the start");
+        }
+        assert!(written(&stands(&again)).values().all(|value| *value == Value::Null), "{name}");
     }
-}
-
-/// Draft edits, a macro, a lock and a policy between commits, with undo and redo over all of them; at the end the draft
-/// stands half taken back.
-fn a_draft_between_commits(m: &mut Maker) {
-    m.edit("Prepare", &[1, 2]);
-    m.edit("Core", &[3, -7, 12]);
-    m.commit_draft(object([("draft", c600_command::solving::draft_ref())]));
-    m.edit("Core", &[5]);
-    m.save("cycle", &[3, -7, 12]);
-    m.solve.step("session.undo");
-    m.solve.step("session.undo");
-    m.solve.step("session.undo");
-    m.solve.step("session.redo");
-    m.solve.step("session.redo");
-    m.solve.step("session.redo");
-    m.again();
-    m.lock(&[3]);
-    m.commit(&[1, -1]);
-    m.solve.step("session.undo");
-    m.solve.step("session.undo");
-    m.solve.step("session.redo");
-    m.solve.ok("protection.policy.set", object([("confirm", Value::Bool(true)), ("policy", text("strict"))]));
-    m.edit("Cleanup", &[9]);
-    m.solve.step("session.undo");
-    m.solve.step("session.undo");
-    m.solve.step("session.undo");
-    m.commit(&[4, 4]);
-    m.edit("Prepare", &[2]);
-    m.edit("Core", &[8, 8]);
-    m.edit("Cleanup", &[-8]);
-    m.again();
-    m.solve.step("session.undo");
-    m.solve.step("session.undo");
-}
-
-/// Commits, themes, a solver's own tool, a record, a step back inside a word and a way back over several entries, with
-/// both histories open to their redo at the end.
-fn both_lists_and_a_tool(m: &mut Maker) {
-    m.commit(&[1, 2, 3]);
-    m.theme("dawn");
-    m.tool("tool.m.keep", object([]), "words/kept", "one");
-    m.solve.step("session.undo");
-    m.solve.step("session.redo");
-    m.theme("dusk");
-    m.solve.step("layout.undo");
-    m.edit("Core", &[6, 6]);
-    let (payload, block) = (letters(&[8]), text("{\"author\":\"unknown\"}\n"));
-    m.solve.ok("workspace.set", object([("payload", payload), ("provenance", block), ("record", text("words/mine"))]));
-    m.commit(&[4, 5, 6]);
-    let entry = m.solve.layer.head_entry().unwrap().0;
-    m.solve.ok("session.undo.partial", object([("entry", number(entry)), ("move", Value::Int(2))]));
-    m.again();
-    m.solve.step("layout.redo");
-    m.tool("tool.m.keep", object([]), "words/kept", "two");
-    m.save("turn", &[10, -10, 11]);
-    let page = m.solve.page("moves");
-    let entries = page.get("entries").unwrap().as_array().unwrap();
-    let first = entries.last().unwrap().get("actions").unwrap().get("rollback").unwrap();
-    let args = first.get("args").unwrap().clone();
-    m.solve.ok("session.rollback", args);
-    for _ in 0..3 {
-        m.solve.step("session.redo");
-    }
-    m.solve.step("layout.undo");
 }
