@@ -243,8 +243,8 @@ internal static partial class Program
         string viewAt = shell[shell.IndexOf("private ulong? ViewAt(", StringComparison.Ordinal)..shell.IndexOf("private void OpenLocal(", StringComparison.Ordinal)];
         Check(!viewAt.Contains("InPast", StringComparison.Ordinal), "ViewAt must not return a live view for the past pane");
         // SetPane for past uses style 0 (no filter, no live style, no preview flags).
-        Check(pastAdapter.Contains("HostLibrary.View, r.X, r.Y, (uint)r.Width, (uint)r.Height, 0)", StringComparison.Ordinal), "past pane must use style 0");
-        Check(!pastAdapter.Contains("SetPaneFlags", StringComparison.Ordinal), "past pane must not set live preview/filter flags");
+        Check(pastAdapter.Contains("new ViewSeat(\"History\", HostLibrary.View, rect, 0, Record: HistoryViews.Source)", StringComparison.Ordinal), "past pane must use style 0");
+        Check(!pastAdapter.Contains("Flags", StringComparison.Ordinal), "past pane must not set live preview/filter flags");
         // Past camera drag turns only _camera (Global's rotation).
         Check(shell.Contains("TurnPast(", StringComparison.Ordinal), "Shell.cs must route only camera drag from the past pane");
         Check(!panel.Contains("MouseEntered", StringComparison.Ordinal) && !panel.Contains("PickRequest", StringComparison.Ordinal), "past panel must not hover-drive or pick");

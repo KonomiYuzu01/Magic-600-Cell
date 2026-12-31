@@ -10,6 +10,7 @@ namespace Magic600.Chrome;
 // marks, motion and sound listen to it and to nothing else. It takes the host's receipts, the ends of jobs, the host's preview
 // and the revision that the views draw, and it works out nothing about the puzzle: what the host does not say is not told. It
 // draws nothing, sends nothing, and asks the host for one reading only, SolveFacts.
+// Each package that raises a kind settles whether it is durable: whether it tells of the solve as the host keeps it, or of this moment only.
 
 public enum SolveKind
 {

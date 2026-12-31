@@ -113,8 +113,8 @@ internal static partial class Program
 
     private static void K2OwnIsWiredIntoTheWindow()
     {
-        string shell = Repo("renderer/shell/project/Shell.cs"), own = Repo("renderer/shell/project/ShellAdapters.Own.cs");
-        Check(shell.IndexOf("= PastOpenings(", StringComparison.Ordinal) < shell.IndexOf("= OwnOpenings(", StringComparison.Ordinal), "the own view takes the pane after all others");
+        string shell = Repo("renderer/shell/project/Shell.cs"), panes = Repo("renderer/shell/project/HostPanes.cs"), own = Repo("renderer/shell/project/ShellAdapters.Own.cs");
+        Check(panes.IndexOf("SeatPast();", StringComparison.Ordinal) is >= 0 and var past && past < panes.IndexOf("SeatOwn();", StringComparison.Ordinal), "the own view takes the pane after all others");
         Check(shell.IndexOf("FollowOwnView(library);", StringComparison.Ordinal) < shell.IndexOf("library.Frame(_host, out var frame)", StringComparison.Ordinal), "the camera comes before the frame");
         Check(Repo("renderer/shell/project/HostLibrary.cs").Contains("BindStages(host, stages);"), "the core's calls reach the host");
         Check(own.Contains("seat.Feed.Closed += Close;"), "the view closes with its solve");

@@ -123,7 +123,7 @@
    {"at": "var frame = _chrome.Frame;", "verdict": "live", "what": "the name under the pointer, the panes' marks and the views' lines"},
    {"at": "hostLibrary.BindPreviewCore(_host, core);", "verdict": "live", "what": "the core that draws the preview"},
    {"at": "OpenLocal(hostLibrary);", "verdict": "look", "what": "Local, in its own shape"},
-   {"at": "_paned.Global.Size : _size", "verdict": "live", "what": "each view's zoom and pan"},
+   {"at": "new Vector2I(paned.Width, paned.Height) : _size", "verdict": "live", "what": "each view's zoom and pan"},
    {"at": "D02.ShellStyle.Apply(", "verdict": "live", "what": "the piece styles: selection, hover, preview marks, the solve's filter, the protection patterns and the cut"},
    {"at": "D02.ShellScene.Apply(", "verdict": "live", "what": "the scene's look and the sticker colours"}
   ],
