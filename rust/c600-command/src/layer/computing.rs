@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use c600_jumble::state::{State, Status as TurnStatus};
 
+use super::locks::Watch;
 use super::notes::{Entered, Maker};
 use super::preview::{blocked, by_orbit, engine, resolved, Named, MARKS};
 use super::scramble::{draw_jumble, JumbleRecord, StagedJumble, MAX_STEP_RETRIES};
@@ -94,8 +95,7 @@ pub(super) struct Work {
     head: PreviewHead,
     entered: Entered,
     revision: Value,
-    protected: ProtectedSet,
-    policy: ProtectionMode,
+    locks: Locks,
     of: Of,
 }
 
@@ -226,13 +226,13 @@ impl Work {
             }
             Of::Word { twists, base, .. } => (base.clone(), Vec::new(), Some(pin(twists))),
         };
-        Basis { deps: self.head.deps.clone(), policy: self.policy, base, reads, menu }
+        Basis { deps: self.head.deps.clone(), policy: self.locks.policy(), base, reads, menu }
     }
 
     /// The preview. `go_on` is asked before every step, with the letter's number before a letter turns; `None` once it
     /// says no.
     pub(super) fn compute(self, go_on: &mut dyn FnMut(Option<usize>) -> bool) -> Option<Made> {
-        let Work { mut head, entered, revision, protected, policy, of } = self;
+        let Work { mut head, entered, revision, locks, of } = self;
         match of {
             Of::Retained { kernel, base, recipe, resolved, block } => {
                 let mut letter = 0;
@@ -240,19 +240,23 @@ impl Work {
                     letter += 1;
                     go_on(Some(letter - 1))
                 };
-                let derivation = match kernel.derive_while(policy, &base, &recipe, &protected, &mut next) {
+                let (net, none) = (ProtectionMode::Net, ProtectedSet::none());
+                let derivation = match kernel.derive_while(net, &base, &recipe, &none, &mut next) {
                     Err(error) => return Some(Made::Failed(kernel_error(error))),
                     Ok(derivation) => derivation?,
                 };
-                let (end, effect, protection) = match derivation {
-                    Derivation::Derived(d) => (Some(d.state), d.effect, d.protection),
-                    Derivation::Refused(r) => (None, r.effect, r.protection),
+                let judged = locks.turned(&kernel, &base, &recipe, derivation);
+                let shown = judged.and_then(|turned| Ok((locks.row(&kernel, &recipe, &turned)?, turned.shown())));
+                let (protection, (end, effect, judged)) = match shown {
+                    Err(error) => return Some(Made::Failed(error)),
+                    Ok(shown) => shown,
                 };
                 head.literal = effect.expansion_sha256.clone();
                 let maker;
                 (head.origin, maker) = entered.origin(&head.literal, effect.primitive_count);
-                let protected = protected.orbits().to_vec();
-                let preview = Preview { head, resolved, base, end, recipe, effect, protection, protected, block };
+                let protected = locks.orbits().to_vec();
+                let preview =
+                    Preview { head, resolved, base, end, recipe, effect, protection, protected, judged, block };
                 let result = digest(&preview.summary());
                 Some(Made::Preview(Slot::Retained(Box::new(preview)), result, maker))
             }
@@ -300,7 +304,6 @@ impl Work {
                 let maker;
                 (head.origin, maker) = entered.origin(&head.literal, word.len());
                 let every = word.len().div_ceil(MARKS);
-                let protected = protected.orbits().to_vec();
                 let mut preview = WordPreview {
                     head,
                     letters,
@@ -311,8 +314,9 @@ impl Work {
                     base,
                     post: String::new(),
                     revision,
-                    protected,
-                    policy,
+                    protected: locks.orbits().to_vec(),
+                    policy: locks.policy(),
+                    judged: Judged::Free,
                     support: Vec::new(),
                     conflicts: Vec::new(),
                     first_refused_prefix: None,
@@ -322,23 +326,14 @@ impl Work {
                     every,
                     derived: None,
                 };
-                let fast =
-                    precomputed.filter(|_| preview.policy == ProtectionMode::Net || preview.protected.is_empty());
-                let judged = match fast {
-                    Some(end) => {
-                        preview.end = end;
-                        Some(finish_word_endpoint(&twists, &mut preview, Vec::new()))
-                    }
-                    None => judge(&twists, &mut preview, go_on),
-                };
-                match judged? {
+                let fast = precomputed.filter(|_| locks.policy() == ProtectionMode::Net || locks.is_empty());
+                match turn(&twists, &mut preview, &locks, fast, go_on)? {
                     Err(error) => Some(Made::Failed(error)),
                     Ok(Some((error, reason))) => Some(Made::Refused(error, reason)),
                     Ok(None) => {
-                        if let Some(head) = head_value.filter(|_| preview.conflicts.is_empty()) {
-                            let locked = preview.protected.as_slice();
+                        if let Some(head) = head_value.filter(|_| preview.judged.is_free()) {
                             let mut turns = |at| go_on(Some(at));
-                            let derived = derived_after(&twists, &head, policy, locked, &preview.word, &mut turns);
+                            let derived = derived_after(&twists, &head, &locks, &preview.word, &mut turns);
                             preview.derived = match derived {
                                 Ok(None) => return None,
                                 Ok(Some(value)) if value.digest == preview.post => Some(Box::new(value)),
@@ -358,69 +353,68 @@ impl Work {
 /// Why a word has no preview: the error, and the reason as the window reads it.
 type Blocked = (Error, Value);
 
-/// Runs the word of `preview` from its start, letter by letter, as the engine's own derivation does, and judges it under
-/// its policy. A word that protection refuses still has an end to show, as a retained one has (KN5.9); a word with a
-/// blocked letter has none, only its reason. The commit derives and judges the word again by itself
-/// ([`CommandLayer::pose_word`]). `None` once `go_on` says no.
-fn judge(
+/// Runs the word of `preview` from its start, letter by letter, as the engine's own derivation does, with the judge's
+/// [`Watch`] beside it. `end` is the word's end where it is known and no lock asks for the turns. A word that a lock
+/// refuses still has an end to show, as a retained one has (KN5.9); a word with a blocked letter has none, only its
+/// reason. The commit derives and judges the word again by itself ([`CommandLayer::pose_word`]). `None` once `go_on` says
+/// no.
+fn turn(
     twists: &Twists,
     preview: &mut WordPreview,
+    locks: &Locks,
+    end: Option<State>,
     go_on: &mut dyn FnMut(Option<usize>) -> bool,
 ) -> Option<Result<Option<Blocked>, Error>> {
     let ctx = &*twists.context;
-    let protect = jumble::protected_pieces(twists, &preview.protected);
-    let strict = preview.policy == ProtectionMode::Strict;
-    let mut refused = Vec::new();
-    let mut turn = |preview: &mut WordPreview, at: usize| -> Result<Option<Blocked>, Error> {
+    let mut watch = match locks.watch(ctx, &preview.start) {
+        Ok(watch) => watch,
+        Err(unjudged) => {
+            // Nothing turns while a closed layer cannot be judged, and the word has an end to show all the same.
+            preview.judged = unjudged;
+            Locks::none().watch(ctx, &preview.start).expect("nothing is closed")
+        }
+    };
+    let known = end.is_some();
+    preview.end = end.unwrap_or_else(|| preview.end.clone());
+    for at in 0..if known { 0 } else { preview.word.len() } {
+        if !go_on(Some(at)) {
+            return None;
+        }
         if !preview.hidden && at > 0 && at % preview.every == 0 {
             preview.marks.push(preview.end.clone());
         }
         let twist = &preview.word[at];
-        let guard: &[u32] = if strict && preview.first_refused_prefix.is_none() { &protect } else { &[] };
-        let mut outcome = preview.end.apply(ctx, twist, None, guard).map_err(engine)?;
-        if let (TurnStatus::Protected, Some(report)) = (outcome.status, outcome.protection.take()) {
-            (preview.first_refused_prefix, refused) = (Some(at as u64 + 1), report.pieces);
-            outcome = preview.end.apply(ctx, twist, None, &[]).map_err(engine)?;
-        }
+        let outcome = match watch.turn(ctx, &mut preview.end, twist, at) {
+            Err(error) => return Some(Err(error)),
+            Ok(outcome) => outcome,
+        };
         match outcome.status {
-            TurnStatus::Admissible => Ok(None),
+            TurnStatus::Admissible => {}
             TurnStatus::Blocked | TurnStatus::Invalid => {
-                let crossing = preview.end.straddler_set(ctx, twist.grip, None).map_err(engine)?.pieces;
-                Ok(Some(blocked(preview, at, outcome.status, &crossing)))
+                let crossing = preview.end.straddler_set(ctx, twist.grip, None).map_err(engine);
+                return Some(crossing.map(|crossing| Some(blocked(preview, at, outcome.status, &crossing.pieces))));
             }
-            status => Err(engine(format!("letter {} answered {}", at + 1, status.as_str()))),
-        }
-    };
-    for at in 0..preview.word.len() {
-        if !go_on(Some(at)) {
-            return None;
-        }
-        match turn(preview, at) {
-            Ok(None) => {}
-            answer => return Some(answer),
+            status => return Some(Err(engine(format!("letter {} answered {}", at + 1, status.as_str())))),
         }
     }
-    Some(finish_word_endpoint(twists, preview, refused))
+    Some(finish(twists, preview, watch).map(|()| None))
 }
 
-fn finish_word_endpoint(
-    twists: &Twists,
-    preview: &mut WordPreview,
-    mut refused: Vec<u32>,
-) -> Result<Option<Blocked>, Error> {
+/// The answer of the locks and the counts of `preview`, whose word is turned.
+fn finish(twists: &Twists, preview: &mut WordPreview, watch: Watch) -> Result<(), Error> {
     let ctx = &*twists.context;
-    let strict = preview.policy == ProtectionMode::Strict;
     let (start, end) = (&preview.start, &preview.end);
+    let (judged, refused) = watch.end(ctx, start, end);
     let moves = |piece: &u32| start.pose_of(*piece as usize) != end.pose_of(*piece as usize);
-    if !strict {
-        let protect = jumble::protected_pieces(twists, &preview.protected);
-        refused = protect.iter().copied().filter(moves).collect();
-    }
     let support = by_orbit(ctx, (0..start.pose_ids().len() as u32).filter(moves))?;
     let conflicts = by_orbit(ctx, refused.into_iter())?;
     let post = end.digest(ctx);
+    if preview.judged.is_free() {
+        preview.first_refused_prefix = judged.first_step();
+        preview.judged = judged;
+    }
     (preview.support, preview.conflicts, preview.post) = (support, conflicts, post);
-    Ok(None)
+    Ok(())
 }
 
 /// The set and the order of the pinned menu.
@@ -558,8 +552,7 @@ impl<S: Store> CommandLayer<S> {
             }
             _ => unreachable!("only a queued preview is computed"),
         };
-        let (revision, protected) = (self.revision.to_json(), self.protected.clone());
-        Ok(Work { head, entered, revision, protected, policy: self.policy, of })
+        Ok(Work { head, entered, revision: self.revision.to_json(), locks: self.locks(), of })
     }
 
     /// Whether everything that a computation was made from is still so.

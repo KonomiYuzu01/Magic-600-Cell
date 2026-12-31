@@ -133,7 +133,7 @@ impl<S: Store> CommandLayer<S> {
             (self.undo.clone(), self.redo.clone()),
         );
         let step = |meta| {
-            let plan = self.plan_step(meta, History::Moves, direction, &self.protected)?;
+            let plan = self.plan_step(meta, History::Moves, direction, &self.locks())?;
             match direction {
                 Direction::Undo => self.undo.pop(),
                 Direction::Redo => self.redo.pop(),
@@ -313,11 +313,7 @@ impl<S: Store> CommandLayer<S> {
             return Ok(self.plan_record(meta, "session/start".into(), value));
         }
         let recipe = self.reset_recipe()?;
-        let result = self.derive(&self.current, &recipe, &self.protected).map_err(kernel_error)?;
-        let end = match result {
-            Derivation::Derived(end) => end,
-            Derivation::Refused(r) => return Err(r.refusal.into()),
-        };
+        let end = self.turned(&self.current, &recipe, &self.locks())?.free()?;
         if end.state.digest() != self.kernel.solved().digest() {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "no retained witness back to solved"));
         }
@@ -435,7 +431,7 @@ impl<S: Store> CommandLayer<S> {
     /// on only a lock can refuse the turns themselves, so without one they are not derived twice.
     pub fn may_reset(&self, confirm: bool) -> Result<(), Error> {
         let solving = confirm && self.profile == Profile::Solving;
-        if solving && self.jumbled.is_some() && self.protected.orbits().is_empty() {
+        if solving && self.jumbled.is_some() && self.locks().is_empty() {
             return self.way_to_solved_poses().map(drop);
         }
         let (caller, command, row, request) = (Caller::Shell, String::new(), "session.reset".to_owned(), String::new());
@@ -450,7 +446,7 @@ impl<S: Store> CommandLayer<S> {
         // The engine is fast on the lattice only at the head of a word, and the way back from a scramble has its lattice
         // turns behind the others: they are a word of their own. Under a lock the way is judged whole.
         let off = word.iter().rposition(|turn| turn.kidx.is_none()).map_or(0, |last| last + 1);
-        let parts = if self.protected.orbits().is_empty() { word.split_at(off) } else { (&word[..], &word[..0]) };
+        let parts = if self.locks().is_empty() { word.split_at(off) } else { (&word[..], &word[..0]) };
         let mut derived = None;
         for part in [parts.0, parts.1].into_iter().filter(|part| !part.is_empty()) {
             derived = Some(self.pose_word_after(derived.as_ref().or(self.jumbled.as_ref()), part)?);

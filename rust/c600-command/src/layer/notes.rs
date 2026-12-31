@@ -969,11 +969,11 @@ mod tests {
                 keys: Alphabet::Full.contracts(),
             };
             let value = RecordValue { payload: kept.to_payload(), provenance: String::new() };
-            (macro_record(name), WorkspaceRecord { version: 3, value: Some(value) })
+            (macro_record(name), WorkspaceRecord { version: 3, value: Some(value.into()) })
         };
         let mut records = BTreeMap::from([saved("a", &[4, 5, 6]), saved("b", &[7])]);
         let list = RecordValue { payload: Value::Array(vec![Value::Int(8)]), provenance: String::new() };
-        records.insert("words/mine".into(), WorkspaceRecord { version: 1, value: Some(list) });
+        records.insert("words/mine".into(), WorkspaceRecord { version: 1, value: Some(list.into()) });
         let origin = |source: Value, letters: &[i64], names: &[&str]| {
             let reads = names.iter().map(|name| RecordRead::of(name, records.get(*name))).collect();
             saved_origin(&ResolvedDraft { source, letters: letters.to_vec(), reads }, &records)

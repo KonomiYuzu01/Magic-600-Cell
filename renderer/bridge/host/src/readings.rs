@@ -21,6 +21,7 @@
 //! | `{"read": "checkpoints", "limit", "after"}` | [`CommandLayer::checkpoints`]'s page of the marked places, the newest first |
 //! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
 //! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
+//! | `{"read": "solve.piece", "piece", "before", "limit"}` | the page of a piece: `readings/piece.rs` |
 //! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
 //! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
 //! | `{"read": "solve.goals"}` | [`CommandLayer::solve_goals`]: the solver's goals in this solve, each with its steps for each line |
@@ -94,6 +95,7 @@ mod day;
 pub(crate) mod effects;
 mod goals;
 mod locks;
+pub(crate) mod piece;
 mod plan;
 #[cfg(test)]
 mod tests;
@@ -130,6 +132,9 @@ pub(crate) struct Beside {
     pub setups: crate::setups::Setups,
     pub effects: effects::Effects,
     pub names: crate::find::Names,
+    pub pieces: piece::Pieces,
+    /// Where the page of a piece reads; a session without a journal has none.
+    pub source: Option<piece::Source>,
     pub route: Route,
 }
 
@@ -137,7 +142,8 @@ impl Beside {
     fn of(turns: &mut Turns) -> Self {
         let services = turns.services();
         let (setups, effects, names) = (services.setups.clone(), services.effects.clone(), services.names.clone());
-        Self { setups, effects, names, route: turns.route() }
+        let pieces = services.pieces.clone();
+        Self { setups, effects, names, pieces, source: turns.piece_source(), route: turns.route() }
     }
 }
 
@@ -176,6 +182,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "draft.phases" if bare => Ok(phases(layer)),
         "solve.roles" if bare => crate::roles::roles(layer),
         "solve.unfinished" => crate::roles::unfinished(layer, &asked),
+        "solve.piece" => piece::page(&beside.pieces, beside.source.as_ref(), layer, &asked),
         "object.find" => crate::find::find(&beside.names, layer, &asked),
         "setup.rows" => crate::setups::rows(&beside.setups, layer, &asked),
         "input.route" if bare => Ok(crate::route::value(beside.route)),

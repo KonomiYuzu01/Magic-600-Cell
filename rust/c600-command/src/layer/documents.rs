@@ -34,10 +34,10 @@ use std::time::{Duration, Instant};
 use c600_jumble::twist::Menu;
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
-use c600_kernel::{Derivation, Kernel};
+use c600_kernel::Kernel;
 
 use super::macro_notes::{self, MACRO_METADATA_ROW, NOTE_PREFIX};
-use super::{kernel_error, refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
+use super::{refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
 use crate::documents::{
     basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat, MacroSnap,
     Reserved, SolveMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
@@ -773,10 +773,7 @@ impl<S: Store> CommandLayer<S> {
             _ => return refused(code::ARGUMENT_FORM, "the plan's line is a list of steps"),
         }
         let recipe = self.kernel.recipe(&Value::Array(steps))?;
-        let derived = match self.derive(&self.current, &recipe, &self.protected).map_err(kernel_error)? {
-            Derivation::Derived(derived) => derived,
-            Derivation::Refused(refusal) => return Err(refusal.refusal.into()),
-        };
+        let derived = self.turned(&self.current, &recipe, &self.locks())?.free()?;
         if derived.state.digest() != plan.state {
             return refused(code::STATE_HASH_MISMATCH, "the log's line does not reach its saved state");
         }

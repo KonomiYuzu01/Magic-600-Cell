@@ -591,7 +591,7 @@ impl<S: Store> CommandLayer<S> {
         // A later workspace action may have protected an orbit of this
         // word. Only the selected suffix matters, even under Net. The
         // actual press still rechecks the token, revision, hash and policy.
-        if !self.protected.orbits().is_empty() {
+        if !self.locks().is_empty() {
             if let Err(error) = self.partial_allowed(order, applied, keep as usize) {
                 return unavailable(error.code);
             }
@@ -603,17 +603,9 @@ impl<S: Store> CommandLayer<S> {
     fn partial_allowed(&self, entry: u64, applied: usize, keep: usize) -> Result<(), Error> {
         self.availability(PARTIAL_UNDO_ROW)?;
         let recipe = self.partial_recipe(entry, applied, keep)?;
-        let protection = match self.policy {
-            ProtectionMode::Strict => self.kernel.strict_protection(&recipe, &self.protected)?,
-            ProtectionMode::Net => {
-                let effect = self.kernel.effect(&recipe).map_err(kernel_error)?;
-                self.kernel.protection(&effect, &self.protected)
-            }
-        };
-        if protection.verdict == Verdict::Moves {
-            return Err(Error::new(code::ORBIT_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE));
-        }
-        Ok(())
+        let effect = self.kernel.effect(&recipe).map_err(kernel_error)?;
+        let (kernel, base) = (&*self.kernel, &self.current);
+        self.locks().judge(Motion::Word { kernel, base, recipe: &recipe, effect: &effect })?.free()
     }
 
     fn save_action(&self, first: u64, last: u64) -> Value {

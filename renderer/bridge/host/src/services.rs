@@ -141,6 +141,7 @@ pub struct Services {
     pub(crate) setups: crate::setups::Setups,
     pub(crate) effects: crate::readings::effects::Effects,
     pub(crate) names: crate::find::Names,
+    pub(crate) pieces: crate::readings::piece::Pieces,
     /// Why a service is absent, by its name in [`NAMES`].
     absent: BTreeMap<&'static str, Error>,
 }
