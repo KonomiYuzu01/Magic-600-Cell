@@ -35,7 +35,8 @@
 //! - The disk's paths are kept out where a machine puts the text, which is the origin alone: a file's name is a bare
 //!   name, and the value taken from the window has no absolute path, drive, share, home folder or file address. What
 //!   the solver writes is mathematics and is taken as typed, a path that they type included.
-//! - A number is one more than the highest in the store, whatever became of that claim's record.
+//! - A number is one more than the highest in the store, whatever became of that claim's record. A claim whose making
+//!   was undone keeps its number and is otherwise not there: a redo brings it back.
 //! - A record's provenance block is not read here; who may write a claim's record is the command layer's rule.
 
 // Every row answers a refusal with the command layer's `Error`, whose size is not this module's to change.
@@ -44,7 +45,7 @@
 use std::collections::BTreeMap;
 
 use c600_checkers::Verdict;
-use c600_command::{code, Error, WorkspaceRecord};
+use c600_command::{code, Error, RecordValue, WorkspaceRecord};
 use c600_digest::sha256_hex;
 use c600_evidence::scope_phrase;
 use c600_session::persist::codec::{canonical, nat_text, parse, Json};
@@ -203,7 +204,7 @@ fn linked(records: &Records, held: &dyn Held, record: &Json, present: &[&str]) -
             Some(group) if !held.obligation(group) => {
                 return Err(form(format!("links: entry {} leads to no claim group that is there", index + 1)));
             }
-            None if !records.contains_key(&format!("{RECORD}{link}")) => {
+            None if there(records, &format!("{RECORD}{link}")).is_none() => {
                 return Err(form(format!("links: {link} is not there")));
             }
             _ => {}
@@ -266,7 +267,7 @@ pub fn page(records: &Records, held: &dyn Held, id: &str) -> Result<Json, Error>
 
 /// Every claim of the store in the order of the numbers, those put away and those damaged among them: `id`, `state`,
 /// `reason` (a damaged one's), `revision`, `sentence` and the verdict as the page gives it. A record under this name
-/// that has no claim's number is listed last, as damaged.
+/// that has no claim's number is listed last, as damaged. A claim whose making was undone is not listed.
 pub fn list(records: &Records, held: &dyn Held) -> Json {
     let mut ids: Vec<&str> = records.keys().filter_map(|name| name.strip_prefix(RECORD)).collect();
     ids.sort_by_key(|id| (number(id).unwrap_or(i64::MAX), *id));
@@ -311,7 +312,7 @@ fn link_state(records: &Records, held: &dyn Held, link: &str) -> &'static str {
 fn run_state(records: &Records, held: &dyn Held, sha: &str) -> &'static str {
     match held.run(sha) {
         Some(_) => "there",
-        None if records.contains_key(&format!("{RUN}{sha}")) => "damaged",
+        None if there(records, &format!("{RUN}{sha}")).is_some() => "damaged",
         None => "missing",
     }
 }
@@ -354,7 +355,7 @@ fn verdict(records: &Records, held: &dyn Held, record: &Json) -> (Json, Json) {
         Some(HeldRun::Recorded) => {
             without("The run is only a record of an earlier launch; it has to be reproduced first.")
         }
-        None if records.contains_key(name) => {
+        None if there(records, name).is_some() => {
             without("The run's record is there, but the run could not be read from it.")
         }
         None => without("The run is not there."),
@@ -432,16 +433,21 @@ fn number(id: &str) -> Option<i64> {
     (number.to_string() == digits).then_some(number)
 }
 
-/// The claim `id` as the store has it: `None` when no record has its name, and the reason when the record is damaged.
+/// What the store has under a name. A record whose writing was undone stays there without a value: it is not there for
+/// anyone who reads, and only its number is taken.
+fn there<'a>(records: &'a Records, name: &str) -> Option<&'a RecordValue> {
+    records.get(name)?.value.as_ref()
+}
+
+/// The claim `id` as the store has it: `None` when it is not [`there`], and the reason when the record is damaged.
 fn stored(records: &Records, id: &str) -> Option<Result<Json, String>> {
-    let record = records.get(&format!("{RECORD}{id}"))?;
-    Some(match &record.value {
-        _ if number(id).is_none() => Err("its name has no claim's number".into()),
-        None => Err("the record is empty".into()),
-        Some(value) => match parse(value.payload.canonical().as_bytes()) {
-            Some(payload) => read(&payload).map(|()| payload),
-            None => Err("the record is no JSON that a claim has".into()),
-        },
+    let value = there(records, &format!("{RECORD}{id}"))?;
+    if number(id).is_none() {
+        return Some(Err("its name has no claim's number".into()));
+    }
+    Some(match parse(value.payload.canonical().as_bytes()) {
+        Some(payload) => read(&payload).map(|()| payload),
+        None => Err("the record is no JSON that a claim has".into()),
     })
 }
 
