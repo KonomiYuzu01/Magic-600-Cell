@@ -263,7 +263,7 @@ pub enum BackupEnd {
     NotPublished(Error),
     /// It is there and was read back. The value is what the service says of it.
     Published(Value),
-    /// It is there and was read back, and may not outlast a loss of power, for this reason.
+    /// It was read back and got its name, and may not be whole there or not outlast a loss of power, for this reason.
     Uncertain(Value, Error),
     /// Nobody can say whether it is there.
     Unknown(Error),

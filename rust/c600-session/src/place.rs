@@ -20,7 +20,9 @@ impl Input for fs::File {}
 impl<T: AsRef<[u8]>> Input for io::Cursor<T> {}
 
 pub(crate) type Single = fn(&File) -> io::Result<()>;
-pub(crate) const UNCONFIRMED_BARRIER: &str = "written and read back, but this place can not confirm that it is durable";
+/// What an uncertain end says of a file that was read back whole under its new name, in a folder that has no way to confirm
+/// that it outlasts a loss of power.
+pub const UNCONFIRMED_BARRIER: &str = "written and read back, but this place can not confirm that it is durable";
 type SyncHook = Box<dyn Fn(&Path) -> Option<io::Result<()>>>;
 type StepHook = Box<dyn Fn(&str, &Path)>;
 thread_local! { static HOOKS: std::cell::RefCell<(Option<SyncHook>, Option<StepHook>)> = const { std::cell::RefCell::new((None, None)) }; }

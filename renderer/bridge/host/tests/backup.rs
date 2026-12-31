@@ -676,22 +676,48 @@ fn a_fault_at_any_step_leaves_the_solve_and_the_folder_as_they_were() {
     assert!(steps > 20, "{steps} faults");
 }
 
-/// Must never happen 5: what the folder cannot promise is told, and never as a plain success.
+/// Must never happen 5: what the folder cannot promise is told, and never as a plain success. What nobody looked at after the
+/// copy got its name is not told as read either.
 #[test]
-fn a_folder_that_confirms_nothing_is_told_and_the_backup_is_whole() {
+fn a_folder_that_confirms_nothing_is_told_as_far_as_it_was_looked_at() {
     let ground = Ground::new();
-    let (folder, run) = (ground.folder("share"), Run::new());
+    let run = Run::new();
     run.create(&ground.solves.join("first"), "jumble-off");
-    let fault = Fault::at(&folder, Act::Barrier, 0, io::ErrorKind::Other);
-    let job = run.begins(&folder);
-    let receipt = run.ends(job);
-    assert!(fault.met(0));
-    drop(fault);
-    assert_eq!(word(&receipt, "status"), "completed", "{}", receipt.canonical());
-    let result = run.result(&receipt);
-    assert_eq!(word(&result, "publication"), "uncertain");
-    assert!(word(&result, "problem/detail").contains("power"), "{}", result.canonical());
-    assert_eq!(at(&run.looks(&folder), "whole"), &Value::Bool(true));
+    // The system's own numbers: a folder that has no such confirmation, and a drive that was pulled out.
+    let none = if cfg!(windows) { 1 } else { 22 };
+    for (name, error, code, says) in [
+        ("share", none, backup::UNCONFIRMED, "reads back whole"),
+        ("stick", 5, backup::UNCHECKED, "look at the backup"),
+    ] {
+        let folder = ground.folder(name);
+        let (asked, read) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let counts = (Arc::clone(&asked), Arc::clone(&read));
+        let fails = Arc::new(move |act, _: &Path| match act {
+            Act::Barrier => {
+                counts.0.fetch_add(1, Ordering::SeqCst);
+                Err(io::Error::from_raw_os_error(error))
+            }
+            Act::Read if counts.0.load(Ordering::SeqCst) > 0 => {
+                counts.1.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            _ => Ok(()),
+        });
+        backup::watch(&folder, Some(fails));
+        let job = run.begins(&folder);
+        let receipt = run.ends(job);
+        backup::watch(&folder, None);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(word(&receipt, "status"), "completed", "{}", receipt.canonical());
+        let result = run.result(&receipt);
+        assert_eq!(word(&result, "publication"), "uncertain");
+        let words = word(&result, "problem/detail");
+        let again = read.load(Ordering::SeqCst) > 0;
+        assert_eq!(words.contains("reads back whole"), again, "{name} was read again: {again}, and told: {words}");
+        assert!(words.contains(says), "{words}");
+        assert_eq!(word(&result, "problem/code"), code, "{words}");
+        assert_eq!(at(&run.looks(&folder), "whole"), &Value::Bool(true));
+    }
 }
 
 /// Must never happen 1, 2 and 5: a stop at any step that comes before the file's name leaves what was there.

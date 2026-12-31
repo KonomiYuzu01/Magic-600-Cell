@@ -302,13 +302,7 @@ impl Admitted {
         };
         match end {
             Publication::Published(_) => BackupEnd::Published(told()),
-            Publication::DurabilityUncertain(_, e) => BackupEnd::Uncertain(
-                told(),
-                Error::new(
-                    e.code,
-                    "the backup is written and reads back whole, but the folder can not confirm that it outlasts a power cut",
-                ),
-            ),
+            Publication::DurabilityUncertain(_, e) => BackupEnd::Uncertain(told(), uncertain(&e)),
             Publication::Unknown(e) => BackupEnd::Unknown(Error::new(
                 e.code,
                 "the folder went away while the backup got its name: look at the folder before you rely on it",
@@ -319,6 +313,19 @@ impl Admitted {
             }
         }
     }
+}
+
+/// What is known of a backup that got its name in a folder which then did not confirm it.
+fn uncertain(e: &Error) -> Error {
+    let (code, why) = if e.detail == c600_session::UNCONFIRMED_BARRIER {
+        let why = "the backup is written and reads back whole, but the folder can not confirm that it outlasts a power cut";
+        (super::UNCONFIRMED, why)
+    } else {
+        let why = "the copy was whole before it got the backup's name, but the folder did not answer as it should after that: \
+                   look at the backup before you rely on it";
+        (super::UNCHECKED, why)
+    };
+    Error::new(code, why)
 }
 
 /// Why the copy that came as far as `at` was not written, in words that the solver can act on.

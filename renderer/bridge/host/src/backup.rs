@@ -16,8 +16,10 @@
 //! - `completed`: the result ([`crate::results::m6h_job_result`]) is a `document` whose value has `publication`, `file`, and
 //!   as `manifest` `{"session", "puzzle", "step", "turns", "bytes", "replaced"}`: the last step that the backup holds, how
 //!   many turns stand there, the size of the file, and whether an earlier backup of this solve gave way to it. With
-//!   `publication` `published` all is well. With `uncertain` the backup is there and reads back whole, and
-//!   `problem` says that the folder could not confirm that it outlasts a power cut, as a network folder cannot.
+//!   `publication` `published` all is well. With `uncertain` the backup got its name, and `problem` has a code and a sentence
+//!   for what is not known. [`UNCONFIRMED`]: it reads back whole, and the folder could not confirm that it outlasts a power
+//!   cut, as a network folder cannot. [`UNCHECKED`]: the folder did not answer any more after that, as when a drive is pulled
+//!   out, and nobody read the backup again. A look says whether it is whole.
 //! - `failed`: no backup was written, what was in the folder is there still, and the receipt has the code and a sentence.
 //! - `cancelled`: a stop came in time, and no backup was written.
 //! - `unknown_outcome`: the folder went away while the file got its name. A look says what is there.
@@ -112,6 +114,11 @@ pub const SOLVE_DAMAGED: &str = "m6h:backup.solve_damaged";
 pub const NOT_READ_BACK: &str = "m6h:backup.not_read_back";
 /// The system refused a step for another reason than those above.
 pub const NOT_WRITTEN: &str = "m6h:backup.not_written";
+
+/// The backup is there and reads back whole, and the folder cannot confirm that it outlasts a power cut.
+pub const UNCONFIRMED: &str = "m6h:backup.unconfirmed";
+/// The backup got its name, and after that nobody could look at it.
+pub const UNCHECKED: &str = "m6h:backup.unchecked";
 
 /// Why no solve comes back from what is in a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
