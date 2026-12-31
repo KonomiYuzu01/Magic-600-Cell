@@ -384,8 +384,11 @@ class ShellProject(unittest.TestCase):
         activate = panel[panel.index("private void Activate()"):panel.index("private void Pump()")]
         check = panel[panel.index("private void Check()"):panel.index("private void Activate()")]
         self.assertNotIn("RegisterRow", check)
-        self.assertNotIn("_library.Activate", check)
-        self.assertLess(activate.index("_library.Activate("), activate.index("RegisterRow("))
+        self.assertNotIn("Switch(", check)
+        # The library's switch has one place, for the solver's press and for a version that was active when the solve was closed.
+        self.assertEqual(panel.count("_library.Activate("), 1)
+        self.assertIn("_library.Activate(", panel[panel.index("private (int Code, string Program) Switch("):panel.index("private void Take()")])
+        self.assertLess(activate.index("Switch(_editor, "), activate.index("RegisterRow("))
         self.assertEqual(panel.count("RegisterRow("), 1)
         # The row's key is no default binding of the one checked key map (LP4-8 moved it to c600_command::keys, which
         # c600-input re-exports), and the panel's own entries have none.
@@ -396,14 +399,14 @@ class ShellProject(unittest.TestCase):
         # told of each text and of how that came: typed, or opened with a script of the session (ProgramText). The library
         # checks for the author class that the host answers.
         self.assertEqual(panel.count(".SetProgram("), 1)
-        self.assertLess(activate.index("_library.Activate("), activate.index("Context.Host.SetProgram("))
+        self.assertLess(activate.index("Switch(_editor, "), activate.index("Context.Host.SetProgram("))
         self.assertLess(activate.index("Context.Host.SetProgram("), activate.index("RegisterRow("))
         changed = panel[panel.index("private void Changed()"):panel.index("private void SyncNow()")]
         self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Typed, string.Empty);", changed)
         self.assertIn("_code.TextChanged += Changed;", panel)
         sync = panel[panel.index("private void Sync(string route = Typed)"):panel.index("private void GoTo(")]
         self.assertLess(sync.index("Context.Host.ProgramText(Context.HostHandle, digest, route, opened)"),
-                        sync.index("_library.SetAuthor(_editor, "))
+                        sync.index("_library.SetAuthor(editor, "))
         show = panel[panel.index("private void Show(ScriptView view)"):panel.index("public void OnPresented(")]
         self.assertIn("Sync(Opened);", show)
         self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Opened, string.Empty);", show)
@@ -1928,7 +1931,7 @@ class SampleMode(unittest.TestCase):
         # K2 P4: the History dock is the host's history of the open solve, and the position is the newest receipt's. Only the
         # sample window has a list of its own.
         self.assertIn("HistoryPanel? history = Moves == null ? null : new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
-        self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry, layouts));', chrome)
+        self.assertIn('frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));', chrome)
         self.assertIn("_position.Show(Moves == null ? HistoryReadouts.Position(Feed.Last?.Moves) : HistoryReadouts.Position(Moves));", chrome)
         # The Library dock is the host's library of the open solve; the sample window puts its own there after the frame stands.
         self.assertIn('panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)', chrome)
@@ -2386,9 +2389,7 @@ class D02Host(unittest.TestCase):
         for view in ("Global", "Local"):
             clear = describe.index(f"Frame.{view}.ClearMarks();")
             self.assertLess(clear, describe.index(f"Jumble?.Marks(Frame.{view});"))
-            sample = describe.index(f"Sample?.Marks(Frame.{view});")
-            self.assertLess(clear, sample)
-            self.assertLess(sample, describe.index(f"ShellSession.Marks(Frame.{view});"))
+            self.assertLess(clear, describe.index(f"Sample?.Marks(Frame.{view});"))
 
     def test_the_host_expectation_sees_each_part(self):
         run = shell_module("d02_run")
@@ -2421,7 +2422,7 @@ class D02Host(unittest.TestCase):
 
         samples = ROOT / "tools" / "looklab" / "data" / "samples" / "jumble"
 
-        def dumps(cell, undefined, marks=True, state="ia-40", drop=None, empty=False):
+        def dumps(cell, undefined, state="ia-40", drop=None, empty=False):
             # B8: the cap map's head and its class counts; a sample without rim rows leaves every cap pending.
             classes = json.loads(text(samples / state / "totals.json"))["cap_classes"]
             if not (samples / state / "rim.json").is_file():
@@ -2436,19 +2437,17 @@ class D02Host(unittest.TestCase):
             lines += [["panel:jumble.cap_map", f"{words[key]} · {classes[key]}"] for key in words if key != drop]
             lines += [["view:Local", f"▸ {name} · 0"] for name in ("Named cap", "Twist check", "Cap covers", "Repair list")]
             lines += [["frame", "undefined"]] * undefined
-            tips = {"Global": ["jumble: Jumble is on"], "Local": ["jumble: Jumble is on"]} if marks else {}
             local = {"cap": -1 if empty else 0, "framed": -1, "opening": False, "words": "" if empty else run.LOCAL_DEFAULT}
-            return [{"do": do, "lines": lines, "marks": tips, "named": -1, "local": local} for do in steps]
-        self.assertEqual(run.expect_host(dumps("Jumble · off the lattice", 2), {}, "ia-40"), [])
-        self.assertEqual(len(run.expect_host(dumps("Jumble · off the lattice", 2, empty=True), {}, "ia-40")), 3)
-        self.assertEqual(run.expect_host(dumps("Jumble · on the lattice", 0, state="on-zero"), {}, "on-zero"), [])
-        self.assertEqual(len(run.expect_host(dumps("Jumble · off the lattice", 2, drop="blocked"), {}, "ia-40")), 1)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · on the lattice", 0, state="ia-40"), {}, "on-zero")), 5)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · off the lattice", 2, marks=False), {}, "ia-40")), 2)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · on the lattice", 2), {}, "ia-40")), 1)
-        self.assertEqual(len(run.expect_host(dumps("Jumble · on the lattice", 1, state="on-zero"), {}, "on-zero")), 1)
-        self.assertTrue(run.expect_host(dumps("Jumble · on the lattice", 0, state="on-zero")[:2], {}, "on-zero"))
-        self.assertTrue(run.expect_host(dumps("Jumble · on the lattice", 0), {}, None))
+            return [{"do": do, "lines": lines, "named": -1, "local": local} for do in steps]
+        self.assertEqual(run.expect_host(dumps(run.JUMBLE_BAND[True], 2), {}, "ia-40"), [])
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[True], 2, empty=True), {}, "ia-40")), 3)
+        self.assertEqual(run.expect_host(dumps(run.JUMBLE_BAND[False], 0, state="on-zero"), {}, "on-zero"), [])
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[True], 2, drop="blocked"), {}, "ia-40")), 1)
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[False], 0, state="ia-40"), {}, "on-zero")), 5)
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[False], 2), {}, "ia-40")), 1)
+        self.assertEqual(len(run.expect_host(dumps(run.JUMBLE_BAND[False], 1, state="on-zero"), {}, "on-zero")), 1)
+        self.assertTrue(run.expect_host(dumps(run.JUMBLE_BAND[False], 0, state="on-zero")[:2], {}, "on-zero"))
+        self.assertTrue(run.expect_host(dumps(run.JUMBLE_BAND[False], 0), {}, None))
 
 
 class D02NameCap(unittest.TestCase):
@@ -4463,8 +4462,8 @@ class OverlayShellTests(unittest.TestCase):
                 self.assertEqual(adapter.count(joint.format(way)), 1, joint.format(way))
         # Keep and put back are the solver's press, by the row that the palette runs too.
         self.assertIn("_sheet.Asked += (row, place) => _seat?.Run(row, place, UserEvent.Click(row));", adapter)
-        # Safe mode stays on the screen after its notice is gone.
-        self.assertIn('SessionWidgets.Chip(seat.Frame, OwnChanges.SafeChip, "severity.warning", OverlaySession.SafeModeLine)', adapter)
+        # Safe mode stays on the screen, in the band above the views.
+        self.assertIn("States.Say(Special.SafeMode, StateBand.SafeMode(Session.SafeMode, OverlaySession.SafeModeLine)", adapter)
         # A drop and both kinds of divider tell of the drag.
         self.assertEqual((frame.count("split.DragEnded += () =>"), frame.count("TellDrag(split);")), (2, 2))
         self.assertIn("frame.DragBegins();\n        bool dropped = Release(drop);\n        frame.DragEnds();\n        return dropped;", drag)
@@ -4969,7 +4968,7 @@ class ControlRows(unittest.TestCase):
         ("Layout", "LayoutPreviews.cs", 'ApplyRow = "work.layout.set"', "work.layout.set", "RowsA.cs", "LayoutRow or FocusRow"),
         ("Reset the layout", "RowsC.cs", 'LayoutResetRow = "work.layout.reset"', "work.layout.reset", "RowsC.cs", "LayoutResetRow =>"),
         ("Go on from here", "SolveHistoryPanel.cs", "SolveHistory.RollRow, SolveHistory.Of(target)", "session.rollback", "SolveHistory.cs", "PartialRow or RollRow"),
-        ("View after entry", "SolveHistoryPanel.cs", "PastViewPanel.Button(t,", "view.open", "PastView.cs", "HistoryViews.OpenRow"),
+        ("View after entry", "SolveHistoryPanel.cs", "PastView.Argument(entry)", "view.open", "PastView.cs", "HistoryViews.OpenRow"),
         ("Orbit", "OrbitRail.cs", 'Safe.Raise(Command, "orbit.switch"', "orbit.switch", "table.rs", '"orbit.switch",'),
         ("Theme", "AppearancePanel.cs", 'Choice("Theme"', "theme.select", "ShellChrome.cs", 'case "theme.select":'),
         ("Density", "AppearancePanel.cs", 'Choice("Density"', "density.preset.set", "ShellChrome.cs", 'case "density.preset.set":'),
@@ -5024,7 +5023,7 @@ class ControlRows(unittest.TestCase):
         known = {control for control, *_ in self.CONTROLS} | self.NO_ROW.keys()
         self.assertEqual(named - known, set(), "a control of the panel has no row and no reason")
         self.assertLessEqual({"Rewards", "Rewards of one moment", "ReducedMotion", "HighContrast", "PieceButtons", "Knob"}, named)
-        self.assertEqual(len(re.findall(r"new (?:CheckButton|HSlider|OptionButton|Button)\b|ChromeWidgets\.Tool\(", panel)), 10, "a control of the panel has no name")
+        self.assertEqual(len(re.findall(r"new (?:CheckButton|HSlider|OptionButton|Button)\b|ChromeWidgets\.Tool\(", panel)), 11, "a control of the panel has no name")
         self.assertEqual([name for name, why in {**self.WINDOW_ROWS, **self.NO_ROW}.items() if len(why) < 30], [], "an exception without a reason")
 
     def test_a_program_is_refused_the_settings(self):

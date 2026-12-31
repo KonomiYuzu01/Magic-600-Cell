@@ -170,11 +170,13 @@ public sealed partial class CommitBar : PanelContainer
     private bool? shownSettling;
     // Why the commit is off, as the bar says it.
     private string? shownWhy;
+    // Whether the commit is on has changed.
+    public event Action? Allowed;
     private Control? lamp;
     public bool Settling => shownSettling == true;
     // The acceptance run of 8 December 2026 (A8): a click on Commit said what it committed only in the frame's notice,
     // which was gone by the next look. The bar keeps the host's commit line where the preview was, until the next one.
-    public const string CommittedName = "LastCommit";
+    public const string CommittedName = "LastCommit", SinceName = "Since";
     public string? LastCommit { get; private set; }
     public void Committed(string? line) { LastCommit = string.IsNullOrWhiteSpace(line) ? null : line; Refresh(); }
 
@@ -203,8 +205,11 @@ public sealed partial class CommitBar : PanelContainer
         label.MouseFilter = MouseFilterEnum.Pass; label.AddThemeColorOverride("font_color", t.C("severity.warning")); ShowRefusal(label, model);
         return label;
     }
-    // A preview that is older, committed or being worked out is called so; any other has the word of its status.
-    private (string Text, string Colour) Said(Preview p) => Model.Working != null || Model.Done ? Mark : SessionWidgets.Status[p.Status];
+    // A preview that is older, committed or being worked out is called so; any other has the word of its status, in the stale colour once something
+    // changed since.
+    private (string Text, string Colour) Said(Preview p) => Said(Model, p);
+    internal static (string Text, string Colour) Said(PreviewModel model, Preview p) => model.Working != null || model.Done ? PreviewWords.Of(model)
+        : p.Since.Length > 0 ? (SessionWidgets.Status[p.Status].Text, "state.stale") : SessionWidgets.Status[p.Status];
 
     private void Follow()
     {
@@ -240,12 +245,13 @@ public sealed partial class CommitBar : PanelContainer
         // A key is on its way for some frames only: the bar stays as it is, and a click in that time is answered in words.
         if (refusal == HostPreview.KeysFirst && shownSettling != null) return;
         Commit.Disabled = refusal != null && refusal != HostPreview.KeysFirst;
-        Commit.TooltipText = PreviewWords.CommitTip(refusal, p.Source == RepairPreview.Repairs ? "repair" : "word", CommitKeys);
+        Commit.TooltipText = PreviewWords.CommitTip(refusal, p.Source == RepairPreview.Repairs ? "repair" : "word", CommitKeys) + (p.Since.Length > 0 ? '\n' + p.Since : "");
         bool settling = PreviewWords.Settles(refusal);
         if (shownSettling == settling && shownWhy == refusal) return;
         (shownSettling, shownWhy) = (settling, refusal);
         // What held the last press back is over.
         if (!settling) Model.Refuse(null);
+        Safe.Raise(Allowed);
         TokenSet t = tokens();
         (string text, string colour) = settling ? ("settling", "text.dim") : Said(p);
         if (IsInstanceValid(State))
@@ -349,6 +355,12 @@ public sealed partial class CommitBar : PanelContainer
             }
             if (Parameters.Count > InlineParameters.Shown) ParameterRow.AddChild(ChromeWidgets.Text($"+{Parameters.Count - InlineParameters.Shown}", "DimLabel"));
             position = ChromeWidgets.Text("", "DimLabel"); row.AddChild(position);
+            if (p.Since.Length > 0)
+            {
+                // It has the statement's room: the statement is whole in its tooltip, and so is this where the bar is narrow.
+                Label since = ChromeWidgets.Text(p.Since, "DimLabel", true); since.Name = SinceName; since.SizeFlagsHorizontal = SizeFlags.ExpandFill; since.SizeFlagsStretchRatio = 12;
+                since.AddThemeColorOverride("font_color", t.C("state.stale")); row.AddChild(since);
+            }
             if (p.WholeOnly && p.Source == RepairPreview.Repairs) row.AddChild(ChromeWidgets.Text(RepairListModel.WholeOnly, "DimLabel"));
             else if (p.WholeOnly && p.Source != RepairPreview.Staged)
             {
@@ -537,7 +549,7 @@ public sealed partial class PreviewPanel : VBoxContainer
             stageNote.Text = "no preview staged";
             return;
         }
-        (string text, string colour) = Model.Working != null || Model.Done ? PreviewWords.Of(Model) : SessionWidgets.Status[p.Status];
+        (string text, string colour) = CommitBar.Said(Model, p);
         head.AddChild(SessionWidgets.Chip(text, t.C(colour), p.Reason ?? ""));
         head.AddChild(refusal = CommitBar.RefusalLabel(t, Model));
         if (Model.Replaced) head.AddChild(SessionWidgets.Chip("replaced the earlier preview", t.C("state.stale"), "The earlier preview can no longer be committed."));

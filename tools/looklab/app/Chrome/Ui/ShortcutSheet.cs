@@ -25,7 +25,7 @@ public sealed partial class ShortcutSheet : ChromeOverlay
         this.registry = registry; this.keymap = keymap; Name = "ShortcutSheet";
         var column = new VBoxContainer();
         column.AddChild(ChromeWidgets.Text("Keyboard shortcuts", "TitleLabel"));
-        column.AddChild(ChromeWidgets.Text("Keys act on the view under the pointer first.", "DimLabel"));
+        column.AddChild(ChromeWidgets.Text("Keys act on the view that you chose: click it.", "DimLabel"));
         column.AddChild(new HSeparator()); column.AddChild(columns);
         Sheet(column);
     }

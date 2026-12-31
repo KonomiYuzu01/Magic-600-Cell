@@ -158,8 +158,8 @@
       {"row": "jumble.off", "args": {"revision": {"@": "status/revision"}}}
     ],
     "histories": [
-      {"row": "work.layout.set", "args": {"layout": {"hand1": "AAAA"}}},
-      {"row": "work.layout.set", "args": {"layout": {"hand1": "AAAB"}}},
+      {"row": "work.layout.set", "args": {"layout": {"hand1": "BAAA"}}},
+      {"row": "work.layout.set", "args": {"layout": {"hand1": "BAAB"}}},
       {"row": "layout.undo", "args": {"hint": {"@": "status/workspace/undo"}}}
     ],
     "last": [
@@ -247,7 +247,7 @@
         }
       }
     ],
-    "another layout": [{"row": "work.layout.set", "args": {"layout": {"hand1": "AAAC"}}}],
+    "another layout": [{"row": "work.layout.set", "args": {"layout": {"hand1": "BAAC"}}}],
     "another draft": [{"row": "operation.phase.edit", "args": {"phase": "Core", "word": {"recipe": [{"kind": "word", "moves": [2]}]}}}],
     "a counted filter": [
       {"filter": {"text": "O34"}},
@@ -315,7 +315,7 @@
     "JournalRangeRef": {"value": "session"},
     "Json": {"value": [1, 2]},
     "KeymapRevisionRef": {"none": "only rows that this build does not have take one, and nothing in it reads the form"},
-    "LayoutRef": {"value": {"hand1": "AAAA"}},
+    "LayoutRef": {"value": {"hand1": "BAAA"}, "note": "a step, as a script's run leaves it: data that begin with AAAA are an arrangement by hand, which is no step of a history (rust/c600-command/src/layer.rs, BY_HAND)"},
     "List<(CapId,PinnedMenuLetter)>": {"value": {"@": "answers/word/commit_args/letters"}},
     "List<(CorrectionId,Int)>": {"none": "only rows that this build does not have take one, and nothing in it reads the form"},
     "List<Text>": {"value": ["a text"]},

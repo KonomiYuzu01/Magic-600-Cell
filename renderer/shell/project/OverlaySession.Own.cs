@@ -366,7 +366,6 @@ public sealed partial class OverlaySession
         Settle();
         Follow(null, again: false);
         _window!.Tracker.Record();
-        _window.Tracker.Layout.Close();
         if (_crossing is { Job: { } job } && !Runs(job)) _crossing = null;
         return _file == null ? UnreadableLine : _crossing is { } crossing ? StillRuns(crossing) : Waiting is { } waits ? WaitingLine(waits, null) : null;
     }

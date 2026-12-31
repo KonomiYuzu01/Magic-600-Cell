@@ -74,7 +74,7 @@ public sealed partial class LayoutPreviewSheet : ChromeOverlay
         column.AddChild(new HSeparator());
         var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
         DismissButton = SessionWidgets.Tool("pane.close", "Dismiss this layout: nothing changes (Delete)", t, () => { if (CanAnswer(buttons)) Dismiss(); }, "Dismiss"); DismissButton.Name = DismissName;
-        ApplyButton = SessionWidgets.Tool("task.ok", stale == null ? "Apply this layout: one step of the layout history (Enter)" : "It cannot be applied: " + stale, t, () => { if (CanAnswer(buttons)) Apply(); }, "Apply"); ApplyButton.Name = ApplyName;
+        ApplyButton = SessionWidgets.Tool("task.ok", stale == null ? "Apply this layout (Enter)" : "It cannot be applied: " + stale, t, () => { if (CanAnswer(buttons)) Apply(); }, "Apply"); ApplyButton.Name = ApplyName;
         ApplyButton.Disabled = stale != null;
         buttons.AddChild(DismissButton); buttons.AddChild(ApplyButton);
         Sheet(column, buttons);

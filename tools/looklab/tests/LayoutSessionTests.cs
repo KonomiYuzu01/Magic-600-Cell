@@ -12,6 +12,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> HandTests() => new (string, Action)[]
     {
         (nameof(HandOneGesture), HandOneGesture),
+        (nameof(HandStaysBesideAStepThatIsUndone), HandStaysBesideAStepThatIsUndone),
         (nameof(HandNamesTheInputThatChangedIt), HandNamesTheInputThatChangedIt),
         (nameof(HandSkipsWindowChanges), HandSkipsWindowChanges),
         (nameof(HandTurnThenSwitch), HandTurnThenSwitch),
@@ -19,6 +20,7 @@ internal static partial class Program
         (nameof(HandBothTargets), HandBothTargets),
         (nameof(HandMixedRoll), HandMixedRoll),
         (nameof(HandRestartsAfterPrepared), HandRestartsAfterPrepared),
+        (nameof(HandLeavesTheLookToTheCustomisation), HandLeavesTheLookToTheCustomisation),
         (nameof(HandPersonalSettings), HandPersonalSettings),
         (nameof(HandUnavailableTheme), HandUnavailableTheme),
         (nameof(HandRefusedAndSwitched), HandRefusedAndSwitched),
@@ -36,27 +38,40 @@ internal static partial class Program
         if (now != null) w.Tune(now);
         JsonElement? Page() => JsonSerializer.SerializeToElement(new
         {
-            at = host.At, steps = Enumerable.Range(1, host.Steps.Count - 1).Select(i => host.Hand.GetValueOrDefault(i)).ToArray()
+            at = host.At, now = host.Now, steps = Enumerable.Range(1, host.Steps.Count - 1).Select(i => host.Hand.GetValueOrDefault(i)).ToArray()
         });
         w.Overlay.BindLayouts(() => solve, Page, busy ?? (() => false), drag ?? (() => false), id => id != "gone");
         w.Overlay.LayoutInput(UserEvent.Click("layout"));
         return w;
     }
 
+    // Q2.3 of the owner's picks of 31 December 2026: what the hand arranges is kept with the solve, once for a whole drag. It is no
+    // step, no undo takes it back, and the next opening has it.
     private static void HandOneGesture()
     {
         bool down = true;
         var host = new K2C1Host();
         var w = HandWindow(host, drag: () => down);
         for (int i = 1; i <= 12; i++) { w.Tune(a => a.SetDisplayScale(1 + i / 100.0)); w.Frame(); }
-        Equal(host.At, 0);
+        w.Arrange(.55); w.Arrange(.6); w.Frame();
+        Equal(w.Called("work.layout.set"), 0);
         down = false; w.Frame(); w.Frame();
-        Equal(host.At, 1, "a drag needs one durable step");
-        w.Press(K2C1Undo); Equal(w.Look.DisplayScale, 1.0);
-        w.Press(K2C1Redo); Equal(w.Look.DisplayScale, 1.12);
-        w.Arrange(.6); w.Frame();
-        Console.WriteLine($"Layout payloads: scale {host.Hand[1].Length}, divider {host.Hand[2].Length}");
-        Check(host.Hand.Values.All(s => s.Length <= 512), "an ordinary step is too large");
+        Equal((w.Called("work.layout.set"), host.At, w.Steps.Length), (1, 0, 1), "a drag is stored more than once, or is a step");
+        w.Press(K2C1Undo); Equal((w.Look.DisplayScale, w.Model.PairRatio), (1.12, .6), "an undo took back what the hand arranged"); Check(w.Warned, "a press on nothing to undo says nothing");
+        Check(host.Now!.Length <= 512 && host.Now.Length % 4 == 0, "what is kept is too large: " + host.Now.Length);
+        w = HandWindow(host.Reopened()); w.Frame();
+        Equal((w.Model.PairRatio, host.At, w.Steps.Length, w.Called("work.layout.set")), (.6, 0, 1, 1), "the next opening");
+    }
+
+    // A script's step is undone alone: the hand's panes, before and after it, stay, in the window and in the solve.
+    private static void HandStaysBesideAStepThatIsUndone()
+    {
+        var host = new K2C1Host(); var w = HandWindow(host);
+        w.Arrange(.6); w.Frame(); w.RunLook(a => a.SetDensity("comfortable")); w.Frame(); w.Model.ToggleDock(DockSide.Left, "scripts"); w.Tracker.Record(); w.Frame();
+        Equal((host.At, w.Steps.Length), (1, 2));
+        void Stands(string density, string when) => Equal((w.Look.Density, w.Model.PairRatio, w.Model.Docks[DockSide.Left].Open), (density, .6, "scripts"), when);
+        w.Press(K2C1Undo); w.Frame(); Stands("compact", "after the undo"); w = HandWindow(host.Reopened()); Stands("compact", "the next opening after the undo");
+        w.Press(K2C1Redo); w.Frame(); Stands("comfortable", "after the redo"); w = HandWindow(host.Reopened()); Stands("comfortable", "the next opening after the redo"); Equal(host.At, 1);
     }
 
     private static void HandNamesTheInputThatChangedIt()
@@ -77,21 +92,22 @@ internal static partial class Program
         // A key that changed nothing, and after it a change that no input made: the last press is not named for it.
         w.Overlay.LayoutInput(UserEvent.Key("K")); w.Arrange(.65); w.Frame();
         Equal(string.Join(" ", told), "7 0", "a press that changed nothing was named");
-        // An undo puts a stored layout back and stores nothing. Its input is not named for the next change, which nobody made.
+        // An undo of a script's step has what the hand arranged beside it stored again. Its input is not named for that or for the next change.
+        w.RunPair(.68); w.Frame();
         now = 8; w.Press(K2C1Undo); now = 0; w.Overlay.LayoutTaken();
-        Equal(w.Model.PairRatio, .6);
+        Equal(w.Model.PairRatio, .65);
         w.Arrange(.72); w.Frame();
-        Equal(string.Join(" ", told), "7 0 0", "the input of an undo was named");
+        Equal(string.Join(" ", told), "7 0 0 0", "the input of an undo was named");
         // A change that no input made, and an input that has the frame laid out before its turn: it only records what stands there.
         w.Model.SetPairArrangement(w.Model.PairArrangement, .45);
         w.Overlay.LayoutInput(UserEvent.Click("e")); now = 12; w.Tracker.Record(); now = 0; w.Frame();
-        Equal(string.Join(" ", told), "7 0 0 0", "the input that recorded a change was named for it");
+        Equal(string.Join(" ", told), "7 0 0 0 0", "the input that recorded a change was named for it");
         // Two that wait keep their own, and a drag is one step under the press that began it.
         busy = true;
         Change(9, .5, "c"); w.Tracker.Record();
         Change(10, .55, "d"); w.Tracker.Record(); w.Arrange(.57);
         busy = false; w.Frame();
-        Equal(string.Join(" ", told), "7 0 0 0 9 10", "steps that waited");
+        Equal(string.Join(" ", told), "7 0 0 0 0 9 10", "changes that waited");
     }
 
     private static void HandSkipsWindowChanges()
@@ -100,9 +116,9 @@ internal static partial class Program
         var w = HandWindow(host);
         w.Model.Itself(() => w.Model.ToggleDock(DockSide.Right, "history")); w.Tracker.Record();
         w.Model.Bring("editor"); w.Tracker.Record(); w.Frame();
-        Equal((w.Cursor, host.At), (0, 0), "automatic folds or Bring were recorded");
+        Equal(w.Called("work.layout.set"), 0, "automatic folds or Bring were stored");
         w.Model.ToggleDock(DockSide.Left, "scripts"); w.Tracker.Record(); w.Frame();
-        Equal(host.At, 1);
+        Equal((w.Called("work.layout.set"), host.At), (1, 0));
         var opened = HandWindow(host.Reopened());
         Equal(opened.Model.Docks[DockSide.Left].Open, "scripts");
         Check(!opened.Model.IsOpen("editor"), "Bring leaked into the next step");
@@ -113,10 +129,10 @@ internal static partial class Program
         bool busy = true;
         var host = new K2C1Host();
         var w = HandWindow(host, () => busy);
-        w.Arrange(.6); w.Frame(); Equal(host.At, 0);
-        busy = false; w.Frame(); Equal(host.At, 1, "the pending edit never followed the turn");
+        w.Arrange(.6); w.Frame(); Equal(w.Called("work.layout.set"), 0);
+        busy = false; w.Frame(); Equal(w.Called("work.layout.set"), 1, "the pending edit never followed the turn");
         busy = true; w.Arrange(.7); w.Switch(); busy = false; w.Frame();
-        Equal((host.At, w.Cursor, w.Model.PairRatio), (0, 0, .5), "a pending edit crossed the switch");
+        Equal((w.Called("work.layout.set"), w.Model.PairRatio), (1, .5), "a pending edit crossed the switch");
     }
 
     private static void HandMissingParts()
@@ -132,15 +148,15 @@ internal static partial class Program
         Equal(opened.Said.Count(s => s.Warns), 1, "one fallback warning");
         Equal(opened.Model.PairRatio, .65);
         Check(!opened.Model.IsOpen("gone"), "an unavailable view came back");
-        Equal(host.At, 1, "fallback made a step");
+        Equal(w.Called("work.layout.set"), 1, "fallback is stored");
     }
 
     private static void HandBothTargets()
     {
         var host = new K2C1Host { Safe = true };
         var w = HandWindow(host, safe: true);
-        w.Tune(a => a.SetDensity("comfortable")); w.Frame();
-        w.Arrange(.65); w.Frame();
+        w.RunLook(a => a.SetDensity("comfortable")); w.Frame();
+        w.RunPair(.65); w.Frame();
         w.Press(K2C1Undo);
         var opened = HandWindow(host.Reopened(), safe: true);
         Equal((opened.Look.Density, opened.Cursor, opened.Steps.Length), ("comfortable", 1, 3));
@@ -154,8 +170,8 @@ internal static partial class Program
     {
         var host = new K2C1Host();
         var w = HandWindow(host);
-        w.Arrange(.6); w.Frame(); w.Script(K2C1Studio); w.Apply(); w.Frame();
-        w.Arrange(.7); w.Frame(); Equal((host.At, w.Cursor), (3, 3));
+        w.RunPair(.6); w.Frame(); w.Script(K2C1Studio); w.Apply(); w.Frame();
+        w.RunPair(.7); w.Frame(); Equal((host.At, w.Cursor), (3, 3));
         w.Press(K2C1Roll, "0"); Equal((host.At, w.Shows), (0, K2C1Shipped));
         w.Press(K2C1Roll, "3"); Equal((host.At, w.Shows, w.Model.PairRatio), (3, K2C1InStudio, .7));
         w = HandWindow(host.Reopened());
@@ -168,10 +184,34 @@ internal static partial class Program
     {
         var host = new K2C1Host();
         var w = HandWindow(host);
-        w.Arrange(.6); w.Frame(); w.Script(K2C1Studio); w.Apply(); w.Frame();
+        w.RunPair(.6); w.Frame(); w.Script(K2C1Studio); w.Apply(); w.Frame();
         Equal((host.At, w.Model.PairRatio), (2, .6));
         w = HandWindow(host.Reopened());
         Equal((host.At, w.Model.PairRatio), (2, .6));
+    }
+
+    // Never: what a customisation says of the look goes with the next opening since the solver had arranged a pane before it, or stays
+    // after its undo since they arranged one under it. What they arranged stays, and so does a density that no customisation touches.
+    private static void HandLeavesTheLookToTheCustomisation()
+    {
+        void Stands(K2C1Window w, string? key, string theme, string density, double pair, string when) => Equal((w.Row("F8"), w.Look.Theme, w.Look.Density, w.Model.PairRatio), (key, theme, density, pair), when);
+        K2C1Window Next(K2C1Host host, bool safe = false) { var w = HandWindow(host.Reopened(), safe: safe); w.Frame(); return w; }
+        var host = new K2C1Host(); var w = HandWindow(host); w.Arrange(.7); w.Frame(); w.Script(K2C1Studio); w.Apply(); w.Frame(); w.Tracker.Record(); w.Frame();
+        Equal(w.Called("work.layout.set"), 1, "what the customisation changed is stored as the hand's");
+        w = Next(host); Stands(w, "display.frame.toggle", "paper", "comfortable", .7, "arranged before the customisation");
+        w.Press(K2C1Undo); w.Frame(); Stands(w, null, "graphite", "compact", .7, "its undo"); w.Press(K2C1Redo); w.Frame(); Stands(w, "display.frame.toggle", "paper", "comfortable", .7, "its redo");
+        host = new K2C1Host(); w = HandWindow(host); w.Script(K2C1Studio); w.Apply(); w.Arrange(.7); w.Frame();
+        w = Next(host); Stands(w, "display.frame.toggle", "paper", "comfortable", .7, "arranged under the customisation");
+        w.Press(K2C1Undo); w.Frame(); Stands(w, null, "graphite", "compact", .7, "the undo of the customisation under it");
+        w = Next(host); Stands(w, null, "graphite", "compact", .7, "the opening after that undo");
+        // The turn that ran held the arrangement back until the customisation was applied.
+        bool busy = true; host = new K2C1Host(); w = HandWindow(host, () => busy); w.Arrange(.7); w.Script(K2C1Studio); w.Apply(); busy = false; w.Frame();
+        Equal(w.Called("work.layout.set"), 1); Stands(Next(host), "display.frame.toggle", "paper", "comfortable", .7, "held back by a turn");
+        // A customisation of the keys alone leaves the density that the solver chose.
+        host = new K2C1Host(); w = HandWindow(host); w.Tune(a => a.SetDensity("comfortable")); w.Frame(); w.Script(new('k') { Keys = new() { ["F8"] = "display.frame.toggle" } }); w.Apply(); w.Frame();
+        Stands(Next(host), "display.frame.toggle", "graphite", "comfortable", .5, "the solver's own density");
+        // Without the customisations their density goes too.
+        host = new K2C1Host(); w = HandWindow(host); w.Script(K2C1Studio); w.Apply(); w.Arrange(.7); w.Frame(); Stands(Next(host, safe: true), null, "graphite", "compact", .7, "safe mode");
     }
 
     private static void HandPersonalSettings()
@@ -180,7 +220,7 @@ internal static partial class Program
         string file = host.File.Text;
         var w = HandWindow(host);
         w.Tune(a => a.HighContrast = true); w.Frame(); Equal(host.At, 0);
-        w.Tune(a => a.SetDensity("comfortable")); w.Frame(); Equal(host.At, 1);
+        w.RunLook(a => a.SetDensity("comfortable")); w.Frame(); Equal(host.At, 1);
         w.Press(K2C1Undo); w.Frame(); Check(w.Look.HighContrast, "undo overwrote high contrast");
         var next = HandWindow(host.Reopened());
         next.Press(K2C1Redo);
@@ -192,7 +232,7 @@ internal static partial class Program
     {
         var host = new K2C1Host();
         var w = HandWindow(host);
-        w.Tune(a => a.SetDensity("comfortable")); w.Frame();
+        w.RunLook(a => a.SetDensity("comfortable")); w.Frame();
         byte[] buffer = new byte[65536];
         Check(BrotliDecoder.TryDecompress(Convert.FromBase64String(host.Hand[1]), buffer, out int n), "layout payload");
         var text = Encoding.UTF8.GetString(buffer, 0, n).Replace("theme=graphite", "theme=retired");
@@ -215,14 +255,14 @@ internal static partial class Program
     {
         var host = new K2C1Host();
         var w = HandWindow(host);
-        w.Arrange(.6); w.Frame();
+        w.RunPair(.6); w.Frame();
         host.StepFails = "not now";
         w.Press(K2C1Undo); Equal((w.Cursor, w.Model.PairRatio), (1, .6));
         host.StepFails = null;
         host.Place = host.Passed + 1;
         host.Comes = () => { host.Another(null, null, false); host.Receipt(null, null); };
         host.Over = w.Follows;
-        w.Arrange(.7); w.Frame();
+        w.RunPair(.7); w.Frame();
         Equal(host.Openings, 1);
         Equal(host.Hand.Count, 0, "an edit followed a key into another solve");
     }
@@ -232,7 +272,7 @@ internal static partial class Program
     {
         var host = new K2C1Host();
         var w = HandWindow(host);
-        w.Tune(a => a.SetDensity("comfortable")); w.Frame();
+        w.RunLook(a => a.SetDensity("comfortable")); w.Frame();
         w.Press(K2C1Undo); w.Press(K2C1Redo);
         Sequence(w.Densities, new[] { ("compact", false), ("comfortable", false) });
         w = HandWindow(host.Reopened());
@@ -255,9 +295,9 @@ internal static partial class Program
     {
         var host = new K2C1Host();
         var w = HandWindow(host, solve: false);
-        w.Arrange(.65); w.Frame();
+        w.RunLook(a => a.SetDensity("comfortable")); w.Frame(); w.Arrange(.65); w.Model.ToggleDock(DockSide.Left, "scripts"); w.Tracker.Record();
         Equal((host.At, w.Cursor), (0, 1));
-        w.Press(K2C1Undo); Equal(w.Model.PairRatio, .5);
+        w.Press(K2C1Undo); Equal((w.Look.Density, w.Model.PairRatio, w.Model.Docks[DockSide.Left].Open), ("compact", .65, "scripts"));
     }
 
     // ----- a solve brings back its arrangement and its density; theme, text size and fine tuning are the person's (owner, 28 December 2026) -----
@@ -274,8 +314,8 @@ internal static partial class Program
     private static K2C1Host HandOldSolve()
     {
         var host = new K2C1Host(); var w = HandWindow(host);
-        foreach (var change in new Action<Appearance>[] { a => HandWear(a, "paper", 1.5, 1), a => a.SetDensity("comfortable"), a => a.SetDisplayScale(1.25), a => a.SetTheme("graphite") }) { w.Tune(change); w.Frame(); }
-        w.Arrange(.65); w.Frame(); w.Tune(a => a.SetTheme("paper")); w.Frame(); w.Press(K2C1Undo);
+        foreach (var change in new Action<Appearance>[] { a => HandWear(a, "paper", 1.5, 1), a => a.SetDensity("comfortable"), a => a.SetDisplayScale(1.25), a => a.SetTheme("graphite") }) { w.RunLook(change); w.Frame(); }
+        w.RunPair(.65); w.Frame(); w.RunLook(a => a.SetTheme("paper")); w.Frame(); w.Press(K2C1Undo);
         Equal((host.At, host.Hand.Count, w.Look.Theme, w.Look.DisplayScale), (5, 6, "graphite", 1.25));
         return host.Reopened();
     }
@@ -324,15 +364,15 @@ internal static partial class Program
     private static void HandAThemeStepKeepsItsUndo()
     {
         var host = HandOldSolve(); var w = HandWindow(host); host.Calls.Clear();
-        w.Tune(a => a.SetTheme("paper")); w.Frame(); w.Tune(a => a.SetDisplayScale(2)); w.Frame(); w.Tune(a => a.SetDensity("compact")); w.Frame();
+        w.RunLook(a => a.SetTheme("paper")); w.Frame(); w.RunLook(a => a.SetDisplayScale(2)); w.Frame(); w.RunLook(a => a.SetDensity("compact")); w.Frame();
         Equal((host.At, host.Calls.Count(call => call == "work.layout.set")), (8, 3), "a step of the look is not sent");
         (string, double, string) Now() => (w.Look.Theme, w.Look.DisplayScale, w.Look.Density);
         w.Press(K2C1Undo); Equal(Now(), ("paper", 2.0, "comfortable")); w.Press(K2C1Undo); Equal(Now(), ("paper", 1.0, "comfortable"));
         w.Press(K2C1Undo); Equal(Now(), ("graphite", 1.0, "comfortable")); w.Press(K2C1Undo); Equal((Now(), w.Model.PairRatio), (("graphite", 1.0, "comfortable"), .5));
         w.Press(K2C1Roll, "8"); Equal((Now(), w.Model.PairRatio), (("paper", 2.0, "compact"), .65)); w.Press(K2C1Roll, "0"); Equal(Now(), ("graphite", 1.0, "compact"));
         // Over a prepared step the steps are read again: the ones of this opening still have their theme.
-        host = new K2C1Host(); w = HandWindow(host); w.Tune(a => a.SetTheme("paper")); w.Frame(); w.Script(K2C1Dense); w.Apply(); w.Frame(); Equal(host.At, 2);
-        w = HandWindow(host.Reopened()); Equal(Now(), ("graphite", 1.0, "comfortable")); w.Tune(a => a.SetDisplayScale(1.5)); w.Frame(); w.Tune(a => a.SetTheme("paper")); w.Frame(); Equal(host.At, 4);
+        host = new K2C1Host(); w = HandWindow(host); w.RunLook(a => a.SetTheme("paper")); w.Frame(); w.Script(K2C1Dense); w.Apply(); w.Frame(); Equal(host.At, 2);
+        w = HandWindow(host.Reopened()); Equal(Now(), ("graphite", 1.0, "comfortable")); w.RunLook(a => a.SetDisplayScale(1.5)); w.Frame(); w.RunLook(a => a.SetTheme("paper")); w.Frame(); Equal(host.At, 4);
         w.Press(K2C1Roll, "0"); Equal((host.At, Now()), (0, ("graphite", 1.0, "compact"))); w.Press(K2C1Roll, "4"); Equal((host.At, Now()), (4, ("paper", 1.5, "comfortable")));
         w = HandWindow(host.Reopened()); Equal(Now(), ("graphite", 1.0, "comfortable")); w.Press(K2C1Roll, "0"); w.Press(K2C1Roll, "4"); Equal((host.At, Now()), (4, ("graphite", 1.0, "comfortable")), "the next opening");
     }

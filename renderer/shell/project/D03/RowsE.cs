@@ -154,10 +154,8 @@ public sealed class RowsE : IShellRows
         if (GodotObject.IsInstanceValid(RowsA.Keys)) ladder.Disclose(RowsA.Keys!.Disclosure, id);
     }
 
-    /// <summary>Whether the views carry the practice mark that session.practice adds (ShellSession.Marks).</summary>
-    private static bool Practising(ChromeFrame frame) => new[] { frame.Global, frame.Local }.Any(view =>
-        GodotObject.IsInstanceValid(view) && view.Marks.GetChildren().Any(mark =>
-            mark.HasMeta("slot") && mark.GetMeta("slot").AsString() == PracticeMark.Slot));
+    /// <summary>Whether the band above the views says that a practice copy is open (ShellSession.Refresh).</summary>
+    private static bool Practising(ChromeFrame frame) => frame.States.Has(Special.Practice);
 
     /// <summary>K2 P2: no practice copy is open, so the task of the level that one was made for goes from the screen.</summary>
     internal static void Leave()

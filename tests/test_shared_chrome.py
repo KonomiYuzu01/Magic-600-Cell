@@ -242,7 +242,7 @@ class SessionCells(unittest.TestCase):
         model = CHROME / "Model" / "SessionCells.cs"
         sources = {path: text(path) for folder in (CHROME, SHELL / "project") for path in folder.rglob("*.cs")}
         for name, source in (("TimerCell", ui), ("SessionCell", ui), ("SessionTimer", model),
-                             ("SessionCellModel", model), ("CompletionLog", model), ("PracticeMark", model)):
+                             ("SessionCellModel", model), ("CompletionLog", model)):
             self.assertEqual([path for path, code in sources.items() if re.search(rf"\bclass {name}\b", code)], [source])
         self.assertIn("public CompletionLog? Completions", text(CHROME / "Ui" / "SessionPanels.cs"))
         for path in LIVE.rglob("*.cs"):

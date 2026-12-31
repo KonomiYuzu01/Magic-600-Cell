@@ -162,7 +162,8 @@ public sealed record SolvePhase(string Phase, string Record, IReadOnlyList<Solve
 public sealed record SolveRecordingDraft(string Record, string Digest, long Turns, IReadOnlyList<int>? Letters);
 public sealed record SolveRecording(string Name, long? Steps, SolveRecordingDraft? Draft);
 public sealed record SolveRecordingState(string? Capturing, long CapturedSteps, IReadOnlyList<SolveRecording> Items);
-public sealed record SolvePhases(SolvePhase Prepare, SolvePhase Core, SolvePhase Cleanup, SolveRecordingState? Recordings = null);
+// Committed: how many turns were just committed from it, or null once a new step is drafted.
+public sealed record SolvePhases(SolvePhase Prepare, SolvePhase Core, SolvePhase Cleanup, SolveRecordingState? Recordings = null, long? Committed = null);
 
 public sealed record SolveTimeReading(long? Seconds, bool Running, string? Since, bool Interrupted, string? Notice = null);
 
@@ -234,7 +235,7 @@ public static class SolveRequests
         SolvePhase[] phases = value.GetProperty("phases").EnumerateArray().Select(Phase).ToArray();
         if (!phases.Select(phase => phase.Phase).SequenceEqual(new[] { "Prepare", "Core", "Cleanup" })) throw J.Error("phases", "the draft has three phases");
         SolveRecordingState? recordings = value.TryGetProperty("recordings", out JsonElement rec) ? Recordings(rec) : null;
-        return new SolvePhases(phases[0], phases[1], phases[2], recordings);
+        return new SolvePhases(phases[0], phases[1], phases[2], recordings, value.TryGetProperty("committed", out JsonElement turns) && turns.ValueKind != JsonValueKind.Null ? turns.GetInt64() : null);
     });
 
     // The marked places, the newest first, as many as a page has.

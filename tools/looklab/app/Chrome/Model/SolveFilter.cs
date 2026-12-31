@@ -20,6 +20,8 @@ public interface IFilterHost
     string Opening { get; }
     // The window's clock, in milliseconds.
     long Now { get; }
+    // The solver's press behind the rows that are sent, for the private record of a unit, or 0 for none.
+    long Press { get; set; }
     string? Filters();
     (string? Answer, string? Why) Prepare(string request);
     (string? Answer, string? Why) Members(string request);
@@ -162,6 +164,10 @@ public readonly record struct FilterNumber(string Of, string Set, string Word, F
 /// List is what asks for more names, or null where the host has no list.</summary>
 public sealed record FilterMarks(string Of, string Set, string Basis, ulong Revision, bool[] Pieces, long Total, IReadOnlyList<string> Names, string? List);
 
+/// <summary>What the window does with the filter that a script's run asked for: it presses the filter's button now, it asks again in the
+/// next frame, or that press was made already.</summary>
+public enum Asking { Now, Waits, Made }
+
 /// <summary>The rules of the filter's panel.</summary>
 public sealed class SolveFilter
 {
@@ -190,8 +196,9 @@ public sealed class SolveFilter
         // The count that the solver asked for: its predicate, its text, and what asks for it once more.
         public string? Asked, AskedText;
         public Action<IFilterHost>? Again;
-        // It is applied as soon as it is there: "Show everything" or a stored sentence was pressed.
+        // It is applied as soon as it is there: "Show everything" or a stored sentence was pressed, by that press.
         public bool Everything;
+        public long By;
         public Doing Doing;
         public ulong? Job, SentSerial;
         public string? Command;
@@ -207,6 +214,9 @@ public sealed class SolveFilter
         public FilterSentence? Applying;
         // The typed expression, and the cell that the next place is chosen by.
         public string Text = "", Cell = "";
+        // The script's run whose filter was pressed last, and the one whose request waits: since when, and when that was looked at last.
+        public ulong? Ran, Waits;
+        public long Since, Seen;
         // The layer that was asked for, until something else is.
         public (int Cell, int Depth)? Layer;
         public int? Told;
@@ -223,11 +233,33 @@ public sealed class SolveFilter
     public long Version { get; private set; }
 
     /// <summary>Another solve is open, or none: nothing of the earlier one stays.</summary>
-    public void Forget() { s = new Solve(); _asked = null; Version++; }
+    public void Forget() { s = new Solve(); Version++; }
 
-    private ulong? _asked;
-    /// <summary>Whether a script's run may ask for its filter now: once for each job, however often its result is read again. Job numbers are of one opening, so Forget ends the memory.</summary>
-    public bool Asks(ulong job) { if (_asked == job) return false; _asked = job; return true; }
+    /// <summary>What becomes of the filter that a script's run asks for: it is pressed once for each job, however often its result is read again. It
+    /// meets the state that the host has now, whichever part of the window's frame asks: until that one is read, and the solver's last press on the
+    /// panel has ended, it waits, and no longer than a press does. Job numbers are of one opening, so Forget ends the memory. changed: the panel
+    /// shows something else.</summary>
+    public Asking Asks(IFilterHost host, ulong job, ulong adopted, out bool changed)
+    {
+        changed = false;
+        if (s.Ran == job) return Asking.Made;
+        bool first = s.Waits != job;
+        if (first) (s.Waits, s.Since, s.Seen) = (job, 0, host.Now);
+        changed = Follow(host, adopted, first);
+        (s.Since, s.Seen) = (s.Since + Math.Clamp(host.Now - s.Seen, 0, StepAtMost), host.Now);
+        bool ready = s.Current && Same(host, s.Serial) && s.Doing is not (Doing.Applying or Doing.Saving);
+        if (!ready && s.Since < Patience) return Asking.Waits;
+        s.Ran = job;
+        return Asking.Now;
+    }
+
+    /// <summary>Whether a row is about the solve's own filter, by its argument, where another editor has rows of the same names.</summary>
+    public bool Owns(string row, string? argument) => s.Now is { } now && row switch
+    {
+        SolveFilterRows.Preset => now.Presets.Contains((argument ?? "").Split(' ')[0]),
+        SolveFilterRows.Load => now.Saved.Any(one => one.Name == argument),
+        _ => false,
+    };
 
     public FilterState? Now => s.Now;
     /// <summary>Whether the numbers are of the present state.</summary>
@@ -328,7 +360,10 @@ public sealed class SolveFilter
         if (s.Everything && s.Doing == Doing.Nothing)
         {
             s.Everything = false;
+            // The apply is the act of the press that asked for everything, not of this frame's.
+            (long press, host.Press) = (host.Press, s.By);
             if (Applicable is { } all) Apply(host, all); else Stop(Late);
+            host.Press = press;
             return true;
         }
         return false;
@@ -455,7 +490,7 @@ public sealed class SolveFilter
         if (NoEverything != null) return;
         // "Count again" only counts, so this is no count that it repeats: the button of this press does it once more.
         Prepare(host, """{"text":"all"}""", null);
-        s.Everything = s.Asked != null;
+        (s.Everything, s.By) = (s.Asked != null, host.Press);
         if (!s.Everything) Stay();
     }
 
@@ -488,7 +523,7 @@ public sealed class SolveFilter
     }
 
     /// <summary>One press on a stored sentence: it is counted and applied, as every piece is.</summary>
-    public void Show(IFilterHost host, string name) { Load(host, name); s.Everything = Busy; }
+    public void Show(IFilterHost host, string name) { Load(host, name); (s.Everything, s.By) = (Busy, host.Press); }
 
     private void Stage(IFilterHost host, string row, string args, Action<IFilterHost> again) { if (Begin(again)) Send(host, Doing.Staging, row, args); }
 

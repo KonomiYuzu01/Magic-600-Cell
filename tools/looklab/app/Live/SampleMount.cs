@@ -114,7 +114,7 @@ internal sealed class SampleMount
         frame.HostKeys["F12"] = () => ShowPanelState(panelState + 1);
         // A busy panel's Cancel (ADR-D03.10) is its host's to answer, not the demo's.
         frame.PanelStates.Asked += (id, action) => { if (action == PanelStates.Cancel) return; frame.PanelStates.Set(id, PanelCondition.Ready); frame.Say($"{id}: {action} asked (demo state cleared)"); };
-        // Pick-layer keys beside each view: 6 to 0 pick a layer in the view under the pointer, F10 cycles how the others show.
+        // Pick-layer keys beside each view: 6 to 0 pick a layer in the view that was chosen, F10 cycles how the others show.
         DressViews(); frame.Rebuilt += DressViews;
         foreach (var layer in FocusLayers.Layers) { string id = layer.Id; frame.HostKeys[LayerKey(id)] = () => Aimed().SetPick(id); }
         frame.HostKeys["F10"] = () => Aimed().Cycle();

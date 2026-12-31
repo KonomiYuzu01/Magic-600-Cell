@@ -138,8 +138,8 @@ internal static class K2NamesUi
         // icons stand there alone.
         var pieces = new PieceButtons(); var strip = new PieceButtonsUi(pieces, () => frame.Tokens, (id, _) => id == PieceButton.Pin ? "it cannot now" : null, (_, _) => { }) { Position = new Vector2(700, 300), ZIndex = 100, Theme = frame.Theme };
         frame.AddChild(strip); await Frames(3); bool on = false; double now = 0; for (int i = 0; i < 4; i++) on |= pieces.Follow((7, 1), 0, false, true, now += 1, () => strip.Placed(room => new PieceBox(700, 300, room.X, room.Y)));
-        strip.Show(pieces.Box); await Frames(3); Button[] four = All(strip);
-        Check(four.Length == 4 && four.All(button => NameOf(button) != null), $"{four.Length} buttons beside the piece with the names " + string.Join(", ", four.Select(button => NameOf(button) ?? "-")));
+        strip.Show(pieces.Box); await Frames(3); Button[] five = All(strip), four = five.Where(button => button.HasMeta("icon")).ToArray();
+        Check(four.Length == 4 && five.Length == PieceButtons.All.Count && five.Except(four).All(button => button.Text.Length > 0) && four.All(button => NameOf(button) != null), $"{four.Length} of {five.Length} buttons beside the piece with the names " + string.Join(", ", four.Select(button => NameOf(button) ?? "-")));
         foreach (Button button in four) Check(InkOf(button).IsEqualApprox(button.Name == "PiecePin" ? frame.Tokens.C("text.off") : button.GetThemeColor("font_color")), $"{button.Name} is drawn in {InkOf(button)}");
         float wideAs = strip.Room.X; strip.Placed(room => room.X >= wideAs ? null : new PieceBox(700, 300, room.X, room.Y)); await Frames(3);
         Check(strip.Room.X < wideAs && All(strip).All(button => NameOf(button) == null), "beside a piece without the room the names stay, or no button stands there"); strip.Free();
@@ -188,6 +188,7 @@ internal static class K2NamesUi
         }
         // 6. A window that nobody touches fits no name again.
         await Frames(6); long fitted = NameGroup.Fitted; await Frames(20); Check(NameGroup.Fitted == fitted, $"a window at rest fitted its names {NameGroup.Fitted - fitted} times in 20 frames");
+        foreach (string one in wrong) GD.Print("LOOKLAB_K2_NAMES_WRONG " + one);
         if (wrong.Count > 0) throw new Exception($"{Mode}: {wrong.Count} are wrong; the first: {wrong[0]}");
         GD.Print($"LOOKLAB_K2_NAMES_PASS names={seen}");
     }

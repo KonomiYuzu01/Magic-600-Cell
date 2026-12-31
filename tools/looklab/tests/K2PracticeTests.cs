@@ -156,7 +156,7 @@ internal static partial class Program
         }
         // The solve's own window asks nothing of the kind.
         var plain = new K2P2Host(); var own = new SessionLifecycle(plain, null); own.Begins(false, folder); Equal(own.Start(), new SolveCall(SolveEnd.Switched));
-        Check(Repo("renderer/bridge/host/src/lifecycle.rs").Contains("history.transactions.first().filter(|t| t.row == \"session.practice\")", StringComparison.Ordinal), "the host tells a copy by something else than its first row");
+        Check(Repo("renderer/bridge/host/src/lifecycle.rs").Contains("(first == Some(\"session.practice\")).then_some(recorded.start)", StringComparison.Ordinal), "the host tells a copy by something else than its first row");
     }
 
     // Never 2: whatever the copy's process does, the solve's window goes on: it hangs, it ends by itself, it is closed, it never starts.
@@ -278,9 +278,9 @@ internal static partial class Program
         var opened = new K2PracticeReads(Reads("true")); var plain = new SessionLifecycle(opened, null) { Beside = new PracticeWindow(_ => throw new IOException(), _ => throw new IOException()) }; Equal(plain.Follow(), null);
         Equal((plain.InCopy, plain.Reason(SessionLifecycle.Practice, null), plain.Reason(SessionLifecycle.New, null)), (true, SessionLifecycle.InACopy, (string?)null)); Equal(plain.Reason(SessionLifecycle.Practice, "fixture.json"), SessionLifecycle.InACopy);
         // What stands under Local.
-        var beside = new PracticeWindow(_ => throw new IOException(), _ => throw new IOException()); Equal(beside.Line(OpenSolve.None, false), null); Equal(beside.Line(Reads("false"), false), ("Try it on a practice copy", true)); Equal(beside.Line(Reads("true"), false), ("This is a practice copy.", false));
-        Equal(beside.Line(Reads("true"), true), ("This is a practice copy. Close this window to return to your solve.", false)); Equal(beside.Line(OpenSolve.None, true), ("This is a practice copy. Close this window to return to your solve.", false)); Equal(beside.Line(Reads("true", """{"session":"C:\\solves\\one","fixture":"f"}"""), false), ("Leave the practice copy", true));
-        using var desk = new K2PracticeDesk(); desk.Copies.Busy = 1; desk.Press(); Equal(desk.Beside.Line(desk.Life.Open, false), ("The practice copy is being made", true)); desk.Steps(); Equal(desk.Beside.Line(desk.Life.Open, false), ("The practice copy is open: show its window", true)); Equal(desk.Beside.Line(OpenSolve.None, false)?.Words, "The practice copy is open: show its window");
+        var beside = new PracticeWindow(_ => throw new IOException(), _ => throw new IOException()); Equal(beside.Line(OpenSolve.None, false), null); Equal(beside.Line(Reads("false"), false), "Try it on a practice copy"); Equal(beside.Line(Reads("true"), false), null);
+        Equal(beside.Line(Reads("true"), true), null); Equal(beside.Line(OpenSolve.None, true), null); Equal(beside.Line(Reads("true", """{"session":"C:\\solves\\one","fixture":"f"}"""), false), null);
+        using var desk = new K2PracticeDesk(); desk.Copies.Busy = 1; desk.Press(); Equal(desk.Beside.Line(desk.Life.Open, false), "The practice copy is being made"); desk.Steps(); Equal(desk.Beside.Line(desk.Life.Open, false), "The practice copy is open: show its window"); Equal(desk.Beside.Line(OpenSolve.None, false), "The practice copy is open: show its window");
         // The window: its views and its title follow the open solve, and the title stands before the solve is opened.
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), shell = Repo(K2P2Source + "Shell.cs"); Equal(Regex.Matches(adapter, @"Marked\(seat, lifecycle\);").Count, 2, "the marks do not follow the solve");
         string marked = adapter.Split("private static void Marked(AdapterSeat seat, SessionLifecycle lifecycle)")[1].Split("\n    }")[0]; Check(marked.Contains("D02.ShellSession.Practice(lifecycle.InCopy);", StringComparison.Ordinal) && marked.Contains("PracticeWindow.Titled(window.Title, lifecycle.InCopy)", StringComparison.Ordinal), "a view or the title does not say that this is a copy");
@@ -331,7 +331,7 @@ internal static partial class Program
     // Never A: one copy's window stands at a time, also beside another solve. Its line says there whose it is.
     private static void K2PracticeACopyIsOfItsOwnSolve()
     {
-        using var desk = new K2PracticeDesk(); string Line() => desk.Beside.Line(desk.Life.Open, false)!.Value.Words;
+        using var desk = new K2PracticeDesk(); string Line() => desk.Beside.Line(desk.Life.Open, false)!;
         desk.Copies.Busy = 1; desk.Press(); string two = Path.Combine(desk.Temp.Path, "two");
         desk.Host.Opens(two, "s9"); Equal(desk.Life.Follow(), null); Equal(Line(), "The practice copy of one is being made");
         desk.Steps(); Equal(Line(), "The practice copy of one is open: show its window");

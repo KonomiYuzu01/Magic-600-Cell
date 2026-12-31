@@ -616,6 +616,42 @@ fn hand_keeps_old_entries_byte_for_byte() {
     assert_eq!(f.layer.layout_hint(Direction::Undo).unwrap().target, 1);
 }
 
+/// Never: an arrangement by hand is a step that an undo reaches, or it takes a step from either history: not the way back
+/// of a run or a theme, and not what a redo would bring again (owner, 31 December 2026, Q2.3).
+#[test]
+fn an_arrangement_by_hand_is_kept_and_is_no_step() {
+    let mut f = fixture();
+    assert!(committed(&f.commit(&word(&[1]))));
+    assert!(committed(&f.press("Ctrl+KeyZ").unwrap()));
+    f.theme("design/theme", "dawn");
+    hand(&mut f, "YWJj");
+    f.theme("design/theme", "dusk");
+    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    let stands = |f: &Fixture| {
+        let layout = [Direction::Undo, Direction::Redo].map(|way| f.layer.layout_hint(way).map(|hint| hint.target));
+        (f.layer.position().moves, f.layer.undo_hint(Direction::Redo).map(|hint| hint.target), layout)
+    };
+    let before = stands(&f);
+    assert_eq!((before.1, before.2), (Some(1), [Some(4), Some(5)]));
+    let now = |f: &Fixture| f.layer.hand_layouts().get("now").cloned();
+    assert_eq!(now(&f), Some(Value::Null), "a run's step is no arrangement by hand");
+    for data in ["AAAAZGVm", "AAAAZ2hp"] {
+        assert!(completed(&hand(&mut f, data)));
+        assert_eq!((stands(&f), now(&f)), (before.clone(), Some(text(data))));
+        f.layer = reopen(&f.layer);
+        assert_eq!((stands(&f), now(&f)), (before.clone(), Some(text(data))));
+    }
+    assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()));
+    assert_eq!(f.payload("design/theme"), Some(text("dusk")));
+    for _ in 0..3 {
+        assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    }
+    assert_eq!((f.payload("design/theme"), f.payload(HAND)), (None, None));
+    assert_eq!(f.layer.layout_hint(Direction::Undo), None);
+    assert!(committed(&f.press("Ctrl+KeyY").unwrap()));
+    assert!(reopen(&f.layer).recovery().is_none());
+}
+
 /// A change of the layout, the density and a key is one step of the layout history: one transaction with one record,
 /// the puzzle's hashes equal, and the move history as it was. One undo takes the whole change back and one redo makes
 /// it again.

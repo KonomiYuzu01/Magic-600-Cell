@@ -287,7 +287,7 @@ internal static partial class Program
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), input = Repo(K2P4Shell + "Shell.Input.cs");
         Check(frame.Contains("new[] { Global, Local }.FirstOrDefault(v => v != null && IsInstanceValid(v) && v.IsVisibleInTree() && v.GetGlobalRect().HasPoint(Inside(window)));", StringComparison.Ordinal), "a view is not its whole frame");
         K2P4InOrder(frame, "the footer stands in the view's frame", "public ViewFrame(string name, TokenSet tokens)", "AddChild(column);", "column.Add(Slot, main: true);", "column.Add(footer, footer.NaturalHeight", "lines.AddChild(Readouts);");
-        K2P4InOrder(input, "a press in a view's frame chooses it", "internal bool Press(InputEventMouseButton down, string? drawn)", "_frame.ViewUnder(down.Position) is { } view) Choose(view.ViewName);");
+        K2P4InOrder(input, "a press in a view's frame chooses it", "internal bool Press(InputEventMouseButton down, string? drawn)", "var view = _frame.ViewUnder(down.Position);", "if (on == PressOn.View) Choose(view!.ViewName);");
     }
 
     private static void K2SilentTheShellAsksTheRules()

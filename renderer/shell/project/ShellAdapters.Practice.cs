@@ -25,15 +25,15 @@ internal static partial class ShellAdapters
 }
 
 /// <summary>Gives <see cref="PracticeWindow"/> the host's worker and this window's place on the screen, and keeps the one line under
-/// Local: a button that runs session.practice, with a second one for the last copy where one is there, or, in a copy, the words that
-/// say what it is.</summary>
+/// Local: a button that runs session.practice, with a second one for the last copy where one is there. In a copy the band above the
+/// views says what it is.</summary>
 internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
 {
-    private const string LineName = "PracticeCopyLine", ButtonName = "PracticeCopy", AgainName = "PracticeCopyAgain", CopyTip = "Macros, roles, filters and scripts stay with the solve.";
+    private const string ButtonName = "PracticeCopy", AgainName = "PracticeCopyAgain";
     // One for the program: a copy that runs is not forgotten when the frame or the host is another one.
     private readonly PracticeWindow _window;
     private AdapterSeat? _seat;
-    private ((string Words, bool Runs)? Line, string? Again, string? Why)? _shown;
+    private (string? Line, string? Again, string? Why)? _shown;
 
     public PracticeAdapter() => _window = new(Prepared, start => new CopyProcess(start));
 
@@ -83,13 +83,12 @@ internal sealed class PracticeAdapter : IPracticeAdapter, ICopyHost
     {
         if (_seat is not { } seat) return;
         var line = PracticeWindow.Own || For(false) is not null ? _window.Line(ShellAdapters.Lifecycle.Open, PracticeWindow.Own) : null;
-        if (line is { Words: PracticeWindow.TryWords } && D02.ShellLocal.Plan.Jumble && D02.ShellJumble.Host?.Naming.Named == null) line = null;
-        var why = line is { Runs: true } ? seat.Why(SessionLifecycle.Practice, null) : null;
+        if (line == PracticeWindow.TryWords && D02.ShellLocal.Plan.Jumble && D02.ShellJumble.Host?.Naming.Named == null) line = null;
+        var why = line is not null ? seat.Why(SessionLifecycle.Practice, null) : null;
         var again = line is null ? null : _window.Back(ShellAdapters.Lifecycle.Open, PracticeWindow.Own);
         if (_shown == (line, again, why)) return;
         _shown = (line, again, why);
-        ViewLine.Set(seat.Frame.Local, LineName, line is { Runs: false } says ? says.Words : null, CopyTip, seat.Frame.Tokens.C("text.dim"));
-        Way(seat, ButtonName, null, line is { Runs: true } runs ? runs.Words : null, why);
+        Way(seat, ButtonName, null, line, why);
         Way(seat, AgainName, SessionLifecycle.AgainArgument, again, why);
     }
 

@@ -62,7 +62,7 @@ use crate::panels::record::{
     chart_token_table, decode_sink, resolve_columns, validate, MarkKind, RefusalKind, ResolvedLink, RowStatus,
     SubjectBounds, ViewLayout, ViewRefusal, RECORD_FIELDS,
 };
-use crate::programs::inputs::{self, Click, Named};
+use crate::programs::inputs::{self, Click, Filled, Named};
 use crate::programs::Basis;
 use crate::results::{JobRow, M6H_JOB_VIEW};
 use crate::turns::Turns;
@@ -517,6 +517,8 @@ struct Shown {
     stale: Option<LayerError>,
     /// The name of the parameter that takes marked rows, if the entry has one.
     takes: Option<String>,
+    /// The inputs of the run that drew it.
+    given: Filled,
 }
 
 /// The rows that the solver marked in the drawing `generation`, for one run of its program: the next one that is asked
@@ -624,7 +626,7 @@ impl OwnViews {
         row: String,
         closure: &str,
         takes: Option<&str>,
-        basis: &Basis,
+        (basis, given): (&Basis, &Filled),
         drawn: Option<Drawn>,
     ) {
         let Some(drawn) = drawn else {
@@ -646,6 +648,7 @@ impl OwnViews {
             drawn,
             stale: None,
             takes: takes.map(str::to_owned),
+            given: given.clone(),
         });
     }
 
@@ -674,6 +677,7 @@ impl OwnViews {
             drawn,
             stale: None,
             takes: None,
+            given: Filled::new(),
         });
         self.tree_run = Some(TreeRun { job, status: "completed", part: Part::Drew, code: None, detail: None });
         self.latest_is_tree = true;
@@ -747,14 +751,23 @@ impl OwnViews {
         self.shown.as_ref().map(|s| s.row.as_str())
     }
 
-    fn answer(&self, run: Json, [asks, again]: [Json; 2]) -> Json {
+    /// `others` says of the drawing's row and inputs why the script's controls show another picture by now.
+    fn answer(
+        &self,
+        run: Json,
+        [asks, again]: [Json; 2],
+        inputs: Json,
+        others: impl Fn(&str, &Filled) -> Option<String>,
+    ) -> Json {
         let tree = self.tree_run.as_ref().filter(|_| self.latest_is_tree && !self.script_since_tree(&run));
         let run = tree.map_or(run, TreeRun::json);
         let drawing = self.shown.as_ref().map_or(Json::Null, |shown| {
+            let stale = shown.stale.as_ref().map(|why| why.detail.clone());
+            let stale = stale.or_else(|| others(&shown.row, &shown.given));
             json::object([
                 ("generation", Json::Int(shown.generation as i64)),
                 ("row", text(shown.row.clone())),
-                ("stale", optional(shown.stale.as_ref().map(|why| why.detail.as_str()))),
+                ("stale", optional(stale.as_deref())),
                 ("takes", optional(shown.takes.as_deref())),
             ])
         });
@@ -765,6 +778,7 @@ impl OwnViews {
             ("drawing", drawing),
             ("asks", asks),
             ("again", again),
+            ("inputs", inputs),
         ])
     }
 
@@ -782,8 +796,10 @@ impl OwnViews {
         };
         let mark = shown.drawn.view.layout().marks().iter().find(|mark| mark.row == row as usize);
         let mark = mark.ok_or_else(|| (M6H_E_HOST, format!("the drawing has no row {row}")))?;
-        let Some(ResolvedLink::Piece(id)) = mark.link else {
-            return Err((M6H_E_HOST, format!("row {row} names no piece and no place")));
+        let id = match mark.link {
+            Some(ResolvedLink::Piece(id)) => id,
+            Some(ResolvedLink::Cap(cap)) => return Ok((Named::Cap(cap), None)),
+            _ => return Err((M6H_E_HOST, format!("row {row} names no piece and no place"))),
         };
         let stale = shown.stale.clone().or_else(|| basis.changed(now, true));
         let old = stale.map(|why| format!("the drawing is out of date: {}", why.detail));
@@ -923,15 +939,21 @@ pub unsafe extern "C" fn m6h_own_view_status(handle: *mut ShellHost, change: *mu
     }
 }
 
-/// What the panel says: [`crate::m6h_answer`] gives `{"version", "change", "run", "drawing", "asks", "again"}`.
+/// What the panel says: [`crate::m6h_answer`] gives `{"version", "change", "run", "drawing", "asks", "again", "inputs"}`.
 ///
 /// - `run` is the newest run of a program, as [`crate::programs::m6h_program_result`] has it; its `view` says what
 ///   the run is for the panel. Null before the first.
 /// - `drawing` is `{"generation", "row", "stale", "takes"}` or null: the number that names the drawing, the row that ran,
-///   why the drawing is out of date or null, and the name of the parameter that takes marked rows or null.
+///   why the drawing is out of date, or not of the inputs that the script's controls show, or null, and the name of the
+///   parameter that takes marked rows or null.
 /// - `asks` is the script that waits for a click, `{"number", "row", "name", "kind", "given"}`, or null: the name of the
-///   parameter that the click fills, `piece`, `place` or `orbit`, and the inputs that it has, as `[name, number]`.
+///   parameter that the click fills, `piece`, `place`, `orbit`, `cell` or `cap`, and the inputs that it has, as
+///   `[name, number]`.
 /// - `again` is the script that ran last with the inputs that are kept for it, `{"row", "given"}`, or null.
+/// - `inputs` has the controls of each active script that takes inputs, `{"row", "params", "ran", "held_back", "none"}`:
+///   `params` are `{"name", "kind", "least", "most", "value"}` in the order of the parameters, where `kind` is one of those
+///   above or `number`, and a bound or a value that is not there is null; `ran` are the values of its last run or
+///   null; `held_back` says why the turning of a control does not run it, or null; and `none` why it has no controls, or null.
 ///
 /// # Safety
 ///
@@ -944,8 +966,9 @@ pub unsafe extern "C" fn m6h_own_view_read(handle: *mut ShellHost) -> i32 {
             shell.poll_pose_trees();
             views(shell)?;
             let programs = &shell.turns()?.programs;
-            let answer = programs.views.answer(programs.run_answer(), programs.asks_answer()).canonical();
-            shell.answer = answer;
+            let others = |row: &str, given: &Filled| programs.others(row, given);
+            let (run, asks, inputs) = (programs.run_answer(), programs.asks_answer(), programs.controls_answer());
+            shell.answer = programs.views.answer(run, asks, inputs, others).canonical();
             Ok(())
         })
     }
@@ -1041,9 +1064,11 @@ pub unsafe extern "C" fn m6h_own_view_input(
 
 /// Gives the script that waits under `number` its next input: the piece `id` of a sticker that the solver clicked in the
 /// picture of the engine revision `revision`, or with a `drawing` what the mark of its row `id` names. A parameter for a
-/// place gets where that piece stands now, and one for an orbit its orbit. [`crate::m6h_answer`] gives `{"version", "row",
+/// place gets where that piece stands now, and one for an orbit its orbit; for one that names a cell or a cap `id` is the slot
+/// where the clicked sticker is. [`crate::m6h_answer`] gives `{"version", "row",
 /// "ready"}`: when `ready`, the caller invokes `row` directly after this call, and that run alone has the inputs; else the
-/// script waits for the next one under another number. [`M6H_E_HOST`] with the reason leaves the wait as it was.
+/// script waits for the next one under another number, or the click has filled the control that waited ([`m6h_own_view_pick_input`]).
+/// [`M6H_E_HOST`] with the reason leaves the wait as it was.
 ///
 /// # Safety
 ///
@@ -1063,7 +1088,7 @@ pub unsafe extern "C" fn m6h_own_view_give(
             shell.turns()?;
             let current = revision == shell.revision && revision == shell.assigned;
             let click = match drawing {
-                0 => Click::Picture { piece: id, current },
+                0 => Click::Picture { id, current },
                 generation => Click::Drawing { generation, row: id },
             };
             let ShellHost { turns, geometry, kernel, .. } = &mut *shell;
@@ -1093,6 +1118,66 @@ pub unsafe extern "C" fn m6h_own_view_again(handle: *mut ShellHost, row: *const 
             let row = if row_len == 0 { "" } else { utf8(row, row_len, "row")? };
             views(shell)?;
             let answer = inputs::again(shell.turns()?, row)?;
+            shell.answer = answer.canonical();
+            Ok(())
+        })
+    }
+}
+
+/// The controls of the script `row` show `values` from now on: a JSON array with a whole number for each parameter of the script, or
+/// null where none is set. With `run` not 0 they are also the inputs of the run that the caller asks for directly after this call, and
+/// [`crate::m6h_answer`] gives `{"version", "row", "ready"}` with `ready` true. [`M6H_E_HOST`] with the reason refuses that run, and the
+/// controls keep the values: for a script that may do more than read, which only its own key or button runs, and while a value is
+/// missing. While a run of the script is on its way they keep them too, and [`M6H_E_UNAVAILABLE`] says to ask for this one later. A wait
+/// for a click gives way to it. A run that begins so and does more than read all the
+/// same leaves nothing. Values that are no inputs of the script answer [`M6H_E_INVALID_ARGUMENT`] and change nothing.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `row` and `values` point to their readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_own_view_hold(
+    handle: *mut ShellHost,
+    row: *const u8,
+    row_len: usize,
+    values: *const u8,
+    values_len: usize,
+    run: u32,
+) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let row = utf8(row, row_len, "row")?;
+            let parsed = json::parse(utf8(values, values_len, "inputs")?.as_bytes()).ok();
+            let one = |value: &Json| match value {
+                Json::Null => Some(None),
+                value => value.as_i64().map(Some),
+            };
+            let values = parsed.as_ref().and_then(Json::as_array).and_then(|all| all.iter().map(one).collect());
+            let values: Vec<Option<i64>> =
+                values.ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "the inputs are no JSON array of whole numbers".to_owned()))?;
+            views(shell)?;
+            let answer = inputs::hold(shell.turns()?, row, &values, run != 0)?;
+            shell.answer = answer.canonical();
+            Ok(())
+        })
+    }
+}
+
+/// The next click ([`m6h_own_view_give`]) fills the control of the parameter `at` of the script `row`, counted from 0, and runs nothing.
+/// It takes the place of what waited. [`M6H_E_HOST`] with the reason while Jumble is on or a script that has its inputs is about to run.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `row` points to its readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_own_view_pick_input(handle: *mut ShellHost, row: *const u8, row_len: usize, at: u32) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let row = utf8(row, row_len, "row")?;
+            views(shell)?;
+            let answer = inputs::pick(shell.turns()?, row, at as usize)?;
             shell.answer = answer.canonical();
             Ok(())
         })

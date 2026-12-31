@@ -408,7 +408,7 @@ internal static partial class Program
         using var desk = new K2PracticeDesk(); string? Back() => desk.Beside.Back(desk.Life.Open, false);
         SolveCall Again() => desk.Life.Run(SessionLifecycle.Practice, SessionLifecycle.AgainArgument, UserEvent.Click("practice line"));
         Equal(Back(), null, "no copy was made yet"); K2PracticeProcess copy = desk.Opens(); Equal(Back(), null, "the copy stands, and the line shows its window");
-        copy.Ended = 0; desk.Steps(); Equal((Back(), desk.Beside.Line(desk.Life.Open, false)), (PracticeWindow.AgainWords, (PracticeWindow.TryWords, true)), "the copy that was closed");
+        copy.Ended = 0; desk.Steps(); Equal((Back(), desk.Beside.Line(desk.Life.Open, false)), (PracticeWindow.AgainWords, PracticeWindow.TryWords), "the copy that was closed");
         Equal((desk.Beside.Back(desk.Life.Open, true), desk.Beside.Back(OpenSolve.None, false)), (null, null), "in the copy's own window, and with no solve"); Equal(Back(), PracticeWindow.AgainWords);
         Equal(Again(), new SolveCall(SolveEnd.Beside)); Equal((desk.Life.Question, desk.Copies.Requests.Count, desk.Started.Count, desk.Started[^1].Of("M600_SESSION_DIR")), (null, 1, 2, desk.Copy(1)), "the last copy itself, and no new one");
         // Of two copies it is the newest, and another solve has none.

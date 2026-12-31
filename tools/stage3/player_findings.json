@@ -33,7 +33,7 @@
       "title": "A log cannot be imported into a solve that crossed to Jumble and back",
       "stated": "file.log.import is committed with Jumble off, whether or not the solve has an exit.",
       "happened": "Refused with KN4:input.branch_path_unproved: the crossing holds no retained recipe.",
-      "where": ["rust/c600-command/src/layer/documents.rs:761", "rust/c600-command/src/layer.rs:4802"],
+      "where": ["rust/c600-command/src/layer/documents.rs:761", "rust/c600-command/src/layer.rs:4838"],
       "weight": "ordinary use",
       "shows": "KN4:input.branch_path_unproved",
       "entries": {"jumble_off": ["file.log.import"]}
@@ -43,7 +43,7 @@
       "title": "The menu twist is offered while Jumble is off",
       "stated": "A row that the state refuses is unavailable in the palette, with its reason.",
       "happened": "jumble.twist.menu is available with Jumble off, and the press is refused with KN5:input.menu_word_needs_jumble_on.",
-      "where": ["rust/c600-command/src/layer.rs:3209"],
+      "where": ["rust/c600-command/src/layer.rs:3239"],
       "weight": "ordinary use",
       "shows": "the palette has the row as available, and yet it is refused",
       "entries": {
@@ -58,7 +58,7 @@
       "title": "The layout row is listed as not built, and yet it works",
       "stated": "The palette's answer agrees with the row's.",
       "happened": "work.layout.set is listed with KN5:input.row_not_built until the host has staged a value for it, which it does at the press; the press completes.",
-      "where": ["rust/c600-command/src/layer.rs:3259"],
+      "where": ["rust/c600-command/src/layer.rs:3289"],
       "weight": "the list only: the window sends the row itself",
       "shows": "and yet it is completed",
       "entries": {
@@ -74,7 +74,7 @@
       "title": "Rows of the command table that this build does not have",
       "stated": "The row completes.",
       "happened": "Refused with KN5:input.row_not_built. The program lists these rows with a reason and another way (tools/looklab/app/Chrome/Model/Instead.cs).",
-      "where": ["rust/c600-command/src/layer.rs:984", "tools/looklab/app/Chrome/Model/Instead.cs"],
+      "where": ["rust/c600-command/src/layer.rs:994", "tools/looklab/app/Chrome/Model/Instead.cs"],
       "weight": "known gap; nothing is lost",
       "shows": "is not in this build yet",
       "entries": {
@@ -138,8 +138,8 @@
       "stated": "Exactly one typed terminal receipt (KN5.21).",
       "happened": "The only receipt is `accepted`, which is no terminal: nobody can tell that the row has ended.",
       "where": [
-        "rust/c600-command/src/receipt.rs:337", "rust/c600-command/src/layer.rs:3596", "rust/c600-command/src/layer.rs:3691",
-        "rust/c600-command/src/layer.rs:3715", "rust/c600-command/src/layer.rs:5270", "rust/c600-command/src/layer/library.rs:336",
+        "rust/c600-command/src/receipt.rs:337", "rust/c600-command/src/layer.rs:3626", "rust/c600-command/src/layer.rs:3721",
+        "rust/c600-command/src/layer.rs:3745", "rust/c600-command/src/layer.rs:5306", "rust/c600-command/src/layer/library.rs:336",
         "rust/c600-command/src/shell.rs:368"
       ],
       "weight": "contract; the effect itself happens",
@@ -173,7 +173,7 @@
       "title": "Solving rows that stay closed with Jumble on",
       "stated": "The row completes with Jumble on.",
       "happened": "Refused or failed with KN5:input.retained_tool_needs_jumble_off: with Jumble on there is no draft, no filter count and no import. The table's `contexts` say `any` for them.",
-      "where": ["rust/c600-command/src/layer.rs:2128", "rust/c600-command/src/layer/filter_eval.rs:906"],
+      "where": ["rust/c600-command/src/layer.rs:2151", "rust/c600-command/src/layer/filter_eval.rs:906"],
       "weight": "table and build differ; nothing is lost",
       "shows": "KN5:input.retained_tool_needs_jumble_off",
       "entries": {
@@ -264,7 +264,7 @@
       "title": "The rows that open and close solves refuse without a typed code",
       "stated": "A refusal carries a typed code; an unknown argument KN5:input.argument_form.",
       "happened": "The call fails with `unknown lifecycle argument` and no code; a wrong session gets `another session is open` in the same way.",
-      "where": ["renderer/bridge/host/src/lifecycle.rs:1602", "renderer/bridge/host/src/lifecycle.rs:1650"],
+      "where": ["renderer/bridge/host/src/lifecycle.rs:1608", "renderer/bridge/host/src/lifecycle.rs:1656"],
       "weight": "no reason for the solver",
       "shows": "unknown lifecycle argument",
       "entries": {"#form": ["session.new", "session.resume", "session.reset", "session.practice"]}
@@ -274,7 +274,7 @@
       "title": "A new or a practice solve starts with the default slot map",
       "stated": "The table's `slot_map` is `preserve` for session.new and session.practice.",
       "happened": "The map that the solver had set is gone in the new solve: only the preferences go with them.",
-      "where": ["renderer/bridge/host/src/lifecycle.rs:1166"],
+      "where": ["renderer/bridge/host/src/lifecycle.rs:1172"],
       "weight": "ordinary use; the owner's or the table's word is needed",
       "shows": "the slot map is another one",
       "entries": {"#slot-map-kept": ["session.new", "session.practice"]}
@@ -284,7 +284,7 @@
       "title": "Practice opens with every orbit protected",
       "stated": "The protection gate stands in the table for session.practice.",
       "happened": "It completes: it leaves the solve and opens another one, and moves nothing in the first.",
-      "where": ["renderer/bridge/host/src/lifecycle.rs:1248"],
+      "where": ["renderer/bridge/host/src/lifecycle.rs:1254"],
       "weight": "probably the table's gate is too wide",
       "shows": "with what it moves protected: completed",
       "entries": {"#protection": ["session.practice"]}
@@ -294,7 +294,7 @@
       "title": "In read-only recovery two rows name another reason first",
       "stated": "Refused with KN5:unknown_outcome.read_only_recovery.",
       "happened": "operation.execute says KN5:stale.no_fresh_preview and jumble.twist.menu KN5:input.menu_word_needs_jumble_on.",
-      "where": ["rust/c600-command/src/layer.rs:3528"],
+      "where": ["rust/c600-command/src/layer.rs:3558"],
       "weight": "order of the gates; still refused",
       "shows": "stated refused with KN5:unknown_outcome.read_only_recovery",
       "entries": {"read_only": ["operation.execute", "jumble.twist.menu"]}

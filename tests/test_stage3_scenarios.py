@@ -323,5 +323,82 @@ class PlayerFiles(unittest.TestCase):
                 self.assertLessEqual(int(line or 1), len(lines), where)
 
 
+def journey_faults(doc: dict, table: dict, catalogue: dict, k2_tasks: set[str]) -> list[str]:
+    """Check stage3-journeys.json: format, unique ids, valid command ids and arguments, and known sources."""
+    found: list[str] = []
+    if doc.get("format") != "magic600-stage3-journeys/1":
+        found.append(f"format is {doc.get('format')!r}, expected 'magic600-stage3-journeys/1'")
+    journeys = doc.get("journeys")
+    if not isinstance(journeys, list) or not (50 <= len(journeys) <= 100):
+        found.append(f"journeys must hold 50 to 100 entries, found {len(journeys) if isinstance(journeys, list) else type(journeys).__name__}")
+        if not isinstance(journeys, list):
+            return found
+    cmd_args = {row["id"]: set((row.get("arguments") or {}).keys()) for row in table["commands"]}
+    valid_sources = {item["id"] for item in catalogue["items"]} | set(cmd_args) | k2_tasks
+    seen_ids: set[str] = set()
+    for idx, journey in enumerate(journeys):
+        jid = journey.get("id", f"<index {idx}>")
+        if not isinstance(jid, str) or not re.fullmatch(r"J-\d{3}", jid):
+            found.append(f"{jid}: id must match J-NNN")
+        elif jid in seen_ids:
+            found.append(f"{jid}: id stands twice")
+        seen_ids.add(jid)
+        for field in ("id", "title", "source", "start", "steps", "ends", "runs", "must_fail"):
+            if not journey.get(field):
+                found.append(f"{jid}: {field!r} is missing or empty")
+        if journey.get("runs") not in ("headless", "runner", "gpu"):
+            found.append(f"{jid}: runs {journey.get('runs')!r} is not headless, runner or gpu")
+        for src in journey.get("source", []):
+            if src not in valid_sources:
+                found.append(f"{jid}: unknown source {src!r}")
+        for step_no, step in enumerate(journey.get("steps", []), 1):
+            if not isinstance(step, dict) or "do" not in step or not step.get("expect"):
+                found.append(f"{jid} step {step_no}: step needs 'do' and 'expect'")
+                continue
+            action = step["do"]
+            if isinstance(action, dict) and "command" in action:
+                cmd = action["command"]
+                if cmd not in cmd_args:
+                    found.append(f"{jid} step {step_no}: unknown command {cmd!r}")
+                else:
+                    bad_args = set((action.get("args") or {}).keys()) - cmd_args[cmd]
+                    if bad_args:
+                        found.append(f"{jid} step {step_no}: unknown args {sorted(bad_args)} for {cmd!r}")
+    return found
+
+
+class JourneyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.table = bs.load(bs.TABLE)
+        cls.catalogue = bs.load(bs.CATALOGUE)
+        tasks = bs.load("renderer/shell/k2_reference/tasks.json")
+        longs = bs.load("renderer/shell/k2_reference/long_units.json")
+        cls.k2_tasks = {t["id"] for t in tasks["tasks"]} | {t["id"] for t in longs["tasks"]}
+        cls.journeys_path = ROOT / bs.JOURNEYS
+        cls.journeys = bs.load(bs.JOURNEYS)
+
+    def test_the_journeys_file_parses_and_passes_all_checks(self):
+        raw = self.journeys_path.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "UTF-8 BOM is not allowed")
+        self.assertNotIn(b"\r", raw, "CRLF line endings are not allowed")
+        self.assertEqual(journey_faults(self.journeys, self.table, self.catalogue, self.k2_tasks), [])
+
+    def test_a_journey_with_an_unknown_command_turns_the_check_red(self):
+        broken = deepcopy(self.journeys)
+        broken["journeys"][0]["steps"][0]["do"] = {"command": "made.up.command", "args": {}}
+        found = journey_faults(broken, self.table, self.catalogue, self.k2_tasks)
+        self.assertTrue(any("unknown command 'made.up.command'" in f for f in found), found)
+
+    def test_duplicate_ids_and_unknown_sources_turn_the_check_red(self):
+        dup = deepcopy(self.journeys)
+        dup["journeys"][1]["id"] = dup["journeys"][0]["id"]
+        self.assertTrue(any("id stands twice" in f for f in journey_faults(dup, self.table, self.catalogue, self.k2_tasks)))
+
+        bad_src = deepcopy(self.journeys)
+        bad_src["journeys"][0]["source"].append("ADR-D99.999")
+        self.assertTrue(any("unknown source 'ADR-D99.999'" in f for f in journey_faults(bad_src, self.table, self.catalogue, self.k2_tasks)))
+
+
 if __name__ == "__main__":
     unittest.main()
