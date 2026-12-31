@@ -143,6 +143,10 @@ public sealed class EditorPanel : IShellModule
     private readonly string _runtime = System.Environment.GetEnvironmentVariable("M600_RUNTIME") ?? string.Empty;
     private string _document => _ask?.Digest ?? string.Empty;
     private string _shown = string.Empty;
+    /// <summary>What that answer told, and what is said beside the panel's line now (<see cref="Beside"/>).</summary>
+    private ProgramLeft _newest = ProgramLeft.None;
+    private string? _beside;
+    private readonly Label _other;
     private readonly List<(int Line, int Column, string Text)> _places = new();
     // K2 P3: the code field is an open script of the session's store (ScriptField). Why it takes no change, or null, and the
     // choice for a change that the session refused.
@@ -276,6 +280,7 @@ public sealed class EditorPanel : IShellModule
         upper.AddChild(_choice);
         upper.AddChild(_whose = Words());
         upper.AddChild(_record = Words());
+        upper.AddChild(_other = Words());
         // In the frame Problems has them.
         upper.AddChild(new Label { Text = "Diagnostics", Visible = !pane });
         _diagnostics = new ItemList { CustomMinimumSize = new Vector2(0, 72), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
@@ -1228,6 +1233,16 @@ public sealed class EditorPanel : IShellModule
         _controls.Show(views.Inputs.Commands, row => _active.Count > 0 && _runs.Here(row, _script, _document), views.Wants);
     }
 
+    /// <summary>Says of which inputs the open preview or the last result is, once the controls of its script show others. The line itself stays.</summary>
+    private void Beside()
+    {
+        var says = _newest.Line == null ? null : _newest.Says(_runs.Here(_newest.Row, _script, _document), ShellAdapters.Views.Inputs.Comes(_newest.Row));
+        if (says != _beside)
+        {
+            Tell(_other, _beside = says);
+        }
+    }
+
     /// <summary>Says how the host's newest run ended, and refuses a job whose program the host does not hold.</summary>
     private void Pump()
     {
@@ -1281,6 +1296,13 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _shown = answer;
+        // What a turned control makes of the last result is no other end of a run (Beside).
+        var told = _newest.Told;
+        _newest = ProgramLeft.Of(answer);
+        if (_newest.Told == told)
+        {
+            return;
+        }
         using var newest = JsonDocument.Parse(answer);
         var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _says);
         var ran = run.ValueKind == JsonValueKind.Object ? run.GetProperty("row").GetString()! : string.Empty;
@@ -1300,12 +1322,12 @@ public sealed class EditorPanel : IShellModule
         {
             (other, _aside) = (_aside, null);
         }
-        if (other is { } told)
+        if (other is { } aside)
         {
-            if (told.Text.Length > 0)
+            if (aside.Text.Length > 0)
             {
                 var older = run.GetProperty("status").GetString() == "completed" && result.GetProperty("source").GetString() != _lines.Of(_runs.Script);
-                _lines.Tells(_runs.Script, older ? told with { Text = OfOlder(told.Text) } : told);
+                _lines.Tells(_runs.Script, older ? aside with { Text = OfOlder(aside.Text) } : aside);
             }
             return;
         }
@@ -1410,6 +1432,7 @@ public sealed class EditorPanel : IShellModule
             _lines.Forget();
             _voided.Reset();
             _shown = string.Empty;
+            _newest = ProgramLeft.None;
             _goes = null;
             // Before a press here can keep something in the folder of the solve that was left, or a turn that waited there runs in this one.
             ShellAdapters.Views.Inputs.Forget();
@@ -1462,6 +1485,7 @@ public sealed class EditorPanel : IShellModule
         }
         Whole();
         Controls();
+        Beside();
         // The question for a run's end first answers every key on its way, in this thread: it waits until there is none, so
         // that a turn holds no frame.
         if (Away)

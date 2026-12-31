@@ -295,8 +295,13 @@ impl Inputs {
         self.kept.get(row).filter(|(wants, _)| *wants == program.wants).map(|(_, values)| values)
     }
 
-    /// What a drawing of `row` with the inputs `given` has that the controls do not show any more, in words.
-    fn others(&self, row: &str, given: &Filled) -> Option<String> {
+    /// Whether a run of `row` was asked for with all its inputs and has not begun.
+    pub(super) fn comes(&self, row: &str) -> bool {
+        self.asking.as_ref().is_some_and(|asking| asking.row == row && asking.next().is_none())
+    }
+
+    /// What a drawing or a result of `row` with the inputs `given` has that the controls do not show any more, in words.
+    pub(super) fn others(&self, row: &str, given: &Filled) -> Option<String> {
         let hold = self.holds.get(row)?;
         let shows = |name: &str, value: i64| {
             let at = hold.wants.iter().position(|want| want.name == name);

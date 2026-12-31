@@ -15,7 +15,7 @@ internal static partial class Program
 {
     private static IEnumerable<(string Name, Action Run)> K2ScriptsBackTests() => new Action[]
     {
-        K2BackWhatWasActiveIsKept, K2BackEachSolveHasItsOwn, K2BackABrokenFileStopsNothing, K2BackALaterFileIsLeftAlone, K2BackComesBackThroughTheWholeCheck, K2BackNoFrameWaitsForTheCheck,
+        K2BackWhatWasActiveIsKept, K2BackEachSolveHasItsOwn, K2BackABrokenFileStopsNothing, K2BackEachDamagedFileStays, K2BackAnOddVersionIsToldAndSkipped, K2BackAFailedWriteLeavesNothing, K2BackALaterFileIsLeftAlone, K2BackComesBackThroughTheWholeCheck, K2BackNoFrameWaitsForTheCheck,
         K2BackAnotherTextIsNotTaken, K2BackAnotherClosureIsNotTaken, K2BackAnotherPuzzleIsNotTaken, K2BackAnImportStaysAnImport, K2BackWhatTheSolverActivatedStays,
         K2BackAnotherSolveEndsIt, K2BackTheKeysComeAfterTheWords, K2BackIsSaidInOneLine, K2BackTheWindowsOwnPart,
     }.Select(run => (run.Method.Name, run));
@@ -92,11 +92,38 @@ internal static partial class Program
         {
             File.WriteAllText(file, broken); string? said = scripts.Open(temp.Path);
             Equal(said, "scripts.json is damaged and was kept as scripts.json.damaged: activate your scripts again", broken); Equal((scripts.Active.Count, scripts.Key, File.ReadAllText(damaged), File.Exists(file)), (0, null, broken, false), broken);
-            Equal(scripts.Activated(K2BackVersion("b"), null), null); scripts.Open(temp.Path); Equal(scripts.Active.Count, 1, "it is written anew");
+            Equal(scripts.Activated(K2BackVersion("b"), null), null); scripts.Open(temp.Path); Equal(scripts.Active.Count, 1, "it is written anew"); File.Delete(damaged);
         }
         // A file that another program holds is not taken for a damaged one, and is not written over.
         File.WriteAllText(file, whole); using (File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { Equal(scripts.Open(temp.Path), "scripts.json cannot be read: activate your scripts again"); scripts.Activated(K2BackVersion("c"), null); }
         Equal(File.ReadAllText(file), whole, "it was written over");
+    }
+
+    // The second damaged file has a place of its own, and the sentence names it: the first one's text may be the only copy of a script.
+    private static void K2BackEachDamagedFileStays()
+    {
+        using var temp = new TestFolder(); string At(string name) => Path.Combine(temp.Path, name); var scripts = new SolveScripts(); var kept = new[] { "scripts.json.damaged", "scripts.json.damaged.2", "scripts.json.damaged.3" };
+        for (int at = 0; at < 3; at++) { File.WriteAllText(At(SolveScripts.Name), "broken " + at); Equal(scripts.Open(temp.Path), $"scripts.json is damaged and was kept as {kept[at]}: activate your scripts again"); }
+        Equal(string.Join("|", kept.Select(name => File.Exists(At(name)) ? File.ReadAllText(At(name)) : "gone")), "broken 0|broken 1|broken 2", "a damaged file is written over");
+    }
+
+    // Never: one version that cannot be written keeps the others from it, or stops the solver's press. An earlier version of its module does not come back in its place.
+    private static void K2BackAnOddVersionIsToldAndSkipped()
+    {
+        using var temp = new TestFolder(); var scripts = new SolveScripts(); scripts.Open(temp.Path); scripts.Activated(K2BackVersion("a"), null); scripts.Activated(K2BackVersion("b"), null);
+        foreach (string odd in new[] { "", "{" })
+        {
+            Equal(scripts.Activated(K2BackVersion("b", "two", identity: odd), "tool.b.look"), "the identity of its puzzle does not read"); Equal(scripts.Activated(K2BackVersion("c"), null), null, "it is told at each later one");
+            var again = new SolveScripts(); Equal(again.Open(temp.Path), null); Equal(string.Join(",", again.Active.Select(one => one.Module)), "a,c"); scripts.Activated(K2BackVersion("b"), null);
+        }
+    }
+
+    // The file is whole or is not there: what was begun beside it goes.
+    private static void K2BackAFailedWriteLeavesNothing()
+    {
+        using var temp = new TestFolder(); var scripts = new SolveScripts(); scripts.Open(temp.Path); Directory.CreateDirectory(Path.Combine(temp.Path, SolveScripts.Name));
+        Equal(scripts.Activated(K2BackVersion("a"), null), "scripts.json cannot be written"); Sequence(Directory.GetFiles(temp.Path), Array.Empty<string>(), "a half file stays");
+        Check(K2P4Body(Repo("renderer/shell/project/Editor/ScriptsKept.cs").Replace("\r\n", "\n"), "private string? Write()").Contains("WholeFile.Write(file, ", StringComparison.Ordinal), "it is renamed before it is on the disk");
     }
 
     private static void K2BackALaterFileIsLeftAlone()

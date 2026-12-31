@@ -20,6 +20,7 @@ mod driver;
 
 use c600_kernel::json::{self, Value};
 use c600_shell_host::own_views::*;
+use c600_shell_host::programs::m6h_program_result;
 use c600_shell_host::readings::m6h_solve_read;
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
@@ -732,4 +733,66 @@ fn a_number_is_set_with_jumble_on_too() {
     assert_eq!((run(&host, LOOK).as_str(), got(&host)), ("completed", vec!["5".to_owned()]));
     install(&host, &editor, &look(), ("look", "at"));
     assert_eq!(pick(&host, LOOK, 0).unwrap_err(), "off while Jumble is on");
+}
+
+/// What the panel and the commit say of the inputs of the last result and of the open preview: `others` of `m6h_program_result`
+/// and of `m6h_preview_state`.
+fn others(host: &Host) -> [Option<String>; 2] {
+    let words = |answer: Value| answer.get("others").and_then(Value::as_str).map(str::to_owned);
+    // SAFETY: a live handle.
+    host.ok(unsafe { m6h_program_result(host.host) }, "program result");
+    [words(host.answer()), words(host.preview())]
+}
+
+const OF_3: &str = "it is of n 3, and the controls show another value";
+
+/// An open preview stands when a control of its script is turned: both answers name what it is of from then on, until the control
+/// shows that again. The result itself does not change, which the window would take for another end. A later run of another
+/// script takes the result away and leaves the preview, which still says it.
+#[test]
+fn an_open_preview_says_of_which_inputs_it_is() {
+    let (host, editor) = (Host::open("control-preview"), Editor::new());
+    install(&host, &editor, &WORD.replace("piece: Nat", "n: Nat"), ("look", "at"));
+    install(&host, &editor, &table("plot", "draw", "", &["7"]), ("plot", "draw"));
+    assert_eq!(hold(&host, LOOK, "[3]", false), Ok(false));
+    assert_eq!(run(&host, LOOK), "completed");
+    let told = host.programs();
+    assert_eq!((field(&told.1, "state"), others(&host)), ("preview", [None, None]));
+    assert_eq!(hold(&host, LOOK, "[4]", false), Ok(false));
+    assert_eq!(others(&host), [Some(OF_3.to_owned()), Some(OF_3.to_owned())]);
+    assert_eq!(host.programs(), told, "a changed result would be another end to the window");
+    assert_eq!(hold(&host, LOOK, "[3]", false), Ok(false));
+    assert_eq!(others(&host), [None, None], "the control shows it again");
+    assert_eq!(hold(&host, LOOK, "[4]", false), Ok(false));
+    assert_eq!(run(&host, PLOT), "completed");
+    assert_eq!(host.preview().get("preview"), told.1.get("preview"), "the preview is still open");
+    assert_eq!(others(&host), [None, Some(OF_3.to_owned())]);
+    // Another preview has nothing of that one's.
+    host.invoke_with("operation.preview.cancel", &format!("{{\"preview\":{}}}", told.1.get("preview").unwrap().canonical()));
+    assert_eq!(run(&host, LOOK), "completed");
+    assert_eq!((field(&host.programs().1, "state"), others(&host)), ("preview", [None, None]));
+}
+
+/// What a script that reads has returned says it too, once no run of the new value is on its way: that one was let go, or it failed.
+#[test]
+fn a_returned_value_says_of_which_inputs_it_is() {
+    let (host, editor) = (Host::open("control-value"), Editor::new());
+    let value = "edition \"6cs-1\";\nmodule look requires [];\n\nexport command at(n: Nat) -> Nat effects [] {\n    return n;\n}\n";
+    install(&host, &editor, value, ("look", "at"));
+    assert_eq!(hold(&host, LOOK, "[3]", true), Ok(true));
+    assert_eq!((run(&host, LOOK).as_str(), others(&host)), ("completed", [None, None]));
+    assert_eq!(hold(&host, LOOK, "[9]", true), Ok(true));
+    assert_eq!(others(&host), [None, None], "its run comes");
+    leave(&host, 0, 0);
+    assert_eq!(others(&host), [Some(OF_3.to_owned()), None], "it does not come any more");
+    // One that fails for the new value.
+    let drawn = table("look", "at", "n: Nat", &["n"]);
+    let (head, body) = drawn.split_once("{\n").expect("a body");
+    let drawing = body.trim_start().strip_prefix("return ").and_then(|body| body.split_once(";\n}")).expect("a view").0;
+    let fails = format!("{head}{{\n    return match exact_eq(n, 9) {{\n        true => publish_view(\"none\");\n        _ => {drawing};\n    }};\n}}\n");
+    install(&host, &editor, &fails, ("look", "at"));
+    assert_eq!(hold(&host, LOOK, "[3]", true), Ok(true));
+    assert_eq!((run(&host, LOOK).as_str(), others(&host)), ("completed", [None, None]));
+    assert_eq!(hold(&host, LOOK, "[9]", true), Ok(true));
+    assert_eq!((run(&host, LOOK).as_str(), others(&host)), ("failed", [Some(OF_3.to_owned()), None]));
 }

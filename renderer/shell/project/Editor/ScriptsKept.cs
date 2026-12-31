@@ -67,7 +67,7 @@ internal sealed class SolveScripts
         catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or ArgumentException)
         {
             Clear();
-            return Aside() ? $"{Name} is damaged and was kept as {Damaged}: activate your scripts again" : $"{Name} is damaged: activate your scripts again";
+            return $"{Name} is damaged{(Aside() is { } kept ? $" and was kept as {kept}" : string.Empty)}: activate your scripts again";
         }
     }
 
@@ -78,17 +78,20 @@ internal sealed class SolveScripts
         Key = null;
     }
 
-    private bool Aside()
+    // Under a name that no other file has: what an earlier one holds may be the only copy of a script. The name, or null where it stays.
+    private string? Aside()
     {
+        var folder = Path.GetDirectoryName(_path)!;
+        var name = Enumerable.Range(2, int.MaxValue - 2).Select(at => $"{Damaged}.{at}").Prepend(Damaged).First(one => !Path.Exists(Path.Combine(folder, one)));
         try
         {
-            File.Move(_path!, Path.Combine(Path.GetDirectoryName(_path)!, Damaged), overwrite: true);
-            return true;
+            File.Move(_path!, Path.Combine(folder, name));
+            return name;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             _path = null;
-            return false;
+            return null;
         }
     }
 
@@ -125,6 +128,12 @@ internal sealed class SolveScripts
     {
         Key = key;
         var at = _active.FindIndex(one => one.Module == version.Module);
+        // Its earlier version is not active any more either. The others are kept as ever.
+        if (!Reads(version.Identity))
+        {
+            _active.RemoveAll(one => one.Module == version.Module);
+            return (_path == null ? null : Write()) ?? "the identity of its puzzle does not read";
+        }
         if (at < 0)
         {
             _active.Add(version);
@@ -137,22 +146,36 @@ internal sealed class SolveScripts
         return _path == null ? null : Write();
     }
 
+    private static bool Reads(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>The named values of a command, in the order in which they were kept.</summary>
     public IReadOnlyList<InputSet> Sets(ScriptControls command) =>
         _sets.TryGetValue(command.Asks, out var sets) ? sets.Where(set => set.Values.Count == command.Inputs.Count
             && set.Values.Zip(command.Inputs, (value, input) => input.Holds(value)).All(holds => holds)).ToArray() : Array.Empty<InputSet>();
 
-    /// <summary>Keeps what the controls show under a name, in the place of the values that had it. Why not, or null.</summary>
-    public string? Keep(ScriptControls command, string name)
+    /// <summary>Keeps what the controls show under a name, in the place of the values that had it. Holds: whether they have it now. Why: why not, or why
+    /// they do not have it after a restart, or null.</summary>
+    public (bool Holds, string? Why) Keep(ScriptControls command, string name)
     {
         name = name.Trim();
         if (name.Length == 0)
         {
-            return "write a name for these values first";
+            return (false, "write a name for these values first");
         }
         if (command.Inputs.FirstOrDefault(input => input.Value == null) is { } open)
         {
-            return $"{open.Name} is not set yet";
+            return (false, $"{open.Name} is not set yet");
         }
         var set = new InputSet(name, command.Values.Select(value => value!.Value).ToArray());
         var sets = _sets.TryGetValue(command.Asks, out var had) ? had : _sets[command.Asks] = new List<InputSet>();
@@ -165,16 +188,17 @@ internal sealed class SolveScripts
         {
             sets[at] = set;
         }
-        return Write();
+        return (true, Write());
     }
 
+    /// <summary>The name has no values any more. Why it has them again after a restart, or null.</summary>
     public string? Remove(ScriptControls command, string name)
     {
         if (_sets.TryGetValue(command.Asks, out var sets) && sets.RemoveAll(one => one.Name == name) > 0 && sets.Count == 0)
         {
             _sets.Remove(command.Asks);
         }
-        return Write();
+        return _path == null ? null : Write();
     }
 
     private string? Write()
@@ -198,8 +222,7 @@ internal sealed class SolveScripts
         };
         try
         {
-            File.WriteAllText(file + ".part", root.ToJsonString());
-            File.Move(file + ".part", file, overwrite: true);
+            WholeFile.Write(file, root.ToJsonString());
             return null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

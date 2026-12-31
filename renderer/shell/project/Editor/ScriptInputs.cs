@@ -81,6 +81,32 @@ internal sealed record ScriptControls(string Row, IReadOnlyList<ScriptInput> Inp
     }
 }
 
+/// <summary>An answer of m6h_program_result. Told: the newest run and what the last one left, which the panel says once. Row: the script of what
+/// was left. Line: of which inputs that is, where the controls of the script show others by now, or null; it comes and goes while Told stays.</summary>
+internal sealed record ProgramLeft(string Told, string Row, bool Preview, string? Line)
+{
+    public static readonly ProgramLeft None = new(string.Empty, string.Empty, false, null);
+
+    public static ProgramLeft Of(string answer)
+    {
+        using var document = JsonDocument.Parse(answer);
+        var (root, others) = (document.RootElement, (string?)null);
+        var (run, result) = (root.GetProperty("run"), root.GetProperty("result"));
+        var told = $"{root.GetProperty("session").GetRawText()} {run.GetRawText()} {result.GetRawText()}";
+        if (result.ValueKind != JsonValueKind.Object || (others = root.GetProperty("others").GetString()) == null)
+        {
+            return None with { Told = told };
+        }
+        var preview = result.GetProperty("state").GetString() == "preview";
+        return new ProgramLeft(told, $"tool.{result.GetProperty("module").GetString()}.{result.GetProperty("entry").GetString()}", preview,
+            (preview ? "the open preview: " : "the last result: ") + others);
+    }
+
+    /// <summary>What the panel says beside its line. here: whether the script is the one that is shown. comes: whether a turned control runs it in a
+    /// moment, whose end leaves another result; an open preview is there until then.</summary>
+    public string? Says(bool here, bool comes) => here && (Preview || !comes) ? Line : null;
+}
+
 /// <summary>What the window asks the host for next: the controls of Row show Values, and with Run the script runs with them.</summary>
 internal readonly record struct InputWish(string Row, string Values, bool Run);
 
@@ -166,6 +192,9 @@ internal sealed class ScriptInputs
         }
         _turns.Add(turn);
     }
+
+    /// <summary>Whether a turned control of that script runs it in a moment.</summary>
+    public bool Comes(string row) => _turns.Exists(turn => turn.Row == row && turn.Run);
 
     /// <summary>A click was given to the script <paramref name="row"/>. Where it was for a control, the script runs with it.</summary>
     public void Clicked(string row) => _clicked = row;

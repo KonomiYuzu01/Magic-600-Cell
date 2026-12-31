@@ -218,13 +218,19 @@ internal sealed partial class ScriptControlsPanel : ScrollContainer
         {
             var name = _typed.Text.Trim();
             var had = _kept.Any(set => set.Name == name);
-            if (_panel._kept.Keep(_command, name) is { } why)
+            // A number that is still in its box is one of these values, or the panel said why it is none.
+            if (!_entries.All(entry => entry.Take()))
             {
-                _panel.Says(why);
+                return;
+            }
+            var (holds, why) = _panel._kept.Keep(_panel._inputs.Commands.FirstOrDefault(one => one.Asks == _command.Asks) ?? _command, name);
+            if (!holds)
+            {
+                _panel.Says(why!);
                 return;
             }
             _typed.Clear();
-            _panel.Says(had ? $"{name} has these values now" : $"kept as {name}");
+            _panel.Says((had ? $"{name} has these values now" : $"kept as {name}") + (why == null ? string.Empty : $", but not after a restart: {why}"));
             _panel.Changed();
         }
 
@@ -234,7 +240,7 @@ internal sealed partial class ScriptControlsPanel : ScrollContainer
             {
                 return;
             }
-            _panel.Says(_panel._kept.Remove(_command, set.Name) ?? $"{set.Name} is removed");
+            _panel.Says($"{set.Name} is removed" + (_panel._kept.Remove(_command, set.Name) is { } why ? $", but it is there again after a restart: {why}" : string.Empty));
             _panel.Changed();
         }
     }
@@ -244,6 +250,9 @@ internal sealed partial class ScriptControlsPanel : ScrollContainer
     {
         /// <summary>waits: whether the next click on the puzzle is for it.</summary>
         public abstract void Show(ScriptInput input, bool waits);
+
+        /// <summary>What is typed and was not taken yet counts now. False: it does not, and the panel said why.</summary>
+        public virtual bool Take() => true;
 
         /// <summary>Another press of the solver's gives the value: what is typed and was not taken is out of date.</summary>
         public virtual void Lets()
@@ -334,13 +343,23 @@ internal sealed partial class ScriptControlsPanel : ScrollContainer
         private readonly Func<long, bool> _sets;
         private readonly Action<string> _says;
         private ScriptInput _input;
+        // The field is on its way out of the tree, where it loses its focus too.
+        private bool _leaves;
 
         public Box(ScriptInput input, Func<long, bool> sets, Action<string> says, Action<bool> picks)
         {
             (_input, _sets, _says) = (input, sets, says);
             _field = new PlainField { Name = "Value", CustomMinimumSize = new Vector2(88, 0), TooltipText = "Type a number and press Enter" };
             _field.TextSubmitted += _ => Take();
-            _field.FocusExited += Take;
+            _field.TreeEntered += () => _leaves = false;
+            _field.TreeExiting += () => _leaves = true;
+            _field.FocusExited += () =>
+            {
+                if (!_leaves)
+                {
+                    Callable.From(Left).CallDeferred();
+                }
+            };
             var row = Row(Named(input.Name), _field);
             if (input.Clicked)
             {
@@ -364,6 +383,7 @@ internal sealed partial class ScriptControlsPanel : ScrollContainer
             var button = new OwnedButton(name, text, help);
             button.Pressed += () =>
             {
+                Take();
                 Lets();
                 Gives(_input.Value + by ?? _input.Least ?? 0);
             };
@@ -378,24 +398,36 @@ internal sealed partial class ScriptControlsPanel : ScrollContainer
             return gives;
         }
 
-        // What is typed is taken with Enter and when the field is left. What is no value stays in it, and the panel says why.
-        private void Take()
+        // The focus went to another control of the window, which has it only after the field has told. Where a frame hides the field or builds its
+        // place anew, nobody left it: half a number stays there, and no script runs on it.
+        private void Left()
+        {
+            if (IsInstanceValid(this) && IsInsideTree() && GetViewport().GuiGetFocusOwner() is { } now && now != _field)
+            {
+                Take();
+            }
+        }
+
+        // What is typed is taken with Enter and when the solver leaves the field. What is no value stays in it, and the panel says why.
+        public override bool Take()
         {
             if (!_typed.Typed(_field.Text))
             {
-                return;
+                return true;
             }
             var (value, why) = _input.Read(_field.Text);
             if (value is not { } number)
             {
                 _says(why!);
-                return;
+                return false;
             }
             var typed = _field.Text;
-            if (Gives(number))
+            var gives = Gives(number);
+            if (gives)
             {
                 _typed.Took(typed);
             }
+            return gives;
         }
 
         public override void Lets() => _typed.Took(_field.Text);

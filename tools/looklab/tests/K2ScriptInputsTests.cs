@@ -14,7 +14,7 @@ internal static partial class Program
         K2InputsEachParameterHasItsControl, K2InputsATypedNumberIsTakenOrSaid, K2InputsATurnRunsTheScriptOnce, K2InputsOnlyTheNewestTurnRuns,
         K2InputsNoRunInEachFrame, K2InputsWhatDoesMoreThanReadIsNotRun, K2InputsAnOpenValueRunsNothing, K2InputsAStopEndsTheNextRunToo,
         K2InputsAClickFillsOneControl, K2InputsAnotherVersionAsksAnew, K2InputsARefusedTurnGoesBack, K2InputsTypingStays, K2InputsNamedValuesAreKept,
-        K2InputsNamedValuesAreOfTheirScript, K2InputsTheConsoleIsNotFilledByTurns, K2InputsALargeNumberIsRead, K2InputsTheWindowsOwnPart,
+        K2InputsNamedValuesAreOfTheirScript, K2InputsTheConsoleIsNotFilledByTurns, K2InputsALargeNumberIsRead, K2InputsWhatIsLeftSaysItsInputs, K2InputsTheWindowsOwnPart,
     }.Select(run => (run.Method.Name, run));
 
     private const string K2InputsLook = "tool.look.at";
@@ -174,12 +174,14 @@ internal static partial class Program
         using var temp = new TestFolder(); ScriptControls look = ScriptControls.Of(K2InputsAnswer(K2InputsCommand(K2InputsOrbit() + "," + K2InputsNumber("5000000000"))))[0];
         SolveScripts Opened() { var scripts = new SolveScripts(); Equal(scripts.Open(temp.Path), null); return scripts; }
         string Names(SolveScripts of) => string.Join("|", of.Sets(look).Select(set => $"{set.Name}={string.Join(",", set.Values)}"));
-        SolveScripts one = Opened(); Equal(Names(one), ""); Equal(one.Keep(look, " Corner ring "), null); Equal(one.Keep(look.With(new long?[] { 4, 2 }), "x"), null); Equal(one.Keep(look.With(new long?[] { 1, 2 }), "Corner ring"), null, "the same name");
+        SolveScripts one = Opened(); Equal(Names(one), ""); Equal(one.Keep(look, " Corner ring "), (true, null)); Equal(one.Keep(look.With(new long?[] { 4, 2 }), "x"), (true, null)); Equal(one.Keep(look.With(new long?[] { 1, 2 }), "Corner ring"), (true, null), "the same name");
         Equal(Names(one), "Corner ring=1,2|x=4,2"); Equal(Names(Opened()), "Corner ring=1,2|x=4,2", "after a restart");
-        Equal(one.Keep(look, "  "), "write a name for these values first"); Equal(one.Keep(look.With(new long?[] { 1, null }), "y"), "n is not set yet"); Equal(Names(one), "Corner ring=1,2|x=4,2");
+        Equal(one.Keep(look, "  "), (false, "write a name for these values first")); Equal(one.Keep(look.With(new long?[] { 1, null }), "y"), (false, "n is not set yet")); Equal(Names(one), "Corner ring=1,2|x=4,2");
         Equal(one.Remove(look, "Corner ring"), null); Equal(one.Remove(look, "not there"), null); Equal(Names(Opened()), "x=4,2"); one.Remove(look, "x"); Equal(Names(Opened()), "");
-        // Without a folder nothing is written, and that is said.
-        var none = new SolveScripts(); none.Open(null); Check(none.Keep(look, "a") != null, "a name that is kept nowhere is not said");
+        // Without a folder, or where the file cannot be written, the values have the name now all the same, and it is said that it does not stay.
+        var none = new SolveScripts(); none.Open(null); Equal((none.Keep(look, "a"), Names(none)), ((true, "scripts.json is not written here"), "a=33,5000000000")); Equal((none.Remove(look, "a"), Names(none)), (null, ""));
+        File.Delete(Path.Combine(temp.Path, SolveScripts.Name)); Directory.CreateDirectory(Path.Combine(temp.Path, SolveScripts.Name)); Equal((one.Keep(look, "b"), Names(one)), ((true, "scripts.json cannot be written"), "b=33,5000000000")); Equal((one.Remove(look, "b"), Names(one)), ("scripts.json cannot be written", ""));
+        string controls = Repo("renderer/shell/project/Editor/ScriptControlsPanel.cs").Replace("\r\n", "\n"); K2P4InOrder(K2P4Body(controls, "private void Keep()"), "a name", "entry.Take()", "_panel._kept.Keep(", "if (!holds)", "return;", "_typed.Clear();", "but not after a restart", "_panel.Changed();");
     }
 
     // A version with other parameters does not get them, and the first gets them again; a value that a parameter cannot be is not offered; another solve has its own.
@@ -202,6 +204,10 @@ internal static partial class Program
         K2P4InOrder(K2P4Body(views, "public void Step(ulong adopted)"), "a frame", "Inputs.Read(_view.Inputs, _view.Asks != null);", "return;", "Give(library, seat);", "Again(library, seat);", "Turned(library, seat);");
         K2P4InOrder(K2P4Body(views, "public bool Escape()"), "Escape", "Inputs.Drop();", "_view.Asks is not { } asks", "return false;");
         K2P4InOrder(K2P4Body(editor, "public void Forget()"), "another solve", "if (_registered.In(Open))", "ShellAdapters.Views.Inputs.Forget();", "Placed();");
+        // A typed number is taken by Enter and once another control has the focus, never by a box that leaves the tree. A press after it counts from it.
+        string box = K2P4Body(panel.Replace("\r\n", "\n"), "private sealed partial class Box : Entry"); Check(!box.Contains("_field.FocusExited += Take;", StringComparison.Ordinal), "a frame that is built anew takes half a number");
+        K2P4InOrder(box, "a typed number", "_field.TextSubmitted += _ => Take();", "_field.TreeEntered += () => _leaves = false;", "_field.TreeExiting += () => _leaves = true;", "_field.FocusExited +=", "if (!_leaves)", "Callable.From(Left).CallDeferred();"); K2P4InOrder(box, "a step", "Take();", "Lets();", "Gives(_input.Value + by");
+        K2P4InOrder(box, "who has the focus", "GetViewport().GuiGetFocusOwner() is { } now && now != _field", "Take();");
         foreach (string sends in new[] { "Sent(", "Invoke(", ".Send(", "OwnViewHold(", "SetProgram(" }) Check(!panel.Contains(sends, StringComparison.Ordinal), "the controls send " + sends);
     }
 
@@ -213,6 +219,28 @@ internal static partial class Program
         string Drew(ulong number) => K2End(number, "null", type: "Unit"); int own = Lines(Drew(1)); Check(own > 0, "a run by its key has no line"); Equal(Lines(By(Drew(1), "false")), own);
         Equal(Lines(By(Drew(1)), By(Drew(2))), 0, "a turn fills the Console"); Equal(Lines(By(Drew(1)), By(Drew(2), "false")), own);
         Check(Lines(By(K2End(1, "", status: "failed", code: "PS1:x", detail: "why", type: "Unit"))) > 0, "a failed run is not told"); Check(Lines(By(K2End(1, "7", type: "Nat"))) > 0, "what it returned is lost");
+    }
+
+    // Never: an open preview or a returned value stands for the values that the controls show, when it is of others. The panel says it beside its line
+    // and the commit line beside the source, both in the host's own words, and neither takes it for another end of a run.
+    private static void K2InputsWhatIsLeftSaysItsInputs()
+    {
+        const string Of3 = "it is of n 3, and the controls show another value"; static string Real(string part, params (string, object?)[] set) => K2P4Real("program, other input", part, set);
+        ProgramLeft before = ProgramLeft.Of(K2P4Real("program with an input", "program")), turned = ProgramLeft.Of(Real("program")); Equal((before.Line, before.Says(true, false)), ((string?)null, (string?)null), "nothing was turned");
+        Equal(turned.Says(true, false), "the open preview: " + Of3); Equal(turned.Row, "tool.asks.shown"); Equal(turned.Says(false, false), null, "it is said of the script that is shown"); Equal(turned.Told, before.Told, "a turned control is told as another end of the run");
+        Check(ProgramLeft.Of(K2P4Real("program with an input", "program", ("run.job", 77))).Told != before.Told, "the next run is not told"); Equal(ProgramLeft.Of("""{"others":null,"result":null,"run":null,"session":1,"version":1}""").Line, null, "before the first run");
+        // A returned value waits with it for the run of the turned control, which leaves another one. A preview is there until then.
+        ProgramLeft value = ProgramLeft.Of(Real("program", ("result.state", "value"))); Equal((value.Says(true, false), value.Says(true, true), turned.Says(true, true)), ("the last result: " + Of3, null, "the open preview: " + Of3));
+        ScriptInputs inputs = K2InputsOf(K2InputsAnswer(K2InputsCommand(K2InputsNumber()))); Check(!inputs.Comes(K2InputsLook), "nothing was turned"); inputs.Turn(K2InputsLook, 0, 9); Check(inputs.Comes(K2InputsLook) && !inputs.Comes("tool.b.at"), "the run of the turn is not seen"); inputs.Drop(); Check(!inputs.Comes(K2InputsLook), "a run that was let go still comes");
+        // The commit line.
+        var run = new K2P4Preview(70); ulong id = K2P4Number("program, other input"); Check(run.Follow(K2P4Real("program with an input", "state")), "the preview is not shown"); run.Preview.Take(HostWord.Read(Real("result"), id)!); run.Follow(K2P4Real("program with an input", "state")); Equal((run.Model.Pending!.Source, run.Model.Pending.Since), ("Program", ""));
+        run.Follow(Real("state")); Equal((run.Model.Pending.Source, run.Model.Pending.Since, run.Model.Pending.Status), ("Program", Of3, PreviewStatus.Ready), "the commit says nothing"); run.Follow(Real("state", ("others", null))); Equal(run.Model.Pending.Since, "", "the control shows it again");
+        run.Follow(Real("state").Insert(1, "\"older\":true,")); Equal(run.Model.Pending.Since, HostPreview.TextChanged + " \u00b7 " + Of3, "one takes the other away");
+        // What needs the engine: where both are shown.
+        string editor = Repo("renderer/shell/project/Editor/EditorPanel.cs").Replace("\r\n", "\n"), bar = Read("app/Chrome/Ui/SessionPanels.cs");
+        K2P4InOrder(K2P4Body(editor, "private void Pump()"), "an answer", "_shown = answer;", "_newest = ProgramLeft.Of(answer);", "if (_newest.Told == told)", "return;", "Shown(run, result);"); K2P4InOrder(K2P4Body(editor, "public void OnFrame("), "a frame", "Controls();", "Beside();", "Pump();");
+        K2P4InOrder(K2P4Body(editor, "private void Beside()"), "the panel", "_newest.Says(_runs.Here(_newest.Row, _script, _document), ShellAdapters.Views.Inputs.Comes(_newest.Row))", "Tell(_other,"); K2P4InOrder(editor, "its place", "upper.AddChild(_record = Words());", "upper.AddChild(_other = Words());");
+        Check(K2P4Body(editor, "public void Forget()").Contains("_newest = ProgramLeft.None;", StringComparison.Ordinal), "it is said in another solve"); K2P4InOrder(bar, "the commit line", "position = ChromeWidgets.Text(", "if (p.Since.Length > 0)", "ChromeWidgets.Text(p.Since, \"DimLabel\", true)", "row.AddChild(since);");
     }
 
     // A script that waits for its click tells what it has so far, also a number that is larger than a piece's.

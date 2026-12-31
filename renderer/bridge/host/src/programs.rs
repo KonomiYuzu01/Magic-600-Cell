@@ -630,6 +630,8 @@ impl Stage {
 struct Found {
     job: u64,
     program: Installed,
+    /// The inputs of its run.
+    filled: Filled,
     basis: Basis,
     output: String,
     word: Option<Vec<i32>>,
@@ -647,6 +649,15 @@ struct Found {
     filter: Option<FilterAsk>,
     /// Why the word is no preview, or why the result is void.
     why: Option<LayerError>,
+}
+
+/// What the word of an open preview was made from: the version of a script, and the inputs of that run.
+struct Proposed {
+    row: String,
+    /// The open script that the text came from, and the digest of that text.
+    document: Option<String>,
+    text: String,
+    filled: Filled,
 }
 
 /// The changes of a completed run on their way to the overlay ([`deliver`]).
@@ -678,6 +689,8 @@ pub struct Programs {
     run: Option<Run>,
     ends: Ends,
     result: Option<Found>,
+    /// Of what each open preview of a run's word is, by its number: a later run has a result of its own while it stays.
+    proposed: BTreeMap<u64, Proposed>,
     staged: Option<Staged>,
     /// The session's provenance reader, which finds a run's blocks and picks there (BND.24); `None` in a session without
     /// one, whose layer takes no word of a run.
@@ -712,6 +725,7 @@ impl Programs {
             run: None,
             ends: Ends::default(),
             result: None,
+            proposed: BTreeMap::new(),
             staged: None,
             reader: reader.cloned(),
             views: OwnViews::new(),
@@ -986,15 +1000,31 @@ impl Programs {
             ("session", Json::Int(self.session as i64)),
             ("run", run),
             ("result", result),
+            ("others", self.results_others().map_or(Json::Null, Json::String)),
         ])
     }
 
-    /// Whether the pending preview `id` is of a word whose script has another text now than the one that ran. The result names
-    /// the version that ran and does not change with the text: the window takes a changed one for another end.
-    pub(crate) fn previews_older(&self, id: u64) -> bool {
-        let Some(found) = self.result.as_ref().filter(|found| found.preview == Some(id)) else { return false };
-        let now = found.program.document.as_deref().and_then(|script| self.bench.lock().digest(Some(script)));
-        now.is_some_and(|now| now != found.program.text)
+    /// Why the last result is not of what the controls of its script show, or `None`: for one that is void or committed, and
+    /// while a run of that script is asked for or at work, whose end gives another one. A preview stays open all the same.
+    fn results_others(&self) -> Option<String> {
+        let found = self.result.as_ref()?;
+        let row = row_id(&found.program.module, &found.program.entry);
+        let comes = self.inputs.comes(&row) || self.run.as_ref().is_some_and(|run| run.row == row && run.status == "running");
+        match found.stage {
+            Stage::Preview => {}
+            Stage::Value | Stage::Staged if !comes => {}
+            _ => return None,
+        }
+        self.inputs.others(&row, &found.filled)
+    }
+
+    /// Whether the pending preview `id` is of a word whose script has another text now than the one that ran, and why it is not of
+    /// what the controls of that script show, or `None`. The result names the version that ran and changes with neither: the window
+    /// takes a changed one for another end.
+    pub(crate) fn preview_marks(&self, id: u64) -> (bool, Option<String>) {
+        let Some(of) = self.proposed.get(&id) else { return (false, None) };
+        let now = of.document.as_deref().and_then(|script| self.bench.lock().digest(Some(script)));
+        (now.is_some_and(|now| now != of.text), self.inputs.others(&of.row, &of.filled))
     }
 
     /// Whether a run of `row` is the panel's as far as anybody knows: one that has drawn nothing yet and says nothing of a
@@ -1425,9 +1455,23 @@ fn keep(
         // One proposal waits: a newer run's takes its place, as its result does.
         Staged { job: flight.job, answer, launch }
     });
+    if let Some(id) = preview {
+        let mut proposed = std::mem::take(&mut turns.programs.proposed);
+        let layer = turns.layer()?;
+        let open = |id| {
+            let state = layer.preview_state(id);
+            matches!(state, Some(PreviewState::Building | PreviewState::Ready | PreviewState::Presented))
+        };
+        proposed.retain(|&id, _| open(id));
+        let Installed { module, entry, document, text, .. } = &flight.program;
+        let (row, filled) = (row_id(module, entry), flight.filled.clone());
+        proposed.insert(id, Proposed { row, document: document.clone(), text: text.clone(), filled });
+        turns.programs.proposed = proposed;
+    }
     turns.programs.result = Some(Found {
         job: flight.job,
         program: flight.program.clone(),
+        filled: flight.filled.clone(),
         basis: flight.basis.clone(),
         output: ran.output,
         word: ran.offer.map(|(word, _)| word).or(ran.word),
@@ -1499,7 +1543,7 @@ fn track(turns: &mut Turns) -> Result<(), String> {
     }
     if matches!(result.stage, Stage::Value | Stage::Preview) {
         // The document may change while the preview is open: the preview names the version that ran, and says when it is not
-        // the script's text any more ([`Programs::previews_older`]).
+        // the script's text any more ([`Programs::preview_marks`]).
         if let Some(why) = result.basis.changed(&now, result.stage == Stage::Value) {
             result.why = Some(why);
             result.stage = Stage::Void;
@@ -2556,9 +2600,11 @@ pub unsafe extern "C" fn m6h_program_text(
     }
 }
 
-/// The newest run of a program and the last valid result, `{"version", "session", "run", "result"}`; `session` is a number
-/// that another session's answer never has, and `run` and `result` are null before the first.
+/// The newest run of a program and the last valid result, `{"version", "session", "run", "result", "others"}`; `session` is a
+/// number that another session's answer never has, and `run` and `result` are null before the first.
 ///
+/// - `others` says of which inputs the result is, as of a drawing ([`crate::own_views`]), when the controls of its script show
+///   others now, or is null. It is beside `result`, which does not change by it.
 /// - `run` is `{"job", "row", "status", "view", "given", "code", "detail"}`: `running` (also while the preview of its word is
 ///   computed), `completed`, `failed`, `cancelled`, `void` (the run's script, session, mode, state, protection or profile
 ///   changed while it ran) or `asks` (nothing ran, since the script
