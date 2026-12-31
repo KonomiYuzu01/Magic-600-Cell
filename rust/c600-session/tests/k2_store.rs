@@ -2575,7 +2575,7 @@ fn r3_5_a_damaged_log_does_not_stop_a_backup_that_says_so() {
         let b = Backup::new(&k, None, &disk);
         let made = b.write(&reader, &s.path, &zip, &mut |_| {}, &run()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         let Some(Json::List(left_out)) = made.get("payload").unwrap().get("excluded") else { panic!() };
-        assert!(left_out.contains(&Json::text("saves/session.c600log (damaged, left out)")), "{what}: {left_out:?}");
+        assert!(left_out.contains(&Json::text("unrelated session entries")), "{what}: {left_out:?}");
         assert_eq!(b.verify(&zip, &mut |_| {}, &run()).unwrap(), made, "{what}");
         assert_eq!(fs::read(&log).unwrap(), bytes, "{what}: the log stays as it is");
 
@@ -3061,7 +3061,7 @@ fn k2_2_3_find_good_hears_stop_without_scanning_all_generations() {
 }
 
 #[test]
-fn k2_2_4_damaged_log_in_backup_is_named_as_damaged_and_left_out() {
+fn k2_2_4_a_damaged_log_is_left_out_of_a_backup_that_every_version_2_reader_takes() {
     let tmp = Temp::new("k2_2_4");
     let mut s = Solve::new(&tmp);
     s.commit(&[1]);
@@ -3073,7 +3073,21 @@ fn k2_2_4_damaged_log_in_backup_is_named_as_damaged_and_left_out() {
     let log = s.path.join("saves/session.c600log");
     fs::create_dir_all(s.path.join("saves")).unwrap();
 
-    const DAMAGED_LOG: &str = "saves/session.c600log (damaged, left out)";
+    // What a manifest of version 2 leaves out has one of these names. Its readers refuse every other one.
+    const NAMES: [&str; 5] = [
+        "external document links detached",
+        "local metadata omitted",
+        "unknown handed evidence",
+        "possible interrupted temporary file",
+        "unrelated session entries",
+    ];
+    // The first nine are said of every backup, the next one of a backup of a folder, and then one where the log's texts
+    // are carried apart from it.
+    let named = |left_out: &[Json]| {
+        assert_eq!(left_out[9], Json::text("other unsaved documents in memory (not confirmed)"), "{left_out:?}");
+        let apart = left_out.get(10) == Some(&Json::text("saves/session.c600log (replaced by supplied drafts)"));
+        left_out[10 + usize::from(apart)..].iter().all(|e| NAMES.iter().any(|name| e == &Json::text(name)))
+    };
     for (what, bytes, texts) in [("cut", &b"cut"[..], vec![]), ("partly", &partly[..], vec!["reads"])] {
         fs::write(&log, bytes).unwrap();
         let b = Backup::new(&k, None, &disk);
@@ -3082,11 +3096,8 @@ fn k2_2_4_damaged_log_in_backup_is_named_as_damaged_and_left_out() {
         let made = b.write(&reader, &s.path, &zip, &mut |_| {}, &run()).unwrap();
         assert_eq!(room["bundle_stored"].used, zip.metadata().unwrap().len(), "{what}: meter must match archive");
         let Some(Json::List(left_out)) = made.get("payload").unwrap().get("excluded") else { panic!() };
-        assert!(left_out.contains(&Json::text(DAMAGED_LOG)), "{what}: expected {DAMAGED_LOG} in {left_out:?}");
-        assert!(
-            !left_out.contains(&Json::text("unrelated session entries")),
-            "{what}: damaged log alone must not be told as unrelated session entries: {left_out:?}"
-        );
+        assert!(named(left_out), "{what}: a name that a version 2 reader refuses: {left_out:?}");
+        assert!(left_out.contains(&Json::text("unrelated session entries")), "{what}: {left_out:?}");
         assert_eq!(b.verify(&zip, &mut |_| {}, &run()).unwrap(), made, "{what}");
         let back = tmp.empty(&format!("{what}-back"));
         b.unpack(&zip, &back, &mut |_| {}, &run()).unwrap();
@@ -3095,22 +3106,12 @@ fn k2_2_4_damaged_log_in_backup_is_named_as_damaged_and_left_out() {
         assert_eq!(contents(&d_back), texts, "{what}");
     }
 
-    // Both a damaged log AND a foreign file are each disclosed separately.
-    fs::write(&log, b"cut").unwrap();
-    fs::write(s.path.join("person.txt"), b"mine").unwrap();
-    let b = Backup::new(&k, None, &disk);
-    let both_zip = tmp.file("both.zip");
-    let both = b.write(&reader, &s.path, &both_zip, &mut |_| {}, &run()).unwrap();
-    let Some(Json::List(excl)) = both.get("payload").unwrap().get("excluded") else { panic!() };
-    assert!(excl.contains(&Json::text(DAMAGED_LOG)), "{excl:?}");
-    assert!(excl.contains(&Json::text("unrelated session entries")), "{excl:?}");
-    fs::remove_file(s.path.join("person.txt")).unwrap();
-
-    // Clean log is never marked damaged.
+    // A log that reads is carried, and nothing is left out for it.
     fs::write(&log, &clean).unwrap();
+    let b = Backup::new(&k, None, &disk);
     let clean_m = b.write(&reader, &s.path, &tmp.file("clean.zip"), &mut |_| {}, &run()).unwrap();
     let Some(Json::List(clean_excl)) = clean_m.get("payload").unwrap().get("excluded") else { panic!() };
-    assert!(!clean_excl.contains(&Json::text(DAMAGED_LOG)), "{clean_excl:?}");
+    assert!(!clean_excl.contains(&Json::text("unrelated session entries")), "{clean_excl:?}");
 }
 
 #[test]
@@ -3206,4 +3207,196 @@ fn k2_2_5_uncertain_save_of_previously_saved_script_stays_unsaved_and_recovers()
     assert_eq!(d2.with(|st| st.document(&id3)).unwrap().get("dirty"), Some(&Value::Bool(true)));
     d2.with(|st| st.edit(&id3, b"orig")).unwrap();
     assert_eq!(d2.with(|st| st.document(&id3)).unwrap().get("dirty"), Some(&Value::Bool(false)));
+}
+
+/// Another program's save in `out`, which ends with its sweep of that folder. A file that is here counts as one from before
+/// that program's start once its time is set back.
+fn another_program(tmp: &Temp, out: &Path) -> impl Fn() + Clone + 'static {
+    let theirs = Solve::at(&tmp.file("theirs"));
+    let (mut d, files) = docs(&theirs.path, theirs.layer.store());
+    d.restore().unwrap();
+    let (id, to) = (add_doc(&mut d, "theirs"), format!("{}/theirs.6cs", files.grant(out).unwrap()));
+    move || drop(d.clone().save_as(&id, &to).unwrap())
+}
+fn names_of(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> =
+        fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn k2_2_6_a_sweep_leaves_the_file_that_a_save_still_writes() {
+    let tmp = Temp::new("k2_2_6");
+    let (out, s) = (tmp.empty("out"), Solve::new(&tmp));
+    let (mut d, files) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    let (mine, sweeps) = (add_doc(&mut d, "mine"), another_program(&tmp, &out));
+    let swept = Arc::new(AtomicUsize::new(0));
+    let count = swept.clone();
+    on_durable_step(Some(Box::new(move |step, new| {
+        if step == "temp_sync" && new.parent().is_some_and(|p| p.ends_with("out")) {
+            backdate(new, 120);
+            sweeps();
+            assert!(new.is_file(), "a sweep took the file that is still being written");
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    })));
+    let saved = d.save_as(&mine, &format!("{}/mine.6cs", files.grant(&out).unwrap()));
+    on_durable_step(None);
+    saved.unwrap();
+    assert_eq!((swept.load(Ordering::SeqCst), fs::read(out.join("mine.6cs")).unwrap()), (1, b"mine".to_vec()));
+    assert_eq!(names_of(&out), ["mine.6cs", "theirs.6cs"]);
+}
+
+#[test]
+fn k2_2_10_a_sweep_leaves_the_file_that_a_backup_still_writes() {
+    /// The disk, and what happens just before the backup's file gets its name.
+    struct Before<F>(Fs, F);
+    struct Named<F>(Box<dyn Folder>, F);
+    impl<F: Fn() + Send> Folder for Named<F> {
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+        fn check(&self) -> io::Result<()> {
+            self.0.check()
+        }
+        fn naming(
+            &self,
+            publish: &mut dyn FnMut() -> Result<(), c600_command::Error>,
+        ) -> Result<(), c600_command::Error> {
+            (self.1)();
+            self.0.naming(publish)
+        }
+    }
+    impl<F: Fn() + Clone + Send + 'static> BackupDisk for Before<F> {
+        fn single(&self) -> fn(&File) -> io::Result<()> {
+            self.0.single()
+        }
+        fn hold(&self, path: &Path, empty: bool) -> io::Result<Box<dyn Folder>> {
+            self.0.hold(path, empty)
+        }
+        fn reserve(&self, path: &Path) -> Result<Box<dyn Folder>, c600_command::Error> {
+            Ok(Box::new(Named(self.0.reserve(path)?, self.1.clone())))
+        }
+        fn open(&self, path: &Path) -> io::Result<Box<dyn Stream>> {
+            self.0.open(path)
+        }
+        fn create(&self, path: &Path) -> io::Result<Box<dyn Stream>> {
+            self.0.create(path)
+        }
+        fn mkdir(&self, path: &Path) -> io::Result<()> {
+            self.0.mkdir(path)
+        }
+        fn remove(&self, path: &Path, directory: bool) -> io::Result<()> {
+            self.0.remove(path, directory)
+        }
+        fn replace(&self, temporary: &Path, destination: &Path) -> io::Result<()> {
+            self.0.replace(temporary, destination)
+        }
+        fn barrier(&self, path: &Path) -> io::Result<()> {
+            self.0.barrier(path)
+        }
+    }
+    let tmp = Temp::new("k2_2_10");
+    let (out, mut s) = (tmp.empty("out"), Solve::new(&tmp));
+    s.commit(&[1]);
+    let (k, zip) = (common::kernel(), out.join("solve.zip"));
+    let disk = Before(Fs::default(), another_program(&tmp, &out));
+    let b = Backup::new(&k, None, &disk);
+    // The file is whole and is read back when its time is set back, so the backup finds it unchanged.
+    let mut set_back = 0;
+    let mut progress = |p: c600_session::persist::backup::Progress| {
+        if p.phase == c600_session::persist::backup::Phase::Verify {
+            for name in names_of(&out).iter().filter(|name| name.ends_with(".tmp")) {
+                backdate(&out.join(name), 120);
+                set_back += 1;
+            }
+        }
+    };
+    let made = b.write(&s.layer.store().history_reader(), &s.path, &zip, &mut progress, &run()).unwrap();
+    assert!(set_back > 0);
+    assert_eq!(b.verify(&zip, &mut |_| {}, &run()).unwrap(), made);
+    assert_eq!(names_of(&out), ["solve.zip", "theirs.6cs"]);
+}
+
+/// Each removal changes the folder's own time, which is no reason to leave the next leftover.
+#[test]
+fn k2_2_7_one_sweep_takes_every_leftover_of_a_folder() {
+    let tmp = Temp::new("k2_2_7");
+    drop(Solve::new(&tmp));
+    let (solve, saves) = (tmp.file("solve"), tmp.empty("solve/saves"));
+    let left: Vec<PathBuf> = (1..=3).map(|n| saves.join(format!("c600-{n:016x}.tmp"))).collect();
+    for at in &left {
+        fs::write(at, b"crash leftover").unwrap();
+        backdate(at, 120);
+    }
+    let (_store, d) = reopen(&solve);
+    d.restore().unwrap();
+    let there: Vec<_> = left.iter().filter(|at| at.exists()).collect();
+    assert!(there.is_empty(), "one opening left {there:?}");
+}
+
+/// A generation that does not read, here one of a later program and a folder of such a name, hides no other one and not
+/// the log.
+#[test]
+fn k2_2_8_a_generation_that_does_not_read_hides_no_other() {
+    let tmp = Temp::new("k2_2_8");
+    let s = Solve::new(&tmp);
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    add_doc(&mut d, "kept");
+    d.exit().unwrap();
+    drop((d, s));
+    let (solve, saves) = (tmp.file("solve"), tmp.file("solve/saves"));
+    let head = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+    let whole = head.get("file").unwrap().as_str().unwrap().to_owned();
+    let catalogue = br#"{"version":2}"#;
+    let later = [&[0; 8][..], &(catalogue.len() as u32).to_le_bytes(), catalogue].concat();
+    fs::write(saves.join("texts-0000000000000000"), later).unwrap();
+    fs::create_dir(saves.join("texts-0000000000000001")).unwrap();
+    fs::write(saves.join("recovery.json"), b"damaged").unwrap();
+
+    let (_store, d) = reopen(&solve);
+    d.restore().unwrap_err();
+    assert_eq!(names_in(&d, "good"), [whole.as_str(), "session.c600log"]);
+}
+
+/// The window takes an exit without a log for one that kept every text, so an exit that cannot keep them is refused: the
+/// texts stay open and unsaved, and the next exit that can keep them does.
+#[test]
+fn k2_2_9_a_journal_only_exit_that_cannot_keep_the_texts_is_refused() {
+    let tmp = Temp::new("k2_2_9");
+    let mut s = Solve::new(&tmp);
+    pin_and_jumble_on(&mut s);
+    let files = Folders::new(&s.path).unwrap();
+    let history = s.layer.store().history_reader();
+    let mut store = DocumentStore::new(common::kernel(), Table::h08(), history, Box::new(files), "session.c600log");
+    store.set_session_files(Box::new(FsFiles::inside(&s.path, "saves").unwrap()));
+    store.exit_by_journal();
+    let mut d = SharedDocuments::new(store);
+    d.restore().unwrap();
+    for body in ["first", "second"] {
+        add_doc(&mut d, body);
+    }
+    // The first sync of the folder is the one before the selection; the later ones are of the selection itself.
+    for good in 0..2 {
+        for save in [true, false] {
+            let seen = std::cell::Cell::new(0);
+            on_points(Some(Box::new(move |p| p != Point::Syncs || seen.replace(seen.get() + 1) < good)));
+            let refused = if save { d.save(SESSION_DOCUMENT) } else { d.exit() };
+            on_points(None);
+            assert!(refused.is_err(), "sync {good} failed, and yet: {refused:?}");
+            assert_eq!((d.with(|st| st.unsaved()), contents(&d)), (2, vec!["first".to_owned(), "second".to_owned()]));
+        }
+        if good == 0 {
+            let kept = d.exit().unwrap();
+            assert_eq!((kept.get("file"), kept.get("documents")), (Some(&Value::Null), Some(&Value::Int(2))));
+            d.with(|st| st.edit("untitled-1", b"first")).unwrap();
+        }
+    }
+    drop((d, s));
+    let (_store, d) = reopen(&tmp.file("solve"));
+    d.restore().unwrap();
+    assert_eq!(contents(&d), ["first", "second"]);
 }

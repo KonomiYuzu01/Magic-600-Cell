@@ -140,7 +140,8 @@ fn checked_file(path: &Path, single: Single) -> io::Result<File> {
     Ok(file)
 }
 
-/// Exclusive creation is the only evidence of ownership. Never clear a stale sibling.
+/// A new file under a name of its own in `parent`. Only its exclusive creation shows whose it is, so a name that is taken is
+/// left alone here. What a stopped program left is [`sweep_temps`]'s.
 pub(crate) fn temporary<T>(parent: &Path, mut create: impl FnMut(&Path) -> io::Result<T>) -> io::Result<(PathBuf, T)> {
     let _ = started();
     loop {
@@ -164,14 +165,17 @@ pub(crate) fn whole(folder: &Path, bytes: &[u8], publish: impl FnOnce(&Path) -> 
         }
     }
     let (new, mut out) = temporary(folder, |path| fs::OpenOptions::new().write(true).create_new(true).open(path))?;
-    let _ = out.try_lock();
+    // The file stays open until it has its name, so that no other program's sweep takes it for a leftover. On Windows the
+    // open file refuses the sweep, and a lock would stop whoever reads the file under its name; elsewhere the lock does.
+    if !cfg!(windows) {
+        let _ = out.try_lock();
+    }
     let _guard = Guard(new.clone(), entry_metadata(&new)?);
-    let written = io::Write::write_all(&mut out, bytes).and_then(|()| out.sync_all());
-    let _ = out.unlock();
+    let published = io::Write::write_all(&mut out, bytes).and_then(|()| out.sync_all()).and_then(|()| {
+        durable_step("temp_sync", &new);
+        publish(&new)
+    });
     drop(out);
-    written?;
-    durable_step("temp_sync", &new);
-    let published = publish(&new);
     if published.is_ok() {
         sweep_temps(folder);
     }
@@ -218,7 +222,10 @@ pub(crate) fn sweep_temps(folder: &Path) {
         if !ok {
             continue;
         }
-        let same_dir = entry_metadata(folder).is_ok_and(|now| now == dir_before);
+        // Each removal changes the folder's times, so only what tells it from another folder counts.
+        let same_dir = entry_metadata(folder).is_ok_and(|now| {
+            now.directory && !now.link && (now.id, now.created) == (dir_before.id, dir_before.created)
+        });
         let same_file = entry_metadata(&path).is_ok_and(|now| now == meta);
         if same_dir && same_file && fs::remove_file(&path).is_ok() {
             removed = true;

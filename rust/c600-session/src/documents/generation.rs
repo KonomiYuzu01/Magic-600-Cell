@@ -201,8 +201,10 @@ impl Head {
         if !p.keep {
             return Err(storage(e));
         }
-        let (err, good) =
-            (Error::new(layer_code::COMMIT_FATE, "document selection durability is uncertain"), find_good(h, menu, stop));
+        let (err, good) = (
+            Error::new(layer_code::COMMIT_FATE, "document selection durability is uncertain"),
+            find_good(h, menu, stop),
+        );
         h.with(|s| {
             menu.inspect(|m| s.drafts.menu = Some((*m).clone()));
             (s.drafts.opening, s.drafts.good) = (Opening::Refused(err.clone()), good);
@@ -363,14 +365,10 @@ pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: 
         Ok(())
     })();
     if let Err(e) = &attempt {
+        // A stop during the look at the other generations ends that look, and does not take the place of the error.
+        let op = if stop.load(Ordering::Acquire) { Opening::Refused(e.clone()) } else { Opening::Unread(e.clone()) };
         let good = find_good(held, eff_menu.as_ref(), stop);
-        let (op, out) = if stop.load(Ordering::Acquire) {
-            let err = cancelled();
-            (Opening::Refused(err.clone()), Err(err))
-        } else {
-            (Opening::Unread(e.clone()), attempt)
-        };
-        return held.with(|s| Ok((s.drafts.good, s.drafts.opening) = (good, op))).and(out);
+        return held.with(|s| Ok((s.drafts.good, s.drafts.opening) = (good, op))).and(attempt);
     }
     (sweep_if_locked(held), look(held, stop, make)).1
 }
@@ -390,9 +388,9 @@ fn record_kept(s: &mut DocumentStore, name: String) {
         s.drafts.kept.push(name);
     }
 }
-fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(String, Tabs)>, Vec<String>)> {
+fn generations(root: &Root, skip: Option<&str>, stop: &Stop) -> Res<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    for entry in std::fs::read_dir(&c.2.path).map_err(storage)? {
+    for entry in std::fs::read_dir(&root.path).map_err(storage)? {
         check_stop(stop)?;
         if let Ok(n) = entry.map_err(storage)?.file_name().into_string() {
             if is_gen_name(&n) && Some(n.as_str()) != skip {
@@ -400,8 +398,11 @@ fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(
             }
         }
     }
+    Ok(names)
+}
+fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(String, Tabs)>, Vec<String>)> {
     let (mut whole, mut unpinned) = (Vec::new(), Vec::new());
-    for name in &names {
+    for name in &generations(c.2, skip, stop)? {
         match read_art(c, name, None, stop) {
             Ok(ReadOutcome::Whole(tabs)) => whole.push((name.clone(), tabs)),
             Ok(ReadOutcome::Missing | ReadOutcome::Damaged(_)) => {}
@@ -411,6 +412,8 @@ fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(
     }
     Ok((whole, unpinned))
 }
+/// The generations and the log that read, for a person to choose from. One that does not read is passed over; a stop ends
+/// the look without any.
 fn find_good(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: &Stop) -> Vec<String> {
     if stop.load(Ordering::Acquire) {
         return vec![];
@@ -419,8 +422,8 @@ fn find_good(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: &Stop) ->
     let Some(root) = saves_root(&dir, false).ok().flatten() else { return vec![] };
     let disk = Fs::new(p, crate::fresh::one_name);
     let b = Backup::new(&k, menu.or(m.as_ref()), &disk);
-    let Ok((whole, _)) = scan_saves((&r, &b, &root), None, stop) else { return vec![] };
-    let mut g: Vec<_> = whole.into_iter().map(|(n, _)| n).collect();
+    let mut g: Vec<_> = generations(&root, None, stop).unwrap_or_default().into_iter().collect();
+    g.retain(|n| matches!(read_art((&r, &b, &root), n, None, stop), Ok(ReadOutcome::Whole(_))));
     if stop.load(Ordering::Acquire) {
         return vec![];
     }
@@ -906,5 +909,54 @@ impl Input {
         }
         let artifact = Artifact { file, digest, manifest: None, native: native.map(sha256_hex) };
         Ok(Prepared { inventory, root, artifact, tabs: snapshot.tabs, pending })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{disk::FsDisk, JournalStore};
+
+    /// A store whose stop is raised at its use of this number.
+    struct Late<'a>(&'a mut DocumentStore, &'a Stop, usize, usize);
+    impl Held for Late<'_> {
+        fn with<T>(&mut self, f: impl FnOnce(&mut DocumentStore) -> Res<T>) -> Res<T> {
+            self.3 += 1;
+            if self.3 == self.2 {
+                self.1.store(true, Ordering::Release);
+            }
+            f(self.0)
+        }
+    }
+
+    /// The selection does not read, and the stop comes while the other generations are looked for: the answer and the
+    /// store say what does not read, and not that somebody stopped it.
+    #[test]
+    fn a_stop_after_the_read_failed_hides_no_error() {
+        let base = std::env::current_exe().unwrap().with_file_name(format!("late-stop-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("saves")).unwrap();
+        std::fs::write(base.join("saves").join(SELECTED), b"damaged").unwrap();
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let kernel = Arc::new(Kernel::load(&assets).unwrap());
+        let journal = JournalStore::create(Box::new(FsDisk::new(&base).unwrap())).unwrap();
+        let restored = |at: usize| {
+            let files = Box::new(MemFiles::new());
+            let (table, history) = (Table::h08(), journal.history_reader());
+            let mut store = DocumentStore::new(kernel.clone(), table, history, files, "session.c600log");
+            store.set_session_files(Box::new(FsFiles::inside(&base, "saves").unwrap()));
+            let stop = Stop::new(false);
+            let mut held = Late(&mut store, &stop, at, 0);
+            let error = restore(&mut held, None, &stop, false).unwrap_err();
+            let uses = held.3;
+            (uses, stop.load(Ordering::Acquire), error, store.drafts())
+        };
+        let (uses, _, plain, drafts) = restored(0);
+        assert_eq!(plain.code, FORMAT);
+        // The last use keeps what was found, and the one before it begins the look at the other generations.
+        let (_, stopped, late, late_drafts) = restored(uses - 1);
+        assert!(stopped);
+        assert_eq!((late.code, late.detail, late_drafts), (plain.code, plain.detail, drafts));
+        drop(journal);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
