@@ -19,8 +19,9 @@ public sealed unsafe partial class HostLibrary
     };
 
     /// <summary>
-    /// Backs the open solve up into a folder: <paramref name="request"/> is {"folder"}. <paramref name="job"/> gets the number of
-    /// a job of <see cref="JobSession"/>, or 0 when the row refused, and <see cref="Answer"/> the receipt with the folder.
+    /// Backs the open solve up into a folder: <paramref name="request"/> is {"folder", "replace"?}. <paramref name="job"/> gets the
+    /// number of a job of <see cref="JobSession"/>, or 0 when the row refused, and <see cref="Answer"/> the receipt with the folder.
+    /// A job that ends with m6h:backup.holds_texts is a question for the solver, whose yes is "replace": true.
     /// </summary>
     public int BackupStart(IntPtr host, string request, out ulong job) => RequestJob(host, "m6h_backup_start", request, out job);
 

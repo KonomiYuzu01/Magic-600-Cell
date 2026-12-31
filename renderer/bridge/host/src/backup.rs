@@ -7,7 +7,7 @@
 //!
 //! ## Backing up: [`m6h_backup_start`]
 //!
-//! It asks for `{"folder"}` and answers the receipt of the row at once, with `folder`, where the backup goes, and `file`,
+//! It asks for `{"folder", "replace"?}` and answers the receipt of the row at once, with `folder`, where the backup goes, and `file`,
 //! its name in the receipts and results. `*out_job` gets the number of the job, or 0 when it is refused. The job is one of
 //! the session's: [`crate::results::m6h_jobs`] has its progress, [`crate::results::m6h_job_cancel`] stops it, and its one
 //! receipt has it as `job`. The solver goes on meanwhile, and the backup holds the moment of the request. A look that
@@ -32,6 +32,12 @@
 //! file of its name stays: another solve's backup ([`OTHER_SOLVE`]), one with steps that this solve has not
 //! ([`HOLDS_MORE`]), one that does not read ([`UNREADABLE`]), what is no backup ([`OTHER_FILE`]), a link ([`LINK`]), and
 //! what came there while the copy was written ([`CHANGED`]).
+//!
+//! An earlier backup of the same solve can also have texts that the solve has not any more, as after a document was closed or
+//! changed. A text that was only continued is there still. Such a backup stays too ([`HOLDS_TEXTS`]), and the message names the
+//! texts. The window asks the solver then, and sends the request again with `"replace": true`, which lets the texts go and
+//! nothing else. A macro, and what the solver wrote beside one, is a step. How the window was arranged is no text: the newer
+//! backup has it as it is then.
 //!
 //! ## Looking: [`m6h_backup_look`]
 //!
@@ -100,6 +106,8 @@ pub const IN_USE: &str = "m6h:backup.in_use";
 pub const OTHER_SOLVE: &str = "m6h:backup.other_solve";
 /// The backup in the folder has steps that the solve has not.
 pub const HOLDS_MORE: &str = "m6h:backup.holds_more";
+/// The backup in the folder has texts that the solve has not: the solver may let them go.
+pub const HOLDS_TEXTS: &str = "m6h:backup.holds_texts";
 /// The backup in the folder does not read, so nobody knows whose it is.
 pub const UNREADABLE: &str = "m6h:backup.unreadable";
 /// What has the backup's name is none.
@@ -240,11 +248,21 @@ struct Here {
     identity: IdentityBlock,
 }
 
+/// What the solver chose for a backup.
+#[derive(Clone)]
+struct Goes {
+    /// The name of the folder in the row.
+    name: String,
+    folder: PathBuf,
+    /// Whether an earlier backup goes with the texts that only it has.
+    replace: bool,
+}
+
 #[derive(Default)]
 struct Papers {
     solve: Option<Here>,
-    /// While the row runs: the folder that the solver chose, and its name in the row.
-    chosen: Option<(String, PathBuf)>,
+    /// While the row runs.
+    chosen: Option<Goes>,
     course: Arc<Course>,
 }
 
@@ -310,7 +328,7 @@ fn chosen(asked: &Value) -> Result<PathBuf, Failure> {
     folder(asked, "folder")?.ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "a backup needs its `folder`".to_owned()))
 }
 
-/// Backs the open solve up into a folder: `request` is `{"folder"}`. The module's text has the answer
+/// Backs the open solve up into a folder: `request` is `{"folder", "replace"?}`. The module's text has the answer
 /// ([`crate::m6h_answer`]) and how the job ends. `*out_job` gets the job's number, or 0.
 ///
 /// # Safety
@@ -329,7 +347,13 @@ pub unsafe extern "C" fn m6h_backup_start(
     unsafe {
         with_host(handle, |shell| {
             out_job.write(0);
-            let folder = chosen(&self::request(request, len, &["folder"])?)?;
+            let asked = self::request(request, len, &["folder", "replace"])?;
+            let folder = chosen(&asked)?;
+            let replace = match asked.get("replace") {
+                None => false,
+                Some(Value::Bool(replace)) => *replace,
+                Some(_) => return Err((M6H_E_INVALID_ARGUMENT, "`replace` is true or false".to_owned())),
+            };
             shell.drain_keys()?;
             // A look that still runs has the earlier backup open, and that would keep its name on Windows.
             shell.looks.end();
@@ -337,7 +361,7 @@ pub unsafe extern "C" fn m6h_backup_start(
             let desk = turns.services().backup.clone();
             let (name, session) = (granted(&folder), turns.position().revision.session.clone());
             let destination = format!("{name}/{FILE}");
-            held(&desk.0).chosen = Some((name, folder.clone()));
+            held(&desk.0).chosen = Some(Goes { name, folder: folder.clone(), replace });
             let args = json::object([("session", text(&session)), ("destination", text(&destination))]);
             let receipt = turns.invoke(BACKUP_ROW, args);
             held(&desk.0).chosen = None;

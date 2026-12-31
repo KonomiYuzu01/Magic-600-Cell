@@ -28,9 +28,9 @@ use c600_session::persist::backup::{Folder, Phase, Progress, Publication};
 use c600_session::persist::codes::SIZE;
 use c600_session::JournalStore;
 
-use super::book::{relation, Book, Not, Relation};
+use super::book::{lost, of_documents, of_workspace, relation, Book, Not, Relation, Text};
 use super::carrier::{self, Act, Carrier, Seen};
-use super::{held, text, Course, Desk, Here, Why, FILE};
+use super::{held, text, Course, Desk, Goes, Here, Why, FILE};
 use crate::turns::Puzzle;
 
 /// A document service that also backs the solve up. The worker's handle has no `front`.
@@ -54,6 +54,8 @@ struct Admitted {
     file: PathBuf,
     place: Box<dyn Folder>,
     chosen: Chosen,
+    /// Whether an earlier backup goes with the texts that only it has.
+    replace: bool,
     course: Arc<Course>,
     moment: SolveMoment,
 }
@@ -112,13 +114,17 @@ impl Front {
         self.shared.capture(move || desk.solve().map(|here| here.workspace))
     }
 
-    /// The place of a backup in the folder that the solver chose for `destination`.
-    fn place(&self, here: &Here, destination: &str) -> Result<(PathBuf, Box<dyn Folder>), Error> {
+    /// Where the solver sent the backup that the row calls `destination`.
+    fn chosen(&self, destination: &str) -> Result<Goes, Error> {
         let chosen = held(&self.desk.0).chosen.clone();
-        let chosen = chosen.filter(|(name, _)| destination.strip_prefix(name.as_str()) == Some(&format!("/{FILE}")));
-        let Some((_, folder)) = chosen else {
-            return refuse(NOT_GRANTED, "a backup goes into a folder that the solver chose for it");
-        };
+        match chosen.filter(|goes| destination.strip_prefix(goes.name.as_str()) == Some(&format!("/{FILE}"))) {
+            Some(goes) => Ok(goes),
+            None => refuse(NOT_GRANTED, "a backup goes into a folder that the solver chose for it"),
+        }
+    }
+
+    /// The place of a backup in `folder`.
+    fn place(&self, here: &Here, folder: &Path) -> Result<(PathBuf, Box<dyn Folder>), Error> {
         let folder = match folder.canonicalize() {
             Ok(found) if found.is_dir() => found,
             _ => return refuse(super::FOLDER, "the folder is not there or does not open"),
@@ -168,6 +174,15 @@ fn linked() -> String {
 
 fn other() -> String {
     format!("the folder has another file with the name {FILE}: move it away or choose another folder")
+}
+
+/// How many texts a refusal names.
+const NAMED: usize = 3;
+
+fn only_there(names: &str) -> String {
+    format!(
+        "the backup in the folder has texts that the solve here has not ({names}): let it go with them, or choose another folder"
+    )
 }
 
 impl<D: Documents> Documents for Keeper<D> {
@@ -236,14 +251,15 @@ impl<D: Documents> Documents for Keeper<D> {
     fn reserve_backup(&mut self, solve: &SolveMoment, destination: &str) -> Result<(TextsMoment, Reserved), Error> {
         let Some(front) = &self.front else { return refuse(NOT_GRANTED, "the worker admits no backup") };
         let here = front.here()?;
-        let (file, place) = front.place(&here, destination)?;
+        let Goes { folder, replace, .. } = front.chosen(destination)?;
+        let (file, place) = front.place(&here, &folder)?;
         let chosen = Chosen::of(place.path());
         let capture = front.capture()?;
         let texts = texts(&capture, &here);
         let course = Arc::<Course>::default();
         held(&front.desk.0).course = course.clone();
         let (history, moment) = (front.history.clone(), solve.clone());
-        Ok((texts, Reserved::new(Admitted { capture, history, here, file, place, chosen, course, moment })))
+        Ok((texts, Reserved::new(Admitted { capture, history, here, file, place, chosen, replace, course, moment })))
     }
 
     fn backup_reserved(
@@ -268,8 +284,9 @@ struct Reached {
 
 impl Admitted {
     fn write(self, stop: &AtomicBool, decide: &mut dyn FnMut() -> bool) -> BackupEnd {
-        let Admitted { capture, history, here, file, place, chosen, course, moment } = self;
-        let may_go = |file: &Path| may_go(file, &moment.revision.session, &here.folder, stop);
+        let Admitted { capture, history, here, file, place, chosen, replace, course, moment } = self;
+        let texts = || (!replace).then(|| [of_documents(capture.snapshot()), of_workspace(&here.workspace)].concat());
+        let may_go = |file: &Path| may_go(file, &moment.revision.session, &here.folder, texts(), stop);
         let disk = Carrier::copy(place, &file, &may_go);
         let mut at = Reached { phase: Phase::Capture, parts: 0 };
         let progress = &mut |now: Progress| {
@@ -318,7 +335,8 @@ impl Admitted {
 /// What is known of a backup that got its name in a folder which then did not confirm it.
 fn uncertain(e: &Error) -> Error {
     let (code, why) = if e.detail == c600_session::UNCONFIRMED_BARRIER {
-        let why = "the backup is written and reads back whole, but the folder can not confirm that it outlasts a power cut";
+        let why =
+            "the backup is written and reads back whole, but the folder can not confirm that it outlasts a power cut";
         (super::UNCONFIRMED, why)
     } else {
         let why = "the copy was whole before it got the backup's name, but the folder did not answer as it should after that: \
@@ -385,9 +403,10 @@ fn left(mut e: Error, seen: &Seen) -> Error {
     e
 }
 
-/// Whether the backup in `file` may give way to one of the solve `session` in `solve`: it is of the same solve and has no
-/// step that the solve has not. What does not read may hold anything, so it stays.
-fn may_go(file: &Path, session: &str, solve: &Path, stop: &AtomicBool) -> Result<(), Error> {
+/// Whether the backup in `file` may give way to one of the solve `session` in `solve`: it is of the same solve, and has no
+/// step that the solve has not, and no text that is not among `texts`, if there are any to compare. What does not read may
+/// hold anything, so it stays.
+fn may_go(file: &Path, session: &str, solve: &Path, texts: Option<Vec<Text>>, stop: &AtomicBool) -> Result<(), Error> {
     let stays = |code, why: &str| Err(Error::new(code, format!("{why}: {NOTHING}")));
     let unread = |unfit: super::Unfit| {
         let why =
@@ -415,14 +434,33 @@ fn may_go(file: &Path, session: &str, solve: &Path, stop: &AtomicBool) -> Result
     // What the solver turns meanwhile stands behind the moment of the copy, and says nothing against the backup.
     let damaged = || stays(super::SOLVE_DAMAGED, "the solve's own files do not read whole");
     let Ok(present) = File::open(solve.join("journal")) else { return damaged() };
-    match relation(&mut book.journal(), &mut BufReader::new(present), &stopped) {
-        Ok(Relation::Same | Relation::Older) => Ok(()),
-        Ok(Relation::Newer | Relation::Apart) => stays(
-            super::HOLDS_MORE,
-            "the backup in the folder has steps of this solve that the solve here has not: choose another folder",
-        ),
-        Err(Not::Stopped) => Err(Error::new(BY_USER, STOPPED)),
-        Err(Not::Backup) => unread(Why::Damaged.into()),
-        Err(Not::Solve) => damaged(),
+    let relation = relation(&mut book.journal(), &mut BufReader::new(present), &stopped);
+    match relation {
+        Ok(Relation::Same | Relation::Older) => {}
+        Ok(Relation::Newer | Relation::Apart) => {
+            return stays(
+                super::HOLDS_MORE,
+                "the backup in the folder has steps of this solve that the solve here has not: choose another folder",
+            );
+        }
+        Err(Not::Stopped) => return Err(Error::new(BY_USER, STOPPED)),
+        Err(Not::Backup) => return unread(Why::Damaged.into()),
+        Err(Not::Solve) => return damaged(),
     }
+    let Some(texts) = texts else { return Ok(()) };
+    let theirs = match book.texts() {
+        Ok(Some(theirs)) => theirs,
+        Ok(None) => return stays(super::HOLDS_TEXTS, &only_there("an earlier program's, which can not be compared")),
+        Err(why) => return unread(why.into()),
+    };
+    let lost = lost(&theirs, &texts);
+    if lost.is_empty() {
+        return Ok(());
+    }
+    let more = lost.len().saturating_sub(NAMED);
+    let mut names = lost[..lost.len() - more].join(", ");
+    if more > 0 {
+        names.push_str(&format!(" and {more} more"));
+    }
+    stays(super::HOLDS_TEXTS, &only_there(&names))
 }

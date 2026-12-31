@@ -3,7 +3,8 @@
 //!
 //! 1. The solve that is backed up changes by a byte, however the backup ends.
 //! 2. A half-written folder reads as whole.
-//! 3. A backup goes over another solve's, over a file that is none, or over steps that the solve does not have.
+//! 3. A backup goes over another solve's, over a file that is none, or over steps that the solve does not have; or, unless the
+//!    solver says so, over a text that the solve does not have.
 //! 4. A solve that is brought back replaces, joins or closes one that is there.
 //! 5. A full disk, a fault or a stop leaves a folder that looks finished.
 //! 6. The end of the program waits without bound for a copy, a look or a way back.
@@ -33,7 +34,7 @@ use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_take, m6h_session_
 use c600_shell_host::results::{
     m6h_job_cancel, m6h_job_result, m6h_jobs, m6h_receipts, M6H_JOB_OPENING, M6H_JOB_SESSION,
 };
-use c600_shell_host::services::{m6h_documents, m6h_edit_document_on};
+use c600_shell_host::services::{m6h_documents, m6h_edit_document_on, m6h_invoke_on};
 use c600_shell_host::*;
 use common::{functions, support::SIZE, Shim};
 
@@ -141,6 +142,11 @@ fn all(folder: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     found
 }
 
+/// What a window that shows `document` expects of it.
+fn expected(document: &Value) -> Value {
+    json::object(["document", "number", "edit", "sha256", "file"].map(|key| (key, at(document, key).clone())))
+}
+
 /// The names in `folder`.
 fn names(folder: &Path) -> Vec<String> {
     let mut names: Vec<_> =
@@ -243,9 +249,8 @@ impl Run {
         self.ok(unsafe { m6h_documents(self.host) });
         let open = self.answer();
         let newest = at(&open, "documents").as_array().unwrap().last().unwrap().clone();
-        let keys = ["document", "number", "edit", "sha256", "file"];
-        let document = json::object(keys.map(|k| (k, at(&newest, k).clone())));
-        let on = json::object([("opening", at(&open, "opening").clone()), ("document", document)]).canonical();
+        let on = [("opening", at(&open, "opening").clone()), ("document", expected(&newest))];
+        let on = json::object(on).canonical();
         read(|p, n, size| unsafe {
             m6h_edit_document_on(self.host, on.as_ptr(), on.len(), contents.as_ptr(), contents.len(), p, n, size)
         });
@@ -255,9 +260,44 @@ impl Run {
         self.ok(unsafe { m6h_pump(self.host) });
     }
 
+    /// Runs a row, with the document that it is for.
+    fn runs(&self, row: &str, args: Value, document: Option<Value>) {
+        self.ok(unsafe { m6h_documents(self.host) });
+        let opening = ("opening", at(&self.answer(), "opening").clone());
+        let on = match document {
+            Some(document) => json::object([opening, ("document", document)]),
+            None => json::object([opening]),
+        };
+        let (on, args, mut job) = (on.canonical(), args.canonical(), 0);
+        self.ok(unsafe {
+            let ((on, on_len), (at, len)) = ((on.as_ptr(), on.len()), (args.as_ptr(), args.len()));
+            m6h_invoke_on(self.host, on, on_len, row.as_ptr(), row.len(), at, len, &mut job)
+        });
+        let answer = self.answer();
+        assert!(["committed", "completed"].contains(&word(&answer, "status/name")), "{}", answer.canonical());
+    }
+
+    /// The open documents.
+    fn documents(&self) -> Vec<Value> {
+        self.ok(unsafe { m6h_documents(self.host) });
+        at(&self.answer(), "documents").as_array().unwrap().to_vec()
+    }
+
+    /// Closes every document with what it holds.
+    fn drops_texts(&self) {
+        for document in self.documents() {
+            let args = [("document", at(&document, "document").clone()), ("discard", Value::Bool(true))];
+            self.runs("file.document.close", json::object(args), Some(expected(&document)));
+        }
+    }
+
     /// Asks for a backup into `folder`: the answer and the job, 0 for a refusal.
     fn asks(&self, folder: &Path) -> (Value, u64) {
-        let (request, mut job) = (json::object([("folder", path(folder))]).canonical(), 99);
+        self.asks_for(json::object([("folder", path(folder))]))
+    }
+
+    fn asks_for(&self, request: Value) -> (Value, u64) {
+        let (request, mut job) = (request.canonical(), 99);
         self.ok(unsafe { m6h_backup_start(self.host, request.as_ptr(), request.len(), &mut job) });
         (self.answer(), job)
     }
@@ -873,6 +913,64 @@ fn a_backup_goes_over_no_other_solve_and_over_no_step_that_only_it_has() {
     assert_eq!(all(&folder), cut);
     fs::write(&file, &early).unwrap();
     run.backs_up(&folder);
+}
+
+/// Must never happen 3: a text that only the earlier backup has is not replaced without a word, whatever the steps say. One
+/// that was continued is no question, and a macro is a step.
+#[test]
+fn a_backup_goes_over_no_text_that_only_it_has_unless_the_solver_says_so() {
+    let ground = Ground::new();
+    let (folder, run) = (ground.folder("usb"), Run::new());
+    let file = folder.join(FILE);
+    run.create(&ground.solves.join("first"), "jumble-off");
+    run.turns(2);
+    run.draft("the first idea\nand the second one\n");
+    run.backs_up(&folder);
+    // The same texts with more in them, and one text more.
+    run.drops_texts();
+    run.draft("before\nthe first idea\nbetween\nand the second one\nafter\n");
+    run.draft("another\n");
+    assert_eq!(at(&run.backs_up(&folder), "manifest/replaced"), &Value::Bool(true));
+    let stood = fs::read(&file).unwrap();
+    // One of them is gone, first with the same steps, then with one more.
+    run.drops_texts();
+    run.draft("before\nthe first idea\nbetween\nand the second one, put better\nafter\n");
+    run.draft("another\n");
+    for turns in [0, 1] {
+        run.turns(turns);
+        let (code, words) = run.fails(&folder);
+        assert_eq!(code, backup::HOLDS_TEXTS, "{words}");
+        assert!(words.contains("untitled") && words.contains("no backup was written"), "{words}");
+        assert_eq!((names(&folder), fs::read(&file).unwrap()), (vec![FILE.to_owned()], stood.clone()));
+    }
+    // The solver lets them go. That says nothing of steps.
+    let over = |folder: &Path| {
+        let request = json::object([("folder", path(folder)), ("replace", Value::Bool(true))]);
+        let (answer, job) = run.asks_for(request);
+        assert_ne!(job, 0, "{}", answer.canonical());
+        run.ends(job)
+    };
+    let receipt = over(&folder);
+    assert_eq!(word(&receipt, "status"), "completed", "{}", receipt.canonical());
+    assert_eq!(at(&run.result(&receipt), "manifest/replaced"), &Value::Bool(true));
+    let early = fs::read(&file).unwrap();
+    let moves = json::object([("kind", text("word")), ("moves", Value::Array(vec![Value::Int(1), Value::Int(2)]))]);
+    let saved = json::object([("recipe", Value::Array(vec![moves]))]);
+    run.runs(
+        "macro.save",
+        json::object([("confirm", Value::Bool(true)), ("name", text("mine")), ("word", saved)]),
+        None,
+    );
+    run.backs_up(&folder);
+    let late = fs::read(&file).unwrap();
+    run.close();
+    fs::write(&file, &early).unwrap();
+    let second = made(&run.brings_back(&folder, None));
+    fs::write(&file, &late).unwrap();
+    run.resume(&second);
+    let receipt = over(&folder);
+    assert_eq!(word(&receipt, "code"), backup::HOLDS_MORE, "{}", receipt.canonical());
+    assert_eq!(fs::read(&file).unwrap(), late);
 }
 
 /// Must never happen 3: what gets the name while the copy is written is not looked at any more, so it stays.

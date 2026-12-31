@@ -1,16 +1,19 @@
-//! What a backup says of itself, read in pieces from its file, and how its solve's steps stand to another journal's.
+//! What a backup says of itself, read in pieces from its file, and how its solve's steps and texts stand to those of another
+//! solve.
 //!
 //! The file is not trusted: each length is one that the store itself would admit, each piece has the digest that the table of
 //! contents gives it, and nothing in it names a place on the disk. Whether the backup is whole is the store's to say
 //! ([`c600_session::persist::backup::Backup::verify`]).
 
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::sync::Arc;
 
 use c600_command::{identity_from_json, identity_json, Note};
 use c600_digest::sha256;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{IdentityBlock, Kernel};
 use c600_session::journal::MAX_PAYLOAD;
+use c600_session::persist::backup::Snapshot;
 use c600_session::persist::codec::{bounds, canonical, nat, read_blob, read_canonical, Json};
 
 use super::carrier::Shared;
@@ -171,8 +174,28 @@ impl Book {
     }
 
     /// The journal of the solve, from its beginning.
-    pub(super) fn journal(&mut self) -> Journal<'_> {
-        Journal { rest: self.role("journal").into_iter(), book: self, piece: io::Cursor::default() }
+    pub(super) fn journal(&mut self) -> Pieces<'_> {
+        self.pieces("journal")
+    }
+
+    fn pieces(&mut self, role: &str) -> Pieces<'_> {
+        Pieces { rest: self.role(role).into_iter(), book: self, piece: io::Cursor::default() }
+    }
+
+    /// The texts that it holds, those of its workspace included; none where it holds them in the form of an earlier program,
+    /// which has another way to say what is in them.
+    pub(super) fn texts(&mut self) -> Result<Option<Vec<Text>>, Why> {
+        if !self.role("drafts").is_empty() {
+            return Ok(None);
+        }
+        let mut texts = Vec::new();
+        if !self.role("documents").is_empty() {
+            texts = of_documents(&Snapshot::read(&mut self.pieces("documents")).map_err(|_| Why::Damaged)?);
+        }
+        for n in self.role("workspace.json") {
+            texts.extend(of_workspace(&self.member(n)?));
+        }
+        Ok(Some(texts))
     }
 
     /// Whether the solve is a practice copy, and the puzzle that it was made with.
@@ -201,14 +224,14 @@ impl Book {
     }
 }
 
-/// The bytes of a backup's journal.
-pub(super) struct Journal<'a> {
+/// The bytes of one part of a backup, piece after piece.
+pub(super) struct Pieces<'a> {
     book: &'a mut Book,
     rest: std::vec::IntoIter<usize>,
     piece: io::Cursor<Vec<u8>>,
 }
 
-impl Read for Journal<'_> {
+impl Read for Pieces<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             let count = self.piece.read(buf)?;
@@ -319,6 +342,38 @@ pub(super) fn relation(
     }
 }
 
+/// A text of a solve: its name for the solver, and what it holds.
+pub(super) type Text = (String, Arc<Vec<u8>>);
+
+/// The texts of the open documents, saved or not.
+pub(super) fn of_documents(documents: &Snapshot) -> Vec<Text> {
+    let name = |id: &String, name: &Option<String>| name.as_ref().unwrap_or(id).clone();
+    documents.tabs.iter().map(|tab| (name(&tab.id, &tab.name), tab.contents.clone())).collect()
+}
+
+/// The texts that a saved workspace holds beside them.
+pub(super) fn of_workspace(saved: &[u8]) -> Vec<Text> {
+    let text = |tab: &Value| Some((tab.get("id")?.as_str()?.to_owned(), tab.get("text")?.as_str()?.into()));
+    let tabs = |saved: Value| Some(saved.get("inventory")?.get("tabs")?.as_array()?.iter().filter_map(text).collect());
+    let texts: Option<Vec<(String, String)>> = json::parse(saved).ok().and_then(tabs);
+    texts.into_iter().flatten().map(|(id, text)| (id, Arc::new(text.into_bytes()))).collect()
+}
+
+/// The names of the texts in `backup` that would be lost with it. One is there still when a text of `solve` has all its lines
+/// in their order, whatever stands between them: so a text that was continued is no question, and one that was changed is.
+/// Empty lines and the spaces at the end of one count for nothing.
+pub(super) fn lost<'a>(backup: &'a [Text], solve: &[Text]) -> Vec<&'a str> {
+    fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+        text.split(|&b| b == b'\n').map(<[u8]>::trim_ascii_end).filter(|line| !line.is_empty())
+    }
+    let holds = |text: &[u8], lost: &[u8]| {
+        let mut present = lines(text);
+        lines(lost).all(|line| present.any(|present| present == line))
+    };
+    let gone = |text: &&Text| lines(&text.1).next().is_some() && !solve.iter().any(|(_, here)| holds(here, &text.1));
+    backup.iter().filter(gone).map(|(name, _)| name.as_str()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +408,36 @@ mod tests {
         ] {
             assert_eq!(of(backup, solve), Ok(expected), "{backup:?} {solve:?}");
         }
+    }
+
+    /// A text is lost when no text of the solve has all of its lines, in their order.
+    #[test]
+    fn a_text_is_there_still_while_its_lines_are() {
+        let of = |texts: &[&str]| -> Vec<Text> {
+            texts.iter().enumerate().map(|(n, text)| (n.to_string(), Arc::new(text.as_bytes().to_vec()))).collect()
+        };
+        for (backup, solve, expected) in [
+            (&[][..], &[][..], &[][..]),
+            (&["", " \n\n"], &[], &[]),
+            (&["a"], &[], &["0"]),
+            (&["a\nb"], &["a\nb"], &[]),
+            (&["a\nb"], &["a\r\n\r\nmore\r\nb\r\n"], &[]),
+            (&["a\nb"], &["b\na"], &["0"]),
+            (&["a\nb"], &["a", "b"], &["0"]),
+            (&["a\na"], &["a\nb"], &["0"]),
+            (&["a", "b", "c"], &["c", "b\na"], &[]),
+            (&["a", " a", "ab"], &["a"], &["1", "2"]),
+        ] {
+            assert_eq!(lost(&of(backup), &of(solve)), expected, "{backup:?} {solve:?}");
+        }
+    }
+
+    /// The workspace's own texts count too, and one that does not read has none.
+    #[test]
+    fn a_workspace_tells_its_texts() {
+        let saved = br#"{"inventory":{"active":null,"tabs":[{"id":"a","text":"b"},{"id":"c"}]}}"#;
+        assert_eq!(of_workspace(saved), [("a".to_owned(), Arc::new(b"b".to_vec()))]);
+        assert_eq!(of_workspace(b"{"), []);
     }
 
     /// A torn end is the end; a wrong byte before it is told for the side that has it.
