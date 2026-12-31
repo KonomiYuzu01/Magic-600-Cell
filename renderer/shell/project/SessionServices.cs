@@ -667,6 +667,9 @@ internal sealed class SessionServices
     /// then on. Whether a recording plays depends on it.</summary>
     public void Activated() => _unread |= _opening != null;
 
+    /// <summary>Whether the window has the documents of the open session as they are now.</summary>
+    public bool Read => _opening != null && !_begin && !_unread;
+
     /// <summary>The main views that the window draws changed: the session's views, and whether they still follow it, are read
     /// again.</summary>
     public void ViewsChanged()

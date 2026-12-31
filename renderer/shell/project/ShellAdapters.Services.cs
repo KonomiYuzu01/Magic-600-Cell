@@ -76,6 +76,9 @@ internal interface IServicesAdapter : IShellAdapter
     /// <summary>The host took a version of a module of the solver's own (m6h_set_program). It names the version with each step
     /// of the module that a recording takes.</summary>
     void Activated();
+
+    /// <summary>Whether the window has the documents of the open session as they are now.</summary>
+    bool Read { get; }
 }
 
 internal static partial class ShellAdapters
@@ -382,6 +385,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
         _gate?.Send(row, "{}", UserEvent.Click("editor list")) ?? new SentCall(SentState.NotSent, Why: SessionRows.NoSession);
 
     public void Activated() => _services?.Activated();
+
+    public bool Read => _services is { Read: true };
 
     private static void Show(SessionServices services, bool forward)
     {

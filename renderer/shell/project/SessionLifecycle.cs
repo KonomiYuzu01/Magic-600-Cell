@@ -176,6 +176,7 @@ internal sealed class SolveRows
     }
 
     public bool Add(string row) => rows.Add(row);
+    public bool Has(string row) => rows.Contains(row);
     public void Remove(string row) => rows.Remove(row);
 }
 

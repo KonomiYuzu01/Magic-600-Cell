@@ -295,7 +295,7 @@ internal static partial class Program
         Equal(EditorWords.Refused("""{"code":"EV1:input.module_not_checked","detail":"the draft does not check yet: no value"}"""), "the draft does not check yet: no value. EV1:input.module_not_checked");
         Equal(EditorWords.Refused("no text"), "no text"); Equal(EditorWords.Refused("{}"), "{}");
         string panel = Repo(K2ModulesPanel); K2P4InOrder(panel.Split("private void Candidate(TextFound found)")[1], "the place of a refusal", "not checked: {found.Refused}", "_opens = _entries.Length > 0;", "return;");
-        Check(panel.Contains("EditorWords.Refused(_library.LastError(_editor), ask.Author)", StringComparison.Ordinal), "whose script was refused");
+        Check(panel.Contains("EditorWords.Refused(_library.LastError(editor), ask.Author)", StringComparison.Ordinal), "whose script was refused");
     }
 
     // An example is a new script of the solver's own: the field shows the empty script, the session gets the text, the host hears of it as of one that is

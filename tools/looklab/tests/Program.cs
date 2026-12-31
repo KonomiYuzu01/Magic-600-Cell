@@ -548,6 +548,8 @@ internal static partial class Program
         tests.AddRange(K2DraftTests());
         // K2 gap package 10: the live editor in the frame.
         tests.AddRange(K2EditorTests()); tests.AddRange(K2EditorPanelTests());
+        // K2: the inputs of a script are controls, and what was active is active again after a restart.
+        tests.AddRange(K2ScriptInputsTests()); tests.AddRange(K2ScriptsBackTests());
         // K2 gap package 11: mistakes in a script and what it printed have their places.
         tests.AddRange(K2ProblemsTests());
         tests.AddRange(K2RunLeftTests());

@@ -384,8 +384,11 @@ class ShellProject(unittest.TestCase):
         activate = panel[panel.index("private void Activate()"):panel.index("private void Pump()")]
         check = panel[panel.index("private void Check()"):panel.index("private void Activate()")]
         self.assertNotIn("RegisterRow", check)
-        self.assertNotIn("_library.Activate", check)
-        self.assertLess(activate.index("_library.Activate("), activate.index("RegisterRow("))
+        self.assertNotIn("Switch(", check)
+        # The library's switch has one place, for the solver's press and for a version that was active when the solve was closed.
+        self.assertEqual(panel.count("_library.Activate("), 1)
+        self.assertIn("_library.Activate(", panel[panel.index("private (int Code, string Program) Switch("):panel.index("private void Take()")])
+        self.assertLess(activate.index("Switch(_editor, "), activate.index("RegisterRow("))
         self.assertEqual(panel.count("RegisterRow("), 1)
         # The row's key is no default binding of the one checked key map (LP4-8 moved it to c600_command::keys, which
         # c600-input re-exports), and the panel's own entries have none.
@@ -396,14 +399,14 @@ class ShellProject(unittest.TestCase):
         # told of each text and of how that came: typed, or opened with a script of the session (ProgramText). The library
         # checks for the author class that the host answers.
         self.assertEqual(panel.count(".SetProgram("), 1)
-        self.assertLess(activate.index("_library.Activate("), activate.index("Context.Host.SetProgram("))
+        self.assertLess(activate.index("Switch(_editor, "), activate.index("Context.Host.SetProgram("))
         self.assertLess(activate.index("Context.Host.SetProgram("), activate.index("RegisterRow("))
         changed = panel[panel.index("private void Changed()"):panel.index("private void SyncNow()")]
         self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Typed, string.Empty);", changed)
         self.assertIn("_code.TextChanged += Changed;", panel)
         sync = panel[panel.index("private void Sync(string route = Typed)"):panel.index("private void GoTo(")]
         self.assertLess(sync.index("Context.Host.ProgramText(Context.HostHandle, digest, route, opened)"),
-                        sync.index("_library.SetAuthor(_editor, "))
+                        sync.index("_library.SetAuthor(editor, "))
         show = panel[panel.index("private void Show(ScriptView view)"):panel.index("public void OnPresented(")]
         self.assertIn("Sync(Opened);", show)
         self.assertIn("Context.Host.ProgramText(Context.HostHandle, string.Empty, Opened, string.Empty);", show)

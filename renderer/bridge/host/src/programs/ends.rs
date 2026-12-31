@@ -58,8 +58,9 @@ pub(super) struct End {
     pub program: Installed,
     /// The name that the program's script had when the run started; `None` while it was untitled or open nowhere.
     pub script: Option<String>,
-    /// The inputs that the solver gave it.
+    /// The inputs that the solver gave it, and whether the turning of a control started it.
     pub filled: Filled,
+    pub control: bool,
     pub status: &'static str,
     pub left: Left,
     /// Why the run failed or is void, or why what it left is no preview.
@@ -79,6 +80,7 @@ impl End {
             ("document", named(&self.program.document)),
             ("script", named(&self.script)),
             ("inputs", filled_json(&self.filled)),
+            ("control", Json::Bool(self.control)),
             ("status", text(self.status)),
             ("output", text(if left.text { text(left.kept.clone()).canonical() } else { left.kept.clone() })),
             ("type", named(&self.program.returns)),

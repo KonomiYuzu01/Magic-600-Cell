@@ -32,7 +32,8 @@ namespace Magic600.Shell.Editor;
 /// Run: Ctrl+Enter in the code field runs the exported command at the caret (<see cref="EditorRunKey"/>), and only when
 /// the text is the activated version's; a language row also runs by its button and by its key through the host's router.
 /// Either queues a program job in the host's command layer, which the host runs on a thread of its own. Each frame the
-/// panel reads the newest run and the last result from the host and says how it ended; what it left goes to the Console. A
+/// panel reads the newest run and the last result from the host and says how it ended; what it left goes to the Console. The inputs that a
+/// command takes are controls above the text (<see cref="ScriptControlsPanel"/>): a turn of one runs a script that only reads. A
 /// run holds no token and the panel commits nothing: a word the macro proposes or returns becomes the open preview, with its provenance block, inside the
 /// command that ran it. The solver commits it with the commit key (Ctrl+Enter, in the code field Ctrl+Shift+Enter; the
 /// key route's token) once a frame showed it (ADR-D03.32). Undo is session.undo's key (Ctrl+KeyZ).
@@ -40,6 +41,9 @@ namespace Magic600.Shell.Editor;
 /// The code field is a view of the session's open script (<see cref="ScriptField"/>). The host keeps whose text this is: it
 /// is told of each change at once, before the next frame ends a run, and by which route the text came: typed here, or
 /// given by the session with the script that it opened. It answers the author class, which the library checks with.
+///
+/// What was active when the solve was closed is active again after it is opened (<see cref="ScriptsBack"/>), each version from a whole check
+/// of its kept text, in a library handle of its own. Nothing runs by it, and the text in the field stays.
 /// </summary>
 public sealed class EditorPanel : IShellModule
 {
@@ -121,9 +125,28 @@ public sealed class EditorPanel : IShellModule
     private readonly VoidOnce _voided = new();
     private uint _asks;
     private readonly SolveRows _registered = new();
+    /// <summary>The row that has <see cref="Key"/>, or null while none has it.</summary>
+    private string? _keyed;
+    /// <summary>What the solve's folder has of its scripts, and the opening that it was read for.</summary>
+    private readonly SolveScripts _saved = new();
+    private (SolveOpening Opening, string? Folder)? _place;
+    /// <summary>The versions that become active again, the library handle that their checks alone use, and whether their rows come now.</summary>
+    private readonly ScriptsBack _back;
+    private readonly BackHost _backHost;
+    private IntPtr _backEditor;
+    private bool _rowsCome;
+    /// <summary>What is to be said of the kept file, once the window is in the solve.</summary>
+    private string? _lost;
+    private readonly ScriptControlsPanel _controls;
+    /// <summary>What the controls were shown for last.</summary>
+    private (uint Change, string? Script, string Text, (string Row, string Name)? Wants)? _controlled;
     private readonly string _runtime = System.Environment.GetEnvironmentVariable("M600_RUNTIME") ?? string.Empty;
     private string _document => _ask?.Digest ?? string.Empty;
     private string _shown = string.Empty;
+    /// <summary>What that answer told, and what is said beside the panel's line now (<see cref="Beside"/>).</summary>
+    private ProgramLeft _newest = ProgramLeft.None;
+    private string? _beside;
+    private readonly Label _other;
     private readonly List<(int Line, int Column, string Text)> _places = new();
     // K2 P3: the code field is an open script of the session's store (ScriptField). Why it takes no change, or null, and the
     // choice for a change that the session refused.
@@ -178,7 +201,8 @@ public sealed class EditorPanel : IShellModule
             Dispose();
             throw;
         }
-        _checks = new TextChecks(Read);
+        _checks = new TextChecks(ask => Read(_editor, ask));
+        (_back, _backHost) = (new ScriptsBack(ReadBack), new BackHost(this));
         // The margin is the frame's own (ChromeTheme), as in its other panes.
         _body = new MarginContainer
         {
@@ -203,6 +227,10 @@ public sealed class EditorPanel : IShellModule
         _find = new EditorFindBar();
         upper.AddChild(new EditorHeader(_menu, _find));
         upper.AddChild(_offers);
+        upper.AddChild(_controls = new ScriptControlsPanel(ShellAdapters.Views.Inputs, _saved)
+        {
+            Held = Held, Says = Say, Picks = ShellAdapters.Views.Picks, Leaves = () => ShellAdapters.Views.Escape(), Changed = () => _controlled = null,
+        });
         _code = new CodeEdit
         {
             CustomMinimumSize = new Vector2(0, 96), SizeFlagsVertical = Control.SizeFlags.ExpandFill, SizeFlagsStretchRatio = 3,
@@ -272,6 +300,7 @@ public sealed class EditorPanel : IShellModule
         upper.AddChild(_choice);
         upper.AddChild(_whose = Words());
         upper.AddChild(_record = Words());
+        upper.AddChild(_other = Words());
         // In the frame Problems has them.
         upper.AddChild(new Label { Text = "Diagnostics", Visible = !pane });
         _diagnostics = new ItemList { CustomMinimumSize = new Vector2(0, 72), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
@@ -363,11 +392,11 @@ public sealed class EditorPanel : IShellModule
         }
     }
 
-    private void Require(string name, int code)
+    private void Require(IntPtr editor, string name, int code)
     {
         if (code != EditorLibrary.Ok)
         {
-            throw new InvalidOperationException($"{name} answered {code}: {_library.LastError(_editor)}");
+            throw new InvalidOperationException($"{name} answered {code}: {_library.LastError(editor)}");
         }
     }
 
@@ -638,11 +667,12 @@ public sealed class EditorPanel : IShellModule
         _commands.Clear();
     }
 
-    /// <summary>The library's whole work on one text, on the worker (<see cref="TextChecks"/>).</summary>
-    private TextFound Read(TextAsk ask)
+    /// <summary>The library's whole work on one text, on the worker (<see cref="TextChecks"/>), with the handle that is that worker's.</summary>
+    private TextFound Read(IntPtr editor, TextAsk ask)
     {
-        Require("m6e_set_text", _library.SetText(_editor, ask.Text));
-        using (var written = JsonDocument.Parse(_library.Answer(_editor)))
+        void Require(string name, int code) => this.Require(editor, name, code);
+        Require("m6e_set_text", _library.SetText(editor, ask.Text));
+        using (var written = JsonDocument.Parse(_library.Answer(editor)))
         {
             if (written.RootElement.GetProperty("digest").GetString() != ask.Digest)
             {
@@ -651,12 +681,12 @@ public sealed class EditorPanel : IShellModule
         }
         if (ask.Author is { } author)
         {
-            Require("m6e_set_author", _library.SetAuthor(_editor, author, ask.Lineage));
+            Require("m6e_set_author", _library.SetAuthor(editor, author, ask.Lineage));
         }
-        Require("m6e_set_modules", _library.SetModules(_editor, ask.Modules));
-        Require("m6e_diagnose", _library.Diagnose(_editor));
-        string? CompleteAt(ulong pos) => _library.Complete(_editor, pos) == EditorLibrary.Ok ? _library.Answer(_editor) : null;
-        var diagnosis = _library.Answer(_editor);
+        Require("m6e_set_modules", _library.SetModules(editor, ask.Modules));
+        Require("m6e_diagnose", _library.Diagnose(editor));
+        string? CompleteAt(ulong pos) => _library.Complete(editor, pos) == EditorLibrary.Ok ? _library.Answer(editor) : null;
+        var diagnosis = _library.Answer(editor);
         var found = new TextFound(ask, diagnosis, Suggestions: WrongNames.Near(diagnosis, CompleteAt));
         if (ask.Caret is { } caret && CompleteAt(caret) is { } offered)
         {
@@ -664,10 +694,41 @@ public sealed class EditorPanel : IShellModule
         }
         if (ask.Candidate)
         {
-            found = _library.Check(_editor) == EditorLibrary.Ok ? found with { Checked = _library.Answer(_editor) }
-                : found with { Refused = EditorWords.Refused(_library.LastError(_editor), ask.Author) };
+            found = _library.Check(editor) == EditorLibrary.Ok ? found with { Checked = _library.Answer(editor) }
+                : found with { Refused = EditorWords.Refused(_library.LastError(editor), ask.Author) };
         }
         return found;
+    }
+
+    /// <summary>The check and the activation of a version that was active, on the worker of <see cref="_back"/>: its program, or why there is
+    /// none. The handle is made with the first one.</summary>
+    private TextFound ReadBack(TextAsk ask)
+    {
+        if (_backEditor == IntPtr.Zero && _library.Create(EditorLibrary.UnitsScalar, out _backEditor) != EditorLibrary.Ok)
+        {
+            throw new InvalidOperationException("m6e_create failed");
+        }
+        var found = Read(_backEditor, ask);
+        if (found.Checked is not { } made)
+        {
+            return found;
+        }
+        using var candidate = JsonDocument.Parse(made);
+        var (code, program) = Switch(_backEditor, candidate.RootElement.GetProperty("module").GetString()!, candidate.RootElement.GetProperty("active").GetString(),
+            candidate.RootElement.GetProperty("candidate").GetString()!, candidate.RootElement.GetProperty("reference").GetString()!);
+        return code == EditorLibrary.Ok ? found with { Checked = program } : found with { Checked = null, Refused = EditorWords.Refused(_library.LastError(_backEditor), ask.Author) };
+    }
+
+    /// <summary>The library's explicit switch to a candidate: the program that the host gets.</summary>
+    private (int Code, string Program) Switch(IntPtr editor, string module, string? active, string candidate, string reference)
+    {
+        var code = _library.Activate(editor, module, active is { } was ? Convert.FromHexString(was) : Array.Empty<byte>(), Convert.FromHexString(candidate), Convert.FromHexString(reference));
+        if (code != EditorLibrary.Ok)
+        {
+            return (code, string.Empty);
+        }
+        using var activated = JsonDocument.Parse(_library.Answer(editor));
+        return (code, activated.RootElement.GetProperty("program").GetRawText());
     }
 
     /// <summary>What the worker found in the text that the field shows.</summary>
@@ -1065,9 +1126,8 @@ public sealed class EditorPanel : IShellModule
         {
             return;
         }
-        var expected = candidate.Active is { } active ? Convert.FromHexString(active) : Array.Empty<byte>();
-        if (_library.Activate(_editor, candidate.Module, expected, Convert.FromHexString(candidate.Candidate),
-                Convert.FromHexString(candidate.Reference)) != EditorLibrary.Ok)
+        var (code, program) = Switch(_editor, candidate.Module, candidate.Active, candidate.Candidate, candidate.Reference);
+        if (code != EditorLibrary.Ok)
         {
             // Another version may be active since the check, so the next press checks anew.
             _checked = null;
@@ -1075,48 +1135,194 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _checked = candidate with { Active = candidate.Candidate };
-        string program;
-        using (var activated = JsonDocument.Parse(_library.Answer(_editor)))
-        {
-            program = activated.RootElement.GetProperty("program").GetRawText();
-        }
         // K2 P2: the program and its rows go to the session that is open once the keys on their way have ended.
         _registered.In(Settle());
         var given = Context.Host.SetProgram(Context.HostHandle, program, _runtime) == HostLibrary.Ok;
-        var refused = given ? string.Empty : Context.Host.LastError(Context.HostHandle);
+        var told = given ? Context.Host.Answer(Context.HostHandle) : Context.Host.LastError(Context.HostHandle);
         Follow();
         if (!given)
         {
-            Say($"not activated: {refused}");
+            Say($"not activated: {told}");
             return;
         }
+        Placed();
         _active[candidate.Module] = candidate.Document;
         _runs.Activated(candidate.Module, candidate.Entries, _script, candidate.Document);
         ShellAdapters.Services.Activated();
-        foreach (var entry in candidate.Entries)
+        var no = Register(candidate.Module, candidate.Entries);
+        // It is kept as it was checked and as the host took it, so that the next opening can tell whether it is the same.
+        using var taken = JsonDocument.Parse(told);
+        var lost = _saved.Activated(new ActiveScript(candidate.Module, _script, candidate.Of.Text, candidate.Document, taken.RootElement.GetProperty("closure").GetString()!,
+            candidate.Of.Author ?? string.Empty, _puzzle, candidate.Entries), _keyed);
+        // The keys that the customisations give these rows came with them.
+        ShellAdapters.Overlay.Session.Registered();
+        if (no != null)
         {
-            var row = $"tool.{candidate.Module}.{entry}";
+            Say($"activated, but {no}");
+            return;
+        }
+        RefreshPalette();
+        Say($"activated: {candidate.Names} runs {candidate.Candidate[..12]}{candidate.Uses}" + (_ran ? string.Empty : $". {EditorWords.RunKey}")
+            + (lost == null ? string.Empty : $". After a restart it is to be activated again: {lost}"));
+    }
+
+    /// <summary>The rows of a version's commands that the session does not have yet. The first row of all has <see cref="Key"/>. Why one is not in
+    /// the palette, or null.</summary>
+    private string? Register(string module, IReadOnlyList<string> entries)
+    {
+        // The key may wait for a row that this version of its module does not have any more.
+        if (_keyed is { } waits && !_registered.Has(waits) && waits.StartsWith($"tool.{module}.", StringComparison.Ordinal) && !entries.Contains(waits[$"tool.{module}.".Length..]))
+        {
+            _keyed = null;
+        }
+        foreach (var entry in entries)
+        {
+            var row = $"tool.{module}.{entry}";
             if (!_registered.Add(row))
             {
                 continue;
             }
-            var key = _registered.Count == 1 ? Key : string.Empty;
-            var taken = Context.Host.RegisterRow(Context.HostHandle, candidate.Module, entry,
-                $"{candidate.Module}.{entry}", key) == HostLibrary.Ok;
-            var why = taken ? string.Empty : Context.Host.LastError(Context.HostHandle);
+            var key = (_keyed ??= row) == row ? Key : string.Empty;
+            var taken = Context.Host.RegisterRow(Context.HostHandle, module, entry, $"{module}.{entry}", key) == HostLibrary.Ok;
+            var why = taken ? null : Context.Host.LastError(Context.HostHandle);
             Follow();
             if (!taken)
             {
                 _registered.Remove(row);
-                ShellAdapters.Overlay.Session.Registered();
-                Say($"activated, but {row} is not in the palette: {why}");
-                return;
+                _keyed = _keyed == row ? null : _keyed;
+                return $"{row} is not in the palette: {why}";
             }
         }
-        // The keys that the customisations give these rows came with them.
-        ShellAdapters.Overlay.Session.Registered();
-        RefreshPalette();
-        Say($"activated: {candidate.Names} runs {candidate.Candidate[..12]}{candidate.Uses}" + (_ran ? string.Empty : $". {EditorWords.RunKey}"));
+        return null;
+    }
+
+    /// <summary>The window is in another opening or folder than what is kept was read for: that solve's is read, and what was active in it begins to
+    /// come back. It stops nothing.</summary>
+    private void Placed()
+    {
+        var (opening, folder) = (Open, ShellAdapters.Lifecycle.Folder);
+        if (_place is { } was && was.Folder == folder && opening.Continues(was.Opening))
+        {
+            return;
+        }
+        (_place, _rowsCome, _controlled, _lost) = ((opening, folder), false, null, _saved.Open(folder));
+        // The key waits for the row that had it, so that no other one gets it meanwhile.
+        _keyed ??= _saved.Active.Any(one => one.Entries.Any(entry => $"tool.{one.Module}.{entry}" == _saved.Key)) ? _saved.Key : null;
+        _back.Begin(_saved.Active);
+    }
+
+    private void Told(string text, bool warns)
+    {
+        D03.DocumentProblems.Ran([RunLines.Shown(text)]);
+        Notice(text, warns);
+    }
+
+    // The frame says it, whatever pane is open; a window without a frame has the panel's line.
+    private void Notice(string text, bool warns)
+    {
+        if (Tells is { } tells)
+        {
+            tells(text, warns);
+        }
+        else
+        {
+            Say(text);
+        }
+    }
+
+    /// <summary>One step of the versions that become active again. They are told of first; their rows, with the keys that customisations give them, come
+    /// once a frame has shown that (<see cref="OnPresented"/>).</summary>
+    private void ComeBack(ulong frame)
+    {
+        Placed();
+        if (_lost is { } lost)
+        {
+            _lost = null;
+            Told(lost, true);
+        }
+        if (_rowsCome)
+        {
+            _rowsCome = false;
+            // A row that the solver's own press brought meanwhile is there already.
+            var no = _saved.Active.Where(one => _active.TryGetValue(one.Module, out var text) && text == one.Digest).ToArray()
+                .Select(one => Register(one.Module, one.Entries)).OfType<string>().ToArray();
+            ShellAdapters.Overlay.Session.Registered();
+            RefreshPalette();
+            foreach (var why in no)
+            {
+                Told(why, true);
+            }
+        }
+        if (_back.Step(_backHost) is not { } done)
+        {
+            return;
+        }
+        if (!_active.Keys.Any(module => _keyed?.StartsWith($"tool.{module}.", StringComparison.Ordinal) == true))
+        {
+            _keyed = null;
+        }
+        ShellAdapters.Services.Activated();
+        D03.DocumentProblems.Ran(ScriptsBack.Lines(done).Select(line => RunLines.Shown(line)).ToArray());
+        Notice(ScriptsBack.Line(done), done.Any(one => one.Why != null));
+        _back.Told(frame);
+    }
+
+    /// <summary>What the versions that become active again ask of the host.</summary>
+    private sealed class BackHost(EditorPanel panel) : IScriptsBackHost
+    {
+        private HostLibrary Host => panel.Context.Host;
+        private IntPtr Handle => panel.Context.HostHandle;
+
+        public (string Author, string Lineage, string Identity)? Known(string digest)
+        {
+            // The host names the scripts by the documents that the window has by then.
+            if (!ShellAdapters.Services.Read || Host.KnownText(Handle, digest) != HostLibrary.Ok)
+            {
+                return null;
+            }
+            using var told = JsonDocument.Parse(Host.Answer(Handle));
+            return (told.RootElement.GetProperty("author").GetString()!, told.RootElement.GetProperty("lineage").GetRawText(), told.RootElement.GetProperty("identity").GetRawText());
+        }
+
+        public string Stands(string text) =>
+            ScriptImports.In(text) && Host.OverlayCopies(Handle, ScriptImports.Ask) == HostLibrary.Ok ? Host.Answer(Handle) : string.Empty;
+
+        public bool Active(string module) => panel._active.ContainsKey(module);
+
+        public string? Restore(string program, ActiveScript kept)
+        {
+            var script = ShellAdapters.Services.Set.Documents.Any(document => document.Id == kept.Script) ? kept.Script : null;
+            if (Host.RestoreProgram(Handle, program, panel._runtime, kept.Kept(script)) != HostLibrary.Ok)
+            {
+                return Host.LastError(Handle);
+            }
+            panel._active[kept.Module] = kept.Digest;
+            panel._runs.Activated(kept.Module, kept.Entries, script, kept.Digest);
+            return null;
+        }
+    }
+
+    /// <summary>The controls of the script that is shown, when something of them changed.</summary>
+    private void Controls()
+    {
+        var views = ShellAdapters.Views;
+        var now = (views.Inputs.Change, _script, _document, views.Wants);
+        if (_controlled == now)
+        {
+            return;
+        }
+        _controlled = now;
+        _controls.Show(views.Inputs.Commands, row => _active.Count > 0 && _runs.Here(row, _script, _document), views.Wants);
+    }
+
+    /// <summary>Says of which inputs the open preview or the last result is, once the controls of its script show others. The line itself stays.</summary>
+    private void Beside()
+    {
+        var says = _newest.Line == null ? null : _newest.Says(_runs.Here(_newest.Row, _script, _document), ShellAdapters.Views.Inputs.Comes(_newest.Row));
+        if (says != _beside)
+        {
+            Tell(_other, _beside = says);
+        }
     }
 
     /// <summary>Says how the host's newest run ended, and refuses a job whose program the host does not hold.</summary>
@@ -1172,6 +1378,13 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         _shown = answer;
+        // What a turned control makes of the last result is no other end of a run (Beside).
+        var told = _newest.Told;
+        _newest = ProgramLeft.Of(answer);
+        if (_newest.Told == told)
+        {
+            return;
+        }
         using var newest = JsonDocument.Parse(answer);
         var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _says);
         var ran = run.ValueKind == JsonValueKind.Object ? run.GetProperty("row").GetString()! : string.Empty;
@@ -1191,12 +1404,12 @@ public sealed class EditorPanel : IShellModule
         {
             (other, _aside) = (_aside, null);
         }
-        if (other is { } told)
+        if (other is { } aside)
         {
-            if (told.Text.Length > 0)
+            if (aside.Text.Length > 0)
             {
                 var older = run.GetProperty("status").GetString() == "completed" && result.GetProperty("source").GetString() != _lines.Of(_runs.Script);
-                _lines.Tells(_runs.Script, older ? told with { Text = OfOlder(told.Text) } : told);
+                _lines.Tells(_runs.Script, older ? aside with { Text = OfOlder(aside.Text) } : aside);
             }
             return;
         }
@@ -1306,6 +1519,7 @@ public sealed class EditorPanel : IShellModule
     {
         if (_registered.In(Open))
         {
+            _keyed = null;
             _active.Clear();
             _runs.Clear();
             _lines.Forget();
@@ -1314,7 +1528,11 @@ public sealed class EditorPanel : IShellModule
             _find.Close(false);
             _voided.Reset();
             _shown = string.Empty;
+            _newest = ProgramLeft.None;
             _goes = null;
+            // Before a press here can keep something in the folder of the solve that was left, or a turn that waited there runs in this one.
+            ShellAdapters.Views.Inputs.Forget();
+            Placed();
             // Why the field takes no change may be of the solve that is open now.
             LineSay(_unavailable ?? string.Empty);
         }
@@ -1362,6 +1580,8 @@ public sealed class EditorPanel : IShellModule
             }
         }
         Whole();
+        Controls();
+        Beside();
         // The question for a run's end first answers every key on its way, in this thread: it waits until there is none, so
         // that a turn holds no frame.
         if (Away)
@@ -1369,6 +1589,7 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         Pump();
+        ComeBack(frame.Sequence);
     }
 
     // K2 P3: the field shows a text of the session's scripts, or none and why. The way back in the field's own history ends
@@ -1479,9 +1700,7 @@ public sealed class EditorPanel : IShellModule
         }
     }
 
-    public void OnPresented(HostLibrary.Presented row)
-    {
-    }
+    public void OnPresented(HostLibrary.Presented row) => _rowsCome |= _back.Shown(row.Sequence);
 
     public void Dispose()
     {
@@ -1492,6 +1711,7 @@ public sealed class EditorPanel : IShellModule
         ShellAdapters.Overlay.Session.Changed -= ModulesChanged;
         ShellAdapters.Services.Edits(null);
         _checks?.End();
+        _back?.End();
         if (_code is { } code)
         {
             // The frame may stand on without the core: the text stays in view and takes nothing.
@@ -1501,6 +1721,11 @@ public sealed class EditorPanel : IShellModule
         {
             _library.Destroy(_editor);
             _editor = IntPtr.Zero;
+        }
+        if (_backEditor != IntPtr.Zero)
+        {
+            _library.Destroy(_backEditor);
+            _backEditor = IntPtr.Zero;
         }
         _library.Dispose();
     }

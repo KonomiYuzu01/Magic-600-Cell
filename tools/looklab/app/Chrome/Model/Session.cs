@@ -31,6 +31,8 @@ public sealed record Preview(int Id, string Statement, string Source, IReadOnlyL
 {
     // The head of the move history the preview was built at (ADR-D01.9).
     public int Head { get; init; }
+    // What changed since its word was made, or empty: its script's text, or the inputs that the controls show.
+    public string Since { get; init; } = "";
     // The preview's release number, from the session's one release sequence that checks and tool jobs also use
     // (R6 J-4, N-1; D03-P-18). A check result is current only for the latest release at the current head.
     public long Release { get; init; }
@@ -193,11 +195,11 @@ public sealed class PreviewModel
         if (to != Scrub) { Scrub = to; Safe.Raise(Changed); }
     }
 
-    // What the pending preview is said to be from. The preview itself stays the same.
-    public void Name(string source)
+    // What is said of the pending preview beside its source. The preview itself stays the same.
+    public void Said(string since)
     {
-        if (Pending == null || Pending.Source == source) return;
-        Pending = Pending with { Source = source }; Safe.Raise(Changed);
+        if (Pending == null || Pending.Since == since) return;
+        Pending = Pending with { Since = since }; Safe.Raise(Changed);
     }
 
     public void MarkStale(string reason)

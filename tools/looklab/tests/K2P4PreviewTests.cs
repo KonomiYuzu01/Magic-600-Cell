@@ -161,9 +161,9 @@ internal static partial class Program
         run.Preview.Cancel(); Equal((run.Preview.Facts, run.Model.Pending), ((RepairPreviewFacts?)null, (Preview?)null), "the host's preview cannot be dropped");
         // The script of the word got another text: the bar says so beside the source as long as that is so, and once.
         run = new K2P4Preview(); run.Preview.Take(HostWord.Read(K2P4Result(9), 9)!); string made = run.Model.Pending!.Source, older = K2P4State(9, true).Insert(1, "\"older\":true,");
-        changes = run.Changes; for (int i = 0; i < 3; i++) Check(!run.Follow(older), "the same preview"); Equal((run.Model.Pending!.Source, run.Model.Pending.Status, run.Changes), (made + HostPreview.TextChanged, PreviewStatus.Ready, changes + 1), "an older text's word");
-        Equal(run.Refusal, null, "it is the word that stands there, so it still commits"); run.Follow(K2P4State(9, true)); Equal(run.Model.Pending.Source, made, "the text is back");
-        run.Follow(older.Replace("\"preview\":9", "\"preview\":10", StringComparison.Ordinal)); Equal(run.Model.Pending.Source, made, "what is said of another preview");
+        changes = run.Changes; for (int i = 0; i < 3; i++) Check(!run.Follow(older), "the same preview"); Equal((run.Model.Pending!.Source, run.Model.Pending.Since, run.Model.Pending.Status, run.Changes), (made, HostPreview.TextChanged, PreviewStatus.Ready, changes + 1), "an older text's word");
+        Equal(run.Refusal, null, "it is the word that stands there, so it still commits"); run.Follow(K2P4State(9, true)); Equal(run.Model.Pending.Since, "", "the text is back");
+        run.Follow(older.Replace("\"preview\":9", "\"preview\":10", StringComparison.Ordinal)); Equal(run.Model.Pending.Since, "", "what is said of another preview");
         // What the views and the bar call it.
         run = new K2P4Preview(); Equal(PreviewWords.Of(run.Model).Text, "Preview ready"); run.Model.Work(new WordAtWork(9, 500)); Equal(PreviewWords.Of(run.Model).Text, "Older preview");
         run.Model.Work(null); run.Model.MarkDone(); Equal(PreviewWords.Of(run.Model).Text, "Preview committed"); run = new K2P4Preview(); run.Model.MarkStale("old"); Equal(PreviewWords.Of(run.Model).Text, "Preview out of date");
@@ -259,7 +259,7 @@ internal static partial class Program
         Equal(PreviewWords.Of(alone).Text, "Working out 500 turns"); Equal(HostPreview.AtWork(1).Contains("1 turn ", StringComparison.Ordinal), true);
         // Once it is there it is a preview like any other, which a frame has to show first.
         Check(run.Follow(K2P4State(9)), "the finished word is not shown"); Equal(run.Model.Working, null);
-        string panels = Read("app/Chrome/Ui/SessionPanels.cs"); Equal(System.Text.RegularExpressions.Regex.Matches(panels, @"PreviewWords\.Of\(Model\)").Count, 2, "the bar and the panel do not both say it");
+        string panels = Read("app/Chrome/Ui/SessionPanels.cs"); K2P4InOrder(panels, "the bar and the panel both say it, in one way", "Said(Preview p) => Said(Model, p);", "Said(PreviewModel model, Preview p) => model.Working != null || model.Done ? PreviewWords.Of(model)", "= Said(p);", "public sealed partial class PreviewPanel", "= CommitBar.Said(Model, p);");
     }
 
     // Line 11: a first Esc that does not visibly end the working out, or that takes something else along.
