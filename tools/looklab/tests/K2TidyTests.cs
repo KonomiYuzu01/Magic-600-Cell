@@ -133,19 +133,18 @@ internal static partial class Program
     // A pane that the window opens or closes by itself was told as a change of the solver's, with both views marked.
     private static void K2TidyTheWindowsOwnPaneIsToldAsTheWindows()
     {
-        const string Undo = "Ctrl+Alt+Z"; var desk = new ChangeDesk(); LayoutChanges changes = desk.Changes; FrameModel model = desk.Model;
-        // The solver's arrangement stands, so there is nothing of this to undo.
-        Check(desk.Step(() => model.Bring("preview")), "the window's own change is not told"); Equal(changes.Text(Undo, true), "Layout: opened Preview by the window"); Equal(changes.Marked.Count, 0, "it marks a view");
-        desk.Pause(); Check(desk.Step(() => model.Itself(() => model.Close("preview"))), "it is not told"); Equal(changes.Text(Undo, true), "Layout: closed Preview by the window"); Equal(changes.Marked.Count, 0);
-        // A pane that the solver had placed goes from their arrangement too, and that is a step of the layout history.
-        desk.Pause(); Check(desk.Step(() => model.Itself(() => model.Close("canvas"))), "it is not told"); Equal(changes.Text(Undo, true), "Layout: closed Canvas by the window; undo Ctrl+Alt+Z"); Equal(changes.Marked.Count, 0);
+        var desk = new ChangeDesk(); LayoutChanges changes = desk.Changes; FrameModel model = desk.Model;
+        Check(desk.Step(() => model.Bring("preview")), "the window's own change is not told"); Equal(changes.Text, "Layout: opened Preview by the window"); Equal(changes.Marked.Count, 0, "it marks a view");
+        desk.Pause(); Check(desk.Step(() => model.Itself(() => model.Close("preview"))), "it is not told"); Equal(changes.Text, "Layout: closed Preview by the window"); Equal(changes.Marked.Count, 0);
+        // A pane that the solver had placed is told in the same way.
+        desk.Pause(); Check(desk.Step(() => model.Itself(() => model.Close("canvas"))), "it is not told"); Equal(changes.Text, "Layout: closed Canvas by the window"); Equal(changes.Marked.Count, 0);
         // A press of the pointer that the window answers is the pointer's.
         desk.Pause(); Check(desk.Step(() => model.Bring("canvas"), pointer: true) && changes.Line == null, "the pointer's own step is named");
         // What the solver did is told as before: by a key, by a row without one, and after a change of the window's.
-        desk.Pause(); Check(desk.Step(() => model.Itself(() => model.Close("canvas")), "Escape"), "a key's change is not told"); Equal(changes.Text(Undo, true), "Layout: closed Canvas by Escape; undo Ctrl+Alt+Z"); Check(changes.Marked.Count > 0, "a key's change marks nothing");
-        desk.Pause(); Check(desk.Step(() => model.Close("editor")), "a row's change is not told"); Equal(changes.Text(Undo, true), "Layout: closed Editor; undo Ctrl+Alt+Z"); Check(changes.Marked.Count > 0, "a row's change marks nothing");
-        desk.Pause(); Check(desk.Step(() => model.SetFocusMode(true)), "focus is not told"); Equal(changes.Text(Undo, true), "Focus: on; undo Ctrl+Alt+Z");
-        Check(Read("app/Chrome/Ui/ChromeFrame.cs").Contains("Tokens.Density, Labels, Model.Arranged());", StringComparison.Ordinal), "the frame does not tell the two apart"); K2P4InOrder(Read("app/Chrome/Ui/ChromeFrame.cs"), "who changes the layout", "changes.Itself = () => Model.ByItself;", "changes.See(LayoutFacts());");
+        desk.Pause(); Check(desk.Step(() => model.Itself(() => model.Close("canvas")), "Escape"), "a key's change is not told"); Equal(changes.Text, "Layout: closed Canvas by Escape"); Check(changes.Marked.Count > 0, "a key's change marks nothing");
+        desk.Pause(); Check(desk.Step(() => model.Close("editor")), "a row's change is not told"); Equal(changes.Text, "Layout: closed Editor"); Check(changes.Marked.Count > 0, "a row's change marks nothing");
+        desk.Pause(); Check(desk.Step(() => model.SetFocusMode(true)), "focus is not told"); Equal(changes.Text, "Focus: on");
+        K2P4InOrder(Read("app/Chrome/Ui/ChromeFrame.cs"), "who changes the layout", "changes.Itself = () => Model.ByItself;", "changes.See(LayoutFacts());");
     }
 
     private static void K2TidyTheSaveRowSaysWhatItSaves()

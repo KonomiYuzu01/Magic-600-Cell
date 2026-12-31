@@ -715,6 +715,8 @@ public sealed partial class OverlaySession
                     else Follow(null);
                     if (reload) ReadLayouts();
                 }
+                // The solve has gone back to what it kept before that step. What stands now is kept in the next frame.
+                if (_held && _input != null) _pending.Add((new LayoutStep("By hand", _window!.Tracker.Capture()), _input, 0, true));
             }
             Came(receipt);
         });

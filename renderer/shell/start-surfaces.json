@@ -192,7 +192,7 @@
    {"at": "bool spoke = frame.Said != said;", "verdict": "live", "what": "a key says what it ran"},
    {"at": "KeySets.LayoutPart(keySets, ShellJumble.On)", "verdict": "live", "what": "the layout history keeps the key set"},
    {"at": "KeySets.Restores(keySets, ShellJumble.On, v)", "verdict": "live", "what": "and brings it back"},
-   {"at": "frame.LayoutStepNewest", "verdict": "live", "what": "a layout change says what changed"},
+   {"at": "frame.Changes = new LayoutChanges()", "verdict": "live", "what": "a layout change says what changed"},
    {"at": "bar.ShowCheck = ShellJumble.Watched", "verdict": "left out", "what": "the check chip, which reads unchecked without a source"},
    {"at": "ShellJumble.Attach(parent, frame, palette", "verdict": "live", "what": "the picks' strip, the Jumble host, the preview, the grip, the tint and the cards"},
    {"at": "CapNaming.HowTo(\"E\")", "verdict": "live", "what": "how a cap is named, in the words of the screen"},

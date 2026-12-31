@@ -487,10 +487,10 @@ fn a_scramble_is_replayed_and_solved_again() {
     }
     s.step("session.redo"); // 11
     s.reset(); // 12
-    s.play_draft(c600_command::solving::draft_ref()); // 13
+    assert_eq!(s.scramble(7, 3), word); // 13 and 14: the first commit has emptied the draft
     let report = copy.judge(&s.close(), 0);
     let a = actions(&report);
-    assert_eq!(a.len(), 13);
+    assert_eq!(a.len(), 14);
     assert_eq!((v(a[1], "row"), v(a[1], "kind")), (&text("session.scramble"), &text("record")));
     assert_eq!(v(a[1], "after"), v(a[0], "after"), "the row moves nothing");
     let made = object([
@@ -500,7 +500,7 @@ fn a_scramble_is_replayed_and_solved_again() {
         ("seed", Value::Int(7)),
     ]);
     let steps = Value::Array(word.iter().copied().map(Value::Int).collect());
-    for order in [3, 13] {
+    for order in [3, 14] {
         let row = a[order - 1];
         assert_eq!((v(row, "kind"), v(row, "origin"), v(row, "steps")), (&text("word"), &made, &steps), "{order}");
     }
@@ -665,6 +665,29 @@ fn a_turn_needs_the_menu_of_the_expectation() {
     let report = copy.judge(&absent, 4);
     assert_eq!(v(&report, "actions"), &Value::Int(2));
     assert!(v(&report, "first_difference").canonical().contains("jumble"));
+}
+
+/// An arrangement by hand is stored in the layout's record and is no step: the undo and the redo of the layout, which a
+/// script's run made, stay what they were (owner, 31 December 2026, Q2.3).
+#[test]
+fn an_arrangement_by_hand_is_no_step_of_the_layout() {
+    let copy = Copy::new("by-hand");
+    let mut s = Solve::new(&copy.folder);
+    let hand = |layout: &str| object([("layout", object([("hand1", text(layout))]))]);
+    s.layout();
+    s.layout();
+    s.step("layout.undo");
+    s.send("work.layout.set", hand("AAAAYWJj"));
+    s.step("layout.redo");
+    s.send("work.layout.set", hand("AAAAZGVm"));
+    s.step("layout.undo");
+    let report = copy.judge(&s.close(), 0);
+    let a = actions(&report);
+    for at in [3, 5] {
+        assert_eq!(v(a[at], "layout"), v(a[at - 1], "layout"), "action {at}");
+        assert_eq!((v(a[at], "stored_layout"), v(a[at], "history")), (&Value::Bool(true), &text("layout")));
+        assert_ne!(v(a[at], "layout_digest"), v(a[at - 1], "layout_digest"));
+    }
 }
 
 /// A write cuts the steps of the other history that wrote the same record, and an undo gives back the value before.

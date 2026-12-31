@@ -18,14 +18,13 @@ public interface ISolveReader
     SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class;
 }
 
-// One of the solve's two lists. What it shows is of one reading, from the newest entry on, so nothing is missing, doubled or
+// The list of the solve's moves. What it shows is of one reading, from the newest entry on, so nothing is missing, doubled or
 // out of order in it. After a change it reads the first page again, and goes on until the entries that the solver looks at are
 // in; the older rows stand till then, and nothing can be asked of them.
 public sealed class SolveList
 {
     // How often a reading that the solve has outrun is begun again before the solver is told.
     public const int Tries = 3;
-    private readonly bool layout;
     private readonly int limit;
     private SolveHistoryPage? making;
     private bool due = true, more;
@@ -33,7 +32,7 @@ public sealed class SolveList
     private int tries, changes;
     private long last;
 
-    internal SolveList(bool layout, int limit) { this.layout = layout; this.limit = limit; }
+    internal SolveList(int limit) => this.limit = limit;
 
     public SolveHistoryPage? Shown { get; private set; }
     // Why the list, or the part of it behind the last row, could not be read. A list that failed has no rows and is not empty.
@@ -66,7 +65,7 @@ public sealed class SolveList
     {
         SolveHistoryPage? after = due ? null : making ?? Shown;
         int before = changes;
-        SolveAnswer<SolveHistoryPage> answer = reader.Read(SolveRequests.History(layout, limit, after), present);
+        SolveAnswer<SolveHistoryPage> answer = reader.Read(SolveRequests.History(false, limit, after), present);
         if (changes != before) return true;
         SolveHistoryPage? whole = answer is SolveTold<SolveHistoryPage> told ? after == null ? told.Value : after.With(told.Value) : null;
         if (whole == null)
@@ -87,7 +86,7 @@ public sealed class SolveList
 
 // What the window asks the solver before it sends: how many steps a jump takes, and that protected orbits are let go (Lets).
 // It is of one reading, and goes with it. Drawn: a frame has shown it. A press before that agrees to nothing.
-public sealed record HistoryQuestion(string Reading, bool Layout, long Entry, string Action, long Steps, bool Back, bool Lets, bool Drawn = false, SolveMark? Mark = null)
+public sealed record HistoryQuestion(string Reading, long Entry, string Action, long Steps, bool Back, bool Lets, bool Drawn = false, SolveMark? Mark = null)
 {
     public string Text => (Action switch
     {
@@ -97,7 +96,7 @@ public sealed record HistoryQuestion(string Reading, bool Layout, long Entry, st
         "mark" => $"\u201c{Mark!.Name}\u201d is the place at entry {Number(Entry)}. Give the name to this place? The older place stays.",
         _ => Go + (Entry == 0 ? " to the start?" : $" to entry {Number(Entry)}?"),
     }) + (Lets ? " It lets go of protected orbits." : "");
-    public string Row => Action switch { "undo" => Layout ? "layout.undo" : SessionRows.Undo, "redo" => Layout ? "layout.redo" : SessionRows.Redo, "return" => SolveHistory.ReturnRow,
+    public string Row => Action switch { "undo" => SessionRows.Undo, "redo" => SessionRows.Redo, "return" => SolveHistory.ReturnRow,
         "mark" => SolveHistory.MarkRow, _ => SolveHistory.RollRow };
     public string Yes => Action switch { "undo" => "Undo", "redo" => "Redo", "return" => "Return", "mark" => "Mark this place", _ => Go };
     // The argument of the second press names what the solver agreed to.
@@ -109,7 +108,7 @@ public sealed record HistoryQuestion(string Reading, bool Layout, long Entry, st
 
 // What a press came to: a row to send with exactly these args, a text for the clipboard, a refusal, or, with none of them, a
 // question (SolveHistory.Asked).
-public sealed record SolvePress(long Entry, bool Layout, string? Row = null, string? Args = null, bool Confirms = false, string? Copy = null, string? Why = null, long? Letters = null);
+public sealed record SolvePress(long Entry, string? Row = null, string? Args = null, bool Confirms = false, string? Copy = null, string? Why = null, long? Letters = null);
 
 public sealed class SolveHistory
 {
@@ -123,16 +122,14 @@ public sealed class SolveHistory
     public const int ShownFrames = 4;
     internal const string TakesLong = " That takes a while.";
     public const string Again = "the history is being read again", Shut = "History was closed", NeedsEntry = "choose an entry in History", NoEntry = "the history has no such entry",
-        NotAsked = "look at the question again", NoCount = "how many steps it takes is not known", NoText = "this word cannot be written as text";
+        NotAsked = "look at the question again", NoCount = "how many steps it takes is not known", NoText = "this word cannot be written as text",
+        NoLayout = "the layout has no history: a layout is stored under a name, and Reset brings it back";
     public const int Patience = 240;
     private static readonly Regex Named = new(@"\Ahistory:([0-9]{1,18})(?::([0-9]{1,18}))?\z", RegexOptions.CultureInvariant);
 
-    public SolveHistory(int limit = PageSize) { Moves = new SolveList(false, limit); Layout = new SolveList(true, limit); }
+    public SolveHistory(int limit = PageSize) => Moves = new SolveList(limit);
 
     public SolveList Moves { get; }
-    public SolveList Layout { get; }
-    public bool ShowsLayout { get; private set; }
-    public SolveList Showing => ShowsLayout ? Layout : Moves;
     // Where the window knows the solve to stand: the newest receipt's moment, or null while none is open.
     public SolveMoment? Present { get; private set; }
     // The entry whose tools are open, by its number.
@@ -141,18 +138,21 @@ public sealed class SolveHistory
     // The other end of a stretch that is saved as a macro: the solver's own mark.
     public long? Marked { get; private set; }
     // The last press that was not carried out, until the solve changes or the next press.
-    public (long Entry, bool Layout, string Why)? Refused { get; private set; }
+    public (long Entry, string Why)? Refused { get; private set; }
     public int RefusalNumber { get; private set; }
-    private (long, bool, string) Refusal(long entry, bool layout, string why)
+    private (long, string) Refusal(long entry, string why)
     {
         RefusalNumber++;
-        return (entry, layout, why);
+        return (entry, why);
     }
     // The marked places, or why they could not be read; whether the solver names one; and the long return that is on its way.
     public IReadOnlyList<SolveMark> Marks { get; private set; } = Array.Empty<SolveMark>();
     public string? Unmarked { get; private set; }
     public bool Naming { get; private set; }
     public string? Going => way?.Words;
+    // The entry whose state stands beside the present one (0 for the start), or null.
+    public long? Compared { get; private set; }
+    public void Compare(long? entry) { if (Compared == entry) return; Compared = entry; Safe.Raise(Changed); }
     private (SolvePress Press, string Words, int Frames)? way;
     private bool unread;
     private bool watched = true;
@@ -175,11 +175,11 @@ public sealed class SolveHistory
     public static string Of(long entry) => HistoryWord.Prefix + entry.ToString(CultureInfo.InvariantCulture);
     public static string Counted(long n, string what) => n.ToString(CultureInfo.InvariantCulture) + " " + what + (n == 1 ? "" : "s");
 
-    // The rows that take an entry, each with the list and the action it stands for.
-    private static (bool Layout, string Action)? ActionOf(string row) => row switch
+    // The rows that take an entry, each with the action it stands for.
+    private static string? ActionOf(string row) => row switch
     {
-        SessionRows.Undo => (false, "undo"), SessionRows.Redo => (false, "redo"), PartialRow => (false, "partial"), RollRow => (false, "rollback"),
-        HistoryWord.CopyRow => (false, "copy"), PreviewWords.BuildRow => (false, "preview"), LibraryModel.SaveRow => (false, "save"), "layout.undo" => (true, "undo"), "layout.redo" => (true, "redo"), _ => null,
+        SessionRows.Undo => "undo", SessionRows.Redo => "redo", PartialRow => "partial", RollRow => "rollback",
+        HistoryWord.CopyRow => "copy", PreviewWords.BuildRow => "preview", LibraryModel.SaveRow => "save", _ => null,
     };
 
     // Whether a row with this argument is the history's. The three that need an entry are its without one too, to say so.
@@ -188,7 +188,7 @@ public sealed class SolveHistory
 
     // ----- the solve -----
 
-    // Each receipt: whatever it is of, the lists are read again. Another opening leaves nothing of the one before it. Rows that
+    // Each receipt: whatever it is of, the list is read again. Another opening leaves nothing of the one before it. Rows that
     // stand till then are not drawn anew for it (a turn may start with this frame): a press on them is refused with its reason.
     public void Take(CommandReceipt receipt)
     {
@@ -198,10 +198,10 @@ public sealed class SolveHistory
         unread |= other || Marks.Count > 0 || Unmarked != null || receipt.Row == MarkRow;
         if (other) Forget();
         Naming &= receipt is not { Row: MarkRow, Outcome: CommandOutcome.Committed or CommandOutcome.NoEffect };
-        bool same = watched && Showing.Shown != null && Asked == null && Refused == null && way == null;
-        (Present, Asked, Refused, way) = (receipt.Moment, null, way == null ? null : Refusal(0, false, SessionGate.Changed), null);
-        Moves.Due(); Layout.Due();
-        if (Present == null) { Moves.Fail(); Layout.Fail(); }
+        bool same = watched && Moves.Shown != null && Asked == null && Refused == null && way == null;
+        (Present, Asked, Refused, way) = (receipt.Moment, null, way == null ? null : Refusal(0, SessionGate.Changed), null);
+        Moves.Due();
+        if (Present == null) Moves.Fail();
         if (!same || Present == null) Safe.Raise(Changed);
         waited?.Invoke(SessionRows.OtherSession);
     }
@@ -212,7 +212,7 @@ public sealed class SolveHistory
     {
         (Present, Asked, Refused, Opened, Marked, way, held) = (null, null, null, null, null, null, null);
         (Marks, Unmarked, Naming) = (Array.Empty<SolveMark>(), null, false);
-        Moves.Forget(); Layout.Forget();
+        Moves.Forget();
     }
 
     // Once a frame, after it was drawn: at most one page is read, and none while a turn moves or a key is on its way (waits). The
@@ -223,7 +223,7 @@ public sealed class SolveHistory
         bool changed = false;
         if (!waits && Present is { } present)
         {
-            if (Showing.Wants) changed = Showing.Step(reader, present);
+            if (Moves.Wants) changed = Moves.Step(reader, present);
             else if (unread)
             {
                 unread = false;
@@ -237,7 +237,7 @@ public sealed class SolveHistory
             }
             if (changed)
             {
-                if (Asked != null && Asked.Reading != Showing.Shown?.Reading) Asked = null;
+                if (Asked != null && Asked.Reading != Moves.Shown?.Reading) Asked = null;
                 Safe.Raise(Changed);
             }
         }
@@ -250,14 +250,7 @@ public sealed class SolveHistory
     }
 
     // The solver asked for a reading that failed once more.
-    public void ReadAgain() { Showing.Due(); unread = true; Safe.Raise(Changed); }
-
-    public void Show(bool layout)
-    {
-        if (ShowsLayout == layout) return;
-        (ShowsLayout, Asked, Refused, Opened) = (layout, null, null, null);
-        Safe.Raise(Changed);
-    }
+    public void ReadAgain() { Moves.Due(); unread = true; Safe.Raise(Changed); }
 
     public void Toggle(string? argument)
     {
@@ -306,16 +299,15 @@ public sealed class SolveHistory
     private string? Reason(string row, string? argument)
     {
         if (row == OpenRow) return null;
-        if (row == ShowRow) return argument is null or "moves" or "layout" ? null : NoEntry;
+        if (row == ShowRow) return argument is null or "moves" ? null : argument == "layout" ? NoLayout : NoEntry;
         if (row is MarkRow or ReturnRow)
             return Present == null ? SessionRows.NoSession : row == MarkRow ? null : unread ? Again : Unmarked ?? (MarkOf(row, argument) is { } mark ? mark.Why : NeedsMark);
         if (Read(argument) is not { } named) return NeedsEntry;
         if (Present == null) return SessionRows.NoSession;
         if (row == ToggleRow) return null;
-        (bool layout, string action) = ActionOf(row)!.Value;
-        SolveList list = layout ? Layout : Moves;
-        if (!list.Stands) return Again;
-        if (Hint(list.Shown!, named.Entry, action) is not { } hint) return named.Entry == 0 && action is "undo" or "partial" ? SessionRows.NothingToUndo : NoEntry;
+        string action = ActionOf(row)!;
+        if (!Moves.Stands) return Again;
+        if (Hint(Moves.Shown!, named.Entry, action) is not { } hint) return named.Entry == 0 && action is "undo" or "partial" ? SessionRows.NothingToUndo : NoEntry;
         return hint.Refusal?.Why ?? (action == "rollback" && Steps(named.Entry) == null ? NoCount : null);
     }
 
@@ -326,18 +318,17 @@ public sealed class SolveHistory
         HistoryQuestion? stood = Asked;
         (Asked, Refused, way) = (null, null, null);
         if (row is MarkRow or ReturnRow) return Place(row, argument, stood);
-        (bool layout, string action) = ActionOf(row)!.Value;
+        string action = ActionOf(row)!; SolveList list = Moves;
         (long entry, long? agreed) = Read(argument) ?? (0, null);
-        SolveList list = layout ? Layout : Moves;
-        SolvePress No(string why) { Refused = Refusal(entry, layout, why); Safe.Raise(Changed); return new SolvePress(entry, layout, Why: why); }
+        SolvePress No(string why) { Refused = Refusal(entry, why); Safe.Raise(Changed); return new SolvePress(entry, Why: why); }
         if (Why(row, argument) is { } why) return No(why);
-        HistoryQuestion? agreedTo = agreed == null ? null : stood is { Drawn: true } && (stood.Layout, stood.Entry, stood.Action, (long?)stood.Steps) == (layout, entry, action, agreed) ? stood : null;
+        HistoryQuestion? agreedTo = agreed == null ? null : stood is { Drawn: true } && (stood.Entry, stood.Action, (long?)stood.Steps) == (entry, action, agreed) ? stood : null;
         if (agreed != null && agreedTo == null) return No(NotAsked);
         SolveMoment present = Present!;
         (long first, long last) = action == "save" ? Stretch(entry) : (entry, entry);
         SolveAnswer<SolveAction> answer = reader.Read(SolveRequests.Action(list.Shown!, last, action, from: first == last ? null : first), present);
         // The reading ended a key that changed the solve: the entry is of the one before.
-        if (Present != present || !list.Stands) return new SolvePress(entry, layout, Why: SolveRequests.Changed);
+        if (Present != present || !list.Stands) return new SolvePress(entry, Why: SolveRequests.Changed);
         if (answer is not SolveTold<SolveAction> { Value: var told })
         {
             SolveRefusal untold = ((SolveUntold<SolveAction>)answer).Reason;
@@ -345,20 +336,20 @@ public sealed class SolveHistory
             return No(untold.Why);
         }
         if (told.Refusal is { } refusal) return No(refusal.Why);
-        if (action == "copy") return Text(told.Recipe) is { } text ? new SolvePress(entry, layout, Copy: text) : No(NoText);
+        if (action == "copy") return Text(told.Recipe) is { } text ? new SolvePress(entry, Copy: text) : No(NoText);
         if (told.Row == null || told.Args == null) return No(SessionFeed.Unreadable);
         // The library asks for the name, and that is the agreement.
-        if (action == "save") { Marked = null; Safe.Raise(Changed); return new SolvePress(entry, layout, told.Row, told.Args, Letters: told.Letters ?? 0); }
+        if (action == "save") { Marked = null; Safe.Raise(Changed); return new SolvePress(entry, told.Row, told.Args, Letters: told.Letters ?? 0); }
         bool jump = action == "rollback";
         if ((jump ? told.Steps ?? Steps(entry) : 1) is not { } steps) return No(NoCount);
         if (jump || told.Confirm)
         {
-            var question = new HistoryQuestion(list.Shown!.Reading, layout, entry, action, steps, entry < list.Shown!.At, told.Confirm);
-            if (agreedTo == null) { Asked = question; Safe.Raise(Changed); return new SolvePress(entry, layout); }
+            var question = new HistoryQuestion(list.Shown!.Reading, entry, action, steps, entry < list.Shown!.At, told.Confirm);
+            if (agreedTo == null) { Asked = question; Safe.Raise(Changed); return new SolvePress(entry); }
             if (agreedTo with { Drawn = false } != question) return No(NotAsked);
         }
         Safe.Raise(Changed);
-        return new SolvePress(entry, layout, told.Row, told.Confirm ? Confirmed(told.Args) : told.Args, agreedTo != null);
+        return new SolvePress(entry, told.Row, told.Confirm ? Confirmed(told.Args) : told.Args, agreedTo != null);
     }
 
     private SolveMark? MarkOf(string row, string? argument) => row == MarkRow ? Marks.FirstOrDefault(one => one.Name == argument?.TrimStart(Agreed[0]))
@@ -369,19 +360,19 @@ public sealed class SolveHistory
     {
         if (Why(row, argument) is { } why) return No(why);
         SolveMark? mark = MarkOf(row, argument);
-        HistoryQuestion? asked = mark == null ? null : new(Showing.Shown?.Reading ?? "", false, mark.Entry, row == ReturnRow ? "return" : "mark", mark.Turns, false, false, true, mark);
+        HistoryQuestion? asked = mark == null ? null : new(Moves.Shown?.Reading ?? "", mark.Entry, row == ReturnRow ? "return" : "mark", mark.Turns, false, false, true, mark);
         bool agreed = Read(argument)?.Agreed != null || argument?.StartsWith(Agreed, StringComparison.Ordinal) == true;
         if (agreed && (stood != asked || argument != asked?.Argument)) return No(NotAsked);
-        if (asked != null && !agreed) { Asked = asked with { Drawn = false }; Safe.Raise(Changed); return new SolvePress(0, false); }
+        if (asked != null && !agreed) { Asked = asked with { Drawn = false }; Safe.Raise(Changed); return new SolvePress(0); }
         string args = row == ReturnRow ? $"{{\"checkpoint\":{mark!.Reference}}}" : $"{{\"name\":{JsonSerializer.Serialize(mark?.Name ?? argument)},\"revision\":{Present!.Revision()}}}";
-        var press = new SolvePress(0, false, row, agreed ? Confirmed(args) : args, agreed);
+        var press = new SolvePress(0, row, agreed ? Confirmed(args) : args, agreed);
         if (mark?.Turns >= LongWay && row == ReturnRow)
-            (way, press) = ((press, $"Returning to \u201c{mark.Name}\u201d: {Counted(mark.Turns, "turn")}.{TakesLong}", ShownFrames), new SolvePress(0, false));
+            (way, press) = ((press, $"Returning to \u201c{mark.Name}\u201d: {Counted(mark.Turns, "turn")}.{TakesLong}", ShownFrames), new SolvePress(0));
         Safe.Raise(Changed);
         return press;
     }
 
-    private SolvePress No(string why) { (Refused, way) = (Refusal(0, false, why), null); Safe.Raise(Changed); return new SolvePress(0, false, Why: why); }
+    private SolvePress No(string why) { (Refused, way) = (Refusal(0, why), null); Safe.Raise(Changed); return new SolvePress(0, Why: why); }
 
     // Once a frame: the long return, when its words have stood long enough. The keys on their way come first; where one of them
     // changed the solve, Take has let the return go and said so.
@@ -407,7 +398,7 @@ public sealed class SolveHistory
     public string? Sent(SolvePress press, SentCall sent)
     {
         if (RowWords.Plain(NotRun(sent)) is not { } words) return null;
-        Refused = Refusal(press.Entry, press.Layout, words);
+        Refused = Refusal(press.Entry, words);
         Safe.Raise(Changed);
         return words;
     }
@@ -437,7 +428,7 @@ public sealed class SolveHistory
 // What a row of the list says of its entry.
 public static class SolveHistoryWords
 {
-    public const string Reading = "Reading the history", NoSolve = "No session is open", None = "No entry yet", NoStep = "No layout step yet", Start = "Start of the session", ReadAgain = "Read again", Stay = "Stay", Stands = "History is open already";
+    public const string Reading = "Reading the history", NoSolve = "No session is open", None = "No entry yet", Start = "Start of the session", ReadAgain = "Read again", Stay = "Stay", Stands = "History is open already";
     public static string Failed(SolveRefusal why) => "The history cannot be read: " + why.Why;
     public static string RestFailed(SolveRefusal why) => "The rest of the history cannot be read: " + why.Why;
     public static string Copied(long entry) => "Copied the moves of entry " + entry.ToString(CultureInfo.InvariantCulture);
@@ -452,6 +443,9 @@ public static class SolveHistoryWords
         "partial_undo" when entry.Partial is { } inside => $"{SolveHistory.Counted(entry.Letters, "turn")} back inside entry {inside.Entry.ToString(CultureInfo.InvariantCulture)}",
         _ => (entry.Row == null ? entry.Notice : label(entry.Row)) ?? "Change",
     };
+
+    // The step as the button that undoes or repeats it says it: a commit is told from what else made turns.
+    public static string Step(SolveEntry entry, Func<string, string?> label) => (entry.Row == PreviewWords.CommitRow ? "commit, " : "") + Name(entry, label);
 
     // Its number, where its word came from, what became of it, and when it was made, where a note of the host says so.
     public static string Detail(SolveEntry entry, TimeZoneInfo zone) => string.Join(" \u00b7 ", new[]

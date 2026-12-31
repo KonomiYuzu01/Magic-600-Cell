@@ -513,6 +513,7 @@ internal static partial class Program
         tests.AddRange(K2P7LiveTests());
         // K2 wiring package P4: the history of the open solve.
         tests.AddRange(K2HistoryTests());
+        tests.AddRange(K2UndoTests());
         // K2 wiring package P4: the macro library of the open solve and the draft.
         tests.AddRange(K2MacroTests());
         // K2 gap package 22b: the tile of a macro, what its row says, its blocks, and a macro from the history.

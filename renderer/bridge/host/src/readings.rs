@@ -9,12 +9,12 @@
 //! | Request | `value` of the answer |
 //! |---|---|
 //! | `{"read": "history.page", "history", "limit", "before", "at"}` | [`CommandLayer::history_page`]'s page |
-//! | `{"read": "layout.hand"}` | [`CommandLayer::hand_layouts`]'s window on the layout history |
+//! | `{"read": "layout.hand"}` | [`CommandLayer::hand_layouts`]: the arrangement made by hand, and a window on the layout history |
 //! | `{"read": "history.action", "history", "at", "entry", "action"[, "move"][, "from"]}` | [`CommandLayer::history_action`]'s answer |
 //! | `{"read": "macro.library", "limit", "after", "at"}` | `{"macros": [macro, ...], "next"}` |
 //! | `{"read": "macro.word", "macro", "limit", "after"}` | [`CommandLayer::macro_word`]'s page |
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
-//! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
+//! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase], "committed", "recordings"}`; `committed`: the turns that were just committed from it, or null |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
 //! | `{"read": "solve.time"}` | seconds (null if unknown), running, since, interrupted and a one-time notice |
 //! | `{"read": "solve.record", "solve"}` | [`CommandLayer::solve_record`]'s record and the words on it ([`c600_command::layer::solve_record`]) |
@@ -269,6 +269,7 @@ fn selected<S: Store>(layer: &CommandLayer<S>, effects: &Effects) -> Value {
 
 fn phases<S: Store>(layer: &CommandLayer<S>) -> Value {
     json::object([
+        ("committed", layer.just_committed().map_or(Value::Null, |turns| number(turns as u64))),
         ("phases", Value::Array(layer.draft_phases().into_iter().map(phase_json).collect())),
         ("recordings", recordings_json(layer)),
     ])

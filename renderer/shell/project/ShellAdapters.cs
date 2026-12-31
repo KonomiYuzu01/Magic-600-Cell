@@ -116,7 +116,7 @@ internal static partial class ShellAdapters
 
     /// <summary>Puts up what the parts of a live solve hand over: the rail over the two views, and in the right column the steps of
     /// solving from top to bottom. Where no part hands over a control, the frame is as if it had no such place: no pane, no
-    /// gap, no step of the layout history. Never in sample mode, whose own parts stand there.</summary>
+    /// gap. Never in sample mode, whose own parts stand there.</summary>
     public static void Place(ChromeFrame frame, CommandRegistry registry)
     {
         Control? part(IPartAdapter of) => of.Missing == null ? of.Part(frame, registry) : null;
@@ -132,7 +132,7 @@ internal static partial class ShellAdapters
         // edited gets them beside what they have, once.
         void show() { if (steps.Stand(frame.Workspace, frame.WorkspaceModified, frame.OwnHolds(OrbitMap.Pane))) frame.Furnished(SolvingSteps.Pane); }
         frame.WorkspaceSelected += _ => show();
-        // After every handler of the rebuild, so that the pane is a step of the layout history by itself.
+        // After every handler of the rebuild, which stands on the frame as it is.
         frame.Rebuilt += () => { show(); if (steps.Owed) Callable.From(() => steps.Give(frame.Workspace)).CallDeferred(); };
     }
 

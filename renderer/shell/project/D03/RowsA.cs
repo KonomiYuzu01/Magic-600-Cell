@@ -166,7 +166,7 @@ public sealed class RowsA : IShellRows
             case KeymapFileRow when KeySetOf(argument) is { } name: ApplyKeySet?.Invoke(name); break;
             // C20: Apply of a prepared layout, the solver's action: one named step of the layout history.
             case LayoutRow when LayoutPreviews.IdOf(argument) is { } previewed && GodotObject.IsInstanceValid(Frame): RowsC.ApplyPreview(Frame!, previewed); break;
-            // A13: the frame's own layout change, which its layout history records; no session step is made.
+            // A13: the frame's own layout change; no session step is made.
             case LayoutRow when LayoutOf(argument) is { } layout && GodotObject.IsInstanceValid(Frame):
                 if (!Frame!.SelectWorkspace(layout)) Frame.Say("No layout is named " + layout, true);
                 break;
@@ -190,7 +190,7 @@ public sealed class RowsA : IShellRows
             case var blockKey when BlockKeys.Handles(blockKey): RowsC.Sample?.Invoke()?.BlockKey(command, argument); break;
             // A23: the next two digits are the rail's, and Esc lets go.
             case ArmedJump.Row: RowsC.Sample?.Invoke()?.Solve.Rail?.Arm(); break;
-            // As the Appearance panel's own control and the gallery's ask do: one appearance edit, kept in the layout history.
+            // As the Appearance panel's own control and the gallery's ask do: one appearance edit.
             case ContrastRow when GodotObject.IsInstanceValid(Look): Look!.Edit(a => a.HighContrast = argument == null ? !a.HighContrast : argument == "on", true, false); break;
         }
     }

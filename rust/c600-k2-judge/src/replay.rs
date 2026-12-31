@@ -1,5 +1,6 @@
 use super::*;
 use history::writes;
+use input::Input;
 use std::collections::HashSet;
 
 pub(crate) struct Fold<'a> {
@@ -35,6 +36,18 @@ struct Entrance {
     witness: Value,
     full: String,
     jumble: String,
+}
+
+/// The command layer's own rule (`layer.rs`, `by_hand`): the data of such an arrangement begin with three zero bytes.
+/// The journal names the object that holds them.
+fn by_hand(input: &Input, tx: &Value) -> Result<bool> {
+    let written: Vec<_> = writes(tx).collect();
+    let [write] = written[..] else { return Ok(false) };
+    if string(tx, "kind")? != "workspace" || write.get("name") != Some(&text("overlay/hand1")) {
+        return Ok(false);
+    }
+    let Some(name) = field(write, "value")?.get("object").and_then(Value::as_str) else { return Ok(false) };
+    Ok(input.object(name)?.get("payload").and_then(Value::as_str).is_some_and(|data| data.starts_with("AAAA")))
 }
 
 fn orbits(tx: &Value) -> Result<Vec<usize>> {
@@ -344,10 +357,10 @@ impl<'a> Fold<'a> {
 
     pub fn action(
         &mut self,
+        input: &Input,
         index: &mut Index,
         tx: &Value,
-        offset: u64,
-        frame: u64,
+        (offset, frame): (u64, u64),
         (kind, history): Class,
         origin: Value,
     ) -> Result<Value> {
@@ -355,7 +368,9 @@ impl<'a> Fold<'a> {
         ensure(field(tx, "caller")? == &text("shell"), "an action whose caller is not the shell")?;
         let before = self.hash.clone();
         let domain = self.domain();
-        let (target, rollback) = index.advance(tx, offset, self.epoch, history)?;
+        // An arrangement that the solver made by hand is stored as a change of the layout, and is no step of a history.
+        let step = if by_hand(input, tx)? { "stored" } else { history };
+        let (target, rollback) = index.advance(tx, offset, self.epoch, step)?;
         let action = target.as_ref().unwrap_or(tx);
         let undo = string(tx, "kind")? == "undo";
         let original = string(action, "kind")?;

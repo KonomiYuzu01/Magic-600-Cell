@@ -597,8 +597,9 @@ impl<S: Store> CommandLayer<S> {
             return Some(BTreeSet::new());
         }
         let (mut word, mut names) = (Vec::new(), BTreeSet::new());
-        let phases = solving::phases(self);
-        for part in phases.iter().flat_map(|(_, parts)| *parts) {
+        let whole = self.committed_phases(&t.literal);
+        let phases = whole.unwrap_or_else(|| solving::phases(self).map(|(_, parts)| parts));
+        for part in phases.into_iter().flatten() {
             if t.row != "operation.execute" || word.len() >= turns {
                 break;
             }

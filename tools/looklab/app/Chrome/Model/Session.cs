@@ -523,10 +523,12 @@ public sealed class MoveHistory
     }
 }
 
-public sealed record LayoutStep(string Name, string State);
+// State changes where the solver arranges something by hand while the step stands.
+public sealed record LayoutStep(string Name, string State) { public string State { get; internal set; } = State; }
 
-// The layout history (ADR-D01.14): camera, layout, workspace and design-profile changes, apart from the move
-// history and with its own keys. Each step holds the whole arrangement as the host stores it.
+// The steps that a script, an applied preview or a change of the customisation file made of the layout, apart from the move
+// history and with their own undo (layout.undo, layout.redo). Each holds the whole arrangement as the host stores it. What
+// the solver arranges by hand is no step (owner, 31 December 2026, Q2.3).
 public sealed class LayoutHistory
 {
     public const int Kept = 100;
@@ -534,14 +536,10 @@ public sealed class LayoutHistory
     public int Cursor { get; private set; } = -1;
     public event Action? Changed;
     private readonly List<LayoutStep> steps = new();
-    private string? merged;
 
-    // A run of changes to one setting (a dragged knob) is one step: pass the same merge key for each.
-    public bool Record(string name, string state, string? merge = null)
+    public bool Record(string name, string state)
     {
         if (Cursor >= 0 && steps[Cursor].State == state) return false;
-        if (merge != null && merge == merged && Cursor == steps.Count - 1 && Cursor > 0) { steps[Cursor] = new LayoutStep(name, state); Safe.Raise(Changed); return true; }
-        merged = merge;
         steps.RemoveRange(Cursor + 1, steps.Count - Cursor - 1);
         steps.Add(new LayoutStep(name, state));
         if (steps.Count > Kept) steps.RemoveAt(0);
@@ -549,8 +547,33 @@ public sealed class LayoutHistory
         return true;
     }
 
-    // Ends the run of changes to one setting: the next one is a step of its own.
-    public void Close() => merged = null;
+    // The arrangement by hand: the step in force has it, and so has each step before and after it as far as what changed was
+    // the same there. So an undo takes back what its step did, and nothing that the solver arranged beside it.
+    public void Arrange(string state)
+    {
+        Dictionary<string, string> was = Values(steps[Cursor].State), now = Values(state);
+        steps[Cursor].State = state;
+        foreach (int by in new[] { -1, 1 })
+        {
+            List<string> changed = was.Keys.Union(now.Keys).Where(key => was.GetValueOrDefault(key) != now.GetValueOrDefault(key)).ToList();
+            for (int i = Cursor + by; i >= 0 && i < steps.Count && changed.Count > 0; i += by)
+            {
+                Dictionary<string, string> there = Values(steps[i].State);
+                changed.RemoveAll(key => there.GetValueOrDefault(key) != was.GetValueOrDefault(key));
+                foreach (string key in changed) if (now.TryGetValue(key, out string? value)) there[key] = value; else there.Remove(key);
+                steps[i].State = string.Join("\n", there.Where(one => one.Key[0] == '.').Select(one => one.Value)) + string.Concat(there.Where(one => one.Key[0] != '.').Select(one => LayoutTracker.Cut + one.Value));
+            }
+        }
+    }
+
+    // What an arrangement says, one by one: each line of its look by its name, and its other parts by their places.
+    private static Dictionary<string, string> Values(string state)
+    {
+        string[] parts = state.Split(LayoutTracker.Cut); var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string line in parts[0].Split('\n')) values["." + line.Split('=')[0]] = line;
+        for (int i = 1; i < parts.Length; i++) values[i.ToString(CultureInfo.InvariantCulture)] = parts[i];
+        return values;
+    }
 
     public LayoutStep? Undo() => Move(-1);
     public LayoutStep? Redo() => Move(1);

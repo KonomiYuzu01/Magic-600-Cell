@@ -673,9 +673,6 @@ public sealed partial class ChromeFrame : Control
             changes.See(LayoutFacts());
         }
     }
-    // Whether the layout history's newest step is the one in force: the line's undo key shows only then. The host
-    // that tracks the layout gives it.
-    public Func<bool>? LayoutStepNewest { get; set; }
     public const string LayoutLineName = "LayoutChangeLine";
     private Label? layoutLine;
     private LayoutChangeLayer? changeMarks;
@@ -685,7 +682,7 @@ public sealed partial class ChromeFrame : Control
     public LayoutChangeLayer? ChangeMarks => changeMarks;
 
     private LayoutFacts LayoutFacts() =>
-        new(Workspace, WorkspaceName(Workspace), Model.Plain(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Tokens.Density, Labels, Model.Arranged());
+        new(Workspace, WorkspaceName(Workspace), Model.Plain(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Tokens.Density, Labels);
 
     // Who changes the layout is read at the change: a button that is down counts as the pointer acting.
     private void NoteLayoutChange() { changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0); previews?.Look(); }
@@ -700,7 +697,7 @@ public sealed partial class ChromeFrame : Control
     internal void DragEnds() { string? from = dragFrom; dragFrom = null; if (from != null && Model.Plain() != from) Safe.Raise(Dragged); }
     private void TellDrag(SplitContainer split) { split.DragStarted += DragBegins; split.DragEnded += DragEnds; }
 
-    public string? LayoutLine => changes?.Text(keys?.KeysFor(LayoutChanges.UndoRow, null), LayoutStepNewest?.Invoke() ?? false);
+    public string? LayoutLine => changes?.Text;
 
     private void ShowLayoutMarks()
     {
@@ -778,9 +775,11 @@ public sealed partial class ChromeFrame : Control
     public bool ResetWorkspace(string? id = null)
     {
         id ??= Workspace;
-        if (keeps == null) return id == Workspace && SelectWorkspace(id);
-        if (OwnArrangement(id) is not { } stored || !keeps.Reset(id == Workspace ? Model : null, id, stored)) return false;
-        if (id == Workspace) { baseline = Model.Arranged(); furnished = null; dockWidths.Clear(); }
+        bool widths = id == Workspace && dockWidths.Count > 0;
+        if (widths) { dockWidths.Clear(); dirty = true; }
+        if (keeps == null) return id == Workspace && SelectWorkspace(id) || widths;
+        if (OwnArrangement(id) is not { } stored || !keeps.Reset(id == Workspace ? Model : null, id, stored)) return widths;
+        if (id == Workspace) { baseline = Model.Arranged(); furnished = null; }
         naming = false; dirty = true;
         return true;
     }
@@ -799,7 +798,7 @@ public sealed partial class ChromeFrame : Control
         else if (changed.Contains(shown)) ResetWorkspace(shown);
     }
 
-    public string? ResetReason(string? argument) => keeps?.ResetReason(argument, Workspace, WorkspaceModified, HasWorkspace, WorkspaceName, Workspaces.Stored.ContainsKey, Model.Plain() != Model.Arranged());
+    public string? ResetReason(string? argument) => keeps?.ResetReason(argument, Workspace, Rearranged, HasWorkspace, WorkspaceName, Workspaces.Stored.ContainsKey, Model.Plain() != Model.Arranged());
 
     // "Save as": the arrangement in force becomes a named layout in the user's store, and the frame shows that layout.
     // The layout it leaves keeps its edits. Why the name was refused, or null.
@@ -833,8 +832,10 @@ public sealed partial class ChromeFrame : Control
         return null;
     }
 
-    // A workspace the solver has rearranged is marked on its tab and can be reset to its preset (ADR-D01.38).
+    // A workspace the solver has rearranged is marked on its tab, and one press brings it back as it was stored (ADR-D01.38).
     public bool WorkspaceModified => Model.Arranged() != baseline || furnished != null && !Model.IsOpen(furnished);
+    // The widths of the side panels stand in no layout, but the way back to the stored one takes them along.
+    private bool Rearranged => WorkspaceModified || dockWidths.Count > 0;
     public void MarkBaseline() { baseline = Model.Arranged(); furnished = null; dirty = true; }
     // A pane that the window stands in every layout (the steps of a live solve): once it was open in the layout in use, that
     // layout without it is one that the solver rearranged. Reset brings it back.
@@ -1175,8 +1176,7 @@ public sealed partial class ChromeFrame : Control
         if (keyEnded) EndKeyNotice();
         else if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { SeatNotice(); Notice.Text = ""; Notice.TooltipText = ""; message = null; ClearKeyNote(); }
         if (changes == null) return;
-        // C21: the pointer's act ends with the frame it came in; a mark clears by itself; the line's undo key shows
-        // only while its step is the layout history's newest, which the history says after the frame is laid out.
+        // C21: the pointer's act ends with the frame it came in; a mark and then the line clear by themselves.
         changes.Pointer = false; changes.Tick(delta);
         if (!ReferenceEquals(marksShown, changes.Marked)) ShowLayoutMarks();
         if (layoutLine != null && IsInstanceValid(layoutLine) && (LayoutLine ?? "") is var words && layoutLine.Text != words) { layoutLine.Text = words; layoutLine.TooltipText = words; layoutLine.Visible = words.Length > 0; }
@@ -1328,9 +1328,9 @@ public sealed partial class ChromeFrame : Control
             tab.Pressed += () => { if (!SelectWorkspace(id)) dirty = true; };
             row.AddChild(tab);
         }
-        if (WorkspaceModified)
+        if (Rearranged)
         {
-            Button reset = ChromeWidgets.Tool("", "Reset " + WorkspaceName(Workspace) + (Workspaces.Stored.ContainsKey(Workspace) ? " to its preset" : " to the layout as saved")); reset.Name = "WorkspaceReset"; ChromeIcons.Apply(reset, ResetRow, Tokens, Tokens.Px("icon.small"));
+            Button reset = ChromeWidgets.Tool("", "Back to " + WorkspaceName(Workspace) + " as it was stored"); reset.Name = "WorkspaceReset"; ChromeIcons.Apply(reset, ResetRow, Tokens, Tokens.Px("icon.small"));
             reset.Pressed += () => { if (RowCommand != null) RowCommand(ResetRow, null); else ResetWorkspace(); };
             row.AddChild(reset);
         }
