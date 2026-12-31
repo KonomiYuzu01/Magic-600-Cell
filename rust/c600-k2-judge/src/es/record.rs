@@ -59,6 +59,8 @@ fn frame_key(row: &Value) -> Check<[u64; 4]> {
 }
 
 pub(crate) struct Record<'a> {
+    /// The launches that lost their last rows.
+    broken: BTreeSet<u64>,
     host: BTreeMap<u64, Launch<'a>>,
     driver: BTreeMap<u64, Launch<'a>>,
     sent: BTreeMap<u64, Sent<'a>>,
@@ -88,7 +90,7 @@ pub(crate) struct Sight<'a> {
 
 impl<'a> Record<'a> {
     pub fn new(rows: &'a [Value], choices: &'a [Value], pictures: &'a [Picture]) -> Check<Self> {
-        let mut record = Self { host: BTreeMap::new(), driver: BTreeMap::new(), sent: BTreeMap::new(), pictures: BTreeMap::new() };
+        let mut record = Self { broken: m1::broken(rows), host: BTreeMap::new(), driver: BTreeMap::new(), sent: BTreeMap::new(), pictures: BTreeMap::new() };
         for (launches, rows) in [(&mut record.host, rows), (&mut record.driver, choices)] {
             for row in rows {
                 launches.entry(n(row, "launch")?).or_default().add(row)?;
@@ -253,13 +255,16 @@ impl<'a> Record<'a> {
         let mut saves = Vec::new();
         for (&launch, host) in &self.host {
             for route in host.all("dispatch").iter().filter(|r| s(r, "row").is_ok_and(|row| rows.iter().any(|known| known == row))) {
+                // A launch that broke off can have done it or not. What the judges make of its lost rows holds for this one too.
+                if self.broken.contains(&parent(launch)) && host.of("end", "dispatch", n(route, "id")?).next().is_none() { continue }
                 let end = one(host.of("end", "dispatch", n(route, "id")?))?;
                 if s(end, "fate")? != "completed" { continue }
                 let row = self.pressed(launch, route).and_then(|press| n(press.row, "row")).unwrap_or(0);
                 let told = host.of("saved", "", n(route, "id")?).next();
                 let file = match told {
                     Some(told) => Some(s(told, "row")?.to_owned()),
-                    None => (s(route, "row")? == rows[1]).then(|| typed(log, row)).flatten().map(|name| sha256_hex(format!("files/{name}").as_bytes())),
+                    // Without that row nobody can tell whether a later save that is lost changed the text again.
+                    None => (s(route, "row")? == rows[1] && self.broken.range(parent(launch)..).next().is_none()).then(|| typed(log, row)).flatten().map(|name| sha256_hex(format!("files/{name}").as_bytes())),
                 };
                 let wrote = told.map(|told| s(told, "last").map(str::to_owned)).transpose()?;
                 saves.push(Save { launch: parent(launch), copy: launch != parent(launch), at: n(end, "at")?, row, file, wrote });
@@ -332,9 +337,9 @@ impl<'a> Record<'a> {
         self.host.values().map(|host| host.all("previews").len() as u64).sum()
     }
 
-    /// The driver's last input before the next preview that came after an action, on the solve or on a practice copy of the program. One
+    /// The launch and the driver's last input before the next preview that came after an action, on the solve or on a practice copy of the program. One
     /// on another solve is none of these: the window makes one by itself there when it mixes a new solve or goes on with its mix.
-    pub fn next_preview(&self, act: &Act) -> Option<u64> {
+    pub fn next_preview(&self, act: &Act) -> Option<(u64, u64)> {
         let done = n(act.action, "at").ok()?;
         let solve = |host: &Launch<'a>, opening: &Value| {
             host.all("opening").iter().find(|r| r.get("opening") == Some(opening)).map(|r| r.get("genesis"))
@@ -345,7 +350,7 @@ impl<'a> Record<'a> {
             .map(move |r| (parent(launch), r)));
         let places = rows.filter_map(|(launch, r)| Some((launch, n(r, "at").ok()?)));
         let (launch, at) = places.filter(|&place| place > (act.launch, done)).min()?;
-        n(self.driver.get(&launch)?.last("press", "at", at)?, "row").ok()
+        Some((launch, n(self.driver.get(&launch)?.last("press", "at", at)?, "row").ok()?))
     }
 }
 

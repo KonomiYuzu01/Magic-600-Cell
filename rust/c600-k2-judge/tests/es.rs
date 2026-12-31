@@ -242,6 +242,19 @@ impl Played {
         self.write("sealed", [("files", object([(format!("files/{name}").as_str(), file)]))]);
     }
 
+    /// The program names each document that it saved, and the text that it wrote.
+    fn named(mut self) -> Self {
+        let names: Vec<_> = self.log.iter().filter_map(|r| r.get("action")?.get("text")?.as_str()?.strip_prefix(">file.document.save_as ")).collect();
+        let saves = self.rows.iter().filter(|r| r.get("row") == Some(&hash("file.document.save_as"))).map(|r| v(r, "id").clone());
+        for (id, name) in saves.collect::<Vec<_>>().iter().zip(names) {
+            let end = self.rows.iter().position(|r| is(r, "end") && r.get("id") == Some(id)).unwrap();
+            let mut row = object([("kind", text("saved")), ("row", hash(&format!("files/{name}"))), ("last", hash(name))]);
+            for key in ["id", "launch", "at", "seq", "from"] { set(&mut row, key, v(&self.rows[end], key).clone()); }
+            self.rows.insert(end, row);
+        }
+        self
+    }
+
     /// The puzzle as an action left it, on the screen.
     fn revision(&mut self, order: usize) {
         self.revision += 1;
@@ -414,6 +427,78 @@ fn line_1_needs_a_document_that_was_saved_before_the_first_action() {
     let seal = played.log.iter().position(|r| is(r, "sealed")).unwrap();
     set(&mut played.log[seal], "files", object([]));
     played.only(1, Unprovable);
+}
+
+/// A launch whose end nobody saw may have lost a save with its last rows, or a preview. What cannot be told then is no fault, and nothing
+/// that came before its end or after its successor is taken for lost.
+#[test]
+fn what_a_launch_can_have_lost_is_no_fault() {
+    let broken = |played: &mut Played, launch: usize| {
+        for row in played.rows.iter_mut().filter(|r| is(r, "exit") && r.get("launch") == Some(&int(launch))) {
+            set(row, "unseen", Value::Bool(true));
+        }
+    };
+    let exit = |launch: usize, at: usize| object([("at", int(at)), ("code", int(0)), ("from", text("driver")), ("kind", text("exit")), ("launch", int(launch))]);
+    // The plan: in a launch before the first action, not in that of the action itself.
+    let mut played = Played::solved().named();
+    played.forget("file.document.save_as", 0);
+    broken(&mut played, 1);
+    played.only(1, Failed);
+    played.rows.insert(0, exit(0, 1));
+    played.only(1, Failed);
+    broken(&mut played, 0);
+    let judged = played.only(1, Unprovable);
+    let gaps = v(&judged.facts, "gaps").as_array().unwrap();
+    assert_eq!(gaps.iter().map(|gap| v(gap, "name").as_str().unwrap()).collect::<Vec<_>>(), ["rows.0", "rows.1"]);
+    // The report: in the launch of the last commit or a later one.
+    let mut played = Played::solved().named();
+    played.forget("file.document.save_as", 1);
+    played.rows.insert(0, exit(0, 1));
+    broken(&mut played, 0);
+    played.only(4, Failed);
+    broken(&mut played, 1);
+    played.only(4, Unprovable);
+    // The preview: between the commit that finished an orbit and the launch of the next one that is known.
+    let large = Step::Star(21, 0);
+    let mut played = Played::new(&[MIDDLE, large], &[MIDDLE, Step::Keys(10), large], false).named();
+    broken(&mut played, 1);
+    played.only(4, Failed);
+    let next = played.rows.iter().filter(|r| is(r, "previews")).nth(1).and_then(|r| v(r, "at").as_i64()).unwrap();
+    let last = played.choices.iter().rfind(|r| is(r, "press") && v(r, "at").as_i64().unwrap() <= next).unwrap();
+    let from = v(last, "at").as_i64().unwrap() as usize;
+    let later = |r: &Value| v(r, "at").as_i64().is_some_and(|at| at as usize >= from);
+    let cut = played.rows.iter().position(later).unwrap();
+    let mut between = vec![exit(1, from), object([("epoch", int(2)), ("kind", text("opening")), ("opening", int(1))])];
+    between.extend(["handed", "done", "frame", "delivery"].map(|kind| played.rows[..cut].iter().rfind(|r| is(r, kind)).unwrap().clone()));
+    for row in between.iter_mut().skip(1) {
+        for (key, to) in [("at", int(from)), ("from", text("host")), ("launch", int(2)), ("seq", int(from))] { set(row, key, to); }
+    }
+    let end = played.rows.last_mut().unwrap();
+    set(end, "at", int(usize::MAX >> 1));
+    for row in played.rows[cut..].iter_mut().chain(played.choices.iter_mut().filter(|r| later(r))) { set(row, "launch", int(2)); }
+    played.rows.splice(cut..cut, between);
+    for number in [3, 4] { set(played.entry(number), "epoch", int(2)); }
+    played.only(4, Failed);
+    broken(&mut played, 1);
+    played.only(4, Unprovable);
+}
+
+/// Each input has a row that says what became of it. Only the last one of a launch whose end nobody saw can lack that.
+#[test]
+fn line_2_needs_the_receipt_of_every_input() {
+    let mut played = Played::solved().named();
+    let exit = played.rows.len() - 1;
+    played.key("Down");
+    let receipt = played.choices.pop().unwrap();
+    assert!(is(&receipt, "pressed"));
+    played.only(2, Unprovable);
+    set(&mut played.rows[exit], "unseen", Value::Bool(true));
+    played.lines([Passed; 4]);
+    played.choices.push(receipt);
+    played.lines([Passed; 4]);
+    let first = played.choices.iter().position(|r| is(r, "pressed")).unwrap();
+    played.choices.remove(first);
+    assert_eq!(played.judge().lines[1], Unprovable);
 }
 
 /// A plain save types no name. The program's row names the document and the text that it wrote.
@@ -607,7 +692,12 @@ fn line_2_knows_a_launch_that_the_driver_closed_for_a_rest() {
     };
     closed(4, "paused").lines([Passed; 4]);
     closed(4, "finished").only(2, Unprovable);
-    closed(3, "paused").only(2, Unprovable);
+    // The unit rests over every end of the program that the driver saw.
+    closed(3, "paused").lines([Passed; 4]);
+    closed(3, "finished").only(2, Unprovable);
+    let mut other = closed(3, "paused");
+    set(other.log.last_mut().unwrap(), "code", int(4));
+    other.only(2, Unprovable);
 }
 
 #[test]

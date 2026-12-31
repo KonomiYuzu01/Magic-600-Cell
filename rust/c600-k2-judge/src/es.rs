@@ -265,8 +265,9 @@ fn boundary(unit: &Unit, model: &Model, commits: &[Commit], history: &Check<Hist
     }
     let has = |kind: &str, bad: &dyn Fn(&Value) -> bool| unit.rows.iter().any(|r| is(r, kind) && bad(r));
     if has("refused", &|r| n(r, "actions") != Ok(0)) { told.add(2, Failed, "a refused command changed something"); }
-    let rested = rested(unit.log, unit.rows, unit.choices);
-    if unit.rows.iter().any(m1::unended) || has("exit", &|r| !ended_launch(r,&rested)) || m1::unsure(unit.choices.iter(), unit.choices, unit.rows) {
+    let rested = rested(unit.log, unit.rows, unit.choices, true);
+    if unit.rows.iter().any(m1::unended) || has("exit", &|r| !ended_launch(r,&rested)) || m1::unsure(unit.choices.iter(), unit.choices, unit.rows)
+        || m1::unanswered(unit.choices, unit.rows) {
         told.add(2, Unprovable, "a command, an input or a launch without a known end");
     }
     let Some((start, scramble, seed)) = scramble.and_then(|e| Some((n(e, "number").ok()?, word(e).ok()?, n(e.get("origin")?, "seed").ok()?))) else {
@@ -406,6 +407,14 @@ fn factors(unit: &Unit, record: &Record, bar: &Bar, commits: &[Commit], walk: &W
     share
 }
 
+impl Unit<'_> {
+    /// Whether one of these launches lost rows that can have told of a save or of a preview.
+    fn hides(&self, launches: impl std::ops::RangeBounds<u64>) -> bool {
+        let lost = self.lost.iter().filter(|(.., commands)| *commands > 0).map(|lost| lost.0);
+        lost.chain(m1::broken(self.rows)).any(|launch| launches.contains(&launch))
+    }
+}
+
 /// Line 4 as far as the record decides it.
 fn finish(unit: &Unit, walk: &Walk, last: Option<&(u64, u64)>, saves: Option<&[Save]>, told: &mut Findings) {
     let locks = unit.entries().last().ok_or(Unprovable).and_then(|e| list(e, "orbits"));
@@ -419,7 +428,8 @@ fn finish(unit: &Unit, walk: &Walk, last: Option<&(u64, u64)>, saves: Option<&[S
         (Some(saves), Some(last)) => {
             let after = || saves.iter().filter(|save| (save.launch, save.at) > *last);
             if after().next().is_none() {
-                told.add(4, Failed, "no document was saved after the last commit, so no report compares the plan with it");
+                let outcome = if unit.hides(last.0..) { Unprovable } else { Failed };
+                told.add(4, outcome, "no document was saved after the last commit, so no report compares the plan with it");
             } else if !after().any(|save| reader::sealed(unit.log, saves, save).is_some()) {
                 told.add(4, Unprovable, "no name and digest are known of a document that was saved after the last commit");
             }
@@ -438,6 +448,8 @@ struct Passage<'a> {
     left: bool,
     /// Whether an orbit that is still open had been worked on before, so that this preview need not be the first in it.
     begun: bool,
+    /// Whether an earlier preview can be among the rows that a launch lost in between.
+    hidden: bool,
 }
 
 /// The passages, and the orbits that another action than a commit finished, such as the return to a checkpoint.
@@ -457,10 +469,12 @@ fn passages<'a>(unit: &Unit, record: &Record, commits: &'a [Commit<'a>], walk: &
         });
         let until = unit.prepared + 1..=commit.number;
         let begun = walk.works.range(until.clone()).chain(walk.undone.range(until)).any(|(_, work)| on(work));
-        let to = commit.act.as_ref().ok().filter(|_| !open.is_empty()).and_then(|act| record.next_preview(act));
+        let act = commit.act.as_ref().ok().filter(|_| !open.is_empty());
+        let (launch, to) = act.and_then(|act| record.next_preview(act)).unzip();
+        let hidden = act.zip(launch).is_some_and(|(act, launch)| unit.hides(act.launch..launch));
         let from = commit.press.as_ref().ok().and_then(|press| n(press.row, "row").ok());
         let effort = from.zip(to).filter(|(from, to)| from <= to).map(|(from, to)| effort(unit.log, from, to));
-        Some(Passage { commit, orbits, effort, left: !open.is_empty(), begun })
+        Some(Passage { commit, orbits, effort, left: !open.is_empty(), begun, hidden })
     }).collect();
     let mine = |number: u64| commits.iter().any(|commit| commit.number == number);
     let others = ends.iter().filter(|(_, &end)| end > unit.prepared && end != u64::MAX && !mine(end) && !left(end).is_empty());
@@ -479,7 +493,7 @@ fn automation(passages: &[Passage], others: &[usize], told: &mut Findings) {
     for (passage, [_, inputs]) in passages.iter().filter_map(|p| Some((p, p.effort?))).filter(|(_, [_, inputs])| *inputs > NEXT_ORBIT) {
         let why = format!("automation: {inputs} inputs from commit {}, which finished an orbit, to the next preview, and {NEXT_ORBIT} are allowed",
             passage.commit.number);
-        told.add(4, if passage.begun { Unprovable } else { Failed }, why);
+        told.add(4, if passage.begun || passage.hidden { Unprovable } else { Failed }, why);
     }
 }
 
@@ -490,8 +504,7 @@ fn plan(unit: &Unit, first: Option<&(u64, u64)>, saves: Option<&[Save]>, told: &
     };
     let before = |save: &&Save| (save.launch, save.at) < *first;
     if !saves.iter().any(|save| before(&save)) {
-        let hidden = unit.lost.iter().any(|&(launch, _, commands)| launch < first.0 && commands > 0);
-        let outcome = if hidden { Unprovable } else { Failed };
+        let outcome = if unit.hides(..first.0) { Unprovable } else { Failed };
         told.add(1, outcome, "no document was saved before the first action on the puzzle");
     } else if !saves.iter().filter(before).any(|save| reader::sealed(unit.log, saves, save).is_some()) {
         told.add(1, Unprovable, "no name and digest are known of a document that was saved before the first action on the puzzle");
@@ -550,7 +563,11 @@ pub fn judge(unit: &Unit, model: &Model) -> Judged {
         ("commands", int(commands)), ("launch", int(launch)), ("name", text(&format!("rows.{launch}"))), ("rows", int(rows)),
         ("why", text("lost behind the completed app.exit, where the journal has the pause of the running time and nothing else")),
     ]);
-    facts.push(("gaps", Value::Array(unit.lost.iter().map(gap).collect())));
+    let broken = |launch: u64| object([
+        ("commands", Value::Null), ("launch", int(launch)), ("name", text(&format!("rows.{launch}"))), ("rows", Value::Null),
+        ("why", text("a launch whose end nobody saw, as the record names it: its last rows are lost, and nobody knows how many")),
+    ]);
+    facts.push(("gaps", Value::Array(unit.lost.iter().map(gap).chain(m1::broken(unit.rows).into_iter().map(broken)).collect())));
     let lines = [1, 2, 3, 4].map(|line| told.line(line));
     let worst = [Contradiction, Failed].into_iter().find(|outcome| lines.contains(outcome));
     let mut open = told.said(false);

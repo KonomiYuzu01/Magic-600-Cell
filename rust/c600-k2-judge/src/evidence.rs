@@ -454,8 +454,17 @@ fn is_copy_of(row_launch: u64, parent: u64) -> bool {
     (row_launch >> 32) == parent && (row_launch & 0xFFFF_FFFF) > 0
 }
 
-/// Reads the rows of one launch (and any practice-copy launches it opened) against what the driver kept of it.
-fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums: &mut Sums) -> Result<()> {
+/// Closes what was still open in a launch that broke off. The next one can open the same solves again. What the program did not say any
+/// more can only be at the end, because its rows are numbered: an action among it stands in a journal and has no row here.
+fn broke_off(host: &mut HostState, solves: &mut [Solve], sums: &mut Sums) {
+    if host.stopped { return }
+    sums.leave(host.pending.is_none(), "the last commit has no confirmed result on screen");
+    for &at in host.open.values().chain(host.research_open.values().filter_map(|session| session.at.as_ref())) { solves[at].open = false; }
+}
+
+/// Reads the rows of one launch (and any practice-copy launches it opened) against what the driver kept of it. `unseen` says that the
+/// record names it as one whose end nobody saw: then the program's last rows and its own counts can be missing, and nothing else.
+fn launch(rows: &mut Rows, end: &Value, number: u64, unseen: bool, solves: &mut [Solve], sums: &mut Sums) -> Result<()> {
     let mut driver: (u64, u64, String) = Default::default();
     let mut main = HostState::default();
     let mut copies: BTreeMap<u64, HostState> = BTreeMap::new();
@@ -496,10 +505,15 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
         if from == 0 {
             match kind {
                 "launch" => confirm(hash(&row, "nonce")? == hash(end, "nonce")?, "a launch that the driver does not know")?,
+                "exit" if unseen && !main.stopped => {
+                    std::iter::once(&mut main).chain(copies.values_mut()).for_each(|host| broke_off(host, solves, sums));
+                    confirm(row.get("code") == Some(field(end, "exit")?), "the driver saw another exit")?;
+                    break;
+                }
                 "exit" => {
                     confirm(main.stopped, format!("launch {number} has no last row of the program"))?;
-                    let told = outcomes.len() == copies.len();
-                    confirm(told, format!("a practice copy of launch {number} has no end"))?;
+                    // Nobody says how a copy ended, or its process. Its own rows still say all that it did, up to its last one below.
+                    sums.leave(outcomes.len() == copies.len(), format_args!("a practice copy of launch {number} has no end"));
                     for (&cl, copy) in copies.iter().filter(|&(cl, copy)| !absent(&outcomes, *cl, copy)) {
                         confirm(outcomes.get(&cl) != Some(&true), format!("copy {cl} of launch {number} never started, and it has rows"))?;
                         confirm(copy.opened_any, format!("copy {cl} of launch {number} has no opening"))?;
@@ -791,8 +805,14 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
             }
         }
     }
+    // A program that broke off has not counted anything, and the driver writes that down as no rows and no counts.
+    let silent = |of: &Value| -> Result<bool> {
+        let works = required(of, "works")?;
+        Ok(unseen && WORKS.iter().all(|name| works.get(name) == Some(&Value::Null)))
+    };
+    let nothing = (0, 0, String::new());
     let kept = required(end, "producers")?;
-    for (name, (count, _, last)) in PRODUCERS.iter().zip([&driver, &main.head]) {
+    for (name, (count, _, last)) in PRODUCERS.iter().zip([&driver, if silent(end)? { &nothing } else { &main.head }]) {
         let kept = field(kept, name)?;
         let same = nat(kept, "rows")? == *count && string(kept, "last")? == last;
         confirm(same, format!("the {name} of launch {number} ended at another row"))?;
@@ -836,9 +856,11 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
         let cl = nat(entry, "launch")?;
         let copy = copies.get(&cl).filter(|_| checked.insert(cl))
             .ok_or_else(|| unprovable(format!("unknown copy {cl} in launch {number}")))?;
-        let same = nat(entry, "rows")? == copy.head.0 && string(entry, "last")? == copy.head.2;
+        let silent = silent(entry)?;
+        let head = if silent { &nothing } else { &copy.head };
+        let same = nat(entry, "rows")? == head.0 && string(entry, "last")? == head.2;
         confirm(same, format!("copy {cl} of launch {number} ended at another row"))?;
-        if absent(&outcomes, cl, copy) { continue }
+        if silent || absent(&outcomes, cl, copy) { continue }
         let cw = required(entry, "works")?;
         let research = cw.get("research").map_or(Ok(0), |_| nat(cw, "research").map_err(|_| unprovable("no copy research count")))?;
         confirm(research == copy.research_begun, "practice research count mismatch")?;
@@ -858,15 +880,15 @@ pub fn evidence(stream: &Path, ends: &Path, folders: &[PathBuf]) -> Result<Value
     while let Some(row) = rows.next()? {
         if string(&row, "kind")? == "past" { shown.insert(nat(&row, "order")?); }
     }
-    let read = read(stream, ends, folders, shown, None, false)?;
+    let read = read(stream, ends, folders, shown, &BTreeSet::new(), None, false)?;
     read.open.map_or(Ok(read.said), Err)
 }
 
 /// [`evidence`], and what launches lost behind their completed `app.exit`, where the journal proves that only the pause of
 /// the running time came there. Every other loss refuses the stream, as it always does. What is only open comes beside the rest.
-/// `shown` holds the earlier states that the rows `past` name.
-pub(crate) fn for_unit(stream: &Path, ends: &Path, folders: &[PathBuf], shown: BTreeSet<u64>, expert: bool) -> Result<Told> {
-    read(stream, ends, folders, shown, expert.then(Vec::new), true)
+/// `shown` holds the earlier states that the rows `past` name, and `unseen` the launches that the record names as those whose end nobody saw.
+pub(crate) fn for_unit(stream: &Path, ends: &Path, folders: &[PathBuf], shown: BTreeSet<u64>, unseen: &BTreeSet<u64>, expert: bool) -> Result<Told> {
+    read(stream, ends, folders, shown, unseen, expert.then(Vec::new), true)
 }
 
 /// What the reader found. `open` is the first thing that nobody confirms and that takes nothing from the other rows.
@@ -876,7 +898,7 @@ pub(crate) struct Told {
     pub open: Option<Failure>,
 }
 
-fn read(stream: &Path, ends: &Path, folders: &[PathBuf], shown: BTreeSet<u64>, lost: Option<Vec<Lost>>, judge: bool) -> Result<Told> {
+fn read(stream: &Path, ends: &Path, folders: &[PathBuf], shown: BTreeSet<u64>, unseen: &BTreeSet<u64>, lost: Option<Vec<Lost>>, judge: bool) -> Result<Told> {
     let wanted = std::sync::Arc::new(shown);
     let ends = document(ends, ENDS_BYTES)?;
     ensure(ends.get("format") == Some(&text(ENDS)), "ends of an unknown format")?;
@@ -902,7 +924,8 @@ fn read(stream: &Path, ends: &Path, folders: &[PathBuf], shown: BTreeSet<u64>, l
         unsaid: BTreeSet::new(),
     };
     for (i, end) in launches.iter().enumerate() {
-        launch(&mut rows, end, i as u64 + 1, &mut solves, &mut sums)?;
+        let number = i as u64 + 1;
+        launch(&mut rows, end, number, unseen.contains(&number), &mut solves, &mut sums)?;
     }
     confirm(rows.next()?.is_none(), "a launch that the driver does not know")?;
     let mut read = Vec::new();

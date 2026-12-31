@@ -39,6 +39,8 @@ struct Verdict {
     statement: Value,
     /// What the judge of a long unit hands out beside its lines.
     facts: Value,
+    /// The launches whose end nobody saw, as the record names them. Whoever reads the answer sees by it what the judge took without a last row.
+    unseen: BTreeSet<u64>,
 }
 
 impl Verdict {
@@ -60,7 +62,10 @@ impl Verdict {
             ("missing", Value::Array(self.missing.iter().map(|s| text(s)).collect())),
             ("statement", self.statement.clone()),
         ]);
-        if let (Value::Object(said), true) = (&mut said, self.facts != Value::Null) { said.insert("facts".into(), self.facts.clone()); }
+        if let Value::Object(said) = &mut said {
+            if self.facts != Value::Null { said.insert("facts".into(), self.facts.clone()); }
+            if !self.unseen.is_empty() { said.insert("unseen".into(), Value::Array(self.unseen.iter().map(|&launch| int(launch)).collect())); }
+        }
         said
     }
 }
@@ -322,11 +327,11 @@ fn prefix_map(journal: &Path) -> Result<BTreeMap<(u64, String), u64>> {
 
 pub(crate) fn is(r: &Value, kind: &str) -> bool { r.get("kind").and_then(Value::as_str) == Some(kind) }
 
-/// The launches that ended over unsaved text because the driver closed the program for a rest of the unit (`UNSAVED_EXIT`,
-/// `driver.py`). A start of the program is an `opening`, or an `opened` of a driver that did not write the other yet. It is the launch
-/// that the driver's `choices` name for a row between it and the next one. Where they name none, as many starts as launches are the
-/// same one after the other. Otherwise some start did not become a launch, or nobody wrote it down, and nobody knows which is which.
-pub(crate) fn rested(log: &[Value], rows: &[Value], choices: &[Value]) -> BTreeSet<u64> {
+/// The parts of the driver's log from each start of the program to the next one, with the launch that it was if that is known. A start is
+/// an `opening`, or an `opened` of a driver that did not write the other yet. It is the launch that the driver's `choices` name for a row
+/// between it and the next one. Where they name none, as many starts as launches are the same one after the other. Otherwise some start
+/// did not become a launch, or nobody wrote it down, and nobody knows which is which.
+pub(crate) fn parts<'a>(log: &'a [Value], rows: &[Value], choices: &[Value]) -> Vec<(Option<u64>, &'a [Value])> {
     let mut starts = Vec::new();
     let mut opening = false;
     for (at, r) in log.iter().enumerate() {
@@ -340,33 +345,73 @@ pub(crate) fn rested(log: &[Value], rows: &[Value], choices: &[Value]) -> BTreeS
         if told.is_empty() { Some(nth).filter(|_| same) } else { told.first().copied().filter(|_| told.len() == 1) }
     };
     let ends = starts.iter().skip(1).copied().chain([log.len()]);
-    let rest = |part: &[Value]| {
+    starts.iter().zip(ends).zip(1..).map(|((&from, to), nth)| (launch(from, to, nth), &log[from..to])).collect()
+}
+
+/// The launches that ended with an error of which the driver's log tells the cause, with its code: a program that the driver closed for a
+/// rest of the unit over unsaved text (`UNSAVED_EXIT`, `driver.py`). A `long` unit goes on after more than that: a program that ended in
+/// whatever other way as the driver closed it for a rest; one that broke down, for which the unit rested; and one that somebody else than
+/// the solver closed over unsaved text. What such a program did up to its end is known all the same: its last row and its own counts are
+/// in the ends, or the record names it as one whose end nobody saw (`unseen`).
+pub(crate) fn rested(log: &[Value], rows: &[Value], choices: &[Value], long: bool) -> BTreeSet<(u64, u64)> {
+    let code = |part: &[Value]| {
         let mut ends = part.iter().filter(|r| matches!(r.get("kind").and_then(Value::as_str), Some("exit" | "end" | "closed")));
-        ends.next().is_some_and(|r| is(r, "end") && r.get("class") == Some(&text("paused")))
-            && ends.next().is_some_and(|r| is(r, "closed") && r.get("code") == Some(&int(UNSAVED_EXIT)) && r.get("ended") == Some(&Value::Bool(false)))
+        let (first, second) = (ends.next()?, ends.next());
+        let paused = |r: &Value| is(r, "end") && r.get("class") == Some(&text("paused"));
+        let code = |r: &Value| nat(r, "code").ok();
+        if paused(first) {
+            let closed = second.filter(|r| is(r, "closed"))?;
+            return code(closed).filter(|&code| long || code == UNSAVED_EXIT && closed.get("ended") == Some(&Value::Bool(false)));
+        }
+        code(first).filter(|&code| long && is(first, "exit")
+            && if code == UNSAVED_EXIT { first.get("asked") == Some(&Value::Bool(false)) } else { second.is_some_and(paused) })
     };
-    starts.iter().zip(ends).zip(1..).filter(|((&from, to), _)| rest(&log[from..*to]))
-        .filter_map(|((&from, to), nth)| launch(from, to, nth)).collect()
+    parts(log, rows, choices).into_iter().filter_map(|(launch, part)| Some((launch?, code(part)?))).collect()
 }
 
-pub(crate) fn ended_launch(r: &Value, rests: &BTreeSet<u64>) -> bool {
-    nat(r, "code").is_ok_and(|code| code == 0
-        || code == UNSAVED_EXIT && nat(r, "launch").is_ok_and(|launch| rests.contains(&launch)))
+pub(crate) fn ended_launch(r: &Value, rests: &BTreeSet<(u64, u64)>) -> bool {
+    nat(r, "code").is_ok_and(|code| code == 0 || nat(r, "launch").is_ok_and(|launch| rests.contains(&(launch, code))))
 }
 
-/// Project only verified driver rests to normal exits for the task judges, after the raw stream matched ends.
-fn known_exits(log: &[Value], rows: &mut [Value], choices: &[Value]) {
-    let rests = rested(log, rows, choices);
-    for row in rows.iter_mut().filter(|r| is(r,"exit") && ended_launch(r, &rests)) {
-        if let Value::Object(fields) = row { fields.insert("code".into(), int(0)); }
+/// Project only verified driver rests to normal exits for the task judges, after the raw stream matched ends. The exit of a launch whose end
+/// nobody saw says so from here on.
+fn known_exits(log: &[Value], rows: &mut [Value], choices: &[Value], unseen: &BTreeSet<u64>, long: bool) {
+    let rests = rested(log, rows, choices, long);
+    for row in rows.iter_mut().filter(|r| is(r,"exit")) {
+        let broken = nat(row, "launch").is_ok_and(|launch| unseen.contains(&launch));
+        if !broken && !ended_launch(row, &rests) { continue }
+        if let Value::Object(fields) = row {
+            fields.insert("code".into(), int(0));
+            if broken { fields.insert("unseen".into(), Value::Bool(true)); }
+        }
     }
+}
+
+/// The launches whose end nobody saw, as the last row that the record was kept with names them (`private_record.py`): the driver died, or
+/// the program did, and what the program said last is gone with its own counts. Only a long unit goes on after that. A launch of which
+/// the ends lack something and which nobody names is not in here, and its gap stays one.
+fn unseen(kept: &Value, log: &[Value], launches: &[Value], long: bool) -> Result<BTreeSet<u64>> {
+    let mut named = BTreeSet::new();
+    for one in kept.get("unseen").map_or(Ok(&[][..]), |_| list(kept, "unseen"))? {
+        let one = one.as_i64().and_then(|one| u64::try_from(one).ok()).filter(|&one| 0 < one && one <= launches.len() as u64);
+        known(one.is_some_and(|one| named.insert(one)), "unreadable names of the launches whose end nobody saw")?;
+    }
+    known(long || named.is_empty(), "a short unit went on after a launch whose end nobody saw")?;
+    let lacks = |end: &Value| {
+        let counts = |of: &Value| of.get("works").and_then(Value::as_object).is_some_and(|works| works.values().any(|count| *count == Value::Null));
+        end.get("exit") == Some(&Value::Null) || counts(end) || end.get("copies").and_then(Value::as_array).is_some_and(|copies| copies.iter().any(counts))
+    };
+    known(named.iter().all(|&one| lacks(&launches[one as usize - 1])), "the record names a launch whose end is there as one whose end nobody saw")?;
+    let mended = log.iter().filter(|r| is(r, "record")).filter_map(|r| nat(r.get("mended")?, "launch").ok());
+    known(mended.into_iter().all(|one| named.contains(&one)), "the record was mended after a launch without an end, and does not name it at last")?;
+    Ok(named)
 }
 
 /// G4: everything ended in a known way, and a refusal changed nothing.
 fn general_ends(rows: &[Value], choices: &[Value]) -> Result<()> {
     ensure(!rows.iter().any(|r| is(r, "refused") && nat(r, "actions").is_ok_and(|n| n != 0)), "a refused action changed something")?;
     known(!rows.iter().any(|r| m1::unended(r) || is(r, "exit") && nat(r,"code").ok() != Some(0) || is(r, "stop") && nat(r, "lost").ok() != Some(0)), "work or a launch without a known end")?;
-    known(!m1::unsure(choices.iter(), choices, rows), "an input without a known outcome")
+    known(!m1::unsure(choices.iter(), choices, rows) && !m1::unanswered(choices, rows), "an input without a known outcome")
 }
 
 /// The one gate before `Passed`, whatever a task's own judge asked: everything ended in a known way (`general_ends`). ES alone bears a
@@ -486,7 +531,7 @@ fn gaps(task: &str, rows: &[Value], choices: &[Value]) -> Vec<String> {
     let decisions = || choices.iter().filter(|r| r.get("kind") == Some(&text("decision")));
     let unsure = decisions().filter(|r| r.get("delivery") != r.get("handed")).count();
     let mut said = Vec::new();
-    if m1::unsure(choices.iter(), choices, rows) { said.push("an input without a known outcome".into()); }
+    if m1::unsure(choices.iter(), choices, rows) || m1::unanswered(choices, rows) { said.push("an input without a known outcome".into()); }
     if unsure > 0 && matches!(task, "M1" | "M3" | "M4" | "M8") { said.push(format!("nobody knows that the solver had the last picture handed over ({unsure} of {} decisions)", decisions().count())); }
     if matches!(task, "M1" | "M3" | "M4" | "M8") && of(rows, "previews") > 0 && of(rows, "look") == 0 { said.push("the window never told that a preview was shown whole (no look row)".into()); }
     if task == "M10" && of(rows, "checked") == 0 { said.push("no row says which file a check read, nor what it answered (checked)".into()); }
@@ -506,7 +551,7 @@ fn shown_as(frame: &Value) -> Result<stream::Key> {
 fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scratch: &Path) -> Verdict {
     let mut v = Verdict {
         unit: None, task: None, channel: None, end: None, verdict: "Unprovable", general: "Unprovable", task_judge: "none",
-        lines: vec![], reasons: vec![], missing: vec![], statement: Value::Null, facts: Value::Null,
+        lines: vec![], reasons: vec![], missing: vec![], statement: Value::Null, facts: Value::Null, unseen: BTreeSet::new(),
     };
     let mut short = false;
     let mut gap = Gaps::default();
@@ -571,13 +616,16 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         check_seal(&ends_b, field(kept_f, "ends")?, "ends file")?;
         let long = matches!(task.as_str(), "ES" | "EJ");
         // On resume ends is rewritten. The two chains must still start with every previously kept byte.
-        let rests: Vec<&Value> = segments.collect();
-        for row in &rests { known(nat(row, "segment")? == seg, "a change of private segment")?; }
+        for row in segments { known(nat(row, "segment")? == seg, "a change of private segment")?; }
+        // So must they with what the next driver found and mended after one that died.
+        let own = log[..log.iter().position(|r| std::ptr::eq(r, kept)).unwrap_or(0)].iter().filter(|r| is(r, "record"));
+        let rests = own.filter_map(|r| if string(r, "state").ok() == Some("kept") { Some(field(r, "files")) } else { r.get("mended").map(|m| field(m, "files")) })
+            .collect::<Result<Vec<_>>>()?;
         let chain = |path: &Path, name: &str, each: &mut dyn FnMut(Value)| -> Result<Value> {
             let (what, file) = (format!("private {name}"), open(path, &format!("private {name}"))?);
             // The judge of a short unit takes every row, so that its memory grows with the file.
             known(long || file.metadata()?.len() <= SHORT_BYTES, &format!("{what} exceeds size limit"))?;
-            let before = rests.iter().map(|row| field(field(row, "files")?, name)).collect::<Result<Vec<_>>>()?;
+            let before = rests.iter().map(|files| field(files, name)).collect::<Result<Vec<_>>>()?;
             stream::sealed_rows(file, field(kept_f, name)?, &before, name == "choices", each)
         };
         let matched = if long { opts.handoff.map(places).unwrap_or_default() } else { BTreeSet::new() };
@@ -632,8 +680,11 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 }
             }
         }
-        for l in list(&ends, "launches")? {
+        let launches = list(&ends, "launches")?;
+        let unseen = unseen(kept, &log, launches, long).or_else(|open| hold(&mut gap.cut, Err(open)).map(|_| BTreeSet::new()))?;
+        for (l, number) in launches.iter().zip(1..) {
             let w = field(l, "works")?;
+            if unseen.contains(&number) { continue }
             if l.get("exit").is_none_or(|x| *x == Value::Null) || w.get("dispatch") == Some(&Value::Null) || w.get("job") == Some(&Value::Null) || w.get("research") == Some(&Value::Null) {
                 hold(&mut gap.cut, Err(missing("launch exit or work count is null")))?;
             }
@@ -681,14 +732,22 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         }
         let mut lost = Vec::new();
         if foreign.is_none() {
-            let read = evidence::for_unit(&stream_p, &ends_p, &folders, shown, task == "ES");
+            let read = evidence::for_unit(&stream_p, &ends_p, &folders, shown, &unseen, task == "ES");
             hold(&mut gap.cut, read.and_then(|read| {
                 (lost, gap.open) = (read.lost, read.open);
                 let works = field(&read.said, "works")?;
-                known(["dispatch", "job"].iter().all(|kind| works.get(kind) != Some(&Value::Null)), "unconfirmed work counts in evidence")
+                // Without the counts of the launches that are named there is no sum, and every other launch was held against its own.
+                known(!unseen.is_empty() || ["dispatch", "job"].iter().all(|kind| works.get(kind) != Some(&Value::Null)), "unconfirmed work counts in evidence")
             }))?;
         }
-        known_exits(&log, &mut sbodies, &cbodies);
+        known_exits(&log, &mut sbodies, &cbodies, &unseen, long);
+        v.unseen = unseen;
+        // The driver writes a start down before it starts the program. One without a launch is known only where the driver then found no program.
+        let never = |part: &[Value]| part.iter().any(|r| is(r, "closed") && r.get("code") == Some(&Value::Null) && r.get("ended") == Some(&Value::Bool(false)))
+            && !part.iter().any(|r| is(r, "opened") || is(r, "seen"));
+        let starts = self::parts(&log, &sbodies, &cbodies);
+        let without = starts.iter().filter(|(launch, part)| launch.is_none() && never(part)).count();
+        hold(&mut gap.cut, known(!long || starts.len() <= launches.len() + without, "a start of the program that no launch belongs to"))?;
 
         let main_idx = rels.iter().position(|&r| r == "session").or_else(|| rels.iter().position(|r| r.ends_with("/session"))).unwrap_or(0);
         let (mut main_rep, pid, mut research) = (Value::Null, std::process::id(), Vec::new());

@@ -342,6 +342,90 @@ fn plan_after_first_twist() {
     put(end, "at", int(34));
     s.want(Failed);
 }
+/// The unit's second launch is the scene, and nobody saw the end of the first. `left` is what the driver found in the folder of the
+/// documents after that, by name and text, or nothing where it did not say.
+fn behind_a_broken_launch(mut s: Scene, left: Option<&[(&str, &str)]>) -> (Scene, Vec<Value>) {
+    let row = |kind: &str, fields: Value| extend(fields, [("kind", text(kind))]);
+    let exit = object([("at", int(1)), ("code", int(0)), ("from", text("driver")), ("launch", int(1)), ("unseen", Value::Bool(true))]);
+    let launch = |number: u64| object([("at", int(0)), ("from", text("driver")), ("launch", int(number))]);
+    s.rows.splice(0..0, [row("launch", launch(1)), row("exit", exit), row("launch", launch(2))]);
+    let mut log = vec![row("opening", object([])), row("opened", object([]))];
+    if let Some(left) = left {
+        let files = left.iter().map(|(name, body)| (format!("files/{name}.6cs"), Value::Array(vec![int(body.len() as u64), hash(body)])));
+        log.push(row("found", object([("files", Value::Object(files.collect()))])));
+    }
+    log.extend([row("opening", object([])), row("opened", object([]))]);
+    let capture = Value::Array(vec![int(6_000_000), int(7_000_000)]);
+    log.push(row("seen", object([("frame", s.pictures[0].1.clone()), ("device", int(10)), ("surface", int(20)), ("capture", capture)])));
+    for r in s.choices.iter_mut().filter(|r| ["look", "delivery", "decision"].iter().any(|kind| is(r, kind))) {
+        put(r, "at", int(nat(r, "at").unwrap() + 8_000_000));
+        put(r, "row", int(log.len() as u64));
+    }
+    (s, log)
+}
+/// A save of the plan can be among the rows that a launch lost before the first action. The files that the next driver found tell
+/// whether it is.
+#[test]
+fn a_plan_that_a_broken_launch_can_have_saved_is_no_fault() {
+    // The plan is first saved after the first action, or it is changed after that.
+    let late = || {
+        let mut s = Scene::on_launch(2);
+        put(s.rows.iter_mut().find(|r| is(r, "end")).unwrap(), "at", int(34));
+        s
+    };
+    for (left, wanted) in [
+        (None, Unprovable), (Some(&[("plan", "plan")][..]), Unprovable), (Some(&[("plan", "older plan")][..]), Unprovable), (Some(&[][..]), Failed),
+        (Some(&[("views", "views")][..]), Failed),
+    ] {
+        let (s, log) = behind_a_broken_launch(late(), left);
+        let judged = s.with_log(&log);
+        assert_eq!(judged.lines, [wanted, Passed, Passed, Passed], "{left:?} {:?} {:?}", judged.failed, judged.open);
+    }
+    // A plan that was saved in time behind that launch stays the plan, whatever the launch lost.
+    let (s, log) = behind_a_broken_launch(Scene::on_launch(2), None);
+    assert_eq!(s.with_log(&log).lines, [Passed; 4]);
+}
+/// No later frame than the picture's may have stood on the screen as it was taken. The window's rows tell that, but not the lost ones.
+#[test]
+fn a_view_at_the_end_of_a_broken_launch_needs_a_later_row_of_the_window() {
+    let (mut s, log) = behind_a_broken_launch(Scene::on_launch(2), None);
+    s.rows.push(object([("at", int(13_000_000)), ("code", int(0)), ("from", text("driver")), ("kind", text("exit")), ("launch", int(2))]));
+    assert_eq!(s.with_log(&log).lines, [Passed; 4]);
+    put(s.rows.last_mut().unwrap(), "unseen", Value::Bool(true));
+    let judged = s.with_log(&log);
+    assert_eq!(judged.lines, [Passed, Passed, Unprovable, Passed]);
+    assert!(judged.open.iter().any(|why| why.contains("the window's rows behind the view picture are lost")), "{:?}", judged.open);
+    s.host(12_000_000, "press", [("id", int(500))]);
+    assert_eq!(s.with_log(&log).lines[2], Unprovable);
+    s.host(12_000_001, "press", [("id", int(501))]);
+    assert_eq!(s.with_log(&log).lines, [Passed; 4]);
+}
+/// The rule of a counterexample can have been saved first in such a launch too.
+#[test]
+fn a_rule_that_a_broken_launch_can_have_saved_is_no_fault() {
+    let late = || {
+        let mut s = Scene::on_launch(2);
+        s.save(12, "document", "# EJ counterexample\nthe statement");
+        for i in 0..2 { put(s.reader(i), "document", hash("# EJ counterexample\nthe statement")); }
+        s.save(90, "rule", "rule");
+        s
+    };
+    let said = |judged: &es::Judged, why: &str| judged.failed.iter().chain(&judged.open).any(|said| said.contains(why));
+    let fault = "rule written after its counterexample";
+    let counter = |s: &mut Scene| {
+        // The solver's own state breaks the statement.
+        put(s.state(0), "state_digest", hash("seen"));
+        put(s.state(0), "holds", Value::Bool(false));
+    };
+    for (left, faulty) in [(None, false), (Some(&[("rule", "rule")][..]), false), (Some(&[][..]), true), (Some(&[("rule", "older rule")][..]), true)] {
+        let mut s = late();
+        counter(&mut s);
+        let (s, log) = behind_a_broken_launch(s, left);
+        let judged = s.with_log(&log);
+        assert_eq!((said(&judged, fault), said(&judged, "a save of the rule can be among the rows that launch 1 lost")), (faulty, !faulty),
+            "{left:?} {:?} {:?}", judged.failed, judged.open);
+    }
+}
 #[test]
 fn engine_height_and_completed_answer_required() {
     for (k, val) in [

@@ -2,6 +2,7 @@
 mod support;
 #[allow(dead_code)]
 mod attack;
+mod broken;
 mod long;
 mod m9;
 use c600_digest::sha256_hex;
@@ -156,6 +157,10 @@ impl Played {
             }
         } else if mode == "quick" {
             solve.turn(1);
+            solve.turn(3);
+        } else if mode == "twice" {
+            solve.turn(1);
+            solve = solve.reopen();
             solve.turn(3);
         } else if mode == "m5_ok" || mode == "m5_unpressed" || mode == "m5_imported" {
             solve.turn(1);
@@ -697,11 +702,16 @@ impl Played {
         for (i, r) in choices.iter_mut().enumerate() {
             set(r, "seq", int(i + 1));
         }
+        // What the ends lack of a program that broke off, by the mark of its last row (`broken::part`).
+        let silent: Vec<_> = stream.iter_mut().filter(|r| is(r, "exit")).map(|r| {
+            let Value::Object(fields) = r else { panic!() };
+            fields.remove("silent")
+        }).collect();
         let stream_bytes = make_chain(&stream_header, &stream);
         let lines: Vec<_> = stream_bytes.split(|&b| b == b'\n').skip(1).collect();
         let ends_path = self.unit_dir.join("evidence/ends-1.json");
         let mut ends = json::parse(&fs::read(&ends_path).unwrap()).unwrap();
-        let launches = stream.iter().enumerate().filter(|(_, r)| is(r, "exit")).map(|(i, exit)| {
+        let launches = stream.iter().enumerate().filter(|(_, r)| is(r, "exit")).zip(&silent).map(|((i, exit), silent)| {
             let mine = |from: &str| -> Vec<&Value> {
                 stream.iter().filter(|r| r.get("launch") == exit.get("launch") && r.get("from") == Some(&text(from))).collect()
             };
@@ -711,11 +721,15 @@ impl Played {
             };
             let researched = int(host.iter().filter(|r| is(r, "rbegin")).count());
             let works = |work: &str| host.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text(work))).count();
+            let (mut said, mut counted) = (host.last().map_or(Value::Null, |_| own(&host)),
+                object([("dispatch", int(works("dispatch") + commands)), ("job", int(works("job"))), ("research", researched)]));
+            if silent.is_some() { counted = object([("dispatch", Value::Null), ("job", Value::Null)]) }
+            if *silent == Some(text("whole")) { said = object([("rows", int(0)), ("last", text(""))]) }
             object([
                 ("nonce", v(driver[0], "nonce").clone()), ("exit", v(exit, "code").clone()), ("rows", int(i + 1)),
                 ("last", text(&sha256_hex(lines[i]))),
-                ("producers", object([("driver", own(&driver)), ("host", own(&host))])),
-                ("works", object([("dispatch", int(works("dispatch") + commands)), ("job", int(works("job"))), ("research", researched)])),
+                ("producers", object([("driver", own(&driver)), ("host", said)])),
+                ("works", counted),
             ])
         });
         *change(&mut ends, "launches") = Value::Array(launches.collect());
@@ -723,6 +737,15 @@ impl Played {
         fs::write(&stream_path, &stream_bytes).unwrap();
         fs::write(&choices_path, &choices_bytes).unwrap();
         fs::write(&ends_path, &ends_bytes).unwrap();
+        // A driver that mended the record says how far it goes: here by the number of the rows, in the log by the seal of those.
+        for r in log.iter_mut().filter(|r| r.get("mended").is_some()) {
+            let files = change(change(r, "mended"), "files");
+            for (name, bytes) in [("stream", &stream_bytes), ("choices", &choices_bytes)] {
+                let Some(rows) = v(files, name).as_i64() else { continue };
+                let until: usize = bytes.split_inclusive(|&b| b == b'\n').take(rows as usize + 1).map(<[u8]>::len).sum();
+                *change(files, name) = Value::Array(vec![int(until), text(&sha256_hex(&bytes[..until]))]);
+            }
+        }
         for r in log.iter_mut().filter(|r| r.get("state") == Some(&text("kept")) && r.get("files").is_some()) {
             for (name, bytes) in [("stream", &stream_bytes), ("choices", &choices_bytes), ("ends", &ends_bytes)] {
                 *change(change(r, "files"), name) = Value::Array(vec![int(bytes.len()), text(&sha256_hex(bytes))]);
@@ -1239,24 +1262,46 @@ fn rested(name: &str, task: &str, code: usize, told: &[Value]) -> (Value, String
     (v(&val, "general").clone(), val.canonical())
 }
 
-/// The driver closes the program for a rest, and the program says that the solver left unsaved text. Nothing else that ends with an
-/// error is known by it.
+/// The driver closes the program for a rest, and the program says that the solver left unsaved text. A long unit rests over every end of
+/// the program, with the code that the driver's own row tells: what the program did is known up to its last row. Nothing else that ends
+/// with an error is known by it.
 #[test]
 fn a_rest_over_unsaved_text_is_a_known_end() {
     let end = |class: &str| object([("kind", text("end")), ("class", text(class))]);
     let closed = |code: usize, ended: bool| object([("kind", text("closed")), ("code", int(code)), ("ended", Value::Bool(ended))]);
     let left = object([("kind", text("exit")), ("code", int(4))]);
+    let exit = |code: usize, asked: bool| object([("kind", text("exit")), ("code", int(code)), ("asked", Value::Bool(asked))]);
     let (_, said) = rested("rest-m1", "M1", 4, &[end("paused"), closed(4, false)]);
     assert!(said.contains(r#""verdict":"Passed""#), "{said}");
-    let (general, said) = rested("rest-unsaved", "EJ", 4, &[end("paused"), closed(4, false)]);
-    assert_eq!(general, text("Passed"), "{said}");
+    for (tag, code, told) in [
+        ("m1-other-code", 1, vec![end("paused"), closed(1, false)]),
+        ("m1-killed", 4, vec![end("paused"), closed(4, true)]),
+        ("m1-left", 4, vec![exit(4, false), closed(4, false)]),
+        ("m1-broke", 3, vec![exit(3, true), end("paused")]),
+    ] {
+        let (_, said) = rested(&format!("rest-{tag}"), "M1", code, &told);
+        assert!(said.contains(r#""verdict":"Unprovable""#), "{tag}: {said}");
+    }
+    for (tag, code, told) in [
+        ("unsaved", 4, vec![end("paused"), closed(4, false)]),
+        ("other-code", 1, vec![end("paused"), closed(1, false)]),
+        ("killed", 1, vec![end("paused"), closed(1, true)]),
+        ("broke", 3, vec![exit(3, true), end("paused")]),
+        ("not-asked", 4, vec![exit(4, false)]),
+    ] {
+        let (general, said) = rested(&format!("rest-{tag}"), "EJ", code, &told);
+        assert_eq!(general, text("Passed"), "{tag}: {said}");
+    }
     for (tag, code, told) in [
         ("finished", 4, vec![end("finished"), closed(4, false)]),
         ("solver", 4, vec![end("solver"), closed(4, false)]),
-        ("other-code", 1, vec![end("paused"), closed(1, false)]),
         ("other-codes", 1, vec![end("paused"), closed(4, false)]),
-        ("killed", 4, vec![end("paused"), closed(4, true)]),
         ("untold", 4, vec![end("paused")]),
+        ("asked", 4, vec![exit(4, true)]),
+        ("asked-paused", 4, vec![exit(4, true), end("paused")]),
+        ("broke-alone", 3, vec![exit(3, true)]),
+        ("broke-other", 3, vec![exit(1, true), end("paused")]),
+        ("broke-solver", 3, vec![exit(3, true), end("solver")]),
         ("left-before", 4, vec![left, end("paused"), closed(4, false)]),
     ] {
         let (general, said) = rested(&format!("rest-{tag}"), "EJ", code, &told);

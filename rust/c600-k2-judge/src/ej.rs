@@ -87,14 +87,27 @@ fn saved<'a>(saves: &'a [Save], file: &str) -> impl DoubleEndedIterator<Item = &
 
 impl Documents {
     // Record::saves is chronological. The last text saved before a press can differ from the closing text.
-    fn changed(&self, part: &str, saves: &[Save], before: Time) -> Option<bool> {
-        let file = self.files.get(part)?.as_str()?;
-        let prior = saved(saves, file).rfind(|s| (s.launch, s.at) < before)?;
-        Some(prior.wrote.as_deref()? != self.hashes.get(part)?.as_str()?)
+    fn changed(&self, unit: &Played, part: &str, saves: &[Save], before: Time) -> Result<Option<bool>> {
+        let Some((file, now)) = self.files.get(part).and_then(Value::as_str).zip(self.hashes.get(part).and_then(Value::as_str)) else { return Ok(None) };
+        let prior = saved(saves, file).rfind(|s| (s.launch, s.at) < before);
+        let (from, text) = (prior.map_or(0, |s| s.launch), prior.and_then(|s| s.wrote.as_deref()));
+        for launch in m1::broken(unit.rows).range(from..before.0) {
+            known(unit.left(*launch, file) == Some(text), &format!("a save of {file} can be among the rows that launch {launch} lost"))?;
+        }
+        Ok(text.map(|text| text != now))
     }
 }
 
 impl Played<'_> {
+    /// The digest of a file of the world as the driver found it once a launch was over, and `Some(None)` where there was no such file.
+    fn left(&self, launch: u64, file: &str) -> Option<Option<&str>> {
+        let parts = unit::parts(self.log, self.rows, self.choices);
+        let mut own = parts.iter().filter(|part| part.0 == Some(launch));
+        let (_, part) = own.next().filter(|_| own.next().is_none())?;
+        let files = part.iter().rfind(|r| m1::is(r, "sealed") || m1::is(r, "found"))?.get("files")?.as_object()?;
+        files.get(file).map_or(Some(None), |seal| Some(Some(seal.as_array()?.get(1)?.as_str()?)))
+    }
+
     fn parts(&self) -> Result<BTreeMap<&str, String>> {
         let mut names = BTreeMap::new();
         if self.extra.get("parts").is_some() {
@@ -210,10 +223,15 @@ impl Played<'_> {
                 }
             }
             known(delivered, "view picture was not on screen before capture")?;
+            // A launch that broke off can have lost such a frame, unless a later row of the window came.
+            let launch = choice.get("launch");
+            let later = |r: &Value| r.get("launch") == launch && r.get("from") == Some(&text("host")) && nat(r,"at").is_ok_and(|at| at > after as u64 + 5_000_000);
+            known(!launch.and_then(Value::as_i64).is_some_and(|launch| m1::broken(self.rows).contains(&(launch as u64))) || self.rows.iter().any(later),
+                "the window's rows behind the view picture are lost")?;
         }
         let time =
             record.shown_job(look, command).map_err(|_| missing("no delivered picture following the view's run"))?;
-        docs.changed("views", saves, time).ok_or_else(|| missing("no save of the views file before its run"))
+        docs.changed(self, "views", saves, time)?.ok_or_else(|| missing("no save of the views file before its run"))
     }
 
     fn history(&self, record: &Record) -> Result<History> {
@@ -371,7 +389,12 @@ fn states(unit: &Played, docs: &Documents, history: &History, said: &mut Finding
         if let Some(time) = counter {
             proofs.retain(|t| *t < time);
             if docs.rule.is_some_and(|rule| rule >= time) {
-                said.add(2, bad("rule written after its counterexample"));
+                // The first save of the rule can be among the rows that a launch lost. The file as that launch left it tells whether it is.
+                let [file, sha] = [&docs.files, &docs.hashes].map(|of| of.get("rule").and_then(Value::as_str));
+                let hides = |launch: &u64| file.and_then(|file| unit.left(*launch, file)).is_none_or(|left| left == sha);
+                let launch = m1::broken(unit.rows).into_iter().take_while(|&launch| launch < time.0).find(hides);
+                said.add(2, launch.map_or_else(|| bad("rule written after its counterexample"),
+                    |launch| missing(format!("a save of the rule can be among the rows that launch {launch} lost"))));
             }
         } else {
             said.add(2, missing("missing verified counterexample"))
@@ -464,8 +487,9 @@ pub(crate) fn judge(unit: Played) -> es::Judged {
             said.add(3, missing("the saved view source changed after the run shown in the picture"));
         }
         if let Some(history) = said.check(1, unit.history(&record)) {
-            plan_changed = docs.changed("plan", &saves, history.first);
-            if docs.hashes.get("plan").is_some() && plan_changed.is_none() {
+            let changed = said.check(1, docs.changed(&unit, "plan", &saves, history.first));
+            plan_changed = changed.flatten();
+            if docs.hashes.get("plan").is_some() && changed == Some(None) {
                 said.add(1, bad("plan saved after the first action on the puzzle"));
             }
             if plan_changed == Some(true) {
