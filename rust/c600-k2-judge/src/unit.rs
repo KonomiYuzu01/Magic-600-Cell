@@ -16,6 +16,9 @@ const SHORT: [(&str, &str); 8] = [
     ("crash", "product"), ("no answer from the program", "product"),
 ];
 
+/// The longest private file of a short unit, whose judge holds every row of it.
+const SHORT_BYTES: u64 = 256 << 20;
+
 pub struct UnitOptions<'a> {
     pub handoff: Option<&'a Path>,
     pub world: Option<&'a Path>,
@@ -104,7 +107,7 @@ pub(crate) fn list<'a>(v: &'a Value, k: &str) -> Result<&'a [Value]> {
     field(v, k)?.as_array().ok_or_else(|| missing(format!("unreadable {k}")))
 }
 /// `[size, sha256]`, as the driver and `handoff.py` write it.
-fn pair(v: &Value) -> Option<(u64, &str)> {
+pub(crate) fn pair(v: &Value) -> Option<(u64, &str)> {
     let [size, sha] = v.as_array()? else { return None };
     Some((u64::try_from(size.as_i64()?).ok()?, sha.as_str().filter(|s| digest(s))?))
 }
@@ -112,13 +115,16 @@ pub(crate) fn known(ok: bool, detail: &str) -> Result<()> {
     if ok { Ok(()) } else { Err(missing(detail)) }
 }
 
-pub(crate) fn read_capped(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
-    let file = File::open(path).map_err(|e| match e.kind() {
+fn open(path: &Path, what: &str) -> Result<File> {
+    File::open(path).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => missing(format!("missing {what}")),
         k => missing(format!("cannot read {what} ({k:?})")),
-    })?;
+    })
+}
+
+pub(crate) fn read_capped(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>> {
     let mut data = Vec::new();
-    file.take(limit + 1).read_to_end(&mut data)?;
+    open(path, what)?.take(limit + 1).read_to_end(&mut data)?;
     known(data.len() as u64 <= limit, &format!("{what} exceeds size limit"))?;
     Ok(data)
 }
@@ -127,36 +133,6 @@ fn read_json(path: &Path, limit: u64, what: &str) -> Result<Value> {
     let val = json::parse(&read_capped(path, limit, what)?).map_err(|_| missing(format!("unreadable {what}")))?;
     known(val.as_object().is_some(), &format!("{what} is no JSON object"))?;
     Ok(val)
-}
-
-fn read_chain(bytes: &[u8], expected_fmt: &str, what: &str) -> Result<(Value, Vec<Value>)> {
-    ensure(!bytes.is_empty() && bytes.last() == Some(&b'\n'), &format!("{what} is empty or cut off"))?;
-    let mut lines = bytes[..bytes.len() - 1].split(|&b| b == b'\n');
-    let first = lines.next().ok_or_else(|| bad(format!("{what} has no header")))?;
-    ensure(first.len() < 4096, &format!("{what} header exceeds line limit"))?;
-    let header = json::parse(first).map_err(|_| bad(format!("invalid header JSON in {what}")))?;
-    ensure(header.canonical().as_bytes() == first && string(&header, "format").ok() == Some(expected_fmt),
-        &format!("invalid or non-canonical header in {what}"))?;
-    let (mut prev, mut bodies) = (sha256_hex(first), Vec::new());
-    for (idx, line) in lines.enumerate() {
-        ensure(line.len() < 4096, &format!("{what} line exceeds limit"))?;
-        let row = json::parse(line).map_err(|_| bad(format!("invalid row JSON in {what}")))?;
-        ensure(row.canonical().as_bytes() == line && row.as_object().is_some_and(|m| m.len() == 3)
-            && nat(&row, "n")? == idx as u64 + 1 && string(&row, "prev")? == prev,
-            &format!("broken hash chain in {what}"))?;
-        let body = field(&row, "body")?;
-        ensure(body.as_object().is_some(), &format!("invalid body in {what}"))?;
-        prev = sha256_hex(line);
-        bodies.push(body.clone());
-    }
-    Ok((header, bodies))
-}
-
-/// Verify a complete private chain against its independent driver seal before interpreting any row.
-pub fn sealed_rows(bytes: &[u8], seal: &Value, choices: bool) -> Result<(Value, Vec<Value>)> {
-    let (format, what) = if choices { ("c600-k2-choices-1", "private choices") } else { ("c600-k2-evidence-1", "private stream") };
-    check_seal(bytes, seal, what)?;
-    read_chain(bytes, format, what)
 }
 
 /// The rows of the driver's log. Where a driver died in the middle of a row, the rest of it ends the file, and the first row of the
@@ -288,10 +264,7 @@ pub(crate) fn check_seal(bytes: &[u8], seal: &Value, name: &str) -> Result<()> {
 /// [`check_seal`] for a file of any size: a long unit writes hundreds of megabytes of events, and nobody holds them at once.
 fn check_file(path: &Path, seal: &Value, name: &str) -> Result<()> {
     let (len, sha) = pair(seal).ok_or_else(|| missing(format!("unreadable seal of the {name}")))?;
-    let mut file = File::open(path).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => missing(format!("missing {name}")),
-        k => missing(format!("cannot read the {name} ({k:?})")),
-    })?;
+    let mut file = open(path, name)?;
     let (mut hasher, mut size, mut part) = (Sha256::new(), 0u64, vec![0; 1 << 20]);
     loop {
         match file.read(&mut part)? {
@@ -335,23 +308,19 @@ pub(crate) fn check_targets(entries: &[Value], prepared: u64, moves: u64) -> Res
     Ok(())
 }
 
-fn prefix_map(bytes: &[u8]) -> Result<BTreeMap<(u64, String), u64>> {
-    let (mut map, mut at, mut count, mut hasher) = (BTreeMap::from([((0u64, sha256_hex(b"")), 0u64)]), 0usize, 0u64, Sha256::new());
-    while bytes.len() >= at + 40 {
-        let (n, c) = (u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()), u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()));
-        ensure(n ^ c == u32::MAX, "damaged journal frame length")?;
-        let end = at.checked_add(40).and_then(|v| v.checked_add(n as usize)).ok_or_else(|| bad("journal frame overflow"))?;
-        ensure(end <= bytes.len(), "cut journal frame")?;
-        hasher.update(&bytes[at..end]);
-        count += 1;
-        map.insert((end as u64, hex(&hasher.clone().finish())), count);
-        at = end;
+/// How many frames the journal has up to each of their ends, by its length and its digest there.
+fn prefix_map(journal: &Path) -> Result<BTreeMap<(u64, String), u64>> {
+    let (mut map, mut size, mut hasher) = (BTreeMap::from([((0, sha256_hex(b"")), 0)]), 0, Sha256::new());
+    let mut journal = BufReader::new(open(journal, "solve journal")?);
+    while let Some(frame) = input::frame(&mut journal)? {
+        hasher.update(&frame.bytes);
+        size += frame.bytes.len() as u64;
+        map.insert((size, hex(&hasher.clone().finish())), map.len() as u64);
     }
-    ensure(at == bytes.len(), "trailing bytes in journal")?;
     Ok(map)
 }
 
-pub(crate) fn is(r: &Value, kind: &str) -> bool { r.get("kind") == Some(&text(kind)) }
+pub(crate) fn is(r: &Value, kind: &str) -> bool { r.get("kind").and_then(Value::as_str) == Some(kind) }
 
 /// The launches that ended over unsaved text because the driver closed the program for a rest of the unit (`UNSAVED_EXIT`,
 /// `driver.py`). A start of the program is an `opening`, or an `opened` of a driver that did not write the other yet. It is the launch
@@ -524,6 +493,16 @@ fn gaps(task: &str, rows: &[Value], choices: &[Value]) -> Vec<String> {
     said
 }
 
+/// The places of the frames that the handoff matched with pictures. What is wrong with that file is told where its pictures are read.
+fn places(handoff: &Path) -> BTreeSet<stream::Key> {
+    let handoff = read_json(handoff, 32 << 20, "handoff file").unwrap_or(Value::Null);
+    list(&handoff, "pictures").unwrap_or(&[]).iter().filter_map(|picture| shown_as(picture.get("frame")?).ok()).collect()
+}
+
+fn shown_as(frame: &Value) -> Result<stream::Key> {
+    Ok([nat(frame, "device")?, nat(frame, "surface")?, nat(frame, "generation")?, nat(frame, "sequence")?])
+}
+
 fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scratch: &Path) -> Verdict {
     let mut v = Verdict {
         unit: None, task: None, channel: None, end: None, verdict: "Unprovable", general: "Unprovable", task_judge: "none",
@@ -587,22 +566,31 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         } else if unit_folder.join("record").is_dir() { unit_folder.join("record") } else { unit_folder.to_path_buf() };
 
         let (ends_p, stream_p, choices_p) = (ev_dir.join(format!("ends-{seg}.json")), rec_dir.join("stream.jsonl"), rec_dir.join("choices.jsonl"));
-        let (ends_b, stream_b, choices_b) = (read_capped(&ends_p, 1 << 20, "ends file")?, read_capped(&stream_p, 256 << 20, "private stream")?, read_capped(&choices_p, 256 << 20, "private choices")?);
+        let ends_b = read_capped(&ends_p, 1 << 20, "ends file")?;
         let kept_f = field(kept, "files")?;
         check_seal(&ends_b, field(kept_f, "ends")?, "ends file")?;
-        let (shdr, mut sbodies) = sealed_rows(&stream_b, field(kept_f, "stream")?, false)?;
-        let (chdr, mut cbodies) = sealed_rows(&choices_b, field(kept_f, "choices")?, true)?;
+        let long = matches!(task.as_str(), "ES" | "EJ");
         // On resume ends is rewritten. The two chains must still start with every previously kept byte.
-        for row in segments {
-            known(nat(row, "segment")? == seg, "a change of private segment")?;
-            for (name, bytes) in [("stream", &stream_b), ("choices", &choices_b)] {
-                let seal = field(field(row, "files")?, name)?;
-                let (len, _) = pair(seal).ok_or_else(|| missing("invalid segment prefix"))?;
-                let prefix = bytes.get(..len as usize).ok_or_else(|| missing("short segment prefix"))?;
-                check_seal(prefix, seal, name)?;
-                ensure(prefix.last() == Some(&b'\n'), "incomplete kept segment")?;
-            }
-        }
+        let rests: Vec<&Value> = segments.collect();
+        for row in &rests { known(nat(row, "segment")? == seg, "a change of private segment")?; }
+        let chain = |path: &Path, name: &str, each: &mut dyn FnMut(Value)| -> Result<Value> {
+            let (what, file) = (format!("private {name}"), open(path, &format!("private {name}"))?);
+            // The judge of a short unit takes every row, so that its memory grows with the file.
+            known(long || file.metadata()?.len() <= SHORT_BYTES, &format!("{what} exceeds size limit"))?;
+            let before = rests.iter().map(|row| field(field(row, "files")?, name)).collect::<Result<Vec<_>>>()?;
+            stream::sealed_rows(file, field(kept_f, name)?, &before, name == "choices", each)
+        };
+        let matched = if long { opts.handoff.map(places).unwrap_or_default() } else { BTreeSet::new() };
+        let (mut kept_rows, mut sbodies, mut cbodies) = (stream::Kept::new(&matched), Vec::new(), Vec::new());
+        // The earlier states that the window says it showed, and the first row that this judge does not know.
+        let (mut shown, mut foreign) = (BTreeSet::new(), None);
+        let shdr = chain(&stream_p, "stream", &mut |row| {
+            if foreign.is_none() { foreign = evidence::foreign(&row); }
+            if is(&row, "past") { shown.extend(nat(&row, "order")); }
+            if long { kept_rows.add(row) } else { sbodies.push(row) }
+        })?;
+        if long { sbodies = kept_rows.rows(); }
+        let chdr = chain(&choices_p, "choices", &mut |row| cbodies.push(row))?;
 
         let ends = json::parse(&ends_b).map_err(|_| bad("invalid JSON in ends file"))?;
         known(string(&ends, "format")? == "c600-k2-ends-1", "unknown ends format")?;
@@ -611,7 +599,6 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         ensure(string(&shdr, "unit")? == unit_name && string(&shdr, "attempt")? == want_att, "private record belongs to another unit or attempt")?;
         ensure(string(&shdr, "build")? == prog, "private record belongs to another run")?;
         known(string(&shdr, "fixture")? == start_files, "the start facts are those of another start")?;
-        let foreign = evidence::foreign(&sbodies);
         if let Some(kind) = &foreign { gap.cut = Some(missing(format!("the program wrote rows that this judge does not know: {kind}"))); }
         let mut numbered = BTreeSet::new();
         let mut inputs = BTreeSet::new();
@@ -682,10 +669,10 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             let seal = field(sealed_f, &format!("{rel}/journal"))?;
             let sj = pair(seal).ok_or_else(|| missing("unreadable seal of the solve journal"))?.1;
             ensure(sj == string(&end_solves[i], "journal")?, "closing sealed journal disagrees with ends")?;
-            check_seal(&read_capped(&folder.join("journal"), 256 << 20, "solve journal")?, seal, "solve journal")?;
+            check_file(&folder.join("journal"), seal, "solve journal")?;
             let notes = folder.join(c600_session::NOTES);
             if let Some(seal) = sealed_f.get(&format!("{rel}/{}",c600_session::NOTES)) {
-                check_seal(&read_capped(&notes, 256 << 20, "origin notes")?, seal, "origin notes")?;
+                check_file(&notes, seal, "origin notes")?;
             } else {
                 known(!notes.try_exists()?, "origin notes without a closing seal")?;
             }
@@ -694,7 +681,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         }
         let mut lost = Vec::new();
         if foreign.is_none() {
-            let read = evidence::for_unit(&stream_p, &ends_p, &folders, task == "ES");
+            let read = evidence::for_unit(&stream_p, &ends_p, &folders, shown, task == "ES");
             hold(&mut gap.cut, read.and_then(|read| {
                 (lost, gap.open) = (read.lost, read.open);
                 let works = field(&read.said, "works")?;
@@ -752,11 +739,12 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             known(string(&ho, "format")? == "c600-k2-handoff-1" && string(&ho, "unit")? == unit_name, "the handoff is that of another unit")?;
             v.statement = ho.get("statement").cloned().unwrap_or(Value::Null);
             if task == "EJ" { extra = ho.get("ej").cloned().unwrap_or(Value::Null); }
-            let pmap = prefix_map(&read_capped(&folders[main_idx].join("journal"), 256 << 20, "solve journal")?)?;
+            let pmap = prefix_map(&folders[main_idx].join("journal"))?;
+            let looks: BTreeMap<u64, &Value> = cbodies.iter().filter(|r| is(r, "look")).filter_map(|r| Some((nat(r, "look").ok()?, r))).collect();
             for pic in list(&ho, "pictures")? {
                 let (look, img) = (nat(pic, "look")?, field(pic, "image")?);
                 // A handoff that was made of another log says nothing of this unit.
-                let row = cbodies.iter().find(|r| string(r, "kind").ok() == Some("look") && nat(r, "look").ok() == Some(look))
+                let row = looks.get(&look)
                     .and_then(|r| log.get((nat(r, "row").ok()? as usize).wrapping_sub(1)));
                 known(row.is_some_and(|r| r.get("frame") == Some(img) && r.get("journal") == pic.get("journal")),
                     "the handoff has a picture that the evidence log does not have")?;
@@ -767,7 +755,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                     unm.push(format!("look {look}: {}", pic.get("reason").and_then(Value::as_str).unwrap_or("unmatched picture")));
                 } else {
                     known(img.as_str().is_some_and(|sha| seen.contains(sha)), "no recorded pixels for the matched picture")?;
-                    pictures.push((look, img.clone(), [nat(f, "device")?, nat(f, "surface")?, nat(f, "generation")?, nat(f, "sequence")?], pref));
+                    pictures.push((look, img.clone(), shown_as(f)?, pref));
                 }
             }
             Ok(())

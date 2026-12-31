@@ -14,6 +14,7 @@ mod m9;
 mod poses;
 mod replay;
 mod setups;
+pub mod stream;
 pub mod unit;
 mod versions;
 

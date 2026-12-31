@@ -193,7 +193,16 @@ impl Scene {
     fn judge(&self) -> es::Judged {
         self.with_log(&[])
     }
+    /// The answer from all rows, which is also that from the rows that a long unit keeps.
     fn with_log(&self, log: &[Value]) -> es::Judged {
+        let places = self.pictures.iter().map(|picture| picture.2).collect();
+        let mut kept = crate::stream::Kept::new(&places);
+        self.rows.iter().for_each(|row| kept.add(row.clone()));
+        let [said, less] = [&self.rows, &kept.rows()].map(|rows| self.with_rows(rows, log));
+        assert_eq!((said.lines, &said.failed, &said.open, &said.facts), (less.lines, &less.failed, &less.open, &less.facts));
+        said
+    }
+    fn with_rows(&self, rows: &[Value], log: &[Value]) -> es::Judged {
         judge(Played {
             world: &self.world,
             sealed: &self.sealed,
@@ -203,7 +212,7 @@ impl Scene {
             prepared: 0,
             main: &self.entries,
             others: &self.others,
-            rows: &self.rows,
+            rows,
             choices: &self.choices,
             log,
             pictures: &self.pictures,

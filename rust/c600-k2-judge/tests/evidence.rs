@@ -743,7 +743,7 @@ fn j1_a_bad_form_is_refused_first() {
     let mut rows = run.rows.clone();
     twice(&mut rows);
     refused(run.told(&rows), "begins twice");
-    // The bounds: the work that goes on at once, the solves, and the whole, before a byte of it is read.
+    // The bounds: the work that goes on at once and the solves. The length of the whole is none.
     let mut rows = run.rows.clone();
     let begun = |id| [("command", Value::Null), ("id", int(id)), ("opening", int(0)), ("work", text("job"))];
     rows.splice(1..1, (1..=4097).map(|id| row(1, "begin", begun(id))));
@@ -752,8 +752,9 @@ fn j1_a_bad_form_is_refused_first() {
     *change(&mut many, "solves") = Value::Array(vec![run.seals[0].clone(); 65]);
     refused(run.read(&whole, &many, &vec![run.folders[0].clone(); 65]), "more solves");
     let path = run.copy.root.join("long");
-    fs::File::create(&path).unwrap().set_len((256 << 20) + 1).unwrap();
-    refused(evidence(&path, &run.copy.root.join("ends"), &run.folders), "the whole stream is too long");
+    fs::write(&path, &whole).unwrap();
+    fs::OpenOptions::new().write(true).open(&path).unwrap().set_len((256 << 20) + 1).unwrap();
+    refused(evidence(&path, &run.copy.root.join("ends"), &run.folders), "a row of the stream is too long");
 }
 
 /// Writes a stream and ends that may contain practice-copy rows (`launch = (parent << 32) | copy`).

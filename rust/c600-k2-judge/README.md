@@ -178,7 +178,7 @@ The program and the driver of a run write down in one private file what no journ
 
 ### Its form
 
-The file is UTF-8, one canonical JSON object on each line (members sorted, no blanks, as `Value::canonical` writes them), each line with its line feed. At most 256 MiB in all and 4,096 bytes for a line with its end.
+The file is UTF-8, one canonical JSON object on each line (members sorted, no blanks, as `Value::canonical` writes them), each line with its line feed. A line has at most 4,096 bytes with its end. The whole has no limit here: it is read line by line, and memory holds the work that goes on and the newest 4,096 frames. (`unit` holds every row of a short unit, whose file ends at 256 MiB; of a long one, ES and EJ, it leaves out what the window drew and the display confirmed, except what stood on the screen at an input, at a result and at a picture of the solver: `src/stream.rs`.)
 
 The first line is the header, with exactly `format` (`c600-k2-evidence-1`), `attempt`, `build`, `fixture` and `unit`. Every later line is `{"body": BODY, "n": N, "prev": DIGEST}`: `n` counts from 1, and `prev` is the SHA-256 of the line before, without its line feed. One writer alone gives `n` and `prev`. The producer gives the body, with `at` (whole ticks of its clock, never running back within a launch), `from`, `kind`, `launch` (from 1), `seq` (from 1 for each producer in each launch, taken where the row arises and not where it is written) and these:
 

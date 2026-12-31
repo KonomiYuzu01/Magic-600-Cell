@@ -2,6 +2,7 @@
 mod support;
 #[allow(dead_code)]
 mod attack;
+mod long;
 mod m9;
 use c600_digest::sha256_hex;
 use c600_k2_judge::m1::{self, Outcome::*};

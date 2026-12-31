@@ -63,11 +63,17 @@ impl Rows {
         let to = n(other(self), "seq").unwrap() as i64 + by;
         for key in ["at", "seq"] { put(row(self), key, to); }
     }
-    fn read<T>(&self, ask: impl FnOnce(&Record) -> T) -> T {
+    /// The answer from all rows, which is also that from the rows that a long unit keeps.
+    fn read<T: PartialEq + std::fmt::Debug>(&self, ask: impl Fn(&Record) -> T) -> T {
         let mut rows = self.rows.clone();
         rows.sort_by_key(|r| n(r, "seq").unwrap());
         let (host, driver): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| s(r, "from") == Ok("host"));
-        ask(&Record::new(&host, &driver, &self.pictures).ok().unwrap())
+        let places = self.pictures.iter().map(|picture| picture.2).collect();
+        let mut kept = crate::stream::Kept::new(&places);
+        host.iter().for_each(|row| kept.add(row.clone()));
+        let said = [host, kept.rows()].map(|host| ask(&Record::new(&host, &driver, &self.pictures).ok().unwrap()));
+        assert_eq!(said[0], said[1], "the rows that a long unit keeps");
+        said.into_iter().next().unwrap()
     }
 }
 
@@ -190,6 +196,43 @@ fn the_next_launch_sets_no_end_to_a_result() {
     let (one, mut two) = (commit(2), commit(3));
     put(&mut two, "epoch", 2);
     assert_eq!(rows.read(|r| r.shown(&one, &r.act(&one)?, Some(&r.act(&two)?))), Ok(()));
+}
+
+/// Whatever the window drew and the display confirmed between the rows of the two commits, `Rows::read` has to get one answer from all
+/// rows and from those that a long unit keeps.
+#[test]
+fn the_rows_that_a_long_unit_keeps_answer_as_all_of_them() {
+    let (one, two) = (commit(2), commit(3));
+    let mut chance = 1u64;
+    let mut any = |most: usize| {
+        chance = chance.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (chance >> 33) as usize % most
+    };
+    let mut said = [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()];
+    for _ in 0..3000 {
+        let mut lines: Vec<String> = COMMITS.trim().lines().map(|line| line.trim().to_owned()).collect();
+        // Without one of the rows of its own screen the record depends on what comes between them.
+        for _ in 0..any(4) {
+            let screen: Vec<usize> = (0..lines.len()).filter(|&at| ["frame", "delivery"].contains(&lines[at].split(' ').nth(2).unwrap())).collect();
+            lines.remove(screen[any(screen.len())]);
+        }
+        for frame in 20..20 + any(12) {
+            let (order, previews, actions) = (10 + any(5), [0, 5][any(2)], any(4));
+            let place = format!(r#""epoch":7,"id":8,"row":9,"frame":{frame}"#);
+            let at = any(lines.len() + 1);
+            lines.insert(at, format!(r#"host 1 frame {place},"order":{order},"previews":{previews},"actions":{actions}"#));
+            let at = at + 1 + any(lines.len() - at);
+            lines.insert(at, format!("host 1 delivery {place}"));
+        }
+        let rows = Rows::new(&lines.join("\n"));
+        let told = rows.read(|r| {
+            let (first, second) = (r.act(&one)?, r.act(&two)?);
+            let sight = r.sight(&one, &first, &r.press(&first)?).map(|sight| sight.look);
+            Ok::<_, Outcome>([r.shown(&one, &first, Some(&second)), r.shown(&two, &second, None), sight.map(drop)])
+        });
+        for (said, told) in said.iter_mut().zip(told.unwrap()) { *said.entry(format!("{told:?}")).or_insert(0) += 1; }
+    }
+    for said in said { assert!(said.len() == 3 && said.values().all(|&count| count > 50), "{said:?}"); }
 }
 
 #[test]

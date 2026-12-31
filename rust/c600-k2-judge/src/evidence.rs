@@ -5,6 +5,7 @@
 //! 2). Then every row is held against ends that were kept apart from it and against the closed journals, in both
 //! directions. Whatever one side has and the other has not is unprovable (exit 4), and never "nothing happened".
 use super::*;
+use crate::stream::{Key, Window, ROW_BYTES};
 use std::array::from_fn;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufRead;
@@ -12,10 +13,8 @@ use std::path::PathBuf;
 
 const STREAM: &str = "c600-k2-evidence-1";
 const ENDS: &str = "c600-k2-ends-1";
-/// The bounds of what is read, and with them of the memory: the stream, one row with its end, the ends, the solves
-/// (each an open file) and the pieces of work that go on at once.
-const STREAM_BYTES: u64 = 256 << 20;
-const ROW_BYTES: u64 = 4096;
+/// The bounds of what is held, whatever the length of the stream: a row (`ROW_BYTES`), the ends, the solves (each an open file), the
+/// pieces of work that go on at once, and the frames that still wait for a word of the display (`Window`).
 const ENDS_BYTES: u64 = 1 << 20;
 const SOLVES: usize = 64;
 const AT_ONCE: usize = 4096;
@@ -84,13 +83,14 @@ fn layout_field(body: &Value) -> usize {
         && string(body,"row").ok()==Some(&sha256_hex(b"work.layout.set")) && nat(body,"layout_press").is_ok())
 }
 
-/// The first kind among the bodies of a whole stream that this reader does not know, or not with these fields. A later program wrote it.
-pub(crate) fn foreign(rows: &[Value]) -> Option<String> {
-    let strange = |row: &&Value| !row.as_object().is_some_and(|body| KINDS.iter().any(|(kind, from, own)| {
-        body.get("kind") == Some(&text(kind)) && body.get("from") == Some(&text(from))
-            && body.len() == own.len() + 5 + layout_field(row) && own.iter().all(|k| body.contains_key(*k))
+/// The kind of a body that this reader does not know, or not with these fields. A later program wrote it.
+pub(crate) fn foreign(row: &Value) -> Option<String> {
+    let word = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or("");
+    let kind = word("kind");
+    let known = row.as_object().is_some_and(|body| KINDS.iter().any(|(own, from, fields)| {
+        kind == *own && word("from") == *from && body.len() == fields.len() + 5 + layout_field(row) && fields.iter().all(|k| body.contains_key(*k))
     }));
-    let kind = rows.iter().find(strange)?.get("kind").and_then(Value::as_str).unwrap_or("");
+    if known { return None }
     let plain = !kind.is_empty() && kind.len() < 32 && kind.bytes().all(|c| c.is_ascii_lowercase());
     Some(if plain { kind.into() } else { "a row without a kind".into() })
 }
@@ -128,9 +128,7 @@ struct Rows {
 
 impl Rows {
     fn open(path: &Path) -> Result<Self> {
-        let file = File::open(path)?;
-        ensure(file.metadata()?.len() <= STREAM_BYTES, "the whole stream is too long")?;
-        let mut rows = Self { file: BufReader::new(file), header: Value::Null, count: 0, last: String::new() };
+        let mut rows = Self { file: BufReader::new(File::open(path)?), header: Value::Null, count: 0, last: String::new() };
         let header = rows.line()?.ok_or_else(|| bad("an empty stream"))?;
         ensure(header.get("format") == Some(&text(STREAM)), "a stream of an unknown format")?;
         let whole = HEADER.iter().all(|k| header.get(k).is_some());
@@ -393,11 +391,11 @@ struct Pending {
     state: String,
     revision: Option<u64>,
     adopted: bool,
-    frames: BTreeSet<[u64; 4]>,
+    frames: Window<()>,
 }
 
 impl Pending {
-    fn shown(&mut self, kind: &str, row: &Value, key: [u64;4]) -> Result<bool> {
+    fn shown(&mut self, kind: &str, row: &Value, key: Key) -> Result<bool> {
         match kind {
             "handed" if nat(row,"opening")? == self.opening && nat(row,"order")? == self.order => {
                 self.revision = Some(nat(row,"id")?);
@@ -408,9 +406,9 @@ impl Pending {
                 self.adopted = true;
             }
             "frame" if self.adopted && self.revision == Some(nat(row,"order")?) && nat(row,"actions")? & 1 == 1 => {
-                self.frames.insert(key);
+                self.frames.put(key, ());
             }
-            "delivery" => return Ok(self.frames.contains(&key)),
+            "delivery" => return Ok(self.frames.get(&key).is_some()),
             _ => {}
         }
         Ok(false)
@@ -429,9 +427,10 @@ struct HostState {
     presses: BTreeSet<u64>,
     tickets: BTreeSet<u64>,
     // Two hosts can use the same revision or device numbers. Consume one earlier cause per answer.
-    waiting: BTreeMap<(bool, [u64; 4]), usize>,
-    frames: BTreeMap<(bool, [u64; 4]), Option<(usize, u64)>>,
-    delivered: BTreeMap<(bool, [u64; 4]), Option<(usize, u64)>>,
+    waiting: BTreeMap<u64, usize>,
+    // How often a frame was drawn and is not confirmed yet, and the solve that it shows with its number of actions, if one alone fits.
+    frames: Window<(usize, Option<(usize, u64)>)>,
+    delivered: Window<Option<(usize, u64)>>,
     revisions: BTreeMap<u64, u64>,
     begun: [u64; WORKS.len()],
     openings: u64,
@@ -589,7 +588,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                             // The display can pass a frame over, so that nobody knows whether that result was seen: no proof, and no fault either.
                             sums.leave(host.pending.is_none(), "the next commit came before the previous result stood on screen");
                             host.pending = Some(Pending { opening: work.opening, order: nat(tx,"order")?,
-                                state: string(tx,"post")?.to_owned(), revision: None, adopted: false, frames: BTreeSet::new() });
+                                state: string(tx,"post")?.to_owned(), revision: None, adopted: false, frames: Window::default() });
                         }
                         let own = command(tx)? == work.command;
                         let its = if paused(tx) { string(&row, "work")? == "dispatch" && !work.landed && (first || !own) } else { own };
@@ -721,6 +720,8 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                     host.research_open.is_empty() && host.research_jobs.is_empty(),
                     format!("research session without an end in launch {row_launch}"),
                 )?;
+                // Nothing of its screen comes behind this row.
+                (host.frames, host.delivered) = Default::default();
                 host.stopped = true;
             }
             _ => {
@@ -731,7 +732,7 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                         _ => { nat(&row, name)?; }
                     }
                 }
-                let key = match kind {
+                match kind {
                     "dispatch" => {
                         host.exiting = (string(&row, "row")? == sha256_hex(b"app.exit")).then_some(nat(&row, "id")?);
                         continue
@@ -745,23 +746,24 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                         confirm(host.presses.contains(&nat(&row, "press")?), "a posted key without its press")?;
                         continue
                     }
-                    "handed" | "done" => (false, [nat(&row,"id")?, 0, 0, 0]),
                     "state" => {
                         ensure(nat(&row,"end")? <= 1 && host.open.contains_key(&nat(&row,"opening")?), "drafts outside opening")?;
                         continue
                     }
-                    "frame" | "delivery" | "past" => (true, [nat(&row,"epoch")?, nat(&row,"id")?, nat(&row,"row")?, nat(&row,"frame")?]),
+                    "handed" | "done" | "frame" | "delivery" | "past" => (),
                     _ => continue,
-                };
+                }
+                let revision = matches!(kind, "handed" | "done");
+                let key = if revision { [nat(&row,"id")?, 0, 0, 0] } else { stream::place(&row)? };
                 if kind == "past" {
-                    let (at,limit) = host.delivered.remove(&key).flatten().ok_or_else(|| unprovable("past without unique delivery"))?;
+                    let (at,limit) = host.delivered.take(&key).flatten().ok_or_else(|| unprovable("past without unique delivery"))?;
                     let order = nat(&row,"order")?;
                     let state = solves[at].states.get(&order).filter(|_|order<=limit);
                     confirm(state.map(String::as_str)==Some(hash(&row,"state")?), "past differs from journal")?;
                     continue
                 }
                 if let Some(result) = &mut host.pending {
-                    if result.shown(kind,&row,key.1)? { host.pending = None; }
+                    if result.shown(kind,&row,key)? { host.pending = None; }
                 }
                 if kind == "handed" {
                     host.revisions.insert(nat(&row,"id")?,nat(&row,"opening")?);
@@ -770,15 +772,21 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
                     let owner = if host.open.len()==1 { host.open.values().next() }
                         else { host.revisions.get(&nat(&row,"order")?).and_then(|id| host.open.get(id)) };
                     let position = owner.map(|&at| (at,solves[at].actions));
-                    host.frames.entry(key).and_modify(|v| *v=None).or_insert(position);
+                    let again = host.frames.take(&key);
+                    host.frames.put(key, again.map_or((1, position), |(count, _)| (count + 1, None)));
                 }
-                if kind == "delivery" { host.delivered.insert(key,host.frames.remove(&key).flatten()); }
-                if matches!(kind, "handed" | "frame") {
-                    *host.waiting.entry(key).or_insert(0usize) += 1;
-                } else {
-                    let count = host.waiting.get_mut(&key).ok_or_else(|| unprovable(format!("{kind} without its cause")))?;
+                let uncaused = || unprovable(format!("{kind} without its cause"));
+                if kind == "delivery" {
+                    let (count, position) = host.frames.take(&key).ok_or_else(uncaused)?;
+                    host.delivered.put(key, position);
+                    if count > 1 { host.frames.put(key, (count - 1, None)); }
+                }
+                if kind == "handed" {
+                    *host.waiting.entry(key[0]).or_insert(0usize) += 1;
+                } else if kind == "done" {
+                    let count = host.waiting.get_mut(&key[0]).ok_or_else(uncaused)?;
                     *count -= 1;
-                    if *count == 0 { host.waiting.remove(&key); }
+                    if *count == 0 { host.waiting.remove(&key[0]); }
                 }
             }
         }
@@ -846,14 +854,19 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, solves: &mut [Solve], sums:
 /// order. Writes nothing. A source beside the stream confirms every number of the answer but those under `said`, the
 /// program's own word. A number that no source has is null. `unprovable` names what is not confirmed.
 pub fn evidence(stream: &Path, ends: &Path, folders: &[PathBuf]) -> Result<Value> {
-    let read = read(stream, ends, folders, None, false)?;
+    let (mut rows, mut shown) = (Rows::open(stream)?, BTreeSet::new());
+    while let Some(row) = rows.next()? {
+        if string(&row, "kind")? == "past" { shown.insert(nat(&row, "order")?); }
+    }
+    let read = read(stream, ends, folders, shown, None, false)?;
     read.open.map_or(Ok(read.said), Err)
 }
 
 /// [`evidence`], and what launches lost behind their completed `app.exit`, where the journal proves that only the pause of
 /// the running time came there. Every other loss refuses the stream, as it always does. What is only open comes beside the rest.
-pub(crate) fn for_unit(stream: &Path, ends: &Path, folders: &[PathBuf], expert: bool) -> Result<Told> {
-    read(stream, ends, folders, expert.then(Vec::new), true)
+/// `shown` holds the earlier states that the rows `past` name.
+pub(crate) fn for_unit(stream: &Path, ends: &Path, folders: &[PathBuf], shown: BTreeSet<u64>, expert: bool) -> Result<Told> {
+    read(stream, ends, folders, shown, expert.then(Vec::new), true)
 }
 
 /// What the reader found. `open` is the first thing that nobody confirms and that takes nothing from the other rows.
@@ -863,13 +876,8 @@ pub(crate) struct Told {
     pub open: Option<Failure>,
 }
 
-fn read(stream: &Path, ends: &Path, folders: &[PathBuf], lost: Option<Vec<Lost>>, judge: bool) -> Result<Told> {
-    let mut rows = Rows::open(stream)?;
-    let mut wanted = BTreeSet::new();
-    while let Some(r) = rows.next()? {
-        if string(&r,"kind")?=="past" { wanted.insert(nat(&r,"order")?); }
-    }
-    let wanted = std::sync::Arc::new(wanted);
+fn read(stream: &Path, ends: &Path, folders: &[PathBuf], shown: BTreeSet<u64>, lost: Option<Vec<Lost>>, judge: bool) -> Result<Told> {
+    let wanted = std::sync::Arc::new(shown);
     let ends = document(ends, ENDS_BYTES)?;
     ensure(ends.get("format") == Some(&text(ENDS)), "ends of an unknown format")?;
     let mut rows = Rows::open(stream)?;
@@ -937,7 +945,7 @@ mod tests {
             ("frame", r#"{"actions":1,"order":7}"#, 1), ("delivery", "{}", 1),
         ];
         let shown = |rows: &[(&str, &str, u64)]| {
-            let mut pending = Pending { opening: 1, order: 3, state: "after".into(), revision: None, adopted: false, frames: BTreeSet::new() };
+            let mut pending = Pending { opening: 1, order: 3, state: "after".into(), revision: None, adopted: false, frames: Window::default() };
             let mut last = false;
             for (kind, row, frame) in rows {
                 last = pending.shown(kind, &c600_kernel::json::parse(row.as_bytes()).unwrap(), [1, 1, 1, *frame]).map_err(|f| f.exit)?;

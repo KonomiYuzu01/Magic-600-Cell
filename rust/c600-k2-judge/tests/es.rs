@@ -4,6 +4,7 @@ mod attack;
 use c600_k2_judge::{
     es::{self, Judged, Lost, Made, Model},
     m1::{Outcome::{self, *}, Picture},
+    stream::Kept,
 };
 use c600_kernel::{
     json::{object, Value},
@@ -333,10 +334,19 @@ impl Played {
         set(self.entries.last_mut().unwrap(), "orbits", ints(orbits));
     }
 
+    /// The answer from all rows, which is also that from the rows that a long unit keeps.
     fn judge(&self) -> Judged {
+        let places = self.pictures.iter().map(|picture| picture.2).collect();
+        let mut kept = Kept::new(&places);
+        self.rows.iter().for_each(|row| kept.add(row.clone()));
+        let [said, less] = [&self.rows, &kept.rows()].map(|rows| self.with(rows));
+        assert_eq!((said.lines, &said.failed, &said.open, &said.facts), (less.lines, &less.failed, &less.open, &less.facts));
+        said
+    }
+    fn with(&self, rows: &[Value]) -> Judged {
         let report = object([("entries", Value::Array(self.entries.clone())), ("exit", int(0))]);
         let unit = es::Unit {
-            run: self.run, report: &report, rows: &self.rows, choices: &self.choices, pictures: &self.pictures, log: &self.log, prepared: self.prepared,
+            run: self.run, report: &report, rows, choices: &self.choices, pictures: &self.pictures, log: &self.log, prepared: self.prepared,
             made: &self.made, lost: &self.lost,
         };
         es::judge(&unit, model())
