@@ -135,7 +135,8 @@ pub fn make(records: &Records, held: &dyn Held, claim: &Json, origin: &Json) -> 
 /// The record of claim `id` after an edit made at `revision`: every member that `edit` names is replaced and the others
 /// stay. `away` puts the claim away (true) or brings it back (false). The origin, the format, the revision and a
 /// verdict are not an edit's. An edit made at another revision than the present one is refused and names the present
-/// one, so `records` must be the ones the record is then written into.
+/// one, so `records` must be the ones the record is then written into. The revision grows by one with each edit, and by
+/// more after an undo: the revision of a text that was undone is given to no other text.
 ///
 /// A run is attached to a text that is written already: an edit with a new check changes neither the sentence nor an
 /// assumption, and the check's `claims` is the digest of the two as they stand. So no check waits for a text that is
@@ -164,7 +165,9 @@ pub fn edit(records: &Records, held: &dyn Held, id: &str, revision: u64, edit: &
     if record.get("away") == Some(&Json::Bool(false)) {
         record.remove("away");
     }
-    record.insert("revision".to_owned(), Json::Int(at + 1));
+    // The store counts every write of a record, an undo's too, and never goes back; so no two texts share a revision.
+    let written = records.get(&name).and_then(|record| i64::try_from(record.version).ok()).unwrap_or(LARGEST);
+    record.insert("revision".to_owned(), Json::Int(written.max(at).saturating_add(1)));
     let record = Json::Object(record);
     read(&record).map_err(form)?;
     if let Some(check) =

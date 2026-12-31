@@ -540,6 +540,39 @@ fn a_claim_whose_making_was_undone_is_not_there() {
     assert_eq!(ids(layer.records()), ["c1", "c3"]);
 }
 
+/// An edit that was undone gives its revision to no other text: an edit made on the undone text is refused, and names
+/// the present revision, whatever was written in its place.
+#[test]
+fn an_undone_edit_leaves_its_revision_to_no_other() {
+    let folder = scratch("undone-edit");
+    let (mut layer, mut shell) = on_disk(&folder, false);
+    let held = Runs::default();
+    let write_it = make(layer.records(), &held, &sentence("the first text"), &Json::Null).expect("made");
+    write(&mut layer, &mut shell, write_it);
+    let write_it = edit(layer.records(), &held, "c1", 1, &sentence("the undone text")).expect("edited");
+    write(&mut layer, &mut shell, write_it);
+    let undone = revision(layer.records(), "c1");
+    step(&mut layer, &mut shell, Direction::Undo);
+    assert_eq!(text_at(&shown(layer.records(), &held, "c1"), &["sentence"]), "the first text");
+    assert_eq!(revision(layer.records(), "c1"), 1, "the text of revision 1 is back, and so is its number");
+    drop(layer);
+
+    let (mut layer, mut shell) = on_disk(&folder, true);
+    let write_it = edit(layer.records(), &held, "c1", 1, &sentence("the text in its place")).expect("edited");
+    write(&mut layer, &mut shell, write_it);
+    let present = revision(layer.records(), "c1");
+    assert_ne!(present, undone);
+    let late = refused(edit(layer.records(), &held, "c1", undone, &sentence("made on the undone text")));
+    assert_eq!(late.code, code::REVISION_CHANGED);
+    assert_eq!(late.detail, format!("c1 is at revision {present}; this edit was made at revision {undone}"));
+
+    // Undone and redone, it is the same text at the same revision, and an edit made on it is taken.
+    step(&mut layer, &mut shell, Direction::Undo);
+    step(&mut layer, &mut shell, Direction::Redo);
+    assert_eq!(revision(layer.records(), "c1"), present);
+    edit(layer.records(), &held, "c1", present, &sentence("the next")).expect("at the present revision");
+}
+
 /// An edit replaces the members it names and leaves every other one byte for byte.
 #[test]
 fn an_edit_changes_what_it_names_and_nothing_else() {
