@@ -2,6 +2,10 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-31] decision | The dark styles are drawn again; the integrator builds the user shaders
+
+Recorded in [owner-decisions-2026-12-30-dark-styles-again](decisions/owner-decisions-2026-12-30-dark-styles-again.md): Graphite's expanded style goes to information graphics at their extreme instead of the terminal, the bold one has to be far bolder and livelier, Astra and Neon advise with run 1's unspent Gemini budget, and the user shaders are the integrator's.
+
 ## [2026-12-30] decision | Directions of the expanded and the bold styles; no more Gemini Carbon
 
 Recorded in [owner-decisions-2026-12-30-style-directions](decisions/owner-decisions-2026-12-30-style-directions.md): Paper goes to retro technology in the interface of the future and to a more radical version of it, Graphite to terminal technology in full colour and to industrial technology with distinct parts; the drawings must look like a first-rate designer's work; Gemini Carbon gets no more work.
