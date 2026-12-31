@@ -717,7 +717,7 @@ fn standing(layer: &CommandLayer<JournalStore>, row: &str, mut args: Value) -> V
     let now = layer.revision().to_json();
     let named = layer.table().row(row).map(|row| &row.arguments);
     if let (Some(named), Value::Object(fields)) = (named, &mut args) {
-        for (name, value) in
+        for (_, value) in
             fields.iter_mut().filter(|(name, _)| named.get(*name).is_some_and(|ty| ty == "RevisionRef"))
         {
             let mut then = value.clone();
