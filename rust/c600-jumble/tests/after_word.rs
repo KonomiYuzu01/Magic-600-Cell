@@ -9,6 +9,7 @@ use std::time::Instant;
 use c600_digest::sha256_hex;
 use c600_jumble::model::POLES;
 use c600_jumble::observe::{self, cuts};
+use c600_jumble::q5::transpose;
 use c600_jumble::state::{Cancel, Halt, State, Status};
 use c600_jumble::twist::{Menu, Twist};
 use c600_jumble::Context;
@@ -144,15 +145,17 @@ fn millis(micros: u128) -> String {
 
 /// The middle and the longest of `runs` timings.
 fn timed(runs: usize, mut work: impl FnMut()) -> String {
-    let mut all: Vec<u128> = (0..runs)
-        .map(|_| {
-            let start = Instant::now();
-            work();
-            start.elapsed().as_micros()
-        })
-        .collect();
-    all.sort_unstable();
-    format!("{:>8} / {:>8}", millis(all[runs / 2]), millis(all[runs - 1]))
+    let run = |_| {
+        let start = Instant::now();
+        work();
+        start.elapsed().as_micros()
+    };
+    middle_and_longest((0..runs).map(run).collect())
+}
+
+fn middle_and_longest(mut micros: Vec<u128>) -> String {
+    micros.sort_unstable();
+    format!("{:>8} / {:>8}", millis(micros[micros.len() / 2]), millis(micros[micros.len() - 1]))
 }
 
 /// The gauges of a state are what the reads of their own say: the survey of all 600 caps, the rim summary, the misaligned
@@ -161,7 +164,8 @@ fn stands_as_its_own_reads_say(name: &str, state: &State) {
     let (ctx, all) = (&setup().ctx, (0..POLES).collect::<Vec<_>>());
     let got = cuts::standing_until(ctx, &mut state.clone(), Cancel::NEVER).expect("the gauges");
     let n = observe::seam_cells_until(ctx, state, Cancel::NEVER).expect("the cells").cells.len() as i64;
-    assert_eq!((got.n, cuts::misaligned_until(ctx, state, Cancel::NEVER).unwrap()), (n, n), "{name}: N");
+    assert_eq!(got.counts.n, n, "{name}: N");
+    assert_eq!(cuts::counts_until(ctx, state, Cancel::NEVER).unwrap(), got.counts, "{name}: the counts by themselves");
     assert_eq!(got.caps, state.clone().survey(ctx, &all, None).unwrap(), "{name}: the caps");
 
     let rims = cuts::rim_summary(ctx, &mut state.clone(), None, None).unwrap();
@@ -172,19 +176,21 @@ fn stands_as_its_own_reads_say(name: &str, state: &State) {
     let (totals, _) = observe::height_totals_until(ctx, state, 1, Cancel::NEVER).unwrap();
     let totals = totals.get("height_counts").unwrap();
     for (key, height) in [("n_0", 0), ("n_2", 2), ("n_4", 4), ("n_6", 6)] {
-        let there = got.heights.get(&height).copied().unwrap_or(0);
+        let there = got.counts.heights.get(&height).copied().unwrap_or(0);
         assert_eq!(totals.get(key).and_then(Value::as_i64), Some(there), "{name}: height {height}");
     }
-    let above: i64 = got.heights.range(7..).map(|(_, pieces)| pieces).sum();
-    assert_eq!(totals.get("n_above_6").and_then(Value::as_i64), Some(above), "{name}: above 6");
-    assert_eq!(got.heights.values().sum::<i64>(), 177_120, "{name}: every piece has one height");
+    assert_eq!(totals.get("n_above_6").and_then(Value::as_i64), Some(got.counts.above_6()), "{name}: above 6");
+    let largest = totals.get("max_above_6").unwrap().as_i64();
+    assert_eq!(got.counts.largest_above_6(), largest, "{name}: the largest height above 6");
+    assert_eq!(largest.is_some(), got.counts.above_6() > 0, "{name}: it is there where a piece stands above 6");
+    assert_eq!(got.counts.heights.values().sum::<i64>(), 177_120, "{name}: every piece has one height");
 }
 
 #[test]
 fn the_gauges_of_a_state_are_what_its_own_reads_say() {
     let s = setup();
     let solved = cuts::standing_until(&s.ctx, &mut State::new(Some(s.menu.clone())), Cancel::NEVER).unwrap();
-    assert_eq!((solved.n, solved.blocked()), (0, vec![]), "nothing is misaligned at the start");
+    assert_eq!((solved.counts.n, solved.blocked()), (0, vec![]), "nothing is misaligned at the start");
     for (name, _, start) in s.starts() {
         stands_as_its_own_reads_say(name, &start);
         let mut draw = Draw(1);
@@ -217,8 +223,8 @@ fn the_read_of_the_gauges_stops_where_it_is_told_to() {
     };
     type Read<'a> = &'a dyn Fn(&mut State, Cancel) -> Result<(), Halt>;
     let gauges: Read = &|state, cancel| cuts::standing_until(&s.ctx, state, cancel).map(|_| ());
-    let n: Read = &|state, cancel| cuts::misaligned_until(&s.ctx, state, cancel).map(|_| ());
-    for (read, least) in [(gauges, POLES as u64), (n, 40)] {
+    let counts: Read = &|state, cancel| cuts::counts_until(&s.ctx, state, cancel).map(|_| ());
+    for (read, least) in [(gauges, POLES as u64), (counts, 40)] {
         let (whole, questions) = stopped_at(u64::MAX, read);
         assert_eq!(whole, Ok(()));
         assert!(questions >= least, "{questions} questions");
@@ -309,5 +315,34 @@ fn measure_the_parts_after_a_word_of_three() {
                 end.clone().straddler_set(&s.ctx, open, None).expect("the cap");
             })
         );
+    }
+}
+
+/// Milliseconds, middle / longest of 24 steps, of one step of the walk back that says N and the heights at every step of
+/// a solve: the turn is undone, the state's digest is taken, and its counts are read. No pose that the walk meets has
+/// been read before. Then the counts alone.
+/// `cargo test --release --locked --offline -p c600-jumble --test after_word a_step_back -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement, for a release build"]
+fn measure_a_step_back() {
+    let s = setup();
+    for (name, height, mut state) in s.starts().into_iter().skip(1) {
+        let word: Vec<Twist> = s.legal_word(&state, 24, &mut Draw(24)).into_iter().map(|l| s.twist(l)).collect();
+        word.iter().for_each(|twist| s.play(&mut state, twist));
+        // A model of its own, whose memory holds the poses of the head alone, as when a solve is opened.
+        let ctx = Context::load(&repository().join("assets")).expect("the jumbling model loads");
+        cuts::counts_until(&ctx, &state, Cancel::NEVER).expect("the counts of the head");
+        let (mut steps, mut counts) = (Vec::new(), Vec::new());
+        for turn in word.iter().rev() {
+            let begun = Instant::now();
+            s.play(&mut state, &Twist::new(&ctx, turn.grip, transpose(&turn.matrix)).expect("the turn back"));
+            state.digest(&ctx);
+            let read = Instant::now();
+            cuts::counts_until(&ctx, &state, Cancel::NEVER).expect("the counts");
+            counts.push(read.elapsed().as_micros());
+            steps.push(begun.elapsed().as_micros());
+        }
+        let (steps, counts) = (middle_and_longest(steps), middle_and_longest(counts));
+        println!("{name}, height {height}: a step {steps}, its counts alone {counts}");
     }
 }

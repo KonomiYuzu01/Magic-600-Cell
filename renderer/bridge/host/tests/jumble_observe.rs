@@ -1242,14 +1242,18 @@ fn play(state: &mut State, word: &[(u32, u64)]) {
     }
 }
 
+/// The menu that the words of these tests are of.
+fn letters_menu() -> &'static Arc<Menu> {
+    static MENU: OnceLock<Arc<Menu>> = OnceLock::new();
+    MENU.get_or_init(|| {
+        let file = json::parse(&std::fs::read(menu_ia_path()).expect("fixture")).expect("JSON");
+        Arc::new(Menu::from_record(&models().1, file.get("menu").expect("menu")).expect("menu"))
+    })
+}
+
 /// The letters of a word as the window names them and as the preview of a menu word takes them.
 fn letters_json(word: &[(u32, u64)]) -> Value {
-    static PIN: OnceLock<(String, String)> = OnceLock::new();
-    let (set, order) = PIN.get_or_init(|| {
-        let file = json::parse(&std::fs::read(menu_ia_path()).expect("fixture")).expect("JSON");
-        let menu = Menu::from_record(&models().1, file.get("menu").expect("menu")).expect("menu");
-        (menu.identity.clone(), menu.order.clone())
-    });
+    let (set, order) = (&letters_menu().identity, &letters_menu().order);
     let letter = |&(cap, item): &(u32, u64)| {
         let request = c600_kernel::request::menu_request(set, order, item);
         let menu = json::object([("set", Value::String(set.clone())), ("order", Value::String(order.clone()))]);
@@ -1311,7 +1315,8 @@ fn visible_start(name: &str) -> Vec<(u32, u64)> {
     field(start, "word").as_array().expect("a word").iter().map(pair).collect()
 }
 
-/// What the reads of their own say of a state, slowly: N, the blocked caps, the pieces across `cap` and the heights.
+/// What the reads of their own say of a state, slowly: N, the blocked caps, the pieces across `cap`, those at each height
+/// and the largest height above 6.
 #[derive(Debug, PartialEq)]
 struct Slow {
     n: i64,
@@ -1319,10 +1324,18 @@ struct Slow {
     across: i64,
     heights: Vec<i64>,
     above_6: i64,
+    largest: Option<i64>,
 }
 
 fn slow_n(state: &State) -> i64 {
     observe::seam_cells_until(&models().1, state, Cancel::NEVER).expect("the misaligned cells").cells.len() as i64
+}
+
+/// The pieces at the heights 2, 4 and 6 and above 6, and the largest height above 6.
+fn slow_heights(state: &State) -> ([i64; 4], Option<i64>) {
+    let (totals, _) = observe::height_totals_until(&models().1, state, 1, Cancel::NEVER).expect("the heights");
+    let count = |key: &str| field(&totals, &format!("height_counts/{key}")).as_i64();
+    (["n_2", "n_4", "n_6", "n_above_6"].map(|key| count(key).expect("a count")), count("max_above_6"))
 }
 
 fn slowly(state: &State, cap: u32) -> Slow {
@@ -1334,14 +1347,14 @@ fn slowly(state: &State, cap: u32) -> Slow {
     let of_rims: Vec<i64> =
         (0..).zip(&rims).filter(|(_, r)| field(r, "blocked") == &Value::Bool(true)).map(|(c, _)| c).collect();
     assert_eq!(blocked, of_rims, "the survey and the rim summary name the same blocked caps");
-    let (totals, _) = observe::height_totals_until(exact, state, 1, Cancel::NEVER).expect("the heights");
-    let count = |key: &str| field(&totals, &format!("height_counts/{key}")).as_i64().expect("a count");
+    let ([heights @ .., above_6], largest) = slow_heights(state);
     Slow {
         n: slow_n(state),
         blocked,
         across: state.clone().straddler_set(exact, cap as usize, None).expect("straddlers").pieces.len() as i64,
-        heights: ["n_2", "n_4", "n_6"].map(count).to_vec(),
-        above_6: count("n_above_6"),
+        heights: heights.to_vec(),
+        above_6,
+        largest,
     }
 }
 
@@ -1360,13 +1373,15 @@ fn says(answer: &Value, cap: u32, head: &str, now: &Slow, then: &Slow) {
         assert_eq!(number(&format!("cap/{side}")), Some(slow.across), "pieces across cap {cap} {side}");
         assert_eq!(ints(field(answer, &format!("result/heights/{side}"))), slow.heights, "heights {side}");
         assert_eq!(number(&format!("above_6/{side}")), Some(slow.above_6), "above 6 {side}");
+        let largest = slow.largest.map_or(Value::Null, Value::Int);
+        assert_eq!(field(answer, &format!("result/largest/{side}")), &largest, "the largest height above 6 {side}");
     }
     assert_eq!(number("cap/id"), Some(i64::from(cap)));
     let stay: Vec<i64> = now.blocked.iter().copied().filter(|cap| then.blocked.contains(cap)).collect();
     assert_eq!(ints(field(answer, "result/blocked/stay")), stay, "the caps that stay blocked, by their number");
     // The answer has these fields and no other: none compares two words, and none is a sum over several.
     let fields: Vec<&str> = field(answer, "result").as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(fields, ["above_6", "blocked", "cap", "head", "heights", "kind", "n"]);
+    assert_eq!(fields, ["above_6", "blocked", "cap", "head", "heights", "kind", "largest", "n"]);
     check_no_choice_keys(answer);
 }
 
@@ -1456,6 +1471,70 @@ fn after_the_word_that_undoes_the_last_one_the_state_before_it_stands() {
     assert_eq!((field(&answer, "result/cap"), field(&answer, "key/cap")), (&Value::Null, &Value::Null));
 }
 
+/// The gauges show what a preview would bring also where N is 0: at the start, for a turn that keeps every piece on the
+/// lattice, and for the first jumble twist after it.
+#[test]
+fn after_answers_where_nothing_is_misaligned_too() {
+    let h = Harness::new("lattice");
+    h.open_session(Puzzle::JumbleOn, &menu_ia_path(), &[]);
+    let (exact, start) = (&models().1, h.current_state());
+    let menu = start.menu().expect("a menu");
+    let item = |lattice: bool| {
+        let fits = |item: u64| {
+            let twist = menu.item_at(exact, 57, item as usize).expect("an item");
+            twist.kidx != Some(0) && twist.kidx.is_some() == lattice
+        };
+        (0..menu.items.len() as u64).find(|&item| fits(item)).expect("such a turn")
+    };
+    let (keeps, jumbles) = ((57, item(true)), (57, item(false)));
+    for (committed, word) in [(None, vec![keeps]), (None, vec![jumbles]), (Some(keeps), vec![jumbles])] {
+        committed.into_iter().for_each(|turn| h.turn(turn));
+        let (state, cap) = (h.current_state(), 57);
+        let mut end = state.clone();
+        play(&mut end, &word);
+        let (now, then) = (slowly(&state, cap), slowly(&end, cap));
+        assert_eq!((now.n, now.blocked.len(), then.n > 0), (0, 0, word == [jumbles]));
+        let (_, answer) = h.observe_settled(&after_request(&word, Some(cap)));
+        says(&answer, cap, &state.digest(exact), &now, &then);
+    }
+}
+
+/// The largest height is there while a piece stands above 6, and goes with the last one: the start EJ8 played up to its
+/// first turn that brings a height of 8, and the turn that undoes it.
+#[test]
+fn the_largest_height_goes_with_the_last_piece_above_6() {
+    let (start, exact) = (visible_start("EJ8"), &models().1);
+    // Between a prefix without a height above 6, whose state is `before`, and one with it lies a turn that brings it.
+    let (mut below, mut above, mut before) = (0, start.len(), State::new(Some(letters_menu().clone())));
+    while above - below > 1 {
+        let (middle, mut state) = ((below + above) / 2, before.clone());
+        play(&mut state, &start[below..middle]);
+        match slow_heights(&state).1 {
+            Some(_) => above = middle,
+            None => (below, before) = (middle, state),
+        }
+    }
+    let h = Harness::new("largest");
+    h.open_after(&start[..above]);
+    let state = h.current_state();
+    let back = [undoing(start[below], &state)];
+    let (now, then) = (slowly(&state, 57), slowly(&before, 57));
+    assert_eq!((now.largest, then.largest, then.heights[2] > 0), (Some(8), None, true), "from height 8 to 6");
+    let (_, answer) = h.observe_settled(&after_request(&back, Some(57)));
+    says(&answer, 57, &state.digest(exact), &now, &then);
+    assert_eq!(field(&answer, "result/largest").canonical(), r#"{"now":8,"then":null}"#);
+    // The newest step of the trend counts the pieces above 6, too. Its walk back through the whole start isn't waited for.
+    let step = Step::slow(h.head_step(), &state);
+    assert!(step.heights[3] > 0);
+    let newest = || {
+        let (_, answer) = h.observe(r#"{"kind":"trend"}"#);
+        let row = answer.get("result")?.get("steps")?.as_array()?.last()?.clone();
+        (row.as_array()?[1] != Value::Null).then(|| Step::read(&row))
+    };
+    wait_until(|| newest().is_some(), "the newest step is counted");
+    assert_eq!(newest(), Some(step));
+}
+
 /// Test 3: an answer that was computed at one head is never given at another. A turn between the question and the answer
 /// drops it, and one between two answers makes the program compute anew.
 #[test]
@@ -1497,7 +1576,7 @@ fn an_answer_of_an_older_head_is_not_delivered() {
                     assert_eq!(field(&answer, "result/n/now").as_i64(), Some(slow_n(&state)));
                 } else {
                     let steps = field(&answer, "result/steps").as_array().unwrap();
-                    assert_eq!(ints(steps.last().unwrap()), [h.head_step(), slow_n(&state)]);
+                    assert_eq!(Step::read(steps.last().unwrap()), Step::slow(h.head_step(), &state));
                 }
                 break;
             }
@@ -1507,23 +1586,37 @@ fn an_answer_of_an_older_head_is_not_delivered() {
     }
 }
 
-/// Test 3: closing or changing the solve while an answer is computed leaves no thread behind and no answer.
+/// Test 3: closing or changing the solve while an answer is computed leaves no thread behind and no answer. The worker
+/// waits in its fourth look at the flag until the flag is up, so it ends by being told to and in no other way.
 #[test]
 fn no_worker_outlives_its_solve() {
     let mut h = Harness::new("outlives");
     let letters = fixture_letters(&menu_ia_path(), 40);
     let requests = [after_request(&letters[..1], Some(57)), r#"{"kind":"trend"}"#.to_owned()];
-    for (at, (request, close)) in requests.iter().flat_map(|request| [(request, false), (request, true)]).enumerate() {
-        h.open_fresh(&format!("outlives-{at}"), Puzzle::JumbleOn, &menu_ia_path(), &letters);
-        let started = Arc::new(AtomicBool::new(false));
-        let seen = started.clone();
-        let probe: Probe = Arc::new(move |_, _, look, _| {
-            seen.fetch_or(look > 3, Ordering::SeqCst);
+    let held = || {
+        let at_work = Arc::new(AtomicBool::new(false));
+        let seen = at_work.clone();
+        let probe: Probe = Arc::new(move |_, _, look, stop| {
+            if look == 3 {
+                seen.store(true, Ordering::SeqCst);
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !stop.load(Ordering::SeqCst) {
+                    if Instant::now() > deadline {
+                        return Err("nobody ended the worker".to_owned());
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
             Ok(())
         });
+        (probe, at_work)
+    };
+    for (at, (request, close)) in requests.iter().flat_map(|request| [(request, false), (request, true)]).enumerate() {
+        h.open_fresh(&format!("outlives-{at}"), Puzzle::JumbleOn, &menu_ia_path(), &letters);
+        let (probe, at_work) = held();
         h.host_mut().jumble.probe = Some(probe.clone());
         assert_eq!(field(&h.observe(request).1, "state").as_str(), Some("pending"));
-        wait_until(|| started.load(Ordering::SeqCst), "the worker is at work");
+        wait_until(|| at_work.load(Ordering::SeqCst), "the worker is at work");
         h.host_mut().jumble.probe = None;
         assert_eq!(Arc::strong_count(&probe), 2, "the worker holds the other one");
         if close {
@@ -1539,7 +1632,12 @@ fn no_worker_outlives_its_solve() {
     }
     // A host that goes while its worker works ends it, too.
     h.open_fresh("outlives-host", Puzzle::JumbleOn, &menu_ia_path(), &letters);
+    let (probe, at_work) = held();
+    h.host_mut().jumble.probe = Some(probe.clone());
     h.observe(&requests[1]);
+    wait_until(|| at_work.load(Ordering::SeqCst), "the worker is at work");
+    drop(h);
+    assert_eq!(Arc::strong_count(&probe), 1, "a worker outlived its host");
 }
 
 /// The preview of a word with a blocked turn takes a job, and says this at its end (`preview_commit.rs`).
@@ -1568,11 +1666,6 @@ fn what_cannot_be_answered_is_refused_with_a_sentence() {
         let (code, words) = refusal(&h, kind, "off");
         assert_eq!((code.as_str(), words.starts_with("Jumble is off.")), ("m6h:jumble.off", true), "{words}");
     }
-
-    // N is 0 where Jumble went on, and after a turn that came back.
-    h.switch_session("refused-on", Puzzle::JumbleOn, &menu_ia_path(), &[]);
-    let (code, words) = refusal(&h, &request, "refused");
-    assert_eq!((code.as_str(), words.starts_with("N is 0")), ("m6h:jumble.nothing_misaligned", true), "{words}");
 
     // A cap that is none, and a question that is none, are answered as every malformed question here is.
     for bad in ["600", "-1", "1.5", "\"17\"", "[]"] {
@@ -1640,9 +1733,29 @@ fn what_cannot_be_answered_is_refused_with_a_sentence() {
     }
 }
 
-/// The pairs of a trend, walked page by page with `limit`, once every N is known.
-fn whole_trend(h: &Harness, limit: usize) -> Vec<(i64, i64)> {
-    let (mut pairs, mut from) = (Vec::new(), 0);
+/// A row of the trend: a commit's number, and N and the heights of the state after it.
+#[derive(Clone, Debug, PartialEq)]
+struct Step {
+    at: i64,
+    n: i64,
+    heights: [i64; 4],
+}
+
+impl Step {
+    fn read(row: &Value) -> Step {
+        let [at, n, heights] = row.as_array().expect("a row") else { panic!("{}", row.canonical()) };
+        let heights = ints(heights).try_into().expect("four heights");
+        Step { at: at.as_i64().expect("a step"), n: n.as_i64().expect("N"), heights }
+    }
+
+    fn slow(at: i64, state: &State) -> Step {
+        Step { at, n: slow_n(state), heights: slow_heights(state).0 }
+    }
+}
+
+/// The rows of a trend, walked page by page with `limit`, once every one is known.
+fn whole_trend(h: &Harness, limit: usize) -> Vec<Step> {
+    let (mut rows, mut from) = (Vec::new(), 0);
     loop {
         let (raw, answer) = h.observe_settled(&format!(r#"{{"kind":"trend","after_step":{from},"limit":{limit}}}"#));
         assert_eq!(field(&answer, "state").as_str(), Some("complete"), "{raw}");
@@ -1650,22 +1763,19 @@ fn whole_trend(h: &Harness, limit: usize) -> Vec<(i64, i64)> {
         check_no_choice_keys(&answer);
         let page = field(&answer, "result/steps").as_array().unwrap();
         assert!(page.len() <= limit);
-        pairs.extend(page.iter().map(|pair| (ints(pair)[0], ints(pair)[1])));
+        rows.extend(page.iter().map(Step::read));
         match field(&answer, "result/next").as_i64() {
             Some(next) => {
-                assert_eq!(
-                    (page.len(), pairs.last().unwrap().0),
-                    (limit, next),
-                    "the next page begins after the last pair"
-                );
+                let last = rows.last().unwrap().at;
+                assert_eq!((page.len(), last), (limit, next), "the next page begins after the last row");
                 from = next;
             }
-            None => return pairs,
+            None => return rows,
         }
     }
 }
 
-/// Test 5: after 40 commits with undo and redo the pairs are what a slow count says, and undone steps are not in them.
+/// Test 5: after 40 commits with undo and redo the rows are what a slow count says, and undone steps are not in them.
 #[test]
 fn the_trend_equals_a_slow_count_with_undo_and_redo() {
     let h = Harness::new("trend");
@@ -1673,7 +1783,7 @@ fn the_trend_equals_a_slow_count_with_undo_and_redo() {
     let trend = |h: &Harness| whole_trend(h, 7);
     assert_eq!(trend(&h), [], "Jumble went on, and nothing is committed yet");
 
-    // The way that stands: each commit's number and N, and those that may be redone.
+    // The way that stands, and the steps that may be redone.
     let (mut way, mut undone, mut commits, mut draw) = (Vec::new(), Vec::new(), 0, Draw(5));
     while commits < 40 {
         match draw.below(10) {
@@ -1695,7 +1805,7 @@ fn the_trend_equals_a_slow_count_with_undo_and_redo() {
                     }
                 }
                 (commits, undone) = (commits + 1, Vec::new());
-                way.push((h.head_step(), slow_n(&h.current_state())));
+                way.push(Step::slow(h.head_step(), &h.current_state()));
             }
         }
         // Now and then the window looks, so that an answer is built on what an earlier one left.
@@ -1704,7 +1814,7 @@ fn the_trend_equals_a_slow_count_with_undo_and_redo() {
         }
     }
     assert_eq!(trend(&h), way);
-    assert!(way.len() < 40 && way.last().unwrap().0 > 40, "some commits were undone for good: {way:?}");
+    assert!(way.len() < 40 && way.last().unwrap().at > 40, "some commits were undone for good: {way:?}");
     // Far back and forth again, past what the walk has reached.
     for _ in 0..way.len() / 2 {
         h.step("undo");
@@ -1733,7 +1843,7 @@ fn the_trend_equals_a_slow_count_with_undo_and_redo() {
     h.host_mut().start_session(turns.expect("Turns::resume"), &h.folder).expect("start_session");
     h.settle();
     assert_eq!(whole_trend(&h, MAX_PAGE_ROWS), way);
-    let last = way.last().unwrap().0;
+    let last = way.last().unwrap().at;
     let (_, answer) = h.observe_settled(&format!(r#"{{"kind":"trend","after_step":{last}}}"#));
     assert_eq!((field(&answer, "result/steps"), field(&answer, "result/next")), (&Value::Array(vec![]), &Value::Null));
 }
@@ -1749,7 +1859,8 @@ fn a_state_that_comes_back_has_a_step_of_its_own() {
     h.turn(undoing(letters[3], &h.current_state()));
     assert_eq!(h.current_head_digest(), head, "the state is the one before");
     let now = whole_trend(&h, 500);
-    assert_eq!((now.len(), &now[..3], now[4].1), (5, &before[..], before[2].1));
+    assert_eq!((now.len(), &now[..3]), (5, &before[..]));
+    assert_eq!(now[4], Step { at: now[4].at, ..before[2].clone() });
 }
 
 /// A page of the trend gives what is known at once and `null` for the rest, the newest N first; it goes on beside the
@@ -1774,7 +1885,11 @@ fn the_trend_says_null_for_what_is_not_counted_yet() {
     let request = r#"{"kind":"trend"}"#;
     let known = |answer: &Value| {
         let steps = answer.get("result").and_then(|result| result.get("steps")).and_then(Value::as_array);
-        steps.map(|steps| steps.iter().map(|pair| pair.as_array().unwrap()[1] != Value::Null).collect::<Vec<_>>())
+        let known = |row: &Value| match row.as_array().expect("a row") {
+            [_, Value::Null, Value::Null] => false,
+            _ => Step::read(row).at > 0,
+        };
+        steps.map(|steps| steps.iter().map(known).collect::<Vec<_>>())
     };
     // Hold the walk as soon as one N is there.
     let mut partial = Vec::new();
@@ -1807,10 +1922,11 @@ fn the_trend_says_null_for_what_is_not_counted_yet() {
     assert_eq!(seen.lock().unwrap().iter().map(String::as_str).collect::<Vec<_>>(), ["nu", "trend"]);
 }
 
-/// Three rows and the trend asked for at every frame are all answered, one after another: a row goes ahead of the trend,
-/// and no two of them are computed at once. A row that comes back is not computed again, and of four only three are kept.
+/// Three rows, a preview and the trend asked for at every frame are all answered, one after another: a word goes ahead of
+/// the trend, and no two of them are computed at once. A word that is asked for again is not computed again, and of five
+/// words the four that were asked for last are kept.
 #[test]
-fn three_rows_and_the_trend_are_answered_together_and_three_rows_are_kept() {
+fn three_rows_a_preview_and_the_trend_are_answered_together_and_four_words_are_kept() {
     let h = Harness::new("rows");
     let letters = fixture_letters(&menu_ia_path(), 12);
     h.open_session(Puzzle::JumbleOn, &menu_ia_path(), &letters);
@@ -1825,8 +1941,8 @@ fn three_rows_and_the_trend_are_answered_together_and_three_rows_are_kept() {
     h.host_mut().jumble.probe = Some(probe);
     let mut draw = Draw(3);
     let state = h.current_state();
-    let words: Vec<_> = (0..4).map(|_| draw.word(&state, 3)).collect();
-    let mut asked: Vec<String> = words[..3].iter().map(|word| after_request(word, Some(57))).collect();
+    let words: Vec<_> = (0..5).map(|_| after_request(&draw.word(&state, 3), Some(57))).collect();
+    let mut asked = words[..4].to_vec();
     asked.insert(1, r#"{"kind":"trend"}"#.to_owned());
     let mut answers = vec![None; asked.len()];
     let deadline = Instant::now() + Duration::from_secs(120);
@@ -1843,17 +1959,20 @@ fn three_rows_and_the_trend_are_answered_together_and_three_rows_are_kept() {
         assert_eq!(unsafe { m6h_pump(h.host) }, M6H_OK);
         assert!(Instant::now() < deadline, "the questions stop one another: {:?}", started.lock().unwrap());
     }
-    let rows = |started: &Mutex<Vec<String>>| started.lock().unwrap().iter().filter(|kind| *kind == "after").count();
-    assert_eq!(rows(&started), 3, "each row is computed once: {:?}", started.lock().unwrap());
-    // The kept answers are given again without work, whatever is asked in between.
-    let complete = |request: &str| field(&h.observe(request).1, "state").as_str() == Some("complete");
-    assert!(asked.iter().all(|request| complete(request)));
-    assert_eq!(rows(&started), 3);
-    // A fourth row takes the place of the oldest.
-    h.observe_settled(&after_request(&words[3], Some(57)));
-    assert_eq!(rows(&started), 4);
-    assert!(!complete(&asked[0]) && complete(&asked[2]) && complete(&asked[3]));
-    assert!(h.observe_settled(&asked[0]).0.contains("complete"));
+    let computed = || started.lock().unwrap().iter().filter(|kind| *kind == "after").count();
+    assert_eq!(computed(), 4, "each word is computed once: {:?}", started.lock().unwrap());
+    // Asked for in turn a second and a third time, nothing is computed.
+    let complete = |request: &String| field(&h.observe(request).1, "state").as_str() == Some("complete");
+    assert!(asked.iter().chain(&asked).all(complete));
+    // The first word is asked for once more, so the second one is the oldest when a fifth comes.
+    assert!(complete(&words[0]));
+    assert_eq!(computed(), 4);
+    h.observe_settled(&words[4]);
+    assert!([2, 3, 0, 4].iter().all(|&kept: &usize| complete(&words[kept])));
+    assert_eq!(computed(), 5);
+    assert!(!complete(&words[1]), "of five words four are kept");
+    assert!(h.observe_settled(&words[1]).0.contains("complete"));
+    assert_eq!(computed(), 6);
 }
 
 /// Never: a question changes the solve, its journal, its files, its caches or its preview, or the repair list (test 6; its

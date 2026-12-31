@@ -101,7 +101,7 @@ pub(super) enum Payload {
     SeatChecks { value: Value },
     ExitPieces { allowed: bool, reason: Option<String>, detail: Option<String>, fact: Option<Value>, checkpoint: Option<Value>, pieces: Vec<u32> },
     After(after::Numbers),
-    /// Every N of the trend is known; the pages are read from the gauges' own memory.
+    /// Every step of the trend is known; the pages are read from the gauges' own memory.
     Trend,
 }
 
@@ -421,7 +421,7 @@ impl ShellHost {
         }
         let kept = match kind {
             _ if !shown => None,
-            QueryKind::After => self.jumble.gauges.row(&work_key),
+            QueryKind::After => self.jumble.gauges.answer(&work_key),
             _ => self.jumble.kept_get(&work_key),
         };
         match kept {

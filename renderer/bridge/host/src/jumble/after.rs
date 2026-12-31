@@ -3,8 +3,9 @@
 //!
 //! - `after` says what stands now and what would stand after a word: N, the blocked caps, the pieces across one named cap
 //!   and the pieces by height. It tries the word on a copy, with the readers that the preview of a menu word uses.
-//! - `trend` says N after each commit since Jumble went on. No journal holds N, so a worker walks back from the head, one
-//!   undone turn after another, and keeps N in memory by the digest of the state. What is not known yet is `null`.
+//! - `trend` says N and the pieces by height after each commit since Jumble went on. No journal holds them, so a worker
+//!   walks back from the head, one undone turn after another, and keeps them in memory by the digest of the state. What is
+//!   not known yet is `null`.
 //!
 //! Both have one worker beside that of the five other questions, so neither side stops the other. An `after` goes ahead of
 //! the trend, which later goes on where it was. No answer compares two words or says which of them is better, and nothing
@@ -19,7 +20,7 @@ use c600_command::journal::event_order;
 use c600_command::store::{Transaction, TransactionKind};
 use c600_jumble::codes::{ROTATION_REQUEST_MALFORMED, WORD_BLOCKED_PREFIX};
 use c600_jumble::model::POLES;
-use c600_jumble::observe::cuts::{misaligned_until, standing_until, Standing};
+use c600_jumble::observe::cuts::{counts_until, standing_until, Counts, Standing};
 use c600_jumble::q5::{identity4, transpose};
 use c600_jumble::rotation;
 use c600_jumble::state::{Cancel, Halt, State, Status};
@@ -30,16 +31,16 @@ use c600_session::command_store::HistoryReader;
 
 use super::{Outcome, Page, Payload, Present, QueryKey, QueryKind, Run, WorkKey};
 
-/// The answers to `after` that are kept: as many as rows stand side by side.
-const ROWS: usize = 3;
+/// The answers to `after` that are kept: those of the three rows that stand side by side, and that of the one preview that
+/// stands in the views.
+const ANSWERS: usize = 4;
 /// A word that none of the last so many questions named is not waited for any more.
 const RECENT: usize = 8;
 /// How many actions of the journal are read before others may have it.
 const READ_AT_ONCE: usize = 256;
 
-/// The refusals that only these questions have.
+/// The refusal that only these questions have.
 pub(super) const JUMBLE_OFF: &str = "m6h:jumble.off";
-const NOTHING_MISALIGNED: &str = "m6h:jumble.nothing_misaligned";
 
 /// What stands now and after a word.
 pub(crate) struct Numbers {
@@ -71,11 +72,11 @@ struct Way {
     line: Arc<Mutex<Line>>,
 }
 
-/// N after each commit since Jumble went on, as far as it is known.
+/// N and the heights after each commit since Jumble went on, as far as they are known.
 #[derive(Default)]
 struct Line {
-    /// N by the digest of the state.
-    known: HashMap<String, i64>,
+    /// The counts by the digest of the state.
+    known: HashMap<String, Counts>,
     /// The commits up to a head, ascending: each commit's number and the digest of the state after it.
     steps: Option<(u64, Vec<(u64, String)>)>,
     reached: Option<Reached>,
@@ -97,7 +98,8 @@ fn open(line: &Mutex<Line>) -> MutexGuard<'_, Line> {
 pub(super) struct Gauges {
     run: Option<Run>,
     recent: VecDeque<WorkKey>,
-    rows: VecDeque<(WorkKey, Outcome)>,
+    /// The kept answers to `after`, the one that was asked for last at the end.
+    answers: VecDeque<(WorkKey, Outcome)>,
     /// How the walk back from a head ended.
     walked: Option<(WorkKey, Outcome)>,
     line: Arc<Mutex<Line>>,
@@ -112,7 +114,7 @@ impl Gauges {
                 .is_some_and(|now| now.key == key.head && (key.query.event.is_none() || key.query.event == now.event))
         };
         self.recent.retain(here);
-        self.rows.retain(|(key, _)| here(key));
+        self.answers.retain(|(key, _)| here(key));
         self.walked.take_if(|(key, _)| !here(key));
         let Some(run) = &mut self.run else { return };
         let trend = run.key.query.kind == QueryKind::Trend;
@@ -134,19 +136,23 @@ impl Gauges {
             self.walked = Some((key, outcome));
             return;
         }
-        self.rows.push_back((key, outcome));
-        while self.rows.len() > ROWS {
-            self.rows.pop_front();
+        self.answers.push_back((key, outcome));
+        while self.answers.len() > ANSWERS {
+            self.answers.pop_front();
         }
     }
 
-    /// Notes the question `key` and says whether its work starts now. Only a question starts work.
+    /// Notes the question `key`, whose answer is then the newest of those that are kept, and says whether its work starts
+    /// now. Only a question starts work.
     pub(super) fn starts(&mut self, key: &WorkKey) -> bool {
+        let kept = self.answers.iter().position(|(kept, _)| kept == key);
+        let kept = kept.and_then(|at| self.answers.remove(at));
+        self.answers.extend(kept);
         self.recent.push_back(key.clone());
         while self.recent.len() > RECENT {
             self.recent.pop_front();
         }
-        let waits = |key: &WorkKey| key.query.kind == QueryKind::After && self.row(key).is_none();
+        let waits = |key: &WorkKey| key.query.kind == QueryKind::After && self.answer(key).is_none();
         match (&self.run, key.query.kind) {
             (Some(run), _) => {
                 if waits(key) && run.key.query.kind == QueryKind::Trend {
@@ -163,7 +169,7 @@ impl Gauges {
     pub(super) fn given(&self, key: &WorkKey, journal: impl FnOnce() -> Option<(HistoryReader, u64)>) -> Option<Given> {
         if key.query.kind == QueryKind::After {
             let said = |same: &dyn Fn(&WorkKey) -> bool| {
-                self.rows.iter().find_map(|(row, outcome)| match outcome {
+                self.answers.iter().find_map(|(row, outcome)| match outcome {
                     Outcome::Complete(Payload::After(numbers)) if row.head == key.head && same(row) => Some(numbers),
                     _ => None,
                 })
@@ -193,11 +199,12 @@ impl Gauges {
     }
 
     /// The kept answer to an `after`.
-    pub(super) fn row(&self, key: &WorkKey) -> Option<&Outcome> {
-        self.rows.iter().find(|(row, _)| row == key).map(|(_, outcome)| outcome)
+    pub(super) fn answer(&self, key: &WorkKey) -> Option<&Outcome> {
+        self.answers.iter().find(|(kept, _)| kept == key).map(|(_, outcome)| outcome)
     }
 
-    /// A page of the trend: the state of the answer, its result and what went wrong. A page is whole when it has every N.
+    /// A page of the trend: the state of the answer, its result and what went wrong. A page is whole when it has every
+    /// step's numbers.
     pub(super) fn trend(&self, key: &WorkKey, page: Page) -> (&'static str, String, Value) {
         if let Some((_, Outcome::Failed(why))) = &self.walked {
             return ("failed", "null".to_owned(), Value::String(why.clone()));
@@ -208,17 +215,22 @@ impl Gauges {
         };
         let from = steps.partition_point(|(step, _)| page.after.is_some_and(|after| *step <= after));
         let shown = &steps[from..steps.len().min(from + page.limit)];
-        let (mut pairs, mut whole) = (Vec::with_capacity(shown.len()), true);
+        let (mut rows, mut whole) = (Vec::with_capacity(shown.len()), true);
         for (step, digest) in shown {
-            let n = line.known.get(digest);
-            whole &= n.is_some();
-            pairs.push(Value::Array(vec![Value::Int(*step as i64), n.map_or(Value::Null, |&n| Value::Int(n))]));
+            let known = line.known.get(digest);
+            whole &= known.is_some();
+            let (n, heights) = known.map_or((Value::Null, Value::Null), |counts| {
+                let mut heights = up_to_6(counts).to_vec();
+                heights.push(counts.above_6());
+                (Value::Int(counts.n), ints(heights))
+            });
+            rows.push(Value::Array(vec![Value::Int(*step as i64), n, heights]));
         }
         let more = from + shown.len() < steps.len();
         let next = shown.last().filter(|_| more).map_or(Value::Null, |(step, _)| Value::Int(*step as i64));
         let result = json::object([
             ("kind", Value::String("trend".to_owned())),
-            ("steps", Value::Array(pairs)),
+            ("steps", Value::Array(rows)),
             ("next", next),
             ("head", Value::String(key.head.digest.clone())),
         ]);
@@ -226,24 +238,29 @@ impl Gauges {
     }
 }
 
+/// The pieces at the heights 2, 4 and 6.
+fn up_to_6(counts: &Counts) -> [i64; 3] {
+    [2, 4, 6].map(|height| counts.heights.get(&height).copied().unwrap_or(0))
+}
+
+fn ints<T: Into<i64>>(list: impl IntoIterator<Item = T>) -> Value {
+    Value::Array(list.into_iter().map(|n| Value::Int(n.into())).collect())
+}
+
 impl Numbers {
     pub(super) fn json(&self) -> Value {
         let count = |n: usize| Value::Int(n as i64);
-        let caps = |caps: Vec<u32>| Value::Array(caps.into_iter().map(|cap| Value::Int(i64::from(cap))).collect());
-        let both = |now: Value, then: Value| json::object([("now", now), ("then", then)]);
-        let (blocked, then) = (self.now.blocked(), self.then.blocked());
-        let stay = blocked.iter().copied().filter(|cap| then.binary_search(cap).is_ok()).collect();
-        let at = |standing: &Standing| {
-            let pieces = |height| Value::Int(standing.heights.get(&height).copied().unwrap_or(0));
-            Value::Array([2, 4, 6].map(pieces).to_vec())
+        let both = |of: &dyn Fn(&Counts) -> Value| {
+            json::object([("now", of(&self.now.counts)), ("then", of(&self.then.counts))])
         };
-        let above = |standing: &Standing| Value::Int(standing.heights.range(7..).map(|(_, pieces)| pieces).sum());
+        let (blocked, then) = (self.now.blocked(), self.then.blocked());
+        let stay = blocked.iter().copied().filter(|cap| then.binary_search(cap).is_ok());
         json::object([
             ("kind", Value::String("after".to_owned())),
-            ("n", both(Value::Int(self.now.n), Value::Int(self.then.n))),
+            ("n", both(&|counts| Value::Int(counts.n))),
             (
                 "blocked",
-                json::object([("now", count(blocked.len())), ("then", count(then.len())), ("stay", caps(stay))]),
+                json::object([("now", count(blocked.len())), ("then", count(then.len())), ("stay", ints(stay))]),
             ),
             (
                 "cap",
@@ -251,8 +268,9 @@ impl Numbers {
                     json::object([("id", Value::Int(i64::from(id))), ("now", count(now)), ("then", count(then))])
                 }),
             ),
-            ("heights", both(at(&self.now), at(&self.then))),
-            ("above_6", both(above(&self.now), above(&self.then))),
+            ("heights", both(&|counts| ints(up_to_6(counts)))),
+            ("above_6", both(&|counts| Value::Int(counts.above_6()))),
+            ("largest", both(&|counts| counts.largest_above_6().map_or(Value::Null, Value::Int))),
             ("head", Value::String(self.head.clone())),
         ])
     }
@@ -308,10 +326,6 @@ pub(super) fn after(exact: &Exact, state: &State, q: &QueryKey, given: Given, ca
         Err(refusal) => return Ok(refusal),
     };
     let (mut now, mut then) = (state.clone(), state.clone());
-    if given.now.as_ref().map_or_else(|| misaligned_until(exact, &now, cancel), |now| Ok(now.n))? == 0 {
-        let why = "N is 0: no cut is misaligned here, so there is nothing to repair.".to_owned();
-        return Ok(refused(NOTHING_MISALIGNED, why));
-    }
     for (at, twist) in (1..).zip(&word) {
         let turned = then.apply_until(exact, twist, None, &[], cancel)?;
         match turned.status {
@@ -425,7 +439,7 @@ impl Way {
     }
 }
 
-/// Fills in N for the commits up to the head, the newest first.
+/// Fills in N and the heights for the commits up to the head, the newest first.
 pub(super) fn trend(exact: &Exact, state: &State, given: Given, cancel: Cancel) -> Result<Outcome, Halt> {
     let way = given.trend.ok_or_else(|| Halt::Failed("the trend needs the journal".to_owned()))?;
     let steps = way.steps(cancel)?;
@@ -458,8 +472,8 @@ pub(super) fn trend(exact: &Exact, state: &State, given: Given, cancel: Cancel) 
     ended.map(|()| Outcome::Complete(Payload::Trend))
 }
 
-/// Walks back from `reached`, which is in the last of `steps`, to the state after the first one, and keeps each N that is
-/// not known. A stop leaves `reached` where the walk was.
+/// Walks back from `reached`, which is in the last of `steps`, to the state after the first one, and keeps the counts that
+/// are not known. A stop leaves `reached` where the walk was.
 fn back(exact: &Exact, way: &Way, steps: &[Step], reached: &mut Reached, cancel: Cancel) -> Result<(), Halt> {
     for (at, step) in steps.iter().enumerate().rev() {
         if reached.undone == 0 {
@@ -467,8 +481,8 @@ fn back(exact: &Exact, way: &Way, steps: &[Step], reached: &mut Reached, cancel:
                 return Err(Halt::Failed(format!("the way back does not meet the state after e{}", step.order)));
             }
             if !open(&way.line).known.contains_key(&step.post) {
-                let n = misaligned_until(exact, &reached.state, cancel)?;
-                open(&way.line).known.insert(step.post.clone(), n);
+                let counts = counts_until(exact, &reached.state, cancel)?;
+                open(&way.line).known.insert(step.post.clone(), counts);
             }
         }
         let Some(before) = at.checked_sub(1) else { break };
