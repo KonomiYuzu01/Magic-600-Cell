@@ -2,11 +2,11 @@
 //! written here, as the program and the driver write it.
 mod support;
 mod attack;
-use c600_command::{CheckedFile, DocumentKind, Documents, Error, ImportPlan, LogFormat, Reserved};
+use c600_command::{CheckedFile, DocumentKind, Documents, Error, ImportPlan, LogFormat, Reserved, Table, WHOLE_SESSION};
 use c600_digest::sha256_hex;
 use c600_k2_judge::m1::{Outcome::{self, *}, Picture};
 use c600_k2_judge::m6::{kept, m10, m6, Kept, Place};
-use c600_session::{journal::scan, NOTES};
+use c600_session::{documents::{DocumentStore, FsFiles}, journal::scan, NOTES};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -627,13 +627,26 @@ fn the_original_keeps_its_state_and_its_moves() {
     *change(&mut stored, "history") = text("layout");
     *change(&mut stored, "before") = v(&last, "after").clone();
     entries(&mut layout.report).push(stored);
-    assert_eq!(layout.m6(), (Passed, [Passed; 6]), "the solver opened the editor there");
+    // An undo of the arrangement is no row that the program stores of itself, so only its history lets it pass.
+    for row in ["work.layout.set", "layout.undo"] {
+        *change(entries(&mut layout.report).last_mut().unwrap(), "row") = text(row);
+        assert_eq!(layout.m6(), (Passed, [Passed; 6]), "{row}: the solver opened the editor there");
+    }
     // The solver types in the original's editor, which starts its clock, and the clock stops with the window.
     for row in ["session.timer.start", "session.timer.stop"] {
         let stored = entries(&mut layout.report).last_mut().unwrap();
         *change(stored, "row") = text(row);
         *change(stored, "history") = text("none");
         assert_eq!(layout.m6(), (Passed, [Passed; 6]), "{row}: the program's own clock");
+        // The clock moves nothing. Two rows that lead away and back leave the last state as it was, so they have to be found themselves.
+        let mut moving = layout.clone();
+        let away = hash("another state");
+        let mut back = actions(&moving.report).last().copied().unwrap().clone();
+        *change(entries(&mut moving.report).last_mut().unwrap(), "after") = away.clone();
+        *change(&mut back, "number") = int(5);
+        *change(&mut back, "before") = away;
+        entries(&mut moving.report).push(back);
+        assert_eq!(moving.m6(), only(6, Failed), "{row}: a clock that moved the puzzle");
     }
     let stored = entries(&mut layout.report).last_mut().unwrap();
     *change(stored, "row") = text("target.current.set");
@@ -804,6 +817,30 @@ fn an_exported_log_has_to_reach_the_start() {
     let mut gone = takeover();
     gone.kept.files.remove(BACKUP);
     assert_eq!(gone.m10(), only(1, Unprovable));
+}
+
+/// The program itself writes the log here, of a solve whose layout has shares and sizes that are no integers.
+#[test]
+fn a_log_may_hold_numbers_that_are_no_integers() {
+    let copy = Copy::new("m10-fractions");
+    let mut s = Solve::new(&copy.folder);
+    s.word(&[5]);
+    s.layout_of(json::parse(br#"{"ratio":0.6,"sizes":[1.25,3]}"#).unwrap());
+    let files = FsFiles::new(&copy.root).unwrap();
+    let store = DocumentStore::new(kernel(), Table::h08(), s.layer.store().history_reader(), Box::new(files), "session.c600log");
+    s.layer.set_documents(Box::new(store));
+    s.send("file.log.export", object([("destination", text("own.c600log")), ("format", text(LogFormat::Log.name())), ("history", text(WHOLE_SESSION))]));
+    s.layer.run_jobs();
+    let own = fs::read(copy.root.join("own.c600log")).unwrap();
+    assert!(String::from_utf8_lossy(&own).contains(r#"{"ratio":{"f64":"3fe3333333333333"},"sizes":[{"f64":"3ff4000000000000"},3]}"#));
+    let mut unit = takeover();
+    for name in [BACKUP, CHECKPOINT] { unit.kept.files.insert(name.into(), own.clone()); }
+    // The live log beside it has the solver's unsaved script too.
+    let mut live = json::parse(&own).unwrap();
+    let script = open_script(SOURCE);
+    *change(change(change(&mut live, "payload"), "log"), "documents") = v(v(v(&script, "payload"), "log"), "documents").clone();
+    for files in [&mut unit.kept.files, &mut unit.kept.start] { files.insert(SAVED.into(), live.canonical().into_bytes()); }
+    assert_eq!(unit.m10(), (Passed, [Passed; 6]));
 }
 
 #[test]

@@ -123,7 +123,7 @@ fn ints(list: &[i64]) -> Value {
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
-fn kernel() -> Arc<Kernel> {
+pub fn kernel() -> Arc<Kernel> {
     static K: OnceLock<Arc<Kernel>> = OnceLock::new();
     K.get_or_init(|| Arc::new(Kernel::load(&repository().join("assets")).unwrap())).clone()
 }
@@ -301,9 +301,14 @@ impl Solve {
     }
 
     pub fn layout(&mut self) {
+        self.layout_of(text("dawn"));
+    }
+
+    /// A step of the layout whose record holds `payload`.
+    pub fn layout_of(&mut self, payload: Value) {
         let job = self.send("theme.select", object([("family", text("dawn"))])).job.unwrap();
         assert_eq!(self.layer.take_program_job().unwrap().job, job);
-        let value = RecordValue { payload: text("dawn"), provenance: "block".into() };
+        let value = RecordValue { payload, provenance: "block".into() };
         let output =
             JobOutput { value: Value::Null, views: vec![], records: [("theme".into(), value)].into_iter().collect() };
         assert!(matches!(self.layer.finish_program_job_with(job, Ok(output)).unwrap().status, Status::Completed(_)));

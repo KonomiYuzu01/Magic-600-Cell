@@ -696,6 +696,24 @@ fn an_arrangement_by_hand_is_no_step_of_the_layout() {
     assert_ne!(v(a[3], "moves"), v(a[2], "moves"), "a step of another row counts as an arrangement by hand");
 }
 
+/// The share of a pane and the size of a text are no integers. The solve has such a number as it is, and a log of it as `{"f64": …}`.
+#[test]
+fn a_layout_may_hold_a_number_that_is_no_integer() {
+    let copy = Copy::new("fractions");
+    let mut s = Solve::new(&copy.folder);
+    s.word(&[5]);
+    for payload in [r#"{"ratio":0.6,"sizes":[1.25,-0.5,1e-3,3]}"#, r#"{"ratio":{"f64":"3fe3333333333333"},"sizes":[{"f64":"3ff4000000000000"}]}"#] {
+        s.layout_of(json::parse(payload.as_bytes()).unwrap());
+    }
+    s.step("layout.undo");
+    s.step("layout.redo");
+    let expect = s.reopen().close();
+    let report = copy.judge(&expect, 0);
+    let digests: Vec<_> = actions(&report).iter().map(|e| v(e, "layout_digest")).collect();
+    assert_eq!((digests[1], digests[2]), (digests[3], digests[4]), "an undo and a redo give the numbers back");
+    assert!(digests[1] != digests[2] && digests[0] != digests[1]);
+}
+
 /// A write cuts the steps of the other history that wrote the same record, and an undo gives back the value before.
 #[test]
 fn writes_cut_the_other_history_and_undo_to_the_value_before() {
