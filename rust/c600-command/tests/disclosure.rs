@@ -240,7 +240,8 @@ fn soft_disclosure_never_locks_a_command() {
     // field name it, and the shell never reads its own field.
     let rust = SOURCES.iter().filter(|(name, _)| name.starts_with("c600-command/src/") && name.ends_with(".rs"));
     for (name, bytes) in rust {
-        let text = String::from_utf8_lossy(bytes);
+        // A row whose own name has the word is no reader of the state.
+        let text = String::from_utf8_lossy(bytes).replace("\"keyboard.disclosure.set\"", "");
         let names_it = text.contains("Disclosure") || text.contains("disclosure::") || text.contains(".disclosure");
         let allowed = ["c600-command/src/disclosure.rs", "c600-command/src/lib.rs", "c600-command/src/shell.rs"];
         assert!(!names_it || allowed.contains(name), "{name} reads the disclosure state");

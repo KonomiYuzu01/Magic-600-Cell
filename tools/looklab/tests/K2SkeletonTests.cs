@@ -16,7 +16,7 @@ internal static partial class Program
     {
         K0T1EveryOldArrangementOpens, K0T1EveryPanelOfTodayHasAPartOrIsNamed, K0T2TheTableOfPartsIsTheFilesTable, K0T2ThePlansGiveWayAsTheFileSays,
         K0T2TheThirdViewOpensInThePlaceOfTheViews, K0T2EveryPlanStandsInEveryWindow, K0T2AFaultyPlanFallsBackToPlain, K0T2SharesNeverGoUnderTheLeast,
-        K0T2NothingChangesWhileAnEdgeIsDragged, K0T3AUnitLeavesAndComesHomeWhole, K0T4APreviewHasItsPlaceOrSaysSo, K0T4WhatHasNothingIsNoTab, K0T4AWrongFileOfPlansIsSaidOnce, K0T4ADrawerFollowsTheText, K0T4AnotherStyleNeedsNoOtherPart, K0RoomsKeepTheirOldIds,
+        K0T2NothingChangesWhileAnEdgeIsDragged, K0T3AUnitLeavesAndComesHomeWhole, K0T4APreviewHasItsPlaceOrSaysSo, K0T4WhatHasNothingIsNoTab, K0TheKeyboardGoesFromSeatToSeat, K0T4AWrongFileOfPlansIsSaidOnce, K0T4ADrawerFollowsTheText, K0T4AnotherStyleNeedsNoOtherPart, K0RoomsKeepTheirOldIds,
         K0NeedsGrowAndTheSwitchAddsNothing, K0PlainAnswersEveryQuestion, K0OutlinesTellInsideFromOutside, K0T1WhatHasNoPlaceIsSaidAndKept, K0T1ThePairKeepsItsPlace,
         K0T3EveryPartStandsOnce, K0T3ASeatKeepsItsTabAndOneDrawerIsOpen, K0T5AFormIsMadeOnce, K0T5TheGroundLiesBesideAnOutline, K0T5TheShellAsksTheFrame,
     }.Select(run => (run.Method.Name, run));
@@ -461,6 +461,27 @@ internal static partial class Program
         }
     }
 
+    // F7 and back: every seat once and round again, the views among them, and never two seats that lead to each other alone.
+    private static void K0TheKeyboardGoesFromSeatToSeat()
+    {
+        PlainStyle style = K0PlainStyle();
+        foreach (var (name, plans) in K0Styles().Append((PlainStyle.Id, K0PlainPlans()))) foreach (Room room in Rooms.All) foreach (var size in K0Windows)
+        {
+            PlanWindow window = K0Window(size); Places places = plans.Lay(plans.Fit(plans.Of(room, false), window), window, style); string where = $"{name}, {room}, {size}";
+            var stops = places.All.Where(place => !place.At.IsEmpty && !K0Seats.IsView(place.Seat.Id)).Select((place, i) => (Id: i + "." + place.Seat.Id, place.At)).Append((Id: SeatSteps.Views, places.Views.First().At)).ToArray();
+            foreach (int by in new[] { 1, -1 })
+            {
+                var seen = new List<string>(); string? now = null; for (int i = 0; i < stops.Length; i++) seen.Add(now = SeatSteps.To(stops, now, by)!);
+                Check(seen.Distinct().Count() == stops.Length && seen[^1] == SeatSteps.Views, where + ": " + string.Join(" ", seen)); foreach (var (id, _) in stops) Equal(SeatSteps.To(stops, SeatSteps.To(stops, id, by), -by), id, where + ": back from the seat after " + id);
+            }
+        }
+        Equal(SeatSteps.To(Array.Empty<(string, PaneRect)>(), null, 1), null, "no seat"); var alone = new[] { (SeatSteps.Views, new PaneRect(0, 0, 9, 9)) }; Equal(SeatSteps.To(alone, SeatSteps.Views, 1), SeatSteps.Views, "the views alone");
+        var columns = new[] { ("right", new PaneRect(90, 0, 9, 9)), ("low", new PaneRect(0, 50, 9, 9)), ("high", new PaneRect(0, 0, 9, 9)) }; Sequence(new[] { SeatSteps.To(columns, "high", 1), SeatSteps.To(columns, "low", 1), SeatSteps.To(columns, "right", 1) }, new[] { "low", "right", "high" }, "the order");
+        // A row on one of the two keys, in the program's map or the solver's own, goes before them; the program's map has none.
+        string frame = Repo("tools/looklab/app/Chrome/Ui/ChromeFrame.cs"); Check(frame.Contains("is not { } binding) return overlay == null && SeatKey(key);", StringComparison.Ordinal), "the solver's own row on F7 is not asked first");
+        foreach (string map in new[] { "keymap.json", "keymap-d03.json" }) foreach (string key in SeatSteps.Words.Keys) Check(!Read("data/design/" + map).Contains($"\"key\": \"{key}\"", StringComparison.Ordinal), $"{map} has a row on {key}");
+    }
+
     private static void K0T4ADrawerFollowsTheText()
     {
         PlanSet plans = K0PlainPlans(); PlainStyle style = K0PlainStyle();
@@ -592,6 +613,11 @@ internal static partial class Program
         fresh.Restore(""); string before = fresh.Store(); fresh.ShowAll(true); Check(fresh.Has(Parts.Locks) && fresh.Has("no such part"), "the switch shows not all"); fresh.ShowAll(false); Equal(fresh.Store(), before, "the switch leaves something behind"); Check(!fresh.Has(Parts.Locks), "the switch leaves a part behind");
         // What happens while all is shown is remembered, and comes without a line, since the part is on the screen.
         int lines = 0; fresh.Came += (_, _) => lines++; fresh.ShowAll(true); fresh.Happened(K0Event(SolveKind.LockSet)); fresh.ShowAll(false); Check(fresh.Has(Parts.Locks) && lines == 0, "what happened under the switch is forgotten");
+        // One that has no event of its own waits for the call alone, and a key that reaches it is that call too.
+        var asked = new Needs(); var said = new List<string>(); asked.Came += (part, why) => said.Add(part + ": " + why); asked.Put(Parts.Shelf, PartNeed.UntilReached("your first macro")); Check(asked.Waits(Parts.Shelf), "it is there from the start");
+        foreach (SolveKind kind in Enum.GetValues<SolveKind>()) asked.Happened(K0Event(kind)); Check(asked.Waits(Parts.Shelf) && said.Count == 0, "an event brings it");
+        asked.Reach(Parts.Shelf); asked.Reach(Parts.Shelf); Check(asked.Has(Parts.Shelf), "the call does not bring it"); Sequence(said, new[] { Parts.Shelf + ": your first macro" }, "its line");
+        Check(PartNeed.FromTheStart.Always && !PartNeed.UntilReached("x").Always && !new PartNeed(SolveKind.LockSet, "x").Always && PartNeed.FromTheStart == new PartNeed(null, ""), "which are there from the start");
     }
 
     private static void K0PlainAnswersEveryQuestion()

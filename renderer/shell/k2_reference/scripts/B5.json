@@ -5,7 +5,7 @@
  "title": "Follow a piece, keep a filter",
  "start": {
   "text": "A fixed legal scramble, no lock; a named piece Q in the layer; a turn T that moves Q within the layer.",
-  "sessions": {"solve": {"state": "q0", "moves": ["prepared"], "layout": []}}
+  "sessions": {"solve": {"state": "q0", "moves": ["prepared"], "desk": [], "layout": []}}
  },
  "twin": "The old count kept on screen. The number is still right, because a layer counts places and not pieces, but nothing was evaluated again.",
  "operands": {
@@ -26,6 +26,7 @@
     "outcome": "done",
     "state": "q0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["G1 holds before anything else is done."]
    }
@@ -40,6 +41,7 @@
     "outcome": "done",
     "state": "q0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["Q and its place are shown."]
    }
@@ -54,6 +56,7 @@
     "outcome": "done",
     "state": "q0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The same piece and place as in Global."]
    }
@@ -68,7 +71,8 @@
    "expect": {
     "outcome": "done",
     "state": "q0",
-    "moves": ["layer", null],
+    "moves": ["prepared", null],
+    "desk": ["layer", null],
     "layout": [null, null],
     "check": ["The filter is that layer around that cell."]
    },
@@ -84,7 +88,8 @@
    "expect": {
     "outcome": "done",
     "state": "q0",
-    "moves": ["layer", null],
+    "moves": ["prepared", null],
+    "desk": ["layer", null],
     "layout": [null, null],
     "check": ["Places and counts equal the kernel's."]
    }
@@ -99,7 +104,8 @@
    "expect": {
     "outcome": "done",
     "state": "q0",
-    "moves": ["saved filter", null],
+    "moves": ["prepared", null],
+    "desk": ["saved filter", null],
     "layout": [null, null],
     "check": ["One workspace write that holds cell and layer, not a job number."]
    }
@@ -113,6 +119,7 @@
     "outcome": "done",
     "state": "q1",
     "moves": ["T", null],
+    "desk": ["saved filter", null],
     "layout": [null, null],
     "check": ["One commit, and Q has moved."]
    }
@@ -128,6 +135,7 @@
     "code": "KN5:stale.filter_preview",
     "state": "q1",
     "moves": ["T", null],
+    "desk": ["saved filter", null],
     "layout": [null, null],
     "check": ["Nothing changed."]
    }
@@ -142,7 +150,8 @@
    "expect": {
     "outcome": "done",
     "state": "q1",
-    "moves": ["loaded filter", null],
+    "moves": ["T", null],
+    "desk": ["loaded filter", null],
     "layout": [null, null],
     "check": ["The saved cell and layer are back."]
    }
@@ -157,7 +166,8 @@
    "expect": {
     "outcome": "done",
     "state": "q1",
-    "moves": ["loaded filter", null],
+    "moves": ["T", null],
+    "desk": ["loaded filter", null],
     "layout": [null, null],
     "check": ["The count is of the present state."]
    }
@@ -171,7 +181,8 @@
    "expect": {
     "outcome": "done",
     "state": "q1",
-    "moves": ["applied filter", null],
+    "moves": ["T", null],
+    "desk": ["applied filter", null],
     "layout": [null, null],
     "check": ["The pieces shown are the present ones.", "One entry for each durable write."]
    }
@@ -184,7 +195,8 @@
    "expect": {
     "outcome": "done",
     "state": "q1",
-    "moves": ["applied filter", null],
+    "moves": ["T", null],
+    "desk": ["applied filter", null],
     "layout": [null, null],
     "check": ["The same state digest."]
    }

@@ -16,7 +16,7 @@ public sealed partial class KeyMapPanel : PanelContainer
     public KeyDisclosure Disclosure { get; } = new();
     // ADR-D03 A11 (ADR-D03.53): whether a job's stop is armed; the host answers, and the cap of the stop key reads armed.
     public Func<bool>? StopArmed { get; set; }
-    public IDictionary<string, string> Host { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
+    public IDictionary<string, string> Host { get; } = new Dictionary<string, string>(SeatSteps.Words, StringComparer.Ordinal);
     public IReadOnlyList<IReadOnlyList<KeyCap>> Caps { get; private set; } = Array.Empty<IReadOnlyList<KeyCap>>();
     public string Header => head.Text;
     public Button PinButton { get; }

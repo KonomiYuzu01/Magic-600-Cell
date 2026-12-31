@@ -135,6 +135,42 @@ impl Drop for Made {
     }
 }
 
+/// The solver's own claims have pictures: each is granted for reading under this and its SHA-256.
+const PICTURE: &str = "picture/";
+/// The most bytes of such a picture.
+pub const PICTURE_BYTES: usize = 16 << 20;
+
+/// Whether `bytes` are one whole PNG: the signature, a header with a size and a colour that a PNG has, chunks that fill
+/// the file to its last byte, image data among them, and the end. Its pixels are not read: whoever draws it finds out.
+fn png(bytes: &[u8]) -> bool {
+    let Some(mut rest) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") else { return false };
+    let (mut first, mut image) = (true, false);
+    while let Some((head, after)) = rest.split_first_chunk::<8>() {
+        let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        // A chunk's data is followed by its four check bytes.
+        let Some((data, next)) = after.split_at_checked(length).and_then(|(data, next)| Some((data, next.get(4..)?)))
+        else {
+            return false;
+        };
+        match &head[4..] {
+            b"IHDR" if first && png_header(data) => {}
+            b"IDAT" if !first => image |= !data.is_empty(),
+            b"IEND" => return image && data.is_empty() && next.is_empty(),
+            kind if first || kind == b"IHDR" => return false,
+            _ => {}
+        }
+        (first, rest) = (false, next);
+    }
+    false
+}
+
+fn png_header(data: &[u8]) -> bool {
+    let &[a, b, c, d, e, f, g, h, depth, colour, 0, 0, 0 | 1] = data else { return false };
+    let side = |side: [u8; 4]| (1..1 << 31).contains(&u32::from_be_bytes(side));
+    let colours = matches!((colour, depth), (0, 1 | 2 | 4 | 8 | 16) | (3, 1 | 2 | 4 | 8) | (2 | 4 | 6, 8 | 16));
+    side([a, b, c, d]) && side([e, f, g, h]) && colours
+}
+
 /// Resolve the enclosing directory once. Never follow a final link or allow an alternate stream.
 fn destination(path: &Path) -> io::Result<PathBuf> {
     let leaf = path.file_name().and_then(|s| s.to_str()).ok_or_else(denied)?;
@@ -228,7 +264,10 @@ pub(super) fn checkpoint(cancel: &Cancel) -> Result<(), Error> {
     }
 }
 
-fn capture(mut file: File, cancel: &Cancel) -> io::Result<Held> {
+/// Reads `file` to its end. A claim's picture is read to one byte more than it may have: a larger one is then known, and
+/// nobody holds the rest of it.
+fn capture(file: File, picture: bool, cancel: &Cancel) -> io::Result<Held> {
+    let mut file = file.take(if picture { PICTURE_BYTES as u64 + 1 } else { u64::MAX });
     let mut bytes = Vec::new();
     let mut hash = c600_digest::Sha256::new();
     let mut buf = vec![0; 64 * 1024];
@@ -290,7 +329,7 @@ impl Grant {
         if destination(&path)? != path {
             return Err(denied());
         }
-        self.reads.insert(name.to_owned(), capture(file, cancel)?);
+        self.reads.insert(name.to_owned(), capture(file, name.starts_with(PICTURE), cancel)?);
         self.generation = GENERATION.fetch_add(1, Ordering::Relaxed);
         Ok(self)
     }
@@ -343,6 +382,35 @@ impl Grant {
         self.reads.get(name).map(|held| held.sha256.as_str())
     }
 
+    /// Whether a file with this SHA-256 is granted for reading whose own name, without its folders, is `file`.
+    pub(super) fn has(&self, file: &str, sha256: &str) -> bool {
+        self.reads.iter().any(|(name, held)| name.rsplit('/').next() == Some(file) && held.sha256 == sha256)
+    }
+
+    /// Whether a file is granted for reading as the picture `sha256` of a claim.
+    pub(super) fn has_picture(&self, sha256: &str) -> bool {
+        self.digest(&format!("{PICTURE}{sha256}")).is_some()
+    }
+
+    /// The bytes of the picture `sha256` of a claim. What is granted under its name must be that picture: a PNG with this
+    /// digest, no larger than a picture may be.
+    pub(super) fn picture(&self, sha256: &str) -> Result<&[u8], Error> {
+        let name = format!("{PICTURE}{sha256}");
+        let bytes = self.bytes(&name)?;
+        if bytes.len() > PICTURE_BYTES {
+            let detail = format!("`{name}` has more than {PICTURE_BYTES} bytes, the most of a claim's picture");
+            return Err(Error::new(c600_archive::SIZE_LIMIT, detail));
+        }
+        if self.digest(&name) != Some(sha256) {
+            let detail = format!("the file granted as `{name}` has another digest than its name says");
+            return Err(Error::new(c600_archive::DIGEST_MISMATCH, detail));
+        }
+        if !png(bytes) {
+            return Err(Error::new(code::ARGUMENT_FORM, format!("the file granted as `{name}` is no whole PNG")));
+        }
+        Ok(bytes)
+    }
+
     /// The names that the file granted under `name` lists, when it is a corpus manifest: the names that the members of
     /// its import are granted under.
     pub fn lists(&self, name: &str) -> Option<Vec<String>> {
@@ -389,9 +457,10 @@ impl Grant {
 }
 
 /// What a research session keeps in its own folder beside its journal, so that a reopen finds its evidence again: the
-/// bytes of every published import and of every check's certificate and inputs, by SHA-256, and the list of the
-/// imports. Every byte read back is checked against its digest; bytes that are gone or changed are never used. A saved
-/// file that is there but damaged, or that does not read, is never replaced: a job that needs its place is refused.
+/// bytes of every published import and of every check's certificate and inputs, by SHA-256, the list of the imports,
+/// and the pictures of the solver's own claims. Every byte read back is checked against its digest; bytes that are gone
+/// or changed are never used. A saved file that is there but damaged, or that does not read, is never replaced: a job
+/// that needs its place is refused.
 ///
 /// | File | What it holds |
 /// | --- | --- |
@@ -399,6 +468,7 @@ impl Grant {
 /// | `imports.json` | FP.5 JSON: `{format, imports}`, each import `{manifest, members}` with a name and a SHA-256 per file, in the order they were published. |
 /// | `published.json` | Independent published list. A mismatch disables replacement until recovery. |
 /// | `occurrences/<sha256>` | Ordered occurrences of a run, selected by its journal wrapper. |
+/// | `pictures/<sha256>.png` | A picture that a claim's record names by this digest. No claim's edit removes one. |
 ///
 /// Each file is written and synced under a temporary name and named only when its job is published. The name of a
 /// saved file is a hard link, which never replaces anything: a file that has the name by then is read at that moment,
@@ -421,6 +491,17 @@ pub(super) mod saved {
     /// The format of `imports.json` (draft).
     const FORMAT: &str = "c600-research-imports-draft-1";
     const IMPORTS: &str = "imports.json";
+
+    const PICTURES: &str = "pictures";
+
+    /// The name of the saved file `sha256` in its `folder`.
+    fn leaf(folder: &str, sha256: &str) -> String {
+        if folder == PICTURES {
+            format!("{sha256}.png")
+        } else {
+            sha256.to_owned()
+        }
+    }
 
     /// A research session's saved files.
     pub(crate) struct Saved {
@@ -452,7 +533,8 @@ pub(super) mod saved {
 
     /// The refusal of a job that needs the place of a saved file which is there and not whole, or is gone.
     fn unusable(folder: &str, sha256: &str, why: impl std::fmt::Display) -> Error {
-        let what = format!("the saved file `{folder}/{sha256}` is damaged, gone or does not read ({why})");
+        let what =
+            format!("the saved file `{folder}/{}` is damaged, gone or does not read ({why})", leaf(folder, sha256));
         let rest = "it stays as it is and nothing was saved; move a damaged one away to save it anew";
         Error::new(code::PERSISTENCE_FORMAT, format!("{what}; {rest}"))
     }
@@ -580,7 +662,7 @@ pub(super) mod saved {
                     None => false,
                     Some(new) => {
                         parts.made.taken.folders(&dir).map_err(unsaved)?;
-                        match parts.made.take(&new, &dir.join(&sha256)) {
+                        match parts.made.take(&new, &dir.join(leaf(folder, &sha256))) {
                             Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
                             named => named.map(|()| true).map_err(unsaved)?,
                         }
@@ -613,6 +695,25 @@ pub(super) mod saved {
         /// Prepares `bytes`, an input to keep.
         pub(crate) fn input(&self, parts: &mut Parts, bytes: &[u8]) -> Result<(), Error> {
             self.stage(parts, "files", bytes).map(drop)
+        }
+
+        /// Prepares `bytes`, a claim's picture.
+        pub(crate) fn picture(&self, parts: &mut Parts, bytes: &[u8]) -> Result<(), Error> {
+            self.stage(parts, PICTURES, bytes).map(drop)
+        }
+
+        /// Adds the picture `sha256`, which another claim has, to what the job needs: whether it is there.
+        pub(crate) fn known_picture(&self, parts: &mut Parts, sha256: &str) -> Result<bool, Error> {
+            let there = self.holds(PICTURES, sha256)?;
+            if there && parts.members.iter().all(|member| member.folder != PICTURES || member.sha256 != sha256) {
+                parts.members.push(Member { folder: PICTURES, sha256: sha256.to_owned(), new: None });
+            }
+            Ok(there)
+        }
+
+        /// Whether the picture `sha256` is there, whole and unchanged, or none when something else has its place.
+        pub(crate) fn has_picture(&self, sha256: &str) -> Option<bool> {
+            self.whole(PICTURES, sha256).ok().map(|bytes| bytes.is_some())
         }
 
         /// Gives the prepared files their names, and lists `import`, whose bytes are among them, as the newest one. The
@@ -674,7 +775,7 @@ pub(super) mod saved {
             if !valid_hash(sha256) {
                 return Err(ErrorKind::InvalidInput.into());
             }
-            let at = self.folder.join(folder).join(sha256);
+            let at = self.folder.join(folder).join(leaf(folder, sha256));
             let file = match at.symlink_metadata().and_then(|meta| match meta.is_file() {
                 true => File::open(&at),
                 false => Err(io::Error::new(ErrorKind::InvalidData, "it is no plain file")),
@@ -682,7 +783,7 @@ pub(super) mod saved {
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
                 file => file?,
             };
-            let held = capture(file, &self.cancel)?;
+            let held = capture(file, folder == PICTURES, &self.cancel)?;
             if held.sha256 != sha256 {
                 return Err(io::Error::new(ErrorKind::InvalidData, "its bytes changed"));
             }

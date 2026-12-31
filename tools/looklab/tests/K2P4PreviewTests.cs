@@ -359,10 +359,10 @@ internal static partial class Program
         var window = new PaneRect(0, 0, 1920, 1080);
         foreach (PaneRect inside in new[] { new PaneRect(0, 0, 1920, 1080), new PaneRect(1500, 700, 420, 380) }) Check(ViewPanes.Inside(window, inside), "inside: " + inside);
         foreach (PaneRect outside in new[] { new PaneRect(-1, 0, 10, 10), new PaneRect(0, -1, 10, 10), new PaneRect(1911, 0, 10, 10), new PaneRect(0, 1071, 10, 10), new PaneRect(5, 5, 0, 10) }) Check(!ViewPanes.Inside(window, outside), "outside: " + outside);
-        // The preview asks with all of its openings, in style slot 4; what lies outside the window gets no pane, and the bar says so (ViewSeats, K0T5).
+        // The preview asks with all of its openings, in style slot 4; where it gets none, outside the window or for another reason, the bar says so (ViewSeats, K0T5).
         string openings = K2P4Between(Repo(K2P4PreviewSource), "private void SeatPreview()", "\n        }\n");
         Check(openings.Contains("HostLibrary.View, p.Rect, PreviewSlot,", StringComparison.Ordinal) && Repo(K2P4PreviewSource).Contains("private const uint PreviewSlot = 4;", StringComparison.Ordinal), "a preview's pane has another style");
-        Check(openings.Contains("preview.Room(_seats.Ask(\"Preview\", extras) != SeatAnswer.Outside);", StringComparison.Ordinal), "a preview outside the window says nothing");
+        Check(openings.Contains("preview.Room(AskFor(D02.ShellPreview.Pane, \"Preview\", extras) == SeatAnswer.Taken);", StringComparison.Ordinal), "a preview outside the window says nothing");
         Check(Repo(K2P4Shell + "D02/ShellStyle.cs").Contains("library.SetViewStyle(host, 4, PreviewStyle(", StringComparison.Ordinal), "style slot 4 is not the preview's");
         Check(Repo(K2P4Shell + "Shell.Unit.cs").Contains("bool hasAfter = _seats.Shows(\"Preview after\");", StringComparison.Ordinal), "an empty pane counts as a shown preview");
         // A long word's list of letters shows a part around the place, and says how many it leaves out.

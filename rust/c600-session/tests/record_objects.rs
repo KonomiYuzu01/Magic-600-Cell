@@ -79,8 +79,8 @@ impl Fixture {
     }
 
     fn step(&mut self, direction: Direction) -> Receipt {
-        let hint = self.layer.undo_hint(direction).expect("an eligible target");
-        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        let hint = self.layer.desk_hint(direction).expect("an eligible target");
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
         self.shell.invoke(&mut self.layer, row, json::object([("hint", hint.to_json())])).unwrap()
     }
 }

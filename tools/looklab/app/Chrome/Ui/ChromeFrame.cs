@@ -1100,7 +1100,8 @@ public sealed partial class ChromeFrame : Control
         if (KeyCapture != null || OpenOverlay != null || HostKeys.ContainsKey(key)) return true;
         if (GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit or IOwnKeys) return true;
         if (ControlKeeps(key)) return true;
-        return KeyHeldBack?.Invoke(key) != true && Keys?.Resolve(key, KeyContexts()) is { } binding && (can == null || can(binding));
+        if (KeyHeldBack?.Invoke(key) == true) return false;
+        return Keys?.Resolve(key, KeyContexts()) is { } binding ? can == null || can(binding) : SeatSteps.Words.ContainsKey(key);
     }
 
     public bool Press(string key)
@@ -1112,7 +1113,7 @@ public sealed partial class ChromeFrame : Control
         if (overlay != null && overlay.Key(key)) return true;
         if (KeyHeldBack?.Invoke(key) == true) return false;
         if (waits) { KeyWaits?.Invoke(key); return false; }
-        if (Keys?.Resolve(key, KeyContexts()) is not { } binding) return false;
+        if (Keys?.Resolve(key, KeyContexts()) is not { } binding) return overlay == null && SeatKey(key);
         if (overlay != null && !OverlayCommands.Contains(binding.Command)) return false;
         Safe.Raise(KeyCommand, binding);
         return true;

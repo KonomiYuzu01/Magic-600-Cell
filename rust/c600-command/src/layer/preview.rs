@@ -102,6 +102,8 @@ pub struct WordPreview {
     pub(super) revision: Value,
     pub(super) protected: Vec<usize>,
     pub(super) policy: ProtectionMode,
+    /// What the closed locks say of it.
+    pub(super) judged: Judged,
     /// The pieces whose pose the word changes, by orbit, and those of protected orbits that the policy refuses.
     pub(super) support: Vec<Row>,
     pub(super) conflicts: Vec<Row>,
@@ -175,7 +177,7 @@ impl WordPreview {
     /// The preview's typed result, which its result digest covers. `commit_args` is null when the protection in force
     /// refuses the word.
     pub fn summary(&self) -> Value {
-        let clear = self.conflicts.is_empty();
+        let clear = self.judged.is_free();
         let letters = if self.hidden { Value::Null } else { Value::Array(self.letters.clone()) };
         let steps = if self.hidden { self.word.len() as u64 } else { self.letters.len() as u64 };
         let mut summary = json::object([
@@ -600,8 +602,8 @@ impl<S: Store> CommandLayer<S> {
             return Err(Error::new(code::REVISION_CHANGED, "the preview is stale"));
         }
         match self.word_preview() {
-            Some(word) if word.conflicts.is_empty() => Ok(()),
-            _ => Err(Error::new(c600_jumble::codes::PIECE_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE)),
+            Some(word) => word.judged.unless_free(locks::pieces_held),
+            None => Err(locks::pieces_held()),
         }
     }
 

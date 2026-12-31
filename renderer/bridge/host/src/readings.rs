@@ -1,4 +1,4 @@
-//! What the window reads of the open solve (K2 P4, draft): the pages of its two histories, what may be done with one entry,
+//! What the window reads of the open solve (K2 P4, draft): the pages of its histories, what may be done with one entry,
 //! its macro library, the macro that is chosen, the three phases of the draft, and how far the puzzle is from finished.
 //! The lists are the command layer's; the window never makes one of its own from receipts.
 //!
@@ -13,6 +13,8 @@
 //! | `{"read": "history.action", "history", "at", "entry", "action"[, "move"][, "from"]}` | [`CommandLayer::history_action`]'s answer |
 //! | `{"read": "macro.library", "limit", "after", "at"}` | `{"macros": [macro, ...], "next"}` |
 //! | `{"read": "macro.word", "macro", "limit", "after"}` | [`CommandLayer::macro_word`]'s page |
+//! | `{"read": "macro.places", "macro", "at", "limit", "after"}` | where the macro can lie through a position: `places.rs` |
+//! | `{"read": "macro.placed", "macro", "rotation"[, "limit", "after"]}` | the macro's turns at one of them: `places.rs` |
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase], "committed", "recordings"}`; `committed`: the turns that were just committed from it, or null |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
@@ -21,8 +23,10 @@
 //! | `{"read": "checkpoints", "limit", "after"}` | [`CommandLayer::checkpoints`]'s page of the marked places, the newest first |
 //! | `{"read": "input.route"}` | `{"destination", "phase"}`: where a turn goes (`route.rs`) |
 //! | `solve.roles`, `solve.unfinished` | what `roles.rs` says of each |
+//! | `{"read": "solve.piece", "piece", "before", "limit"}` | the page of a piece: `readings/piece.rs` |
 //! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
 //! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
+//! | `solve.goals`, `solve.tree`, `solve.locks`, `solve.plan`, `solve.day` | the file of the same name in `readings/`; not built yet, and refused with `KN5:input.row_not_built` |
 //!
 //! ## An answer
 //!
@@ -74,7 +78,10 @@ use c600_command::layer::history::{PAGE_BYTES, PAGE_LIMIT};
 use c600_command::macros::MACRO_PREFIX;
 use c600_command::recording::{historical, Historical, DRAFT_PREFIX};
 use c600_command::solving::DraftPhase;
-use c600_command::{code, CommandLayer, Error, LibraryMacro, Recording, Store, TableWay, Tile};
+use c600_command::{
+    code, CommandLayer, Error, LibraryMacro, Recording, Store, TableWay, Tile, DESK_REDO_ROW, DESK_UNDO_ROW,
+    LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW,
+};
 use c600_jumble::completion::{CompletionFacts, LeftPiece, OrbitCompletion, PieceIssue};
 use c600_kernel::completion::moments::SolveStart;
 use c600_kernel::json::{self, Value};
@@ -85,9 +92,16 @@ use crate::services::stamped;
 use crate::turns::Turns;
 use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
+mod day;
 pub(crate) mod effects;
+mod goals;
+mod locks;
+pub(crate) mod piece;
+pub(crate) mod places;
+mod plan;
 #[cfg(test)]
 mod tests;
+mod tree;
 
 /// The version of this module's answers.
 pub const READINGS_VERSION: i64 = 1;
@@ -119,7 +133,11 @@ fn invalid(what: &str) -> Failure {
 pub(crate) struct Beside {
     pub setups: crate::setups::Setups,
     pub effects: effects::Effects,
+    pub laying: places::Laying,
     pub names: crate::find::Names,
+    pub pieces: piece::Pieces,
+    /// Where the page of a piece reads; a session without a journal has none.
+    pub source: Option<piece::Source>,
     pub route: Route,
 }
 
@@ -127,7 +145,8 @@ impl Beside {
     fn of(turns: &mut Turns) -> Self {
         let services = turns.services();
         let (setups, effects, names) = (services.setups.clone(), services.effects.clone(), services.names.clone());
-        Self { setups, effects, names, route: turns.route() }
+        let (pieces, laying) = (services.pieces.clone(), services.laying.clone());
+        Self { setups, effects, laying, names, pieces, source: turns.piece_source(), route: turns.route() }
     }
 }
 
@@ -146,6 +165,8 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "history.action" => layer.history_action(&asked),
         "macro.library" => library(layer, &beside.effects, &asked),
         "macro.word" => layer.macro_word(&asked),
+        "macro.places" => places::places(&beside.laying, layer, &asked),
+        "macro.placed" => places::placed(&beside.laying, layer, &asked),
         "solve.completion" => completion(layer, &asked),
         "solve.time" if bare => {
             let mut time = layer.solve_time();
@@ -157,10 +178,16 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         }
         "solve.record" => record(layer, &asked),
         "checkpoints" => checkpoints(layer, &asked),
+        "solve.goals" => goals::read(layer, &asked),
+        "solve.tree" => tree::read(layer, &asked),
+        "solve.locks" => locks::read(layer, &asked),
+        "solve.plan" => plan::read(layer, &asked),
+        "solve.day" => day::read(layer, &asked),
         "macro.selected" if bare => Ok(selected(layer, &beside.effects)),
         "draft.phases" if bare => Ok(phases(layer)),
         "solve.roles" if bare => crate::roles::roles(layer),
         "solve.unfinished" => crate::roles::unfinished(layer, &asked),
+        "solve.piece" => piece::page(&beside.pieces, beside.source.as_ref(), layer, &asked),
         "object.find" => crate::find::find(&beside.names, layer, &asked),
         "setup.rows" => crate::setups::rows(&beside.setups, layer, &asked),
         "input.route" if bare => Ok(crate::route::value(beside.route)),
@@ -275,6 +302,10 @@ fn phases<S: Store>(layer: &CommandLayer<S>) -> Value {
     ])
 }
 
+/// The rows that take a step of a recording back or repeat it.
+const UNDO_ROWS: [&str; 6] =
+    ["session.undo", "session.redo", LAYOUT_UNDO_ROW, LAYOUT_REDO_ROW, DESK_UNDO_ROW, DESK_REDO_ROW];
+
 fn recording_letters(rec: &Recording) -> Option<Vec<i64>> {
     let mut words: Vec<(usize, Vec<i64>, bool)> = Vec::new();
     for (index, step) in rec.steps.iter().enumerate() {
@@ -285,7 +316,7 @@ fn recording_letters(rec: &Recording) -> Option<Vec<i64>> {
         }
         if step.is_word_step() {
             words.push((index, step.letters()?, false));
-        } else if matches!(step.row.as_str(), "session.undo" | "session.redo" | "layout.undo" | "layout.redo") {
+        } else if UNDO_ROWS.contains(&step.row.as_str()) {
             let target = step.hint_target()?;
             if let Some(at) = rec.steps[..index].iter().position(|s| s.action == Some(target)) {
                 if rec.steps[at].is_word_step() {

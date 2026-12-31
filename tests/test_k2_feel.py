@@ -872,7 +872,8 @@ class Measures(Case):
         found = self.read(self.recorded(host, presses))["measures"]
         self.assertEqual(found["first thing done"], {"command": "twist.apply", "presses": 4, "refused": 2, "seconds": 10.0})
         self.assertEqual(found["to a preview"], {"times": 2, "presses": {"first": 2, "middle": 1.5, "most": 2}, "seconds": {"first": 4.0, "middle": 3.0, "most": 4.0}})
-        self.assertEqual(found["ways back"], {"undone": 1, "undone inside an entry": 3, "layout changes undone": 1, "back to a kept place": 1,
+        self.assertEqual(found["ways back"], {"undone": 1, "undone inside an entry": 3, "changes of steps, macros, roles or records undone": 0,
+                                              "layout changes undone": 1, "back to a kept place": 1,
                                               "steps of moves in the history, back or forward": 5})
         self.assertEqual(found["refused by the program"], {"commands refused": 1, "commands failed": 1, "refused by the window": 1, "research refused": 1, "what": [
             {"command": "twist.apply", "why": "KN5:stale.revision_changed", "times": 1}, {"command": "a click on the picture", "why": "the window says it", "times": 1},

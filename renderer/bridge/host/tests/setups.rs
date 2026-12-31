@@ -342,7 +342,8 @@ fn the_list_comes_with_the_press_and_goes_with_the_place() {
     assert_eq!(run.why("target"), "press the search to see the ways", "a new opening has no search");
 }
 
-/// Never 4 and 5: the window's row fills Prepare and Cleanup around Core, and one undo brings back what stood there.
+/// Never 4 and 5: the window's row fills Prepare and Cleanup around Core, and one undo of the desk brings back what
+/// stood there.
 #[test]
 fn a_row_of_the_list_goes_around_core_in_one_step() {
     let run = Run::open("use");
@@ -369,7 +370,7 @@ fn a_row_of_the_list_goes_around_core_in_one_step() {
     let way = numbers(&row, "word");
     let undone: Vec<i64> = way.iter().rev().map(|letter| -letter).collect();
     assert_eq!(phases(), [undone.clone(), vec![3, -4], way]);
-    run.press("Ctrl+KeyZ");
+    run.press("Ctrl+Alt+KeyZ");
     assert_eq!(phases(), before);
     let word = json::object([("text", string("word[5,-8]"))]);
     run.done("operation.phase.edit", json::object([("phase", string("Prepare")), ("word", word)]));

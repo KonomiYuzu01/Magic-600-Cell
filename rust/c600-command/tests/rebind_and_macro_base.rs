@@ -12,9 +12,9 @@ use std::sync::{Arc, OnceLock};
 
 use c600_command::macros::{check_keys, literal_digest, Alphabet, KeyContracts, FULL_DISJOINT_SUPPORT, TRACE_KEY};
 use c600_command::{
-    code, digest, draft_args, identity_json, Caller, CommandLayer, HeadlessFrames, Invocation, JobOutput, Macro,
-    MemoryStore, Overlay, Provenance, Receipt, RecordValue, Secret, Shell, SlotMap, Status, Table, GRIP_REBIND_ROW,
-    JUMBLE_ON_ROW, MACRO_SAVE_ROW, SLOT_MAP_RECORD,
+    code, digest, draft_args, identity_json, Caller, CommandLayer, Direction, HeadlessFrames, Invocation, JobOutput,
+    Macro, MemoryStore, Overlay, Provenance, Receipt, RecordValue, Secret, Shell, SlotMap, Status, Table,
+    GRIP_REBIND_ROW, JUMBLE_ON_ROW, MACRO_SAVE_ROW, SLOT_MAP_RECORD,
 };
 use c600_jumble::twist::Menu;
 use c600_jumble::Context;
@@ -177,6 +177,12 @@ impl Fixture {
         self.shell.press(&mut self.layer, keys, false).unwrap().unwrap()
     }
 
+    fn desk_step(&mut self, direction: Direction) -> Receipt {
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        let hint = self.layer.desk_hint(direction).expect("a target");
+        self.invoke(row, json::object([("hint", hint.to_json())]))
+    }
+
     fn commit(&mut self, letters: &[i64]) {
         let receipt = self.invoke("operation.preview", draft_args(&word(letters)));
         let Status::Running(id) = receipt.status else { panic!("preview not admitted: {:?}", receipt.status) };
@@ -248,9 +254,10 @@ fn only_the_rebind_command_changes_the_applied_map() {
     assert_eq!(f2.layer.slot_map(), Some(applied.clone()), "a reopen replays the rebind");
 
     assert!(committed(&f.press("Ctrl+KeyZ")), "undo of the commit");
-    assert!(committed(&f.press("Ctrl+KeyZ")), "undo of the rebind, a workspace inverse in the move history");
+    assert_eq!(f.layer.slot_map(), Some(applied.clone()));
+    assert!(committed(&f.desk_step(Direction::Undo)), "undo of the rebind, a workspace inverse in the desk's history");
     assert_eq!(f.layer.slot_map(), None, "undo restores the default");
-    assert!(committed(&f.press("Ctrl+KeyY")));
+    assert!(committed(&f.desk_step(Direction::Redo)));
     assert_eq!(f.layer.slot_map(), Some(applied));
 
     assert!(completed(&f.rebind(&[5])));
@@ -455,11 +462,11 @@ fn a_save_is_checked_and_undone_as_one_workspace_action() {
     assert!(completed(&f.save("m", recipe(&[2, 3]))));
     assert_eq!(f.layer.records()["macro/m"].version, 2, "a save under a used name writes the next version");
     assert_eq!(f.layer.macro_base()[0].letters, [2, 3]);
-    assert!(committed(&f.press("Ctrl+KeyZ")));
+    assert!(committed(&f.desk_step(Direction::Undo)));
     assert_eq!(f.layer.macro_base()[0].letters, [1]);
-    assert!(committed(&f.press("Ctrl+KeyZ")));
+    assert!(committed(&f.desk_step(Direction::Undo)));
     assert_eq!(f.layer.macro_base(), Vec::<Macro>::new());
-    assert!(committed(&f.press("Ctrl+KeyY")));
+    assert!(committed(&f.desk_step(Direction::Redo)));
     assert_eq!(f.layer.macro_base()[0].letters, [1]);
 }
 

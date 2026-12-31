@@ -3,7 +3,7 @@
  "id": "B4",
  "task": "M4",
  "title": "Record, keep and use again",
- "start": {"text": "Solved, empty library, no recording.", "sessions": {"solve": {"state": "s0", "moves": [], "layout": []}}},
+ "start": {"text": "Solved, empty library, no recording.", "sessions": {"solve": {"state": "s0", "moves": [], "desk": [], "layout": []}}},
  "twin": "Typing the same word again. State and author look right, the macro was never used (F7).",
  "operands": {
   "T1.cap": {"type": "CapId", "given_by": "script", "value": 0},
@@ -25,6 +25,7 @@
     "outcome": "done",
     "state": "s0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["G1 holds before anything else is done."]
    }
@@ -40,6 +41,7 @@
     "outcome": "refused",
     "state": "s0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The refusal says what is missing (R9)."]
    }
@@ -55,6 +57,7 @@
     "outcome": "done",
     "state": "s0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The recording runs, and the state is unchanged."]
    }
@@ -64,21 +67,21 @@
    "command": "twist.apply",
    "mark": "ok",
    "arguments": {"cap": {"operand": "T1.cap"}, "rotation": {"operand": "T1.rotation"}},
-   "expect": {"outcome": "done", "state": "s1", "moves": ["t1", null], "layout": [null, null], "check": ["One commit."]}
+   "expect": {"outcome": "done", "state": "s1", "moves": ["t1", null], "desk": [null, null], "layout": [null, null], "check": ["One commit."]}
   },
   {
    "id": "2c",
    "command": "twist.apply",
    "mark": "ok",
    "arguments": {"cap": {"operand": "T2.cap"}, "rotation": {"operand": "T2.rotation"}},
-   "expect": {"outcome": "done", "state": "s2", "moves": ["t2", null], "layout": [null, null], "check": ["One commit."]}
+   "expect": {"outcome": "done", "state": "s2", "moves": ["t2", null], "desk": [null, null], "layout": [null, null], "check": ["One commit."]}
   },
   {
    "id": "2d",
    "command": "twist.apply",
    "mark": "ok",
    "arguments": {"cap": {"operand": "T1-inverse.cap"}, "rotation": {"operand": "T1-inverse.rotation"}},
-   "expect": {"outcome": "done", "state": "s3", "moves": ["t3", null], "layout": [null, null], "check": ["One commit."]}
+   "expect": {"outcome": "done", "state": "s3", "moves": ["t3", null], "desk": [null, null], "layout": [null, null], "check": ["One commit."]}
   },
   {
    "id": "2e",
@@ -90,6 +93,7 @@
     "outcome": "done",
     "state": "s3",
     "moves": ["t3", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The recording has three steps in order.", "The state is as after three turns."]
    }
@@ -104,7 +108,8 @@
    "expect": {
     "outcome": "done",
     "state": "s3",
-    "moves": ["converted", null],
+    "moves": ["t3", null],
+    "desk": ["converted", null],
     "layout": [null, null],
     "check": ["The record draft/recording/r1 exists with a manual origin block."]
    }
@@ -119,7 +124,8 @@
    "expect": {
     "outcome": "done",
     "state": "s3",
-    "moves": ["converted", null],
+    "moves": ["t3", null],
+    "desk": ["converted", null],
     "layout": [null, null],
     "check": ["The full effect is shown."]
    }
@@ -134,7 +140,8 @@
    "expect": {
     "outcome": "done",
     "state": "s3",
-    "moves": ["converted", null],
+    "moves": ["t3", null],
+    "desk": ["converted", null],
     "layout": [null, null],
     "check": ["The preview is gone, and the state is unchanged."]
    },
@@ -151,7 +158,8 @@
    "expect": {
     "outcome": "done",
     "state": "s3",
-    "moves": ["saved", null],
+    "moves": ["t3", null],
+    "desk": ["saved", null],
     "layout": [null, null],
     "check": ["The saved macro keeps the record's origin.", "The state is unchanged."]
    }
@@ -165,7 +173,8 @@
    "expect": {
     "outcome": "done",
     "state": "s3",
-    "moves": ["saved", null],
+    "moves": ["t3", null],
+    "desk": ["saved", null],
     "layout": [null, null],
     "check": ["The process has really ended."]
    }
@@ -178,7 +187,8 @@
    "expect": {
     "outcome": "done",
     "state": "s3",
-    "moves": ["saved", null],
+    "moves": ["t3", null],
+    "desk": ["saved", null],
     "layout": [null, null],
     "check": ["The epoch is new."]
    }
@@ -192,7 +202,8 @@
    "expect": {
     "outcome": "done",
     "state": "s3",
-    "moves": ["saved", null],
+    "moves": ["t3", null],
+    "desk": ["saved", null],
     "layout": [null, null],
     "check": ["The library holds the macro."]
    }
@@ -206,7 +217,8 @@
    "expect": {
     "outcome": "done",
     "state": "s3",
-    "moves": ["saved", null],
+    "moves": ["t3", null],
+    "desk": ["saved", null],
     "layout": [null, null],
     "check": ["The macro is selected in the library."]
    }
@@ -221,7 +233,8 @@
    "expect": {
     "outcome": "done",
     "state": "s3",
-    "moves": ["core", null],
+    "moves": ["t3", null],
+    "desk": ["core", null],
     "layout": [null, null],
     "check": ["Core holds the macro."]
    }
@@ -236,7 +249,8 @@
    "expect": {
     "outcome": "done",
     "state": "s3",
-    "moves": ["core", null],
+    "moves": ["t3", null],
+    "desk": ["core", null],
     "layout": [null, null],
     "check": ["A fresh preview is presented."]
    }
@@ -252,6 +266,7 @@
     "outcome": "done",
     "state": "s4",
     "moves": ["use", null],
+    "desk": ["core", null],
     "layout": [null, null],
     "check": ["One commit with the recorded letters.", "The evidence names record, version, preview and commit."]
    }

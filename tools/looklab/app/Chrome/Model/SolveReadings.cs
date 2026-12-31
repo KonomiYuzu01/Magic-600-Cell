@@ -199,6 +199,14 @@ public static class SolveRequests
         });
     }
 
+    // The newest step of the desk's history (ADR-D01.14), as a page of one entry. Nothing is asked of its entry here.
+    public static SolveRequest<SolveHistoryPage> Desk() => new("{\"read\":\"history.page\",\"history\":\"desk\",\"limit\":1,\"before\":null,\"at\":null}", root =>
+    {
+        JsonElement page = root.GetProperty("value"), head = page.GetProperty("head");
+        return new SolveHistoryPage(false, null, page.GetProperty("entries").EnumerateArray().Select(Entry).ToArray(), Number(page, "next"), head.GetProperty("entry").GetInt64(), null,
+            Action(head.GetProperty("undo")), Action(head.GetProperty("redo")), null, null, null, root.GetProperty("reading").GetRawText());
+    });
+
     // What "undo", "redo", "rollback", "partial", "copy", "preview", "save" or "branch" is for the entry of that page. Entry 0 is
     // the start, for a rollback only. keep is how many turns of the entry a partial undo leaves; from, the first entry of a save.
     public static SolveRequest<SolveAction> Action(SolveHistoryPage page, long entry, string action, long? keep = null, long? from = null) => new(

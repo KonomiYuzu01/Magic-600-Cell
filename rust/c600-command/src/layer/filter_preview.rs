@@ -366,7 +366,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// The open operation preview as a filter reads it (A3 rule 10, P5-07): a fresh one that is ready or presented,
     /// or a queued replacement, which has no support yet.
-    fn open_preview_basis(&self) -> OpenPreviewBasis {
+    pub(super) fn open_preview_basis(&self) -> OpenPreviewBasis {
         if let Some(building) = self.jobs.iter().find(|job| job.previews()) {
             return OpenPreviewBasis::Building { job: building.id };
         }
@@ -379,14 +379,14 @@ impl<S: Store> CommandLayer<S> {
 
     /// The positions that the open operation preview moves; none while its replacement waits.
     pub fn open_preview_positions(&self) -> Result<Vec<usize>, Error> {
+        let Some(slots) = self.previewed_slots() else { return Ok(Vec::new()) };
+        Ok(self.home_slots()?.places_of(slots))
+    }
+
+    /// The slots from which the open operation preview moves a sticker; `None` while its replacement waits.
+    pub(super) fn previewed_slots(&self) -> Option<&[i32]> {
         let open = self.open_operation().filter(|_| !self.jobs.iter().any(super::Job::previews));
-        let Some(open) = open else { return Ok(Vec::new()) };
-        let homes = self.home_slots()?;
-        let mut positions: Vec<usize> =
-            open.effect.source().iter().map(|&slot| homes.position_of(slot as usize)).collect();
-        positions.sort_unstable();
-        positions.dedup();
-        Ok(positions)
+        open.map(|open| open.effect.source())
     }
 
     /// A menu word's preview is none of these: it is open with Jumble on, where no filter is evaluated.

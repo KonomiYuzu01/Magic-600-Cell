@@ -140,7 +140,9 @@ pub struct Services {
     pub(crate) views: Option<SessionViews>,
     pub(crate) setups: crate::setups::Setups,
     pub(crate) effects: crate::readings::effects::Effects,
+    pub(crate) laying: crate::readings::places::Laying,
     pub(crate) names: crate::find::Names,
+    pub(crate) pieces: crate::readings::piece::Pieces,
     /// Why a service is absent, by its name in [`NAMES`].
     absent: BTreeMap<&'static str, Error>,
 }
@@ -676,7 +678,11 @@ session.undo.partial operation.preview.commit session.rollback research.archive.
 research.check.report evidence.word research.runs research.obligations research.archive.import research.check.run
 research.run.reproduce research.bundle.export research.obligation.export file.document.new file.document.open
 jumble.word.commit setup.search setup.row.use sound.set reward.set
-solve.record.note file.solve.record.export";
+solve.record.note file.solve.record.export
+session.branch.open session.branch.name session.branch.take session.branch.drop solve.goal.begin solve.goal.name
+solve.goal.end recording.stretch.set protection.layer.save protection.layer.switch protection.layer.remove
+solve.plan.set solve.plan.take macro.socket.set file.box.set file.log.summary research.claim.make research.claim.edit
+desk.undo desk.redo";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Needs {

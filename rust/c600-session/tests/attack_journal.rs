@@ -111,6 +111,20 @@ fn write(disk: &MemDisk, records: &[Value]) {
     disk.overwrite(JOURNAL, &bytes);
 }
 
+/// Makes the journal one of the build before the desk's history: no action says where it stands, so a lock is a step of
+/// the moves (ADR-D01.14).
+fn older(disk: &MemDisk) {
+    let mut records = records(disk);
+    for record in &mut records {
+        if let Value::Object(fields) = record {
+            if let Some(Value::Object(action)) = fields.get_mut("transaction") {
+                action.remove("history");
+            }
+        }
+    }
+    write(disk, &records);
+}
+
 fn field<'a>(value: &'a mut Value, name: &str) -> &'a mut Value {
     match value {
         Value::Object(fields) => fields.get_mut(name).unwrap_or_else(|| panic!("no field `{name}`")),
@@ -236,22 +250,26 @@ fn b7_a_journal_that_records_what_no_solver_action_could_do_does_not_reopen_inta
 /// B7, the undo half of the release check (the owner's reading of 18 November 2026): an undo that releases a protected
 /// orbit needs the solver's confirmation (LI.26) as a release does, and a reopen counts only the confirmation stored
 /// with it. The honest journal reopens intact; with the stored confirmation set to false it reopens in read-only
-/// recovery with `KN5:consistency.unadmitted_journal_action`.
+/// recovery with `KN5:consistency.unadmitted_journal_action`. The journal is one of an earlier build: no undo of today
+/// releases an orbit (ADR-D01.14).
 #[test]
 fn an_undo_that_releases_without_its_confirmation_does_not_reopen_intact() {
     let disk = MemDisk::new();
     let mut live = create(&disk);
     assert!(matches!(live.protect("[0]", false).status, Status::Completed(_)));
+    drop(live);
+    older(&disk);
+    let mut live = open(&disk).unwrap();
     assert_eq!(live.undo(false).status.code(), Some("KN5:input.confirmation_required"));
     let undone = live.undo(true);
     assert!(!matches!(undone.status, Status::Refused(_)), "{:?}", undone.status);
     drop(live);
     // Read before the honest reopen, which appends its epoch record.
     let mut edited = records(&disk);
-    assert_eq!(edited.len(), 3);
+    assert_eq!(edited.len(), 4, "the genesis, the lock, the epoch of the open and the undo");
     assert!(reopened(&disk).is_some(), "the honest journal does not reopen intact");
-    assert_eq!(*field(transaction(&mut edited[2]), "confirm"), Value::Bool(true));
-    *field(transaction(&mut edited[2]), "confirm") = Value::Bool(false);
+    assert_eq!(*field(transaction(&mut edited[3]), "confirm"), Value::Bool(true));
+    *field(transaction(&mut edited[3]), "confirm") = Value::Bool(false);
     write(&disk, &edited);
     assert_eq!(recovery(&disk), Some(UNADMITTED));
 }

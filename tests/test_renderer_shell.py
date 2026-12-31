@@ -891,6 +891,36 @@ class ProductBuild(unittest.TestCase):
         listed = {row["path"]: row["part"] for row in product.kernel_list(self.build)["files"]}
         self.assertEqual({listed["native/" + name] for name in product.COMPILER}, {"engine"})
 
+    def test_the_faces_and_the_icons_go_with_the_program_and_none_may_be_missing(self):
+        product, source = self.build_product, self.build.parent / "packages"
+        names = product.font_files()
+        icons = json.loads(text(ROOT / "tools/looklab/data/design/icons.json"))
+        self.assertLessEqual({icons["font"], icons["codepoints"]}, set(names))
+        self.assertGreater(len([name for name in names if name.endswith(".woff2")]), 4)
+        for name in names:
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_bytes(name.encode())
+        fonts = self.build / product.FONTS
+        with self.assertRaisesRegex(product.ProductError, "has no licence beside it"):
+            product.copy_fonts(fonts, [source])
+        lock = json.loads(text(ROOT / "tools" / "toolchain.lock.json"))
+        installed = {tool["id"]: tool for tool in lock["tools"]}
+        for package in {name.split("/node_modules/")[0] for name in names}:
+            self.assertEqual(installed[package]["prefix"], "tools/node/" + package)
+        for name in names:
+            package, inner = name.split("/node_modules/")
+            folder = source / package / "node_modules" / Path(*inner.split("/")[:2 if inner.startswith("@") else 1])
+            (folder / "LICENSE").write_text(package, encoding="utf-8")
+        self.assertEqual(product.copy_fonts(fonts, [source]), len(names) + 4)
+        # The shell looks for tools/node in every folder above its design data.
+        above = (self.build / product.PROJECT / "design").parents
+        self.assertTrue(any((folder / "tools" / "node" / icons["font"]).is_file() for folder in above))
+        parts = {name for name in product.part_paths(self.build) if name.startswith("fonts:")}
+        self.assertLessEqual({"fonts:" + name for name in names}, parts)
+        (source / icons["font"]).unlink()
+        with self.assertRaisesRegex(product.ProductError, "bootstrap.py install lucide-static"):
+            product.copy_fonts(fonts, [source])
+
     def test_the_host_build_sets_product_mode(self):
         self.assertEqual(self.build_product.host_env({})["M600_PRODUCT_BUILD"], "1")
         source = text(SHELL / "build_product.py")
@@ -969,6 +999,12 @@ class ProductBuild(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"{}")
 
+        def fake_copy_fonts(target):
+            steps.append(("fonts", None))
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "icons.woff2").write_bytes(b"icons")
+            return 1
+
         real_write_new = self.build_product.prepare_host.write_new
 
         def fake_write_new(path, data):
@@ -988,12 +1024,14 @@ class ProductBuild(unittest.TestCase):
              unittest.mock.patch.object(self.build_product.build_shell, "build", side_effect=fake_build_shell), \
              unittest.mock.patch.object(self.build_product, "copy_assets", side_effect=fake_copy_assets), \
              unittest.mock.patch.object(self.build_product, "copy_menu", side_effect=fake_copy_menu), \
+             unittest.mock.patch.object(self.build_product, "copy_fonts", side_effect=fake_copy_fonts), \
              unittest.mock.patch.dict(self.build_product.os.environ, {"M600_PRODUCT_BUILD": "1"}):
             out = self.build_product.build(str(self.godot))
 
         self.assertEqual(
             steps,
             [
+                ("fonts", None),
                 ("core", None),
                 ("host", "1"),
                 ("lx4", None),
@@ -2219,10 +2257,10 @@ class D02Fixtures(unittest.TestCase):
 
     def test_the_host_gives_the_state_digest_and_the_shell_binds_only_by_it(self):
         lib = text(ROOT / "renderer" / "bridge" / "host" / "src" / "lib.rs")
-        self.assertIn("pub const M6H_ABI_VERSION: u32 = 18;", lib)
+        self.assertIn("pub const M6H_ABI_VERSION: u32 = 19;", lib)
         self.assertIn('pub unsafe extern "C" fn m6h_state_digest(handle: *mut ShellHost) -> i32', lib)
-        self.assertIn("public const uint AbiVersion = 18;", text(PROJECT / "HostLibrary.cs"))
-        self.assertIn("refuses another version than its `AbiVersion` (18 since K2's draft route; 17 at K2 P1's receipts and jobs; 16 since the owner's pan over the core's ABI 11; "
+        self.assertIn("public const uint AbiVersion = 19;", text(PROJECT / "HostLibrary.cs"))
+        self.assertIn("refuses another version than its `AbiVersion` (19 since the desk's history of ADR-D01.14; 18 since K2's draft route; 17 at K2 P1's receipts and jobs; 16 since the owner's pan over the core's ABI 11; "
                       "15 at brief SF2's key queue; 14 at ADR-D02 B17's "
                       "picks; 13 at B23's Hopf "
                       "rings; 12 at B18c's view focus; 11 at B18b's two views; 10 at B14's style, 9 at the view shape, 8 at B5)",

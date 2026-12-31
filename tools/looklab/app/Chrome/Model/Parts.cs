@@ -14,10 +14,15 @@ public readonly record struct PartSize(int Width, int Height)
     public bool Holds(PartSize other) => Width >= other.Width && Height >= other.Height;
 }
 
-// When a part is there: from the start (First is null), or from the first event of a kind on. Why is the one line that comes with it.
+// When a part is there: from the start (First is null), from the first event of a kind on, or from the first call of Needs.Reach on. Why is
+// the one line that comes with it.
 public sealed record PartNeed(SolveKind? First, string Why)
 {
     public static readonly PartNeed FromTheStart = new(null, "");
+    // For a fact that has no event of its own, such as the first macro that is saved: who knows of it calls Needs.Reach.
+    public static PartNeed UntilReached(string why) => new(null, why) { Asked = true };
+    public bool Asked { get; private init; }
+    public bool Always => First == null && !Asked;
 }
 
 public interface IPart : ISurfaceBody

@@ -176,8 +176,10 @@ use turns::{Head, Opening, Pending, Press, Puzzle, Turns};
 /// brief SF2); version 16 a view's pan ([`m6h_set_view_pan`], the owner's item of 1 December 2026, over the core's
 /// ABI 11); version 17 the receipts, the jobs and the checker's record ([`results`], K2 P1), and the facts of a press
 /// ([`m6h_press_facts`] and [`m6h_key_post_as`], K2 P4); version 18 where a turn goes, in each key's answer
-/// ([`M6hKey::route`], [`M6hKeyAnswer::route`]) and in the facts of a press ([`M6hPressFacts::route`]), whose row grew.
-pub const M6H_ABI_VERSION: u32 = 18;
+/// ([`M6hKey::route`], [`M6hKeyAnswer::route`]) and in the facts of a press ([`M6hPressFacts::route`]), whose row grew;
+/// version 19 the third history (ADR-D01.14): what an action answers has the desk's place beside those of the moves and of
+/// the layout, a page of history lists it, and [`readings`] has the kinds of the round of the ADR changes.
+pub const M6H_ABI_VERSION: u32 = 19;
 
 pub const M6H_OK: i32 = 0;
 /// A null or malformed argument.
@@ -1057,6 +1059,7 @@ impl ShellHost {
     // the switch. Picture failures use the same recovery path as a committed turn.
     fn finish_retirement(&mut self) {
         self.trees.close();
+        self.end_gauges();
         self.past.on_session_end(&mut self.host.backend);
         self.close_own();
         let mut turns = self.turns.take().expect("an open session");
@@ -1192,6 +1195,7 @@ impl ShellHost {
                 self.retired = self.keys.away.take().map(|away| away.position);
                 self.opening = services::fresh_opening();
                 // The solve went with the worker. Its folder is let go, or nobody could open it again here.
+                self.end_gauges();
                 let _ = lifecycle::closing(&mut self.lifecycle);
                 return Err((M6H_E_SESSION, error));
             }
@@ -3716,6 +3720,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             shell.finish_opening();
             Refusal::optional(lifecycle::closing(&mut shell.lifecycle)).map_err(refused)?;
             shell.trees.close();
+            shell.end_gauges();
             shell.past.on_session_end(&mut shell.host.backend);
             shell.close_own();
             let mut turns = shell.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;

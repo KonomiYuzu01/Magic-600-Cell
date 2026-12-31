@@ -17,6 +17,8 @@ use c600_tools::workspace;
 use super::*;
 
 mod find;
+mod piece;
+mod places;
 
 const SECRET: [u8; 32] = [7; 32];
 
@@ -56,7 +58,8 @@ fn named(name: &str, version: u64) -> Value {
 
 fn beside(effects: &Effects, names: &crate::find::Names) -> Beside {
     let (effects, names) = (effects.clone(), names.clone());
-    Beside { setups: Default::default(), effects, names, route: Route::START }
+    let (setups, pieces, laying) = Default::default();
+    Beside { setups, effects, laying, names, pieces, source: None, route: Route::START }
 }
 
 /// The value at `at`, field names separated by `.`.
@@ -125,7 +128,19 @@ impl Solve {
 
     /// The same solve opened again: another epoch.
     fn reopened(&self) -> Solve {
-        let ((kernel, exact, menu), store) = (model(), self.layer.store().clone());
+        Solve::opened(self.layer.store().clone())
+    }
+
+    /// The same solve as a build before the history of the desk (ADR-D01.14) wrote it, opened now: no action says which
+    /// history it stands in, so the steps of the desk and the locks stand among the moves.
+    fn older(&self) -> Solve {
+        let mut store = self.layer.store().clone();
+        store.log.iter_mut().for_each(|action| action.history = None);
+        Solve::opened(store)
+    }
+
+    fn opened(store: MemoryStore) -> Solve {
+        let (kernel, exact, menu) = model();
         let (table, menu) = (Table::h08().with_drafts(), Menu::from_record(exact, menu).unwrap());
         let layer =
             CommandLayer::open_with_menu(kernel.clone(), table, Secret::fixed(SECRET), store, exact.clone(), menu)
@@ -223,6 +238,11 @@ impl Solve {
         self.run("session.undo", json::object([("hint", hint.to_json())]));
     }
 
+    fn desk_back(&mut self) {
+        let hint = self.layer.desk_hint(Direction::Undo).unwrap();
+        self.run("desk.undo", json::object([("hint", hint.to_json())]));
+    }
+
     /// The whole answer, as the export gives it for opening `o1`.
     #[track_caller]
     fn read(&mut self, request: &Value) -> Value {
@@ -262,6 +282,19 @@ impl Solve {
 /// A solve with each kind of thing that the readings tell: turns, an undone word, macros of both alphabets, a draft of
 /// typed turns and a macro, and a macro that is chosen.
 fn told() -> Solve {
+    let mut solve = steps();
+    solve.select("cycle", 2);
+    solve
+}
+
+/// [`told`] as an earlier build wrote it.
+fn told_before() -> Solve {
+    let mut solve = steps().older();
+    solve.select("cycle", 2);
+    solve
+}
+
+fn steps() -> Solve {
     let mut solve = Solve::new();
     solve.commit(&[1]);
     solve.commit(&[2, 3, -4]);
@@ -274,7 +307,6 @@ fn told() -> Solve {
     solve.preview(json::object([("draft", c600_command::solving::draft_ref())]));
     solve.commit(&[9, 10]);
     solve.back();
-    solve.select("cycle", 2);
     solve
 }
 
@@ -302,9 +334,9 @@ impl c600_command::Provenance for AnyBlock {
     }
 }
 
-/// A solve with each kind of entry that this harness can make, over more than one page of 50: its start and a reset, a
-/// turn, typed words, macros, Jumble with a turn of it, a protected orbit and three undone entries; and two steps of the
-/// layout, one of them undone.
+/// A solve of an earlier build with each kind of entry that this harness can make, over more than one page of 50: its
+/// start and a reset, a turn, typed words, macros, Jumble with a turn of it, a protected orbit and three undone entries;
+/// and two steps of the layout, one of them undone.
 fn lived() -> Solve {
     let mut solve = Solve::new();
     let session = json::object([("session", text("solve")), ("confirm", Value::Bool(true))]);
@@ -331,6 +363,7 @@ fn lived() -> Solve {
     for name in ["one", "two", "three"] {
         solve.save(name, recipe(&[5]));
     }
+    let mut solve = solve.older();
     for _ in 0..3 {
         solve.back();
     }
@@ -344,13 +377,15 @@ fn lived() -> Solve {
     solve
 }
 
-/// A solve whose rollback stopped on its way: the protected set that it would let go was not confirmed.
+/// A solve of an earlier build whose rollback stopped on its way: the protected set that it would let go was not
+/// confirmed.
 fn stopped() -> Solve {
     let mut solve = Solve::new();
     solve.commit(&[1, 2, 3]);
     solve.protect(&[0]);
     solve.protect(&[]);
     solve.save("note", recipe(&[5]));
+    let mut solve = solve.older();
     let first = solve.value(&page("moves", 4, None));
     let back = solve.value(&action(&first, &number(1), "rollback"));
     solve.shell.invoke(&mut solve.layer, "session.rollback", get(&back, "value.args").clone()).unwrap();
@@ -380,13 +415,16 @@ fn stood(solve: &Solve) -> String {
 
 /// The requests that `solve` answers, one for each reading and one for each action that an entry can have.
 fn requests(solve: &mut Solve) -> Vec<Value> {
-    let first = solve.value(&page("moves", 200, None));
-    let mut requests = vec![page("moves", 3, None), page("layout", 3, None), library(2, None)];
+    let mut requests = vec![page("moves", 3, None), page("layout", 3, None), page("desk", 3, None), library(2, None)];
     requests.extend(["macro.selected", "draft.phases"].map(bare));
     requests.extend([completion(3, None), record(0)]);
-    for entry in rows(&first, "value.entries") {
-        for name in ["undo", "redo", "rollback", "partial", "copy", "preview", "save", "branch"] {
-            requests.push(action(&first, get(entry, "entry"), name));
+    let of_moves = ["undo", "redo", "rollback", "partial", "copy", "preview", "save", "branch"];
+    for (history, actions) in [("moves", &of_moves[..]), ("desk", &of_moves[..2])] {
+        let first = solve.value(&page(history, 200, None));
+        for entry in rows(&first, "value.entries") {
+            for name in actions {
+                requests.push(action(&first, get(entry, "entry"), name));
+            }
         }
     }
     requests
@@ -564,7 +602,7 @@ fn an_effect_is_that_of_the_macros_own_turns() {
     let first = effects(&solve.value(&library(9, None)));
     assert!(first == known(&[5]) || first == [(Value::Null, Value::Bool(true))], "{first:?}");
     assert_eq!(effects(&solve.settled(&library(9, None))), known(&[5]));
-    solve.back();
+    solve.desk_back();
     assert_eq!(effects(&solve.value(&library(9, None))), known(&[3, -7, 12]), "one that is known is there at once");
 
     let held = solve.layer.record("macro/cycle").unwrap().clone();
@@ -651,10 +689,12 @@ fn a_committed_draft_is_empty_and_says_what_went() {
         (get(&told, "value.committed").clone(), phases)
     };
     assert_eq!(turns(&mut solve), (number(6), vec![number(0); 3]));
-    let (state, moves) = (solve.layer.revision().state, solve.layer.position().moves);
+    let (state, before) = (solve.layer.revision().state, solve.layer.position());
     solve.run("operation.phase.edit", taking_back());
     assert_eq!(turns(&mut solve), (Value::Null, vec![number(2), number(4), number(0)]));
-    assert_eq!((solve.layer.revision().state, solve.layer.position().moves.undo), (state, moves.undo + 1));
+    let now = solve.layer.position();
+    assert_eq!((solve.layer.revision().state, now.moves.undo), (state, before.moves.undo));
+    assert_eq!(now.desk.undo, before.desk.undo + 1, "it is a step of the desk and of nothing else");
 }
 
 /// A phase that is too long for an answer says so, and its turns are still counted; the other phases are whole.
@@ -821,12 +861,14 @@ fn the_marks_say_where_a_return_leads_and_why_there_is_none() {
 #[test]
 fn the_tracked_answers_are_this_modules() {
     use c600_command::RecordValue;
-    let mut solve = told();
+    // The window shows the solves of earlier builds too, and their list has every kind of entry: most answers are of
+    // one.
+    let mut solve = told_before();
     let mut cases: Vec<String> = Vec::new();
     // A solve that was opened again has another opening and another epoch: `o2` and 8.
     let mut openings = |solve: &mut Solve, (opening, stands): (&str, u64), name: &str, request: &Value| -> Value {
         let (revision, moves) = (solve.layer.revision(), solve.layer.position().moves);
-        let (epoch, revision) = (format!("\"epoch\":{}", revision.epoch), revision.to_json());
+        let (epoch, revision) = (revision.epoch, revision.to_json());
         // The effects are worked out first, so that the kept answers have them.
         solve.settled(request);
         let answer = stamped(
@@ -841,7 +883,12 @@ fn the_tracked_answers_are_this_modules() {
             ("moves", steps),
             ("answer", answer.clone()),
         ]);
-        cases.push(case.canonical().replace(&epoch, &format!("\"epoch\":{stands}")));
+        // The names of the shell's commands hold the epoch too.
+        cases.push(
+            ["\"epoch\":", "\"shell/"]
+                .iter()
+                .fold(case.canonical(), |case, of| case.replace(&format!("{of}{epoch}"), &format!("{of}{stands}"))),
+        );
         answer
     };
     let mut case = |solve: &mut Solve, name: &str, request: &Value| openings(solve, ("o1", 7), name, request);
@@ -856,7 +903,8 @@ fn the_tracked_answers_are_this_modules() {
     case(&mut solve, "action preview", &action(&first, &entry(1), "preview"));
     case(&mut solve, "action save", &action(&first, &entry(1), "save"));
     case(&mut solve, "selected", &bare("macro.selected"));
-    case(&mut solve, "phases committed", &bare("draft.phases"));
+    // The commit that emptied the draft is known in its own opening only.
+    case(&mut told(), "phases committed", &bare("draft.phases"));
     let mut drafted = drafted();
     case(&mut drafted, "phases", &bare("draft.phases"));
     case(&mut solve, "completion", &completion(2, None));
@@ -884,9 +932,10 @@ fn the_tracked_answers_are_this_modules() {
     case(&mut drafted, "phases changed", &bare("draft.phases"));
     case(&mut solve, "history stale", &page("moves", 4, Some(&first)));
     case(&mut solve, "action stale", &action(&first, &entry(1), "undo"));
-    let changed = case(&mut solve, "changed first", &page("moves", 4, None));
-    let changed = case(&mut solve, "changed next", &page("moves", 4, Some(&changed)));
-    case(&mut solve, "changed last", &page("moves", 4, Some(&changed)));
+    let mut before = solve.older();
+    let changed = case(&mut before, "changed first", &page("moves", 4, None));
+    let changed = case(&mut before, "changed next", &page("moves", 4, Some(&changed)));
+    case(&mut before, "changed last", &page("moves", 4, Some(&changed)));
     case(&mut solve, "library stale", &library(3, Some(&part)));
     let mut fresh = Solve::new();
     for (name, request) in [
@@ -903,7 +952,7 @@ fn the_tracked_answers_are_this_modules() {
     case(&mut fresh, "find off the lattice", &find::asked(&off));
 
     // A preview that is computed changes no revision, and yet it ends the reading of the pages before it.
-    let mut solve = told();
+    let mut solve = told_before();
     let first = solve.value(&page("moves", 4, None));
     solve.run("operation.preview", json::object([("draft", recipe(&[4]))]));
     assert_eq!(solve.layer.run_jobs(), 1);
@@ -950,7 +999,7 @@ fn the_tracked_answers_are_this_modules() {
     solve.protect(&[4]);
     case(&mut solve, "marks locked", &checkpoints(PAGE_LIMIT as u64, Value::Null));
 
-    let mut solve = told().reopened();
+    let mut solve = told_before().reopened();
     openings(&mut solve, ("o2", 8), "opened first", &page("moves", 4, None));
     let mut rec_solve = Solve::new();
     rec_solve.layer.set_recorder(Box::new(c600_command::MemoryRecorder::new())).unwrap();
@@ -961,6 +1010,16 @@ fn the_tracked_answers_are_this_modules() {
     rec_solve.run("recording.stop", json::object([("recording", text("r1"))]));
     rec_solve.run("recording.convert", json::object([("recording", text("r1")), ("target", text("draft"))]));
     openings(&mut rec_solve, ("o1", 7), "phases recording", &bare("draft.phases"));
+
+    // A solve of this build: the moves hold commits alone, and the desk's steps stand in a history of their own.
+    let mut solve = told();
+    solve.desk_back();
+    openings(&mut solve, ("o1", 7), "today moves", &page("moves", 4, None));
+    let desk = openings(&mut solve, ("o1", 7), "today desk", &page("desk", 4, None));
+    openings(&mut solve, ("o1", 7), "today desk next", &page("desk", 4, Some(&desk)));
+    openings(&mut solve, ("o1", 7), "today desk undo", &action(&desk, get(&desk, "value.head.entry"), "undo"));
+    let undone = get(&rows(&desk, "value.entries")[0], "entry").clone();
+    openings(&mut solve, ("o1", 7), "today desk redo", &action(&desk, &undone, "redo"));
     let cases = cases.join(",\n");
     let made = format!("{{\"format\":\"magic600-solve-readings/1\",\"cases\":[\n{cases}\n]}}\n");
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/solve-readings.json");

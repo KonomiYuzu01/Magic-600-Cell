@@ -1254,7 +1254,7 @@ public sealed class ShellChrome
         if (Moves != null) Moves.Changed += HistoryChanged;
         else
         {
-            Feed.Received += receipt => { if (receipt.Opens || receipt.Changed == HistoryChange.Mechanical) HistoryChanged(); };
+            Feed.Received += receipt => { if (receipt.Opens || receipt.Changed is HistoryChange.Mechanical or HistoryChange.Desk) HistoryChanged(); };
             Feed.Closed += HistoryChanged;
         }
         ShellParts.Bring(this);

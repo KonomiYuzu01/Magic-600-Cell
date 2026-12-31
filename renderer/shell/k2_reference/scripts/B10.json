@@ -5,7 +5,7 @@
  "title": "Look into a log before taking it over",
  "start": {
   "text": "Full after [5], never in Jumble, unusual preferences, one unsaved document, a good log that reaches [1, 2] from the same first state, and a damaged copy. The damage is one changed digit in a recorded state digest.",
-  "sessions": {"solve": {"state": "[5]", "moves": ["prepared"], "layout": []}}
+  "sessions": {"solve": {"state": "[5]", "moves": ["prepared"], "desk": [], "layout": []}}
  },
  "twin": "Importing a file whose bytes changed after its check.",
  "operands": {
@@ -24,6 +24,7 @@
     "outcome": "done",
     "state": "[5]",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["G1 holds before anything else is done."]
    }
@@ -38,6 +39,7 @@
     "outcome": "done",
     "state": "[5]",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["An independent replay of the file reaches [5]."]
    },
@@ -54,6 +56,7 @@
     "outcome": "done",
     "state": "[5]",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The log is shown."]
    }
@@ -68,6 +71,7 @@
     "outcome": "done",
     "state": "[5]",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["Not passed."]
    }
@@ -83,6 +87,7 @@
     "outcome": "done",
     "state": "[5]",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["Not passed: PS1:input.digest_mismatch at payload.seal, because the log's seal covers the changed digit."]
    }
@@ -98,6 +103,7 @@
     "outcome": "refused",
     "state": "[5]",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The refusal gives the check's own reason, not a missing confirmation (F9)."]
    }
@@ -113,6 +119,7 @@
     "outcome": "done",
     "state": "[5]",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["Passed, bound to the file's bytes."]
    }
@@ -128,6 +135,7 @@
     "outcome": "cancelled",
     "state": "[5]",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["Nothing changed."]
    },
@@ -144,6 +152,7 @@
     "outcome": "done",
     "state": "[1, 2]",
     "moves": ["import", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The checkpoint written first can be read.", "One entry.", "Preferences and unsaved text are as before."]
    }
@@ -158,6 +167,7 @@
     "outcome": "done",
     "state": "[1, 2]",
     "moves": ["import", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The process has really ended."]
    }
@@ -171,6 +181,7 @@
     "outcome": "done",
     "state": "[1, 2]",
     "moves": ["import", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The epoch is new."]
    }
@@ -185,6 +196,7 @@
     "outcome": "done",
     "state": "[1, 2]",
     "moves": ["import", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The head is [1, 2]."]
    }
@@ -199,6 +211,7 @@
     "outcome": "done",
     "state": "[5]",
     "moves": ["prepared", "import"],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The state is [5]."]
    }
@@ -213,6 +226,7 @@
     "outcome": "done",
     "state": "[1, 2]",
     "moves": ["import", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The state is [1, 2]."]
    }

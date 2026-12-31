@@ -21,7 +21,7 @@ public sealed class Needs
     public void Put(string part, PartNeed need) => needs[part] = need;
     public void Put(IPart part) => Put(part.Id, part.Need);
 
-    public bool Has(string part) => All || came.Contains(part) || needs.TryGetValue(part, out PartNeed? need) && need.First == null;
+    public bool Has(string part) => All || came.Contains(part) || needs.TryGetValue(part, out PartNeed? need) && need.Always;
 
     // Whether the window leaves the part out for now. One that said nothing of when it comes waits for nothing: it must not be gone without a word.
     public bool Waits(string part) => needs.ContainsKey(part) && !Has(part);
@@ -39,7 +39,7 @@ public sealed class Needs
     private void Bring(IReadOnlyList<string> parts)
     {
         // What is there from the start, and what came before, comes no second time.
-        string[] fresh = parts.Where(part => !came.Contains(part) && !(needs.TryGetValue(part, out PartNeed? need) && need.First == null)).ToArray();
+        string[] fresh = parts.Where(part => !came.Contains(part) && !(needs.TryGetValue(part, out PartNeed? need) && need.Always)).ToArray();
         if (fresh.Length == 0) return;
         bool seen = All;
         foreach (string part in fresh) came.Add(part);
