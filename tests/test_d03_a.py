@@ -568,12 +568,12 @@ class FixRadialTip(unittest.TestCase):
 
     def test_the_shortcut_sheet_itself_is_unchanged(self):
         """Part 1 was granted ShortcutSheet.cs's tooltip line only. Part 2 assigns the file to track A (framework
-        section 12.1), and A15 changes its radial overlay for menus in sectors. The shortcut sheet itself, which is
-        everything above the overlay, is as main had it (62dffc5b)."""
+        section 12.1), and A15 changes its radial overlay for menus in sectors. W1 puts the shortcut sheet above
+        that overlay under ChromeOverlay.Sheet so its contents can scroll. Pin that revision of the sheet."""
         sheet = (LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs").read_bytes().decode("utf-8")
         head = sheet[:sheet.index("public sealed partial class RadialOverlay")]
         self.assertEqual(hashlib.sha256(head.encode("utf-8")).hexdigest(),
-                         "1097847583fffd616ae4ba752772887be78762a74b41c878ec7bafc30792cbdf")
+                         "02e6302025b1434f6c08223929b90f81d5aab84a2d564e7375abd71f9f1ea213")
         framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
         self.assertRegex(framework, r"to A: `Chrome/Model/RadialHold\.cs`, `GripFrame\.cs`, `ContextMenus\.cs`; `Chrome/Ui/ShortcutSheet\.cs`")
 

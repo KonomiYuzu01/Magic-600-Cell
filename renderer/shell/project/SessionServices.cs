@@ -485,7 +485,7 @@ internal sealed class SessionServices
     // The document that came into view has no file, or none that has its text: it says why.
     private void Places()
     {
-        if (Set.Active.Held?.PlaceNote is { } note)
+        if (Set.Active.PlaceNote is { } note)
         {
             Tell(Open, Set.Active.Name + " · " + note);
         }

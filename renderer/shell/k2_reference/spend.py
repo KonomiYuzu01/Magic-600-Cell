@@ -58,7 +58,7 @@ import sys
 import time
 import zlib
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -465,20 +465,86 @@ def conversation(asked: dict) -> str:
     return hashlib.sha256(json.dumps(said, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+BUSY_SECONDS = 5.0
+
+
+ANSWERS = (FileNotFoundError, FileExistsError, NotADirectoryError, IsADirectoryError)
+
+
+def retry_busy(step: Callable, seconds: float = BUSY_SECONDS):
+    """Tries a call to the disk again for a few seconds: another program may hold the file, as a scanner or an indexer of Windows does, and a disk
+    may have a fault that passes. That a file is there or is not is an answer, and none is waited for."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return step()
+        except OSError as error:
+            if isinstance(error, ANSWERS) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+
+
+def data(path: Path) -> bytes:
+    """What stands in a file, also if another program holds it for a moment. Whoever plays reads by this alone."""
+    return retry_busy(path.read_bytes)
+
+
 def replaced(path: Path, value: dict) -> None:
     """Puts `value` into a small JSON file. Until the new one is in place the old one stays."""
     fresh = path.with_suffix(".new")
-    with open(fresh, "wb") as file:
-        file.write(json.dumps(value, separators=(",", ":")).encode("utf-8"))
-        file.flush()
-        os.fsync(file.fileno())
-    for again in (True, True, True, False):
+    payload = json.dumps(value, separators=(",", ":")).encode("utf-8")
+
+    def write_fresh() -> None:
+        with open(fresh, "wb") as file:
+            file.write(payload)
+            file.flush()
+            os.fsync(file.fileno())
+    retry_busy(write_fresh)
+    retry_busy(lambda: os.replace(fresh, path))
+
+
+class Tail:
+    """The end of a file that only grows, line by line, and that nobody else writes. Once `append` has come back the line is on the disk. If it fails,
+    after the time that `retry_busy` has, the line is none: what a write left of it is cut off again, at once or before the next line, and a file
+    without a line is taken away. `size` is how long the file is, and `damaged` is raised if it holds anything else."""
+
+    def __init__(self, path: Path, size: int, damaged: Exception, sync: bool = True) -> None:
+        self.path, self.size, self.damaged, self.sync = path, size, damaged, sync
+        self.made, self.rest = bool(size), b""  # whether the file is there, and the line of which a part may stand behind `size`
+
+    def append(self, line: bytes) -> None:
+        def write() -> None:
+            self.cut()
+            with open(self.path, "ab" if self.made else "xb", 0) as file:
+                self.made = True
+                if file.tell() != self.size:
+                    raise self.damaged
+                self.rest = line
+                file.write(line)
+                if file.tell() != self.size + len(line):
+                    raise OSError("the disk took only a part of a line")
+                if self.sync:
+                    os.fsync(file.fileno())
         try:
-            return os.replace(fresh, path)
-        except PermissionError:  # Windows: a scanner may have the old one open for a moment
-            if not again:
-                raise
-            time.sleep(0.1)
+            retry_busy(write)
+        except OSError:
+            with suppress(OSError):
+                self.cut()
+            raise
+        self.size, self.rest = self.size + len(line), b""
+
+    def cut(self) -> None:
+        if self.rest:
+            with open(self.path, "rb+") as file:
+                file.seek(self.size)
+                there = file.read()
+                if not self.rest.startswith(there):
+                    raise self.damaged
+                file.truncate(self.size)
+            if not self.size:  # whoever reads an empty file has to think that a line was lost
+                self.path.unlink()
+                self.made = False
+            self.rest = b""
 
 
 @contextmanager
@@ -532,6 +598,7 @@ class Books:
         self.marks: dict[str, list] = {}  # of each unit's evidence, the number of rows and the last digest
         self.records = 0
         self.chain = ""
+        self.size = 0  # the bytes of its lines
 
     def news(self, marks: dict[str, list]) -> dict[str, list]:
         """Those of these marks that are new. A mark only goes on, and none is ever gone."""
@@ -632,7 +699,7 @@ class Ledger:
     def _marks(self, books: Books) -> dict[str, list]:
         """The marks of the units' evidence that no line of the ledger holds yet."""
         try:
-            found = {path.stem: json.loads(path.read_bytes()) for path in sorted(self.path.with_name("units").glob("*.json"))}
+            found = {path.stem: json.loads(data(path)) for path in sorted(self.path.with_name("units").glob("*.json"))}
             if gone := set(books.marks) - set(found):
                 raise ValueError(f"the evidence of {', '.join(sorted(gone))} has no mark")
             return books.news({name: [held["rows"], held["head"]] for name, held in found.items()})
@@ -655,10 +722,8 @@ class Ledger:
         if marks := self._marks(books):
             record = record | {"marks": marks}
         chain = chained(record, books.chain)
-        with open(self.path, "ab") as file:
-            file.write((json.dumps(record | {"chain": chain}, separators=(",", ":")) + "\n").encode("utf-8"))
-            file.flush()
-            os.fsync(file.fileno())
+        Tail(self.path, books.size, Damaged("somebody else wrote to the ledger")).append(
+            (json.dumps(record | {"chain": chain}, separators=(",", ":")) + "\n").encode("utf-8"))
         self._mark(books.records + 1, chain)
 
     def _mark(self, records: int, chain: str) -> None:
@@ -671,12 +736,13 @@ class Ledger:
         if not self.head.is_file():
             raise Damaged("the ledger has no head, so nobody knows whether its end is there")
         books = Books()
-        raw = self.path.read_bytes()
+        raw = data(self.path)
         try:
-            head = json.loads(self.head.read_bytes())
-            if not raw.endswith(b"\n"):
+            head = json.loads(data(self.head))
+            kept = raw[:raw.rfind(b"\n") + 1]
+            if kept != raw and not (repair and kept and kept.count(b"\n") == head["records"]):
                 raise ValueError("the last line is cut off")
-            for number, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+            for number, line in enumerate(kept.decode("utf-8").splitlines(), 1):
                 record = json.loads(line)
                 chain = record.pop("chain")
                 if chain != chained(record, books.chain):
@@ -698,8 +764,12 @@ class Ledger:
                 raise ValueError("it is shorter than its head: records are missing")
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise Damaged(f"the ledger is damaged: {error}") from None
+        if kept != raw:  # a process died in its last line, and nobody has gone on from that: the head names the one before
+            with retry_busy(lambda: open(self.path, "rb+")) as file:
+                file.truncate(len(kept))
         if repair and books.records > head["records"]:  # a process died between the last record and its head
             self._mark(books.records, books.chain)
+        books.size = len(kept)
         return books
 
     def _reserve(self, unit: str, payload: bytes, asked: dict, most: int, shown: list[int], credit_left: str | int | None) -> str:

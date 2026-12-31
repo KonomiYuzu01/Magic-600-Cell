@@ -23,7 +23,9 @@ public sealed partial class RecordView : ScrollContainer
         (this.model, this.frame, this.macro, Name, HorizontalScrollMode) = (model, frame, macro, "RecordView", ScrollMode.Disabled);
         var column = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; AddChild(column);
         Label line(string look) { Label made = ChromeWidgets.Text("", look, true); column.AddChild(made); return made; }
-        (head, counts) = (line("AccentLabel"), line("MicroLabel")); column.AddChild(macros); ends = line("MicroLabel"); column.AddChild(orbits); title = line("MicroLabel"); column.AddChild(field); why = line("MicroLabel");
+        // It wraps and is not clipped: a label that does both has a height of one pixel (U-8).
+        head = ChromeWidgets.Text("", "AccentLabel"); (head.AutowrapMode, head.MouseFilter) = (TextServer.AutowrapMode.WordSmart, MouseFilterEnum.Pass); column.AddChild(head);
+        counts = line("MicroLabel"); column.AddChild(macros); ends = line("MicroLabel"); column.AddChild(orbits); title = line("MicroLabel"); column.AddChild(field); why = line("MicroLabel");
         var row = new HFlowContainer(); column.AddChild(row); column.AddChild(loose);
         Button press(string text, string tip, Action pressed, bool toggle = false) { Button made = ChromeWidgets.Tool(text, tip, toggle); made.Pressed += pressed; row.AddChild(made); return made; }
         save = ChromeWidgets.Tool("Save", "Save these words with the record"); save.Pressed += model.Save; row.AddChild(save);
@@ -31,6 +33,13 @@ public sealed partial class RecordView : ScrollContainer
         if (open != null) window = press("Open beside the puzzle", "Open this record in a window beside the puzzle", open);
         field.TextChanged += () => model.Type(field.Text); field.FocusExited += model.Save; TreeExiting += model.Save;
         model.Changed += Refresh; frame.Rebuilt += Refresh; frame.Recoloured += Refresh; Refresh();
+    }
+
+    public void WaitingFor(string? act)
+    {
+        if (model.Head != RecordText.Reading) return;
+        string words = act ?? RecordText.Reading;
+        if (head.Text != words) head.Text = head.TooltipText = words;
     }
 
     public void Refresh()

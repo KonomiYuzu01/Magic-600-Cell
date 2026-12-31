@@ -97,7 +97,8 @@ public static class ScriptWidgets
             case NumberWidget n:
             {
                 // The ladder: one step and ten steps, down and up.
-                HBoxContainer row = Row(n);
+                var row = new HFlowContainer { Name = "Widget_" + n.Id }; row.SetMeta("widget", n.Id);
+                row.AddChild(ChromeWidgets.Text(n.Label, "DimLabel"));
                 void Step(string text, int by, string tip)
                 {
                     Button b = ChromeWidgets.Tool(text, tip, false, "FieldValue");
@@ -105,6 +106,7 @@ public static class ScriptWidgets
                 }
                 Step("«", -10, "Ten steps down"); Step("‹", -1, "One step down");
                 Label value = ChromeWidgets.Text(Number(n.Value, n.Step), "CodeLabel"); value.HorizontalAlignment = HorizontalAlignment.Center;
+                value.TooltipText = n.Value.ToString(CultureInfo.InvariantCulture); value.MouseFilter = Control.MouseFilterEnum.Pass;
                 value.CustomMinimumSize = new Vector2(t.Px("control.height") * 2, 0); row.AddChild(value);
                 Step("›", 1, "One step up"); Step("»", 10, "Ten steps up");
                 return row;
@@ -145,10 +147,19 @@ public static class ScriptWidgets
             case TableWidget table:
             {
                 var grid = new GridContainer { Columns = Math.Max(1, table.Columns.Count), Name = "Widget_" + table.Id }; grid.SetMeta("widget", table.Id);
-                foreach (string column in table.Columns) grid.AddChild(ChromeWidgets.Text(column, "MicroLabel", true));
+                foreach (string column in table.Columns) grid.AddChild(ChromeWidgets.Text(column, "MicroLabel"));
                 foreach (IReadOnlyList<string> line in table.Rows)
-                    for (int i = 0; i < table.Columns.Count; i++) grid.AddChild(ChromeWidgets.Text(i < line.Count ? line[i] : "", i == 0 ? "DimLabel" : "CodeLabel", true));
-                return grid;
+                    for (int i = 0; i < table.Columns.Count; i++)
+                    {
+                        string text = i < line.Count ? line[i] : "";
+                        Label cell = ChromeWidgets.Text(text, i == 0 ? "DimLabel" : "CodeLabel", !WholeNumbers.Of(text).Any());
+                        cell.TooltipText = text + "\n" + string.Join(" · ", line); cell.MouseFilter = Control.MouseFilterEnum.Pass;
+                        grid.AddChild(cell);
+                    }
+                var across = new ScrollContainer { VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
+                grid.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+                across.AddChild(grid);
+                return across;
             }
             case TreeWidget tree:
             {
@@ -220,7 +231,7 @@ public sealed partial class ConsentSheet : ChromeOverlay
     {
         Package = package; TokenSet t = Tokens();
         foreach (Node child in Panel.GetChildren()) { Panel.RemoveChild(child); child.QueueFree(); }
-        var column = new VBoxContainer(); Panel.AddChild(column);
+        var column = new VBoxContainer();
         Label Glyph(string icon, string colour)
         {
             Label mark = ChromeWidgets.Text("", ""); ChromeIcons.Apply(mark, icon, t.Px("icon.medium")); mark.AddThemeColorOverride("font_color", t.C(colour));
@@ -242,12 +253,13 @@ public sealed partial class ConsentSheet : ChromeOverlay
         var never = new HBoxContainer(); column.AddChild(never);
         never.AddChild(Glyph("lock", "state.protected")); never.AddChild(ChromeWidgets.Text("never commits", "DimLabel"));
         column.AddChild(new HSeparator());
-        var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End }; column.AddChild(buttons);
-        Button decline = SessionWidgets.Tool("pane.close", "Leave it uninstalled", t, () => Decide(false), "Decline"); decline.Name = "ConsentDecline";
-        Install = SessionWidgets.Tool("package.install", package.Verified ? "Install with these capabilities" : "Its digest differs: it cannot be installed", t, () => Decide(true), "Install"); Install.Name = "ConsentInstall";
+        var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
+        Button decline = SessionWidgets.Tool("pane.close", "Leave it uninstalled", t, () => { if (CanAnswer(buttons)) Decide(false); }, "Decline"); decline.Name = "ConsentDecline";
+        Install = SessionWidgets.Tool("package.install", package.Verified ? "Install with these capabilities" : "Its digest differs: it cannot be installed", t, () => { if (CanAnswer(buttons)) Decide(true); }, "Install"); Install.Name = "ConsentInstall";
         Install.Disabled = !package.Verified;
         buttons.AddChild(decline); buttons.AddChild(Install);
-        Open();
+        Sheet(column, buttons);
+        Open(); decline.GrabFocus();
     }
 
     public void Decide(bool install)

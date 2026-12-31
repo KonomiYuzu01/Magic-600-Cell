@@ -15,6 +15,7 @@ Standard library only.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import itertools
 import json
@@ -34,6 +35,10 @@ JOURNAL = "journal"
 
 class Damaged(Exception):
     """The evidence cannot be written, or it does not hold together. Nobody goes on before a person has looked at it."""
+
+
+class Broken(OSError):
+    """The disk or the program did not do its part, and nothing contradicts itself: whoever goes on may try again."""
 
 
 def sha(data: bytes) -> str:
@@ -59,7 +64,7 @@ def read(folder: Path, head: str | None = None) -> tuple[list[dict], str, list]:
         path = folder / f"log-{number}.jsonl"
         if not path.exists():
             break
-        *lines, rest = path.read_bytes().split(b"\n")
+        *lines, rest = spend.data(path).split(b"\n")
         for line in lines:
             try:
                 row = json.loads(line)
@@ -82,11 +87,11 @@ def pictures(folder: Path, rows: list[dict]) -> None:
     """Every picture that a row names is there and unchanged."""
     for name in {row["frame"] for row in rows if row.get("frame")}:
         path = folder / "frames" / f"{name}.png"
-        if not path.exists() or sha(path.read_bytes()) != name:
+        if not path.exists() or sha(spend.data(path)) != name:
             raise Damaged(f"the picture {name} is missing or another one")
 
 
-class Evidence:
+class Evidence(spend.Tail):
     """The evidence of one unit while the driver writes it. `rows` is what stood there when this driver began, checked against the
     file `mark` and against what the ledger `held` of it. `world` is the folder in which the program runs, with its session in
     `session`."""
@@ -94,11 +99,11 @@ class Evidence:
     def __init__(self, folder: Path, world: Path, mark: Path, held: list = (0, "")) -> None:
         (folder / "frames").mkdir(parents=True, exist_ok=True)
         mark.parent.mkdir(parents=True, exist_ok=True)
-        self.folder, self.world, self.mark, self.size = folder, world, mark, 0
+        self.folder, self.world, self.mark = folder, world, mark
         self.rows, self.before, self.torn = read(folder)
         self.count = len(self.rows)
         try:
-            last = json.loads(mark.read_bytes()) if mark.exists() else {"rows": 0, "head": ""}
+            last = json.loads(spend.data(mark)) if mark.exists() else {"rows": 0, "head": ""}
             heads = [*(row["before"] for row in self.rows), self.before]  # after so many rows
             fits = self.count - last["rows"] in (0, 1) and heads[last["rows"]] == last["head"] \
                 and held[0] <= last["rows"] and heads[held[0]] == held[1]
@@ -108,27 +113,28 @@ class Evidence:
             raise Damaged("the rows are not those that the unit's mark names")
         self.unmarked = self.count != last["rows"]
         pictures(folder, self.rows)
-        self.path = next(path for number in itertools.count(1) if not (path := folder / f"log-{number}.jsonl").exists())
+        super().__init__(next(path for number in itertools.count(1) if not (path := folder / f"log-{number}.jsonl").exists()), 0,
+                         Damaged("somebody else wrote to the log"))
         self.grown = next((row["journal"] for row in reversed(self.rows) if row.get("journal")), [0, sha(b"")])
 
     def put(self, kind: str, **fields: object) -> str:
-        """Appends a row, and answers its digest once it is on the disk."""
-        if self.unmarked:
-            # A second death between row and mark must still leave at most
-            # one whole row ahead of the mark. A reader alone changes nothing.
-            spend.replaced(self.mark, {"rows": self.count, "head": self.before})
-            self.unmarked = False
+        """Appends a row, and answers its digest once it is on the disk. If the disk does not take it in time, there is no such row. The mark alone
+        may stay one row behind, as after a death: the row counts, and the mark is moved on before the next one."""
+        self.settle()
         row = {"before": self.before, "n": self.count + 1, "at": round(time.time(), 3), "kind": kind, **fields}
         line = json.dumps(row | ({"torn": self.torn} if self.torn else {}), allow_nan=False).encode("ascii") + b"\n"
-        with open(self.path, "ab" if self.size else "xb") as file:
-            if file.tell() != self.size:
-                raise Damaged("somebody else wrote to the log")
-            file.write(line)
-            file.flush()
-            os.fsync(file.fileno())
-        self.size, self.count, self.before, self.torn = self.size + len(line), self.count + 1, sha(line), []
-        spend.replaced(self.mark, {"rows": self.count, "head": self.before})
+        self.append(line)
+        self.count, self.before, self.torn, self.unmarked = self.count + 1, sha(line), [], True
+        with contextlib.suppress(OSError):
+            self.settle()
         return self.before
+
+    def settle(self) -> None:
+        """Moves the mark on to the last row, if it is not there yet. So at most one whole row is ahead of it, however often a driver dies
+        between the two. A reader alone changes nothing."""
+        if self.unmarked:
+            spend.replaced(self.mark, {"rows": self.count, "head": self.before})
+            self.unmarked = False
 
     def frame(self, picture: bytes) -> str:
         """Keeps a picture under its digest."""
@@ -136,21 +142,25 @@ class Evidence:
         path = self.folder / "frames" / f"{name}.png"
         if not path.exists():
             part = path.with_suffix(".part")
-            with open(part, "wb") as file:
-                file.write(picture)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(part, path)
+
+            def write_part() -> None:
+                with open(part, "wb") as file:
+                    file.write(picture)
+                    file.flush()
+                    os.fsync(file.fileno())
+            spend.retry_busy(write_part)
+            spend.retry_busy(lambda: os.replace(part, path))
         return name
 
     def picture(self, name: str) -> bytes:
-        return (self.folder / "frames" / f"{name}.png").read_bytes()
+        return spend.data(self.folder / "frames" / f"{name}.png")
 
     def journal(self) -> list:
         """How far the session's journal goes, to the end of its last whole record, and the digest of that. A journal only grows:
         what it held at the last look has to be its beginning still."""
-        path = self.world / "session" / JOURNAL
-        data = path.read_bytes() if path.exists() else b""
+        from surroundings import far
+        path = far(self.world / "session" / JOURNAL)
+        data = spend.data(path) if path.exists() else b""
         at, digest = self.grown[0], hashlib.sha256(data[:self.grown[0]])
         if digest.hexdigest() != self.grown[1]:
             raise Damaged("the session's journal does not begin as it did")
@@ -164,11 +174,11 @@ class Evidence:
         from surroundings import far
 
         def failed(error: OSError) -> None:
-            raise Damaged("a folder of the program could not be read") from error
+            raise Broken("a folder of the program could not be read") from error
         found, root = {}, far(self.world)
-        for folder, _, names in os.walk(root, onerror=failed):
+        for folder, _, names in spend.retry_busy(lambda: [*os.walk(root, onerror=failed)]):
             for name in names:
                 path = Path(folder) / name
-                data = path.read_bytes()
+                data = spend.data(path)
                 found[path.relative_to(root).as_posix()] = [len(data), sha(data)]
         return dict(sorted(found.items()))

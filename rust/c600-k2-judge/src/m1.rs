@@ -77,15 +77,26 @@ impl<'a> Sent<'a> {
     }
 
     /// The input behind what the window heard at `at`. The driver sends one after the other, so it is the last that had begun by then and
-    /// put anything in. An input that was still on when that one began leaves both of them possible.
-    pub(crate) fn behind(&self, at:u64) -> Check<&'a Value> {
+    /// put anything in. An input that was still on when that one began leaves both of them possible. Typing puts in keys that the window
+    /// hears, as a press does.
+    fn cause(&self, at:u64) -> Check<&'a Value> {
         let mut begun = self.0[..self.0.partition_point(|p| p.0 <= at)].iter().rev().filter(|(.., receipt)| !idle(receipt));
         let &(from, press, receipt) = begun.next().ok_or(Unprovable)?;
         if let Some(&(.., before)) = begun.next() {
             if n(before?,"at")? > from { return Err(Unprovable) }
         }
         let receipt = receipt?;
-        if s(receipt,"outcome")? != "done" || at > n(receipt,"at")?.saturating_add(LATE) { return Err(Unprovable) }
+        if s(receipt,"outcome")? != "done" || n(receipt,"at")? < from || at > n(receipt,"at")?.saturating_add(LATE) { return Err(Unprovable) }
+        Ok(press)
+    }
+
+    /// The same input, where it can have given a command: motion, a wait, a release and typed text give none.
+    pub(crate) fn behind(&self, at:u64) -> Check<&'a Value> {
+        let press = self.cause(at)?;
+        // Direct callers with old choice rows have no log enrichment. A unit always has it.
+        if press.get("input").is_some() && !matches!(s(press,"input")?, "press"|"hold"|"click"|"drag"|"scroll") {
+            return Err(Unprovable)
+        }
         Ok(press)
     }
 
@@ -434,12 +445,26 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
                 if stored(e) {
                     let mut check = || -> Check<()> {
                         let frame = n(e,"frame")?;
+                        if route.get("layout_press").is_some() {
+                            let id = n(route,"layout_press")?;
+                            if id == 0 { return Err(Unprovable) }
+                            let mut by = route.clone();
+                            if let Value::Object(fields) = &mut by {
+                                fields.insert("press".into(),int(id));
+                                fields.insert("events".into(),int(0));
+                            }
+                            let (start,_,source) = input(&by,Some((frame,action,true)))?;
+                            if start >= n(route,"seq")? || !matches!(s(source,"input")?, "click"|"drag"|"press") {
+                                return Err(Unprovable)
+                            }
+                            return Ok(())
+                        }
                         let span = seen.windows(2).find(|w| w[0].2 < frame && frame <= w[1].2).ok_or(Unprovable)?;
                         let (lo,seq,at) = (span[0].3,n(route,"seq")?,n(route,"at")?);
                         let heard: Vec<_> = host("press").filter(|p| n(p,"seq").is_ok_and(|v| v<seq) && n(p,"at").is_ok_and(|t| t>=lo)).collect();
                         let last = *heard.last().ok_or(Unprovable)?;
                         let (id,start) = (n(last,"id")?,n(last,"seq")?);
-                        for other in &heard { inputs.behind(n(other,"at")?)?; }
+                        for other in &heard { inputs.cause(n(other,"at")?)?; }
                         let by = inputs.behind(n(last,"at")?)?;
                         inputs.alone(by,at)?;
                         // A click or a drag moves panes. A key does it only if the window names it, and Escape never does: the window

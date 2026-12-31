@@ -317,6 +317,7 @@ fn library_trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
             test(name,1,Failed,report,&zero(name));
         }
         test("wrong conjugate",2,Failed,&alter("word","steps",Value::Array(vec![int(1)])),rows);
+        test("no single origin",2,Unprovable,&alter("word","origin",Value::Null),rows);
         test("release then relock",3,Failed,&alter("macro.add","orbits",Value::Array(vec![])),rows);
         test("automatic target",4,Failed,report,&zero("target.current.set"));
         let mut commit_target = report.clone();
@@ -350,6 +351,7 @@ fn library_trials(task: &str, report: &Value, rows: &[Value], choices: &[Value],
         test("no library add",4,Failed,report,&zero("macro.add"));
         test("wrong content",5,Failed,&alter("word","origin_digest",text(&sha256_hex(b"other"))),rows);
         test("typed copy",5,Failed,&alter("word","origin",object([("kind",text("typed"))])),rows);
+        test("no single origin",5,Unprovable,&alter("word","origin",Value::Null),rows);
         test("other version",5,Failed,&alter("word","origin",object([("kind",text("macro")),
             ("record",text("macro/mine")),("version",int(2))])),rows);
     }

@@ -17,7 +17,24 @@ public sealed partial class TwistCheckList : VBoxContainer
         Name = "TwistCheckList";
         TokenSet t = tokens();
         AddThemeConstantOverride("separation", 0);
-        AddChild(Line(KeptChecks.Columns, "MicroLabel", t.C("text.dim"), "TwistCheckColumns"));
+        // One track for the seven columns. The verdict stays beside it even in a narrow Local.
+        var table = new HBoxContainer();
+        var data = new VBoxContainer();
+        var states = new VBoxContainer();
+        data.AddThemeConstantOverride("separation", 0); states.AddThemeConstantOverride("separation", 0);
+        var across = new ScrollContainer { VerticalScrollMode = ScrollContainer.ScrollMode.Disabled, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        across.AddChild(data); table.AddChild(states); table.AddChild(across); AddChild(table);
+        void Add(Control row, Control state)
+        {
+            data.AddChild(row); states.AddChild(state);
+            void Align()
+            {
+                float high = Math.Max(state.GetMinimumSize().Y, row.GetMinimumSize().Y);
+                row.CustomMinimumSize = state.CustomMinimumSize = new Vector2(0, high);
+            }
+            row.ThemeChanged += Align; Align();
+        }
+        Add(Line(KeptChecks.Columns, "MicroLabel", t.C("text.dim"), "TwistCheckColumns"), new Control());
         int i = 0;
         foreach (KeptEntry entry in checks.Entries)
         {
@@ -28,8 +45,7 @@ public sealed partial class TwistCheckList : VBoxContainer
                 _ => new Control(),
             };
             row.TooltipText = entry is CheckRow ? "session release " + entry.Release : "not checked: superseded before its check completed";
-            if (entry is CheckRow && row is HBoxContainer check) check.AddChild(ScriptList.StateGlyph(t, DiagnosticState.Ok));
-            AddChild(row);
+            Add(row, entry is CheckRow done ? ScriptList.StateGlyph(t, done.Check.Blocked ? "failed" : "ok", done.Check.Blocked ? "Blocked" : "OK")! : new Control());
             i++;
         }
         if (checks.Pending is long release)

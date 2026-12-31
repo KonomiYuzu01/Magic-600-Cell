@@ -178,7 +178,7 @@ public sealed partial class SetupWaysView : VBoxContainer
     public void Refresh()
     {
         StripWays? list = source.Ways; string? why = source.NoUse;
-        head.Visible = scroll.Visible = covers.Visible = source.Opened; hint.Visible = source.Opened;
+        head.Visible = scroll.Visible = covers.Visible = source.Opened; hint.Visible = source.Opened && list is { Ways.Count: > 0 };
         // Why Use is off stands under the list, in the list's own room: neither the lines nor what is below them move for it.
         needs.Visible = source.Opened && list is { Ways.Count: > 0 } && why != null; needs.Text = needs.TooltipText = UseNeeds + why;
         scroll.CustomMinimumSize = new Vector2(0, (IsInsideTree() && GetViewportRect().Size.Y >= HighWindow ? ManyLines : FewLines) * SetupSlotView.RowHeight);

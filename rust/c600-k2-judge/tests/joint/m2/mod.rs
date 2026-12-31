@@ -153,6 +153,9 @@ fn layouts(stored:&Value, stream:&[Value], choices:&[Value], pictures:&[Picture]
     };
     let (began,over) = (time(&clicked[by]),time(&clicked[sent]));
     check("a layout stored after its click",Passed,&|_,_|());
+    check("an automatic store after an idle click",Unprovable,&|rows,_| put(&mut rows[at],"layout_press",int(0)));
+    check("an unrelated earlier click",Unprovable,&|rows,_| put(&mut rows[at],"layout_press",int(9900)));
+    check("the click actually changed the layout",Passed,&|rows,_| put(&mut rows[at],"layout_press",id.clone()));
     check("a click with two presses",Passed,&|rows,_| {
         let mut second = rows[heard].clone();
         put(&mut second,"id",int(98765));
@@ -166,6 +169,15 @@ fn layouts(stored:&Value, stream:&[Value], choices:&[Value], pictures:&[Picture]
         rows.insert(heard,second);
         more(driver,began-1,began-1,2);
         put(driver.iter_mut().rfind(|r|is(r,"press")).unwrap(),"input",text("press"));
+    });
+    // The command that the click answers was typed: the window hears a key for each letter.
+    check("typed text before the click",Passed,&|rows,driver| {
+        let mut second = rows[heard].clone();
+        put(&mut second,"id",int(98765));
+        put(&mut second,"at",int(began-1));
+        rows.insert(heard,second);
+        more(driver,began-1,began-1,2);
+        put(driver.iter_mut().rfind(|r|is(r,"press")).unwrap(),"input",text("type"));
     });
     check("a wait before the storage",Passed,&|_,driver| more(driver,over,store+5,0));
     // The driver lets everything go after each reply.

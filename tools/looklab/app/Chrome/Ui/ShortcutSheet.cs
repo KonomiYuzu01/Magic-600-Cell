@@ -23,10 +23,11 @@ public sealed partial class ShortcutSheet : ChromeOverlay
     public ShortcutSheet(CommandRegistry registry, Keymap keymap, Func<TokenSet> tokens) : base(tokens, .8f, .08f)
     {
         this.registry = registry; this.keymap = keymap; Name = "ShortcutSheet";
-        var column = new VBoxContainer(); Panel.AddChild(column);
+        var column = new VBoxContainer();
         column.AddChild(ChromeWidgets.Text("Keyboard shortcuts", "TitleLabel"));
         column.AddChild(ChromeWidgets.Text("Keys act on the view under the pointer first.", "DimLabel"));
         column.AddChild(new HSeparator()); column.AddChild(columns);
+        Sheet(column);
     }
 
     public override void Open()

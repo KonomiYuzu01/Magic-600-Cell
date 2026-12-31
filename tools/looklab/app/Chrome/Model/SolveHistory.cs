@@ -142,6 +142,12 @@ public sealed class SolveHistory
     public long? Marked { get; private set; }
     // The last press that was not carried out, until the solve changes or the next press.
     public (long Entry, bool Layout, string Why)? Refused { get; private set; }
+    public int RefusalNumber { get; private set; }
+    private (long, bool, string) Refusal(long entry, bool layout, string why)
+    {
+        RefusalNumber++;
+        return (entry, layout, why);
+    }
     // The marked places, or why they could not be read; whether the solver names one; and the long return that is on its way.
     public IReadOnlyList<SolveMark> Marks { get; private set; } = Array.Empty<SolveMark>();
     public string? Unmarked { get; private set; }
@@ -153,7 +159,18 @@ public sealed class SolveHistory
     private (string Row, string? Argument, Action<string?> Then, int Left)? held;
     public event Action? Changed;
 
-    public void Watch(bool seen) => watched = seen;
+    public void Watch(bool seen)
+    {
+        if (watched && !seen) EndRefusal(RefusalNumber);
+        watched = seen;
+    }
+
+    public void EndRefusal(int number)
+    {
+        if (number != RefusalNumber || Refused == null) return;
+        Refused = null;
+        Safe.Raise(Changed);
+    }
 
     public static string Of(long entry) => HistoryWord.Prefix + entry.ToString(CultureInfo.InvariantCulture);
     public static string Counted(long n, string what) => n.ToString(CultureInfo.InvariantCulture) + " " + what + (n == 1 ? "" : "s");
@@ -182,7 +199,7 @@ public sealed class SolveHistory
         if (other) Forget();
         Naming &= receipt is not { Row: MarkRow, Outcome: CommandOutcome.Committed or CommandOutcome.NoEffect };
         bool same = watched && Showing.Shown != null && Asked == null && Refused == null && way == null;
-        (Present, Asked, Refused, way) = (receipt.Moment, null, way == null ? null : (0, false, SessionGate.Changed), null);
+        (Present, Asked, Refused, way) = (receipt.Moment, null, way == null ? null : Refusal(0, false, SessionGate.Changed), null);
         Moves.Due(); Layout.Due();
         if (Present == null) { Moves.Fail(); Layout.Fail(); }
         if (!same || Present == null) Safe.Raise(Changed);
@@ -250,9 +267,9 @@ public sealed class SolveHistory
     }
 
     // No to the question about a name lets the solver write another one.
-    public void Stay() { (Asked, Naming) = (null, Naming && Asked != null); Safe.Raise(Changed); }
+    public void Stay() { Refused = null; (Asked, Naming) = (null, Naming && Asked != null); Safe.Raise(Changed); }
     public void Name() { (Asked, Refused, Naming) = (null, null, true); Safe.Raise(Changed); }
-    public void Mark(long entry) { Marked = Marked == entry ? null : entry; Safe.Raise(Changed); }
+    public void Mark(long entry) { Refused = null; Marked = Marked == entry ? null : entry; Safe.Raise(Changed); }
     // What a save of this entry takes: from the marked one to it, or it alone.
     public (long First, long Last) Stretch(long entry) => (Math.Min(entry, Marked ?? entry), Math.Max(entry, Marked ?? entry));
 
@@ -312,7 +329,7 @@ public sealed class SolveHistory
         (bool layout, string action) = ActionOf(row)!.Value;
         (long entry, long? agreed) = Read(argument) ?? (0, null);
         SolveList list = layout ? Layout : Moves;
-        SolvePress No(string why) { Refused = (entry, layout, why); Safe.Raise(Changed); return new SolvePress(entry, layout, Why: why); }
+        SolvePress No(string why) { Refused = Refusal(entry, layout, why); Safe.Raise(Changed); return new SolvePress(entry, layout, Why: why); }
         if (Why(row, argument) is { } why) return No(why);
         HistoryQuestion? agreedTo = agreed == null ? null : stood is { Drawn: true } && (stood.Layout, stood.Entry, stood.Action, (long?)stood.Steps) == (layout, entry, action, agreed) ? stood : null;
         if (agreed != null && agreedTo == null) return No(NotAsked);
@@ -364,7 +381,7 @@ public sealed class SolveHistory
         return press;
     }
 
-    private SolvePress No(string why) { (Refused, way) = ((0, false, why), null); Safe.Raise(Changed); return new SolvePress(0, false, Why: why); }
+    private SolvePress No(string why) { (Refused, way) = (Refusal(0, false, why), null); Safe.Raise(Changed); return new SolvePress(0, false, Why: why); }
 
     // Once a frame: the long return, when its words have stood long enough. The keys on their way come first; where one of them
     // changed the solve, Take has let the return go and said so.
@@ -390,7 +407,7 @@ public sealed class SolveHistory
     public string? Sent(SolvePress press, SentCall sent)
     {
         if (RowWords.Plain(NotRun(sent)) is not { } words) return null;
-        Refused = (press.Entry, press.Layout, words);
+        Refused = Refusal(press.Entry, press.Layout, words);
         Safe.Raise(Changed);
         return words;
     }

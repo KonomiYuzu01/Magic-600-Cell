@@ -26,12 +26,13 @@ public sealed partial class SolveListPanel : ChromeOverlay
     public SolveListPanel(Func<TokenSet> tokens, SolveFolders list, Func<string?> here) : base(tokens, .5f, .12f)
     {
         (Name, this.list, this.here, state.AutowrapMode) = (PanelName, list, here, TextServer.AutowrapMode.WordSmart);
-        var body = new VBoxContainer(); Panel.AddChild(body);
+        var body = new VBoxContainer();
         body.AddChild(title); body.AddChild(state); body.AddChild(scroll); body.AddChild(new HSeparator());
         scroll.AddChild(column);
         column.AddChild(solves); column.AddChild(elsewhereTitle); column.AddChild(elsewhere); column.AddChild(copiesTitle); column.AddChild(copies);
-        var buttons = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End }; body.AddChild(buttons);
+        var buttons = new HFlowContainer { Alignment = FlowContainer.AlignmentMode.End };
         buttons.AddChild(back = Press("", () => Back(list.Before!))); buttons.AddChild(more = Press("", list.More)); buttons.AddChild(other = Press(OtherWord, () => Safe.Raise(Other)));
+        Sheet(body, buttons);
         list.Changed += Fill; TreeExiting += () => list.Changed -= Fill;
     }
 
@@ -83,7 +84,7 @@ public sealed partial class SolveListPanel : ChromeOverlay
     private static Button Press(string words, Action does)
     {
         Button button = ChromeWidgets.Tool(words, words);
-        button.FocusMode = FocusModeEnum.All; button.Pressed += does;
+        button.FocusMode = FocusModeEnum.All; button.Pressed += () => { if (button.IsVisibleInTree()) does(); };
         return button;
     }
 

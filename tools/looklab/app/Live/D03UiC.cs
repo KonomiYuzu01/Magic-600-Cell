@@ -875,6 +875,8 @@ internal static class D03UiC
                 "the two views are not drawn as the prepared layout arranges them");
             Require(global.GetChildren().OfType<Label>().Single().Text == "Global" && Closes(sheet) == "Closes no pane" && !sheet.ApplyButton.Disabled && frame.Model.Store() == shown, fault,
                 "the schematic does not name its boxes, or says something closes, or the frame moved: " + Closes(sheet));
+            // The button that says (Enter) has the keyboard: a focused Dismiss would take Enter for itself.
+            Require(frame.GetViewport().GuiGetFocusOwner() == sheet.ApplyButton, fault, "the sheet opens without Apply having the keyboard");
             sheet.Close(); frame.Flush();
             Require(Named(ChromeFrame.PreviewChip) != null && previews.Current != null, fault, "closing the sheet let the prepared layout go");
 
@@ -885,6 +887,7 @@ internal static class D03UiC
             Named(ChromeFrame.PreviewChip)!.EmitSignal(BaseButton.SignalName.Pressed);
             Require(sheet.IsOpen && sheet.ApplyButton.Disabled && sheet.FindChild(LayoutPreviewSheet.StaleName, true, false) is Label { Text: "Stale: the layout changed after Stacked was prepared; run layout.stacked again" }, fault,
                 "a stale preview's sheet does not say why, or offers Apply");
+            Require(frame.GetViewport().GuiGetFocusOwner() == sheet.DismissButton, fault, "a stale preview's sheet does not open with Dismiss having the keyboard");
             Require(sheet.Key("Enter") && frame.Model.Store() == changed && previews.Current != null, fault, "Enter applied a stale preview");
             int said = frame.Said;
             Require(sheet.Key("Delete") && previews.Current == null && !sheet.IsOpen && frame.Model.Store() == changed && frame.Said == said + 1 && frame.Message == "Dismissed the layout Stacked", fault,
@@ -906,6 +909,10 @@ internal static class D03UiC
             Require(previews.Prepare("layout.plain", "Plain", "layout.6cs", arranged => arranged.Close("check.p")) == null, fault, "the third layout was not prepared");
             frame.Flush(); frame.OpenLayoutPreview();
             Require(Closes(sheet) == "x Closes: Check P" && Cells(sheet).All(cell => !(bool)cell.GetMeta("opens")) && frame.Model.IsOpen("check.p"), fault, "the pane the layout would close is not named with a cross: " + Closes(sheet));
+            // The buttons answer only once their row was drawn: a press before that is nobody's answer to this sheet.
+            sheet.ApplyButton.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(sheet.IsOpen && previews.Current != null && frame.Model.IsOpen("check.p"), fault, "Apply answered before its row was drawn");
+            sheet.ApplyButton.GetParent().SetMeta("drawn", true);
             sheet.ApplyButton.EmitSignal(BaseButton.SignalName.Pressed);
             Require(!frame.Model.IsOpen("check.p") && previews.Current == null && !sheet.IsOpen && frame.Message == "Applied the layout Plain", fault, "Apply does not close the pane the layout leaves out");
 

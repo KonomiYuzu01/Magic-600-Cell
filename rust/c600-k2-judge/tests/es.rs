@@ -636,6 +636,35 @@ fn line_3_counts_a_turn_that_was_taken_back() {
 }
 
 #[test]
+fn drill_expert_counts_the_macro_even_when_later_steps_displace_its_pieces() {
+    let mut p = Played::new(&[SMALL], &[SMALL, SMALL], false);
+    set(p.entry(2),"origin",object([("kind",text("macro")),("record",text("macro/test")),("version",int(1))]));
+    set(p.entry(2),"origin_digest",hash("own"));
+    let judged = p.judge();
+    assert!(p.count(&judged,"handwork")[0] >= 3);
+}
+
+#[test]
+fn drill_expert_does_not_invent_the_start_of_what_next_or_a_persons_time() {
+    let mut p = Played::new(&[SMALL,MIDDLE], &[SMALL, Step::Keys(1), MIDDLE], false);
+    p.write("input",[("action",object([("do",text("wait"))]))]);
+    let facts = p.judge().facts;
+    assert_eq!(facts.get("what_next"), Some(&Value::Null));
+    assert_eq!(facts.get("person_seconds"), Some(&Value::Null));
+    assert_eq!(facts.get("active_seconds"),p.log.last().unwrap().get("active"));
+    let inputs = v(&facts,"inputs").as_array().unwrap();
+    assert_eq!(inputs.len(),p.log.iter().filter(|r|is(r,"input")).count());
+    assert_eq!(inputs.last().unwrap().get("do"),Some(&text("wait")));
+    assert!(inputs.iter().all(|r|r.get("text").is_none()));
+    let marker=p.log.iter_mut().find(|r|r.get("action").and_then(|a|a.get("key"))==Some(&text("Down"))).unwrap();
+    set(marker,"kind",text("what next"));
+    let judged=p.judge();
+    assert_eq!(v(&judged.facts,"what_next"),&Value::Array(vec![Value::Null,int(1)]));
+    set(p.log.last_mut().unwrap(),"active",int(0));
+    assert_eq!(p.judge().facts.get("active_seconds"),Some(&Value::Null));
+}
+
+#[test]
 fn line_3_counts_an_own_macro_by_its_factors_and_its_turns_once() {
     let mut played = Played::solved();
     set(played.entry(3), "origin", object([("kind", text("macro")), ("record", text("macro/m")), ("version", int(1))]));

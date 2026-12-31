@@ -79,11 +79,26 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         return VirtualRows.Range(Entries.Count, Math.Max(1, tall), past, view, spare);
     }
 
+    public override void _Input(InputEvent input)
+    {
+        // Let the button finish its click. Scrolling can rebuild the same line.
+        if (input is InputEventKey { Pressed: true, Echo: false } or InputEventMouseButton { Pressed: false }
+            or InputEventMouseButton { ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown }) LeaveRefusal();
+    }
+
+    private void LeaveRefusal()
+    {
+        if (said.GetNodeOrNull<Label>("Refusal") is not { } line || !line.HasMeta("drawn")) return;
+        int number = history.RefusalNumber;
+        Callable.From(() => history.EndRefusal(number)).CallDeferred();
+    }
+
     // The solver scrolled: the entry at the top is their place, and the end of the list asks for what follows.
     private void Moved(double value)
     {
         if (settling && Engine.GetProcessFrames() <= from + 1) return;
         settling = false;
+        LeaveRefusal();
         if (Entries.Count == 0) return;
         int at = tall <= 0 ? 0 : Math.Clamp((int)((value - top) / tall), 0, Math.Max(0, Entries.Count - 1));
         while (at > 0 && OffsetOf(at) > value) at--;
@@ -226,7 +241,12 @@ public sealed partial class SolveHistoryPanel : VBoxContainer
         }
         if (history.Going is { } going) said.AddChild(Line(going, "AccentLabel"));
         if (history.Asked is { } asked) said.AddChild(Question(asked));
-        if (history.Refused is { } refused && refused.Layout == history.ShowsLayout) said.AddChild(Line(refused.Why, "AccentLabel"));
+        if (history.Refused is { } refused && refused.Layout == history.ShowsLayout)
+        {
+            Label line = Line(refused.Why, "AccentLabel");
+            line.Name = "Refusal"; line.Draw += () => line.SetMeta("drawn", true);
+            said.AddChild(line);
+        }
     }
 
     // The marked places, the newest first, above the entries: one may be at an entry that was undone, or far down.

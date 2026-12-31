@@ -78,8 +78,10 @@ public sealed record PieceInspection(uint Id, uint Sticker, int? Cell, bool Jumb
                 : Why != null ? " · domain and height " + Why : Awaits ? " · draft · domain pending · height pending" : "") + (Turns is { } turns ? " · " + turns.Line : "");
         }
     }
-    // ADR-D02.21: the domain's stable id is its key, which the line has no room for.
-    public string Tip => Jumble && Sample is { } known ? Line + "\nDomain key: " + known.Key : Line;
+    public string Summary => Jumble && Turns is { } turns
+        ? $"Turn keys use held cap {CapNaming.Cell(turns.Held)} · Picked cap {CapNaming.Cell(turns.Cap)} · " + Line : Line;
+    // ADR-D02.21: the exact domain id stays on the control that copies it.
+    public string Tip => Jumble && Sample is { } known ? Summary + "\nDomain key: " + (known.Key.Length > 12 ? known.Key[..12] + "…" : known.Key) : Summary;
     // K2: whether a sample's domain and height may still come. In a live solve none does, and the line does not name them.
     public bool Awaits { get; init; } = true;
     // K2 P7: whether the domain and the height are the open solve's, and why they are not there, or null.

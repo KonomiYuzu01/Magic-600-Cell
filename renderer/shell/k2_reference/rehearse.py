@@ -386,7 +386,7 @@ def verify_record(evidence_dir: Path, records_dir: Path) -> tuple[bool, str]:
         return False, "private record was lost or never closed as kept"
     last, seg = kept[-1], kept[-1].get("segment", 1)
     files, ends_path = last.get("files") or {}, evidence_dir / f"ends-{seg}.json"
-    candidates = list(records_dir.glob(f"*-{seg}-*"))
+    candidates = [folder for folder in records_dir.glob(f"*-{seg}-*") if not folder.name.startswith("left-")]  # those are no segments
     if not candidates or not ends_path.is_file():
         return False, "private record files are missing"
     for name, path in (("stream", candidates[0] / "stream.jsonl"), ("choices", candidates[0] / "choices.jsonl"), ("ends", ends_path)):

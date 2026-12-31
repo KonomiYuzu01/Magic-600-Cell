@@ -10,6 +10,8 @@ namespace Magic600.Chrome;
 // Δu, from a release-check record (`magic600-d02-sample/1` cap-<id>.json, release_checks.rows).
 public sealed record TwistCheck(int Item, int TwistedCap, long? Nc, long? Floor, long? DeltaN, IReadOnlyList<(string Height, long Delta)>? DeltaNh, long? DeltaU)
 {
+    public bool Blocked { get; init; }
+
     public static readonly IReadOnlyList<string> Heights = Array.AsReadOnly(new[] { "n_0", "n_2", "n_4", "n_6", "n_above_6" });
 
     public static TwistCheck Read(JsonElement row, int item)
@@ -20,7 +22,8 @@ public sealed record TwistCheck(int Item, int TwistedCap, long? Nc, long? Floor,
         bool refused = row.TryGetProperty("status", out JsonElement status) && status.GetString() != "ok";
         var deltas = !refused && nh.ValueKind == JsonValueKind.Object ? Heights.Select(k => (k, Number(nh, k) ?? 0)).ToArray() : null;
         int cap = row.TryGetProperty("letter_cap", out JsonElement c) && c.ValueKind == JsonValueKind.Number ? c.GetInt32() : -1;
-        return new TwistCheck(item, cap, Number(after, "N_c"), Number(row, "floor"), Number(row, "delta_N"), deltas, Number(row, "delta_u"));
+        return new TwistCheck(item, cap, Number(after, "N_c"), Number(row, "floor"), Number(row, "delta_N"), deltas, Number(row, "delta_u"))
+            { Blocked = refused || row.TryGetProperty("admissible", out var allowed) && allowed.ValueKind == JsonValueKind.False };
     }
 
     // A cap record's twelve kept checks, by menu item.

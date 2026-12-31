@@ -722,7 +722,9 @@ public sealed partial class ScriptPanelHost : PanelContainer
         var head = new HBoxContainer(); column.AddChild(head);
         Label glyph = ChromeWidgets.Text("", "MicroLabel"); ChromeIcons.Apply(glyph, "script.mark", t.Px("icon.small")); glyph.AddThemeColorOverride("font_color", t.C("script.frame"));
         glyph.TooltipText = ScriptFrames.Tip(Author, spec?.Program); glyph.MouseFilter = MouseFilterEnum.Pass; head.AddChild(glyph);
-        head.AddChild(ChromeWidgets.Text(spec?.Title ?? id, "MicroLabel", true));
+        var title = ChromeWidgets.Text(spec?.Title ?? id, "MicroLabel"); title.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        title.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        head.AddChild(title);
         if (Target.Length > 0) head.AddChild(SessionWidgets.Chip(Target, t.C(Pinned ? "accent.strong" : "text.dim"), Pinned ? "Pinned target" : "Target: follows the selection"));
         Button pin = ChromeWidgets.Tool("", "Pin: keep this target when the selection changes", true); ChromeIcons.Apply(pin, "palette.pin", t.Px("icon.small"));
         pin.SetPressedNoSignal(Pinned); pin.Toggled += on => { Pinned = on; Refresh(); }; head.AddChild(pin);
