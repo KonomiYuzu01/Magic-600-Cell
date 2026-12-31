@@ -15,6 +15,9 @@ public enum SolveKind
 {
     Committed, Redone, TurnedBack, Jumped, LockSet, LockReleased, StripChanged, NextActivated, RouteSwitched,
     PiecePlaced, BlockJoined, OrbitFinished, ColoursRestored, Solved, PreviewShown, PreviewDropped, PreviewStale, Refused, JobDone,
+    // For the parts and styles of ADR-D01, revision 7: a turn's shadow over the puzzle, a goal, a side line of the solve, a locked layer that a
+    // preview would touch. Nothing raises them yet.
+    ShadowShown, ShadowKept, GoalNamed, BranchOpened, BranchTaken, BranchDropped, LayerTouched,
 }
 
 // One kind of event. Durable: it comes from a commit that the host took, and is told once for its entry; a passing one is of the
@@ -106,6 +109,9 @@ public sealed class SolveEvents
         new(SolveKind.PreviewStale, "preview.stale", false, "the host's preview: stale"),
         new(SolveKind.Refused, "command.refused", false, "a receipt: refused"),
         new(SolveKind.JobDone, "job.done", false, "a job's receipt, or its end in the list of jobs"),
+        new(SolveKind.ShadowShown, "shadow.shown", false, NoneYet), new(SolveKind.ShadowKept, "shadow.kept", false, NoneYet), new(SolveKind.GoalNamed, "goal.named", false, NoneYet),
+        new(SolveKind.BranchOpened, "branch.opened", false, NoneYet), new(SolveKind.BranchTaken, "branch.taken", true, NoneYet), new(SolveKind.BranchDropped, "branch.dropped", false, NoneYet),
+        new(SolveKind.LayerTouched, "layer.touched", false, NoneYet),
     };
 
     private const string ResetRow = "session.reset";
