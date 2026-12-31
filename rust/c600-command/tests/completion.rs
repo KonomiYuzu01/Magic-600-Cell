@@ -789,6 +789,30 @@ fn a_solve_is_finished_with_jumble_on() {
     f.reopens("off");
 }
 
+/// Never: what was asked for in a solve that is over is taken for one of this solve, because the two look the same.
+#[test]
+fn another_solve_and_another_mode_begin_anew() {
+    let mut f = Solve::new();
+    let mut last = f.layer.beginnings();
+    let mut began = |f: &Solve, by: u64, what: &str| {
+        let now = f.layer.beginnings();
+        assert_eq!(now - std::mem::replace(&mut last, now), by, "{what}");
+    };
+    f.turn(&[1]);
+    f.undo();
+    began(&f, 0, "a turn and its undo");
+    f.session("session.reset");
+    began(&f, 1, "a reset");
+    f.session("session.reset");
+    began(&f, 1, "a reset of a solve without a turn");
+    f.jumble(true);
+    began(&f, 1, "Jumble on");
+    f.jumble(false);
+    began(&f, 1, "Jumble off");
+    f.undo();
+    began(&f, 1, "the undo of the crossing back");
+}
+
 /// 3. The undo of the session's opening, planned beside the head and written as one gesture, leaves the same solve as a
 /// reopen, and the session's moments stand.
 #[test]

@@ -1628,7 +1628,7 @@ impl ShellHost {
         self.past.record_submitted(frame.sequence, 0, &[], &[]);
         self.results.submitted(&frame);
         self.preview.submitted(frame.sequence, frame.engine_revision, &[], false);
-        self._recorded.drawn(&stamp, &self.preview, &[], None);
+        self._recorded.drawn(&stamp, &self.preview, &[], None, 0);
         Ok(frame)
     }
 
@@ -1746,7 +1746,8 @@ impl ShellHost {
         self.results.submitted(&frame);
         self.preview.submitted(frame.sequence, frame.engine_revision, live, self.shows_preview());
         // The record of a unit counts what shows the present state: a pane of an earlier one is none of it.
-        self._recorded.drawn(&stamp, &self.preview, live, self.past.submitted_state());
+        let stages = self.host.backend.core.stage_changes(OWN.0);
+        self._recorded.drawn(&stamp, &self.preview, live, self.past.submitted_state(), stages);
         Ok(frame)
     }
 

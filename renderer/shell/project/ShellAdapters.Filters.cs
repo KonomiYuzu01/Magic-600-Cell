@@ -22,9 +22,10 @@ internal interface IFiltersAdapter : IShellAdapter
     int? Orbit { get; }
 
     /// <summary>A script asked for a preset or a saved filter: the press on its button, made for the solver, who applies what the
-    /// panel then counts. The answer is the line that says so, or why nothing happened, and null where the press of this job
-    /// was made already.</summary>
-    string? Ask(ulong job, string command, string? argument);
+    /// panel then counts. <paramref name="press"/> is the solver's press that ran the script, for the record of a unit. The
+    /// answer is the line that says so, or why nothing happened, and null where the press of this job was made already or where
+    /// the request <paramref name="waits"/>: the window has not read the host's present state yet, and asks again in the next frame.</summary>
+    string? Ask(ulong job, long press, string command, string? argument, out bool waits);
 
     /// <summary>Whether the host was told what is selected now: a run that begins before that reads another choice.</summary>
     bool Told { get; }
@@ -175,8 +176,8 @@ internal sealed class FiltersAdapter : IFiltersAdapter
 
     // The solver pressed something. It meets the state after the keys on their way, and a count that this state retired is not
     // the one that was pressed any more.
-    // Answers why the press was not taken, or null.
-    private string? Pressed(Action<IFilterHost> act, UserEvent? asked)
+    // Answers why the press was not taken, or null. press: the one behind it where that is not the window's present one.
+    private string? Pressed(Action<IFilterHost> act, UserEvent? asked, long? press = null)
     {
         if (_seat is not { } seat || _host is not { } host || _panel is not { } panel)
         {
@@ -190,7 +191,9 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         }
         host.By = asked;
         _filter.Follow(host, _adopted, true);
+        host.Press = press ?? seat.Pressed();
         act(host);
+        host.Press = 0;
         panel.Refresh();
         Redraw();
         return _filter.Problem;
@@ -294,7 +297,10 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         }
     }
 
-    public bool Handles(string command, string? argument) => _seat != null && (command == FilterRest.Row || (_jumble == null || _filter.Now is { Jumble: false }) && SolveFilterRows.All.Contains(command));
+    // With the jumbled puzzle's own editor in the dock, its rows have the same names. A preset or a saved filter of the solve is
+    // no row of that editor: it is off, and says so.
+    public bool Handles(string command, string? argument) => _seat != null && (command == FilterRest.Row
+        || SolveFilterRows.All.Contains(command) && (_jumble == null || _filter.Now is { Jumble: false } || _filter.Owns(command, argument)));
 
     public string? Unavailable(string command, string? argument) => command == FilterRest.Row ? Jumbled ? FilterRest.Off : FilterRest.Why(argument) : _filter.ClosedFor(command) ?? command switch
     {
@@ -310,26 +316,34 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         _ => null,
     };
 
-    /// <summary>The filter that a script's run asked for, pressed for the solver, who applies what it counts. Null when this run's was pressed already.</summary>
-    public string? Ask(ulong job, string command, string? argument)
+    /// <summary>The filter that a script's run asked for, pressed for the solver, who applies what it counts.</summary>
+    public string? Ask(ulong job, long press, string command, string? argument, out bool waits)
     {
-        if (!_filter.Asks(job))
+        waits = false;
+        if (_seat is not { } seat || _host is not { } host)
+        {
+            return RowWords.Plain(SessionRows.NoSession);
+        }
+        var asking = _filter.Asks(host, job, _adopted, out var changed);
+        if (changed)
+        {
+            Redraw();
+        }
+        waits = asking == Asking.Waits;
+        if (asking != Asking.Now)
         {
             return null;
         }
-        string? why = _seat == null || _panel == null ? SessionRows.NoSession
-            : command is not (SolveFilterRows.Preset or SolveFilterRows.Load) ? "a script asks for a preset or a saved filter only"
-            : !Handles(command, argument) ? "the piece filter is off in Jumbling"
-            : Unavailable(command, argument);
-        why ??= Press(command, argument, UserEvent.Click("script input"));
+        var why = command is not (SolveFilterRows.Preset or SolveFilterRows.Load) ? "a script asks for a preset or a saved filter only"
+            : Unavailable(command, argument) ?? Press(command, argument, UserEvent.Click("script input"), press);
         var line = RowWords.Plain(why) ?? $"counting {argument}: press Apply in the Focus layer panel when its count shows";
-        _seat?.Frame.Say(line, why != null);
+        seat.Frame.Say(line, why != null);
         return line;
     }
 
     // The two rows that a key or a script may carry an argument for. The orbit is chosen only when the press is taken.
-    private string? Press(string command, string? argument, UserEvent? asked) => command == SolveFilterRows.Load ? Pressed(host => _filter.Load(host, argument!), asked)
-        : Preset(argument) is { Not: null } wanted ? Pressed(host => { _filter.Only(wanted.Orbit); _filter.Preset(host, wanted.Name); }, asked) : Preset(argument).Not;
+    private string? Press(string command, string? argument, UserEvent? asked, long? press = null) => command == SolveFilterRows.Load ? Pressed(host => _filter.Load(host, argument!), asked, press)
+        : Preset(argument) is { Not: null } wanted ? Pressed(host => { _filter.Only(wanted.Orbit); _filter.Preset(host, wanted.Name); }, asked, press) : Preset(argument).Not;
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
@@ -414,6 +428,8 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         // The solver's action behind the rows that follow: a preset is counted as soon as it is there.
         public UserEvent? By { get; set; }
 
+        public long Press { get; set; }
+
         public string Opening => _seat.Feed.Last?.Opening ?? "";
 
         public long Now => (long)Time.GetTicksMsec();
@@ -431,7 +447,12 @@ internal sealed class FiltersAdapter : IFiltersAdapter
         public (ulong? Revision, string? Why) Mask(string request, byte[] mask) =>
             _library.FilterMask(_seat.Host, request, mask, out var revision) == HostLibrary.Ok ? (revision, null) : (null, _library.LastError(_seat.Host));
 
-        public SentCall Send(string row, string args, string expect) => _seat.SendOn(row, args, By, expect);
+        public SentCall Send(string row, string args, string expect)
+        {
+            var sent = new SentCall(SentState.NotSent);
+            _seat.AsPress(Press, () => sent = _seat.SendOn(row, args, By, expect));
+            return sent;
+        }
 
         private (string? Answer, string? Why) Read(int code) => code == HostLibrary.Ok ? (_library.Answer(_seat.Host), null) : (null, _library.LastError(_seat.Host));
     }

@@ -1250,6 +1250,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     pub(crate) twists: Option<Twists>,
     /// The jumbling engine's value at the head while Jumble is on (draft; [`crate::jumble`]). `None` with Jumble off.
     pub(crate) jumbled: Option<Jumbled>,
+    /// [`CommandLayer::beginnings`].
+    beginnings: u64,
     history: BTreeMap<u64, PreviewState>,
     used: BTreeSet<u64>,
     receipts: BTreeMap<Key, Record>,
@@ -1368,6 +1370,7 @@ impl<S: Store> CommandLayer<S> {
             views: None,
             twists: None,
             jumbled: None,
+            beginnings: 0,
             history: BTreeMap::new(),
             used: BTreeSet::new(),
             receipts: BTreeMap::new(),
@@ -1960,6 +1963,12 @@ impl<S: Store> CommandLayer<S> {
     /// The jumbling engine's value at the head with Jumble on, under the pinned menu; `None` with Jumble off (draft).
     pub fn jumbled(&self) -> Option<&Derived> {
         self.jumbled.as_ref().map(|jumbled| &jumbled.derived)
+    }
+
+    /// How often another solve began here, or the solver went back to the one before, or Jumble went on or off. The number
+    /// only grows, so what was asked for at an earlier one is of a solve that is over, also where the state is the same.
+    pub fn beginnings(&self) -> u64 {
+        self.beginnings
     }
 
     /// The epoch's value store (T2 draft; [`crate::values`]): the derived and imported values that the runs' kernel
@@ -4470,11 +4479,13 @@ impl<S: Store> CommandLayer<S> {
     fn adopt(&mut self, adoption: Adoption) -> (Receipt, Option<OverlayStep>) {
         let Adoption { transaction, state, protected, head, tree, preview, side } = adoption;
         let moved = state.is_some() || !matches!(side, Side::Stay);
+        let jumble = self.jumbled.is_some();
         match side {
             Side::Stay => {}
             Side::On(jumbled) => self.jumbled = Some(jumbled),
             Side::Off => self.jumbled = None,
         }
+        let crossed = jumble != self.jumbled.is_some();
         if let Some(state) = state {
             self.current = state;
         }
@@ -4539,8 +4550,10 @@ impl<S: Store> CommandLayer<S> {
         self.follow_history(&transaction, &tree);
         let solve = self.completion.solve;
         self.follow_completion(&transaction, &tree);
+        let another = self.completion.solve != solve;
+        self.beginnings += u64::from(another || crossed);
         // A picked piece is a choice of the solve in which it was picked.
-        if self.completion.solve != solve && self.selected_piece().is_some() {
+        if another && self.selected_piece().is_some() {
             self.set_selected_piece(None).expect("clearing the selection is always valid");
         }
         self.follow_timer(&transaction);

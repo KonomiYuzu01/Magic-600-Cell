@@ -73,9 +73,15 @@ public partial class Shell
 
     private void RunOwnKey(OwnPress own, long at)
     {
+        AsPress(at, () => { if (own.Turn != null) _chrome?.RunTurn(own); else _chrome?.RunOwn?.Invoke(own); });
+    }
+
+    // What the window does now for an earlier press is the act of that press, and with 0 it is nobody's.
+    private void AsPress(long at, System.Action act)
+    {
         var previous = _received;
         _evidence?.Evidence(8, _received = at);
-        try { if (own.Turn != null) _chrome?.RunTurn(own); else _chrome?.RunOwn?.Invoke(own); }
+        try { act(); }
         finally { _evidence?.Evidence(8, _received = previous); }
     }
 }

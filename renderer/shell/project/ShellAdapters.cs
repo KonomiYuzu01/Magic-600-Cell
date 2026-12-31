@@ -53,6 +53,11 @@ internal sealed record AdapterSeat(ChromeFrame Frame, CommandRegistry Registry, 
 
     /// <summary>The private record of a unit (<see cref="HostLibrary.Evidence"/>), or null while none is kept.</summary>
     public Action<uint, long, ulong>? Evidence { get; init; }
+
+    /// <summary>For that record too: the solver's press that the window is at, or 0, and an act that a later frame does for an
+    /// earlier press, or for none (Shell.Evidence.cs).</summary>
+    public Func<long> Pressed { get; init; } = () => 0;
+    public Action<long, Action> AsPress { get; init; } = (_, act) => act();
 }
 
 /// <summary>

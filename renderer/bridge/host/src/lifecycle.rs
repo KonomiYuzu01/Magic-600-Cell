@@ -1670,10 +1670,6 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
         };
         shell.reconcile();
         let receipt = answer.map_err(|error| kept(shell, &recovery, error))?;
-        // The window forgets what it asked at a reset, though the opening and its epoch go on.
-        if let Some(turns) = shell.turns.as_mut() {
-            turns.programs.begun_anew();
-        }
         if matches!(receipt.status, Status::UnknownOutcome) {
             let folder = text(&recovery.to_string_lossy());
             self::answer(shell, json::object([("receipt", receipt.to_json()), ("recovery_folder", folder)]), None);
