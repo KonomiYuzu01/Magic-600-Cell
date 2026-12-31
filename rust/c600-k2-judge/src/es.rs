@@ -2,10 +2,11 @@
 //! README's "ES" says from which rows. `docs/progress/1.0/k2-expert-units.md` has the rules by which factors are counted.
 use super::*;
 use m1::{is, n, one, s, taken, Check, Outcome::{self, *}, Picture};
-use record::{effort, Act, Press, Record, Save, Sight};
+use record::{effort, Act, Press, Preview, Record, Save, Sight};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use unit::{rested, ended_launch};
 
+mod ledger;
 mod mechanics;
 mod reader;
 pub(crate) mod record;
@@ -442,11 +443,11 @@ fn finish(unit: &Unit, walk: &Walk, last: Option<&(u64, u64)>, saves: Option<&[S
     }
 }
 
-/// From a commit that finished an orbit for good to the next preview: the orbits, and the replies and the inputs between. After the
+/// From a commit that finished an orbit for good to the next preview: that preview, and the replies and the inputs between. After the
 /// last orbit there is no next one, so there is nothing to count.
 struct Passage<'a> {
     commit: &'a Commit<'a>,
-    orbits: Vec<usize>,
+    preview: Option<Preview<'a>>,
     effort: Option<[u64; 2]>,
     /// Whether an orbit was still open, so that somebody has to know the effort.
     left: bool,
@@ -456,17 +457,21 @@ struct Passage<'a> {
     hidden: bool,
 }
 
-/// The passages, and the orbits that another action than a commit finished, such as the return to a checkpoint.
-fn passages<'a>(unit: &Unit, record: &Record, commits: &'a [Commit<'a>], walk: &Walk) -> (Vec<Passage<'a>>, Vec<usize>) {
-    // The action behind which each orbit stayed whole. The start had what ends before the solver's first action.
-    let ends: BTreeMap<usize, u64> = walk.orbits.iter().map(|(&orbit, (all, right))| {
+/// The action behind which each orbit stayed whole, and `u64::MAX` for one that is not whole. The start had what ends before the solver's
+/// first action.
+fn ends(walk: &Walk) -> BTreeMap<usize, u64> {
+    walk.orbits.iter().map(|(&orbit, (all, right))| {
         let last = walk.works.iter().filter(|(_, work)| work.home.contains_key(&orbit)).map(|(&number, _)| number).max();
         (orbit, if all == right { last.unwrap_or(0) } else { u64::MAX })
-    }).collect();
+    }).collect()
+}
+
+/// The passages, and the orbits that another action than a commit finished, such as the return to a checkpoint.
+fn passages<'a>(unit: &Unit, record: &Record<'a>, commits: &'a [Commit<'a>], walk: &Walk, ends: &BTreeMap<usize, u64>) -> (Vec<Passage<'a>>, Vec<usize>) {
     let finished = |number: u64| ends.iter().filter(move |(_, &end)| end == number).map(|(&orbit, _)| orbit).collect::<Vec<_>>();
     let left = |number: u64| ends.iter().filter(move |(_, &end)| end > number).map(|(&orbit, _)| orbit).collect::<Vec<_>>();
     let passed = commits.iter().filter_map(|commit| {
-        let orbits = Some(finished(commit.number)).filter(|orbits| !orbits.is_empty())?;
+        if finished(commit.number).is_empty() { return None }
         let open = left(commit.number);
         let on = |work: &Work| open.iter().any(|orbit| {
             work.factors.iter().any(|step| step.contains(orbit)) || work.home.get(orbit).is_some_and(|&home| home > CHANCE)
@@ -474,11 +479,12 @@ fn passages<'a>(unit: &Unit, record: &Record, commits: &'a [Commit<'a>], walk: &
         let until = unit.prepared + 1..=commit.number;
         let begun = walk.works.range(until.clone()).chain(walk.undone.range(until)).any(|(_, work)| on(work));
         let act = commit.act.as_ref().ok().filter(|_| !open.is_empty());
-        let (launch, to) = act.and_then(|act| record.next_preview(act)).unzip();
-        let hidden = act.zip(launch).is_some_and(|(act, launch)| unit.hides(act.launch..launch));
+        let preview = act.and_then(|act| record.next_preview(act));
+        let hidden = act.zip(preview.as_ref()).is_some_and(|(act, preview)| unit.hides(act.launch..preview.launch));
+        let to = preview.as_ref().and_then(|preview| preview.input);
         let from = commit.press.as_ref().ok().and_then(|press| n(press.row, "row").ok());
         let effort = from.zip(to).filter(|(from, to)| from <= to).map(|(from, to)| effort(unit.log, from, to));
-        Some(Passage { commit, orbits, effort, left: !open.is_empty(), begun, hidden })
+        Some(Passage { commit, preview, effort, left: !open.is_empty(), begun, hidden })
     }).collect();
     let mine = |number: u64| commits.iter().any(|commit| commit.number == number);
     let others = ends.iter().filter(|(_, &end)| end > unit.prepared && end != u64::MAX && !mine(end) && !left(end).is_empty());
@@ -526,20 +532,25 @@ fn read(unit: &Unit, model: &Model, told: &mut Findings, facts: &mut Vec<(&'stat
     let (bar, record) = (bar(unit.run), Record::new(unit.rows, unit.choices, unit.pictures)?);
     let commits = unit.commits(&record);
     let action = unit.played().find(|e| s(e, "history") == Ok("moves"));
-    if action.is_none() || commits.is_empty() { return Err(Failed) }
+    if action.is_none() || commits.is_empty() {
+        let ends = bar.orbits.iter().map(|&orbit| (orbit, u64::MAX)).collect();
+        facts.push(("transitions", ledger::lines(unit, model, &record, &commits, None, &ends, &[])));
+        return Err(Failed);
+    }
     let (first, last) = (place(&record, action), place(&record, commits.last().map(|c| c.entry)));
     let saves = record.saves(unit.log).ok();
     plan(unit, first.as_ref(), saves.as_deref(), told);
     let history = unit.history();
     boundary(unit, model, &commits, &history, told, facts);
     sights(&commits, told);
-    let (walk, mut passed) = (unit.walk(model, &bar, &history), Vec::new());
+    let walk = unit.walk(model, &bar, &history);
     let share = match &walk {
         Ok(walk) => {
             finish(unit, walk, last.as_ref(), saves.as_deref(), told);
-            let others;
-            (passed, others) = passages(unit, &record, &commits, walk);
+            let ends = ends(walk);
+            let (passed, others) = passages(unit, &record, &commits, walk, &ends);
             automation(&passed, &others, told);
+            facts.push(("transitions", ledger::lines(unit, model, &record, &commits, Some(walk), &ends, &passed)));
             Some(factors(unit, &record, &bar, &commits, walk, told))
         }
         Err(outcome) => {
@@ -553,7 +564,7 @@ fn read(unit: &Unit, model: &Model, told: &mut Findings, facts: &mut Vec<(&'stat
     facts.push(("first_action", action.and_then(|e| e.get("number")).cloned().unwrap_or(Value::Null)));
     facts.push(("commits", reader::commits(unit, &commits, walk.as_ref().ok())));
     facts.push(("documents", reader::documents(unit, &saves, first, last)));
-    facts.push(("reader", reader::points(unit, &record, &commits, &passed)));
+    facts.push(("reader", reader::points(unit, &record, &commits)));
     Ok(())
 }
 
@@ -563,6 +574,7 @@ pub fn judge(unit: &Unit, model: &Model) -> Judged {
         let why = if outcome == Failed { "nothing was done on the puzzle" } else { "the record does not hold together" };
         for line in 1..=4 { told.add(line, outcome, why); }
     }
+    if !facts.iter().any(|(name, _)| *name == "transitions") { facts.push(("transitions", Value::Null)); }
     let gap = |&(launch, rows, commands): &Lost| object([
         ("commands", int(commands)), ("launch", int(launch)), ("name", text(&format!("rows.{launch}"))), ("rows", int(rows)),
         ("why", text("lost behind the completed app.exit, where the journal has the pause of the running time and nothing else")),

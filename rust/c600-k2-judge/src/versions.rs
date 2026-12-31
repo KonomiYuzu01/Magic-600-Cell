@@ -166,6 +166,10 @@ impl Versions {
                 }
             }
             let payload = content.get("payload").unwrap_or(&Value::Null);
+            // The orbit that the solver works on from here, or null where an undo takes the first one back.
+            if name == "solving/orbit" {
+                row = extend(row, [("work_orbit", payload.get("orbit").cloned().unwrap_or(Value::Null))]);
+            }
             let marked = |v: Option<&Value>| v.and_then(Value::as_str).is_some_and(|d| self.imports.contains(d));
             pin_mark |= marked(payload.get("source").and_then(|s| s.get("digest")));
             pin_mark |= payload.get("parts").and_then(Value::as_array)

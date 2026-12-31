@@ -95,6 +95,11 @@ impl Model {
         Ok(Self { full, kernel, touch })
     }
 
+    /// The orbit of a piece.
+    pub(super) fn orbit(&self, piece: i64) -> Option<usize> {
+        (0..SLOTS).map(|slot| self.full.owner(slot)).find(|&(_, own)| i64::from(own) == piece).map(|(orbit, _)| orbit)
+    }
+
     /// Puts the letters of a word behind a line. A cell has twelve turns, those of a tetrahedron: its first letter exchanges two pairs of
     /// the four corners, and its second turns three of them.
     fn add(&self, line: &mut Line, word: &[i32], scramble: bool) {
@@ -237,5 +242,24 @@ impl Model {
             }
         }
         Ok(Walk { works, undone, orbits: counts })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use c600_kernel::Kernel;
+
+    /// The numbers of the pieces here are those of the program's positions: the two buffers of each orbit are in that orbit.
+    #[test]
+    fn a_piece_is_in_the_orbit_of_its_buffer() {
+        let kernel = Kernel::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).unwrap();
+        let model = Model::load().unwrap();
+        for orbit in 0..35 {
+            for buffer in kernel.orbit_buffers(orbit).unwrap() {
+                assert_eq!(model.orbit(buffer as i64), Some(orbit));
+            }
+        }
+        assert_eq!([-1, i64::MAX].map(|piece| model.orbit(piece)), [None; 2]);
     }
 }

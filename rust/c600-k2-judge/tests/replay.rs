@@ -131,6 +131,9 @@ fn roles_and_an_unlock_are_replayed() {
     let kinds: Vec<_> = actions(&report).iter().map(|action| v(action, "kind").clone()).collect();
     let told = ["record", "record", "record", "record", "undo", "record", "protection", "protection", "undo", "redo"];
     assert_eq!(kinds, told.map(text));
+    // Only an action that names the work orbit, or takes a name back, says which one it is from there on.
+    let work: Vec<_> = actions(&report).iter().map(|action| action.get("work_orbit").and_then(Value::as_i64)).collect();
+    assert_eq!(work, [Some(33), None, None, Some(30), Some(33), None, None, None, None, None]);
     for orbits in [vec![], vec![2, 5], vec![5, 7]] {
         let orbits = Value::Array(orbits.into_iter().map(Value::Int).collect());
         let said = forged(&copy, &expect, 8, |tx| *change(tx, "orbits") = orbits.clone());

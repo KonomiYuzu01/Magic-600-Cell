@@ -21,6 +21,12 @@ const MIDDLE: Step = Step::Star(22, 1);
 #[derive(Clone, Copy)]
 enum Step {
     Star(usize, usize),
+    /// More than one in one word.
+    Stars(&'static [(usize, usize)]),
+    Lock(&'static [i64]),
+    /// The solver names the orbit to work on, or a place in one by the record and the field that has it.
+    Switch(usize),
+    Place(&'static str, &'static str, usize),
     /// A turn of the solver's own hand, without a preview.
     Turn(i64),
     Undo,
@@ -87,6 +93,7 @@ fn play(state: &Snapshot, word: &[i64]) -> Snapshot {
 fn solve(stars: &[Step]) -> Vec<i64> {
     let word = stars.iter().flat_map(|step| match *step {
         Step::Star(orbit, node) => letters(&Value::Array(vec![star(orbit, node)])),
+        Step::Stars(stars) => letters(&Value::Array(stars.iter().map(|&(orbit, node)| star(orbit, node)).collect())),
         _ => panic!(),
     });
     word.collect()
@@ -144,7 +151,14 @@ impl Played {
         played.save("plan.6cs");
         for step in steps {
             match *step {
-                Step::Star(orbit, node) => played.star(star(orbit, node)),
+                Step::Star(orbit, node) => played.star(vec![star(orbit, node)]),
+                Step::Stars(stars) => played.star(stars.iter().map(|&(orbit, node)| star(orbit, node)).collect()),
+                Step::Lock(orbits) => played.lock(orbits),
+                Step::Switch(orbit) => played.name("orbit.switch", "work_orbit", int(orbit)),
+                Step::Place(record, key, piece) => {
+                    let place = object([("value", object([(key, int(piece))]))]);
+                    played.name("workspace.set", "records", object([(record, place)]));
+                }
                 Step::Turn(turn) => played.act("turn", "puzzle.twist", object([("kind", text("direct"))]), &[turn], 0),
                 Step::Undo => played.undo(),
                 Step::Return => {
@@ -285,12 +299,13 @@ impl Played {
         let before = text(self.state.digest());
         if !word.is_empty() { self.state = play(&self.state, word); }
         let number = self.entries.len() + 1;
+        let locks = self.entries.last().map_or(ints(&[]), |e| v(e, "orbits").clone());
         self.entries.push(object([
             ("after", text(self.state.digest())), ("before", before), ("caller", text("shell")), ("domain", text("full")),
             ("effect_size", int(word.len())), ("epoch", int(epoch)),
             ("history", text(if matches!(kind, "protection" | "record") { "none" } else { "moves" })),
             ("import", Value::Null), ("kind", text(kind)), ("literal", hash(&ints(word).canonical())), ("number", int(number)),
-            ("orbits", Value::Array(vec![])), ("origin", origin), ("partial", Value::Null), ("rollback", Value::Null), ("row", text(row)),
+            ("orbits", locks), ("origin", origin), ("partial", Value::Null), ("rollback", Value::Null), ("row", text(row)),
             ("steps", ints(word)), ("target", Value::Null),
         ]));
     }
@@ -306,8 +321,8 @@ impl Played {
     }
 
     /// The solver runs the tool, sees the preview that it gives and commits it.
-    fn star(&mut self, step: Value) {
-        let recipe = Value::Array(vec![step]);
+    fn star(&mut self, steps: Vec<Value>) {
+        let recipe = Value::Array(steps);
         let word = letters(&recipe);
         let key = self.key("F9");
         let preview = self.preview(key, &word);
@@ -341,6 +356,13 @@ impl Played {
         let (gone, word) = (self.entries.len(), self.back());
         self.act("undo", "session.undo", Value::Null, &word, 0);
         set(self.entries.last_mut().unwrap(), "target", int(gone));
+    }
+    /// The solver names an orbit or a place in it.
+    fn name(&mut self, row: &str, key: &str, to: Value) {
+        self.act("record", row, Value::Null, &[], 0);
+        let entry = self.entries.last_mut().unwrap();
+        set(entry, "history", text("moves"));
+        set(entry, key, to);
     }
     fn lock(&mut self, orbits: &[i64]) {
         self.act("protection", "protection.orbit.set", object([("kind", text("workspace"))]), &[], 0);
@@ -478,9 +500,12 @@ fn what_a_launch_can_have_lost_is_no_fault() {
     for row in played.rows[cut..].iter_mut().chain(played.choices.iter_mut().filter(|r| later(r))) { set(row, "launch", int(2)); }
     played.rows.splice(cut..cut, between);
     for number in [3, 4] { set(played.entry(number), "epoch", int(2)); }
-    played.only(4, Failed);
-    broken(&mut played, 1);
-    played.only(4, Unprovable);
+    for (outcome, lost) in [(Failed, false), (Unprovable, true)] {
+        if lost { broken(&mut played, 1) }
+        let judged = played.only(4, outcome);
+        let line = &v(&judged.facts, "transitions").as_array().unwrap()[1];
+        assert_eq!((v(line, "rows_lost"), v(v(line, "preview"), "launch"), v(line, "inputs")), (&Value::Bool(lost), &int(2), &int(11)));
+    }
 }
 
 /// Each input has a row that says what became of it. Only the last one of a launch whose end nobody saw can lack that.
@@ -889,7 +914,8 @@ fn lines_3_and_4_need_the_orbits_exactly_solved() {
     assert_eq!(judged.outcome, Failed);
     let mut played = Played::solved();
     set(played.entry(4), "after", hash("another state"));
-    assert_eq!(played.lines([Passed, Passed, Contradiction, Contradiction]).outcome, Contradiction);
+    let judged = played.lines([Passed, Passed, Contradiction, Contradiction]);
+    assert_eq!((judged.outcome, v(&judged.facts, "transitions")), (Contradiction, &Value::Null));
 }
 
 #[test]
@@ -943,6 +969,92 @@ fn line_4_counts_on_over_a_preview_on_another_solve() {
         played.rows.splice(done..done, rows);
         assert_eq!(played.judge().lines[3], outcome, "{genesis}");
     }
+}
+
+/// The lines of the ledger: the orbit, the action that finished it, the next orbit, the action that named it, the commit that took the
+/// first preview, the inputs between, and why the change is missing.
+fn ledger(judged: &Judged) -> Vec<[Value; 7]> {
+    let lines = v(&judged.facts, "transitions").as_array().unwrap();
+    let within = |line: &Value, key: &str, of: &str| v(line, key).get(of).cloned().unwrap_or(Value::Null);
+    lines.iter().zip(1..).map(|(line, change)| {
+        assert_eq!(v(line, "change"), &Value::Int(change));
+        let [orbit, next, inputs, missing] = ["orbit", "next", "inputs", "missing"].map(|key| v(line, key).clone());
+        [orbit, within(line, "finished_by", "number"), next, within(line, "named_by", "number"), within(line, "preview", "commit"), inputs, missing]
+    }).collect()
+}
+
+#[test]
+fn the_ledger_tells_each_change_of_the_orbit_from_the_record() {
+    let large = Step::Star(21, 0);
+    let steps = [SMALL, Step::Lock(&[6]), Step::Switch(22), Step::Keys(2), MIDDLE, Step::Lock(&[6, 22]), large];
+    let judged = Played::new(&[SMALL, MIDDLE, large], &steps, false).lines([Passed; 4]);
+    // The keys of the lock and of the switch, two more, and the one that starts the tool. The word itself names the last orbit.
+    let told: Vec<_> = ledger(&judged).iter().map(|line| ints(&line[..6].iter().map(|v| v.as_i64().unwrap()).collect::<Vec<_>>())).collect();
+    assert_eq!(told, [ints(&[6, 2, 22, 4, 5, 5]), ints(&[22, 5, 21, 7, 7, 2])]);
+    assert!(ledger(&judged).iter().all(|line| line[6] == Value::Null));
+    let lines = v(&judged.facts, "transitions").as_array().unwrap();
+    for (line, (locks, then, row)) in lines.iter().zip([(&[][..], &[6][..], "orbit.switch"), (&[6], &[6, 22], "operation.execute")]) {
+        assert_eq!((v(line, "locks"), v(v(line, "preview"), "locks")), (&ints(locks), &ints(then)));
+        assert_eq!((v(v(line, "named_by"), "row"), v(v(line, "finished_by"), "row")), (&text(row), &text("operation.execute")));
+        // The first word brings many pieces of the two other orbits home as well.
+        assert_eq!((v(line, "begun_before"), v(line, "rows_lost")), (&Value::Bool(true), &Value::Bool(false)));
+    }
+    let fresh = Played::new(&[MIDDLE, large], &[MIDDLE, large], false).lines([Passed; 4]);
+    assert_eq!(v(&v(&fresh.facts, "transitions").as_array().unwrap()[1], "begun_before"), &Value::Bool(false));
+}
+
+#[test]
+fn the_ledger_names_the_next_orbit_by_what_stood_at_its_first_preview() {
+    let large = Step::Star(21, 0);
+    let named = |steps: &[Step]| {
+        let judged = Played::new(&[SMALL, MIDDLE, large], &[&[SMALL], steps, &[MIDDLE, large]].concat(), false).judge();
+        let line = ledger(&judged).swap_remove(0);
+        [line[2].clone(), line[3].clone()].map(|v| v.as_i64())
+    };
+    let piece = |orbit: usize| kernel().orbit_buffers(orbit).unwrap()[0];
+    // The word works on orbit 22 in each of them. It counts only where nothing else stands.
+    assert_eq!(named(&[]), [Some(22), Some(3)]);
+    assert_eq!(named(&[Step::Switch(6)]), [Some(22), Some(4)], "that orbit is finished");
+    assert_eq!(named(&[Step::Switch(22), Step::Switch(21)]), [Some(21), Some(4)], "the last switch");
+    for (record, key) in [("solving/target", "piece"), ("solving/buffer/a", "position"), ("solving/buffer/b", "position")] {
+        let place = Step::Place(record, key, piece(21));
+        assert_eq!(named(&[place]), [Some(21), Some(3)], "{record}");
+        assert_eq!(named(&[Step::Switch(22), place]), [Some(22), Some(3)], "{record} beside the work orbit");
+        assert_eq!(named(&[place, Step::Place(record, "nothing", 0)]), [Some(22), Some(5)], "{record} was let go");
+    }
+    // The star on orbit 34 brings 21 pieces of orbit 33 home by the way, and works on 34.
+    let steps = [Step::Star(1, 0), Step::Star(34, 0)];
+    let mut whole = Played::new(&steps, &steps, false);
+    whole.run = "run2";
+    assert_eq!(ledger(&whole.judge())[32][..4], [1, 2, 34, 3].map(int));
+    // A name from behind the preview names nothing, and none outlives the solve in which it was given.
+    let steps = [Step::Star(6, 0), Step::Preview(22, 0), Step::Switch(21), MIDDLE, large];
+    let late = Played::new(&[SMALL, MIDDLE, large], &steps, false).judge();
+    assert_eq!(ledger(&late)[0][2..5], [Value::Null, Value::Null, Value::Null]);
+    assert_eq!(ledger(&late)[0][6], text("nothing names the orbit of the next preview"));
+    let mut mixed = Played::new(&[SMALL, MIDDLE, large], &[Step::Switch(21), SMALL, MIDDLE, large], false);
+    assert_eq!(ledger(&mixed.judge())[0][2], int(21));
+    set(mixed.entry(3), "origin", object([("kind", text("scramble"))]));
+    assert_eq!(ledger(&mixed.judge())[0][2], int(22));
+}
+
+#[test]
+fn the_ledger_names_a_change_that_did_not_happen_as_missing() {
+    let large = Step::Star(21, 0);
+    let all = [SMALL, MIDDLE, large];
+    let missing = |solution: &[Step], steps: &[Step]| -> Vec<String> {
+        let lines = ledger(&Played::new(solution, steps, false).judge());
+        lines.iter().map(|line| line[6].as_str().unwrap_or("").to_owned()).collect()
+    };
+    let few = "only 1 of 3 orbits were finished";
+    assert_eq!(missing(&all, &[SMALL]), ["no preview is known after commit 2", few]);
+    assert_eq!(missing(&all, &[SMALL, MIDDLE]), ["", "no preview is known after commit 3"]);
+    assert_eq!(missing(&all, &[]), ["only 0 of 3 orbits were finished"; 2], "nothing was done");
+    assert_eq!(missing(&[MIDDLE, large], &[MIDDLE, large]), ["the orbit was right before the solver's first action", ""]);
+    let both = Step::Stars(&[(6, 0), (22, 1)]);
+    assert_eq!(missing(&all, &[both, large]), ["action 2 finished the next orbit too", ""]);
+    let again = [SMALL, MIDDLE, Step::Star(22, 2), Step::Return, large];
+    assert_eq!(missing(&all, &again), ["", "action 5 is no commit, so nobody counted the inputs behind it"]);
 }
 
 /// A count that nobody can make is not a kept threshold.
@@ -1002,6 +1114,7 @@ fn another_run_is_held_against_the_whole_puzzle() {
         played.run = run;
         let judged = played.lines([Passed, Passed, Unprovable, Failed]);
         assert_eq!(judged.failed.len(), 32);
+        assert_eq!(ledger(&judged).len(), 34);
     }
     // A part of run 1 has its own name and the bar of run 1.
     played.run = "run1b";
