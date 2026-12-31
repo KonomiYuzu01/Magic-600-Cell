@@ -17,6 +17,7 @@ use c600_tools::workspace;
 use super::*;
 
 mod find;
+mod places;
 
 const SECRET: [u8; 32] = [7; 32];
 
@@ -56,7 +57,7 @@ fn named(name: &str, version: u64) -> Value {
 
 fn beside(effects: &Effects, names: &crate::find::Names) -> Beside {
     let (effects, names) = (effects.clone(), names.clone());
-    Beside { setups: Default::default(), effects, names, route: Route::START }
+    Beside { setups: Default::default(), effects, laying: Default::default(), names, route: Route::START }
 }
 
 /// The value at `at`, field names separated by `.`.

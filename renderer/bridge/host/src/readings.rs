@@ -13,6 +13,8 @@
 //! | `{"read": "history.action", "history", "at", "entry", "action"[, "move"][, "from"]}` | [`CommandLayer::history_action`]'s answer |
 //! | `{"read": "macro.library", "limit", "after", "at"}` | `{"macros": [macro, ...], "next"}` |
 //! | `{"read": "macro.word", "macro", "limit", "after"}` | [`CommandLayer::macro_word`]'s page |
+//! | `{"read": "macro.places", "macro", "at", "limit", "after"}` | where the macro can lie through a position: `places.rs` |
+//! | `{"read": "macro.placed", "macro", "rotation"[, "limit", "after"]}` | the macro's turns at one of them: `places.rs` |
 //! | `{"read": "macro.selected"}` | `{"macro", "refusal"}`, both null when none is chosen |
 //! | `{"read": "draft.phases"}` | `{"phases": [phase, phase, phase]}` |
 //! | `{"read": "solve.completion", "limit", "after", "at"}` | `{"facts", "solve", "moments", "pieces", "next"}` |
@@ -86,6 +88,7 @@ use crate::turns::Turns;
 use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
 pub(crate) mod effects;
+pub(crate) mod places;
 #[cfg(test)]
 mod tests;
 
@@ -119,6 +122,7 @@ fn invalid(what: &str) -> Failure {
 pub(crate) struct Beside {
     pub setups: crate::setups::Setups,
     pub effects: effects::Effects,
+    pub laying: places::Laying,
     pub names: crate::find::Names,
     pub route: Route,
 }
@@ -127,7 +131,8 @@ impl Beside {
     fn of(turns: &mut Turns) -> Self {
         let services = turns.services();
         let (setups, effects, names) = (services.setups.clone(), services.effects.clone(), services.names.clone());
-        Self { setups, effects, names, route: turns.route() }
+        let laying = services.laying.clone();
+        Self { setups, effects, laying, names, route: turns.route() }
     }
 }
 
@@ -146,6 +151,8 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "history.action" => layer.history_action(&asked),
         "macro.library" => library(layer, &beside.effects, &asked),
         "macro.word" => layer.macro_word(&asked),
+        "macro.places" => places::places(&beside.laying, layer, &asked),
+        "macro.placed" => places::placed(&beside.laying, layer, &asked),
         "solve.completion" => completion(layer, &asked),
         "solve.time" if bare => {
             let mut time = layer.solve_time();
