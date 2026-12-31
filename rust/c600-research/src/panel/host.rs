@@ -12,8 +12,8 @@ use c600_archive::import::{import_archive_until, GrantedFile, GrantedFiles, Impo
 use c600_archive::{Discriminator, ImportTable, ImportTableRef, Limits, LimitsRef};
 use c600_checkers::engines::Loaded;
 use c600_command::{
-    code, CancelReason, CommandLayer, Error, JobOutput, Overlay, Profile, ProgramJob, Receipt, RecordValue, Revision,
-    Status, Store,
+    code, Caller, CancelReason, CommandLayer, Error, JobOutput, Overlay, Profile, ProgramJob, Receipt, RecordValue,
+    Revision, Status, Store,
 };
 use c600_evidence::obligation::{translate, SymbolTable};
 use c600_evidence::{Statement, StatementId};
@@ -636,7 +636,7 @@ impl<'a> Host<'a> {
             rows::REPRODUCE => self.reproduce(args),
             rows::BUNDLE => self.bundle(args),
             rows::OBLIGATION => self.obligation(args),
-            rows::CLAIM_MAKE => self.make_claim(args),
+            rows::CLAIM_MAKE => self.make_claim(args, job),
             rows::CLAIM_EDIT => self.edit_claim(args),
             other => Err(Error::new(code::ROW_NOT_BUILT, format!("the research host has no entry for `{other}`"))),
         }
@@ -1175,12 +1175,30 @@ impl<'a> Host<'a> {
         Ok(Done { answer: answer.clone(), records: vec![(format!("research.reproduction/{run}"), answer)] })
     }
 
-    /// `research.claim.make`: a new claim of the solver's own, by the rules of [`claims`]; its record is the row's.
-    fn make_claim(&mut self, args: &Json) -> Result<Done, Error> {
+    /// `research.claim.make`: a new claim of the solver's own, by the rules of [`claims`]; its record is the row's. A
+    /// script of theirs makes one too, and says only of what it had that the claim comes from it.
+    fn make_claim(&mut self, args: &Json, job: &ProgramJob) -> Result<Done, Error> {
         let given = |name: &str| args.get(name).unwrap_or(&Json::Null);
         let (name, record) = claims::make(&self.own, self, given("claim"), given("origin"))?;
+        if matches!(job.caller, Caller::Runtime { .. }) {
+            self.had(given("origin"))?;
+        }
         self.pending.parts = self.claim_pictures(&record, &[])?;
         Ok(self.claim_written(name, record))
+    }
+
+    /// Whether a script of a research session had what `origin`, a form that [`claims`] took, says that a claim comes from.
+    /// It has no solve, so it took no value from one, and the files it reads are the granted ones.
+    fn had(&self, origin: &Json) -> Result<(), Error> {
+        let of = |name: &str| origin.get(name).and_then(Json::as_text).unwrap_or_default();
+        let detail = match of("from") {
+            "solve" => "a script of research has no solve: it cannot say that a value comes from one",
+            "file" if !self.grant.has(of("name"), of("digest")) => {
+                "a script says only of a file it was granted that a claim comes from it"
+            }
+            _ => return Ok(()),
+        };
+        Err(Error::new(code::NOT_GRANTED, detail))
     }
 
     /// `research.claim.edit`: the claim at the revision that the solver read, with the members the edit names. The

@@ -382,6 +382,11 @@ impl Grant {
         self.reads.get(name).map(|held| held.sha256.as_str())
     }
 
+    /// Whether a file with this SHA-256 is granted for reading whose own name, without its folders, is `file`.
+    pub(super) fn has(&self, file: &str, sha256: &str) -> bool {
+        self.reads.iter().any(|(name, held)| name.rsplit('/').next() == Some(file) && held.sha256 == sha256)
+    }
+
     /// Whether a file is granted for reading as the picture `sha256` of a claim.
     pub(super) fn has_picture(&self, sha256: &str) -> bool {
         self.digest(&format!("{PICTURE}{sha256}")).is_some()

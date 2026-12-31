@@ -1910,24 +1910,38 @@ fn a_run_whose_record_does_not_read_is_said_to_be_damaged() {
     assert_eq!(items(at(&page, &["verdict", "lines"])), [t(line)]);
 }
 
+/// A script of the researcher that runs now: the caller of its rows.
+fn script<S: Store>(layer: &mut CommandLayer<S>, shell: &mut Shell) -> Caller {
+    layer.set_program_capacity(4);
+    let entry = Overlay { module: "tools/own".into(), entry: "run".into() };
+    layer.register_overlay("tool.own.run", Kind::Query, &[], entry).expect("a tool's row");
+    invoke(shell, layer, "tool.own.run", &obj(&[])).expect("sent");
+    let job = layer.take_program_job().expect("the script's job");
+    Caller::Runtime { run: job.run() }
+}
+
+/// The script's `n`th call of `row`.
+fn call<S: Store>(layer: &mut CommandLayer<S>, run: &Caller, n: usize, row: &str, args: &Json) -> Receipt {
+    let args = c600_checkers::claims::document(text_of(args).as_bytes()).expect("JSON");
+    let (command, epoch) = (format!("script/{n}/{row}"), layer.revision().epoch);
+    let budget = Some(Budget::CEILING);
+    layer.invoke(run, Invocation { command, row: row.into(), args, token: None, epoch, budget })
+}
+
+impl<S: Store> Panel<S> {
+    /// What became of the script's `n`th call of `row`, which the layer lets it make.
+    fn called(&mut self, run: &Caller, n: usize, row: &str, args: &Json) -> Status {
+        let receipt = call(&mut self.layer, run, n, row, args);
+        assert!(matches!(receipt.status, Status::Running(_)), "{receipt:?}");
+        assert!(self.host.run_pending(&mut self.layer).is_empty());
+        self.layer.kernel_outcome(run, &receipt.command, &receipt.request).status
+    }
+}
+
 /// The researcher's own scripts call both rows in a research session (ADR-D02.1), and the host answers them as it
 /// answers the panel. In a solving session no run and nobody else writes a claim.
 #[test]
 fn a_script_of_the_researcher_makes_and_edits_a_claim_in_research_alone() {
-    let script = |layer: &mut CommandLayer<MemoryStore>, shell: &mut Shell| {
-        layer.set_program_capacity(4);
-        let entry = Overlay { module: "tools/own".into(), entry: "run".into() };
-        layer.register_overlay("tool.own.run", Kind::Query, &[], entry).expect("a tool's row");
-        invoke(shell, layer, "tool.own.run", &obj(&[])).expect("sent");
-        let job = layer.take_program_job().expect("the script's job");
-        Caller::Runtime { run: job.run() }
-    };
-    let call = |layer: &mut CommandLayer<MemoryStore>, run: &Caller, row: &str, args: &Json| {
-        let args = c600_checkers::claims::document(text_of(args).as_bytes()).expect("JSON");
-        let (command, epoch) = (format!("script/{row}"), layer.revision().epoch);
-        let budget = Some(Budget::CEILING);
-        layer.invoke(run, Invocation { command, row: row.into(), args, token: None, epoch, budget })
-    };
     let calls = [
         (CLAIM_MAKE, made(sentence("a script found it"), Json::Null)),
         (CLAIM_EDIT, edited("c1", 1, obj(&[("assumes", texts(&["the cap is 3"]))]))),
@@ -1935,11 +1949,8 @@ fn a_script_of_the_researcher_makes_and_edits_a_claim_in_research_alone() {
     let mut p = Panel::new();
     let run = script(&mut p.layer, &mut p.shell);
     for (n, (row, args)) in calls.iter().enumerate() {
-        let receipt = call(&mut p.layer, &run, row, args);
-        assert!(matches!(receipt.status, Status::Running(_)), "{receipt:?}");
-        assert!(p.host.run_pending(&mut p.layer).is_empty());
-        let done = p.layer.kernel_outcome(&run, &receipt.command, &receipt.request);
-        assert!(matches!(done.status, Status::Completed(_)), "{done:?}");
+        let done = p.called(&run, n, row, args);
+        assert!(matches!(done, Status::Completed(_)), "{done:?}");
         assert_eq!(at(&p.stored("c1"), &["revision"]), &Json::Int(n as i64 + 1));
     }
     let page = p.page("c1");
@@ -1954,12 +1965,65 @@ fn a_script_of_the_researcher_makes_and_edits_a_claim_in_research_alone() {
     assert_eq!(host.serve(&mut layer).expect_err("refused").code, "LG3:capability.grant_mismatch");
     let run = script(&mut layer, &mut shell);
     for (row, args) in &calls {
-        let Status::Refused(why) = call(&mut layer, &run, row, args).status else { panic!("{row}") };
+        let Status::Refused(why) = call(&mut layer, &run, 0, row, args).status else { panic!("{row}") };
         assert_eq!(why.code, code::NOT_GRANTED, "{}", why.detail);
         let receipt = invoke(&mut shell, &mut layer, row, args).expect("sent");
         assert!(matches!(receipt.status, Status::Refused(_)), "{receipt:?}");
     }
     assert!(layer.take_program_job().is_none() && layer.records().is_empty());
+}
+
+/// Never: a script that gives a claim a verdict, or that says it comes from where the script was not. A script of
+/// research has no solve, so it takes no value from one; a file it names is one that the researcher granted, with that
+/// name and those bytes. The researcher's own hand is not asked.
+#[test]
+fn a_script_writes_no_verdict_and_no_origin_that_it_did_not_have() {
+    let from_file = |name: &str, digest: &str| obj(&[("from", t("file")), ("name", t(name)), ("digest", t(digest))]);
+    let r01 = sha(&read(R01));
+    let solve = with(&from_solve(""), "picture", Json::Null);
+    let mut p = Panel::on_disk(&scratch("claims-script"), false);
+    let run = script(&mut p.layer, &mut p.shell);
+    let claim =
+        |more: &[(&str, Json)]| more.iter().fold(sentence("s"), |all, (name, value)| with(&all, name, value.clone()));
+    let no_solve = "a script of research has no solve: it cannot say that a value comes from one";
+    let no_file = "a script says only of a file it was granted that a claim comes from it";
+    let verdict = obj(&[("kind", t("pass"))]);
+    let page = shot(&sha(b"never granted"));
+    for (n, (claim, origin, code, detail)) in [
+        (claim(&[]), solve.clone(), code::NOT_GRANTED, no_solve),
+        (claim(&[]), from_file("R02.json", &r01), code::NOT_GRANTED, no_file),
+        (claim(&[]), from_file("R01.json", &sha(b"other bytes")), code::NOT_GRANTED, no_file),
+        (
+            claim(&[("verdict", verdict.clone())]),
+            Json::Null,
+            code::ARGUMENT_FORM,
+            "only these members can be written: ",
+        ),
+        (claim(&[("origin", solve.clone())]), Json::Null, code::ARGUMENT_FORM, "only these members can be written: "),
+        (claim(&[("pictures", Json::List(vec![page]))]), Json::Null, code::NOT_GRANTED, "`picture/"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Status::Failed(why) = p.called(&run, n, CLAIM_MAKE, &made(claim, origin)) else { panic!("{n}: {detail}") };
+        assert_eq!(why.code, code, "{}", why.detail);
+        assert!(why.detail.starts_with(detail), "{}", why.detail);
+        assert!(p.layer.records().keys().all(|name| !name.starts_with("claim/")));
+    }
+
+    let had = from_file("R01.json", &r01);
+    let done = p.called(&run, 10, CLAIM_MAKE, &made(sentence("read from R01"), had.clone()));
+    assert!(matches!(done, Status::Completed(_)), "{done:?}");
+    assert_eq!(at(&p.stored("c1"), &["origin"]), &had);
+    for (n, edit) in [("verdict", verdict), ("origin", solve.clone())].into_iter().enumerate() {
+        let edit = edited("c1", 1, obj(&[edit]));
+        let Status::Failed(why) = p.called(&run, 11 + n, CLAIM_EDIT, &edit) else { panic!("{n}") };
+        assert_eq!(why.code, code::ARGUMENT_FORM, "{}", why.detail);
+    }
+    // The hand of the researcher took the value itself.
+    p.answer(CLAIM_MAKE, made(sentence("N falls"), solve.clone()));
+    p.answer(CLAIM_MAKE, made(sentence("from my notes"), from_file("notes.txt", &sha(b"notes"))));
+    assert_eq!(at(&p.stored("c2"), &["origin"]), &solve);
 }
 
 /// Never: a way from a claim back into a solve. Neither row prepares a preview or has a view, no answer has a member
