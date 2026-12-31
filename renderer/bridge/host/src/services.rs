@@ -108,7 +108,7 @@ const NAMES: [&str; 5] = ["documents", "modules", "provenance", "recording", "vi
 
 /// The files that a document, a save, an export or a session's log of this program has. One table for every session of
 /// every host: the thread of an ended session keeps the file that it writes from the next session, until it has ended.
-static PLACES: LazyLock<Places> = LazyLock::new(Places::default);
+pub(crate) static PLACES: LazyLock<Places> = LazyLock::new(Places::default);
 
 /// The active version of each user module, by its closure digest in hex: that of a program which the host installed
 /// ([`crate::programs::m6h_set_program`]), and what the shell says of a module whose rows it runs itself
@@ -138,6 +138,7 @@ pub struct Services {
     versions: Versions,
     documents: Option<(Folders, SharedDocuments)>,
     pub(crate) views: Option<SessionViews>,
+    pub(crate) backup: crate::backup::Desk,
     pub(crate) setups: crate::setups::Setups,
     pub(crate) effects: crate::readings::effects::Effects,
     pub(crate) names: crate::find::Names,
@@ -356,8 +357,9 @@ pub(crate) fn keep_documents(
     match documents(layer, kernel, folder) {
         Ok((folders, documents)) => {
             let end = Arc::new(JobEnd::default());
-            layer.set_documents(Box::new(documents.clone()));
-            layer.set_document_worker(Box::new(documents.worker(end.clone())), end);
+            let (service, worker) = crate::backup::keep(&services.backup, layer.store(), &documents, &end);
+            layer.set_documents(service);
+            layer.set_document_worker(worker, end);
             services.documents = Some((folders, documents));
         }
         Err(reason) => {

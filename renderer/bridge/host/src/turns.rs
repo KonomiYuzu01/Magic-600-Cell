@@ -66,6 +66,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
+use c600_command::documents::BACKUP_ROW;
 use c600_command::keys::{Place, Pressed, Resolution, Route};
 use c600_command::receipt::{code, Revision};
 use c600_command::solving::APPEND_ROW;
@@ -87,7 +88,7 @@ use c600_jumble::twist::Menu;
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin};
-use c600_kernel::{Derivation, Kernel, ProtectedSet, Snapshot};
+use c600_kernel::{Derivation, IdentityBlock, Kernel, ProtectedSet, Snapshot};
 use c600_session::disk::Disk;
 use c600_session::{Fresh, JournalStore, NotOpen};
 
@@ -1351,15 +1352,16 @@ impl Turns {
     /// The layer's live jobs (`CommandLayer::live_jobs`).
     pub(crate) fn live_jobs(&self) -> Vec<JobRow> {
         let jobs = self.layer.as_deref().map(CommandLayer::live_jobs).unwrap_or_default();
+        let copied = |row: &str| self.services.backup.progress().filter(|_| row == BACKUP_ROW);
         jobs.into_iter()
             .map(|job| JobRow {
                 owner: M6H_JOB_SESSION,
                 job: job.id,
                 command: job.command,
                 request: job.request,
+                progress: job.progress.or_else(|| copied(&job.row)),
                 row: Some(job.row),
                 running: job.running,
-                progress: job.progress,
             })
             .collect()
     }
@@ -1731,6 +1733,12 @@ impl Turns {
         };
         self.menu = Some(menu.clone());
         Ok(menu)
+    }
+
+    /// The model and the pinned menu, as a backup of the solve names them.
+    pub(crate) fn pinned_identity(&mut self) -> Result<IdentityBlock, String> {
+        let menu = self.pinned_menu()?;
+        Ok(self.exact.identity(Some(&menu)))
     }
 
     /// The head's digests as ADR-D02's sample states name them (B5), by which a sample binds to the session: KN0.2's

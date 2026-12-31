@@ -28,8 +28,10 @@ use crate::results::{Refusal, Step};
 use crate::turns::{checked_menu, head_digest, Head, Opening, Puzzle, Turns};
 use crate::{fixture, research, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
+mod bring_back;
 mod last;
 mod openings;
+pub(crate) use bring_back::bring_back;
 use openings::Ground;
 pub(crate) use openings::Openings;
 pub use openings::{OpeningStep, Watch};
@@ -179,6 +181,8 @@ impl Ready {
 struct Replayed {
     ready: Box<Ready>,
     made: Option<Made>,
+    /// The solve of a backup, in the folder that it was brought back in.
+    back: Option<bring_back::Back>,
 }
 
 /// A new solve that stands beside its place, and is taken back when it is dropped.
@@ -224,6 +228,11 @@ impl Lifecycle {
             }
         }
         self.notice = None;
+    }
+
+    /// The folder of the open solve and its workspace as it was saved last.
+    pub(super) fn stands(&self) -> Option<(&Path, &Value)> {
+        self.active.as_ref().map(|place| (place.folder.as_path(), &place.workspace))
     }
 
     pub(super) fn durable(&self) -> bool {
@@ -637,6 +646,7 @@ fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
     // Only an accepted opening can write its interrupted pause.
     pause(shell);
     shell.note_last();
+    crate::backup::follow(shell);
     ready.receipt
 }
 
@@ -1003,7 +1013,7 @@ fn stage(
     match opened {
         Ok((ready, digest)) => {
             let held = std::mem::take(&mut ground.held);
-            Ok(Replayed { ready, made: Some(Made { fresh, digest, start: None, held }) })
+            Ok(Replayed { ready, made: Some(Made { fresh, digest, start: None, held }), back: None })
         }
         Err((code, why)) => Err((code, fresh.fail(why))),
     }
@@ -1073,7 +1083,7 @@ fn create(shell: &mut ShellHost, plan: Plan) -> Result<RouteOutcome, Failure> {
     let mut ground = Ground::of(shell);
     let staged = stage(&mut ground, &plan, &mut |start| invoke(shell, &plan.row, start).map(drop));
     ground.back(shell);
-    let Replayed { ready, made } = staged?;
+    let Replayed { ready, made, .. } = staged?;
     raise(shell, plan, ready, made.ok_or_else(|| fail("no new solve was made"))?)
 }
 
@@ -1215,6 +1225,8 @@ enum Asked {
         origin: Option<Origin>,
     },
     Practice(Plan),
+    /// The solve of a backup, which becomes one of its own.
+    Restore(bring_back::Asks),
 }
 
 impl Asked {
@@ -1258,7 +1270,7 @@ impl Asked {
 
     /// Whether the open solve stays open.
     fn stays(&self) -> bool {
-        matches!(self, Asked::Practice(plan) if !plan.open)
+        matches!(self, Asked::Restore(_)) || matches!(self, Asked::Practice(plan) if !plan.open)
     }
 
     fn undo(shell: &ShellHost, row: &str, args: Value, place: &Place) -> Asked {
@@ -1288,11 +1300,18 @@ impl Asked {
                 staged.made.iter_mut().for_each(|made| made.start = start.take());
                 return Ok(staged);
             }
+            Asked::Restore(asks) => return asks.replay(ground),
         };
-        Ok(Replayed { ready, made: None })
+        Ok(Replayed { ready, made: None, back: None })
     }
 
-    fn enter(self, shell: &mut ShellHost, Replayed { mut ready, made }: Replayed) -> Result<RouteOutcome, Failure> {
+    fn enter(self, shell: &mut ShellHost, replayed: Replayed) -> Result<RouteOutcome, Failure> {
+        let Replayed { mut ready, made, back } = replayed;
+        if let Some(back) = back {
+            // Nobody else may have the folder open while it gets its place.
+            drop(ready);
+            return back.stand(shell);
+        }
         // A new solve settles in its own place, once it is there.
         if made.is_none() {
             ready.settle(shell)?;
@@ -1307,6 +1326,7 @@ impl Asked {
                 Ok(RouteOutcome::of(install(shell, "session.practice", ready)))
             }
             Asked::Undo { row, args, .. } => undo(shell, &row, &args, Some(ready)),
+            Asked::Restore(_) => Err(fail("no solve was brought back")),
             Asked::Practice(plan) => {
                 let mut made = made.ok_or_else(|| fail("no practice copy was made"))?;
                 let start = made.start.take().ok_or_else(|| fail("practice requires an open solve"))?;
@@ -2057,7 +2077,9 @@ pub unsafe extern "C" fn m6h_session_inventory(handle: *mut ShellHost, request: 
             let data = value.get("inventory").ok_or_else(|| invalid("no inventory"))?;
             let updated = workspace(turns, data.clone())?;
             let place = shell.lifecycle.active.as_mut().ok_or_else(|| fail("no durable solve is open"))?;
-            save(place, updated)?;
+            let saved = save(place, updated);
+            crate::backup::follow(shell);
+            saved?;
             shell.answer = report(shell, None)?.canonical();
             Ok(())
         })

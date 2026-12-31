@@ -60,7 +60,8 @@ pub type Watch = Arc<dyn Fn(OpeningStep) + Send + Sync>;
 /// What the window's thread and the worker tell each other about one opening.
 #[derive(Default)]
 struct Course {
-    stopped: AtomicBool,
+    /// Shared with what a replay waits for ([`Ground::stopping`]).
+    stopped: Arc<AtomicBool>,
     done: AtomicU64,
     /// 0 until the journal is read.
     total: AtomicU64,
@@ -146,6 +147,11 @@ impl Ground {
 
     fn at(&self, step: OpeningStep) {
         self.watch.iter().for_each(|watch| watch(step));
+    }
+
+    /// Set once the opening is told to stop, for a step that asks for itself.
+    pub(super) fn stopping(&self) -> Arc<AtomicBool> {
+        self.course.stopped.clone()
     }
 
     fn stopped(&self) -> bool {
