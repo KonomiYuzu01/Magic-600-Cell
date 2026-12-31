@@ -872,6 +872,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/store.rs", include_bytes!("store.rs")),
     ("c600-command/src/table.rs", include_bytes!("table.rs")),
     ("c600-command/src/token.rs", include_bytes!("token.rs")),
+    ("c600-command/src/tree.rs", include_bytes!("tree.rs")),
     ("c600-command/src/twist.rs", include_bytes!("twist.rs")),
     ("c600-command/src/values.rs", include_bytes!("values.rs")),
     ("c600-command/src/view.rs", include_bytes!("view.rs")),
