@@ -542,7 +542,7 @@ impl<S: Store> CommandLayer<S> {
                     reads.extend(resolved.reads);
                 } else {
                     letters.extend(
-                        held.and_then(|r| r.value.as_ref())
+                        held.and_then(|r| r.value.as_deref())
                             .and_then(RecordValue::operation)
                             .ok_or_else(|| invalid("no such word"))?,
                     );

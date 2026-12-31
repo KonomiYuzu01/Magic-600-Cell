@@ -287,7 +287,7 @@ impl Fixture {
     /// The record's version and value as the layer holds it.
     fn record(&self, name: &str) -> (u64, Option<Value>) {
         let record = self.layer.records().get(name).cloned().unwrap_or_default();
-        (record.version, record.value.map(|value| value.payload))
+        (record.version, record.value.map(|value| value.payload.clone()))
     }
 
     /// What a refused or failed apply may not change: the revision, the records and the durable log.

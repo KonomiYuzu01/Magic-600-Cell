@@ -192,6 +192,7 @@ pub mod marks;
 mod names;
 pub mod notes;
 mod origins;
+pub mod piece;
 mod playback;
 pub mod preview;
 mod record_file;
@@ -2878,7 +2879,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// The value record `name` holds, if any.
     pub fn record(&self, name: &str) -> Option<&RecordValue> {
-        self.records.get(name).and_then(|record| record.value.as_ref())
+        self.records.get(name).and_then(|record| record.value.as_deref())
     }
 
     /// Holds or releases the commit lane, as an unsettled commit of another invocation would. A test hook: it exists
@@ -3833,7 +3834,7 @@ impl<S: Store> CommandLayer<S> {
     /// `block`, when it has one, that record's: the only commit the live press makes (ADR-D01.12).
     pub(crate) fn kept_word(&self, recipe: &Recipe, block: Option<&str>) -> bool {
         self.records.iter().any(|(name, record)| {
-            let value = record.value.as_ref();
+            let value = record.value.as_deref();
             let word = value.and_then(RecordValue::operation).and_then(|letters| self.kernel.word(&letters).ok());
             let origin = block.is_none() || block == value.map(|value| value.provenance.as_str());
             self.kept_now(name) && origin && word.is_some_and(|word| word == *recipe)
@@ -4524,7 +4525,7 @@ impl<S: Store> CommandLayer<S> {
         for RecordWrite { name, value } in transaction.record.iter().chain(&transaction.records) {
             let record = self.records.entry(name.clone()).or_default();
             record.version += 1;
-            let before = std::mem::replace(&mut record.value, value.clone());
+            let before = std::mem::replace(&mut record.value, value.clone().map(Arc::new));
             let words = before.and_then(|before| solve_record::read(name, &before));
             self.completion.earlier.extend(words.map(|words| (name.clone(), words)));
         }
@@ -5485,7 +5486,7 @@ impl<S: Store> CommandLayer<S> {
             budget,
         };
         let change = || {
-            let value = |name: &str| self.records.get(name).and_then(|record| record.value.clone());
+            let value = |name: &str| self.record(name).cloned();
             let before = |write: &RecordWrite| RecordWrite { name: write.name.clone(), value: value(&write.name) };
             let (before, after) = (transaction.records.iter().map(before).collect(), transaction.records.clone());
             Change::Records { before, after, origins: self.origins_around(&transaction) }
@@ -5682,7 +5683,7 @@ impl<S: Store> CommandLayer<S> {
         let digest = self.state_digest().to_owned();
         let mut revision = self.revision.clone();
         revision.workspace += 1;
-        let before = self.records.get(&name).and_then(|record| record.value.clone());
+        let before = self.record(&name).cloned();
         let transaction = Transaction {
             kind: TransactionKind::Record,
             event: format!("e{order}"),

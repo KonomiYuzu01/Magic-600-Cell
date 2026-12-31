@@ -57,6 +57,11 @@ impl Marks {
         self.kept.get(self.returns.get(&node)?)
     }
 
+    /// The returns, each with the action whose state its mark has.
+    pub(super) fn returns(&self) -> BTreeMap<u64, u64> {
+        self.returns.iter().filter_map(|(node, mark)| Some((*node, self.kept.get(mark)?.entry))).collect()
+    }
+
     /// The node of the mark that the `CheckpointRef` `named` names.
     pub(super) fn place(&self, named: &Value) -> Option<u64> {
         let named = reference(named)?;
