@@ -472,6 +472,8 @@ pub(crate) fn judge(unit: Played) -> es::Judged {
                 said.add(1, bad("the handed-in plan differs from the one saved before the first action"));
             }
             needed = states(&unit, &docs, &history, &mut said);
+        } else {
+            said.add(2, missing("nobody knows which states the solver had before the checker's answers"));
         }
     } else {
         said.add(1, missing("missing record of inputs and pictures"))

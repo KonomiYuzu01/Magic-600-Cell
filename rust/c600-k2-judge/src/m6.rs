@@ -881,11 +881,11 @@ fn practised_with(name: &str, folder: &Path, seal: &Value, index: File) -> Resul
     }
     let whole = actions == nat(seal, "length")? && entries.len() as u64 == nat(seal, "frames")? && string(seal, "last")? == fold.hash;
     ensure(whole, "a practice copy ends elsewhere than its seal")?;
-    unit::known(notes.ignored() == 0, "unmatched practice origin notes")?;
     Ok(Practice {
         folder: name.to_owned(),
         genesis,
         profile: string(&start, "profile")?.to_owned(),
-        report: object([("actions", int(actions)), ("entries", Value::Array(entries)), ("exit", int(0))]),
+        // How many notes fit no action of the copy is judged with its imports, as in the report of `replay`.
+        report: object([("actions", int(actions)), ("entries", Value::Array(entries)), ("exit", int(0)), ("ignored_notes", int(notes.ignored()))]),
     })
 }

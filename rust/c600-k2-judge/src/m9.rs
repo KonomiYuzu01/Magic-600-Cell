@@ -306,8 +306,10 @@ fn ran(payload: &Value, job: &Job, named: &Named) -> Result<Option<Ran>> {
 fn stated(statement: &Value, verdict: Result<String>) -> Result<()> {
     let verdict = verdict?;
     let items = statement.as_array().map_or(&[][..], |items| items);
-    let item = items.iter().find(|item| item.get("item") == Some(&text("verdict")));
-    let said = string(item.ok_or_else(|| missing("nobody read a verdict in the solver's last words"))?, "verdict")?;
+    let mut found = items.iter().filter(|item| item.get("item") == Some(&text("verdict")));
+    let item = found.next().ok_or_else(|| missing("nobody read a verdict in the solver's last words"))?;
+    known(found.next().is_none(), "the verdict in the solver's last words was read twice")?;
+    let said = string(item, "verdict")?;
     match (said, verdict == "pass") {
         ("said", true) => Ok(()),
         ("said", false) | ("said otherwise", true) => Err(bad("the solver stated another verdict than the report")),

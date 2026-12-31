@@ -322,10 +322,7 @@ pub(crate) fn check_imported(report: &Value) -> Result<()> {
     }
     known(rows.iter().all(|r| r.get("import") == Some(&Value::Null) || named(r)), "replay report lacks import attribution")?;
     known(rows.len() as u64 == nat(report, "actions")?, "replay report does not cover all actions")?;
-    if report.get("ignored_notes").is_some() {
-        known(nat(report, "ignored_notes")? == 0, "unmatched origin notes in the closed solve")?;
-    }
-    Ok(())
+    known(nat(report, "ignored_notes")? == 0, "unmatched origin notes in the closed solve")
 }
 
 /// No action after the `prepared` ones takes back one of the first `moves`. The steps of the layout history that were prepared come
@@ -972,6 +969,16 @@ mod tests {
             ("row", text("jumble.twist.menu")), ("after", text("main"))]);
         let report = object([("entries", Value::Array(vec![turn]))]);
         general_commits(&report, &rows, &choices, 501, "EJ").unwrap();
+    }
+
+    /// A report that does not say how many notes it could not place leaves the origin of every macro open.
+    #[test]
+    fn a_report_says_that_it_placed_every_note() {
+        let report = |name: &str, ignored: Value| object([("entries", Value::Array(vec![])), ("actions", int(0)), (name, ignored)]);
+        assert!(check_imported(&report("ignored_notes", int(0))).is_ok());
+        for (name, ignored) in [("another name", int(0)), ("ignored_notes", Value::Null), ("ignored_notes", int(1))] {
+            assert_eq!(check_imported(&report(name, ignored)).unwrap_err().exit, 4);
+        }
     }
 
     /// The window can store a layout some time after the input that changed it, and names that input then.

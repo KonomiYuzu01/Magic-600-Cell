@@ -74,9 +74,10 @@ struct Bar {
     timed: bool,
 }
 
-/// Run 1 plays three orbits. Every other run is held against the whole puzzle.
+/// Run 1 plays three orbits, also under a name with a part behind it (`run1b`). Every other run is held against the whole puzzle, and a
+/// run 10 is another one.
 fn bar(run: &str) -> Bar {
-    if run.starts_with("run1") {
+    if run.strip_prefix("run1").is_some_and(|part| !part.starts_with(|c: char| c.is_ascii_digit())) {
         Bar { orbits: vec![6, 21, 22], commits: 60, timed: false }
     } else {
         Bar { orbits: (0..c600_kernel::ORBITS).collect(), commits: 900, timed: true }
@@ -426,21 +427,24 @@ struct Passage<'a> {
     commit: &'a Commit<'a>,
     orbits: Vec<usize>,
     effort: Option<[u64; 2]>,
+    /// Whether an orbit was still open, so that somebody has to know the effort.
+    left: bool,
     /// Whether an orbit that is still open had been worked on before, so that this preview need not be the first in it.
     begun: bool,
 }
 
-fn passages<'a>(unit: &Unit, record: &Record, commits: &'a [Commit<'a>], walk: &Walk) -> Vec<Passage<'a>> {
-    let mut finished: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
-    for orbit in walk.orbits.iter().filter(|(_, (all, right))| all == right).map(|(&orbit, _)| orbit) {
+/// The passages, and the orbits that another action than a commit finished, such as the return to a checkpoint.
+fn passages<'a>(unit: &Unit, record: &Record, commits: &'a [Commit<'a>], walk: &Walk) -> (Vec<Passage<'a>>, Vec<usize>) {
+    // The action behind which each orbit stayed whole. The start had what ends before the solver's first action.
+    let ends: BTreeMap<usize, u64> = walk.orbits.iter().map(|(&orbit, (all, right))| {
         let last = walk.works.iter().filter(|(_, work)| work.home.contains_key(&orbit)).map(|(&number, _)| number).max();
-        finished.entry(last.unwrap_or(0)).or_default().push(orbit);
-    }
-    let untouched: Vec<usize> = finished.range(..=unit.prepared).flat_map(|(_, orbits)| orbits).copied().collect();
-    let mut open: BTreeSet<usize> = walk.orbits.keys().copied().filter(|orbit| !untouched.contains(orbit)).collect();
-    commits.iter().filter_map(|commit| {
-        let orbits = finished.remove(&commit.number)?;
-        open.retain(|orbit| !orbits.contains(orbit));
+        (orbit, if all == right { last.unwrap_or(0) } else { u64::MAX })
+    }).collect();
+    let finished = |number: u64| ends.iter().filter(move |(_, &end)| end == number).map(|(&orbit, _)| orbit).collect::<Vec<_>>();
+    let left = |number: u64| ends.iter().filter(move |(_, &end)| end > number).map(|(&orbit, _)| orbit).collect::<Vec<_>>();
+    let passed = commits.iter().filter_map(|commit| {
+        let orbits = Some(finished(commit.number)).filter(|orbits| !orbits.is_empty())?;
+        let open = left(commit.number);
         let on = |work: &Work| open.iter().any(|orbit| {
             work.factors.iter().any(|step| step.contains(orbit)) || work.home.get(orbit).is_some_and(|&home| home > CHANCE)
         });
@@ -448,12 +452,23 @@ fn passages<'a>(unit: &Unit, record: &Record, commits: &'a [Commit<'a>], walk: &
         let begun = walk.works.range(until.clone()).chain(walk.undone.range(until)).any(|(_, work)| on(work));
         let to = commit.act.as_ref().ok().filter(|_| !open.is_empty()).and_then(|act| record.next_preview(act));
         let from = commit.press.as_ref().ok().and_then(|press| n(press.row, "row").ok());
-        Some(Passage { commit, orbits, effort: from.zip(to).map(|(from, to)| effort(unit.log, from, to)), begun })
-    }).collect()
+        let effort = from.zip(to).filter(|(from, to)| from <= to).map(|(from, to)| effort(unit.log, from, to));
+        Some(Passage { commit, orbits, effort, left: !open.is_empty(), begun })
+    }).collect();
+    let mine = |number: u64| commits.iter().any(|commit| commit.number == number);
+    let others = ends.iter().filter(|(_, &end)| end > unit.prepared && end != u64::MAX && !mine(end) && !left(end).is_empty());
+    (passed, others.map(|(&orbit, _)| orbit).collect())
 }
 
 /// The one threshold of automation that the record alone can miss. That it is kept says nothing of the others.
-fn automation(passages: &[Passage], told: &mut Findings) {
+fn automation(passages: &[Passage], others: &[usize], told: &mut Findings) {
+    for passage in passages.iter().filter(|p| p.left && p.effort.is_none()) {
+        let from = passage.commit.number;
+        told.add(4, Unprovable, format!("automation: nobody knows the inputs from commit {from}, which finished an orbit, to the next preview"));
+    }
+    for orbit in others {
+        told.add(4, Unprovable, format!("automation: no commit finished orbit {orbit}, so nobody counted the inputs behind it"));
+    }
     for (passage, [_, inputs]) in passages.iter().filter_map(|p| Some((p, p.effort?))).filter(|(_, [_, inputs])| *inputs > NEXT_ORBIT) {
         let why = format!("automation: {inputs} inputs from commit {}, which finished an orbit, to the next preview, and {NEXT_ORBIT} are allowed",
             passage.commit.number);
@@ -498,8 +513,9 @@ fn read(unit: &Unit, model: &Model, told: &mut Findings, facts: &mut Vec<(&'stat
     let share = match &walk {
         Ok(walk) => {
             finish(unit, walk, last.as_ref(), saves.as_deref(), told);
-            passed = passages(unit, &record, &commits, walk);
-            automation(&passed, told);
+            let others;
+            (passed, others) = passages(unit, &record, &commits, walk);
+            automation(&passed, &others, told);
             Some(factors(unit, &record, &bar, &commits, walk, told))
         }
         Err(outcome) => {

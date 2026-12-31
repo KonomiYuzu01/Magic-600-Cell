@@ -445,6 +445,15 @@ fn m9_the_stated_verdict_is_that_of_the_report() {
         let p = unit("m9-said", "m9", Check { said, ..GOOD });
         assert_eq!(lines(&p, "out.json", |_| ()).0, wanted, "{said:?}");
     }
+    // Two answers for the one item leave it open, whichever of them stands first.
+    let p = unit("m9-said-twice", "m9", GOOD);
+    let mut handoff = json::parse(&fs::read(&p.handoff_file).unwrap()).unwrap();
+    let mut items = v(&handoff, "statement").as_array().unwrap().to_vec();
+    items.push(items[0].clone());
+    set(&mut items[1], "verdict", text("not said"));
+    set(&mut handoff, "statement", Value::Array(items));
+    fs::write(&p.handoff_file, handoff.canonical() + "\n").unwrap();
+    assert_eq!(lines(&p, "out.json", |_| ()).0, "PPPPU");
 }
 
 #[test]

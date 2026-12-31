@@ -30,6 +30,8 @@ enum Step {
     Copied,
     /// A preview that is not committed.
     Preview(usize, usize),
+    /// The return to the checkpoint that was saved before the last action.
+    Return,
 }
 
 fn int(n: usize) -> Value {
@@ -142,6 +144,10 @@ impl Played {
                 Step::Star(orbit, node) => played.star(star(orbit, node)),
                 Step::Turn(turn) => played.act("turn", "puzzle.twist", object([("kind", text("direct"))]), &[turn], 0),
                 Step::Undo => played.undo(),
+                Step::Return => {
+                    let word = played.back();
+                    played.act("return", "session.checkpoint.restore", Value::Null, &word, 0);
+                }
                 Step::Keys(count) => (0..count).for_each(|_| { played.key("Down"); }),
                 Step::Note => played.save("notes.6cs"),
                 Step::Copied => {
@@ -309,9 +315,12 @@ impl Played {
         preview
     }
 
+    /// The word that takes the last action back.
+    fn back(&self) -> Vec<i64> {
+        v(self.entries.last().unwrap(), "steps").as_array().unwrap().iter().rev().map(|m| -m.as_i64().unwrap()).collect()
+    }
     fn undo(&mut self) {
-        let gone = self.entries.len();
-        let word: Vec<i64> = v(&self.entries[gone - 1], "steps").as_array().unwrap().iter().rev().map(|m| -m.as_i64().unwrap()).collect();
+        let (gone, word) = (self.entries.len(), self.back());
         self.act("undo", "session.undo", Value::Null, &word, 0);
         set(self.entries.last_mut().unwrap(), "target", int(gone));
     }
@@ -832,12 +841,42 @@ fn line_4_counts_on_over_a_preview_on_another_solve() {
     }
 }
 
+/// A count that nobody can make is not a kept threshold.
+#[test]
+fn line_4_tells_where_nobody_knows_the_inputs_to_the_next_preview() {
+    let large = Step::Star(21, 0);
+    let both = [MIDDLE, large];
+    let mut played = Played::new(&both, &[MIDDLE, Step::Keys(10), large], false);
+    played.only(4, Failed);
+    // The driver's row of the last input before the next preview is unknown.
+    let next = played.rows.iter().filter(|r| is(r, "previews")).nth(1).and_then(|r| v(r, "at").as_i64()).unwrap();
+    let last = played.choices.iter_mut().rfind(|r| is(r, "press") && v(r, "at").as_i64().unwrap() <= next).unwrap();
+    set(last, "row", Value::Null);
+    played.only(4, Unprovable);
+    // Or it lies before the commit, and then nothing was counted.
+    let last = played.choices.iter_mut().rfind(|r| is(r, "press") && v(r, "at").as_i64().unwrap() <= next).unwrap();
+    set(last, "row", int(1));
+    played.only(4, Unprovable);
+    // The orbit is right again by the return to a checkpoint, which is no commit.
+    let again = [MIDDLE, Step::Star(22, 2), Step::Return];
+    let play = |rest: &[Step]| Played::new(&both, &[&again, rest].concat(), false);
+    play(&[Step::Keys(10), large]).only(4, Unprovable);
+    // Behind the last orbit there is nothing to count. A fourth orbit is none of run 1.
+    let more = [MIDDLE, large, Step::Star(23, 0)];
+    Played::new(&more, &[large, MIDDLE, Step::Star(22, 2), Step::Return, Step::Keys(20)], false).lines([Passed; 4]);
+}
+
 #[test]
 fn another_run_is_held_against_the_whole_puzzle() {
     let mut played = Played::solved();
-    played.run = "run2";
-    let judged = played.lines([Passed, Passed, Unprovable, Failed]);
-    assert_eq!(judged.failed.len(), 32);
+    for run in ["run2", "run10"] {
+        played.run = run;
+        let judged = played.lines([Passed, Passed, Unprovable, Failed]);
+        assert_eq!(judged.failed.len(), 32);
+    }
+    // A part of run 1 has its own name and the bar of run 1.
+    played.run = "run1b";
+    played.lines([Passed; 4]);
 }
 
 #[test]

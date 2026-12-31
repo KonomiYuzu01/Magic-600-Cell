@@ -142,14 +142,14 @@ These four rows carry M5.1, M5.3, M5.5, M11.1 and M11.2. In a stream of a progra
 
 ### ES
 
-`es::judge` takes a checked long unit: the replay report, the private rows, the matched pictures, the driver's log, and the recipes and provenance blocks of the journal (`es::made`). A run whose name starts with `run1` is held against orbits 6, 21 and 22 and 60 commits. Every other run is held against all 35 orbits, 900 commits and the time, which stays unprovable because no row has the charges for thinking and reading. The counting rules are those of `docs/progress/1.0/k2-expert-units.md`.
+`es::judge` takes a checked long unit: the replay report, the private rows, the matched pictures, the driver's log, and the recipes and provenance blocks of the journal (`es::made`). Run 1, also under a name with a part behind it such as `run1b`, is held against orbits 6, 21 and 22 and 60 commits. A `run10` is another run. Every other run is held against all 35 orbits, 900 commits and the time, which stays unprovable because no row has the charges for thinking and reading. The counting rules are those of `docs/progress/1.0/k2-expert-units.md`.
 
 | Line | Failed or unprovable by the record | Rows |
 | --- | --- | --- |
 | 1 | No document was saved before the first action in the history of moves, or none of known name and digest | `dispatch` and `end` of `file.document.save` and `save_as`, `saved` with the name and the text that the program wrote, the driver's `press`, the log's `sealed`. In a stream without `saved`, the name that the solver typed for `save_as` in the log's `input` |
 | 2 | A commit whose last picture before the press does not show its preview on the state that it changes; a press that is missing or used twice; an imported macro, another caller, or an action on what the start had; 8 turns in a row of the scramble or of its inverse, in the commits that stand read as one word or in one that was taken back; 8 turns of the scramble taken back at one time, in whatever order and with whatever powers of a letter the words are written (`scramble_back`); the seed in a text that was typed (unprovable) | As for M1, asked for each commit; `import`, `origin` and `steps` of the replay |
 | 3 | Too many commits; an orbit that is not exact; a result that did not stand on the screen; too few credits for the handwork | The recipe, step by step on labels; `previews.command`, which is the digest of the word with its block; the `job` in which that preview came, and its press; `handed`, `done`, `frame`, `delivery` |
-| 4 | An orbit that is not right or not locked at the end; no document saved after the last commit; more than 10 inputs from a finished orbit to the next preview | `orbits` of the last action, the saves as in line 1, the log's `input` rows |
+| 4 | An orbit that is not right or not locked at the end; no document saved after the last commit; more than 10 inputs from a finished orbit to the next preview, or a number of them that nobody knows (unprovable) | `orbits` of the last action, the saves as in line 1, the log's `input` rows |
 
 A script needs no saved document: its block, its source and its run tie it. An own macro counts by its factors, or by the pieces that it brought home where they are more, also when it was taken back. A practice copy keeps its texts apart, so what it saved has a time here and never a digest. A launch that the driver closed for a rest over unsaved text (exit code 4) has a known end.
 
@@ -239,7 +239,7 @@ M7 uses the replay's exact off-lattice flag and checked exit projection. M8 star
 2. The report in the run's object has the verdict `pass`, and the run's row agrees. A completed `research.check.report` of that run has a `rread` of a current answer.
 3. A completed `research.run.reproduce` of that run after it has the answer `same` in its object and in its row.
 4. Each research session closed before the solver's last decision, and the solve was open then. After the prepared actions the solve holds only the window's layout and its running time, and no preview came after the first research opening. A session that stays open is left if the last `view` row before that decision shows a layout without the research pane. The sentence fails if that layout holds the pane, and is unprovable without such a row.
-5. The item `verdict` of the statement says `pass`, as the run's report does. The table for `handoff.py --table` has the item `{"name": "verdict", "kind": "status", "expected": "pass"}`. It names no claim, because the solver may name R01 in another sentence than the verdict.
+5. The item `verdict` of the statement says `pass`, as the run's report does. The table for `handoff.py --table` has the item `{"name": "verdict", "kind": "status", "expected": "pass"}`. It names no claim, because the solver may name R01 in another sentence than the verdict. A statement with two such items leaves the line open.
 
 With several runs of R01 the one that comes furthest counts. Rows and objects that contradict each other fail the unit. A missing object is unprovable.
 

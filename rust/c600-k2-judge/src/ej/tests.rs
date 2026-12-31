@@ -733,6 +733,20 @@ fn resumed_new_solve_turn_still_needs_its_press() {
     s.want(Unprovable);
 }
 
+/// The checker's answers count for nothing where nobody knows which states the solver had seen.
+#[test]
+fn without_a_history_no_line_that_needs_it_stands() {
+    let mut s = Scene::new();
+    put(&mut s.entries[0], "row", Value::Null);
+    let said = s.judge();
+    assert_eq!(said.lines, [Unprovable, Unprovable, Passed, Passed], "{:?}", said.open);
+    // Without a readable record no save is known, so no reader can have named the checker that was saved either.
+    let mut s = Scene::new();
+    s.rows.push(object([("kind", text("frame"))]));
+    let said = s.judge();
+    assert_eq!(said.lines, [Unprovable; 4], "{:?}", said.open);
+}
+
 #[test]
 fn the_first_real_turn_in_another_solve_sets_the_plan_deadline() {
     let mut s = new_solve(true, true);

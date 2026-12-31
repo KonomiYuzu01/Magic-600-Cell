@@ -484,13 +484,22 @@ fn the_checks_of_every_copy_count() {
 
 #[test]
 fn a_copy_keeps_the_common_rules() {
-    let refused = |name: &str, steps: &dyn Fn(&mut Solve)| {
+    // With `foreign` the notes of the copy end with a line that fits none of its actions.
+    let answer = |name: &str, foreign: bool, steps: &dyn Fn(&mut Solve)| {
         let mut world = World::new(name);
         world.practised(steps);
-        let failure = world.kept().err().expect(name);
-        (failure.exit, failure.detail)
+        if foreign {
+            let notes = world.solves.last().unwrap().1.join(NOTES);
+            let kept = fs::read_to_string(&notes).unwrap_or_default();
+            fs::write(notes, kept + "a line of nothing\n").unwrap();
+        }
+        world.kept().map(drop).map_err(|failure| (failure.exit, failure.detail))
     };
-    let imported = refused("m6-imported", &|trial| {
+    let refused = |name: &str, steps: &dyn Fn(&mut Solve)| answer(name, false, steps).expect_err(name);
+    let own = |trial: &mut Solve| trial.word(&[1, 3]);
+    assert_eq!(answer("m6-own", false, &own), Ok(()));
+    assert_eq!(answer("m6-own-foreign", true, &own), Err((4, "unmatched origin notes in the closed solve".into())));
+    let import = |trial: &mut Solve| {
         let block = object([
             ("author", text("imported")), ("block", text("fp17/1")), ("declassified", list([])), ("depends", object([("read_state", text("no"))])),
             ("legacy", Value::Null), ("parts", list([])), ("pick", Value::Null), ("producer", object([("kind", text("import"))])), ("profile", text("none")),
@@ -499,8 +508,10 @@ fn a_copy_keeps_the_common_rules() {
         trial.send("workspace.set", object(word));
         trial.save("m", object([("record", text("stored/in"))]));
         trial.play_saved("m");
-    });
-    assert_eq!(imported, (2, "unit used an imported macro".into()));
+    };
+    assert_eq!(refused("m6-imported", &import), (2, "unit used an imported macro".into()));
+    // The import is proven whatever the other line says.
+    assert_eq!(answer("m6-imported-foreign", true, &import), Err((2, "unit used an imported macro".into())));
     let back = refused("m6-taken-back", &|trial| trial.step("session.undo"));
     assert_eq!(back, (2, "action targeted a prepared entry".into()));
 }
