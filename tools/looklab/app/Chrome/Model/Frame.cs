@@ -307,13 +307,15 @@ public sealed class FrameModel
     // ADR-D03.3: the free pane the solver opened, activated or moved last. "Move pane" moves it where it names none.
     // It is not part of a stored arrangement.
     public string? LastFree { get; private set; }
+    // How often a pane was brought or chosen: the one that is brought again is wanted again.
+    public int Brought { get; private set; }
 
     // Opens a pane, or moves an open one, beside or into the group that holds the target pane.
     public bool Drop(string pane, string target, DropZone zone)
     {
         if (string.IsNullOrWhiteSpace(pane)) throw J.Error("pane", "empty pane id");
         if (DropReason(pane, target, zone) is { } reason) return Refuse(reason);
-        LastFree = pane;
+        LastFree = pane; Brought++;
         Centre = Dropped(pane, target, zone);
         return Accept(own => own.Drop(pane, target, zone), () => new[] { pane, target });
     }
@@ -363,7 +365,7 @@ public sealed class FrameModel
         if (group == null) return Refuse($"{pane} is not open");
         int at = group.Tabs.IndexOf(pane); bool shown = group.Active == at;
         group.Active = at;
-        if (pane != Pair) LastFree = pane;
+        if (pane != Pair) { LastFree = pane; Brought++; }
         return Accept(own => shown || !own.IsOpen(pane) || own.Activate(pane));
     }
 

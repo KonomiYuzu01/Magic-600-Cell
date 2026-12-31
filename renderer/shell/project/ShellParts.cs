@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using Godot;
 using Magic600.Chrome;
@@ -46,21 +45,8 @@ internal static class ShellParts
         // The rooms have other plans while the Jumble puzzle is on.
         void Follow(JumbleState now) => chrome.Frame.Jumbling = now.Mode;
         ShellJumble.Feed.Changed += Follow; chrome.Frame.TreeExiting += () => ShellJumble.Feed.Changed -= Follow; Follow(ShellJumble.Feed.State);
-    }
-
-    /// <summary>The floor plans of a style from its folder in the design data, over those of `plain`, or null for a style that has none.</summary>
-    public static Func<IPartStyle, PlanSet?> PlansFrom(string design)
-    {
-        var read = new Dictionary<string, PlanSet?>(StringComparer.Ordinal);
-        PlanSet? Read(string style, PlanSet? behind)
-        {
-            if (read.TryGetValue(style, out var had)) return had;
-            string file = Path.Combine(design, "styles", style, "plans.json");
-            PlanSet? set = null;
-            if (File.Exists(file)) try { set = PlanSet.Load(file, behind); } catch (Exception error) when (error is FormatException or IOException or System.Text.Json.JsonException) { Safe.Report($"the plans of the style {style} cannot be read: {error.Message}"); }
-            foreach (string fault in set?.Faults ?? Array.Empty<string>()) Safe.Report($"the style {style}: {fault}");
-            return read[style] = set;
-        }
-        return style => Read(style.Name, Read(PlainStyle.Id, null));
+        // The pace of the window, the plays of a style and the parts that come all hear of the solve here.
+        chrome.Frame.Needs = new Needs();
+        ShellAdapters.Lifecycle.Events.Begins(events => events.Happened += batch => { if (GodotObject.IsInstanceValid(chrome.Frame)) foreach (SolveEvent one in batch) chrome.Frame.Happened(one); });
     }
 }

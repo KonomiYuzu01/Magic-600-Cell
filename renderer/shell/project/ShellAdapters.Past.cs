@@ -49,7 +49,7 @@ internal sealed class PastAdapter : IPastHost
     {
         if (_panel != null && GodotObject.IsInstanceValid(_panel) && seat.Frame.Model.IsOpen(HistoryViews.Pane)) { seat.Frame.Model.Itself(() => seat.Frame.Model.Activate(HistoryViews.Pane)); return; }
         DropPane(); _panel = new PastViewPanel(_view, _describe ?? (_ => (null, 0))); _openingPane = true;
-        try { seat.Frame.AddPane(HistoryViews.Pane, HistoryViews.Title, _panel, null, _panel.Openings); seat.Frame.Model.Itself(() => seat.Frame.Model.Drop(HistoryViews.Pane, FrameModel.Pair, DropZone.Right)); }
+        try { seat.Frame.AddPane(HistoryViews.Pane, HistoryViews.Title, _panel, null, () => _view is { Fits: true, HasSlot: true } ? _panel.Openings() : [], () => _view.IsOpen); seat.Frame.Model.Itself(() => seat.Frame.Model.Drop(HistoryViews.Pane, FrameModel.Pair, DropZone.Right)); }
         finally { _openingPane = false; }
     }
 
@@ -81,8 +81,8 @@ public partial class Shell
     private void SeatPast()
     {
         if (ShellAdapters.Past.StageRect() is not { } rect) return;
-        var answer = _seats.Ask("Past", new[] { new ViewSeat("History", HostLibrary.View, rect, 0, Record: HistoryViews.Source) }, ShellAdapters.Past.BindFailed);
-        ShellAdapters.Past.Room(answer != SeatAnswer.NoPane, answer != SeatAnswer.Outside);
+        var answer = AskFor(HistoryViews.Pane, "Past", new[] { new ViewSeat("History", HostLibrary.View, rect, 0, Record: HistoryViews.Source) }, ShellAdapters.Past.BindFailed);
+        ShellAdapters.Past.Room(answer != SeatAnswer.NoPane, answer is SeatAnswer.Taken or SeatAnswer.NoPane);
     }
 
     private bool InPast(Vector2 point) => ShellAdapters.Past.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;

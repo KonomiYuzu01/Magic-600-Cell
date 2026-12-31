@@ -63,7 +63,7 @@ internal sealed class OwnStageAdapter : IOwnStageHost
             }
             DropPane();
             _panel = new OwnStagePanel(_view);
-            seat.Frame.AddPane(OwnStageView.Pane, OwnStageView.Title, _panel, null, _panel.Openings);
+            seat.Frame.AddPane(OwnStageView.Pane, OwnStageView.Title, _panel, null, _panel.Openings, () => View.IsOpen);
             seat.Frame.Model.Itself(() => seat.Frame.Model.Drop(OwnStageView.Pane, FrameModel.Pair, DropZone.Right));
         }
         finally { _placing = false; }
@@ -118,7 +118,7 @@ public partial class Shell
     {
         if (ShellAdapters.Own.StageRect() is not { } rect || !ShellAdapters.Own.View.IsOpen) return;
         // Style slot 1 is Global's: the own view shows the pieces that Global shows, with the same marks.
-        var answer = _seats.Ask("Own", new[] { new ViewSeat("Own", HostLibrary.Own, rect, 1) });
+        var answer = AskFor(OwnStageView.Pane, "Own", new[] { new ViewSeat("Own", HostLibrary.Own, rect, 1) });
         ShellAdapters.Own.View.SetRoom(answer != SeatAnswer.NoPane, answer is SeatAnswer.Taken or SeatAnswer.NoPane);
     }
 

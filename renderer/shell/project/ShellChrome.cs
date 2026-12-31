@@ -162,7 +162,7 @@ public sealed class ShellChrome
         var workspaces = WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"));
         // K2: a solver has no use for the page of the program's own parts: neither the layout, nor its keys, nor the pane below.
         if (ShellJumble.Solving) workspaces = workspaces.Without(WorkspaceSet.Parts);
-        var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions, PlansOf = ShellParts.PlansFrom(folder) };
+        var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions, PlansOf = PlanSet.From(folder, Safe.Report) };
         frame.Overlays.ChildEnteredTree += child => { if (child is ChromeOverlay overlay) overlay.Motions = motions; };
         frame.Name = "ShellChrome";
         // ADR-D03 D8: with D02 on, the lamp and Problems show a failure's file by its name; the log file keeps its path.

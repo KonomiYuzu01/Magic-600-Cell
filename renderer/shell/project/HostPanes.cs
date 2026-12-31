@@ -46,6 +46,10 @@ public partial class Shell
         return (new Rect2I(area.X, area.Y, area.Width, area.Height), _seats.Pair);
     }
 
+    /// <summary>The openings of a pane of the window. One that waits in a drawer lies over other views and parts, and gets none.</summary>
+    private SeatAnswer AskFor(string pane, string owner, IReadOnlyList<ViewSeat> seats, Action<string>? refused = null) =>
+        _chrome?.Frame.OpensThere(pane) == false ? SeatAnswer.Overlaps : _seats.Ask(owner, seats, refused);
+
     /// <summary>
     /// Brings the core's panes to the openings, once the surface has its new rectangle and viewport, so that the panes lie inside it. No
     /// pane (one-view frames) while Global stands alone.

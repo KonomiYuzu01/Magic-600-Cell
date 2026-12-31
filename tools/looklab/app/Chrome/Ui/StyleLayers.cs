@@ -17,6 +17,9 @@ public interface IDrawnLayer : IStyleLayer
     event Action? Changed;
 }
 
+// A style that has layers: the frame asks it for them when it comes on.
+public interface ILayeredStyle : IPartStyle { StyleLayers Layers { get; } }
+
 // What a style brings besides its forms. Null for either is no layer.
 public sealed record StyleLayers(IDrawnLayer? Below, IDrawnLayer? Above) { public static readonly StyleLayers None = new(null, null); }
 

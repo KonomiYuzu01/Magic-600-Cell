@@ -22,16 +22,19 @@ public sealed record PartNeed(SolveKind? First, string Why)
 
 public interface IPart : ISurfaceBody
 {
+    // Its name among the parts. Its sizes stand there too (Parts.All) and nowhere else: a part draws in the size that it gets.
     string Id { get; }
-    // At text size 1 the least size it can be used at, and the size it would like.
-    PartSize Least { get; }
-    PartSize Wants { get; }
+    // Its words in a tab and over its drawer: its name, or what it holds now.
+    string Title { get; }
+    // Whether it has something to show now. One that has nothing takes no room and is no tab; it waits in its drawer, where a key or a row
+    // still finds it.
+    bool Filled { get; }
     PartNeed Need { get; }
     // Whether it may stand in the second window (ADR-D01.86): what Parts.UnitOf says.
     bool MayLeave { get; }
     // It is on the screen from now on, or no more. Between the two it works nothing out for a picture.
     void Shown(bool on);
-    // Its sizes, its words in a tab or whether it has something to show are others now.
+    // Its words in a tab (Title) or whether it has something to show (Filled) are others now.
     event Action? Changed;
 }
 

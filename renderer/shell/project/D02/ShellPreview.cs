@@ -390,7 +390,7 @@ namespace Magic600.Shell.D02
                 moved = uncheckedPrefix = null;
                 order.Begin();
                 if (frame.Model.IsOpen(Pane)) frame.Bind(Pane, ViewBinding.PreviewOf(pending.Id));
-                else frame.AddPane(Pane, "Preview", panel, ViewBinding.PreviewOf(pending.Id), () => panel.DrawnOpenings().Select(p => p.Rect));
+                else frame.AddPane(Pane, "Preview", panel, ViewBinding.PreviewOf(pending.Id), () => panel.Fits ? panel.DrawnOpenings().Select(p => p.Rect) : [], () => Model.Pending != null);
                 Open();
                 SetOverlay(); Dress();
                 return;
@@ -688,8 +688,9 @@ namespace Magic600.Shell
             if (repairPreview is not { Pending: true } preview) return;
             var extras = preview.Openings(_seats.Taken).Select(p => new ViewSeat(p.View, HostLibrary.View, p.Rect, PreviewSlot,
                 HostLibrary.PanePreview | (p.View == "Preview before" ? HostLibrary.PanePreviewBefore : 0))).ToArray();
-            // K2 P4-05: what lies outside the window is on no screen, so a pane that does not fit is not drawn at all.
-            if (extras.Length > 0) preview.Room(_seats.Ask("Preview", extras) != SeatAnswer.Outside);
+            // K2 P4-05: what lies outside the window is on no screen, so a pane that does not fit is not drawn at all. K0: nor is one that got
+            // no opening of the core for any other reason. It says so, and what lies behind it is not shown under the name of the preview.
+            if (extras.Length > 0) preview.Room(AskFor(D02.ShellPreview.Pane, "Preview", extras) == SeatAnswer.Taken);
         }
     }
 }

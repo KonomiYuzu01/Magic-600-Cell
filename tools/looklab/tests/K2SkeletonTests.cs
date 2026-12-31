@@ -16,12 +16,14 @@ internal static partial class Program
     {
         K0T1EveryOldArrangementOpens, K0T1EveryPanelOfTodayHasAPartOrIsNamed, K0T2TheTableOfPartsIsTheFilesTable, K0T2ThePlansGiveWayAsTheFileSays,
         K0T2TheThirdViewOpensInThePlaceOfTheViews, K0T2EveryPlanStandsInEveryWindow, K0T2AFaultyPlanFallsBackToPlain, K0T2SharesNeverGoUnderTheLeast,
-        K0T2NothingChangesWhileAnEdgeIsDragged, K0T3AUnitLeavesAndComesHomeWhole, K0T4AnotherStyleNeedsNoOtherPart, K0RoomsKeepTheirOldIds,
+        K0T2NothingChangesWhileAnEdgeIsDragged, K0T3AUnitLeavesAndComesHomeWhole, K0T4APreviewHasItsPlaceOrSaysSo, K0T4WhatHasNothingIsNoTab, K0T4AWrongFileOfPlansIsSaidOnce, K0T4ADrawerFollowsTheText, K0T4AnotherStyleNeedsNoOtherPart, K0RoomsKeepTheirOldIds,
         K0NeedsGrowAndTheSwitchAddsNothing, K0PlainAnswersEveryQuestion, K0OutlinesTellInsideFromOutside, K0T1WhatHasNoPlaceIsSaidAndKept, K0T1ThePairKeepsItsPlace,
         K0T3EveryPartStandsOnce, K0T3ASeatKeepsItsTabAndOneDrawerIsOpen, K0T5AFormIsMadeOnce, K0T5TheGroundLiesBesideAnOutline, K0T5TheShellAsksTheFrame,
     }.Select(run => (run.Method.Name, run));
 
     private const string K0Parts = "docs/progress/1.0/k2-style-parts.json", K0Plain = "data/design/styles/plain/plans.json";
+    // The one of these windows where a further view may have no room: then the pane that draws says so.
+    private static readonly (int Width, int Height, double Text) K0Tight = (960, 600, 1.5);
     private static readonly (int Width, int Height, double Text)[] K0Windows = { (960, 600, 1), (1280, 720, 1), (1920, 1080, 1), (1280, 720, 1.5), (960, 600, 1.5) };
     private static PlanWindow K0Window((int Width, int Height, double Text) of) => new(of.Width, of.Height, of.Text);
     private static PlanSet K0PlainPlans() => PlanSet.Load(FileAt(K0Plain));
@@ -188,7 +190,7 @@ internal static partial class Program
 
     private static void K0T2TheThirdViewOpensInThePlaceOfTheViews()
     {
-        PlanSet plain = K0PlainPlans(); PlainStyle style = K0PlainStyle(); var beside = new Dictionary<string, string> { [K0Seats.Views] = PlanSet.Beside };
+        PlanSet plain = K0PlainPlans(); PlainStyle style = K0PlainStyle(); IReadOnlyDictionary<string, string> beside = PlanSet.Third;
         FloorPlan solve = plain.Of(Room.Solve, false); PlanWindow window = new(1920, 1080, 1);
         Places without = plain.Lay(plain.Fit(solve, window), window, style), with = plain.Lay(plain.Fit(solve, window, beside), window, style);
         Check(without.Of(Parts.Further) == null && with.Of(Parts.Further) is { Seat.Id: K0Seats.Third }, "the third view");
@@ -199,7 +201,7 @@ internal static partial class Program
         foreach (var (name, plans) in K0Styles().Append((PlainStyle.Id, plain))) foreach (Room room in Rooms.All) foreach (bool jumble in new[] { false, true }) foreach (var size in K0Windows)
         {
             PlanWindow at = K0Window(size); PlanFit fit = plans.Fit(plans.Of(room, jumble), at, beside); Places places = plans.Lay(fit, at, style); string where = $"{name}, {room}, Jumble {jumble}, {size}";
-            Equal(places.All.Count(place => place.Parts.Contains(Parts.Further)), room == Room.Solve ? 1 : 0, where + ": further views"); Equal(places.Faults().Count, 0, where + ": " + string.Join("; ", places.Faults()));
+            bool has = fit.Shapes.Values.Contains(PlanSet.Beside); Check(has || size == K0Tight, where + ": the further view has no place"); Equal(places.All.Count(place => place.Parts.Contains(Parts.Further)), has ? 1 : 0, where + ": further views"); Equal(places.Faults().Count, 0, where + ": " + string.Join("; ", places.Faults()));
             if (places.Of(Parts.Further) is { } third) Equal(third.On, null, where + ": the further view stands on " + third.On);
         }
     }
@@ -301,7 +303,7 @@ internal static partial class Program
     {
         public K0Part(string id) { Id = id; }
         public string Id { get; }
-        public PartSize Least => Parts.Of(Id)!.Least; public PartSize Wants => Parts.Of(Id)!.Wants; public PartNeed Need { get; init; } = PartNeed.FromTheStart;
+        public string Title => Parts.Of(Id)!.Name; public bool Filled => true; public PartNeed Need { get; init; } = PartNeed.FromTheStart;
         public bool MayLeave => Parts.UnitOf(Id) != null;
         public string? Place = "main"; public bool Stuck, Lost; public int Settled;
         public void Shown(bool on) => Changed?.Invoke();
@@ -378,6 +380,92 @@ internal static partial class Program
         // Help stands in no plan of Solve: it opens as a drawer over what is there, and another drawer closes it.
         Check(!seating.Shows(Parts.Help) && seating.Show(Parts.Help) && seating.Shows(Parts.Help), "Help does not open"); string drawer = seating.Drawer!; Check(seating.Of(Parts.Help)!.Place.At is { IsEmpty: false }, "Help has no place"); Check(seating.CloseDrawer() && !seating.Shows(Parts.Help) && seating.Drawer == null && !seating.CloseDrawer(), "the drawer does not close");
         seating.Show(Parts.Help); seating.Remove(Parts.Help); Check(seating.Drawer != drawer || seating.Of(Parts.Notebook)!.Key == drawer, "an empty drawer stays open");
+    }
+
+    // ----- 4: what a style's window may never do with a part -----
+
+    // Never: the picture of the committed state under the name of a preview. A pane that draws with the core has an opening of its own, or it
+    // stands in a drawer, where the frame gives it none and the pane says that it has no room.
+    private static void K0T4APreviewHasItsPlaceOrSaysSo()
+    {
+        PlainStyle style = K0PlainStyle(); string[] panes = { Parts.Further, "history.view", "OwnView" };
+        foreach (var (name, plans) in K0Styles().Append((PlainStyle.Id, K0PlainPlans()))) foreach (Room room in Rooms.All) foreach (bool jumble in new[] { false, true }) foreach (var size in K0Windows)
+        {
+            var seating = new Seating(); foreach (string part in new[] { Parts.Global, Parts.Local, Parts.Notebook }) seating.Put(part, Parts.Of(part)!.Seat); foreach (string pane in panes) seating.Put(pane, K0Seats.Third);
+            PlanWindow window = K0Window(size); FloorPlan plan = plans.Of(room, jumble); string where = $"{name}, {room}, Jumble {jumble}, {size}: ";
+            Places places = plans.Lay(plans.Fit(plan, window, PlanSet.Third, seating.Has), window, style, seating.Has); seating.Take(places); SeatNow third = seating.Of(Parts.Further)!;
+            if (size == K0Tight && third.Drawer) { Check(panes.All(pane => seating.Of(pane)!.Drawer) && places.Of(Parts.Further) == null, where + "a pane that draws has a seat that is no opening"); continue; }
+            Check(!third.Drawer && panes.All(third.Parts.Contains), where + "the panes that draw stand in " + string.Join(", ", panes.Select(pane => seating.Of(pane)!.Key)));
+            Check(places.All.Where(place => place != third.Place && place.Seat.Kind != SeatKind.OnPoint && place.Seat.Id != K0Seats.Band).All(place => !place.At.Overlaps(third.Place.At)), where + "something lies over the further view");
+            foreach (string pane in panes) { seating.Show(pane); Check(seating.Shows(pane), where + pane + " does not come to the front"); }
+            seating.Take(plans.Lay(plans.Fit(plan, window, null, seating.Has), window, style, seating.Has));
+            Check(panes.All(pane => seating.Of(pane)!.Drawer || plan.Tree.Leaves().Any(leaf => leaf.Parts.Contains(pane))), where + "without a preview a pane that draws keeps a place");
+        }
+        // A window with no room for it stands as it would without.
+        PlanSet plain = K0PlainPlans(); var little = new PlanWindow(640, 420, 1); FloorPlan solve = plain.Of(Room.Solve, false); PlanFit asked = plain.Fit(solve, little, PlanSet.Third), not = plain.Fit(solve, little);
+        if (not.Holds) Check(asked.Holds, "a preview takes the last arrangement that fits"); else Equal(plain.Lay(asked, little, style).Of(Parts.Further), null, "a preview is squeezed in");
+        // The shell: one way to an opening, which asks the frame first, and every answer but one is a refusal.
+        static int Count(string text, string what) => text.Split(what).Length - 1;
+        string shell = "renderer/shell/project/", hosts = Repo(shell + "HostPanes.cs"), preview = Repo(shell + "D02/ShellPreview.cs"); Equal(Count(hosts, "_seats.Ask("), 1, "who asks for an opening");
+        foreach (string file in new[] { "D02/ShellPreview.cs", "ShellAdapters.Past.cs", "ShellAdapters.Own.cs" }) Equal((Count(Repo(shell + file), "_seats.Ask("), Count(Repo(shell + file), "AskFor(")), (0, 1), file + " asks for its opening past the frame");
+        Check(hosts.Contains("Frame.OpensThere(pane) == false ? SeatAnswer.Overlaps", StringComparison.Ordinal) && preview.Contains("extras) == SeatAnswer.Taken)", StringComparison.Ordinal), "a refused preview is taken for one that has its picture");
+        Check(preview.Contains("panel.Fits ? panel.DrawnOpenings()", StringComparison.Ordinal), "the ground stays open under a preview that was refused");
+    }
+
+    // One that has nothing to show takes no room and is no tab, and still comes when it is asked for.
+    private static void K0T4WhatHasNothingIsNoTab()
+    {
+        PlanSet plans = K0PlainPlans(); PlainStyle style = K0PlainStyle(); var empty = new HashSet<string>(StringComparer.Ordinal); var seating = new Seating { Filled = part => !empty.Contains(part) };
+        foreach (string part in new[] { Parts.Global, Parts.Local, Parts.Steps, Parts.Piece, Parts.Shelf, Parts.Commit }) seating.Put(part, Parts.Of(part)!.Seat);
+        var window = new PlanWindow(1920, 1080, 1); bool Stands(string part) => seating.Has(part) && !empty.Contains(part);
+        int Views() { Places at = plans.Lay(plans.Fit(plans.Of(Room.Solve, false), window, null, Stands), window, style, Stands); seating.Take(at); return at.Views.Sum(view => view.At.Width); }
+        int wide = Views(); Check(!seating.Of(Parts.Piece)!.Drawer && !seating.Of(Parts.Shelf)!.Drawer, "the seats");
+        empty.UnionWith(new[] { Parts.Piece, Parts.Shelf }); int wider = Views();
+        Check(wider > wide && seating.Of(Parts.Piece)!.Drawer && seating.Of(Parts.Shelf)!.Drawer && !seating.Of(Parts.Steps)!.Parts.Contains(Parts.Piece), "a part with nothing has a place: " + string.Join("; ", seating.Now.Select(seat => seat.Key + " " + string.Join(",", seat.Parts))));
+        Check(seating.Show(Parts.Piece) && seating.Shows(Parts.Piece), "a part with nothing cannot be asked for");
+        Check(!Repo("tools/looklab/app/Chrome/Ui/FrameSeats.cs").Contains("space, PartStyles.Now, Seating.Has)", StringComparison.Ordinal), "the frame lays out what is there and not what has something");
+    }
+
+    // A file of plans that is wrong in whatever way is said once, and the window stands by those of `plain`.
+    private static void K0T4AWrongFileOfPlansIsSaidOnce()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "k0-plans-" + Guid.NewGuid().ToString("N")); var said = new List<string>();
+        try
+        {
+            void Write(string style, string text) { Directory.CreateDirectory(Path.Combine(folder, "styles", style)); File.WriteAllText(Path.Combine(folder, "styles", style, "plans.json"), text); }
+            Write(PlainStyle.Id, Read(K0Plain)); Func<IPartStyle, PlanSet?> plans = PlanSet.From(folder, said.Add); Equal(plans(new K0Named("none")), null, "a style without a file"); Equal(said.Count, 0, string.Join("; ", said));
+            const string Head = """{"format":"magic600-style-plans","version":1,"style":""";
+            string[] bad = { "", "{", "[]", "5", "null", "{}", Head + "\"x\"}", Head + "5,\"plans\":[]}", Head + "\"x\",\"plans\":5}", Head + "\"x\",\"plans\":[5]}", Head + "\"x\",\"plans\":[{\"style\":\"x\"}]}", Head + "\"x\",\"shapes\":7,\"plans\":[]}", Head + "\"x\",\"shapes\":{\"aside\":{\"column\":[1]}},\"plans\":[]}", "\0" };
+            for (int i = 0; i < bad.Length; i++)
+            {
+                string name = "bad" + i; Write(name, bad[i].Replace("\"x\"", "\"" + name + "\"")); said.Clear(); PlanSet? read = plans(new K0Named(name)); plans(new K0Named(name));
+                Check(said.Count == 1 && said[0].Contains(name, StringComparison.Ordinal), $"{bad[i]}: said {said.Count} times: {string.Join("; ", said)}"); Equal(read, null, bad[i] + " is a plan");
+            }
+            // What only a layout shows is found before the window uses the plan: with forms that leave no hole, the ring covers its views.
+            Write("ring", K0RingPlans); said.Clear(); PlanSet ring = plans(new K0Named("ring"))!; Check(said.Count == 1 && said[0].Contains("covers", StringComparison.Ordinal), "a ring without a hole: " + string.Join("; ", said));
+            Equal(ring.Of(Room.Solve, false).Style, PlainStyle.Id, "a plan that covers the views is used"); Equal(PlanSet.Parse(K0RingPlans, K0PlainPlans()).Checked(new K0Ring()).Of(Room.Solve, false).Style, "ring", "a good plan is left out");
+        }
+        finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
+    }
+    private sealed class K0Named : IPartStyle
+    {
+        private readonly PlainStyle plain = K0PlainStyle(); public K0Named(string name) => Name = name;
+        public string Name { get; }
+        public IPartForm Form(string part) => part == Parts.Timeline ? new Whole() : plain.Form(part); public Metrics Of(string part) => plain.Of(part); public Rgb Ink(string part, string role) => plain.Ink(part, role);
+        public Move Move(string name) => plain.Move(name); public Play Play(in SolveEvent of) => plain.Play(of);
+        // A form that leaves nothing of itself free.
+        private sealed class Whole : IPartForm
+        {
+            public PartOutline Outline(PartSize size) => PartOutline.Box(size); public IReadOnlyList<PaneRect> Room(PartSize size) => Array.Empty<PaneRect>();
+            public PartPoint Point(string name, PartSize size) => new(size.Width / 2f, size.Height / 2f);
+        }
+    }
+
+    private static void K0T4ADrawerFollowsTheText()
+    {
+        PlanSet plans = K0PlainPlans(); PlainStyle style = K0PlainStyle();
+        PaneRect At(double text) { var window = new PlanWindow(1920, 1080, text); return plans.Lay(plans.Fit(plans.Of(Room.Solve, false), window), window, style).DrawerAt(K0Seats.Page, new PartSize(400, 300)); }
+        Equal((At(1).Width, At(1.5).Width), (400, 600), "the drawer of a part with larger text");
     }
 
     // ----- 4: another style -----

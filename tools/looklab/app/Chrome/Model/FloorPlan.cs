@@ -64,6 +64,45 @@ public sealed class PlanSet
     // ----- reading -----
 
     public static PlanSet Load(string path, PlanSet? behind = null) => Parse(File.ReadAllText(path), behind);
+
+    // The plans of each style from its folder under `design`, over those of `plain`; null for a style that has none, or none that can be read.
+    // Nothing that stands in a file goes further than here: what is wrong is reported, once, and the plans of `plain` stand for it.
+    public static Func<IPartStyle, PlanSet?> From(string design, Action<string> report)
+    {
+        var read = new Dictionary<string, PlanSet?>(StringComparer.Ordinal);
+        PlanSet? Read(string name, IPartStyle style, PlanSet? behind)
+        {
+            if (read.TryGetValue(name, out var had)) return had;
+            string file = Path.Combine(design, "styles", name, "plans.json"); PlanSet? set = null;
+            try { if (File.Exists(file)) set = Load(file, behind).Checked(style); }
+            catch (Exception error) { set = null; report($"the plans of the style {name} cannot be used: {error.Message}"); }
+            foreach (string fault in set?.Faults ?? Array.Empty<string>()) report($"the style {name}: {fault}");
+            return read[name] = set;
+        }
+        return style => Read(style.Name, style, style.Name == PlainStyle.Id ? null : Read(PlainStyle.Id, style, null));
+    }
+
+    // The windows that a plan is tried in before it is used: a large one, a common one, the least, and a large one with large text.
+    public static readonly IReadOnlyList<PlanWindow> Tried = Array.AsReadOnly(new PlanWindow[] { new(1920, 1080, 1), new(1280, 720, 1), new(960, 600, 1), new(1920, 1080, 1.5) });
+    // These plans without those whose layout breaks a rule that only a layout shows (Places.Faults). They are named among the faults.
+    public PlanSet Checked(IPartStyle style)
+    {
+        var good = new Dictionary<(Room, bool), FloorPlan>(); var faults = Faults.ToList();
+        foreach (var (key, plan) in plans)
+        {
+            string name = $"{Style}, {plan.Room}{(plan.Jumble ? " with Jumble" : "")}", wrong = "";
+            foreach (PlanWindow window in Tried)
+                foreach (var asked in new[] { null, Third })
+                {
+                    if (wrong.Length > 0) break;
+                    try { wrong = Lay(Fit(plan, window, asked), window, style).Faults().FirstOrDefault() ?? ""; } catch (Exception error) { wrong = error.Message; }
+                    if (wrong.Length > 0) faults.Add($"{name}: in a window of {window.Width} by {window.Height}, {wrong}");
+                }
+            if (wrong.Length == 0) good[key] = plan;
+        }
+        return new PlanSet(Style, Behind, shapes, small, good, faults);
+    }
+
     // A style's plans.json. `shapes` and `small` may be left out where `behind` has them.
     public static PlanSet Parse(string text, PlanSet? behind = null)
     {
@@ -194,6 +233,17 @@ public sealed class PlanSet
     /// </summary>
     public PlanFit Fit(FloorPlan plan, PlanWindow window, IReadOnlyDictionary<string, string>? asked = null, Func<string, bool>? stands = null)
     {
+        // What is asked for is a wish: a window that cannot have it stands as it would without.
+        PlanFit fit = Fitted(plan, window, asked, stands);
+        return fit.Holds || asked == null ? fit : Fitted(plan, window, null, stands);
+    }
+
+    // What a pane that draws with the core asks for: a third opening beside the two views, or beside the work of a room whose views are the
+    // picture in the corner.
+    public static readonly IReadOnlyDictionary<string, string> Third = new Dictionary<string, string>(StringComparer.Ordinal) { [Seats.Views] = Beside };
+
+    private PlanFit Fitted(FloorPlan plan, PlanWindow window, IReadOnlyDictionary<string, string>? asked, Func<string, bool>? stands)
+    {
         var box = new PartSize((int)(window.Width / window.Text), (int)(window.Height / window.Text));
         string? main = plan.Jumble ? null : Rooms.MainSeat(plan.Room);
         PlanFit? last = null;
@@ -202,6 +252,7 @@ public sealed class PlanSet
             for (int given = 0; given <= gives.Count; given++)
             {
                 var shapes = new Dictionary<string, string>(asked ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+                if (shapes.GetValueOrDefault(Seats.Views) == Beside && tree.Leaves().All(leaf => leaf.Seat != Seats.Views)) { shapes.Remove(Seats.Views); shapes[Seats.Page] = Beside; }
                 foreach (PlanStep step in gives.Take(given)) shapes[step.Seat] = step.To;
                 last = new PlanFit(name, tree, gives.Take(given).ToArray(), shapes, true);
                 if (!box.Holds(Least(tree, shapes, stands))) continue;
@@ -219,6 +270,7 @@ public sealed class PlanSet
         if (node is PlanLeaf leaf)
         {
             string shape = given.GetValueOrDefault(leaf.Seat, leaf.Shape);
+            if (shape == Beside && Size(leaf.Seat, Beside) == null) return Together(true, new[] { Size(leaf.Seat, leaf.Shape) ?? default, Size(Seats.Third, "view") ?? default });
             return shape == Drawer || !Stands(leaf, stands) ? default : Size(leaf.Seat, shape) ?? default;
         }
         // What stands at a point, or in the hole, asks for no room of its own. Without its base it has the place alone.
@@ -266,7 +318,7 @@ public sealed class PlanSet
         private readonly PlanLeaf? beside;
         private readonly List<Place> places = new(); private readonly List<PlanLeaf> drawers = new(); private PlanLeaf? band;
         public Layout(PlanSet set, PlanFit fit, double text, IPartStyle style, Func<string, bool>? stands)
-        { (this.set, this.fit, this.text, this.style, this.stands) = (set, fit, text, style, stands); PlanLeaf[] views = fit.Tree.Leaves().Where(leaf => leaf.Seat == Seats.Views).ToArray(); overViews = views.Length > 0; beside = views.FirstOrDefault(Free(fit.Tree).Contains) ?? views.FirstOrDefault(); }
+        { (this.set, this.fit, this.text, this.style, this.stands) = (set, fit, text, style, stands); PlanLeaf[] views = fit.Tree.Leaves().Where(leaf => leaf.Seat == Seats.Views).ToArray(); overViews = views.Length > 0; beside = views.FirstOrDefault(Free(fit.Tree).Contains) ?? views.FirstOrDefault() ?? fit.Tree.Leaves().FirstOrDefault(leaf => leaf.Seat == Seats.Page); }
 
         // The leaves that stand on nothing.
         private static IEnumerable<PlanLeaf> Free(PlanNode node) => node switch { PlanLeaf leaf => new[] { leaf }, PlanOn on => Free(on.Base), _ => node.Nodes.SelectMany(Free) };
@@ -311,7 +363,7 @@ public sealed class PlanSet
             if (shape == Beside && !ReferenceEquals(leaf, beside)) shape = leaf.Shape;
             if (shape == Beside)
             {
-                // The third view opens in the place of the views, which then stand one over the other.
+                // The third view opens in the place of the views, which then stand one over the other, or of a room's work.
                 int half = (at.Width - Px(Gap)) / 2;
                 places.Add(new Place(new Seat(Seats.Third, SeatKind.Fill), "view", at with { X = at.X + half + Px(Gap), Width = at.Width - half - Px(Gap) }, new[] { Parts.Further }, z, mount, on));
                 at = at with { Width = half };
@@ -365,7 +417,7 @@ public sealed class PlanSet
                 int left = views.Min(view => view.At.X), top = views.Min(view => view.At.Y), right = views.Max(view => view.At.Right);
                 places.Add(new Place(new Seat(Seats.Band, SeatKind.Edge), state.Shape, new PaneRect(left, top, right - left, Px(set.Size(Seats.Band, state.Shape)?.Height ?? 0)), state.Parts, 1 + places.Max(place => place.Z), state.Mount, null));
             }
-            return new Places(window, places.OrderBy(place => place.Z).ToArray(), drawers.Select(leaf => new Place(new Seat(leaf.Seat, SeatKind.Drawer), fit.Shapes.GetValueOrDefault(leaf.Seat, leaf.Shape), default, leaf.Parts, 0, null, null)).ToArray(), style);
+            return new Places(window, places.OrderBy(place => place.Z).ToArray(), drawers.Select(leaf => new Place(new Seat(leaf.Seat, SeatKind.Drawer), fit.Shapes.GetValueOrDefault(leaf.Seat, leaf.Shape), default, leaf.Parts, 0, null, null)).ToArray(), style) { Text = text };
         }
     }
 
@@ -409,6 +461,8 @@ public sealed class Places
     // Seats that gave way (their shape says to what: a drawer, or the menu of the tools). Each is there when it is opened, one at a time.
     public IReadOnlyList<Place> Drawers { get; }
     private readonly IPartStyle style;
+    // The size of the text that they are for.
+    public double Text { get; init; } = 1;
     public Places(PaneRect window, IReadOnlyList<Place> all, IReadOnlyList<Place> drawers, IPartStyle style) { Window = window; All = all; Drawers = drawers; this.style = style; }
 
     public Place? Of(string part) => All.FirstOrDefault(place => place.Parts.Contains(part));
@@ -424,11 +478,11 @@ public sealed class Places
     }
 
     // Where the drawer of a seat lies while it is open: at the edge that the seat belongs to, over what stands there, with the size that its part
-    // would like as far as the window has it. It never covers the bar, the keys or the band.
+    // would like (`wants`, at text size 1) as far as the window has it. It never covers the bar, the keys or the band.
     public PaneRect DrawerAt(string seat, PartSize wants)
     {
         int top = All.Where(place => place.Seat.Id == Seats.Bar && place.At.Y <= Window.Y).Select(place => place.At.Bottom).DefaultIfEmpty(Window.Y).Max(), low = All.Where(place => place.Seat.Id == Seats.Keys && place.At.Bottom >= Window.Bottom).Select(place => place.At.Y).DefaultIfEmpty(Window.Bottom).Min();
-        int high = Math.Max(0, low - top), wide = Window.Width, width = Math.Min(wants.Width, wide * 2 / 3), height = Math.Min(wants.Height, high * 2 / 3);
+        int high = Math.Max(0, low - top), wide = Window.Width, width = Math.Min((int)Math.Ceiling(wants.Width * Text), wide * 2 / 3), height = Math.Min((int)Math.Ceiling(wants.Height * Text), high * 2 / 3);
         return seat switch
         {
             Seats.Lookup => new PaneRect(Window.X, top, width, high),

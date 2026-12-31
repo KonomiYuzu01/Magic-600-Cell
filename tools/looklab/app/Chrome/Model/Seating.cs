@@ -22,6 +22,10 @@ public sealed class Seating
     private readonly Dictionary<string, string> front = new(StringComparer.Ordinal);
     private Places? places;
 
+    // Whether a part has something to show, or null: then each has. One that has nothing is in no seat but in its drawer.
+    public Func<string, bool>? Filled { get; set; }
+    private bool Full(string part) => Filled?.Invoke(part) != false;
+
     public IReadOnlyList<SeatNow> Now { get; private set; } = Array.Empty<SeatNow>();
     // The seat whose drawer is open, or null. There is one at a time.
     public string? Drawer { get; private set; }
@@ -63,7 +67,7 @@ public sealed class Seating
             string key = Seats.IsView(place.Seat.Id) && place.Parts.Count > 0 ? place.Seat.Id + "." + place.Parts[0] : place.Seat.Id;
             if (drawer && seats.Any(seat => seat.Key == key)) key += ".drawer";
             var own = new List<string>();
-            foreach (string part in place.Parts) if (left.RemoveAll(one => one.Part == part) > 0) own.Add(part);
+            foreach (string part in place.Parts) if ((drawer || Seats.Stays(place.Seat.Id) || Full(part)) && left.RemoveAll(one => one.Part == part) > 0) own.Add(part);
             // A second leaf of a seat has its parts in the first: one seat is one box with tabs, unless it has two places.
             seats.Add((seats.Any(seat => seat.Key == key) ? key + "." + seats.Count : key, place, own, drawer));
         }
@@ -71,8 +75,10 @@ public sealed class Seating
         foreach (Place place in stand.Drawers) Seat(place, true);
         foreach ((string part, string home) in left)
         {
-            // Nothing joins an opening of the core as a tab: the view would lie under it.
-            int at = Seats.IsView(home) ? -1 : seats.FindIndex(seat => seat.Place.Seat.Id == home);
+            // Nothing joins an opening of the core as a tab: the view would lie under it. The place of the third view is no opening itself: the
+            // panes that draw beside the pair are tabs of it, each with its own.
+            int at = home == Seats.Third ? seats.FindIndex(seat => !seat.Drawer && seat.Place.Parts.Contains(Parts.Further)) : Seats.IsView(home) ? -1 : seats.FindIndex(seat => seat.Place.Seat.Id == home);
+            if (at >= 0 && !seats[at].Drawer && !Full(part)) at = -1;
             if (at < 0)
             {
                 at = seats.FindIndex(seat => seat.Drawer && seat.Key == home + ".drawer");
