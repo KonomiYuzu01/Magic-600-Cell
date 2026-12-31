@@ -1763,7 +1763,7 @@ fn ct_ev4_19_the_play_table_rewinds_and_job_stop() {
     assert_eq!(state.status, PlayStatus::Stopped(Stop::Code(code::BY_USER.to_owned())));
     assert!(state.pending.is_some(), "the pending child is kept");
     let again = f.press("job.stop", json::object([("job", Value::Int(job as i64))]));
-    assert_eq!(code_of(&again), Some(code::ROW_NOT_BUILT), "the job is no longer live");
+    assert_eq!(code_of(&again), Some(code::JOB_NOT_LIVE), "the job is no longer live");
     f.layer.finish_program_job(taken.job, Ok(Value::Null)).unwrap();
     assert_eq!((f.state("r").step, f.state("r").pending.is_none()), (1, true), "the child's completion, once");
     f.play("r", None);
@@ -2295,6 +2295,41 @@ fn a_rolled_back_state_write_keeps_the_durable_state_and_the_next_play_recovers_
     assert_eq!(f.layer.revision().state, 0, "nothing committed");
 }
 
+/// A playback's stop writes where it stands into the solve's journal, and so does the end of the child it waits for: read-only
+/// recovery refuses both and says so, they stay live and nothing is written. Another job stops.
+#[test]
+fn job_stop_leaves_a_playback_in_read_only_recovery() {
+    let mut f = fixture();
+    let predicate = predicate(&mut f);
+    f.put(vec![recording("r", vec![completed_rotate(), completed_rotate()])]);
+    let played = f.play("r", None);
+    let Status::Running(job) = played.status else { panic!("{:?}", played.status) };
+    f.layer.run_jobs();
+    let child = f.layer.take_program_job().expect("the first step's job");
+    f.layer.store_mut().inject.push_back(Fate::Unknown);
+    assert_eq!(f.commit(&[1]).status, Status::UnknownOutcome);
+    let looked = filter_args(&f, &predicate);
+    let (held, written) = (f.recorder.held(), f.log());
+    let stop = |f: &mut F, job: u64| f.press("job.stop", json::object([("job", Value::Int(job as i64))]));
+
+    let live: Vec<_> = f.layer.live_jobs().iter().map(|live| live.id).collect();
+    for id in [job, child.job] {
+        let refused = stop(&mut f, id);
+        assert_eq!(code_of(&refused), Some(code::READ_ONLY_RECOVERY));
+        let Status::Refused(why) = &refused.status else { panic!("{:?}", refused.status) };
+        assert!(why.detail.contains("journal"), "{}", why.detail);
+    }
+    assert_eq!(f.layer.live_jobs().iter().map(|live| live.id).collect::<Vec<_>>(), live, "both are live");
+    assert_eq!(f.layer.availability("job.stop").unwrap_err().code, code::READ_ONLY_RECOVERY);
+
+    let other = f.press(FILTER_PREVIEW, looked);
+    let Status::Running(other) = other.status else { panic!("{:?}", other.status) };
+    assert_eq!(f.layer.availability("job.stop"), Ok(()));
+    assert!(matches!(stop(&mut f, other).status, Status::Completed(_)));
+    assert_eq!((f.recorder.held(), f.log()), (held, written), "no stop wrote anything");
+    assert_eq!(code_of(&stop(&mut f, other)), Some(code::JOB_NOT_LIVE));
+}
+
 /// EV4.22, PS1.44: `job.stop` answers the fate of its write. One that rolls back stops nothing: the answer is `failed`
 /// with the write's error, the job stays live and the state is the durable one. One whose fate is unknown ends the job
 /// with `cancelled(by_user)` and answers `unknown_outcome`; the next row reads the recorder again, so a stop that did
@@ -2320,7 +2355,7 @@ fn job_stop_answers_the_fate_of_its_write() {
     f.recorder.inject(Fate::Unknown); // the stop does not land
     assert_eq!(stop(&mut f).status, Status::UnknownOutcome);
     assert_eq!(f.receipt(&played.command, &played.request).status, Status::Cancelled(CancelReason::ByUser));
-    assert_eq!(code_of(&stop(&mut f)), Some(code::ROW_NOT_BUILT), "the job ended");
+    assert_eq!(code_of(&stop(&mut f)), Some(code::JOB_NOT_LIVE), "the job ended");
     assert_eq!(f.state("r"), before, "the next row read the recorder again: the stop did not land");
     f.layer.finish_program_job(taken.job, Ok(Value::Null)).unwrap();
     let reconciled = f.state("r");

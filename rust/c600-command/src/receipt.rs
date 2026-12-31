@@ -83,6 +83,8 @@ pub mod code {
     pub const UNKNOWN_ROW: &str = "KN5:input.unknown_row";
     pub const ARGUMENT_FORM: &str = "KN5:input.argument_form";
     pub const ROW_NOT_BUILT: &str = "KN5:input.row_not_built";
+    /// A `job.stop` with nothing to stop: the job has ended, is about to end, or never was (F05 of the stage 3 player).
+    pub const JOB_NOT_LIVE: &str = "KN5:stale.job_not_live";
     pub const OVERLAY_ROW_CONFLICT: &str = "KN5:input.overlay_row_conflict";
     pub const SESSION_EXISTS: &str = "KN4:input.session_exists";
     /// A journal action that no solver action could have made, met at a reopen's replay: a commit whose caller is not

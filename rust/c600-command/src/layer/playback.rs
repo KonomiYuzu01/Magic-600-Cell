@@ -110,6 +110,12 @@ pub(super) struct Rec {
 /// [`CommandLayer::run_jobs`] dispatches at most, so that a host that reads them after each call misses none (draft).
 const PLAYED: usize = 256;
 
+/// Why read-only recovery leaves a playback (EV4.22).
+fn playback_stop_writes() -> Error {
+    let detail = "in read-only recovery a playback stays: its stop writes where it stands into the solve's journal";
+    Error::new(code::READ_ONLY_RECOVERY, detail)
+}
+
 fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
     args.get(name).and_then(Value::as_str).unwrap_or_default()
 }
@@ -148,10 +154,10 @@ impl<S: Store> CommandLayer<S> {
     /// Installs the host's recorder (PS1.30, PS1.44) and recovers what it holds: every pending child is looked up
     /// first ([`CommandLayer::kernel_outcome`], KN5.23) and reconciled at most once; an unknown outcome stops its
     /// playback without a retry; a state still `running` with no live job stops with `KN5:resource_limit.engine_lost`
-    /// (draft). Each recovered state is written once. Without a recorder, the four `recording.*` rows, and `job.stop`
-    /// while no job is live, are refused with `KN5:input.row_not_built`. A recorder that cannot be read, or that does not
-    /// take a recovered state, is refused with its error and not installed, and that error is then what these rows are
-    /// refused with (K2 P3): the next recorder recovers what this one left.
+    /// (draft). Each recovered state is written once. Without a recorder, the four `recording.*` rows are refused with
+    /// `KN5:input.row_not_built`. A recorder that cannot be read, or that does not take a recovered state, is refused
+    /// with its error and not installed, and that error is then what these rows are refused with (K2 P3): the next
+    /// recorder recovers what this one left.
     pub fn set_recorder(&mut self, mut recorder: Box<dyn Recorder>) -> Result<(), Error> {
         let held = match recorder.load() {
             Ok(held) => held,
@@ -825,12 +831,13 @@ impl<S: Store> CommandLayer<S> {
     /// `job.stop {job}` (EV4.22; K2 P1, draft): ends a live job, whose receipt is `cancelled(by_user)`; the answer is a
     /// transient `completed(app)`. A job that waits never runs; one the host runs publishes nothing when it is reported
     /// ([`CommandLayer::finish_program_job`]). A playback's state stops with `KN7:cancelled.by_user`, keeping a pending
-    /// child for the next play's reconciliation. A job that is not live is refused with `KN5:input.row_not_built`, and
-    /// so is every job of a layer with neither a recorder nor a live job, and a document job that already writes, which
-    /// ends as it would have ([`CommandLayer::stop_document_job`]). A playback's stop whose write rolls back stops
-    /// nothing: the job stays live and the answer is `failed` with the write's error. One whose fate is unknown ends the
-    /// job, whose receipt is `cancelled(by_user)`, and answers `unknown_outcome`: a state the recorder still holds
-    /// `running` stops with `KN5:resource_limit.engine_lost` at the next play or open.
+    /// child for the next play's reconciliation. A job that is not live is refused with `KN5:stale.job_not_live`, and so
+    /// is a document job that already writes, which ends as it would have ([`CommandLayer::stop_document_job`]). A
+    /// playback's stop whose write rolls back stops nothing: the job stays live and the answer is `failed` with the
+    /// write's error. One whose fate is unknown ends the job, whose receipt is `cancelled(by_user)`, and answers
+    /// `unknown_outcome`: a state the recorder still holds `running` stops with `KN5:resource_limit.engine_lost` at the
+    /// next play or open. In read-only recovery nothing writes the solve, so the stop of a playback is refused, and so is
+    /// that of its running child, whose end the playback notes.
     pub(super) fn job_stop(
         &mut self,
         row: &Row,
@@ -842,17 +849,22 @@ impl<S: Store> CommandLayer<S> {
         };
         let mut answer =
             Status::Completed(Completion { kind: CompletionKind::App, revision: self.revision.clone(), result: None });
+        if self.recovery.is_some() && self.of_playback(job) {
+            return Err(playback_stop_writes());
+        }
         if self.stop_waiting(job) || self.stop_running(job) {
             // The stopped job may be the pending child of a playback (EV4.20).
             self.reconcile_children();
             return Ok((None, answer));
         }
         if self.jobs.iter().any(|live| live.id == job) {
-            return refused(code::ROW_NOT_BUILT, format!("too late to stop job {job}, which is about to end"));
+            return refused(code::JOB_NOT_LIVE, format!("too late to stop job {job}, which is about to end"));
         }
-        self.recorder_needed(row)?;
+        if self.recovery.is_none() {
+            self.resync()?;
+        }
         let Some(play) = self.rec.plays.remove(&job) else {
-            return refused(code::ROW_NOT_BUILT, format!("job {job} is not live"));
+            return refused(code::JOB_NOT_LIVE, format!("job {job} is not running"));
         };
         if let Some(state) = self.rec.playbacks.get(&play.name).cloned() {
             let mut next = state;
@@ -869,6 +881,31 @@ impl<S: Store> CommandLayer<S> {
         self.settle(&play.key, Status::Cancelled(CancelReason::ByUser));
         self.generation += 1;
         Ok((None, answer))
+    }
+
+    /// Whether `job.stop` has a job to end (K2 P1, draft): any live one, with or without a recorder. In read-only recovery
+    /// a playback's is none ([`CommandLayer::job_stop`]).
+    pub(super) fn job_stop_gate(&self) -> Result<(), Error> {
+        let waiting = self.jobs.iter().map(|job| job.id);
+        let mut live = waiting.chain(self.running.keys().copied()).chain(self.rec.plays.keys().copied()).peekable();
+        if live.peek().is_none() {
+            return Err(Error::new(code::JOB_NOT_LIVE, "no job is running"));
+        }
+        match self.recovery.is_none() || live.any(|job| !self.of_playback(job)) {
+            true => Ok(()),
+            false => Err(playback_stop_writes()),
+        }
+    }
+
+    /// Whether live job `id` is a playback or the child it waits for, so that its end changes the playback's state (EV4.20).
+    fn of_playback(&self, id: u64) -> bool {
+        let waiting = self.jobs.iter().find(|job| job.id == id).map(|job| &job.command);
+        let command = waiting.or_else(|| self.running.get(&id).map(|program| &program.command));
+        let waits_for = |command: &String| {
+            let mut pending = self.rec.playbacks.values().filter_map(|state| state.pending.as_ref());
+            pending.any(|child| child.command == *command)
+        };
+        self.rec.plays.contains_key(&id) || command.is_some_and(waits_for)
     }
 
     /// Ends job `id` when it still waits, as the solver's cancel of a preview does (`operation.preview.cancel`). A

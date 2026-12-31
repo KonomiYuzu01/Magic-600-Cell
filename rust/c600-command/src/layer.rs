@@ -3267,9 +3267,8 @@ impl<S: Store> CommandLayer<S> {
             id if solving::row(id) => self.solving_gate(id),
             id if roles::row(id) => self.roles_gate(id),
             id if setups::row(id) => self.setups_gate(id),
-            // A live job stops with or without a recorder; a playback is the only one that needs it (K2 P1, draft).
-            JOB_STOP_ROW if !self.jobs.is_empty() || !self.running.is_empty() => Ok(()),
-            RECORDING_START_ROW | RECORDING_STOP_ROW | RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW | JOB_STOP_ROW => {
+            JOB_STOP_ROW => self.job_stop_gate(),
+            RECORDING_START_ROW | RECORDING_STOP_ROW | RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW => {
                 self.recording_gates(row)
             }
             RECORD_ROW => match self.provenance {
@@ -3300,13 +3299,14 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether read-only recovery refuses `row`. The rows of the open documents change nothing of the session, and what
     /// only a document holds must still be saved or discarded there (K2 P3); an import and an exit write the session, and a
-    /// backup vouches for it.
+    /// backup vouches for it. A stop ends a job and writes nothing, but for a playback's, which
+    /// [`CommandLayer::job_stop`] refuses itself.
     fn mutates(row: &Row) -> bool {
         use crate::documents::{document_row, BACKUP_ROW, EXIT_ROW, LOG_IMPORT_ROW, MACRO_IMPORT_ROW};
         if document_row(&row.id) {
             return matches!(row.id.as_str(), LOG_IMPORT_ROW | MACRO_IMPORT_ROW | EXIT_ROW | BACKUP_ROW);
         }
-        row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
+        row.id == "operation.preview" || !(matches!(row.kind, Kind::Query | Kind::View) || row.id == JOB_STOP_ROW)
     }
 
     /// Whether the exclusive lane takes a job of the solver's. A preview or a repair list that a worker computes holds it
