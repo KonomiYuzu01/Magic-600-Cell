@@ -600,3 +600,83 @@ fn a_place_leads_both_ways_over_a_long_name() {
         assert!(script.place(at, true) <= text.len());
     }
 }
+
+/// What a list for one script leaves out is there by its name, and nothing that the script uses is missing.
+#[test]
+fn a_script_gets_the_texts_that_it_uses_and_the_names_of_the_others() {
+    let mut library = Library(Stands::new());
+    library.own(&module("low", &[], "1"));
+    library.own(&module("low", &[], "2"));
+    library.own(&module("middle", &[("low", "low@1")], "low.go()"));
+    library.save(&module("strange", &[], "3"), Ingress::Import).unwrap();
+    library.save(&module("over", &[("strange", "strange@1")], "strange.go()"), Ingress::Local).unwrap();
+    library.lose("low@3", "it is damaged");
+    let text = module("m", &[("middle", "middle@1")], "middle.go()");
+    let alone = needed(text.as_bytes(), &library.0);
+    assert_eq!(alone.keys().collect::<Vec<_>>(), library.0.keys().collect::<Vec<_>>());
+    let whole: Vec<_> = alone.iter().filter(|(_, stand)| stand.is_ok()).map(|(name, _)| &**name).collect();
+    assert_eq!(whole, ["low@1", "middle@1"]);
+    assert_eq!(alone["low@3"].as_ref().unwrap_err(), "it is damaged");
+    let read = |stands: &Stands| Script::read(text.as_bytes()).unwrap().with(stands).0;
+    assert_eq!(read(&alone), read(&library.0));
+    // Both tell the same of what is newest, and neither offers one that cannot be used.
+    let last = |of: &[(&str, u32)]| of.iter().map(|(name, number)| ((*name).to_owned(), *number)).collect();
+    assert_eq!(newest(&alone), last(&[("low", 2), ("middle", 1), ("over", 1), ("strange", 1)]));
+    assert_eq!(newest(&alone), newest(&library.0));
+    let old = Script::read(module("m", &[("low", "low@1")], "low.go()").as_bytes()).unwrap();
+    assert_eq!(old.newer(&alone), old.newer(&library.0));
+    assert_eq!(old.newer(&alone)[0].to, 2);
+    // A list that was made for another text says so.
+    let other = Script::read(module("m", &[("low", "low@2")], "low.go()").as_bytes()).unwrap();
+    let why = other.with(&alone).1.remove(0).unwrap_err().words;
+    assert_eq!(why, format!("low@2 cannot be used: {LEFT_OUT}"));
+    let class = classes(&library.0);
+    assert_eq!((class["middle@1"].clone(), class["over@1"].clone()), (Ok(Author::Own), Ok(Author::Imported)));
+    assert_eq!(class["low@3"], Err("low@3 cannot be used: it is damaged".to_owned()));
+}
+
+#[test]
+fn a_library_that_cannot_be_read_is_no_empty_one() {
+    let stands = Stands::from([(UNREAD.to_owned(), Err("the folder cannot be read".to_owned()))]);
+    let text = module("m", &[("low", "low@1"), ("words", "words")], "low.go()");
+    let used = Script::read(text.as_bytes()).unwrap().with(&stands).1;
+    assert_eq!(used[0].as_ref().unwrap_err().words, "low@1 cannot be used: the folder cannot be read");
+    assert!(used[1].is_ok(), "the shipped ones are there");
+    assert!(classes(&stands).is_empty() && newest(&stands).is_empty());
+}
+
+#[test]
+fn a_name_that_is_being_written_is_found_only_in_the_quotes_of_an_import() {
+    let head = "edition \"6cs-1\";\nmodule m requires [];\n";
+    let at = |line: &str| {
+        let source = format!("{head}{}", line.replace('|', ""));
+        naming(&source, head.len() + line.find('|').unwrap()).map(|name| source[name].to_owned())
+    };
+    for (line, name) in [
+        ("import c \"|", ""),
+        ("import c \"cy|", "cy"),
+        ("import c \"|cycles@3\";", "cycles@3"),
+        ("import c \"cyc|les@3\";", "cycles@3"),
+        ("import c \"cycles@3|\";\nimport w \"words\";", "cycles@3"),
+        ("import c # why\n  \"cy|\n\nexport fn go() -> Text effects [] { return \"a\"; }", "cy"),
+        ("import a \"words\"; import c \"w|", "w"),
+    ] {
+        assert_eq!(at(line).as_deref(), Some(name), "{line}");
+    }
+    for line in [
+        "|",
+        "import c |\"words\";",
+        "import c \"words\"|;",
+        "# import c \"wo|",
+        "import c # \"wo|",
+        "import \"wo|",
+        "export fn go() -> Text effects [] { return \"wo|",
+        "import c \"wo rds|",
+        "import c \"\u{e9}|",
+    ] {
+        assert_eq!(at(line), None, "{line}");
+    }
+    assert_eq!((naming("", 0), naming("\u{e9}", 1), naming("a", 9)), (None, None, None));
+    assert_eq!(headed(&format!("{head}import c \"cy")).as_deref(), Some("m"));
+    assert_eq!((headed(""), headed("edition \"6cs-1\";\nmodule")), (None, None));
+}

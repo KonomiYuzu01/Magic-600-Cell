@@ -50,7 +50,14 @@ pub struct Stand {
 /// - Under the name of a shipped module, what their confirmed changes say of it: the copy in use, or why the one that they
 ///   name cannot be. A module that is not here is used as shipped.
 /// - Under [`versioned`], each version of an own module, or why it cannot be used. No shipped module has such a name.
+/// - Under [`UNREAD`], why nobody knows the versions now.
 pub type Stands = BTreeMap<String, Result<Stand, String>>;
+
+/// The name in [`Stands`] of a library that could not be read. No import has it.
+pub const UNREAD: &str = "@";
+
+/// Why [`needed`] has no text for a version, which can be used all the same.
+pub const LEFT_OUT: &str = "the script did not name it when its modules were looked up; check the script again";
 
 /// What an import calls the version `number` of the own module `module`: `cycles@3`.
 pub fn versioned(module: &str, number: u32) -> String {
@@ -218,6 +225,9 @@ impl Import {
             return missing(format!("{module} {why} \"{module}\""));
         }
         if !library.stands.contains_key(&self.names) {
+            if let Some(Err(why)) = library.stands.get(UNREAD) {
+                return missing(format!("{} cannot be used: {why}", self.names));
+            }
             return missing(match library.newest_of(module) {
                 None => format!("you have saved no module {module}"),
                 Some(newest) => format!("there is no version {number} of your module {module}; {newest}"),
@@ -290,7 +300,7 @@ impl<'a> Library<'a> {
     fn newest(&self, module: &str) -> Option<Option<u32>> {
         let from = format!("{module}@");
         let of = self.stands.range(from.clone()..).take_while(|(name, _)| name.starts_with(&from));
-        of.filter_map(|(name, stand)| Some(stand.is_ok().then_some(version(name)?.1))).max()
+        of.filter_map(|(name, stand)| Some(usable(stand).then_some(version(name)?.1))).max()
     }
 
     /// [`Library::newest`] in words, for a refusal.
@@ -371,6 +381,71 @@ impl<'a> Library<'a> {
     }
 }
 
+fn usable(stand: &Result<Stand, String>) -> bool {
+    stand.as_ref().map_or_else(|why| why == LEFT_OUT, |_| true)
+}
+
+/// The newest version of each own module that can be used.
+pub fn newest(stands: &Stands) -> BTreeMap<String, u32> {
+    let mut newest = BTreeMap::new();
+    for (module, number) in stands.iter().filter(|(_, stand)| usable(stand)).filter_map(|(name, _)| version(name)) {
+        let last = newest.entry(module.to_owned()).or_insert(number);
+        *last = number.max(*last);
+    }
+    newest
+}
+
+/// The class of each version in `stands` with all that it uses, by [`versioned`], or why it cannot be used.
+pub fn classes(stands: &Stands) -> BTreeMap<String, Result<Author, String>> {
+    let mut library = Library::new(stands);
+    let mut class = |name: &str| library.read(name).map(|whole| whole.author).map_err(|why| why.words(name));
+    stands.keys().filter(|name| version(name).is_some()).map(|name| (name.clone(), class(name))).collect()
+}
+
+/// `stands` for the script `source` alone: the versions that it does not use, through any number of steps, have
+/// [`LEFT_OUT`] in the place of their texts.
+pub fn needed(source: &[u8], stands: &Stands) -> Stands {
+    let (mut named, mut next) =
+        (BTreeSet::new(), Script::read(source).map_or_else(Vec::new, |script| script.versions()));
+    while let Some(name) = next.pop() {
+        if let Some(Ok(stand)) = stands.get(&name).filter(|_| named.insert(name.clone())) {
+            next.extend(Script::read(&stand.kept.line()[0].1).iter().flat_map(Script::versions));
+        }
+    }
+    let of = |(name, stand): (&String, &Result<Stand, String>)| {
+        let whole = stand.is_err() || !name.contains('@') || named.contains(name);
+        (name.clone(), if whole { stand.clone() } else { Err(LEFT_OUT.to_owned()) })
+    };
+    stands.iter().map(of).collect()
+}
+
+/// Where the name stands that an import of `source` has between its quotes when the place `at` is in it or at one of its ends,
+/// whether the second quote is there yet or not.
+pub fn naming(source: &str, at: usize) -> Option<Range<usize>> {
+    let start = source.get(..at)?.rfind('"')? + 1;
+    let of_a_name = |letter: char| letter.is_ascii_alphanumeric() || letter == '_' || letter == '@';
+    if !source[start..at].chars().all(of_a_name) {
+        return None;
+    }
+    // What stands before is read as the language reads it, so a quote in a comment or at the end of a text begins no name.
+    let before = format!("{}\"\"", &source[..start - 1]);
+    let tokens = lexemes(&before).0;
+    let is = |three: &[Lexeme]| {
+        let [word, alias, target] = three else { return false };
+        let kinds = (alias.kind, target.kind) == (LexemeKind::Name, LexemeKind::Text);
+        word.text == "import" && kinds && target.span.start == start - 1
+    };
+    let end = at + source[at..].find(|letter| !of_a_name(letter)).unwrap_or(source.len() - at);
+    tokens.windows(3).any(is).then_some(start..end)
+}
+
+/// The module that the header of `source` names, also of a text that is not finished.
+pub fn headed(source: &str) -> Option<String> {
+    let tokens = lexemes(source).0;
+    let named = |two: &&[Lexeme]| two[0].text == "module" && two[1].kind == LexemeKind::Name;
+    tokens.windows(2).find(named).map(|two| two[1].text.to_string())
+}
+
 /// The module of the version `name`.
 fn module_of(name: &str) -> &str {
     name.split('@').next().unwrap_or_default()
@@ -442,11 +517,15 @@ impl Script {
         self.read_with(self.imports.iter().map(|_| [0; 32]))
     }
 
+    /// The versions of own modules that the imports name, each once, whether they are there or not.
+    pub fn versions(&self) -> Vec<String> {
+        let named: BTreeSet<_> = self.imports.iter().map(|import| &import.names).collect();
+        named.into_iter().filter(|names| version(names).is_some()).cloned().collect()
+    }
+
     /// The module that the header names.
-    fn module(&self) -> Option<String> {
-        let tokens = lexemes(&self.text).0;
-        let named = |two: &&[Lexeme]| two[0].text == "module" && two[1].kind == LexemeKind::Name;
-        tokens.windows(2).find(named).map(|two| two[1].text.to_string())
+    pub fn module(&self) -> Option<String> {
+        headed(&self.text)
     }
 
     /// Refuses each import that would not leave one program: one that leads back to the script itself, one that makes the
