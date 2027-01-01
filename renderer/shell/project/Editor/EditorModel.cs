@@ -102,6 +102,18 @@ internal static class EditorWords
     /// <summary>One mistake in a sentence, with its place in front (K2 A-05, A-08).</summary>
     public static string Mistake(int line, int column, string what) => line <= 0 ? what : $"{TextWords.Place(line, column)}: {what}";
 
+    /// <summary>Why a press made no candidate. mistakes: what was found in the text, of which the first with a place is said. Only a text without
+    /// one can be told that it exports nothing (exports); of any other it is what the library refused.</summary>
+    public static string Unchecked(bool activates, IReadOnlyList<(int Line, int Column, string What)> mistakes, bool exports, string? refused)
+    {
+        if (mistakes.Count == 0 && !exports)
+        {
+            return (activates ? "not activated: " : string.Empty) + "the macro exports no function or command to check";
+        }
+        var (line, column, what) = mistakes.Where(at => at.Line > 0).Concat(mistakes).FirstOrDefault();
+        return (activates ? "not activated: " : "not checked: ") + (mistakes.Count == 0 ? refused : Mistake(line, column, what));
+    }
+
     /// <summary>The signs of a line that the mark of a mistake is drawn under, from and to, in scalars as Godot's columns: the word that begins at
     /// the column, one sign where none does, and the last sign where the line ends before it. Only an empty line has nothing to mark.</summary>
     public static (int From, int To) Marked(string line, int column)
@@ -227,6 +239,28 @@ internal sealed class ClickWait
     }
 }
 
+/// <summary>The preview that lines call the open one. It ends without a word from the run that made it: the solver commits or cancels it, or another
+/// one takes its place. Then no line says any more that it can be committed.</summary>
+internal sealed class OpenWord
+{
+    public const string Open = "it is the open preview: commit it with Ctrl+Enter, in the code field with Ctrl+Shift+Enter",
+        Committed = "its preview is committed", Over = "its preview is not open any more";
+    private ulong? _id;
+
+    /// <summary>By the result that the host has now: what lines say of the preview of before, or null while they hold.</summary>
+    public string? Now(JsonElement result)
+    {
+        var (id, state) = result.ValueKind != JsonValueKind.Object ? (null, null)
+            : (result.GetProperty("preview") is { ValueKind: JsonValueKind.Number } number ? number.GetUInt64() : (ulong?)null, result.GetProperty("state").GetString());
+        var before = _id;
+        _id = state == "preview" ? id : null;
+        return before == null || before == _id ? null : state == "committed" && id == before ? Committed : Over;
+    }
+
+    /// <summary>The line with what it says of the preview now.</summary>
+    public static string Said(string line, string now) => line.Replace(Open, now, StringComparison.Ordinal);
+}
+
 /// <summary>Whether what the panel's line would say of a run is about the script that the field shows (K2): a line about one script's run never
 /// stands on another. The Console and the views tell of every run. A run is of the script that its version was activated from, and of any
 /// script that has the text of that version, as one that was closed and opened again.</summary>
@@ -325,6 +359,15 @@ internal sealed class ScriptLines
         foreach (var script in _kept.Where(kept => kept.Value.Line.Text == EditorWords.Runs(row)).Select(kept => kept.Key).ToArray())
         {
             Tells(script, new SaidLine(words));
+        }
+    }
+
+    /// <summary>The preview that lines called the open one is not open any more (<see cref="OpenWord"/>).</summary>
+    public void Previews(string now)
+    {
+        foreach (var (script, (text, line)) in _kept.ToArray())
+        {
+            _kept[script] = (text, line with { Text = OpenWord.Said(line.Text, now) });
         }
     }
 

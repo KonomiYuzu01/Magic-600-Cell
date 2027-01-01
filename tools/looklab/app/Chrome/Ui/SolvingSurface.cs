@@ -69,7 +69,11 @@ internal sealed partial class StripCellView : PanelContainer, IKeepsKeys
     public const float HeldEdge = .6f;
     // The item that the solver pressed keeps the edge of the link.
     public void Stress(bool on) { stressed = on; QueueRedraw(); }
-    public void Hold(string? fact) { held = fact != null; TooltipText = fact == null ? Tip : Tip + "\n" + fact; QueueRedraw(); }
+    // Where the strip scrolls, the cell at its edge is drawn shortened: the tooltip has the word with its state too.
+    public void Hold(string? fact)
+    {
+        held = fact != null; TooltipText = (Tip.Contains(word.Text, StringComparison.Ordinal) ? "" : word.Text + "\n") + Tip + (fact == null ? "" : "\n" + fact); QueueRedraw();
+    }
     private Tween? flashTween;
     public event Action<string, bool>? Hover;
     public event Action<string>? Chosen;

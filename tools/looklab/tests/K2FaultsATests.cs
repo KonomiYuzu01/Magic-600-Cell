@@ -145,7 +145,7 @@ internal static partial class Program
     // F23: where no part of the window runs scripts, a typed call with a bracket is its row, and any other line stays with the reason.
     private static void K2FaultsNobodyRunsScriptsInTheFinder()
     {
-        string palette = Repo("tools/looklab/app/Chrome/Ui/CommandPalette.cs"); Check(palette.Contains("TypedLine != null", StringComparison.Ordinal) && palette.Contains("if (!scripts) { Tell(NoScripts); return false; }", StringComparison.Ordinal), "a line with a bracket goes to nobody and the finder closes");
+        string palette = Repo("tools/looklab/app/Chrome/Ui/CommandPalette.cs"); Check(palette.Contains("TypedLine != null", StringComparison.Ordinal) && palette.Contains("if (!scripts) return Refuse(NoScripts);", StringComparison.Ordinal), "a line with a bracket goes to nobody and the finder closes");
         PaletteModel model = D03RunFixPalette(true);
         foreach (var (line, calls) in new[] { ("file.document.save_as(\"files/plan.6cs\")", true), ("session.undo();", true), ("session.undo()", true), ("let x = f(1)", false), ("file.document.opened(\"a\")", false), ("file.document.save_as(\"a", false) })
         {

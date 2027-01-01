@@ -17,7 +17,8 @@ public sealed partial class ChromeFrame
     private readonly HFlowContainer band = new() { Name = BandName };
     private FitScroll? bandPart;
 
-    // It lies over the top edge of the views' pictures, below the heads of their panes, so no view moves or shrinks when it comes or goes.
+    // It lies over the top edge of the views' pictures, below the heads of their panes, so no view moves or shrinks when it comes or goes. What
+    // takes a press at that edge, a view's marks and the panel in the place of a closed opening, stands below it meanwhile (ViewFrame.Covered).
     private void AddBand(Container window, Control centre, int line)
     {
         ChromeWidgets.Detach(band);
@@ -35,7 +36,7 @@ public sealed partial class ChromeFrame
     // As wide as the views that stand at the top, without what a drawer covers of them; of many states it scrolls rather than hide a picture.
     private void PlaceBand()
     {
-        if (bandPart is not { Visible: true } part) return;
+        if (bandPart is not { Visible: true } part) { foreach (ViewFrame view in new[] { Global, Local }) Cover(view, 0); return; }
         ViewFrame[] views = new[] { Global, Local }.Where(view => view.IsVisibleInTree()).OrderBy(view => view.GetGlobalRect().Position.Y).ToArray();
         if (views.Length == 0) return;
         Rect2[] row = views.Where(view => view.GetGlobalRect().Position.Y < views[0].GetGlobalRect().End.Y - 1).Select(view => view.Slot.GetGlobalRect()).ToArray();
@@ -43,6 +44,19 @@ public sealed partial class ChromeFrame
         if (drawer is { } open && IsInstanceValid(open.Box)) { Rect2 box = open.Box.GetGlobalRect(); if (open.Side == DockSide.Left) left = Math.Max(left, box.End.X); else right = Math.Min(right, box.Position.X); }
         part.GlobalPosition = new Vector2(left, top);
         part.Size = new Vector2(Math.Max(0, right - left), Math.Min(part.NaturalHeight(), Math.Max(part.CustomMinimumSize.Y, (low - top) / 3)));
+        Rect2 lies = part.GetGlobalRect();
+        foreach (ViewFrame view in new[] { Global, Local })
+        {
+            Rect2 slot = view.Slot.GetGlobalRect();
+            Cover(view, view.IsVisibleInTree() ? FrameFit.Covered((slot.Position.X, slot.End.X, slot.Position.Y), (lies.Position.X, lies.End.X, lies.End.Y)) : 0);
+        }
+    }
+
+    private void Cover(ViewFrame view, int height)
+    {
+        if (view.Covered == height) return;
+        view.Covered = height;
+        if (view == Local && localLayout != null && IsInstanceValid(localLayout)) localLayout.QueueSort();
     }
 
     /// <summary>Whether a point of the window is on the band. A press there is the band's, whatever view lies beneath it.</summary>
@@ -74,8 +88,23 @@ public sealed partial class ChromeFrame
     // The panes that can have it besides the two views, each with the thick frame drawn over it, so that nothing moves for it.
     private readonly List<PaneRing> rings = new();
 
-    // Called when the pane has its content: the frame is drawn over it.
-    private T Ringed<T>(T pane) where T : PanelContainer { rings.Add(PaneRing.Over(pane, Tokens)); return pane; }
+    // Called when the pane has its content: the frame is drawn over it. What the pane holds has the frame's room at its sides from the
+    // start, so that no letter is beneath the frame and nothing moves when it shows. Above and below it scrolls, or has a room of its own.
+    private T Ringed<T>(T pane) where T : PanelContainer
+    {
+        var room = new MarginContainer { Name = "RingRoom", MouseFilter = MouseFilterEnum.Ignore };
+        foreach (Node held in pane.GetChildren()) { pane.RemoveChild(held); room.AddChild(held); }
+        pane.AddChild(room);
+        // The pane's own style is known once it has its theme.
+        pane.ThemeChanged += () =>
+        {
+            StyleBox own = pane.GetThemeStylebox("panel");
+            foreach ((string margin, Side side) in new[] { ("margin_left", Side.Left), ("margin_right", Side.Right) })
+                room.AddThemeConstantOverride(margin, FrameFit.RingRoom(Tokens.Px("focus.width"), own.GetMargin(side)));
+        };
+        rings.Add(PaneRing.Over(pane, Tokens));
+        return pane;
+    }
 
     // What had the keyboard is done with it: the view that was chosen before has it again, unless another text or panel has it now.
     // `done`: the part that lets go of it.
@@ -222,7 +251,7 @@ public sealed partial class PaneRing : Control
     public override void _Draw()
     {
         if (!on) return;
-        float width = 2 * tokens.Px("focus.width");
+        float width = FrameFit.RingWidth(tokens.Px("focus.width"));
         DrawRect(new Rect2(-Position, pane.Size).Grow(-width / 2), tokens.C("control.focus"), false, width);
     }
 }

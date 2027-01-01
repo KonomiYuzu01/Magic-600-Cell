@@ -116,8 +116,9 @@ stops at every new command without a rule, and `--gaps` shows the new ADR items.
 ### S3-02 The faults that can wait
 
 - **Goal.** The list of faults that earlier reads and runs put off is in one place, and each is repaired, refused or decided.
-- **Why.** The rule of 25 December 2026 puts a fault that appears only in an imagined case on a list instead of holding up a merge (`AGENTS.md`, "Reads
-  and repairs"). That list was due before run 1; what was left then, and what has been put off since, ends here. The plan's exit asks for no open
+- **Why.** The rule of 25 December 2026 put a fault that appears only in an imagined case on a list instead of holding up a merge. Since 31 December 2026
+  every fault waits for stage 3 but lost data, wrong results, crashes, a crossed human-solve boundary and what would block the second solver run
+  (`AGENTS.md`, "Reads and repairs"), so the list also holds faults that ordinary use meets, and it ends here. The plan's exit asks for no open
   blocker or major, and the owner decides each minor.
 - **File.** The table below, on this page. The integrator fills it from the read reports, the pull requests' "can wait" lists, the run 1 and run 2 rows and
   ADR-D03's open rows. Agents work only from the table.

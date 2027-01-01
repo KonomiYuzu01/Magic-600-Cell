@@ -250,7 +250,10 @@ class HandoffTests(unittest.TestCase):
 
         source = (ROOT / "rust" / "c600-k2-judge" / "src" / "unit.rs").read_text(encoding="utf-8")
         table = source.split("const SHORT", 1)[1].split("];", 1)[0]
-        named = set(re.findall(r'\("([^"]+)", "([^"]+)"\)', table))
+        # An end may stand there by the name of its constant.
+        texts = dict(re.findall(r'const ([A-Z_]+): &str = "([^"]+)";', source))
+        rows = re.findall(r'\((?:"([^"]+)"|([A-Z_]+)), "([^"]+)"\)', table)
+        named = {(text or texts[constant], kind) for text, constant, kind in rows}
         ends = {(reason, kind) for reason, (kind, _) in driver.REASONS.items()}
         self.assertEqual(named, {end for end in ends if end[1] in ("solver", "product")})
         self.assertEqual({reason for reason, kind in ends if kind == "finished"}, {"finish"})

@@ -328,8 +328,13 @@ struct ResearchJob {
     command: Value,
 }
 
-/// The jobs that leave an action in the journal of their research session, each time that they complete.
-const DURABLE: [&str; 2] = ["research.check.run", "research.run.reproduce"];
+/// The jobs that leave an action in the journal of their research session, each time that they complete, and how the name of their
+/// record begins. The research host (`c600-research`, `panel/host.rs`) has no others that write a record.
+const DURABLE: [(&str, &str); 4] = [
+    ("research.check.run", "research.run/"), ("research.run.reproduce", "research.reproduction/"), ("research.claim.make", CLAIM), ("research.claim.edit", CLAIM),
+];
+/// The end of a run or a reproduction names it. That of a claim names nothing, and gives zeros.
+const CLAIM: &str = "claim/";
 
 /// Follows the end of a research job into the journal of its session.
 fn researched(row: &Value, job: &ResearchJob, session: &mut Research, solves: &mut [Solve]) -> Result<()> {
@@ -344,11 +349,15 @@ fn researched(row: &Value, job: &ResearchJob, session: &mut Research, solves: &m
         own = next.filter(|tx| command(tx).is_ok_and(|id| id == job.command)).cloned().map(|tx| (at, tx));
     }
     let Some((at, tx)) = own else {
-        let durable = DURABLE.iter().any(|name| job.row == sha256_hex(name.as_bytes()));
+        let durable = DURABLE.iter().any(|(name, _)| job.row == sha256_hex(name.as_bytes()));
         return confirm(!(completed && durable), "a research action that no journal holds");
     };
     let last = hash(row, "last")?;
-    let named = |write: &Value| string(write, "name").is_ok_and(|name| name.ends_with(&format!("/{last}")));
+    let begins = DURABLE.iter().find(|(name, _)| tx.get("row") == Some(&text(name))).map(|(_, begins)| *begins);
+    let named = |write: &Value| {
+        let name = string(write, "name").ok().zip(begins).and_then(|(name, begins)| name.strip_prefix(begins));
+        name.is_some_and(|name| name == last || begins == Some(CLAIM) && last.bytes().all(|digit| digit == b'0'))
+    };
     let fits = completed
         && job.row == sha256_hex(string(&tx, "row")?.as_bytes())
         && nat(&tx, "order")? == solves[at].actions
@@ -826,9 +835,10 @@ fn launch(rows: &mut Rows, end: &Value, number: u64, unseen: bool, solves: &mut 
             continue;
         }
         let (count, rows) = (nat(kept, name)?, main.begun[i]);
-        // A command that was lost with its rows has two of them at least, and the pause and the closing stand there too.
+        // A command that was lost with its rows has two of them at least, and the pause and the closing stand there too. More commands
+        // than the program counted were never lost.
         let unseen = count.saturating_sub(rows);
-        if missed > 0 && WORKS[i] == "dispatch" && unseen < missed / 2 {
+        if missed > 0 && WORKS[i] == "dispatch" && rows <= count && unseen < missed / 2 {
             sums.lost.iter_mut().for_each(|lost| lost.push(Lost { launch: number, rows: missed, commands: unseen }));
             sums.begun[i] = sums.begun[i].map(|sum| sum + count);
             continue;

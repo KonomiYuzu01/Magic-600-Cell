@@ -17,7 +17,7 @@ namespace Magic600.Chrome;
 //   in a field, in the editor      | the field, the editor; what it leaves runs a row as it always did
 //   in a menu of the view          | the menu, and the view stays chosen
 //   in a dialog                    | the dialog, and no view is chosen any more
-//   (1) A key that is bound in the views alone is nobody's here either, with the same words.
+//   (1) A key that is bound in the views alone is nobody's here either, with the same words; so are the raw view's own (RawView.Has).
 //   (2) Tab and Shift+Tab move the keyboard on from there, and a key that the control keeps (IKeepsKeys) is the control's, also
 //   before a preview that waits.
 //
@@ -219,15 +219,16 @@ public sealed class KeyGroup
 }
 
 // What one Esc does, from the inside out (B1.3): exactly one of these, the first that is there.
-public enum EscAct { PopUp, KeyMap, Drawer, Tuning, Loose, Preview, Ready, Stop, Frame, Nothing }
+public enum EscAct { PopUp, KeyMap, Drawer, Tuning, Loose, Preview, Page, Ready, Stop, Frame, Nothing }
 
 public static class EscOrder
 {
     // popUp: an overlay; keyMap: the key map is pinned; drawer: a side panel lies over the views; tuning: a live change of the tuning panel; job: one runs; readied:
-    // its stop is ready and the solver saw that; frame: focus mode or a maximised pair; loose: the row of steps has a step or a press that is not kept.
-    public static EscAct Next(bool popUp, bool keyMap, bool drawer, bool tuning, bool preview, bool job, bool readied, bool frame, bool loose = false) =>
+    // its stop is ready and the solver saw that; frame: focus mode or a maximised pair; loose: the row of steps has a step or a press that is not kept;
+    // page: an orbit's page is open and no view has the keyboard.
+    public static EscAct Next(bool popUp, bool keyMap, bool drawer, bool tuning, bool preview, bool job, bool readied, bool frame, bool loose = false, bool page = false) =>
         popUp ? EscAct.PopUp : keyMap ? EscAct.KeyMap : drawer ? EscAct.Drawer : tuning ? EscAct.Tuning : loose ? EscAct.Loose : preview ? EscAct.Preview
-        : job ? (readied ? EscAct.Stop : EscAct.Ready) : frame ? EscAct.Frame : EscAct.Nothing;
+        : page ? EscAct.Page : job ? (readied ? EscAct.Stop : EscAct.Ready) : frame ? EscAct.Frame : EscAct.Nothing;
 
     // Whether something nearer than the preview is there, so that this Esc is not the preview's.
     public static bool BeforePreview(bool popUp, bool keyMap, bool drawer, bool tuning, bool loose = false) => Next(popUp, keyMap, drawer, tuning, true, false, false, false, loose) != EscAct.Preview;

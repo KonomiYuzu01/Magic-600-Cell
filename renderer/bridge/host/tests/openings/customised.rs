@@ -94,7 +94,7 @@ impl Run {
     }
 
     /// The digests of the own modules that the program lists.
-    pub(super) fn kept(&self) -> Vec<String> {
+    pub(super) fn own_modules(&self) -> Vec<String> {
         let list = self.modules(&[("do", "list")]);
         let copies = at(&list, "copies").as_array().unwrap().iter();
         copies.map(|one| at(one, "name").as_str().unwrap().to_owned()).collect()
@@ -136,7 +136,7 @@ fn a_change_in_a_copy_stays_in_the_copy() {
         assert_eq!((at(&now, "overlay"), at(&now, "digest")), (at(&solve, "overlay"), at(&solve, "digest")));
         assert_eq!((at(&now, "file"), at(&now, "practice")), (&text("used"), &Value::Bool(true)));
         assert_ne!(at(&now, "applied"), &Value::Null, "the window takes them over");
-        assert_eq!(run.kept(), [at(&module, "digest").as_str().unwrap()]);
+        assert_eq!(run.own_modules(), [at(&module, "digest").as_str().unwrap()]);
 
         // Nothing is before the copy's first version, and its changes are its own.
         assert_eq!(unsafe { m6h_overlay_undo(run.0, &mut 0) }, M6H_E_HOST);
@@ -144,7 +144,7 @@ fn a_change_in_a_copy_stays_in_the_copy() {
         run.change(F8);
         assert!(run.keys_of(TOGGLE.0).contains(&"F8".to_owned()) && !run.keys_of(TOGGLE.0).contains(&TOGGLE.1.into()));
         run.modules(&[("do", "copy"), ("module", "trees")]);
-        assert_eq!(run.kept().len(), 2);
+        assert_eq!(run.own_modules().len(), 2);
         assert_eq!(account(&user), had, "the account has a change of the copy");
 
         run.request(back(&run.status()));
@@ -154,7 +154,7 @@ fn a_change_in_a_copy_stays_in_the_copy() {
             assert_eq!(at(&now, of), at(&solve, of), "{of}");
         }
         assert_ne!(at(&now, "applied"), &Value::Null);
-        assert_eq!((run.kept().len(), account(&user) == had), (1, true));
+        assert_eq!((run.own_modules().len(), account(&user) == had), (1, true));
         run.close();
 
         // The copy has its own again when it is opened by itself, and the undo of its own change.
@@ -200,7 +200,7 @@ fn a_copy_has_the_own_modules_in_use() {
     for kind in ["module_in_use", "own_module"] {
         assert_eq!((count(&answer, "came", kind), count(&answer, "stayed", kind)), (0, 1), "{kind}");
     }
-    assert_eq!((run.standing(), run.kept().len()), (shipped, 0));
+    assert_eq!((run.standing(), run.own_modules().len()), (shipped, 0));
     run.close();
 }
 
@@ -355,7 +355,7 @@ fn a_copy_has_the_customisations_of_the_moment_that_it_was_asked_for() {
     run.stands();
     run.ok(run.enters(job));
     assert_eq!(at(&run.customisations(), "overlay"), &object(FULL));
-    assert_eq!(run.kept(), [at(&module, "digest").as_str().unwrap()]);
+    assert_eq!(run.own_modules(), [at(&module, "digest").as_str().unwrap()]);
     run.request(back(&run.status()));
     assert_eq!(at(&run.customisations(), "overlay/keymap"), object(F8).get("keymap").unwrap());
     run.close();

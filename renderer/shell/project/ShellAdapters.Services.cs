@@ -51,6 +51,9 @@ internal interface IServicesAdapter : IShellAdapter
     /// solver decided on it.</summary>
     void Switched();
 
+    /// <summary>The window loses the front (<see cref="SessionServices.KeepNow"/>).</summary>
+    void LeavesFront();
+
     /// <summary>The main views the window draws now. Called when it changes and once at the start.</summary>
     void Views(bool global, bool local);
 
@@ -261,6 +264,11 @@ internal sealed class ServicesAdapter : IServicesAdapter
         {
             services.Settle();
             Show(services, false);
+            // A line that nobody asked for takes the place of no other.
+            if (_seat?.Frame is { Message: null } frame && services.TakeLine() is { } line)
+            {
+                frame.Say(line);
+            }
             // A question that a job's end raised waits for whatever is open.
             if (services.Asks && _seat?.Frame.OpenOverlay == null)
             {
@@ -348,6 +356,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
         }
     }
 
+    public void LeavesFront() => _services?.KeepNow();
+
     public void Switched()
     {
         _decided = null;
@@ -418,6 +428,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
         public string? Prepare() => _seat.Prepare();
 
         public bool Waits => _seat.Waits();
+
+        public ulong KeepTexts(bool now) => _library.KeepTexts(_host, now, out var news) == HostLibrary.Ok ? news : 0;
 
         public (bool Taken, string Answer, string Why) Services() => Take("m6h_services", _library.Services(_host));
 

@@ -2,6 +2,12 @@
 //! Its serial orders commits. The previous immutable file remains live until
 //! the next replacement has crossed the directory barrier. Neither a newer
 //! journal nor an unselected file is a reason to change the selection.
+//!
+//! Every selection names the session's log that lay beside it, whoever wrote it: an exit the one that it just wrote, all
+//! others the last one that this opening knows, and none where there was none. So a log that the selection does not name
+//! came after it, from an exit that did not come to its selection, and is never written over unseen ([`look`]). The name
+//! alone does not say that the log has the selected texts: whoever takes them from it compares first ([`same_texts`],
+//! [`recover`]).
 use super::backup::{check_stop, stale};
 use super::*;
 use crate::command_store::{io as storage, object_name};
@@ -17,6 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const SELECTED: &str = "recovery.json";
 const STAGED: &str = "documents";
 const NUMBERED: &str = "numbered";
+/// How many selections of its own an opening knows again.
+const KNOWN_HEADS: usize = 8;
 type Stop = AtomicBool;
 type Res<T> = Result<T, Error>;
 #[derive(Clone, Default)]
@@ -84,6 +92,7 @@ pub(super) struct Artifact {
     pub(super) file: String,
     digest: String,
     manifest: Option<String>,
+    /// The SHA-256 of the session's log that lay beside the texts when they were selected. An archive names none.
     native: Option<String>,
 }
 impl Artifact {
@@ -329,6 +338,11 @@ pub(crate) fn folder_tabs(r: &HistoryReader, b: &Backup<'_>, folder: &Path, stop
     let ok = tabs.as_ref().is_some_and(|s| s.tabs.iter().all(|t| t.dirty && t.name.is_none()));
     Ok((tabs, head.current.and_then(|i| i.native).filter(|_| ok), sel))
 }
+/// Whether the log in `bytes` has the very texts `tabs`, as the one has that an exit wrote with its selection.
+pub(crate) fn same_texts(bytes: &[u8], tabs: &Tabs) -> bool {
+    let log = c600_log::read(bytes).ok().map(Tabs::known);
+    log.is_some_and(|(log, unknown)| unknown.is_none() && tabs_same(&log, tabs))
+}
 /// A folder confirmed nothing: an error where no one tells it.
 fn tell(notice: Option<&Notice>) -> io::Result<()> {
     notice.map(Notice::set).ok_or_else(|| io::Error::other(place::UNCONFIRMED_BARRIER))
@@ -525,13 +539,18 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     let whole_log = if let LogState::Parsed(d, _, t, None) = &log_out { Some((d.as_str(), t)) } else { None };
     let mut proven = None;
     if let ReadOutcome::Whole(h) = &head_out {
-        let nat = h.current.as_ref().and_then(|c| c.native.as_deref());
-        proven = nat.and_then(|n| whole_log.filter(|(d, _)| *d == n).map(|(_, t)| (log_name.clone(), t.clone())));
-        for a in [&h.previous, &h.retiring].into_iter().flatten() {
-            if proven.is_none() && unpinned.contains(&a.file) {
+        // From the newest to the oldest: its texts, and then the log that it names. Where the one before names the same log,
+        // that log is older than the one before.
+        let line: Vec<_> = [&h.current, &h.previous, &h.retiring].into_iter().flatten().collect();
+        for (at, a) in line.iter().enumerate() {
+            if proven.is_none() && at > 0 && unpinned.contains(&a.file) {
                 return Err(id_err());
             }
-            proven = proven.or_else(|| whole_files.iter().find(|(n, _)| n == &a.file).cloned());
+            let came = line.get(at + 1).is_none_or(|before| before.native != a.native);
+            let log = whole_log.filter(|(d, _)| came && a.native.as_deref() == Some(*d));
+            proven = proven
+                .or_else(|| whole_files.iter().find(|(n, _)| n == &a.file).cloned())
+                .or_else(|| log.map(|(_, t)| (log_name.clone(), t.clone())));
         }
     }
     let chosen = if let Some(want) = pick {
@@ -564,13 +583,16 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     let chosen_tabs = Hashed::of(chosen_tabs, stop)?;
     // What is written is a snapshot of the open documents with the chosen texts beside them. In this one step the store is
     // as it was again: the texts join it only once they are selected, beside whatever is open by then.
-    let (input, taken) = held.with(|s| {
+    let (mut input, taken) = held.with(|s| {
         let saved = (s.documents.clone(), s.active.clone(), s.numbers, s.inventory, s.drafts.clone());
         chosen_tabs.join(s);
         let input = Input::take(s);
         (s.documents, s.active, s.numbers, s.inventory, s.drafts) = saved;
         Ok((input?.unwrap(), s.inventory))
     })?;
+    if let LogState::Own(d, _) | LogState::Parsed(d, ..) | LogState::Damaged(d, _) = &log_out {
+        input.log = Some(d.clone());
+    }
     let final_tabs = input.snapshot.tabs.clone();
     check_stop(stop)?;
     let mut prepared = input.prepare(None)?;
@@ -695,9 +717,10 @@ fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
             }
             LogState::Parsed(d, bytes, tabs, unk) => {
                 let same = selected.as_ref().is_some_and(|item| item.native.as_ref() == Some(&d));
-                // The selection names the log that was written just before it. Another one is newer, from a save that
-                // did not come to its selection, or not this program's: its texts are kept before a save writes over it.
-                let other = !same && selected.as_ref().is_some_and(|item| item.native.is_some());
+                // Every selection but an archive names the log that lay beside it, or that there was none. Another one is
+                // newer, from a save that did not come to its selection, or not this program's: its texts are kept before
+                // a save writes over it.
+                let other = !same && selected.as_ref().is_some_and(|item| item.manifest.is_none());
                 let covered = |s: &DocumentStore| {
                     s.drafts.selected_tabs.as_ref().is_some_and(|(_, texts)| tabs_covered(&tabs, texts))
                 };
@@ -906,7 +929,12 @@ pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p:
     }
     let _ = links::keep(h, r);
     let (next_digest, next) = (artifact.digest.clone(), old.next(artifact)?);
-    h.with(|s| Ok(s.drafts.written_heads.push(next.clone())))?;
+    h.with(|s| {
+        // A selection that may not have lasted is the last one or the one before it: a long session forgets the others.
+        let heads = &mut s.drafts.written_heads;
+        heads.drain(..heads.len().saturating_sub(KNOWN_HEADS));
+        Ok(heads.push(next.clone()))
+    })?;
     next.commit(
         h,
         (r, &places, notice, old.serial <= 1, menu),
@@ -925,9 +953,24 @@ pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p:
 }
 
 pub(super) struct Input {
-    inventory: u64,
+    pub(super) inventory: u64,
     folder: PathBuf,
-    snapshot: Tabs,
+    pub(super) snapshot: Tabs,
+    /// The session's log that lies in the folder, as far as this opening knows ([`Drafts::seen`]).
+    log: Option<String>,
+}
+/// Says between two steps of a writing whether it goes on. An error ends it, with nothing selected and nothing left behind.
+type Go<'a> = &'a dyn Fn() -> Res<()>;
+/// A file that is written only while the writing goes on.
+struct While<'a>(&'a mut std::fs::File, Go<'a>);
+impl io::Write for While<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        (self.1)().map_err(|e| io::Error::other(e.detail))?;
+        self.0.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 pub(super) struct Prepared {
     inventory: u64,
@@ -938,9 +981,13 @@ pub(super) struct Prepared {
 }
 impl Prepared {
     pub(super) fn commit(self, held: &mut impl Held, notice: Option<&Notice>) -> Res<()> {
+        self.commit_while(held, notice, &|| Ok(()))
+    }
+    /// Asks `go` last when nothing but the rename is left to do.
+    pub(super) fn commit_while(self, held: &mut impl Held, notice: Option<&Notice>, go: Go<'_>) -> Res<()> {
         let Self { inventory, root, artifact, tabs, mut pending } = self;
-        let go = Stop::new(false);
-        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || Ok(()), &mut pending, &go)
+        let stop = Stop::new(false);
+        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || go(), &mut pending, &stop)
     }
 }
 impl Input {
@@ -948,10 +995,14 @@ impl Input {
         let Some(folder) = &s.private else { return Ok(None) };
         let mut snapshot = s.snapshot()?;
         snapshot.preferences = None;
-        Ok(Some(Self { inventory: s.inventory, folder: folder.clone(), snapshot }))
+        Ok(Some(Self { inventory: s.inventory, folder: folder.clone(), snapshot, log: s.drafts.seen.clone() }))
     }
+    /// `native` is the log that is written with these texts, just before they are selected.
     pub(super) fn prepare(self, native: Option<&[u8]>) -> Res<Prepared> {
-        let Self { inventory, folder, snapshot } = self;
+        self.prepare_while(native, &|| Ok(()))
+    }
+    pub(super) fn prepare_while(self, native: Option<&[u8]>, go: Go<'_>) -> Res<Prepared> {
+        let Self { inventory, folder, snapshot, log } = self;
         let root = saves_root(&folder, true).map_err(storage)?.unwrap();
         place::sync_dir(&folder, true).map_err(storage)?;
         let (file, path, mut out) = loop {
@@ -964,15 +1015,15 @@ impl Input {
             }
         };
         let mut pending = Pending::new(path.clone())?;
-        let digest = snapshot.write_framed(&mut out)?;
-        place::durable_step("texts_write", &path);
+        let digest = snapshot.write_framed(&mut While(&mut out, go))?;
+        (place::durable_step("texts_write", &path), go()?);
         (out.sync_all().map_err(storage)?, place::durable_step("texts_sync", &path));
-        drop(out);
-        (root.sync().map_err(storage)?, pending.seal()?);
+        (drop(out), go()?);
+        (root.sync().map_err(storage)?, pending.seal()?, go()?);
         if fingerprint(&path, &Stop::new(false))? != digest {
             return Err(Error::new(DIGEST, "document generation readback"));
         }
-        let artifact = Artifact { file, digest, manifest: None, native: native.map(sha256_hex) };
+        let artifact = Artifact { file, digest, manifest: None, native: native.map(sha256_hex).or(log) };
         Ok(Prepared { inventory, root, artifact, tabs: snapshot.tabs, pending })
     }
 }

@@ -135,6 +135,7 @@ impl Played {
             solve = solve.reopen();
             match mode {
                 "m11_set" => _ = solve.send("work.layout.set", hand("ZGVm")),
+                "m11_line" => _ = solve.send("session.branch.select", object([("head", int(2)), ("confirm", Value::Bool(true))])),
                 "m11_undo" => solve.step("layout.undo"),
                 "m11_redo" => {
                     solve.step("layout.undo");
@@ -152,8 +153,19 @@ impl Played {
             if mode.starts_with("m1_layout") {
                 solve.layout();
             }
-            if mode == "m1_stored" {
-                solve.send("work.layout.set", hand("YWJj"));
+            if mode.starts_with("m1_stored") || mode.starts_with("m1_arranged") {
+                solve.send("work.layout.set", hand(if mode.starts_with("m1_arranged") { "AAAAYWJj" } else { "YWJj" }));
+            }
+        } else if mode.starts_with("line") {
+            // The solver tries something on a line of their own, beside the one that stands, and may take it over.
+            solve.turn(1);
+            solve.turn(3);
+            solve.send("session.branch.open", object([("at", int(1))]));
+            solve.turn(5);
+            solve.send("session.branch.select", object([("head", int(2)), ("confirm", Value::Bool(true))]));
+            solve.step("session.undo");
+            if mode == "line_taken" {
+                solve.send("session.branch.take", object([("line", int(3))]));
             }
         } else if mode == "quick" {
             solve.turn(1);
@@ -164,6 +176,17 @@ impl Played {
             solve.turn(3);
         } else if mode == "m5_ok" || mode == "m5_unpressed" || mode == "m5_imported" {
             solve.turn(1);
+        } else if mode == "m5_log" {
+            // The log of another solve turns the same cell.
+            let other = root.join("other");
+            let mut log = Solve::new(&other);
+            let solved = log.layer.snapshot().digest().to_owned();
+            log.turn(1);
+            let state = log.layer.snapshot().digest().to_owned();
+            drop(log);
+            let line = v(v(&journal_prefixes(&fs::read(other.join("journal")).unwrap()).1[1], "transaction"), "recipe").clone();
+            let checked = c600_command::CheckedFile { file: "files/log-1.c600log".into(), sha256: sha256_hex(b"log") };
+            solve.import(checked, solved, line, &state);
         } else if mode.ends_with("_stored") {
             if mode == "m5_beside_stored" { solve.turn(1); }
             if mode == "m2_stored" { [1, 3].into_iter().for_each(|letter| solve.turn(letter)); }
@@ -418,10 +441,10 @@ impl Played {
                 cur_prev = 0;
                 raw_stream.push(host(1, "handed", [("opening", int(1)), ("order", int(order)), ("id", int(cur_rev))]));
                 raw_stream.push(host(1, "done", [("id", int(cur_rev)), ("state", post.clone())]));
-                let cam = if mode == "m1_layout_camera" && i + 1 == txs.len() { "away" } else { "home" };
+                let cam = if mode.ends_with("_camera") && i + 1 == txs.len() { "away" } else { "home" };
                 cur_cam = cam;
                 (cur_f, cur_s, cur_d) = push_frame(&mut raw_stream, &mut next_frame, &mut clock, cur_rev, 0, cur_cam);
-            } else if mode == "m1_layout_camera" {
+            } else if mode.ends_with("_camera") {
                 cur_cam = "away";
                 (cur_f, cur_s, cur_d) = push_frame(&mut raw_stream, &mut next_frame, &mut clock, cur_rev, 0, cur_cam);
             } else {
@@ -433,7 +456,7 @@ impl Played {
         let final_frames = frames.len() as u64 - u64::from(mode == "es_exit");
         if mode.starts_with("m1") {
             let turned = if mode == "m1_layout_home" { "home" } else { "away" };
-            if mode != "m1_layout_camera" {
+            if !mode.ends_with("_camera") {
                 record_look(&mut raw_choices, &mut handoff_pics, &mut seen_rows, &mut next_look, &mut next_press, &mut clock, cur_f, cur_rev, 0, "home", cur_s, cur_d, final_frames, false);
                 (cur_f, cur_s, cur_d) = push_frame(&mut raw_stream, &mut next_frame, &mut clock, cur_rev, 0, turned);
             }
@@ -691,7 +714,7 @@ impl Played {
     }
 
     /// [`Self::edit`] of a program that lost its last rows, as many as its last one says, and `commands` commands among them.
-    fn edit_with(&self, change_rows: impl FnOnce(&mut Vec<Value>, &mut Vec<Value>, &mut Vec<Value>), commands: usize) {
+    fn edit_with(&self, change_rows: impl FnOnce(&mut Vec<Value>, &mut Vec<Value>, &mut Vec<Value>), commands: isize) {
         let (stream_path, choices_path) = (self.record_dir.join("stream.jsonl"), self.record_dir.join("choices.jsonl"));
         let ((stream_header, mut stream), (choices_header, mut choices)) = (bodies(&stream_path), bodies(&choices_path));
         let mut log = self.log();
@@ -725,7 +748,7 @@ impl Played {
             let researched = int(host.iter().filter(|r| is(r, "rbegin")).count());
             let works = |work: &str| host.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text(work))).count();
             let (mut said, mut counted) = (host.last().map_or(Value::Null, |_| own(&host)),
-                object([("dispatch", int(works("dispatch") + commands)), ("job", int(works("job"))), ("research", researched)]));
+                object([("dispatch", int(works("dispatch").checked_add_signed(commands).unwrap())), ("job", int(works("job"))), ("research", researched)]));
             if silent.is_some() { counted = object([("dispatch", Value::Null), ("job", Value::Null)]) }
             if *silent == Some(text("whole")) { said = object([("rows", int(0)), ("last", text(""))]) }
             object([
@@ -812,7 +835,7 @@ impl Drop for Played {
 }
 
 /// Ends the program's rows of a unit behind a completed `app.exit`, with `rows` of them lost and `commands` begun among those.
-fn lose(p: &Played, rows: usize, commands: usize, fate: &str) {
+fn lose(p: &Played, rows: usize, commands: isize, fate: &str) {
     p.edit_with(|stream, _, _| {
         let closing = stream.iter().position(|r| is(r, "closing")).unwrap();
         let at = v(&stream[closing], "at").clone();
@@ -841,6 +864,19 @@ fn m1_open_point_layout_and_moves_between_camera_looks() {
     let (code, val, err) = p.run_unit("verdict.json");
     assert_eq!(code, 0, "stderr={err} verdict={}", val.canonical());
     assert_eq!(v(&val, "verdict"), &text("Passed"));
+}
+
+/// The window stores its arrangement by itself while the solver turns the camera, and names no press for it. That is no step of a history.
+/// A step of the layout that nobody pressed for is one, also where it writes the same record without the window's mark, as a script does
+/// whose change is kept. Then nobody knows what turned the camera.
+#[test]
+fn an_arrangement_that_the_window_stored_is_no_step_between_camera_looks() {
+    for (mode, wanted) in [("m1_arranged_camera", 0), ("m1_stored_camera", 4), ("m1_layout_camera", 4)] {
+        let p = Played::new(&format!("unpressed-{mode}"), "run1/M1/1", "M1", mode);
+        p.edit(|stream, _, _| set(stream.iter_mut().rfind(|r| is(r, "dispatch")).unwrap(), "press", int(0)));
+        let (code, said) = p.verdict("verdict.json");
+        assert_eq!(code, wanted, "{mode}: {said}");
+    }
 }
 
 #[test]
@@ -1083,6 +1119,39 @@ fn never_passes_evidence_of_another_unit_start_or_run() {
     assert_eq!(v(&val3, "verdict"), &text("Failed"));
 }
 
+/// The log of another solve brings its moves in one step, and M10 alone asks for that. Here it would be the turn that moves Q.
+#[test]
+fn the_moves_of_an_imported_log_are_the_solvers_in_no_other_task() {
+    for (task, mode) in [("M5", "m5_log"), ("EJ", "m5_log")] {
+        let p = Played::new(&format!("log-{task}"), &format!("run2/{task}/1"), task, mode);
+        let (code, val, _) = p.run_unit("verdict.json");
+        assert_eq!((code, v(&val, "general")), (2, &text("Failed")), "{task}: {}", val.canonical());
+        assert!(v(&val, "reasons").canonical().contains("unit used an imported log"), "{task}: {}", val.canonical());
+    }
+}
+
+/// The driver writes the same pins at each of its starts. A log in which a later start has others tells of two units.
+#[test]
+fn every_start_of_the_driver_is_of_the_same_unit() {
+    let p = Played::new("starts", "run1/M1/1", "M1", "m1");
+    p.edit(|_, _, log| {
+        let again = log[0].clone();
+        log.insert(log.iter().position(|r| is(r, "end")).unwrap(), again);
+    });
+    let (code, said) = p.verdict("same.json");
+    assert_eq!(code, 0, "{said}");
+    let mut kept = text("");
+    for (key, other, wanted) in [("unit", "run1/M1/2", 2), ("program", "another program", 2), ("channel", "script", 4)] {
+        p.edit(|_, _, log| {
+            let pins = change(log.iter_mut().rfind(|r| is(r, "began")).unwrap(), "pins");
+            kept = std::mem::replace(change(pins, key), text(other));
+        });
+        let (code, said) = p.verdict(&format!("{key}.json"));
+        assert_eq!(code, wanted, "{key}: {said}");
+        p.edit(|_, _, log| *change(change(log.iter_mut().rfind(|r| is(r, "began")).unwrap(), "pins"), key) = kept.clone());
+    }
+}
+
 #[test]
 fn ej_without_documents_is_unprovable_and_catches_imported_macro() {
     let p = Played::new("never-unjudged", "run1/EJ/1", "EJ", "m5_ok");
@@ -1218,6 +1287,33 @@ fn m11_may_undo_the_layout_of_its_start_and_no_move_of_it() {
     let (code, val, _) = Played::new("m11-move", "run1/M11/1", "M11", "m11_move").run_unit("verdict.json");
     assert_eq!((code, v(&val, "general")), (2, &text("Failed")), "{}", val.canonical());
     assert!(v(&val, "reasons").canonical().contains("action targeted a prepared entry"), "{}", val.canonical());
+    // Nor by going to another step of it, which no number of a prepared action tells.
+    let (code, val, _) = Played::new("m11-line", "run1/M11/1", "M11", "m11_line").run_unit("verdict.json");
+    assert_eq!((code, v(&val, "general")), (2, &text("Failed")), "{}", val.canonical());
+    assert!(v(&val, "reasons").canonical().contains("a move to a line left the prepared entries"), "{}", val.canonical());
+}
+
+/// A move between the lines has a press of the solver as a turn has, although it has no turn of its own, and no answer depends on
+/// whether the line at the end was taken over.
+#[test]
+fn a_unit_over_lines_has_its_presses_and_ends_where_the_solver_is() {
+    let answers = ["line", "line_taken"].map(|mode| {
+        // EJ asks for no state at its end, so its general part is what is seen here.
+        let p = Played::new(&format!("lines-ej-{mode}"), "run1/EJ/1", "EJ", mode);
+        let (code, val, _) = p.run_unit("verdict.json");
+        assert_eq!((code, v(&val, "general")), (4, &text("Passed")), "{mode}: {}", val.canonical());
+        p.edit(|stream, _, _| {
+            let moved = hash("session.branch.open");
+            set(stream.iter_mut().find(|r| is(r, "dispatch") && v(r, "row") == &moved).unwrap(), "press", int(0));
+        });
+        assert_eq!(p.verdict("unpressed.json").0, 2, "{mode}");
+        // Three commits are far from a finished solve, so ES fails in both, and in both for the same reasons.
+        let (code, val, err) = Played::new(&format!("lines-es-{mode}"), "run1/ES/1", "ES", mode).run_unit("verdict.json");
+        assert_eq!((code, v(&val, "verdict")), (2, &text("Failed")), "{mode}: stderr={err} {}", val.canonical());
+        assert_eq!(v(v(&val, "facts"), "commit_count"), &int(3), "{mode}: {}", val.canonical());
+        v(&val, "reasons").clone()
+    });
+    assert_eq!(answers[0], answers[1]);
 }
 
 #[test]
@@ -1330,7 +1426,7 @@ fn rested(name: &str, task: &str, code: usize, told: &[Value]) -> (Value, String
     (v(&val, "general").clone(), val.canonical())
 }
 
-/// The driver closes the program for a rest, and the program says that the solver left unsaved text. A long unit rests over every end of
+/// The driver closes the program for a rest or after the end, and the program says that the solver left unsaved text. A long unit rests over every end of
 /// the program, with the code that the driver's own row tells: what the program did is known up to its last row. Nothing else that ends
 /// with an error is known by it.
 #[test]
@@ -1356,12 +1452,12 @@ fn a_rest_over_unsaved_text_is_a_known_end() {
         ("killed", 1, vec![end("paused"), closed(1, true)]),
         ("broke", 3, vec![exit(3, true), end("paused")]),
         ("not-asked", 4, vec![exit(4, false)]),
+        ("finished", 4, vec![end("finished"), closed(4, false)]),
     ] {
         let (general, said) = rested(&format!("rest-{tag}"), "EJ", code, &told);
         assert_eq!(general, text("Passed"), "{tag}: {said}");
     }
     for (tag, code, told) in [
-        ("finished", 4, vec![end("finished"), closed(4, false)]),
         ("solver", 4, vec![end("solver"), closed(4, false)]),
         ("other-codes", 1, vec![end("paused"), closed(4, false)]),
         ("untold", 4, vec![end("paused")]),
@@ -1378,6 +1474,42 @@ fn a_rest_over_unsaved_text_is_a_known_end() {
     }
 }
 
+/// The solver said `finish`, and then the driver closed the window over text that nobody had saved. Its note says that this came at the
+/// end, and it takes nothing from the unit. A program that the solver closed so is another matter, and so is one that broke down.
+#[test]
+fn a_finished_unit_closed_over_unsaved_text_keeps_its_end() {
+    let closed = |name: &str, task: &str, code: usize, ended: bool, key: &str, reason: &str, note: &str| {
+        let p = Played::new(name, &format!("run1/{task}/1"), task, if task == "M1" { "m1" } else { "m5_ok" });
+        p.edit(|stream, _, log| {
+            set(stream.last_mut().unwrap(), "code", int(code));
+            let at = log.iter().position(|r| is(r, "end")).unwrap();
+            log.insert(at + 1, object([("kind", text("closed")), ("code", int(code)), ("ended", Value::Bool(ended))]));
+            log.insert(at, object([("kind", text("opened"))]));
+            set(log.last_mut().unwrap(), key, Value::Array(vec![Value::Array(vec![text(reason), text(note)])]));
+        });
+        let (_, val, _) = p.run_unit("verdict.json");
+        (v(&val, "verdict").clone(), v(&val, "general").clone(), val.canonical())
+    };
+    const LEFT: &str = "closed over unsaved text";
+    let (verdict, _, said) = closed("finished-unsaved", "M1", 4, false, "also", LEFT, "at the end: code 4, ended False");
+    assert_eq!(verdict, text("Passed"), "{said}");
+    for (name, code, ended, key, reason, note) in [
+        ("unsaved", 4, false, "also", LEFT, "at the end: code 4, ended False"),
+        ("broke", 1, true, "beside", "crash", "at the end: code 1, ended True"),
+    ] {
+        let (_, general, said) = closed(&format!("finished-{name}-long"), "EJ", code, ended, key, reason, note);
+        assert_eq!(general, text("Passed"), "{name}: {said}");
+        assert!(!said.contains("the unit ended"), "{name}: {said}");
+    }
+    for (name, code, ended, reason, note) in [
+        ("by-the-solver", 4, false, LEFT, "exit code 4"), ("without-a-note", 4, false, LEFT, ""),
+        ("crash", 1, false, "crash", "at the end: code 1, ended False"),
+    ] {
+        let (verdict, _, said) = closed(&format!("finished-{name}"), "M1", code, ended, "also", reason, note);
+        assert_eq!(verdict, text("Failed"), "{name}: {said}");
+    }
+}
+
 /// A start of the program that did not come to a launch, or whose launch nobody wrote down as opened, stands between the others. The
 /// rest that came before it is still a rest, and no other launch takes its place.
 #[test]
@@ -1387,7 +1519,7 @@ fn a_start_without_a_window_takes_no_rest_away() {
     let closed = object([("kind", text("closed")), ("code", int(4)), ("ended", Value::Bool(false))]);
     let resting = [plain("opening"), plain("opened"), end.clone(), closed.clone()];
     let left = object([("kind", text("closed")), ("code", Value::Null), ("ended", Value::Bool(false))]);
-    let failed = [plain("began"), plain("opening"), end, left];
+    let failed = [plain("opening"), end, left];
     for (name, code, launched, wanted) in [("never-started", 4, false, "Passed"), ("not-opened", 4, true, "Passed"), ("crashed", 1, true, "Unprovable")] {
         let p = Played::new(&format!("start-{name}"), "run1/EJ/1", "EJ", "m5_ok");
         p.edit(|stream, choices, log| {
@@ -1404,8 +1536,8 @@ fn a_start_without_a_window_takes_no_rest_away() {
             // Each row of the driver keeps the row of the log that it belongs to, also behind the new one.
             let cut = log.iter().position(|r| is(r, "end")).unwrap();
             let first = log.iter().position(|r| is(r, "seen")).unwrap();
-            let again = [plain("began"), plain("opening"), plain("opened")];
-            log.splice(cut..cut, [&resting[2..], &failed[..], &again[..]].concat());
+            let began = [log.iter().find(|r| is(r, "began")).unwrap().clone()];
+            log.splice(cut..cut, [&resting[2..], &began[..], &failed[..], &began[..], &[plain("opening"), plain("opened")]].concat());
             log.splice(first..first, resting[..2].iter().cloned());
             for r in choices.iter_mut().filter(|r| !is(r, "pressed")) {
                 let row = v(r, "row").as_i64().unwrap() as usize;
@@ -2256,7 +2388,7 @@ fn a_long_unit_bears_the_rows_that_were_lost_behind_the_exit() {
 
 #[test]
 fn every_other_loss_leaves_a_long_unit_unprovable() {
-    let refused = |name: &str, task: &str, mode: &str, rows: usize, commands: usize, fate: &str, why: &str| {
+    let refused = |name: &str, task: &str, mode: &str, rows: usize, commands: isize, fate: &str, why: &str| {
         let p = Played::new(name, &format!("run1/{task}/1"), task, mode);
         lose(&p, rows, commands, fate);
         let (code, val, err) = p.run_unit("verdict.json");
@@ -2267,6 +2399,8 @@ fn every_other_loss_leaves_a_long_unit_unprovable() {
     refused("es-no-pause", "ES", "es", 9, 2, "completed", lost);
     refused("es-no-exit", "ES", "es_exit", 9, 2, "failed", lost);
     refused("es-commands", "ES", "es_exit", 5, 3, "completed", count);
+    // The program counted fewer commands than have rows, which no loss explains.
+    refused("es-fewer", "ES", "es_exit", 9, -1, "completed", "launch 1 began 2 of the kind dispatch, and 3 have rows");
     refused("m5-exit", "M5", "es_exit", 9, 2, "completed", lost);
 }
 

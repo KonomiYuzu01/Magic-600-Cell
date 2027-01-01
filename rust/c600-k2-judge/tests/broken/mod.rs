@@ -79,7 +79,8 @@ fn part(name: &str, task: &str, end: End, more: impl FnOnce(&mut Rows, &mut Rows
         let mended = object([("cut", object([("choices", int(0)), ("stream", int(0))])), ("added", int(0)), ("launch", end.mended),
             ("files", object([("stream", int(cut + 1)), ("choices", int(look))]))]);
         let on = object([("kind", text("record")), ("state", text("goes on")), ("segment", int(1)), ("mended", mended)]);
-        put(log, choices, row, [end.told, vec![plain("began"), on, plain("opening"), plain("opened")]].concat());
+        let began = log.iter().find(|r| is(r, "began")).unwrap().clone();
+        put(log, choices, row, [end.told, vec![began, on, plain("opening"), plain("opened")]].concat());
         if let Some(unseen) = end.unseen {
             set(log.iter_mut().rfind(|r| r.get("state") == Some(&text("kept"))).unwrap(), "unseen", unseen);
         }

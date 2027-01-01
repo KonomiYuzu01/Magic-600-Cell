@@ -36,7 +36,7 @@ public sealed partial class OrbitRail : PanelContainer
     private readonly WordsMark words;
     // K2 P0 (R1 of ADR-D03's acceptance): the question before a click that would unset roles, in a row under the cells.
     public const string QuestionName = "OrbitQuestion", ConfirmName = "OrbitConfirm", CancelName = "OrbitCancel";
-    private HBoxContainer? question; private RailQuestion? questioned; private Control? focused;
+    private BarRow? question; private RailQuestion? questioned; private Control? focused;
     // K2 gap package 5: the line of the orbit that became finished, with its lock, in the rail's own first row, so that no view
     // moves when it comes and goes.
     public const string FinishedName = "OrbitFinished", FinishedLockName = "OrbitFinishedLock";
@@ -133,8 +133,8 @@ public sealed partial class OrbitRail : PanelContainer
         else focused = GetViewport()?.GuiGetFocusOwner();
         questioned = source.Question;
         if (questioned == null) { focused = null; return; }
-        question = new HBoxContainer { Name = "OrbitQuestionRow" };
-        Label words = ChromeWidgets.Text(questioned.Words, "AccentLabel", true); words.Name = QuestionName; question.AddChild(words);
+        question = new BarRow { Name = "OrbitQuestionRow" };
+        Label words = ChromeWidgets.Text(questioned.Words, "AccentLabel"); words.Name = QuestionName; question.Says(words);
         var yes = new OwnedButton(ConfirmName, questioned.Yes, questioned.Words); var no = new OwnedButton(CancelName, questioned.No, questioned.Keep);
         yes.Pressed += Confirm; no.Pressed += Decline;
         foreach (OwnedButton button in new[] { yes, no })

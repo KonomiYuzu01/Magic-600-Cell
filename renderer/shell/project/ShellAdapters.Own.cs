@@ -100,16 +100,16 @@ internal sealed class OwnStageAdapter : IOwnStageHost
 
 public partial class Shell
 {
-    private readonly PastDrag _ownDrag = new();
-    // What the own view was sent last: Global's shape and the camera, which it follows.
+    // What the own view was sent last: Global's shape, camera and pan, which it follows.
     private float[]? _ownShape, _ownCamera;
+    private (int X, int Y)? _ownPan;
     private int _ownOpening;
 
     private void FollowOwnOpening()
     {
         ShellAdapters.Own.Step();
         if (_ownOpening == ShellAdapters.Own.View.Openings) return;
-        (_ownOpening, _ownShape, _ownCamera) = (ShellAdapters.Own.View.Openings, null, null);
+        (_ownOpening, _ownShape, _ownCamera, _ownPan) = (ShellAdapters.Own.View.Openings, null, null, null);
         _seats.Forget("Own");
     }
 
@@ -122,10 +122,10 @@ public partial class Shell
         ShellAdapters.Own.View.SetRoom(answer != SeatAnswer.NoPane, answer is SeatAnswer.Taken or SeatAnswer.NoPane);
     }
 
-    /// <summary>Lets the own view follow Global's shape, zoom and camera while it is drawn.</summary>
+    /// <summary>Lets the own view follow Global's shape, zoom, camera and pan while it is drawn.</summary>
     private void FollowOwnView(HostLibrary library)
     {
-        if (!_seats.Has("Own") || !ShellAdapters.Own.View.IsOpen) { (_ownShape, _ownCamera) = (null, null); return; }
+        if (!_seats.Has("Own") || !ShellAdapters.Own.View.IsOpen) { (_ownShape, _ownCamera, _ownPan) = (null, null, null); return; }
         if (D02.ShellShape.ChainShape(HostLibrary.View) is { } shape && (_ownShape is null || !shape.SequenceEqual(_ownShape)))
         {
             Require(library, "m6h_set_view_shape", library.SetViewShape(_host, HostLibrary.Own, shape));
@@ -137,10 +137,13 @@ public partial class Shell
             Require(library, "m6h_set_view_camera", library.SetViewCamera(_host, HostLibrary.Own, camera));
             _ownCamera = camera;
         }
+        var pan = _panSent.TryGetValue(HostLibrary.View, out var moved) ? moved : (0, 0);
+        if (_ownPan != pan)
+        {
+            Require(library, "m6h_set_view_pan", library.SetViewPan(_host, HostLibrary.Own, pan.Item1, pan.Item2));
+            _ownPan = pan;
+        }
     }
 
     private bool InOwn(Vector2 point) => _seats.Shows("Own") && ShellAdapters.Own.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;
-
-    /// <summary>A drag that starts in the own view turns the camera that it shares with Global.</summary>
-    private bool TurnOwn(InputEvent input, bool blocked) => TurnPane(_ownDrag, input, blocked, InOwn);
 }

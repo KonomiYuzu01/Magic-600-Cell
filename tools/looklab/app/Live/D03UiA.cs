@@ -404,6 +404,24 @@ internal static class D03UiA
             Hold(palette.IsOpen && Under() == target && Highlighted() == target && palette.ActiveForm?.Values[0] == "next" && palette.ActiveForm.Errors[0] == refuse && palette.Query.Text == "target", $"after the refusal the form stands under {Under()}, and {Highlighted()} is highlighted");
             Form("set", target, others); palette.CloseForm(); Go(others[2]); refuse = "not now"; palette.Accept(); Hold(palette.IsOpen && Highlighted() == others[2] && palette.Notice.Visible, "a refused row is not the one highlighted: " + Highlighted());
 
+            // A text that was refused is marked as a whole, whatever refused it: the next typing replaces it, and an arrow key keeps it.
+            void Letter(char letter) { foreach (bool down in new[] { true, false }) window.PushInput(new InputEventKey { Keycode = (Key)char.ToUpperInvariant(letter), PhysicalKeycode = (Key)char.ToUpperInvariant(letter), Unicode = letter, Pressed = down }); }
+            void Marked(string name, string what, string typed)
+            {
+                var line = Part<LineEdit>(name);
+                Hold(At() == name && line!.Text == typed && line.GetSelectedText() == typed, $"{what}: \"{line?.Text}\" stands with \"{line?.GetSelectedText()}\" marked, and the keys are at {At()}");
+                if (line == null) return;
+                Press(Key.Right); Letter('x'); Hold(Part<LineEdit>(name)?.Text == typed + "x", $"{what}: an arrow key does not keep the text but leaves \"{Part<LineEdit>(name)?.Text}\"");
+            }
+            void Replaced(string name, string what) { Letter('x'); Hold(Part<LineEdit>(name)?.Text == "x", $"{what}: the next typing leaves \"{Part<LineEdit>(name)?.Text}\""); }
+            foreach (bool keep in new[] { true, false })
+            {
+                void Then(string name, string what, string typed) { if (keep) Marked(name, what, typed); else Replaced(name, what); }
+                Fresh(others[2].Split('|')[0]); refuse = "not now"; palette.Accept(); Then("PaletteQuery", "refused by its handler", others[2].Split('|')[0]);
+                Fresh("> let x = f(1)"); palette.Accept(); Then("PaletteQuery", "a line that nobody runs", "> let x = f(1)");
+                Form("Set Target", target); Write(0, "p9999"); refuse = "no such position"; palette.SubmitForm(); Then("FormField_0", "a field that was refused", "p9999");
+            }
+
             // 6. A held Enter opens the form and no more, and a refusal is not sent again.
             Fresh("Set Target"); Send(Key.Enter, true); Keep(Key.Enter); Send(Key.Enter, false); Hold(palette.ActiveForm != null && palette.ActiveForm.Errors[0] == null && ran.Count == 0, "a held Enter sends the form that it opened");
             Write(0, "p0001"); refuse = "no such position"; Send(Key.Enter, true); Keep(Key.Enter); Send(Key.Enter, false); Hold(ran.Count == 1 && palette.ActiveForm?.Errors[0] == refuse, $"a held Enter ran {ran.Count} times");

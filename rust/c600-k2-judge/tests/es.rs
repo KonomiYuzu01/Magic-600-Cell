@@ -46,6 +46,9 @@ enum Step {
     Return,
     /// A checkpoint is saved.
     Mark,
+    /// The solver goes to the line that ends with this action, or begins a line behind it.
+    Select(usize),
+    Open(usize),
 }
 
 fn int(n: usize) -> Value {
@@ -180,6 +183,8 @@ impl Played {
                     played.act("return", "session.checkpoint.restore", Value::Null, &word, 0);
                 }
                 Step::Mark => played.act("record", "session.checkpoint.save", Value::Null, &[], 0),
+                Step::Select(to) => played.go("session.branch.select", to),
+                Step::Open(at) => played.go("session.branch.open", at),
                 Step::Keys(count) => (0..count).for_each(|_| { played.key("Down"); }),
                 Step::Note => played.save("notes.6cs"),
                 Step::Copied => {
@@ -320,10 +325,12 @@ impl Played {
         if !word.is_empty() { self.state = play(&self.state, word); }
         let number = self.entries.len() + 1;
         let locks = self.entries.last().map_or(ints(&[]), |e| v(e, "orbits").clone());
+        // What has turns makes a step of its own. An undo, a redo and a move to a line set the head themselves.
+        let head = if word.is_empty() || matches!(kind, "undo" | "redo" | "branch") { self.head(number - 1) } else { number };
         self.entries.push(object([
             ("after", text(self.state.digest())), ("before", before), ("caller", text("shell")), ("domain", text("full")),
             ("effect_size", int(word.len())), ("epoch", int(epoch)),
-            ("history", text(if matches!(kind, "protection" | "record") { "none" } else { "moves" })),
+            ("head", int(head)), ("history", text(if matches!(kind, "protection" | "record") { "none" } else { "moves" })),
             ("import", Value::Null), ("kind", text(kind)), ("literal", literal(word)), ("number", int(number)),
             ("orbits", locks), ("origin", origin), ("partial", Value::Null), ("rollback", Value::Null), ("row", text(row)),
             ("steps", ints(word)), ("target", Value::Null),
@@ -381,13 +388,37 @@ impl Played {
     fn undo(&mut self) {
         let (gone, word) = (self.entries.len(), self.back());
         self.act("undo", "session.undo", Value::Null, &word, 0);
-        set(self.entries.last_mut().unwrap(), "target", int(gone));
+        let below = int(self.head(gone - 1));
+        let entry = self.entries.last_mut().unwrap();
+        set(entry, "target", int(gone));
+        set(entry, "head", below);
     }
     /// What the last undo took back stands again.
     fn redo(&mut self) {
         let (again, word) = (v(self.entries.last().unwrap(), "target").clone(), self.back());
         self.act("redo", "session.redo", Value::Null, &word, 0);
-        set(self.entries.last_mut().unwrap(), "target", again);
+        let entry = self.entries.last_mut().unwrap();
+        set(entry, "head", again.clone());
+        set(entry, "target", again);
+    }
+    /// The head after the action `order`, and 0 before the first one.
+    fn head(&self, order: usize) -> usize {
+        order.checked_sub(1).map_or(0, |at| v(&self.entries[at], "head").as_i64().unwrap() as usize)
+    }
+    /// The turns that lead from the solved puzzle to a step.
+    fn way(&self, step: usize) -> Vec<i64> {
+        if step == 0 { return vec![] }
+        let mut way = self.way(self.head(step - 1));
+        way.extend(v(&self.entries[step - 1], "steps").as_array().unwrap().iter().map(|m| m.as_i64().unwrap()));
+        way
+    }
+    /// The solver goes to a step of a line, over every turn between. The action has none of them itself.
+    fn go(&mut self, row: &str, to: usize) {
+        let back = self.way(self.head(self.entries.len())).into_iter().rev().map(|m| -m);
+        let word: Vec<i64> = back.chain(self.way(to)).collect();
+        self.act("branch", row, Value::Null, &word, 0);
+        let entry = self.entries.last_mut().unwrap();
+        for (key, to) in [("effect_size", int(0)), ("goes", int(to)), ("head", int(to)), ("literal", text("")), ("steps", ints(&[]))] { set(entry, key, to); }
     }
     /// The solver names an orbit or a place in it.
     fn name(&mut self, row: &str, key: &str, to: Value) {
@@ -737,7 +768,7 @@ fn attack_long_unit() {
 }
 
 #[test]
-fn line_2_knows_a_launch_that_the_driver_closed_for_a_rest() {
+fn line_2_knows_a_launch_that_the_driver_closed_for_a_rest_or_after_the_end() {
     let closed = |code: usize, class: &str| {
         let mut played = Played::solved();
         set(played.rows.last_mut().unwrap(), "code", int(code));
@@ -748,13 +779,16 @@ fn line_2_knows_a_launch_that_the_driver_closed_for_a_rest() {
         played
     };
     closed(4, "paused").lines([Passed; 4]);
-    closed(4, "finished").only(2, Unprovable);
-    // The unit rests over every end of the program that the driver saw.
+    closed(4, "finished").lines([Passed; 4]);
+    // The unit rests over every end of the program that the driver saw, and a `finish` counts whatever goes wrong behind it.
     closed(3, "paused").lines([Passed; 4]);
-    closed(3, "finished").only(2, Unprovable);
-    let mut other = closed(3, "paused");
-    set(other.log.last_mut().unwrap(), "code", int(4));
-    other.only(2, Unprovable);
+    closed(3, "finished").lines([Passed; 4]);
+    closed(3, "solver").only(2, Unprovable);
+    for class in ["paused", "finished"] {
+        let mut other = closed(3, class);
+        set(other.log.last_mut().unwrap(), "code", int(4));
+        other.only(2, Unprovable);
+    }
 }
 
 #[test]
@@ -1198,6 +1232,53 @@ fn the_ledger_names_a_change_that_did_not_happen_as_missing() {
     assert_eq!(missing(&all, &again), ["", "action 5 is no commit, so nobody counted the inputs behind it"]);
 }
 
+/// The steps that count are those of the line on which the solver stands at the end. What was done on another one was made all the same.
+#[test]
+fn a_solve_over_its_lines_counts_along_the_one_at_its_end() {
+    let (solved, wrong) = ([SMALL, MIDDLE], Step::Star(22, 5));
+    let play = |steps: &[Step]| Played::new(&solved, steps, false);
+    // The scramble is action 1. An honest solve leaves a try, goes back to its own steps and to the finished end, where the puzzle is solved
+    // as it was before the scramble. They need not take over the line on which they finish.
+    for steps in [
+        &[wrong, Step::Open(1), SMALL, MIDDLE][..],
+        &[SMALL, wrong, Step::Select(2), MIDDLE],
+        &[SMALL, Step::Open(2), wrong, Step::Select(2), MIDDLE],
+        &[SMALL, MIDDLE, wrong, Step::Select(3)],
+        &[SMALL, MIDDLE, Step::Select(1), Step::Select(3)],
+        &[SMALL, MIDDLE, Step::Open(1), SMALL, Step::Select(3)],
+    ] {
+        let judged = play(steps).lines([Passed; 4]);
+        let made = steps.iter().filter(|step| matches!(step, Step::Star(..))).count();
+        assert_eq!(v(&judged.facts, "commit_count"), &int(made));
+        let commits = v(&judged.facts, "commits").as_array().unwrap();
+        assert_eq!(commits.iter().filter(|commit| v(commit, "undone") == &Value::Bool(true)).count(), made - 2);
+    }
+    // A finished line that was left finishes nothing.
+    for steps in [&[SMALL, MIDDLE, Step::Select(2)][..], &[SMALL, MIDDLE, Step::Open(1)], &[SMALL, MIDDLE, Step::Select(1), wrong]] {
+        let judged = play(steps).judge();
+        assert_eq!((judged.outcome, judged.lines[2], judged.lines[3]), (Failed, Failed, Failed));
+        let why = "line 4: orbit 22 is not right at the end";
+        assert!(judged.failed.iter().any(|told| told == why), "{:?}", judged.failed);
+    }
+    // Turns by hand on a line that was left are as many as if they were taken back.
+    let turns = |rounds: usize| {
+        let round = |at: usize| [Step::Turn(5), Step::Select(at)];
+        play(&[SMALL].into_iter().chain((0..rounds).flat_map(|_| round(2))).chain([MIDDLE]).collect::<Vec<_>>())
+    };
+    let judged = turns(1).only(3, Unprovable);
+    assert_eq!((turns(1).count(&judged, "handwork"), v(&judged.facts, "commit_count")), ([1, 1], &int(3)));
+    turns(4).only(3, Failed);
+}
+
+/// To go to a step that the start stands on, or beside it, takes back what the start had as an undo does.
+#[test]
+fn line_2_lets_no_move_to_a_line_leave_the_start() {
+    for step in [Step::Select(0), Step::Open(0)] {
+        let judged = Played::new(&[SMALL, MIDDLE], &[SMALL, step, Step::Select(2), MIDDLE], false).only(2, Failed);
+        assert!(judged.failed.iter().any(|why| why == "line 2: action 3 took back what the start had"), "{:?}", judged.failed);
+    }
+}
+
 /// A count that nobody can make is not a kept threshold.
 #[test]
 fn line_4_tells_where_nobody_knows_the_inputs_to_the_next_preview() {
@@ -1243,7 +1324,7 @@ fn a_return_to_the_solvers_own_solved_checkpoint_takes_nothing_of_the_start() {
     // The start had such a checkpoint too, and the journal does not say which of the two the return named.
     let mut both = own;
     let mut first = both.entries.iter().find(|e| v(e, "row") == &text("session.checkpoint.save")).unwrap().clone();
-    set(&mut first, "number", int(0));
+    ["head", "number"].into_iter().for_each(|key| set(&mut first, key, int(0)));
     both.entries.insert(0, first);
     both.only(2, Unprovable);
 }

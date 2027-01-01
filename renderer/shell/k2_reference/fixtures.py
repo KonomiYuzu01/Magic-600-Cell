@@ -20,7 +20,7 @@ For a task that was made it holds then:
   the densest one, and the window reads no density from a solve's preferences.
 - `M3.json`: the record, which no solver sees. `named` (the text of each name in the brief) and `history` (the number of prepared
   entries of the move history) are what the driver puts into the prompt. `files_digest` is `digest` of the folder `M3`,
-  `state_digest` the head's. `prepared` lists every entry of both histories with its order and the state after it, and with its
+  `state_digest` the head's. `prepared` lists every action before the solver's own, of each history and of none, with its order and the state after it, and with its
   `event`, the journal's name for it, where it made a new state. `operands` holds the values that the reference script waits for, and
   `locks`, `library` and `documents` what else the start state holds; a document is a file of `files/`, with its digest.
 
@@ -178,7 +178,10 @@ def record_of(made: dict, task: dict, script: dict, out: Path) -> dict:
 def es_record_of(made: dict, out: Path) -> dict:
     if made["puzzle"] != "jumble-off" or made["locks"] or made["library"] or made["documents"] or made["operands"]:
         raise ValueError("ES: unexpected start state fields")
-    if not made["prepared"] or made["history"] != len(made["prepared"]) or made["prepared"][-1]["post"] != made["state_digest"]:
+    # The scramble and the cleared draft are steps of the desk; its moves are those that the move history has.
+    rows = check.Table().rows
+    moves = [entry for entry in made["prepared"] if rows[entry["row"]]["undo"] == "journal"]
+    if not moves or made["history"] != len(moves) or made["prepared"][-1]["post"] != made["state_digest"]:
         raise ValueError("ES: prepared history disagrees with state_digest")
     return {"format": FORMAT, **made, "named": {}, "files_digest": digest(out / ES_TASK)}
 
