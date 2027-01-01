@@ -144,6 +144,7 @@ impl FakeDocs {
             line,
             state,
             preferences: None,
+            left_out: Default::default(),
         });
     }
 

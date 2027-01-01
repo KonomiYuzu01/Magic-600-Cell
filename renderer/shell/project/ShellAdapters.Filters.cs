@@ -14,6 +14,13 @@ internal interface IFiltersAdapter : IShellAdapter
     /// <summary>Another solve is open, or none: no picture and no number of the earlier one stays.</summary>
     void Forget();
 
+    /// <summary>What a close of the window or a switch of the solve would lose here, by name.</summary>
+    IReadOnlyList<(string Name, string Of)> Unentered { get; }
+
+    /// <summary>The same words, for a switch that nobody was asked about (<see cref="LifecycleAdapter"/>).</summary>
+    (string Text, string Name) Typed { get; }
+    void Type((string Text, string Name) typed);
+
     /// <summary>The solver sets the working orbit, or none: the panel's choice and the row orbit.switch call this, and so does any
     /// other control that sets it. The filter's own orbits stay as they are.</summary>
     void WorkingOrbit(int? orbit);
@@ -142,6 +149,16 @@ internal sealed class FiltersAdapter : IFiltersAdapter
     {
         _filter.Forget();
         Redraw();
+    }
+
+    public IReadOnlyList<(string Name, string Of)> Unentered => _filter.Unentered;
+
+    public (string Text, string Name) Typed => _filter.Typed;
+
+    public void Type((string Text, string Name) typed)
+    {
+        _filter.Type(typed);
+        _panel?.Refresh();
     }
 
     public void Step(ulong adopted)

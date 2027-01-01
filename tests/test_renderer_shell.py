@@ -198,9 +198,10 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(csharp_list("Exports", "HostLibrary.cs"), exports)
         # K2 P1: each package's exports live in its own Rust module and are declared in its own partial class file.
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
-        for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
+        for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Import": "lifecycle/import", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
-                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past"}.items():
+                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past",
+                                     "Backup": "backup"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
             partial_file = "HostLibrary.Films.cs" if package == "Past" else f"HostLibrary.{package}.cs"
             partial = text(PROJECT / partial_file)
@@ -209,7 +210,7 @@ class ShellProject(unittest.TestCase):
                              re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6h_[a-z_]+)\(', module), package)
             self.assertIn(f"{package}Exports", csharp, "Load resolves the package's exports")
         rust_owners = dict(re.findall(r"pub const M6H_JOB_([A-Z]+): u32 = (\d+);", results))
-        self.assertEqual(rust_owners, {"SESSION": "0", "VIEW": "1", "RESEARCH": "2", "OPENING": "3"})
+        self.assertEqual(rust_owners, {"SESSION": "0", "VIEW": "1", "RESEARCH": "2", "OPENING": "3", "IMPORT": "4"})
         self.assertEqual({name.upper(): value for name, value in
                           re.findall(r"public const uint Job(\w+) = (\d+);", csharp)}, rust_owners)
         rust_version = re.search(r"pub const M6H_ABI_VERSION: u32 = (\d+);", source)
@@ -4926,7 +4927,7 @@ class SolveState(unittest.TestCase):
                          + [("ShellPick.Captured", "given"), ("ShellPick.Captured", "turn"), ("ShellPick.Inner", "Held")])
 
     def test_what_is_cleared_is_cleared_by_the_calls_it_names(self):
-        self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*var typed = [^;]*;\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")
+        self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*var typed = [^;]*;\s*var filter = [^;]*;\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")
         self.assertEqual(solve_state.Reader().wrong(self.ledger), [], "renderer/shell/solve-state.json says of these what the "
                                                                       "code does not do")
 

@@ -79,6 +79,7 @@ internal sealed partial class ShellFilter : VBoxContainer
         _more.Pressed += () => _press(_filter.More);
         _text.TextChanged += text => { _filter.SetText(text); Refresh(); };
         _text.TextSubmitted += _ => _press(_filter.CountText);
+        _name.TextChanged += _filter.SetName;
         _name.TextSubmitted += _ => Save();
         _text.TooltipText = "What the sentence does not say, as in rank > 3 or home_layer(C##, L#), which is the pieces whose home is there (Enter counts it)";
         Escapes(_rows);
@@ -99,7 +100,7 @@ internal sealed partial class ShellFilter : VBoxContainer
         if (_drawn is { } count) _press(host => _filter.Apply(host, count));
     }
 
-    private void Save() => _press(host => _filter.Save(host, _name.Text));
+    private void Save() => _press(_filter.Store);
 
     /// <summary>Says what is so now.</summary>
     public void Refresh()
@@ -128,13 +129,13 @@ internal sealed partial class ShellFilter : VBoxContainer
         Say(_working, WorkingWord, "text.dim"); _orbit.Select(now?.WorkingOrbit ?? -1);
         if (jumbled) _orbit.Select(-1);
         Can(_orbit, closed, "The orbit that you work on. The focus layer's orbits stay");
-        if (now == null && _name.Text.Length > 0) _name.Text = "";
+        if (_name.Text != _filter.Name) _name.Text = _filter.Name;
         if (_text.Text != _filter.Text) _text.Text = _filter.Text;
         // The count, and the one button that applies it.
         _drawn = _filter.Applicable;
         Can(_apply, _drawn != null ? null : closed ?? "Choose a word of the sentence first", "Show the pieces that the sentence says"); _again.Visible = _filter.Repeats; Can(_again, closed, "Count the sentence for the present state"); _back.Visible = _filter.Differs;
         Say(_said, _filter.Problem ?? _filter.Done, _filter.Problem != null ? "severity.error" : "text.dim");
-        Can(_save, closed ?? _filter.NoStore, "Save the applied sentence under this name (Enter in the field)");
+        Can(_save, _filter.NoStore, "Save the applied sentence under this name (Enter in the field)");
         Say(_question, _filter.Replaces is { } name ? "A focus layer is saved as " + name : null, "severity.warning"); _replace.Visible = _keep.Visible = _filter.Replaces != null;
         // The question is answered: the keyboard goes on from the button that raised it.
         if (asked && _filter.Replaces == null && _save.IsVisibleInTree()) _save.GrabFocus();

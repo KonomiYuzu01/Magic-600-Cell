@@ -532,11 +532,19 @@ fn load(
     Ok(((opened, host, Shell::new(secret, &format!("{id}-stop"))), held))
 }
 
+/// Whether a file with so many names, these Windows attributes and this reparse tag is one file under one name. A file that a
+/// synchronising program keeps is.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn one_file(names: u32, attributes: u32, tag: u32) -> bool {
+    names == 1 && !c600_platform::legacy::is_link(attributes, tag)
+}
+
 // Windows stable Rust does not expose link count on Metadata. Keep the native
 // handle inspection here at the C boundary until the platform supplies it.
 #[cfg(windows)]
 mod native {
     use std::{
+        ffi::c_void,
         fs::{File, OpenOptions},
         io,
         os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
@@ -552,9 +560,12 @@ mod native {
             links: u32,
             index: [u32; 2],
         }
+        /// `FileAttributeTagInfo`: the attributes and the reparse tag, two DWORDs.
+        const ATTRIBUTE_TAG: i32 = 9;
         #[link(name = "kernel32")]
         extern "system" {
-            fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, info: *mut Information) -> i32;
+            fn GetFileInformationByHandle(handle: *mut c_void, info: *mut Information) -> i32;
+            fn GetFileInformationByHandleEx(handle: *mut c_void, class: i32, info: *mut c_void, size: u32) -> i32;
         }
         let mut info = std::mem::MaybeUninit::<Information>::uninit();
         // SAFETY: the borrowed file owns a live handle and the output has the
@@ -565,7 +576,19 @@ mod native {
             }
             info.assume_init()
         };
-        if info.links != 1 || info.attributes & 0x400 != 0 {
+        let mut told = [0u32; 2];
+        // Only a reparse point has a tag, and not every file system answers for another file.
+        if info.attributes & 0x400 != 0 {
+            let size = std::mem::size_of_val(&told) as u32;
+            // SAFETY: the same live handle, and the output has the documented FILE_ATTRIBUTE_TAG_INFO layout and this size.
+            let done = unsafe {
+                GetFileInformationByHandleEx(file.as_raw_handle(), ATTRIBUTE_TAG, told.as_mut_ptr().cast(), size)
+            };
+            if done == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        if !super::one_file(info.links, info.attributes, told[1]) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(())
@@ -1754,6 +1777,22 @@ mod tests {
             ev_jobs: BTreeMap::new(),
             ev_by_cmd: BTreeMap::new(),
             ev_loading_read: BTreeSet::new(),
+        }
+    }
+
+    /// A second name and a link stay refused; a file that a synchronising program keeps is one file.
+    #[test]
+    fn a_file_of_a_synchronised_folder_is_one_file() {
+        const REPARSE_POINT: u32 = 0x400;
+        for (names, attributes, tag, one) in [
+            (1, 0x20, 0, true),
+            (2, 0x20, 0, false),
+            (1, 0x20 | REPARSE_POINT, 0x9000_601A, true),
+            (2, 0x20 | REPARSE_POINT, 0x9000_601A, false),
+            (1, 0x20 | REPARSE_POINT, 0xA000_000C, false),
+            (1, 0x10 | REPARSE_POINT, 0xA000_0003, false),
+        ] {
+            assert_eq!(super::one_file(names, attributes, tag), one, "{names} {attributes:#x} {tag:#x}");
         }
     }
 

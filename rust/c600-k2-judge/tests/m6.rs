@@ -703,7 +703,7 @@ fn build_takeover() -> Unit {
     solve.resume();
     let checked = CheckedFile { file: "files/log-2.c600log".into(), sha256: sha256_hex(&valid) };
     let model = v(v(&frames(&folder)[0], "identity"), "model_id").as_str().unwrap().to_owned();
-    let plan = ImportPlan { checked: checked.clone(), model, start: solved, line, state: state.as_str().unwrap().into(), preferences: None };
+    let plan = ImportPlan { checked: checked.clone(), model, start: solved, line, state: state.as_str().unwrap().into(), preferences: None, left_out: Default::default() };
     solve.layer.set_documents(Box::new(Checked(plan)));
     solve.send("file.log.import", object([("checked", checked.to_json()), ("confirm", Value::Bool(true))]));
     let mut solve = solve.reopen();

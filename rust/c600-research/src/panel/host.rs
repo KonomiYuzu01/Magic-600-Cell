@@ -12,8 +12,8 @@ use c600_archive::import::{import_archive_until, GrantedFile, GrantedFiles, Impo
 use c600_archive::{Discriminator, ImportTable, ImportTableRef, Limits, LimitsRef};
 use c600_checkers::engines::Loaded;
 use c600_command::{
-    code, Caller, CancelReason, CommandLayer, Error, JobOutput, Overlay, Profile, ProgramJob, Receipt, RecordValue,
-    Revision, Status, Store,
+    code, CancelReason, CommandLayer, Error, JobOutput, Overlay, Profile, ProgramJob, Receipt, RecordValue, Revision,
+    Status, Store,
 };
 use c600_evidence::obligation::{translate, SymbolTable};
 use c600_evidence::{Statement, StatementId};
@@ -28,7 +28,7 @@ use super::wire::{
     arg_map, arg_nat, arg_opt_text, arg_sha, arg_text, arg_texts, int, json_of, list, object, revision_json, sha,
     texts, utf8,
 };
-use crate::claims::{self, HeldRun, Started};
+use crate::claims::{self, By, HeldRun, Started};
 use crate::job::{codes as job_codes, Budget, Cancel, Check, CheckJob, CheckRun, Granted, Pinned};
 use crate::record::{certificate_name, kind_from, provenance, sources};
 use std::sync::{Arc, OnceLock};
@@ -65,7 +65,7 @@ pub(super) struct RunEntry {
     /// The SHA-256 of the run record's bytes, the run's name on the panel.
     pub(super) sha: String,
     pub(super) group: Option<String>,
-    /// The claim of the solver's own that it was started from, with the text that the claim had then.
+    /// The claim of the solver's own that it was started from, with the text that the claim had then and who started it.
     pub(super) claim: Option<claims::Start>,
     /// The claim group it was recorded with, when a reopen could not confirm that claim. `group` is then none, and the
     /// record keeps the name, so a later reopen that has the files again confirms it.
@@ -549,7 +549,7 @@ impl<'a> Host<'a> {
                     // As the layer will have it; what it has in the end is read below.
                     let record = self.own.entry(name.clone()).or_default();
                     record.version += 1;
-                    record.value = Some(value.clone());
+                    record.value = Some(value.clone().into());
                 }
                 records.insert(name, value);
             }
@@ -1041,10 +1041,11 @@ impl<'a> Host<'a> {
         Ok(report)
     }
 
-    /// What a run of `job` is started for when it names the solver's own claim `id`: the text that the claim has. The
-    /// solver saw that text when they asked, or the claim was written since, and then the run does not begin.
+    /// What a run of `job` is started for when it names the solver's own claim `id`: the text that the claim has, with
+    /// who asked, as the command layer says it and never the arguments. The solver saw that text when they asked, or the
+    /// claim was written since, and then the run does not begin.
     fn start(&self, id: &str, job: &ProgramJob) -> Result<claims::Start, Error> {
-        let start = claims::start(&self.own, id)?;
+        let start = claims::start(&self.own, id, By::of(&job.caller))?;
         if self.seen.get(&start.record).is_none_or(|(_, workspace)| *workspace > job.revision.workspace) {
             let detail = format!("{id} was written since this check was asked for; ask once more");
             return Err(Error::new(code::REVISION_CHANGED, detail));
@@ -1180,7 +1181,7 @@ impl<'a> Host<'a> {
     fn make_claim(&mut self, args: &Json, job: &ProgramJob) -> Result<Done, Error> {
         let given = |name: &str| args.get(name).unwrap_or(&Json::Null);
         let (name, record) = claims::make(&self.own, self, given("claim"), given("origin"))?;
-        if matches!(job.caller, Caller::Runtime { .. }) {
+        if By::of(&job.caller) == By::Script {
             self.had(given("origin"))?;
         }
         self.pending.parts = self.claim_pictures(&record, &[])?;
@@ -1369,14 +1370,9 @@ impl claims::Held for Host<'_> {
         }
     }
 
-    fn started(&self, sha: &str, text: &claims::Start) -> Started {
+    fn started(&self, sha: &str, record: &str, claims: &str) -> Started {
         let starts = self.runs.iter().filter(|entry| entry.sha == sha).filter_map(|entry| entry.claim.as_ref());
-        let from_it: Vec<_> = starts.filter(|start| start.record == text.record).collect();
-        match from_it.contains(&text) {
-            true => Started::Here,
-            false if from_it.is_empty() => Started::Elsewhere,
-            false => Started::Before,
-        }
+        Started::of(starts, record, claims)
     }
 
     fn obligation(&self, group: &str) -> bool {

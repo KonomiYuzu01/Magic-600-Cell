@@ -19,6 +19,14 @@ pub(super) fn commit_row(row: &str) -> bool {
     matches!(row, "session.new" | "session.practice" | "session.reset")
 }
 
+/// The solver's own turns to the present state ([`CommandLayer::way_here`]).
+#[derive(Debug)]
+pub struct WayHere {
+    /// The state from which they turn.
+    pub start: Snapshot,
+    pub letters: Vec<i64>,
+}
+
 type WriteOpening<S> = Box<dyn FnOnce(&mut S, &[Transaction]) -> Fate + Send>;
 
 pub(super) struct OpeningUndo<S> {
@@ -300,7 +308,9 @@ impl<S: Store> CommandLayer<S> {
             return Err(Error::new(code::CONFIRMATION_REQUIRED, "unconfirmed session change"));
         }
         if !reset || self.jumbled.is_some() || self.current.digest() == self.kernel.solved().digest() {
-            if self.jumbled.is_none() && self.current.digest() != self.kernel.solved().digest() {
+            // A practice copy starts where its solve did ([`WayHere`]), and an imported solve did not start solved.
+            let copy = meta.row == "session.practice";
+            if !copy && self.jumbled.is_none() && self.current.digest() != self.kernel.solved().digest() {
                 return Err(Error::new(code::STATE_HASH_MISMATCH, "a solve must start at solved"));
             }
             let value = RecordValue {
@@ -320,19 +330,21 @@ impl<S: Store> CommandLayer<S> {
         Ok(self.commit_adoption(meta, recipe, end.state, end.word, None))
     }
 
-    /// The way from the most recent solved head to this one, letter for letter as the solver turned it: what a practice
-    /// copy of the present state is made with (K2 gap 13; draft). It is refused where `session.practice` is, with Jumble
-    /// on, and when it is longer than one recipe.
-    pub fn way_here(&self) -> Result<Vec<i64>, Error> {
+    /// The way to this head, letter for letter as the solver turned it, from the most recent solved one, or from the
+    /// session's start when that was not solved and nothing since was: what a practice copy of the present state is made
+    /// with (K2 gap 13; draft). It is refused where `session.practice` is, with Jumble on, and when it is longer than one
+    /// recipe.
+    pub fn way_here(&self) -> Result<WayHere, Error> {
         self.availability("session.practice")?;
         if self.jumbled.is_some() {
             let detail = "a practice copy of the present state needs Jumble off";
             return Err(Error::new(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, detail));
         }
-        let mut way = self.way_back("a practice copy of more than 3,000,000 turns")?;
-        way.reverse();
-        way.iter_mut().for_each(|letter| *letter = -*letter);
-        Ok(way)
+        let (from, mut letters) = self.way_back("a practice copy of more than 3,000,000 turns")?;
+        letters.reverse();
+        letters.iter_mut().for_each(|letter| *letter = -*letter);
+        let start = if from == 0 { self.start.clone() } else { self.kernel.solved() };
+        Ok(WayHere { start, letters })
     }
 
     /// Practice ends where it began: in a practice copy the actions that made it, which the host sent as `start/1` and on,
@@ -378,7 +390,7 @@ impl<S: Store> CommandLayer<S> {
 
     // A solve often has more than the kernel's 256 recipe steps, so its way back is packed into word steps.
     fn reset_recipe(&self) -> Result<Recipe, Error> {
-        self.word_steps(&self.way_back("reset")?)
+        self.word_steps(&self.way_back("reset")?.1)
     }
 
     /// `letters` as one recipe of word steps.
@@ -395,9 +407,9 @@ impl<S: Store> CommandLayer<S> {
         Ok(self.kernel.recipe(&Value::Array(steps))?)
     }
 
-    /// The literal inverse of the way to the head, from the head back to the most recent witnessed solved head. `what`
-    /// is refused when that is longer than one recipe.
-    fn way_back(&self, what: &str) -> Result<Vec<i64>, Error> {
+    /// The literal inverse of the way to the head, from the head back to the most recent witnessed solved head or the
+    /// session's start, and the node where it ends. `what` is refused when that is longer than one recipe.
+    fn way_back(&self, what: &str) -> Result<(u64, Vec<i64>), Error> {
         let solved = self.kernel.solved();
         let poses = self.twists.as_ref().map(|t| jumble::replay_poses(t, &[]).map(|(_, digest)| digest)).transpose()?;
         let mut moves = Vec::new();
@@ -423,7 +435,7 @@ impl<S: Store> CommandLayer<S> {
             }
             key = node.parent;
         }
-        Ok(moves)
+        Ok((key, moves))
     }
 
     /// Whether a reset may take place now, and why not: a locked orbit stands in its way, it is not confirmed, or no entry

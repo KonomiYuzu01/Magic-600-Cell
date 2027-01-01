@@ -26,15 +26,18 @@
 //! | `{"read": "solve.piece", "piece", "before", "limit"}` | the page of a piece: `readings/piece.rs` |
 //! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
 //! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
-//! | `solve.goals`, `solve.tree`, `solve.locks`, `solve.plan`, `solve.day` | the file of the same name in `readings/`; not built yet, and refused with `KN5:input.row_not_built` |
+//! | `{"read": "solve.goals"}` | [`CommandLayer::solve_goals`]: the solver's goals in this solve, each with its steps for each line |
+//! | `solve.tree`, `solve.locks`, `solve.plan`, `solve.day` | the file of the same name in `readings/`; not built yet, and refused with `KN5:input.row_not_built` |
 //!
 //! ## An answer
 //!
 //! `{"version", "read", "request", "opening", "revision", "reading", "refused", "value"}`. `request` is the request as it
 //! was read. `opening` names this opening of the solve, which no other one has, `revision` is the layer's revision
 //! (session, epoch, head, digest and the rest), and `reading` is what a further page gives back as its `at`. Of `refused`,
-//! `{"code", "message"}`, and `value` one is null: a reading that failed has no value, so it is never an empty list. A
-//! request of another form, and a session that is not open, answer an error code and no answer.
+//! `{"code", "message", "passes"}`, and `value` one is null: a reading that failed has no value, so it is never an empty
+//! list. `passes` says that the same request can have an answer in a moment although nobody did anything: work in the
+//! background broke. Any other refusal stands until the solver does something, so a window that asks in each frame stops
+//! asking. A request of another form, and a session that is not open, answer an error code and no answer.
 //!
 //! ## Pages
 //!
@@ -196,7 +199,11 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
     };
     let (refused, value) = match value {
         Ok(value) => (Value::Null, value),
-        Err(error) => (why(&error), Value::Null),
+        Err(error) => {
+            let passes = Value::Bool(error.code == code::ENGINE_LOST);
+            let why = [("code", text(error.code)), ("message", text(&error.detail)), ("passes", passes)];
+            (json::object(why), Value::Null)
+        }
     };
     Ok(json::object([
         ("version", Value::Int(READINGS_VERSION)),

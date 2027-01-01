@@ -20,7 +20,7 @@ use c600_command::{
     code, CommandLayer, Error, JobOutput, Macro, MemoryStore, Overlay, Profile, RecordValue, Secret, Shell, Status,
     Store, StoredFilter, Worksheet, WorkspaceRecord, RECORD_ROW,
 };
-use c600_research::claims::{edit, list, make, page, start, Held, HeldRun, Records, Start, Started};
+use c600_research::claims::{edit, list, make, page, start, By, Held, HeldRun, Records, Start, Started};
 use c600_research::panel::{self, invoke, rows};
 use c600_research::{Budget, Cancel, Check, CheckJob, CheckRun, Pinned};
 use c600_session::disk::FsDisk;
@@ -212,8 +212,8 @@ impl Held for Runs {
             .or_else(|| one_of(&self.damaged).then_some(HeldRun::Damaged))
     }
 
-    fn started(&self, _: &str, _: &Start) -> Started {
-        self.started.unwrap_or(Started::Here)
+    fn started(&self, _: &str, _: &str, _: &str) -> Started {
+        self.started.unwrap_or(Started::Here(By::Solver))
     }
 
     fn obligation(&self, group: &str) -> bool {
@@ -233,7 +233,7 @@ impl Held for AnyGroup {
         None
     }
 
-    fn started(&self, _: &str, _: &Start) -> Started {
+    fn started(&self, _: &str, _: &str, _: &str) -> Started {
         Started::Elsewhere
     }
 
@@ -254,7 +254,7 @@ impl Held for Shipped {
         None
     }
 
-    fn started(&self, _: &str, _: &Start) -> Started {
+    fn started(&self, _: &str, _: &str, _: &str) -> Started {
         Started::Elsewhere
     }
 
@@ -276,14 +276,14 @@ fn value_of(payload: &Json) -> RecordValue {
 fn put(records: &mut Records, (name, payload): (String, Json)) {
     let record = records.entry(name).or_default();
     record.version += 1;
-    record.value = Some(value_of(&payload));
+    record.value = Some(value_of(&payload).into());
 }
 
 /// The record `name` with an earlier value, or with none, as an undo leaves a record. No row of the solver's takes a
 /// claim back today; what the store may hold reads the same whoever wrote it.
-fn undone(records: &mut Records, name: &str, value: Option<RecordValue>) {
+fn undone(records: &mut Records, name: &str, earlier: WorkspaceRecord) {
     let record = records.get_mut(name).expect("the record");
-    *record = WorkspaceRecord { version: record.version + 1, value };
+    *record = WorkspaceRecord { version: record.version + 1, ..earlier };
 }
 
 /// The claim `id` as the store has it.
@@ -540,8 +540,8 @@ fn a_claim_without_a_value_is_not_there() {
     for text in ["the lemma", "the theorem"] {
         made(&mut records, &sentence(text), &Json::Null);
     }
-    let whole = records["claim/c2"].value.clone();
-    undone(&mut records, "claim/c2", None);
+    let whole = records["claim/c2"].clone();
+    undone(&mut records, "claim/c2", WorkspaceRecord::default());
     let link = obj(&[("links", texts(&["c2"]))]);
     assert_eq!(ids(&records), ["c1"]);
     let errors = [
@@ -577,7 +577,7 @@ fn a_text_that_was_taken_back_leaves_its_revision_to_no_other() {
     let held = Runs::default();
     let mut records = Records::new();
     let id = made(&mut records, &sentence("the first text"), &Json::Null);
-    let first = records["claim/c1"].value.clone();
+    let first = records["claim/c1"].clone();
     edited(&mut records, &id, &sentence("the text that is taken back"));
     let gone = revision(&records, &id);
     undone(&mut records, "claim/c1", first);
@@ -661,6 +661,7 @@ fn a_finished_run_made_for_the_sentence_gives_the_checkers_own_verdict() {
     let ran = &held.ran[&run];
     let expected = obj(&[
         ("run", t(&run_name(&run))),
+        ("started_by", t("solver")),
         ("input", obj(&[("level", t("labels")), ("digest", t(&ran.input().digest))])),
         (
             "checks",
@@ -826,7 +827,8 @@ fn a_run_that_was_not_started_for_the_text_is_no_check_of_it() {
     let mut records = Records::new();
     let id = made(&mut records, &sentence(SENTENCE), &Json::Null);
     let check = obj(&[("check", check_for(&records, &id, &run))]);
-    let text = start(&records, &id).expect("a claim that is there");
+    let text = start(&records, &id, By::Script).expect("a claim that is there");
+    assert_eq!(text.by, By::Script);
     assert_eq!((text.record.as_str(), t(&text.claims)), ("claim/c1", at(&check, &["check", "claims"]).clone()));
     assert_eq!(Start::read(&text.json()), Some(text));
 
@@ -847,28 +849,75 @@ fn a_run_that_was_not_started_for_the_text_is_no_check_of_it() {
         let line = "The run was not started for this sentence.";
         assert_eq!(verdict(&attached, &held, &id), ("not_checked".into(), vec![line.into()]));
         let page = shown(&attached, &held, &id);
-        assert_eq!((at(&page, &["checked"]), at(&page, &["start"])), (&Json::Null, &Json::Null));
+        for name in ["checked", "start", "started_by"] {
+            assert_eq!(at(&page, &[name]), &Json::Null, "{name}");
+        }
         // What the claim has already is no new check, and what was tried may be any run.
         edit(&attached, &held, &id, 2, &check).expect("no new check");
         let line = tried("elsewhere", t(&run_name(&run)));
         edit(&records, &held, &id, 1, &obj(&[("tried", Json::List(vec![line]))])).expect("it was tried");
     }
-    assert_eq!(refused(start(&records, "c2")).code, code::NAMED_OBJECT_INVALID);
+    assert_eq!(refused(start(&records, "c2", By::Solver)).code, code::NAMED_OBJECT_INVALID);
     put(&mut records, ("claim/c2".into(), t("torn")));
-    assert_eq!(refused(start(&records, "c2")).code, code::PERSISTENCE_FORMAT);
+    assert_eq!(refused(start(&records, "c2", By::Solver)).code, code::PERSISTENCE_FORMAT);
 }
 
-/// What a run's record says of its start is one claim by its number and one digest, and nothing else is one.
+/// Never: a verdict that hides who started its check. All the starts of a run count: from the claim and for its very text
+/// the solver's own is the one that is said, wherever it stands among a script's, and a start for another text or from
+/// another claim says nothing about this one.
+#[test]
+fn who_started_a_check_is_said_beside_its_verdict() {
+    let one = |record: &str, claims: &str, by| Start { record: record.into(), claims: claims.into(), by };
+    let (hand, script) = (one("claim/c1", "a", By::Solver), one("claim/c1", "a", By::Script));
+    let (before, other) = (one("claim/c1", "b", By::Solver), one("claim/c2", "a", By::Solver));
+    for (starts, expected) in [
+        (vec![], Started::Elsewhere),
+        (vec![&other], Started::Elsewhere),
+        (vec![&before, &other], Started::Before),
+        (vec![&script], Started::Here(By::Script)),
+        (vec![&before, &script, &other], Started::Here(By::Script)),
+        (vec![&script, &before], Started::Here(By::Script)),
+        (vec![&hand], Started::Here(By::Solver)),
+        (vec![&hand, &script], Started::Here(By::Solver)),
+        (vec![&script, &hand, &script], Started::Here(By::Solver)),
+    ] {
+        assert_eq!(Started::of(starts.iter().copied(), "claim/c1", "a"), expected, "{starts:?}");
+    }
+
+    let (mut held, run) = Runs::of(finished_run());
+    let mut records = Records::new();
+    let id = made(&mut records, &sentence(SENTENCE), &Json::Null);
+    assert_eq!(at(&shown(&records, &held, &id), &["started_by"]), &Json::Null, "no run yet");
+    let check = check_for(&records, &id, &run);
+    edited_with(&mut records, &held, &id, &obj(&[("check", check)]));
+    for (by, word) in [(By::Solver, "solver"), (By::Script, "script")] {
+        held.started = Some(Started::Here(by));
+        assert_eq!(verdict(&records, &held, &id), ("pass".into(), vec![]));
+        let (page, all) = (shown(&records, &held, &id), list(&records, &held));
+        let places =
+            [at(&page, &["started_by"]), at(&page, &["checked", "started_by"]), at(&items(&all)[0], &["started_by"])];
+        assert_eq!(places, [&t(word); 3]);
+    }
+}
+
+/// What a run's record says of its start is one claim by its number, one digest and who it was, and nothing else is one.
+/// One that does not say who it was is not taken for the solver's.
 #[test]
 fn a_start_of_another_form_is_none() {
-    let good = obj(&[("record", t("claim/c3")), ("claims", t(&hex_of("text")))]);
-    assert_eq!(Start::read(&good), Some(Start { record: "claim/c3".into(), claims: hex_of("text") }));
+    let good = obj(&[("record", t("claim/c3")), ("claims", t(&hex_of("text"))), ("started_by", t("solver"))]);
+    let hand = Start { record: "claim/c3".into(), claims: hex_of("text"), by: By::Solver };
+    assert_eq!(Start::read(&good), Some(hand.clone()));
+    let script = with(&good, "started_by", t("script"));
+    assert_eq!(Start::read(&script), Some(Start { by: By::Script, ..hand }));
     for bad in [
         Json::Null,
         t("claim/c3"),
         obj(&[]),
         without(&good, "claims"),
         without(&good, "record"),
+        without(&good, "started_by"),
+        with(&good, "started_by", Json::Null),
+        with(&good, "started_by", t("shell")),
         with(&good, "verdict", t("pass")),
         with(&good, "claims", t("text")),
         with(&good, "record", t("c3")),
@@ -1782,7 +1831,7 @@ fn a_payload_outside_the_stores_json_is_a_damaged_claim() {
     let payload = c600_checkers::claims::document(text.as_bytes()).expect("the store reads it");
     records.insert(
         "claim/c1".into(),
-        WorkspaceRecord { version: 2, value: Some(RecordValue { payload, provenance: String::new() }) },
+        WorkspaceRecord { version: 2, value: Some(RecordValue { payload, provenance: String::new() }.into()) },
     );
     assert_eq!(text_at(&shown(&records, &Runs::default(), &id), &["state"]), "damaged");
 }

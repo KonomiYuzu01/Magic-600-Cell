@@ -25,6 +25,9 @@
 //!   `next` the `after` of the next part, or null. A part is never given to a request that did not ask for one.
 //! - `pending` says that the answer is still worked out, and the window asks again. Then there is no place and no letter.
 //!   What a macro is refused for can come after that, since its turns are read then too.
+//! - Of a refusal, `passes` says whether to ask again. One of a macro, a position or a mode does not pass: it stands until
+//!   the solver does something, so a window that asks in each frame stops there. Only work that broke passes, and once: the
+//!   same question is worked out a second time, and if it breaks again the refusal stands as well.
 //!
 //! A long macro takes far longer than a frame, so a thread of its own works each question out, once for each version of a
 //! macro, and a reading waits for none. The newest question goes first, and of those that wait only the last [`WAITING`]
@@ -35,7 +38,7 @@
 //! macro, its copy is remembered with the macro's block, as the word of the macro is ([`CommandLayer::macro_word`]), so
 //! that it is never taken for the solver's own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TryRecvError;
@@ -66,6 +69,8 @@ const LETTERS: usize = 8_000;
 const TURNS: usize = 150_000;
 /// The most questions that wait for the thread.
 const WAITING: usize = 8;
+/// The most questions that are remembered as ones whose work broke.
+const BROKEN: usize = 1_000;
 /// The most macros that the thread keeps ready.
 const READY: usize = 8;
 /// How much the kept answers hold, in numbers of eight bytes or so: about 32 MiB.
@@ -236,6 +241,11 @@ struct Held {
     /// `None` while the question waits or the thread has it.
     known: BTreeMap<Question, Option<Known>>,
     size: usize,
+    /// Those whose work broke once.
+    broke: BTreeSet<Question>,
+    /// Whether the system gives no thread, for a test.
+    #[cfg(test)]
+    no_thread: bool,
 }
 
 impl Drop for Held {
@@ -261,8 +271,23 @@ impl Held {
         }
     }
 
+    /// Why there is no answer to `question`, whose work broke or never began. The second time this stands: a window that
+    /// asks in each frame would go on for ever.
+    fn broken(&mut self, question: &Question) -> Error {
+        if self.broke.len() == BROKEN {
+            self.broke.clear();
+        }
+        match self.broke.insert(question.clone()) {
+            true => lost(),
+            false => unknown(),
+        }
+    }
+
     /// Keeps the newest answer always, and the ones before it while there is room.
-    fn keep(&mut self, question: Question, known: Known) {
+    fn keep(&mut self, question: Question, mut known: Known) {
+        if known.as_ref().is_err_and(|error| error.code == code::ENGINE_LOST) {
+            known = Err(self.broken(&question));
+        }
         let size = known.as_ref().map_or(1, |answer| answer.size());
         if self.size + size > KEPT {
             let known = std::mem::take(&mut self.known).into_iter();
@@ -280,6 +305,12 @@ fn invalid(detail: &str) -> Error {
     Error::new(code::NAMED_OBJECT_INVALID, detail)
 }
 
+/// The refusal of a question whose work always breaks: a fault of the program, and no fault of the macro.
+fn unknown() -> Error {
+    invalid("The program can not work out the copies of this macro.")
+}
+
+/// The one refusal here that passes: asked again, the question is worked out anew.
 fn lost() -> Error {
     Error::new(code::ENGINE_LOST, "The copies of this macro could not be worked out. Ask again.")
 }
@@ -302,6 +333,10 @@ impl Laying {
         if held.worker.is_none() {
             let shared = Arc::clone(&held.shared);
             held.worker = Worker::start("c600-shell-places", work(shared));
+            #[cfg(test)]
+            if held.no_thread {
+                held.worker = None;
+            }
         }
         let dropped = {
             let mut waiting = held.shared.waiting();
@@ -313,10 +348,15 @@ impl Laying {
         }
         if !held.worker.as_ref().is_some_and(|worker| worker.submit(()).is_ok()) {
             held.shared.waiting().retain(|job| job.question != *question);
-            return Err(lost());
+            return Err(held.broken(question));
         }
         held.known.insert(question.clone(), None);
         Ok(None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn threads(&self, given: bool) {
+        self.0.lock().unwrap().no_thread = !given;
     }
 
     #[cfg(test)]
@@ -355,8 +395,9 @@ fn work(shared: Arc<Shared>) -> impl FnMut(()) -> Option<(Question, Known)> {
 
 fn compute(job: &Job, ready: &mut Vec<Ready>, shared: &Shared) -> Result<Answer, Error> {
     let ((version, about), exact) = (&job.question, &job.exact);
-    // What the engine itself refuses is a fault of the program: each question was judged before.
-    let engine = |error: c600_jumble::state::EngineError| Error::new(code::ENGINE_LOST, error.0);
+    // What the engine itself refuses is a fault of the program, since each question was judged before, and it refuses the
+    // same question always.
+    let engine = |_: c600_jumble::state::EngineError| unknown();
     let at = match ready.iter().position(|ready| ready.version == *version) {
         Some(at) => at,
         None => {
@@ -387,10 +428,7 @@ fn compute(job: &Job, ready: &mut Vec<Ready>, shared: &Shared) -> Result<Answer,
             let letters = rigid::copy_word(exact, letters, rotation).map_err(engine)?;
             let copy = effect_of(&job.kernel, &letters, shared)?;
             if !rigid::is_copy(exact, &tables, effect, &copy, rotation).map_err(engine)? {
-                return Err(Error::new(
-                    code::ENGINE_LOST,
-                    "The copy of this macro does something else than the macro.",
-                ));
+                return Err(invalid("The copy of this macro does something else than the macro."));
             }
             let ((record, version), literal) = (version, literal_digest(Alphabet::Full, &letters));
             let mut from =
@@ -409,12 +447,12 @@ fn compute(job: &Job, ready: &mut Vec<Ready>, shared: &Shared) -> Result<Answer,
 
 /// What `letters` do together. An error when the solve ends before that is known, which nobody reads.
 fn effect_of(kernel: &Kernel, letters: &[i64], shared: &Shared) -> Result<Effect, Error> {
-    let unknown = || invalid("This macro has a turn that the puzzle does not have.");
-    let recipe = recipe_of(kernel, letters).ok_or_else(unknown)?;
+    let foreign = || invalid("This macro has a turn that the puzzle does not have.");
+    let recipe = recipe_of(kernel, letters).ok_or_else(foreign)?;
     let (none, mut goes_on) = (ProtectedSet::none(), || shared.goes_on());
     let made = kernel.derive_while(ProtectionMode::Net, &kernel.solved(), &recipe, &none, &mut goes_on);
     let (Derivation::Derived(c600_kernel::Derived { effect, .. })
-    | Derivation::Refused(c600_kernel::Refused { effect, .. })) = made.map_err(|_| unknown())?.ok_or_else(lost)?;
+    | Derivation::Refused(c600_kernel::Refused { effect, .. })) = made.map_err(|_| foreign())?.ok_or_else(lost)?;
     Ok(effect)
 }
 
@@ -498,7 +536,7 @@ pub(crate) fn places<S: Store>(laying: &Laying, layer: &CommandLayer<S>, asked: 
         let mut holds = Vec::new();
         for &(role, at) in &roles {
             let held = rigid::moves(&found.exact, &found.tables, &found.effect, copy.rotation, at);
-            if held.map_err(|error| Error::new(code::ENGINE_LOST, error.0))? {
+            if held.map_err(|_| unknown())? {
                 holds.push(Value::String(role.to_owned()));
             }
         }
