@@ -4,8 +4,9 @@
 //! by being a document.
 //!
 //! [`Keeping`] is one look and, where something changed, one writing. [`Keeper`] does it on a thread of its own ([`Pace`]):
-//! once the documents rest, at the latest some seconds after the first change that is not kept, at once when one was closed
-//! or thrown away, and at once when somebody asks ([`Bell::ask`]): before a program runs, and when the window is left.
+//! once the documents rest, at the latest some seconds after the first change that is not kept, at once when a text that is
+//! kept is over ([`ended`]), and at once when somebody asks ([`Bell::ask`]): before a program runs, and when the window is
+//! left.
 //!
 //! What must never happen (`tests/keeper.rs` has each by its number):
 //!
@@ -15,7 +16,10 @@
 //!    and never for the disk, and what is written is compared first with what stands.
 //! 3. It touches a file of the solver's, or changes what the window shows: the marks, the question of the close, an undo. It
 //!    writes in the solve's folder alone and changes no document.
-//! 4. A text that was thrown away comes back. A closing is no typing: it is written at once.
+//! 4. A text that is over comes back: thrown away, closed, saved, saved under another name, or given up for its file's. None
+//!    of these acts tells the keeper: it compares what is selected with what is open, and so misses none. Where the program
+//!    ends between a save and this writing, the older text does not stand over the newer file: the next opening finds other
+//!    bytes there than the text rests on, and the solver chooses ([`links`]).
 //! 5. An older writing follows a newer one or the exit's, or a text comes into another solve. A writing has the session's turn,
 //!    as a save and an exit do, and gives it up between two steps as soon as one of them waits ([`Queue::is_awaited`]). It
 //!    holds the store weakly, writes only into the folder of the store that it read, and is over when [`Keeper::stop`] returns,
@@ -64,9 +68,8 @@ pub enum Kept {
 
 /// What stands in the solve's folder, as far as this opening knows.
 pub struct Keeping {
-    /// The store's count of changes that this is of, and that of the closings.
+    /// The store's count of changes that this is of.
     inventory: u64,
-    closed: u64,
     /// The documents that stand there, and the selection that has them. Another selection is another one's writing.
     stands: Option<(Head, Tabs)>,
 }
@@ -77,15 +80,15 @@ impl Keeping {
         docs.with(|s| {
             let tabs = Input::take(s.0).ok().flatten().map(|input| input.snapshot);
             let stands = s.0.drafts.opening.ready().ok().cloned().zip(tabs);
-            Keeping { inventory: s.0.inventory, closed: s.0.closed, stands }
+            Keeping { inventory: s.0.inventory, stands }
         })
     }
 
-    /// The store's count of changes, and whether a document was closed, while something may have changed that is not written.
+    /// The store's count of changes, and whether a text is over, while something may have changed that is not written.
     fn waits(&mut self, docs: &SharedDocuments) -> Option<(u64, bool)> {
         docs.with(|s| {
             self.adopt(s.0);
-            (s.0.inventory != self.inventory).then_some((s.0.inventory, s.0.closed != self.closed))
+            (s.0.inventory != self.inventory).then(|| (s.0.inventory, ended(s.0)))
         })
     }
 
@@ -94,8 +97,7 @@ impl Keeping {
         let Ok(head) = s.drafts.opening.ready() else { return };
         if s.inventory != self.inventory && s.drafts.saved_inventory == s.inventory {
             if let Ok(Some(input)) = Input::take(s) {
-                (self.inventory, self.closed) = (s.inventory, s.closed);
-                self.stands = Some((head.clone(), input.snapshot));
+                (self.inventory, self.stands) = (s.inventory, Some((head.clone(), input.snapshot)));
             }
         }
     }
@@ -132,9 +134,9 @@ impl Keeping {
         again(held)?;
         generation::require(held, false)?;
         go()?;
-        let (input, closed, ids) = Held::with(held, |s| {
+        let (input, ids) = Held::with(held, |s| {
             let ids: BTreeMap<_, _> = s.keyed().into_iter().map(|(key, id, _)| (key, id.clone())).collect();
-            Ok((Input::take(s)?, s.closed, ids))
+            Ok((Input::take(s)?, ids))
         })?;
         let Some(input) = input else { return Ok(Kept::Same) };
         let (inventory, tabs) = (input.inventory, input.snapshot.clone());
@@ -148,7 +150,7 @@ impl Keeping {
         }
         let head = Held::with(held, |s| s.drafts.opening.ready().cloned())?;
         let before = self.stands.replace((head, tabs.clone())).map(|(_, before)| before.tabs).unwrap_or_default();
-        (self.inventory, self.closed) = (inventory, closed);
+        self.inventory = inventory;
         let new = |tab: &Tab| tab.dirty && !before.iter().any(|old| old.id == tab.id && old.contents == tab.contents);
         let told = |tab: Tab| (ids.get(&tab.id).cloned().unwrap_or(tab.id), tab.kind, tab.contents);
         Ok(Kept::Written(tabs.tabs.into_iter().filter(new).map(told).collect()))
@@ -162,11 +164,21 @@ impl Keeping {
             let head = s.drafts.opening.ready().ok();
             let same = self.stands.as_ref().is_some_and(|(at, tabs)| Some(at) == head && *tabs == now.snapshot);
             if same {
-                (self.inventory, self.closed) = (s.inventory, s.closed);
+                self.inventory = s.inventory;
             }
             Ok(same)
         })
     }
+}
+
+/// Whether a text that is selected in the solve's folder is over: its document is closed, no longer unsaved, or rests on
+/// another text of its file than it did. This is the one place that says so, for every act that ends a text and every kind
+/// of document.
+fn ended(s: &DocumentStore) -> bool {
+    let Some((_, selected)) = &s.drafts.selected_tabs else { return false };
+    let open: BTreeMap<_, _> = s.keyed().into_iter().map(|(id, _, doc)| (id, doc)).collect();
+    let over = |doc: &&Doc, tab: &Tab| doc.saved != tab.saved || tab.dirty && !doc.dirty();
+    selected.iter().any(|tab| open.get(&tab.id).is_none_or(|doc| over(doc, tab)))
 }
 
 /// What the keeper's thread and the others tell each other.
@@ -321,7 +333,7 @@ fn work(
             shared.rung.notify_all();
         };
         let Some(docs) = store.upgrade().map(SharedDocuments) else { return };
-        let Some((inventory, closed)) = keeping.waits(&docs) else {
+        let Some((inventory, ended)) = keeping.waits(&docs) else {
             first = None;
             answer();
             continue;
@@ -333,7 +345,7 @@ fn work(
         let since = *first.get_or_insert(now);
         let due = match again {
             Some(again) => now >= again,
-            None => closed || now >= last.1 + pace.quiet || now >= since + pace.longest,
+            None => ended || now >= last.1 + pace.quiet || now >= since + pace.longest,
         };
         if !(pressed || due) {
             continue;

@@ -9,7 +9,7 @@ use c600_session::{
     disk::FsDisk,
     documents::{
         keeper::{Keeper, Keeping, Kept, Pace},
-        on_durable_step, on_sync_directory, DocumentStore, Folders, FsFiles, Places, SharedDocuments,
+        on_durable_step, on_sync_directory, DocumentStore, Folders, FsFiles, Places, SharedDocuments, Version,
     },
     JournalStore,
 };
@@ -166,6 +166,20 @@ fn opened(dir: &Path) -> (JournalStore, SharedDocuments) {
 
 fn after(dir: &Path) -> BTreeMap<String, String> {
     texts(&opened(dir).1)
+}
+
+/// The open documents in order, each as its text, `*` while it is unsaved, and what the store says of its file.
+fn shown(docs: &SharedDocuments) -> Vec<String> {
+    docs.with(|s| {
+        let of = |id: &str| {
+            let told = s.document(id).unwrap();
+            let unsaved = if told.get("dirty") == Some(&Value::Bool(true)) { "*" } else { "" };
+            let place = told.get("place").and_then(|place| place.get("state")).and_then(Value::as_str);
+            let text = told.get("contents").unwrap().as_str().unwrap();
+            format!("{text}{unsaved}{}", place.map(|state| format!(" ({state})")).unwrap_or_default())
+        };
+        s.open_documents().into_iter().map(of).collect()
+    })
 }
 
 fn one(id: &str, text: &str) -> BTreeMap<String, String> {
@@ -363,6 +377,97 @@ fn case_4_a_text_that_was_thrown_away_does_not_come_back_after_a_kill() {
     solve.docs.with(|s| s.close(&kept, true)).unwrap();
     until("the writing without any", || keeper.writings() == 3);
     assert_eq!(solve.killed(&tmp.at("none")), BTreeMap::new());
+}
+
+/// Every way out of an unsaved text that the store has, each on a text that is kept. The typing that goes before some of them
+/// is no reason to write in this test, so only the end of the text is.
+#[test]
+fn case_4_every_act_that_ends_an_unsaved_text_is_written_at_once() {
+    type Act = fn(&Solve, &Path, &str);
+    fn save(solve: &Solve, _: &Path, id: &str) {
+        solve.edit(id, "newer");
+        solve.docs.clone().save(id).unwrap();
+    }
+    fn save_as(solve: &Solve, own: &Path, id: &str) {
+        solve.edit(id, "newer");
+        let folder = solve.folders.grant(own).unwrap();
+        solve.docs.clone().save_as(id, &format!("{folder}/other.6cs")).unwrap();
+    }
+    fn choose(solve: &Solve, own: &Path, id: &str, version: Version) {
+        fs::write(own.join("mine.6cs"), "theirs").unwrap();
+        solve.docs.on_disk(id).unwrap();
+        let mark = solve.docs.with(|s| s.mark(id)).unwrap();
+        solve.docs.choose(&mark, &sha256_hex(b"theirs"), version).unwrap();
+    }
+    let of_a_file: [(&str, Act, &[&str]); 7] = [
+        ("save", save, &["newer"]),
+        ("save as", save_as, &["newer"]),
+        ("save and close", |solve, own, id| (save(solve, own, id), solve.docs.with(|s| s.close(id, false)).unwrap()).0, &[]),
+        ("take the file's text", |solve, own, id| choose(solve, own, id, Version::File), &["theirs"]),
+        ("keep the text against the file's", |solve, own, id| choose(solve, own, id, Version::Text), &["kept*"]),
+        ("go back to the saved text", |solve, _, id| solve.edit(id, "saved"), &["saved"]),
+        ("throw away", |solve, _, id| drop(solve.docs.with(|s| s.close(id, true)).unwrap()), &[]),
+    ];
+    let untitled: [(&str, Act, &[&str]); 2] = [
+        ("save an untitled text", save_as, &["newer"]),
+        ("throw an untitled text away", |solve, _, id| drop(solve.docs.with(|s| s.close(id, true)).unwrap()), &[]),
+    ];
+    let mut wrong = Vec::new();
+    for (named, (what, act, stands)) in
+        of_a_file.into_iter().map(|way| (true, way)).chain(untitled.into_iter().map(|way| (false, way)))
+    {
+        let tmp = Temp::new("ends");
+        let (solve, own) = (Solve::new(&tmp.at("solve")), tmp.at("scripts"));
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("mine.6cs"), "saved").unwrap();
+        let keeper = start(&solve.docs, 10 * LONG, 10 * LONG);
+        let id = if named { solve.open(&own, "mine.6cs") } else { solve.add("") };
+        solve.edit(&id, "kept");
+        assert!(keeper.bell().wait(keeper.bell().ask(), LONG));
+        copy_tree(&solve.dir, &tmp.at("before"));
+        assert_eq!(shown(&opened(&tmp.at("before")).1), ["kept*"], "{what}");
+        act(&solve, &own, &id);
+        let ended = Instant::now();
+        while keeper.writings() == 1 && ended.elapsed() < 10_000 * MS {
+            std::thread::sleep(2 * MS);
+        }
+        copy_tree(&solve.dir, &tmp.at("after"));
+        let after = shown(&opened(&tmp.at("after")).1);
+        if keeper.writings() != 2 || after != stands {
+            wrong.push(format!("{what}: {} writings, then {after:?}", keeper.writings()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A kill after the file has the new text and before the next writing, or while nothing can be written in the solve's folder:
+/// the older text that is kept there is not the newer one. It asks, and it takes nothing from the file.
+#[test]
+fn case_4_a_kept_text_that_is_older_than_the_save_does_not_stand_over_the_file() {
+    for typed in ["kept", "saved"] {
+        let tmp = Temp::new("overtaken");
+        let (solve, own) = (Solve::new(&tmp.at("solve")), tmp.at("scripts"));
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("mine.6cs"), "saved").unwrap();
+        let mut keeping = Keeping::of(&solve.docs);
+        let id = solve.open(&own, "mine.6cs");
+        solve.edit(&id, typed);
+        assert!(matches!(keeping.keep(&solve.docs, &never), Ok(Kept::Written(_))));
+        solve.edit(&id, "newer");
+        solve.docs.clone().save(&id).unwrap();
+        copy_tree(&solve.dir, &tmp.at("killed"));
+        drop(solve);
+
+        let (_store, docs) = opened(&tmp.at("killed"));
+        assert_eq!(shown(&docs), [format!("{typed}* (changed)")]);
+        let id = docs.with(|s| s.open_documents()[0].to_owned());
+        assert_eq!(docs.clone().save(&id).unwrap_err().code, code::CONFIRMATION_REQUIRED);
+        docs.clone().exit().unwrap();
+        assert_eq!(fs::read(own.join("mine.6cs")).unwrap(), b"newer");
+        let mark = docs.with(|s| s.mark(&id)).unwrap();
+        docs.choose(&mark, &sha256_hex(b"newer"), Version::File).unwrap();
+        assert_eq!(shown(&docs), ["newer"]);
+    }
 }
 
 // ----- 5: the order, and the solve -----

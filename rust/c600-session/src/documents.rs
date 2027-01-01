@@ -1400,8 +1400,6 @@ pub struct DocumentStore {
     macro_checks: VecDeque<(String, CheckedFile, Result<MacroImportPlan, Error>)>,
     /// How often the open documents changed.
     inventory: u64,
-    /// How many were closed.
-    closed: u64,
 }
 
 impl DocumentStore {
@@ -1439,7 +1437,6 @@ impl DocumentStore {
             checks: BTreeMap::new(),
             macro_checks: VecDeque::new(),
             inventory: 0,
-            closed: 0,
         }
     }
 
@@ -2521,7 +2518,6 @@ fn close(held: &mut impl Held, document: &str, discard: bool) -> Result<Value, E
         }
         let told = store.told(Some(document), None);
         store.inventory += 1;
-        store.closed += 1;
         store.documents.remove(document);
         store.active.take_if(|active| active == document);
         Ok(filled(told, [("made", Value::Bool(false)), ("discarded", Value::Bool(dirty))]))

@@ -1180,7 +1180,8 @@ impl<'a> Source<'a> {
                                 let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
                                 if n <= codec::bounds("record_stored").1 {
                                     let data = slice(&mut *file, 0, n as usize)?;
-                                    if sha256_hex(&data) == expected {
+                                    let same = |tabs| crate::documents::generation::same_texts(&data, tabs);
+                                    if sha256_hex(&data) == expected && documents.as_deref().is_some_and(same) {
                                         matching = Some(Box::new(io::Cursor::new(data)) as Box<dyn Input>);
                                         documents = None;
                                     }
