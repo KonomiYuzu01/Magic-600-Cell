@@ -522,7 +522,7 @@ fn what_the_solver_does_meanwhile_is_kept_and_asked_at_the_taking_over() {
         // A key that is not routed yet is the open solve's too.
         let key = "KeyJ";
         run.ok(unsafe { m6h_key_post(run.0, key.as_ptr(), key.len(), 0, 0, 0, 0, &mut 0) });
-        let taken = run.take(job);
+        let taken = run.enters(job);
         let (words, answer) = (run.error(), (taken == M6H_OK).then(|| run.answer()));
         if way == Way::Undo {
             // The undo named the start of the solve, which is no longer its newest action.

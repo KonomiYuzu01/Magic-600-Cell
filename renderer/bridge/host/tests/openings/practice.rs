@@ -19,7 +19,7 @@ use super::*;
 use c600_command::{CommandLayer, HeadlessFrames, Secret, Shell, Status, Table, TransactionKind};
 use c600_session::JournalStore;
 use c600_shell_host::readings::m6h_solve_read;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What an undo at the start of a copy is answered.
 const START: &str = "the practice starts here";
@@ -828,7 +828,8 @@ fn is_placed(run: &Run, job: u64) {
     assert!(run.error().starts_with(LANE_FULL), "{}", run.error());
 }
 
-/// Never 5, at the end too: the window's thread gives a copy its place, where each of its files is read again, or waits for that.
+/// Never 5, at the end too: the window's thread gives a copy its place, where each of its files is read again, or waits for
+/// that.
 #[test]
 fn a_copy_gets_its_place_beside_the_frame() {
     for beside in [false, true] {
@@ -875,8 +876,8 @@ fn a_copy_gets_its_place_beside_the_frame() {
     }
 }
 
-/// Never 4, at the end too: after a stop a copy that has no place yet is left, or the window goes to one that got its place meanwhile. That one
-/// stays there, whole and free, and its opening says so.
+/// Never 4, at the end too: after a stop a copy that has no place yet is left, or the window goes to one that got its
+/// place meanwhile. That one stays there, whole and free, and its opening says so.
 #[test]
 fn a_stop_while_a_copy_gets_its_place() {
     let tmp = Temp::new("copy-place-stop");
@@ -921,30 +922,58 @@ fn a_stop_while_a_copy_gets_its_place() {
     run.close();
 }
 
-/// Never 4: the program ends while a copy that has its place waits for the window, and nobody asks for it any more. The end
-/// comes, and the copy stays there, whole and free.
-#[test]
-fn the_end_of_the_program_waits_for_no_copy_that_waits_for_the_window() {
-    let tmp = Temp::new("copy-place-end");
-    let (run, folder) = (Run::new(), tmp.0.join("copy"));
-    run.create(&tmp.0.join("solve"));
-    presses(&run, 2);
-    let open = run.status();
-    let job = run.opens(&copy(&folder, false));
-    run.stands();
-    is_placed(&run, job);
-    run.stands();
-    let (host, (ended, ends)) = (run.0 as usize, std::sync::mpsc::channel());
-    std::mem::forget(run);
+/// The handle of `run` ends, as when its window closes. Another thread does that, so that an end which never comes fails.
+fn window_closes(run: Run, when: &str) {
+    struct Sent(Run);
+    // SAFETY: nothing else has the handle, and no thread of its own uses it.
+    unsafe impl Send for Sent {}
+    let (sent, (told, ended)) = (Sent(run), std::sync::mpsc::channel());
     std::thread::spawn(move || {
-        // SAFETY: the live handle, which nobody else uses any more.
-        unsafe { m6h_destroy(host as *mut _) };
-        ended.send(()).unwrap();
+        let sent = sent;
+        drop(sent);
+        let _ = told.send(());
     });
-    assert!(ends.recv_timeout(std::time::Duration::from_secs(60)).is_ok(), "the end waits for a worker without a job");
-    let other = Run::new();
-    assert_eq!(at(&other.resume(&folder), "revision/digest"), at(&open, "revision/digest"));
-    other.close();
+    assert!(ended.recv_timeout(Duration::from_secs(60)).is_ok(), "{when}: the window does not close");
+}
+
+/// Never 4 and 5, when the window closes before it went to the copy: its end waits for a worker that has nothing to do, a
+/// copy that has no place yet stays, or one that has its place is not whole and free.
+#[test]
+fn the_window_closes_before_it_goes_to_the_copy() {
+    for when in ["no place yet", "the worker is not back", "it waits in its place", "an unsaved text is in the way"] {
+        let tmp = Temp::new("copy-window-closes");
+        let (run, solve, folder) = (Run::new(), tmp.0.join("solve"), tmp.0.join("copy"));
+        run.create(&solve);
+        presses(&run, 2);
+        let (open, hand) = (run.status(), Hand::on(&run));
+        let job = run.opens(&copy(&folder, false));
+        run.stands();
+        if when != "no place yet" {
+            hand.holds(OpeningStep::Done);
+            is_placed(&run, job);
+            hand.stands();
+        }
+        if when.starts_with("it waits") || when.starts_with("an unsaved") {
+            hand.go();
+            run.stands();
+            assert_eq!(at(&run.opening().unwrap(), "state"), &text("waiting"), "{when}");
+        }
+        if when.starts_with("an unsaved") {
+            run.draft();
+            assert_eq!(run.take(job), M6H_E_SESSION);
+            assert!(run.error().contains(CONFIRMATION_REQUIRED), "{}", run.error());
+        }
+        window_closes(run, when);
+        let placed = when != "no place yet";
+        let mut left: Vec<_> = fs::read_dir(&tmp.0).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, if placed { vec!["copy", "solve"] } else { vec!["solve"] }, "{when}");
+        for folder in [Some(&solve), placed.then_some(&folder)].into_iter().flatten() {
+            let other = Run::new();
+            assert_eq!(at(&other.resume(folder), "revision/digest"), at(&open, "revision/digest"), "{when}");
+            other.close();
+        }
+    }
 }
 
 /// Never 2: what the solver turns while the copy is made stays in the solve and does not come into the copy, which is the

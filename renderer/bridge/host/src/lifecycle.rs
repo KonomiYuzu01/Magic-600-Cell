@@ -13,9 +13,8 @@ use c600_command::layer::roles::Roles;
 use c600_command::layer::{next, plan};
 use c600_command::solving::{self, CarriedDraft};
 use c600_command::{
-    code, saved_set_record, things::Things, CarriedLayer, CommandLayer, Error, Fate, FrameChain, FrameStamp,
-    PresentedFrame, Profile, Receipt, Revision, Secret, Shell, ShownPreview, SlotMap, Status, Table, WayHere,
-    GRIP_REBIND_ROW, SET_SAVE_ROW,
+    code, things::Things, CarriedLayer, CommandLayer, Error, Fate, FrameChain, FrameStamp, PresentedFrame, Profile,
+    Receipt, Secret, Shell, ShownPreview, SlotMap, Status, Table, WayHere, GRIP_REBIND_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_jumble::Context as Exact;
@@ -1210,7 +1209,8 @@ struct Plan {
     source: Option<Place>,
     /// What a practice copy is made of, when that is no fixture.
     present: Option<Present>,
-    /// The slot map that the solver set in the open solve, if they set one: it stays theirs in the new one.
+    /// The slot map that the solver set in the open solve, if they set one: it stays theirs in the new one. A copy of the
+    /// present state has it among its things, or not, as the solver chose.
     slots: Option<SlotMap>,
     /// Whether the window goes there. Otherwise the open solve stays open.
     open: bool,
@@ -1242,7 +1242,7 @@ fn plan(shell: &mut ShellHost, row: &str, args: &Value, present: Option<Present>
     let folder = new_place(shell, &folder)?;
     let source = shell.lifecycle.active.clone();
     let left = shell.turns.as_mut().filter(|_| source.is_some());
-    let slots = left.and_then(|turns| turns.layer().ok()?.slot_map());
+    let slots = left.filter(|_| present.is_none()).and_then(|turns| turns.layer().ok()?.slot_map());
     let open = args.get("open") != Some(&Value::Bool(false));
     Ok(Plan { row: row.to_owned(), args: args.clone(), menu, folder, session, puzzle, source, present, slots, open })
 }

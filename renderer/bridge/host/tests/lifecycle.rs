@@ -2300,11 +2300,11 @@ fn an_undo_goes_back_over_a_start_with_a_slot_map() {
         same(&before, &run.status());
 
         puzzle(jumble, &folder("key"));
-        let undo = "Ctrl+KeyZ";
-        unsafe {
-            run.ok(m6h_key_down(run.0, undo.as_ptr(), undo.len(), 0, ptr::null_mut()));
-            run.ok(m6h_key_up(run.0, undo.as_ptr(), undo.len()));
-        }
+        // The key cannot give the yes that leaves the solve, and a yes goes back over every step of the start at once.
+        let made = run.status();
+        asks_to_leave_for("source", &run.pressed("Ctrl+KeyZ").unwrap_err());
+        same(&made, &run.status());
+        run.invoke("session.undo", step(&made, "undo"));
         same(&before, &run.status());
 
         // The solver's own actions come off one at a time, down to the start.
@@ -3009,8 +3009,7 @@ fn notes_that_have_another_name_are_not_written() {
 #[test]
 fn a_caller_gets_what_it_got_before() {
     type Fields<'a> = std::collections::BTreeMap<&'a str, &'a str>;
-    const OVERLAY: &str = "101a7cf9ced8fa9020b113fd5aafa9d19148262d08c963949f788051bd2cee9c";
-    const CLAIMS: &str = "\"d77dc5b6f108d75827bf2fe831caf055a571c5b3042877454e8a1804cf5a56b4\"";
+    const OVERLAY: &str = "1d508620846d999d44b3e7416d10c5919d3d32277d5a974c6a87d08370af58b2";
     let now = answers::answers();
     let mut before: Fields =
         include_str!("answers/4b3f7f1f.txt").lines().map(|l| l.split_once(" = ").unwrap()).collect();
@@ -3050,8 +3049,8 @@ fn a_caller_gets_what_it_got_before() {
                 "previous/objects/<object> previous/objects/<object> previous/workspace.json workspace.json",
             ),
         ),
-        // The state of the customisations says more than it did (K2 C2), and names the file that a write is made from (K2 C5)
-        // and the keys that a set is made from (ADR-D01.74).
+        // The state of the customisations says more than it did (K2 C2), names the file that a write is made from (K2 C5) and
+        // the keys that a set is made from (ADR-D01.74), and says whether they are a practice copy's own (W4).
         ("direct overlay", OVERLAY),
         ("direct jumble overlay", OVERLAY),
         ("new overlay", OVERLAY),
@@ -3061,9 +3060,6 @@ fn a_caller_gets_what_it_got_before() {
         ("practice/mechanical/length", "0"),
         ("practice/mechanical/undo", "null"),
         ("practice/copy", "true"),
-        // The research data, by which a result is found stale, count the solver's own claims too, of which there are none here.
-        ("research/research", CLAIMS),
-        ("research again/research", CLAIMS),
         // The start of a solve that followed another one is undone to that one, after a question (K2).
         ("new after another/undo_leaves_to", "\"<root>/solve\""),
         ("new by a row, then/undo_leaves_to", "\"<root>/solve\""),

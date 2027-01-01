@@ -331,6 +331,12 @@ struct Now {
 }
 
 impl Now {
+    /// Whether the worker has an answer to give. It has none for an opening that waits to be taken over, also when its new
+    /// solve has its place already.
+    fn running(&self) -> bool {
+        self.ready.is_none()
+    }
+
     /// The new solve that waits and has no place yet.
     fn placeless(&mut self) -> Option<(Asked, Box<Replayed>)> {
         self.ready.take_if(|(_, ready)| ready.placeless())
@@ -358,7 +364,7 @@ impl Drop for Openings {
     fn drop(&mut self) {
         self.stop();
         let Some(now) = &mut self.now else { return };
-        let (late, work) = (!now.course.stopped(), std::mem::take(&mut now.work));
+        let (late, work) = (now.running() && !now.course.stopped(), std::mem::take(&mut now.work));
         // A solve that has the word for its place gets it.
         let stood = match self.next(late) {
             Some(Done::Stood(Ok(mut placed))) if late => {
@@ -381,7 +387,7 @@ impl Openings {
             command: format!("opening/{}", now.job),
             request: String::new(),
             row: Some(now.row.clone()),
-            running: now.ready.is_none(),
+            running: now.running(),
             progress: (total > 0).then(|| (now.course.done.load(Ordering::Relaxed), total)),
         })
     }
@@ -594,7 +600,7 @@ impl ShellHost {
                 None => Err(invalid(format!("{job} is no opening"))),
             };
         }
-        if let Some(now) = self.openings.now.as_ref().filter(|now| now.ready.is_none()) {
+        if let Some(now) = self.openings.now.as_ref().filter(|now| now.running()) {
             let stop = now.course.stopped();
             return Err(if stop { stopped() } else { fail(format!("{LANE_FULL}: the solve is still being opened")) });
         }

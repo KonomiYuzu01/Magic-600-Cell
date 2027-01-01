@@ -580,9 +580,7 @@ fn a_composition_stays_apart_from_a_scramble() {
 /// after a reopen.
 #[test]
 fn what_undoes_a_handed_out_word_is_not_the_solvers_own() {
-    let mut f = fixture();
     let word = [7, 8, -21];
-    f.layer.run_handed_out(vec![literal_digest(Alphabet::Full, &word)], &program(Author::BuiltIn), None);
     let classes = |f: &mut Fixture| {
         let draft = json::object([("draft", solving::draft_ref())]);
         assert!(matches!(f.call("operation.preview", draft).status, Status::Running(_)));
@@ -590,12 +588,66 @@ fn what_undoes_a_handed_out_word_is_not_the_solvers_own() {
         let source = f.layer.preview().unwrap().source.clone();
         source.unwrap_or_else(|| panic!("no label names the program")).get("classes").unwrap().clone()
     };
-    f.write(COMPOSE, compose("inverse", [typed(&word)]));
-    assert_eq!(f.draft()[1], [21, -8, -7]);
-    assert_eq!(classes(&mut f), list([text("built_in")]));
-    let mut f = Fixture { layer: f.reopens(), shell: Shell::new(Secret::fixed(SECRET), "again") };
-    f.layer.set_provenance(Box::new(Reader::default()));
-    assert_eq!(classes(&mut f), list([text("built_in")]));
+    // Also when the solver enters it in pieces.
+    for operands in
+        [vec![typed(&word)], vec![typed(&word[..2]), typed(&word[2..])], word.map(|turn| typed(&[turn])).into()]
+    {
+        let mut f = fixture();
+        f.layer.run_handed_out(vec![literal_digest(Alphabet::Full, &word)], &program(Author::BuiltIn), None);
+        f.write(COMPOSE, compose("inverse", operands));
+        assert_eq!(f.draft()[1], [21, -8, -7]);
+        assert_eq!(classes(&mut f), list([text("built_in")]));
+        let mut f = Fixture { layer: f.reopens(), shell: Shell::new(Secret::fixed(SECRET), "again") };
+        f.layer.set_provenance(Box::new(Reader::default()));
+        assert_eq!(classes(&mut f), list([text("built_in")]));
+    }
+}
+
+/// Never: an operand brings in a word that the solve does not take, or a tool's word becomes the solver's own in a
+/// composition.
+#[test]
+fn a_composition_of_somebody_elses_macro_says_whose_it_is() {
+    let mut f = fixture();
+    f.write(MACRO_SAVE_ROW, save("m", recipe(&[1, 3])));
+    for (name, author) in [("tool", Author::BuiltIn), ("theirs", Author::Imported)] {
+        let args = [("payload", letters(&[7, 8])), ("provenance", text(&program(author))), ("record", text(name))];
+        f.write(RECORD_ROW, json::object(args));
+        f.write(MACRO_SAVE_ROW, save(name, stored(name)));
+    }
+    for how in ["concat", "conjugate", "commutator"] {
+        for operands in [["theirs", "m"], ["m", "theirs"], ["tool", "theirs"]] {
+            f.refused(COMPOSE, compose(how, operands.map(|name| revision(name, 1))), code::NOT_GRANTED);
+        }
+    }
+    f.refused(COMPOSE, compose("inverse", [revision("theirs", 1)]), code::NOT_GRANTED);
+    for how in ["concat", "conjugate", "commutator"] {
+        f.write(COMPOSE, compose(how, [revision("tool", 1), revision("m", 1)]));
+        let saved = format!("{how} of a tool");
+        f.write(MACRO_SAVE_ROW, save(&saved, stored(PHASES[1])));
+        let classes = f.origin(&saved).get("label").unwrap().get("classes").unwrap().clone();
+        assert!(classes.as_array().unwrap().contains(&text("built_in")), "{how}: {classes:?}");
+    }
+    f.reopens();
+}
+
+/// Never: a composition goes past a lock. Its preview shows what it does, and the commit is refused as any word's is.
+#[test]
+fn a_composition_against_a_closed_lock_is_not_committed() {
+    let stands = |f: &Fixture| (f.layer.revision().state, f.layer.revision().digest.clone());
+    for how in ["concat", "conjugate", "commutator"] {
+        let mut f = fixture();
+        f.call("protection.orbit.set", json::object([("confirm", Value::Bool(true)), ("orbits", letters(&[1]))]));
+        let before = stands(&f);
+        f.write(COMPOSE, compose(how, [recipe(&[1]), recipe(&[3])]));
+        let draft = json::object([("draft", solving::draft_ref())]);
+        let Status::Running(id) = f.call("operation.preview", draft).status else { panic!("{how}: no preview") };
+        f.layer.run_jobs();
+        HeadlessFrames::new().present(&mut f.shell, &mut f.layer, id).unwrap();
+        let answer = f.call("operation.execute", json::object([("preview", Value::Int(id as i64))]));
+        assert_eq!(answer.status.code(), Some(code::ORBIT_WOULD_MOVE), "{how}");
+        assert_eq!(stands(&f), before, "{how}");
+        f.reopens();
+    }
 }
 
 /// Never: a journal gives the draft phases that no composition makes.
@@ -697,6 +749,25 @@ fn a_turned_copy_does_what_the_macro_does_elsewhere() {
         assert_eq!(made.source.get("transform"), Some(&rotation(by)));
     }
     f.reopens();
+}
+
+/// Never: a later program writes the same copy in other letters, or under another name. A journal that has the copy would
+/// not open with it, since a reopening computes both again ([`CommandLayer::replay_variant`]). When this test fails, the
+/// earlier way stays and a new one gets a transform of its own.
+#[test]
+fn the_letters_and_the_name_of_a_copy_stay() {
+    let mut f = fixture();
+    f.write(MACRO_SAVE_ROW, save("m", recipe(&[1, 114, -7, 1200])));
+    for (transform, name, turns) in [
+        (rotation(512), "m rotation 512", &[163, 43, 44, 43, 447, 1012][..]),
+        (rotation(7_199), "m rotation 7199", &[1193, 1103, 1104, 1103, 1196, 1195, -1196, 27, 28]),
+        (text("inverse"), "m inverse", &[-1200, 7, -114, -1]),
+        (reference(typed(&[5, -8])), "m reference", &[8, -5, 1, 114, -7, 1200, 5, -8]),
+        (rotation(512), "m rotation 512 2", &[163, 43, 44, 43, 447, 1012]),
+    ] {
+        f.write(CREATE, variant(revision("m", 1), transform));
+        assert_eq!(f.saved(name).letters, turns, "{name}");
+    }
 }
 
 /// R⁻¹ M R in the order of the turns, with R a macro at its version, typed turns or none. The identities are valid: the empty

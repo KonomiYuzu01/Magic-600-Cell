@@ -114,10 +114,15 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Letters that were handed out stay the work of whoever made them ([`notes`]), also when they stand undone in `core`
-    /// and nothing there names the word any more.
+    /// and nothing there names the word any more: those of one operand, and the word that all the operands spell together,
+    /// as a phase counts it that holds them ([`CommandLayer::phase_blocks`]).
     fn keep_makers_undone(&mut self, words: &[Value], core: &[Value]) {
         let undone = |word: &&Value| undoing(word).is_some_and(|back| core.contains(&back));
-        for letters in words.iter().filter(undone).filter_map(solving::entered).filter(|letters| letters.len() > 1) {
+        let spelled =
+            |parts: &[Value]| parts.iter().map(solving::entered).collect::<Option<Vec<_>>>().map(|all| all.concat());
+        let all = spelled(words).filter(|all| spelled(core) == Some(solving::undone(all)));
+        let each = words.iter().filter(undone).filter_map(solving::entered);
+        for letters in each.chain(all).filter(|letters| letters.len() > 1) {
             let Some(maker) = self.handed_out(&letters).cloned() else { continue };
             let back = crate::macros::literal_digest(Alphabet::Full, &solving::undone(&letters));
             self.keep_handed_out(vec![back], maker);
