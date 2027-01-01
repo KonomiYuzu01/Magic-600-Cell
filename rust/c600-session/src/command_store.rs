@@ -385,6 +385,14 @@ impl Frames {
     }
 }
 
+fn not_fresh() -> Error {
+    Error::new(code::PERSISTENCE_FORMAT, "the session did not open a fresh epoch")
+}
+
+fn changed() -> Error {
+    Error::new(code::PERSISTENCE_FORMAT, "the journal changed while it was being opened")
+}
+
 fn torn_tail() -> Error {
     Error::new(c600_command::code::READ_ONLY_RECOVERY, "torn journal tail")
 }
@@ -1186,6 +1194,9 @@ impl Disk for SessionDisk {
     fn lock(&mut self) -> io::Result<()> {
         Ok(())
     }
+    fn mark(&mut self, name: &str) -> io::Result<Option<crate::disk::Mark>> {
+        self.disk().mark(name)
+    }
     fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
         self.disk().read(name)
     }
@@ -1232,12 +1243,20 @@ pub struct PendingOpen {
     read: Arc<Mutex<Option<Held>>>,
     /// The journal that was read, when this opening goes on from a [`Reading`].
     frames: Option<Frames>,
+    /// The last whole look at it ([`PendingOpen::look`]), until the first write.
+    looked: Arc<Mutex<Option<Looked>>>,
+}
+
+/// What a worker found when it looked last, so that whoever takes the session over reads nothing that is as long as it.
+struct Looked {
+    journal: crate::disk::Mark,
+    leftovers: Option<crate::place::Leftovers>,
 }
 
 impl PendingOpen {
     fn of(disk: SessionDisk, allow_torn: bool, read: Option<Held>, frames: Option<Frames>) -> PendingOpen {
         let pending = Arc::new(Mutex::new(Some(Vec::new())));
-        PendingOpen { disk, pending, allow_torn, read: Arc::new(Mutex::new(read)), frames }
+        PendingOpen { disk, pending, allow_torn, read: Arc::new(Mutex::new(read)), frames, looked: Arc::default() }
     }
 
     /// The exact staged epoch suffix. A host can recognise its own extra
@@ -1250,6 +1269,68 @@ impl PendingOpen {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn looked(&self) -> MutexGuard<'_, Option<Looked>> {
+        self.looked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn root(&self) -> Option<PathBuf> {
+        self.disk.backup_files()?.root().map(Path::to_owned)
+    }
+
+    /// The last look, for the thread that replayed what was read: the journal must still hold that. From then on
+    /// [`PendingOpen::still`] and [`PendingOpen::accept`] tell by its length, its times, which file it is and the session's
+    /// lock that nobody wrote to it since, which takes as long for every session. On a disk that cannot tell, and where
+    /// another program is in the way, this does nothing, and they read the journal again.
+    pub fn look(&self) -> Result<(), Error> {
+        let mut disk = self.disk.clone();
+        let mut mark = || match disk.mark(journal::JOURNAL) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(open_io(e)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(changed()),
+            told => Ok(told.ok().flatten()),
+        };
+        if self.frames.is_none() || self.pending().is_none() {
+            return Ok(());
+        }
+        let Some(first) = mark()? else { return Ok(()) };
+        // What is written from now on gets a later time than what the mark has.
+        std::thread::sleep(first.grain());
+        self.whole()?;
+        let leftovers = self.root().map(|root| crate::place::Leftovers::of_solve(&root));
+        let journal = mark()?.filter(|journal| *journal == first);
+        *self.looked() = journal.map(|journal| Looked { journal, leftovers });
+        Ok(())
+    }
+
+    /// Whether the journal still is the one that was read. After [`PendingOpen::look`] this reads nothing of it, unless
+    /// something touched it since: then what it holds decides, as without that look.
+    pub fn still(&self) -> Result<(), Error> {
+        match self.untouched()? {
+            true => Ok(()),
+            false => self.whole().map(drop),
+        }
+    }
+
+    /// Whether nothing touched the journal since the last look. A session whose lock is gone is refused.
+    fn untouched(&self) -> Result<bool, Error> {
+        let looked = self.looked();
+        let Some(looked) = looked.as_ref() else { return Ok(false) };
+        match self.disk.clone().mark(journal::JOURNAL) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(open_io(e)),
+            now => Ok(now.is_ok_and(|now| now.as_ref() == Some(&looked.journal))),
+        }
+    }
+
+    /// Reads the whole journal, which must be the one that was read before.
+    fn whole(&self) -> Result<journal::Opened, Error> {
+        let opened = journal::Store::read_journal(Box::new(self.disk.clone())).map_err(open_io)?;
+        let damaged = opened.scan.damaged().is_some();
+        match &self.frames {
+            Some(read) if damaged || *read != Frames::of(&opened.scan, opened.torn.as_deref()) => Err(changed()),
+            None if damaged => Err(not_fresh()),
+            _ => Ok(opened),
+        }
+    }
+
     pub fn accept(self, epoch: u64) -> Result<(), Error> {
         self.accept_with_cut(epoch, &mut false)
     }
@@ -1259,37 +1340,34 @@ impl PendingOpen {
     pub fn accept_with_cut(self, epoch: u64, cut: &mut bool) -> Result<(), Error> {
         *cut = false;
         let mut pending = self.pending();
-        let bad = || Error::new(code::PERSISTENCE_FORMAT, "the session did not open a fresh epoch");
-        let scan = crate::journal::scan(pending.as_ref().ok_or_else(bad)?);
-        let [frame] = scan.payloads.as_slice() else { return Err(bad()) };
+        let scan = crate::journal::scan(pending.as_ref().ok_or_else(not_fresh)?);
+        let [frame] = scan.payloads.as_slice() else { return Err(not_fresh()) };
         if scan.tail != Tail::Clean || !matches!(read_record(frame), Some(Record::Epoch(n)) if n == epoch) {
-            return Err(bad());
+            return Err(not_fresh());
         }
         // Use the store's own sync and rollback path. The original lock has never been released.
         let mut disk = self.disk.clone();
-        let mut opened = journal::Store::read_journal(Box::new(disk.clone())).map_err(open_io)?;
-        if opened.scan.damaged().is_some() {
-            return Err(bad());
-        }
-        if self.frames.as_ref().is_some_and(|read| *read != Frames::of(&opened.scan, opened.torn.as_deref())) {
-            return Err(Error::new(code::PERSISTENCE_FORMAT, "the journal changed while it was being opened"));
-        }
-        if opened.scan.tail == Tail::Torn {
+        let (end, torn) = match &self.frames {
+            Some(read) if self.untouched()? => (read.end, read.torn.is_some()),
+            _ => self.whole().map(|opened| (opened.scan.end, opened.scan.tail == Tail::Torn))?,
+        };
+        // What was looked at is written now, so nothing may hold it any more.
+        let leftovers = self.looked().take().and_then(|looked| looked.leftovers);
+        if torn {
             if !self.allow_torn {
                 return Err(torn_tail());
             }
-            disk.truncate(journal::JOURNAL, opened.scan.end).map_err(io)?;
+            disk.truncate(journal::JOURNAL, end).map_err(io)?;
             *cut = true;
             disk.sync(journal::JOURNAL).map_err(io)?;
         }
-        opened.store.append(frame).map_err(|fate| match fate {
+        journal::Store::at(Box::new(disk), end).append(frame).map_err(|fate| match fate {
             Written::RolledBack => Error::new(code::DISK_FULL, "the opening epoch was rolled back"),
             Written::Unknown => Error::new(c600_command::code::COMMIT_FATE, "the opening epoch needs recovery"),
         })?;
         *pending = None;
-        if let Some(root) = self.disk.backup_files().and_then(|s| s.root().map(Path::to_owned)) {
-            crate::place::sweep_solve_temps(&root);
-        }
+        let listed = || self.root().map(|root| crate::place::Leftovers::of_solve(&root));
+        leftovers.or_else(listed).into_iter().for_each(crate::place::Leftovers::sweep);
         Ok(())
     }
 }

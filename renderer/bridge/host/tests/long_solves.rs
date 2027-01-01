@@ -1,7 +1,10 @@
-//! What a long solve costs the frame's thread (K2, wiring round 2). Nothing that the window waits for may grow with the
-//! length of a solve.
+//! What a long solve costs the frame's thread (K2, wiring round 2: W16 and W17). Nothing that the window waits for may grow
+//! with the length of a solve.
 //!
 //! What must never happen:
+//! - A solve is taken over whose journal another program changed while it was opened, before the worker's last look at it
+//!   or after that. The present solve stays open, and the changed journal stays as it is.
+//! - The lock of a solve is let go between the worker's reading and the taking over.
 //! - A record of a solve shows steps that were made after it was asked for, or a commit waits for one that is being read
 //!   (`record_views/films.rs`: `a_record_is_of_the_moment_that_it_was_asked_for`).
 //!
@@ -23,13 +26,13 @@ mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::fs;
-use std::io::Write;
+use std::fs::{self, FileTimes};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview, Status, Transaction};
@@ -41,7 +44,7 @@ use c600_session::command_store::SessionDisk;
 use c600_session::disk::FsDisk;
 use c600_session::journal;
 use c600_shell_host::films::{m6h_film_close, m6h_film_open, m6h_film_state};
-use c600_shell_host::lifecycle::{m6h_lifecycle_start, m6h_lifecycle_take};
+use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_start, m6h_lifecycle_take, OpeningStep};
 use c600_shell_host::results::m6h_jobs;
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::{overlay, preload::load_exact, *};
@@ -212,7 +215,8 @@ fn solve(folder: &Path, actions: usize) {
 
 // ---------- The host ----------
 
-struct Run(*mut ShellHost, *mut Shim);
+/// The host, its device, and how long an opening may take.
+struct Run(*mut ShellHost, *mut Shim, Duration);
 impl Drop for Run {
     fn drop(&mut self) {
         // SAFETY: both were made by `Run::new` and nothing uses them any more.
@@ -240,7 +244,7 @@ impl Run {
         let assets = assets.to_str().unwrap();
         unsafe {
             assert_eq!(m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host), M6H_OK);
-            let run = Run(host, shim);
+            let run = Run(host, shim, NEVER);
             run.ok(m6h_set_viewport(host, SIZE.0, SIZE.1));
             run
         }
@@ -261,14 +265,27 @@ impl Run {
     }
     /// Has the worker open the solve in `folder` and returns once it waits to be taken over; the opening's number.
     fn stands(&self, folder: &Path) -> u64 {
+        let (job, stands) = self.ends(folder);
+        assert!(stands, "the solve does not open");
+        job
+    }
+    /// The same, or that the worker refused it.
+    fn ends(&self, folder: &Path) -> (u64, bool) {
         let (request, mut job, start) = (Run::resume(folder), 0, Instant::now());
         self.ok(unsafe { m6h_lifecycle_start(self.0, request.as_ptr(), request.len(), &mut job) });
-        while !self.waits().expect("the solve does not open") {
-            assert!(start.elapsed() < NEVER, "the solve does not open");
+        loop {
+            match self.waits() {
+                Some(true) => return (job, true),
+                None => return (job, false),
+                Some(false) => assert!(start.elapsed() < self.2, "the opening does not end"),
+            }
             self.ok(unsafe { m6h_pump(self.0) });
             std::thread::sleep(Duration::from_millis(1));
         }
-        job
+    }
+    /// Calls `watch` at every step of the worker.
+    fn watch(&self, watch: impl Fn(OpeningStep) + Send + Sync + 'static) {
+        unsafe { (*self.0).watch_openings(Arc::new(watch)) };
     }
     /// Whether the opening waits to be taken over, if there is one.
     fn waits(&self) -> Option<bool> {
@@ -284,6 +301,12 @@ impl Run {
     fn opened(&self, folder: &Path) {
         let job = self.stands(folder);
         self.ok(self.take(job));
+    }
+    /// The folder of the open solve.
+    fn open(&self) -> Option<PathBuf> {
+        let request = "{}";
+        self.ok(unsafe { m6h_lifecycle(self.0, request.as_ptr(), request.len()) });
+        self.answer().get("folder")?.as_str().map(PathBuf::from)
     }
     /// The solver asks for the record of the whole solve.
     fn ask_record(&self) {
@@ -303,11 +326,112 @@ impl Run {
 
 const VIEW: &str = "past";
 
-// ---------- W17: a record of a solve ----------
+// ---------- W16: a solve that is taken over ----------
+
+/// Never: the taking over of a solve that the worker opened costs the frame more, the longer the solve is.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "only Linux tells what a thread reads")]
+fn taking_over_reads_and_copies_no_more_of_a_long_solve() {
+    let tmp = Temp::new("take");
+    let [short, long] = [SHORT, LONG].map(|actions| {
+        let folder = tmp.0.join(actions.to_string());
+        solve(&folder, actions);
+        let run = Run::new();
+        let job = run.stands(&folder);
+        let (code, cost) = cost(|| run.take(job));
+        run.ok(code);
+        assert_eq!(run.open(), Some(folder));
+        cost
+    });
+    alike("taking over", short, long, 20);
+}
+
+/// Changes one byte in the last frame of a journal and gives the file its time back, as no program that means well does.
+fn edit(journal: &Path) -> io::Result<()> {
+    let (mut bytes, time) = (fs::read(journal)?, fs::metadata(journal)?.modified()?);
+    let last = bytes.len() - 20;
+    bytes[last] ^= 1;
+    fs::write(journal, bytes)?;
+    fs::File::options().write(true).open(journal)?.set_times(FileTimes::new().set_modified(time))
+}
 
 fn taken(folder: &Path) -> bool {
     SessionDisk::existing(folder).err().is_some_and(|error| error.code == "KN4:busy.session_locked")
 }
+
+/// Never: a solve is taken over whose journal another program changed after the worker's last look, or the present solve goes, or
+/// the changed file does not stay as it is. The same change while the worker still replays is refused by the worker.
+#[test]
+fn a_solve_that_changed_while_it_was_opened_is_not_taken_over() {
+    let tmp = Temp::new("changed");
+    let [open, other] = ["open", "other"].map(|name| tmp.0.join(name));
+    [&open, &other].into_iter().for_each(|folder| solve(folder, 5));
+    let (run, whole, journal) = (Run::new(), fs::read(other.join("journal")).unwrap(), other.join("journal"));
+    run.opened(&open);
+    for late in [true, false] {
+        fs::write(&journal, &whole).unwrap();
+        let (changed, at) = (Arc::new(Mutex::new(None)), journal.clone());
+        let told = changed.clone();
+        // Where the system lets nobody at the file any more, as Windows does, it does not change.
+        let change = move || *told.lock().unwrap() = edit(&at).ok().and_then(|()| fs::read(&at).ok());
+        let job = if late {
+            run.watch(|_| ());
+            let job = run.stands(&other);
+            change();
+            job
+        } else {
+            run.watch(move |step| {
+                if step == OpeningStep::Replayed(5) {
+                    change();
+                }
+            });
+            let (job, stands) = run.ends(&other);
+            assert!(!stands, "the worker hands over a solve that changed");
+            job
+        };
+        let changed = changed.lock().unwrap().take();
+        if let Some(changed) = changed {
+            assert_ne!(run.take(job), M6H_OK, "{late}");
+            assert!(run.error().contains("changed while it was being opened"), "{late}: {}", run.error());
+            assert_eq!(run.open().as_ref(), Some(&open), "{late}");
+            assert!(fs::read(&journal).unwrap() == changed, "{late}");
+            assert!(!taken(&other), "a solve that was refused is let go");
+        } else {
+            assert!(late);
+            run.ok(run.take(job));
+            run.opened(&open);
+        }
+    }
+    // As it was it opens, and its second epoch stands behind it.
+    fs::write(&journal, &whole).unwrap();
+    run.watch(|_| ());
+    run.opened(&other);
+    assert!(fs::read(&journal).unwrap().starts_with(&whole));
+}
+
+/// Never: another program gets the solve between the worker's first look and the end of the session that took it over.
+#[test]
+fn nobody_else_gets_a_solve_while_it_is_opened_and_taken_over() {
+    let tmp = Temp::new("lock");
+    let folder = tmp.0.join("solve");
+    solve(&folder, 5);
+    let (run, free, at) = (Run::new(), Arc::new(Mutex::new(Vec::new())), folder.clone());
+    let seen = free.clone();
+    run.watch(move |step| {
+        if !taken(&at) {
+            seen.lock().unwrap().push(step);
+        }
+    });
+    let job = run.stands(&folder);
+    assert!(taken(&folder));
+    run.ok(run.take(job));
+    assert!(taken(&folder));
+    assert_eq!(*free.lock().unwrap(), [OpeningStep::Reading], "before the first look nobody has it yet");
+    drop(run);
+    assert!(!taken(&folder));
+}
+
+// ---------- W17: a record of a solve ----------
 
 /// Never: asking for a solve's record costs the frame more, the longer the solve is.
 #[test]
@@ -381,7 +505,9 @@ fn a_solve_is_left_while_its_record_is_read() {
 fn measured() {
     let kept = std::env::var_os("C600_LONG_SOLVES").map(PathBuf::from);
     let tmp = Temp::new("measured");
-    let run = Run::new();
+    let mut run = Run::new();
+    // The worker may need more than ten minutes for the longest one.
+    run.2 = Duration::from_secs(6 * 3600);
     for actions in [100, 100, 10_000, 100_000] {
         let made = kept.as_ref().unwrap_or(&tmp.0).join(actions.to_string());
         if !made.is_dir() {

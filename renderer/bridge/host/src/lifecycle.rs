@@ -158,20 +158,32 @@ struct Ready {
     pending: PendingOpen,
     torn_journal: Option<Vec<u8>>,
     /// [`seen`] before the replay.
-    seen: [Option<String>; 3],
+    seen: [Option<String>; 2],
+    /// [`untold`], when a worker looked.
+    untold: Option<Vec<PathBuf>>,
 }
 
-/// The digests of the files that an opening reads and that can change: two in the solve's folder, whose other files have
-/// their digest for a name, and the twist menu's.
-fn seen(folder: &Path, menu: &Path) -> [Option<String>; 3] {
-    let files = [folder.join("journal"), folder.join(INVENTORY), menu.to_path_buf()];
+/// The digests of the files beside the journal that an opening reads and that can change: one in the solve's folder, whose
+/// other files have their digest for a name, and the twist menu's. Neither grows with the solve. What tells the journal is
+/// with its opening ([`PendingOpen::still`]).
+fn seen(folder: &Path, menu: &Path) -> [Option<String>; 2] {
+    let files = [folder.join(INVENTORY), menu.to_path_buf()];
     files.map(|file| fs::read(file).ok().map(|bytes| sha256_hex(&bytes)))
 }
 
 impl Ready {
+    /// The last look of the worker that replayed the solve, at everything that is as long as the solve. What it finds, the
+    /// taking over need not look for ([`PendingOpen::look`]).
+    fn look(&mut self) -> Result<(), Failure> {
+        self.pending.look().map_err(store_error)?;
+        self.untold = untold(&self.place.folder).ok();
+        Ok(())
+    }
+
     /// What a replay beside the open solve leaves for the moment that it is taken over ([`Turns::settle_in`]). The files
     /// must still hold what was replayed; the solve's lock kept every program away that asks for one.
     fn settle(&mut self, shell: &ShellHost) -> Result<(), Failure> {
+        self.pending.still().map_err(store_error)?;
         if seen(&self.place.folder, &self.place.menu) != self.seen {
             return Err(fail("the solve or its twist menu changed while it was being opened"));
         }
@@ -613,7 +625,7 @@ fn prepare(
     let practice = (first == Some("session.practice")).then_some(recorded.start);
     let place =
         Place { folder: folder.into(), menu: menu.into(), disk, workspace, has_previous, new_undo_target, practice };
-    Ok(Box::new(Ready { place, turns, head, receipt, pending, torn_journal, seen }))
+    Ok(Box::new(Ready { place, turns, head, receipt, pending, torn_journal, seen, untold: None }))
 }
 
 fn invoke(shell: &mut ShellHost, row: &str, args: Value) -> Result<Receipt, Failure> {
@@ -659,8 +671,7 @@ fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
 
 /// The copies of the solve's torn journal of which nobody was told yet, the newest last.
 fn untold(folder: &Path) -> Result<Vec<PathBuf>, Failure> {
-    let live = fs::read(folder.join("journal")).map_err(fail)?;
-    let mut found = Vec::new();
+    let (mut live, mut found) = (None, Vec::new());
     for entry in fs::read_dir(folder).map_err(fail)? {
         let entry = entry.map_err(fail)?;
         let copy = entry.path();
@@ -673,6 +684,11 @@ fn untold(folder: &Path) -> Result<Vec<PathBuf>, Failure> {
         }
         let bytes = read_optional(&copy.join("journal"))?.unwrap_or_default();
         let scan = c600_session::journal::scan(&bytes);
+        // The solve's own journal is read only where there is a copy to compare it with.
+        let live = match &mut live {
+            Some(live) => live,
+            none => none.insert(fs::read(folder.join("journal")).map_err(fail)?),
+        };
         if scan.tail == c600_session::journal::Tail::Torn && live.starts_with(&bytes[..scan.end as usize]) {
             let made = fs::metadata(copy.join(UNREPORTED)).and_then(|marker| marker.modified()).map_err(fail)?;
             found.push((made, copy));
@@ -695,7 +711,13 @@ fn resumed(shell: &mut ShellHost, ready: Box<Ready>) -> Result<RouteOutcome, Fai
             Some(recovery)
         }
         // A process can die after the cut and before delivering the answer.
-        None => untold(folder)?.pop(),
+        None => match &ready.untold {
+            Some(found) => {
+                let waits = |copy: &&PathBuf| fresh::there(&copy.join(UNREPORTED)).unwrap_or(false);
+                found.iter().rfind(waits).cloned()
+            }
+            None => untold(folder)?.pop(),
+        },
     };
     let mut cut = false;
     if let Err(e) = ready.pending.clone().accept_with_cut(ready.turns.position().revision.epoch, &mut cut) {
