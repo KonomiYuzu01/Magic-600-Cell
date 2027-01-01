@@ -868,6 +868,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("macro_notes.rs", &[]),
         ("marks.rs", &[]),
         ("names.rs", &names),
+        ("next.rs", &[]),
         ("notes.rs", &notes),
         ("origins.rs", &[]),
         ("piece.rs", &[]),

@@ -1485,6 +1485,86 @@ fn a_return_to_a_mark_is_in_the_film() {
     film_is_the_solve(&solve);
 }
 
+/// Never: a solve with a plan has no film. The reader keeps no facts of the orbits, and judges an edit, a take-over, Next
+/// and the steps back through them as the solve did, also where an orbit is finished, in another solve and after Jumble.
+#[test]
+fn a_plan_that_is_taken_over_and_next_are_judged_in_the_film_as_in_the_solve() {
+    let mut solve = LiveSolve::new("plan", true);
+    let places = |orbit: i32| -> Vec<i64> {
+        let of = &ctx().model.orbit_id;
+        (0..of.len()).filter(|&place| i32::from(of[place]) == orbit).map(|place| place as i64).collect()
+    };
+    let version = |solve: &LiveSolve, name: &str| solve.layer.records()[name].version as i64;
+    let named =
+        |solve: &LiveSolve, name: &str| object([("record", text(name)), ("version", Value::Int(version(solve, name)))]);
+    let edit = |set: &str, orbit: Option<i64>, to: Value| {
+        let mut fields = BTreeMap::from([("set".to_owned(), text(set)), ("to".to_owned(), to)]);
+        fields.extend(orbit.map(|orbit| ("orbit".to_owned(), Value::Int(orbit))));
+        Value::Object(fields)
+    };
+    let numbers = |list: &[i64]| Value::Array(list.iter().copied().map(Value::Int).collect());
+    let plan = |solve: &mut LiveSolve, orbits: &[i64]| {
+        let pair = |orbit: i64| numbers(&places(orbit as i32)[..2]);
+        let buffers = orbits.iter().map(|&orbit| edit("buffers", Some(orbit), pair(orbit)));
+        let edits = [edit("order", None, numbers(orbits))].into_iter().chain(buffers).collect();
+        solve.ok("solve.plan.set", object([("plan", Value::Array(edits))]));
+    };
+    let take = |solve: &mut LiveSolve, orbit: i64, confirm: bool| {
+        let name = format!("plan/{}", solve.layer.completion().solve);
+        let fields = [("buffers", Value::Bool(true)), ("orbit", Value::Int(orbit)), ("tool", Value::Bool(false))];
+        let Value::Object(mut args) = object(fields) else { panic!() };
+        args.insert("plan".to_owned(), named(solve, &name));
+        args.extend(confirm.then(|| ("confirm".to_owned(), Value::Bool(true))));
+        solve.ok("solve.plan.take", Value::Object(args));
+    };
+    let keep = |solve: &mut LiveSolve, orbit: i32| {
+        let own = places(orbit);
+        solve.ok("target.next.set", object([("destination", Value::Int(own[3])), ("piece", Value::Int(own[2]))]));
+    };
+    let bookmark = |solve: &LiveSolve| object([("bookmark", named(solve, "solving/next"))]);
+    solve.commit(&[1]);
+    plan(&mut solve, &[4, 7]);
+    take(&mut solve, 4, false);
+    keep(&mut solve, 7);
+    solve.commit(&[2, 3]);
+    let args = bookmark(&solve);
+    solve.ok("target.next.activate", args);
+    solve.commit(&[5]);
+    solve.desk_step("desk.undo", Direction::Undo);
+    solve.desk_step("desk.redo", Direction::Redo);
+    solve.undo();
+    // Every orbit but the last one named is finished again.
+    for _ in 0..2 {
+        solve.undo();
+    }
+    solve.redo();
+    solve.scramble(5);
+    plan(&mut solve, &[7]);
+    take(&mut solve, 7, false);
+    keep(&mut solve, 4);
+    let args = bookmark(&solve);
+    solve.ok("target.next.clear", args);
+    solve.jumble_on();
+    plan(&mut solve, &[4]);
+    solve.jumble_off();
+    solve.commit(&[9]);
+    take(&mut solve, 4, true);
+    film_is_the_solve(&solve);
+    // The orbit that is next is told by the state at its own place: the first of the order is finished there.
+    let mut solve = LiveSolve::new("plan-finished", false);
+    let star = |orbit: i64| {
+        let fields =
+            [("kind", text("star")), ("node", Value::Int(1)), ("orbit", Value::Int(orbit)), ("sign", Value::Int(1))];
+        Value::Array(vec![object(fields)])
+    };
+    solve.commit_recipe(star(7));
+    plan(&mut solve, &[4, 7]);
+    take(&mut solve, 7, false);
+    solve.commit_recipe(star(4));
+    take(&mut solve, 4, true);
+    film_is_the_solve(&solve);
+}
+
 #[test]
 fn a_record_skips_a_different_solve_then_follows_the_return_to_a_mark() {
     let mut solve = LiveSolve::new("record-stretches", true);

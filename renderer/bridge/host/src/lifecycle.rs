@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use c600_command::layer::roles::Roles;
+use c600_command::layer::{next, plan};
 use c600_command::solving::{self, CarriedDraft};
 use c600_command::{
     saved_set_record, CarriedLayer, CommandLayer, Error, Fate, FrameChain, FrameStamp, PresentedFrame, Profile,
@@ -766,6 +767,16 @@ struct Present {
     /// The working orbit, the Target with its wanted piece and the buffers.
     roles: Roles,
     draft: CarriedDraft,
+    /// The solver's plan as the edits that make it.
+    plan: Vec<Value>,
+    /// Next as `target.next.set` takes it.
+    next: Option<Value>,
+}
+
+/// The pair that is Next in `layer`, as the arguments of its row.
+fn next_in(layer: &CommandLayer<JournalStore>) -> Result<Option<Value>, Error> {
+    let of = |next: &Value, name: &'static str| (name, next.get(name).cloned().unwrap_or(Value::Null));
+    Ok(layer.next_piece()?.map(|next| json::object(["piece", "destination"].map(|name| of(&next, name)))))
 }
 
 /// What `session.practice` by `args` copies when they name no fixture: the open solve as it is now.
@@ -788,7 +799,8 @@ fn present(shell: &mut ShellHost, args: &Value) -> Result<Option<Present>, Failu
     // Without a turn there is no earlier state that the copy could name an old Target at, and a fresh one it is not.
     roles.target = roles.target.filter(|target| target.current || !way.letters.is_empty());
     let (policy, layers) = (layer.policy(), layer.carried_layers().map_err(store_error)?);
-    Ok(Some(Present { way, digest, orbits, policy, layers, roles, draft: layer.carried_draft() }))
+    let (plan, next) = (layer.plan_edits(), next_in(layer).map_err(store_error)?);
+    Ok(Some(Present { way, digest, orbits, policy, layers, roles, draft: layer.carried_draft(), plan, next }))
 }
 
 /// One step of the making of a copy.
@@ -898,8 +910,8 @@ fn redraft(
 }
 
 /// Makes the copy of the present state: the way there as one commit, letter for letter, then the policy, the locks, what the
-/// solver named and the draft, each by its own row. A Target that the puzzle has turned away from is named before the way,
-/// so it is an old one in the copy too, and with it a way of the table that leads to it.
+/// solver named, the draft, the plan and Next, each by its own row. A Target that the puzzle has turned away from is named
+/// before the way, so it is an old one in the copy too, and with it a way of the table that leads to it.
 fn repeat(
     ground: &mut Ground,
     shell: &mut Shell,
@@ -927,6 +939,9 @@ fn repeat(
         presses.extend(naming(&present.roles));
     }
     presses.extend(draft(!early));
+    let planned = |edits: &[Value]| json::object([("plan", Value::Array(edits.to_vec()))]);
+    let planned = present.plan.chunks(plan::EDITS).map(planned).map(|edits| Making::Row(plan::SET, edits));
+    presses.extend(planned.chain(present.next.clone().map(|next| Making::Row(next::SET, next))));
     // The copy is made and then replayed, with its start.
     let steps = presses.len();
     ground.part(0, 2 * steps + 1);
@@ -952,7 +967,8 @@ fn repeat(
     let held = |layers: &[CarriedLayer]| layers.iter().map(CarriedLayer::read_in).collect::<Vec<_>>();
     let locked = protection == (&present.orbits, present.policy)
         && held(&layer.carried_layers().map_err(store_error)?) == held(&present.layers);
-    if head_digest(layer) != present.digest || !locked || !named || !drafted {
+    let planned = layer.plan_edits() == present.plan && next_in(layer).map_err(store_error)? == present.next;
+    if head_digest(layer) != present.digest || !(locked && named && drafted && planned) {
         return Err(fail("the practice copy differs from the solve"));
     }
     Ok(())
