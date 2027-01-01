@@ -4,11 +4,11 @@
 use c600_command::filter::FILTER_SAVED_PREFIX;
 use c600_command::kept::{Kept, Lock};
 use c600_command::macros::MACRO_PREFIX;
-use c600_command::{Macro, Worksheet, SAVED_SET_PREFIX};
+use c600_command::{Worksheet, SAVED_SET_PREFIX};
 use c600_kernel::json::Value;
 use c600_overlay::uses::Made;
 
-use super::deeds::{Copy, Seen, LOCK_PREFIX, TARGET};
+use super::deeds::{self, Copy, Seen, LOCK_PREFIX, TARGET};
 use super::table::{lessons, Deed};
 use crate::ShellHost;
 
@@ -16,9 +16,10 @@ const BLOCK_PREFIX: &str = "block/";
 const BUFFER_PREFIX: &str = "solving/buffer/";
 
 /// What stands in the open practice copy of `level`; nothing for a level without one. A copy begins with a state and no
-/// record, so every record in it is the solver's. Each thing is `kind` and `name`:
+/// record, so every record in it came there by the solver. Each thing is `kind` and `name`:
 ///
-/// - `macro`, `worksheet`, `set`, `filter`, and `lock` for a layer of locks, by the name that the solver gave it;
+/// - `macro`, if it is their own and not from a file or a program's;
+/// - `worksheet`, `set`, `filter`, and `lock` for a layer of locks, by the name that the solver gave it;
 /// - `block`: `home` or `current`;
 /// - `locked_orbit`, by the orbit's number, and in the level that asks for one `finished_orbit`, if it was not finished at
 ///   the start;
@@ -35,7 +36,7 @@ pub(super) fn things(shell: &mut ShellHost, level: &str) -> Vec<Made> {
         let of = |prefix: &str| name.strip_prefix(prefix).map(str::to_owned);
         let place = |key: &str| value.payload.get(key).and_then(Value::as_i64).map(|place| place.to_string());
         let (kind, name) = if let Some(own) = of(MACRO_PREFIX) {
-            ("macro", Macro::read(&value.payload).ok().map(|_| own))
+            ("macro", layer.macro_origin(&value).is_some_and(|origin| deeds::own(&origin)).then_some(own))
         } else if let Some(own) = of(SAVED_SET_PREFIX) {
             ("set", Some(own))
         } else if let Some(own) = of(FILTER_SAVED_PREFIX) {

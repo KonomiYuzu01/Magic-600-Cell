@@ -27,7 +27,9 @@ pub const USES_LOCK: &str = "lesson-uses.lock";
 /// opened again.
 const OPEN: usize = 64;
 /// What one level keeps of what was made in its copy.
-const MADE: usize = 30;
+const MADE: usize = 64;
+/// So many actions behind the last write, the next ones are written, so that a kill leaves little to be read again.
+const FAR: u64 = 100;
 /// The longest name that is kept, in characters.
 const NAME: usize = 100;
 
@@ -229,14 +231,16 @@ impl Uses {
     }
 
     /// What the actions up to `read` of the open solve say: the levels whose skill they use, and what they add to the shares.
-    /// A level that is new is written at once. A share waits for the next write, and after a kill it is read again.
+    /// A level that is new is written at once. A share waits for the next write, at most [`FAR`] actions, and after a kill it
+    /// is read again.
     pub fn read(&mut self, read: u64, used: BTreeSet<String>, shares: BTreeMap<String, Share>) {
         if let Some(open) = &mut self.open {
             open.read = read;
         }
         let new = !used.is_subset(&self.known());
         self.count(used, shares);
-        if new {
+        let written = self.open.as_ref().and_then(|open| self.held.open.iter().find(|stands| stands.is(open)));
+        if new || written.is_some_and(|stands| read >= stands.read.saturating_add(FAR)) {
             self.settle(&mut |_| Ok(()));
         }
     }
@@ -255,6 +259,12 @@ impl Uses {
         let open = self.open.take();
         self.end_of(open);
         self.settle(&mut |_| Ok(()));
+    }
+
+    /// The open solve went without an end, and what is in it behind the last look was not read. Its next opening reads it.
+    pub fn lose(&mut self) {
+        self.settle(&mut |_| Ok(()));
+        self.open = None;
     }
 
     fn end_of(&mut self, left: impl IntoIterator<Item = Opening>) {
@@ -433,6 +443,34 @@ mod tests {
         assert_eq!(folder.uses().held().open, all);
         windows[0].end();
         assert_eq!(folder.uses().held().open, all[1..]);
+    }
+
+    /// The solve went without an end. Its entry stays as far as it was read, whatever is opened next.
+    #[test]
+    fn a_lost_solve_is_read_to_its_end_later() {
+        let folder = Folder::new("lost");
+        let mut uses = folder.uses();
+        uses.begin(opening("s", 7, 2), vec![]);
+        uses.read(4, BTreeSet::new(), shares("LV2", 0, 2));
+        uses.lose();
+        assert!(uses.open().is_none());
+        uses.begin(opening("t", 9, 1), vec![]);
+        uses.end();
+        let held = folder.uses().held();
+        assert_eq!((held.open, held.shares), (vec![opening("s", 7, 4)], shares("LV2", 0, 2)));
+    }
+
+    /// A program that is killed leaves no more than some of its actions to be read, however long it ran.
+    #[test]
+    fn what_is_left_to_read_has_an_end() {
+        let folder = Folder::new("far");
+        let mut uses = folder.uses();
+        uses.begin(opening("s", 7, 2), vec![]);
+        uses.read(1 + FAR, BTreeSet::new(), shares("LV2", 0, 1));
+        assert_eq!(folder.uses().left("s"), [opening("s", 7, 2)]);
+        uses.read(2 + FAR, BTreeSet::new(), shares("LV2", 0, 1));
+        assert_eq!(folder.uses().left("s"), [opening("s", 7, 2 + FAR)]);
+        assert_eq!(folder.uses().held().shares, shares("LV2", 0, 2));
     }
 
     /// A share waits for the next write. After a kill the opening says from where it is read again.

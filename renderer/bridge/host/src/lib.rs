@@ -1246,6 +1246,7 @@ impl ShellHost {
                 self.opening = services::fresh_opening();
                 // The solve went with the worker. Its folder is let go, or nobody could open it again here.
                 self.end_gauges();
+                self.uses.lose();
                 let _ = lifecycle::closing(&mut self.lifecycle);
                 overlay::practice::enter(self, None);
                 return Err((M6H_E_SESSION, error));

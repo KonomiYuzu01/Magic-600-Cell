@@ -76,9 +76,9 @@ pub(super) fn share(held: &Held, turned: Option<usize>, level: &str) -> Value {
 }
 
 /// How many pieces of the open solve of the solver's own stand at home but turned, in the orbits whose pieces all stand at
-/// home; `None` without such a solve and while its facts are not known.
+/// home; `None` without such a solve, in one that began with an imported log, and while its facts are not known.
 pub(super) fn turned_in_place(shell: &mut ShellHost) -> Option<usize> {
-    let facts = own(shell)?.completion().facts?;
+    let facts = own(shell).filter(|layer| !layer.stands_on_an_import())?.completion().facts?;
     let orbits = facts.orbits.iter().filter(|orbit| orbit.position_wrong == 0 && orbit.off_lattice == 0);
     Some(orbits.map(|orbit| orbit.turned_in_place).sum())
 }
@@ -97,7 +97,8 @@ pub(crate) fn opens(shell: &mut ShellHost) {
     let (session, epoch, head) = (layer.revision().session.clone(), layer.revision().epoch, newest(layer));
     let left = shell.uses.left(&session);
     for before in &left {
-        let known = shell.uses.held().used;
+        // Nothing is written before every one of them was read: a share and the end of its opening go together.
+        let known = shell.uses.known();
         let Some(layer) = own(shell) else { return };
         let found = read(layer, before.epoch, before.read, &known);
         shell.uses.count(found.used, found.shares);

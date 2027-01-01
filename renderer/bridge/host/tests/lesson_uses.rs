@@ -43,11 +43,12 @@ use std::time::Duration;
 
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, Snapshot};
+use c600_shell_host::acts::{m6h_act, ActStep};
 use c600_shell_host::lessons::m6h_lesson;
 use c600_shell_host::lessons::table::lessons;
 use c600_shell_host::lessons::used::{COUNTED, MARKED};
 use c600_shell_host::overlay::m6h_overlay_open;
-use c600_shell_host::{m6h_open_session, M6H_PUZZLE_JUMBLE_OFF};
+use c600_shell_host::{m6h_key_poll, m6h_open_session, M6hKeyAnswer, M6H_E_SESSION, M6H_PUZZLE_JUMBLE_OFF};
 use stand::{at, checkout, path, text, word, Broken, Stand};
 
 #[allow(dead_code)]
@@ -488,11 +489,18 @@ fn a_solve_from_an_imported_log_marks_nothing() {
     run.done("file.log.export", json::object(args));
     let check = at(&run.done("file.log.check", json::object([("file", text(&file))])), "value");
     let checked = json::object([("file", text(&file)), ("sha256", at(&check, "sha256"))]);
+    run.turn(&[4, 5, -4, -5]);
+    let count = || at(&level(&run, "LV13"), "share");
+    assert_ne!(count(), Value::Null, "the solve is the solver's own");
+    let shares = || COUNTED.map(|name| share(&run, name));
+    let before = shares();
     run.done("file.log.import", json::object([("checked", checked), ("confirm", Value::Bool(true))]));
+    assert_eq!(count(), Value::Null, "what stands there is another person's");
     run.turn(&[-mix]);
     twist(&run);
     run.undo();
-    assert!(untouched(&run));
+    assert_eq!((used(&run), shares()), (NOTHING.to_vec(), before));
+    assert_eq!(count(), Value::Null);
     run.stand.done("session.new", json::object([])).unwrap_err();
 }
 
@@ -538,6 +546,62 @@ fn a_killed_program_loses_nothing_and_counts_nothing_twice() {
         assert_eq!((used(&run), share(&run, "LV2"), share(&run, "LV6")), (vec!["LV7"], (1, 2), (1, 1)));
         run.stand.close().unwrap();
     }
+}
+
+/// M14: the keys' worker dies with the solve. What it still did is read when the solve is opened again, whatever is opened
+/// before, and nothing is counted twice.
+#[test]
+fn a_solve_that_went_with_the_worker_loses_nothing() {
+    // Another solve, longer than this one will be, whose clock a killed program left running: its opening acts by itself.
+    let other = begun("longer");
+    (0..40).for_each(|_| twist(&other));
+    other.done("session.timer.start", json::object([]));
+    let longer = other.home.join("solve");
+    drop(other);
+    let run = begun("worker");
+    run.done("jumble.on", on(&run));
+    // So many turns are a long way back, which the worker goes.
+    const TURNS: i64 = 14;
+    for turn in 0..TURNS {
+        let revision = at(&run.stand.status(), "revision");
+        let args = [("cap", Value::Int(turn % 2 * 5)), ("letter", Value::Int(1)), ("revision", revision)];
+        run.done("jumble.twist.menu", json::object(args));
+    }
+    // SAFETY: a live handle, here and below.
+    unsafe { (*run.stand.host).watch_acts(Arc::new(|now| assert!(now != ActStep::Written, "a test ends the worker"))) };
+    let status = run.stand.status();
+    let expect = json::object([("opening", at(&status, "opening"))]).canonical();
+    let hint = [("order", at(&status, "mechanical/undo/order")), ("target", Value::Int(3))];
+    let args = json::object([("hint", json::object(hint))]).canonical();
+    let (row, mut ticket) = ("session.rollback", 0);
+    let ((at_row, row), (at_args, args), (at_expect, expect)) =
+        ((row.as_ptr(), row.len()), (args.as_ptr(), args.len()), (expect.as_ptr(), expect.len()));
+    // SAFETY: readable bytes and writable answers.
+    run.stand
+        .must(unsafe { m6h_act(run.stand.host, at_expect, expect, at_row, row, at_args, args, &mut 0, &mut ticket) });
+    assert_ne!(ticket, 0, "the worker has it");
+    let mut answer = M6hKeyAnswer::default();
+    while answer.ticket == 0 {
+        // SAFETY: a live handle and a writable answer.
+        unsafe { m6h_key_poll(run.stand.host, &mut answer) };
+    }
+    assert_eq!(answer.code, M6H_E_SESSION);
+    unsafe { (*run.stand.host).watch_acts(Arc::new(|_| ())) };
+    let open = || {
+        let file = json::parse(&kept(&run)).unwrap();
+        at(&file, "open").as_array().unwrap().iter().map(|open| at(open, "read").as_i64().unwrap()).collect::<Vec<_>>()
+    };
+    let read = open();
+    assert_eq!(read.len(), 1);
+    run.stand.resume(&longer).unwrap();
+    run.stand.close().unwrap();
+    assert_eq!(open(), read, "nobody has read the rest");
+    run.stand.resume(&run.home.join("solve")).unwrap();
+    // The way back stands in the history, and the last turns were made just before it.
+    let (undone, of) = share(&run, "LV2");
+    assert!(undone > 0 && of == TURNS, "{undone} of {of}");
+    run.stand.close().unwrap();
+    assert_eq!(open(), Vec::<i64>::new());
 }
 
 /// M14: what was counted and never asked for is there after a usual end.
@@ -613,6 +677,21 @@ fn a_damaged_file_is_told_once_and_loses_nothing() {
 
 fn review(run: &Try, part: &str) -> Value {
     run.ask(&json::object([("review", text(part))])).unwrap()
+}
+
+/// M17: a macro that came from a file, or that a program made, is none that the learner built.
+#[test]
+fn the_review_page_has_no_macro_of_another_maker() {
+    let run = Try::new("LV7");
+    a_programs_macro(&run);
+    // A word of their own: the program's stays the program's when it is typed again.
+    let word = [3, 4, -3, -4];
+    run.imported("theirs", &word);
+    let star = json::object([("record", text("macro/mine")), ("version", Value::Int(1))]);
+    let orbits = ints(&orbits_of(&word));
+    let answer = json::object([("macro", star), ("orbits", orbits), ("three_cycle", Value::Bool(false))]);
+    assert_eq!(run.missing(answer), NOTHING);
+    assert_eq!(run.made("LV7"), [("macro".to_owned(), "mine".to_owned())]);
 }
 
 /// M17: the page shows what the learner made in the copy until they passed the level, and keeps it when the copy is gone.

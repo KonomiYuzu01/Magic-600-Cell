@@ -620,6 +620,11 @@ impl<S: Store> CommandLayer<S> {
         self.completion.imports.contains(&self.completion.solve_at(order))
     }
 
+    /// Whether the present solve began with an imported log.
+    pub fn stands_on_an_import(&self) -> bool {
+        self.completion.imports.contains(&self.completion.solve)
+    }
+
     /// The present solve after each action that changed it, in the order of the journal; before the first it is solve 0.
     pub(crate) fn present_solves(&self) -> &[(u64, u64)] {
         &self.completion.present

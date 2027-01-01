@@ -639,13 +639,16 @@ impl Copy<'_> {
             return Ok(false);
         };
         let (piece, place) = target;
+        if piece != place {
+            return Ok(false);
+        }
         let stands = self.layer.snapshot();
         let after = if stands.digest() == post { stands.clone() } else { self.state(order)? };
         let home = |state: &Snapshot| -> Result<bool, Error> {
             Ok(self.layer.kernel().positions(state, &[piece as i64])?[0].position_correct())
         };
         // Most commits end here, and only what follows reads the whole journal.
-        if piece != place || !home(&after)? {
+        if !home(&after)? {
             return Ok(false);
         }
         let commit = reader.read_transactions(|all| {
