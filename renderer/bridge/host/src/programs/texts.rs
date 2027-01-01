@@ -8,14 +8,14 @@
 //! - **An opened text** is looked up by its digest ([`Texts::find`]): what the host met in this run, then the record. One
 //!   that neither knows came from a file, so it is `imported`; nobody says who wrote it. While the record does not read,
 //!   it is `unknown`.
-//! - **Written down** is the text of a script that was saved or kept with the session ([`Bench::kept`]), after its file is,
-//!   the text of a program that is activated ([`Bench::activated`]) and of one that runs ([`Bench::ran`]), with the class that the
-//!   text has. No caller names one.
+//! - **Written down** is the text of a script that was saved or kept with the session ([`Bench::kept`], and while the session
+//!   goes on [`Bench::written`]), after its file is, the text of a program that is activated ([`Bench::activated`]) and of one
+//!   that runs ([`Bench::ran`]), with the class that the text has. No caller names one.
 //! - **The record's place** is the account's folder, which [`crate::overlay::m6h_overlay_open`] names, for the solver's own
 //!   solves. A measured run and a practice copy have one of their own, in their session's folder, and what this run of the
 //!   program met elsewhere is not known there. Without a folder the host knows only what it met in this run.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -310,6 +310,11 @@ fn run_of(id: &str) -> String {
     format!("run\0{id}")
 }
 
+/// Under which name the text is held that an unsaved script had when it was written last while the session went on.
+fn written_of(id: &str) -> String {
+    format!("written\0{id}")
+}
+
 impl Held {
     /// The editor's field has the text with `digest`, or one whose digest follows, and it came by `route`
     /// ([`super::m6h_program_text`]); for `opened`, `script` is the open script that has it. Showing a script changes none.
@@ -408,6 +413,11 @@ impl Bench {
         }
         if saves || row == DOCUMENT_CLOSE_ROW {
             texts.release(Some(&run_of(id)));
+            // The text that was written before the save is one of the first to go.
+            if let Some(script) = services.script(id).filter(|_| saves) {
+                texts.hold(&written_of(id), &script.digest);
+            }
+            texts.release(Some(&written_of(id)));
         }
         if saves || row == DOCUMENT_OPEN_ROW {
             let Some(script) = services.script(id) else { return };
@@ -415,6 +425,17 @@ impl Bench {
                 texts.keep(&script, shown);
             }
             texts.hold(id, &script.digest);
+        }
+    }
+
+    /// These unsaved `scripts`, each with the digest of its text, stand in the solve's folder now, as they do after an exit, so
+    /// that a script that comes back after a crash has its class too. Of each only the text that was written last stays.
+    pub(crate) fn written(&self, scripts: &BTreeMap<String, String>) {
+        let mut held = self.lock();
+        let (shown, texts) = held.texts();
+        for (id, digest) in scripts {
+            texts.keep(&Script { id: id.clone(), digest: digest.clone(), unsaved: true }, shown);
+            texts.hold(&written_of(id), digest);
         }
     }
 

@@ -1,0 +1,383 @@
+//! The texts while the program runs: what an exit keeps in the solve's own folder ([`generation`]) is written there while
+//! the solver types, so that a crash or a power cut takes the last seconds and no more. It is one writer for every kind of
+//! document: it knows the open documents only as the exit does, by [`DocumentStore::snapshot`], and a new kind hangs onto it
+//! by being a document.
+//!
+//! [`Keeping`] is one look and, where something changed, one writing. [`Keeper`] does it on a thread of its own ([`Pace`]):
+//! once the documents rest, at the latest some seconds after the first change that is not kept, at once when one was closed
+//! or thrown away, and at once when somebody asks ([`Bell::ask`]): before a program runs, and when the window is left.
+//!
+//! What must never happen (`tests/keeper.rs` has each by its number):
+//!
+//! 1. A kill takes more than the last seconds, or a kill during a writing takes the one before. A writing is a new file and
+//!    then the one rename that an exit has, and the file before stays until the next one stands.
+//! 2. A writing holds up the typing, the window or a turn, or is made for nothing. The store is held for a copy of references
+//!    and never for the disk, and what is written is compared first with what stands.
+//! 3. It touches a file of the solver's, or changes what the window shows: the marks, the question of the close, an undo. It
+//!    writes in the solve's folder alone and changes no document.
+//! 4. A text that was thrown away comes back. A closing is no typing: it is written at once.
+//! 5. An older writing follows a newer one or the exit's, or a text comes into another solve. A writing has the session's turn,
+//!    as a save and an exit do, and gives it up between two steps as soon as one of them waits ([`Queue::is_awaited`]). It
+//!    holds the store weakly, writes only into the folder of the store that it read, and is over when [`Keeper::stop`] returns,
+//!    before that folder is let go.
+//! 6. A disk that takes nothing stops the typing or is told again and again. It is tried again, and told once, when the
+//!    second try fails too.
+//! 7. A solve that is only looked at is written to. What stands is compared with what the opening gave, so that only what the
+//!    solver changed is a reason to write. No row runs and no receipt is made for it.
+use super::generation::{Head, Input, Opening};
+use super::*;
+use crate::persist::backup::{Snapshot as Tabs, Tab};
+use std::thread;
+
+/// When the keeper writes.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    /// How long the documents rest before they are written. A writing that failed is tried again after this time.
+    pub quiet: Duration,
+    /// How long a change waits at the most while others follow it, and each further try after one that failed.
+    pub longest: Duration,
+    /// How often the keeper looks whether something changed.
+    pub look: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Pace {
+        Pace { quiet: Duration::from_secs(2), longest: Duration::from_secs(15), look: Duration::from_millis(200) }
+    }
+}
+
+/// How soon it looks again after it gave way to a save or an exit.
+const SOON: Duration = Duration::from_millis(25);
+/// Trouble that ended is told again only when it comes back after this time.
+const APART: Duration = Duration::from_secs(10 * 60);
+
+/// What came of one look.
+#[derive(Debug)]
+pub enum Kept {
+    /// The documents are written. These are the unsaved ones with a text that did not stand there before, by their ids.
+    Written(Vec<(String, DocumentKind, Arc<Vec<u8>>)>),
+    /// What is there is what the documents are.
+    Same,
+    /// A save or an exit has the session's turn or waits for it, and goes first.
+    Later,
+}
+
+/// What stands in the solve's folder, as far as this opening knows.
+pub struct Keeping {
+    /// The store's count of changes that this is of, and that of the closings.
+    inventory: u64,
+    closed: u64,
+    /// The documents that stand there, and the selection that has them. Another selection is another one's writing.
+    stands: Option<(Head, Tabs)>,
+}
+
+impl Keeping {
+    /// For a store that was just read ([`SharedDocuments::restore`]): what it has is what stands.
+    pub fn of(docs: &SharedDocuments) -> Keeping {
+        docs.with(|s| {
+            let tabs = Input::take(s.0).ok().flatten().map(|input| input.snapshot);
+            let stands = s.0.drafts.opening.ready().ok().cloned().zip(tabs);
+            Keeping { inventory: s.0.inventory, closed: s.0.closed, stands }
+        })
+    }
+
+    /// The store's count of changes, and whether a document was closed, while something may have changed that is not written.
+    fn waits(&mut self, docs: &SharedDocuments) -> Option<(u64, bool)> {
+        docs.with(|s| {
+            self.adopt(s.0);
+            (s.0.inventory != self.inventory).then_some((s.0.inventory, s.0.closed != self.closed))
+        })
+    }
+
+    /// Takes it that an exit or a save of the session wrote the very documents that are open now.
+    fn adopt(&mut self, s: &DocumentStore) {
+        let Ok(head) = s.drafts.opening.ready() else { return };
+        if s.inventory != self.inventory && s.drafts.saved_inventory == s.inventory {
+            if let Ok(Some(input)) = Input::take(s) {
+                (self.inventory, self.closed) = (s.inventory, s.closed);
+                self.stands = Some((head.clone(), input.snapshot));
+            }
+        }
+    }
+
+    /// Writes the open documents where an exit does when they are not what stands there. `over` says that the work is to end.
+    /// Nothing waits for a turn here, and nothing that waits for the turn waits longer than for one step of the writing.
+    pub fn keep(&mut self, docs: &SharedDocuments, over: &dyn Fn() -> bool) -> Result<Kept, Error> {
+        let turns = docs.with(|s| s.0.turns.clone());
+        let Some(_turn) = turns.enter(0, |one, other| one == other, Duration::ZERO) else { return Ok(Kept::Later) };
+        let go = || match over() || turns.is_awaited() {
+            true => Err(busy("another one needs the session's turn")),
+            false => Ok(()),
+        };
+        match self.write(&mut docs.clone(), &go) {
+            Err(_) if go().is_err() => Ok(Kept::Later),
+            done => done,
+        }
+    }
+
+    fn write(&mut self, held: &mut SharedDocuments, go: &dyn Fn() -> Result<(), Error>) -> Result<Kept, Error> {
+        let stop = AtomicBool::new(false);
+        // A writing that did not know whether its selection lasts is read again first, as the host does after a save.
+        let uncertain = |s: &mut DocumentStore| match &s.drafts.opening {
+            Opening::Refused(error) => Ok(error.code == layer_code::COMMIT_FATE),
+            _ => Ok(false),
+        };
+        let again = |held: &mut SharedDocuments| match Held::with(held, uncertain)? {
+            true => generation::restore(held, None, &stop, false),
+            false => Ok(()),
+        };
+        if self.same(held)? {
+            return Ok(Kept::Same);
+        }
+        again(held)?;
+        generation::require(held, false)?;
+        go()?;
+        let (input, closed, ids) = Held::with(held, |s| {
+            let ids: BTreeMap<_, _> = s.keyed().into_iter().map(|(key, id, _)| (key, id.clone())).collect();
+            Ok((Input::take(s)?, s.closed, ids))
+        })?;
+        let Some(input) = input else { return Ok(Kept::Same) };
+        let (inventory, tabs) = (input.inventory, input.snapshot.clone());
+        // Where the folder cannot confirm that a file lasts, nobody is told: this is no save that the solver asked for.
+        let notice = Notice::default();
+        let written = input.prepare_while(None, go).and_then(|ready| ready.commit_while(held, Some(&notice), go));
+        if let Err(error) = written {
+            // So that the next save or exit finds the store as it is on the disk. What fails here is kept in the drafts.
+            let _ = again(held);
+            return Err(error);
+        }
+        let head = Held::with(held, |s| s.drafts.opening.ready().cloned())?;
+        let before = self.stands.replace((head, tabs.clone())).map(|(_, before)| before.tabs).unwrap_or_default();
+        (self.inventory, self.closed) = (inventory, closed);
+        let new = |tab: &Tab| tab.dirty && !before.iter().any(|old| old.id == tab.id && old.contents == tab.contents);
+        let told = |tab: Tab| (ids.get(&tab.id).cloned().unwrap_or(tab.id), tab.kind, tab.contents);
+        Ok(Kept::Written(tabs.tabs.into_iter().filter(new).map(told).collect()))
+    }
+
+    /// Whether the open documents are what stands there.
+    fn same(&mut self, held: &mut SharedDocuments) -> Result<bool, Error> {
+        Held::with(held, |s| {
+            self.adopt(s);
+            let Some(now) = Input::take(s)? else { return Ok(true) };
+            let head = s.drafts.opening.ready().ok();
+            let same = self.stands.as_ref().is_some_and(|(at, tabs)| Some(at) == head && *tabs == now.snapshot);
+            if same {
+                (self.inventory, self.closed) = (s.inventory, s.closed);
+            }
+            Ok(same)
+        })
+    }
+}
+
+/// What the keeper's thread and the others tell each other.
+#[derive(Default)]
+struct Told {
+    asked: u64,
+    answered: u64,
+    stop: bool,
+    ended: bool,
+    writings: u64,
+    news: u64,
+    trouble: Option<Error>,
+    kept: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+struct Shared {
+    told: Mutex<Told>,
+    rung: Condvar,
+}
+
+impl Shared {
+    fn told(&self) -> MutexGuard<'_, Told> {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait<'a>(
+        &self,
+        told: MutexGuard<'a, Told>,
+        patience: Duration,
+        more: impl Fn(&Told) -> bool,
+    ) -> MutexGuard<'a, Told> {
+        self.rung.wait_timeout_while(told, patience, |told| more(told)).unwrap_or_else(PoisonError::into_inner).0
+    }
+}
+
+/// Says that the thread is over, whatever ended it. By then it holds nothing of the solve.
+struct Ends(Arc<Shared>);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.0.told().ended = true;
+        self.0.rung.notify_all();
+    }
+}
+
+/// What others have of a [`Keeper`]: it holds nothing of the solve and never waits for the disk, unless it is asked to.
+#[derive(Clone)]
+pub struct Bell(Arc<Shared>);
+
+impl Bell {
+    /// Has the documents written now. The answer is for [`Bell::wait`].
+    pub fn ask(&self) -> u64 {
+        let mut told = self.0.told();
+        told.asked += 1;
+        self.0.rung.notify_all();
+        told.asked
+    }
+
+    /// Waits until what was `asked` for was done, failed or is no more, for no longer than `patience`; whether it was.
+    pub fn wait(&self, asked: u64, patience: Duration) -> bool {
+        let over = |told: &Told| told.ended || told.stop || told.answered >= asked;
+        over(&self.0.wait(self.0.told(), patience, |told| !over(told)))
+    }
+
+    /// Why the documents are not written, once the second try failed too; null again after one that did not.
+    pub fn trouble(&self) -> Option<Error> {
+        self.0.told().trouble.clone()
+    }
+
+    /// Another number each time that [`Bell::trouble`] changed or that the keeper changed what the store tells of its
+    /// drafts, which is so when it could read what an opening could not.
+    pub fn news(&self) -> u64 {
+        self.0.told().news
+    }
+}
+
+/// The thread that keeps the documents of one opened solve ([`Keeping`]).
+pub struct Keeper(Bell);
+
+impl Keeper {
+    /// Keeps `docs`, which were just read, from now on. `digest` names the text of a script for [`Keeper::take_kept`]; it runs
+    /// on the keeper's thread. Where no thread starts, the texts are written at the exit alone.
+    pub fn start(docs: &SharedDocuments, pace: Pace, digest: fn(&[u8]) -> Option<String>) -> Keeper {
+        let bell = Bell(Arc::default());
+        let (shared, store, keeping) = (bell.0.clone(), Arc::downgrade(&docs.0), Keeping::of(docs));
+        let started = thread::Builder::new().name("c600 texts".to_owned()).spawn(move || {
+            let ends = Ends(shared);
+            work(&ends.0, &store, keeping, pace, digest);
+        });
+        if started.is_err() {
+            bell.0.told().ended = true;
+        }
+        Keeper(bell)
+    }
+
+    pub fn bell(&self) -> Bell {
+        self.0.clone()
+    }
+
+    /// The unsaved scripts that a writing since the last call kept with a new text, each with the digest of it.
+    pub fn take_kept(&self) -> BTreeMap<String, String> {
+        std::mem::take(&mut self.0 .0.told().kept)
+    }
+
+    /// How often it wrote.
+    pub fn writings(&self) -> u64 {
+        self.0 .0.told().writings
+    }
+
+    /// Ends the thread: nothing is written after this, and it holds nothing of the solve. A writing that runs ends at its next
+    /// step; a disk that does not answer is waited for as long as for a turn.
+    pub fn stop(&mut self) {
+        let shared = &self.0 .0;
+        let mut told = shared.told();
+        told.stop = true;
+        shared.rung.notify_all();
+        drop(shared.wait(told, PATIENCE, |told| !told.ended));
+    }
+}
+
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn work(
+    shared: &Shared,
+    store: &Weak<Mutex<DocumentStore>>,
+    mut keeping: Keeping,
+    pace: Pace,
+    digest: fn(&[u8]) -> Option<String>,
+) {
+    // The first and the last change that wait, since when it fails, when it is tried again, and when trouble was told.
+    let (mut first, mut last) = (None::<Instant>, (0, Instant::now()));
+    let (mut failing, mut again, mut said) = (None::<Instant>, None::<Instant>, None::<Instant>);
+    let mut gave_way = false;
+    loop {
+        let (asked, pressed) = {
+            let pause = if gave_way { SOON } else { pace.look };
+            let told =
+                shared.wait(shared.told(), pause, |told| !told.stop && (gave_way || told.asked == told.answered));
+            if told.stop {
+                return;
+            }
+            (told.asked, told.asked != told.answered)
+        };
+        gave_way = false;
+        let answer = || {
+            shared.told().answered = asked;
+            shared.rung.notify_all();
+        };
+        let Some(docs) = store.upgrade().map(SharedDocuments) else { return };
+        let Some((inventory, closed)) = keeping.waits(&docs) else {
+            first = None;
+            answer();
+            continue;
+        };
+        let now = Instant::now();
+        if first.is_none() || last.0 != inventory {
+            last = (inventory, now);
+        }
+        let since = *first.get_or_insert(now);
+        let due = match again {
+            Some(again) => now >= again,
+            None => closed || now >= last.1 + pace.quiet || now >= since + pace.longest,
+        };
+        if !(pressed || due) {
+            continue;
+        }
+        let drafts =
+            || docs.with(|s| (s.0.drafts.back.len(), s.0.drafts.kept.len(), s.0.drafts.opening.error().is_some()));
+        let before = drafts();
+        let kept = keeping.keep(&docs, &|| shared.told().stop);
+        let read = drafts() != before;
+        let mut scripts = Vec::new();
+        if let Ok(Kept::Written(texts)) = &kept {
+            let script = |(id, kind, text): &(String, DocumentKind, Arc<Vec<u8>>)| {
+                let script = *kind == DocumentKind::Script;
+                script.then(|| digest(text)).flatten().map(|digest| (id.clone(), digest))
+            };
+            scripts.extend(texts.iter().filter_map(script));
+        }
+        // Nothing of the solve is held while others are told.
+        drop(docs);
+        let mut told = shared.told();
+        told.news += u64::from(read);
+        match kept {
+            Ok(Kept::Later) => {
+                gave_way = true;
+                continue;
+            }
+            Ok(kept) => {
+                told.writings += u64::from(matches!(kept, Kept::Written(_)));
+                told.kept.extend(scripts);
+                told.news += u64::from(told.trouble.take().is_some());
+                (first, failing, again) = (None, None, None);
+            }
+            Err(error) => {
+                let now = Instant::now();
+                let begun = *failing.get_or_insert(now);
+                let second = now >= begun + pace.quiet;
+                again = Some(now + if second { pace.longest } else { pace.quiet });
+                if second && told.trouble.is_none() && said.is_none_or(|said| now >= said + APART) {
+                    (told.trouble, said) = (Some(error), Some(now));
+                    told.news += 1;
+                }
+            }
+        }
+        drop(told);
+        answer();
+    }
+}

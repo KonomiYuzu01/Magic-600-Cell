@@ -462,6 +462,8 @@ impl M6hPresented {
 /// What a handle points to.
 pub struct ShellHost {
     further: std::sync::Weak<std::sync::Mutex<further_views::Open>>,
+    /// What asks for the open session's documents to be written, also while `turns` is with its worker.
+    texts: Option<c600_session::documents::keeper::Bell>,
     /// The lifetime of a binding, independent of the session's journal identity.
     opening: String,
     host: Host<RenderBackend<DllCore>>,
@@ -720,6 +722,7 @@ impl ShellHost {
         let bench = programs::Bench::of(&assets);
         let mut shell = ShellHost {
             further: Default::default(),
+            texts: None,
             opening: services::fresh_opening(),
             host,
             publication: publication(&geometry, primitive, &base),
@@ -1026,6 +1029,7 @@ impl ShellHost {
         self.opening = services::fresh_opening();
         turns.services().opening = self.opening.clone();
         turns.begin(&self.bench, self.lifecycle.of_the_solver());
+        self.texts = turns.services().texts();
         let mut opening = Step::session(self.retired.take(), turns.position().clone());
         turns.solve.handed(&mut self._recorded, Some(opening.after.order), revision);
         if revision == self.revision { self._recorded.adopted(revision, &opening.after.revision.digest); }

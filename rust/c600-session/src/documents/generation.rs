@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const SELECTED: &str = "recovery.json";
 const STAGED: &str = "documents";
 const NUMBERED: &str = "numbered";
+/// How many selections of its own an opening knows again.
+const KNOWN_HEADS: usize = 8;
 type Stop = AtomicBool;
 type Res<T> = Result<T, Error>;
 #[derive(Clone, Default)]
@@ -841,7 +843,12 @@ pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p:
     }
     let _ = links::keep(h, r);
     let (next_digest, next) = (artifact.digest.clone(), old.next(artifact)?);
-    h.with(|s| Ok(s.drafts.written_heads.push(next.clone())))?;
+    h.with(|s| {
+        // A selection that may not have lasted is the last one or the one before it: a long session forgets the others.
+        let heads = &mut s.drafts.written_heads;
+        heads.drain(..heads.len().saturating_sub(KNOWN_HEADS));
+        Ok(heads.push(next.clone()))
+    })?;
     next.commit(
         h,
         (r, &places, notice, old.serial <= 1, menu),
@@ -860,9 +867,22 @@ pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p:
 }
 
 pub(super) struct Input {
-    inventory: u64,
+    pub(super) inventory: u64,
     folder: PathBuf,
-    snapshot: Tabs,
+    pub(super) snapshot: Tabs,
+}
+/// Says between two steps of a writing whether it goes on. An error ends it, with nothing selected and nothing left behind.
+type Go<'a> = &'a dyn Fn() -> Res<()>;
+/// A file that is written only while the writing goes on.
+struct While<'a>(&'a mut std::fs::File, Go<'a>);
+impl io::Write for While<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        (self.1)().map_err(|e| io::Error::other(e.detail))?;
+        self.0.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 pub(super) struct Prepared {
     inventory: u64,
@@ -873,9 +893,13 @@ pub(super) struct Prepared {
 }
 impl Prepared {
     pub(super) fn commit(self, held: &mut impl Held, notice: Option<&Notice>) -> Res<()> {
+        self.commit_while(held, notice, &|| Ok(()))
+    }
+    /// Asks `go` last when nothing but the rename is left to do.
+    pub(super) fn commit_while(self, held: &mut impl Held, notice: Option<&Notice>, go: Go<'_>) -> Res<()> {
         let Self { inventory, root, artifact, tabs, mut pending } = self;
-        let go = Stop::new(false);
-        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || Ok(()), &mut pending, &go)
+        let stop = Stop::new(false);
+        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || go(), &mut pending, &stop)
     }
 }
 impl Input {
@@ -886,6 +910,9 @@ impl Input {
         Ok(Some(Self { inventory: s.inventory, folder: folder.clone(), snapshot }))
     }
     pub(super) fn prepare(self, native: Option<&[u8]>) -> Res<Prepared> {
+        self.prepare_while(native, &|| Ok(()))
+    }
+    pub(super) fn prepare_while(self, native: Option<&[u8]>, go: Go<'_>) -> Res<Prepared> {
         let Self { inventory, folder, snapshot } = self;
         let root = saves_root(&folder, true).map_err(storage)?.unwrap();
         place::sync_dir(&folder, true).map_err(storage)?;
@@ -899,11 +926,11 @@ impl Input {
             }
         };
         let mut pending = Pending::new(path.clone())?;
-        let digest = snapshot.write_framed(&mut out)?;
-        place::durable_step("texts_write", &path);
+        let digest = snapshot.write_framed(&mut While(&mut out, go))?;
+        (place::durable_step("texts_write", &path), go()?);
         (out.sync_all().map_err(storage)?, place::durable_step("texts_sync", &path));
-        drop(out);
-        (root.sync().map_err(storage)?, pending.seal()?);
+        (drop(out), go()?);
+        (root.sync().map_err(storage)?, pending.seal()?, go()?);
         if fingerprint(&path, &Stop::new(false))? != digest {
             return Err(Error::new(DIGEST, "document generation readback"));
         }

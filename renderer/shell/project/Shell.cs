@@ -1325,6 +1325,8 @@ public partial class Shell : Control
             GivenBack(dropped, Magic600.Chrome.MotionQueue.Unfinished);
         }
         if (what == NotificationWMWindowFocusOut) LetGo();
+        // The second window's editor may have had the front, so the whole program's loss of it counts too.
+        if (what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut) ShellAdapters.Services.LeavesFront();
         if (what == (int)NotificationWMCloseRequest && !GetTree().AutoAcceptQuit)
         {
             _unitClose = TakeUnitExternalClose();
