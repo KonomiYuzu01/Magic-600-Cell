@@ -122,3 +122,5 @@ with a closed layer ("an unknown required extension") and read the log without o
 | Claims with evidence beside the solve | `a_claim_stays_through_the_ways_of_its_solve` | green |
 | Nothing chooses a solving step | `nothing_is_chosen` | green |
 | The rescue of a damaged solve | `a_damaged_solve_is_rescued` | green on the join with `claude/k2-rescue`; without it the test sees only that the row is not known |
+
+DONE f43f054c8
