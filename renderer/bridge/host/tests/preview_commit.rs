@@ -188,6 +188,8 @@ thread_local! {
     static PHASE: RefCell<(f32, usize)> = const { RefCell::new((0.0, 0)) };
     /// The flags of the panes of every composite frame.
     static FLAGS: RefCell<Vec<Vec<u32>>> = const { RefCell::new(Vec::new()) };
+    /// The views of the panes of every composite frame.
+    static VIEWS: RefCell<Vec<Vec<u64>>> = const { RefCell::new(Vec::new()) };
     /// The core's preview call that fails and changes nothing: `poses`, `transform` or none.
     static FAILS: RefCell<&'static str> = const { RefCell::new("") };
 }
@@ -257,6 +259,7 @@ unsafe extern "C" fn submit_panes(
     // SAFETY: the host passes `count` readable panes.
     let mut panes = unsafe { std::slice::from_raw_parts(panes, count as usize) }.to_vec();
     FLAGS.with_borrow_mut(|frames| frames.push(panes.iter().map(|pane| pane.flags).collect()));
+    VIEWS.with_borrow_mut(|frames| frames.push(panes.iter().map(|pane| pane.view).collect()));
     for pane in &mut panes {
         pane.flags &= !BEFORE;
     }
@@ -573,6 +576,83 @@ fn the_own_view_takes_no_preview_and_lets_nothing_commit() {
         run.install();
         let next = run.frame();
         assert_eq!((next.held, next.panes), (0, 2));
+    }
+}
+
+/// The window lays its panes: two with `flags` for the pair, which stand for the views `pair`, and the solver's own view
+/// beside them.
+fn laid(run: &Run, pair: [(u64, u32); 2]) {
+    let third = SIZE.0 / 3;
+    let panes = [pair[0], pair[1], (OWN.0, 0)];
+    for (at, (view, flags)) in (0u32..).zip(panes) {
+        // SAFETY: a live handle.
+        unsafe {
+            run.ok(m6h_set_pane(run.host, at, view, (at * third) as i32, 0, third, SIZE.1, 0));
+            run.ok(m6h_set_pane_flags(run.host, at, flags));
+        }
+    }
+}
+
+/// However a preview ends, no view of the pair loses its picture while another view goes on: until the window has laid its
+/// panes anew, and the new state has its picture, every frame is the last one held. That is so for the two states of a word
+/// in one view, for the same preview in Global and in Local, and for a preview in one of the two alone.
+#[test]
+fn no_view_goes_black_while_the_own_view_goes_on() {
+    /// How a preview ends, and whether a preview stands again at the end.
+    type Ends = (&'static str, fn(&Run, u64), bool);
+    let ends: [Ends; 6] = [
+        ("a commit", |run, preview| committed(run.execute(preview)), false),
+        ("a cancel", |run, preview| drop(run.told("operation.preview.cancel", &named(preview)).unwrap()), false),
+        // SAFETY: a live handle.
+        ("a clear", |run, _| run.ok(unsafe { m6h_preview_clear(run.host) }), false),
+        ("an undo", |run, _| assert_ne!(run.post("Ctrl+KeyZ"), 0), false),
+        ("a turn by a key", |run, _| assert_ne!(run.post("KeyJ"), 0), false),
+        ("a new preview", |run, _| drop(run.start(letters(&[3, -7]))), true),
+    ];
+    let pairs =
+        [[(VIEW.0, BEFORE), (VIEW.0, AFTER)], [(VIEW.0, AFTER), (LOCAL.0, AFTER)], [(VIEW.0, AFTER), (LOCAL.0, 0)]];
+    for pair in pairs {
+        // The ends differ in what the session does, and the pairs in what a frame would leave out.
+        for (how, end, again) in ends.iter().filter(|(how, ..)| pair == pairs[0] || *how == "a commit") {
+            let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+            // SAFETY: a live handle.
+            unsafe {
+                run.ok(m6h_open_local(run.host));
+                run.ok(c600_shell_host::own_stage::m6h_open_own_view(run.host));
+            }
+            run.local(1);
+            committed(run.told("twist.apply", &json::object([("cap", Value::Int(58)), ("rotation", Value::Int(2))])));
+            run.install();
+            let plain = pair.map(|(view, _)| (view, 0));
+            laid(&run, plain);
+            let preview = run.preview(letters(&[1]));
+            laid(&run, pair);
+            run.shown();
+            let views = |run: &Run| {
+                let frame = run.frame();
+                let drawn = VIEWS.with_borrow(|frames| frames.last().cloned()).expect("a frame");
+                for (view, _) in pair {
+                    assert!(drawn.contains(&view), "{how}, {pair:?}: the view {view} is black in {drawn:?}, {frame:?}");
+                }
+                frame
+            };
+            assert_eq!((views(&run).held, run.frame().panes), (0, 3), "{how}, {pair:?}");
+            end(&run, preview);
+            for _ in 0..3 {
+                views(&run);
+                run.fake().complete();
+            }
+            // The window takes the panes of the preview away, one call after another, or leaves them to the new one.
+            if *again {
+                run.computed();
+            } else {
+                laid(&run, plain);
+            }
+            views(&run);
+            run.install();
+            let next = views(&run);
+            assert_eq!((next.held, next.panes), (0, 3), "{how}, {pair:?}: it goes on");
+        }
     }
 }
 
