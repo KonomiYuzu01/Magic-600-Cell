@@ -241,7 +241,7 @@ fn posed(positions: usize, calculated: usize) -> Film {
     let mut film = Film::default();
     film.millis = MINUTE;
     let places = (0..positions as u64).map(|n| FilmPlace::after(2 * n)).collect();
-    film.reel = Some(Reel { places, steps: (1..=2 * positions as u64).collect(), every_turn: false, tape: None });
+    film.reel = Some(Reel { places, steps: (1..=2 * positions as u64).collect(), every_turn: false, tape: None, tape_bytes: 0 });
     calculate(&mut film, calculated);
     film
 }
@@ -438,6 +438,8 @@ fn a_seek_in_20000_steps() {
         let start = Instant::now();
         film.seek(0, step, now).unwrap();
         let (key, recipe) = (film.key().unwrap(), film.recipe().unwrap());
+        film.tick(None, now);
+        film.state().canonical();
         seeks.push(start.elapsed());
         let Way::Turns(_, from, to) = &recipe.way else { panic!() };
         keeps.push(to.abs_diff(*from));
@@ -445,7 +447,7 @@ fn a_seek_in_20000_steps() {
         build_bundle(&k.identity(), &full, crate::past::Job { key, recipe, exact: None }).unwrap();
         builds.push(start.elapsed());
     }
-    for (what, times) in [("a seek on the frame thread", &mut seeks), ("its picture's state on the worker", &mut builds)] {
+    for (what, times) in [("a seek and its answer on the frame thread", &mut seeks), ("its picture's state on the worker", &mut builds)] {
         times.sort();
         println!("{what}: median {:?}, longest {:?}", times[times.len() / 2], times[times.len() - 1]);
     }

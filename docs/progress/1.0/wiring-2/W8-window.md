@@ -132,12 +132,14 @@ In a release build on a Linux machine with four cores, without a graphics card; 
 | What | Time |
 | --- | --- |
 | The length is known, after the journal was read | 24 ms |
-| Every step can be shown, after the journal was read | 3.2 s, with 74 MB |
-| A seek, on the frame thread | 4 µs, at most 20 µs |
-| The picture's state and its arrays for a seek, on the worker | 25 ms, at most 44 ms, over 200 seeks |
+| Every step can be shown, after the journal was read | 3.4 s, with 74 MB |
+| A seek with its answer, on the frame thread | 21 µs, at most 89 µs |
+| The picture's state and its arrays for a seek, on the worker | 25 ms, at most 49 ms, over 200 seeks |
 | Reading a journal with 5,050 actions, on the film's own thread | 60 ms |
 
 Before, the same record was replayed by the command layer: 100 s at 4,000 steps until every picture could be shown. A solve that had Jumble on at any time still goes that way, and keeps 1,800 pictures at most.
+
+A close in the moment in which the journal is read waits for the end of one reading, 9 ms at 5,050 actions.
 
 Not measured: the upload to a real graphics card, which comes after the 25 ms, and how long `view.open` takes in a solve of 20,000 steps.
 
