@@ -1349,6 +1349,19 @@ fn drawing(
         .collect()
 }
 
+/// Whether nothing gives the entry `name` of `module` its parameters while the script is not the solver's own. Rows that are
+/// marked in its drawing it gets ([`drawing`]).
+pub(crate) fn only_own_inputs(
+    program: &c600_ir::Program,
+    report: &c600_check::Report,
+    module: &str,
+    name: &str,
+) -> bool {
+    let functions = program.modules.iter().filter(|m| m.name == module).flat_map(|m| &m.functions);
+    let marked = drawing(program, module, report).get(name).is_some_and(|(_, takes)| takes.is_some());
+    !marked && functions.filter(|f| f.name == name).any(|f| inputs::without(&f.params, false).is_some())
+}
+
 /// Whether `function` of `module`, or a function that it may call, publishes a drawing that is written out in the call. A
 /// record that comes there by a name is not looked for: the first run says it ([`Programs::learn`]).
 fn publishes_drawing(program: &c600_ir::Program, report: &c600_check::Report, module: &str, function: &str) -> bool {
@@ -2588,7 +2601,8 @@ fn execute_jumbled(
 }
 
 /// The view that a completed run of `binding` published, checked and built on the run's thread. `alone` says that the run
-/// did nothing else: it returned nothing, proposed nothing and changed nothing of the shell.
+/// did nothing else: it returned nothing, proposed nothing and changed nothing of the shell. A run of another author's script
+/// that read the state does not come here (OV-5), and none begins without the solver's consent ([`Installed::unagreed`]).
 fn draw(
     binding: &Binding,
     easel: Option<&Easel>,
@@ -2598,13 +2612,8 @@ fn draw(
     stop: &Stop,
 ) -> Result<Option<Drawn>, LayerError> {
     let author = binding.approval().entry.author;
-    if !matches!(author, Author::Own | Author::ForkedBuiltIn) {
-        let detail = format!(
-            "a script of class `{}` draws nothing: only the solver's own script or a fork of a shipped one does. Copy its \
-             text into a new script, read it, and check and activate that",
-            author.name()
-        );
-        return Err(LayerError::new(NOT_GRANTED, detail));
+    if matches!(author, Author::Unknown | Author::BuiltIn) {
+        return Err(LayerError::new(NOT_GRANTED, format!("a script of class `{}` draws nothing", author.name())));
     }
     if !alone {
         let detail = "a program that draws does nothing else: it returns nothing, proposes no word and changes nothing \

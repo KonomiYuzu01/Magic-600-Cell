@@ -235,7 +235,7 @@ impl Easel {
         stopped: impl Fn() -> bool,
     ) -> Result<Option<Drawn>, LayerError> {
         let Some(Sketch { value, bytes, site }) = pad.sketch else { return Ok(None) };
-        if !matches!(maker.author, "own" | "forked_built_in") {
+        if !matches!(maker.author, "own" | "forked_built_in" | "imported") {
             return Err(ViewRefusal::new(
                 RefusalKind::InvalidSource,
                 format!("author `{}` cannot publish a view", maker.author),
