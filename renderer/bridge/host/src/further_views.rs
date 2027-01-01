@@ -7,6 +7,7 @@ use c600_command::{
     code, CommandLayer, Error, MemoryStore, Secret, Shell, Status, ViewSourceRef, Views, VIEW_CLOSE_ROW, VIEW_OPEN_ROW,
 };
 use c600_kernel::json::{self, Value};
+use c600_kernel::ProtectedSet;
 use c600_session::JournalStore;
 use c600_tools::views::SessionViews as Modules;
 use std::sync::{Arc, Mutex};
@@ -46,7 +47,7 @@ impl SessionViews {
     pub fn install(layer: &mut Layer) -> Result<Self, String> {
         // SessionViews installs its handler on a layer. Isolate that dispatch from the live journal.
         let (k, table, key) = (layer.kernel().clone(), layer.table().clone(), Secret::fixed([0; 32]));
-        let (store, start, guard) = (MemoryStore::default(), layer.snapshot().clone(), layer.protected().clone());
+        let (store, start, guard) = (MemoryStore::default(), layer.snapshot().clone(), ProtectedSet::none());
         let mut dispatch = Box::new(CommandLayer::new(k, table, key.clone(), store, "views", start, guard));
         let mut modules = Modules::install(&mut dispatch)?;
         modules.follow(layer)?;

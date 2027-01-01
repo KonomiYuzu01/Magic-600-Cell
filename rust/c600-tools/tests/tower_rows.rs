@@ -17,7 +17,7 @@ use c600_run::interp::{load, Host, Options, Request, RowTariff, Run, Sink};
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::meter::{Amounts, Outcome, Row};
 use c600_run::tower::HandleTy;
-use c600_run::value::Value;
+use c600_run::value::{equal, Value};
 use c600_tools::bridge::tower::{RESULT_BOUND, STATE_SIZE};
 use c600_tools::bridge::Bridge;
 
@@ -626,4 +626,111 @@ fn ct_one_21_derived_values_end_at_a_restart_and_their_derivations_recompute() {
     );
     let refused = Bridge::new(&mut moved, "elsewhere").recompute(&recipe);
     assert_eq!(refused, Err(c600_tools::bridge::tower::VALUE_UNAVAILABLE));
+}
+
+/// Presses `row` as the solver.
+fn press(layer: &mut CommandLayer, row: &str, args: Json) {
+    let revision = layer.revision();
+    let press = format!("press-{}-{}", revision.workspace, revision.protection);
+    let receipt = Shell::new(Secret::fixed([5; 32]), &press).invoke(layer, row, args).unwrap();
+    assert!(matches!(receipt.status, Status::Completed(_)), "{row}: {:?}", receipt.status);
+}
+
+/// Keeps the layer `Ring` with the lists `holds` of places, pieces and orbits, closed or open.
+fn ring(layer: &mut CommandLayer, holds: [&[u64]; 3], on: bool) {
+    let list = |members: &[u64]| Json::Array(members.iter().map(|&member| Json::Int(member as i64)).collect());
+    let [places, pieces, orbits] = holds.map(list);
+    let groups = Json::Array(Vec::new());
+    let holds = json::object([("places", places), ("pieces", pieces), ("groups", groups), ("orbits", orbits)]);
+    let kept = layer.records().get("lock/1").map(|record| Json::Int(record.version as i64));
+    let kept = kept.map(|version| json::object([("record", Json::String("lock/1".into())), ("version", version)]));
+    let mut args = vec![
+        ("confirm", Json::Bool(true)),
+        ("holds", holds),
+        ("name", Json::String("Ring".into())),
+        ("on", Json::Bool(on)),
+    ];
+    args.extend(kept.map(|kept| ("layer", kept)));
+    let args = args.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
+    press(layer, "protection.layer.save", Json::Object(args));
+}
+
+/// The places whose piece `letters` carry elsewhere or turn.
+fn touched_places(letters: &[i32]) -> std::collections::BTreeSet<u64> {
+    let kernel = kernel_model();
+    let wide: Vec<i64> = letters.iter().map(|&l| i64::from(l)).collect();
+    let effect = kernel.effect(&kernel.word(&wide).unwrap()).unwrap();
+    let pairs = effect.source().iter().zip(effect.destination()).filter(|(from, to)| from != to);
+    pairs.map(|(&from, _)| kernel.slot_positions()[from as usize] as u64).collect()
+}
+
+/// A closed layer binds a program's `derive` as it binds the turn itself (ADR-D01.65): what would move a place, a piece
+/// or an orbit that it holds is refused as a result, under Net for the whole word and under Strict at the first turn that
+/// does, and keeps no value. Its evidence names the layer. A state that was derived while the layer was open is not given
+/// while it is closed, and is there again when it is open.
+#[test]
+fn a_closed_layer_refuses_a_derivation_too() {
+    use c600_command::{values::Named, POLICY_ROW};
+    let moving = |place: &u64| kernel_model().position_orbits()[*place as usize] >= 0;
+    let net = touched_places(&W1);
+    // A place that the third turn is the first to touch and that the whole word moves, and one that no turn touches.
+    let turns: Vec<_> = W1.iter().map(|&letter| touched_places(&[letter])).collect();
+    let third = turns[2].iter().copied().filter(moving);
+    let third = third.clone().find(|p| net.contains(p) && !turns[0].contains(p) && !turns[1].contains(p)).unwrap();
+    let still = (0..).filter(moving).find(|place| turns.iter().all(|turn| !turn.contains(place))).unwrap();
+    // At solved the piece of a place has its number.
+    let cases: [([&[u64]; 3], Option<u64>); 5] = [
+        ([&[third], &[], &[]], Some(3)),
+        ([&[], &[third], &[]], Some(3)),
+        ([&[still], &[still], &[]], None),
+        ([&[], &[], &[7]], Some(1)),
+        ([&[still], &[third], &[]], Some(3)),
+    ];
+    let asked = || {
+        let arms = vec![(pat("refused", &["r"]), field(var("r"), "prefix")), (pat("derived", &["_"]), nat(0))];
+        case(derive(snapshot(), word(&W1)), arms, None)
+    };
+    for policy in ["net", "strict"] {
+        for (holds, step) in cases {
+            let mut layer = layer(&[]);
+            let change = json::object([("confirm", Json::Bool(true)), ("policy", Json::String(policy.into()))]);
+            press(&mut layer, POLICY_ROW, change);
+            ring(&mut layer, holds, false);
+            assert_eq!(
+                nat_of(&run(&mut layer, Ty::Nat, asked())),
+                0,
+                "{policy} {holds:?}: an open layer holds nothing"
+            );
+            assert_eq!(layer.values().len(), 1);
+
+            ring(&mut layer, holds, true);
+            let (r, kept) = {
+                let mut host = Keeping { bridge: Bridge::new(&mut layer, "closed"), kept: Vec::new() };
+                (run_on(&mut host, Ty::Nat, asked()), host.kept)
+            };
+            let prefix = step.map_or(0, |step| if policy == "net" { W1.len() as u64 } else { step });
+            assert_eq!(nat_of(&r), prefix, "{policy} {holds:?}");
+            if step.is_some() {
+                assert_eq!(layer.values().len(), 1, "{policy} {holds:?}: a refusal keeps no value");
+                let Value::Sum(refused) = &kept[1] else { panic!("{:?}", kept[1]) };
+                let [Value::Record(payload)] = refused.payload() else { panic!("{refused:?}") };
+                let named = |name: &str, said: &str| {
+                    assert!(
+                        matches!(payload.get(name), Some(value) if equal(value, &Value::text(said))),
+                        "{payload:?}"
+                    );
+                };
+                named("outcome", "protected");
+                named("code", "KN2:protection.piece_would_move");
+                let Some(Value::Handle(evidence)) = payload.get("certificates") else { panic!("{payload:?}") };
+                let Named::Evidence(fact) = layer.values().named(evidence.id()).unwrap() else { panic!("no evidence") };
+                let touched = fact.get("touched").and_then(Json::as_array).expect("the locks that it would touch");
+                assert_eq!(touched.len(), 1);
+                assert_eq!(touched[0].get("name"), Some(&Json::String("Ring".into())), "{}", fact.canonical());
+            }
+
+            ring(&mut layer, holds, false);
+            assert_eq!(nat_of(&run(&mut layer, Ty::Nat, asked())), 0, "{policy} {holds:?}: open again");
+        }
+    }
 }

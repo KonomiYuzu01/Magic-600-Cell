@@ -8,7 +8,7 @@
 use std::sync::OnceLock;
 
 use c600_jumble::state::{Outcome, State, Status as TurnStatus};
-use c600_kernel::{ORBITS, PIECES};
+use c600_kernel::{MovedSticker, ORBITS, PIECES};
 
 use super::preview::engine;
 use super::*;
@@ -49,10 +49,10 @@ pub const TOLD: usize = 8;
 /// after every turn (KN2.7). It is a value of its own, so a preview takes it along to a worker.
 #[derive(Clone, Debug)]
 pub struct Locks {
-    policy: ProtectionMode,
+    pub(super) policy: ProtectionMode,
     /// The orbits that are locked by themselves.
-    orbits: ProtectedSet,
-    layers: Arc<Layers>,
+    pub(super) orbits: ProtectedSet,
+    pub(super) layers: Arc<Layers>,
 }
 
 /// A layer that is closed, with the members of its groups among its own.
@@ -74,6 +74,7 @@ pub struct ClosedLayer {
 pub(super) struct Layers {
     all: Vec<ClosedLayer>,
     members: OnceLock<Members>,
+    digest: OnceLock<String>,
 }
 
 /// The layers of every place and of every piece.
@@ -86,7 +87,27 @@ struct Members {
 impl Layers {
     pub(super) fn new(all: Vec<ClosedLayer>) -> Layers {
         debug_assert!(all.len() + ORBITS <= Bits::BITS as usize, "every closed lock has a bit");
-        Layers { all, members: OnceLock::new() }
+        Layers { all, members: OnceLock::new(), digest: OnceLock::new() }
+    }
+
+    /// The SHA-256 of everything that the layers say and hold.
+    fn digest(&self) -> &str {
+        self.digest.get_or_init(|| {
+            let mut bytes = Vec::new();
+            let put = |bytes: &mut Vec<u8>, list: &mut dyn ExactSizeIterator<Item = u64>| {
+                bytes.extend((list.len() as u64).to_le_bytes());
+                list.for_each(|number| bytes.extend(number.to_le_bytes()));
+            };
+            for layer in &self.all {
+                let texts: [&str; 3] = [&layer.record, &layer.name, layer.fault.as_deref().unwrap_or_default()];
+                texts.iter().for_each(|text| put(&mut bytes, &mut text.bytes().map(u64::from)));
+                put(&mut bytes, &mut [layer.version, u64::from(layer.fault.is_some())].into_iter());
+                put(&mut bytes, &mut layer.places.iter().map(|&place| place.into()));
+                put(&mut bytes, &mut layer.pieces.iter().map(|&piece| piece.into()));
+                put(&mut bytes, &mut layer.orbits.iter().map(|&orbit| orbit as u64));
+            }
+            sha256_hex(&bytes)
+        })
     }
 
     pub(super) fn all(&self) -> &[ClosedLayer] {
@@ -347,17 +368,17 @@ impl Watch {
 }
 
 /// A word with Jumble off, turned, and what the closed locks say of it.
-pub(super) struct Turned {
-    pub(super) state: Snapshot,
+pub(crate) struct Turned {
+    pub(crate) state: Snapshot,
     /// The digest of its literal word.
-    pub(super) word: String,
+    pub(crate) word: String,
     pub(super) effect: Effect,
     pub(super) judged: Judged,
 }
 
 impl Turned {
     /// The word, when no closed lock refuses it.
-    pub(super) fn free(self) -> Result<Turned, Error> {
+    pub(crate) fn free(self) -> Result<Turned, Error> {
         self.judged.free()?;
         Ok(self)
     }
@@ -366,6 +387,28 @@ impl Turned {
     pub(super) fn shown(self) -> (Option<Snapshot>, Effect, Judged) {
         (self.judged.is_free().then_some(self.state), self.effect, self.judged)
     }
+}
+
+/// Why the locks give a row of a program no state for a word. Such a row answers a refusal as a value.
+pub struct Barred {
+    /// The digest of the literal word.
+    pub word: String,
+    /// Under Strict the first turn that is refused; `None` under Net, which judges the whole word.
+    pub step: Option<u64>,
+    /// Its `touched` names every lock that the word would touch, where a layer is among them.
+    pub error: Error,
+    /// The kernel's certificates for the orbits that are locked by themselves.
+    pub certificates: Vec<MovedSticker>,
+}
+
+/// What KN2.4's `replay` row says of a word, which it judges under Strict whatever the policy is.
+pub struct Replayed {
+    pub effect: Effect,
+    /// The orbits that are locked whole, each by itself or by a closed layer, ascending.
+    pub whole: Vec<usize>,
+    /// The first turn that is refused, and the orbits of the pieces that it moves of what is locked.
+    pub step: Option<u64>,
+    pub conflicts: Vec<usize>,
 }
 
 /// No piece stands whole on the place.
@@ -396,7 +439,7 @@ pub(super) fn orbits_held() -> Error {
     Error::new(code::ORBIT_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE)
 }
 
-pub(super) fn pieces_held() -> Error {
+pub(crate) fn pieces_held() -> Error {
     Error::new(c600_jumble::codes::PIECE_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE)
 }
 
@@ -435,7 +478,7 @@ impl Judged {
 
     /// The refusal of a change that is not free. `orbits` is the one that is said where only orbits are held that are
     /// locked by themselves.
-    pub(super) fn unless_free(&self, orbits: impl FnOnce() -> Error) -> Result<(), Error> {
+    pub(crate) fn unless_free(&self, orbits: impl FnOnce() -> Error) -> Result<(), Error> {
         let detail = match self {
             Judged::Free => return Ok(()),
             Judged::Held(touches) => {
@@ -514,12 +557,24 @@ impl Locks {
         Locks::with(policy, orbits, Arc::new(Layers::new(layers)))
     }
 
+    /// Only the pieces `pieces` are held, wherever they stand.
+    pub fn of_pieces(policy: ProtectionMode, pieces: Vec<u32>) -> Locks {
+        let (record, name) = (String::new(), "the pieces".to_owned());
+        let held = ClosedLayer { record, version: 0, name, places: vec![], pieces, orbits: vec![], fault: None };
+        Locks::of(policy, ProtectedSet::none(), vec![held])
+    }
+
     pub(super) fn with(policy: ProtectionMode, orbits: ProtectedSet, layers: Arc<Layers>) -> Locks {
         Locks { policy, orbits, layers }
     }
 
     pub fn policy(&self) -> ProtectionMode {
         self.policy
+    }
+
+    /// Whether a layer is among them.
+    pub fn has_layers(&self) -> bool {
+        !self.layers.all.is_empty()
     }
 
     /// The orbits that are locked by themselves.
@@ -580,6 +635,18 @@ impl Locks {
                 bits &= bits - 1;
             }
         }
+    }
+
+    /// The places on which something stands that a closed lock holds, ascending, and every place of an orbit while a closed
+    /// layer cannot be judged. `piece` is the piece on a slot.
+    pub(super) fn places(&self, kernel: &Kernel, piece: impl Fn(usize) -> Option<u32>) -> Vec<u32> {
+        let (positions, orbits) = (kernel.slot_positions(), kernel.position_orbits());
+        let mut held = vec![false; PIECES];
+        match self.unjudged() {
+            Some(_) => held.iter_mut().zip(orbits).for_each(|(held, &orbit)| *held = orbit >= 0),
+            None => self.slots(kernel, piece, |_, slot| held[positions[slot] as usize] = true),
+        }
+        (0..PIECES as u32).filter(|&place| held[place as usize]).collect()
     }
 
     /// The one question: whether `motion` would move something that a closed lock holds. Every way that changes the
@@ -690,6 +757,17 @@ impl Locks {
 
     /// What the closed locks hold in `base`, or the layer that cannot be judged there: with Jumble on a place holds the
     /// piece that stands on it whole, and without one nobody can say what it holds.
+    ///
+    /// An orbit holds the pieces that carry it (the owner's reading of 18 November 2026 for finding B5 of the KN5 boundary
+    /// attack: protection holds inside Jumble, so a round trip through Jumble cannot move a protected orbit; KN1.11,
+    /// JI.5). The jumbling model numbers its pieces as 600-cell-Full does: both read `slot_piece` and `orbit_id` from
+    /// `assets/model.npz`, and a centre piece (`orbit_id` -1) is in no orbit. The pinned menu's model is the session's own:
+    /// `pin_menu` refuses a menu of another model (`KN1:input.identity_mismatch`). No label verdict crosses into Jumble
+    /// (chapter 03: no label-to-pose protection transport; KN1.11: a verdict keeps its level). The engine judges these
+    /// pieces at pose level, `m_A(w) = 1` (`KN2:protection.piece_would_move`), which is stricter than the label verdict: a
+    /// word that keeps every one of their poses moves no sticker of them. From solved, each item at grips 0 and 1 of the
+    /// pinned menu moves pieces of all 35 orbits, so while an orbit is locked such a pose move commits only after the
+    /// solver lets the orbit go, with a confirmation (LI.26).
     pub(super) fn watch(&self, context: &Context, base: &State) -> Result<Result<Watch, Judged>, Error> {
         if let Some(unjudged) = self.unjudged() {
             return Ok(Err(unjudged));
@@ -727,7 +805,7 @@ impl Locks {
 
     /// Why the engine refused `word` from `base`: one of its turns cannot be made, or it moves one of the pieces that the
     /// locks gave it to guard, and then the judge says whose they are.
-    pub(super) fn refused(&self, context: &Context, base: &State, word: &[Twist], refused: levels::Refused) -> Error {
+    pub(crate) fn refused(&self, context: &Context, base: &State, word: &[Twist], refused: levels::Refused) -> Error {
         let error = Error::from(refused.refusal);
         let Some(report) = refused.protection else { return error };
         let end = if report.mode == ProtectionMode::Net { End::Moved(&report.pieces) } else { End::Unknown };
@@ -738,7 +816,7 @@ impl Locks {
     }
 
     /// The retained word `recipe` from `base`, whose turns the kernel has made, with what the locks say of it.
-    pub(super) fn turned(
+    pub(crate) fn turned(
         &self,
         kernel: &Kernel,
         base: &Snapshot,
@@ -751,6 +829,52 @@ impl Locks {
         };
         let judged = self.judge(Motion::Word { kernel, base, recipe, effect: &effect })?;
         Ok(Turned { state, word, effect, judged })
+    }
+
+    /// The state that `recipe` reaches from `base`, for a row of a program that derives one, or why the locks bar it.
+    pub fn derive(&self, kernel: &Kernel, base: &Snapshot, recipe: &Recipe) -> Result<Result<Snapshot, Barred>, Error> {
+        let turned = kernel.derive(base, recipe, &ProtectedSet::none()).map_err(kernel_error)?;
+        let Turned { state, word, judged, .. } = self.turned(kernel, base, recipe, turned)?;
+        let Err(error) = judged.free() else { return Ok(Ok(state)) };
+        let refused = kernel.derive_while(self.policy, base, recipe, &self.orbits, &mut || true);
+        let certificates = match refused.map_err(kernel_error)? {
+            Some(Derivation::Refused(refused)) => refused.certificates,
+            _ => Vec::new(),
+        };
+        let strict = self.policy == ProtectionMode::Strict;
+        // A layer that cannot be judged refuses the first turn.
+        let step = strict.then(|| judged.first_step().unwrap_or(1));
+        Ok(Err(Barred { word, step, error, certificates }))
+    }
+
+    /// The `replay` row's answer for `recipe` from `base`.
+    pub fn replay(&self, kernel: &Kernel, base: &Snapshot, recipe: &Recipe) -> Result<Replayed, Error> {
+        let strict = Locks { policy: ProtectionMode::Strict, ..self.clone() };
+        let turned = kernel.derive(base, recipe, &ProtectedSet::none()).map_err(kernel_error)?;
+        let Turned { effect, judged, .. } = strict.turned(kernel, base, recipe, turned)?;
+        let step = match &judged {
+            Judged::Unjudged { .. } => (effect.primitive_count > 0).then_some(1),
+            judged => judged.first_step(),
+        };
+        let conflicts: BTreeSet<usize> = match &judged {
+            Judged::Held(touches) => {
+                let first = touches.iter().filter(|touch| touch.step == step);
+                first.flat_map(|touch| touch.orbits.iter().copied()).collect()
+            }
+            _ => BTreeSet::new(),
+        };
+        let held = self.of_whole_orbits();
+        let whole = (0..ORBITS).filter(|&orbit| held[orbit] != 0).collect();
+        Ok(Replayed { effect, whole, step, conflicts: conflicts.into_iter().collect() })
+    }
+
+    /// What the key of a derived value says of the locks that it was derived under.
+    pub fn key(&self) -> String {
+        let orbits = crate::values::protection_key(self.policy, self.orbits());
+        if self.layers.all.is_empty() {
+            return orbits;
+        }
+        format!("{orbits}+{}", self.layers.digest())
     }
 
     /// KN2.4's protection row of a retained word for the orbits that are locked by themselves, as its preview shows it.
