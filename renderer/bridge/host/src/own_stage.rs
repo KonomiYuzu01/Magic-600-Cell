@@ -308,7 +308,7 @@ pub(crate) fn stage_in(text: &str) -> Option<Result<String, String>> {
     let lowered = c600_syntax::lower(&[c600_syntax::parse(text.as_bytes())]).ok()?;
     let stage = lowered.program.modules.iter().find(|module| matches!(module.kind, ModuleKind::Stage(_)))?;
     let (source, barred, leans) = (String::new(), Vec::new(), Vec::new());
-    let request = Request { name: stage.name.clone(), text: text.to_owned(), source, barred, leans };
+    let request = Request { name: stage.name.clone(), text: text.to_owned(), source, barred, leans, seen_stop: 0 };
     Some(prepare(&request).map(|_| stage.name.clone()).map_err(|told| told.text))
 }
 
