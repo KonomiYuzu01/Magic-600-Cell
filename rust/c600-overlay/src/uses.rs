@@ -162,6 +162,8 @@ pub struct Uses {
     waiting: Waiting,
     /// The opening of the solve that stands open here.
     open: Option<Opening>,
+    /// Up to which of its actions was read at the last try to write.
+    tried: u64,
     fault: Option<String>,
     line: Option<String>,
 }
@@ -239,8 +241,8 @@ impl Uses {
         }
         let new = !used.is_subset(&self.known());
         self.count(used, shares);
-        let written = self.open.as_ref().and_then(|open| self.held.open.iter().find(|stands| stands.is(open)));
-        if new || written.is_some_and(|stands| read >= stands.read.saturating_add(FAR)) {
+        // From the last try and not from the last write: a file that cannot be written is not tried at each action.
+        if new || read >= self.tried.saturating_add(FAR) {
             self.settle(&mut |_| Ok(()));
         }
     }
@@ -293,6 +295,7 @@ impl Uses {
     }
 
     fn settle(&mut self, hook: Hook) {
+        self.tried = self.open.as_ref().map_or(0, |open| open.read);
         let Some(folder) = &self.folder else {
             self.fault = Some("the folder of your settings is not open".to_owned());
             return;
@@ -471,6 +474,24 @@ mod tests {
         uses.read(2 + FAR, BTreeSet::new(), shares("LV2", 0, 1));
         assert_eq!(folder.uses().left("s"), [opening("s", 7, 2 + FAR)]);
         assert_eq!(folder.uses().held().shares, shares("LV2", 0, 2));
+    }
+
+    /// A file that cannot be written is tried again after as many actions, and not at each one.
+    #[test]
+    fn a_fault_is_not_met_at_every_action() {
+        let folder = Folder::new("again");
+        let mut uses = folder.uses();
+        uses.begin(opening("s", 7, 2), vec![]);
+        let good = fs::read(folder.file()).unwrap();
+        fs::write(folder.file(), br#"{"format":"magic600-lesson-uses","version":2}"#).unwrap();
+        uses.read(2 + FAR, BTreeSet::new(), shares("LV2", 0, 1));
+        assert!(uses.fault().is_some());
+        fs::write(folder.file(), &good).unwrap();
+        uses.read(1 + 2 * FAR, BTreeSet::new(), shares("LV2", 0, 1));
+        assert_eq!(fs::read(folder.file()).unwrap(), good);
+        uses.read(2 + 2 * FAR, BTreeSet::new(), shares("LV2", 0, 1));
+        assert!(uses.fault().is_none());
+        assert_eq!(folder.uses().held().shares, shares("LV2", 0, 3));
     }
 
     /// A share waits for the next write. After a kill the opening says from where it is read again.
