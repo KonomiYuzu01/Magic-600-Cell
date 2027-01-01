@@ -284,6 +284,23 @@ fn every_example_stage_of_the_program_is_taken() {
     }
 }
 
+/// The picture of the fourth direction ships with the program as a text like any other (`src/readings/fourth.rs`). The view
+/// says which text it draws, and without it the view has the ordinary picture again.
+#[test]
+fn the_picture_of_the_fourth_direction_is_taken_and_goes_again() {
+    let run = Run::new();
+    let text = std::fs::read_to_string(checkout().join("renderer/bridge/host/src/readings/fourth.6cs")).unwrap();
+    run.ask("fourth", &text);
+    assert_eq!(run.answered(), "waiting", "{}", run.told("text"));
+    run.frame();
+    assert_eq!((run.told("state"), run.held("vertex").as_deref()), ("shown".to_owned(), Some("fourth")));
+    assert_eq!(run.told("source"), sha256_hex(text.replace("\r\n", "\n").as_bytes()));
+    let set = run.fake().view_stages.expect("the map");
+    assert!(set.view == OWN.0 && set.vertex != 0 && set.fragment == 0);
+    run.ok(unsafe { m6h_own_stage_clear(run.host, 1) });
+    assert!(run.fake().view_stages.is_none() && run.fake().stages.is_empty());
+}
+
 #[test]
 fn the_own_view_takes_no_preview_no_record_and_one_pane() {
     let run = Run::new();
