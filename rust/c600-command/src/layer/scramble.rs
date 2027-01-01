@@ -89,7 +89,7 @@ impl Scramble {
     }
 
     /// Reads the fields of [`Scramble::to_json`], whatever stands beside them.
-    pub(super) fn read(value: &Value) -> Option<Scramble> {
+    pub fn read(value: &Value) -> Option<Scramble> {
         let nat = |key: &str| u64::try_from(value.get(key)?.as_i64()?).ok();
         let generator = value.get("generator")?.as_str().filter(|name| !name.is_empty())?.to_owned();
         let length = nat("length").filter(|length| (1..=LONGEST).contains(length))?;

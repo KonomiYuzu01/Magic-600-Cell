@@ -190,6 +190,20 @@ pub(crate) fn replay_from_exit(
     suffix: &[i32],
     labels: &str,
 ) -> Result<Entry, Error> {
+    let (derived, digest) = follow_exit(twists, root, suffix, labels)?;
+    let identity = twists.context.identity(Some(&twists.menu));
+    let record = exit_root_record(&identity, exit, crossing, suffix);
+    Ok(Entry { derived, digest, identity, record })
+}
+
+/// The value that `suffix` leads to from `root`, an exit's poses, with its pose digest: what [`replay_from_exit`] makes its
+/// entry of.
+pub(crate) fn follow_exit(
+    twists: &Twists,
+    root: &Derived,
+    suffix: &[i32],
+    labels: &str,
+) -> Result<(Derived, String), Error> {
     let ctx = &*twists.context;
     let engine = |error: EngineError| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
     let identity = ctx.identity(Some(&twists.menu));
@@ -215,8 +229,7 @@ pub(crate) fn replay_from_exit(
     };
     reaches_labels(twists, &derived, labels, "the exit root's replay")?;
     let digest = derived.digest(ctx);
-    let record = exit_root_record(&identity, exit, crossing, suffix);
-    Ok(Entry { derived, digest, identity, record })
+    Ok((derived, digest))
 }
 
 /// Checks that `derived`'s labels are total and have the digest `labels`, the current labels': otherwise `what` is no
