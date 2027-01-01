@@ -69,7 +69,8 @@ class Seams(unittest.TestCase):
             self.assertNotIn(f'"{row["id"]}"', keymap)
         build = text(SHELL / "build_shell.py")
         self.assertIn('shutil.copytree(DESIGN, project / "design")', build)
-        self.assertIn('shutil.copytree(LEARN, project / "learn")', build)
+        # The starts of the lessons stay out: a product build makes its own.
+        self.assertIn('shutil.copytree(LEARN, project / "learn", ignore=lambda folder, _: [STARTS]', build)
 
     def test_the_headless_lane_runs_with_one_fault(self):
         """A0: the d03-ui mode prints its pass line, and lane_d03.py has one injected fault, run from check.py."""
