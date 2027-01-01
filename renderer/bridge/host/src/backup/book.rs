@@ -13,17 +13,15 @@ use c600_digest::sha256;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{IdentityBlock, Kernel};
 use c600_session::journal::MAX_PAYLOAD;
-use c600_session::persist::backup::Snapshot;
+use c600_session::persist::backup::{Snapshot, DOCUMENTS, DRAFTS, INVENTORY, JOURNAL, KIND, MANIFEST, VERSIONS};
 use c600_session::persist::codec::{bounds, canonical, nat, read_blob, read_canonical, Json};
+use c600_session::NOTES;
 
 use super::carrier::Shared;
 use super::Why;
 use crate::solves;
 use crate::turns::Puzzle;
 
-const FORMAT: &str = "c600-session-backup";
-const VERSIONS: [i128; 2] = [1, 2];
-const CONTENTS: &str = "manifest.json";
 /// The fixed part of the header before each member of the file.
 const HEADER: usize = 30;
 
@@ -87,19 +85,19 @@ fn number(value: &Json) -> Option<u64> {
 impl Book {
     pub(super) fn open(mut file: Shared) -> Result<Book, Why> {
         let (name, stored) = header(&mut file, 0)?.ok_or(Why::Other)?;
-        if name != CONTENTS {
+        if name != MANIFEST {
             return Err(Why::Other);
         }
         let raw = bytes(&mut file, stored, "record_decoded")?;
         let contents = read_canonical(&raw).map_err(|_| Why::Damaged)?;
-        if contents.get("format").and_then(Json::as_text) != Some(FORMAT) {
+        if contents.get("format").and_then(Json::as_text) != Some(KIND) {
             return Err(Why::Other);
         }
-        if !matches!(contents.get("version"), Some(Json::Int(version)) if VERSIONS.contains(&(*version).into())) {
+        if !matches!(contents.get("version"), Some(Json::Int(version)) if VERSIONS.contains(version)) {
             return Err(Why::Version);
         }
         let mut book = Book { file, contents, members: Vec::new() };
-        book.members = book.table((HEADER + CONTENTS.len()) as u64 + stored).ok_or(Why::Damaged)?;
+        book.members = book.table((HEADER + MANIFEST.len()) as u64 + stored).ok_or(Why::Damaged)?;
         Ok(book)
     }
 
@@ -175,7 +173,7 @@ impl Book {
 
     /// The journal of the solve, from its beginning.
     pub(super) fn journal(&mut self) -> Pieces<'_> {
-        self.pieces("journal")
+        self.pieces(JOURNAL)
     }
 
     fn pieces(&mut self, role: &str) -> Pieces<'_> {
@@ -185,14 +183,14 @@ impl Book {
     /// The texts that it holds, those of its workspace included; none where it holds them in the form of an earlier program,
     /// which has another way to say what is in them.
     pub(super) fn texts(&mut self) -> Result<Option<Vec<Text>>, Why> {
-        if !self.role("drafts").is_empty() {
+        if !self.role(DRAFTS).is_empty() {
             return Ok(None);
         }
         let mut texts = Vec::new();
-        if !self.role("documents").is_empty() {
-            texts = of_documents(&Snapshot::read(&mut self.pieces("documents")).map_err(|_| Why::Damaged)?);
+        if !self.role(DOCUMENTS).is_empty() {
+            texts = of_documents(&Snapshot::read(&mut self.pieces(DOCUMENTS)).map_err(|_| Why::Damaged)?);
         }
-        for n in self.role("workspace.json") {
+        for n in self.role(INVENTORY) {
             texts.extend(of_workspace(&self.member(n)?));
         }
         Ok(Some(texts))
@@ -212,7 +210,7 @@ impl Book {
     /// When the newest step with a time was made: a step whose note was lost has none.
     pub(super) fn last(&mut self) -> Result<Option<String>, Why> {
         let mut newest: Option<Note> = None;
-        for n in self.role("notes") {
+        for n in self.role(NOTES) {
             let lines = self.member(n)?;
             for (_, note) in lines.split(|&b| b == b'\n').filter_map(Note::read) {
                 if newest.as_ref().is_none_or(|newest| newest.order < note.order) {

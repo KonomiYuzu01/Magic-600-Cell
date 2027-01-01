@@ -157,28 +157,23 @@ pub fn star(orbit: i64) -> Vec<i64> {
 /// What a press of a row is answered that the build has not.
 pub const NO_ROW: &str = "KN5:input.row_not_built";
 
-/// The kinds of records that the solve of [`full`] must have at its end: everything of the round, and what stood before it.
-pub const KINDS: [&str; 20] = [
-    "block/",
-    "box/",
-    "branch/",
-    "checkpoint/",
-    "goal/",
-    "lock/",
-    "macro-note/",
-    "macro-socket/",
-    "macro/",
-    "overlay/hand1",
-    "plan/",
-    "session/start",
-    "set/",
-    "solve-note/",
-    "solving/buffer/a",
-    "solving/buffer/b",
-    "solving/draft/",
-    "solving/next",
-    "solving/orbit",
-    "solving/target",
+/// The kinds of records that the solve of [`full`] has none of yet; all of them are older than the round. It must have every
+/// other one that a row of the table writes (`record_kinds`), so that a kind that comes later has to be put into it.
+pub const NOT_YET: [&str; 14] = [
+    "session.timer.start",
+    "session.timer.stop",
+    "grip/",
+    "claim/",
+    "filter.apply",
+    "filter/draft",
+    "filter/saved/",
+    "structure.layer",
+    "overlay/change",
+    "overlay/layout",
+    "jumble/scramble",
+    "draft/recording/",
+    "source/recording/",
+    "research.",
 ];
 
 /// Sends `row` to the host's solve and answers its receipt once it has ended. It must take effect.
@@ -219,7 +214,7 @@ pub fn ended_of(host: &Host, sent: &Value) -> Value {
 }
 
 /// What the window says that it saw of the open document `id`, with which the document's rows go.
-fn marked(host: &Host, id: &Value) -> Value {
+pub fn marked(host: &Host, id: &Value) -> Value {
     let view = host.documents().unwrap();
     let mut open = at(&view, "documents").as_array().unwrap().iter();
     let document = open.find(|document| document.get("document") == Some(id)).expect("the document is open");
@@ -395,7 +390,7 @@ fn mark(desk: &Desk, name: &str) -> Value {
     json::object([("name", text(name)), ("revision", desk.layer.revision().to_json())])
 }
 
-/// What only the host writes: a recording, and a notebook in the box.
+/// What only the host writes: a recording, a notebook in the box, and one that was taken out of it.
 pub fn begun(folder: &Path, docs: &Path) {
     let host = Host::new(&repo().join("assets")).unwrap();
     let paths = [("session", folder), ("menu", &menu())].map(|(name, path)| (name, host::text(path).unwrap()));
@@ -411,6 +406,11 @@ pub fn begun(folder: &Path, docs: &Path) {
     ended(&host, "file.document.save_as", &saved);
     let pinned = [("document", file), ("pinned", Value::Bool(true)), ("shelf", text("trials"))];
     ended(&host, "file.box.set", &json::object(pinned));
+    // The same notebook under a second name, which the solver took out of the box again.
+    let aside = text(&format!("{granted}/aside.6nb"));
+    let saved = json::object([("destination", aside.clone()), ("document", made.clone())]);
+    ended(&host, "file.document.save_as", &saved);
+    ended(&host, "file.box.set", &json::object([("document", aside), ("shelf", text(""))]));
     ended(&host, "file.document.close", &json::object([("document", made)]));
     host.close().unwrap();
 }

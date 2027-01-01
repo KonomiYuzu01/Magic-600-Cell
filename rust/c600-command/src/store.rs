@@ -34,7 +34,7 @@ use crate::budget::Budget;
 use crate::jumble::{crossing_reads, exit_reads, JUMBLE_TWIST_ROW};
 use crate::layer::marks::RESTORE_ROW;
 use crate::layer::notes::Note;
-use crate::layer::{Caller, PARTIAL_UNDO_ROW};
+use crate::layer::{takes_away, Caller, PARTIAL_UNDO_ROW};
 use crate::receipt::{CommitRecord, Completion, CompletionKind, Error, Receipt, ResultRef, Revision, Status};
 use crate::table::UndoClass;
 use crate::twist::{record_reads, TWIST_ROW};
@@ -92,23 +92,24 @@ impl TransactionKind {
         }
     }
 
+    /// Every kind that the layer writes and a reader of the journal takes.
+    pub const ALL: [TransactionKind; 12] = [
+        TransactionKind::Commit,
+        TransactionKind::Undo,
+        TransactionKind::Redo,
+        TransactionKind::Protection,
+        TransactionKind::Workspace,
+        TransactionKind::Record,
+        TransactionKind::Policy,
+        TransactionKind::Crossing,
+        TransactionKind::JumbleMove,
+        TransactionKind::Exit,
+        TransactionKind::JumbleWord,
+        TransactionKind::Branch,
+    ];
+
     pub fn from_name(name: &str) -> Option<TransactionKind> {
-        [
-            TransactionKind::Commit,
-            TransactionKind::Undo,
-            TransactionKind::Redo,
-            TransactionKind::Protection,
-            TransactionKind::Workspace,
-            TransactionKind::Record,
-            TransactionKind::Policy,
-            TransactionKind::Crossing,
-            TransactionKind::JumbleMove,
-            TransactionKind::Exit,
-            TransactionKind::JumbleWord,
-            TransactionKind::Branch,
-        ]
-        .into_iter()
-        .find(|kind| kind.name() == name)
+        TransactionKind::ALL.into_iter().find(|kind| kind.name() == name)
     }
 }
 
@@ -515,22 +516,25 @@ impl Transaction {
         value
     }
 
-    /// Whether the reader takes the action as it is written. A store asks this before it writes one: an action that does not
-    /// read back ends the history there, and the solver loses every later turn at the next opening.
-    pub fn reads_back(&self) -> bool {
-        self.reads_as(&self.to_json())
-    }
-
-    /// [`Transaction::reads_back`] of `form`, the action's JSON, for who has it already.
-    pub fn reads_as(&self, form: &Value) -> bool {
-        Transaction::from_json(form).as_ref() == Some(self)
+    /// The journal form for a store that is about to write the action, once it reads back as the same action. Each store
+    /// writes what this gives and nothing else: a record that no reader takes ends the solve before it, and every later
+    /// action is lost with it. So a row that journals what [`Transaction::from_json`] does not know is refused at its first
+    /// press, in a test as with a solver, and writes nothing.
+    pub fn to_journal(&self) -> Result<Value, Error> {
+        let form = self.to_json();
+        if Transaction::from_json(&form).as_ref() != Some(self) {
+            let detail = format!("the solve could not read this action of `{}` again, so it was not written", self.row);
+            return Err(Error::new(crate::receipt::code::NONCANONICAL_VALUE, detail));
+        }
+        Ok(form)
     }
 
     /// Reads the journal form strictly: every field and no other. `record` belongs to a record write, which carries one
     /// with a value, and to the undo or redo of one, whose value is `null` when the inverse leaves the record empty.
     /// `policy` belongs to a policy change and to the undo or redo of one. `records` belongs to a workspace row's
-    /// completion, a non-empty list of writes with values, their names strictly increasing, and to the undo or redo of
-    /// an undoable one, where a write's value is `null` when the inverse leaves the record empty; an undo or redo carries
+    /// completion, a non-empty list of writes with values, their names strictly increasing; only a row that takes a record
+    /// away ([`takes_away`]) has a write whose value is `null`. And it belongs to the undo or redo of an undoable one, where
+    /// a write's value is `null` when the inverse leaves the record empty; an undo or redo carries
     /// at most one of `record`, `policy` and `records`. `rotation` belongs to a commit of `twist.apply` or
     /// `jumble.twist.menu` and to a jumble move, which always carry one in the form [`crate::twist`] reads. `rotations`
     /// belongs to a word commit, which always carries a non-empty list of records in that form and no `rotation`.
@@ -568,7 +572,11 @@ impl Transaction {
                     records.as_array()?.iter().map(RecordWrite::from_json).collect::<Option<_>>()?;
                 let ordered = records.windows(2).all(|pair| pair[0].name < pair[1].name);
                 let inverse = matches!(kind, TransactionKind::Undo | TransactionKind::Redo);
-                let written = inverse || records.iter().all(|write| write.value.is_some());
+                let row = value.get("row")?.as_str()?;
+                let may = |write: &RecordWrite| {
+                    write.value.is_some() || kind == TransactionKind::Workspace && takes_away(row, &write.name)
+                };
+                let written = inverse || records.iter().all(may);
                 (!records.is_empty() && ordered && written).then_some(records)?
             }
         };
@@ -912,10 +920,8 @@ pub struct MemoryStore {
 
 impl Store for MemoryStore {
     fn transact(&mut self, transaction: &Transaction) -> Fate {
-        // As the journal's store does, so that every test over this one shows an action that no journal would give back.
-        if !transaction.reads_back() {
-            let detail = "the action does not read back as itself";
-            return Fate::RolledBack(Error::new("PS1:input.noncanonical_value", detail));
+        if let Err(error) = transaction.to_journal() {
+            return Fate::RolledBack(error);
         }
         let fate = self.inject.pop_front().unwrap_or(Fate::Durable);
         if fate == Fate::Durable || (fate == Fate::Unknown && self.unknown_writes) {

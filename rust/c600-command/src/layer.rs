@@ -7757,6 +7757,13 @@ fn owned(name: &str) -> Option<Owned> {
     OWNERS.into_iter().find(|kind| name.starts_with(kind.prefix))
 }
 
+/// Whether a press of `row` may take the record `name` away: its action has a write without a value. The reader of the journal
+/// takes such a write from these rows and no other ([`Transaction::from_json`]). Every other row that lets something go
+/// writes a payload that says so, as a role that was let go is null.
+pub(crate) fn takes_away(row: &str, name: &str) -> bool {
+    row == BOX_ROW && name.starts_with(BOX_PREFIX)
+}
+
 /// Whether the row of this name writes a record.
 type Writes = fn(&str) -> bool;
 

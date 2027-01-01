@@ -33,6 +33,7 @@ pub mod code {
     pub const BY_USER: &str = "KN7:cancelled.by_user";
     pub const NOT_GRANTED: &str = "LG3:capability.not_granted";
     pub const UNKNOWN_SESSION: &str = "KN4:input.unknown_session";
+    pub const NONCANONICAL_VALUE: &str = "PS1:input.noncanonical_value";
     pub const PERSISTENCE_FORMAT: &str = "PS1:input.persistence_format";
     /// A provenance block the host's reader refuses (PS1.16); the layer passes it on from [`crate::Provenance`].
     pub const PROVENANCE_INCOMPATIBLE: &str = "PS1:capability.provenance_incompatible";

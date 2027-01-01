@@ -7,6 +7,7 @@
 //! 4. The path of a folder in a record, in an answer or in a log, and the name of a file of the box in an exported log.
 //! 5. A folder that is opened because a damaged or a strange `places.json` names it: the solve's own, another solve's, or
 //!    one that a link leads to.
+//! 6. A solve that does not read back what the box wrote: a file is taken out, and every later turn is lost with the record.
 
 mod common;
 
@@ -19,8 +20,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use c600_command::{
-    code, CommandLayer, Documents, Error, LogFormat, Receipt, Secret, Shell, Status, Table, BOX_ROW,
-    DOCUMENT_CLOSE_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, EXIT_ROW,
+    code, draft_args, CommandLayer, Direction, Documents, Error, HeadlessFrames, LogFormat, Receipt, Secret, Shell,
+    Status, Table, Transaction, BOX_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, EXIT_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_editor::notebook::{self, Body, Cell, Edit, Notebook};
@@ -41,6 +42,7 @@ struct Desk(PathBuf);
 struct Sitting {
     layer: CommandLayer<JournalStore>,
     shell: Shell,
+    frames: HeadlessFrames,
     docs: SharedDocuments,
     folders: Folders,
 }
@@ -91,7 +93,8 @@ impl Desk {
         layer.set_documents(Box::new(docs.clone()));
         docs.restore().unwrap();
         let sitting = format!("sitting-{}", NEXT.fetch_add(1, Ordering::Relaxed));
-        Sitting { layer, shell: Shell::new(Secret::fixed([7; 32]), &sitting), docs, folders }
+        let shell = Shell::new(Secret::fixed([7; 32]), &sitting);
+        Sitting { layer, shell, frames: HeadlessFrames::new(), docs, folders }
     }
 }
 
@@ -126,6 +129,36 @@ impl Sitting {
 
     fn exit(mut self) {
         self.done(EXIT_ROW, &[]);
+    }
+
+    /// The solver's turn with the twist `letter`.
+    fn turn(&mut self, letter: i64) {
+        let word = json::object([("kind", text("word")), ("moves", Value::Array(vec![Value::Int(letter)]))]);
+        let args = draft_args(&Value::Array(vec![word]));
+        let Status::Running(id) = self.press("operation.preview", args).status else { panic!("no preview") };
+        self.layer.run_jobs();
+        self.frames.present(&mut self.shell, &mut self.layer, id).unwrap();
+        let done = self.press("operation.execute", json::object([("preview", Value::Int(id as i64))])).status;
+        assert!(matches!(done, Status::Committed(_)), "{done:?}");
+    }
+
+    /// One step of the move history.
+    fn step(&mut self, row: &str) {
+        let direction = if row == "session.undo" { Direction::Undo } else { Direction::Redo };
+        let hint = self.layer.undo_hint(direction).unwrap();
+        let done = self.press(row, json::object([("hint", hint.to_json())])).status;
+        assert!(matches!(done, Status::Committed(_)), "{row}: {done:?}");
+    }
+
+    fn in_the_box(&self) -> Vec<&str> {
+        self.layer.in_the_box().map(|(file, _)| file).collect()
+    }
+
+    /// Every action of the solve as its store has it, and where the puzzle stands.
+    fn stands(&self) -> (Vec<Transaction>, String) {
+        let history = self.layer.store().history_reader().history().unwrap();
+        assert_eq!(history.damaged, None);
+        (history.transactions, self.layer.revision().digest.clone())
     }
 
     /// The box as the window has it, by the files' names.
@@ -322,6 +355,51 @@ fn a_stop_loses_no_file_of_the_box() {
         if !ends.is_empty() {
             s.done(ends, &[]);
         }
+    }
+}
+
+/// Never 6: what the box writes reads back from the journal as it was written, and everything after it too: a file is taken
+/// out, one is saved under another name, which writes two records, and the turns go on, back and on again. No step of a
+/// history brings a file back into the box or takes one out.
+#[test]
+fn a_solve_goes_on_after_a_file_left_the_box() {
+    for ends in [EXIT_ROW, ""] {
+        let desk = Desk::new();
+        for file in ["home/a.6nb", "home/b.6nb", "home/c.6nb"] {
+            desk.put(file, &book(&[]));
+        }
+        let mut s = desk.sit();
+        s.folders.grant(&desk.at("home")).unwrap();
+        s.turn(1);
+        for file in ["home/a.6nb", "home/b.6nb", "home/c.6nb"] {
+            s.open(file);
+        }
+        s.set("home/a.6nb", r#"{"shelf": ""}"#);
+        s.turn(5);
+        s.set("home/b.6nb", r#"{"pinned": true}"#);
+        s.done(DOCUMENT_SAVE_AS_ROW, &[("document", "home/b.6nb"), ("destination", "home/d.6nb")]);
+        let box_now = ["home/b.6nb", "home/c.6nb", "home/d.6nb"];
+        assert_eq!(s.in_the_box(), box_now);
+        for row in ["session.undo", "session.redo", "session.undo"] {
+            s.step(row);
+            assert_eq!(s.in_the_box(), box_now, "{row}");
+        }
+        s.turn(9);
+        s.done(DOCUMENT_CLOSE_ROW, &[("document", "home/c.6nb")]);
+        s.set("home/c.6nb", r#"{"shelf": ""}"#);
+        s.turn(7);
+        let stood = s.stands();
+        if !ends.is_empty() {
+            s.done(ends, &[]);
+        }
+        drop(s);
+
+        let mut s = desk.sit();
+        assert_eq!(s.layer.recovery(), None);
+        assert_eq!(s.in_the_box(), ["home/b.6nb", "home/d.6nb"]);
+        assert!(s.stands() == stood, "the solve is another one after it was opened again");
+        s.step("session.undo");
+        s.turn(3);
     }
 }
 
