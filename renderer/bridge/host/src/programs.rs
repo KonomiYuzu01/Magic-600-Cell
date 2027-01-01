@@ -118,6 +118,8 @@ pub const RUN_DEADLINE: Duration = Duration::from_secs(60);
 pub const CANCEL_GRACE: Duration = Duration::from_millis(500);
 /// How often a cancel is repeated until the run takes it.
 const CANCEL_STEP: Duration = Duration::from_millis(10);
+/// How long a run waits for the unsaved texts to be written first: no disk keeps the solver from running a script.
+const TEXTS_FIRST: Duration = Duration::from_secs(1);
 /// The row a program's proposal names (KN5.9).
 const PREVIEW_ROW: &str = "operation.preview";
 /// The rows served only for 600-cell-Full with Jumble off; reading one on a jumbled solve stops with
@@ -1917,7 +1919,12 @@ fn launch(
     let pad = Pad::new(published.clone());
     let bench = turns.programs.bench.clone();
     let past = bench.past();
+    // The run begins once the unsaved texts stand in the solve's folder, and waits for that on its own thread.
+    let texts = turns.services().texts().map(|texts| (texts.ask(), texts));
     let work = move || {
+        if let Some((asked, texts)) = texts {
+            texts.wait(asked, TEXTS_FIRST);
+        }
         let mut runtime = runtime;
         let ran = catch_unwind(AssertUnwindSafe(|| {
             execute(&binding, &run, budget, &copy, &mut runtime, &given, &halt, &outbox, easel.as_ref(), pad)
