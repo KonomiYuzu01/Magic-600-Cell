@@ -30,13 +30,15 @@ What must never happen:
  C5  A run begins whose limits the owner has not decided.
  C6  A unit is used up, or a long one ends for good, because the program does not run there, draws with another card than the screen hangs on, or finds
      another scale or screen than at the first start.
+ C7  A unit begins with a program and a judge that do not belong together, so that days later nobody can prove it; or a judge that cannot work on a machine
+     calls a unit unprovable there.
 
 Each of these is played with the real driver on a real folder, with fakes for the window, the client and the clock. A1 to A4 and A7 are named cases of
 the fault drill (k2_drill.py: `a-changed-…`, `a-program-that-closes-…`, `a-file-that-turned-up…`, `a-cache-…`, `a-turn-…`) and tests of
 test_k2_driver.py; here stand A5, A6, and what A4 asks of a single row at each byte. For B1, B4 and B6 the drill ends the quota at each word of the
 client, goes over to the API and makes each fault at each place there; here stands what comes next after each answer of the driver. For C1 and C2 the
 folder is packed, moved to another place and played there by its own Python, with the fakes of the drill. C6 stands here for the first start, and in
-test_k2_driver.py (LongUnits) for each later one. Standard library only.
+test_k2_driver.py (LongUnits) for each later one. C7 stands here with bytes in the judge's place: no test starts a judge. Standard library only.
 """
 from __future__ import annotations
 
@@ -67,6 +69,7 @@ import driver  # noqa: E402
 import facts  # noqa: E402
 import fakes  # noqa: E402
 import fixtures  # noqa: E402
+import judge_runs  # noqa: E402
 import pack  # noqa: E402
 import play  # noqa: E402
 import private_record  # noqa: E402
@@ -78,6 +81,9 @@ import start  # noqa: E402
 import surroundings  # noqa: E402
 import unit  # noqa: E402
 from driver import Stop  # noqa: E402
+
+
+FITS = judge_runs.fits  # as it is, where the tests of the folder put another one in its place
 
 
 def tearDownModule() -> None:
@@ -587,8 +593,11 @@ class Journey(unittest.TestCase):
         for state in ("EJ4", "EJ4-h1", "ES"):  # EJ4-h1 stands for a hidden one
             shutil.copytree(cls.starts / "M1", cls.starts / state)
             (cls.starts / f"{state}.json").write_text(json.dumps({"task": state, "files_digest": fixtures.digest(cls.starts / state)}), encoding="utf-8")
-        for name in ("claude.exe", "judge.exe"):
-            (cls.root / name).write_bytes(name.encode())
+        (cls.root / "claude.exe").write_bytes(b"claude.exe")
+        (cls.root / "judge.exe").write_bytes(fakes.host())  # the judge holds the sources of its kernel as the program does
+        fits = mock.patch.object(judge_runs, "fits", lambda *given: None)  # it starts the judge, and has a test of its own
+        fits.start()
+        cls.addClassCleanup(fits.stop)
         cls.packed = cls.made("packed", units=cls.UNITS)
 
     @classmethod
@@ -733,6 +742,79 @@ class Journey(unittest.TestCase):
             self.assertFalse((run / "try").exists())
             self.assertFalse(list(run.glob("*/worlds/*")), "the unit's own world was touched")
 
+    def test_a_judge_of_another_kernel_is_refused_before_anything_begins(self) -> None:
+        """It would find that out itself, after thirty hours. So the folder is not made with it, and at the first start the program is not even opened."""
+        good = fakes.host()
+        source = (facts.KERNEL / "src" / "compose.rs").read_bytes()
+        version = fakes.BUILT.encode()
+        self.assertEqual((good.count(source), good.count(version)), (1, 1))
+        others = {"compose.rs": good.replace(source, source[:-1] + b" \n"), "version": good.replace(version, version.replace(b" 0.", b" 1.")), "no judge at all": b"MZ"}
+        for name, data in others.items():
+            with self.subTest(name), self.light():
+                judge = self.root / "other-judge.exe"
+                judge.write_bytes(data)
+                self.assertRaisesRegex(Stop, "wrong identity.*the judge was built from another kernel", pack.make, self.root / "pair", "trial", self.program, self.starts,
+                                       self.root / "claude.exe", judge, units=self.UNITS)
+                self.assertFalse((self.root / "pair").exists())
+        with self.light():
+            place = self.made("pair", units=self.UNITS)
+        packed, judge = check.load(place / "driver" / "packed.json"), place / "judge" / "c600-k2-judge.exe"
+        with mock.patch.object(spend, "LEDGER", self.root / "ledger-pair" / "ledger.jsonl"), mock.patch.object(surroundings, "private", lambda *given: []):
+            run = start.lay(place, packed)
+            for name, data in others.items():
+                with self.subTest("the first start", other=name):
+                    judge.write_bytes(data)
+                    with mock.patch.object(start, "tried", side_effect=AssertionError("the program was opened")):
+                        self.assertRaisesRegex(Stop, "wrong identity.*the judge was built from another kernel", start.settle, place, packed, run, Opens(), fakes.Clock())
+                    self.assertEqual(((run / "run.json").exists(), spend.Ledger().marked("trial.program")[0], (place / "program" / play.NAMED).exists()), (False, 0, False))
+            judge.write_bytes(good)
+            start.settle(place, packed, run, Opens(), fakes.Clock())
+            listed = play.listing("trial")[1]
+            self.assertEqual(listed["judge"], {"digest": record.sha(good), "kernel": listed["facts"]["kernel"]})
+            (run / "M1-1" / "unit" / "evidence").mkdir()
+            (run / "M1-1" / "unit" / "evidence" / "log-1.jsonl").write_text('{"kind": "result", "class": "finished", "reason": "finish", "stops_run": false}\n', encoding="utf-8")
+            with mock.patch.object(judge_runs, "verdict", return_value=(True, "Passed")) as verdict, mock.patch("builtins.print") as said:
+                judge.write_bytes(good + b" ")  # of the same kernel, and another judge than the one that was sealed
+                self.assertRaisesRegex(Stop, "wrong identity.*the judge is not the one that was sealed", start.judged, place, run)
+                judge.write_bytes(good)
+                with mock.patch.object(judge_runs, "fits", side_effect=Stop("fixture", "Cannot read assets/manifest.json")):  # it says nothing of a unit then
+                    self.assertFalse(start.judged(place, run))
+                self.assertIn("does not work on this machine", said.call_args.args[0])
+                verdict.assert_not_called()
+                self.assertFalse(start.judged(place, run))  # M4-1 has no end yet
+                self.assertEqual([one.args[0] for one in said.call_args_list[-2:]], ["M1-1: Passed", "M4-1: has no end yet"])
+
+    def test_the_judge_reads_the_solves_of_the_program_when_the_folder_is_packed(self) -> None:
+        """Both that each build holds, told what the program is by its own files. Of the second it can prove the menu, and not where its first step comes from."""
+        found, asked, answers = facts.read(self.program), [], []
+
+        def run(command: list[str], **more) -> object:
+            expect = check.load(Path(command[4]))
+            asked.append((command[:2] + command[3:4], expect, (Path(command[2]) / "journal").read_bytes(), Path(command[2]).is_relative_to(self.program), more["timeout"]))
+            code = answers.pop(0)
+            if isinstance(code, BaseException):
+                raise code
+            return SimpleNamespace(returncode=code, stderr="wrong kernel identity\n", stdout="")
+        with mock.patch.object(judge_runs.subprocess, "run", run):
+            for answers[:] in ([0, 0], [0, 4]):
+                FITS(Path("judge.exe"), self.program, found)
+            for answers[:] in ([2], [4], [3221225781], [0, 2], [0, 1], [OSError("no such program")], [subprocess.TimeoutExpired("judge.exe", 1)]):
+                with self.subTest(answers=list(answers)):
+                    self.assertRaisesRegex(Stop, "fixture.*the judge cannot read a solve of this program", FITS, Path("judge.exe"), self.program, found)
+        for number, puzzle in enumerate(("jumble-off", "jumble-on")):
+            command, expect, journal, inside, patience = asked[number]
+            real = (self.program / "build" / facts.build_product.fixture_session(puzzle) / "journal").read_bytes()
+            self.assertEqual((command, journal, inside, patience > 60), (["judge.exe", "replay", "--expect"], real, False, True))
+            solve = private_record.solve(real)
+            self.assertEqual(expect, {name: solve[name] for name in ("last", "length", "frames", "genesis", "session")} | {name: found[name] for name in ("identity", "kernel", "jumble")})
+
+    def test_the_folder_holds_what_the_judge_reads(self) -> None:
+        """Beside it, because the checkout that it was built in does not go along."""
+        listed = check.load(check.ROOT / "assets" / "manifest.json")["files"]
+        self.assertGreater(len(listed), 10)
+        for name in (*listed, "assets/manifest.json", "research/jumbling/fixtures/wj-I_a.json"):
+            self.assertEqual((self.packed / "judge" / name).read_bytes(), (check.ROOT / name).read_bytes(), name)
+
     def test_a_short_unit_that_its_surroundings_ended_is_laid_out_once_more(self) -> None:
         with self.light():
             place = self.made("again", units=self.UNITS)
@@ -765,7 +847,11 @@ class Journey(unittest.TestCase):
                 ends(path.parts[-3], "finished" if path.parts[-3] == "M1-2" else "driver", "finish")
                 return {"class": "finished", "reason": "finish", "used": {}}
             self.assertEqual(conduct.Conductor(run, plays, fakes.Clock(), said.append).play(), "over")
-            self.assertIn("neither the solver nor the program ended M1-1, M4-1.", said[-1])
+            self.assertIn("neither the solver nor the program ended M4-1.", said[-1])  # M1-1 was played again
+            with mock.patch.object(judge_runs, "verdict", lambda folder, *given: (folder.parent.name != "M1-1", "what the judge says")), mock.patch("builtins.print") as told:
+                self.assertFalse(start.judged(place, run))
+            self.assertEqual([one.args[0] for one in told.call_args_list], [
+                "M1-1: what the judge says - ended by the surroundings, played again as M1-2", "M1-2: what the judge says", "M4-1: what the judge says - ended by the surroundings"])
 
     def test_no_text_of_this_machine_and_no_open_limit_gets_in(self) -> None:
         planted = self.root / "planted"

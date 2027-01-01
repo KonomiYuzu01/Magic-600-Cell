@@ -47,16 +47,26 @@ def sources(text: str) -> dict[str, Path]:
     return {name: (KERNEL / "src" / place).resolve() for name, place in found}
 
 
-def kernel(library: bytes) -> str:
-    """What `c600_kernel::build()` answers in this library."""
+def kernel(library: bytes, whose: str = "the program") -> str:
+    """What `c600_kernel::build()` answers in this library, or in the judge, which holds the same sources."""
     held = {name: path.read_bytes() for name, path in sources((KERNEL / "src" / "lib.rs").read_text(encoding="utf-8")).items()}
-    if other := [name for name, data in held.items() if data not in library]:
-        raise Stop("wrong identity", f"the program was built from another kernel than this checkout's: {other[0]}")
     version = re.search(r'\[workspace\.package\][^\[]*?\nversion = "([^"]+)"', (ROOT / "rust" / "Cargo.toml").read_text(encoding="utf-8"))
     if not version or "version.workspace = true" not in held["c600-kernel/Cargo.toml"].decode("utf-8"):
         raise Stop("fixture", "the kernel does not give its version as it did")
+    start = f"c600-kernel {version[1]} sources-sha256:"  # the compiler puts the version in, so this stands in the library in one piece
+    if other := [name for name, data in (*held.items(), (f"version {version[1]}", start.encode("utf-8"))) if data not in library]:
+        raise Stop("wrong identity", f"{whose} was built from another kernel than this checkout's: {other[0]}")
     listing = "".join(f"{sha(data)}  {name}\n" for name, data in held.items())
-    return f"c600-kernel {version[1]} sources-sha256:{sha(listing.encode('utf-8'))}"
+    return start + sha(listing.encode("utf-8"))
+
+
+def judge(path: Path, found: dict) -> dict:
+    """What the seal says of the judge, if it has the kernel of the program that this was `found` of. It holds each solve against its own kernel, and with
+    another one it would refuse a unit only when that is over."""
+    data = spend.data(path)
+    if (own := kernel(data, "the judge")) != found["kernel"]:
+        raise Stop("wrong identity", "the judge was built from another kernel than the program")
+    return {"digest": sha(data), "kernel": own}
 
 
 def tables(library: bytes) -> dict[str, str]:
@@ -77,15 +87,20 @@ def models(build: Path) -> tuple[dict, dict]:
     return full, jumble
 
 
-def read(program: Path) -> dict:
-    """All of it. There is one build in the program's folder, so that the command cannot start another."""
+def built(program: Path) -> Path:
+    """The one build in the program's folder. There is no other, so that the command cannot start another."""
     hosts = [path for path in program.rglob(Path(build_product.HOST_DLL).name) if path.is_file()]
     if len(hosts) != 1:
         raise Stop("fixture", f"the program's folder holds not one product build, but {len(hosts)}")
-    build = hosts[0].parents[1]
+    return hosts[0].parents[1]
+
+
+def read(program: Path) -> dict:
+    """All of it."""
+    build = built(program)
     try:
         parts = {name: sha(spend.data(path)) for name, path in build_product.part_paths(build).items()}
-        library, (full, jumble) = spend.data(hosts[0]), spend.retry_busy(lambda: models(build))
+        library, (full, jumble) = spend.data(build / build_product.HOST_DLL), spend.retry_busy(lambda: models(build))
     except spend.ANSWERS as error:  # another error of the disk says nothing of what the folder holds, and passes through
         raise Stop("fixture", f"the program's folder holds no whole product build: {type(error).__name__}") from None
     overlay = program / OVERLAY

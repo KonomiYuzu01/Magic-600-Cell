@@ -192,10 +192,10 @@ def named_run(name: str) -> str:
         raise Stop("fixture", f"this is no name of a run: the formal ones are {', '.join(spend.FORMAL)}, and no other begins with 'run'") from None
 
 
-def seal(run: str, program: Path, api=None, card: str | None = None) -> dict:
+def seal(run: str, program: Path, api=None, card: str | None = None, judge: Path | None = None) -> dict:
     """Writes down once for a run what files its program has, what it is, and on which card and screen it runs. Until the mark is there too,
     nothing is sealed, and it can be done again. `card` is the one that the program draws with, if somebody has tried it (start.py): in a laptop the
-    screen can hang on another one. Without that it is the screen's."""
+    screen can hang on another one. Without that it is the screen's. `judge` is the one that says what the units are worth: with another kernel nothing is sealed."""
     if not spend.UNIT.fullmatch(f"{run}/M1/1") or not program.is_absolute():
         raise Stop("fixture", "this is no name of a run, or the folder has no whole path")
     named_run(run)
@@ -208,17 +208,18 @@ def seal(run: str, program: Path, api=None, card: str | None = None) -> dict:
         if name.exists() and check.load(name) != {"run": run}:
             raise Stop("fixture", f"this program's folder belongs to {check.load(name).get('run')}")
         found, screen = facts.read(program), (api or window.Api()).screen()
+        own = {"judge": facts.judge(judge, found)} if judge else {}
         if not name.exists():
             spend.replaced(name, {"run": run})
             files = surroundings.contents(program)
         listed = {"format": SEAL, "run": run, "formal": run in spend.FORMAL, "card": card or screen["card"],
-                  "screen": {name: value for name, value in screen.items() if name != "card"}, "facts": found, "files": files}
+                  "screen": {name: value for name, value in screen.items() if name != "card"}, "facts": found, "files": files, **own}
         for folder in (place.parent, mark.parent):
             folder.mkdir(exist_ok=True)
         spend.replaced(place, listed)
         spend.replaced(mark, {"rows": 1, "head": record.sha(place.read_bytes())})
         spend.Ledger().carry()
-    return {"class": "sealed", **{name: listed[name] for name in ("run", "formal", "card", "screen", "facts")}, "files": len(files),
+    return {"class": "sealed", **{name: listed[name] for name in ("run", "formal", "card", "screen", "facts")}, **own, "files": len(files),
             "digest": record.sha(place.read_bytes()), "stops_run": False}
 
 

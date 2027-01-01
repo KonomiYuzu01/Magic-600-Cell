@@ -31,6 +31,7 @@ sys.path.insert(0, str(HERE))
 import check  # noqa: E402
 import conduct  # noqa: E402
 import driver  # noqa: E402
+import facts  # noqa: E402
 import judge_runs  # noqa: E402
 import play  # noqa: E402
 import ready  # noqa: E402
@@ -42,6 +43,7 @@ from driver import Exited, Stop, fault  # noqa: E402
 PLACE = check.ROOT.parent  # the folder that was packed: the driver's checkout lies in it as `driver`
 PACKED = check.ROOT / "packed.json"
 PARTS = ("python", "driver", "program", "starts", "client", "judge")
+JUDGE = Path("judge", "c600-k2-judge.exe")
 
 
 def arrived(place: Path, packed: dict) -> None:
@@ -100,8 +102,9 @@ def again(place: Path, run: Path, which: str) -> str:
     if (run / f"{task}-{number}").exists():  # a start that was killed had begun it, and nobody has played in it: run.json does not name it
         shutil.rmtree(run / f"{task}-{number}")
     safe = check.load(run / which / "unit" / "unit.json")["safe"]
-    plan["units"].insert(units.index(which) + 1, made(place, plan["run"], task, number, safe))
-    spend.replaced(run / "run.json", plan)
+    new = made(place, plan["run"], task, number, safe)
+    plan["units"].insert(units.index(which) + 1, new)
+    spend.replaced(run / "run.json", plan | {"again": plan.get("again", {}) | {plan["units"][units.index(which)]: new}})
     return f"{task}-{number}"
 
 
@@ -139,10 +142,11 @@ def tried(run: Path, api=None, clock=time) -> str:
 
 
 def settle(place: Path, packed: dict, run: Path, api=None, clock=time) -> None:
-    """Seals the program as it runs on this machine, once, and lets the units begin."""
+    """Seals the program as it runs on this machine, and the judge that belongs to it, once, and lets the units begin."""
     if (run / "run.json").is_file():
         return
     name = packed["run"]
+    facts.judge(place / JUDGE, facts.read(place / "program"))  # before the program is opened
     with spend.locked(spend.LEDGER.with_name("driver"), 0):  # another `go` may be at it
         done = spend.Ledger().marked(f"{name}.program")[0]
         card = None if done else tried(run, api, clock)
@@ -152,7 +156,7 @@ def settle(place: Path, packed: dict, run: Path, api=None, clock=time) -> None:
         raise Stop("fixture", f"the program draws with {card} and not with the {ready.CARD}. In Settings, System, Display, Graphics add the program's .exe in "
                               "program\\engine, set it to \"High performance\", and give the same command again")
     else:
-        play.seal(name, place / "program", api, card)
+        play.seal(name, place / "program", api, card, place / JUDGE)
     spend.replaced(run / "run.json", check.load(run / ready.LAID))
 
 
@@ -167,15 +171,26 @@ def lacks(run: Path) -> bool:
 
 def judged(place: Path, run: Path) -> bool:
     """Says of each unit that has its end whether it passed, and answers whether all of the run did."""
-    whole = True
-    for name in check.load(run / "run.json")["units"]:
+    whole, plan = True, check.load(run / "run.json")
+    sealed, judge = play.listing(plan["run"])[1], place / JUDGE
+    if facts.judge(judge, sealed["facts"]) != sealed["judge"]:
+        raise Stop("wrong identity", "the judge is not the one that was sealed with the program")
+    try:
+        judge_runs.fits(judge, place / "program", sealed["facts"])
+    except Stop as stop:
+        print(f"The judge does not work on this machine, and this says nothing of the units: {stop.note}. Their verdicts are made from the whole folder, at home.")
+        return False
+    for name in plan["units"]:
         task, over = name.partition("-")[0], conduct.result(run / name)
         if over is None:
             passed, line = False, "has no end yet"
         elif task not in judge_runs.JUDGED:
             passed, line = False, f"ended: {over['reason']}; its verdict is made from the whole folder, at home"
         else:
-            passed, line = judge_runs.verdict(run / name, task, str(place / "judge" / "c600-k2-judge.exe"), None)
+            passed, line = judge_runs.verdict(run / name, task, str(judge), None)
+        if over and over["class"] in conduct.SURROUNDINGS:
+            later = plan.get("again", {}).get(name)
+            line += " - ended by the surroundings" + (f", played again as {later.partition('/')[0]}" if later else "")
         whole &= passed
         print(f"{name.partition('/')[0]}: {line}")
     return whole

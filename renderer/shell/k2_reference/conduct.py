@@ -50,7 +50,7 @@ PAUSES = (0, 5, 30, 120, 300, 900)  # seconds before the next start, by how many
 SURROUNDINGS = ("infrastructure", "driver")  # the classes of an end that neither the solver nor the program has brought about
 TRIES = 3  # so many paid starts in a row without a decision, and the unit waits for the subscription instead
 ROOM = 6 * spend.USD  # what a cap has to have left for a paid start: the bound of a request in the middle of a conversation, and some decisions
-PLAN = {"run": str, "units": list, "carry": bool}
+PLAN = {"again": dict, "run": str, "units": list, "carry": bool}  # `again`: for a unit that its surroundings ended the one that was laid out after it (start.py)
 STATE = "state.txt"
 
 
@@ -149,11 +149,11 @@ class Conductor:
     def __init__(self, folder: Path, start: Callable = started, clock=time, say: Callable[[str], None] | None = None) -> None:
         self.folder, self.start, self.clock, self.asked, self.said = folder, start, clock, False, None
         self.tells = say or (lambda line: print(line, flush=True))
-        plan = check.load(folder / "run.json")
+        plan = {"again": {}} | check.load(folder / "run.json")
         if {name: type(value) for name, value in plan.items()} != PLAN or not plan["units"] or len({*plan["units"]}) != len(plan["units"]) or not all(
                 isinstance(name, str) and not Path(name).anchor and ".." not in Path(name).parts and (folder / name / "unit.json").is_file() for name in plan["units"]):
             raise Stop("fixture", "run.json does not hold the run, its units and `carry`")
-        self.units, self.carry = plan["units"], plan["carry"]
+        self.units, self.carry, self.again = plan["units"], plan["carry"], plan["again"]
         for name in self.units:
             if check.load(folder / name / "unit.json")["unit"].partition("/")[0] != plan["run"]:
                 raise Stop("fixture", f"{name} is no unit of {plan['run']}")
@@ -218,8 +218,11 @@ class Conductor:
                 self.say(name, f"NEEDS YOU: {end['reason']} stops the run")
                 return "person"
         self.tells(f"The run is over: {len(self.units)} units have their end. The checker says which of them passed.")
-        if ended := [name.partition("/")[0] for name in self.units if (result(self.folder / name) or {}).get("class") in SURROUNDINGS]:
-            self.tells(f"NEEDS YOU: neither the solver nor the program ended {', '.join(ended)}. Whether such a unit is played again, under a new number, is yours to say.")
+        ended = [name for name in self.units if (result(self.folder / name) or {}).get("class") in SURROUNDINGS]
+        if twice := [f"{name.partition('/')[0]} (again as {self.again[name].partition('/')[0]})" for name in ended if name in self.again]:
+            self.tells(f"Ended by the surroundings, and played again: {', '.join(twice)}. Both stay on the record.")
+        if open_ := [name.partition("/")[0] for name in ended if name not in self.again]:
+            self.tells(f"NEEDS YOU: neither the solver nor the program ended {', '.join(open_)}. Whether such a unit is played again, under a new number, is yours to say.")
         return "over"
 
 

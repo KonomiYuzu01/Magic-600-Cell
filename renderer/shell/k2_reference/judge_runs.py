@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,7 +23,10 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import check  # noqa: E402
+import facts  # noqa: E402
 import handoff  # noqa: E402
+import private_record  # noqa: E402
+from driver import Stop, fault  # noqa: E402
 
 JUDGED = tuple(f"M{number}" for number in range(1, 12))
 MARK = "- judge: "
@@ -40,6 +44,28 @@ def wanted(task: str, said: dict | None = None) -> dict | None:
     return {"task": task, "items": [
         {"name": f"place {end['place']}", "kind": "notation", "expected": end["name"]},
         {"name": f"in the layer: {'yes' if inside else 'no'}", "kind": "boolean", "expected": inside, "cues": ["layer"]}]}
+
+
+def fits(judge: Path, program: Path, found: dict) -> None:
+    """Lets the judge replay the two solves that every build holds, and tells it what the program is as it is `found` by its own files (facts.py). So it shows here that
+    it runs, finds the model and the menu that it was built for, and has the program's kernel, and not when a unit is over. It answers 0, and 4 for what it cannot
+    prove: where the first step of the second solve comes from, which it looks at after the menu."""
+    for puzzle, good in (("jumble-off", (0,)), ("jumble-on", (0, 4))):
+        solve = facts.built(program) / facts.build_product.fixture_session(puzzle)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            copy, expect, out = (Path(folder) / name for name in ("solve", "expect.json", "out.json"))
+            shutil.copytree(solve, copy)
+            known = private_record.solve((copy / "journal").read_bytes())
+            expect.write_text(json.dumps({name: known[name] for name in ("last", "length", "frames", "genesis", "session")}
+                                         | {name: found[name] for name in private_record.PINS}), encoding="utf-8")
+            try:
+                done = subprocess.run([str(judge), "replay", str(copy), "--expect", str(expect), "--out", str(out)], capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=600)
+                why = None if done.returncode in good else f"{done.stderr.strip()[:300]} ({done.returncode})"
+            except (OSError, subprocess.SubprocessError) as error:
+                why = fault(error)
+        if why:
+            raise Stop("fixture", f"the judge cannot read a solve of this program, {puzzle}: {why}")
 
 
 def judged(unit: Path, task: str, judge: str, start: Path, table: dict | None) -> tuple[int, dict | None]:

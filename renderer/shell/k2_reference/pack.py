@@ -11,7 +11,8 @@ OUT gets
     driver        of this checkout the modules that start.py needs, and the files that they read, each at its place; and `packed.json`
     program       the program with its engine and runtime
     starts        the start states of these units alone, each with its record: no hidden one, no reference script, no word of a solution
-    client, judge the two programs
+    client        Claude Code
+    judge         the judge, and beside it the files of the model that it reads
 
 `packed.json` names the run, its units, the time and the digest of each file, so that the other machine can say whether all of it has arrived. Nothing in the folder
 names this machine, its person or a folder of it: every file is searched for that, and a folder in which something is found does not stay. The paths of
@@ -35,6 +36,7 @@ import cards  # noqa: E402
 import check  # noqa: E402
 import facts  # noqa: E402
 import fixtures  # noqa: E402
+import judge_runs  # noqa: E402
 import play  # noqa: E402
 import spend  # noqa: E402
 import surroundings  # noqa: E402
@@ -73,6 +75,9 @@ private.txt, which the first start makes, is for the names and addresses that no
 Leave the machine alone while a unit plays: the input is real, and your own keys would go into the program.
 Keep the scale and the size of the screen as they were at the first start, and plug no other screen in.
 """
+
+
+JUDGES = "research/jumbling/fixtures/wj-I_a.json"  # the menu of the jumbling puzzle, which the judge reads beside the model
 
 
 def units_of(run: str) -> list[dict]:
@@ -150,7 +155,7 @@ def make(out: Path, run: str, program: Path, starts: Path, client: Path, judge: 
         raise Stop("fixture", f"the owner has not decided the limits of {' and '.join(empty)} yet")
     if (program / play.NAMED).exists():
         raise Stop("fixture", "this program's folder belongs to a run already: lay out a new one with program.py")
-    facts.read(program)
+    facts.judge(judge, found := facts.read(program))
     try:
         out.mkdir(parents=True)
         for path in [*modules(), *read_by_them()]:
@@ -168,8 +173,12 @@ def make(out: Path, run: str, program: Path, starts: Path, client: Path, judge: 
         for name, path in (("client/claude.exe", client), ("judge/c600-k2-judge.exe", judge)):
             (out / name).parent.mkdir()
             shutil.copyfile(path, out / name)
+        for name in (*check.load(check.ROOT / "assets" / "manifest.json")["files"], "assets/manifest.json", JUDGES):
+            (out / "judge" / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(check.ROOT / name, out / "judge" / name)
         python(base or Path(sys.base_prefix), out / "python")
         runtime(base or Path(sys.base_prefix), out)
+        judge_runs.fits(out / "judge" / "c600-k2-judge.exe", out / "program", found)
         (out / "go.cmd").write_text(COMMAND, encoding="ascii", newline="\r\n")
         (out / "HOW.txt").write_text(HOW, encoding="ascii", newline="\r\n")
         here = [str(path) for path in {out, program.resolve(), starts.resolve(), client.resolve().parent, judge.resolve().parent, Path(sys.prefix), Path(sys.base_prefix)}]

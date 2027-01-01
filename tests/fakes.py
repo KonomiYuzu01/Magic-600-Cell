@@ -138,6 +138,7 @@ import window  # noqa: E402
 READY = {"build": "b" * 64, "session": "session-5c1e", "epoch": 1, "sample": False, "services": ["engine", "journal"]}
 SCREEN = {"width": 2560, "height": 1440, "hertz": 60, "dpi": 96}
 CARD = "Card 1"
+BUILT = "c600-kernel 0.0.0 sources-sha256:"  # as the compiler leaves it in every binary that holds the kernel, with the version of the workspace
 LOG = "Godot Engine v4\nD3D12 12_0 - Forward+ - Using Device #0: Maker - {}\n"  # as the program's own log names its graphics card
 FULL, JUMBLE = ({"contract_rev": None, "model_id": "58c8", "puzzle": "full"}, {"contract_rev": "A6", "model_id": "58c8", "puzzle": "jumbling"})
 
@@ -152,7 +153,7 @@ def frame(**fields):
 def host():
     """The bytes of a host library, as far as it holds the kernel's sources and the tables of this checkout word for word."""
     kernel = facts.KERNEL / "src" / "lib.rs"
-    return b"\0".join([*(path.read_bytes() for path in facts.sources(kernel.read_text(encoding="utf-8")).values()),
+    return b"\0".join([BUILT.encode(), *(path.read_bytes() for path in facts.sources(kernel.read_text(encoding="utf-8")).values()),
                        *((facts.ROOT / place).read_bytes() for place in facts.TABLES.values())])
 
 

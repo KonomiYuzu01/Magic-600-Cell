@@ -2325,6 +2325,7 @@ def show(run: Run) -> None:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     parser.add_argument("--shard", default="1/1")
+    parser.add_argument("--after", type=int, default=0, help="leaves out so many cases at the start of the share, for one that broke off")
     parser.add_argument("--carry", action="store_true")
     parser.add_argument("--list", nargs="?", const="")
     parser.add_argument("--case")
@@ -2360,8 +2361,8 @@ def main(argv: list[str]) -> int:
             jobs = [job for job in jobs if job[0] in asked]
             if len(jobs) != len(asked):  # a name that nobody knows would have no failure to show
                 raise SystemExit(f"there is no {', '.join(sorted(asked - {name for name, _ in jobs}))}")
-        elif whole > 1:
-            jobs = jobs[part - 1::whole]
+        else:
+            jobs = jobs[part - 1::whole][given.after:]
         failed, ends, count, last = 0, Counter(), Counter(), time.monotonic()
         for name, job in jobs:
             run = job()

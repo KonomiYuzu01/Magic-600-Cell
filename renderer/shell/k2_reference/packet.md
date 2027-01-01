@@ -89,6 +89,9 @@ No model awards a pass.
   repeats would be a better witness than its files. The screen counts with its size and scale alone. They are looked at before a unit begins
   too, and if somebody has changed them, none begins ("wrong size"). In a long unit another card or screen is a pause, and an overlay
   that the program laid aside is only written down: a power cut can tear that file, and a unit of 100 hours does not end over it.
+- **`c600-k2-judge` is sealed with it**, where it comes along (section 14). It holds every solve against its own kernel, so one that was built from
+  another kernel than the program would refuse each unit, and only when that is over. The two kernels are compared when the folder is packed and
+  again at the first start, before the program is opened, and no other one than the sealed gives a verdict.
 - That folder holds one product build of `build_product.py`, the engine, and, in `overlay`, the run's customisations. It holds nothing else:
   the build's own logs and caches (`product.json`'s path of Godot, CMake's log, `.godot/mono/temp`) name the person, and the search finds them.
   Each unit gets a copy of `overlay` in its world, or starts in safe mode, as its file says.
@@ -645,11 +648,12 @@ types `go` in that folder, and nothing else:
 | `go check` | the same up to what the machine lacks |
 | `go signin` | opens the client with the run's own sign-in folder; the person signs in |
 | `go state`, `go rest`, `go judge` | one line on how it stands; a pause after the next decision; the verdicts of the short units that are over |
-| `go again UNIT` | lays out another unit of the same task and mode, under a new number, if the class of the first one is infrastructure or driver; both stay on the record, and the owner says whether the second counts |
+| `go again UNIT` | lays out another unit of the same task and mode, under a new number, if the class of the first one is infrastructure or driver; both stay on the record, and the owner says whether the second counts. The verdicts and the run's last lines name it as ended by the surroundings and played again |
 
 The first look at the program costs no unit. It shows what this machine does not give it (a library, a driver, the keyboard, the front of the screen), and the card that it draws
 with: in a laptop the screen often hangs on another one. The seal names that card, and a formal run begins on the card that the owner named alone. `pack.py` lays the C runtime
-beside what Rust made, because a new Windows does not have it.
+beside what Rust made, because a new Windows does not have it. It lays the model's files beside the judge, and lets it replay the two solves that every build holds: so
+another kernel, model or menu than the program's shows before the folder travels. If it cannot do that on the other machine, `go judge` says so, and calls no unit unprovable.
 
 `run/run.json` is written last, and no unit begins before that: a first start that is killed begins anew and throws away only what it had made itself. What a person has to put
 right says CHANGE and stops the start; what a person has to decide says LOOK. The checks are `ready.judged`: Windows, the card, the size and scaling of the screen, the keyboard's
