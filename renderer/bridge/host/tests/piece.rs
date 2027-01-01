@@ -911,7 +911,8 @@ fn a_macro_is_listed_where_its_word_moves_the_piece() {
 
 // ----- the filters and the sets
 
-/// The page names the filters whose rules select the place of the piece now, and the sets that hold the piece or its place.
+/// The page names the filters whose rules select the place of the piece now, and the sets and the blocks that hold the
+/// piece or its place.
 #[test]
 fn a_page_names_the_filters_and_the_sets_that_hold_the_piece() {
     let run = Run::new("filters");
@@ -956,6 +957,10 @@ fn a_page_names_the_filters_and_the_sets_that_hold_the_piece() {
         run.done("filter.save", &json::object([("predicate", predicate), ("name", text(name))]));
     }
 
+    let in_block = [place, pieces[2]];
+    let block = [("positions", list(in_block.map(int))), ("mode", text("position"))];
+    run.done("block.add_home", &json::object(block));
+
     let check = |when: &str| {
         let state = run.state();
         let masks: Vec<(&str, Vec<u8>)> = rules
@@ -982,7 +987,9 @@ fn a_page_names_the_filters_and_the_sets_that_hold_the_piece() {
             names.sort_unstable();
             held.extend(names.iter().copied());
             assert_eq!(rows(&page, "filters"), names.into_iter().map(text).collect::<Vec<_>>(), "{when}: {piece}");
-            let mut groups = vec!["set/all"];
+            let mut groups = Vec::new();
+            groups.extend([*piece, place].iter().any(|of| in_block.contains(of)).then_some("block/home"));
+            groups.push("set/all");
             groups.extend([pieces[0], pieces[2]].contains(piece).then_some("set/pieces"));
             groups.extend([self::place(&turned, pieces[0]), pieces[1]].contains(&place).then_some("set/places"));
             assert_eq!(rows(&page, "groups"), groups.into_iter().map(text).collect::<Vec<_>>(), "{when}: {piece}");

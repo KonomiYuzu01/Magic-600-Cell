@@ -901,6 +901,11 @@ impl Kernel {
         &self.model.slot_piece
     }
 
+    /// The slots of the position `place`, ascending. `None` for a number that no position has.
+    pub fn home_slots(&self, place: usize) -> Option<&[i32]> {
+        (place < PIECES).then(|| self.model.home_slots(place))
+    }
+
     /// The orbit of every position, and so of the piece whose home it is; -1 for a fixed cell centre.
     pub fn position_orbits(&self) -> &[i32] {
         &self.model.piece_orbit
