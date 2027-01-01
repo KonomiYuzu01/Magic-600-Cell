@@ -170,8 +170,8 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         if (_model is not { } model || _seat is not { } seat) return;
         if (!Takes) { Say(StepsModel.TurnRow, NotHere); return; }
         if (asked is null) { Say(StepsModel.TurnRow, SessionGate.SolverOnly); return; }
-        // The turn that Local's slice shows is another one, and the two are drawn in the same place.
-        if (D02.ShellSlice.Previews) D02.ShellSlice.Escape();
+        // The turn that Local's slice shows, or has checked and offers to Enter, is another one: this press is the newer, so Enter is its.
+        D02.ShellSlice.Escape();
         _cap = cap;
         Pressed(asked);
         var turn = StepTurns.Of(cap, item);

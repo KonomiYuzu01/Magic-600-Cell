@@ -815,6 +815,13 @@ internal static partial class Program
             Equal(SliceKeys.HasEnter(w.Slice, w.Now, true), busy, "a row stands: " + state); Equal(SliceKeys.HasEnter(w.Slice, w.Now, false), busy || state != "a preview waits", "no row: " + state);
             Equal(SliceKeys.HasEnter(w.Slice, w.Now with { Local = false }, false), busy, "Global, no row: " + state); Equal(SliceKeys.HasEnter(w.Slice, w.Now with { Here = false }, false) || SliceKeys.HasEnter(w.Slice, w.Now with { Jumble = false }, false), false, state);
         }
+        // Local's turn that is checked and clear still waits for Enter. A turn of the steps put after it is the one that Enter means: every way to the
+        // steps takes Local's down first, whatever it has come to (found by the read of da13eac90: Enter made the older turn).
+        foreach (var (state, make) in SilentStates.Where(state => state.Name.StartsWith("turn clear", StringComparison.Ordinal) || state.Name == "check running"))
+        {
+            SilentWindow w = make(); Check(SliceKeys.HasEnter(w.Slice, w.Now, true), "Enter is Local's: " + state); w.Slice.Drop(null); Check(!SliceKeys.HasEnter(w.Slice, w.Now, true), "Enter is the row's again: " + state);
+        }
+        string steps = Repo(K2P4Shell + "ShellAdapters.Steps.cs"); K2P4InOrder(steps[steps.IndexOf("public void Put(", StringComparison.Ordinal)..], "the steps take Local's turn down", "\n        D02.ShellSlice.Escape();", "model.Put(turn, asked)");
         // Esc takes what is not kept before the preview, and a close of the window names the steps that only it has.
         K2P4InOrder(Repo(K2P4Shell + "ShellChrome.cs"), "Esc", "else if (ShellSlice.Escape()) { }", "else if (ShellAdapters.Steps.Escape()) { }", "_preview is { Pending: true }"); K2P4InOrder(Repo(K2P4Shell + "Shell.Input.cs"), "Esc before the preview", "EscOrder.BeforePreview(", "ShellAdapters.Steps.Loose)");
         K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Draft.cs"), "a close", "Unentered => ShellAdapters.Steps.Unkept;");
