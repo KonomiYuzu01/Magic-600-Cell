@@ -90,7 +90,7 @@ use crate::types::code;
 #[doc(hidden)]
 pub use crate::place::{on_durable_step, on_hard_link, on_sync_directory};
 pub use links::Version;
-pub use pictures::PictureState;
+pub use pictures::{NewPicture, PictureCell, PictureState};
 
 /// The log file's extension with its dot (`c600_log::EXTENSION`).
 const LOG_SUFFIX: &str = ".c600log";
@@ -3212,6 +3212,13 @@ impl Editor<'_> {
     pub fn close(&mut self, id: &str, discard: bool) -> Result<Value, Error> {
         close(self.0, id, discard)
     }
+
+    /// Puts `cell` into its notebook's text: the document as it is then, or `None`, with the text as it was, when the text or
+    /// the notebook's file is another than the cell was made for ([`DocumentWorker::picture_cell`] makes it anew). Refused when
+    /// the notebook is closed, or its file is known to have another text by now.
+    pub fn put_picture_cell(&mut self, cell: &PictureCell) -> Result<Option<Value>, Error> {
+        pictures::put_cell(self.0, cell)
+    }
 }
 
 impl SharedDocuments {
@@ -3260,7 +3267,7 @@ impl SharedDocuments {
     /// The picture that a cell of the notebook `document` has under `name`: its state, and its bytes where it reads. It is read
     /// from the folder beside the notebook or from the session's own files, and a name that no cell has is refused.
     pub fn picture(&self, document: &str, name: &str) -> Result<(PictureState, Vec<u8>), Error> {
-        pictures::picture(&mut self.clone(), document, name)
+        pictures::picture(&mut self.clone(), (document, None), name, None)
     }
 
     /// Looks which of `files`, those in the box, are on the disk now, and which pictures the notebooks among them have, on a
@@ -3329,6 +3336,32 @@ pub struct DocumentWorker {
     store: Weak<Mutex<DocumentStore>>,
     /// Who ends the thread's job, and what it answers.
     end: Arc<JobEnd>,
+}
+
+/// The pictures of a notebook for a thread beside the window's (package P7-H3). The document is named with the number of its
+/// opening, so that no other one that has its id later is taken for it.
+impl DocumentWorker {
+    /// The picture that a cell of the notebook has under `name` with the digest `sha256` ([`SharedDocuments::picture`]).
+    pub fn picture(
+        &mut self,
+        (document, number): (&str, u64),
+        name: &str,
+        sha256: &str,
+    ) -> Result<(PictureState, Vec<u8>), Error> {
+        pictures::picture(self, (document, Some(number)), name, Some(sha256))
+    }
+
+    /// Looks at the notebook's file, keeps `new` in the session's files ([`SharedDocuments::add_picture`]) and makes the
+    /// notebook's text with a cell for it. [`Editor::put_picture_cell`] puts that into the document. Refused, with the text as it
+    /// was: what `add_picture` refuses, a cell that has no room in the notebook, a notebook that is closed, and one whose file
+    /// has another text than it read or saved there.
+    pub fn picture_cell(
+        &mut self,
+        (document, number): (&str, u64),
+        new: &NewPicture<'_>,
+    ) -> Result<PictureCell, Error> {
+        pictures::cell(self, (document, number), new)
+    }
 }
 
 fn cancelled() -> Error {

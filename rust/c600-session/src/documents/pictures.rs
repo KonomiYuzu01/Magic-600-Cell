@@ -18,7 +18,7 @@
 //!   included ([`sweep`]). When one of these does not read, none goes. In a solver's folder nothing is ever deleted, also not
 //!   a picture whose cell is gone.
 use super::*;
-use c600_editor::notebook::{self, Body, MAX_PICTURE_BYTES};
+use c600_editor::notebook::{self, Body, Cell, Edit, MAX_PICTURE_BYTES};
 
 /// The folder of the session's own files for pictures that no file of a notebook has yet.
 pub(super) const STORE: &str = "pictures";
@@ -246,9 +246,14 @@ pub(super) fn put(
     Ok(put)
 }
 
-fn notebook_of(held: &mut impl Held, document: &str) -> Result<(Arc<Vec<u8>>, Option<String>), Error> {
+/// The text of the notebook `document`, of its opening `number` where one is given, and the name of its file.
+fn notebook_of(
+    held: &mut impl Held,
+    (document, number): (&str, Option<u64>),
+) -> Result<(Arc<Vec<u8>>, Option<String>), Error> {
     held.with(|s| {
-        let doc = s.documents.get(document).ok_or_else(|| no_document(document))?;
+        let doc = s.documents.get(document).filter(|doc| number.is_none_or(|number| doc.number == number));
+        let doc = doc.ok_or_else(|| no_document(document))?;
         if doc.kind != DocumentKind::Notebook {
             return Err(Error::new(layer_code::ARGUMENT_FORM, format!("`{document}` is not a notebook")));
         }
@@ -259,7 +264,7 @@ fn notebook_of(held: &mut impl Held, document: &str) -> Result<(Arc<Vec<u8>>, Op
 /// Keeps `bytes` as a picture for the notebook `document` ([`SharedDocuments::add_picture`]).
 pub(super) fn add(held: &mut impl Held, document: &str, name: &str, bytes: &[u8]) -> Result<Value, Error> {
     let refused = |why: String| Err(Error::new(layer_code::ARGUMENT_FORM, why));
-    let (contents, file) = notebook_of(held, document)?;
+    let (contents, file) = notebook_of(held, (document, None))?;
     if !notebook::picture_name(name) {
         return refused(format!("`{name}` is not the name of a picture's file (.png, .jpg, .jpeg, .webp or .bmp)"));
     }
@@ -311,15 +316,107 @@ pub(super) fn add(held: &mut impl Held, document: &str, name: &str, bytes: &[u8]
     Ok(json::object([("name", text(&name)), ("sha256", text(&sha256)), ("bytes", size)]))
 }
 
-/// The picture `name` of the notebook `document` ([`SharedDocuments::picture`]).
-pub(super) fn picture(held: &mut impl Held, document: &str, name: &str) -> Result<Found, Error> {
+/// The picture `name` of the notebook `document` ([`SharedDocuments::picture`]), and only one with the digest `sha256` where
+/// that is given ([`DocumentWorker::picture`]).
+pub(super) fn picture(
+    held: &mut impl Held,
+    document: (&str, Option<u64>),
+    name: &str,
+    sha256: Option<&str>,
+) -> Result<Found, Error> {
     let (contents, file) = notebook_of(held, document)?;
     let pictures = named(&contents)
         .map_err(|problem| Error::new(layer_code::ARGUMENT_FORM, format!("the notebook does not read: {problem}")))?;
-    let picture = pictures.iter().find(|picture| picture.name == name);
+    let is = |had: &&Named| had.name == name && sha256.is_none_or(|sha256| had.sha256 == sha256);
+    let picture = pictures.iter().find(is);
     let picture = picture.ok_or_else(|| Error::new(layer_code::ARGUMENT_FORM, "no cell of the notebook names it"))?;
     let (files, own) = held.with(|s| Ok((s.files.clone(), s.own())))?;
     Ok(find(files.as_ref(), own.as_ref(), file.as_deref(), picture))
+}
+
+/// A picture that is to get a cell in a notebook ([`DocumentWorker::picture_cell`]).
+#[derive(Clone, Copy, Debug)]
+pub struct NewPicture<'a> {
+    /// The name for its file. Where that is taken it gets a number ([`SharedDocuments::add_picture`]).
+    pub name: &'a str,
+    pub caption: &'a str,
+    /// The cell that it is to follow; the notebook begins with it where there is none. When that cell is gone by then, it
+    /// comes last.
+    pub after: Option<&'a str>,
+    pub bytes: &'a [u8],
+}
+
+/// The text of a notebook with a new cell, and what it was made of ([`Editor::put_picture_cell`]).
+#[derive(Clone, Debug)]
+pub struct PictureCell {
+    document: String,
+    number: u64,
+    edit: u64,
+    file: Option<String>,
+    contents: Vec<u8>,
+    /// The cell as the text has it: `{"id", "kind", "name", "sha256", "bytes", "caption"}`.
+    pub cell: Value,
+    /// Its place in the list, counted from 0.
+    pub at: usize,
+}
+
+/// The number of the document's text and the name of its file, when its file is not known to have another text.
+fn stands(doc: &Doc) -> Result<(u64, Option<String>), Error> {
+    let file = doc.file.as_ref().map(|file| file.name.clone());
+    if doc.note == Some(links::CHANGED) {
+        let file = file.unwrap_or_default();
+        let detail =
+            format!("`{file}` changed on disk since this notebook read or saved it; choose one of the two texts first");
+        return Err(Error::new(layer_code::CONFIRMATION_REQUIRED, detail));
+    }
+    Ok((doc.edit, file))
+}
+
+/// Keeps a picture and makes the text with its cell ([`DocumentWorker::picture_cell`]).
+pub(super) fn cell(
+    held: &mut impl Held,
+    (document, number): (&str, u64),
+    new: &NewPicture<'_>,
+) -> Result<PictureCell, Error> {
+    let refused = |problem: notebook::Problem| Error::new(layer_code::ARGUMENT_FORM, problem.to_string());
+    notebook_of(held, (document, Some(number)))?;
+    in_turn(held, number, |held| links::present(held, document, number))?;
+    // Before the picture gets its name, so that a name which is taken since is never put into the text.
+    let (contents, (edit, file)) = held.with(|s| {
+        let doc = s.current(document, number)?;
+        Ok((doc.contents.clone(), stands(doc)?))
+    })?;
+    let kept = add(held, document, new.name, new.bytes)?;
+    let word = |key: &str| kept.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let (name, sha256, bytes) = (word("name"), word("sha256"), new.bytes.len() as u64);
+    let mut book = notebook::read(&contents).map_err(refused)?;
+    let at = new.after.map_or(0, |after| book.place(after).map_or(book.cells().len(), |at| at + 1));
+    let id = book.fresh_id();
+    let told = json::object([
+        ("id", text(&id)),
+        ("kind", text("picture")),
+        ("name", text(&name)),
+        ("sha256", text(&sha256)),
+        ("bytes", Value::Int(bytes as i64)),
+        ("caption", text(new.caption)),
+    ]);
+    let body = Body::Picture { name, sha256, bytes, caption: new.caption.to_owned() };
+    notebook::apply(&mut book, Edit::Insert { at, cell: Cell { id, body, extra: Vec::new() } }).map_err(refused)?;
+    let contents = notebook::write(&book);
+    Ok(PictureCell { document: document.to_owned(), number, edit, file, contents, cell: told, at })
+}
+
+/// Puts a cell into the text that it was made for ([`Editor::put_picture_cell`]).
+pub(super) fn put_cell(store: &mut DocumentStore, cell: &PictureCell) -> Result<Option<Value>, Error> {
+    if stands(store.current(&cell.document, cell.number)?)? != (cell.edit, cell.file.clone()) {
+        return Ok(None);
+    }
+    let mut told = None;
+    store.edit_if(&cell.document, &cell.contents, |answer| {
+        told = Some(answer);
+        true
+    })?;
+    Ok(told)
 }
 
 /// Takes away the session's copies that no text of the session names, once at its opening. `texts` gives the texts of a file
