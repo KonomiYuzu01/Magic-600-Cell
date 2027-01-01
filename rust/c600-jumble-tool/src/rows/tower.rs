@@ -18,8 +18,8 @@
 //!   what both cover with the missing counts of both sides added (draft), or `undefined`. A refusal of the identity
 //!   blocks is its code.
 //! - `derive(s, w)`: a menu word's literal letters derived from the state (`levels::derive`) under the state's own
-//!   identity block, the protection policy and the pose-protected pieces in force (at a layer's head, the pieces that
-//!   carry the protected orbits, as a pose move judges them); a word of another alphabet is
+//!   identity block, the protection policy and the pieces that the locks hold in that state (at a layer's head, the
+//!   closed locks of the layer, as a pose move is judged by them); a word of another alphabet is
 //!   `LB1:input.incompatible_alphabet`. `derived(State<Jumbling>)` is kept in the store under its derivation; a
 //!   refusal is `refused({ prefix, outcome, code })`, with the first refused prefix, the whole word's length for a Net
 //!   protection refusal (draft), and no value is made.
@@ -57,6 +57,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use c600_command::layer::locks::Locks;
 use c600_command::store::identity_json;
 use c600_command::values::{
     protection_key, BaseKey, ImportPin, Letters, Level as LevelKey, Lookup, Named, Recipe, Source, Stored, ValueKey,
@@ -74,7 +75,6 @@ use c600_jumble::state::{Pose, State};
 use c600_jumble::{nu, Context};
 use c600_kernel::json::{self, Value as Json};
 use c600_kernel::request::{Binding, MenuPin, Operation};
-use c600_kernel::ProtectionMode;
 use c600_run::interp::{code::LEVEL_NOT_HELD, Request, RowTariff};
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::rotation::RotationRequest;
@@ -93,21 +93,13 @@ pub(super) struct Tower<'a> {
     own: ValueStore,
     layer: Option<&'a mut ValueStore>,
     root: Option<BaseKey>,
-    policy: c600_kernel::ProtectionMode,
-    protect: Vec<u32>,
+    locks: Locks,
     tables: Vec<(String, Arc<Json>)>,
 }
 
 impl Default for Tower<'_> {
     fn default() -> Self {
-        Tower {
-            own: ValueStore::default(),
-            layer: None,
-            root: None,
-            policy: c600_kernel::ProtectionMode::Net,
-            protect: Vec::new(),
-            tables: Vec::new(),
-        }
+        Tower { own: ValueStore::default(), layer: None, root: None, locks: Locks::none(), tables: Vec::new() }
     }
 }
 
@@ -129,25 +121,18 @@ impl Tower<'_> {
 
 impl<'a> Rows<'a> {
     /// The rows at `layer`'s head with Jumble on, as [`Rows::at_head`] reads them, with the tower's kernel rows on the
-    /// layer's value store, the head's revision as the root's key and the layer's protection policy and pose-protected
-    /// pieces (T2 draft).
+    /// layer's value store, the head's revision as the root's key and the locks that are closed in the layer (T2 draft).
     pub fn tower_at_head<S: Store>(ctx: &'a Context, layer: &'a mut CommandLayer<S>) -> Rows<'a> {
-        let TowerAtHead { head, revision, policy, protect, values } = layer.tower_at_head();
-        let mut rows = Rows::layer_head(ctx, head, revision, policy, protect);
+        let TowerAtHead { head, revision, locks, values } = layer.tower_at_head();
+        let mut rows = Rows::layer_head(ctx, head, revision, locks);
         rows.tower.layer = Some(values);
         rows
     }
 
-    /// The rows on an immutable copy of a jumbled head (off the command layer), with its revision, protection policy,
-    /// and pose-protected pieces for `derive`.
-    pub fn on_copy(
-        ctx: &'a Context,
-        head: &'a levels::Derived,
-        revision: &Revision,
-        policy: ProtectionMode,
-        protect: Vec<u32>,
-    ) -> Rows<'a> {
-        Rows::layer_head(ctx, Some(head), revision, policy, protect)
+    /// The rows on an immutable copy of a jumbled head (off the command layer), with its revision and the locks that
+    /// `derive` asks.
+    pub fn on_copy(ctx: &'a Context, head: &'a levels::Derived, revision: &Revision, locks: Locks) -> Rows<'a> {
+        Rows::layer_head(ctx, Some(head), revision, locks)
     }
 
     /// A live head's read context, shared by both head constructors (T2 draft, Astra IR-04).
@@ -155,8 +140,7 @@ impl<'a> Rows<'a> {
         ctx: &'a Context,
         head: Option<&'a levels::Derived>,
         revision: &Revision,
-        policy: ProtectionMode,
-        protect: Vec<u32>,
+        locks: Locks,
     ) -> Rows<'a> {
         let at = match head {
             None => At::Refused(MENU_WORD_NEEDS_JUMBLE_ON),
@@ -171,8 +155,7 @@ impl<'a> Rows<'a> {
         let mut rows = Rows::new(ctx, at);
         rows.tower.own = ValueStore::new(revision.epoch);
         rows.tower.root = Some(root);
-        rows.tower.policy = policy;
-        rows.tower.protect = protect;
+        rows.tower.locks = locks;
         rows
     }
 
@@ -184,11 +167,10 @@ impl<'a> Rows<'a> {
     }
 
     /// Standalone rows with `policy` and the pose-protected `pieces` for `derive` (T2 draft); a live head uses the
-    /// layer's policy and protected pieces.
+    /// layer's locks.
     pub fn with_protection(mut self, policy: c600_kernel::ProtectionMode, pieces: Vec<u32>) -> Rows<'a> {
         if self.tower.root.is_none() {
-            self.tower.policy = policy;
-            self.tower.protect = pieces;
+            self.tower.locks = Locks::of_pieces(policy, pieces);
         }
         self
     }
@@ -694,7 +676,8 @@ fn derive(rows: &mut Rows<'_>, s: &Value, word: &MenuWord) -> Result<Value, &'st
     let flat: Vec<i32> = word.letters().iter().flatten().map(|&i| i as i32).collect();
     let twists: Vec<_> =
         word::letters(ctx, menu, &flat).map_err(|_| code::ARGUMENT_FORM)?.into_iter().map(|l| l.1).collect();
-    let (policy, protect) = (rows.tower.policy, rows.tower.protect.clone());
+    // What the locks hold is asked at the state that the word starts from.
+    let (policy, protect) = (rows.tower.locks.policy(), rows.tower.locks.held(ctx, state));
     let protect_ids: Vec<usize> = protect.iter().map(|&p| p as usize).collect();
     let key = ValueKey::Derived {
         base: base_key,

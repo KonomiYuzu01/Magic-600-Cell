@@ -116,6 +116,8 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
         "PositionIds" => crate::layer::blocks::positions(value).is_some(),
         "BlockRequirementRef" => crate::layer::blocks::requirement_ref(value),
         "PlanEdits" | "ClaimText" | "ClaimOrigin" => open(value),
+        "WordRefs" => crate::layer::compose::operands(value).is_some(),
+        "ExactTransformRef" => crate::layer::variants::is_transform(value),
         "ActionNumber" | "JournalHeadRef" => nat(value),
         "CheckpointRef" => crate::layer::marks::reference(value).is_some(),
         "CompletionRecordRef" => crate::layer::solve_record::CompletionRecordRef::from_json(value).is_some(),
@@ -175,6 +177,10 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 /// - `PositionId` is a place, 0 to 177,119, and `PositionIds` a list of at least one. `BlockRequirementRef` is `{"position":
 ///   PositionId, "block"?: "current" | "home"}`, a place in one of the solver's blocks, with the block's name when both have
 ///   the place ([`crate::layer::blocks`]; draft).
+/// - `WordRefs` is a list of 1 to 64 objects, which `macro.compose` reads as `macro.add` reads its word
+///   ([`crate::layer::compose`]; draft).
+/// - `ExactTransformRef` is `"inverse"`, `{"rotation": n}` with n from 0 to 7199, or `{"reference": {..}}`, whose word is
+///   read as `macro.add` reads one ([`crate::layer::variants`]; draft).
 /// - `ActionNumber` is a `Nat`: an action of the journal, or the line of the solve that it opened. So is
 ///   `JournalHeadRef`, the action that `session.branch.select` goes to.
 /// - `CheckpointRef` is `{"record": "checkpoint/<name>", "version": Nat}` ([`crate::layer::marks`]; draft).

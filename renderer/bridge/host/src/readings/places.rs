@@ -27,7 +27,8 @@
 //!   What a macro is refused for can come after that, since its turns are read then too.
 //! - Of a refusal, `passes` says whether to ask again. One of a macro, a position or a mode does not pass: it stands until
 //!   the solver does something, so a window that asks in each frame stops there. Only work that broke passes, and once: the
-//!   same question is worked out a second time, and if it breaks again the refusal stands as well.
+//!   same question is worked out a second time, and if it breaks again, with no answer in between, the refusal stands as
+//!   well.
 //!
 //! A long macro takes far longer than a frame, so a thread of its own works each question out, once for each version of a
 //! macro, and a reading waits for none. The newest question goes first, and of those that wait only the last [`WAITING`]
@@ -241,7 +242,7 @@ struct Held {
     /// `None` while the question waits or the thread has it.
     known: BTreeMap<Question, Option<Known>>,
     size: usize,
-    /// Those whose work broke once.
+    /// Those whose work broke once, and has not gone well since.
     broke: BTreeSet<Question>,
     /// Whether the system gives no thread, for a test.
     #[cfg(test)]
@@ -285,8 +286,10 @@ impl Held {
 
     /// Keeps the newest answer always, and the ones before it while there is room.
     fn keep(&mut self, question: Question, mut known: Known) {
-        if known.as_ref().is_err_and(|error| error.code == code::ENGINE_LOST) {
-            known = Err(self.broken(&question));
+        match &known {
+            Ok(_) => _ = self.broke.remove(&question),
+            Err(error) if error.code == code::ENGINE_LOST => known = Err(self.broken(&question)),
+            Err(_) => {}
         }
         let size = known.as_ref().map_or(1, |answer| answer.size());
         if self.size + size > KEPT {
@@ -352,6 +355,14 @@ impl Laying {
         }
         held.known.insert(question.clone(), None);
         Ok(None)
+    }
+
+    /// Lets go of every answer, as a long solve does.
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        let mut held = self.0.lock().unwrap();
+        held.known.clear();
+        held.size = 0;
     }
 
     #[cfg(test)]

@@ -281,6 +281,7 @@ public sealed class ShellChrome
         // core has no host to ask: it opened the file and went again.
         var overlay = ShellAdapters.Overlay.Session;
         Keymap shippedKeys = keymap;
+        frame.SafeLook = live && overlay.SafeMode;
         if (live && overlay.Lay(workspaces, keymap, registry, look) is { } laid)
         {
             registry.Add(new ChromeCommand(OverlaySession.RetryRow, OverlaySession.RetryLabel, "view", ["any"], OverlaySession.RetryHelp));

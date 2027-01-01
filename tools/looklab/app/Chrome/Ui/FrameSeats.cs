@@ -15,7 +15,7 @@ public sealed partial class ChromeFrame
     public Func<IPartStyle, StyleLayers?> LayersOf { get; set; } = style => (style as ILayeredStyle)?.Layers;
     // Safe mode: `plain`, whatever style is chosen, and no layer. Every part asks PartStyles for its look, so it is `plain` there too.
     private bool safeLook;
-    public bool SafeLook { get => safeLook; set { if (safeLook == value) return; safeLook = value; StyleChanged(); } }
+    public bool SafeLook { get => safeLook; set { if (safeLook == value) return; safeLook = value; PartStyles.Guard(value ? new PlainStyle(Tokens, Motions) : null); StyleChanged(); } }
     // Whether the Jumble puzzle is open, which has plans of its own.
     private bool jumbling;
     public bool Jumbling { get => jumbling; set { if (jumbling == value) return; jumbling = value; if (plans != null) dirty = true; } }
@@ -52,7 +52,8 @@ public sealed partial class ChromeFrame
     // The frame puts `plain` where no style stands, and follows its own tokens with it.
     private void Dress()
     {
-        if (!PartStyles.Stands || PartStyles.Now is PlainStyle) PartStyles.Put(new PlainStyle(Tokens, Motions));
+        if (safeLook) PartStyles.Guard(new PlainStyle(Tokens, Motions));
+        if (PartStyles.Chosen is null or PlainStyle) PartStyles.Put(new PlainStyle(Tokens, Motions));
     }
 
     private void StyleChanged()
@@ -179,6 +180,29 @@ public sealed partial class ChromeFrame
     }
     private readonly Dictionary<string, string> seatedAs = new(StringComparer.Ordinal);
 
+    // Each part's scroll, which it has for as long as the seats stand.
+    private readonly Dictionary<string, ScrollContainer> mounts = new(StringComparer.Ordinal);
+    private Control? Mounted(string part, Control? body)
+    {
+        if (body == null || Seats.IsView(Seating.Of(part)?.Place.Seat.Id ?? "") && part is Parts.Global or Parts.Local) return body;
+        if (!mounts.TryGetValue(part, out ScrollContainer? mount)) mounts[part] = mount = new ScrollContainer { Name = "SeatScroll", FollowFocus = true, SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        if (body.GetParent() == mount) return mount;
+        foreach (Control old in mount.GetChildren().OfType<Control>()) ChromeWidgets.Detach(old);
+        ChromeWidgets.Detach(body); body.SizeFlagsHorizontal = SizeFlags.ExpandFill; body.SizeFlagsVertical = SizeFlags.ExpandFill; mount.AddChild(body);
+        return mount;
+    }
+    private void Unmount(string part)
+    {
+        if (!mounts.Remove(part, out ScrollContainer? mount) || !IsInstanceValid(mount)) return;
+        foreach (Control body in mount.GetChildren().OfType<Control>()) ChromeWidgets.Detach(body);
+        ChromeWidgets.Detach(mount); mount.QueueFree();
+    }
+
+    // The part in which a text is being written, where it is on the screen.
+    private string? Written() => IsInsideTree() && GetViewport().GuiGetFocusOwner() is { } owner && owner is TextEdit or LineEdit or IOwnKeys
+        ? Seating.Now.FirstOrDefault(seat => seat.Front != null && seat.Shows(seat.Front) && boxes.TryGetValue(seat.Key, out SeatBox? box) && box.Part == seat.Front && box.IsAncestorOf(owner))?.Front : null;
+    private Room laidRoom;
+
     // ----- the plan -----
 
     private void Planned(PlanSet set)
@@ -193,14 +217,14 @@ public sealed partial class ChromeFrame
         }
         // The ground of a window that shows no picture of the core has a margin for what is arranged in it; a plan has the whole window.
         if (!OpenGround) { var whole = (StyleBox)Theme.GetStylebox("panel", "FrameGround").Duplicate(); whole.ContentMarginLeft = whole.ContentMarginRight = whole.ContentMarginTop = whole.ContentMarginBottom = 0; window.AddThemeStyleboxOverride("panel", whole); }
-        ViewFrame wasGlobal = Global, wasLocal = Local; Control? wasBar = topBar; paneScrolls.Clear(); localLayout = null; pairWant = () => 0;
+        ViewFrame wasGlobal = Global, wasLocal = Local; Control? wasBar = topBar; string? writing = Room == laidRoom ? Written() : null; laidRoom = Room; paneScrolls.Clear(); localLayout = null; pairWant = () => 0;
         // What lies in Local's slot under a picture of the core is a part of its own here (LocalPart); else the content is the picture itself.
         TopBar(); Global = View("Global", globalContent); Local = View("Local", LocalApart ? new Control { MouseFilter = MouseFilterEnum.Pass } : localContent); Global.Bare = Local.Bare = true; WireViews(OpenGround, LocalApart); ListTools();
         if (window.GetNodeOrNull("BandPlace") is { } bandWas) { ChromeWidgets.Detach(band); ChromeWidgets.Detach(bandWas); bandWas.QueueFree(); }
 
         var standing = Standing().Where(one => needs?.Waits(one.Id) != true).ToList(); var ids = standing.ToDictionary(one => one.Id, StringComparer.Ordinal);
         seatedAs.Clear(); foreach (var one in standing) if (one.Stored != null) seatedAs[one.Stored] = one.Id;
-        foreach (string gone in Seating.Now.SelectMany(seat => seat.Parts).Where(part => !ids.ContainsKey(part)).ToArray()) Seating.Remove(gone);
+        foreach (string gone in Seating.Now.SelectMany(seat => seat.Parts).Where(part => !ids.ContainsKey(part)).ToArray()) { Seating.Remove(gone); Unmount(gone); }
         Seating.Filled = Filled; bool stands(string part) => Seating.Has(part) && Filled(part);
         foreach (var one in standing) if (!Seating.Has(one.Id)) Seating.Put(one.Id, one.Home);
         FloorPlan plan = set.Of(Room, jumbling); var space = new PlanWindow((int)size.X, (int)size.Y, Tokens.DisplayScale);
@@ -208,6 +232,8 @@ public sealed partial class ChromeFrame
         if (comes != null && Seating.Has(comes)) Seating.Show(comes); comes = null;
         // The notice has its slot in the bar that the frame made, while that one is on the screen; else it stands on its card.
         if (Of(Parts.Bar, null) != null || !Seating.Shows(Parts.Bar)) noticeSlot = null;
+        // A window that gets smaller folds seats into drawers. The text that is being written stays in sight and keeps the keyboard: its drawer opens.
+        if (writing != null && Seating.Has(writing) && !Seating.Shows(writing) && Seating.Of(writing) is { Drawer: true, Open: false }) Seating.Show(writing);
         shut.Clear(); foreach (Pane pane in panes.Values) if (pane.Openings != null && seatedAs.TryGetValue(pane.Id, out string? id) && Seating.Of(id) is { Drawer: true }) shut.Add(pane.Id);
 
         // First each seat that is gone gives its part back, then each part that has another seat goes there; the others are not touched.
@@ -218,8 +244,8 @@ public sealed partial class ChromeFrame
             if (!boxes.TryGetValue(seat.Key, out SeatBox? box))
                 seats.AddChild(boxes[seat.Key] = box = new SeatBox(seat.Key, Seats.IsView(seat.Place.Seat.Id) && !seat.Drawer && seat.Place.Seat.Id != Seats.Third, ShowPart, CloseSeat));
             Pane? pane = seat.Front != null && ids[seat.Front].Stored is { } stored && panes.TryGetValue(stored, out Pane? found) ? found : null;
-            box.Hold(seat.Front, seat.Front == null || !seat.Open ? null : ids[seat.Front].Body()); box.Lay(seat, seat.Place.At, part => ids[part].Title, OpenGround && !seat.Drawer && (pane?.Openings != null || Places.Views.Any(view => view.At.Overlaps(seat.Place.At))));
-            if (pane != null && seat.Open) paneScrolls[pane.Id] = box.Scroll;
+            box.Hold(seat.Front, seat.Front == null || !seat.Open ? null : Mounted(seat.Front, ids[seat.Front].Body())); box.Lay(seat, seat.Place.At, part => ids[part].Title, OpenGround && !seat.Drawer && (pane?.Openings != null || Places.Views.Any(view => view.At.Overlaps(seat.Place.At))));
+            if (pane != null && seat.Open && box.Held is ScrollContainer scroll) paneScrolls[pane.Id] = scroll;
             seats.MoveChild(box, order++);
         }
         foreach (Control? old in new Control?[] { wasGlobal, wasLocal, wasBar }) Spend(old); FreeSpent();
@@ -248,13 +274,14 @@ public sealed partial class ChromeFrame
     {
         if (seats == null) return;
         foreach (SeatBox box in boxes.Values) box.Hold(null, null);
+        foreach (string part in mounts.Keys.ToArray()) Unmount(part);
         foreach (Control? made in new[] { Global, Local, topBar }) Spend(made); shut.Clear(); openings = Array.Empty<PaneRect>(); third = null; comes = null;
         ChromeWidgets.Detach(below); ChromeWidgets.Detach(above); boxes.Clear(); seats = null; Places = null; BesideViews = Array.Empty<PaneRect>(); opened.Clear(); settles = 0;
         foreach (string part in Seating.Now.SelectMany(seat => seat.Parts).ToArray()) Seating.Remove(part);
     }
 
     // What the frame made for a style and stands nowhere goes with it.
-    private void FreeAside() { foreach (Control? one in new Control?[] { below, above, tools, topBar }) if (one != null && IsInstanceValid(one) && one.GetParent() == null) one.Free(); }
+    private void FreeAside() { foreach (Control? one in new Control?[] { below, above, tools, topBar }.Concat(mounts.Values)) if (one != null && IsInstanceValid(one) && one.GetParent() == null) one.Free(); }
 
     // A part hears when it comes on the screen and when it leaves it: what stands nowhere is out of the frame's tree.
     private void TellShown()

@@ -230,4 +230,14 @@ impl<S: Store> CommandLayer<S> {
         }
         self.pause_timer()
     }
+
+    /// The seconds of the stretch that runs, as [`CommandLayer::solve_time`] counts them, and 0 while none does.
+    pub(super) fn timer_elapsed(&self) -> u64 {
+        self.timer.open.as_ref().map_or(0, |open| open.elapsed().0)
+    }
+
+    /// Whether the time was ever taken in this session.
+    pub(super) fn time_known(&self) -> bool {
+        self.timer.open.is_some() || !self.timer.totals.is_empty()
+    }
 }

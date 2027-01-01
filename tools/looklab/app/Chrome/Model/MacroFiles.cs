@@ -20,6 +20,8 @@ public sealed class MacroFiles
     public const string ConfirmWord = "confirm", CancelWord = "cancel", SheetInput = "macro import sheet", UnknownSource = "source unknown";
     public const string JumbleOn = "the retained workflow needs Jumble off", CheckingWords = "a macro file is being checked", NeedsCheck = "check a macro file first";
     public const string SolversOwn = "Confirm is the solver's own action: press Import on the sheet", Unresolved = "resolve every conflict before importing", Damaged = "the file has damaged macros and cannot be imported", NoMacros = "nothing to import";
+    // A file has the word, the tile and the note of a macro, and no list of sockets.
+    public const string NoSockets = "A macro file carries no sockets.";
 
     private ulong checkingJob;
     private string? checkingOpening;

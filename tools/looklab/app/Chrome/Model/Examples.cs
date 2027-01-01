@@ -332,9 +332,8 @@ public sealed class Examples
                     "words", "list<Text>(" + string.Join(", ", made.Marks.Select(mark => $"\"{mark.Words}, step {made.At!.Step}\"")) + ")"), null);
             case Trend:
                 if (made.Marks.Any(mark => mark.Value == null)) return (null, "an N is " + NotYet);
-                // The rows that a drawing takes, the newest ones, with the chosen step among them.
-                int from = Math.Clamp(made.Numbers[0] - MostRows / 2, 0, Math.Max(0, made.Marks.Count - MostRows));
-                ExampleMark[] rows = made.Marks.Skip(from).Take(MostRows).ToArray();
+                var (from, count) = Part(made); ExampleMark[] rows = made.Marks.Skip(from).Take(count).ToArray();
+                if (LeftOut(id) is { } cut) text = text.Replace("\nexport view ", "\n# Only " + cut + ".\nexport view ", StringComparison.Ordinal);
                 return (Put(Put(Put(text, "step", made.Marks[made.Numbers[0]].Of.ToString(CultureInfo.InvariantCulture)), "steps", Numbers(rows.Select(mark => mark.Of))), "all_n", Numbers(rows.Select(mark => mark.Value!.Value))), null);
             case Meeting:
                 return (Put(Put(text, "cap", made.Numbers[0].ToString(CultureInfo.InvariantCulture)), "meets", Numbers(made.Marks.Where(mark => !mark.Chosen).Select(mark => mark.Of))), null);
@@ -346,6 +345,12 @@ public sealed class Examples
                 return (Put(text, "turn", made.Numbers[0].ToString(CultureInfo.InvariantCulture)), null);
         }
     }
+
+    /// <summary>What a drawing of the solver's own has not of this picture, in words, or null where it has all of it.</summary>
+    public string? LeftOut(string id) => id == Trend && tiles[id].Picture is { Marks: { Count: > MostRows } marks } made && Part(made) is var (from, count)
+        ? $"steps {N(marks[from].Of)} to {N(marks[from + count - 1].Of)}: a drawing takes {N(count)} of the {N(marks.Count)}" : null;
+    // The rows that a drawing takes, with the chosen step among them.
+    private static (int From, int Count) Part(ExamplePicture made) => (Math.Clamp(made.Numbers[0] - MostRows / 2, 0, Math.Max(0, made.Marks.Count - MostRows)), Math.Min(MostRows, made.Marks.Count));
 
     // Writes one `let` of the example's text, which has exactly one line for it.
     private static string Put(string text, string name, string value)

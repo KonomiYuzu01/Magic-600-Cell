@@ -3,6 +3,8 @@ module example_shells requires [];
 
 # The shells round a cell: how many shared faces are crossed at least from it to each cell, in the order of the
 # cells. Cells are counted from 0 here: 0 is C1. The cells at so many steps stand out.
+# Change steps here to have another shell stand out. from_cell is the list of this cell, and another cell has another
+# list: choose the cell in Examples and press "Own view" again.
 export view draw() -> Unit effects [view] {
     let cell = 0;
     let steps = 0;

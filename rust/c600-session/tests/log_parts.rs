@@ -25,7 +25,8 @@ fn no_import_opens_a_closed_layer_unseen() {
     let mut docs = DocumentStore::new(k.clone(), Table::h08(), store.history_reader(), Box::new(files.clone()), own);
     for (on, file) in [(true, "logs/closed.c600log"), (false, "logs/open.c600log")] {
         let mut log = Recorder::new(&k).finish();
-        let layer = Layer { name: "Cross".to_owned(), on, holds: Holds { orbits: [3].into(), ..Holds::default() } };
+        let layer =
+            Layer { name: Some("Cross".to_owned()), on, holds: Holds { orbits: [3].into(), ..Holds::default() } };
         log.solve = Parts { layers: [(1, layer)].into(), ..Parts::default() };
         let bytes = write(&log).unwrap();
         files.put(file, &bytes);
@@ -60,12 +61,13 @@ fn an_import_says_what_stays_in_the_file() {
     let first = recorder.commit(&word, "hand", "turn", None).unwrap();
     let last = recorder.commit(&word, "hand", "turn", None).unwrap();
     let moves = recorder.finish();
-    let goal = |from, to| Goal { name: "Ring".to_owned(), done: None, from, to };
+    let goal = |from, to| Goal { name: Some("Ring".to_owned()), done: None, from, to };
     let line =
         |line: Option<&String>| Line { line: line.cloned(), name: Some("A".to_owned()), dropped: false, opened: None };
     let stretch = Stretch { name: None, line: None, first: first.clone(), last };
     let plan = Plan { solve: None, order: vec![3], orbits: Default::default(), tomorrow: None, told: None };
-    let layer = |on| Layer { name: "Cross".to_owned(), on, holds: Holds { orbits: [3].into(), ..Holds::default() } };
+    let layer =
+        |on| Layer { name: Some("Cross".to_owned()), on, holds: Holds { orbits: [3].into(), ..Holds::default() } };
     let all = Parts {
         goals: vec![goal(0, Some(1)), goal(1, None)],
         // The first line is named and stands too: it is one line.

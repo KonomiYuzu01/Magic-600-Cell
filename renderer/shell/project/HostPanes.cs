@@ -20,6 +20,10 @@ public partial class Shell
 {
     private readonly ViewSeats _seats = new();
 
+    /// <summary>What both views draw beside the state (ViewSeats.Begin), asked at each step; and what they have of it. The preview sets the first.</summary>
+    internal static Func<uint>? PairWish { get; set; }
+    internal uint PairFlags => _seats.PairFlags;
+
     private static PaneRect At(Rect2I r) => new(r.Position.X, r.Position.Y, r.Size.X, r.Size.Y);
 
     /// <summary>
@@ -31,7 +35,7 @@ public partial class Shell
         PaneRect main = At(global), other = _localOpen && _chrome is { } chrome && !main.IsEmpty ? At(chrome.LocalOpening()) : default;
         var raw = D02.ShellRaw.PaneKey;
         // Containers can be between layouts: two openings that overlap now are one, and Local waits.
-        _seats.Begin(At(new Rect2I(Vector2I.Zero, DisplayServer.WindowGetSize())), main, other.IsEmpty || other.Overlaps(main) ? null : other, new(D02.ShellSlice.Split, raw.On, raw.Antipode));
+        _seats.Begin(At(new Rect2I(Vector2I.Zero, DisplayServer.WindowGetSize())), main, other.IsEmpty || other.Overlaps(main) ? null : other, new(D02.ShellSlice.Split, raw.On, raw.Antipode), PairWish?.Invoke() ?? 0);
         // Before the panes are set: a view that the host closed with its solve takes no pane, camera or shape any more.
         FollowOwnOpening();
         if (!main.IsEmpty)

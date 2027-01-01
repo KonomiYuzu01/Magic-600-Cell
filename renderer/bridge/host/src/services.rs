@@ -128,6 +128,12 @@ impl ModuleVersions for Versions {
     fn active(&self, module: &str) -> Option<String> {
         self.held().get(module).cloned()
     }
+
+    /// A shipped module is there by its name. A version of the solver's own, `cycles@3`, is in the library of own modules,
+    /// which this program does not read yet, so nobody can say.
+    fn there(&self, name: &str) -> Option<bool> {
+        (!name.contains('@')).then(|| c600_module::fork::catalogue().contains_key(name))
+    }
 }
 
 /// What a session's services keep. The session holds it and may move to the key worker with it, so it is `Send`. The
@@ -212,6 +218,11 @@ impl Services {
     /// hands it the run's blocks and pick records (`Reader::keep_run`).
     pub fn reader(&self) -> Option<&Reader> {
         self.reader.as_ref()
+    }
+
+    /// How many documents are open.
+    pub(crate) fn open(&self) -> usize {
+        self.documents.as_ref().map_or(0, |(_, documents)| documents.with(|store| store.open_documents().len()))
     }
 
     /// How many open documents have changes that no file holds for certain. They go with these services.
@@ -1138,6 +1149,9 @@ pub(super) unsafe fn invoke(
             }
             if let (Value::Object(fields), Some(document)) = (&mut answer, shell.results.document(&receipt.command)) {
                 fields.insert("document".to_owned(), document.clone());
+            }
+            if let (Value::Object(fields), Some(tool)) = (&mut answer, shell.results.taken_tool(&receipt.command)) {
+                fields.insert("tool".to_owned(), tool.clone());
             }
             if row == SCRAMBLE_ROW && matches!(receipt.status, Status::Completed(_)) {
                 let staged = shell.turns.as_mut().and_then(|turns| turns.layer().ok()?.staged_scramble());
