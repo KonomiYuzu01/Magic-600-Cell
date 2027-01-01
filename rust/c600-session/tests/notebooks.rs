@@ -764,9 +764,17 @@ fn a_picture_needs_no_drive() {
         // A name that a cell has is still no other picture's.
         let other = docs.add_picture(&id, "blue.png", &picture(3)).unwrap();
         assert_eq!(other.get("name"), Some(&text("blue-2.png")), "{what}");
+        // And so it is with one that the window asks for with its cell.
+        let green = picture(4);
+        let cell =
+            docs.worker(Arc::default()).picture_cell((&id, number(&docs, &id)), &asked("green.png", None, &green));
+        let cell = cell.unwrap_or_else(|e| panic!("{what}: {}", e.detail));
+        docs.with(|s| s.put_picture_cell(&cell)).unwrap().unwrap();
+        shows(&docs, &id, "green.png", &green);
         comes(&desk.root);
         assert_eq!(told(&docs.save(&id).unwrap()), "[]", "{what}");
         assert_eq!(desk.get("home/deep/a.files/blue.png"), blue, "{what}");
+        assert_eq!(desk.get("home/deep/a.files/green.png"), green, "{what}");
         shows(&docs, &id, "red.png", &red);
     }
 }

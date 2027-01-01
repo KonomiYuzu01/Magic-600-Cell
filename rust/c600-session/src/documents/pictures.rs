@@ -275,6 +275,13 @@ pub(super) fn add(held: &mut impl Held, document: &str, name: &str, bytes: &[u8]
     Ok(json::object([("name", text(&name)), ("sha256", text(&sha256)), ("bytes", size)]))
 }
 
+/// Whether the folder opens in which the notebook `file` lies, or lay. Beside one whose drive or folder is gone nothing can be
+/// looked at, and that holds no picture back: it is kept with the solve, and the next save there looks and puts it beside the
+/// notebook.
+fn opens(files: &dyn Files, file: &str) -> bool {
+    files.exists(file).is_ok()
+}
+
 /// The name that `bytes` get as a picture of the notebook with the text `contents` in `file`, with their digest: `name`, or one
 /// made from it while that is taken. Refused is what is no picture for it. Nothing is kept here.
 fn chosen(
@@ -296,8 +303,7 @@ fn chosen(
     };
     let sha256 = sha256_hex(bytes);
     let files = held.with(|s| Ok(s.files.clone()))?;
-    // Beside a notebook whose folder is gone nothing can be looked at. The next save there does it.
-    let file = file.filter(|file| files.exists(file).is_ok());
+    let file = file.filter(|file| opens(files.as_ref(), file));
     // A folder of pictures that does not open, as a link, says so once, and not for each name.
     if let Some(at) = file.as_deref().and_then(|file| beside(files.as_ref(), file, "c600-0.png")) {
         let closed = |e: Error| Error::new(e.code, format!("the folder of the notebook's pictures: {}", e.detail));
@@ -403,8 +409,12 @@ pub(super) fn cell(
     new: &NewPicture<'_>,
 ) -> Result<PictureCell, Error> {
     let refused = |problem: notebook::Problem| Error::new(layer_code::ARGUMENT_FORM, problem.to_string());
-    notebook_of(held, (document, Some(number)))?;
-    after_saves(held, number, |held| links::present(held, document, number))?;
+    let (_, file) = notebook_of(held, (document, Some(number)))?;
+    let files = held.with(|s| Ok(s.files.clone()))?;
+    after_saves(held, number, |held| match links::present(held, document, number) {
+        Err(_) if file.as_deref().is_some_and(|file| !opens(files.as_ref(), file)) => Ok(None),
+        looked => looked,
+    })?;
     // The name, the cell and its place are all of this one text.
     let (contents, (edit, file)) = held.with(|s| {
         let doc = s.current(document, number)?;
