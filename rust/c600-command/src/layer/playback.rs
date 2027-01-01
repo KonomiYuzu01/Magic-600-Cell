@@ -161,6 +161,11 @@ impl<S: Store> CommandLayer<S> {
         self.rec.versions = Some(versions);
     }
 
+    /// Whether the host has the module `name` ([`ModuleVersions::there`]), `None` while nobody can say.
+    pub(super) fn module_there(&self, name: &str) -> Option<bool> {
+        self.rec.versions.as_ref()?.there(name)
+    }
+
     /// The playback state of the recording named `name` (PS1.44), as last written.
     pub fn playback(&self, name: &str) -> Option<&PlaybackState> {
         match self.recorded(name) {

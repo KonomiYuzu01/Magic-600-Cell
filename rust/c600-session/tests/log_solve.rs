@@ -166,9 +166,9 @@ fn a_log_has_the_hidden_lines_the_stretches_and_the_plan() {
     let plan = Plan {
         order: vec![7, 3],
         orbits: [
-            (3, of(Some(PlanTool::Macro { record: "macro/ring".into(), version: 2 }), vec![5, 9], false)),
-            (7, of(Some(PlanTool::Module { module: "cycles@3".into() }), vec![5], true)),
-            (8, of(None, Vec::new(), false)),
+            (3, of(Some(PlanTool::Macro { record: "macro/ring".into(), version: 2 }), Some([Some(5), Some(9)]), false)),
+            (7, of(Some(PlanTool::Module { module: "cycles@3".into() }), Some([Some(5), None]), true)),
+            (8, of(None, None, false)),
         ]
         .into(),
         tomorrow: own(),

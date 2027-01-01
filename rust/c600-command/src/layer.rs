@@ -187,6 +187,7 @@ pub(crate) mod blocks;
 pub mod branches;
 pub mod check;
 pub mod completion;
+pub mod compose;
 pub mod computing;
 mod documents;
 mod earlier;
@@ -202,12 +203,13 @@ pub mod kept;
 pub mod library;
 mod lifecycle;
 pub mod listing;
-mod lock_rows;
+pub(crate) mod lock_rows;
 pub mod locks;
 pub mod look;
 pub mod macro_notes;
 pub mod marks;
 mod names;
+pub mod next;
 pub mod notes;
 mod origins;
 pub mod piece;
@@ -225,6 +227,7 @@ pub mod solve_record;
 pub mod solving;
 mod stretches;
 pub mod timer;
+pub mod variants;
 use timer::{REPORT, START, STOP};
 
 use check::{Check, CHECK_ROW};
@@ -1117,14 +1120,18 @@ fn from_claim(args: &Value) -> bool {
     group.and_then(|group| group.strip_prefix("claim/")).is_some_and(|id| !id.is_empty())
 }
 
-/// Whether `id` is a row of the round of the ADR changes, or an older one of the same owner, that is the solver's hand
-/// only: no program reaches it. The two rows of the desk history are commit rows, which no program reaches either.
+/// Whether `id` is a row of the round of the ADR changes, one of the rows that make a macro or a draft of macros, or an
+/// older one of the same owner, that is the solver's hand only: no program reaches it. The two rows of the desk history
+/// are commit rows, which no program reaches either.
 fn seated(id: &str) -> bool {
     goals::row(id)
         || branches::row(id)
         || locks::row(id)
         || plan::row(id)
+        || next::row(id)
         || sockets::row(id)
+        || compose::row(id)
+        || variants::row(id)
         || matches!(id, BOX_ROW | LOG_SUMMARY_ROW)
 }
 
@@ -1288,9 +1295,8 @@ pub struct TowerAtHead<'a> {
     /// The head's jumbling value with Jumble on; `None` with Jumble off.
     pub head: Option<&'a Derived>,
     pub revision: &'a Revision,
-    pub policy: ProtectionMode,
-    /// The pieces that carry the protected orbits under the pinned menu, in increasing order.
-    pub protect: Vec<u32>,
+    /// The locks that are closed.
+    pub locks: Locks,
     pub values: &'a mut ValueStore,
 }
 
@@ -1331,6 +1337,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// Which phases of the draft are committed and empty (`layer/solving.rs`). A replay rebuilds it.
     drafted: solving::Drafted,
     timer: Box<timer::Timer>,
+    /// The working orbit over the running time ([`plan`]).
+    hours: plan::Hours,
     marks: marks::Marks,
     /// The solve as a tree of lines (ADR-D01.16; [`crate::tree`]).
     lines: branches::Lines,
@@ -1521,6 +1529,7 @@ impl<S: Store> CommandLayer<S> {
             lines: branches::Lines::default(),
             layers: lock_rows::Followed::default(),
             timer: Box::default(),
+            hours: plan::Hours::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             writers: BTreeSet::new(),
@@ -1809,12 +1818,15 @@ impl<S: Store> CommandLayer<S> {
         self.replay_lock(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_block(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_stretch(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_plan(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_next(stored).map_err(|detail| unadmitted(&detail))?;
         if !self.timer_valid(stored) {
             return Err(unadmitted("invalid solve timer entry"));
         }
         let meta = Meta::replay(stored);
-        if solving::row(&stored.row) && stored.kind != TransactionKind::Record {
-            return Err(unadmitted("a solving row must write one record"));
+        let writes = matches!(stored.kind, TransactionKind::Record | TransactionKind::Workspace);
+        if solving::row(&stored.row) && !writes {
+            return Err(unadmitted("a solving row writes records and nothing else"));
         }
         if roles::row(&stored.row) {
             self.replay_role_action(stored).map_err(|detail| unadmitted(&detail))?;
@@ -1860,7 +1872,7 @@ impl<S: Store> CommandLayer<S> {
                 }
                 let turned = self.turned(&self.current, &recipe, &self.locks())?;
                 if !turned.judged.is_free() {
-                    return Err(unadmitted("a commit that moves a protected orbit"));
+                    return Err(unadmitted("a commit that moves what is locked"));
                 }
                 self.commit_adoption(meta, recipe, turned.state, turned.word, None)
             }
@@ -1937,7 +1949,7 @@ impl<S: Store> CommandLayer<S> {
                 }
                 // No job's completion writes the applied grip map or the macro base, and none comes under their rows,
                 // which run no job and write only their own record (EV4.8, EV4.9).
-                if stored.row == GRIP_REBIND_ROW || stored.row == MACRO_SAVE_ROW {
+                if [GRIP_REBIND_ROW, MACRO_SAVE_ROW, variants::CREATE].contains(&&*stored.row) {
                     return Err(unadmitted("a job's completion under the grip map's or the macro base's row"));
                 }
                 let note = |write: &RecordWrite| macro_notes::read(&write.name, write.value.as_ref()?);
@@ -1956,6 +1968,10 @@ impl<S: Store> CommandLayer<S> {
                     self.replay_macro_import(stored).map_err(|detail| unadmitted(&detail))?;
                 } else if setups::row(&stored.row) {
                     self.replay_setup(stored)?;
+                } else if compose::row(&stored.row) {
+                    self.replay_composition(stored).map_err(|detail| unadmitted(&detail))?;
+                } else if solving::row(&stored.row) {
+                    self.replay_solving_writes(stored).map_err(|detail| unadmitted(&detail))?;
                 } else if !roles::switches(&stored.row)
                     && stored.records.iter().any(|write| reserved_by_row(&write.name))
                 {
@@ -2210,26 +2226,15 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// What the jumbling kernel rows read at the head (T2 draft): the head's jumbling value with Jumble on, the
-    /// revision, the protection policy, the pieces that the closed locks hold (as a pose move judges them,
-    /// [`CommandLayer::tower_protected_pieces`]; none without a pin), and the epoch's value store, borrowed together.
+    /// revision, the locks that are closed and the epoch's value store, borrowed together.
     pub fn tower_at_head(&mut self) -> TowerAtHead<'_> {
-        let protect = self.tower_protected_pieces();
+        let locks = self.locks();
         TowerAtHead {
             head: self.jumbled.as_ref().map(|jumbled| &jumbled.derived),
             revision: &self.revision,
-            policy: self.policy,
-            protect,
+            locks,
             values: &mut self.values,
         }
-    }
-
-    /// The pieces that the closed locks hold under the layer's pinned menu (T2 draft, Astra IR-04; ADR-D01.65): with Jumble
-    /// off those of the orbits that are locked by themselves.
-    pub fn tower_protected_pieces(&self) -> Vec<u32> {
-        if let (Some(twists), Some(jumbled)) = (&self.twists, &self.jumbled) {
-            return self.locks().held(&twists.context, jumbled.derived.state());
-        }
-        self.twists.as_ref().map_or_else(Vec::new, |twists| jumble::protected_pieces(twists, self.protected.orbits()))
     }
 
     /// KN2.4's `positions` row at the head (draft; CT-LB2-04): where each named piece's stickers are, as
@@ -3235,14 +3240,16 @@ impl<S: Store> CommandLayer<S> {
         }
         forms::check(row, named, &self.revision)?;
         if solving::row(&row.id) {
-            self.solving_value(&row.id, args)?;
+            self.solving_writes(&row.id, args)?;
         }
         self.check_role(&row.id, args)?;
         self.check_setup(&row.id, args)?;
         self.check_solve_record(&row.id, args)?;
+        self.check_lock(&row.id, args)?;
         self.check_goal(&row.id, args)?;
         self.check_stretch(&row.id, args)?;
-        self.check_lock(&row.id, args)?;
+        self.check_plan(&row.id, args)?;
+        self.check_next(&row.id, args)?;
         if row.id == MACRO_SELECT_ROW {
             self.macro_pin(&named["macro"])?;
         }
@@ -3251,6 +3258,12 @@ impl<S: Store> CommandLayer<S> {
         }
         if sockets::row(&row.id) {
             self.socketed(args)?;
+        }
+        if compose::row(&row.id) {
+            self.composition(args)?;
+        }
+        if variants::row(&row.id) {
+            self.variant(args)?;
         }
         if row.id == OBJECT_COPY_ROW {
             names::copy_arguments(named)?;
@@ -3490,9 +3503,12 @@ impl<S: Store> CommandLayer<S> {
             SET_SAVE_ROW if row.overlay.is_none() => Ok(()),
             id if plan::row(id) => self.plan_gate(id),
             id if sockets::row(id) => self.socket_gate(id),
+            id if compose::row(id) => self.compose_gate(),
+            id if variants::row(id) => self.variant_gate(),
             START | STOP | REPORT => Ok(()),
             id if solving::row(id) => self.solving_gate(id),
             id if roles::row(id) => self.roles_gate(id),
+            id if next::row(id) => self.next_gate(),
             id if setups::row(id) => self.setups_gate(id),
             // A live job stops with or without a recorder; a playback is the only one that needs it (K2 P1, draft).
             JOB_STOP_ROW if !self.jobs.is_empty() || !self.running.is_empty() => Ok(()),
@@ -3849,6 +3865,7 @@ impl<S: Store> CommandLayer<S> {
             RECORD_ROW => self.write_record(caller, invocation, request),
             id if solving::row(id) => self.write_solving(caller, invocation, request),
             id if roles::row(id) => self.write_role(caller, invocation, request),
+            id if next::row(id) => self.write_next(caller, invocation, request),
             id if setups::row(id) => self.write_setup(caller, invocation, request),
             GRIP_REBIND_ROW => self.rebind_grip(caller, invocation, request),
             MACRO_SAVE_ROW => self.save_macro(caller, invocation, request),
@@ -3879,6 +3896,8 @@ impl<S: Store> CommandLayer<S> {
             SET_SAVE_ROW if row.overlay.is_none() => self.save_set(caller, invocation, request, args),
             id if plan::row(id) => self.write_plan(caller, invocation, request),
             id if sockets::row(id) => self.write_sockets(caller, invocation, request),
+            id if compose::row(id) => self.write_composition(caller, invocation, request),
+            id if variants::row(id) => self.write_variant(caller, invocation, request),
             START | STOP | REPORT => self.timer_action(Meta::of(caller, invocation, request)),
             SAVE_ROW => self.save_mark(caller, invocation, request, &row),
             RESTORE_ROW => self.return_to_mark(caller, invocation, request),
@@ -4576,7 +4595,7 @@ impl<S: Store> CommandLayer<S> {
             recipe,
             effect,
             protection,
-            protected: self.protected.orbits().to_vec(),
+            protected: self.locked_orbits().to_vec(),
             judged,
             block: None,
         };
@@ -4641,7 +4660,7 @@ impl<S: Store> CommandLayer<S> {
             post,
             revision,
             recipe: Value::Array(steps_json(&recipe, false)),
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: meta.confirm,
             job: None,
             result: None,
@@ -4843,6 +4862,7 @@ impl<S: Store> CommandLayer<S> {
             self.set_selected_piece(None).expect("clearing the selection is always valid");
         }
         self.follow_timer(&transaction);
+        self.follow_hours(&transaction);
         self.follow_marks(&transaction);
         match tree {
             Tree::Push { node, change } => {
@@ -5218,7 +5238,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether going from the protected set in force to `to` releases an orbit.
     fn releases(&self, to: &[usize]) -> bool {
-        self.protected.orbits().iter().any(|orbit| !to.contains(orbit))
+        self.locked_orbits().iter().any(|orbit| !to.contains(orbit))
     }
 
     /// An undo or redo of the action on top of its stack, through the original permission path: a head change derives
@@ -5258,7 +5278,7 @@ impl<S: Store> CommandLayer<S> {
             post: digest,
             revision: self.revision.clone(),
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: meta.confirm,
             job: None,
             result: None,
@@ -5716,7 +5736,7 @@ impl<S: Store> CommandLayer<S> {
             history,
         };
         let tree = Self::push(transaction.stands_in(&self.table), || Change::Protection {
-            before: self.protected.orbits().to_vec(),
+            before: self.locked_orbits().to_vec(),
             after: to,
         });
         let (protected, side) = (Some(set), Side::Stay);
@@ -5768,7 +5788,7 @@ impl<S: Store> CommandLayer<S> {
             post: digest,
             revision,
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: meta.confirm,
             job: None,
             result: None,
@@ -5847,7 +5867,7 @@ impl<S: Store> CommandLayer<S> {
             post: digest,
             revision,
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: false,
             job: Some(job),
             result: Some(result),
@@ -6122,7 +6142,7 @@ impl<S: Store> CommandLayer<S> {
             post: digest,
             revision,
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: meta.confirm,
             job: None,
             result: None,
@@ -6723,7 +6743,7 @@ impl<S: Store> CommandLayer<S> {
             post: entry.digest.clone(),
             revision,
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: false,
             job: None,
             result: None,
@@ -6891,7 +6911,7 @@ impl<S: Store> CommandLayer<S> {
             post,
             revision,
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: false,
             job: None,
             result: None,
@@ -7093,7 +7113,7 @@ impl<S: Store> CommandLayer<S> {
         if token.revision != Some((self.revision.state, self.revision.protection)) {
             return refused(code::REVISION_CHANGED, "the token's state or protection revision changed");
         }
-        if orbits != self.protected.orbits().iter().copied().collect::<BTreeSet<_>>() {
+        if orbits != self.locked_orbits().iter().copied().collect::<BTreeSet<_>>() {
             return refused(code::REVISION_CHANGED, "the protected orbits are not the ones the word was judged under");
         }
         if self.state_digest() != self.nodes[&self.head].digest {
@@ -7207,7 +7227,7 @@ impl<S: Store> CommandLayer<S> {
             post: jumbled.digest.clone(),
             revision,
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: false,
             job: None,
             result: None,
@@ -7230,8 +7250,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// The jumbling engine's value after `word` from the head's value with Jumble on (draft). `word`, items of the
     /// pinned menu, is derived from the head's value in one derivation under the policy in force, with the pieces that
-    /// carry the protected orbits as pose-protected pieces ([`jumble::protected_pieces`]; finding B5, the owner's
-    /// reading of 18 November 2026): Strict judges every letter, Net the word's end. The verdict is the engine's own at
+    /// the closed locks hold there as pose-protected pieces ([`Locks::watch`]; finding B5, the owner's reading of
+    /// 18 November 2026, and ADR-D01.65): Strict judges every letter, Net the word's end. The verdict is the engine's own at
     /// the pose level, so no label verdict crosses into Jumble (chapter 03, KN1.11). A word that would move such a
     /// piece is refused with `KN2:protection.piece_would_move`, and a blocked letter with the engine's code
     /// (`KN2:input.word_blocked_prefix`). The derivation keeps the head's flat claim flat (`levels::derive_flat`): its
@@ -7648,12 +7668,12 @@ struct Owned {
 }
 
 /// The kinds of records that have rows of their own. No other row writes a record under their prefixes.
-const OWNERS: [Owned; 17] = [
+const OWNERS: [Owned; 18] = [
     Owned { prefix: START, rows: &[START], words: &[] },
     Owned { prefix: STOP, rows: &[STOP], words: &[] },
     Owned { prefix: SAVED_SET_PREFIX, rows: &[SET_SAVE_ROW], words: &[] },
     Owned { prefix: GRIP_PREFIX, rows: &[GRIP_REBIND_ROW], words: &[] },
-    Owned { prefix: MACRO_PREFIX, rows: &[MACRO_SAVE_ROW], words: &[] },
+    Owned { prefix: MACRO_PREFIX, rows: &[MACRO_SAVE_ROW, variants::CREATE], words: &[] },
     Owned { prefix: NOTE_PREFIX, rows: &[MACRO_METADATA_ROW], words: &["note"] },
     Owned { prefix: SOLVE_NOTE_PREFIX, rows: &[SOLVE_NOTE_ROW], words: &["text"] },
     Owned { prefix: MARK_PREFIX, rows: &[SAVE_ROW], words: &["name"] },
@@ -7661,7 +7681,8 @@ const OWNERS: [Owned; 17] = [
     Owned { prefix: branches::PREFIX, rows: &branches::ROWS, words: &["name"] },
     Owned { prefix: locks::PREFIX, rows: &locks::WRITERS, words: &["name"] },
     Owned { prefix: locks::BLOCK_PREFIX, rows: &locks::BLOCK_WRITERS, words: &[] },
-    Owned { prefix: plan::PREFIX, rows: &plan::ROWS, words: &["tomorrow", "orbits.*.note"] },
+    Owned { prefix: plan::PREFIX, rows: &plan::WRITERS, words: &["tomorrow", "orbits.*.note"] },
+    Owned { prefix: next::RECORD, rows: &next::ROWS, words: &[] },
     Owned { prefix: sockets::PREFIX, rows: &sockets::ROWS, words: &[] },
     Owned { prefix: crate::recording::STRETCH_PREFIX, rows: &stretches::ROWS, words: &["name"] },
     Owned { prefix: BOX_PREFIX, rows: &[BOX_ROW], words: &[] },
@@ -7747,8 +7768,8 @@ pub fn own_words(name: &str, payload: Option<&Value>) -> Option<usize> {
 /// A record name that no other row writes ([`CommandLayer::may_write`]), and that `workspace.set` and `worksheet.save`
 /// refuse before they read anything: a name under `set/`, which only a `set.save` completion
 /// writes ([`crate::sets`]; draft), under `grip/`, which only `grip.rebind` writes ([`crate::grip`]), under
-/// `macro/`, which only `macro.save` writes ([`crate::macros`]), or under `overlay/`, which only a confirmed
-/// customisation writes ([`crate::customisation`]).
+/// `macro/`, which only `macro.save` and `macro.variant.create` write ([`crate::macros`]), or under `overlay/`, which
+/// only a confirmed customisation writes ([`crate::customisation`]).
 fn reserved_name(name: &str) -> Result<(), Error> {
     if name == JUMBLE_SCRAMBLE_RECORD {
         return Err(Error::new(
@@ -7792,11 +7813,13 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
     if filter::is_reserved_filter_record(name) {
         return filter::filter_record_owner_allows(&transaction.row, name);
     }
-    if roles::row(&transaction.row) || roles::reserved(name) {
+    let goes = roles::goes(&transaction.row) && solving::reserved(name);
+    if roles::row(&transaction.row) || roles::reserved(name) || goes {
         return roles::owns(transaction, name);
     }
     if solving::reserved(name) {
-        return solving::row(&transaction.row) || setups::row(&transaction.row);
+        let row = &*transaction.row;
+        return solving::row(row) || setups::row(row) || compose::row(row);
     }
     if transaction.row == crate::documents::MACRO_IMPORT_ROW {
         return name.starts_with(MACRO_PREFIX) || name.starts_with(NOTE_PREFIX);
@@ -7816,7 +7839,7 @@ fn hand_record(t: &Transaction) -> bool {
                 && t.result.as_ref() == Some(&digest(&v.payload)))
 }
 
-/// Whether record `name` is the applied grip map's or the macro base's, which only `grip.rebind` and `macro.save` write
+/// Whether record `name` is the applied grip map's or the macro base's, which only their own rows write
 /// (EV4.8, EV4.9).
 fn reserved_by_row(name: &str) -> bool {
     name == JUMBLE_SCRAMBLE_RECORD
@@ -7849,6 +7872,12 @@ fn reserved_write(
     }
     if sockets::row(&stored.row) || sockets::read(name, value).is_some() {
         return layer.replay_sockets(stored, name, value);
+    }
+    if variants::row(&stored.row) {
+        return layer.replay_variant(stored, name, value);
+    }
+    if compose::row(&stored.row) {
+        return Err(format!("a write of `{name}` alone under `{}`", stored.row));
     }
     let grip = name.starts_with(GRIP_PREFIX) || stored.row == GRIP_REBIND_ROW;
     let saved = name.starts_with(MACRO_PREFIX) || stored.row == MACRO_SAVE_ROW;

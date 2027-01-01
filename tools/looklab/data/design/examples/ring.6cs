@@ -3,6 +3,8 @@ module example_ring requires [];
 
 # A ring of 30 cells, each beside the one before, and the last beside the first. Cells are counted from 0 here: 0 is
 # C1.
+# Change nothing here alone: ring is the number of the ring that cells was read from, and the picture is of cells.
+# Choose another ring in Examples and press "Own view" again.
 export view draw() -> Unit effects [view] {
     let ring = 1;
     let cells = list<Nat>(0, 1, 3, 20, 53, 63, 132, 194, 248, 351, 417, 471, 540, 565, 590, 596, 595, 597, 584, 559, 523, 448, 390, 320, 221, 170, 106, 45, 38, 10);

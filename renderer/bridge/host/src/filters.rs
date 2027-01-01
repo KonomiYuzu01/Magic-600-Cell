@@ -285,7 +285,7 @@ impl Picture {
         positions.iter().for_each(|&position| moved[position] = true);
         let open = layer.preview().filter(|_| !positions.is_empty());
         let orbits = |held: &mut dyn Iterator<Item = usize>| held.fold(0u64, |orbits, orbit| orbits | 1 << orbit);
-        let protected = orbits(&mut layer.protected().orbits().iter().copied());
+        let protected = orbits(&mut layer.locked_orbits().iter().copied());
         let conflicts = open.into_iter().flat_map(|preview| &preview.protection.conflicts);
         let refused = orbits(&mut conflicts.filter_map(|row| usize::try_from(row.orbit).ok()));
         let selected = layer.selected_piece();
@@ -338,7 +338,7 @@ impl Picture {
             fields.insert(name.to_owned(), value);
             Value::Object(fields)
         };
-        let orbits = session.layer.protected().orbits().iter().map(|&orbit| number(orbit)).collect();
+        let orbits = session.layer.locked_orbits().iter().map(|&orbit| number(orbit)).collect();
         let (id, piece) = (self.preview.map(|id| id as usize), session.layer.selected_piece());
         let hidden = json::object([
             ("protected", of(self.hidden.protected, "orbits", Value::Array(orbits))),

@@ -452,7 +452,7 @@ impl<S: Store> CommandLayer<S> {
             post: digest,
             revision,
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: meta.confirm,
             job: None,
             result: None,

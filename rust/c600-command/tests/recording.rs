@@ -741,6 +741,7 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
         let added = row.id == POLICY_ROW
             || row.id == "protection.orbit.set"
             || row.id == c600_command::solving::TARGET_ROW
+            || row.id.starts_with("target.next.")
             || matches!(row.id.as_str(), "session.timer.start" | "session.timer.stop")
             || row.id == "setup.row.use"
             || row.id == "protection.position.protect"
@@ -769,6 +770,9 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
     // What stands on a place is bound where the solver sees it. The home pieces are the same everywhere.
     assert_eq!(of("block.add_current"), Eligibility::User(UserReason::Confirmation));
     assert_eq!(of("block.add_home"), Eligibility::Unattended(Unattended::ViewOrWorkspace));
+    for row in ["target.next.set", "target.next.clear", "target.next.activate"] {
+        assert_eq!(of(row), Eligibility::User(UserReason::Confirmation), "{row} is the solver's alone");
+    }
     assert_eq!(of("operation.preview"), Eligibility::User(UserReason::ExclusiveLane));
     assert_eq!(of("job.stop"), Eligibility::User(UserReason::FileOrApp));
     assert_eq!(of(RECORDING_PLAY_ROW), Eligibility::User(UserReason::Job));

@@ -619,7 +619,8 @@ fn a_new_session_and_a_reopened_one_have_the_same_services() {
     run.ok(run.activate("m", &"a1".repeat(32)));
     run.done("recording.play", args([("recording", "older")]));
     let playable = |row: &Value| (word(row, "name"), field(row, "playable"));
-    let listed = field(&run.documents(), "recordings").as_array().expect("a list").iter().map(playable).collect::<Vec<_>>();
+    let listed =
+        field(&run.documents(), "recordings").as_array().expect("a list").iter().map(playable).collect::<Vec<_>>();
     assert_eq!(listed, [("older".to_owned(), truth(true)), ("r".to_owned(), truth(true))]);
 }
 
@@ -1191,7 +1192,10 @@ fn the_inventory_lists_the_recordings_and_whether_they_play() {
     let steps = || {
         let layout = args([("layout", "main")]);
         let module = Some("a1".repeat(32));
-        vec![older::step("tool.m.go", json::object([]), module.as_deref()), older::step("view.layout.select", layout, None)]
+        vec![
+            older::step("tool.m.go", json::object([]), module.as_deref()),
+            older::step("view.layout.select", layout, None),
+        ]
     };
     run.reopen(|| drop(older::keep(&run.session, "older", steps())));
     run.tool();
@@ -1201,7 +1205,11 @@ fn the_inventory_lists_the_recordings_and_whether_they_play() {
     // What the list says is what the row does.
     let listed = |code: Option<&str>| {
         let rows = recordings().as_array().expect("a list").to_vec();
-        assert_eq!(rows.iter().map(|row| word(row, "name")).collect::<Vec<_>>(), ["older", "r"], "nothing marked is none");
+        assert_eq!(
+            rows.iter().map(|row| word(row, "name")).collect::<Vec<_>>(),
+            ["older", "r"],
+            "nothing marked is none"
+        );
         assert_eq!(rows.iter().map(|row| field(row, "steps")).collect::<Vec<_>>(), [int(2), int(1)]);
         assert_eq!((field(&rows[1], "playable"), field(&rows[1], "why")), (truth(true), Value::Null));
         assert_eq!(field(&rows[0], "playable"), truth(code.is_none()), "{}", rows[0].canonical());

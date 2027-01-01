@@ -60,7 +60,7 @@ fn named(name: &str, version: u64) -> Value {
 fn beside(effects: &Effects, names: &crate::find::Names) -> Beside {
     let (effects, names) = (effects.clone(), names.clone());
     let (setups, pieces, laying) = Default::default();
-    Beside { setups, effects, laying, names, pieces, source: None, route: Route::START }
+    Beside { setups, effects, laying, names, pieces, documents: [0; 2], source: None, route: Route::START }
 }
 
 /// The value at `at`, field names separated by `.`.
@@ -900,7 +900,10 @@ fn the_tree_is_read_in_pages_and_says_how_far_a_step_is() {
     let more = page(get(&first, "value.next").clone(), 9, get(&first, "reading").clone());
     let next = solve.value(&more);
     let line = &rows(&next, "value.lines")[0];
-    assert_eq!((get(line, "name"), get(line, "leaves.after"), get(line, "turns")), (&text("other corner"), &number(1), &number(2)));
+    assert_eq!(
+        (get(line, "name"), get(line, "leaves.after"), get(line, "turns")),
+        (&text("other corner"), &number(1), &number(2))
+    );
     assert_eq!(get(&next, "value.next"), &Value::Null);
     let way = json::object([("read", text("solve.tree")), ("way", number(2))]);
     let told = solve.value(&way);

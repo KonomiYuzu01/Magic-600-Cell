@@ -505,29 +505,93 @@ fn the_judge_says_with_jumble_on_what_the_poses_show() {
     assert!(free >= 8 && held >= 8 && unjudged >= 2, "{free} free, {held} held, {unjudged} not judged");
 }
 
-/// Only the judge asks what is locked: no other file of the layer lets the kernel or the engine decide it. The readers
-/// of a stored file (`replay.rs`, `layer/earlier.rs`) change no puzzle and judge by what the file says.
-#[test]
-fn no_other_file_of_the_layer_judges() {
-    let asks = [
-        "derive_strict(",
-        ".protection(",
-        "checked_protection(",
-        "strict_protection(",
-        "piece_protection(",
-        "jumble::protected_pieces(",
-    ];
-    // What a kernel row of a program may not move with Jumble off, where it gives none; it changes no puzzle.
-    let tool = "self.twists.as_ref().map_or_else(Vec::new, |twists| jumble::protected_pieces(twists";
-    for (name, bytes) in c600_command::SOURCES {
-        let source = std::str::from_utf8(bytes).unwrap();
-        let mine = name.ends_with("layer/locks.rs") || name.ends_with("/store.rs");
-        if !name.starts_with("c600-command/src") || name.contains("/bin/") || name.ends_with("/replay.rs") || mine {
-            continue;
+/// Every Rust file of the program, in the engine's crates and in the bridge's, as its path from the repository with its
+/// text before its tests. A crate's files of tests are none of them.
+fn program_files() -> Vec<(String, String)> {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    for crates in ["rust", "renderer/bridge"] {
+        let crates = std::fs::read_dir(repository.join(crates)).unwrap().map(|entry| entry.unwrap().path().join("src"));
+        let mut folders: Vec<_> = crates.filter(|sources| sources.is_dir()).collect();
+        while let Some(folder) = folders.pop() {
+            for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+                let name = path.strip_prefix(&repository).unwrap().to_str().unwrap().replace('\\', "/");
+                if name.ends_with("/tests") || name.ends_with("/tests.rs") {
+                    continue;
+                } else if path.is_dir() {
+                    folders.push(path);
+                } else if name.ends_with(".rs") {
+                    let text = std::fs::read_to_string(path).unwrap();
+                    found.push((name, text.split("#[cfg(test)]\nmod tests {").next().unwrap().to_owned()));
+                }
+            }
         }
-        for (at, line) in source.lines().enumerate().filter(|(_, line)| !line.trim_start().starts_with("//")) {
-            if let Some(ask) = asks.iter().find(|ask| line.contains(**ask) && !line.contains(tool)) {
-                panic!("{name}:{} judges by itself (`{ask}`): {line}", at + 1);
+    }
+    found
+}
+
+/// Only the judge asks what is locked, in the whole program: no other file lets the kernel or the engine decide it, and
+/// none reads the locked orbits to decide it by itself. Whoever wants to know calls [`CommandLayer::locks`] and asks
+/// there, so that the layers are never forgotten. A new file in one of these lists needs its reason beside it.
+#[test]
+fn no_other_file_judges_what_is_locked() {
+    let judges = (
+        vec!["derive_strict(", ".protection(", ".checked_protection(", ".strict_protection(", ".piece_protection("],
+        vec![
+            "rust/c600-command/src/layer/locks.rs",
+            // What the judge asks of the kernel.
+            "rust/c600-kernel/src/lib.rs",
+        ],
+    );
+    let sets = (
+        vec![".protected_pieces(", ".protected()", "self.protected."],
+        vec![
+            // The layer's own state: what `locks()` is made of, and what an import puts in its place.
+            "rust/c600-command/src/layer/lock_rows.rs",
+            "rust/c600-command/src/layer/lifecycle.rs",
+        ],
+    );
+    // The numbers of the orbits that are locked by themselves, written down or shown, never judged by.
+    let numbers = (
+        vec![".locked_orbits("],
+        vec![
+            // The `orbits` of an action in the journal, of a preview and of a mark, which a reader checks against them.
+            "rust/c600-command/src/layer.rs",
+            "rust/c600-command/src/layer/branches.rs",
+            "rust/c600-command/src/layer/documents.rs",
+            "rust/c600-command/src/layer/lifecycle.rs",
+            "rust/c600-command/src/layer/marks.rs",
+            "rust/c600-command/src/layer/preview.rs",
+            // The readings of the orbits' own switches, and the counts that are kept until one of them changes.
+            "rust/c600-command/src/layer/filter_preview.rs",
+            "rust/c600-command/src/layer/filters.rs",
+            "rust/c600-command/src/layer/piece.rs",
+            "rust/c600-command/src/layer/roles.rs",
+            "rust/c600-tools/src/kernel_rows.rs",
+            "renderer/bridge/host/src/filters.rs",
+            "renderer/bridge/host/src/lifecycle.rs",
+            "renderer/bridge/host/src/lifecycle/import.rs",
+            "renderer/bridge/host/src/roles.rs",
+            // The key under which a turn's drawing is kept.
+            "renderer/bridge/host/src/turns.rs",
+        ],
+    );
+    let files = program_files();
+    for (calls, mine) in [judges, sets, numbers] {
+        for name in &mine {
+            let (_, text) = files.iter().find(|(file, _)| file == name).unwrap_or_else(|| panic!("{name} is gone"));
+            assert!(calls.iter().any(|call| text.contains(call)), "{name} asks no more and leaves the list");
+        }
+        for (name, text) in files.iter().filter(|(name, _)| !mine.contains(&name.as_str())) {
+            for (at, line) in text.lines().enumerate().filter(|(_, line)| !line.trim_start().starts_with("//")) {
+                // Without an argument it is what a value says of itself.
+                let asked = |call: &&&str| {
+                    line.match_indices(**call)
+                        .any(|(from, call)| call != ".protection(" || !line[from + call.len()..].starts_with(')'))
+                };
+                if let Some(call) = calls.iter().find(asked) {
+                    panic!("{name}:{} asks what is locked past the judge (`{call}`): {line}", at + 1);
+                }
             }
         }
     }

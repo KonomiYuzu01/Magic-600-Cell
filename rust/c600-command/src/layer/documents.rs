@@ -621,7 +621,7 @@ impl<S: Store> CommandLayer<S> {
             moves: at.moves,
             layout: at.layout,
             desk: at.desk,
-            protected: self.protected.orbits().to_vec(),
+            protected: self.locked_orbits().to_vec(),
             policy: self.policy,
             menu: self.twists.as_ref().map(pinned),
         }

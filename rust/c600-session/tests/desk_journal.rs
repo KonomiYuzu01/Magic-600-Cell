@@ -496,6 +496,74 @@ fn a_layer_of_locks_is_a_step_of_no_history() {
     }
 }
 
+/// A change of the layers of locks stands in the journal under a kind of its own, so that a program from before the layers
+/// stops at it, and is not lost in a revision that it cannot replay. This program does the same at whatever it does not
+/// know: it opens what stands before, writes nothing, and says that a newer version wrote the solve. The first journals
+/// with layers called the change `workspace`, and they open as they did.
+#[test]
+fn a_change_of_the_locks_stops_a_program_that_does_not_know_it() {
+    let mut f = begin();
+    f.commit(&[1]);
+    let before = f.layer.revision().digest.clone();
+    f.edit("Core", &[3]);
+    let layer = f.layer("Far", 177_119, true);
+    f.switch(&layer, false);
+    f.commit(&[2]);
+    let stands = f.stands();
+    let journal = f.disk.durable("journal").unwrap();
+    // The journal with what `change` makes of each of its records.
+    let with = |change: &dyn Fn(&str) -> String| -> Vec<u8> {
+        let records = journal::scan(&journal).payloads;
+        records.iter().flat_map(|one| journal::frame(change(std::str::from_utf8(one).unwrap()).as_bytes())).collect()
+    };
+    let locks = |one: &str| one.contains(r#""kind":"lock""#);
+    let kinds = |bytes: &[u8]| -> Vec<(String, String)> {
+        let records = journal::scan(bytes).payloads.into_iter().map(|one| json::parse(&one).unwrap());
+        let text = |t: &Value, key: &str| t.get(key).and_then(Value::as_str).unwrap().to_owned();
+        records.filter_map(|r| r.get("transaction").map(|t| (text(t, "kind"), text(t, "row")))).collect()
+    };
+    let expected = [
+        ("commit", "operation.execute"),
+        ("record", "operation.phase.edit"),
+        ("lock", "protection.layer.save"),
+        ("lock", "protection.layer.switch"),
+        ("commit", "operation.execute"),
+    ];
+    assert_eq!(kinds(&journal), expected.map(|(kind, row)| (kind.to_owned(), row.to_owned())));
+
+    let first = with(&|one| one.replace(r#""kind":"lock""#, r#""kind":"workspace""#));
+    assert!(kinds(&first).iter().all(|(kind, _)| kind != "lock"));
+    assert_eq!(open(&disk_with(&f.disk, &first)).stands(), stands, "a journal of the first days");
+
+    // What a later version may write in the place of the first change of the locks.
+    let later: [(&str, &dyn Fn(&str) -> String); 3] = [
+        ("`later`", &|one| one.replace(r#""kind":"lock""#, r#""kind":"later""#)),
+        ("`protection.layer.later`", &|one| match locks(one) {
+            true => one.replace("protection.layer.save", "protection.layer.later"),
+            false => one.to_owned(),
+        }),
+        ("`command_later`", &|one| match locks(one) {
+            true => one.replace("command_action", "command_later"),
+            false => one.to_owned(),
+        }),
+    ];
+    for (named, change) in later {
+        let bytes = with(change);
+        let disk = disk_with(&f.disk, &bytes);
+        let store = JournalStore::open(Box::new(disk.clone())).expect("the journal opens");
+        let table = Table::h08().with_drafts();
+        let layer = CommandLayer::open(common::kernel(), table, Secret::fixed(SECRET), store).expect("the solve opens");
+        let why = layer.recovery().expect("it opens read-only");
+        assert_eq!(why.code, c600_command::code::READ_ONLY_RECOVERY);
+        assert!(
+            why.detail.contains(named) && why.detail.contains("a newer version of the program wrote it"),
+            "{why:?}"
+        );
+        assert_eq!(layer.revision().digest, before, "{named}: what stands before it");
+        assert_eq!(disk.durable("journal").unwrap(), bytes, "{named}: nothing is written");
+    }
+}
+
 /// Undoes one history to its start and redoes it to its end, with a restart after every step: where the session stood
 /// before each undo, the last first, and after each redo, in the same order.
 fn walk(f: &mut Solve, history: &str) -> (Vec<Value>, Vec<Value>) {

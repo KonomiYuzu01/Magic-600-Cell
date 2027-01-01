@@ -590,7 +590,7 @@ impl<S: Store> CommandLayer<S> {
         let Slot::Word(preview) = slot else { return None };
         let same = preview.base == self.state_digest()
             && preview.policy == self.policy
-            && preview.protected == self.protected.orbits();
+            && preview.protected == self.locked_orbits();
         preview.derived.as_deref().filter(|_| same).cloned()
     }
 

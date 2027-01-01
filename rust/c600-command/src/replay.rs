@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use c600_digest::{hex, sha256, sha256_hex, Sha256};
+use c600_jumble::codes::PIECE_WOULD_MOVE;
 use c600_jumble::levels::{self, Base, Derivation as JDerivation, Derived, WordDigest};
 use c600_jumble::q5::{identity4, transpose};
 use c600_jumble::twist::{Menu, Twist};
@@ -43,6 +44,7 @@ use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, ProtectionMode, Recipe, Snapshot, Step, SLOTS};
 
 use crate::jumble::{self, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
+use crate::layer::locks::{self, End, Locks};
 use crate::layer::marks::RESTORE_ROW;
 use crate::layer::notes::{Note, NOTE_BYTES};
 use crate::layer::{
@@ -51,7 +53,7 @@ use crate::layer::{
 };
 use crate::receipt::{code, Error, Revision};
 use crate::recording::{PlaybackState, Recording, PLAYBACK_FORMAT, RECORDING_FORMAT};
-use crate::store::{identity_from_json, Fate, Genesis, Profile, Store, Transaction, TransactionKind};
+use crate::store::{identity_from_json, kind_of, unread, Fate, Genesis, Profile, Store, Transaction, TransactionKind};
 use crate::table::Table;
 use crate::token::Secret;
 use crate::tree::HELD;
@@ -443,11 +445,13 @@ fn glance(frame: &Value) -> Result<Option<Glance>, Error> {
         return Ok(None);
     }
     let read = |transaction: &Value| {
-        let kind = TransactionKind::from_name(transaction.get("kind")?.as_str()?)?;
+        let kind = kind_of(transaction)?;
         let order = transaction.get("order").and_then(nat)?;
         Some(Glance { kind, order, target: transaction.get("target").and_then(nat) })
     };
-    frame.get("transaction").and_then(read).ok_or_else(|| recovery("unreadable transaction")).map(Some)
+    let stored = frame.get("transaction");
+    let why = || recovery(stored.and_then(unread).unwrap_or_else(|| "unreadable transaction".into()));
+    stored.and_then(read).ok_or_else(why).map(Some)
 }
 
 fn validate_workspace_frame(folder: &Path, frame: &Value) -> Result<(), Error> {
@@ -507,27 +511,13 @@ impl Prefix {
 
 // ---------- The walk ----------
 
-/// Under which protection a motion is judged: the one in force, as the program judges it, or none when a film only
-/// plays what its plan judged already.
-struct Rule {
-    mode: ProtectionMode,
-    orbits: ProtectedSet,
-    /// The pieces that carry the protected orbits, for a turn with Jumble on.
-    pieces: Vec<u32>,
-}
-
-impl Rule {
-    fn none() -> Rule {
-        Rule { mode: ProtectionMode::Net, orbits: ProtectedSet::none(), pieces: Vec::new() }
-    }
-}
-
-/// The state that `recipe` reaches from `base`, with the digest of its letters.
+/// The state that `recipe` reaches from `base`, with the digest of its letters, under `locks`: those that are in force, as
+/// the program judges the move, or none when a film only plays what its plan judged already.
 fn turned(
     kernel: &Kernel,
     base: &Snapshot,
     recipe: &Recipe,
-    rule: &Rule,
+    locks: &Locks,
     stop: Stop,
 ) -> Result<(Snapshot, String), Error> {
     // The kernel asks before every letter of a word and before every star, whose letters it does not ask for.
@@ -537,21 +527,22 @@ fn turned(
         asked += 1;
         !((stars || asked % STOP_TURN_LIMIT == 0) && stop())
     };
-    match kernel.derive_while(rule.mode, base, recipe, &rule.orbits, &mut on).map_err(kernel_error)? {
-        None => Err(stopped()),
-        Some(Derivation::Derived(end)) => Ok((end.state, end.word)),
-        Some(Derivation::Refused(refused)) => Err(refused.refusal.into()),
-    }
+    let end = kernel.derive_while(ProtectionMode::Net, base, recipe, &ProtectedSet::none(), &mut on);
+    let end = end.map_err(kernel_error)?.ok_or_else(stopped)?;
+    let end = locks.turned(kernel, base, recipe, end)?.free()?;
+    Ok((end.state, end.word))
 }
 
-/// The poses that `twists` reach from `start`, whose flat claim stays flat, as the layer derives them; in parts, so
-/// that a stop is heard, with the verdict of the whole.
-fn twisted(ctx: &Context, start: Derived, twists: &[Twist], rule: &Rule, stop: Stop) -> Result<Derived, Error> {
+/// The poses that `twists` reach from `start`, whose flat claim stays flat, as the layer derives them under `locks`; in
+/// parts, so that a stop is heard, with the verdict of the whole.
+fn twisted(ctx: &Context, start: Derived, twists: &[Twist], locks: &Locks, stop: Stop) -> Result<Derived, Error> {
     let identity = start.identity().clone();
+    // What a place holds is what stands on it before the first turn.
+    let held = if locks.is_empty() { Vec::new() } else { locks.held(ctx, start.state()) };
     // Strict judges every letter, so its parts judge themselves; Net judges the end of the whole word.
-    let net = rule.mode == ProtectionMode::Net;
-    let judged = if net { &[][..] } else { &rule.pieces[..] };
-    let before = (net && !rule.pieces.is_empty()).then(|| start.clone());
+    let net = locks.policy() == ProtectionMode::Net;
+    let guard = if net { &[][..] } else { &held[..] };
+    let before = (net && !held.is_empty()).then(|| start.clone());
     let (mut at, mut rest) = (start, twists);
     while !rest.is_empty() {
         go_on(stop)?;
@@ -559,16 +550,18 @@ fn twisted(ctx: &Context, start: Derived, twists: &[Twist], rule: &Rule, stop: S
             at.state().off_lattice_count() == 0 && rest.iter().take(STOP_TURN_LIMIT).all(|twist| twist.kidx.is_some());
         let size = if lattice { STOP_TURN_LIMIT } else { SLOW_TURNS };
         let (part, left) = rest.split_at(rest.len().min(size));
-        at = match levels::derive_flat(ctx, Base::Derived(&at), &identity, part, rule.mode, judged).map_err(engine)? {
+        let end = levels::derive_flat(ctx, Base::Derived(&at), &identity, part, locks.policy(), guard);
+        at = match end.map_err(engine)? {
             Err(refusal) => return Err(refusal.into()),
-            Ok(JDerivation::Refused(refused)) => return Err(refused.refusal.into()),
+            Ok(JDerivation::Refused(refused)) => return Err(locks.refused(ctx, at.state(), part, refused)),
             Ok(JDerivation::Derived(end)) => end,
         };
         rest = left;
     }
-    let moved = |before: &Derived, piece: usize| before.state().pose_of(piece) != at.state().pose_of(piece);
-    if before.is_some_and(|before| rule.pieces.iter().any(|&piece| moved(&before, piece as usize))) {
-        return Err(Error::new(c600_jumble::codes::PIECE_WOULD_MOVE, "the word moves a protected piece"));
+    if let Some(before) = before {
+        let motion =
+            locks::Motion::Turns { context: ctx, base: before.state(), word: twists, end: End::At(at.state()) };
+        locks.judge(motion)?.unless_free(locks::pieces_held)?;
     }
     Ok(at)
 }
@@ -933,7 +926,7 @@ impl Walk {
         };
         for order in commits.into_iter().rev() {
             let recipe = self.recipe(order, stop)?;
-            at = turned(&self.kernel, &at, &recipe, &Rule::none(), stop)?.0;
+            at = turned(&self.kernel, &at, &recipe, &Locks::none(), stop)?.0;
         }
         Ok(at)
     }
@@ -946,7 +939,7 @@ impl Walk {
         let retained = self.labels(&poses)?;
         for place in turns.iter().rev() {
             let word = self.stepped(place, false, stop)?;
-            poses = twisted(&self.menu()?.context, poses, &word, &Rule::none(), stop)?;
+            poses = twisted(&self.menu()?.context, poses, &word, &Locks::none(), stop)?;
         }
         Ok((poses, retained))
     }
@@ -966,7 +959,7 @@ impl Walk {
                     let recipe = self.recipe(place.order, stop)?;
                     let recipe =
                         if back { self.kernel.recipe(&Value::Array(steps_json(&recipe, true)))? } else { recipe };
-                    at = turned(&self.kernel, &at, &recipe, &Rule::none(), stop)?.0;
+                    at = turned(&self.kernel, &at, &recipe, &Locks::none(), stop)?.0;
                 }
                 at
             }
@@ -978,7 +971,7 @@ impl Walk {
 
     /// Refuses the way from the head to the action `node` when a part of it would move what a closed lock holds, as the
     /// program does: each part between two crossings is one word in its own puzzle.
-    fn judge_way(&mut self, node: u64, mark: Mark, rule: &Rule, stop: Stop) -> Result<(), Error> {
+    fn judge_way(&mut self, node: u64, mark: Mark, locks: &Locks, stop: Stop) -> Result<(), Error> {
         let crosses = |place: &Place| matches!(place.kind, TransactionKind::Crossing | TransactionKind::Exit);
         let mut at = match &self.poses {
             Some(poses) => PositionState::Poses(Box::new(poses.clone())),
@@ -1000,7 +993,7 @@ impl Walk {
                     }
                 }
                 _ => {
-                    self.judge_part(&at, part, rule, stop)?;
+                    self.judge_part(&at, part, locks, stop)?;
                     continue;
                 }
             };
@@ -1009,7 +1002,13 @@ impl Walk {
     }
 
     /// The same for the turns of one part, which begins at `at`.
-    fn judge_part(&mut self, at: &PositionState, part: &[(Place, bool)], rule: &Rule, stop: Stop) -> Result<(), Error> {
+    fn judge_part(
+        &mut self,
+        at: &PositionState,
+        part: &[(Place, bool)],
+        locks: &Locks,
+        stop: Stop,
+    ) -> Result<(), Error> {
         let judged = match at {
             PositionState::Labels(base) => {
                 let mut steps = Vec::new();
@@ -1017,14 +1016,14 @@ impl Walk {
                     steps.extend(steps_json(&self.recipe(place.order, stop)?, *back));
                 }
                 let recipe = self.kernel.recipe(&Value::Array(steps))?;
-                turned(&self.kernel, base, &recipe, rule, stop).map(|_| ())
+                turned(&self.kernel, base, &recipe, locks, stop).map(|_| ())
             }
             PositionState::Poses(base) => {
                 let mut word = Vec::new();
                 for (place, back) in part {
                     word.extend(self.stepped(place, *back, stop)?);
                 }
-                twisted(&self.menu()?.context, (**base).clone(), &word, rule, stop).map(|_| ())
+                twisted(&self.menu()?.context, (**base).clone(), &word, locks, stop).map(|_| ())
             }
         };
         judged.map_err(|error| match error.code {
@@ -1153,7 +1152,7 @@ impl Walk {
                 let Some(Motion::Twists(word)) = self.motion(&tx, stop)? else {
                     return Err(recovery(format!("e{}: no turn of the episode", seen.order)));
                 };
-                poses = twisted(&ctx, poses, &word, &Rule::none(), stop)?;
+                poses = twisted(&ctx, poses, &word, &Locks::none(), stop)?;
             }
         }
         let place = self.placed(exit)?;
@@ -1172,7 +1171,7 @@ impl Walk {
         frame: (u64, Sum),
         tx: &Transaction,
         motion: &Motion,
-        rule: &Rule,
+        locks: &Locks,
         seen: Seen,
         stop: Stop,
     ) -> Result<String, Error> {
@@ -1191,11 +1190,11 @@ impl Walk {
                 if self.poses.is_some() {
                     return Err(fault("a retained turn while Jumble is on"));
                 }
-                (self.full, literal) = turned(&self.kernel, &self.full, recipe, rule, stop)?;
+                (self.full, literal) = turned(&self.kernel, &self.full, recipe, locks, stop)?;
             }
             Motion::Twists(word) => {
                 let poses = self.poses.take().ok_or_else(|| fault("a pose turn while Jumble is off"))?;
-                self.poses = Some(twisted(&self.menu()?.context, poses, word, rule, stop)?);
+                self.poses = Some(twisted(&self.menu()?.context, poses, word, locks, stop)?);
             }
             Motion::Enter => {
                 if self.poses.is_some() {
@@ -1383,13 +1382,13 @@ impl Audit {
         if steps && tx.policy.is_some() {
             return Err(broken("a step of a move names a policy"));
         }
-        let rule = self.rule(walk, tx, motion);
+        let locks = self.locks(tx, motion);
         if let Motion::Move(node) = motion {
             if !steps && self.layer.branch_node(tx)? != *node {
                 return Err(broken("the head is not at the step that the action names"));
             }
             if !self.layer.locks().is_empty() {
-                walk.judge_way(*node, &|node| self.layer.mark_of(node), &rule, stop)?;
+                walk.judge_way(*node, &|node| self.layer.mark_of(node), &locks, stop)?;
             }
         }
         let (jumble, by_shell) = (walk.poses.is_some(), matches!(tx.caller, Caller::Shell));
@@ -1455,9 +1454,9 @@ impl Audit {
                 journal.get_or_insert_with(|| WordDigest::of(&[])).extend(twists);
             }
         };
-        let commit = tx.kind == TransactionKind::Commit && !reset;
-        let literal = walk.go(frame, tx, motion, &rule, &mut seen, stop).map_err(|error| match error.code {
-            code::ORBIT_WOULD_MOVE if commit => unadmitted("a commit that moves a protected orbit"),
+        let commit = tx.kind == TransactionKind::Commit && !reset && matches!(motion, Motion::Turns(_));
+        let literal = walk.go(frame, tx, motion, &locks, &mut seen, stop).map_err(|error| match error.code {
+            code::ORBIT_WOULD_MOVE | PIECE_WOULD_MOVE if commit => unadmitted("a commit that moves what is locked"),
             _ => error,
         })?;
         if tx.kind == TransactionKind::Crossing {
@@ -1508,23 +1507,14 @@ impl Audit {
         Ok(())
     }
 
-    /// The protection under which the program derives the move: an undo or redo of a retained commit is judged under
-    /// no protected orbit, and entries and exits under none at all. A move of the head and its undo and redo are judged under
-    /// what is closed when they are made.
-    fn rule(&self, walk: &Walk, tx: &Transaction, motion: &Motion) -> Rule {
-        let (mode, protected) = (self.layer.policy(), self.layer.protected());
-        match (motion, &walk.twists) {
-            (Motion::Turns(_), _) if tx.target.is_none() => {
-                Rule { mode, orbits: protected.clone(), pieces: Vec::new() }
-            }
-            (Motion::Twists(_), Some(twists)) => {
-                Rule { mode, pieces: jumble::protected_pieces(twists, protected.orbits()), ..Rule::none() }
-            }
-            (Motion::Move(_), twists) => {
-                let pieces = twists.as_ref().map(|twists| jumble::protected_pieces(twists, protected.orbits()));
-                Rule { mode, orbits: protected.clone(), pieces: pieces.unwrap_or_default() }
-            }
-            _ => Rule { mode, ..Rule::none() },
+    /// The locks under which the program's own replay derives the move: none for an undo or redo of a retained commit, since
+    /// an older program did not ask them there, and none for an entry and an exit, which turn nothing. A move of the head and
+    /// its undo and redo are judged under what is closed when they are made.
+    fn locks(&self, tx: &Transaction, motion: &Motion) -> Locks {
+        match motion {
+            Motion::Turns(_) if tx.target.is_none() => self.layer.locks(),
+            Motion::Twists(_) | Motion::Move(_) => self.layer.locks(),
+            _ => Locks::none(),
         }
     }
 
@@ -2004,7 +1994,7 @@ impl FilmReader {
             }
             Stage::Twists { at, word } => {
                 let part = &word[inner.done as usize..turn as usize];
-                *at = twisted(&walk.menu()?.context, at.clone(), part, &Rule::none(), stop)?;
+                *at = twisted(&walk.menu()?.context, at.clone(), part, &Locks::none(), stop)?;
                 PositionState::Poses(Box::new(at.clone()))
             }
         };
@@ -2054,7 +2044,7 @@ impl FilmReader {
             let (at, tx) = ((frame.offset, frame.sum), transaction(&walk.journal.folder, frame.value)?);
             let motion = walk.motion(&tx, stop)?.ok_or_else(|| invalid_place(tx.order))?;
             let (full, poses) = (walk.full.clone(), walk.poses.clone().filter(|_| scheduled && due.slots > 1));
-            walk.go(at, &tx, &motion, &Rule::none(), &mut |_, _| {}, stop)?;
+            walk.go(at, &tx, &motion, &Locks::none(), &mut |_, _| {}, stop)?;
             let total = motion.turns();
             if !scheduled {
                 self.turns += total;

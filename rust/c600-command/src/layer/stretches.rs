@@ -103,7 +103,7 @@ fn named(name: Option<&Value>) -> Result<Option<String>, Error> {
 
 impl<S: Store> CommandLayer<S> {
     /// The marked stretches by their numbers.
-    fn stretches(&self) -> BTreeMap<u64, Marked> {
+    fn all_marked(&self) -> BTreeMap<u64, Marked> {
         let records = self.records.range(STRETCH_PREFIX.to_owned()..);
         let records = records.take_while(|(name, _)| name.starts_with(STRETCH_PREFIX));
         let marked = records.filter_map(|(record, held)| {
@@ -122,7 +122,7 @@ impl<S: Store> CommandLayer<S> {
             first,
             last,
         };
-        self.stretches().into_iter().map(stretch).collect()
+        self.all_marked().into_iter().map(stretch).collect()
     }
 
     /// The stretches with the names that they go by.
@@ -133,7 +133,7 @@ impl<S: Store> CommandLayer<S> {
             let own = own.filter(|name| taken.insert(name.clone()));
             (own.unwrap_or_else(|| record_of(n)), n, stretch)
         };
-        self.stretches().into_iter().rev().map(called).collect()
+        self.all_marked().into_iter().rev().map(called).collect()
     }
 
     /// The names that a `RecordingRef` can have and how many steps each of the recordings and stretches has.

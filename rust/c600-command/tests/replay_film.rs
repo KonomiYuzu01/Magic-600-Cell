@@ -1548,6 +1548,86 @@ fn a_return_to_a_mark_is_in_the_film() {
     film_is_the_solve(&solve);
 }
 
+/// Never: a solve with a plan has no film. The reader keeps no facts of the orbits, and judges an edit, a take-over, Next
+/// and the steps back through them as the solve did, also where an orbit is finished, in another solve and after Jumble.
+#[test]
+fn a_plan_that_is_taken_over_and_next_are_judged_in_the_film_as_in_the_solve() {
+    let mut solve = LiveSolve::new("plan", true);
+    let places = |orbit: i32| -> Vec<i64> {
+        let of = &ctx().model.orbit_id;
+        (0..of.len()).filter(|&place| i32::from(of[place]) == orbit).map(|place| place as i64).collect()
+    };
+    let version = |solve: &LiveSolve, name: &str| solve.layer.records()[name].version as i64;
+    let named =
+        |solve: &LiveSolve, name: &str| object([("record", text(name)), ("version", Value::Int(version(solve, name)))]);
+    let edit = |set: &str, orbit: Option<i64>, to: Value| {
+        let mut fields = BTreeMap::from([("set".to_owned(), text(set)), ("to".to_owned(), to)]);
+        fields.extend(orbit.map(|orbit| ("orbit".to_owned(), Value::Int(orbit))));
+        Value::Object(fields)
+    };
+    let numbers = |list: &[i64]| Value::Array(list.iter().copied().map(Value::Int).collect());
+    let plan = |solve: &mut LiveSolve, orbits: &[i64]| {
+        let pair = |orbit: i64| numbers(&places(orbit as i32)[..2]);
+        let buffers = orbits.iter().map(|&orbit| edit("buffers", Some(orbit), pair(orbit)));
+        let edits = [edit("order", None, numbers(orbits))].into_iter().chain(buffers).collect();
+        solve.ok("solve.plan.set", object([("plan", Value::Array(edits))]));
+    };
+    let take = |solve: &mut LiveSolve, orbit: i64, confirm: bool| {
+        let name = format!("plan/{}", solve.layer.completion().solve);
+        let fields = [("buffers", Value::Bool(true)), ("orbit", Value::Int(orbit)), ("tool", Value::Bool(false))];
+        let Value::Object(mut args) = object(fields) else { panic!() };
+        args.insert("plan".to_owned(), named(solve, &name));
+        args.extend(confirm.then(|| ("confirm".to_owned(), Value::Bool(true))));
+        solve.ok("solve.plan.take", Value::Object(args));
+    };
+    let keep = |solve: &mut LiveSolve, orbit: i32| {
+        let own = places(orbit);
+        solve.ok("target.next.set", object([("destination", Value::Int(own[3])), ("piece", Value::Int(own[2]))]));
+    };
+    let bookmark = |solve: &LiveSolve| object([("bookmark", named(solve, "solving/next"))]);
+    solve.commit(&[1]);
+    plan(&mut solve, &[4, 7]);
+    take(&mut solve, 4, false);
+    keep(&mut solve, 7);
+    solve.commit(&[2, 3]);
+    let args = bookmark(&solve);
+    solve.ok("target.next.activate", args);
+    solve.commit(&[5]);
+    solve.desk_step("desk.undo", Direction::Undo);
+    solve.desk_step("desk.redo", Direction::Redo);
+    solve.undo();
+    // Every orbit but the last one named is finished again.
+    for _ in 0..2 {
+        solve.undo();
+    }
+    solve.redo();
+    solve.scramble(5);
+    plan(&mut solve, &[7]);
+    take(&mut solve, 7, false);
+    keep(&mut solve, 4);
+    let args = bookmark(&solve);
+    solve.ok("target.next.clear", args);
+    solve.jumble_on();
+    plan(&mut solve, &[4]);
+    solve.jumble_off();
+    solve.commit(&[9]);
+    take(&mut solve, 4, true);
+    film_is_the_solve(&solve);
+    // The orbit that is next is told by the state at its own place: the first of the order is finished there.
+    let mut solve = LiveSolve::new("plan-finished", false);
+    let star = |orbit: i64| {
+        let fields =
+            [("kind", text("star")), ("node", Value::Int(1)), ("orbit", Value::Int(orbit)), ("sign", Value::Int(1))];
+        Value::Array(vec![object(fields)])
+    };
+    solve.commit_recipe(star(7));
+    plan(&mut solve, &[4, 7]);
+    take(&mut solve, 7, false);
+    solve.commit_recipe(star(4));
+    take(&mut solve, 4, true);
+    film_is_the_solve(&solve);
+}
+
 #[test]
 fn a_record_skips_a_different_solve_then_follows_the_return_to_a_mark() {
     let mut solve = LiveSolve::new("record-stretches", true);
@@ -2353,13 +2433,32 @@ fn the_plan_refuses_what_the_program_refuses_after_an_exit() {
     assert!(refused > 140, "only {refused} alterations were refused");
 }
 
+/// What is locked: an orbit by itself, or a closed layer of a place, of a piece or of a whole orbit.
 #[test]
-fn the_plan_refuses_a_move_of_a_protected_orbit_with_the_program_s_code() {
-    for policy in ["net", "strict"] {
+fn the_plan_refuses_a_move_of_what_is_locked_with_the_program_s_code() {
+    let effect = kernel().effect(&kernel().word(&[1]).unwrap()).unwrap();
+    let moved = effect.source().iter().zip(effect.destination()).find(|(from, to)| from != to).unwrap().0;
+    let place = i64::from(kernel().slot_positions()[*moved as usize]);
+    let guards = ["orbit", "places", "pieces", "orbits"];
+    for (policy, guard) in ["net", "strict"].into_iter().flat_map(|policy| guards.map(|guard| (policy, guard))) {
         let mut guarded = LiveSolve::new("guarded", true);
         guarded.set_policy("strict");
         guarded.set_policy(policy);
-        guarded.set_orbits(&[20], false);
+        let single: &[usize] = if guard == "orbit" { &[20] } else { &[] };
+        if guard == "orbit" {
+            guarded.set_orbits(&[20], false);
+        } else {
+            let held = |list: &str| {
+                let member = if list == "orbits" { 20 } else { place };
+                Value::Array((list == guard).then_some(Value::Int(member)).into_iter().collect())
+            };
+            let holds = object(["places", "pieces", "groups", "orbits"].map(|list| (list, held(list))));
+            guarded.ok(
+                "protection.layer.save",
+                object([("name", text("Ring")), ("holds", holds), ("on", Value::Bool(true))]),
+            );
+        }
+        let policy = format!("{policy}, {guard}");
         // The same actions where nothing is protected, after as many others.
         let mut free = LiveSolve::new("free", true);
         (0..3).for_each(|n| free.write_record("notes/free", &format!("{n}")));
@@ -2372,7 +2471,7 @@ fn the_plan_refuses_a_move_of_a_protected_orbit_with_the_program_s_code() {
         let now = log[2].revision.clone();
         let forged = |tx: &Transaction| {
             let mut tx = tx.clone();
-            tx.orbits = vec![20];
+            tx.orbits = single.to_vec();
             (tx.revision.workspace, tx.revision.protection) = (now.workspace, now.protection);
             tx
         };

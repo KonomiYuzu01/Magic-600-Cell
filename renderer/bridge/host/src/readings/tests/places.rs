@@ -349,6 +349,21 @@ fn a_refusal_says_whether_it_passes() {
     other.1.threads(true);
     other.settled(&placed("typed", 511));
 
+    // Work that went well in between counts: what breaks later can go well again.
+    let mut now = Laid::over(Solve::new());
+    now.0.save("typed", recipe(&[3, -88]));
+    let mut begun = 0;
+    now.1.watch(move |_, _| {
+        begun += 1;
+        assert!(begun % 2 == 0, "the test breaks every other question");
+    });
+    for _ in 0..3 {
+        let answer = now.ended(&placed("typed", 512));
+        assert_eq!(get(&answer, "refused.passes"), &Value::Bool(true));
+        now.settled(&placed("typed", 512));
+        now.1.forget();
+    }
+
     let mut version = placed("typed", 5);
     let Value::Object(fields) = &mut version else { panic!("a request is an object") };
     fields.insert("macro".into(), named("typed", 2));

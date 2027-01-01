@@ -1,5 +1,6 @@
-//! Makes a recording of the form that the builds before OV-6 made, for the tests of what the host still does with one. What `recording.start` and `recording.stop` mark now is a stretch of the
-//! history, which has commits alone and no module's version.
+//! Makes a recording of the form that the builds before OV-6 made, for the tests of what the host still does with one. What
+//! `recording.start` and `recording.stop` mark now is a stretch of the history, which has commits alone and no module's
+//! version.
 
 #![allow(dead_code)]
 
@@ -44,7 +45,11 @@ pub fn record(folder: &Path, recorder: &mut dyn Recorder, name: &str, steps: Vec
         session: told("session").as_str().expect("a name").to_owned(),
         identity: told("identity"),
         started: Value::Null,
-        steps: steps.into_iter().zip(0..).map(|(step, n)| RecordedStep { command: format!("old/{n}"), ..step }).collect(),
+        steps: steps
+            .into_iter()
+            .zip(0..)
+            .map(|(step, n)| RecordedStep { command: format!("old/{n}"), ..step })
+            .collect(),
     };
     assert_eq!(recorder.save_recording(&recording), Fate::Durable);
     recording

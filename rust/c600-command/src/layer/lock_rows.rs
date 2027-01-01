@@ -2,9 +2,10 @@
 //! and take away a layer, the two older rows of a single place, and what the window reads of them. What a closed layer
 //! holds is judged in [`super::locks`].
 //!
-//! `protection.position.protect` gives a place to the layer named [`PLACES`], which it makes when there is none, and
-//! `protection.position.release` takes it out of there. A layer holds a place with the piece on it as it is turned, so the
-//! first takes `exact` alone: the weaker `position` is refused and never taken for that. The layer keeps its switch.
+//! `protection.position.protect` gives a place to the closed layer named [`PLACES`], which it makes when there is none of
+//! that name, and `protection.position.release` takes it out of there. A layer holds a place with the piece on it as it is
+//! turned, so the first takes `exact` alone: the weaker `position` is refused and never taken for that. It is refused too
+//! while the layer is open, since the place would stay free. Neither row turns a layer's switch.
 //!
 //! Only the solver's own press changes a layer, and it stands in no history, so no step back or forward opens or closes
 //! one. Letting go of something that a closed layer holds asks once. An orbit that is locked by itself is no layer here:
@@ -32,6 +33,27 @@ pub(super) struct Followed {
     closed: Arc<Layers>,
     /// Which piece stands on every place with Jumble on, for the state with this digest.
     on: Mutex<Option<(String, Arc<Vec<u32>>)>>,
+    /// How often a record was written that a layer is made of.
+    writes: u64,
+    told: Mutex<Option<Told>>,
+}
+
+/// What `solve.locks` answered while nothing that it says changed: the list, and the layer that was asked for last. The
+/// window reads them for every picture, and an answer goes through all slots.
+struct Told {
+    of: Standing,
+    list: Option<Value>,
+    layer: Option<(Value, Value)>,
+}
+
+/// All that an answer of `solve.locks` depends on.
+#[derive(PartialEq)]
+struct Standing {
+    state: String,
+    jumble: bool,
+    policy: ProtectionMode,
+    orbits: Vec<usize>,
+    writes: u64,
 }
 
 /// The members of a set or a block that a layer holds as a group.
@@ -64,6 +86,41 @@ impl Group {
             return Ok(Group { kind: "block", places, pieces });
         }
         Err(format!("`{name}` has no fixed members: a group is a saved set or a block"))
+    }
+}
+
+/// A layer as a practice copy takes it over ([`CommandLayer::carried_layers`]). The copy has neither the sets nor the
+/// blocks of the solve, so the members of its groups come along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CarriedLayer {
+    pub name: String,
+    pub on: bool,
+    pub places: Vec<u64>,
+    pub pieces: Vec<u64>,
+    pub orbits: Vec<u64>,
+    pub groups: Vec<CarriedGroup>,
+}
+
+/// A group of a [`CarriedLayer`] by the name that the solver knows it by. A set has places or pieces, a block has both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CarriedGroup {
+    pub name: String,
+    pub places: Vec<u64>,
+    pub pieces: Vec<u64>,
+}
+
+impl CarriedLayer {
+    /// The same layer with its groups' members among its own: two layers that are equal so hold the same.
+    pub fn read_in(&self) -> CarriedLayer {
+        let whole = |own: &Vec<u64>, of: fn(&CarriedGroup) -> &Vec<u64>| {
+            sorted(own.iter().chain(self.groups.iter().flat_map(of)).copied().collect())
+        };
+        CarriedLayer {
+            places: whole(&self.places, |group| &group.places),
+            pieces: whole(&self.pieces, |group| &group.pieces),
+            groups: Vec::new(),
+            ..self.clone()
+        }
     }
 }
 
@@ -151,10 +208,28 @@ impl Change {
     }
 }
 
+impl CommandLayer {
+    /// A layer of its own on a copy of a session's head, under the locks that were closed there: for a run that reads the
+    /// copy and writes nothing to it. No record of the copy holds its layers, so a row of the locks would end them.
+    pub fn of_copy(kernel: Arc<Kernel>, table: Table, session: &str, head: Snapshot, locks: Locks) -> CommandLayer {
+        let (secret, store, Locks { policy, orbits, layers }) = (Secret::fixed([0; 32]), MemoryStore::default(), locks);
+        let mut layer = CommandLayer::new(kernel, table, secret, store, session, head, orbits);
+        layer.policy = policy;
+        layer.layers.closed = layers;
+        layer
+    }
+}
+
 impl<S: Store> CommandLayer<S> {
     /// The locks that are closed now, with the policy in force.
     pub fn locks(&self) -> Locks {
         Locks::with(self.policy, self.protected.clone(), self.layers.closed.clone())
+    }
+
+    /// The orbits that are locked by themselves, ascending, as an action of the journal and an answer name them. They say
+    /// nothing of the layers, so nobody judges by them: [`CommandLayer::locks`] does.
+    pub fn locked_orbits(&self) -> &[usize] {
+        self.protected.orbits()
     }
 
     /// The layers that the solver kept, by their numbers, each with its record and its version.
@@ -167,6 +242,27 @@ impl<S: Store> CommandLayer<S> {
         let mut layers: Vec<_> = self.layers.own.iter().filter_map(kept).collect();
         layers.sort_by_key(|(name, ..)| number_of(name));
         layers
+    }
+
+    /// The layers of the solve for a copy of it, in the order of their numbers. A closed layer that nobody can read is an
+    /// error, since the copy could not hold what it holds; an open one comes without a group that is none now.
+    pub fn carried_layers(&self) -> Result<Vec<CarriedLayer>, Error> {
+        let carried = |(_, _, lock): (&str, u64, Result<Lock, Error>)| {
+            let Lock { name, on, holds: Holds { places, pieces, groups, orbits } } = lock?;
+            let read = |group: &String| match self.group(group) {
+                Ok(Group { kind, places, pieces }) => {
+                    let short = group.split_once('/').map_or(group.as_str(), |(_, short)| short);
+                    let name = if kind == "block" { format!("block {short}") } else { short.to_owned() };
+                    // A program may have given a set a name that no press can give.
+                    let name = if marks::nameable(&name) { name } else { "group".to_owned() };
+                    Some(Ok(CarriedGroup { name, places: sorted(places), pieces: sorted(pieces) }))
+                }
+                Err(why) => on.then(|| Err(invalid(format!("The layer {name} cannot go into a copy: {why}.")))),
+            };
+            let groups = groups.iter().filter_map(read).collect::<Result<_, _>>()?;
+            Ok(CarriedLayer { name, on, places, pieces, orbits, groups })
+        };
+        self.kept_layers().into_iter().map(carried).collect()
     }
 
     /// The layer that `reference` names, as it stands now.
@@ -224,6 +320,7 @@ impl<S: Store> CommandLayer<S> {
         if self.layers.own.is_empty() || !writes().any(bears) {
             return;
         }
+        self.layers.writes += 1;
         let closed = |(record, version, lock): (&str, u64, Result<Lock, Error>)| match lock {
             Ok(lock) => (lock.on && !lock.holds.is_empty()).then(|| self.read_in(record, version, &lock)),
             Err(error) => {
@@ -247,6 +344,14 @@ impl<S: Store> CommandLayer<S> {
         let turned = self.kernel.derive(&self.current, &recipe, &ProtectedSet::none());
         let turned = locks.turned(&self.kernel, &self.current, &recipe, turned.map_err(kernel_error)?)?;
         Ok(turned.judged.is_free())
+    }
+
+    /// The places whose pieces the closed locks hold now with Jumble off, ascending: for a host that shows on the solved
+    /// puzzle, where the piece of a place has its number, what a turn would move. While a closed layer cannot be judged it
+    /// is every place that a turn can move something from.
+    pub fn held_places(&self) -> Vec<u32> {
+        let (labels, positions) = (self.current.labels(), self.kernel.slot_positions());
+        self.locks().places(&self.kernel, |slot| Some(positions[labels[slot] as usize] as u32))
     }
 
     /// The piece that stands whole on every place with Jumble on, [`NOBODY`] where none does.
@@ -332,9 +437,15 @@ impl<S: Store> CommandLayer<S> {
                        with the mode `exact` and not with `position`.";
             return Err(invalid(why));
         }
-        let (record, before) = match layers.next() {
+        let (closed, open): (Vec<_>, Vec<_>) = layers.partition(|(_, lock)| lock.on);
+        let (record, before) = match closed.into_iter().next() {
             Some((record, before)) => (record, Some(before)),
-            None => (self.next_layer()?, None),
+            None if open.is_empty() => (self.next_layer()?, None),
+            // Done would say that the place is locked, and only the solver's switch closes a layer.
+            None => {
+                let why = "is open, and an open layer holds nothing. Close it first, and it takes the place";
+                return Err(invalid(format!("The layer {PLACES} {why} {place}.")));
+            }
         };
         if before.as_ref().is_some_and(has) {
             return Err(invalid(format!("The layer {PLACES} holds the place {place} already.")));
@@ -552,6 +663,35 @@ impl<S: Store> CommandLayer<S> {
     /// What the reading `solve.locks` answers: every layer, and with a `layer` its members and, when `slots` asks for
     /// them, the slots that it holds now.
     pub fn solve_locks(&self, asked: &Value) -> Result<Value, Error> {
+        let of = Standing {
+            state: self.state_digest().to_owned(),
+            jumble: self.jumbled.is_some(),
+            policy: self.policy,
+            orbits: self.protected.orbits().to_vec(),
+            writes: self.layers.writes,
+        };
+        let mut kept = self.layers.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let told = match &mut *kept {
+            Some(told) if told.of == of => told,
+            other => other.insert(Told { of, list: None, layer: None }),
+        };
+        let whole = asked.as_object().is_some_and(|fields| fields.is_empty());
+        let known = match whole {
+            true => told.list.as_ref(),
+            false => told.layer.as_ref().filter(|(layer, _)| layer == asked).map(|(_, answer)| answer),
+        };
+        if let Some(answer) = known {
+            return Ok(answer.clone());
+        }
+        let answer = self.read_locks(asked)?;
+        match whole {
+            true => told.list = Some(answer.clone()),
+            false => told.layer = Some((asked.clone(), answer.clone())),
+        }
+        Ok(answer)
+    }
+
+    fn read_locks(&self, asked: &Value) -> Result<Value, Error> {
         let form =
             || Error::new(code::ARGUMENT_FORM, "the locks are read with a layer, and its slots, or with nothing");
         let fields = asked.as_object().ok_or_else(form)?;

@@ -167,7 +167,7 @@ impl<S: Store> CommandLayer<S> {
             && (!reads.state || inputs.snapshot.digest() == self.current.digest())
             && (!reads.working_orbit || inputs.working_orbit == self.working_orbit())
             && (!reads.selected || inputs.selected_piece == self.selected_piece())
-            && (!reads.protected || inputs.protected_orbits == self.protected.orbits())
+            && (!reads.protected || inputs.protected_orbits == self.locked_orbits())
             && (!reads.preview || then.preview == self.open_preview_basis())
     }
 }
