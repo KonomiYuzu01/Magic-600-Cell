@@ -435,7 +435,7 @@ fn sample(kind: &str) -> (&'static str, Value) {
             ("protection.layer.save", Lock { name: own(), on: true, holds }.to_payload())
         }
         "plan/" => {
-            let orbit = OrbitPlan { note: Some(own()), tool: None, buffers: vec![7], aside: false };
+            let orbit = OrbitPlan { note: Some(own()), tool: None, buffers: Some([Some(7), None]), aside: false };
             let orbits = [(2, orbit.clone()), (5, orbit)].into_iter().collect();
             let plan = Plan { order: vec![2], orbits, tomorrow: Some(own()), told: None };
             ("solve.plan.set", plan.to_payload())
