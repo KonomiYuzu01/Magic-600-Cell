@@ -1,8 +1,8 @@
-//! What the solver agreed to of the packages of other authors (P7-H2, second part). What must never happen:
+//! What the solver agreed to of the texts of other authors (P7-H2, second part). What must never happen:
 //!
 //! 1. A file that is cut, damaged, exchanged or from another folder is a consent, or one for more than was agreed to.
 //! 2. A stop at any step leaves something else than the consent before or the one after.
-//! 3. A consent that was taken back holds, or is taken for one that never was.
+//! 3. A consent that ended holds, or is taken for one that never was, or for one that ended otherwise.
 //! 4. A refusal has changed something.
 //! 5. A file of a later version of the program is overwritten.
 
@@ -22,12 +22,14 @@ use common::folder;
 fn consent(text: &str, words: &[&str]) -> Consent {
     Consent {
         digest: sha256_hex(text.as_bytes()),
+        script: false,
         id: "ring-tools".into(),
         title: "Ring tools \u{e9}".into(),
         author: "another author".into(),
         words: words.iter().map(|word| (*word).to_owned()).collect(),
         agreed: 7,
         withdrawn: Some(7),
+        changed: false,
     }
 }
 
@@ -95,7 +97,7 @@ fn a_consent_is_there_after_a_restart_and_after_it_was_taken_back() {
     let folder = folder("consent-plain");
     let (one, other) = (consent("one", &["read", "preview"]), consent("other", &[]));
     assert_eq!(has(&folder, &one), Ok(None));
-    assert_eq!(archive(&folder).withdraw(&one.digest).unwrap_err(), "you never agreed to this package");
+    assert_eq!(archive(&folder).withdraw(&one.digest).unwrap_err(), "you never agreed to this text");
     assert!(archive(&folder).agree(&one).unwrap().is_empty() && archive(&folder).agree(&other).unwrap().is_empty());
     assert_eq!((has(&folder, &one), has(&folder, &other)), (is(&one, false), is(&other, false)));
     // The times are the archive's own.
@@ -111,6 +113,42 @@ fn a_consent_is_there_after_a_restart_and_after_it_was_taken_back() {
     assert_eq!(tree(&folder), before);
     assert!(archive(&folder).agree(&one).unwrap().is_empty());
     assert_eq!(has(&folder, &one), is(&one, false));
+}
+
+/// Which of the two a consent is for and how it ended stay with it, and a new consent begins anew.
+#[test]
+fn a_consent_for_a_script_ends_with_its_file_and_says_so() {
+    let folder = folder("consent-script");
+    let one = Consent { script: true, ..consent("one", &["read"]) };
+    assert_eq!(archive(&folder).outdate(&one.digest).unwrap_err(), "you never agreed to this text");
+    let ended = || {
+        let is = archive(&folder).consent(&one.digest).unwrap().unwrap();
+        assert!(is.script && is.words == one.words);
+        (is.withdrawn.is_some(), is.changed)
+    };
+    // What the caller has of an end is not looked at.
+    archive(&folder).agree(&Consent { changed: true, ..one.clone() }).unwrap();
+    assert_eq!(ended(), (false, false));
+    assert!(archive(&folder).outdate(&one.digest).unwrap().is_empty());
+    assert_eq!(ended(), (true, true));
+    // The first end stays.
+    let before = tree(&folder);
+    assert!(archive(&folder).withdraw(&one.digest).unwrap().is_empty());
+    assert_eq!(tree(&folder), before);
+    archive(&folder).agree(&one).unwrap();
+    assert_eq!(ended(), (false, false));
+    archive(&folder).withdraw(&one.digest).unwrap();
+    assert!(archive(&folder).outdate(&one.digest).unwrap().is_empty());
+    assert_eq!(ended(), (true, false));
+    // A package's is none for a script, whoever writes the word over it.
+    archive(&folder).agree(&Consent { script: false, ..one.clone() }).unwrap();
+    let file = std::fs::read_to_string(path(&folder, &one)).unwrap();
+    std::fs::write(path(&folder, &one), file.replace("\"script\":false", "\"script\":true")).unwrap();
+    assert!(archive(&folder).consent(&one.digest).unwrap_err().contains("is damaged"));
+    // Nor does one hold that ended by its file and has no time.
+    let line = file.lines().next().unwrap().replace("\"changed\":false", "\"changed\":true") + "\n";
+    std::fs::write(path(&folder, &one), format!("{line}{}\n", sha256_hex(line.as_bytes()))).unwrap();
+    assert!(archive(&folder).consent(&one.digest).unwrap_err().contains("is damaged"));
 }
 
 /// Cut at each length, and with each byte another one.
@@ -209,11 +247,13 @@ fn a_stop_at_any_step_leaves_the_consent_before_or_the_one_after() {
     // The first consent of a folder, one in the place of another, and one that is taken back.
     type Act = fn(&Archive, &Consent, &mut dyn FnMut(KeepStep) -> io::Result<()>) -> Result<Vec<String>, String>;
     let agree: Act = |archive, next, hook| archive.agree_with_hook(next, hook);
-    let withdraw: Act = |archive, next, hook| archive.withdraw_with_hook(&next.digest, hook);
+    let withdraw: Act = |archive, next, hook| archive.end_with_hook(&next.digest, false, hook);
+    let outdate: Act = |archive, next, hook| archive.end_with_hook(&next.digest, true, hook);
     let cases = [
         (None, agree, is(&next, false)),
         (Some(&had), agree, is(&next, false)),
         (Some(&had), withdraw, is(&had, true)),
+        (Some(&had), outdate, is(&had, true)),
     ];
     for (at, (had, act, after)) in cases.into_iter().enumerate() {
         for kill in [true, false] {

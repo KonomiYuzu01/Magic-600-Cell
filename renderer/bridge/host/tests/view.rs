@@ -624,9 +624,11 @@ mod k2_puzzle_marks {
     use c600_digest::{hex, sha256_hex};
     use c600_module::{resolve, Entry, Files, HostPolicy, Identity, Manifest, Modules};
     use c600_run::provenance::{Author, Profile};
+    use c600_shell_host::overlay::{m6h_overlay_copies, m6h_overlay_lay, m6h_overlay_open};
     use c600_shell_host::own_views::*;
     use c600_shell_host::programs::{m6h_program_text, m6h_set_program};
     use c600_shell_host::readings::m6h_solve_read;
+    use c600_shell_host::services::m6h_open_folder;
     use c600_tools::tool::{checker, contract};
 
     fn answer(host: *mut ShellHost) -> String {
@@ -733,6 +735,59 @@ mod k2_puzzle_marks {
             last_error(run.host)
         );
         json::parse(answer(run.host).as_bytes()).unwrap()
+    }
+
+    /// The solver opens a file with `source`, which somebody else wrote, looks at what it asks for and agrees. The file and the
+    /// account are in `folder`.
+    fn agreed(run: &Run, folder: &str, source: &str) {
+        let ok = |code: i32| assert_eq!(code, M6H_OK, "{}", last_error(run.host));
+        let (account, files) = (format!("{folder}/account"), format!("{folder}/files"));
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(format!("{files}/sent.6cs"), source).unwrap();
+        let product = r#"{"format": "magic600-overlay-product", "version": 1, "layouts": [], "keymap": [], "commands": {},
+    "theme": {"families": {"instrument": {"contrast": [0, 1]}}, "densities": ["default"], "scenes": ["solving"], "roles": [],
+    "scale": [0.5, 4]}}"#;
+        // SAFETY: a live host and readable bytes.
+        unsafe {
+            ok(m6h_overlay_open(run.host, account.as_ptr(), account.len(), 0));
+            ok(m6h_overlay_lay(run.host, product.as_ptr(), product.len()));
+            ok(m6h_open_folder(run.host, files.as_ptr(), files.len()));
+        }
+        let opened = json::parse(answer(run.host).as_bytes()).unwrap();
+        let file = format!("{}/sent.6cs", opened.get("folder").and_then(Value::as_str).expect("a folder"));
+        let _ = invoke(run, "file.document.open", &json::object([("file", Value::String(file))]).canonical());
+        let ask = |fields: &[(&str, &str)]| {
+            let call = |fields: &[(&str, &str)]| {
+                let fields =
+                    fields.iter().map(|(name, value)| ((*name).to_owned(), Value::String((*value).to_owned())));
+                let request = Value::Object(fields.collect()).canonical();
+                // SAFETY: a live host and readable bytes.
+                ok(unsafe { m6h_overlay_copies(run.host, request.as_ptr(), request.len()) });
+                json::parse(answer(run.host).as_bytes()).unwrap()
+            };
+            let asked = call(fields).get("number").cloned();
+            let start = Instant::now();
+            loop {
+                run.pump();
+                let taken = call(&[("do", "take")]);
+                if taken.get("number").cloned() == asked {
+                    return taken.get("answer").cloned();
+                }
+                assert!(start.elapsed() < WAIT, "no answer: {}", taken.canonical());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let digest = sha256_hex(source.as_bytes());
+        let start = Instant::now();
+        let shown = loop {
+            // The script opens beside the frames.
+            match ask(&[("do", "script"), ("digest", &digest)]) {
+                Some(shown) if shown != Value::Null => break shown,
+                _ => assert!(start.elapsed() < WAIT, "the script does not open"),
+            }
+        };
+        let sheet = shown.get("sheet").and_then(Value::as_str).expect("a sheet");
+        assert!(ask(&[("do", "agree"), ("digest", &digest), ("sheet", sheet)]).is_some_and(|told| told != Value::Null));
     }
 
     fn run_and_read(run: &Run, row: &str) -> (Value, Option<String>) {
@@ -896,17 +951,25 @@ mod k2_puzzle_marks {
         for route in ["imported", "bogus_unknown"] {
             let run = Run::with_runtime();
             let folder = fresh(&format!("puzzle-{route}"));
+            let account = format!("{folder}-account");
             assert_eq!(run.open(&folder, &menu()), M6H_OK);
+            if route == "imported" {
+                agreed(&run, &account, src);
+            }
             let installed = install(&run, "alien", "draw", src, route);
             if installed == M6H_OK {
                 let (state, drawing) = run_and_read(&run, "tool.alien.draw");
                 assert!(drawing.is_none(), "{route} must not produce a drawing: {state:?}");
                 // The refusal says whose script it is, and not only what a drawing one may do.
-                assert!(state.canonical().contains(" draws nothing: only the solver's own script"), "{route}: {state:?}");
+                assert!(
+                    state.canonical().contains(" draws nothing: only the solver's own script"),
+                    "{route}: {state:?}"
+                );
             }
             assert!(route != "imported" || installed == M6H_OK, "{}", last_error(run.host));
             drop(run);
             let _ = std::fs::remove_dir_all(&folder);
+            let _ = std::fs::remove_dir_all(&account);
         }
 
         // Drawing + proposing a word is refused as a whole (Rule 4).

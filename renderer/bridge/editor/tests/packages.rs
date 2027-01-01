@@ -1,6 +1,6 @@
-//! Packages of other authors (P7-H2, second part; ADR-D01.32), headless and through the C interfaces: what the sheet shows of a
-//! file, what the solver's consent lets run, and what a consent that was taken back stops. Every frame is a fake core's and
-//! every key synthetic, so none of this is Windows, input or GPU evidence.
+//! Packages and opened scripts of other authors (P7-H2, second part; ADR-D01.32), headless and through the C interfaces: what
+//! the sheet shows of one, what the solver's consent lets run, and what a consent that ended stops. Every frame is a fake
+//! core's and every key synthetic, so none of this is Windows, input or GPU evidence.
 //!
 //! What must never happen, each with its tests below:
 //!
@@ -8,7 +8,10 @@
 //!    import, by a key, or with a consent whose file is cut or damaged;
 //! 2. a package becomes the solver's own;
 //! 3. a refusal has changed something, or reading a package has;
-//! 4. a run goes on after its consent was taken back.
+//! 4. a run goes on after its consent was taken back;
+//! 5. a script of another author that is only opened runs, or goes on by a consent for other bytes, for fewer words than it
+//!    asks for, or for a file that changed since;
+//! 6. more is written down than the solver was shown.
 
 mod driver;
 
@@ -17,6 +20,7 @@ use std::time::Duration;
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
+use c600_shell_editor::M6E_OK;
 use c600_shell_host::overlay::{m6h_overlay_commit, m6h_overlay_copies, m6h_overlay_open, m6h_overlay_preview};
 use c600_shell_host::own_views::m6h_own_view_read;
 use c600_shell_host::programs::m6h_run_share;
@@ -26,7 +30,9 @@ use driver::*;
 
 const NOT_AGREED: &str = "another author wrote it, and you have not agreed to it";
 const TAKEN_BACK: &str = "another author wrote it, and you took your consent back";
+const CHANGED: &str = "another author wrote it, and your consent ended when its file had another text";
 const ROW: &str = "tool.rings.turn";
+const FILE: &str = "rings.6cs";
 /// A drawing stage as the program's examples have one.
 const STAGE: &str = include_str!("../src/examples/stages/02_cap_shells.6cs");
 
@@ -65,6 +71,14 @@ fn package(source: &str, asks: &[&str], other: &[(&str, Value)]) -> String {
         own.into_iter().chain(other.iter().cloned()).map(|(name, value)| (name.to_owned(), value)).collect();
     whole.retain(|_, value| *value != Value::Null);
     Value::Object(whole).canonical()
+}
+
+/// The module `rings` with one command more, which reads the solve.
+fn reads_too(times: u32) -> String {
+    let more = "\nexport command count() -> Nat effects [snapshot] {\n    return length(read_snapshot<record { entries: \
+                List<record { event: Text, exit: Text, kind: Text, letters: Nat, solved: Bool }>, next: Text }>(\"journal\", \
+                record { cursor = \"\", from = \"\", limit = 8 }).entries);\n}\n";
+    rings(times) + more
 }
 
 fn digest(source: &str) -> String {
@@ -106,6 +120,42 @@ impl Desk {
         panic!("the key started no run: {}", self.host.error())
     }
 
+    /// Puts `source` into the file `rings.6cs`, as another author sent it, and opens that: the script's document.
+    fn receives(&self, source: &str) -> String {
+        std::fs::write(self.file(FILE), source).unwrap();
+        self.opens(FILE)
+    }
+
+    /// Looks at the open script with the text `source` and agrees to it.
+    fn trust(&self, source: &str) -> Value {
+        self.sheet(source).unwrap_or_else(|why| panic!("{why}"));
+        self.agree(source).unwrap_or_else(|why| panic!("{why}"))
+    }
+
+    /// The program's one consent for the text `source`, as the list has it.
+    fn consent_for(&self, source: &str) -> Value {
+        let all = rows(&self.list(), "consents");
+        all.into_iter().find(|one| field(one, "digest") == digest(source)).expect("a consent")
+    }
+
+    /// The word's length in the last result of the key.
+    fn letters(&self) -> usize {
+        let (run, result) = self.pressed();
+        assert_eq!(field(&run, "status"), "completed", "{}", run.canonical());
+        assert_eq!(
+            (field(&result, "author"), field(&result, "state")),
+            ("imported", "value"),
+            "{}",
+            result.canonical()
+        );
+        rows(&result, "word").len()
+    }
+
+    /// Saves the open script `id`.
+    fn saves(&self, id: &str) {
+        self.host.document_row("file.document.save", &json::object([("document", text(id))]));
+    }
+
     /// Opens the text of the package in a script and activates it. Its entry has the key [`KEY`] from then on.
     fn open(&self, source: &str) -> Result<Value, String> {
         Ok(self.install_from(source, "opened")?.1)
@@ -121,11 +171,17 @@ fn is_null(value: &Value, key: &str) -> bool {
 }
 
 /// The run ended as one that was refused before it began, with `why` in its reason, and left no result.
-fn refused_run((run, result): &(Value, Value), why: &str) {
+fn refused_run(ended: &(Value, Value), why: &str) {
+    refused_again(ended, why);
+    assert_eq!(ended.1, Value::Null, "{}", ended.1.canonical());
+}
+
+/// The same after an earlier run, whose result stands.
+fn refused_again((run, result): &(Value, Value), why: &str) {
     assert_eq!(field(run, "status"), "failed", "{}", run.canonical());
     assert_eq!(field(run, "code"), "LG3:capability.not_granted", "{}", run.canonical());
     assert!(field(run, "detail").contains(why), "{}", run.canonical());
-    assert_eq!(result, &Value::Null, "{}", result.canonical());
+    assert!(result == &Value::Null || result.get("job") != run.get("job"), "{}", result.canonical());
 }
 
 // What the sheet shows.
@@ -270,12 +326,15 @@ fn what_is_no_package_is_refused_with_the_reason_and_changes_nothing() {
     // Nor is there anything to agree to by then.
     for of in [&good, &rings(3)] {
         let why = desk.agree(of).unwrap_err();
-        assert_eq!(why, "there is no package with this digest to agree to; read its file first");
-        assert_eq!(desk.withdraw(of).unwrap_err(), "you never agreed to this package");
+        assert_eq!(why, "you did not agree to this text: the program has none with this digest; read its file first");
+        assert_eq!(desk.withdraw(of).unwrap_err(), "you never agreed to this text");
     }
     for no_digest in ["../../x", "", "sha256:", &digest(&good)[1..], &digest(&good).to_uppercase()] {
-        for what in ["agree", "withdraw"] {
-            let request = request(what, &[("digest", no_digest)]).canonical();
+        for what in ["agree", "withdraw", "script"] {
+            let other = digest(&good);
+            let sheet = (what == "agree").then_some(("sheet", &*other));
+            let request =
+                request(what, &[("digest", no_digest)].into_iter().chain(sheet).collect::<Vec<_>>()).canonical();
             // SAFETY: a live handle and readable bytes.
             let code = unsafe { m6h_overlay_copies(desk.host.host, request.as_ptr(), request.len()) };
             assert_eq!(code, M6H_E_INVALID_ARGUMENT, "{request}");
@@ -395,6 +454,7 @@ fn a_consent_is_for_one_text_only() {
     for (other, number) in [(rings(3), 2), (format!("{} ", rings(2)), 3)] {
         let sheet = desk.read_package(&package(&other, &["preview"], &[])).unwrap();
         assert!(is_null(&sheet, "consent"), "{}", sheet.canonical());
+        assert!(desk.open(&other).unwrap_err().contains(NOT_AGREED));
         desk.save_from(&other, "imported").unwrap();
         assert!(desk.open(&other).unwrap_err().contains(NOT_AGREED));
         assert!(is_null(&desk.consent("rings", number), "agreed"));
@@ -599,9 +659,13 @@ fn a_consent_that_another_window_took_back_is_none() {
 #[test]
 fn a_withdrawal_right_after_the_consent_holds() {
     let desk = Desk::new("packages-at-once");
-    desk.read_package(&package(&rings(2), &["preview"], &[])).unwrap();
-    let ask = |what: &str| number(&desk.call(&request(what, &[("digest", &digest(&rings(2)))])), "number");
-    let (agreed, withdrawn) = (ask("agree"), ask("withdraw"));
+    let sheet = desk.read_package(&package(&rings(2), &["preview"], &[])).unwrap();
+    let ask = |what: &str, more: &[(&str, &str)]| {
+        let text = digest(&rings(2));
+        let of = [&[("digest", &*text)], more].concat();
+        number(&desk.call(&request(what, &of)), "number")
+    };
+    let (agreed, withdrawn) = (ask("agree", &[("sheet", field(&sheet, "sheet"))]), ask("withdraw", &[]));
     assert_eq!(desk.answer_of(agreed).unwrap().get("agreed"), Some(&Value::Bool(true)));
     assert!(desk.open(&rings(2)).unwrap_err().contains(TAKEN_BACK));
     desk.answer_of(withdrawn).unwrap();
@@ -609,9 +673,7 @@ fn a_withdrawal_right_after_the_consent_holds() {
     // A withdrawal of what the solver never agreed to stops nothing, whoever wrote it.
     let own = cycles(2);
     desk.save(&own).unwrap();
-    for what in ["withdraw", "agree", "withdraw"] {
-        assert!(desk.ask(&request(what, &[("digest", &digest(&own))])).is_err(), "{what}");
-    }
+    assert!(desk.withdraw(&own).is_err() && desk.agree(&own).is_err() && desk.withdraw(&own).is_err());
     desk.install(&caller("cycles@1"));
     assert_eq!(desk.word(), times(2));
 }
@@ -624,7 +686,7 @@ fn a_wish_for_more_asks_again() {
     let sheet = desk.read_package(&package(&rings(2), &["preview", "read"], &[])).unwrap();
     assert_eq!(sheet.get("consent").unwrap().get("capabilities"), Some(&words(&["preview"])), "{}", sheet.canonical());
     assert_eq!(desk.consent("rings", 1).get("capabilities"), Some(&words(&["preview"])));
-    desk.agree(&rings(2)).unwrap();
+    desk.agree_to(&rings(2), field(&sheet, "sheet")).unwrap();
     assert_eq!(desk.consent("rings", 1).get("capabilities"), Some(&words(&["preview", "read"])));
     assert_eq!(rows(&desk.row("rings"), "versions").len(), 1);
 }
@@ -645,10 +707,577 @@ fn a_consent_for_less_than_the_text_asks_for_is_none() {
     let desk = Desk::over("packages-less-2", &user, false);
     assert_eq!(desk.consent("rings", 1).get("capabilities"), Some(&words(&[])));
     let why = desk.open(&rings(2)).unwrap_err();
-    assert!(why.contains("you did not agree that it asks for preview; read its file again"), "{why}");
+    assert!(why.contains("you did not agree that it asks for preview; agree to that first"), "{why}");
     desk.take_in(&rings(2), &["preview"]);
     desk.open(&rings(2)).unwrap();
     assert_eq!(field(&desk.pressed().0, "status"), "completed");
+}
+
+// Never 5: an opened script of another author runs without a consent that is its own.
+
+/// Why the shown text is not activated, and that nothing of it can be started then.
+fn stays_out(desk: &Desk, why: &str) -> String {
+    let refusal = desk.activate().expect_err("it was activated");
+    assert!(refusal.contains("LG3:capability.not_granted: rings does not run: "), "{refusal}");
+    assert!(refusal.contains(why), "{why}: {refusal}");
+    refusal
+}
+
+#[test]
+fn an_opened_script_of_another_author_runs_only_after_the_solver_agreed() {
+    let desk = Desk::new("opened-script");
+    desk.receives(&reads_too(2));
+    let refusal = stays_out(&desk, NOT_AGREED);
+    assert!(refusal.ends_with("; it asks for preview and read"), "{refusal}");
+    desk.host.press(KEY);
+    assert_eq!(desk.host.programs(), (Value::Null, Value::Null));
+    // Looking at it writes nothing down.
+    let sheet = desk.sheet(&reads_too(2)).unwrap();
+    assert_eq!((field(&sheet, "module"), field(&sheet, "digest")), ("rings", &*digest(&reads_too(2))));
+    assert_eq!(sheet.get("capabilities"), Some(&words(&["preview", "read"])));
+    let entries = rows(&sheet, "entries").iter().map(|entry| rows(entry, "asks")).collect::<Vec<_>>();
+    assert_eq!(entries, [vec![text("preview")], vec![text("read")]]);
+    assert!(is_null(&sheet, "consent"), "{}", sheet.canonical());
+    assert_eq!(desk.files(), []);
+    stays_out(&desk, NOT_AGREED);
+
+    let given = desk.agree(&reads_too(2)).unwrap();
+    assert_eq!((given.get("agreed"), is_null(&given, "number")), (Some(&Value::Bool(true)), true));
+    // It is no module of the library by that.
+    assert_eq!(rows(&desk.list(), "library"), []);
+    let consent = desk.consent_for(&reads_too(2));
+    assert_eq!((field(&consent, "id"), consent.get("script")), ("rings", Some(&Value::Bool(true))));
+    assert_eq!(consent.get("capabilities"), Some(&words(&["preview", "read"])));
+    desk.activate().unwrap();
+    assert_eq!(desk.letters(), 4);
+}
+
+/// The bytes that the solver read as a package and did not agree to come as a plain script.
+#[test]
+fn a_declined_package_does_not_run_as_an_opened_script() {
+    let desk = Desk::new("opened-declined");
+    desk.read_package(&package(&rings(2), &["preview"], &[])).unwrap();
+    desk.receives(&rings(2));
+    stays_out(&desk, NOT_AGREED);
+    assert_eq!(desk.files(), []);
+}
+
+/// One changed byte of a package is another text, whether the package's consent holds or was taken back.
+#[test]
+fn a_changed_byte_of_a_package_asks_again() {
+    let desk = Desk::new("opened-byte");
+    desk.take_in(&rings(2), &["preview"]);
+    let id = desk.gives(&rings(2));
+    desk.activate().unwrap();
+    assert_eq!(desk.letters(), 4);
+    desk.types(&id, &format!("{} ", rings(2)));
+    stays_out(&desk, NOT_AGREED);
+    // The active version is the package still, and stops with it.
+    assert_eq!(desk.letters(), 4);
+    desk.withdraw(&rings(2)).unwrap();
+    stays_out(&desk, TAKEN_BACK);
+    refused_again(&desk.pressed(), TAKEN_BACK);
+    // Nor does it when the program gives the text once more.
+    let id = desk.gives(&rings(2));
+    stays_out(&desk, TAKEN_BACK);
+    desk.types(&id, &format!("{} ", rings(2)));
+    stays_out(&desk, TAKEN_BACK);
+    // The changed text can be agreed to by itself.
+    desk.trust(&format!("{} ", rings(2)));
+    desk.activate().unwrap();
+    assert_eq!(desk.letters(), 4);
+    assert!(!is_null(&desk.consent_for(&rings(2)), "withdrawn"));
+}
+
+#[test]
+fn a_consent_for_a_script_goes_on_for_what_is_typed_into_it() {
+    let user = fresh("opened-typed-user");
+    let start = |n: u32| Desk::at_home(&format!("opened-typed-{n}"), &user);
+    let desk = start(1);
+    let id = desk.receives(&rings(2));
+    desk.trust(&rings(2));
+    desk.activate().unwrap();
+    for times in [3, 4] {
+        desk.types(&id, &rings(times));
+        desk.activate().unwrap();
+        assert_eq!(desk.letters(), 2 * times as usize);
+    }
+    // Neither another script in the field nor a save and a new opening of the same bytes ends it.
+    let other = desk.gives(&cycles(1));
+    desk.shows(&id);
+    desk.activate().unwrap();
+    desk.saves(&id);
+    desk.closes(&id);
+    let id = desk.opens(FILE);
+    let program = desk.activate().unwrap().1;
+    desk.types(&id, &rings(5));
+    desk.activate().unwrap();
+    assert_eq!(desk.letters(), 10);
+    desk.closes(&other);
+    drop(desk);
+
+    let desk = start(2);
+    let kept = json::object([
+        ("text", text(&digest(&rings(4)))),
+        ("closure", text(field(&program, "closure"))),
+        ("author", text("imported")),
+        ("script", Value::Null),
+    ]);
+    desk.host.restore(&program, &kept.canonical()).unwrap_or_else(|why| panic!("{why}"));
+    desk.host.register("rings", TURN, TURN, KEY);
+    assert_eq!(desk.letters(), 8);
+    let id = desk.opens(FILE);
+    desk.types(&id, &rings(6));
+    desk.activate().unwrap();
+    assert_eq!(desk.letters(), 12);
+    // The withdrawal is for the whole line.
+    desk.withdraw(&rings(2)).unwrap();
+    refused_again(&desk.pressed(), TAKEN_BACK);
+    stays_out(&desk, TAKEN_BACK);
+    drop(desk);
+    let desk = start(3);
+    desk.opens(FILE);
+    stays_out(&desk, TAKEN_BACK);
+}
+
+#[test]
+fn a_typed_change_that_asks_for_more_asks_again() {
+    let user = fresh("opened-wider-user");
+    let desk = Desk::at_home("opened-wider-1", &user);
+    let id = desk.receives(&rings(2));
+    desk.trust(&rings(2));
+    desk.activate().unwrap();
+    desk.types(&id, &reads_too(3));
+    let why = stays_out(&desk, "you did not agree that it asks for read");
+    assert!(why.ends_with("; it asks for preview and read"), "{why}");
+    // What was active before stays so.
+    assert_eq!(desk.letters(), 4);
+    desk.trust(&reads_too(3));
+    desk.activate().unwrap();
+    assert_eq!(desk.letters(), 6);
+    // From here it goes on with both words, also from a new start of the program, and back to the text before.
+    for times in [4, 3, 5] {
+        desk.types(&id, &reads_too(times));
+        desk.activate().unwrap();
+    }
+    for back in [rings(2), reads_too(6), reads_too(3)] {
+        desk.types(&id, &back);
+        desk.activate().unwrap();
+    }
+    desk.saves(&id);
+    drop(desk);
+    let desk = Desk::at_home("opened-wider-2", &user);
+    let id = desk.opens(FILE);
+    desk.types(&id, &reads_too(7));
+    desk.activate().unwrap();
+    assert_eq!(desk.letters(), 14);
+}
+
+/// Bytes that somebody sent are not typed, though they come into the script that the solver agreed to.
+#[test]
+fn a_text_that_is_imported_into_an_agreed_script_asks_again() {
+    let desk = Desk::new("opened-imported");
+    let id = desk.receives(&rings(2));
+    desk.trust(&rings(2));
+    for told in [true, false] {
+        desk.host.edit_script(&id, &rings(3));
+        if !told {
+            desk.host.came("", "imported", "");
+        }
+        desk.host.came(&digest(&rings(3)), if told { "imported" } else { "typed" }, "");
+        desk.shown(&rings(3));
+        stays_out(&desk, NOT_AGREED);
+        desk.types(&id, &rings(4));
+        stays_out(&desk, NOT_AGREED);
+        desk.shows(&id);
+        desk.types(&id, &rings(2));
+        desk.activate().unwrap();
+    }
+}
+
+#[test]
+fn a_file_that_changes_on_the_disk_ends_the_consent_for_its_script() {
+    let user = fresh("opened-changed-user");
+    let desk = Desk::at_home("opened-changed-1", &user);
+    let id = desk.receives(&rings(2));
+    desk.trust(&rings(2));
+    desk.types(&id, &rings(3));
+    desk.saves(&id);
+    // The program's own save is no change.
+    desk.activate().unwrap();
+    assert_eq!(desk.letters(), 6);
+    std::fs::write(desk.file(FILE), rings(4)).unwrap();
+    // Nobody has told the program: the run finds it.
+    refused_again(&desk.pressed(), CHANGED);
+    // The archive has it without another word of the solver.
+    let paper = consent_file(&desk, &rings(2));
+    let written = || std::fs::read_to_string(&paper).unwrap().contains("\"changed\":true");
+    assert!((0..20_000).any(|_| {
+        desk.host.present();
+        std::thread::sleep(Duration::from_millis(1));
+        written()
+    }));
+    stays_out(&desk, CHANGED);
+    let ended = desk.consent_for(&rings(2));
+    assert!(!is_null(&ended, "withdrawn") && field(&ended, "reason").contains(CHANGED), "{}", ended.canonical());
+    // While the two texts stand against each other nobody can agree to one.
+    for refused in [desk.sheet(&rings(3)).and_then(|_| desk.agree(&rings(3))), desk.agree(&rings(2))] {
+        let why = refused.unwrap_err();
+        assert!(why.contains("its file has another text on the disk by now; choose one of the two first"), "{why}");
+    }
+    // The file's text is another one, and so is the solver's own, by a new consent.
+    desk.host.document_file(&id);
+    desk.host.choose(&id, &rings(4), "text");
+    desk.shows(&id);
+    stays_out(&desk, CHANGED);
+    drop(desk);
+    let desk = Desk::at_home("opened-changed-2", &user);
+    std::fs::write(desk.file(FILE), rings(2)).unwrap();
+    let id = desk.opens(FILE);
+    stays_out(&desk, CHANGED);
+    desk.types(&id, &rings(3));
+    stays_out(&desk, CHANGED);
+    desk.trust(&rings(3));
+    desk.activate().unwrap();
+    assert_eq!(desk.letters(), 6);
+}
+
+/// The window sees the other text first, and the solver takes one of the two.
+#[test]
+fn neither_text_of_a_changed_file_goes_on_by_the_earlier_consent() {
+    for (version, why) in [("text", CHANGED), ("file", NOT_AGREED)] {
+        let desk = Desk::new(&format!("opened-choice-{version}"));
+        let id = desk.receives(&rings(2));
+        desk.trust(&rings(2));
+        desk.types(&id, &rings(3));
+        desk.activate().unwrap();
+        std::fs::write(desk.file(FILE), rings(4)).unwrap();
+        desk.host.document_file(&id);
+        desk.host.choose(&id, &rings(4), version);
+        desk.shows(&id);
+        stays_out(&desk, why);
+        // What was active is of the script before.
+        refused_again(&desk.pressed(), CHANGED);
+        let now = if version == "text" { rings(3) } else { rings(4) };
+        desk.trust(&now);
+        desk.activate().unwrap();
+        assert_eq!(desk.letters(), if version == "text" { 6 } else { 8 });
+        assert!(!is_null(&desk.consent_for(&rings(2)), "withdrawn"));
+    }
+}
+
+#[test]
+fn a_closed_script_that_opens_with_other_bytes_has_no_consent() {
+    let desk = Desk::new("opened-closed");
+    let id = desk.receives(&rings(2));
+    desk.trust(&rings(2));
+    desk.types(&id, &rings(3));
+    desk.activate().unwrap();
+    desk.closes(&id);
+    // The active version is still what the solver agreed to.
+    assert_eq!(desk.letters(), 6);
+    desk.receives(&rings(4));
+    stays_out(&desk, NOT_AGREED);
+    refused_again(&desk.pressed(), CHANGED);
+    assert!(field(&desk.consent_for(&rings(2)), "reason").contains(CHANGED));
+}
+
+/// The consent for a package is for its bytes, wherever they are: the file of a script with them ends nothing.
+#[test]
+fn a_consent_for_a_package_does_not_end_with_a_file() {
+    let desk = Desk::new("opened-package-file");
+    desk.take_in(&rings(2), &["preview"]);
+    let id = desk.receives(&rings(2));
+    desk.activate().unwrap();
+    std::fs::write(desk.file(FILE), rings(4)).unwrap();
+    assert_eq!(desk.letters(), 4);
+    desk.host.document_file(&id);
+    desk.host.present();
+    desk.activate().unwrap();
+    assert_eq!(desk.letters(), 4);
+    assert!(is_null(&desk.consent("rings", 1), "reason"));
+}
+
+/// A script that was never activated has its consent like the others, and a withdrawal stays one.
+#[test]
+fn a_consent_ends_with_its_file_whether_it_was_used_or_not() {
+    for withdrawn in [false, true] {
+        let desk = Desk::new(&format!("opened-unused-{withdrawn}"));
+        let id = desk.receives(&rings(2));
+        desk.trust(&rings(2));
+        if withdrawn {
+            desk.withdraw(&rings(2)).unwrap();
+        }
+        std::fs::write(desk.file(FILE), rings(4)).unwrap();
+        desk.host.document_file(&id);
+        desk.host.present();
+        let why = if withdrawn { TAKEN_BACK } else { CHANGED };
+        stays_out(&desk, why);
+        assert!(field(&desk.consent_for(&rings(2)), "reason").contains(why));
+    }
+}
+
+/// A version that the program brings back after a restart is looked at like one that the solver activated, whatever script the
+/// field shows.
+#[test]
+fn a_restored_script_ends_with_its_file_too() {
+    let user = fresh("opened-restored-user");
+    let desk = Desk::at_home("opened-restored-1", &user);
+    desk.receives(&rings(2));
+    desk.trust(&rings(2));
+    let program = desk.activate().unwrap().1;
+    drop(desk);
+    let desk = Desk::at_home("opened-restored-2", &user);
+    let id = desk.brings(FILE);
+    let kept = json::object([
+        ("text", text(&digest(&rings(2)))),
+        ("closure", text(field(&program, "closure"))),
+        ("author", text("imported")),
+        ("script", text(&id)),
+    ]);
+    desk.host.restore(&program, &kept.canonical()).unwrap_or_else(|why| panic!("{why}"));
+    desk.host.register("rings", TURN, TURN, KEY);
+    assert_eq!(desk.letters(), 4);
+    std::fs::write(desk.file(FILE), rings(4)).unwrap();
+    refused_again(&desk.pressed(), CHANGED);
+    desk.host.present();
+    assert!(field(&desk.consent_for(&rings(2)), "reason").contains(CHANGED));
+}
+
+/// The name of an open script says nothing in another session.
+#[test]
+fn a_script_of_another_session_ends_no_consent() {
+    let desk = Desk::new("opened-sessions");
+    let shows = |folder: &str, source: &str| {
+        desk.host.receives(folder, source);
+        desk.host.came(&digest(source), "opened", "");
+        desk.shown(source);
+    };
+    shows("opened-sessions-a", &rings(2));
+    desk.trust(&rings(2));
+    desk.activate().unwrap();
+    desk.host.switch("opened-sessions-next", c600_shell_host::turns::Puzzle::JumbleOff);
+    shows("opened-sessions-b", &rings(4));
+    stays_out(&desk, NOT_AGREED);
+    assert!(is_null(&desk.consent_for(&rings(2)), "reason"));
+}
+
+/// A text that somebody had sent before it was typed into the agreed script goes on by that one.
+#[test]
+fn a_typed_text_that_was_sent_before_goes_on_too() {
+    let desk = Desk::new("opened-before");
+    std::fs::write(desk.file("other.6cs"), rings(3)).unwrap();
+    desk.opens("other.6cs");
+    stays_out(&desk, NOT_AGREED);
+    let id = desk.receives(&rings(2));
+    desk.trust(&rings(2));
+    desk.types(&id, &rings(3));
+    desk.shows(&id);
+    desk.activate().unwrap();
+    assert_eq!(desk.letters(), 6);
+}
+
+/// A run that is over before the next frame does not outrun the look at its file. The wait only gives a run that began the
+/// time to end.
+#[test]
+fn a_short_run_of_a_changed_script_gives_nothing() {
+    let desk = Desk::new("opened-short");
+    desk.receives(&rings(2));
+    desk.trust(&rings(2));
+    desk.activate().unwrap();
+    std::fs::write(desk.file(FILE), rings(4)).unwrap();
+    assert_eq!(status(&desk.host.invoke(ROW).0), "running");
+    std::thread::sleep(Duration::from_secs(3));
+    refused_run(&desk.host.ran(), CHANGED);
+}
+
+/// Nobody knows what a file has that does not read, so the script waits until it does.
+#[test]
+fn a_script_whose_file_cannot_be_looked_at_does_not_run() {
+    let desk = Desk::new("opened-unread");
+    let id = desk.receives(&rings(2));
+    desk.trust(&rings(2));
+    desk.activate().unwrap();
+    let (file, away) = (desk.file(FILE), desk.file("away.6cs"));
+    std::fs::rename(&file, &away).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    refused_run(&desk.pressed(), "its file cannot be looked at now, and may have another text; try again");
+    let sheet = field(&desk.consent_for(&rings(2)), "sheet").to_owned();
+    let why = desk.agree_to(&rings(2), &sheet).unwrap_err();
+    assert!(why.contains("its file cannot be looked at now"), "{why}");
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&away, &file).unwrap();
+    desk.shows(&id);
+    assert_eq!(desk.letters(), 4);
+}
+
+/// A look of the window finds the other text while a run goes on. An answer that read the disk before that does not let the
+/// script run again.
+#[test]
+fn a_run_ends_when_the_file_of_its_script_is_seen_with_another_text() {
+    let desk = Desk::new("opened-running");
+    let id = desk.receives(&endless());
+    desk.trust(&endless());
+    desk.activate().unwrap();
+    assert_eq!(status(&desk.host.invoke(ROW).0), "running");
+    for _ in 0..20 {
+        desk.host.present();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(field(&desk.host.programs().0, "status"), "running");
+    let listed = number(&desk.call(&request("list", &[])), "number");
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(desk.file(FILE), rings(4)).unwrap();
+    desk.host.document_file(&id);
+    desk.host.present();
+    desk.host.present();
+    let ended = desk.host.programs();
+    refused_run(&ended, CHANGED);
+    no_job_is_left(&desk);
+    desk.host.choose(&id, &rings(4), "text");
+    desk.answer_of(listed).unwrap();
+    stays_out(&desk, CHANGED);
+    assert!(field(&desk.consent_for(&endless()), "reason").contains(CHANGED));
+}
+
+/// A consent for a script that ended is given again where the solver sees it, whatever script has the text now.
+#[test]
+fn an_ended_consent_for_a_script_is_given_again_from_the_list() {
+    let desk = Desk::new("opened-again");
+    let id = desk.receives(&rings(2));
+    desk.trust(&rings(2));
+    desk.activate().unwrap();
+    desk.closes(&id);
+    desk.withdraw(&rings(2)).unwrap();
+    refused_run(&desk.pressed(), TAKEN_BACK);
+    let sheet = field(&desk.consent_for(&rings(2)), "sheet").to_owned();
+    desk.agree_to(&rings(2), &sheet).unwrap();
+    assert_eq!(desk.letters(), 4);
+    // The same bytes by the solver's own hand need it too, and get it.
+    desk.withdraw(&rings(2)).unwrap();
+    let id = desk.gives("");
+    desk.types(&id, &rings(2));
+    stays_out(&desk, TAKEN_BACK);
+    desk.agree_to(&rings(2), &sheet).unwrap();
+    desk.activate().unwrap();
+    assert!(is_null(&desk.consent_for(&rings(2)), "withdrawn"));
+}
+
+/// The disk does not take the end of a consent at once: it holds for nothing all the same, and is written down later.
+#[test]
+fn an_end_that_is_not_written_down_is_written_later() {
+    let desk = Desk::new("opened-unwritten");
+    let user = desk.user.clone();
+    let id = desk.receives(&rings(2));
+    desk.trust(&rings(2));
+    desk.activate().unwrap();
+    let path = consent_file(&desk, &rings(2));
+    let (consents, away) = (path.parent().unwrap().to_owned(), path.parent().unwrap().with_extension("away"));
+    std::fs::write(desk.file(FILE), rings(4)).unwrap();
+    std::fs::rename(&consents, &away).unwrap();
+    std::fs::write(&consents, "no folder").unwrap();
+    desk.host.document_file(&id);
+    // No frame comes between the look and the activation.
+    stays_out(&desk, CHANGED);
+    let _ = desk.ask(&request("list", &[]));
+    std::fs::remove_file(&consents).unwrap();
+    std::fs::rename(&away, &consents).unwrap();
+    let ended = desk.consent_for(&rings(2));
+    assert!(field(&ended, "reason").contains(CHANGED), "{}", ended.canonical());
+    desk.list();
+    drop(desk);
+    let desk = Desk::over("opened-unwritten-2", &user, false);
+    assert!(field(&desk.consent_for(&rings(2)), "reason").contains(CHANGED));
+}
+
+/// What the solver writes or pastes into a script of their own is theirs (BND.18 to BND.20).
+#[test]
+fn a_text_that_is_pasted_by_hand_into_an_own_script_stays_the_solvers() {
+    let desk = Desk::new("opened-own");
+    let id = desk.gives("");
+    desk.types(&id, &rings(2));
+    desk.activate().unwrap();
+    let (run, result) = desk.pressed();
+    assert_eq!((field(&run, "status"), field(&result, "author")), ("completed", "own"), "{}", run.canonical());
+    let why = desk.sheet(&rings(2)).unwrap_err();
+    assert_eq!(why, "this script was not looked at: it is your own text, and nobody has to agree to it");
+}
+
+/// Before the account's folder is open the program has nothing to say who agreed to what.
+#[test]
+fn without_the_accounts_folder_no_text_of_another_author_runs() {
+    let name = "opened-default";
+    let desk = Desk::of(Host::open(name), name, &fresh(&format!("{name}-user")));
+    let author = |source: &str| {
+        desk.editor.set_text(source);
+        assert_eq!(desk.editor.set_author(field(&desk.host.answer(), "author")), M6E_OK);
+    };
+    std::fs::write(desk.file("mine.6cs"), rings(2)).unwrap();
+    desk.host.came(&digest(&rings(2)), "opened", "");
+    author(&rings(2));
+    stays_out(&desk, "your customisations are not open yet");
+    let own = source("mine", "", "export command named() -> Word effects [] {\n    return word[1, 3];\n}\n");
+    desk.host.came(&digest(""), "typed", "");
+    desk.host.came(&digest(&own), "typed", "");
+    author(&own);
+    desk.activate().unwrap();
+    assert_eq!(desk.word(), times(1));
+}
+
+/// What no word of a sheet covers, a text whose author nobody knows, and one that no open script has.
+#[test]
+fn what_nobody_can_agree_to_says_why() {
+    let desk = Desk::new("opened-never");
+    let clock = rings(2).replace("requires []", "requires [clock]");
+    desk.receives(&clock);
+    let why = desk.sheet(&clock).unwrap_err();
+    assert_eq!(why, "this script was not looked at: it asks for the clock, and no word of a package covers that");
+    let id = desk.gives(&rings(2));
+    desk.host.came(&digest(&rings(2)), "elsewhere", "");
+    assert_eq!(field(&desk.host.answer(), "author"), "unknown");
+    let why = desk.sheet(&rings(2)).unwrap_err();
+    assert_eq!(why, "this script was not looked at: it is not known where it came from");
+    desk.closes(&id);
+    let gone = "this script was not looked at: no open script has this text";
+    assert_eq!(desk.sheet(&rings(2)).unwrap_err(), gone);
+    assert_eq!(desk.files(), []);
+}
+
+// Never 6: more is written down than the solver was shown.
+
+#[test]
+fn agreeing_again_after_a_declined_wider_sheet_writes_what_the_list_shows() {
+    let desk = Desk::new("sheet-again");
+    desk.take_in(&rings(2), &["preview"]);
+    desk.withdraw(&rings(2)).unwrap();
+    let shown = field(&desk.consent_for(&rings(2)), "sheet").to_owned();
+    let wider = desk.read_package(&package(&rings(2), &["preview", "read", "view"], &[])).unwrap();
+    assert_ne!(field(&wider, "sheet"), shown);
+    assert_eq!(field(wider.get("consent").unwrap(), "sheet"), shown);
+    // The solver declines the wider one and agrees again in the list.
+    desk.agree_to(&rings(2), &shown).unwrap();
+    assert_eq!(desk.consent_for(&rings(2)).get("capabilities"), Some(&words(&["preview"])));
+    // The version in the library shows the same consent.
+    assert_eq!(field(&desk.consent("rings", 1), "sheet"), shown);
+    let had = desk.files();
+    for (other, why) in [
+        (digest("another sheet"), "what it asks for is not what you were shown; look at it again"),
+        (digest(&rings(2)), "what it asks for is not what you were shown; look at it again"),
+    ] {
+        let refused = desk.agree_to(&rings(2), &other).unwrap_err();
+        assert_eq!(refused, format!("you did not agree to this text: {why}"));
+    }
+    assert_eq!(desk.files(), had);
+    // Without a sheet there is nothing to agree to.
+    for sheet in [None, Some(""), Some("sha256:"), Some("../../x")] {
+        let (is, digest) = (sheet.map(|sheet| ("sheet", sheet)), digest(&rings(2)));
+        let asked = request("agree", &[("digest", &*digest)].into_iter().chain(is).collect::<Vec<_>>()).canonical();
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe { m6h_overlay_copies(desk.host.host, asked.as_ptr(), asked.len()) };
+        assert_eq!(code, M6H_E_INVALID_ARGUMENT, "{asked}");
+    }
+    desk.agree_to(&rings(2), field(&wider, "sheet")).unwrap();
+    assert_eq!(desk.consent_for(&rings(2)).get("capabilities"), Some(&words(&["preview", "read", "view"])));
 }
 
 // Never 2: a package becomes the solver's own.
@@ -747,6 +1376,8 @@ fn a_withdrawal_ends_the_run_of_the_package() {
         let (run, _) = desk.host.invoke(row);
         assert_eq!(status(&run), "running");
         refused_run(&desk.host.ran(), TAKEN_BACK);
+        // And no other script may import it.
+        assert!(desk.check(&caller("rings@1")).unwrap_err().contains(TAKEN_BACK), "{name}");
         lock.unlock().unwrap();
         let answer = desk.answer_of(asked).unwrap();
         assert_eq!(rows(&answer, "told"), [], "{name}");
@@ -821,7 +1452,7 @@ fn a_withdrawal_that_is_not_written_down_holds_until_the_end_of_the_program() {
     let why = desk.withdraw(&rings(2)).unwrap_err();
     assert!(why.starts_with("your consent was not taken back: "), "{why}");
     assert!(
-        why.ends_with("; the package is stopped until the program ends, and may run again after that; try again"),
+        why.ends_with("; the text is stopped until the program ends, and may run again after that; try again"),
         "{why}"
     );
     lock.unlock().unwrap();
@@ -859,13 +1490,15 @@ fn a_consent_gives_a_package_no_right_that_its_class_has_not() {
 fn a_package_waits_beside_the_frame() {
     let desk = Desk::new("packages-frames");
     desk.take_in(&rings(2), &["preview"]);
+    let next = package(&rings(3), &["preview"], &[]);
+    let sheet = field(&desk.read_package(&next).unwrap(), "sheet").to_owned();
     let lock = Path::new(&desk.user).join("overlay.lock");
     let lock = std::fs::File::options().create(true).truncate(false).write(true).open(lock).unwrap();
     lock.lock().unwrap();
     let start = std::time::Instant::now();
     let asked = [
-        request("package", &[("text", &package(&rings(3), &["preview"], &[]))]),
-        request("agree", &[("digest", &digest(&rings(3)))]),
+        request("package", &[("text", &next)]),
+        request("agree", &[("digest", &digest(&rings(3))), ("sheet", &sheet)]),
         request("withdraw", &[("digest", &digest(&rings(2)))]),
     ]
     .map(|request| number(&desk.call(&request), "number"));

@@ -19,7 +19,6 @@ use std::path::Path;
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_shell_host::own_views::m6h_own_view_read;
-use c600_shell_host::services::m6h_choose_document_on;
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
 use driver::*;
@@ -117,26 +116,7 @@ impl Window {
     /// editor's field does not tell of it.
     fn takes_file(&self, id: &str, name: &str, contents: &str) {
         std::fs::write(Path::new(&self.folder).join(name), contents).expect("the script's file");
-        let document = self.host.document(id);
-        let mark =
-            ["document", "number", "edit", "sha256", "file"].map(|key| (key, document.get(key).unwrap().clone()));
-        let opening = document.get("opening").unwrap().clone();
-        let expect = json::object([("opening", opening), ("document", json::object(mark))]).canonical();
-        let sha256 = sha256_hex(contents.as_bytes());
-        let [expect, sha256, version] = [&*expect, &*sha256, "file"].map(str::as_bytes);
-        // SAFETY: a live handle and readable bytes.
-        let code = unsafe {
-            m6h_choose_document_on(
-                self.host.host,
-                expect.as_ptr(),
-                expect.len(),
-                sha256.as_ptr(),
-                sha256.len(),
-                version.as_ptr(),
-                version.len(),
-            )
-        };
-        self.host.ok(code, "choose");
+        self.host.choose(id, contents, "file");
         assert_eq!(field(&self.host.document(id), "contents"), contents, "the file's text was taken");
     }
 

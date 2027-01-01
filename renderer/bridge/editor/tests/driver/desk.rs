@@ -1,8 +1,9 @@
 //! The solver's library as the window has it: scripts of a session that are saved as modules, and what the program answers of
 //! them (`library.rs`, `packages.rs`).
 
+use std::collections::BTreeMap;
+
 use c600_digest::sha256_hex;
-use c600_shell_host::overlay::m6h_overlay_copies;
 
 use super::*;
 
@@ -62,6 +63,22 @@ pub struct Desk {
     pub name: String,
     /// The account's folder.
     pub user: String,
+    /// The sheet that the program showed last of each text of another author, by the text's digest.
+    pub sheets: RefCell<BTreeMap<String, String>>,
+}
+
+/// Puts every sheet in `answer` into `sheets`, that of the answer itself over those in its parts.
+fn sheets_in(answer: &Value, sheets: &mut BTreeMap<String, String>) {
+    match answer {
+        Value::Object(of) => {
+            of.values().for_each(|value| sheets_in(value, sheets));
+            if let (Some(Value::String(digest)), Some(Value::String(sheet))) = (of.get("digest"), of.get("sheet")) {
+                sheets.insert(digest.clone(), sheet.clone());
+            }
+        }
+        Value::Array(of) => of.iter().for_each(|value| sheets_in(value, sheets)),
+        _ => {}
+    }
 }
 
 impl Desk {
@@ -76,19 +93,34 @@ impl Desk {
         Desk::of(host, name, user)
     }
 
+    /// A start of the program over the account's folder `user` with the solver's own solve beside it, which the first start
+    /// makes. A session of [`Desk::over`] is apart from the account and leaves nothing in its record of the texts.
+    pub fn at_home(name: &str, user: &str) -> Desk {
+        let host = Host::start();
+        host.account(user);
+        let solve = format!("{user}-solve");
+        let menu = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../research/jumbling/fixtures/wj-I_a.json");
+        let place = [("session", text(&solve)), ("menu", text(menu.to_str().unwrap()))];
+        if Path::new(&solve).exists() {
+            host.solve("session.resume", json::object(place));
+        } else {
+            let [session, menu] = place;
+            host.solve("session.new", json::object([session, menu, ("confirm", Value::Bool(true))]));
+        }
+        Desk::of(host, name, user)
+    }
+
     /// The panel's editor beside `host`.
     pub fn of(host: Host, name: &str, user: &str) -> Desk {
         let mut editor = std::ptr::null_mut();
         // The window's text field counts Unicode scalars. SAFETY: a writable handle.
         assert_eq!(unsafe { m6e_create(M6E_UNITS_SCALAR, &mut editor) }, M6E_OK);
-        Desk { host, editor: Editor(editor), name: name.to_owned(), user: user.to_owned() }
+        let sheets = RefCell::default();
+        Desk { host, editor: Editor(editor), name: name.to_owned(), user: user.to_owned(), sheets }
     }
 
     pub fn call(&self, request: &Value) -> Value {
-        let request = request.canonical();
-        // SAFETY: a live handle and readable bytes.
-        self.host.ok(unsafe { m6h_overlay_copies(self.host.host, request.as_ptr(), request.len()) }, &request);
-        self.host.answer()
+        self.host.copies(request)
     }
 
     /// The answer to `request`, which the host works out beside the frame, or its refusal.
@@ -98,17 +130,9 @@ impl Desk {
 
     /// The answer with the number `asked`, or its refusal. The answers before it are passed over.
     pub fn answer_of(&self, asked: i64) -> Result<Value, String> {
-        for _ in 0..20_000 {
-            let taken = self.call(&self::request("take", &[]));
-            if taken.get("number") == Some(&Value::Int(asked)) {
-                return match taken.get("refused").and_then(Value::as_str) {
-                    None => Ok(taken.get("answer").unwrap().clone()),
-                    Some(why) => Err(why.to_owned()),
-                };
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        panic!("no answer to {asked}");
+        let answer = self.host.copies_told(asked)?;
+        sheets_in(&answer, &mut self.sheets.borrow_mut());
+        Ok(answer)
     }
 
     /// Writes `source`, which came by `route`, into a script of the session and saves that as `name`: the script's document.
@@ -161,9 +185,77 @@ impl Desk {
         all.into_iter().find(|one| self::number(one, "version") == number).expect("a version")
     }
 
-    /// Agrees to the text `source` of another author.
+    /// Agrees to the text `source` of another author, as the program showed it last or as the list shows it now.
     pub fn agree(&self, source: &str) -> Result<Value, String> {
-        self.ask(&request("agree", &[("digest", &sha256_hex(source.as_bytes()))]))
+        let digest = sha256_hex(source.as_bytes());
+        let shown = || self.sheets.borrow().get(&digest).cloned();
+        let shown = shown().or_else(|| self.ask(&request("list", &[])).ok().and_then(|_| shown()));
+        self.agree_to(source, &shown.unwrap_or_else(|| sha256_hex(b"no sheet")))
+    }
+
+    /// Agrees to what `sheet` shows of the text `source`.
+    pub fn agree_to(&self, source: &str, sheet: &str) -> Result<Value, String> {
+        self.ask(&request("agree", &[("digest", &sha256_hex(source.as_bytes())), ("sheet", sheet)]))
+    }
+
+    /// What the program shows of the open script with the text `source`.
+    pub fn sheet(&self, source: &str) -> Result<Value, String> {
+        self.ask(&request("script", &[("digest", &sha256_hex(source.as_bytes()))]))
+    }
+
+    /// The file `name` of the folder that the solver keeps scripts in.
+    pub fn file(&self, name: &str) -> PathBuf {
+        let folder = PathBuf::from(format!("{}-scripts", self.user));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.join(name)
+    }
+
+    /// Opens the file `name` and shows it: the script's document.
+    pub fn opens(&self, name: &str) -> String {
+        let id = self.brings(name);
+        self.shows(&id);
+        id
+    }
+
+    /// Opens the script `name` while the field shows another one.
+    pub fn brings(&self, name: &str) -> String {
+        let file = self.file(name);
+        let file = format!("{}/{name}", self.host.grant(file.parent().unwrap().to_str().unwrap()));
+        let (opened, _) =
+            self.host.invoke_with("file.document.open", &json::object([("file", text(&file))]).canonical());
+        assert_eq!(status(&opened), "completed", "{}", opened.canonical());
+        field(opened.get("document").expect("a document"), "document").to_owned()
+    }
+
+    /// The field shows the open script `id`.
+    pub fn shows(&self, id: &str) {
+        let contents = field(&self.host.document(id), "contents").to_owned();
+        let named = Value::Array(vec![text(id)]).canonical();
+        self.host.came(&sha256_hex(contents.as_bytes()), "opened", &named);
+        self.shown(&contents);
+    }
+
+    /// The solver types until the shown script `id` is `source`.
+    pub fn types(&self, id: &str, source: &str) {
+        self.host.changed();
+        self.host.edit_script(id, source);
+        self.host.came(&sha256_hex(source.as_bytes()), "typed", "");
+        self.shown(source);
+    }
+
+    /// A new script of the session with the text `source`, which the program gave, as the window opens one from the library.
+    pub fn gives(&self, source: &str) -> String {
+        let (made, _) = self.host.invoke_with("file.document.new", r#"{"kind":"script"}"#);
+        let id = field(made.get("document").expect("a document"), "document").to_owned();
+        self.host.edit_script(&id, source);
+        self.shows(&id);
+        id
+    }
+
+    /// Closes the script `id`, saved or not.
+    pub fn closes(&self, id: &str) {
+        let args = json::object([("document", text(id)), ("discard", Value::Bool(true))]);
+        self.host.document_row("file.document.close", &args);
     }
 
     pub fn remove(&self, name: &str, number: i64) -> Result<Value, String> {
@@ -191,7 +283,13 @@ impl Desk {
     pub fn show_from(&self, source: &str, route: &str) {
         // Into a new empty script, since a text that is typed over another one goes on being that one's.
         self.host.came(&sha256_hex(b""), "typed", "");
-        self.host.came(field(&self.editor.set_text(source), "digest"), route, "");
+        self.host.came(&sha256_hex(source.as_bytes()), route, "");
+        self.shown(source);
+    }
+
+    /// Gives the editor `source`, which the host was told of last, with the class and the modules that the host has for it.
+    pub fn shown(&self, source: &str) {
+        self.editor.set_text(source);
         let author = field(&self.host.answer(), "author").to_owned();
         assert_eq!(self.editor.set_author(&author), M6E_OK, "{}", self.editor.error());
         let stands = self.stands(source).canonical();
@@ -222,6 +320,11 @@ impl Desk {
     /// or of the host.
     pub fn install_from(&self, source: &str, route: &str) -> Result<(Value, Value), String> {
         self.show_from(source, route);
+        self.activate()
+    }
+
+    /// The same for the text that is shown.
+    pub fn activate(&self) -> Result<(Value, Value), String> {
         let checked = self.checked()?;
         let expected = checked.get("active").and_then(Value::as_str).map(unhex);
         let (candidate, reference) = (unhex(field(&checked, "candidate")), unhex(field(&checked, "reference")));

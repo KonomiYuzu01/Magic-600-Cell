@@ -19,12 +19,15 @@ use c600_kernel::Kernel;
 use c600_render::FakeCore;
 use c600_shell_editor::*;
 use c600_shell_host::lifecycle::m6h_lifecycle;
-use c600_shell_host::overlay::{m6h_overlay_lay, m6h_overlay_open};
+use c600_shell_host::overlay::{m6h_overlay_copies, m6h_overlay_lay, m6h_overlay_open};
 use c600_shell_host::preload::load_exact;
 use c600_shell_host::preview::{m6h_preview_bind, m6h_preview_state};
 use c600_shell_host::programs::*;
 use c600_shell_host::results::*;
-use c600_shell_host::services::{m6h_document, m6h_documents, m6h_edit_document_on, m6h_invoke_on, m6h_open_folder};
+use c600_shell_host::services::{
+    m6h_choose_document_on, m6h_document, m6h_document_file, m6h_documents, m6h_edit_document_on, m6h_invoke_on,
+    m6h_open_folder,
+};
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
@@ -158,6 +161,39 @@ impl Host {
         }
     }
 
+    /// Asks for something of the solver's modules and what they agreed to (`m6h_overlay_copies`): what the call itself says.
+    pub fn copies(&self, request: &Value) -> Value {
+        let request = request.canonical();
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_overlay_copies(self.host, request.as_ptr(), request.len()) }, &request);
+        self.answer()
+    }
+
+    /// The answer with the number `asked`, or its refusal. The answers before it are passed over.
+    pub fn copies_told(&self, asked: i64) -> Result<Value, String> {
+        for _ in 0..20_000 {
+            let taken = self.copies(&json::object([("do", Value::String("take".to_owned()))]));
+            if taken.get("number") == Some(&Value::Int(asked)) {
+                let refused = taken.get("refused").and_then(Value::as_str);
+                return refused.map_or_else(|| Ok(taken.get("answer").unwrap().clone()), |why| Err(why.to_owned()));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("no answer to {asked}");
+    }
+
+    /// The solver looks at what the open script `source` of another author asks for, and agrees.
+    pub fn trust(&self, source: &str) {
+        let digest = c600_digest::sha256_hex(source.as_bytes());
+        let ask = |fields: &[(&str, &str)]| {
+            let request = fields.iter().map(|(name, value)| ((*name).to_owned(), Value::String((*value).to_owned())));
+            let number = self.copies(&Value::Object(request.collect())).get("number").and_then(Value::as_i64);
+            self.copies_told(number.expect("a number")).unwrap_or_else(|why| panic!("{why}"))
+        };
+        let shown = ask(&[("do", "script"), ("digest", &digest)]);
+        ask(&[("do", "agree"), ("digest", &digest), ("sheet", field(&shown, "sheet"))]);
+    }
+
     /// Runs a row of the solver's own solves (`m6h_lifecycle`): what the window shows of the solve that is open then.
     pub fn solve(&self, row: &str, args: Value) -> Value {
         let request = json::object([("row", Value::String(row.to_owned())), ("args", args)]).canonical();
@@ -198,6 +234,37 @@ impl Host {
         };
         self.ok(code, "edit");
         assert_eq!(self.document(id).get("contents").and_then(Value::as_str), Some(contents));
+    }
+
+    /// The document `id` with what its file has now, which the window asks for.
+    pub fn document_file(&self, id: &str) -> Value {
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_document_file(self.host, id.as_ptr(), id.len()) }, "document file");
+        self.answer()
+    }
+
+    /// The solver goes on with one `version` of the document `id`: its own `text`, or that of its `file`, which is `found`.
+    pub fn choose(&self, id: &str, found: &str, version: &str) {
+        let document = self.document(id);
+        let mark =
+            ["document", "number", "edit", "sha256", "file"].map(|key| (key, document.get(key).unwrap().clone()));
+        let opening = document.get("opening").unwrap().clone();
+        let expect = json::object([("opening", opening), ("document", json::object(mark))]).canonical();
+        let sha256 = c600_digest::sha256_hex(found.as_bytes());
+        let [expect, sha256, version] = [&*expect, &*sha256, version].map(str::as_bytes);
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe {
+            m6h_choose_document_on(
+                self.host,
+                expect.as_ptr(),
+                expect.len(),
+                sha256.as_ptr(),
+                sha256.len(),
+                version.as_ptr(),
+                version.len(),
+            )
+        };
+        self.ok(code, "choose");
     }
 
     /// Opens the folder `folder` to the documents: the name by which a file in it is named.
@@ -576,6 +643,14 @@ impl Host {
             self.ok(unsafe { m6h_pump(self.host) }, "pump");
         }
         assert_eq!(self.receipt().get("code"), Some(&Value::Null), "{}", self.receipt().canonical());
+    }
+
+    /// Opens a file with `source`, as somebody sent it, for the test `name`.
+    pub fn receives(&self, name: &str, source: &str) {
+        let folder = fresh(&format!("{name}-received"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(Path::new(&folder).join("sent.6cs"), source).unwrap();
+        self.open_script(&folder, "sent.6cs");
     }
 
     /// Sends a row of the documents as the window does, with what it shows of the document that `args` names, or of all

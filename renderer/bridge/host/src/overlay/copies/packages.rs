@@ -1,18 +1,24 @@
-//! Packages of other authors (ADR-D01.32): what the sheet shows of one, what the solver's consent lets run, and its end.
+//! Packages and opened scripts of other authors (ADR-D01.32): what the sheet shows of one, what the solver's consent lets run,
+//! and its end.
 //!
 //! - **A package** is one JSON object with the text of a module, the text's digest, and what its author says of it
 //!   ([`Manifest`]). [`package`] shows it with what each export really asks for by the language's check ([`asks`]), and changes
 //!   nothing. What asks for more than the package says is refused, and so is whatever no word of a package covers: a file, the
 //!   clock, chance, a change of the solver's records, a call that the check cannot follow, and a module of a library.
-//! - **The consent** is for the digest of the text ([`c600_overlay::Archive::agree`]) and names the words of the sheet. [`agree`]
-//!   saves the text as a version of the class `imported` first. Every text of that class in the library needs one, also when the
-//!   solver saved it from a script: a save is no consent.
+//! - **A script** that the solver opened is shown the same way ([`script`]), with what it asks for by the check as its words.
+//! - **The consent** is for the digest of the text ([`c600_overlay::Archive::agree`]) and names the words of the sheet, which
+//!   [`agree`] takes by the sheet's own digest ([`sheet`]): nothing is written down that the solver was not shown. The text of a
+//!   package is saved as a version of the class `imported` first. Every text of that class in the library needs a consent, also
+//!   when the solver saved it from a script: a save is no consent.
+//! - **What is typed into a script** goes on by the consent for that script while it asks for no more ([`Permits::carries`]): the
+//!   record of the texts has the opened text as its origin. A package's consent is for its bytes and goes on to nothing.
 //! - **[`Permits`]** is what the program knows of the consents. A version without one that holds is not there for any import
 //!   ([`Permits::withhold`]), so nothing that is built on it is used either. A program is activated only when each of its texts
-//!   that has a consent asks for no more than that ([`leans`]); a run looks at the permits when it begins and in every frame, and at
-//!   the file of the consent once more on its own thread ([`Permits::reread`]).
-//! - **Taking it back** ([`withdraw`]) stops the text in memory with the call itself ([`Permits::recall`]); the disk follows beside
-//!   the frame. Where the disk refuses, the text stays stopped until the program ends, and the refusal says so.
+//!   of another author has one and asks for no more than that ([`leans`]); a run looks at the permits when it begins and in every
+//!   frame, and at the file of the consent once more on its own thread ([`Permits::reread`]).
+//! - **Its end** stops the text in memory at once ([`Permits::recall`]); the disk follows beside the frame. The solver takes it
+//!   back ([`withdraw`]), or the file of the script has another text than the program knows of ([`outdate`]). Where the disk
+//!   refuses, the text stays stopped until the program ends, and a withdrawal says so.
 //! - Where nobody can say what the solver agreed to, as in safe mode, no text of another author runs at all.
 
 use c600_check::{Report, Row, Summary};
@@ -23,6 +29,8 @@ use c600_overlay::{Consent, Consents};
 use super::*;
 use crate::own_views::is_drawing;
 use crate::programs::{entries, may_hold_word};
+use crate::services::file_changed;
+use c600_session::documents::DocumentWorker;
 
 /// The words of a package. A drawing in the canvas is the least of the three that publish: each of them covers it.
 const WORDS: [&str; 5] = ["canvas", "panel", "preview", "read", "view"];
@@ -32,13 +40,34 @@ const MAX_PACKAGE: usize = 2 << 20;
 const MAX_ID: usize = 64;
 const MAX_LINE: usize = 200;
 
-const NOT_AGREED: &str =
-    "another author wrote it, and you have not agreed to it; agree to it in the list of your modules";
+const NOT_AGREED: &str = "another author wrote it, and you have not agreed to it";
 const TAKEN_BACK: &str =
     "another author wrote it, and you took your consent back; agree to it again in the list of your modules";
+const CHANGED: &str =
+    "another author wrote it, and your consent ended when its file had another text; agree to it again in \
+                       the list of your modules";
+/// Where the solver agrees to a version of the library.
+const IN_THE_LIST: &str = "; agree to it in the list of your modules";
+
+/// How a consent ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ended {
+    TakenBack,
+    /// The file of the script has another text than the one that the solver agreed to and went on with.
+    Changed,
+}
+
+impl Ended {
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Ended::TakenBack => TAKEN_BACK,
+            Ended::Changed => CHANGED,
+        }
+    }
+}
 
 /// What the program knows of the solver's consents.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct Permits {
     /// Where the consents are, for a last look at one.
     archive: Option<Archive>,
@@ -47,8 +76,15 @@ pub(crate) struct Permits {
     consents: Consents,
     /// The texts of other authors in the library, by their digests.
     foreign: BTreeSet<String>,
-    /// Those whose consent was taken back in this sitting, whatever the disk says.
-    recalled: BTreeSet<String>,
+    /// Those whose consent ended in this sitting, whatever the disk says.
+    recalled: BTreeMap<String, Ended>,
+}
+
+impl Default for Permits {
+    /// Those of a program that has not opened the account's folder: no text of another author runs.
+    fn default() -> Permits {
+        Permits::closed("your customisations are not open yet")
+    }
 }
 
 impl PartialEq for Permits {
@@ -65,9 +101,13 @@ pub(crate) struct Lean {
     /// What the solver calls it.
     called: String,
     digest: String,
+    /// Whether it is the program's own text, and no module that this one uses.
+    root: bool,
+    /// The text of the script that it was typed into, where that is another one.
+    origin: Option<String>,
     asks: BTreeSet<String>,
-    /// Whether it had a consent when the program was activated. It needs one from then on.
-    agreed: bool,
+    /// Whether it runs by a consent only: another author wrote it, or it had one when the program was activated.
+    needs: bool,
 }
 
 /// The digest of the text of a version.
@@ -84,7 +124,7 @@ fn is_foreign(kept: &Kept) -> bool {
 fn holds(consent: &Result<Consent, String>) -> Result<&BTreeSet<String>, String> {
     match consent {
         Ok(consent) if consent.withdrawn.is_none() => Ok(&consent.words),
-        Ok(_) => Err(TAKEN_BACK.to_owned()),
+        Ok(consent) => Err(if consent.changed { CHANGED } else { TAKEN_BACK }.to_owned()),
         Err(why) => Err(format!(
             "another author wrote it, and your consent does not count: {why}; agree to it again in the list of your modules"
         )),
@@ -94,7 +134,8 @@ fn holds(consent: &Result<Consent, String>) -> Result<&BTreeSet<String>, String>
 impl Permits {
     /// The permits of a program that cannot read the consents.
     pub(super) fn closed(why: &str) -> Permits {
-        Permits { closed: Some(why.to_owned()), ..Permits::default() }
+        let (closed, consents) = (Some(why.to_owned()), Consents::new());
+        Permits { archive: None, closed, consents, foreign: BTreeSet::new(), recalled: BTreeMap::new() }
     }
 
     /// The permits of `archive`, whose library is `library`.
@@ -107,13 +148,13 @@ impl Permits {
             closed,
             consents,
             foreign: foreign.collect(),
-            recalled: BTreeSet::new(),
+            recalled: BTreeMap::new(),
         }
     }
 
     /// The permits as the disk alone has them.
     pub(super) fn of_the_disk(self) -> Permits {
-        Permits { recalled: BTreeSet::new(), ..self }
+        Permits { recalled: BTreeMap::new(), ..self }
     }
 
     /// Whether the solver ever agreed to the text with `digest`, as far as the program knows.
@@ -122,8 +163,22 @@ impl Permits {
     }
 
     /// Stops the text with `digest` for as long as these permits are in force.
-    pub(crate) fn recall(&mut self, digest: &str) {
-        self.recalled.insert(digest.to_owned());
+    pub(crate) fn recall(&mut self, digest: &str, ended: Ended) {
+        self.recalled.insert(digest.to_owned(), ended);
+    }
+
+    /// Whether what is typed goes on by the consent for the text with `digest` from now on, and not by that for `origin`: the
+    /// solver agreed to more with it, or the other one holds no more.
+    pub(crate) fn goes_further(&self, digest: &str, origin: &str) -> bool {
+        let words = |digest: &str| self.consent(digest).filter(|_| self.carries(digest))?.ok();
+        let covered = |more: &BTreeSet<String>| words(origin).is_some_and(|had| within(had, more).is_ok());
+        digest != origin && words(digest).is_some_and(|words| !covered(words))
+    }
+
+    /// Whether the solver agreed to a script with the text of `digest`, so that what is typed into that goes on by it.
+    pub(crate) fn carries(&self, digest: &str) -> bool {
+        let script = self.consents.get(digest).is_some_and(|one| one.as_ref().is_ok_and(|one| one.script));
+        script && self.consent(digest).is_some_and(|words| words.is_ok())
     }
 
     fn unknown(&self) -> Option<String> {
@@ -137,12 +192,27 @@ impl Permits {
         self.unknown().unwrap_or_else(|| NOT_AGREED.to_owned())
     }
 
-    /// What the text with `digest` may ask for, or why it does not run; `None` for one that no consent is asked for.
-    fn text(&self, digest: &str) -> Option<Result<&BTreeSet<String>, String>> {
-        if self.recalled.contains(digest) {
-            return Some(Err(TAKEN_BACK.to_owned()));
+    /// What the consent for the text with `digest` lets it ask for, or how it ended; `None` where there never was one.
+    fn consent(&self, digest: &str) -> Option<Result<&BTreeSet<String>, String>> {
+        if let Some(ended) = self.recalled.get(digest) {
+            return Some(Err(ended.words().to_owned()));
         }
-        self.consents.get(digest).map(holds).or_else(|| self.foreign.contains(digest).then(|| Err(self.none())))
+        self.consents.get(digest).map(holds)
+    }
+
+    /// The same for a text that was typed into the one with `origin`. The consent for a package is for its bytes alone.
+    fn typed_into(&self, origin: &str) -> Option<Result<&BTreeSet<String>, String>> {
+        self.consent(origin).filter(|words| words.is_err() || self.carries(origin))
+    }
+
+    /// What the version of the library with `digest` may ask for, or why it does not run; `None` for one that no consent is
+    /// asked for.
+    fn text(&self, digest: &str) -> Option<Result<&BTreeSet<String>, String>> {
+        let none = || match self.unknown() {
+            Some(why) => why,
+            None => format!("{NOT_AGREED}{IN_THE_LIST}"),
+        };
+        self.consent(digest).or_else(|| self.foreign.contains(digest).then(|| Err(none())))
     }
 
     /// `stands` without the versions whose texts may not run now: these have the reason in the place of their texts.
@@ -157,13 +227,17 @@ impl Permits {
 
     /// Why a program that is made of `lean` may not run now, if so.
     fn refuses(&self, lean: &Lean) -> Option<String> {
-        let words = match self.text(&lean.digest) {
-            None if lean.agreed => Err(self.none()),
+        let consent = || self.consent(&lean.digest).or_else(|| self.typed_into(lean.origin.as_ref()?));
+        let words = match if lean.root { consent() } else { self.text(&lean.digest) } {
+            None if lean.needs => Err(self.none()),
             None => return None,
             Some(words) => words,
         };
-        let why = words.and_then(|words| within(words, &lean.asks)).err()?;
-        Some(format!("{} does not run: {why}", lean.called))
+        let more = |ask: &String| {
+            format!("another author wrote it, and you did not agree that it asks for {ask}; agree to that first")
+        };
+        let why = words.and_then(|words| within(words, &lean.asks).map_err(more)).err()?;
+        Some(format!("{} does not run: {why}; it asks for {}", lean.called, named(&lean.asks)))
     }
 
     /// Why a program that is made of `leans` may not run now, if so.
@@ -171,43 +245,72 @@ impl Permits {
         leans.iter().find_map(|lean| self.refuses(lean))
     }
 
-    /// The same by the files of the consents as they are now: another window may have taken one back. It reads the disk.
+    /// The same by the files of the consents as they are now: another window may have ended one. It reads the disk.
     pub(crate) fn reread(&self, leans: &[Lean]) -> Option<String> {
-        let now = |lean: &&Lean| {
-            let archive = self.archive.as_ref()?;
-            let consent = archive.consent(&lean.digest).transpose();
-            let consents = consent.map(|consent| (lean.digest.clone(), consent)).into_iter().collect();
-            Permits { consents, ..Permits::default() }.refuses(lean)
+        let now = |lean: &Lean| {
+            let Some(archive) = &self.archive else { return self.refuses(lean) };
+            let of = |digest: &String| Some((digest.clone(), archive.consent(digest).transpose()?));
+            let consents = std::iter::once(&lean.digest).chain(&lean.origin).filter_map(of).collect();
+            let (foreign, recalled) = (BTreeSet::new(), BTreeMap::new());
+            Permits { archive: None, closed: None, consents, foreign, recalled }.refuses(lean)
         };
-        leans.iter().filter(|lean| lean.agreed).find_map(|lean| now(&lean))
+        leans.iter().filter(|lean| lean.needs).find_map(now)
+    }
+
+    /// The text whose consent the program of `leans` runs by, where that is one for an opened script, which ends with a change of
+    /// its file.
+    pub(crate) fn script<'a>(&self, leans: &'a [Lean]) -> Option<&'a str> {
+        let root = leans.iter().find(|lean| lean.root)?;
+        let own = std::iter::once(&root.digest).chain(&root.origin).find(|digest| self.consent(digest).is_some())?;
+        Some(own.as_str()).filter(|digest| self.carries(digest))
     }
 }
 
-/// The texts that the program of `module` is made of and that a consent may be needed for: its own, with the digest `digest`
-/// and the class `class`, and the versions in `used`, whose texts are in `stands`. The refusal says why it may not run.
+/// The words of `asks` for a sentence.
+fn named(asks: &BTreeSet<String>) -> String {
+    let all: Vec<&str> = asks.iter().map(String::as_str).collect();
+    match &all[..] {
+        [] => "nothing".to_owned(),
+        [one] => (*one).to_owned(),
+        [before @ .., last] => format!("{} and {last}", before.join(", ")),
+    }
+}
+
+/// The texts that the program of `module` is made of and that a consent may be needed for: its own, with the digest `digest`,
+/// which came as `came`, and the versions in `used`, whose texts are in `stands`. The refusal says why it may not run.
 pub(crate) fn leans<'a>(
     permits: &Permits,
-    (module, digest, class): (&str, &str, Author),
+    (module, digest, came): (&str, &str, &Came),
     used: impl Iterator<Item = &'a Used>,
     stands: &Stands,
     (program, report): (&Program, &Report),
 ) -> Result<Vec<Lean>, String> {
-    let lean = |called: String, module: &str, digest: String| {
-        let agreed = permits.text(&digest).is_some_and(|words| words.is_ok());
-        let no = |why: String| format!("{called} does not run: {why}");
-        let asks = if agreed { all_asks(program, report, module).map_err(no)? } else { BTreeSet::new() };
-        let lean = Lean { called, digest, asks, agreed };
+    let lean = |module: &str, mut lean: Lean| {
+        lean.needs = lean.needs || permits.text(&lean.digest).is_some();
+        if lean.needs {
+            let no = |why: String| format!("{} does not run: another author wrote it, and {why}", lean.called);
+            lean.asks = all_asks(program, report, module).map_err(no)?;
+        }
         permits.refuses(&lean).map_or(Ok(lean), Err)
     };
-    if let Some(why) = permits.unknown().filter(|_| !matches!(class, Author::Own | Author::ForkedBuiltIn)) {
-        return Err(format!("{module} does not run: {why}"));
-    }
     let of = |used: &'a Used| {
         let stand = used.version.and_then(|_| stands.get(&used.called()))?.as_ref().ok()?;
-        Some((used.called(), used.module.as_str(), source(&stand.kept)))
+        let (called, digest) = (used.called(), source(&stand.kept));
+        let one = Lean { called, digest, root: false, origin: None, asks: BTreeSet::new(), needs: false };
+        Some((used.module.as_str(), one))
     };
-    let root = std::iter::once((module.to_owned(), module, digest.to_owned()));
-    root.chain(used.filter_map(of)).map(|(called, module, digest)| lean(called, module, digest)).collect()
+    let origin = match came {
+        Came::Imported { origin } if origin != digest => Some(origin.clone()),
+        _ => None,
+    };
+    let (called, digest, asks) = (module.to_owned(), digest.to_owned(), BTreeSet::new());
+    let root = Lean { called, digest, root: true, origin, asks, needs: is_another(came) };
+    std::iter::once((module, root)).chain(used.filter_map(of)).map(|(module, one)| lean(module, one)).collect()
+}
+
+/// Whether the solver may not have written a text that came as `came`.
+fn is_another(came: &Came) -> bool {
+    matches!(came, Came::Imported { .. } | Came::Unknown)
 }
 
 /// What an export asks for.
@@ -219,13 +322,8 @@ struct Asks {
 }
 
 /// Whether `words` cover all of `asks`, or the first that they do not.
-fn within(words: &BTreeSet<String>, asks: &BTreeSet<String>) -> Result<(), String> {
-    match asks.iter().find(|ask| !covers(words, ask)) {
-        None => Ok(()),
-        Some(ask) => {
-            Err(format!("another author wrote it, and you did not agree that it asks for {ask}; read its file again"))
-        }
-    }
+fn within<'a>(words: &BTreeSet<String>, asks: &'a BTreeSet<String>) -> Result<(), &'a String> {
+    asks.iter().find(|ask| !covers(words, ask)).map_or(Ok(()), Err)
 }
 
 fn covers(words: &BTreeSet<String>, ask: &str) -> bool {
@@ -430,14 +528,35 @@ impl Manifest {
     fn consent(&self) -> Consent {
         Consent {
             digest: self.digest.clone(),
+            script: false,
             id: self.id.clone(),
             title: self.title.clone(),
             author: self.author.clone(),
             words: self.words.clone(),
             agreed: 0,
             withdrawn: None,
+            changed: false,
         }
     }
+}
+
+/// The consent for a text that nobody says anything of but its name: a version of the library, or a script.
+fn plain(digest: String, script: bool, module: &str, words: BTreeSet<String>) -> Consent {
+    let (id, title, author) = (module.to_owned(), module.to_owned(), String::new());
+    Consent { digest, script, id, title, author, words, agreed: 0, withdrawn: None, changed: false }
+}
+
+/// The digest of what the window shows before the solver agrees to `consent`. [`agree`] writes down only that.
+fn sheet(consent: &Consent) -> String {
+    let shown = json::object([
+        ("author", text(&consent.author)),
+        ("digest", text(&consent.digest)),
+        ("id", text(&consent.id)),
+        ("script", Value::Bool(consent.script)),
+        ("title", text(&consent.title)),
+        ("words", list_of(&consent.words)),
+    ]);
+    sha256_hex(shown.canonical().as_bytes())
 }
 
 /// Whether `c` breaks a line or shows its neighbours otherwise than they stand. The two joiners belong to the writing of some
@@ -493,6 +612,13 @@ fn list_of<'a>(words: impl IntoIterator<Item = &'a String>) -> Value {
     Value::Array(words.into_iter().map(|word| text(word)).collect())
 }
 
+/// What the exports ask for, for the window.
+fn entries_of(exports: &[Asks]) -> Value {
+    let one =
+        |one: &Asks| json::object([("name", text(&one.name)), ("kind", text(one.kind)), ("asks", list_of(&one.words))]);
+    Value::Array(exports.iter().map(one).collect())
+}
+
 /// What the sheet shows of the package `file`. Nothing is written; the program keeps it in memory for [`agree`].
 pub(super) fn package(on: &Ground, file: &str) -> Result<Value, String> {
     let refused = |why: String| format!("this package was not read: {why}");
@@ -500,8 +626,6 @@ pub(super) fn package(on: &Ground, file: &str) -> Result<Value, String> {
     let permits = on.permits(&library);
     let manifest = Manifest::read(file).map_err(refused)?;
     let looked = look(on, &library, &manifest).map_err(refused)?;
-    let export =
-        |one: &Asks| json::object([("name", text(&one.name)), ("kind", text(one.kind)), ("asks", list_of(&one.words))]);
     let answer = json::object([
         ("version", Value::Int(OVERLAY_VERSION)),
         ("id", text(&manifest.id)),
@@ -512,50 +636,125 @@ pub(super) fn package(on: &Ground, file: &str) -> Result<Value, String> {
         ("digest", text(&manifest.digest)),
         ("digest_matches", Value::Bool(true)),
         ("capabilities", list_of(&manifest.words)),
-        ("entries", Value::Array(looked.exports.iter().map(export).collect())),
-        (
-            "consent",
-            permits.consents.get(&manifest.digest).map_or(Value::Null, |_| permits.told(&manifest.digest, None)),
-        ),
+        ("entries", entries_of(&looked.exports)),
+        ("sheet", text(&sheet(&manifest.consent()))),
+        ("consent", permits.earlier(&manifest.digest)),
     ]);
     *on.last_read.lock().unwrap_or_else(PoisonError::into_inner) = Some(manifest);
     Ok(answer)
 }
 
-/// Saves the package with `digest` in the library, where it is not there yet, and writes the solver's consent down. The text is
-/// that of the package that was read last, of an earlier consent, or of a module of another author that the library has.
-pub(super) fn agree(on: &Ground, digest: &str) -> Result<Value, String> {
-    let refused = |why: String| format!("you did not agree to this package: {why}");
+/// An open script of the session, as it was when the window asked.
+pub(super) struct Opened {
+    pub id: String,
+    /// Its text with plain line ends, and the digest of that.
+    pub source: String,
+    pub digest: String,
+    pub came: Came,
+    pub documents: DocumentWorker,
+}
+
+/// Why nobody can agree to a script now.
+pub(super) const TWO_TEXTS: &str = "its file has another text on the disk by now; choose one of the two first";
+
+impl Opened {
+    /// Refuses while the solver has not said which of two texts counts: a consent would end with the next look at the file.
+    fn one_text(&mut self) -> Result<(), String> {
+        match file_changed(&mut self.documents, &self.id)? {
+            true => Err(TWO_TEXTS.to_owned()),
+            false => Ok(()),
+        }
+    }
+
+    /// What the script would be agreed to for, and what its exports ask for.
+    fn look(&mut self, on: &Ground, library: &Stands) -> Result<(Consent, Vec<Asks>), String> {
+        match &self.came {
+            Came::Imported { .. } => {}
+            Came::Own | Came::Forked { .. } => {
+                return Err("it is your own text, and nobody has to agree to it".to_owned())
+            }
+            Came::Unknown => return Err(UNKNOWN.to_owned()),
+        }
+        self.one_text()?;
+        let kept = Kept::own(self.source.as_bytes(), Ingress::Import).map_err(|why| because(why.words))?;
+        let shelved = shelve(&kept, &on.open(library)).map_err(|why| because(why.words))?;
+        let exports = asks(&shelved.program, &shelved.report, module(&kept))?;
+        let words = exports.iter().flat_map(|one| one.words.iter().cloned()).collect();
+        Ok((plain(self.digest.clone(), true, module(&kept), words), exports))
+    }
+}
+
+/// What the sheet shows of the open script `opened`. Nothing is written.
+pub(super) fn script(on: &Ground, opened: Option<Opened>) -> Result<Value, String> {
+    let refused = |why: String| format!("this script was not looked at: {why}");
+    let mut opened = opened.ok_or_else(|| refused("no open script has this text".to_owned()))?;
+    let library = on.library()?.1;
+    let (consent, exports) = opened.look(on, &library).map_err(refused)?;
+    Ok(json::object([
+        ("version", Value::Int(OVERLAY_VERSION)),
+        ("module", text(&consent.id)),
+        ("digest", text(&consent.digest)),
+        ("capabilities", list_of(&consent.words)),
+        ("entries", entries_of(&exports)),
+        ("sheet", text(&sheet(&consent))),
+        ("consent", on.permits(&library).earlier(&consent.digest)),
+    ]))
+}
+
+/// Before the reason why a consent was not written down.
+pub(super) const NO_CONSENT: &str = "you did not agree to this text: ";
+
+/// Writes down that the solver agrees to what the sheet with the digest `shown` had of the text with `digest`: that of the
+/// package that was read last, which is saved in the library where it is not there yet, of an earlier consent, of a module of
+/// another author that the library has, or of the open script `opened`.
+pub(super) fn agree(on: &Ground, digest: &str, shown: &str, opened: Option<Opened>) -> Result<Value, String> {
+    let refused = |why: String| format!("{NO_CONSENT}{why}");
     let archive = on.archive()?;
     let library = on.library()?.1;
     let there = library.iter().filter_map(|(name, stand)| Some((version(name)?, stand.as_ref().ok()?)));
     let there = there.filter(|(_, stand)| is_foreign(&stand.kept) && source(&stand.kept) == digest);
     let there = there.max_by_key(|((_, number), _)| *number);
     let read = on.last_read.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let mut told = Vec::new();
-    let mut saved = there.map(|((module, number), stand)| (module.to_owned(), number, stand.digest.clone()));
-    let (consent, new) = match read.filter(|read| read.digest == digest) {
-        Some(manifest) => {
-            let looked = look(on, &library, &manifest).map_err(refused)?;
-            let new = saved.is_none();
-            if new {
-                let (number, one) = archive.save(&own(&looked.kept)[0], &looked.uses)?;
-                saved = Some((module(&looked.kept).to_owned(), number, one.digest));
-                told.extend(one.told);
-            }
-            (manifest.consent(), new)
+    let read = read.filter(|read| read.digest == digest);
+    let (mut told, mut saved, mut new) = (Vec::new(), None, false);
+    saved.clone_from(&there.map(|((module, number), stand)| (module.to_owned(), number, stand.digest.clone())));
+    // Each of them that is there, so that a refusal is about the one that the solver looks at.
+    let earlier = archive.consent(digest).ok().flatten();
+    let kept = there.map(|(_, stand)| of_a_version(&stand.kept, &on.open(&library)));
+    let mut opened = opened;
+    let two = opened.as_mut().and_then(|opened| opened.one_text().err());
+    let script = opened.map(|mut opened| opened.look(on, &library).map(|(consent, _)| consent));
+    let none = read.is_none() && earlier.is_none() && kept.is_none() && script.is_none();
+    let is = |consent: &Consent| sheet(consent) == shown;
+    let consent = if let Some(manifest) = read.filter(|read| is(&read.consent())) {
+        let looked = look(on, &library, &manifest).map_err(refused)?;
+        new = saved.is_none();
+        if new {
+            let (number, one) = archive.save(&own(&looked.kept)[0], &looked.uses)?;
+            saved = Some((module(&looked.kept).to_owned(), number, one.digest));
+            told.extend(one.told);
         }
-        None => match (archive.consent(digest), there) {
-            (Ok(Some(consent)), _) => (consent, false),
-            (_, Some(((module, _), stand))) => {
-                let shelved = shelve(&stand.kept, &on.open(&library)).map_err(|why| refused(because(why.words)))?;
-                let words = all_asks(&shelved.program, &shelved.report, module).map_err(refused)?;
-                let (id, title) = (module.to_owned(), module.to_owned());
-                let author = String::new();
-                (Consent { digest: digest.to_owned(), id, title, author, words, agreed: 0, withdrawn: None }, false)
+        manifest.consent()
+    } else if let Some(consent) = earlier.filter(is) {
+        match two {
+            Some(why) if consent.script => return Err(refused(why)),
+            _ => consent,
+        }
+    } else {
+        let mut why = match none {
+            true => "the program has none with this digest; read its file first",
+            false => "what it asks for is not what you were shown; look at it again",
+        }
+        .to_owned();
+        let mut found = None;
+        for one in kept.into_iter().chain(script) {
+            match one {
+                Ok(consent) if is(&consent) => found = Some(consent),
+                Ok(_) => {}
+                Err(no) => why = no,
             }
-            _ => return Err("there is no package with this digest to agree to; read its file first".to_owned()),
-        },
+        }
+        found.ok_or_else(|| refused(why))?
     };
     let agreed = match archive.agree(&consent) {
         Ok(more) => {
@@ -584,6 +783,13 @@ pub(super) fn agree(on: &Ground, digest: &str) -> Result<Value, String> {
     ]))
 }
 
+/// The consent that the solver would give for `kept`, a version of the library of another author.
+fn of_a_version(kept: &Kept, open: &Stands) -> Result<Consent, String> {
+    let shelved = shelve(kept, open).map_err(|why| because(why.words))?;
+    let words = all_asks(&shelved.program, &shelved.report, module(kept))?;
+    Ok(plain(source(kept), false, module(kept), words))
+}
+
 /// Writes down that the consent for the text with `digest` was taken back. The program has stopped that text already.
 pub(super) fn withdraw(on: &Ground, digest: &str) -> Result<Value, String> {
     let archive = on.archive()?;
@@ -591,7 +797,7 @@ pub(super) fn withdraw(on: &Ground, digest: &str) -> Result<Value, String> {
         // Where the disk still has it, the next start of the program would use it.
         match archive.consent(digest) {
             Ok(Some(consent)) if consent.withdrawn.is_none() => {
-                format!("{why}; the package is stopped until the program ends, and may run again after that; try again")
+                format!("{why}; the text is stopped until the program ends, and may run again after that; try again")
             }
             _ => why,
         }
@@ -599,30 +805,51 @@ pub(super) fn withdraw(on: &Ground, digest: &str) -> Result<Value, String> {
     Ok(json::object([("version", Value::Int(OVERLAY_VERSION)), ("digest", text(digest)), ("told", list_of(&told))]))
 }
 
+/// Writes down that the consent for the script with `digest` ended with a change of its file, where the disk still has it. It
+/// is an error only while the consent may stand there.
+pub(super) fn outdate(on: &Ground, digest: &str) -> Result<Value, String> {
+    let archive = on.archive()?;
+    match (archive.outdate(digest), archive.consent(digest)) {
+        (Ok(_), _) | (_, Ok(None)) => Ok(Value::Null),
+        (Err(why), _) => Err(why),
+    }
+}
+
 impl Permits {
-    /// The consent for the text with `digest` as the list has it. `asks` is what the text asks for by the check, for one that
-    /// the solver never agreed to.
-    fn told(&self, digest: &str, asks: Option<Result<BTreeSet<String>, String>>) -> Value {
+    /// The consent for the text with `digest` as the list has it. `would` is the one that the solver would give, for a text
+    /// without one that reads.
+    fn told(&self, digest: &str, would: Option<Result<Consent, String>>) -> Value {
         let consent = self.consents.get(digest).and_then(|consent| consent.as_ref().ok());
         let line = |of: fn(&Consent) -> &String| consent.map_or(Value::Null, |consent| text(of(consent)));
         let time = |of: fn(&Consent) -> Option<i64>| consent.and_then(of).map_or(Value::Null, Value::Int);
-        let (asks, more) = match asks {
-            Some(Ok(asks)) => (Some(asks), None),
+        let (would, more) = match would {
+            Some(Ok(would)) => (Some(would), None),
             Some(Err(why)) => (None, Some(format!("no consent is possible: {why}"))),
             None => (None, None),
         };
-        let words = consent.map(|consent| &consent.words).or(asks.as_ref());
+        let shown = consent.or(would.as_ref());
         let why = more.or_else(|| self.text(digest)?.err());
         json::object([
             ("digest", text(digest)),
+            ("script", consent.map_or(Value::Null, |consent| Value::Bool(consent.script))),
             ("id", line(|consent| &consent.id)),
             ("title", line(|consent| &consent.title)),
             ("author", line(|consent| &consent.author)),
-            ("capabilities", words.map_or(Value::Null, list_of)),
+            ("capabilities", shown.map_or(Value::Null, |shown| list_of(&shown.words))),
+            ("sheet", shown.map_or(Value::Null, |shown| text(&sheet(shown)))),
             ("agreed", time(|consent| Some(consent.agreed))),
             ("withdrawn", time(|consent| consent.withdrawn)),
             ("reason", why.map_or(Value::Null, |why| text(&why))),
         ])
+    }
+
+    /// The consent that is there for the text with `digest`, whether it holds or not, as the list has it, or null.
+    fn earlier(&self, digest: &str) -> Value {
+        if self.has_consent(digest) {
+            self.told(digest, None)
+        } else {
+            Value::Null
+        }
     }
 
     /// The consent of `kept`, a version of the library, as the list has it; null for a module of the solver's own.
@@ -631,12 +858,8 @@ impl Permits {
             return Value::Null;
         }
         let digest = source(kept);
-        let asks = || {
-            let shelved = shelve(kept, open).map_err(|why| because(why.words))?;
-            all_asks(&shelved.program, &shelved.report, module(kept))
-        };
-        let never = !self.consents.contains_key(&digest);
-        self.told(&digest, never.then(asks))
+        let reads = self.consents.get(&digest).is_some_and(Result::is_ok);
+        self.told(&digest, (!reads).then(|| of_a_version(kept, open)))
     }
 
     /// Every consent, each with the versions of `library` that it is for.

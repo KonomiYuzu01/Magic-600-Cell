@@ -62,7 +62,7 @@ use crate::turns::{self, Puzzle};
 use crate::{evidence, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT};
 
 mod copies;
-pub(crate) use copies::{leans, Lean, Permits};
+pub(crate) use copies::{leans, write_ends, Ended, Lean, Permits};
 
 /// The version field of every JSON object this module answers.
 pub const OVERLAY_VERSION: i64 = 1;
@@ -1687,8 +1687,9 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 /// | `{"do": "save", "text"}` | saves the text of a script as the next version of the module that it names: `{"version", "module", "number", "digest", "origin", "told"}` |
 /// | `{"do": "remove", "name"}` | removes a file that was set aside, or a version by its digest that no other one and no open script uses, and answers the list |
 /// | `{"do": "restore", "name", "version", "digest"}` | brings a removed version back with its number and its text, and answers the list |
-/// | `{"do": "package", "text"}` | what the file of a package of another author has and asks for: `{"version", "id", "title", "author", "file", "module", "digest", "digest_matches", "capabilities", "entries": [{"name", "kind", "asks"}], "consent"}` |
-/// | `{"do": "agree", "digest"}` | saves the module of the package that was read last, or finds it in the library, and writes the solver's consent down: `{"version", "module", "number", "digest", "agreed", "told"}` |
+/// | `{"do": "package", "text"}` | what the file of a package of another author has and asks for: `{"version", "id", "title", "author", "file", "module", "digest", "digest_matches", "capabilities", "entries": [{"name", "kind", "asks"}], "sheet", "consent"}` |
+/// | `{"do": "script", "digest"}` | the same of an open script of another author, with what it asks for as its `capabilities`: `{"version", "module", "digest", "capabilities", "entries", "sheet", "consent"}` |
+/// | `{"do": "agree", "digest", "sheet"}` | writes the solver's consent for what the `sheet` had down; the module of a package is saved first, unless the library has it: `{"version", "module", "number", "digest", "agreed", "told"}`, where `module`, `number` and `digest` name the version in the library and are null without one |
 /// | `{"do": "withdraw", "digest"}` | takes the consent back: `{"version", "digest", "told"}` |
 ///
 /// - `modules` are the names of the shipped modules that may be copied. `entries` is what the overlay names, each as
@@ -1703,14 +1704,21 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 ///   says why it cannot be used. `used_by` has each version of another module that imports the version `on` of this one. A version with `removed` true was removed: it
 ///   cannot be used and has no `origin`, its number is never given again, and `reason` says why it cannot be brought back, and
 ///   is null for one that can.
-/// - `consent` is null for a module that the solver wrote. For one of another author it is `{"digest", "id", "title", "author",
-///   "capabilities", "agreed", "withdrawn", "reason"}`: the digest of the text, which `agree` and `withdraw` take, what the
-///   package said of itself, the words that the consent has, or that the text asks for where there is none, the two times in
-///   seconds since 1970, and why nothing of it may run now, or null. `consents` has the same for each consent that is there,
-///   with the `versions` that it is for, such as `rings@1`.
-/// - The digest in `agree` and `withdraw` is the SHA-256 of the text, with `sha256:` before it or without. A withdrawal stops
-///   the text with the call itself, a run of it with the next frame. `agreed` is false where the module was saved and the
-///   consent was not; `told` says why. The program keeps one package that it read, until the next one.
+/// - `consent` is null for a module that the solver wrote. For one of another author it is `{"digest", "script", "id", "title",
+///   "author", "capabilities", "sheet", "agreed", "withdrawn", "reason"}`: the digest of the text, which `agree` and `withdraw`
+///   take, whether the consent is for an opened script and not for a package, what the package said of itself, the words that
+///   the consent has, or that the text asks for where there is none, what `agree` takes for these, the two times in seconds
+///   since 1970, and why nothing of it may run now, or null. `consents` has the same for each consent that is there, with the
+///   `versions` that it is for, such as `rings@1`.
+/// - The digest in `script`, `agree` and `withdraw` is the SHA-256 of the text, that of a script with plain line ends, with
+///   `sha256:` before it or without. A withdrawal stops the text with the call itself, a run of it with the next frame.
+///   `agreed` is false where the module was saved and the consent was not; `told` says why.
+/// - `sheet` stands for what the solver is shown: the text, the words and what the package says of itself. `agree` takes the one
+///   that was shown, and refuses where the program has no other one for that text by now. It looks at the package that was
+///   read last, the consent that is there, the library and the open scripts.
+/// - A script of another author, opened from a file, is activated and runs only by a consent. What the solver types into it
+///   goes on by that one while it asks for no more, and asks anew otherwise. The consent ends when the file has another text
+///   than the program knows of; `reason` says so. That for a package is for its bytes alone.
 /// - `take` has, for the newest version of each module and each module of which it imports an earlier version than the newest,
 ///   `{"name", "module", "from", "to", "edit": {"start", "end", "text"}, "reason"}`: the edit of its text that takes the
 ///   newest, with places in Unicode scalars. `reason` says why the text would be refused after that edit alone.

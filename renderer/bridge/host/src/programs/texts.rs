@@ -8,6 +8,7 @@
 //! - **An opened text** is looked up by its digest ([`Texts::find`]): what the host met in this run, then the record. One
 //!   that neither knows came from a file, so it is `imported`; nobody says who wrote it. While the record does not read,
 //!   it is `unknown`.
+//! - **What a consent is for** follows the text of another author's script into what is typed there: [`super::lines`].
 //! - **Written down** is the text of a script that was saved or kept with the session ([`Bench::kept`]), after its file is,
 //!   the text of a program that is activated ([`Bench::activated`]) and of one that runs ([`Bench::ran`]), with the class that the
 //!   text has. No caller names one.
@@ -102,7 +103,12 @@ impl Document {
         // Bytes that were written here before somebody sent them stay the solver's: they are the same bytes, and an import
         // of one's own script, from a backup or from a friend who had it, would otherwise take it away.
         let own = route == "imported" && digest.is_some_and(|digest| texts.find(digest) == Came::Own);
-        self.set(digest, if own { Came::Own } else { came_by(route, digest, lineage) }, texts);
+        let came = if own { Came::Own } else { came_by(route, digest, lineage) };
+        if let (Came::Imported { origin }, Came::Imported { origin: new }) = (&mut self.came, &came) {
+            // Nobody typed these bytes, so what the solver agreed to for the text before is not for them.
+            origin.clone_from(new);
+        }
+        self.set(digest, came, texts);
     }
 
     fn set(&mut self, digest: Option<&str>, came: Came, texts: &mut Texts) {
@@ -241,9 +247,11 @@ impl Texts {
         self.record = Some(record);
     }
 
-    /// The editor has a text that came as `came`. Of the same bytes the more trusted class stands, as in the record.
+    /// The editor has a text that came as `came`. Of the same bytes the more trusted class stands, as in the record, and of two
+    /// scripts of other authors the one that they were typed into last.
     fn met(&mut self, digest: &str, came: &Came) {
-        let better = self.met.get(digest).is_none_or(|had| came.rank() < had.rank());
+        let later = |had: &Came| matches!((had, came), (Came::Imported { .. }, Came::Imported { .. }));
+        let better = self.met.get(digest).is_none_or(|had| came.rank() < had.rank() || later(had));
         if better {
             self.met.insert(digest.to_owned(), came.clone());
         }
@@ -330,6 +338,7 @@ impl Held {
             _ if typed => changes.typed(script.as_deref()),
             _ => {}
         }
+        self.settle();
     }
 
     /// The digest of the text that the script `id` has now, or that the field has when no script is named.
@@ -381,6 +390,7 @@ impl Bench {
             Some(heard) if counted => heard.digest = Some(digest),
             _ => changes.has(id, Some(&digest)),
         }
+        held.settle();
     }
 
     /// The row `row` of a document completed, and answered `document`. A script's file or the session's log was written
@@ -399,6 +409,9 @@ impl Bench {
         if made || row == DOCUMENT_CLOSE_ROW {
             let script = services.script(id);
             Arc::make_mut(&mut held.changes).changed(id, script.as_ref().map(|script| &*script.digest));
+            if let Some(script) = script.filter(|_| made) {
+                held.reopened(id, &script.digest);
+            }
         }
         let (shown, texts) = held.texts();
         let saves = matches!(row, DOCUMENT_SAVE_ROW | DOCUMENT_SAVE_AS_ROW);

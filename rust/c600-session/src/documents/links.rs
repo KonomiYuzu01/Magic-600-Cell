@@ -187,6 +187,15 @@ pub(super) fn look(held: &mut impl Held, document: &str) -> Result<Value, Error>
     })
 }
 
+/// Whether the document's file has another text now ([`super::DocumentWorker::changed`]).
+pub(super) fn other_text(held: &mut impl Held, document: &str) -> Result<bool, Error> {
+    let Ok(number) = held.with(|s| s.opening(document)) else { return Ok(false) };
+    in_turn(held, number, |held| {
+        present(held, document, number)?;
+        held.with(|s| Ok(s.current(document, number)?.note == Some(CHANGED)))
+    })
+}
+
 /// Goes on with one of the two texts that were shown ([`SharedDocuments::choose`]).
 pub(super) fn choose(held: &mut impl Held, mark: &Value, sha256: &str, version: Version) -> Result<(), Error> {
     let other =

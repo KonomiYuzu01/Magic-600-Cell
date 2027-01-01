@@ -15,8 +15,8 @@
 //!   name, once the language takes it with all that it imports ([`shelve`]). The program keeps the versions in memory
 //!   ([`Overlay::library`]) beside the copies in use: they are read at the first lay, and again beside the frame by each job
 //!   that looks at the archive. A script names the version in its own text, so no save changes what an importer uses.
-//! - **Packages of other authors** and what the solver agreed to of them: [`packages`]. Whatever uses the library asks
-//!   [`Permits`] first, so [`Known`] has the two together.
+//! - **Packages and opened scripts of other authors**, and what the solver agreed to of them: [`packages`]. Whatever uses the
+//!   library asks [`Permits`] first, so [`Known`] has the two together.
 //! - **Nothing goes away by itself.** Each text that was kept stays in the archive, whatever the overlay names. A version that
 //!   the solver removes is only taken off the library: the scripts of closed solves and the saved runs may name it, which
 //!   nobody sees here, so the archive keeps its text and [`restore`] brings it back. In safe mode nothing is read or written
@@ -48,7 +48,8 @@ use c600_tools::tool::{checker, contract};
 
 use super::{held, layer, live_tools, refresh, refuse, text, File, Overlay, OVERLAY_VERSION};
 use packages::LastRead;
-pub(crate) use packages::{leans, Lean, Permits};
+use packages::Opened;
+pub(crate) use packages::{leans, Ended, Lean, Permits};
 
 use crate::computing::Worker;
 use crate::{Failure, ShellHost, WorkerWatch, M6H_E_INVALID_ARGUMENT};
@@ -181,7 +182,7 @@ impl Overlay {
         let mut stands: Stands =
             dropped.chain(laid.tools.iter().map(|(place, tool)| (place.clone(), whole(tool)))).collect();
         let known = self.known();
-        let permits = known.permits_after(self.jobs.recalled.keys());
+        let permits = known.permits_after(&self.jobs.recalled);
         stands.extend(permits.withhold(&known.library));
         (stands, permits)
     }
@@ -199,10 +200,10 @@ impl Known {
         Known { library: unread(why), permits: Permits::closed(why) }
     }
 
-    /// The permits with the texts stopped that the solver took a consent back for since the disk was read.
-    fn permits_after<'a>(&self, recalled: impl IntoIterator<Item = &'a String>) -> Permits {
+    /// The permits with the texts stopped whose consent ended since the disk was read.
+    fn permits_after(&self, recalled: &BTreeMap<String, (u64, Ended)>) -> Permits {
         let mut permits = self.permits.clone();
-        recalled.into_iter().for_each(|digest| permits.recall(digest));
+        recalled.iter().for_each(|(digest, (_, ended))| permits.recall(digest, *ended));
         permits
     }
 }
@@ -265,6 +266,8 @@ type Work = Box<dyn FnOnce() -> Told + Send>;
 struct Asked {
     number: u64,
     list: bool,
+    /// The text whose consent ended by itself, where the job writes that down. Nobody asked, so nobody is answered.
+    ends: Option<String>,
     /// The session, where the answer has a text that goes into a script of it.
     into: Option<Option<Arc<()>>>,
 }
@@ -283,9 +286,11 @@ pub(super) struct Jobs {
     known: Mutex<Option<Arc<Known>>>,
     /// The texts that the solver agrees to with a job whose answer was not taken yet, each with the job's number.
     agreeing: BTreeMap<String, u64>,
-    /// The texts whose consent was taken back, each with the number of the job that writes it down. Only a later consent takes
-    /// one off, whatever became of that job.
-    recalled: BTreeMap<String, u64>,
+    /// The texts whose consent ended, each with the number of the job that writes it down. Only a later consent takes one off,
+    /// whatever became of that job.
+    recalled: BTreeMap<String, (u64, Ended)>,
+    /// Those of them that ended by themselves and that the disk did not take. The next request tries again.
+    unwritten: BTreeSet<String>,
     last_read: LastRead,
 }
 
@@ -302,10 +307,22 @@ impl Jobs {
         if list {
             self.waits.retain(|(asked, _)| !asked.list);
         }
+        self.push(Asked { number: 0, list, ends: None, into }, work)
+    }
+
+    fn push(&mut self, asked: Asked, work: Work) -> u64 {
         self.last += 1;
-        self.waits.push_back((Asked { number: self.last, list, into }, work));
+        self.waits.push_back((Asked { number: self.last, ..asked }, work));
         self.turn();
         self.last
+    }
+
+    /// Has the end of the consent for the text with `digest` written down, which its file brought.
+    fn end(&mut self, digest: String, on: Ground) {
+        let of = digest.clone();
+        let asked = Asked { number: 0, list: false, ends: Some(digest.clone()), into: None };
+        let number = self.push(asked, Box::new(move || packages::outdate(&on, &of).into()));
+        self.recalled.insert(digest, (number, Ended::Changed));
     }
 
     /// Takes in what is finished and starts the next one. It never waits.
@@ -323,7 +340,11 @@ impl Jobs {
                         Told::from(Err("the program could not do this beside the window; try again".to_owned()))
                     }
                 };
-                self.done.push_back((asked, told));
+                match asked.ends {
+                    None => self.done.push_back((asked, told)),
+                    Some(digest) if told.answer.is_err() => drop(self.unwritten.insert(digest)),
+                    Some(_) => {}
+                }
             }
             let Some((asked, work)) = self.waits.pop_front() else { return };
             let lost = |_| Told::from(Err("this did not end, by a fault of the program; try again".to_owned()));
@@ -350,7 +371,7 @@ fn take(shell: &mut ShellHost) -> Result<Value, Failure> {
     };
     if let Some((asked, _)) = &done {
         jobs.agreeing.retain(|_, by| *by != asked.number);
-        jobs.recalled.retain(|recalled, by| agreed.as_ref() != Some(recalled) || *by > asked.number);
+        jobs.recalled.retain(|recalled, (by, _)| agreed.as_ref() != Some(recalled) || *by > asked.number);
     }
     let into = done.and_then(|(asked, _)| asked.into);
     if into.is_some_and(|of| of.as_ref().map(Arc::as_ptr) != now.as_ref().map(Arc::as_ptr)) {
@@ -359,7 +380,7 @@ fn take(shell: &mut ShellHost) -> Result<Value, Failure> {
     if let Some(known) = known {
         let jobs = &held(shell)?.jobs;
         let had = jobs.known.lock().unwrap_or_else(PoisonError::into_inner).replace(Arc::clone(&known));
-        let permits = known.permits_after(jobs.recalled.keys());
+        let permits = known.permits_after(&jobs.recalled);
         if !had.is_some_and(|had| same(&had.library, &known.library)) || *shell.bench.permits() != permits {
             let mut stands = Stands::clone(&shell.bench.stands());
             stands.retain(|name, _| !name.contains('@'));
@@ -432,13 +453,28 @@ pub(super) fn ask(shell: &mut ShellHost, request: &str) -> Result<Value, Failure
             let file = word("text");
             Box::new(move |on| packages::package(&on, &file).into())
         }
-        ("agree" | "withdraw", ["digest", "do"]) if text_of.is_empty() => {
+        ("withdraw" | "script", ["digest", "do"]) | ("agree", ["digest", "do", "sheet"]) if text_of.is_empty() => {
             return Err((M6H_E_INVALID_ARGUMENT, "`digest` is not the SHA-256 of a text".to_owned()));
         }
-        ("agree", ["digest", "do"]) => {
-            let digest = text_of.clone();
+        ("script", ["digest", "do"]) => {
+            shell.drain_keys()?;
+            let opened = opened(shell, &text_of);
+            Box::new(move |on| packages::script(&on, opened).into())
+        }
+        ("agree", ["digest", "do", "sheet"]) => {
+            let (digest, sheet) = (text_of.clone(), of_a_text(&word("sheet")));
+            if sheet.is_empty() {
+                return Err((M6H_E_INVALID_ARGUMENT, "`sheet` is not one that the program showed".to_owned()));
+            }
+            shell.drain_keys()?;
+            let opened = opened(shell, &digest);
+            let services = shell.turns.as_mut().map(|turns| turns.services());
+            let two = services.is_some_and(|services| shell.bench.has_two_texts(&digest, services));
             Box::new(move |on| {
-                let answer = packages::agree(&on, &digest);
+                if two {
+                    return Told::from(Err(format!("{}{}", packages::NO_CONSENT, packages::TWO_TEXTS)));
+                }
+                let answer = packages::agree(&on, &digest, &sheet, opened);
                 let agreed = answer.as_ref().is_ok_and(|answer| answer.get("agreed") == Some(&Value::Bool(true)));
                 Told { agreed: agreed.then_some(digest), ..after(&on, answer) }
             })
@@ -468,6 +504,8 @@ pub(super) fn ask(shell: &mut ShellHost, request: &str) -> Result<Value, Failure
         _ => return Err((M6H_E_INVALID_ARGUMENT, "this is no request about your own copies".to_owned())),
     };
     shell.drain_keys()?;
+    write_ends(shell);
+    write_again(shell);
     let ground = Ground::of(shell)?;
     let now = layer(shell).map(|layer| Arc::clone(layer.instance()));
     let into = matches!(&*what, "copy" | "text").then_some(now);
@@ -478,10 +516,55 @@ pub(super) fn ask(shell: &mut ShellHost, request: &str) -> Result<Value, Failure
         jobs.agreeing.insert(text_of, number);
     } else if what == "withdraw" && (has || jobs.agreeing.contains_key(&text_of)) {
         // The text stops now. The disk has it once the job is done.
-        jobs.recalled.insert(text_of.clone(), number);
-        shell.bench.recall(&text_of);
+        jobs.recalled.insert(text_of.clone(), (number, Ended::TakenBack));
+        shell.bench.recall(&text_of, Ended::TakenBack);
     }
     Ok(json::object([("version", Value::Int(OVERLAY_VERSION)), ("number", Value::Int(number as i64))]))
+}
+
+/// Has the consents that ended with a change of their file written down as ended, beside the frame. Every frame calls it: it
+/// waits for nothing, and before the overlay is laid the ends stay with the bench.
+pub(crate) fn write_ends(shell: &mut ShellHost) {
+    if shell.bench.has_ended() && Ground::of(shell).is_ok() {
+        for digest in shell.bench.ended() {
+            end(shell, digest);
+        }
+    }
+    // Nobody asks after such a job.
+    let waits = |jobs: &Jobs| jobs.waits.iter().any(|(asked, _)| asked.ends.is_some());
+    if let Some(overlay) = shell.overlay.as_mut().filter(|overlay| waits(&overlay.jobs)) {
+        overlay.jobs.turn();
+    }
+}
+
+/// Tries once more to write down what the disk did not take. A text that the solver agrees to anew meanwhile waits for what
+/// becomes of that.
+fn write_again(shell: &mut ShellHost) {
+    let Some(overlay) = shell.overlay.as_mut() else { return };
+    let jobs = &mut overlay.jobs;
+    jobs.unwritten.retain(|digest| jobs.recalled.contains_key(digest));
+    let (wait, again) =
+        std::mem::take(&mut jobs.unwritten).into_iter().partition(|digest| jobs.agreeing.contains_key(digest));
+    jobs.unwritten = wait;
+    BTreeSet::into_iter(again).for_each(|digest| end(shell, digest));
+}
+
+fn end(shell: &mut ShellHost, digest: String) {
+    if let (Ok(ground), Some(overlay)) = (Ground::of(shell), shell.overlay.as_mut()) {
+        overlay.jobs.end(digest, ground);
+    }
+}
+
+/// The open script that has the text with `digest`: the one that the field shows, or another.
+fn opened(shell: &mut ShellHost, digest: &str) -> Option<Opened> {
+    let (came, shown) = shell.bench.whose(digest);
+    let services = shell.turns.as_mut()?.services();
+    let mut scripts = services.scripts();
+    scripts.retain(|script| script.digest == digest);
+    let at = scripts.iter().position(|script| shown.as_ref() == Some(&script.id)).unwrap_or(0);
+    let id = scripts.into_iter().nth(at)?.id;
+    let (source, documents) = (services.script_text(&id)?, services.beside()?);
+    Some(Opened { id, source, digest: digest.to_owned(), came, documents })
 }
 
 /// What a job has of the program and of the open session, as they were when it was asked for. It looks at neither itself.
@@ -494,8 +577,8 @@ struct Ground {
     judged: Judged,
     /// The copies in use and the library as the program has them in memory, without the versions that may not run.
     stands: Arc<Stands>,
-    /// The texts whose consent was taken back in this sitting.
-    recalled: Vec<String>,
+    /// The texts whose consent ended in this sitting.
+    recalled: Vec<(String, Ended)>,
     last_read: LastRead,
     /// The folder of the workspace record in which the open session has its texts looked up ([`crate::programs`]), where that
     /// is not the account's: a measured run and a practice copy have one of their own.
@@ -523,7 +606,7 @@ impl Ground {
             tools: laid.tools.clone(),
             judged: overlay.judged.clone(),
             stands,
-            recalled: overlay.jobs.recalled.keys().cloned().collect(),
+            recalled: overlay.jobs.recalled.iter().map(|(digest, (_, ended))| (digest.clone(), *ended)).collect(),
             last_read: Arc::clone(&overlay.jobs.last_read),
             texts,
             saved: scripts.into_iter().filter(|script| !script.unsaved).map(|script| script.digest).collect(),
@@ -553,7 +636,7 @@ impl Ground {
     fn permits(&self, library: &Stands) -> Permits {
         let mut permits =
             self.archive.as_ref().map_or_else(|why| Permits::closed(why), |archive| Permits::of(archive, library));
-        self.recalled.iter().for_each(|digest| permits.recall(digest));
+        self.recalled.iter().for_each(|(digest, ended)| permits.recall(digest, *ended));
         permits
     }
 

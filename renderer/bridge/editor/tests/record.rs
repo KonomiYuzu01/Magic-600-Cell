@@ -415,7 +415,8 @@ fn a_save_in_the_frame_of_the_last_letter_is_written_down() {
 /// What the window keeps of the active version of `program`, whose text came from the script `script`.
 fn kept(program: &Value, author: &str, script: &str) -> String {
     let digest = sha256_hex(field(program, "text").as_bytes());
-    let fields = [("text", digest.as_str()), ("closure", field(program, "closure")), ("author", author), ("script", script)];
+    let fields =
+        [("text", digest.as_str()), ("closure", field(program, "closure")), ("author", author), ("script", script)];
     object(fields.map(|(key, value)| (key, text(value))).to_vec()).canonical()
 }
 
@@ -526,6 +527,8 @@ fn an_import_comes_back_as_an_import() {
         assert_eq!(program.class("theirs.6cs"), "imported");
         assert_eq!(program.editor.set_fork("imported", "[]"), M6E_OK);
         let (_, was) = program.editor.program(theirs);
+        assert_ne!(program.host.set_program(&was), M6H_OK, "nobody agreed to it");
+        program.host.trust(theirs);
         assert_eq!(program.host.set_program(&was), M6H_OK, "{}", program.host.error());
         was
     };

@@ -9,7 +9,8 @@
 //! - **Install** ([`m6h_set_program`]): the editor's library hands over the active version as JSON, since the libraries
 //!   share no Rust object. The host checks the same bytes again in its own module set, under policy table version 1, for
 //!   the document's class and the module's own exported commands, and activates them only at the same closure digest. A
-//!   bundle that says something else, and a program that its class may not run, are refused here with the reason (OV-5).
+//!   bundle that says something else, and a program that its class may not run, are refused here with the reason (OV-5). So is
+//!   one with a text that the solver may not have written, without their consent for it ([`crate::overlay::Permits`]).
 //! - **Run** ([`run_jobs`]): the solver invokes the program's row; the host takes its job, binds the active version and
 //!   runs it on a thread of its own, in the runtime's process (route RT1), never in this one. The engine side is
 //!   `c600_tools::bridge::Bridge` on a reading copy of the session's layer, so a run holds nothing that could change the
@@ -93,13 +94,14 @@ use c600_tools::tool::{checker, contract};
 use c600_tools::workspace::Reader;
 
 use crate::own_views::{is_drawing, Drawn, Easel, Maker, OwnViews, Pad, Part};
-use crate::services::{script_named, script_with};
+use crate::services::{file_changed, script_named, script_with};
 use crate::turns::{row_id, Turns};
 use crate::{evidence, intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
 
 mod customisation;
 mod ends;
 pub(crate) mod inputs;
+mod lines;
 mod texts;
 mod why;
 
@@ -107,6 +109,7 @@ use crate::overlay::Asked;
 use customisation::Collector;
 use ends::{End as RunEnd, Ends, Left};
 use inputs::{Filled, Inputs, Taken, Want};
+use lines::Lines;
 use texts::{Changes, Document, Texts};
 use why::{Met, Watched};
 
@@ -218,6 +221,7 @@ struct Held {
     stands: Arc<Stands>,
     /// Which texts of other authors may run.
     permits: Arc<overlay::Permits>,
+    lines: Lines,
     setups: Arc<Setups>,
 }
 
@@ -287,14 +291,8 @@ impl Bench {
     pub(crate) fn stand(&self, stands: Stands, permits: overlay::Permits) {
         let mut held = self.lock();
         (held.stands, held.permits) = (Arc::new(stands), Arc::new(permits));
-    }
-
-    /// Stops the text of another author with `digest` from now on.
-    pub(crate) fn recall(&self, digest: &str) {
-        let mut held = self.lock();
-        let mut permits = overlay::Permits::clone(&held.permits);
-        permits.recall(digest);
-        (held.stands, held.permits) = (Arc::new(permits.withhold(&held.stands)), Arc::new(permits));
+        held.end_again();
+        held.settle();
     }
 
     pub(crate) fn permits(&self) -> Arc<overlay::Permits> {
@@ -347,6 +345,7 @@ impl Bench {
         // The scripts of the session before are closed.
         held.account.release(None);
         held.document.script = None;
+        held.lines.begin();
         Arc::make_mut(&mut held.changes).begin();
         let before = std::mem::replace(&mut held.own, own.map(Texts::of_session));
         if let Some(record) = before.and_then(Texts::end) {
@@ -439,7 +438,8 @@ impl Installed {
         }
     }
 
-    /// Why it does not run: the solver's consent for a text of another author in it does not hold, or not for what it asks.
+    /// Why it does not run: another author wrote a text in it, and the solver's consent for that does not hold, or not for what
+    /// it asks.
     fn unagreed(&self, permits: &overlay::Permits) -> Option<LayerError> {
         permits.refusal(&self.leans).map(|why| LayerError::new(NOT_GRANTED, why))
     }
@@ -992,7 +992,7 @@ impl Programs {
         }
         let report = c600_check::check(&verified.program).map_err(|error| differs(error.to_string()))?;
         let texts = script.iter().flat_map(|script| &script.used).flat_map(Used::all);
-        let root = (module, &*written, class);
+        let root = (module, &*written, &came);
         let leans = overlay::leans(&self.bench.permits(), root, texts, &stands, (&verified.program, &report));
         let leans = leans.map_err(|why| (M6H_E_HOST, format!("{NOT_GRANTED}: {why}")))?;
         let expected = modules.active(module);
@@ -1001,6 +1001,9 @@ impl Programs {
             .map_err(refused)?;
         // The next start of the program knows whose text it is, also when it never ran.
         self.bench.activated(module, &written, &came);
+        if let Some(id) = &document {
+            self.bench.goes_on(id, &leans);
+        }
         // An entry that the new version does not export has no program any more.
         self.installed.retain(|_, program| program.module != module);
         let reference = hex(&candidate.reference.0);
@@ -1369,6 +1372,8 @@ pub(crate) fn run_jobs(turns: &mut Turns) -> Result<(), String> {
         turns.programs.flight = follow(turns, flight)?;
     }
     track(turns)?;
+    let bench = turns.programs.bench.clone();
+    bench.see_files(turns.services());
     let live = turns.live_jobs();
     let named = || live.iter().filter_map(|job| Some((job.job, job.row.as_deref()?)));
     turns.programs.views.bind(named());
@@ -1436,7 +1441,7 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
         }
     }
     if !flight.over {
-        // The solver took a consent back while the run went on.
+        // A consent ended while the run went on.
         if let Some(error) = flight.program.unagreed(&turns.programs.bench.permits()) {
             (flight.over, flight.stands.question) = (true, None);
             flight.stop.ask();
@@ -1963,12 +1968,27 @@ fn launch(
     let bench = turns.programs.bench.clone();
     let past = bench.past();
     let (consents, leans) = (bench.permits(), program.leans.clone());
+    // The solver agreed to a script, and not to what its file may have by now.
+    let file = program.document.clone().filter(|_| consents.script(&leans).is_some());
+    let mut file = file.zip(turns.services().beside());
+    let module = program.module.clone();
     let work = move || {
         let mut runtime = runtime;
         let ran = catch_unwind(AssertUnwindSafe(|| {
             // Another window of the program may have taken a consent back.
             if let Some(why) = consents.reread(&leans) {
                 return Err(LayerError::new(NOT_GRANTED, why));
+            }
+            if let Some((id, documents)) = &mut file {
+                // Where it is another text, the next frame ends the consent.
+                let why = match file_changed(documents, id) {
+                    Ok(false) => None,
+                    Ok(true) => Some(overlay::Ended::Changed.words().to_owned()),
+                    Err(why) => Some(why),
+                };
+                if let Some(why) = why {
+                    return Err(LayerError::new(NOT_GRANTED, format!("{module} does not run: {why}")));
+                }
             }
             execute(&binding, &run, budget, &copy, &mut runtime, &given, &halt, &outbox, easel.as_ref(), pad)
         }))
@@ -2674,6 +2694,8 @@ fn stopped(cause: Cause, stop: &Stop) -> LayerError {
 /// document ([`m6h_program_text`]) and for the module's exported commands (what it exports when it has none), and makes
 /// it the module's active version. A text that is not the document's, another class, other entries, another closure
 /// digest and a program that the policy refuses answer [`M6H_E_HOST`] with the host's code and reason and change nothing.
+/// A document of the class `imported` or `unknown` answers the same with the code `LG3:capability.not_granted` until the
+/// solver has agreed to its text (`script` and `agree` of [`crate::overlay::m6h_overlay_copies`]).
 /// The imports of a script are resolved here again, with the copies that this host has in use, and the bundle's `manifest`
 /// and `lock` count for nothing then. Once another text of an import by name is in use, no run of the module begins until it
 /// is checked and activated again, and one in progress is void.
@@ -2714,6 +2736,8 @@ fn set(shell: &mut ShellHost, program: &str, runtime: &str, kept: Option<&KeptVe
     if let Some(easel) = easel {
         turns.programs.views.set_easel(easel);
     }
+    let bench = turns.programs.bench.clone();
+    bench.see_files(turns.services());
     // Of several scripts with this text it is the one that the field shows. A kept version belongs to the script that it came from,
     // also where that has another text by now: a preview of it says so.
     let then = kept.and_then(|kept| kept.script.clone()).filter(|id| turns.services().script(id).is_some());
