@@ -4,7 +4,7 @@
 
 use c600_digest::sha256;
 
-const HEAD: usize = 8;
+pub(crate) const HEAD: usize = 8;
 const TAIL: usize = 32;
 pub(crate) const FRAMING: usize = HEAD + TAIL;
 /// The largest payload a frame may carry (an M6 draft limit).
@@ -81,15 +81,19 @@ fn field(bytes: &[u8], at: usize) -> u32 {
 /// The payload of the frame at the start of `rest` when the frame is whole: its header is right and its checksum
 /// matches.
 pub(crate) fn whole(rest: &[u8]) -> Option<&[u8]> {
+    let len = framed(rest)?;
+    let payload = &rest[HEAD..HEAD + len];
+    (sha256(payload)[..] == rest[HEAD + len..HEAD + len + TAIL]).then_some(payload)
+}
+
+/// The length of the payload of the frame at the start of `rest`, when its header is right and the frame ends within `rest`,
+/// whether its payload is whole or not.
+pub(crate) fn framed(rest: &[u8]) -> Option<usize> {
     if rest.len() < HEAD || field(rest, 4) != !field(rest, 0) {
         return None;
     }
     let len = field(rest, 0) as usize;
-    if len > MAX_PAYLOAD || rest.len() < HEAD + len + TAIL {
-        return None;
-    }
-    let payload = &rest[HEAD..HEAD + len];
-    (sha256(payload)[..] == rest[HEAD + len..HEAD + len + TAIL]).then_some(payload)
+    (len <= MAX_PAYLOAD && rest.len() >= FRAMING + len).then_some(len)
 }
 
 /// Read only whole frames up to the captured end. A single large frame gets a member to itself.
@@ -132,7 +136,7 @@ pub(crate) fn member(
 /// must be the start of the payload's checksum. Anything else is damage: a wrong header, a checksum that does not
 /// match, or other bytes after the frame. A hole inside the frame, as out-of-order sector writes could leave it, is
 /// damage too.
-fn torn(rest: &[u8]) -> bool {
+pub(crate) fn torn(rest: &[u8]) -> bool {
     let written = rest.iter().rposition(|&b| b != 0).map_or(0, |last| last + 1);
     if written < 4 {
         return true;

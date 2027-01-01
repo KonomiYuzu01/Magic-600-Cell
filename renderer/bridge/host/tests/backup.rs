@@ -1175,6 +1175,52 @@ fn a_stopped_way_back_leaves_nothing() {
     assert_eq!((all(&ground.solves), all(&folder)), (solves, backups));
 }
 
+/// Must never happen 5: a disk that is full from any write of the way back on is named as that, and leaves nothing. Only when
+/// the solve has its place already does it stand, and then the words say so.
+#[test]
+fn a_full_disk_is_named_by_a_way_back() {
+    use c600_session::fresh::{watch, Step};
+    let ground = Ground::new();
+    let (folder, run) = (ground.folder("usb"), Run::new());
+    run.create(&ground.solves.join("first"), "jumble-off");
+    run.turns(3);
+    run.backs_up(&folder);
+    let solves = all(&ground.solves);
+    for from in 1.. {
+        // The steps that the workers take, whichever thread has them.
+        let tried = Arc::new(AtomicUsize::new(0));
+        let counted = tried.clone();
+        run.watches(move |at| match at {
+            OpeningStep::Reading | OpeningStep::Standing => {
+                let tried = counted.clone();
+                watch(Some(Box::new(move |step, _| match step {
+                    Step::Undo | Step::Retry | Step::Check | Step::Open => Ok(()),
+                    _ if tried.fetch_add(1, Ordering::SeqCst) + 1 >= from => Err(io::ErrorKind::StorageFull.into()),
+                    _ => Ok(()),
+                })));
+            }
+            OpeningStep::Done => watch(None),
+            _ => {}
+        });
+        let place = ground.solves.join("back");
+        let job = run.begins_back(&folder, Some(&place));
+        let taken = run.stands().is_some() && run.takes(job) == M6H_OK;
+        let receipt = run.ends(job);
+        if taken {
+            assert!(tried.load(Ordering::SeqCst) < from && from > 5, "write {from} was not told");
+            break;
+        }
+        let why = word(&receipt, "message");
+        let Some(why) = why.strip_prefix("KN4:resource_limit.disk_full: ") else { panic!("write {from}: {why}") };
+        assert!(!why.contains("KN4:") && !why.is_empty(), "write {from}: {why}");
+        if place.exists() {
+            assert!(why.contains("back"), "write {from}: {why}");
+            fs::remove_dir_all(&place).unwrap();
+        }
+        assert!(all(&ground.solves) == solves, "write {from}: something stays: {why}");
+    }
+}
+
 /// Must never happen 4 and 5: a stop that comes while the solve gets its place is in time and leaves nothing, or too late and
 /// says so. Then the solve is there, and its opening ends also when nobody asks for it any more.
 #[test]

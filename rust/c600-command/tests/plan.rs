@@ -594,10 +594,19 @@ fn the_answer_has_the_form_that_the_window_reads() {
     let lock = json::object([("confirm", Value::Bool(true)), ("orbits", numbers(&[7]))]);
     f.done("protection.orbit.set", lock);
     assert_eq!([4, 7].map(|orbit| f.tile(orbit, "lock")), [text("none"), text("whole")]);
-    // A closed layer that holds one place of an orbit says so too.
-    let holds = format!(r#"{{"groups": [], "orbits": [], "pieces": [], "places": [{}]}}"#, own[0]);
-    f.done("protection.layer.save", read(&format!(r#"{{"holds": {holds}, "name": "one place", "on": true}}"#)));
-    assert_eq!([4, 7, 1].map(|orbit| f.tile(orbit, "lock")), [text("partial"), text("whole"), text("none")]);
+    // So does one that a closed layer holds, in part or whole.
+    let holds = json::object([
+        ("groups", Value::Array(Vec::new())),
+        ("orbits", numbers(&[9])),
+        ("pieces", numbers(&[places(5)[0]])),
+        ("places", numbers(&[places(4)[0]])),
+    ]);
+    f.done(
+        "protection.layer.save",
+        json::object([("holds", holds), ("name", text("Cross")), ("on", Value::Bool(true))]),
+    );
+    let locks = [4, 5, 6, 7, 9].map(|orbit| f.tile(orbit, "lock"));
+    assert_eq!(locks, ["partial", "partial", "none", "whole", "whole"].map(text));
 }
 
 // ----- 2: the edits -----
@@ -2027,8 +2036,9 @@ fn next_is_refused_as_the_target_is_and_by_its_version() {
         let target = refusal(&f.press("target.current.set", args.clone())).code;
         f.refuses(NEXT[0], args, target);
     }
-    f.refuses(NEXT[0], pair(centre, centre), code::NAMED_OBJECT_INVALID);
+    // What is no place at all has not the form of one.
     f.refuses(NEXT[0], pair(own[0], PIECES as i64), code::ARGUMENT_FORM);
+    f.refuses(NEXT[0], pair(centre, centre), code::NAMED_OBJECT_INVALID);
     f.refuses(NEXT[0], json::object([("piece", number(own[0]))]), code::ARGUMENT_FORM);
     f.refuses(NEXT[0], args_with(pair(own[0], own[1]), "piece", text("0")), code::ARGUMENT_FORM);
     f.refuses(NEXT[0], sure(pair(own[0], own[1])), code::ARGUMENT_FORM);

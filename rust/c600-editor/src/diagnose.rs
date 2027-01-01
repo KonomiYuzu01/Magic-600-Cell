@@ -4,11 +4,13 @@
 //! successful verdict is a candidate for activation, never an execution grant (EV1.8, EV1.11), and the service
 //! changes no active module.
 
-use c600_check::Report;
+use c600_check::{admit_stage, Report, STAGE_RULE_VIOLATION};
 use c600_ir::{EXEC_CONTRACT, IR_VERSION};
 use c600_syntax::{Lowered, EDITION};
 
-use crate::analysis::{closure_digests, findings, identities, missing, obligations, syntax, Closure, Source};
+use crate::analysis::{
+    check_findings, closure_digests, findings, identities, imports, missing, obligations, syntax, Closure, Source,
+};
 use crate::context::ModuleContext;
 use crate::document::{Document, SourceRange, Subject};
 use crate::envelope::{code, Envelope, Form, NextAction, Reason, Service};
@@ -104,6 +106,36 @@ pub(crate) fn run(
     if syntax_failed {
         return stop(diagnostics, Stage::Syntax);
     }
+    let stage_refusal = |span: SourceRange, summary: String| {
+        let reason = Reason::Check {
+            module: closure.root.module_name().unwrap_or_default().to_owned(),
+            function: String::new(),
+            path: "manifest".to_owned(),
+            value_type: None,
+            display_control: false,
+            qualifier_erasure: false,
+            expected: None,
+            supplied: None,
+        };
+        Envelope::new(STAGE_RULE_VIOLATION, Form::Diagnostic, Service::Diagnose, reason, NextAction::EditSource)
+            .at(Some(span))
+            .saying(summary)
+    };
+    let is_own_stage =
+        context.stage_limits.is_some() && closure.root.file.module.as_ref().is_some_and(|m| m.stage.is_some());
+    if is_own_stage {
+        let stage_imports = imports(&closure.root.file);
+        if !stage_imports.is_empty() {
+            diagnostics.retain(|d| d.code != code::DEPENDENCY_MISSING);
+            for (_, _, span) in stage_imports {
+                diagnostics.push(stage_refusal(
+                    closure.root.range(span),
+                    "a stage for your own view cannot import another module".to_owned(),
+                ));
+            }
+            return (Diagnosis { subject, diagnostics, verdict: Verdict::Refused }, None);
+        }
+    }
     if !closure.missing.is_empty() {
         return stop(diagnostics, Stage::Dependencies);
     }
@@ -117,6 +149,24 @@ pub(crate) fn run(
     };
     diagnostics.extend(findings(closure, &lowered, &report));
     diagnostics.extend(obligations(closure, &report, &context.obligations));
+    if diagnostics.is_empty() {
+        if let (Some(limits), Some(name)) =
+            (&context.stage_limits, is_own_stage.then(|| closure.root.module_name()).flatten())
+        {
+            match admit_stage(&lowered.program, name, "main", limits) {
+                Ok(admission) => {
+                    diagnostics.extend(check_findings(closure, &lowered, &admission.diagnostics));
+                    if admission.stage.as_ref().is_some_and(|s| !s.declaration().arrays.is_empty()) {
+                        diagnostics.push(stage_refusal(
+                            closure.root.header(),
+                            "Your own view cannot fill the tables that this stage asks for.".to_owned(),
+                        ));
+                    }
+                }
+                Err(error) => diagnostics.push(stage_refusal(closure.root.header(), error.to_string())),
+            }
+        }
+    }
     let verdict = if diagnostics.is_empty() {
         Verdict::Checked(CheckedCandidate {
             source: closure.root.digest.clone(),

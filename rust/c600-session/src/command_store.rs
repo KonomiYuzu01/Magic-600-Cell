@@ -45,7 +45,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use c600_command::{
     identity_from_json, identity_json, unread, Error, Fate, Genesis, History, Note, Profile, Recorded, Reopen, Store,
-    Transaction,
+    Transaction, NOTE_BYTES,
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -60,7 +60,9 @@ use crate::types::code;
 
 mod notes;
 mod timer;
+mod whole;
 pub use notes::{HANDED, NOTES};
+pub use whole::{Locks, Whole};
 
 /// The record format (a draft).
 pub const FORMAT: &str = "c600-command-journal-draft-1";
@@ -97,6 +99,8 @@ pub(crate) struct Inner {
 struct Held {
     timer: timer::Timer,
     prefix: Prefix,
+    /// Where the last record that reads ends: behind it is the damage, if there is any.
+    whole: u64,
     genesis: Option<Genesis>,
     epochs: Vec<u64>,
     transactions: Vec<Transaction>,
@@ -104,6 +108,8 @@ struct Held {
     digests: Vec<String>,
     /// Where the history stops early: a damaged frame or a record that does not read (KN5.23).
     damaged: Option<Error>,
+    /// Whether it stops there only because a newer version of the program wrote what follows ([`newer`]).
+    newer: bool,
     /// The recordings and playback states of the workspace records outside the action order, the last of each.
     kept: Recorded,
 }
@@ -424,6 +430,7 @@ fn load(store: &mut journal::Store, scan: Scan) -> Result<Held, Error> {
         return Err(Error::new(code::PERSISTENCE_FORMAT, "the start state's object is missing or damaged"));
     };
     held.genesis = Some(Genesis { session, identity, epoch, labels, digest: start, orbits, profile });
+    held.whole = held.prefix.end;
     for (index, (payload, sum)) in records.enumerate() {
         held.prefix.frame(payload.len(), &sum);
         let read = match read_timed(&payload, &mut held.timer.elapsed) {
@@ -445,13 +452,16 @@ fn load(store: &mut journal::Store, scan: Scan) -> Result<Held, Error> {
             _ => false,
         };
         if !read {
-            let detail = match newer(&payload) {
+            let why = newer(&payload);
+            held.newer = why.is_some();
+            let detail = match why {
                 Some(why) => format!("journal record {}: {why}", index + 2),
                 None => format!("journal record {} does not read", index + 2),
             };
             held.damaged = Some(Error::new(c600_command::code::READ_ONLY_RECOVERY, detail));
             return Ok(held);
         }
+        held.whole = held.prefix.end;
     }
     if let Some(at) = damaged {
         let detail = format!("the journal is damaged at byte {at}");
@@ -574,8 +584,13 @@ impl JournalStore {
         if inner.unsettled {
             return Fate::Unknown;
         }
-        let Ok(Some(bytes)) = disk.read(journal::JOURNAL) else {
-            return Fate::RolledBack(Error::new(code::DISK_FULL, "could not read the opening undo boundary"));
+        let bytes = match disk.read(journal::JOURNAL) {
+            Ok(Some(bytes)) => bytes,
+            read => {
+                let why = read.err().map_or_else(|| "the journal is gone".to_owned(), |e| e.to_string());
+                let why = format!("could not read the opening undo boundary: {why}");
+                return Fate::RolledBack(Error::new(code::DISK_FULL, why));
+            }
         };
         let len = bytes.len() as u64;
         drop(bytes);
@@ -594,7 +609,11 @@ impl JournalStore {
                 if inner.unsettled || inner.held.transactions.len() != start {
                     return Fate::Unknown;
                 }
-                return Fate::RolledBack(Error::new(code::DISK_FULL, "the opening undo was rolled back"));
+                let mut why = "the opening undo was rolled back".to_owned();
+                if let Fate::RolledBack(error) = result {
+                    why = format!("{why}: {}", error.detail);
+                }
+                return Fate::RolledBack(Error::new(code::DISK_FULL, why));
             }
         }
         Fate::Durable
@@ -676,7 +695,9 @@ impl Inner {
                 self.held.prefix.include(&bytes);
                 Fate::Durable
             }
-            Err(Written::RolledBack) => Fate::RolledBack(Error::new(code::DISK_FULL, "the record was not written")),
+            Err(Written::RolledBack(why)) => {
+                Fate::RolledBack(Error::new(code::DISK_FULL, format!("the record was not written: {why}")))
+            }
             Err(Written::Unknown) => {
                 self.unsettled = true;
                 Fate::Unknown
@@ -693,11 +714,9 @@ impl Inner {
             let written = match self.journal.get_object(name) {
                 Ok(Some(stored)) if stored == *object => self.journal.sync_object(name),
                 Ok(_) => self.journal.put_object(name, object),
-                Err(_) => Err(Written::RolledBack),
+                Err(why) => Err(why),
             };
-            if written.is_err() {
-                return Err(Error::new(code::DISK_FULL, format!("the object {name} was not written")));
-            }
+            written.map_err(|why| Error::new(code::DISK_FULL, format!("the object {name} was not written: {why}")))?;
             self.synced.insert(name.clone());
         }
         Ok(())
@@ -1128,6 +1147,12 @@ impl Reading {
         self.held.damaged.as_ref()
     }
 
+    /// Whether the history stops early only because a newer version of the program wrote on: nothing is lost, and that
+    /// version opens the solve.
+    pub fn newer(&self) -> bool {
+        self.held.newer
+    }
+
     /// The journal's bytes before any cut, when its end is torn and the reading allowed that.
     pub fn torn(&self) -> Option<&[u8]> {
         self.torn.as_deref()
@@ -1255,7 +1280,9 @@ impl PendingOpen {
             disk.sync(journal::JOURNAL).map_err(io)?;
         }
         opened.store.append(frame).map_err(|fate| match fate {
-            Written::RolledBack => Error::new(code::DISK_FULL, "the opening epoch was rolled back"),
+            Written::RolledBack(why) => {
+                Error::new(code::DISK_FULL, format!("the opening epoch was rolled back: {why}"))
+            }
             Written::Unknown => Error::new(c600_command::code::COMMIT_FATE, "the opening epoch needs recovery"),
         })?;
         *pending = None;

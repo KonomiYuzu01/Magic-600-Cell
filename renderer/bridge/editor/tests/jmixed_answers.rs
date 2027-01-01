@@ -174,8 +174,18 @@ impl<'a> Play<'a> {
     }
 
     fn keep(&mut self, mut fields: Vec<(&str, Value)>) {
-        let receipts = self.receipts();
-        fields.extend([("jobs", self.jobs()), ("receipts", receipts), ("state", self.host.preview())]);
+        let (receipts, mut jobs) = (self.receipts(), self.jobs());
+        // How far a job is that the press has just begun depends on the machine alone.
+        if fields.iter().any(|(name, _)| *name == "answer") {
+            let Value::Object(of) = &mut jobs else { panic!("the jobs have names") };
+            let Some(Value::Array(running)) = of.get_mut("jobs") else { panic!("the jobs are a list") };
+            for job in running {
+                if let Value::Object(job) = job {
+                    job.insert("progress".to_owned(), Value::Null);
+                }
+            }
+        }
+        fields.extend([("jobs", jobs), ("receipts", receipts), ("state", self.host.preview())]);
         let step = Value::Object(fields.into_iter().map(|(key, value)| (key.to_owned(), value)).collect());
         let step = self.steady(step);
         self.steps.push(step);

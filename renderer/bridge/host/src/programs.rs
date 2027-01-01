@@ -62,9 +62,10 @@ use c600_command::{
     PreviewState, Profile as SessionProfile, ProgramJob, Receipt, RunWord, Status, Table, JOURNAL_ROW,
 };
 use c600_digest::{hex, sha256_hex};
-use c600_ir::{Effect, Expr, FnKind, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
+use c600_ir::{Effect, Expr, FnKind, KernelOp, Prim, Puzzle as IrPuzzle, QTy, Ty};
 use c600_jumble::levels::Derived as JumbleDerived;
 use c600_jumble::Context as Exact;
+use c600_jumble_tool::locality;
 use c600_jumble_tool::rows::Rows as JumbleRows;
 use c600_jumble_tool::word::Alphabet as JumbleAlphabet;
 use c600_kernel::json::{self, Value as Json};
@@ -82,6 +83,7 @@ use c600_run::meter::code::{CANCELLED_BY_USER, NOT_GRANTED};
 use c600_run::meter::Interruption;
 use c600_run::provenance::{self, field, Author, Profile};
 use c600_run::tower::{Handle, HandleTy};
+use c600_run::trace::KEY_CONTRACT_MISMATCH;
 use c600_run::value::Value;
 use c600_runtime::parent::RUNTIME_LOST;
 use c600_runtime::{BoundJob, Canceller, Config, Ended, Fault, Halter, JobOptions, Runtime};
@@ -89,6 +91,7 @@ use c600_tools::bridge::Bridge;
 use c600_tools::kernel_rows::{self, SetupTable};
 use c600_tools::modules::{bind_job, ModuleRun};
 use c600_tools::process::{stage_name, Cause};
+use c600_tools::supports::full_relation;
 use c600_tools::tool::{checker, contract};
 use c600_tools::workspace::Reader;
 
@@ -1875,18 +1878,17 @@ fn launch(
             .state()
             .menu()
             .ok_or_else(|| LayerError::new(IDENTITY_MISMATCH, "a jumbled script run requires a pinned menu"))?;
-        let alphabet = JumbleAlphabet::of(&exact, menu)
-            .map_err(|e| LayerError::new(IDENTITY_MISMATCH, e.to_string()))?
-            .pinned()
-            .map_err(|e| LayerError::new(IDENTITY_MISMATCH, e.to_string()))?;
-        Some((JumbledCopy { exact, derived }, alphabet))
+        let alphabet =
+            JumbleAlphabet::of(&exact, menu).map_err(|e| LayerError::new(IDENTITY_MISMATCH, e.to_string()))?;
+        let menu = alphabet.pinned().map_err(|e| LayerError::new(IDENTITY_MISMATCH, e.to_string()))?;
+        Some((JumbledCopy { exact, derived, alphabet }, menu))
     } else {
         None
     };
     let layer = turns.layer().map_err(closed)?;
     let launch = (!jumbled_mode).then(|| overlay::Launch::of(layer, &program.reference));
     let (jumbled, menu) = match jumbled_copy {
-        Some((copy, alphabet)) => (Some(copy), Some(alphabet)),
+        Some((copy, menu)) => (Some(copy), Some(menu)),
         None => (None, None),
     };
     let copy = Copied::of(layer, jumbled);
@@ -2056,6 +2058,8 @@ impl Stop {
 struct JumbledCopy {
     exact: Arc<Exact>,
     derived: JumbleDerived,
+    /// The letters of the solve's menu.
+    alphabet: JumbleAlphabet,
 }
 
 /// What a run reads of the session, copied when it starts.
@@ -2299,6 +2303,26 @@ fn kept_apart(foreign: Option<&str>) -> String {
     format!("this word comes from a read of the state {why}, so it is no preview: {only}")
 }
 
+/// Whether a function that `binding` runs may take a word's trace key, so that the run pins the relation of the puzzle:
+/// which turns share no piece and may change places. The relation is of the model alone, and a key says of a word that
+/// the program has what it is under it; no word comes from it. A run without a key takes nothing of it along.
+fn takes_keys(binding: &Binding) -> bool {
+    let functions = binding.closure().program.modules.iter().flat_map(|module| &module.functions);
+    let mut open: Vec<&Expr> = functions.map(|function| &function.body).collect();
+    while let Some(one) = open.pop() {
+        if matches!(one, Expr::Prim { op: Prim::TraceKey, .. }) {
+            return true;
+        }
+        open.extend(one.children());
+    }
+    false
+}
+
+/// The end of a run whose relation could not be built.
+fn no_relation(why: impl std::fmt::Display) -> LayerError {
+    LayerError::new(KEY_CONTRACT_MISMATCH, why.to_string())
+}
+
 /// Runs the bound entry in the runtime's process, on the run's own thread.
 #[allow(clippy::too_many_arguments)]
 fn execute(
@@ -2345,7 +2369,8 @@ fn execute(
     // A stop from here on finds it at its next step.
     stop.lock().canceller = runtime.canceller();
     started.map_err(|fault| stopped(Cause::Lost(fault), stop))?;
-    let options = JobOptions { record: false, menu: run.menu.clone(), ..JobOptions::new(run.limits) };
+    let relation = takes_keys(binding).then(|| full_relation(&copied.kernel)).transpose().map_err(no_relation)?;
+    let options = JobOptions { record: false, menu: run.menu.clone(), relation, ..JobOptions::new(run.limits) };
     let job =
         BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused), stop))?;
     let context = RunContext {
@@ -2468,7 +2493,9 @@ fn execute_jumbled(
     }
     stop.lock().canceller = runtime.canceller();
     started.map_err(|fault| stopped(Cause::Lost(fault), stop))?;
-    let options = JobOptions { record: false, menu: run.menu.clone(), ..JobOptions::new(run.limits) };
+    let relation = takes_keys(binding).then(|| locality::relation(&jumbled.exact, &jumbled.alphabet));
+    let relation = relation.transpose().map_err(no_relation)?;
+    let options = JobOptions { record: false, menu: run.menu.clone(), relation, ..JobOptions::new(run.limits) };
     let job =
         BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused), stop))?;
     let context = RunContext {

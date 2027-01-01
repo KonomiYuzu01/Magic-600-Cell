@@ -503,7 +503,11 @@ impl Found {
         staged.map_err(|e| match self.fault(kernel, &e) {
             Some(unfit) => unfit.failure(),
             // The backup read well: it is the new solve's folder that does not take it.
-            None => (M6H_E_SESSION, format!("{}: the solve could not be written: {}", e.code, e.detail)),
+            None => {
+                let code = format!("{}: ", e.code);
+                let why = e.detail.strip_prefix(&code).unwrap_or(&e.detail);
+                (M6H_E_SESSION, format!("{code}the solve could not be written: {why}"))
+            }
         })
     }
 

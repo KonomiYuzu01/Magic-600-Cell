@@ -177,6 +177,43 @@ fn the_reads_of_the_example_fit_a_mixed_solve() {
     assert_eq!((field(&run, "status"), field(&run, "code")), ("failed", "KN7:resource_limit.host_exhausted"));
 }
 
+/// Which caps' turns may change places with one of cap 0, as trace keys say it.
+const TRACES: &str = r#"edition "6cs-1";
+module traces requires [];
+
+fn one(x: MenuWord, y: MenuWord) -> Bool effects [] {
+    return exact_eq(trace_key(concat(x, y)), trace_key(concat(y, x)));
+}
+
+export command many() -> List<Bool> effects [] {
+    return list<Bool>(CAPS);
+}
+"#;
+
+/// With Jumble on, turns at two caps that never share a piece are one word in either order, and turns at one cap are not.
+/// The answers are the jumbled puzzle's own: a cap meets 80 others there (`c600_jumble::locality::PARTNERS`), and more pairs
+/// meet than without Jumble. The run leaves an answer alone, no word, and the solve stays as it was.
+#[test]
+fn a_script_takes_the_trace_keys_of_menu_words() {
+    let host = Host::open_puzzle("menu-traces", Puzzle::JumbleOn);
+    let caps: Vec<String> = (0..600).map(|cap| format!("one(menu[0:1], menu[{cap}:2])")).collect();
+    let row = &give(&host, "traces", &TRACES.replace("CAPS", &caps.join(", ")))[0];
+    let before = (host.digest(), host.journal());
+    assert_eq!(status(&host.invoke(row).0), "running");
+    let (run, result) = host.ran();
+    assert_eq!(field(&run, "status"), "completed", "{}", run.canonical());
+    assert_eq!((field(&result, "state"), result.get("word")), ("value", Some(&Value::Null)));
+    let kernel = c600_kernel::Kernel::load(&checkout().join("assets")).expect("the model");
+    let full = c600_tools::supports::full_relation(&kernel).expect("the relation of the model");
+    let told = field(&result, "output").trim_end().trim_matches(['[', ']']).split(',').map(|one| one == "true");
+    let told: Vec<bool> = told.collect();
+    let without: Vec<bool> = (0..600).map(|cap| full.independent(1, 2 * cap + 1)).collect();
+    assert_eq!((told.len(), told[0], told.iter().filter(|&&apart| !apart).count()), (600, false, 81));
+    assert!(told.iter().zip(&without).all(|(&jumbled, &apart)| apart || !jumbled), "{told:?}");
+    assert_ne!(told, without);
+    assert_eq!((host.digest(), host.journal()), before);
+}
+
 /// The window tells the host the text of an example as one that is written in it, before the field shows it as any other
 /// text that is opened. So it is the solver's own there, and a text that nobody told is imported.
 #[test]

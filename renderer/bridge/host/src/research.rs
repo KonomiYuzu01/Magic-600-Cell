@@ -129,7 +129,8 @@ impl Held {
         let mut state = self.state();
         let files = state.files.take().unwrap_or_default();
         let written = admission::research(folder).map_err(refused).and_then(|()| {
-            state.extend(&files).map_err(|e| (M6H_E_SESSION, format!("the research session was not written: {e}")))
+            let why = |e: io::Error| io::Error::new(e.kind(), format!("the research session was not written: {e}"));
+            state.extend(&files).map_err(|e| failed(why(e)))
         });
         if written.is_err() {
             state.disk = None;
@@ -139,7 +140,7 @@ impl Held {
 }
 
 fn failed(e: io::Error) -> Failure {
-    (M6H_E_SESSION, e.to_string())
+    (M6H_E_SESSION, c600_session::fresh::said(&e))
 }
 
 fn refused(e: c600_command::Error) -> Failure {
@@ -177,7 +178,7 @@ impl HeldDisk {
             });
             match back {
                 Ok(()) => e,
-                Err(undo) => io::Error::other(format!("{e}, and its journal could not be put back: {undo}")),
+                Err(undo) => io::Error::new(e.kind(), format!("{e}, and its journal could not be put back: {undo}")),
             }
         })
     }
@@ -1882,6 +1883,36 @@ mod tests {
         let mut disk = FsDisk::new(&dir).unwrap();
         disk.lock().unwrap();
         drop(disk);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// W14: a session that is opened again, or a new one that gets its first words, on a disk that has no room. The refusal
+    /// has the store's code in front and the system's own words, also when the journal cannot be put back; the session's
+    /// journal is as it was where it can be.
+    #[test]
+    fn a_research_session_on_a_full_disk_says_so() {
+        const FULL: &str = "KN4:resource_limit.disk_full: the research session was not written: no storage space";
+        let dir = scratch("full");
+        for back in [true, false] {
+            let _ = std::fs::remove_file(dir.join(JOURNAL));
+            let mut disk = FsDisk::new(&dir).unwrap();
+            disk.create(JOURNAL, b"old").unwrap();
+            let mut first = true;
+            let full = move |_: &str| match std::mem::take(&mut first) || !back {
+                true => Err(io::ErrorKind::StorageFull.into()),
+                false => Ok(()),
+            };
+            let mut held = Held::new(Box::new(Watched(disk, Box::new(full))));
+            held.append(JOURNAL, b" new").unwrap();
+            let (code, why) = held.commit(&dir).unwrap_err();
+            assert_eq!(code, M6H_E_SESSION);
+            let rest = why.strip_prefix(FULL).unwrap_or_else(|| panic!("{why}"));
+            assert_eq!(rest.is_empty(), back, "{why}");
+            assert_eq!(why.matches("KN4:").count(), 1, "{why}");
+            if back {
+                assert_eq!(std::fs::read(dir.join(JOURNAL)).unwrap(), b"old");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

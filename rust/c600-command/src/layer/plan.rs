@@ -520,9 +520,9 @@ impl<S: Store> CommandLayer<S> {
 
     /// What the reading `solve.plan` answers: `{"plan": {"record", "version"}, "order", "tiles", "next", "tomorrow",
     /// "told", "seconds_elsewhere"}`. The version is 0 before the solver wrote a plan. `tiles` has the 35 orbits by their
-    /// numbers, each with what is left of it, `null` while that is not known, as with Jumble on, and the seconds spent
-    /// there, `null` while no time was ever taken in this solve. All of them and `seconds_elsewhere`, the time without a
-    /// working orbit, are the seconds of the solve.
+    /// numbers, each with what is left of it, `null` while that is not known, as with Jumble on, how much of it the closed
+    /// locks hold (`none`, `partial` or `whole`), and the seconds spent there, `null` while no time was ever taken in this
+    /// solve. All of them and `seconds_elsewhere`, the time without a working orbit, are the seconds of the solve.
     pub fn solve_plan(&self, asked: &Value) -> Result<Value, Error> {
         if asked.as_object().is_none_or(|fields| !fields.is_empty()) {
             return none(code::ARGUMENT_FORM, "the plan of a solve takes no argument");

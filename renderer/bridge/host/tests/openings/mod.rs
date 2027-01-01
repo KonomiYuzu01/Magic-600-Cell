@@ -5,6 +5,7 @@
 //! Nor do these: a close that fails takes the opening with it, although the open solve stays; an opening that ended without
 //! its solve stands in the checker's lines as a command.
 
+pub mod leaving;
 mod practice;
 
 use super::*;
@@ -23,10 +24,10 @@ thread_local! {
 }
 
 /// While it lives, [`Run::send`] opens beside the frame whatever can, and takes it over once it stands.
-struct Beside;
+pub struct Beside;
 
 impl Beside {
-    fn on() -> Beside {
+    pub fn on() -> Beside {
         BESIDE.set(true);
         Beside
     }

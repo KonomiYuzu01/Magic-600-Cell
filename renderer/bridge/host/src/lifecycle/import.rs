@@ -666,7 +666,8 @@ fn fill(
     if let (Value::Object(fields), Some(preferences)) = (&mut inventory, &target.preferences) {
         fields.insert("preferences".into(), preferences.clone());
     }
-    let workspace = workspace_of(layer.revision(), (&menu.identity, &menu.order), inventory).map_err(No::of)?;
+    let solve = (target.session.as_str(), layer.revision().identity.as_str());
+    let workspace = workspace_of(solve, (&menu.identity, &menu.order), inventory).map_err(No::of)?;
     fresh.file(INVENTORY, workspace.canonical().as_bytes()).map_err(No::disk)?;
     fresh.file(NOTES, &layer.store().held_notes()).map_err(No::disk)?;
     drop(layer);

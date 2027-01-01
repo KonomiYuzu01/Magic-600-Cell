@@ -32,6 +32,7 @@
 //! | `{"read": "solve.locks", "layer", "slots"}` | `{"layer", "holds", "slots"}`: what one layer holds |
 //! | `{"read": "solve.plan"}` | [`CommandLayer::solve_plan`]: the solver's plan, a tile for each orbit, and the orbit that is next in it |
 //! | `{"read": "solve.day", "since"}` | what was done in the solve since that time ([`CommandLayer::solve_day`]), with `documents` and `unsaved`: how many are open, and how many of those no file holds for certain |
+//! | `{"read": "view.fourth", "eye", "stop" or "depth"[, "named"]}` | the picture of the fourth direction, and how much of the puzzle it pushes: `readings/fourth.rs` |
 //!
 //! ## An answer
 //!
@@ -104,6 +105,7 @@ use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_S
 
 mod day;
 pub(crate) mod effects;
+pub(crate) mod fourth;
 mod goals;
 mod locks;
 pub(crate) mod piece;
@@ -144,6 +146,7 @@ pub(crate) struct Beside {
     pub setups: crate::setups::Setups,
     pub effects: effects::Effects,
     pub laying: places::Laying,
+    pub fourth: fourth::Fourth,
     pub names: crate::find::Names,
     pub pieces: piece::Pieces,
     /// How many documents are open, and how many of them no file holds for certain.
@@ -157,10 +160,10 @@ impl Beside {
     fn of(turns: &mut Turns) -> Self {
         let services = turns.services();
         let (setups, effects, names) = (services.setups.clone(), services.effects.clone(), services.names.clone());
-        let (pieces, laying) = (services.pieces.clone(), services.laying.clone());
+        let (pieces, laying, fourth) = (services.pieces.clone(), services.laying.clone(), services.fourth.clone());
         let documents = [services.open(), services.unsaved()];
         let (source, route) = (turns.piece_source(), turns.route());
-        Self { setups, effects, laying, names, pieces, documents, source, route }
+        Self { setups, effects, laying, fourth, names, pieces, documents, source, route }
     }
 }
 
@@ -204,6 +207,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "solve.piece" => piece::page(&beside.pieces, beside.source.as_ref(), layer, &asked),
         "object.find" => crate::find::find(&beside.names, layer, &asked),
         "setup.rows" => crate::setups::rows(&beside.setups, layer, &asked),
+        "view.fourth" => fourth::read(&beside.fourth, layer, &asked),
         "input.route" if bare => Ok(crate::route::value(beside.route)),
         "macro.selected" | "draft.phases" | "solve.roles" | "input.route" => return Err(invalid("takes no arguments")),
         _ => return Err(invalid("names an unknown reading")),
