@@ -29,7 +29,7 @@ internal static partial class Program
     private static SolveTold<SolveHistoryPage> K2LeftHead(string row, SolveOrigin? origin = null, long state = 0, long at = 2, bool undo = true)
     {
         var step = new SolveEntry(2, "record", row, at == 2 ? "applied" : "undone", null, 0, null, origin ?? K2LeftWorkspace, null, null, new Dictionary<string, SolveAction>(), null);
-        SolveAction no = new(null, null, false, null, new SolveRefusal("KN5:unknown_outcome.read_only_recovery", "the solve can only be read now")), back = undo ? new("session.undo", """{"hint":{"order":3,"target":3}}""", false, null, null) : no;
+        SolveAction no = new(null, null, false, null, new SolveRefusal("KN5:unknown_outcome.read_only_recovery", "the solve can only be read now")), back = undo ? new(row is K2MixCommit or K2JCommit ? "session.undo" : "desk.undo", """{"hint":{"order":3,"target":3}}""", false, null, null) : no;
         var moment = new SolveMoment("o6", "one session", 1, "full", row == K2JScramble ? "jumble_on" : "jumble_off", "e0", state, 2, 0, "d");
         return new(moment, new SolveHistoryPage(false, null, new[] { step }, null, at, null, back, no, null, null, null, "{}"));
     }

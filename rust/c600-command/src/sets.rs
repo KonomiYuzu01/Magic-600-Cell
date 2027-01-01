@@ -16,6 +16,8 @@
 //!   digest without the layer.
 //! - The record the layer writes holds the exact set's fields, the name, and the capture revision: KN0.2's
 //!   `RevisionRef` of the revision the job read, its counters as integers in the same value form.
+//! - Where no program serves the row, the solver's own press saves the set at once ([`SavedSet::pressed`]): the same record
+//!   and the same digest, with the row's name as its provenance. No run reaches the row.
 //! - Names under `set/` are saved sets. Only a `set.save` completion writes them; `workspace.set` and `worksheet.save`
 //!   refuse them with `KN5:input.argument_form`.
 //! - A save under a name that holds a saved set replaces it only when the invocation carries `replace: true`, the
@@ -23,9 +25,13 @@
 //!   replacement stays explicit). Otherwise it is refused with `KN5:input.saved_set_exists`: at admission, with no
 //!   job, and at completion, writing nothing, when another save took the name meanwhile.
 
+use std::collections::BTreeMap;
+
 use c600_kernel::json::{self, Value};
 
 use crate::filter::{note_copy, runtime_nat, RevisionView};
+use crate::layer::marks::{nameable, NAME_LENGTH};
+use crate::layer::{CanonicalObjectRef, Object};
 use crate::receipt::{code, Error, Revision};
 
 /// The row whose completion writes a saved set.
@@ -86,6 +92,41 @@ impl SavedSet {
         let Some(mut members) = members.iter().map(member).collect::<Option<Vec<u64>>>() else {
             return Err(invalid("has a member that is not a piece or a position"));
         };
+        members.sort_unstable();
+        members.dedup();
+        Ok(SavedSet { name: name.to_owned(), kind, members })
+    }
+
+    /// Reads the arguments of a press of the solver: `kind`, `name` and `members`, a list of numbers as a program is given
+    /// or of the objects themselves, `{"kind": "piece" | "position", "id": n, "model"?: model}`, which must be of the
+    /// set's kind and of `model`. The name is one line of 1 to 80 characters without a space around it.
+    pub(crate) fn pressed(args: &BTreeMap<String, Value>, model: &str) -> Result<SavedSet, Error> {
+        let form = |detail: &str| Error::new(code::ARGUMENT_FORM, format!("`{SET_SAVE_ROW}` {detail}"));
+        let kind = args.get("kind").and_then(Value::as_str).and_then(|kind| KINDS.into_iter().find(|k| *k == kind));
+        let kind = kind.ok_or_else(|| form("saves a set of the kind `identity` or `position`"))?;
+        let name = args.get("name").and_then(Value::as_str).filter(|name| nameable(name));
+        let name = name.ok_or_else(|| {
+            form(&format!("takes a name of 1 to {NAME_LENGTH} characters on one line, with no space around it"))
+        })?;
+        let number = |value: &Value| {
+            let id = match value {
+                Value::Int(n) => usize::try_from(*n).ok(),
+                named => {
+                    let named = CanonicalObjectRef::from_json(named)?;
+                    if named.model.is_some_and(|own| own != model) {
+                        return Err(Error::new(code::NAMED_OBJECT_INVALID, "a member is of another puzzle"));
+                    }
+                    match (named.object, kind) {
+                        (Object::Piece(id), "identity") | (Object::Position(id), "position") => Some(id),
+                        _ => return Err(form("takes pieces for the kind `identity` and places for `position`")),
+                    }
+                }
+            };
+            let id = id.filter(|id| *id < c600_kernel::PIECES);
+            id.map(|id| id as u64).ok_or_else(|| form("has a member that is no piece or place of the puzzle"))
+        };
+        let members = args.get("members").and_then(Value::as_array).ok_or_else(|| form("has no list of members"))?;
+        let mut members = members.iter().map(number).collect::<Result<Vec<u64>, Error>>()?;
         members.sort_unstable();
         members.dedup();
         Ok(SavedSet { name: name.to_owned(), kind, members })

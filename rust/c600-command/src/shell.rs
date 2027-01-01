@@ -422,6 +422,11 @@ impl Shell {
             "session.redo" => args.insert("hint".to_owned(), hint(layer.undo_hint(Direction::Redo))?),
             crate::layer::LAYOUT_UNDO_ROW => args.insert("hint".to_owned(), hint(layer.layout_hint(Direction::Undo))?),
             crate::layer::LAYOUT_REDO_ROW => args.insert("hint".to_owned(), hint(layer.layout_hint(Direction::Redo))?),
+            crate::layer::DESK_UNDO_ROW => {
+                let found = layer.desk_hint(Direction::Undo).ok_or_else(|| layer.nothing_to_undo())?;
+                args.insert("hint".to_owned(), found.to_json())
+            }
+            crate::layer::DESK_REDO_ROW => args.insert("hint".to_owned(), hint(layer.desk_hint(Direction::Redo))?),
             "operation.execute" | JUMBLE_WORD_ROW => {
                 layer.none_computing()?;
                 let shown = self.presented.as_ref().ok_or_else(|| self.no_preview(layer))?;
@@ -531,6 +536,8 @@ impl Shell {
                 Arg::RedoHint => hint(layer.undo_hint(Direction::Redo))?,
                 Arg::LayoutUndoHint => hint(layer.layout_hint(Direction::Undo))?,
                 Arg::LayoutRedoHint => hint(layer.layout_hint(Direction::Redo))?,
+                Arg::DeskUndoHint => layer.desk_hint(Direction::Undo).ok_or_else(|| layer.nothing_to_undo())?.to_json(),
+                Arg::DeskRedoHint => hint(layer.desk_hint(Direction::Redo))?,
                 Arg::Revision => layer.revision().to_json(),
                 Arg::Phase => Value::String(self.route.phase.to_owned()),
                 other => {

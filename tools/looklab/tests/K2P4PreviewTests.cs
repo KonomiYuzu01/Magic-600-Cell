@@ -181,7 +181,7 @@ internal static partial class Program
         string source = Repo(K2P4PreviewSource), shell = Repo(K2P4Shell + "Shell.cs");
         K2P4InOrder(K2P4Method("internal IEnumerable<PaneSpec> Openings(int mainPanes)"), "the panes", "if (!order.Result) yield break;", "panel.DrawnOpenings()");
         K2P4InOrder(K2P4Method("private void SetOverlay(bool movementChanged = true)"), "the outline", "library.PreviewMoved(host, facts.Id, mask) == HostLibrary.Ok", "order.Outline();");
-        K2P4InOrder(shell, "a frame", "repairPreview?.Tick();", "PreviewOpenings(global, area, layout)", "D02.ShellStatus.Apply(library, _host,", "library.Frame(_host, out var frame)", "repairPreview?.Follow();");
+        K2P4InOrder(shell, "a frame", "repairPreview?.Tick();", "var (area, layout) = Openings(global);", "D02.ShellStatus.Apply(library, _host,", "library.Frame(_host, out var frame)", "repairPreview?.Follow();");
         Equal(System.Text.RegularExpressions.Regex.Matches(source, @"\bmoved = mask\b").Count, 1, "the moved pieces come from two places");
         // The effect is the host's own rows, whole; a word that changes nothing says so.
         string none = K2P4Result(9, ("effect.moved.orbits", Array.Empty<int>()), ("effect.moved.pieces", 0));
@@ -359,15 +359,12 @@ internal static partial class Program
         var window = new PaneRect(0, 0, 1920, 1080);
         foreach (PaneRect inside in new[] { new PaneRect(0, 0, 1920, 1080), new PaneRect(1500, 700, 420, 380) }) Check(ViewPanes.Inside(window, inside), "inside: " + inside);
         foreach (PaneRect outside in new[] { new PaneRect(-1, 0, 10, 10), new PaneRect(0, -1, 10, 10), new PaneRect(1911, 0, 10, 10), new PaneRect(0, 1071, 10, 10), new PaneRect(5, 5, 0, 10) }) Check(!ViewPanes.Inside(window, outside), "outside: " + outside);
-        string source = Repo(K2P4PreviewSource), openings = K2P4Between(source, "private (Rect2I Area, PaneLayout? Layout) PreviewOpenings(", "\n        }\n"), set = K2P4Between(source, "private void SetPreviewPanes(", "\n        }\n");
-        K2P4InOrder(openings, "the preview's panes", "DisplayServer.WindowGetSize()", "ViewPanes.Inside(room, p.Rect)", "preview.Room(fits);", "if (!fits) return (area, main);", "ViewPanes.Layout(");
-        Check(set.Contains("rect.X, rect.Y, (uint)rect.Width, (uint)rect.Height, PreviewSlot)", StringComparison.Ordinal) && source.Contains("private const uint PreviewSlot = 4;", StringComparison.Ordinal), "a preview's pane has another style");
+        // The preview asks with all of its openings, in style slot 4; where it gets none, outside the window or for another reason, the bar says so (ViewSeats, K0T5).
+        string openings = K2P4Between(Repo(K2P4PreviewSource), "private void SeatPreview()", "\n        }\n");
+        Check(openings.Contains("HostLibrary.View, p.Rect, PreviewSlot,", StringComparison.Ordinal) && Repo(K2P4PreviewSource).Contains("private const uint PreviewSlot = 4;", StringComparison.Ordinal), "a preview's pane has another style");
+        Check(openings.Contains("preview.Room(AskFor(D02.ShellPreview.Pane, \"Preview\", extras) == SeatAnswer.Taken);", StringComparison.Ordinal), "a preview outside the window says nothing");
         Check(Repo(K2P4Shell + "D02/ShellStyle.cs").Contains("library.SetViewStyle(host, 4, PreviewStyle(", StringComparison.Ordinal), "style slot 4 is not the preview's");
-        // The host has no picture between a commit and the first frame of the new state: the pane is left out and asked again, and the step goes on.
-        K2P4InOrder(set, "a pane without a picture", "library.SetPaneFlags(_host, first, flags) != HostLibrary.Ok", "library.ClearPane(_host, first)", "previewWaits = true;");
-        Check(!set.Contains("Require(library, \"m6h_set_pane_flags\"", StringComparison.Ordinal), "a refused picture ends the step");
-        K2P4InOrder(K2P4Between(Repo(K2P4Shell + "Shell.cs"), "private void SetPanes(", "\n    }\n"), "the panes stand", "panedPreview.SequenceEqual(previewPanes))", "if (previewWaits) SetPreviewPanes(library, previewFirst);", "return;");
-        Check(Repo(K2P4Shell + "Shell.Unit.cs").Contains("bool hasAfter = !previewWaits && panedPreview.Any(", StringComparison.Ordinal), "an empty pane counts as a shown preview");
+        Check(Repo(K2P4Shell + "Shell.Unit.cs").Contains("bool hasAfter = _seats.Shows(\"Preview after\");", StringComparison.Ordinal), "an empty pane counts as a shown preview");
         // A long word's list of letters shows a part around the place, and says how many it leaves out.
         Equal(PreviewWords.Rows(3, 3), (0, 3)); Equal(PreviewWords.Rows(500, 500), (460, 500)); Equal(PreviewWords.Rows(500, 0), (0, 40)); Equal(PreviewWords.Rows(500, 100), (80, 120));
     }

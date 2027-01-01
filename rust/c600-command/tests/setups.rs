@@ -239,7 +239,15 @@ impl Solve {
         place
     }
 
+    /// A step of the history that the draft and the names stand in.
     fn step(&mut self, direction: Direction) {
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        let hint = self.layer.desk_hint(direction).unwrap();
+        self.done(row, json::object([("hint", hint.to_json())]));
+    }
+
+    /// A step over a turn or an operation.
+    fn turn_step(&mut self, direction: Direction) {
         let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
         let hint = self.layer.undo_hint(direction).unwrap();
         self.done(row, json::object([("hint", hint.to_json())]));
@@ -377,7 +385,7 @@ fn no_way_for_a_target_that_was_named_before_the_last_turn() {
     let base = position(33, 0);
     assert_eq!((s.place("target"), s.place("wanted")), (Ok(target), Ok(base)), "where the wanted piece is now");
     s.step(Direction::Undo);
-    s.step(Direction::Undo);
+    s.turn_step(Direction::Undo);
     assert_eq!((s.place("target"), s.place("wanted")), (Ok(target), Ok(target)));
 }
 
@@ -587,7 +595,7 @@ fn a_way_that_no_longer_fits_is_refused_with_its_reason() {
     s.name(target, target);
     s.step(Direction::Undo);
     stale(&mut s, code::REVISION_CHANGED, turned);
-    s.step(Direction::Undo);
+    s.turn_step(Direction::Undo);
     for orbits in [vec![Value::Int(33)], vec![]] {
         let args = [("orbits", Value::Array(orbits)), ("confirm", Value::Bool(true))];
         s.done("protection.orbit.set", json::object(args));
@@ -948,9 +956,9 @@ fn an_operation_around_a_way_is_not_noted_as_typed() {
     let entry = s.layer.store().log.last().unwrap().order as i64;
     // The journal's block would be the macro's, which says that the solver alone made the word.
     assert_eq!(s.layer.store().log.last().unwrap().block, None);
-    s.step(Direction::Undo);
+    s.turn_step(Direction::Undo);
     assert_eq!(s.noted(), origin);
-    s.step(Direction::Redo);
+    s.turn_step(Direction::Redo);
     assert_eq!(s.noted(), origin);
     s.done("session.undo.partial", json::object([("entry", Value::Int(entry)), ("move", Value::Int(4))]));
     let part = [("first", Value::Int(4)), ("from", origin.clone()), ("kind", text("part")), ("of", Value::Int(7))];

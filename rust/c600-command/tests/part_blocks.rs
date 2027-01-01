@@ -192,9 +192,9 @@ impl Session {
     }
 
     fn undo(&mut self) -> Receipt {
-        let hint = self.layer.undo_hint(Direction::Undo).expect("an action to undo");
+        let hint = self.layer.desk_hint(Direction::Undo).expect("an action to undo");
         let args = json::object([("confirm", Value::Bool(true)), ("hint", hint.to_json())]);
-        self.shell.invoke(&mut self.layer, "session.undo", args).unwrap()
+        self.shell.invoke(&mut self.layer, "desk.undo", args).unwrap()
     }
 
     fn last(&self) -> &Transaction {
@@ -320,6 +320,8 @@ fn the_journal_reads_kept_blocks_strictly() {
     let mut quiet = log[2].to_json();
     if let Value::Object(fields) = &mut quiet {
         fields.remove("records");
+        // Only an action that writes something stands in a history of its own (ADR-D01.14).
+        assert_eq!(fields.remove("history"), Some(text("desk")));
     }
     let quiet = Transaction::from_json(&quiet).expect("a workspace completion that writes nothing");
     assert_eq!(write.blocks, by_digest(&[&one, &two]));

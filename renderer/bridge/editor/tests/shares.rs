@@ -221,6 +221,8 @@ fn a_stop_ends_it_with_the_end_of_the_limit() {
     let why = "one run may take 2,097,152 steps, and this one had as many again once. Do less in one run";
     assert!(detail.starts_with("it reached a limit at line ") && detail.ends_with(why), "{detail}");
     assert_eq!((result, shares(&run)), (Value::Null, (1, 0)));
+    // The window drops what waits behind a run that the solver ended, and the end's own word is the limit's.
+    assert_eq!(run.get("stopped"), Some(&Value::Bool(true)), "{}", run.canonical());
     let end = last_end(&host);
     assert_eq!((field(&end, "status"), field(&end, "detail"), shares(&end)), ("failed", &*detail, (1, 0)));
     assert_eq!((host.digest(), host.journal()), (head, journal));
@@ -228,6 +230,7 @@ fn a_stop_ends_it_with_the_end_of_the_limit() {
     let job = start(&host, WORD);
     assert_eq!(number(&stands(&host, job), "share"), 1);
     assert_eq!(shares(&host.programs().0), (0, 0));
+    assert_eq!(host.programs().0.get("stopped"), Some(&Value::Bool(false)));
 }
 
 /// Turns and an undo go on while the run stands, and it goes on after them. Its word is refused then, with the reason, and

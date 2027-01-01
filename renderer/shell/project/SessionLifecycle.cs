@@ -269,6 +269,9 @@ internal sealed class SessionLifecycle
     /// <summary>Whether the host left the last solve by itself (<see cref="Follows"/>): nobody was asked then about what the window
     /// held of it.</summary>
     public bool ByHost { get; private set; }
+    /// <summary>Whether no question named the words that were typed before the last change of <see cref="Open"/>, so that they stay: the host left the solve
+    /// by itself, or it was a reset, which stays in its opening.</summary>
+    public bool Unasked { get; private set; }
     /// <summary>The practice copy's window beside this one, or null where none may start.</summary>
     public PracticeWindow? Beside { get; set; }
     /// <summary>Whether this window was started for a practice copy. It opens that copy and nothing else.</summary>
@@ -337,7 +340,7 @@ internal sealed class SessionLifecycle
             if (now.Puzzle != wasMode) ModeChanged?.Invoke(wasMode, now.Puzzle);
             return;
         }
-        (Mix, unmixed, ByHost, looks) = (null, null, !anew, Open.IsOpen && !Measured && !InCopy ? 0 : null);
+        (Mix, unmixed, ByHost, Unasked, looks) = (null, null, !anew, !anew || now.Opening == before, Open.IsOpen && !Measured && !InCopy ? 0 : null);
         Decline();
         Changed();
     }
@@ -669,7 +672,12 @@ internal sealed class SessionLifecycle
         {
             looks = window.Now + SolveMix.Patience;
             // While the host takes no step for now, it is looked at again.
-            if (window.Head() is { } head && !SolveMix.Paused(head)) (looks, Mix) = (null, SolveMix.Found(window, head));
+            if (window.Head() is { } head && !SolveMix.Paused(head))
+            {
+                // A staged scramble stands on the desk; a mixed solve, and what an earlier build staged, with the moves.
+                SolveTold<SolveHistoryPage>? desk = window.Desk();
+                if (desk == null || !SolveMix.Paused(desk)) (looks, Mix) = (null, SolveMix.Found(window, head) ?? (desk == null ? null : SolveMix.Found(window, desk)));
+            }
         }
         Mix?.Step();
     }

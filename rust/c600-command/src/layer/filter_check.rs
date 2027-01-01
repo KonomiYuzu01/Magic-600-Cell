@@ -284,7 +284,7 @@ impl<'a> FilterWorkspace<'a> {
 
     /// The value record `name` holds.
     pub(super) fn value(&self, name: &str) -> Option<&'a RecordValue> {
-        self.records.get(name).and_then(|record| record.value.as_ref())
+        self.records.get(name).and_then(|record| record.value.as_deref())
     }
 
     /// Checks the workspace that saving `saved` would make: from its own name, over everything it reaches. A name that

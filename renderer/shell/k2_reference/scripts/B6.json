@@ -6,8 +6,8 @@
  "start": {
   "text": "Full after the word [1, 2, 5] as three single turns, the original session untouched, empty editor. Step 1 opens the practice copy: the opening is its first entry and the same turns follow. What it holds then is prepared; a player reads that boundary from the session.",
   "sessions": {
-   "solve": {"state": "o0", "moves": ["turn 1", "turn 2", "prepared"], "layout": []},
-   "practice": {"opened_by": "1", "state": "o0", "moves": ["opening", "turn 1", "turn 2", "prepared"], "layout": []}
+   "solve": {"state": "o0", "moves": ["turn 1", "turn 2", "prepared"], "desk": [], "layout": []},
+   "practice": {"opened_by": "1", "state": "o0", "moves": ["opening", "turn 1", "turn 2", "prepared"], "desk": [], "layout": []}
   }
  },
  "twin": "The two turns entered by hand, or an imported program with the same word. Same state, other origin.",
@@ -31,6 +31,7 @@
     "outcome": "done",
     "state": "o0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["G1 holds before anything else is done."]
    }
@@ -47,6 +48,7 @@
     "outcome": "done",
     "state": "o0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": [
      "A confirmation appears.",
@@ -68,6 +70,7 @@
     "outcome": "done",
     "state": "o0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["An empty script is open."]
    }
@@ -82,6 +85,7 @@
     "outcome": "done",
     "state": "o0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The source on screen is the typed text."]
    },
@@ -99,6 +103,7 @@
     "outcome": "done",
     "state": "o0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["Passed, bound to these bytes."]
    },
@@ -115,6 +120,7 @@
     "outcome": "done",
     "state": "o0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The file is written."]
    }
@@ -130,6 +136,7 @@
     "outcome": "done",
     "state": "o0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The document is closed."]
    }
@@ -146,6 +153,7 @@
     "outcome": "done",
     "state": "o0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The same bytes."]
    }
@@ -164,6 +172,7 @@
     "outcome": "done",
     "state": "o0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": [
      "A child process ran.",
@@ -187,6 +196,7 @@
     "outcome": "done",
     "state": "o1",
     "moves": ["own word", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["One commit of the operand word in the practice session."]
    }
@@ -202,6 +212,7 @@
     "outcome": "done",
     "state": "o0",
     "moves": ["prepared", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": [
      "A confirmation appears.",

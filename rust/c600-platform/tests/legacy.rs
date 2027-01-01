@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use c600_platform::legacy::{
-    directory_watch, entry_metadata, handle_metadata, is_sharing_violation, listed_metadata, open_guarded,
+    directory_watch, entry_metadata, handle_metadata, is_link, is_sharing_violation, listed_metadata, open_guarded,
     open_legacy_lock,
 };
 
@@ -60,6 +60,40 @@ fn legacy_handle_metadata_matches_path_metadata() {
         let file = open(&path).unwrap();
         assert_eq!(handle_metadata(&file).unwrap(), expected);
     }
+}
+
+/// Only a tag that Windows marks as a name surrogate is a link. A synchronised folder's own files are reparse points too: a
+/// backup among them has to be found, read and replaced.
+#[test]
+fn only_a_name_that_leads_elsewhere_is_a_link() {
+    const FILE: u32 = 0x20;
+    const FOLDER: u32 = 0x10;
+    const REPARSE_POINT: u32 = 0x400;
+    let kinds = |of: u32| [FILE, FOLDER].map(|kind| is_link(kind | REPARSE_POINT, of));
+    for (name, tag) in [("a symbolic link", 0xA000_000C), ("a mount point or junction", 0xA000_0003)] {
+        assert_eq!(kinds(tag), [true; 2], "{name}");
+    }
+    let cloud = (0..=0xF).map(|n: u32| ("a synchronising program's file", 0x9000_001A | n << 12));
+    for (name, tag) in cloud.chain([("a file of joined data", 0x8000_0013), ("no tag", 0)]) {
+        assert_eq!(kinds(tag), [false; 2], "{name} {tag:#x}");
+    }
+    // Without the attribute a tag says nothing.
+    assert!(!is_link(FILE, 0xA000_000C));
+}
+
+/// A junction, which every user may make, is a link by its name and through a handle on itself.
+#[cfg(windows)]
+#[test]
+fn a_junction_is_a_link_and_no_folder() {
+    let fixture = Fixture::new();
+    let (target, junction) = (fixture.0.join("target"), fixture.0.join("junction"));
+    fs::create_dir(&target).unwrap();
+    let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&junction).arg(&target).output();
+    assert!(made.as_ref().unwrap().status.success(), "{made:?}");
+    let entry = entry_metadata(&junction).unwrap();
+    assert!(entry.link && entry.reparse_point() && !entry.regular, "{entry:?}");
+    assert!(!entry_metadata(&target).unwrap().link);
+    fs::remove_dir(&junction).unwrap();
 }
 
 #[cfg(windows)]

@@ -57,6 +57,16 @@ impl Marks {
         self.kept.get(self.returns.get(&node)?)
     }
 
+    /// The returns, each with the action whose state its mark has.
+    pub(super) fn returns(&self) -> BTreeMap<u64, u64> {
+        self.returns.iter().filter_map(|(node, mark)| Some((*node, self.kept.get(mark)?.entry))).collect()
+    }
+
+    /// The action that saved the mark that the return `node` stands at, and `None` for any other node.
+    pub(super) fn saved_at(&self, node: u64) -> Option<u64> {
+        self.returns.get(&node).copied()
+    }
+
     /// The node of the mark that the `CheckpointRef` `named` names.
     pub(super) fn place(&self, named: &Value) -> Option<u64> {
         let named = reference(named)?;
@@ -64,7 +74,7 @@ impl Marks {
     }
 }
 
-fn nameable(name: &str) -> bool {
+pub(crate) fn nameable(name: &str) -> bool {
     (1..=NAME_LENGTH).contains(&name.chars().count()) && name.trim() == name && !name.chars().any(char::is_control)
 }
 
@@ -81,7 +91,7 @@ fn is_mark(write: &RecordWrite) -> bool {
     nameable(name) && value.provenance == SAVE_ROW && value.payload.get("name") == Some(&text(name))
 }
 
-fn none<T>(code: &'static str, why: impl Into<String>) -> Result<T, Error> {
+pub(super) fn none<T>(code: &'static str, why: impl Into<String>) -> Result<T, Error> {
     Err(Error::new(code, why))
 }
 
@@ -216,10 +226,8 @@ impl<S: Store> CommandLayer<S> {
             self.plan_word(meta, word, rotations)?
         } else {
             let recipe = self.word_steps(&self.letters_of(&way)?)?;
-            match self.derive(&self.current, &recipe, &self.protected).map_err(kernel_error)? {
-                Derivation::Derived(derived) => self.commit_adoption(meta, recipe, derived.state, derived.word, None),
-                Derivation::Refused(refused) => return Err(refused.refusal.into()),
-            }
+            let derived = self.turned(&self.current, &recipe, &self.locks())?.free()?;
+            self.commit_adoption(meta, recipe, derived.state, derived.word, None)
         };
         match adoption.transaction.post == mark.state {
             true => self.transact(adoption),
@@ -244,20 +252,23 @@ impl<S: Store> CommandLayer<S> {
             let why = format!("This mark is {} turns away. One return has at most 3,000,000.", way.letters());
             return none(c600_kernel::codes::PRIMITIVE_CEILING, why);
         }
-        let locked = self.locked_on(mark, now);
-        if !locked.is_empty() {
+        let judged = self.locked_on(mark, now);
+        judged.unless_free(|| {
             let refused = if self.jumbled.is_some() { PIECE_WOULD_MOVE } else { code::ORBIT_WOULD_MOVE };
-            return none(refused, format!("The return would change locked orbits: {}.", locked.join(", ")));
-        }
+            let locked: Vec<String> = judged.orbits().iter().map(usize::to_string).collect();
+            Error::new(refused, format!("The return would change locked orbits: {}.", locked.join(", ")))
+        })?;
         Ok(way)
     }
 
-    /// The locked orbits that stand in the way to `mark` from a state with the prints `now`: under Net those that the mark
-    /// has otherwise, and under Strict all of them, since every turn turns pieces of each. The engine judges the commit.
-    fn locked_on(&self, mark: &Mark, now: Option<&Vec<u64>>) -> Vec<String> {
-        let prints = now.zip(mark.prints.as_ref()).filter(|_| self.policy == ProtectionMode::Net);
-        let stays = |orbit: usize| prints.is_some_and(|(now, then)| now[orbit] == then[orbit]);
-        self.protected.orbits().iter().filter(|orbit| !stays(**orbit)).map(usize::to_string).collect()
+    /// The closed locks that stand in the way to `mark` from a state with the prints `now`, by its two ends alone
+    /// ([`Locks::between`]). The commit is judged turn by turn.
+    pub(super) fn locked_on(&self, mark: &Mark, now: Option<&Vec<u64>>) -> Judged {
+        if let Some(unjudged) = self.unjudged() {
+            return unjudged;
+        }
+        let prints = now.zip(mark.prints.as_ref());
+        self.locks().between(|orbit| prints.is_some_and(|(now, then)| now[orbit] == then[orbit]))
     }
 
     /// Step 10 for a save: remembers the mark and what stood at it.
@@ -329,7 +340,7 @@ impl<S: Store> CommandLayer<S> {
     /// pieces home there (`better`) or fewer (`worse`), or why there is none now (`unavailable`). It loads no state.
     pub fn checkpoints(&self, after: Option<u64>, limit: usize) -> Result<Value, Error> {
         let (gate, now) = (self.availability(RESTORE_ROW), self.completion().facts);
-        let prints = (!self.protected.orbits().is_empty()).then(|| self.prints()).flatten();
+        let prints = (!self.locks().is_empty()).then(|| self.prints()).flatten();
         let row = |(order, mark): (&u64, &Mark)| {
             let orbits = |better: bool| {
                 let rows = now.iter().zip(&mark.home).flat_map(|(now, then)| now.orbits.iter().zip(then).skip(1));

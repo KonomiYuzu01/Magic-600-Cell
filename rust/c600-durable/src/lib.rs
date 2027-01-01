@@ -24,13 +24,13 @@
 //!   KN0.8), so the press prepared before commits nothing. That write keeps the word's part with the record
 //!   (CT-BND-27; LP2's pull request 272), so after another power loss a host that keeps no block admits the record's
 //!   preview.
-//! - `tests/kn5_on_layer.rs`: CT-EV3-07 on the layer over the journal (EV3.2, EV4.15, KN5.20). A commit, the solver's
-//!   `workspace.set` and a commit take places 1 to 3 of one `session.undo` order; a hint taken before a later action
-//!   of either kind is superseded; and undo, then redo, walk the three actions in order across both kinds, each after a
-//!   power loss. With the host's view model behind EV3.2's view rows, the solver opens and closes a view of a language
-//!   overlay row of kind `view`; the view's run is refused `workspace.set`, `session.undo`, `view.open` and
-//!   `view.close`, and the row publishes from the view's run and from the shell, none of it writing the journal or
-//!   making the undo hint stale.
+//! - `tests/kn5_on_layer.rs`: CT-EV3-07 on the layer over the journal (EV3.2, EV4.15, KN5.20, ADR-D01.14). A commit, the
+//!   solver's `workspace.set` and a commit take places 1 to 3 of the session's one order; a hint taken before a later
+//!   action of either kind is superseded; and `session.undo` walks the two commits and `desk.undo` the write, back and
+//!   forward again, each after a power loss. With the host's view model behind EV3.2's view rows, the solver opens and
+//!   closes a view of a language overlay row of kind `view`; the view's run is refused `workspace.set`, `session.undo`,
+//!   `view.open` and `view.close`, and the row publishes from the view's run and from the shell, none of it writing the
+//!   journal or making the undo hint stale.
 //! - `tests/kn5_on_session.rs`: the same CT-EV3-07 parts on M6's own `Session` API, and CT-LB2-03's work-sheet part
 //!   (LB7.2: reusing a named work sheet invalidates the old preview) with the sheet as a record that M6 sets again,
 //!   since M6 has no work-sheet rows.

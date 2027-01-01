@@ -69,6 +69,8 @@ enum Op {
     Commit(i64),
     Undo,
     Redo,
+    DeskUndo,
+    DeskRedo,
     Write(usize, [i64; 2]),
     Protect(u8),
     Policy(bool),
@@ -91,7 +93,7 @@ impl Rng {
 fn ops(seed: u64, count: usize) -> Vec<Op> {
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     (0..count)
-        .map(|_| match rng.next(16) {
+        .map(|_| match rng.next(20) {
             0..=2 => Op::Commit(1 + rng.next(6) as i64),
             3..=5 => Op::Undo,
             6..=7 => Op::Redo,
@@ -100,6 +102,8 @@ fn ops(seed: u64, count: usize) -> Vec<Op> {
             12 => Op::Policy(rng.next(2) == 0),
             13 => Op::Job(rng.next(3) as usize, 1 + rng.next(6) as i64),
             14 => Op::Play(rng.next(3) as usize, 1 + rng.next(6) as i64),
+            15..=17 => Op::DeskUndo,
+            18 => Op::DeskRedo,
             _ => Op::CommitRecord(rng.next(3) as usize),
         })
         .collect()
@@ -160,6 +164,14 @@ impl Session {
         answer(self.shell.invoke(&mut self.layer, row, args))
     }
 
+    /// The undo or redo of the last change of a record, a lock or the policy (ADR-D01.14).
+    fn desk_step(&mut self, direction: Direction) -> String {
+        let Some(hint) = self.layer.desk_hint(direction) else { return "no target".into() };
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        let args = json::object([("confirm", Value::Bool(true)), ("hint", hint.to_json())]);
+        answer(self.shell.invoke(&mut self.layer, row, args))
+    }
+
     /// A press of workspace row `row` whose job's output writes `letter` to record `NAMES[name]`.
     fn job(&mut self, row: &str, args: Value, name: usize, letter: i64) -> String {
         let receipt = self.shell.invoke(&mut self.layer, row, args);
@@ -176,6 +188,8 @@ impl Session {
             Op::Commit(letter) => self.execute(draft_args(&word(&[*letter]))),
             Op::Undo => self.step(Direction::Undo),
             Op::Redo => self.step(Direction::Redo),
+            Op::DeskUndo => self.desk_step(Direction::Undo),
+            Op::DeskRedo => self.desk_step(Direction::Redo),
             Op::Write(name, value) => {
                 let args = json::object([
                     ("payload", letters(value)),
@@ -207,12 +221,12 @@ impl Session {
     }
 
     /// What the solver's session is, without the epoch: the revision, the state, the protection, the records with
-    /// their versions and the two undo targets.
+    /// their versions and the undo targets of both histories.
     fn view(&self) -> String {
         let r = self.layer.revision();
         format!(
             "{} {} {} {} state {} workspace {} protection {} {}\n  snapshot {}\n  protected {:?} {:?}\n  records {:?}\n  \
-             undo {:?} redo {:?}",
+             undo {:?} redo {:?}\n  desk undo {:?} desk redo {:?}",
             r.session,
             r.identity,
             r.mode,
@@ -227,12 +241,14 @@ impl Session {
             self.layer.records(),
             self.layer.undo_hint(Direction::Undo),
             self.layer.undo_hint(Direction::Redo),
+            self.layer.desk_hint(Direction::Undo),
+            self.layer.desk_hint(Direction::Redo),
         )
     }
 }
 
 /// Runs `count` actions of `seed` on a live layer, reopens its store after `fork` of them, runs the rest on the reopen
-/// too, and then steps both all the way back and forward again. Returns the first difference.
+/// too, and then steps both histories all the way back and forward again. Returns the first difference.
 fn difference(seed: u64, count: usize, fork: usize) -> Option<String> {
     let list = ops(seed, count);
     let mut live = fresh();
@@ -265,9 +281,17 @@ fn difference(seed: u64, count: usize, fork: usize) -> Option<String> {
     let mut other = other.unwrap_or_else(|| reopened(live.layer.store().clone(), "after-reopen"));
     // A second reopen, of the whole history, joins the walk back and forward.
     let mut last = reopened(live.layer.store().clone(), "at-the-end");
-    for direction in [Direction::Undo, Direction::Redo] {
+    // The desk's walk goes back first, so that no lock is in the way of the moves, and forward last.
+    type Step = fn(&mut Session, Direction) -> String;
+    let walks: [(Step, Direction); 4] = [
+        (Session::desk_step, Direction::Undo),
+        (Session::step, Direction::Undo),
+        (Session::step, Direction::Redo),
+        (Session::desk_step, Direction::Redo),
+    ];
+    for (step, direction) in walks {
         for walked in 0..=count * 2 {
-            let (a, b, c) = (live.step(direction), other.step(direction), last.step(direction));
+            let (a, b, c) = (step(&mut live, direction), step(&mut other, direction), step(&mut last, direction));
             if a != b || a != c || live.view() != other.view() || live.view() != last.view() {
                 return Some(format!(
                     "seed {seed}: step {walked} of the walk {direction:?} after {list:?}\nlive:   {a}\n{}\nreopen after \
@@ -286,7 +310,8 @@ fn difference(seed: u64, count: usize, fork: usize) -> Option<String> {
 }
 
 /// Guard (classes F and B, attacker 3: a reopen in the middle). KN5.19 [B], ONE.50 [B], ONE.53 [D], KN4's replay: for
-/// seeded lists of the solver's actions (word commits, record-draft commits, undo, redo, record writes, protection
+/// seeded lists of the solver's actions (word commits, record-draft commits, undo and redo of the moves and of the
+/// desk, record writes, protection
 /// and policy changes, and the record writes of a language-defined row's job and of a job of a stored row whose undo
 /// class is `none`), a reopen in the middle and a reopen at the end are the same session
 /// as the live layer: the same answers to the same later actions, the same revision counters, state, protected set,
@@ -303,14 +328,14 @@ fn a_reopen_in_the_middle_is_the_same_session() {
 }
 
 /// The seeded lists are not vacuous: over the ten seeds every kind of action is answered `committed` or `completed`
-/// at least once; every completed job of the language-defined row becomes the undo target; and a job of the stored
-/// row whose undo class is `none` lands while an earlier write of the same record is the undo target, which takes
-/// that target off (the layer's history cut), at least once.
+/// at least once; every completed job of the language-defined row becomes the desk's undo target; and a job of the
+/// stored row whose undo class is `none` lands while an earlier write of the same record is that target, which takes
+/// it off (the layer's history cut), at least once.
 #[test]
 fn the_seeded_lists_reach_every_action() {
     let mut reached = std::collections::BTreeMap::new();
     let mut cuts = 0;
-    let top = |live: &Session| live.layer.undo_hint(Direction::Undo).map(|hint| hint.target);
+    let top = |live: &Session| live.layer.desk_hint(Direction::Undo).map(|hint| hint.target);
     for seed in 1..=10 {
         let mut live = fresh();
         for op in ops(seed, 36) {
@@ -331,7 +356,8 @@ fn the_seeded_lists_reach_every_action() {
         }
     }
     let kinds: Vec<&str> = reached.keys().map(String::as_str).collect();
-    let all = ["Commit", "CommitRecord", "Job", "Play", "Policy", "Protect", "Redo", "Undo", "Write"];
+    let all =
+        ["Commit", "CommitRecord", "DeskRedo", "DeskUndo", "Job", "Play", "Policy", "Protect", "Redo", "Undo", "Write"];
     assert_eq!(kinds, all, "{reached:?}");
     assert!(cuts > 0, "no job of a row whose undo class is `none` cut an undo target: {reached:?}");
     eprintln!("reached {reached:?}, history cuts {cuts}");

@@ -182,6 +182,8 @@ fn refused_again((run, result): &(Value, Value), why: &str) {
     assert_eq!(field(run, "code"), "LG3:capability.not_granted", "{}", run.canonical());
     assert!(field(run, "detail").contains(why), "{}", run.canonical());
     assert!(result == &Value::Null || result.get("job") != run.get("job"), "{}", result.canonical());
+    // Nobody reads that they stopped it.
+    assert_eq!(run.get("stopped"), Some(&Value::Bool(false)), "{}", run.canonical());
 }
 
 // What the sheet shows.

@@ -56,6 +56,10 @@ pub const RECORDING_STOP_ROW: &str = "recording.stop";
 pub const RECORDING_PLAY_ROW: &str = "recording.play";
 /// EV4.23's row that converts a recording to a draft or to source.
 pub const RECORDING_CONVERT_ROW: &str = "recording.convert";
+/// H-08's row that marks a stretch of a line of the solve, moves its ends or takes the mark away.
+pub const STRETCH_ROW: &str = "recording.stretch.set";
+/// The prefix of the records that a `StretchRef` names.
+pub const STRETCH_PREFIX: &str = "stretch/";
 /// H-08's row that halts a job; the layer builds it for a playback's job (EV4.22).
 pub const JOB_STOP_ROW: &str = "job.stop";
 /// FP.4's reserved descriptor of a recording (PS1.12).
@@ -71,9 +75,9 @@ pub const SOURCE_PREFIX: &str = "source/recording/";
 /// The source edition a conversion to source writes (chapter 02's draft edition).
 pub const SOURCE_EDITION: &str = "6cs-1";
 
-/// Whether `row` is one of the four `recording.*` rows, which capture never stores (EV4.11).
+/// Whether `row` is one of the five `recording.*` rows, which capture never stores (EV4.11).
 pub fn recording_row(row: &str) -> bool {
-    matches!(row, RECORDING_START_ROW | RECORDING_STOP_ROW | RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW)
+    matches!(row, RECORDING_START_ROW | RECORDING_STOP_ROW | RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW | STRETCH_ROW)
 }
 
 fn nat(value: &Value) -> Option<u64> {
@@ -488,12 +492,14 @@ impl Eligibility {
 
 /// The rows whose change the layer confirms itself (LI.26, finding LD1): a recording stores no confirmation, so they
 /// wait for the solver's own press. So do the rows that change the customisations while the layer runs them itself
-/// ([`crate::customisation`]), and the solver's target (P4-03) and way around Core (ADR-D01.68), picks at the state the
-/// solver saw, which a playback would otherwise bind to the state it reached.
+/// ([`crate::customisation`]), and the solver's target (P4-03), their way around Core (ADR-D01.68) and the pieces that they
+/// list in a block as those stand, picks at the state the solver saw, which a playback would otherwise bind to the state it
+/// reached. The lock of a place closes without a question, so nothing else would keep a playback from it.
 fn confirmed_by_layer(row: &Row) -> bool {
     matches!(&*row.id, crate::layer::timer::START | crate::layer::timer::STOP)
         || row.id == crate::layer::POLICY_ROW
         || row.id == "protection.orbit.set"
+        || matches!(&*row.id, crate::layer::locks::PROTECT | crate::layer::locks::ADD_CURRENT)
         || row.id == crate::layer::solving::TARGET_ROW
         || row.id == crate::layer::setups::USE
         || row.action_guard.is_some()
@@ -754,8 +760,11 @@ pub fn convert(
             words.push((index, letters, step.block().map(str::to_owned), false));
             continue;
         }
-        // An undo or redo of either history (ADR-D01.14 under X1, owner, 23 November 2026, decision 2.7).
-        if matches!(row.id.as_str(), "session.undo" | "session.redo" | "layout.undo" | "layout.redo") {
+        // An undo or redo of a history (ADR-D01.14 under X1, owner, 23 November 2026, decision 2.7).
+        if matches!(
+            row.id.as_str(),
+            "session.undo" | "session.redo" | "layout.undo" | "layout.redo" | "desk.undo" | "desk.redo"
+        ) {
             let undo = row.id.ends_with(".undo");
             let Some(target_action) = step.hint_target() else {
                 return refuse(index, step, "its recorded hint names no target");
@@ -840,15 +849,22 @@ pub fn convert(
 /// The module a source conversion writes (EV4.13): its entry proposes the whole word for a fresh preview, and each
 /// recorded call is named with its command, absolute arguments and revision guards. The draft edition has no
 /// primitive that invokes a stored view or workspace row, so a call is named in a `#` comment and runs nothing; the
-/// conversion's `calls` carry them as data. Each comment stays one line whatever the recording's name or a call's
-/// arguments hold ([`comment`]).
+/// conversion's `calls` carry them as data.
 fn source_text(recording: &Recording, letters: &[i64], calls: &[Value]) -> String {
     let digest = recording.digest();
-    let mut text = format!("edition \"{SOURCE_EDITION}\";\nmodule recording_{} requires [];\n\n", &digest[..12]);
-    text.push_str(&comment(&format!(
+    let from = format!(
         "Converted from the recording `{}` ({RECORDING_FORMAT} sha256 {digest}) under EV4.13 and EV4.23.",
         recording.name
-    )));
+    );
+    word_source(&format!("recording_{}", &digest[..12]), &from, letters, calls)
+}
+
+/// The module `module` whose entry proposes the word `letters` for a fresh preview, with `from`, which says where the word
+/// came from, as its first comment and one comment for each of `calls`. Each comment stays one line whatever the texts in
+/// it hold ([`comment`]). `module` is a name that the language takes.
+pub fn word_source(module: &str, from: &str, letters: &[i64], calls: &[Value]) -> String {
+    let mut text = format!("edition \"{SOURCE_EDITION}\";\nmodule {module} requires [];\n\n");
+    text.push_str(&comment(from));
     for call in calls {
         let step = call.get("step").and_then(Value::as_i64).unwrap_or(-1);
         let row = call.get("row").and_then(Value::as_str).unwrap_or("");

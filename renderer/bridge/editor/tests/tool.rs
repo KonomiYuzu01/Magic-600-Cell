@@ -254,7 +254,7 @@ fn to_the_commit(host: &Host, program: &Value, document: &str) {
     assert_eq!(receipt.get("before"), receipt.get("after"), "{receipt:?}");
     let history = receipt.get("history").expect("the histories");
     assert_eq!(field(history, "changed"), "none");
-    for side in ["mechanical", "workspace"] {
+    for side in ["mechanical", "workspace", "desk"] {
         let side = history.get(side).unwrap();
         assert_eq!(side.get("before"), side.get("after"));
     }

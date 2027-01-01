@@ -36,6 +36,8 @@ internal sealed partial class ScriptControlsPanel : ScrollContainer
     /// <summary>The next click on the puzzle is for this control, or for none any more. Why not, or null.</summary>
     public required Func<string, int, string?> Picks { get; init; }
     public required Action Leaves { get; init; }
+    /// <summary>The script's key was pressed in a box, whose number is taken.</summary>
+    public required Action KeyRuns { get; init; }
     /// <summary>The kept values changed: the controls are to be shown again.</summary>
     public required Action Changed { get; init; }
 
@@ -125,7 +127,7 @@ internal sealed partial class ScriptControlsPanel : ScrollContainer
             (_panel, _command, Name) = (panel, command, "Controls_" + command.Row.Replace('.', '_'));
             AddChild(_name = Named(OwnView.Name(command.Row)));
             _name.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-            _entries = command.Inputs.Select((input, at) => input.Kind == "orbit" ? (Entry)new Orbits(input, value => Set(at, value)) : new Box(input, value => Set(at, value), _panel.Says, on => Pick(at, on))).ToArray();
+            _entries = command.Inputs.Select((input, at) => input.Kind == "orbit" ? (Entry)new Orbits(input, value => Set(at, value)) : new Box(input, value => Set(at, value), _panel.Says, on => Pick(at, on), () => _panel.KeyRuns())).ToArray();
             foreach (var entry in _entries)
             {
                 AddChild(entry);
@@ -346,12 +348,24 @@ internal sealed partial class ScriptControlsPanel : ScrollContainer
         // The field is on its way out of the tree, where it loses its focus too.
         private bool _leaves;
 
-        public Box(ScriptInput input, Func<long, bool> sets, Action<string> says, Action<bool> picks)
+        public Box(ScriptInput input, Func<long, bool> sets, Action<string> says, Action<bool> picks, Action runs)
         {
             (_input, _sets, _says) = (input, sets, says);
             _field = new PlainField { Name = "Value", CustomMinimumSize = new Vector2(88, 0), TooltipText = "Type a number and press Enter" };
             _field.TextSubmitted += _ => Take();
             _field.TextChanged += _ => Tells();
+            // The field has the keyboard, so the script's key comes to it and not to the session.
+            _field.GuiInput += input =>
+            {
+                if (input is InputEventKey { Pressed: true } key && KeyChord.Code(key.PhysicalKeycode) is { } code && KeyChord.Chord(key, code) == EditorPanel.Key)
+                {
+                    _field.AcceptEvent();
+                    if (!key.Echo && Take())
+                    {
+                        runs();
+                    }
+                }
+            };
             // The words have their room in the row all the time, so that nothing moves under a pointer that leaves the box.
             _called.ThemeChanged += () => _called.CustomMinimumSize = new Vector2(Mathf.Ceil(_called.GetThemeFont("font")
                 .GetStringSize(TypedBox.NotSet, HorizontalAlignment.Left, -1, _called.GetThemeFontSize("font_size")).X), 0);

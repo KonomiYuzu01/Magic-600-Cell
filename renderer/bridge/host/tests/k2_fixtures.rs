@@ -162,7 +162,7 @@ fn the_second_day_begins_with_an_unsaved_script_and_empty_histories() {
     let start = host.resume(&session, &menu()).unwrap();
     let entries =
         |status: &Value, kind: &str| ["cursor", "length"].map(|key| at(at(status, kind), key).as_i64().unwrap());
-    for history in ["mechanical", "workspace"] {
+    for history in ["mechanical", "desk", "workspace"] {
         assert_eq!(entries(&start, history), [0, 0], "{history}");
         assert_eq!(
             (at(&start, history).get("undo"), at(&start, history).get("redo")),
@@ -196,7 +196,7 @@ fn the_second_day_begins_with_an_unsaved_script_and_empty_histories() {
     let back = host.resume(&session, &menu()).unwrap();
     assert_eq!(at(&back, "drafts/back"), &Value::Array(vec![draft.clone()]));
     assert_eq!(own(), kept);
-    for key in ["revision/digest", "mechanical", "workspace", "protection"] {
+    for key in ["revision/digest", "mechanical", "desk", "workspace", "protection"] {
         assert_eq!(at(&back, key), at(&left, key), "{key}");
     }
     assert_ne!(at(&back, "revision/epoch"), at(&left, "revision/epoch"), "a second day has a new epoch");
@@ -368,7 +368,7 @@ fn practice_starts_from_the_copy_beside_the_solve() {
     let Value::Object(mut back) = at(&copy, "practice").clone() else { panic!("a practice copy names its solve") };
     back.insert("confirm".to_owned(), Value::Bool(true));
     let returned = host.lifecycle("session.practice", Value::Object(back)).unwrap();
-    for key in ["session", "mechanical", "workspace", "protection", "revision/digest"] {
+    for key in ["session", "mechanical", "desk", "workspace", "protection", "revision/digest"] {
         assert_eq!(at(&returned, key), at(&before, key), "{key}");
     }
     // The way back resumes the solve, which adds the record of a new command epoch and nothing else.
@@ -765,7 +765,7 @@ fn the_damaged_log_is_refused_and_the_good_one_taken_over() {
 
     let stands = || {
         let status = host.status().unwrap();
-        ["revision/digest", "revision/head", "mechanical", "workspace", "protection"]
+        ["revision/digest", "revision/head", "mechanical", "desk", "workspace", "protection"]
             .map(|key| at(&status, key).clone())
     };
     let before = stands();
@@ -1365,7 +1365,11 @@ fn es_start_state_is_a_1000_turn_scramble_with_no_lock_no_macro_and_first_layout
         [Some(0), Some(0)],
         "empty layout history uses the first shipped layout"
     );
-    assert_eq!(["cursor", "length"].map(|k| at(&status, &format!("mechanical/{k}")).as_i64()), [Some(3), Some(3)]);
+    // The commit, and the scramble that was drawn into the draft with the edit that cleared it.
+    for (history, length) in [("mechanical", 1), ("desk", 2)] {
+        let entries = ["cursor", "length"].map(|k| at(&status, &format!("{history}/{k}")).as_i64());
+        assert_eq!(entries, [Some(length), Some(length)], "{history}");
+    }
     let completion = host
         .reading_with(&json::object([
             ("after", Value::Null),

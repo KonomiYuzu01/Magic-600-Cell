@@ -45,6 +45,8 @@ const CAMERA: [f32; 16] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.
 pub const COMMIT_KEY: &str = "Ctrl+Enter";
 pub const EDITOR_COMMIT_KEY: &str = "Ctrl+Shift+Enter";
 pub const UNDO_KEY: &str = "Ctrl+KeyZ";
+/// The desk's undo as the keymap gives it, also as a physical chord.
+pub const DESK_UNDO_KEY: &str = "Ctrl+Alt+KeyZ";
 /// The runtime's child, which the host starts for a run.
 pub const RUNTIME: &str = env!("CARGO_BIN_EXE_c600-shell-editor-runtime");
 

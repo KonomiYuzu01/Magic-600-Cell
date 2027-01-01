@@ -9,7 +9,7 @@
 //! For each task (M1 to M11 without `--task`; EJ tasks only when named by `--task`) it makes `EMPTY_DIR/<task>/session`,
 //! the folder that the program resumes, and prints one line of JSON: what the state is, or what main still lacks for it
 //! and which package brings that. Before it prints, it resumes a copy of the session through the host's own
-//! `session.resume` and compares the state, both histories and the locks (and for EJ tasks, off-lattice count and left
+//! `session.resume` and compares the state, all histories and the locks (and for EJ tasks, off-lattice count and left
 //! heights). It writes the folder of the command line and nothing else, and `renderer/shell/k2_reference/fixtures.py`
 //! turns the lines into the private records.
 //!
@@ -147,22 +147,25 @@ fn check(host: &Host, maker: &Maker, session: &Path, scratch: &Path, menu: &Path
     copy(session, scratch).map_err(|error| format!("the session's copy: {error}"))?;
     let status = host.resume(scratch, menu).map_err(|error| format!("the resume: {error}"))?;
     let at = |path: &str| path.split('/').try_fold(&status, |value, key| value.get(key)).cloned();
-    let history = |undo: usize| (Some(Value::Int(undo as i64)), Some(Value::Int(undo as i64)));
     let locks = start.locks.iter().map(|&orbit| Value::Int(orbit)).collect();
-    // As many entries as the last one's order, so the orders are 1, 2, 3 and on, as `prepared` gives them. A step of the layout
-    // history comes after every move (M11).
-    let (moves, layouts) = start.histories();
-    let newest = match moves as i64 {
-        0 => Value::Null,
-        target => object([("order", Value::Int(start.prepared.len() as i64)), ("target", Value::Int(target))]),
+    // As many entries as the last one's order, so the orders are 1, 2, 3 and on, as `prepared` gives them.
+    let stands = |name: &str, orders: &[usize]| {
+        let newest = orders.last().map_or(Value::Null, |&target| {
+            object([("order", Value::Int(start.prepared.len() as i64)), ("target", Value::Int(target as i64))])
+        });
+        let length = Some(Value::Int(orders.len() as i64));
+        at(&format!("{name}/cursor")) == length
+            && at(&format!("{name}/length")) == length
+            && at(&format!("{name}/undo")) == Some(newest)
     };
+    let [moves, desk, layouts] = start.histories();
     if at("revision/digest") != Some(Value::String(start.state.clone())) {
         // No digest and no status in the text: the task can be a hidden one.
         return Err("the resumed state is another than the made one".to_owned());
     }
-    if (at("mechanical/cursor"), at("mechanical/length")) != history(moves)
-        || at("mechanical/undo") != Some(newest)
-        || (at("workspace/cursor"), at("workspace/length")) != history(layouts)
+    if !stands("mechanical", &moves)
+        || !stands("desk", &desk)
+        || !stands("workspace", &layouts)
         || at("protection") != Some(Value::Array(locks))
     {
         return Err("the resumed histories or locks are others than the made ones".to_owned());
@@ -265,7 +268,7 @@ fn run_fixtures(
             let folder = out.join(task);
             let start = start::make(&maker, &host, task, &folder).map_err(named)?;
             check(&host, &maker, &folder.join(SESSION), &scratch, menu, &start).map_err(named)?;
-            let (history, _) = start.histories();
+            let history = start.histories()[0].len();
             line.extend([
                 ("session", Value::String(format!("{task}/{SESSION}"))),
                 ("puzzle", Value::String(start.puzzle.name().to_owned())),

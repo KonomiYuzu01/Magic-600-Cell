@@ -133,8 +133,8 @@ internal static partial class Program
 
     private static void K2OwnIsWiredIntoTheWindow()
     {
-        string shell = Repo("renderer/shell/project/Shell.cs"), own = Repo("renderer/shell/project/ShellAdapters.Own.cs");
-        Check(shell.IndexOf("= PastOpenings(", StringComparison.Ordinal) < shell.IndexOf("= OwnOpenings(", StringComparison.Ordinal), "the own view takes the pane after all others");
+        string shell = Repo("renderer/shell/project/Shell.cs"), panes = Repo("renderer/shell/project/HostPanes.cs"), own = Repo("renderer/shell/project/ShellAdapters.Own.cs");
+        Check(panes.IndexOf("SeatPast();", StringComparison.Ordinal) is >= 0 and var past && past < panes.IndexOf("SeatOwn();", StringComparison.Ordinal), "the own view takes the pane after all others");
         Check(shell.IndexOf("FollowOwnView(library);", StringComparison.Ordinal) < shell.IndexOf("library.Frame(_host, out var frame)", StringComparison.Ordinal), "the camera comes before the frame");
         Check(Repo("renderer/shell/project/HostLibrary.cs").Contains("BindStages(host, stages);"), "the core's calls reach the host");
         Check(own.Contains("seat.Feed.Closed += Close;"), "the view closes with its solve");
@@ -142,7 +142,7 @@ internal static partial class Program
         Check(clear.IndexOf("Services.Switched();", StringComparison.Ordinal) is >= 0 and var switched
             && clear.IndexOf("ShellAdapters.Own.Close();", switched, StringComparison.Ordinal) > switched, "the view outlives a switch of the solve");
         Check(Repo("tools/looklab/app/Chrome/Ui/OwnStagePanel.cs").Contains("_view.Opening(StageRect())"), "the pane opens the window by a rule of its own");
-        Check(own.Contains("if (global.Size.X <= 0 || global.Size.Y <= 0) { ShellAdapters.Own.View.SetRoom(true, false); return (area, main); }"),
+        Check(Repo("renderer/shell/project/HostPanes.cs").Contains("else if (ShellAdapters.Own.StageRect() is not null) ShellAdapters.Own.View.SetRoom(true, false);"),
             "the pane opens the window while Global is hidden and the core draws nothing");
         // A stage goes into the own view and into no other: the window has no call that takes a view.
         Check(!Repo("renderer/shell/project/HostLibrary.Own.cs").Contains("ulong view"), "a stage call takes a view");

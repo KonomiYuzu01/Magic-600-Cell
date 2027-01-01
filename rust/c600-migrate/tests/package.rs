@@ -614,6 +614,69 @@ fn one_event_fixture(
     content
 }
 
+/// A package of the events `1`, `2` and `3` on one path and `4` beside `3`. It offers a checkpoint at the solved start and at
+/// every event, of which the one numbered `wrong` holds the labels of another state, with their right digests.
+fn path_fixture(wrong: Option<usize>) -> Fixture {
+    let mut content = fresh_session();
+    let words: [&[i32]; 4] = [&[1, 2], &[3], &[-4], &[5]];
+    let paths: [&[usize]; 5] = [&[], &[0], &[0, 1], &[0, 1, 2], &[0, 1, 3]];
+    let states: Vec<_> = paths
+        .iter()
+        .map(|path| model().replay(&path.iter().map(|&at| words[at]).collect::<Vec<_>>()).unwrap())
+        .collect();
+    let ids = ["1", "2", "3", "4"];
+    let events: Vec<_> = (0..4)
+        .map(|at| {
+            let value = recipe_ref(&mut content, vec![word_step(words[at])], words[at], |_| {});
+            let path = paths[at + 1];
+            let parent = path.len().checked_sub(2).map(|before| ids[path[before]]);
+            let hashes = &states[at + 1].boundary_sha256;
+            event(ids[at], parent, value, &hashes[hashes.len() - 2..])
+        })
+        .collect();
+    let head = model().replay(&[words[0], words[1], words[2]]).unwrap();
+    install_path(&mut content, "3", events.clone(), head);
+
+    let mut head = Json::Null;
+    edit_head_checkpoint(&mut content, |checkpoint| head = checkpoint.clone());
+    let mut offered = Vec::new();
+    for (at, state) in states.iter().enumerate() {
+        let state = if wrong == Some(at) { &states[(at + 1) % states.len()] } else { state };
+        let labels: Vec<u8> = state.labels.iter().flat_map(|label| label.to_le_bytes()).collect();
+        let point = at.checked_sub(1).map_or("", |event| ids[event]);
+        let path =
+            Json::object([("root", Json::Null), ("head", Json::text(point)), ("events", Json::List(events.clone()))]);
+        let mut checkpoint = head.clone();
+        set(&mut checkpoint, "id", Json::Text(format!("saved-{at}")));
+        set(&mut checkpoint, "path", content.records.wire("replay-path", path, 1));
+        let state = Json::object([("digest", digest_ref("labels", &labels)), ("data", blob(&labels))]);
+        set(&mut checkpoint, "state", state);
+        offered.push(content.records.wire("checkpoint", checkpoint, 1));
+        content.labels.push(labels);
+    }
+    let mut session = parse(&content.records.bytes.remove(&content.named[SESSION]).unwrap()).unwrap();
+    set(&mut session, "checkpoints", Json::List(offered));
+    let session = content.records.keep(session);
+    content.named.insert(SESSION.into(), ref_sha(&session).to_owned());
+    edit_conversion(&mut content, |payload| set(payload, "target", session));
+    content
+}
+
+/// The first, a middle and the last of the checkpoints on the head's path, and the one beside it.
+#[test]
+fn a_wrong_checkpoint_is_refused_wherever_it_stands_on_a_path() {
+    let bytes = path_fixture(None).write().unwrap();
+    let read = package::read(&bytes, model()).unwrap();
+    let heads: Vec<_> = read.checkpoints.iter().map(|checkpoint| checkpoint.head_event_id.as_str()).collect();
+    assert_eq!(heads, ["3", "", "1", "2", "3", "4"]);
+    // Every path counts in full, as the format's vectors have it.
+    assert_eq!(read.replayed_letters, 4 + (2 + 3 + 4 + 4));
+    for wrong in 0..5 {
+        let bytes = path_fixture(Some(wrong)).write().unwrap();
+        assert_eq!(package::read(&bytes, model()).err().map(|e| e.code), Some(CHECKPOINT_REPLAY), "{wrong}");
+    }
+}
+
 #[test]
 fn i3_replay_refuses_a_reversed_path() {
     let mut content = fresh_session();

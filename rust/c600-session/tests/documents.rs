@@ -14,13 +14,13 @@ use std::time::{Duration, Instant};
 
 use c600_command::{
     draft_args, CheckedFile, CommandLayer, Completion, CompletionKind, Direction, DocumentKind, Documents, Error,
-    HeadlessFrames, JobEnd, LogFormat, Receipt, Secret, Shell, Status, Table, TransactionKind, DOCUMENT_COMPILE_ROW,
-    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
-    WHOLE_SESSION,
+    HeadlessFrames, JobEnd, LogFormat, Provenance, Receipt, RecordValue, RecordWrite, Secret, Shell, Stands, Status,
+    Table, Transaction, TransactionKind, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW,
+    LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
-use c600_log::{CursorAction, DocumentIdentity, MoveAction};
+use c600_log::{CursorAction, DocumentIdentity, LayoutAction, MoveAction};
 use c600_session::disk::MemDisk;
 use c600_session::documents::{
     session_log, DocumentStore, Files, Folders, FsFiles, MemFiles, Place, Places, SharedDocuments,
@@ -191,6 +191,83 @@ fn the_session_history_converts_to_a_log_that_compiles_to_the_session_state() {
     assert_eq!(compiled_state(&bytes), Some(f.digest()), "the log compiles to the session's state");
 }
 
+/// The records of these tests cite no provenance block that has to be read.
+struct Unchecked;
+
+impl Provenance for Unchecked {
+    fn check(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn admit(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// Of the desk's history a log holds the results and not the steps (ADR-D01.14, ADR-D01.80). Never: an edit that was taken
+/// back stands in the log, or a step of the desk moves the log's cursor.
+#[test]
+fn a_log_holds_what_the_desk_comes_to_and_none_of_its_steps() {
+    let mut f = fixture(&MemFiles::new(), "{}");
+    f.layer.set_provenance(Box::new(Unchecked));
+    let kinds = |f: &Fixture| {
+        let log = session_log(&common::kernel(), &Table::h08(), &f.layer.store().clone_history()).unwrap();
+        let bytes = c600_log::write(&log).unwrap();
+        assert_eq!(compiled_state(&bytes), Some(f.digest()), "the log compiles to the session's state");
+        let nodes = log.moves.into_iter().map(|entry| match entry.action {
+            MoveAction::Workspace(step) => (step.what, step.value),
+            other => (other.kind().to_owned(), Value::Null),
+        });
+        nodes.collect::<Vec<_>>()
+    };
+    let names = |nodes: &[(String, Value)]| nodes.iter().map(|(what, _)| what.clone()).collect::<Vec<_>>();
+    let write = |f: &mut Fixture, record: &str, payload: &str| {
+        let args = [("payload", text(payload)), ("provenance", text("block")), ("record", text(record))];
+        let receipt = f.press("workspace.set", json::object(args));
+        assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    };
+    let desk = |f: &mut Fixture, direction: Direction| {
+        let hint = f.layer.desk_hint(direction).expect("a step of the desk");
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        let receipt = f.press(row, json::object([("confirm", Value::Bool(true)), ("hint", hint.to_json())]));
+        assert!(matches!(receipt.status, Status::Committed(_)), "{row}: {:?}", receipt.status);
+    };
+
+    f.commit(&[1]);
+    write(&mut f, "one", "first");
+    write(&mut f, "one", "second");
+    write(&mut f, "two", "gone");
+    f.commit(&[2, 3]);
+    desk(&mut f, Direction::Undo);
+    let nodes = kinds(&f);
+    assert_eq!(names(&nodes), ["commit", "commit", "workspace"]);
+    let records = nodes[2].1.get("records").and_then(Value::as_array).unwrap();
+    assert_eq!(records.len(), 1, "the record that was taken back does not stand there: {records:?}");
+    let payload = records[0].get("value").and_then(|value| value.get("payload"));
+    assert_eq!(payload, Some(&text("second")), "{records:?}");
+
+    // A lock and its release: the lock stands in the log while it stands in the solve, and its end leaves no lock.
+    let receipt = f.press("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(0)]))]));
+    assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    let nodes = kinds(&f);
+    assert_eq!(names(&nodes), ["commit", "commit", "workspace", "protection"]);
+    assert_eq!(nodes[3].1.get("orbits"), Some(&Value::Array(vec![Value::Int(0)])));
+    let receipt =
+        f.press("protection.orbit.unlock", json::object([("confirm", Value::Bool(true)), ("orbit", Value::Int(0))]));
+    assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    let nodes = kinds(&f);
+    assert_eq!(names(&nodes)[..3], ["commit", "commit", "workspace"]);
+    assert!(nodes[3..].iter().all(|(_, value)| value.get("orbits") == Some(&Value::Array(vec![]))), "{nodes:?}");
+
+    // Everything taken back, and the turns' own undo is the log's cursor as before.
+    desk(&mut f, Direction::Undo);
+    desk(&mut f, Direction::Undo);
+    f.step(Direction::Undo);
+    let nodes = names(&kinds(&f));
+    assert_eq!(nodes[..3], ["commit", "commit", "cursor"]);
+    assert!(!nodes.contains(&"workspace".to_owned()), "nothing of the desk stands: {nodes:?}");
+}
+
 /// ADR-D01.79: `app.exit` saves the live session at its file without a prompt, with every open document's contents,
 /// a dirty one included, and the current preferences. The saved log compiles to the session's state.
 #[test]
@@ -220,7 +297,8 @@ fn the_live_session_is_saved_at_exit_with_its_open_documents() {
 }
 
 /// ADR-D01.81 and revision 6's R-2: opening and compiling a log change no live state; a compile result names the
-/// SHA-256 of the bytes it compiled, and only a log whose compile passed is bound to its saved state.
+/// SHA-256 of the bytes it compiled, and only a log whose compile passed is bound to its saved state. What an opening adds to
+/// the solve is the file's place in the box, one record (ADR-D01.79).
 #[test]
 fn opening_and_compiling_a_log_change_no_live_state_and_bind_only_a_passed_log() {
     let files = MemFiles::new();
@@ -242,7 +320,7 @@ fn opening_and_compiling_a_log_change_no_live_state_and_bind_only_a_passed_log()
 
     let mut b = fixture(&files, "{}");
     b.commit(&[5]);
-    let before = b.live();
+    let mut before = b.live();
     for (file, bound) in [(LOG_FILE, true), ("logs/bad.c600log", false)] {
         let opened = b.press(DOCUMENT_OPEN_ROW, json::object([("file", text(file))]));
         assert_eq!(b.answer(&opened).get("document"), Some(&text(file)));
@@ -252,6 +330,7 @@ fn opening_and_compiling_a_log_change_no_live_state_and_bind_only_a_passed_log()
         assert_eq!(compiled.get("bound"), Some(&Value::Bool(bound)), "{file}");
         let state = if bound { text(&a.digest()) } else { Value::Null };
         assert_eq!(compiled.get("state"), Some(&state), "{file}");
+        (before.1.workspace, before.2) = (before.1.workspace + 1, before.2 + 1);
         assert_eq!(b.live(), before, "{file}");
     }
 }
@@ -353,6 +432,55 @@ fn a_redo_past_a_node_off_the_undo_stacks_converts_as_a_select() {
         .collect();
     assert_eq!(cursors, [CursorAction::Undo, CursorAction::Select]);
     assert_eq!(compiled_state(&c600_log::write(&log).unwrap()), Some(f.digest()));
+}
+
+/// A layout that a script gave has shares such as 0.6, and another record a size such as 1.25: the session's log is written with
+/// them, in either history and in what the desk comes to, and reads back with the same numbers.
+#[test]
+fn a_record_with_a_number_that_is_no_integer_goes_into_the_log() {
+    let files = MemFiles::new();
+    let mut f = fixture(&files, "{}");
+    f.commit(&[1]);
+    let mut history = f.layer.store().clone_history();
+    let payload = r#"{"ratio":0.6,"sizes":[1.25,-0.0,3],"far":9007199254740993,"wide":123456789012345678901234567890}"#;
+    let mut kept = history.transactions[0].clone();
+    kept.kind = TransactionKind::Workspace;
+    kept.target = None;
+    kept.records = vec![RecordWrite {
+        name: "overlay/change".into(),
+        value: Some(RecordValue {
+            payload: json::parse(payload.as_bytes()).unwrap(),
+            provenance: "overlay.change".into(),
+        }),
+    }];
+    for (order, row) in [(1000, "work.layout.set"), (1001, "tool.fixture.inspect")] {
+        history.transactions.push(Transaction { order, row: row.into(), ..kept.clone() });
+    }
+    kept.records[0].name = "mine".into();
+    history.transactions.push(Transaction { order: 1002, history: Some(Stands::Desk), ..kept });
+    let log = session_log(&common::kernel(), &Table::h08(), &history).unwrap();
+    assert_eq!(log.layout_history.len(), 1, "the layout's step stands in its own history");
+    let bytes = c600_log::write(&log).unwrap();
+    let read = c600_log::read(&bytes).unwrap();
+    let LayoutAction::Step(step) = &read.layout_history[0].action else { panic!("no step") };
+    let [.., MoveAction::Workspace(node), MoveAction::Workspace(desk)] =
+        &read.moves.iter().map(|entry| entry.action.clone()).collect::<Vec<_>>()[..]
+    else {
+        panic!("no record")
+    };
+    assert_eq!(
+        (node.value.get("row"), desk.value.get("row")),
+        (Some(&text("tool.fixture.inspect")), Some(&Value::Null))
+    );
+    for value in [&step.value, &node.value, &desk.value] {
+        let payload =
+            value.get("records").unwrap().as_array().unwrap()[0].get("value").unwrap().get("payload").unwrap();
+        assert_eq!(
+            payload.canonical(),
+            r#"{"far":{"int":"9007199254740993"},"ratio":{"f64":"3fe3333333333333"},"sizes":[{"f64":"3ff4000000000000"},{"f64":"0000000000000000"},3],"wide":{"int":"123456789012345678901234567890"}}"#
+        );
+    }
+    assert_eq!(compiled_state(&bytes), Some(f.digest()));
 }
 
 /// A file system on which one file is there and does not read, as one that another program holds or that the user may

@@ -710,6 +710,7 @@ impl<S: Store> CommandLayer<S> {
             row: JUMBLE_SCRAMBLE_ROW.to_owned(),
             request,
             confirm: false,
+            stored: None,
         };
         let adoption = self.workspace_adoption(meta, id, writes, None);
         let status = match self.transact(adoption) {

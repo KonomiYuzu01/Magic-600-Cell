@@ -280,8 +280,8 @@ fn reuse_leg(disk: &dyn Fn() -> Box<dyn Disk>, power_loss: &dyn Fn()) {
     assert!(expected.positions[0].changed(), "another piece fills the moved piece's home: {:?}", inline.occupant);
 
     // The reuse is an undoable workspace action (LB7.2): its undo restores the sheet as saved.
-    let hint = f.hint(Direction::Undo);
-    assert!(committed(&f.step(Direction::Undo, hint)));
+    let hint = f.desk_hint(Direction::Undo);
+    assert!(committed(&f.desk_step(Direction::Undo, hint)));
     assert_eq!(f.layer.record("sheet"), Some(&value));
 }
 
@@ -455,8 +455,8 @@ fn ct_lb2_03_the_work_sheet_rows_refuse_on_the_journal_and_change_nothing() {
     // A record written and undone holds no value; the others hold letters, text, a sheet not saved yet and malformed
     // sheets, which `workspace.set` stores as any other payload. `sheet` is saved from the letters.
     assert!(completed(&f.write("gone", &[1], &block)));
-    let hint = f.hint(Direction::Undo);
-    assert!(committed(&f.step(Direction::Undo, hint)));
+    let hint = f.desk_hint(Direction::Undo);
+    assert!(committed(&f.desk_step(Direction::Undo, hint)));
     assert!(completed(&f.write("w", &OPERATION, &block)));
     assert!(completed(&put(&mut f, "text", string("not letters"), &block)));
     let unsaved = Worksheet {

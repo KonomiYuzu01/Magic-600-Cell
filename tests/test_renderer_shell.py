@@ -198,9 +198,10 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(csharp_list("Exports", "HostLibrary.cs"), exports)
         # K2 P1: each package's exports live in its own Rust module and are declared in its own partial class file.
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
-        for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
+        for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Import": "lifecycle/import", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
-                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past"}.items():
+                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past",
+                                     "Backup": "backup"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
             partial_file = "HostLibrary.Films.cs" if package == "Past" else f"HostLibrary.{package}.cs"
             partial = text(PROJECT / partial_file)
@@ -209,7 +210,7 @@ class ShellProject(unittest.TestCase):
                              re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6h_[a-z_]+)\(', module), package)
             self.assertIn(f"{package}Exports", csharp, "Load resolves the package's exports")
         rust_owners = dict(re.findall(r"pub const M6H_JOB_([A-Z]+): u32 = (\d+);", results))
-        self.assertEqual(rust_owners, {"SESSION": "0", "VIEW": "1", "RESEARCH": "2", "OPENING": "3"})
+        self.assertEqual(rust_owners, {"SESSION": "0", "VIEW": "1", "RESEARCH": "2", "OPENING": "3", "IMPORT": "4"})
         self.assertEqual({name.upper(): value for name, value in
                           re.findall(r"public const uint Job(\w+) = (\d+);", csharp)}, rust_owners)
         rust_version = re.search(r"pub const M6H_ABI_VERSION: u32 = (\d+);", source)
@@ -891,6 +892,36 @@ class ProductBuild(unittest.TestCase):
         listed = {row["path"]: row["part"] for row in product.kernel_list(self.build)["files"]}
         self.assertEqual({listed["native/" + name] for name in product.COMPILER}, {"engine"})
 
+    def test_the_faces_and_the_icons_go_with_the_program_and_none_may_be_missing(self):
+        product, source = self.build_product, self.build.parent / "packages"
+        names = product.font_files()
+        icons = json.loads(text(ROOT / "tools/looklab/data/design/icons.json"))
+        self.assertLessEqual({icons["font"], icons["codepoints"]}, set(names))
+        self.assertGreater(len([name for name in names if name.endswith(".woff2")]), 4)
+        for name in names:
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_bytes(name.encode())
+        fonts = self.build / product.FONTS
+        with self.assertRaisesRegex(product.ProductError, "has no licence beside it"):
+            product.copy_fonts(fonts, [source])
+        lock = json.loads(text(ROOT / "tools" / "toolchain.lock.json"))
+        installed = {tool["id"]: tool for tool in lock["tools"]}
+        for package in {name.split("/node_modules/")[0] for name in names}:
+            self.assertEqual(installed[package]["prefix"], "tools/node/" + package)
+        for name in names:
+            package, inner = name.split("/node_modules/")
+            folder = source / package / "node_modules" / Path(*inner.split("/")[:2 if inner.startswith("@") else 1])
+            (folder / "LICENSE").write_text(package, encoding="utf-8")
+        self.assertEqual(product.copy_fonts(fonts, [source]), len(names) + 4)
+        # The shell looks for tools/node in every folder above its design data.
+        above = (self.build / product.PROJECT / "design").parents
+        self.assertTrue(any((folder / "tools" / "node" / icons["font"]).is_file() for folder in above))
+        parts = {name for name in product.part_paths(self.build) if name.startswith("fonts:")}
+        self.assertLessEqual({"fonts:" + name for name in names}, parts)
+        (source / icons["font"]).unlink()
+        with self.assertRaisesRegex(product.ProductError, "bootstrap.py install lucide-static"):
+            product.copy_fonts(fonts, [source])
+
     def test_the_host_build_sets_product_mode(self):
         self.assertEqual(self.build_product.host_env({})["M600_PRODUCT_BUILD"], "1")
         source = text(SHELL / "build_product.py")
@@ -969,6 +1000,12 @@ class ProductBuild(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"{}")
 
+        def fake_copy_fonts(target):
+            steps.append(("fonts", None))
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "icons.woff2").write_bytes(b"icons")
+            return 1
+
         real_write_new = self.build_product.prepare_host.write_new
 
         def fake_write_new(path, data):
@@ -988,12 +1025,14 @@ class ProductBuild(unittest.TestCase):
              unittest.mock.patch.object(self.build_product.build_shell, "build", side_effect=fake_build_shell), \
              unittest.mock.patch.object(self.build_product, "copy_assets", side_effect=fake_copy_assets), \
              unittest.mock.patch.object(self.build_product, "copy_menu", side_effect=fake_copy_menu), \
+             unittest.mock.patch.object(self.build_product, "copy_fonts", side_effect=fake_copy_fonts), \
              unittest.mock.patch.dict(self.build_product.os.environ, {"M600_PRODUCT_BUILD": "1"}):
             out = self.build_product.build(str(self.godot))
 
         self.assertEqual(
             steps,
             [
+                ("fonts", None),
                 ("core", None),
                 ("host", "1"),
                 ("lx4", None),
@@ -1832,7 +1871,7 @@ class ShellDocks(unittest.TestCase):
     named panel stays shut (Frame.cs), which left both Solve docks shut until B4a."""
 
     def test_every_dock_panel_a_layout_names_is_on_that_side(self):
-        chrome = text(PROJECT / "ShellChrome.cs")
+        chrome = text(PROJECT / "ShellChrome.cs") + text(PROJECT / "ShellParts.cs")
         placed = {}
         for side, panel in re.findall(r"\(DockSide\.(\w+), \"([\w.]+)\"", chrome):
             placed.setdefault(panel, set()).add(side.lower())
@@ -2219,10 +2258,10 @@ class D02Fixtures(unittest.TestCase):
 
     def test_the_host_gives_the_state_digest_and_the_shell_binds_only_by_it(self):
         lib = text(ROOT / "renderer" / "bridge" / "host" / "src" / "lib.rs")
-        self.assertIn("pub const M6H_ABI_VERSION: u32 = 18;", lib)
+        self.assertIn("pub const M6H_ABI_VERSION: u32 = 19;", lib)
         self.assertIn('pub unsafe extern "C" fn m6h_state_digest(handle: *mut ShellHost) -> i32', lib)
-        self.assertIn("public const uint AbiVersion = 18;", text(PROJECT / "HostLibrary.cs"))
-        self.assertIn("refuses another version than its `AbiVersion` (18 since K2's draft route; 17 at K2 P1's receipts and jobs; 16 since the owner's pan over the core's ABI 11; "
+        self.assertIn("public const uint AbiVersion = 19;", text(PROJECT / "HostLibrary.cs"))
+        self.assertIn("refuses another version than its `AbiVersion` (19 since the desk's history of ADR-D01.14; 18 since K2's draft route; 17 at K2 P1's receipts and jobs; 16 since the owner's pan over the core's ABI 11; "
                       "15 at brief SF2's key queue; 14 at ADR-D02 B17's "
                       "picks; 13 at B23's Hopf "
                       "rings; 12 at B18c's view focus; 11 at B18b's two views; 10 at B14's style, 9 at the view shape, 8 at B5)",
@@ -4888,7 +4927,7 @@ class SolveState(unittest.TestCase):
                          + [("ShellPick.Captured", "given"), ("ShellPick.Captured", "turn"), ("ShellPick.Inner", "Held")])
 
     def test_what_is_cleared_is_cleared_by_the_calls_it_names(self):
-        self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*var typed = [^;]*;\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")
+        self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*var typed = [^;]*;\s*var filter = [^;]*;\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")
         self.assertEqual(solve_state.Reader().wrong(self.ledger), [], "renderer/shell/solve-state.json says of these what the "
                                                                       "code does not do")
 
