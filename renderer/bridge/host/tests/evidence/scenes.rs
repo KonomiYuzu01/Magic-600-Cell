@@ -1235,6 +1235,8 @@ fn found(root: &Path) {
     let id = word(at(&made, "document"), "document").to_owned();
     done("file.document.save_as", args([("document", &id), ("destination", "files/plan.6cs")]));
     done("file.document.save", args([("document", &id)]));
+    std::fs::write(files.join("rings.6cs"), "// rings\n").expect("a file");
+    done("file.document.open", args([("file", "files/rings.6cs")]));
     // The press that asked is over when the views have turned to what was found.
     let mut frame = M6hFrame::default();
     // SAFETY: a live handle and a writable frame.
@@ -1510,7 +1512,7 @@ fn back(root: &Path) {
     };
     let undo = at(&run.receipts().pop().expect("a receipt"), "history/mechanical/undo").clone();
     writable(false);
-    run.invoke("session.undo", json::object([("hint", undo)]));
+    run.invoke("session.undo", json::object([("hint", undo), ("confirm", Value::Bool(true))]));
     writable(true);
 }
 

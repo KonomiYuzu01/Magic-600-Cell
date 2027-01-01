@@ -268,8 +268,11 @@ fn journal(told: &Told, folder: &Path) {
             found.push(format!("epoch {}", epoch.canonical()));
         } else if let Some(tx) = frame.get("transaction") {
             let command = word(tx, "command");
-            let command =
-                if word(tx, "row") == "session.rollback" { command.rsplit_once('#').unwrap().0 } else { command };
+            let command = match word(tx, "row") {
+                "session.rollback" => command.rsplit_once('#').unwrap().0,
+                "file.box.set" => command.strip_suffix("#box").unwrap_or(command),
+                _ => command,
+            };
             let command = sha256_hex(command.as_bytes());
             found.push(format!("{} {command} {}", number(tx, "order"), word(tx, "post")));
         }
@@ -684,6 +687,13 @@ fn what_was_found_shown_and_saved_has_a_row() {
     let views: Vec<_> = of("view").iter().map(|row| (word(row, "row").to_owned(), number(row, "look"))).collect();
     assert_eq!(views, [(sha256_hex(b"analyse"), 1), (sha256_hex(b"solve"), 0)]);
     assert_eq!(["press", "was", "now"].map(|name| number(one("density"), name)), [502, 1, 0]);
+
+    // Never: the record is lost because a file came into the box, an action of its own that the receipt does not name.
+    for (row, actions) in [("file.document.save_as", 1), ("file.document.save", 0), ("file.document.open", 1)] {
+        let (work, id) = (word(end(row)[0], "work"), at(end(row)[0], "id"));
+        assert_eq!(of("action").iter().filter(|action| (word(action, "work"), at(action, "id")) == (work, id)).count(), actions, "{row}");
+    }
+    journal(&told, &place.0.join("a"));
 }
 
 /// Never: a stored arrangement without what the window told of it, with what it told of another one, or with a press that is long over as

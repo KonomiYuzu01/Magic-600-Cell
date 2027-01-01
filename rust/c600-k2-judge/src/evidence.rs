@@ -282,10 +282,16 @@ impl Sums {
     }
 }
 
-/// The digest of the ID of the command that a durable action came from. A step of a rollback has that of its gesture.
+/// The digest of the ID of the command that a durable action came from. A step of a rollback has that of its gesture, and the
+/// place in the box of a file that was opened or saved under a name has that of the document's command.
 pub(crate) fn command(tx: &Value) -> Result<Value> {
     let id = string(tx, "command")?;
-    let gesture = if string(tx, "row")? == "session.rollback" { id.rsplit_once('#') } else { None };
+    let numbered = |step: &str| step.strip_prefix("box-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let gesture = match string(tx, "row")? {
+        "session.rollback" => id.rsplit_once('#'),
+        "file.box.set" => id.rsplit_once('#').filter(|(_, step)| *step == "box" || numbered(step)),
+        _ => None,
+    };
     Ok(text(&sha256_hex(gesture.map_or(id, |(gesture, _)| gesture).as_bytes())))
 }
 
@@ -969,6 +975,20 @@ fn read(stream: &Path, ends: &Path, folders: &[PathBuf], shown: BTreeSet<u64>, u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Never: an action that a command did on its way is taken for no command's, or one of the solver's own for another's.
+    #[test]
+    fn an_action_on_the_way_of_a_command_is_that_commands() {
+        let of = |row: &str, id: &str| command(&json::parse(format!(r#"{{"command":"{id}","row":"{row}"}}"#).as_bytes()).unwrap()).unwrap();
+        let whole = |id: &str| text(&sha256_hex(id.as_bytes()));
+        for (row, id, own) in [
+            ("session.rollback", "c7#2/3", "c7"), ("file.box.set", "c7#box", "c7"), ("file.box.set", "c7#box-12", "c7"),
+            ("file.box.set", "c7", "c7"), ("file.box.set", "c7#box-", "c7#box-"), ("file.box.set", "c7#1/1", "c7#1/1"),
+            ("operation.execute", "c7#box", "c7#box"),
+        ] {
+            assert_eq!(of(row, id), whole(own), "{row} {id}");
+        }
+    }
 
     /// The result of the action 3 waits for its picture, the frame 1 of the revision 7.
     #[test]
