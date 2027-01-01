@@ -950,6 +950,13 @@ fn the_turns_of_the_line_that_stands_count_and_the_others_were_tried() {
     let revision = f.layer.revision().to_json();
     f.done(JUMBLE_ON_ROW, json::object([("revision", revision)]));
     assert_eq!((counts(&f), f.read(0).get("puzzle")), (whole, Some(&text("jumble-off"))));
+
+    // What was tried after a step was tried in the place of the next one.
+    f.done("session.branch.open", json::object([("at", number(first))]));
+    f.turn(&[5]);
+    f.done("session.branch.select", select(last));
+    assert_eq!(of(&mut f, None).0, [whole[1], whole[2] + 1, whole[3]]);
+    assert_eq!((of(&mut f, Some(first)), of(&mut f, Some(last)).0), ((step, state), [n20, 1, 1]));
 }
 
 /// The list of the macros is cut, and the record and its file say how many it leaves out, of the whole solve and of a

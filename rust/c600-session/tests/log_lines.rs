@@ -281,13 +281,14 @@ fn a_solve_that_a_redo_brings_back_has_its_own_line_that_stands() {
     f.undo();
     f.redo();
     let third = f.turn(&[4]);
-    assert_eq!(shown(&f).1.stands, other);
-    f.done(TAKE, of(third));
+    // The redo led back to the line that stood, so the turn went on from it.
+    assert_eq!(shown(&f).1.stands, third);
+    f.done(TAKE, of(other));
     let lines = [scramble, other, third].map(|line| (line, false)).into();
-    assert_eq!(shown(&f), (scramble, Shown { lines, stands: third }));
+    assert_eq!(shown(&f), (scramble, Shown { lines, stands: other }));
     let log = log(&f);
     let id = |order| ids(&f, &log)[&order].clone();
-    assert_eq!(log.solve.stands, [Stands { solve: id(scramble), line: id(third) }]);
+    assert_eq!(log.solve.stands, [Stands { solve: id(scramble), line: id(other) }]);
 }
 
 /// Two solves can have a mark in one state. A return goes to the one of its own solve.
