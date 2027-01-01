@@ -796,6 +796,7 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
             || row.id == c600_command::solving::TARGET_ROW
             || matches!(row.id.as_str(), "session.timer.start" | "session.timer.stop")
             || row.id == "setup.row.use"
+            || row.id == "protection.position.protect"
             || row.action_guard.is_some()
             || recording::recording_row(&row.id)
             || CUSTOMISATION_ROWS.contains(&row.id.as_str());
@@ -814,6 +815,9 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
     assert_eq!(of(POLICY_ROW), Eligibility::User(UserReason::Confirmation));
     assert_eq!(of(c600_command::solving::TARGET_ROW), Eligibility::User(UserReason::Confirmation));
     assert_eq!(of("setup.row.use"), Eligibility::User(UserReason::Confirmation), "the solver's pick");
+    // Closing the lock of a place asks nothing, so nothing but this keeps a playback from closing one with nobody there.
+    assert_eq!(of("protection.position.protect"), Eligibility::User(UserReason::Confirmation));
+    assert_eq!(of("protection.position.release"), Eligibility::User(UserReason::Confirm));
     assert_eq!(of("operation.preview"), Eligibility::User(UserReason::ExclusiveLane));
     assert_eq!(of("job.stop"), Eligibility::User(UserReason::FileOrApp));
     assert_eq!(of(RECORDING_PLAY_ROW), Eligibility::User(UserReason::Job));

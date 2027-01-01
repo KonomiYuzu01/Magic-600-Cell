@@ -264,6 +264,9 @@ impl<S: Store> CommandLayer<S> {
     /// The closed locks that stand in the way to `mark` from a state with the prints `now`, by its two ends alone
     /// ([`Locks::between`]). The commit is judged turn by turn.
     pub(super) fn locked_on(&self, mark: &Mark, now: Option<&Vec<u64>>) -> Judged {
+        if let Some(unjudged) = self.unjudged() {
+            return unjudged;
+        }
         let prints = now.zip(mark.prints.as_ref());
         self.locks().between(|orbit| prints.is_some_and(|(now, then)| now[orbit] == then[orbit]))
     }

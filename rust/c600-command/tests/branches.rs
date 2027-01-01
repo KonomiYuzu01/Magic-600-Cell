@@ -1641,6 +1641,63 @@ fn a_later_part_of_a_way_is_judged_like_the_first() {
     f.reopened();
 }
 
+/// The pieces at home that the letter `letter` takes away from their places.
+fn moved(letter: i32) -> Vec<u64> {
+    let k = kernel();
+    let (from, to) = k.letter_pairs(letter).unwrap();
+    let at = |slot: i32| k.slot_positions()[slot as usize] as u64;
+    from.iter().zip(to).filter(|(from, to)| at(**from) != at(**to)).map(|(from, _)| at(*from)).collect()
+}
+
+/// A closed layer holds a way as it holds a turn. The reading names the layer, its piece and, under Strict, the turn of the
+/// whole way that would move it, forward and back and on both sides of a crossing. An open layer holds nothing.
+#[test]
+fn a_closed_layer_holds_a_way_and_the_reading_says_which_turn_would_touch_it() {
+    let (here, there) = (moved(1), moved(601));
+    let only = |one: &[u64], other: &[u64]| *one.iter().find(|piece| !other.contains(piece)).unwrap();
+    // The two letters are turned first, and then the cap of the first one with Jumble on.
+    let (early, late) = (only(&there, &here), only(&here, &there));
+    let letters = [601, 602, 601];
+    let mut f = Game::new();
+    f.policy("strict");
+    f.turn(&letters);
+    f.jumble(true);
+    let deep = f.twist(12);
+    let (mut at, word) = (deep, letters.len() as u64);
+    // From the end the way goes back over one turn, the crossing and the word.
+    for (from, to, piece, step) in
+        [(0, deep, early, 1), (0, deep, late, word + 1), (deep, 0, late, 1), (deep, 0, early, 2)]
+    {
+        if at != from {
+            f.go(from);
+            at = from;
+        }
+        let holds = format!(r#"{{"groups": [], "orbits": [], "pieces": [{piece}], "places": []}}"#);
+        let fields = [("holds", read(&holds)), ("name", text("the ring")), ("on", Value::Bool(true))];
+        f.done("protection.layer.save", json::object(fields));
+        let record = f.layer.records().keys().filter(|name| name.starts_with("lock/")).next_back().unwrap().clone();
+        let layer = |f: &Game| {
+            let version = f.layer.records()[&record].version;
+            json::object([("record", text(&record)), ("version", number(version))])
+        };
+        let told = f.way(to);
+        let held = json::object([
+            ("layer", layer(&f)),
+            ("more", number(0)),
+            ("name", text("the ring")),
+            ("pieces", Value::Array(vec![number(piece)])),
+            ("step", number(step)),
+        ]);
+        assert_eq!(get(&told, "held"), &Value::Array(vec![held]), "from {from} to {to}");
+        f.bars(to, c600_jumble::codes::PIECE_WOULD_MOVE, "The layer the ring is closed and holds piece");
+        let off = [("confirm", Value::Bool(true)), ("layer", layer(&f)), ("on", Value::Bool(false))];
+        f.done("protection.layer.switch", json::object(off));
+        assert_eq!(get(&f.way(to), "possible"), &Value::Bool(true));
+    }
+    f.go(0);
+    f.reopened();
+}
+
 /// Never: a journal in which a move of the head was changed afterwards opens as if nothing was.
 #[test]
 fn a_journal_has_only_the_ways_that_the_solver_pressed() {

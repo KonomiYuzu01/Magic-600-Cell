@@ -12,7 +12,7 @@
 use super::effort::Effort;
 use super::history::natural;
 use super::kept::{Branch, Kept};
-use super::locks::{Closed, Touch};
+use super::locks::Touch;
 use super::marks::{nameable, none};
 use super::*;
 use crate::tree::{self, Act, SolveTree};
@@ -97,20 +97,9 @@ fn read(name: &str, held: &RecordValue) -> Option<(u64, Branch)> {
     Some((line, Branch::from_payload(&held.payload)?))
 }
 
-fn number(n: u64) -> Value {
-    Value::Int(n as i64)
-}
-
-/// What a closed lock holds back, in the form in which the locks of a preview say it (P5-H).
-fn told(touch: &Touch) -> Value {
-    let Closed::Orbit(orbit) = touch.lock;
-    json::object([
-        ("layer", Value::Null),
-        ("more", number(touch.more)),
-        ("orbit", number(orbit as u64)),
-        ("pieces", Value::Array(touch.pieces.iter().map(|&piece| number(piece.into())).collect())),
-        ("step", touch.step.map_or(Value::Null, number)),
-    ])
+/// Why a way that was judged so cannot be gone, unless it is free.
+fn unless_held(judged: &Judged) -> Result<(), Error> {
+    judged.unless_free(|| Error::new(code::ORBIT_WOULD_MOVE, tree::HELD))
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -341,7 +330,8 @@ impl<S: Store> CommandLayer<S> {
                         word.push(Twist::new(context, twist.grip, transpose(&twist.matrix)).map_err(preview::engine)?);
                     }
                 }
-                let (base, end) = (poses.derived.state(), End::Unknown);
+                // A menu need not hold the turns that turn its own back, so a way is turned without it.
+                let (base, end) = (&poses.derived.state().without_menu(), End::Unknown);
                 let judged = locks.judge(Motion::Turns { context, base, word: &word, end })?;
                 Ok((judged, word.len() as u64, None))
             }
@@ -394,7 +384,7 @@ impl<S: Store> CommandLayer<S> {
             return none(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state");
         }
         let (judged, end) = self.judge_way(to)?;
-        judged.unless_free(|| Error::new(code::ORBIT_WOULD_MOVE, tree::HELD))?;
+        unless_held(&judged)?;
         match end.filter(|state| state.digest() == self.nodes[&to].digest) {
             Some(state) => Ok(Stand { state, poses: None }),
             None => self.stand_at(to),
@@ -694,13 +684,11 @@ impl<S: Store> CommandLayer<S> {
                 unknown = true;
                 None
             }
-            None => match self.judge_way(to)?.0 {
-                Judged::Held(touches) => {
-                    held = touches.iter().map(told).collect();
-                    Some(tree::HELD.to_owned())
-                }
-                judged => judged.unless_free(locks::pieces_held).err().map(|error| error.detail),
-            },
+            None => {
+                let judged = self.judge_way(to)?.0;
+                held = judged.touched().as_array().unwrap_or_default().to_vec();
+                unless_held(&judged).err().map(|error| error.detail)
+            }
             refused => refused,
         };
         let mut answer = self.lines.tree.way_answer(step, held, refused.as_deref()).ok_or_else(gone)?;

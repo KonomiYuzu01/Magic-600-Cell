@@ -2,7 +2,10 @@
 //! something that a closed lock holds ([`Locks::judge`]; ADR-D01.65; the round of the ADR changes; owner, 31 December
 //! 2026). The kernel and the jumbling engine only turn. With Jumble off the judge reads the word and its map on the
 //! labels, with Jumble on the poses, and it names every closed lock that the change would touch and not only the first.
-//! For now the orbits that are locked by themselves are all that is closed.
+//! A closed lock is a layer that is on ([`super::lock_rows`]) or an orbit that is locked by itself, as every lock of a
+//! solve from before the layers is.
+
+use std::sync::OnceLock;
 
 use c600_jumble::state::{Outcome, State, Status as TurnStatus};
 use c600_kernel::{ORBITS, PIECES};
@@ -38,6 +41,8 @@ pub(super) fn row(id: &str) -> bool {
     ROWS.contains(&id)
 }
 
+/// The most places and pieces that a layer holds one by one, and the most groups.
+pub const MEMBERS: usize = 4_096;
 /// How many pieces a [`Touch`] names; the rest of them are counted.
 pub const TOLD: usize = 8;
 
@@ -48,6 +53,63 @@ pub struct Locks {
     policy: ProtectionMode,
     /// The orbits that are locked by themselves.
     orbits: ProtectedSet,
+    layers: Arc<Layers>,
+}
+
+/// A layer that is closed, with the members of its groups among its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedLayer {
+    pub record: String,
+    pub version: u64,
+    pub name: String,
+    /// A place holds the piece that stands on it before the change.
+    pub places: Vec<u32>,
+    pub pieces: Vec<u32>,
+    pub orbits: Vec<usize>,
+    /// Why nobody can say what it holds. Then nothing may turn while it is closed.
+    pub fault: Option<String>,
+}
+
+/// The closed layers, in the order of their numbers.
+#[derive(Debug, Default)]
+pub(super) struct Layers {
+    all: Vec<ClosedLayer>,
+    members: OnceLock<Members>,
+}
+
+/// The layers of every place and of every piece.
+#[derive(Debug)]
+struct Members {
+    places: Vec<Bits>,
+    pieces: Vec<Bits>,
+}
+
+impl Layers {
+    pub(super) fn new(all: Vec<ClosedLayer>) -> Layers {
+        debug_assert!(all.len() + ORBITS <= Bits::BITS as usize, "every closed lock has a bit");
+        Layers { all, members: OnceLock::new() }
+    }
+
+    pub(super) fn all(&self) -> &[ClosedLayer] {
+        &self.all
+    }
+
+    /// None where no layer holds a single place or piece.
+    fn members(&self) -> Option<&Members> {
+        let single = |layer: &ClosedLayer| !layer.places.is_empty() || !layer.pieces.is_empty();
+        self.all.iter().any(single).then(|| self.members.get_or_init(|| self.bits()))
+    }
+
+    fn bits(&self) -> Members {
+        let of = |list: fn(&ClosedLayer) -> &[u32]| {
+            let mut bits = vec![0; PIECES];
+            for (at, layer) in self.all.iter().enumerate() {
+                list(layer).iter().for_each(|&member| bits[member as usize] |= 1 << at);
+            }
+            bits
+        };
+        Members { places: of(|layer| &layer.places), pieces: of(|layer| &layer.pieces) }
+    }
 }
 
 /// The answer of [`Locks::judge`].
@@ -57,8 +119,8 @@ pub enum Judged {
     Free,
     /// Every closed lock that the change would touch.
     Held(Vec<Touch>),
-    /// A closed layer that cannot be judged now, by its name, and why. Nothing may turn before it is open.
-    Unjudged { layer: String, why: String },
+    /// A closed layer that cannot be judged now, and why. Nothing may turn before it is open.
+    Unjudged { lock: Closed, why: String },
 }
 
 /// One closed lock that a change would touch.
@@ -79,8 +141,59 @@ pub struct Touch {
 /// Which lock it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Closed {
+    Layer {
+        record: String,
+        version: u64,
+        name: String,
+    },
     /// An orbit that is locked by itself.
     Orbit(usize),
+}
+
+/// How much of an orbit the closed locks hold now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Share {
+    None,
+    Partial,
+    Whole,
+}
+
+impl Share {
+    pub fn name(self) -> &'static str {
+        match self {
+            Share::None => "none",
+            Share::Partial => "partial",
+            Share::Whole => "whole",
+        }
+    }
+}
+
+impl Closed {
+    pub(super) fn of(layer: &ClosedLayer) -> Closed {
+        Closed::Layer { record: layer.record.clone(), version: layer.version, name: layer.name.clone() }
+    }
+
+    /// The name that the window shows: an orbit that is locked by itself is a closed layer with the orbit's name.
+    pub fn name(&self) -> String {
+        match self {
+            Closed::Layer { name, .. } => name.clone(),
+            Closed::Orbit(orbit) => format!("O{orbit:02}"),
+        }
+    }
+
+    /// The lock and its name in an answer. An orbit that is locked by itself has no record.
+    fn fields(&self) -> Vec<(&'static str, Value)> {
+        let name = ("name", Value::String(self.name()));
+        match self {
+            Closed::Layer { record, version, .. } => vec![("layer", layer_ref(record, *version)), name],
+            Closed::Orbit(orbit) => vec![("layer", Value::Null), ("orbit", Value::Int(*orbit as i64)), name],
+        }
+    }
+}
+
+/// H-08's `LayerRef`.
+pub(super) fn layer_ref(record: &str, version: u64) -> Value {
+    json::object([("record", Value::String(record.to_owned())), ("version", Value::Int(version as i64))])
 }
 
 /// A change of the puzzle that has not been made.
@@ -137,31 +250,33 @@ impl Tally {
     fn turned(&mut self, step: Option<u64>, orbit_of: impl Fn(usize) -> Option<usize>) {
         self.met.sort_unstable();
         let mut seen = 0;
+        // Of each lock how many of the pieces it holds, and one bit for each of their orbits.
+        let mut counts = [(0, 0_u64); Bits::BITS as usize];
         for piece in std::mem::take(&mut self.met) {
             let mut bits = std::mem::take(&mut self.held[piece as usize]);
+            let orbit = orbit_of(piece as usize).map_or(0, |orbit| 1 << orbit);
             seen |= bits;
             while bits != 0 {
                 let at = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                let touch = self.touches[at].get_or_insert_with(|| {
-                    let lock = self.names[at].clone();
-                    Touch { lock, step, pieces: Vec::new(), more: 0, orbits: Vec::new() }
-                });
-                match touch.pieces.len() < TOLD {
-                    true => touch.pieces.push(piece),
-                    false => touch.more += 1,
-                }
-                if let Some(orbit) = orbit_of(piece as usize).filter(|orbit| !touch.orbits.contains(orbit)) {
-                    touch.orbits.push(orbit);
+                let (count, orbits) = &mut counts[at];
+                (*count, *orbits) = (*count + 1, *orbits | orbit);
+                if *count <= TOLD {
+                    let new = || Touch { lock: self.names[at].clone(), step, pieces: vec![], more: 0, orbits: vec![] };
+                    self.touches[at].get_or_insert_with(new).pieces.push(piece);
                 }
             }
+        }
+        for (touch, (count, orbits)) in self.touches.iter_mut().zip(counts).filter(|(_, (count, _))| *count > 0) {
+            let touch = touch.as_mut().expect("it names a piece");
+            touch.more = count.saturating_sub(TOLD) as u64;
+            touch.orbits = (0..ORBITS).filter(|orbit| orbits >> orbit & 1 == 1).collect();
         }
         self.open &= !seen;
     }
 
     fn judged(self) -> Judged {
-        let mut touches: Vec<Touch> = self.touches.into_iter().flatten().collect();
-        touches.iter_mut().for_each(|touch| touch.orbits.sort_unstable());
+        let touches: Vec<Touch> = self.touches.into_iter().flatten().collect();
         if touches.is_empty() {
             Judged::Free
         } else {
@@ -254,6 +369,29 @@ impl Turned {
     }
 }
 
+/// No piece stands whole on the place.
+pub(super) const NOBODY: u32 = u32::MAX;
+
+/// Which piece stands whole on every place with Jumble on, [`NOBODY`] where none does. A fixed centre never leaves its
+/// place, also when it is turned off the grid there.
+pub(super) fn standing(context: &Context, state: &State) -> Result<Vec<u32>, Error> {
+    let tables = levels::tables(context).map_err(engine)?;
+    let mut on = vec![NOBODY; PIECES];
+    for piece in 0..PIECES {
+        if context.model.orbit_id[piece] < 0 {
+            on[piece] = piece as u32;
+        } else if let Some(turn) = state.pose_of(piece).kidx() {
+            on[tables.image(context, piece, turn) as usize] = piece as u32;
+        }
+    }
+    Ok(on)
+}
+
+/// Why a layer that holds the place `place` cannot be judged when no piece stands whole on it.
+pub(super) fn nobody(place: u32) -> String {
+    format!("no piece stands whole on the place {place}")
+}
+
 /// The refusals that name no lock, for the orbits that are locked by themselves, with Jumble off and on.
 pub(super) fn orbits_held() -> Error {
     Error::new(code::ORBIT_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE)
@@ -261,6 +399,24 @@ pub(super) fn orbits_held() -> Error {
 
 pub(super) fn pieces_held() -> Error {
     Error::new(c600_jumble::codes::PIECE_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE)
+}
+
+impl Touch {
+    /// What it holds and which turn would move it, in the words of the refusal.
+    fn sentence(&self) -> String {
+        let (name, count) = (self.lock.name(), self.pieces.len() as u64 + self.more);
+        let turn = self.step.map_or("this".to_owned(), |step| format!("turn {step}"));
+        match self.pieces.first() {
+            None => format!("The layer {name} is closed and holds orbits that {turn} would change."),
+            Some(piece) if count == 1 => {
+                format!("The layer {name} is closed and holds piece {piece}, which {turn} would move.")
+            }
+            Some(piece) => format!(
+                "The layer {name} is closed and holds {count} pieces that {turn} would move, the first of them piece \
+                 {piece}."
+            ),
+        }
+    }
 }
 
 impl Judged {
@@ -281,14 +437,50 @@ impl Judged {
     /// The refusal of a change that is not free. `orbits` is the one that is said where only orbits are held that are
     /// locked by themselves.
     pub(super) fn unless_free(&self, orbits: impl FnOnce() -> Error) -> Result<(), Error> {
-        match self {
-            Judged::Free => Ok(()),
-            Judged::Held(_) => Err(orbits()),
-            Judged::Unjudged { layer, why } => {
-                let detail = format!("The closed layer {layer} cannot be judged: {why}. Open it first.");
-                Err(Error::new(c600_jumble::codes::PIECE_WOULD_MOVE, detail))
+        let detail = match self {
+            Judged::Free => return Ok(()),
+            Judged::Held(touches) => {
+                let layers = touches.iter().filter(|touch| matches!(touch.lock, Closed::Layer { .. }));
+                match layers.min_by_key(|touch| touch.step) {
+                    Some(first) => first.sentence(),
+                    None => return Err(orbits()),
+                }
             }
-        }
+            Judged::Unjudged { lock, why } => {
+                format!("The layer {} is closed and cannot be judged: {why}. Open it first.", lock.name())
+            }
+        };
+        Err(Error::new(c600_jumble::codes::PIECE_WOULD_MOVE, detail).with_touched(self.touched()))
+    }
+
+    /// Every closed lock that the change would touch, as the answer of a preview and the refusal of a change carry them.
+    /// A layer that cannot be judged stands there with the reason.
+    pub fn touched(&self) -> Value {
+        let row = |lock: &Closed, step: Option<u64>, pieces: &[u32], more: u64| {
+            let pieces = pieces.iter().map(|&piece| Value::Int(piece.into())).collect();
+            let told = [
+                ("step", step.map_or(Value::Null, |step| Value::Int(step as i64))),
+                ("pieces", Value::Array(pieces)),
+                ("more", Value::Int(more as i64)),
+            ];
+            lock.fields()
+                .into_iter()
+                .chain(told)
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect::<BTreeMap<_, _>>()
+        };
+        Value::Array(match self {
+            Judged::Free => Vec::new(),
+            Judged::Held(touches) => {
+                let row = |t: &Touch| Value::Object(row(&t.lock, t.step, &t.pieces, t.more));
+                touches.iter().map(row).collect()
+            }
+            Judged::Unjudged { lock, why } => {
+                let mut row = row(lock, None, &[], 0);
+                row.insert("unjudged".to_owned(), Value::String(why.clone()));
+                vec![Value::Object(row)]
+            }
+        })
     }
 
     /// The orbits of all pieces that are held, ascending.
@@ -315,7 +507,16 @@ impl Locks {
 
     /// Only the orbits `orbits` are closed, each by itself.
     pub fn of_orbits(policy: ProtectionMode, orbits: ProtectedSet) -> Locks {
-        Locks { policy, orbits }
+        Locks::with(policy, orbits, Arc::default())
+    }
+
+    /// The layers `layers` are closed, and beside them the orbits `orbits`, each by itself.
+    pub fn of(policy: ProtectionMode, orbits: ProtectedSet, layers: Vec<ClosedLayer>) -> Locks {
+        Locks::with(policy, orbits, Arc::new(Layers::new(layers)))
+    }
+
+    pub(super) fn with(policy: ProtectionMode, orbits: ProtectedSet, layers: Arc<Layers>) -> Locks {
+        Locks { policy, orbits, layers }
     }
 
     pub fn policy(&self) -> ProtectionMode {
@@ -329,19 +530,57 @@ impl Locks {
 
     /// Whether nothing is closed, so that every change is free.
     pub fn is_empty(&self) -> bool {
-        self.orbits().is_empty()
+        self.orbits().is_empty() && self.layers.all.is_empty()
     }
 
-    /// The closed locks in the order in which an answer names them.
+    /// The closed layers in the order of their numbers, then the orbits that are locked by themselves.
     pub(super) fn names(&self) -> Vec<Closed> {
-        self.orbits().iter().map(|&orbit| Closed::Orbit(orbit)).collect()
+        let orbits = self.orbits().iter().map(|&orbit| Closed::Orbit(orbit));
+        self.layers.all.iter().map(Closed::of).chain(orbits).collect()
     }
 
     /// The locks that hold the whole of each orbit.
     fn of_whole_orbits(&self) -> [Bits; ORBITS] {
-        let mut bits = [0; ORBITS];
-        self.orbits().iter().enumerate().for_each(|(at, &orbit)| bits[orbit] |= 1 << at);
+        let mut bits = self.singles();
+        for (at, layer) in self.layers.all.iter().enumerate() {
+            layer.orbits.iter().for_each(|&orbit| bits[orbit] |= 1 << at);
+        }
         bits
+    }
+
+    /// The locks that are one orbit by itself.
+    fn singles(&self) -> [Bits; ORBITS] {
+        let (mut bits, layers) = ([0; ORBITS], self.layers.all.len());
+        self.orbits().iter().enumerate().for_each(|(at, &orbit)| bits[orbit] = 1 << (layers + at));
+        bits
+    }
+
+    /// The first closed layer that nobody can judge, whatever the change is.
+    fn unjudged(&self) -> Option<Judged> {
+        let faulty =
+            |layer: &ClosedLayer| Some(Judged::Unjudged { lock: Closed::of(layer), why: layer.fault.clone()? });
+        self.layers.all.iter().find_map(faulty)
+    }
+
+    /// Gives `held` every slot of the model, ascending, with each lock that holds what stands there, by its number among
+    /// the locks. `piece` is the piece on a slot.
+    pub(super) fn slots(
+        &self,
+        kernel: &Kernel,
+        piece: impl Fn(usize) -> Option<u32>,
+        mut held: impl FnMut(usize, usize),
+    ) {
+        let (positions, orbits) = (kernel.slot_positions(), kernel.position_orbits());
+        let (whole, members) = (self.of_whole_orbits(), self.layers.members());
+        for (slot, &place) in positions.iter().enumerate() {
+            let (place, Some(piece)) = (place as usize, piece(slot)) else { continue };
+            let Ok(orbit) = usize::try_from(orbits[place]) else { continue };
+            let mut bits = whole[orbit] | members.map_or(0, |of| of.places[place] | of.pieces[piece as usize]);
+            while bits != 0 {
+                held(bits.trailing_zeros() as usize, slot);
+                bits &= bits - 1;
+            }
+        }
     }
 
     /// The one question: whether `motion` would move something that a closed lock holds. Every way that changes the
@@ -349,6 +588,9 @@ impl Locks {
     pub fn judge(&self, motion: Motion<'_>) -> Result<Judged, Error> {
         if self.is_empty() {
             return Ok(Judged::Free);
+        }
+        if let Some(unjudged) = self.unjudged() {
+            return Ok(unjudged);
         }
         match motion {
             Motion::Word { kernel, base, recipe, effect } => self.judge_word(kernel, base, recipe, effect),
@@ -358,17 +600,20 @@ impl Locks {
 
     /// The same question of a way whose turns nobody has made yet, for a list of many: `stays` says whether all pieces of
     /// an orbit stand at its end as they do at its start. Under Net the orbits that do not are touched, and under Strict
-    /// all of them, since every turn moves pieces of each. The turns and the pieces are not told.
+    /// all of them, since every turn moves pieces of each. The turns and the pieces are not told. Whether such a way moves
+    /// a single place or piece that a layer holds is not known here: only [`Locks::judge`] says it.
     pub(super) fn between(&self, stays: impl Fn(usize) -> bool) -> Judged {
+        if let Some(unjudged) = self.unjudged() {
+            return unjudged;
+        }
         let passes = |orbit: &&usize| self.policy == ProtectionMode::Net && stays(**orbit);
-        let touch = |&orbit: &usize| Touch {
-            lock: Closed::Orbit(orbit),
-            step: None,
-            pieces: Vec::new(),
-            more: 0,
-            orbits: vec![orbit],
+        let touch = |lock: Closed, orbits: &[usize]| {
+            let orbits: Vec<usize> = orbits.iter().filter(|orbit| !passes(orbit)).copied().collect();
+            (!orbits.is_empty()).then(|| Touch { lock, step: None, pieces: Vec::new(), more: 0, orbits })
         };
-        let touches: Vec<Touch> = self.orbits().iter().filter(|orbit| !passes(orbit)).map(touch).collect();
+        let layers = self.layers.all.iter().filter_map(|layer| touch(Closed::of(layer), &layer.orbits));
+        let singles = self.orbits().iter().filter_map(|&orbit| touch(Closed::Orbit(orbit), &[orbit]));
+        let touches: Vec<Touch> = layers.chain(singles).collect();
         if touches.is_empty() {
             Judged::Free
         } else {
@@ -380,14 +625,18 @@ impl Locks {
     /// so under Strict each turn is asked for the slots of the start; and a turn that was free once is free again.
     fn judge_word(&self, kernel: &Kernel, base: &Snapshot, recipe: &Recipe, effect: &Effect) -> Result<Judged, Error> {
         let (labels, positions, orbits) = (base.labels(), kernel.slot_positions(), kernel.position_orbits());
-        let whole = self.of_whole_orbits();
+        let (whole, members) = (self.of_whole_orbits(), self.layers.members());
         let orbit_of = |position: usize| usize::try_from(orbits[position]).ok();
         let mut tally = Tally::new(self.names());
         let turn = |tally: &mut Tally, step: Option<u64>, from: &[i32], to: &[i32]| {
             for (&slot, _) in from.iter().zip(to).filter(|(from, to)| from != to) {
-                let position = positions[slot as usize] as usize;
-                let bits = orbit_of(position).map_or(0, |orbit| whole[orbit]);
-                tally.meet(positions[labels[slot as usize] as usize] as usize, bits);
+                let place = positions[slot as usize] as usize;
+                let piece = positions[labels[slot as usize] as usize] as usize;
+                // The centre of a cap has no orbit and never leaves its place: no lock holds it.
+                if let Some(orbit) = orbit_of(place) {
+                    let own = members.map_or(0, |of| of.places[place] | of.pieces[piece]);
+                    tally.meet(piece, whole[orbit] | own);
+                }
             }
             tally.turned(step, orbit_of);
         };
@@ -412,7 +661,7 @@ impl Locks {
 
     /// On the poses (KN1.11: a verdict keeps its level). A piece that a lock holds may not stand in another pose.
     fn judge_turns(&self, context: &Context, base: &State, word: &[Twist], end: End<'_>) -> Result<Judged, Error> {
-        let mut watch = match self.watch(context, base) {
+        let mut watch = match self.watch(context, base)? {
             Ok(watch) => watch,
             Err(unjudged) => return Ok(unjudged),
         };
@@ -424,6 +673,10 @@ impl Locks {
                 for (at, twist) in word.iter().enumerate() {
                     let status = watch.turn(context, &mut state, twist, at)?.status;
                     if status != TurnStatus::Admissible {
+                        // The word ends here, and what it has touched before is touched.
+                        if watch.tally.touches.iter().any(Option::is_some) {
+                            break;
+                        }
                         return Err(engine(format!("turn {} of the word is {}", at + 1, status.as_str())));
                     }
                     if watch.tally.open == 0 {
@@ -436,22 +689,41 @@ impl Locks {
         Ok(watch.tally.judged())
     }
 
-    /// What the closed locks hold in `base`, or the layer that cannot be judged there.
-    pub(super) fn watch(&self, context: &Context, base: &State) -> Result<Watch, Judged> {
-        let whole = self.of_whole_orbits();
+    /// What the closed locks hold in `base`, or the layer that cannot be judged there: with Jumble on a place holds the
+    /// piece that stands on it whole, and without one nobody can say what it holds.
+    pub(super) fn watch(&self, context: &Context, base: &State) -> Result<Result<Watch, Judged>, Error> {
+        if let Some(unjudged) = self.unjudged() {
+            return Ok(Err(unjudged));
+        }
+        let (whole, members, singles) = (self.of_whole_orbits(), self.layers.members(), self.singles());
         debug_assert_eq!(base.pose_ids().len(), PIECES);
-        let of = |&orbit: &i16| usize::try_from(orbit).map_or(0, |orbit| whole[orbit]);
-        let held: Vec<Bits> = context.model.orbit_id.iter().map(of).collect();
+        let mut own = members.map_or_else(|| vec![0; PIECES], |of| of.pieces.clone());
+        if self.layers.all.iter().any(|layer| !layer.places.is_empty()) {
+            let on = standing(context, base)?;
+            for (at, layer) in self.layers.all.iter().enumerate() {
+                let empty = |place: &&u32| on[**place as usize] == NOBODY;
+                if let Some(place) = layer.places.iter().filter(empty).min() {
+                    return Ok(Err(Judged::Unjudged { lock: Closed::of(layer), why: nobody(*place) }));
+                }
+                layer.places.iter().for_each(|&place| own[on[place as usize] as usize] |= 1 << at);
+            }
+        }
+        let of = |(&orbit, own): (&i16, Bits)| usize::try_from(orbit).map_or(0, |orbit| whole[orbit] | own);
+        let held: Vec<Bits> = context.model.orbit_id.iter().zip(own).map(of).collect();
         let guard = (0..PIECES as u32).filter(|&piece| held[piece as usize] != 0).collect();
         let (strict, tally) = (self.policy == ProtectionMode::Strict, Tally::new(self.names()));
-        Ok(Watch {
-            strict,
-            singles: whole.iter().fold(0, |all, bits| all | bits),
-            held,
-            guard,
-            conflicts: Vec::new(),
-            tally,
-        })
+        let singles = singles.iter().fold(0, |all, bits| all | bits);
+        Ok(Ok(Watch { strict, singles, held, guard, conflicts: Vec::new(), tally }))
+    }
+
+    /// The pieces that no turn from `base` may move with Jumble on, ascending: what a host that shows a turn before it is
+    /// made gives the engine to guard. While a closed layer cannot be judged it is every piece that a turn can move.
+    pub fn held(&self, context: &Context, base: &State) -> Vec<u32> {
+        let movable = || (0..PIECES as u32).filter(|&piece| context.model.orbit_id[piece as usize] >= 0).collect();
+        match self.watch(context, base) {
+            Ok(Ok(watch)) => watch.guard,
+            Ok(Err(_)) | Err(_) => movable(),
+        }
     }
 
     /// Why the engine refused `word` from `base`: one of its turns cannot be made, or it moves one of the pieces that the
@@ -488,39 +760,5 @@ impl Locks {
             ProtectionMode::Net => kernel.protection(&turned.effect, &self.orbits),
             ProtectionMode::Strict => kernel.strict_protection(recipe, &self.orbits)?,
         })
-    }
-}
-
-impl<S: Store> CommandLayer<S> {
-    /// The locks that are closed now, with the policy in force.
-    pub fn locks(&self) -> Locks {
-        Locks::of_orbits(self.policy, self.protected.clone())
-    }
-
-    /// Whether a row of this file can be pressed now.
-    pub(super) fn lock_gate(&self, row: &str) -> Result<(), Error> {
-        Err(not_built(row))
-    }
-
-    /// Keeps, switches or takes away a layer, or carries out one of the five older rows. Not built.
-    pub(super) fn write_lock(
-        &mut self,
-        _caller: &Caller,
-        invocation: &Invocation,
-        _request: &str,
-    ) -> Result<(Option<u64>, Status), Error> {
-        Err(not_built(&invocation.row))
-    }
-
-    /// Whether a step of the desk's history may write the records `names`: `desk.undo` and `desk.redo` ask it before they
-    /// write anything. A set or a block that a closed layer holds may not change. No layer can be closed yet, so every
-    /// step is free.
-    pub(super) fn free(&self, _names: &BTreeSet<String>) -> Result<(), Error> {
-        Ok(())
-    }
-
-    /// What the reading `solve.locks` answers. Not built.
-    pub fn solve_locks(&self, _asked: &Value) -> Result<Value, Error> {
-        Err(not_built("solve.locks"))
     }
 }
