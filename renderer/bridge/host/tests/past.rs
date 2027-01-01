@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 use std::{ptr, slice};
 
 use c600_command::code;
+use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_kernel::json::{self, Value};
+use c600_kernel::Kernel;
 use c600_render::abi::*;
 use c600_render::{CoreAbi, EngineImage, FakeCore, PoseArrays, PreparationInput};
 use c600_render_ffi::{CoreFunctions, ReferenceFunctions};
@@ -29,7 +31,7 @@ use c600_shell_host::preview::m6h_preview_bind;
 use c600_shell_host::readings::m6h_solve_read;
 use c600_shell_host::results::m6h_receipts;
 use c600_shell_host::services::m6h_views;
-use c600_shell_host::turns::{Opening, Puzzle, Turns};
+use c600_shell_host::turns::{Head, Opening, Puzzle, Turns};
 use c600_shell_host::*;
 
 const SIZE: (u32, u32) = (800, 600);
@@ -936,6 +938,8 @@ fn never_3_click_in_record_pane_never_acts_on_live_solve() {
     let d0 = run.live_digest();
     run.press("KeyJ");
     let d1 = run.live_digest();
+    let Head::Retained(one) = (unsafe { (*run.host).turns_for_test().head().unwrap() }) else { panic!("Jumble off") };
+    let there = i64::from(one.labels()[42]);
     run.press("KeyK");
     let d2 = run.live_digest();
 
@@ -975,7 +979,9 @@ fn never_3_click_in_record_pane_never_acts_on_live_solve() {
     assert!(run.shim_mut().ref_pick_polls > 0, "must use pick_poll_reference");
     assert_eq!(at(&picked, &["state"]), &text_val("ready"));
     assert_eq!(at(&picked, &["hit"]), &Value::Bool(true));
-    assert_eq!(at(&picked, &["sticker"]), &Value::Int(42));
+    // The point is on the place 42, where the turn brought another sticker.
+    assert_eq!((at(&picked, &["at"]), at(&picked, &["sticker"])), (&Value::Int(42), &Value::Int(there)));
+    assert_ne!(there, 42);
     assert_eq!(at(&picked, &["entry"]), &Value::Int(1));
     assert_eq!(at(&picked, &["digest"]), &text_val(&d1));
     assert_ne!(at(&picked, &["digest"]), &text_val(&d0));
@@ -983,6 +989,234 @@ fn never_3_click_in_record_pane_never_acts_on_live_solve() {
     // Nothing acted on the live solve: digest, target, selection unchanged.
     assert_eq!(run.live_digest(), d2);
     assert_eq!(read_roles(), roles_before);
+}
+
+// ================================================================================================
+// W8: A click in the picture of an earlier state names the piece that stood there then: in the state of that step, never
+// in the present one, nor in that of a step to which the film went after the click.
+// ================================================================================================
+
+/// The present state, which the test keeps beside the record: of a sticker its piece, the slot where it is, and whether
+/// the piece is on the lattice.
+struct Then(Head);
+
+impl Then {
+    fn now(run: &Run) -> Then {
+        Then(unsafe { (*run.host).turns_for_test().head().unwrap() })
+    }
+
+    fn says(&self, kernel: &Kernel, sticker: u32) -> (i64, Option<u32>, bool) {
+        match &self.0 {
+            Head::Retained(state) => {
+                let slot = state.labels().iter().position(|&label| label == sticker as i32).unwrap() as u32;
+                (kernel.slot_positions()[sticker as usize] as i64, Some(slot), true)
+            }
+            Head::Jumbled(exact, state) => {
+                let piece = exact.model.slot_piece[sticker as usize];
+                let Some(k) = state.pose_of(piece as usize).kidx() else { return (i64::from(piece), None, false) };
+                let tables = c600_jumble::levels::tables(exact).unwrap();
+                let at = tables.slots(piece as usize).iter().position(|&home| home == sticker).unwrap();
+                (i64::from(piece), Some(tables.piece_slots(exact, piece as usize, k).unwrap()[at]), true)
+            }
+        }
+    }
+}
+
+/// Puts `sticker` under the point where the tests click, as the core numbers it in a picture of `then`: with Jumble off by
+/// the place where it is drawn, with Jumble on by itself.
+fn put(run: &Run, kernel: &Kernel, then: &Then, sticker: u32) {
+    let drawn = match &then.0 {
+        Head::Retained(_) => then.says(kernel, sticker).1.unwrap(),
+        Head::Jumbled(..) => sticker,
+    };
+    run.fake().place(550, 200, drawn as usize);
+}
+
+fn whole_kernel() -> Kernel {
+    Kernel::load(&checkout().join("assets")).unwrap()
+}
+
+/// The answer to a click on `sticker` in the record's pane, asked until it is there.
+fn clicked(run: &Run, ticket: u64) -> Value {
+    run.fake().complete();
+    let until = Instant::now() + Duration::from_secs(120);
+    loop {
+        run.ok(unsafe { m6h_pick_record_poll(run.host, ticket) });
+        let answer = run.answer();
+        if at(&answer, &["state"]) != &text_val("pending") {
+            return answer;
+        }
+        assert!(Instant::now() < until, "the click was never answered");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn click(run: &Run) -> u64 {
+    let mut ticket = 0;
+    run.ok(unsafe { m6h_pick_record_request(run.host, 550, 200, &mut ticket) });
+    ticket
+}
+
+#[track_caller]
+fn names(answer: &Value, kernel: &Kernel, position: i64, sticker: u32, then: &Then) {
+    let (piece, slot, lattice) = then.says(kernel, sticker);
+    let told = |key| at(answer, &[key]).clone();
+    let number = |n: Option<i64>| n.map_or(Value::Null, Value::Int);
+    assert_eq!(told("state"), text_val("ready"), "{}", answer.canonical());
+    assert_eq!((told("position"), told("sticker")), (Value::Int(position), Value::Int(i64::from(sticker))));
+    let stood = told("stood");
+    assert_eq!((told("piece"), at(&stood, &["piece"])), (Value::Int(piece), &Value::Int(piece)), "{}", answer.canonical());
+    assert_eq!(at(&stood, &["lattice"]), &Value::Bool(lattice), "{}", answer.canonical());
+    assert_eq!(told("at"), number(slot.map(i64::from)), "{}", answer.canonical());
+    let place = slot.map(|slot| kernel.slot_positions()[slot as usize] as i64);
+    assert_eq!(told("place"), number(place), "{}", answer.canonical());
+    // The piece's other stickers too.
+    let list = |key| at(&stood, &[key]).as_array().map(|all| all.iter().map(|v| v.as_i64().unwrap() as u32).collect::<Vec<_>>());
+    let slots = lattice.then(|| list("stickers").unwrap().iter().map(|&s| then.says(kernel, s).1.unwrap()).collect::<Vec<_>>());
+    assert_eq!(list("slots"), slots, "{}", answer.canonical());
+}
+
+/// A sticker that is somewhere else in each of these states.
+fn wanderer(kernel: &Kernel, states: &[Then]) -> u32 {
+    let differs = |s: &u32| {
+        let at: BTreeSet<_> = states.iter().map(|then| then.says(kernel, *s).1).collect();
+        at.len() == states.len()
+    };
+    (0..SLOTS as u32).step_by(7).find(differs).expect("a sticker that each turn moves")
+}
+
+#[test]
+fn a_click_on_an_earlier_state_names_the_piece_that_stood_there_then() {
+    let run = Run::open("click-then", M6H_PUZZLE_JUMBLE_OFF, true);
+    let kernel = whole_kernel();
+    let mut states = vec![Then::now(&run)];
+    for chord in ["KeyJ", "KeyK"] {
+        run.press(chord);
+        states.push(Then::now(&run));
+    }
+    let sticker = wanderer(&kernel, &states);
+    run.set_two_panes();
+    run.open_record(ID, "record/0");
+    run.bind_pane(1, ID);
+    for position in [1, 0, 2, 1] {
+        put(&run, &kernel, &states[position as usize], sticker);
+        run.film_at(ID, position);
+        run.wait_drawn(ID, i64::from(position));
+        let answer = clicked(&run, click(&run));
+        names(&answer, &kernel, i64::from(position), sticker, &states[position as usize]);
+    }
+}
+
+#[test]
+fn a_click_keeps_its_step_when_the_film_goes_on() {
+    let run = Run::open("click-goes-on", M6H_PUZZLE_JUMBLE_OFF, true);
+    let kernel = whole_kernel();
+    let mut states = vec![Then::now(&run)];
+    for chord in ["KeyJ", "KeyK"] {
+        run.press(chord);
+        states.push(Then::now(&run));
+    }
+    let sticker = wanderer(&kernel, &states);
+    run.set_two_panes();
+    run.open_record(ID, "record/0");
+    run.bind_pane(1, ID);
+    put(&run, &kernel, &states[1], sticker);
+    run.film_at(ID, 1);
+    run.wait_drawn(ID, 1);
+
+    // The film goes on after the click, and its next picture is on the screen before the answer is asked for.
+    let ticket = click(&run);
+    run.fake().complete();
+    run.film_at(ID, 2);
+    run.wait_drawn(ID, 2);
+    names(&clicked(&run, ticket), &kernel, 1, sticker, &states[1]);
+
+    put(&run, &kernel, &states[2], sticker);
+    // The next picture is uploaded, but the frame that the solver sees and clicks on has the one before.
+    let uploads = run.shim_mut().ref_prepares;
+    run.film_at(ID, 0);
+    let until = Instant::now() + Duration::from_secs(15);
+    while run.shim_mut().ref_prepares == uploads {
+        run.ok(unsafe { m6h_pump(run.host) });
+        assert!(Instant::now() < until, "the next picture was never uploaded");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    names(&clicked(&run, click(&run)), &kernel, 2, sticker, &states[2]);
+}
+
+#[test]
+fn a_click_on_a_picture_that_is_gone_names_nothing() {
+    let run = Run::open("click-gone", M6H_PUZZLE_JUMBLE_OFF, true);
+    run.press("KeyJ");
+    run.set_two_panes();
+    run.open_record(ID, "record/0");
+    run.bind_pane(1, ID);
+    run.fake().place(550, 200, 42);
+    run.wait_drawn(ID, 0);
+    let ticket = click(&run);
+    run.film_close(ID);
+    let answer = clicked(&run, ticket);
+    assert_eq!(at(&answer, &["state"]), &text_val("stale"), "{}", answer.canonical());
+    for key in ["sticker", "piece", "place", "at", "stood"] {
+        assert_eq!(at(&answer, &[key]), &Value::Null, "{key}: {}", answer.canonical());
+    }
+    assert_eq!(at(&answer, &["hit"]), &Value::Bool(false));
+    // The last frame still has the old picture in it, until the next one is drawn: nothing can be asked of it.
+    let mut ticket = 0;
+    assert_eq!(unsafe { m6h_pick_record_request(run.host, 550, 200, &mut ticket) }, M6H_E_UNAVAILABLE);
+    assert_eq!(run.error(), "That picture is no longer shown.");
+    // A click in a live picture is not answered here, and keeps its own answer.
+    let Head::Retained(now) = Then::now(&run).0 else { panic!("Jumble off") };
+    run.fake().place(100, 200, 42);
+    run.ok(unsafe { m6h_pick_request(run.host, 100, 200, &mut ticket) });
+    run.fake().complete();
+    assert_eq!(unsafe { m6h_pick_record_poll(run.host, ticket) }, M6H_E_INVALID_ARGUMENT);
+    let mut live = M6hPick::default();
+    run.ok(unsafe { m6h_pick_poll(run.host, ticket, &mut live) });
+    assert_eq!((live.state, live.sticker, live.slot), (M6H_PICK_READY, now.labels()[42] as u32, 42));
+}
+
+/// A turn of the pinned menu.
+fn menu_letter(cap: u32, item: u64) -> Value {
+    let set = "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c".to_owned();
+    let order = "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c".to_owned();
+    let request = menu_request(&set, &order, item);
+    let binding = Binding { request, cap, operation: Operation::MenuDirect, menu: Some(MenuPin { set, order }) };
+    let Value::Object(mut fields) = binding.to_json() else { panic!("binding is an object") };
+    let cap = fields.remove("cap").unwrap();
+    json::object([("cap", cap), ("letter", Value::Object(fields))])
+}
+
+#[test]
+fn a_click_on_an_earlier_jumbled_state_says_whether_the_piece_stood_on_the_lattice() {
+    let run = Run::open("click-jumbled", M6H_PUZZLE_JUMBLE_ON, true);
+    let kernel = whole_kernel();
+    let mut states = vec![Then::now(&run)];
+    // Two turns of the menu; the first one takes pieces off the lattice.
+    for (cap, item) in [(57, 17), (3, 1)] {
+        let revision = unsafe { (*run.host).turns_for_test().revision_ref().unwrap() };
+        let Value::Object(mut twist) = menu_letter(cap, item) else { panic!("an object") };
+        twist.insert("revision".to_owned(), revision);
+        let turned = run.invoke("jumble.twist.menu", &Value::Object(twist));
+        assert_eq!(at(&turned, &["status", "name"]), &text_val("committed"), "{}", turned.canonical());
+        run.install();
+        states.push(Then::now(&run));
+    }
+    let of = |state: &Then, want: fn(&(i64, Option<u32>, bool), u32) -> bool| {
+        (0..SLOTS as u32).step_by(7).find(|&s| want(&state.says(&kernel, s), s))
+    };
+    let off = of(&states[1], |said, _| !said.2).expect("the turn leaves pieces off the lattice");
+    run.set_two_panes();
+    run.open_record(ID, "record/0");
+    run.bind_pane(1, ID);
+    for (position, state) in [(2, &states[1]), (3, &states[2]), (1, &states[0])] {
+        run.film_at(ID, position);
+        run.wait_drawn(ID, i64::from(position));
+        for sticker in [off, 42] {
+            put(&run, &kernel, state, sticker);
+            names(&clicked(&run, click(&run)), &kernel, i64::from(position), sticker, state);
+        }
+    }
 }
 
 // ================================================================================================
