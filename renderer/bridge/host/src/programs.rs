@@ -97,7 +97,7 @@ use c600_tools::tool::{checker, contract};
 use c600_tools::workspace::Reader;
 
 use crate::own_views::{is_drawing, Drawn, Easel, Maker, OwnViews, Pad, Part};
-use crate::services::{script_named, script_with};
+use crate::services::{cell_id, script_named, script_with};
 use crate::turns::{row_id, Turns};
 use crate::{evidence, intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
 
@@ -2769,7 +2769,8 @@ fn set(shell: &mut ShellHost, program: &str, runtime: &str, kept: Option<&KeptVe
 /// Makes a version active again that was active when the open solve was closed. `program` and `runtime` are those of
 /// [`m6h_set_program`], from a new check of its text, and `kept` (UTF-8 JSON, `kept_len` bytes) is what the window kept at the
 /// activation: `{"text", "closure", "author", "script"}`, the digests of its text and its closure, its author class, and the id of
-/// the open script that it came from or null. The text need not be the one in the editor, whose document stays as it is.
+/// the open script that it came from or null; where that is a cell of a notebook, the notebook's id, and the cell's in it beside
+/// it as `"cell"`. The text need not be the one in the editor, whose document stays as it is.
 /// [`M6H_E_HOST`] with the reason, and nothing changes, when the text or the closure is another one; when the host's own record
 /// of the solver's texts gives it another class than the kept one; when a version of the module is active already; and for all that
 /// [`m6h_set_program`] refuses. Its rows are registered as after an activation. It runs nothing and writes nothing into the solve.
@@ -2801,7 +2802,7 @@ pub unsafe extern "C" fn m6h_restore_program(
                 text: field("text").ok_or_else(malformed)?,
                 closure: field("closure").ok_or_else(malformed)?,
                 author: field("author").ok_or_else(malformed)?,
-                script: field("script"),
+                script: field("script").map(|id| field("cell").map_or_else(|| id.clone(), |cell| cell_id(&id, &cell))),
             };
             set(shell, program, runtime, Some(&version))
         })
@@ -2854,7 +2855,9 @@ fn whose(came: &Came, context: Option<(Identity, Profile)>) -> Json {
 /// of its scripts, and voids no run of an open script: its class starts anew, as the one that the host knows the text by,
 /// also from an earlier run of the program, as `imported` where it knows none, and as `unknown` while its record of the texts does not read.
 /// Its `lineage` is the id of that script alone in the array: two scripts can have one text. Empty, the host takes the open script
-/// that has the text.
+/// that has the text. Each script cell of a notebook is a script of its own: a field that begins to show one tells so by this
+/// route, with the notebook's id and the cell's in it, `[document, cell]`. What is typed into another cell than the one that it told
+/// of is not the solver's own where the text before was not.
 /// [`crate::m6h_answer`] gives `{"version", "author", "lineage", "notice"}`: the class that the document has then, which the
 /// editor's library takes for its next check (`m6e_set_author`), and null or a line of that record that the solver must see,
 /// which a call with a digest gives once.
@@ -2892,9 +2895,10 @@ pub unsafe extern "C" fn m6h_program_text(
             let known = shell.known();
             let script = digest.filter(|_| route == "opened").and_then(|digest| {
                 let documents = known.as_ref()?.documents.as_ref()?;
-                match lineage.first() {
-                    Some(id) => script_named(documents, id, digest),
-                    None => script_with(documents, digest),
+                match &lineage[..] {
+                    [document, cell] => script_named(documents, &cell_id(document, cell), digest),
+                    [id, ..] => script_named(documents, id, digest),
+                    [] => script_with(documents, digest),
                 }
             });
             let mut held = shell.bench.lock();
@@ -2960,7 +2964,8 @@ pub unsafe extern "C" fn m6h_program_result(handle: *mut ShellHost) -> i32 {
 /// oldest first. `after` is a number of the session `session` (as [`m6h_program_result`] names it); of another open session
 /// the answer has all. Each is `{"number", "job", "module", "entry", "document", "script", "inputs", "control", "shares",
 /// "status", "output", "type", "cut", "code", "detail"}`: `number` rises by one, so a missing one is an end that is not
-/// kept any more; `document` is the open script of the program and `script` its file's name at the run's start, or null;
+/// kept any more; `document` is the open script of the program and `script` its file's name at the run's start, or null; of a
+/// cell it is the notebook's, and `"cell"` beside it is the cell's id there;
 /// `inputs` are those that the solver gave the run, as `[name, number]`, `control` says whether the turning of a control
 /// started it, and `shares` are as in a run; `output` is what a completed run left, without the `cut` bytes that are gone,
 /// and `type` is as in a result; `code` and `detail` say why it failed or is void, or why what it left is no preview.

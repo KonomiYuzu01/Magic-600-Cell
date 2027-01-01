@@ -169,13 +169,25 @@ pub struct Services {
     absent: BTreeMap<&'static str, Error>,
 }
 
-/// An open script of the session.
+/// An open script of the session: a document that is one, or a script cell of an open notebook.
 pub(crate) struct Script {
+    /// The id of the document, or [`cell_id`]. Two cells are two scripts, as two files are.
     pub id: String,
     /// The digest of its text ([`text_digest`]).
     pub digest: String,
     /// Whether no file holds the text for certain.
     pub unsaved: bool,
+}
+
+/// The id by which the host knows the script cell `cell` of the notebook `document`. No document has such an id: none is named
+/// with this character.
+pub(crate) fn cell_id(document: &str, cell: &str) -> String {
+    format!("{document}\0{cell}")
+}
+
+/// The document that the script `id` is, or in which it is a cell, and that cell's id in it.
+pub(crate) fn place_of(id: &str) -> (&str, Option<&str>) {
+    id.split_once('\0').map_or((id, None), |(document, cell)| (document, Some(cell)))
 }
 
 /// The digest of a script's text with plain line ends, as the editor's field has it: the ends that its file has say nothing
@@ -184,15 +196,16 @@ pub(crate) fn text_digest(contents: &str) -> String {
     c600_digest::sha256_hex(contents.replace("\r\n", "\n").as_bytes())
 }
 
-/// The open script that holds the text with the SHA-256 `digest`, by its id: the active one, or the only one.
+/// The open script that holds the text with the SHA-256 `digest`, by its id: the only one in the active document, or the only
+/// one.
 pub(crate) fn script_with(documents: &SharedDocuments, digest: &str) -> Option<String> {
-    documents.with(|store| {
-        let holds = |id: &str| script_of(store, id).filter(|script| script.digest == digest).map(|script| script.id);
-        if let Some(active) = store.active().and_then(holds) {
-            return Some(active);
-        }
-        let mut held = store.open_documents().into_iter().filter_map(holds);
+    let only = |scripts: &mut dyn Iterator<Item = Script>| {
+        let mut held = scripts.filter(|script| script.digest == digest).map(|script| script.id);
         held.next().filter(|_| held.next().is_none())
+    };
+    documents.with(|store| {
+        let active = store.active().and_then(|active| only(&mut scripts_of(store, active).into_iter()));
+        active.or_else(|| only(&mut store.open_documents().into_iter().flat_map(|id| scripts_of(store, id))))
     })
 }
 
@@ -202,18 +215,26 @@ pub(crate) fn script_named(documents: &SharedDocuments, id: &str, digest: &str) 
     script.filter(|script| script.digest == digest).map(|script| script.id)
 }
 
-/// Whether the file of the open script `id` has another text by now, for a thread beside the frame: it reads the file.
+/// Whether the file of the open script `id`, or of its notebook, has another text by now, for a thread beside the frame: it
+/// reads the file.
 pub(crate) fn file_changed(documents: &mut DocumentWorker, id: &str) -> Result<bool, String> {
     let unread = |_| "its file cannot be looked at now, and may have another text; try again".to_owned();
-    documents.changed(id).map_err(unread)
+    documents.changed(place_of(id).0).map_err(unread)
+}
+
+/// The scripts of the open document `document`.
+fn scripts_of(store: &DocumentStore, document: &str) -> Vec<Script> {
+    let unsaved = store.is_unsaved(document);
+    let script = |(cell, text): (Option<String>, String)| Script {
+        id: cell.map_or_else(|| document.to_owned(), |cell| cell_id(document, &cell)),
+        digest: text_digest(&text),
+        unsaved,
+    };
+    store.scripts(document).into_iter().map(script).collect()
 }
 
 fn script_of(store: &DocumentStore, id: &str) -> Option<Script> {
-    let told = store.document(id).ok()?;
-    let kind = told.get("kind").and_then(Value::as_str);
-    let contents = told.get("contents").and_then(Value::as_str);
-    let digest = text_digest(contents.filter(|_| kind == Some(DocumentKind::Script.name()))?);
-    Some(Script { id: id.to_owned(), digest, unsaved: told.get("dirty") == Some(&Value::Bool(true)) })
+    scripts_of(store, place_of(id).0).into_iter().find(|script| script.id == id)
 }
 
 impl Services {
@@ -297,7 +318,7 @@ impl Services {
         Some(told)
     }
 
-    /// The open script `id`; `None` for a log and for a text that is not UTF-8.
+    /// The open script `id`; `None` for a log, for a text that is not UTF-8 and for a notebook, whose cells are the scripts.
     pub(crate) fn script(&self, id: &str) -> Option<Script> {
         let (_, documents) = self.documents.as_ref()?;
         documents.with(|store| script_of(store, id))
@@ -306,12 +327,15 @@ impl Services {
     /// The text of the open script `id` with plain line ends, as the editor's field has it.
     pub(crate) fn script_text(&self, id: &str) -> Option<String> {
         let (_, documents) = self.documents.as_ref()?;
-        let told = documents.with(|store| store.document(id)).ok()?;
-        Some(told.get("contents")?.as_str()?.replace("\r\n", "\n"))
+        let (document, cell) = place_of(id);
+        let mut scripts = documents.with(|store| store.scripts(document)).into_iter();
+        scripts.find(|(one, _)| one.as_deref() == cell).map(|(_, text)| text.replace("\r\n", "\n"))
     }
 
-    /// Whether another text was seen in the file of the open document `id` and the solver has not chosen one of the two yet.
+    /// Whether another text was seen in the file of the open script `id`, or of its notebook, and the solver has not chosen one
+    /// of the two yet.
     pub(crate) fn has_two_texts(&self, id: &str) -> bool {
+        let id = place_of(id).0;
         let of = |(_, documents): &(Folders, SharedDocuments)| documents.with(|store| store.listed(id).ok());
         let place = self.documents.as_ref().and_then(of).and_then(|told| told.get("place").cloned());
         place.is_some_and(|place| place.get("state").and_then(Value::as_str) == Some("changed"))
@@ -322,17 +346,25 @@ impl Services {
         self.documents.as_ref().map(|(_, documents)| documents.worker(Arc::default()))
     }
 
-    /// Every open script.
+    /// Every open script, each script cell of an open notebook among them.
     pub(crate) fn scripts(&self) -> Vec<Script> {
         self.documents.as_ref().map_or_else(Vec::new, |(_, documents)| {
-            documents.with(|store| store.open_documents().into_iter().filter_map(|id| script_of(store, id)).collect())
+            documents.with(|store| store.open_documents().into_iter().flat_map(|id| scripts_of(store, id)).collect())
         })
     }
 
-    /// The name of the open document `id`: the last part of its file, never its path. `None` while it is untitled.
+    /// The scripts of the open document `document`.
+    pub(crate) fn scripts_in(&self, document: &str) -> Vec<Script> {
+        self.documents
+            .as_ref()
+            .map_or_else(Vec::new, |(_, documents)| documents.with(|store| scripts_of(store, document)))
+    }
+
+    /// The name of the document that the open script `id` is or is a cell of: the last part of its file, never its path. `None`
+    /// while it is untitled.
     pub(crate) fn document_name(&self, id: &str) -> Option<String> {
         let (_, documents) = self.documents.as_ref()?;
-        let told = documents.with(|store| store.told(Some(id), None));
+        let told = documents.with(|store| store.told(Some(place_of(id).0), None));
         let file = told.get("file").and_then(Value::as_str)?;
         file.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).map(str::to_owned)
     }
@@ -1014,7 +1046,7 @@ pub unsafe extern "C" fn m6h_edit_document_on(
             Ok(guard) => guard,
             Err(opening) => return busy(&opening),
         };
-        let mut copied = crate::M6H_OK;
+        let (mut copied, mut made) = (crate::M6H_OK, false);
         let code = with_host(handle, |shell| {
             let expect = expectation(utf8(expect, expect_len, "expect")?, Needs::Document, "")?;
             let id = name(expect.get("document").ok_or_else(invalid)?, "document")?;
@@ -1054,12 +1086,14 @@ pub unsafe extern "C" fn m6h_edit_document_on(
                             return false;
                         }
                         shell.answer = answer;
+                        made = true;
                         true
                     })
                     .map_err(failed)
             })?;
-            if copied == crate::M6H_OK {
-                shell.bench.typed(id, contents);
+            if made {
+                let scripts = open(shell)?.scripts_in(id);
+                shell.bench.typed(id, &scripts);
             }
             Ok(())
         });

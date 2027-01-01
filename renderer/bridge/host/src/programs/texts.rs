@@ -4,7 +4,8 @@
 //! - **The document** ([`Document`]) has the class that follows from how its text came, and what is typed into it makes that
 //!   no better. It starts anew with each script that the editor opens.
 //! - **Its changes** ([`Changes`]) are counted for each open script by itself, so that a run is known to be of an older text.
-//!   The editor shows one script at a time; which one that is changes no text.
+//!   The editor shows one script at a time; which one that is changes no text. Each script cell of a notebook is such a script
+//!   ([`crate::services::Script`]): an edit, a save or a closing of the notebook is one of each of its cells.
 //! - **An opened text** is looked up by its digest ([`Texts::find`]): what the host met in this run, then the record. One
 //!   that neither knows came from a file, so it is `imported`; nobody says who wrote it. While the record does not read,
 //!   it is `unknown`.
@@ -31,7 +32,7 @@ use c600_overlay::{Came, Finding, Record};
 use c600_run::provenance::Author;
 
 use super::{Bench, Held};
-use crate::services::{Script, Services};
+use crate::services::{place_of, Script, Services};
 
 /// The author class of a text that came as `came`.
 pub(super) fn author(came: &Came) -> Author {
@@ -210,6 +211,18 @@ impl Changes {
         }
     }
 
+    /// The open document `document` has `scripts` and no other ones: a cell that is gone is a script that was closed.
+    fn has_all(&mut self, document: &str, scripts: &[Script]) {
+        scripts.iter().for_each(|script| self.has(&script.id, Some(&script.digest)));
+        self.gone(document, scripts).iter().for_each(|id| self.has(id, None));
+    }
+
+    /// The scripts of `document` that were heard of and are not among `scripts`.
+    fn gone(&self, document: &str, scripts: &[Script]) -> Vec<String> {
+        let gone = |id: &&String| place_of(id).0 == document && !scripts.iter().any(|script| script.id == **id);
+        self.scripts.keys().filter(gone).cloned().collect()
+    }
+
     /// The text of the script `id` is another one now, that with `digest`, or the script is closed.
     fn changed(&mut self, id: &str, digest: Option<&str>) {
         let heard = Heard { digest: digest.map(str::to_owned), change: self.next() };
@@ -350,6 +363,46 @@ impl Held {
         self.settle();
     }
 
+    /// What the solver typed into `document` is in the script whose text is another one by it, and of several in the one that the
+    /// field shows. When the editor told of the change and not yet of the digest, this is it, so that a save in the same frame
+    /// finds the text's class.
+    fn typed(&mut self, document: &str, scripts: &[Script]) {
+        let had = |script: &Script| self.changes.text(&script.id).cloned().flatten();
+        let shown = |script: &&Script| self.document.script.as_ref() == Some(&script.id);
+        let other = |script: &&Script| had(script).is_some_and(|had| had != script.digest);
+        let others: Vec<&Script> = scripts.iter().filter(other).collect();
+        let script = match others[..] {
+            // What was typed was taken back, or it is in no script.
+            [] => scripts.iter().find(|script| script.id == document || shown(script)),
+            [one] => Some(one),
+            _ => others.into_iter().find(shown),
+        };
+        let Some((script, before)) = script.map(|script| (script, had(script))) else { return };
+        let (id, digest) = (&script.id, &script.digest);
+        let (document, texts) = self.texts();
+        let typing = std::mem::take(&mut document.typing);
+        let counted = typing && document.script.as_ref().is_none_or(|script| script == id);
+        if document.waits(id) {
+            document.set(Some(digest), Came::Own, texts);
+        }
+        // Of two scripts that had one text, the edit says which one the field shows.
+        let one_text = |script: &String| self.changes.text(script).is_some_and(|text| *text == before);
+        if typing && self.document.script.as_ref().is_none_or(one_text) {
+            self.document.script = Some(id.clone());
+        } else if let Some(before) = before.filter(|_| typing && !counted && place_of(id).1.is_some()) {
+            // The editor told of another cell than the one that it typed into. That one's text was somebody else's maybe, and
+            // what is typed there makes it nobody's own.
+            let (document, texts) = self.texts();
+            document.worsen(texts.find(&before));
+            document.script = Some(id.clone());
+        }
+        let changes = Arc::make_mut(&mut self.changes);
+        match changes.scripts.get_mut(id) {
+            Some(heard) if counted => heard.digest = Some(digest.clone()),
+            _ => changes.has(id, Some(digest)),
+        }
+    }
+
     /// The digest of the text that the script `id` has now, or that the field has when no script is named.
     pub(super) fn digest(&self, script: Option<&str>) -> Option<String> {
         script.and_then(|id| self.changes.text(id)).unwrap_or(&self.document.digest).clone()
@@ -371,34 +424,24 @@ impl Bench {
         scripts.iter().for_each(|script| changes.has(&script.id, Some(&script.digest)));
     }
 
-    /// Looks at the script `id` as the session has it now. A change of it that no call told of is heard of here, so that no
-    /// run counts for a text that is not there any more.
+    /// Looks at the script `id`, and at every other one of its document, as the session has it now. A change that no call told
+    /// of is heard of here, so that no run counts for a text that is not there any more.
     pub(crate) fn look(&self, id: &str, services: &Services) {
-        let script = services.script(id);
-        Arc::make_mut(&mut self.lock().changes).has(id, script.as_ref().map(|script| &*script.digest));
+        let document = place_of(id).0;
+        let scripts = services.scripts_in(document);
+        let mut held = self.lock();
+        let changes = Arc::make_mut(&mut held.changes);
+        changes.has_all(document, &scripts);
+        if !scripts.iter().any(|script| script.id == id) {
+            changes.has(id, None);
+        }
     }
 
-    /// The editor put `contents` into its script `id`. When it told of the change and not yet of the digest, this is it, so
-    /// that a save in the same frame finds the text's class.
-    pub(crate) fn typed(&self, id: &str, contents: &str) {
-        let digest = crate::services::text_digest(contents);
+    /// The editor made an edit of the document `document`, which has `scripts` now.
+    pub(crate) fn typed(&self, document: &str, scripts: &[Script]) {
         let mut held = self.lock();
-        let (document, texts) = held.texts();
-        let typing = std::mem::take(&mut document.typing);
-        let counted = typing && document.script.as_deref().is_none_or(|script| script == id);
-        if document.waits(id) {
-            document.set(Some(&digest), Came::Own, texts);
-        }
-        // Of two scripts that had one text, the edit says which one the field shows.
-        let shown = document.script.clone();
-        if typing && shown.is_none_or(|script| held.changes.text(&script) == held.changes.text(id)) {
-            held.document.script = Some(id.to_owned());
-        }
-        let changes = Arc::make_mut(&mut held.changes);
-        match changes.scripts.get_mut(id) {
-            Some(heard) if counted => heard.digest = Some(digest),
-            _ => changes.has(id, Some(&digest)),
-        }
+        held.typed(document, scripts);
+        Arc::make_mut(&mut held.changes).has_all(document, scripts);
         held.settle();
     }
 
@@ -413,30 +456,40 @@ impl Bench {
             return;
         }
         let Some(id) = document.get("document").and_then(Value::as_str) else { return };
+        let scripts = services.scripts_in(id);
+        let mut gone = held.changes.gone(id, &scripts);
+        if scripts.is_empty() && !gone.iter().any(|gone| gone == id) {
+            gone.push(id.to_owned());
+        }
         // A new opening is another script, whatever had its id before.
         let made = document.get("made") == Some(&Value::Bool(true));
         if made || row == DOCUMENT_CLOSE_ROW {
-            let script = services.script(id);
-            Arc::make_mut(&mut held.changes).changed(id, script.as_ref().map(|script| &*script.digest));
-            if let Some(script) = script.filter(|_| made) {
-                held.reopened(id, &script.digest);
-            }
+            let changes = Arc::make_mut(&mut held.changes);
+            scripts.iter().for_each(|script| changes.changed(&script.id, Some(&script.digest)));
+            gone.iter().for_each(|id| changes.changed(id, None));
+        }
+        if made {
+            scripts.iter().for_each(|script| held.reopened(&script.id, &script.digest));
         }
         let (shown, texts) = held.texts();
         let saves = matches!(row, DOCUMENT_SAVE_ROW | DOCUMENT_SAVE_AS_ROW);
-        // The file that the script had before a Save As keeps its text.
-        if matches!(row, DOCUMENT_CLOSE_ROW | DOCUMENT_SAVE_AS_ROW) {
-            texts.release(Some(id));
-        }
-        if saves || row == DOCUMENT_CLOSE_ROW {
-            texts.release(Some(&run_of(id)));
+        let closes = row == DOCUMENT_CLOSE_ROW;
+        for id in scripts.iter().map(|script| &script.id).chain(&gone) {
+            // The file that the script had before a Save As keeps its text.
+            if closes || row == DOCUMENT_SAVE_AS_ROW || gone.contains(id) {
+                texts.release(Some(id));
+            }
+            if saves || closes {
+                texts.release(Some(&run_of(id)));
+            }
         }
         if saves || row == DOCUMENT_OPEN_ROW {
-            let Some(script) = services.script(id) else { return };
-            if saves {
-                texts.keep(&script, shown);
+            for script in &scripts {
+                if saves {
+                    texts.keep(script, shown);
+                }
+                texts.hold(&script.id, &script.digest);
             }
-            texts.hold(id, &script.digest);
         }
     }
 

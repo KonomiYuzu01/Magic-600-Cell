@@ -53,6 +53,7 @@ use packages::Opened;
 pub(crate) use packages::{leans, Ended, Lean, Permits};
 
 use crate::computing::Worker;
+use crate::services::place_of;
 use crate::{Failure, ShellHost, WorkerWatch, M6H_E_INVALID_ARGUMENT};
 
 mod packages;
@@ -997,15 +998,11 @@ fn save(on: &Ground, written: &str) -> Result<Value, String> {
 fn open_scripts(shell: &mut ShellHost) -> Vec<(String, String)> {
     let Some(turns) = shell.turns.as_mut() else { return Vec::new() };
     let services = turns.services();
-    let Ok((_, documents)) = services.documents() else { return Vec::new() };
     let one = |script: crate::services::Script| {
-        let contents =
-            documents.with(|store| store.document(&script.id).ok()?.get("contents")?.as_str().map(str::to_owned));
+        let kind = if place_of(&script.id).1.is_some() { "notebook" } else { "script" };
         let name = services.document_name(&script.id);
-        Some((
-            name.map_or_else(|| "a script without a file".to_owned(), |name| format!("the script {name}")),
-            contents?,
-        ))
+        let name = name.map_or_else(|| format!("a {kind} without a file"), |name| format!("the {kind} {name}"));
+        Some((name, services.script_text(&script.id)?))
     };
     services.scripts().into_iter().filter_map(one).collect()
 }

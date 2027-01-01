@@ -1927,6 +1927,25 @@ impl DocumentStore {
         Ok(filled(self.listed(document)?, [("contents", contents.map_or(Value::Null, text))]))
     }
 
+    /// The scripts that the open document `document` has: one that is a script itself, or each script cell of a notebook, by
+    /// the cell's id. There are none in a log, in a text that is not UTF-8 and in a notebook that does not read.
+    pub fn scripts(&self, document: &str) -> Vec<(Option<String>, String)> {
+        let Some(doc) = self.documents.get(document) else { return Vec::new() };
+        match doc.kind {
+            DocumentKind::Script => {
+                let whole = std::str::from_utf8(&doc.contents).ok();
+                whole.map(|whole| (None, whole.to_owned())).into_iter().collect()
+            }
+            DocumentKind::Notebook => summary::scripts(&doc.contents),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether no file has the text of the open document `document` for certain.
+    pub fn is_unsaved(&self, document: &str) -> bool {
+        self.documents.get(document).is_some_and(Doc::dirty)
+    }
+
     /// An open document as every answer tells it ([`DocumentStore::told`]) and what only the host's window is told: a document
     /// that came back without its file has that one's name as `detached`, and `place` says why a document has no file, or
     /// none that has its text. `state` is `folder`, `file`, `changed`, `held` or `unknown` ([`links`]), and `path` the whole

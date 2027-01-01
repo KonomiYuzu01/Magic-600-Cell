@@ -9,6 +9,7 @@ use c600_kernel::json::{self, Value as Json};
 
 use super::inputs::{filled_json, Filled};
 use super::{shares_json, text, words, Installed};
+use crate::services::place_of;
 
 /// How many ends are kept, and how many bytes of what their runs left.
 pub(super) const KEPT: usize = 32;
@@ -74,12 +75,13 @@ impl End {
         let (code, detail) = words(self.why.as_ref());
         let named = |name: &Option<String>| name.clone().map_or(Json::Null, Json::String);
         let left = &self.left;
-        json::object([
+        let (document, cell) = self.program.document.as_deref().map(place_of).unzip();
+        let mut answer = json::object([
             ("number", Json::Int(number as i64)),
             ("job", Json::Int(self.job as i64)),
             ("module", text(self.program.module.clone())),
             ("entry", text(self.program.entry.clone())),
-            ("document", named(&self.program.document)),
+            ("document", document.map_or(Json::Null, text)),
             ("script", named(&self.script)),
             ("inputs", filled_json(&self.filled)),
             ("control", Json::Bool(self.control)),
@@ -90,7 +92,11 @@ impl End {
             ("cut", Json::Int(left.cut as i64)),
             ("code", code),
             ("detail", detail),
-        ])
+        ]);
+        if let (Json::Object(fields), Some(cell)) = (&mut answer, cell.flatten()) {
+            fields.insert("cell".to_owned(), text(cell));
+        }
+        answer
     }
 }
 

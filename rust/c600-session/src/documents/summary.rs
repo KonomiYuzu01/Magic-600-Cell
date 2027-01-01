@@ -178,6 +178,16 @@ fn modules(contents: &[u8]) -> Vec<String> {
     notebook.cells().iter().filter_map(module).collect()
 }
 
+/// The id and the text of each script cell of a notebook ([`super::DocumentStore::scripts`]).
+pub(super) fn scripts(contents: &[u8]) -> Vec<(Option<String>, String)> {
+    let Ok(notebook) = notebook::read(contents) else { return Vec::new() };
+    let script = |cell: &notebook::Cell| match &cell.body {
+        notebook::Body::Script { text, .. } => Some((Some(cell.id.clone()), text.clone())),
+        _ => None,
+    };
+    notebook.cells().iter().filter_map(script).collect()
+}
+
 /// The row of a workspace step, and the records that it wrote ([`session_log`]).
 fn writes(action: &MoveAction) -> (Option<&str>, Vec<RecordWrite>) {
     let MoveAction::Workspace(step) = action else { return (None, Vec::new()) };
