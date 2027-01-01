@@ -994,6 +994,84 @@ fn the_window_reads_the_layers_and_what_a_preview_touches() {
     assert_eq!(far.unwrap_err().code, code::ARGUMENT_FORM);
 }
 
+/// Counts the bytes that each thread asks for.
+struct Counted;
+
+thread_local! {
+    static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// SAFETY: every call goes on to the system's allocator as it came.
+unsafe impl std::alloc::GlobalAlloc for Counted {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let _ = ASKED.try_with(|asked| asked.set(asked.get() + layout.size()));
+        // SAFETY: the caller's own promise.
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, at: *mut u8, layout: std::alloc::Layout) {
+        // SAFETY: the caller's own promise.
+        unsafe { std::alloc::System.dealloc(at, layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTED: Counted = Counted;
+
+/// The window reads the layers in every picture, and an answer goes through all slots. So none is worked out again until
+/// the puzzle, a lock, a layer or what a layer is made of changes; and after each of these changes the answer is that of a
+/// program that starts there.
+#[test]
+fn the_layers_are_worked_out_once_until_something_changes() {
+    type Changes = (&'static str, fn(&mut Solve));
+    let changes: [Changes; 12] = [
+        ("a turn", |f| drop(f.turn(&[1]))),
+        ("an undo", |f| f.step(Direction::Undo)),
+        ("a redo", |f| f.step(Direction::Redo)),
+        ("the policy", |f| f.policy("strict")),
+        ("an orbit", |f| f.lock_orbits(&[3])),
+        ("another orbit", |f| f.lock_orbits(&[4])),
+        ("a set", |f| assert!(landed(&f.try_set("ring", "position", &moved_places(2)[..3], true)))),
+        ("the switch", |f| f.switch("lock/1", true)),
+        ("one layer more", |f| drop(f.keep("Far", holds(&moved_places(3)[..1], &[], &[], &[]), true))),
+        ("one layer less", |f| f.remove("lock/2")),
+        ("no orbit", |f| f.lock_orbits(&[])),
+        ("Jumble on", Solve::jumble_on),
+    ];
+    let mut f = Solve::new();
+    let place = moved_places(1)[0];
+    f.set("ring", "position", &[place]);
+    assert_eq!(f.keep("Cross", holds(&[], &[], &["set/ring"], &[]), false), "lock/1");
+    let asks = |f: &Solve| {
+        let layer = object([("layer", f.at("lock/1")), ("slots", Value::Bool(true))]);
+        [object([]), layer]
+    };
+    let counted = |f: &Solve, asked: &Value| {
+        let before = ASKED.get();
+        let answer = f.locks(asked.clone());
+        (answer, ASKED.get() - before)
+    };
+    // What the solver writes at the desk says nothing of the locks.
+    asks(&f).iter().for_each(|asked| drop(f.locks(asked.clone())));
+    f.done("operation.phase.edit", object([("phase", text("Core")), ("word", object([("recipe", word(&[3]))]))]));
+    let bytes = counted(&f, &object([])).1;
+    assert!(bytes < 20_000, "an edit of the draft: {bytes}");
+    for (what, change) in changes {
+        change(&mut f);
+        let fresh = Solve::opened(f.layer.store().clone());
+        for asked in asks(&f) {
+            let (answer, first) = counted(&f, &asked);
+            assert_eq!(answer, fresh.locks(asked.clone()), "{what}");
+            let (again, second) = counted(&f, &asked);
+            assert_eq!(again, answer, "{what}");
+            assert!(
+                second < 20_000 && second < first,
+                "{what}: {first} bytes, and {second} for the answer that stands"
+            );
+        }
+    }
+}
+
 /// What the map asks of an orbit: nothing, some or all of it is held.
 #[test]
 fn an_orbit_is_held_not_at_all_in_part_or_whole() {

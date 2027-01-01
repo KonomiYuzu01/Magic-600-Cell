@@ -106,6 +106,30 @@ impl TransactionKind {
     }
 }
 
+/// The kind under which the journal keeps a change of the layers of locks (ADR-D01.65). For this program it is a completion
+/// like those of every other workspace row, but it alone raises the revision of the protection. A program from before the
+/// layers does not know the name and stops at the record, before it replays a revision that it cannot reach.
+const LOCK_KIND: &str = "lock";
+
+/// The kind of a stored transaction. The first journals with layers called a change of them `workspace`, and they read.
+pub(crate) fn kind_of(value: &Value) -> Option<TransactionKind> {
+    match value.get("kind")?.as_str()? {
+        LOCK_KIND => crate::layer::locks::writes(value.get("row")?.as_str()?).then_some(TransactionKind::Workspace),
+        name => TransactionKind::from_name(name),
+    }
+}
+
+/// Why the stored transaction `value` does not read. No program up to this one wrote a kind that this one does not know.
+pub fn unread(value: &Value) -> Option<String> {
+    let text = |key: &str| value.get(key).and_then(Value::as_str);
+    let (kind, row) = (text("kind")?, text("row")?);
+    kind_of(value).is_none().then(|| {
+        format!(
+            "`{row}` is kept as `{kind}`, which this version does not know: a newer version of the program wrote it"
+        )
+    })
+}
+
 /// A protection policy's name in H-08's `protection.policy.set` arguments and in the journal: `net` or `strict`.
 pub fn policy_name(policy: ProtectionMode) -> &'static str {
     match policy {
@@ -423,8 +447,9 @@ impl Transaction {
     pub fn to_json(&self) -> Value {
         let nat = |n: u64| Value::Int(n as i64);
         let text = |s: &str| Value::String(s.to_owned());
+        let locks = self.kind == TransactionKind::Workspace && crate::layer::locks::writes(&self.row);
         let mut value = json::object([
-            ("kind", text(self.kind.name())),
+            ("kind", text(if locks { LOCK_KIND } else { self.kind.name() })),
             ("event", text(&self.event)),
             ("order", nat(self.order)),
             ("target", self.target.map_or(Value::Null, nat)),
@@ -501,7 +526,7 @@ impl Transaction {
     /// confirmation, does not read, so the history stops there (KN5.23).
     pub fn from_json(value: &Value) -> Option<Transaction> {
         let object = value.as_object()?;
-        let kind = TransactionKind::from_name(value.get("kind")?.as_str()?)?;
+        let kind = kind_of(value)?;
         let record = match value.get("record") {
             None => None,
             Some(record) => Some(RecordWrite::from_json(record)?),
