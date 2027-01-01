@@ -52,7 +52,7 @@
       "id": "F04",
       "title": "The menu twist is offered while Jumble is off",
       "stated": "A row that the state refuses is unavailable in the palette, with its reason.",
-      "happened": "jumble.twist.menu is available with Jumble off, and the press is refused with KN5:input.menu_word_needs_jumble_on.",
+      "happened": "jumble.twist.menu is available with Jumble off, and the press of a jumble item is refused with KN5:input.menu_word_needs_jumble_on. The row stays open on purpose: a retained item of the menu turns with Jumble off (JI.35). The palette knows the row and not the item; the hint for an item says what its press says.",
       "where": ["rust/c600-command/src/layer.rs#(Some(_), false) => Ok(()),"],
       "weight": "ordinary use",
       "shows": "the palette has the row as available, and yet it is refused",
@@ -62,25 +62,6 @@
         "preview_open": ["jumble.twist.menu"],
         "program_running": ["jumble.twist.menu"],
         "safe_mode": ["jumble.twist.menu"]
-      }
-    },
-    {
-      "id": "F05",
-      "title": "The stop of a job is offered with nothing to stop",
-      "stated": "A row that the state refuses is unavailable in the palette, and a refusal says why in its code.",
-      "happened": "job.stop is available, and the press is refused with KN5:input.row_not_built, `job 1 is not live`. The window's own list says that no job is running.",
-      "where": [
-        "rust/c600-command/src/layer/playback.rs#return refused(code::ROW_NOT_BUILT, format!(\"job {job} is not live\"));",
-        "rust/c600-command/src/layer.rs#JOB_STOP_ROW if !self.jobs.is_empty() || !self.running.is_empty() => Ok(()),"
-      ],
-      "weight": "misleading reason; which code is right is the open question no-job-code",
-      "shows": "the palette has the row as available, and yet it is refused",
-      "entries": {
-        "standard": ["job.stop"],
-        "jumble_off": ["job.stop"],
-        "jumble_on": ["job.stop"],
-        "preview_open": ["job.stop"],
-        "safe_mode": ["job.stop"]
       }
     },
     {
@@ -306,29 +287,6 @@
       "entries": {"jumble_on": ["recording.convert"]}
     },
     {
-      "id": "F14",
-      "title": "The seam facts of one cap do not fit the table's answer",
-      "stated": "The read `seam_facts` answers for one cap or for \"all\" in the table's form.",
-      "happened": "For any cap that can turn the run stops with LG2:type.mismatch after it was charged: the engine's totals of one cap have other fields. Only \"all\" fits.",
-      "where": [
-        "rust/c600-jumble/src/observe.rs#(true, Some(_)) => obj(vec![(\"N_c\", int(on)), (\"aligned\", int(aligned)), (\"total_N\",",
-        "rust/c600-jumble-tool/src/rows.rs#out.push((name.as_str(), convert(entries.get(name).ok_or(TYPE_MISMATCH)?, field_ty)?));"
-      ],
-      "weight": "a read of the table that no program can use",
-      "shows": "LG2:type.mismatch",
-      "entries": {"#served": ["seam_facts"]}
-    },
-    {
-      "id": "F15",
-      "title": "A script's Jumble read with Jumble off gets the wrong reason",
-      "stated": "Refused with KN5:input.menu_word_needs_jumble_on.",
-      "happened": "Refused with LG3:capability.not_granted, which says that the script may not read it at all.",
-      "where": ["rust/c600-tools/src/bridge.rs#_ => Err(NOT_GRANTED),"],
-      "weight": "misleading reason",
-      "shows": "LG3:capability.not_granted",
-      "entries": {"#needs-jumble-on": ["heights", "height_counts", "nu", "rim_summary", "covers", "straddlers", "units"]}
-    },
-    {
       "id": "F16",
       "title": "A read that both puzzles have gets a form error in the other mode",
       "stated": "`replay` and `protection` for one puzzle are refused in the other mode with the reason that names Jumble.",
@@ -370,34 +328,11 @@
       "entries": {"#token-once": ["session.checkpoint.save"]}
     },
     {
-      "id": "F19",
-      "title": "The rows that open and close solves refuse without a typed code",
-      "stated": "A refusal carries a typed code; an unknown argument KN5:input.argument_form.",
-      "happened": "The call fails with `unknown lifecycle argument` and no code; a wrong session gets `another session is open` in the same way.",
-      "where": [
-        "renderer/bridge/host/src/lifecycle.rs#return Err(fail(\"unknown lifecycle argument\"));",
-        "renderer/bridge/host/src/lifecycle.rs#return Err(fail(\"another session is open\"));"
-      ],
-      "weight": "no reason for the solver",
-      "shows": "unknown lifecycle argument",
-      "entries": {"#form": ["session.new", "session.resume", "session.reset", "session.practice"]}
-    },
-    {
-      "id": "F20",
-      "title": "A new or a practice solve starts with the default slot map",
-      "stated": "The table's `slot_map` is `preserve` for session.new and session.practice.",
-      "happened": "The map that the solver had set is gone in the new solve: only the preferences go with them.",
-      "where": ["renderer/bridge/host/src/lifecycle.rs#let mut initial = args.get(\"inventory\").cloned().unwrap_or_else(empty_inventory);"],
-      "weight": "ordinary use; the owner's or the table's word is needed",
-      "shows": "the slot map is another one",
-      "entries": {"#slot-map-kept": ["session.new", "session.practice"]}
-    },
-    {
       "id": "F21",
       "title": "Practice opens with every orbit protected",
       "stated": "The protection gate stands in the table for session.practice.",
       "happened": "It completes: it leaves the solve and opens another one, and moves nothing in the first.",
-      "where": ["renderer/bridge/host/src/lifecycle.rs#\"session.practice\" => Some(Asked::Practice(plan(shell, row, args, menu(shell, args)?,"],
+      "where": ["renderer/bridge/host/src/lifecycle.rs#\"session.practice\" => Some(Asked::Practice(plan(shell, row, args, present)?)),"],
       "weight": "probably the table's gate is too wide",
       "shows": "with what it moves protected: completed",
       "entries": {"#protection": ["session.practice"]}

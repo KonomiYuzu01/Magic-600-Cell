@@ -1,6 +1,6 @@
 # Stage 3: what the catalogue player found (S3-05, lane A)
 
-The player presses every entry of the scenario catalogue in the real host, without a window and with the fake render core. This page reports its round of 31 December 2026 on `d1adc39f` (release build, Linux, 726 s beside other builds; 291 s alone in the round before). It is headless evidence: it says nothing about Windows, DirectX, the picture or the input. The rules of a result line stand in [the package](stage3-packages.md) S3-05; the catalogue is [stage3-scenarios.md](stage3-scenarios.md). A run writes `work/stage3/<round>/results.jsonl`, and it is red for every entry that goes otherwise than stated and stands in no finding of `tools/stage3/player_findings.json`, for every finding that no longer holds, and for every entry that is not played or shows nothing without a stated reason or for a reason that does not hold.
+The player presses every entry of the scenario catalogue in the real host, without a window and with the fake render core. This page reports its round of 1 January 2027 on the join of the player with the repairs of `claude/k2-player-repairs` (release build, Linux, 413 s beside another suite; 291 s alone in an earlier round). Against the round of 31 December 2026 on `d1adc39f`, 19 entries of five repaired findings go as stated now, and no other entry changed its result. It is headless evidence: it says nothing about Windows, DirectX, the picture or the input. The rules of a result line stand in [the package](stage3-packages.md) S3-05; the catalogue is [stage3-scenarios.md](stage3-scenarios.md). A run writes `work/stage3/<round>/results.jsonl`, and it is red for every entry that goes otherwise than stated and stands in no finding of `tools/stage3/player_findings.json`, for every finding that no longer holds, and for every entry that is not played or shows nothing without a stated reason or for a reason that does not hold.
 
 ```bash
 cd renderer/bridge && C600_STAGE3_ROUND=<round> C600_STAGE3_ENTRIES=, cargo test --release --locked --offline -p c600-shell-host --test stage3_catalogue -- the_catalogue --nocapture
@@ -12,17 +12,17 @@ Without the two variables it plays five entries. `C600_STAGE3_FRESH=1` gives eac
 
 | Part | as stated | not as stated | seen | not shown | not played | all |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `standard` | 82 | 59 | 7 | 1 | 73 | 222 |
-| `jumble_off` | 80 | 61 | 7 | 1 | 73 | 222 |
-| `jumble_on` | 71 | 58 | 16 | 1 | 76 | 222 |
+| `standard` | 83 | 58 | 7 | 1 | 73 | 222 |
+| `jumble_off` | 81 | 60 | 7 | 1 | 73 | 222 |
+| `jumble_on` | 72 | 57 | 16 | 1 | 76 | 222 |
 | `no_solve` | 11 | 98 | 26 | 0 | 87 | 222 |
 | `read_only` | 102 | 36 | 10 | 1 | 73 | 222 |
-| `preview_open` | 82 | 59 | 7 | 1 | 73 | 222 |
+| `preview_open` | 83 | 58 | 7 | 1 | 73 | 222 |
 | `program_running` | 83 | 58 | 7 | 1 | 73 | 222 |
-| `safe_mode` | 82 | 59 | 7 | 1 | 73 | 222 |
-| checks of the rows | 843 | 15 | 0 | 27 | 362 | 1247 |
-| checks of the reads | 61 | 12 | 0 | 0 | 10 | 83 |
-| **all** | **1497** | **515** | **87** | **34** | **973** | **3106** |
+| `safe_mode` | 83 | 58 | 7 | 1 | 73 | 222 |
+| checks of the rows | 849 | 9 | 0 | 27 | 362 | 1247 |
+| checks of the reads | 69 | 4 | 0 | 0 | 10 | 83 |
+| **all** | **1516** | **496** | **87** | **34** | **973** | **3106** |
 
 `seen`: the catalogue states no outcome there (its open questions), so the line tells what happened and judges nothing.
 
@@ -73,9 +73,7 @@ Also lane B's, although lane A has a line for them: that the reason of a refusal
 
 ## Findings, worst first
 
-515 entries in 25 findings. The entries of each are listed in `tools/stage3/player_findings.json`.
-
-**Repaired on `claude/k2-player-repairs`, which is not joined here:** F05, F14, F15, F19 and F20, 19 entries, and F04 in part. The code of this branch lacks the repairs, so the list keeps the findings. When the two are joined, those five have to leave it: the player turns red for an entry that goes as stated again.
+496 entries in 20 findings. The entries of each are listed in `tools/stage3/player_findings.json`. The lines that say **Repaired** have left that list with their 19 entries; they stay here with the commit that repaired them.
 
 | Id | n | Stated | What happened | Decided at | Weight |
 | --- | ---: | --- | --- | --- | --- |
