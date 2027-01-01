@@ -47,6 +47,7 @@ pub fn parse(bytes: &[u8]) -> ParsedFile {
         tokens,
         pos: 0,
         depth: 0,
+        types: 0,
         height: 0,
         lets: 0,
         trail: Vec::new(),
@@ -108,11 +109,14 @@ fn is(t: &Token, text: &str) -> bool {
     matches!(t.kind, Kind::Id | Kind::Punct) && t.text == text
 }
 
-/// The deepest nesting of expressions and types that is read: how far the parser calls itself, and how high the tree is that
+/// The deepest nesting of expressions that is read: how far the parser calls itself, and how high the tree is that
 /// every later walk goes down. A text that somebody sent could end the program otherwise. The scripts that ship nest 12 deep.
 /// In a release build the lowering and the checker take about 14 KiB of the stack for each level and 1 KiB for each `let`
 /// line, and a program of both measures fits in 1 MiB (1 January 2027).
 const DEPTH: usize = 48;
+/// The same for a type, which takes far less of the stack. An answer of the host may have one of 64 levels
+/// (`TYPE_DEPTH` in `c600-run`), and a text must be able to name it.
+const TYPE_LEVELS: usize = 80;
 /// The most `let` lines that lead up to one place, those of the closures around it included: the program holds each inside
 /// the one before it.
 const LETS: usize = 400;
@@ -120,8 +124,10 @@ const LETS: usize = 400;
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
-    /// How many expressions and types the parser is inside.
+    /// How many expressions the parser is inside.
     depth: usize,
+    /// How many types the parser is inside. No type has an expression inside it.
+    types: usize,
     /// How high the highest tree is that was read at this depth.
     height: usize,
     /// How many `let` lines lead up to this place.
@@ -178,10 +184,10 @@ impl Parser {
         }
     }
 
-    /// Reads an expression or a type inside what is being read.
+    /// Reads an expression, or the value of a `let` line, inside what is being read.
     fn deeper<T>(&mut self, read: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         if self.depth == DEPTH {
-            return Err(self.too_deep());
+            return Err(self.too_deep("this", DEPTH));
         }
         self.depth += 1;
         let out = self.beside(read);
@@ -201,16 +207,16 @@ impl Parser {
     fn higher(&mut self) -> R<()> {
         self.height += 1;
         if self.height > DEPTH {
-            return Err(self.too_deep());
+            return Err(self.too_deep("this", DEPTH));
         }
         Ok(())
     }
 
-    fn too_deep(&self) -> Problem {
+    fn too_deep(&self, what: &str, levels: usize) -> Problem {
         Problem {
             code: UNEXPECTED_TOKEN,
             span: self.tok().span,
-            message: format!("this is nested more than {DEPTH} deep"),
+            message: format!("{what} is nested more than {levels} deep"),
         }
     }
 
@@ -545,7 +551,12 @@ impl Parser {
             let at = self.take().span;
             let name = self.name()?;
             self.expect("=")?;
-            let value = self.expr()?;
+            // The line is a level of the tree too: a closure inside it that binds another one goes two levels down.
+            let value = self.deeper(|p| {
+                let value = p.expr()?;
+                p.higher()?;
+                Ok(value)
+            })?;
             self.expect(";")?;
             let loc = Loc(self.since(at));
             self.bind(&name, BindingKind::Let, None, loc.0.end);
@@ -562,11 +573,13 @@ impl Parser {
     }
 
     fn ty(&mut self) -> R<TypeExpr> {
-        self.deeper(|p| {
-            let ty = p.type_here()?;
-            p.higher()?;
-            Ok(ty)
-        })
+        if self.types == TYPE_LEVELS {
+            return Err(self.too_deep("this type", TYPE_LEVELS));
+        }
+        self.types += 1;
+        let ty = self.type_here();
+        self.types -= 1;
+        ty
     }
 
     fn type_here(&mut self) -> R<TypeExpr> {
