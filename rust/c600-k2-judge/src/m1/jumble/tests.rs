@@ -31,7 +31,7 @@ impl Scene {
                 ("steps",Value::Array(steps)),("revision",int(20)),("protection",int(1)),("origin",Value::Null)]));
             state.clone()
         };
-        let menu = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../research/jumbling/fixtures/wj-I_a.json")).unwrap();
+        let menu = std::fs::read(crate::model::root().unwrap().join(crate::model::MENU)).unwrap();
         let menu = json::parse(&menu).unwrap();
         let turns = menu.get("journal").unwrap().get("records").unwrap().as_array().unwrap();
         let turn = |r:&Value| vec![(n(r,"grip").unwrap(),r.get("matrix").unwrap().clone())];

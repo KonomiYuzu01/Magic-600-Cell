@@ -5,6 +5,7 @@ mod attack;
 mod broken;
 mod long;
 mod m9;
+mod packed;
 use c600_digest::sha256_hex;
 use c600_k2_judge::m1::{self, Outcome::*};
 use std::fs;
@@ -803,9 +804,9 @@ impl Played {
         (code, val.canonical())
     }
 
-    fn run_with(&self, out_name: &str, handoff: Option<&Path>) -> (i32, Value, String) {
-        let out = self.root.join(out_name);
-        let res = Command::new(env!("CARGO_BIN_EXE_c600-k2-judge"))
+    fn command(&self, judge: &Path, out: &Path, handoff: Option<&Path>) -> Command {
+        let mut command = Command::new(judge);
+        command
             .arg("unit")
             .arg(&self.unit_dir)
             .arg("--start")
@@ -816,9 +817,13 @@ impl Played {
             .arg("--record")
             .arg(&self.record_dir)
             .arg("--out")
-            .arg(&out)
-            .output()
-            .unwrap();
+            .arg(out);
+        command
+    }
+
+    fn run_with(&self, out_name: &str, handoff: Option<&Path>) -> (i32, Value, String) {
+        let out = self.root.join(out_name);
+        let res = self.command(Path::new(env!("CARGO_BIN_EXE_c600-k2-judge")), &out, handoff).output().unwrap();
         let code = res.status.code().expect("must not be killed by signal/panic");
         let stderr = String::from_utf8_lossy(&res.stderr).into_owned();
         let written = fs::read_to_string(&out).unwrap_or_else(|e| panic!("OUT.json missing (code {code}, stderr {stderr}): {e}"));

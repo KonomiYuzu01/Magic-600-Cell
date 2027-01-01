@@ -140,7 +140,7 @@ fn ints(list: &[i64]) -> Value {
     Value::Array(list.iter().copied().map(Value::Int).collect())
 }
 
-fn repository() -> PathBuf {
+pub fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 pub fn kernel() -> Arc<Kernel> {

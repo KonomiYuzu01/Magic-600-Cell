@@ -81,8 +81,8 @@ pub(super) fn word(entry: &Value) -> Check<Vec<i32>> {
 
 impl Model {
     pub fn load() -> Result<Self> {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        let kernel = Kernel::load(&assets).map_err(engine)?;
+        let assets = model::root()?.join("assets");
+        let kernel = Kernel::load(&assets).map_err(model::unread)?;
         let full = Full::load(&assets, &kernel)?;
         let mut cells = vec![Vec::new(); SLOTS];
         for letter in 1..=c600_kernel::GENERATORS {
@@ -265,7 +265,7 @@ mod tests {
     /// The numbers of the pieces here are those of the program's positions: the two buffers of each orbit are in that orbit.
     #[test]
     fn a_piece_is_in_the_orbit_of_its_buffer() {
-        let kernel = Kernel::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).unwrap();
+        let kernel = Kernel::load(&model::root().unwrap().join("assets")).unwrap();
         let model = Model::load().unwrap();
         for orbit in 0..35 {
             for buffer in kernel.orbit_buffers(orbit).unwrap() {

@@ -1053,7 +1053,8 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
     v
 }
 
-/// Judge one played unit and write the canonical JSON verdict to `out` (outside the unit folder).
+/// Judge one played unit and write the canonical JSON verdict to `out` (outside the unit folder). Without the judge's own files there is
+/// none (`OWN_FILES`).
 pub fn unit(unit_folder: &Path, start: &Path, out: &Path, opts: UnitOptions<'_>) -> Result<Value> {
     let wrong = |detail: String| Failure { exit: USAGE, detail };
     let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).canonicalize()
@@ -1064,6 +1065,7 @@ pub fn unit(unit_folder: &Path, start: &Path, out: &Path, opts: UnitOptions<'_>)
             return Err(wrong(format!("the output lies inside the {what} folder")));
         }
     }
+    model::root()?;
     let mut out_file = File::create_new(parent.join(file)).map_err(|e| match e.kind() {
         io::ErrorKind::AlreadyExists => wrong("the output file already exists".into()),
         k => wrong(format!("cannot create the output file ({k:?})")),
