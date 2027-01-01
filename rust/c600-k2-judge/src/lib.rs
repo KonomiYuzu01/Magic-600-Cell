@@ -7,6 +7,7 @@ mod evidence;
 mod full;
 mod history;
 mod input;
+mod locks;
 pub mod m1;
 pub mod m5;
 pub mod m6;
@@ -14,6 +15,7 @@ mod m9;
 mod poses;
 mod replay;
 mod setups;
+pub mod stream;
 pub mod unit;
 mod versions;
 
@@ -26,6 +28,7 @@ pub use evidence::evidence;
 pub use unit::{unit, UnitOptions, USAGE};
 use full::{labels_hash, letters, Full};
 use history::Index;
+use locks::Layers;
 use poses::{Exact, Poses};
 use std::{
     fs::{self, File},

@@ -297,7 +297,8 @@ impl M5<'_> {
     }
 
     fn moves(&self, step: &Step) -> Check<bool> {
-        let at = |key: &str| Ok(self.places()?.get(s(step.entry, key)?));
+        // A state that nobody can place is no other place than one that is known.
+        let at = |key: &str| self.places()?.get(s(step.entry, key)?).ok_or(Unprovable);
         Ok(self.turn(step)? && at("before")? != at("after")?)
     }
 

@@ -170,22 +170,11 @@ pub(super) fn documents(unit: &Unit, saves: &[Save], first: Option<(u64, u64)>, 
     Value::Array(rows.collect())
 }
 
-fn passages(passed: &[Passage]) -> Value {
-    let rows = passed.iter().map(|passage| object([
-        ("begun_before", Value::Bool(passage.begun)),
-        ("commit", int(passage.commit.number)),
-        ("decisions", maybe(passage.effort.map(|effort| effort[0]))),
-        ("inputs", maybe(passage.effort.map(|effort| effort[1]))),
-        ("orbits", Value::Array(passage.orbits.iter().map(|&orbit| int(orbit as u64)).collect())),
-    ]));
-    Value::Array(rows.collect())
-}
-
 fn point(line: u64, name: &str, ask: &str, has: Value) -> Value {
     object([("ask", text(ask)), ("line", int(line)), ("name", text(name)), ("record", has)])
 }
 
-pub(super) fn points(unit: &Unit, record: &Record, commits: &[Commit], passed: &[Passage]) -> Value {
+pub(super) fn points(unit: &Unit, record: &Record, commits: &[Commit]) -> Value {
     let macros = unit.played().filter(|e| s(e, "row") == Ok("macro.save")).map(|e| e.get("number").cloned().unwrap_or(Value::Null));
     let mut tools: BTreeMap<&str, (BTreeSet<String>, BTreeSet<u64>)> = BTreeMap::new();
     for commit in commits.iter().filter(|c| c.maker == Maker::Script) {
@@ -215,7 +204,8 @@ pub(super) fn points(unit: &Unit, record: &Record, commits: &[Commit], passed: &
             text("`commits`: `home` counts the pieces that came home, by orbit; the record has no such trial")),
         point(4, "T8", "Is the tool opened by its name, does it live in the panels, and is it there after a restart?",
             object([("tools", tools)])),
-        point(4, "automation", "Do the same ten pieces take at most a tenth of the time by hand?", object([("next_orbit", passages(passed))])),
+        point(4, "automation", "Do the same ten pieces take at most a tenth of the time by hand?",
+            text("`transitions`: one line for each change from an orbit to the next, with the inputs that line 4 counted")),
         point(4, "convenience", "Do the seven thresholds of convenience hold over all commits?",
             text("`what_next` needs a driver marker. The other evidence is in `inputs`, `timeline` and `commits`.")),
         point(4, "report", "Which of `documents` with `after_last_commit` is the report, and does it compare the plan with what happened?", Value::Null),

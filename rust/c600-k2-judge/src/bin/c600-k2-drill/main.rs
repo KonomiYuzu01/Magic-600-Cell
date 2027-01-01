@@ -16,6 +16,8 @@ type Files = BTreeMap<PathBuf, Vec<u8>>;
 type Change = (PathBuf, Option<Vec<u8>>);
 const USAGE: &str = "c600-k2-drill UNIT --start FILE --expect Passed|Failed|Unprovable --handoff FILE \
     [--world DIR] [--record DIR] [--other OTHER_RECORD_DIR] [--judge EXE] [--shard k/n] [--progress DIR]";
+/// No answer was wrong, and some cases were not run or tell nothing.
+const INCOMPLETE: u8 = 3;
 fn invalid() -> io::Error {
     io::Error::other("invalid input")
 }
@@ -225,19 +227,41 @@ enum Expect {
     TaskOpen,
     Line(usize, &'static str),
 }
+/// What an answer says of its case. `Untold`: the untouched unit is open or failed already, and this answer does not show that the judge
+/// saw the damage. That is no success, and no fault either.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Answer {
+    Right,
+    Wrong,
+    Untold,
+}
+fn alike(a: &Value, b: &Value, keys: &[&str]) -> bool {
+    keys.iter().all(|key| a.get(key) == b.get(key))
+}
+const VERDICT: [&str; 6] = ["unit", "task", "end", "general", "verdict", "lines"];
+
 impl Expect {
+    fn answer(self, original: &Value, v: &Value) -> Answer {
+        let admitted = self.admits(original, v);
+        let same = alike(original, v, &VERDICT) && alike(original, v, &["reasons", "missing"]);
+        let passed = s(original, "general") == Some("Passed");
+        // The reading can end where the evidence of the untouched unit has its gap. A fault behind that gap is not reached.
+        let unreached = matches!(self, Self::Failed) && s(original, "general") == Some("Unprovable") && s(v, "general") == Some("Unprovable");
+        match self {
+            Self::Same => (),
+            _ if same && (admitted || !passed) || unreached => return Answer::Untold,
+            _ => (),
+        }
+        if admitted { Answer::Right } else { Answer::Wrong }
+    }
     fn admits(self, original: &Value, v: &Value) -> bool {
         let verdict = s(v, "verdict");
         match self {
-            Self::Same => ["unit", "task", "end", "general", "verdict", "lines"].iter().all(|key| v.get(key) == original.get(key)),
+            Self::Same => alike(original, v, &VERDICT),
             Self::Damaged => matches!(verdict, Some("Failed" | "Unprovable")) && s(v, "general") != Some("Passed"),
             Self::Missing => {
                 let early = s(original, "end").is_some_and(|end| end != "finish");
                 s(v, "general") == Some("Unprovable") && verdict == Some(if early { "Failed" } else { "Unprovable" })
-            }
-            // The reading ends where the evidence of the untouched unit has its gap. A fault behind that gap is not reached, and nothing passes.
-            Self::Failed if s(original, "general") == Some("Unprovable") => {
-                matches!(verdict, Some("Failed" | "Unprovable")) && s(v, "general") == verdict
             }
             Self::Failed => verdict == Some("Failed") && s(v, "general") == verdict,
             Self::TaskOpen => verdict == Some("Unprovable") && s(v, "general") == Some("Passed"),
@@ -275,10 +299,20 @@ struct Run {
     total: usize,
     checked: usize,
     bad: usize,
+    untold: usize,
+    omitted: usize,
     touched: BTreeSet<String>,
 }
 
 impl Run {
+    /// A case that cannot run without another input. Every shard names it and one counts it. It keeps its number, so that the later cases
+    /// have theirs with that input and without it.
+    fn omit(&mut self, group: &str, needs: &str) {
+        self.total += 1;
+        println!("not run case={} group={group} it needs {needs}", self.total);
+        self.omitted += usize::from((self.total - 1) % self.shard.1 == self.shard.0 - 1);
+    }
+
     // Cases are numbered before sharding. Journal only successes, never data or paths.
     fn case(
         &mut self,
@@ -314,20 +348,27 @@ impl Run {
         for (name, _) in changed {
             self.home.write(&name, files.get(&name).map(Vec::as_slice))?;
         }
-        if answer.as_ref().is_ok_and(|v| want.admits(&self.base, v)) {
-            writeln!(self.progress, "{i} ok")?;
-            self.progress.flush()?;
-        } else {
-            self.bad += 1;
-            let got = answer.as_ref().ok().and_then(|v| s(v, "verdict")).unwrap_or("invalid or missing verdict");
-            let now = answer.as_ref().map(lines).unwrap_or_default();
-            println!("outside case={i} group={group} expected={want:?} got={got} lines={now:?} of {:?}", lines(&self.base));
+        let got = answer.as_ref().ok().and_then(|v| s(v, "verdict")).unwrap_or("invalid or missing verdict");
+        match answer.as_ref().map_or(Answer::Wrong, |v| want.answer(&self.base, v)) {
+            Answer::Right => {
+                writeln!(self.progress, "{i} ok")?;
+                self.progress.flush()?;
+            }
+            Answer::Untold => {
+                self.untold += 1;
+                println!("untold case={i} group={group} expected={want:?} got={got} as the untouched unit, so nobody knows that the judge saw it");
+            }
+            Answer::Wrong => {
+                self.bad += 1;
+                let now = answer.as_ref().map(lines).unwrap_or_default();
+                println!("outside case={i} group={group} expected={want:?} got={got} lines={now:?} of {:?}", lines(&self.base));
+            }
         }
         Ok(())
     }
 }
 
-fn run() -> Result<bool> {
+fn run() -> Result<ExitCode> {
     let args = Args::read()?;
     let files = args.files()?;
     let other = args
@@ -360,11 +401,11 @@ fn run() -> Result<bool> {
     let expected = args.flags.get("--expect").and_then(|p| p.to_str()).ok_or_else(invalid)?;
     if s(&base, "verdict") != Some(expected) {
         println!("outside untouched unit");
-        return Ok(false);
+        return Ok(ExitCode::FAILURE);
     }
     if home.verdict(&exe)? != base {
         println!("outside repeated verdict");
-        return Ok(false);
+        return Ok(ExitCode::FAILURE);
     }
     for name in files.keys() {
         home.write(name, None)?;
@@ -374,7 +415,7 @@ fn run() -> Result<bool> {
     }
     if home.verdict(&exe)? != base {
         println!("outside reverse file order");
-        return Ok(false);
+        return Ok(ExitCode::FAILURE);
     }
     let (k, n) = args.shard;
     let folder = args.flags.get("--progress").cloned().unwrap_or_else(std::env::temp_dir);
@@ -390,19 +431,67 @@ fn run() -> Result<bool> {
     }
     let mut progress = File::options().append(true).create(true).open(path)?;
     writeln!(progress)?;
-    let mut r = Run { home, exe, base, shard: args.shard, done, progress, total: 0, checked: 0, bad: 0, touched: BTreeSet::new() };
+    let mut r = Run { home, exe, base, shard: args.shard, done, progress, total: 0, checked: 0, bad: 0, untold: 0, omitted: 0,
+        touched: BTreeSet::new() };
     cases::exercise(&mut r, &files, other)?;
-    println!("drill baseline={expected} shard={k}/{n} cases={} kinds={} outside={}", r.checked, r.touched.len(), r.bad);
-    Ok(r.bad == 0)
+    println!("drill baseline={expected} shard={k}/{n} cases={} kinds={} outside={} untold={} not-run={}",
+        r.checked, r.touched.len(), r.bad, r.untold, r.omitted);
+    Ok(match (r.bad, r.untold + r.omitted) {
+        (0, 0) => ExitCode::SUCCESS,
+        (0, _) => ExitCode::from(INCOMPLETE),
+        _ => ExitCode::FAILURE,
+    })
 }
 
 fn main() -> ExitCode {
     match run() {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("Drill could not read the unit or run the judge ({:?}).\n{USAGE}", e.kind());
             ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verdict(general: &str, verdict: &str, missing: &str) -> Value {
+        let list = |t: &str| Value::Array(if t.is_empty() { vec![] } else { vec![text(t)] });
+        object([("end", text("finish")), ("general", text(general)), ("lines", list("Unprovable")), ("missing", list(missing)),
+            ("reasons", list("")), ("task", text("M11")), ("unit", text("run1/M11/1")), ("verdict", text(verdict))])
+    }
+
+    #[test]
+    fn an_answer_like_that_of_an_open_unit_shows_nothing() {
+        use Answer::*;
+        let (whole, open) = (verdict("Passed", "Passed", ""), verdict("Unprovable", "Unprovable", "a result nobody saw"));
+        let other = verdict("Unprovable", "Unprovable", "a row is cut");
+        let (failed, missed) = (verdict("Failed", "Failed", ""), verdict("Passed", "Unprovable", "a gap"));
+        for (want, base, got, answer) in [
+            // A whole unit has to change its answer.
+            (Expect::Damaged, &whole, &whole, Wrong),
+            (Expect::Damaged, &whole, &other, Right),
+            (Expect::Damaged, &missed, &missed, Wrong),
+            (Expect::Failed, &whole, &failed, Right),
+            (Expect::Failed, &whole, &other, Wrong),
+            // An open one gives the same answer whether the judge saw the damage or not. Another gap or a fault shows that it did.
+            (Expect::Damaged, &open, &open, Untold),
+            (Expect::Damaged, &open, &other, Right),
+            (Expect::Damaged, &open, &failed, Right),
+            (Expect::Missing, &open, &open, Untold),
+            (Expect::Missing, &open, &other, Right),
+            (Expect::Failed, &open, &failed, Right),
+            (Expect::Failed, &open, &open, Untold),
+            (Expect::Failed, &open, &other, Untold),
+            (Expect::Failed, &open, &whole, Wrong),
+            (Expect::Failed, &failed, &failed, Untold),
+            (Expect::Line(1, "Unprovable"), &missed, &missed, Untold),
+            (Expect::Same, &open, &open, Right),
+            (Expect::Same, &open, &failed, Wrong),
+        ] {
+            assert_eq!(want.answer(base, got), answer, "{want:?} {} {}", base.canonical(), got.canonical());
         }
     }
 }
