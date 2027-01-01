@@ -11,6 +11,7 @@
 //! 8. The open solve goes, or changes, for a rescue that fails.
 //! 9. A lock that the solver closed is open in the new solve, and nothing said so. What was closed in the whole steps is
 //!    closed there. Of a change of the locks behind them, and of one that there may have been, the sentence tells.
+//! 10. A solve that a newer version of the program wrote on is told as damaged, and a rescue cuts off what it has whole.
 
 use super::*;
 use c600_command::code::CONFIRMATION_REQUIRED;
@@ -265,6 +266,32 @@ pub fn a_rescue_needs_the_solvers_yes_to_the_steps_that_stay() {
         run.close();
         assert_eq!(posts(&place), solve.posts[..kept]);
     }
+}
+
+/// Never 10: a step of a kind that only a newer version knows is no damage. The opening, the look at the solve and the rescue
+/// say who wrote it, and nothing says that it is lost.
+#[test]
+pub fn a_solve_of_a_newer_version_is_no_damaged_one() {
+    let tmp = Temp::new("rescue-newer");
+    let run = Run::new();
+    let solve = Solve::new(&run, &tmp.0.join("solve"));
+    let place = tmp.0.join("rescued");
+    let last = solve.posts.len();
+    let (at_last, _) = solve.frames[solve.frame_of(last as u64)];
+    let record = scan(&solve.journal[at_last..]).payloads.remove(0);
+    let record = String::from_utf8(record).unwrap();
+    let later = record.replace(r#""kind":"commit""#, r#""kind":"later""#);
+    assert_ne!(later, record);
+    solve.write(&[&solve.journal[..at_last], &frame(later.as_bytes())].concat());
+    let refused = run.keeps(rescue(&solve.folder, &place, last - 1), &solve.folder, &place);
+    assert_eq!(run.send(resume_of(&solve.folder)), M6H_E_SESSION);
+    for why in [refused, run.error()] {
+        assert!(why.contains("a newer version of the program wrote it"), "{why}");
+        assert!(!why.contains("lost") && !why.contains("is whole"), "{why}");
+    }
+    let look = run.request(json::object([("inspect", path(&solve.folder))]));
+    assert_eq!(at(&look, "whole"), &Value::Null);
+    assert!(at(&look, "damage").as_str().unwrap().contains("a newer version of the program wrote it"));
 }
 
 /// The names of the closed layers, and how each holds.

@@ -85,6 +85,10 @@ impl Rescue {
         if read.genesis().profile != Profile::Solving {
             return Err(fail("the session profile is not solving"));
         }
+        // Without the code, which would say of this rescue that its outcome is unknown.
+        if let Some(why) = read.damaged().filter(|_| read.newer()) {
+            return Err(fail(&why.detail));
+        }
         let whole = read.whole().map_err(store_error)?.ok_or_else(|| fail("the solve is whole: open it as it is"))?;
         if !whole.worth() {
             return Err(fail("no step of the solve is whole but what made it: nothing can be rescued"));

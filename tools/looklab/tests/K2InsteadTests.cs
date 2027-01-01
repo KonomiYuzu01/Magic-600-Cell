@@ -25,7 +25,7 @@ internal static partial class Program
     {
         "block.add_current", "block.remove", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit",
         "keymap.defaults", "macro.metadata.set", "macro.replace", "macro.socket.set", "object.inspect.clear", "operation.execute", "operation.phase.append_twist", "palette.pin", "protection.layer.remove", "protection.layer.save", "protection.layer.switch", "protection.position.protect",
-        "protection.position.release", "radial.edit", "session.branch.select", "session.scramble", "set.save", "structure.compare", "structure.filter.compose", "target.frame.set", "target.next.activate",
+        "protection.position.release", "radial.edit", "research.claim.edit", "research.claim.make", "session.branch.select", "session.scramble", "set.save", "structure.compare", "structure.filter.compose", "target.frame.set", "target.next.activate",
         "target.next.clear", "target.next.set",
         "twist.apply", "view.names", "view.residuals", "work.surface.close", "work.surface.show",
     };

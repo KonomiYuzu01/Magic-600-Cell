@@ -163,11 +163,47 @@ internal static class K0SeatsUi
         var plans = new Dictionary<string, PlanSet>(StringComparer.Ordinal); PlanSet plain = PlanSet.Load(Path.Combine(root, "tools/looklab/data/design/styles/plain/plans.json"));
         using (JsonDocument file = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "docs/progress/1.0/k2-style-parts.json"))))
             foreach (string style in new[] { "graphite", "paper" }) plans[style] = PlanSet.Read(style, file.RootElement, plain);
-        plans[Dress.Ring] = PlanSet.Parse(Dress.RingPlans, plain);
+        plans[Dress.Ring] = PlanSet.Parse(Dress.RingPlans, plain); Dummy longs = new(Parts.Day), longer = new(Parts.Finish); frame.Put(longs); frame.Put(longer);
         Layer below = new(), above = new(); frame.PlansOf = style => plans.GetValueOrDefault(style.Name); frame.LayersOf = _ => new StyleLayers(below, above);
-        int stood = 0; string[] rooms = frame.Workspaces.Order.Append(first).ToArray();
+        int stood = 0, folded = 0, tabbed = 0; string[] rooms = frame.Workspaces.Order.Append(first).ToArray();
+        // F7: every part on the screen that can have the keyboard gets it once, and the walk ends in the views; Shift+F7 goes the same way back.
+        async Task Steps(string where)
+        {
+            string At() => port.GuiGetFocusOwner() is not { } owner ? "" : owner.GetPath().ToString(); frame.Choose(ViewChoice.Global); port.GuiReleaseFocus(); await Frames(2);
+            var on = new List<string>(); for (int i = 0; i < 40; i++) { Check(frame.Press(SeatSteps.On), where + ": F7 is nobody's"); await Frames(3); if (At().Length == 0) break; on.Add(At()); }
+            Check(on.Count > 0 && on.Distinct().Count() == on.Count && At().Length == 0, $"{where}: F7 goes to {string.Join(", ", on)}");
+            var back = new List<string>(); for (int i = 0; i < 40; i++) { frame.Press(SeatSteps.Back); await Frames(3); if (At().Length == 0) break; back.Add(At()); }
+            Check(back.AsEnumerable().Reverse().SequenceEqual(on), $"{where}: Shift+F7 goes back to {string.Join(", ", back)} and F7 went to {string.Join(", ", on)}");
+        }
         async Task Rest() { await Frames(4); await host.ToSignal(tree.CreateTimer(.4), SceneTreeTimer.SignalName.Timeout); await Frames(2); }
         async Task To(string room) { tree.Root.Size = new Vector2I(1920, 1080); frame.SelectWorkspace(room); await Rest(); }
+        // A window that gets smaller while a text is written in a seat: the text stays in sight and has the keys, and nothing of the puzzle hears them.
+        async Task Written(string style)
+        {
+            foreach (string room in rooms) foreach (Dummy part in new[] { help, steps })
+            {
+                await To(room); frame.ShowPart(part.Id); await Frames(3); if (frame.Seating.Of(part.Id) is not { Drawer: false }) continue;
+                Mark(part); await Frames(2); tree.Root.Size = new Vector2I(720, 460); await Rest(); string where = $"{style}, {room}, folded"; if (frame.Seating.Of(part.Id) is { Drawer: true }) folded++;
+                Check(part.Body.IsVisibleInTree(), $"{where}: {part.Id} goes out of sight while it is written in"); if (!part.Body.IsVisibleInTree()) continue;
+                Whole(part, where, true); await Keys(part, where);
+            }
+            await To(first);
+        }
+        // Two parts of one seat, each longer than it: each is where it was read to, behind the other's tab and in another seat.
+        async Task Tabs(string style)
+        {
+            var read = new[] { (Part: longs, At: 300), (Part: longer, At: 90) };
+            foreach (var (part, _) in read) part.Body.CustomMinimumSize = new Vector2(120, 2400);
+            foreach (var (part, at) in read) { frame.ShowPart(part.Id); await Frames(4); ((ScrollContainer)part.Body.GetParent()).ScrollVertical = at; await Frames(2); }
+            if (frame.Seating.Of(longs.Id)!.Key == frame.Seating.Of(longer.Id)!.Key) tabbed++;
+            foreach (string room in rooms)
+            {
+                frame.SelectWorkspace(room); await Frames(3);
+                foreach (var (part, at) in read.Append(read[0])) { frame.ShowPart(part.Id); await Frames(4); int now = ((ScrollContainer)part.Body.GetParent()).ScrollVertical; Check(now == at, $"{style}, {room}: {part.Id} was read to {at} and is at {now}"); }
+            }
+            foreach (var (part, _) in read) part.Body.CustomMinimumSize = new Vector2(120, 120);
+            frame.CloseDrawer(); await To(first);
+        }
         foreach (string style in plans.Keys)
         {
             // The ring stands over the picture of the core, as the program's own window does.
@@ -196,11 +232,14 @@ internal static class K0SeatsUi
                     frame.CloseDrawer(); await Frames(2); Once(where + ", the drawer shut");
                 }
             }
+            await Written(style); await Tabs(style); await Steps(style);
             // The layers lie on the ground alone; the upper one crosses a view while it plays.
             LayerPlace low = (LayerPlace)below.Body.GetParent(), high = (LayerPlace)above.Body.GetParent(); PaneRect[] open = frame.Places!.Views.Select(view => view.At).ToArray();
             Check(low.Shows is { Count: > 0 } free && (round || !free.Any(piece => open.Any(piece.Overlaps))) && ReferenceEquals(below.Last, frame.Places), style + ": the lower layer lies over a view");
             above.Run(true); below.Run(true); Check(high.Shows == null && low.Shows != null, style + ": who crosses a view while it plays"); above.Run(false); below.Run(false); Check(high.Shows != null, style + ": the upper layer stays over the views");
         }
+
+        Check(folded > 0 && tabbed > 0, $"the walk saw {folded} folded seats and {tabbed} seats with two tabs");
 
         // ----- a pane that draws with the core -----
         // It has its place beside the pair, or beside a room's work. In a drawer the frame gives it no opening, and nothing is seen through it.
@@ -239,6 +278,7 @@ internal static class K0SeatsUi
 
         // Safe mode is `plain`, with everything where the solver had it.
         tree.Root.Size = new Vector2I(1920, 1080); await Frames(4); frame.SafeLook = true; await Frames(4);
+        Check(PartStyles.Now is PlainStyle && PartStyles.Chosen is Dress, "safe mode keeps the look of the style");
         Check(frame.Places == null && below.Body.GetParent() == null && above.Body.GetParent() == null && frame.FindChild("Seats", true, false) == null, "safe mode keeps a style's seats or a layer"); Check(frame.Model.Arranged() == arranged, "a style changed what the solver arranged");
         frame.Model.Bring("reference"); frame.Reveal(DockSide.Right, Parts.Steps); await Frames(4); Whole(help, "safe mode", false); Whole(steps, "safe mode", false); Once("safe mode"); Mark(help); for (int i = 0; i < 5; i++) await Again(); Whole(help, "safe mode", true); await Keys(help, "safe mode");
         frame.SafeLook = false; await Frames(4); Check(frame.Places != null, "the style does not come back"); Once("after safe mode");
@@ -250,6 +290,7 @@ internal static class K0SeatsUi
         if (frame.FindChild(ChromeFrame.SaveAsButton, true, false) is Button save) save.EmitSignal(BaseButton.SignalName.Pressed); else Check(false, "no layout can be named");
         await Frames(4); foreach (Key key in new[] { Key.A, Key.B, Key.D }) await Type(key, char.ToLowerInvariant((char)key)); await Type(Key.Left, '\0');
         await Again(); await Again(); given.Clear(); await Type(Key.C, 'c'); string? typed = (frame.FindChild(ChromeFrame.SaveNameField, true, false) as LineEdit)?.Text; Check(typed == "abcd" && given.Count == 0, $"the name of a layout is \"{typed}\" after two rebuilds");
+        await Steps("plain");
         // Another style and back: nothing of the window that was is left behind, besides what each layout leaves.
         double Loose() => Performance.GetMonitor(Performance.Monitor.ObjectOrphanNodeCount);
         async Task Change() { PartStyles.Put(new Dress("paper", frame.Tokens, false)); await Frames(3); PartStyles.Put(new PlainStyle(frame.Tokens, null)); await Frames(3); }

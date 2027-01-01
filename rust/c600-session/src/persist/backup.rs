@@ -32,8 +32,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use c600_command::{
-    code, identity_json, Caller, Error, Note, Profile, RecordValue, Recorded, StepHistory as Side, Table, Transaction,
-    TransactionKind as Action, DESK_REDO_ROW, DESK_UNDO_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, NOTE_BYTES,
+    code, identity_json, unread, Caller, Error, Note, Profile, RecordValue, Recorded, StepHistory as Side, Table,
+    Transaction, TransactionKind as Action, DESK_REDO_ROW, DESK_UNDO_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, NOTE_BYTES,
 };
 use c600_digest::{hex, sha256, sha256_hex};
 use c600_kernel::{
@@ -489,6 +489,87 @@ impl Cursor {
     }
 }
 
+/// Where a solve stands in its histories.
+#[derive(Default)]
+struct Stacks {
+    moves: Cursor,
+    layout: Cursor,
+    /// The history of the desk, once an action stands in it. The place names it only then, so an older solve's copy
+    /// says what it always said.
+    desk: Option<Cursor>,
+}
+impl Stacks {
+    /// Follows an undo or a redo and answers the step that it takes.
+    fn turn(&mut self, t: &Transaction) -> Result<u64> {
+        let cursor = match t.row.as_str() {
+            LAYOUT_UNDO_ROW | LAYOUT_REDO_ROW => &mut self.layout,
+            DESK_UNDO_ROW | DESK_REDO_ROW => self.desk.as_mut().ok_or_else(|| bad("empty history target"))?,
+            _ => &mut self.moves,
+        };
+        let (from, to) = if t.kind == Action::Undo {
+            (&mut cursor.undo, &mut cursor.redo)
+        } else {
+            (&mut cursor.redo, &mut cursor.undo)
+        };
+        let target = from.pop().ok_or_else(|| bad("empty history target"))?;
+        check(t.target == Some(target), "wrong history target")?;
+        to.push(target);
+        Ok(target)
+    }
+    /// Follows the next action, which writes `writes`, is a step of `own` and ends steps of `ends`.
+    fn step(
+        &mut self,
+        own: Option<Side>,
+        ends: &[Side],
+        events: &[Event],
+        practice: &BTreeSet<u64>,
+        writes: &[[u8; 32]],
+    ) {
+        let mut writes = Cow::Borrowed(writes);
+        if own == Some(Side::Desk) {
+            self.take_over(events, practice, writes.to_mut());
+        }
+        for side in ends {
+            let cursor = match side {
+                Side::Moves => Some(&mut self.moves),
+                Side::Layout => Some(&mut self.layout),
+                Side::Desk => self.desk.as_mut(),
+            };
+            cursor.into_iter().for_each(|cursor| cursor.cut(events, &writes));
+        }
+        if let Some(side) = own {
+            let cursor = match side {
+                Side::Moves => &mut self.moves,
+                Side::Layout => &mut self.layout,
+                Side::Desk => self.desk.get_or_insert_default(),
+            };
+            cursor.redo.clear();
+            cursor.undo.push(events.len() as u64 + 1);
+        }
+    }
+    /// What a step of the desk that writes `names` takes over from the moves of an older solve, as the command layer does:
+    /// every action there that wrote one of them, and what these wrote beside it joins the names.
+    fn take_over(&mut self, events: &[Event], practice: &BTreeSet<u64>, names: &mut Vec<[u8; 32]>) {
+        let mut taken = BTreeSet::new();
+        loop {
+            let before = taken.len();
+            for order in self.moves.undo.iter().filter(|order| !practice.contains(order)) {
+                let writes = &events[*order as usize - 1].writes;
+                if writes.iter().any(|name| names.contains(name)) && taken.insert(*order) {
+                    names.extend(writes);
+                }
+            }
+            if taken.len() == before {
+                break;
+            }
+        }
+        self.moves.undo.retain(|order| !taken.contains(order));
+        let undo = &mut self.desk.get_or_insert_default().undo;
+        undo.extend(taken);
+        undo.sort_unstable();
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum Use {
     Labels,
@@ -506,11 +587,10 @@ struct Scan {
     epoch: u64,
     frames: u64,
     replay: u64,
-    moves: Cursor,
-    layout: Cursor,
-    /// The history of the desk, once an action stands in it. The place names it only then, so an older solve's copy
-    /// says what it always said.
-    desk: Option<Cursor>,
+    stacks: Stacks,
+    /// The histories as an earlier build counted them ([`Transaction::was_counted_in`]), followed where a backup is read.
+    /// None once the journal goes where that count could not follow: no backup says it from there on.
+    earlier: Option<Stacks>,
     /// The actions that made a practice copy, which go to no other history.
     practice: BTreeSet<u64>,
     events: Vec<Event>,
@@ -539,9 +619,8 @@ impl Scan {
             epoch: 0,
             frames: 0,
             replay: 0,
-            moves: Cursor::default(),
-            layout: Cursor::default(),
-            desk: None,
+            stacks: Stacks::default(),
+            earlier: None,
             practice: BTreeSet::new(),
             events: vec![],
             needs_inventory: false,
@@ -624,7 +703,8 @@ impl Scan {
                             *v = RecordValue { payload: Value::Null, provenance: String::new() }.to_json();
                         }
                     }
-                    let mut t = Transaction::from_json(&form).ok_or_else(|| bad("invalid command action"))?;
+                    let why = || bad(unread(&form).unwrap_or_else(|| "invalid command action".into()));
+                    let mut t = Transaction::from_json(&form).ok_or_else(why)?;
                     if let Some(name) = cited.filter(|_| t.keeps_an_arrangement()) {
                         let bytes = value(&name)?;
                         digest(sha256_hex(&bytes) == name, "record object digest")?;
@@ -676,43 +756,17 @@ impl Scan {
         }
         let letters = match t.kind {
             Action::Undo | Action::Redo => {
-                let cursor = match t.row.as_str() {
-                    LAYOUT_UNDO_ROW | LAYOUT_REDO_ROW => &mut self.layout,
-                    DESK_UNDO_ROW | DESK_REDO_ROW => self.desk.as_mut().ok_or_else(|| bad("empty history target"))?,
-                    _ => &mut self.moves,
-                };
-                let (from, to) = if t.kind == Action::Undo {
-                    (&mut cursor.undo, &mut cursor.redo)
-                } else {
-                    (&mut cursor.redo, &mut cursor.undo)
-                };
-                let target = from.pop().ok_or_else(|| bad("empty history target"))?;
-                check(t.target == Some(target), "wrong history target")?;
-                to.push(target);
+                let target = self.stacks.turn(&t)?;
+                self.earlier = self.earlier.take().and_then(|mut earlier| earlier.turn(&t).is_ok().then_some(earlier));
                 self.events[target as usize - 1].letters
             }
             _ => {
-                let mut writes = Cow::Borrowed(&writes);
                 let own = t.stands_in(&self.table);
-                if own == Some(Side::Desk) {
-                    self.take_over(writes.to_mut());
-                }
-                for side in t.ends(&self.table) {
-                    let cursor = match side {
-                        Side::Moves => Some(&mut self.moves),
-                        Side::Layout => Some(&mut self.layout),
-                        Side::Desk => self.desk.as_mut(),
-                    };
-                    cursor.into_iter().for_each(|cursor| cursor.cut(&self.events, &writes));
-                }
-                if let Some(side) = own {
-                    let cursor = match side {
-                        Side::Moves => &mut self.moves,
-                        Side::Layout => &mut self.layout,
-                        Side::Desk => self.desk.get_or_insert_default(),
-                    };
-                    cursor.redo.clear();
-                    cursor.undo.push(order);
+                self.stacks.step(own, t.ends(&self.table), &self.events, &self.practice, &writes);
+                if let Some(earlier) = &mut self.earlier {
+                    let own = t.was_counted_in(&self.table);
+                    let ends = [Side::Moves, Side::Layout, Side::Desk].into_iter().filter(|side| Some(*side) != own);
+                    earlier.step(own, &ends.collect::<Vec<_>>(), &self.events, &self.practice, &writes);
                 }
                 match t.kind {
                     Action::Commit => b.kernel.recipe(&t.recipe)?.primitive_count() as u64,
@@ -744,26 +798,21 @@ impl Scan {
         self.orbits = t.orbits;
         Ok(())
     }
-    /// What a step of the desk that writes `names` takes over from the moves of an older solve, as the command layer does:
-    /// every action there that wrote one of them, and what these wrote beside it joins the names.
-    fn take_over(&mut self, names: &mut Vec<[u8; 32]>) {
-        let mut taken = BTreeSet::new();
-        loop {
-            let before = taken.len();
-            for order in self.moves.undo.iter().filter(|order| !self.practice.contains(order)) {
-                let writes = &self.events[*order as usize - 1].writes;
-                if writes.iter().any(|name| names.contains(name)) && taken.insert(*order) {
-                    names.extend(writes);
-                }
-            }
-            if taken.len() == before {
-                break;
-            }
+    /// The place in the solve that a manifest names.
+    fn place(&self, stacks: &Stacks) -> Json {
+        let mut place = Json::object([
+            ("order", number(self.events.len() as u64)),
+            ("epoch", number(self.epoch)),
+            ("head", Json::text(&self.head)),
+            ("moves", stacks.moves.saved()),
+            ("layout", stacks.layout.saved()),
+            ("mode", Json::text(&self.mode)),
+            ("protected", Json::List(self.orbits.iter().map(|&n| number(n as u64)).collect())),
+        ]);
+        if let (Json::Object(fields), Some(desk)) = (&mut place, &stacks.desk) {
+            fields.insert("desk".to_owned(), desk.saved());
         }
-        self.moves.undo.retain(|order| !taken.contains(order));
-        let undo = &mut self.desk.get_or_insert_default().undo;
-        undo.extend(taken);
-        undo.sort_unstable();
+        place
     }
     fn object(&self, b: &Backup<'_>, name: &str, bytes: &[u8]) -> Result<()> {
         digest(sha256_hex(bytes) == name, "record object digest")?;
@@ -999,24 +1048,12 @@ impl Plan {
         self.envelope(b, s, (s.events.len() - missing.len()) as u64, Json::List(missing))
     }
     fn envelope(&self, b: &Backup<'_>, s: &Scan, notes: u64, missing: Json) -> Json {
-        let mut place = Json::object([
-            ("order", number(s.events.len() as u64)),
-            ("epoch", number(s.epoch)),
-            ("head", Json::text(&s.head)),
-            ("moves", s.moves.saved()),
-            ("layout", s.layout.saved()),
-            ("mode", Json::text(&s.mode)),
-            ("protected", Json::List(s.orbits.iter().map(|&n| number(n as u64)).collect())),
-        ]);
-        if let (Json::Object(fields), Some(desk)) = (&mut place, &s.desk) {
-            fields.insert("desk".to_owned(), desk.saved());
-        }
         let payload = Json::object([
             ("session", Json::text(&s.session)),
             ("profile", Json::text("solving")),
             ("menu", b.menu()),
             ("limits", Json::text("c600-limits-1")),
-            ("saved", place),
+            ("saved", s.place(&s.stacks)),
             ("end", Json::text(&s.end)),
             ("start", Json::text(&s.start)),
             ("frames", number(s.frames)),
@@ -1726,7 +1763,7 @@ impl Plan {
         phase: Phase,
         mut recovery: Option<&mut dyn Input>,
     ) -> Result<(Snapshot, bool)> {
-        let mut s = Scan::new();
+        let mut s = Scan { earlier: Some(Stacks::default()), ..Scan::new() };
         let mut omitted = false;
         let mut parts: Vec<_> = self.parts.values().collect();
         parts.sort_by_key(|p| {
@@ -1872,8 +1909,12 @@ impl Plan {
             named.is_empty() != self.disclosure.omitted.contains(pictures::LEFT_OUT),
             "a picture is missing without a word, or is said to be",
         )?;
-        let actual = self.manifest(b, &s);
         let payload = manifest.get("payload").unwrap();
+        // The copy of an earlier build is whole when it names the place that such a build counted.
+        if let Some(earlier) = s.earlier.take().filter(|earlier| payload.get("saved") == Some(&s.place(earlier))) {
+            s.stacks = earlier;
+        }
+        let actual = self.manifest(b, &s);
         if let Some(Json::Object(fields)) = actual.get("payload") {
             for (key, value) in fields {
                 if payload.get(key) != Some(value) {

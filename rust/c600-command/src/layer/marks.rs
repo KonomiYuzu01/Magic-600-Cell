@@ -112,7 +112,7 @@ impl<S: Store> CommandLayer<S> {
         let whole = |facts: CompletionFacts| facts.orbits[1..].iter().filter(|row| row.home == row.pieces).count();
         let finished = or_null(self.completion().facts.map(|facts| number(whole(facts) as u64)));
         let role = |role: Option<i64>| or_null(role.map(Value::Int));
-        let locked = self.protected.orbits().iter().map(|&orbit| number(orbit as u64)).collect();
+        let locked = self.locked_orbits().iter().map(|&orbit| number(orbit as u64)).collect();
         let then = json::object([
             ("buffers", Value::Array(roles::buffers(self).map(role).to_vec())),
             ("locked", Value::Array(locked)),
@@ -287,6 +287,11 @@ impl<S: Store> CommandLayer<S> {
             prints: self.prints(),
         };
         self.marks.kept.insert(t.order, mark);
+    }
+
+    /// The actions that saved a mark, each version by itself: the older one of a name stays.
+    pub(super) fn marks_saved(&self) -> impl Iterator<Item = &u64> {
+        self.marks.kept.keys()
     }
 
     /// The newest mark of the present solve in the state `state`. Marks in one state are one place.

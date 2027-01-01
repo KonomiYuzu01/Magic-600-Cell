@@ -186,6 +186,11 @@ impl<S: Store> CommandLayer<S> {
         self.rec.versions = Some(versions);
     }
 
+    /// Whether the host has the module `name` ([`ModuleVersions::there`]), `None` while nobody can say.
+    pub(super) fn module_there(&self, name: &str) -> Option<bool> {
+        self.rec.versions.as_ref()?.there(name)
+    }
+
     /// The recordings the recorder holds, by name.
     pub fn recordings(&self) -> &BTreeMap<String, Recording> {
         &self.rec.recordings

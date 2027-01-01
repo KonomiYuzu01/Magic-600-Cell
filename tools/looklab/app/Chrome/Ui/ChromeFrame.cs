@@ -1914,7 +1914,7 @@ public sealed partial class ChromeFrame : Control
 
     public override void _ExitTree()
     {
-        GetViewport().GuiFocusChanged -= FocusMoved; PartStyles.Changed -= StyleChanged; below.Take(null); above.Take(null);
+        GetViewport().GuiFocusChanged -= FocusMoved; PartStyles.Changed -= StyleChanged; below.Take(null); above.Take(null); if (safeLook) PartStyles.Guard(null);
         // Contents belong to their host; release them before the frame is freed.
         foreach (DockPanel panel in dockPanels) ChromeWidgets.Detach(panel.Content);
         foreach (Pane pane in panes.Values) ChromeWidgets.Detach(pane.Content);

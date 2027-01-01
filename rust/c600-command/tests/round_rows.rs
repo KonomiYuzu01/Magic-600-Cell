@@ -30,11 +30,11 @@ const ROWS: [(&str, &str, bool); 20] = [
     ("protection.layer.save", LAYER, true),
     ("protection.layer.switch", r#"{"layer": {"record": "lock/1", "version": 1}, "on": false}"#, true),
     ("protection.layer.remove", r#"{"layer": {"record": "lock/1", "version": 1}}"#, true),
-    ("solve.plan.set", r#"{"plan": []}"#, false),
+    ("solve.plan.set", r#"{"plan": [{"set": "order", "to": [4]}]}"#, true),
     (
         "solve.plan.take",
         r#"{"buffers": false, "orbit": 4, "plan": {"record": "plan/0", "version": 1}, "tool": true}"#,
-        false,
+        true,
     ),
     ("macro.socket.set", r#"{"macro": {"record": "macro/m", "version": 1}, "sockets": []}"#, true),
     ("file.box.set", r#"{"document": "docs/a.c600log", "pinned": true, "shelf": "results"}"#, true),
@@ -53,7 +53,7 @@ const CHECK: &str = "research.check.run";
 
 /// The rows whose words or numbers no recording keeps: a layer's version means nothing in another solve. The steps of the
 /// desk history are not among them.
-const UNRECORDED: [&str; 13] = [
+const UNRECORDED: [&str; 14] = [
     "session.branch.open",
     "session.branch.name",
     "session.branch.take",
@@ -66,6 +66,7 @@ const UNRECORDED: [&str; 13] = [
     "protection.layer.switch",
     "protection.layer.remove",
     "solve.plan.set",
+    "solve.plan.take",
     "file.box.set",
 ];
 

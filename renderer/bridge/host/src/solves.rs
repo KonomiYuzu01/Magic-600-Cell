@@ -196,9 +196,10 @@ fn entry(found: &Found, room: &mut u64) -> Value {
 fn damage(folder: &Path) -> (bool, Option<&'static str>, Option<Whole>) {
     // Where it stands is the opening's to refuse.
     let Ok(disk) = SessionDisk::read_only(folder) else { return (false, None, None) };
-    match disk.read_once(true).and_then(|read| read.whole()) {
-        Ok(None) => (true, None, None),
-        Ok(whole) => (true, Some("damaged"), whole),
+    match disk.read_once(true).and_then(|read| Ok((read.newer(), read.whole()?))) {
+        Ok((true, _)) => (true, Some("version"), None),
+        Ok((_, None)) => (true, None, None),
+        Ok((_, whole)) => (true, Some("damaged"), whole),
         Err(e) if e.code == DISK_FULL => (false, Some("unread"), None),
         Err(_) => (true, Some("damaged"), None),
     }

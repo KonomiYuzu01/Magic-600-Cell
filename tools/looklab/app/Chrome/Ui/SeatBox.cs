@@ -12,12 +12,12 @@ internal sealed partial class SeatBox : Control
 {
     private readonly PanelContainer ground = new() { Name = "Ground", MouseFilter = MouseFilterEnum.Stop };
     private readonly HBoxContainer head = new() { Name = "SeatHead" };
-    private readonly ScrollContainer scroll = new() { Name = "SeatScroll", FollowFocus = true, SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+    private readonly VBoxContainer column = new();
     private readonly Action<string> press; private readonly Action close;
     private string? tabs;
     public bool View { get; }
-    public ScrollContainer Scroll => scroll;
-    // The body that stands here now, and the part whose body it is.
+    // What stands here now, and the part whose it is: a view, or the scroll that a part has for as long as the seats stand. So each tab keeps
+    // its own place, also while another one is in front and when it goes to another seat.
     public Control? Held { get; private set; }
     public string? Part { get; private set; }
 
@@ -27,17 +27,17 @@ internal sealed partial class SeatBox : Control
         if (view) return;
         // The picture of the core lies under the window, so what is no view has a ground of its own.
         AddChild(ground); ground.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        var column = new VBoxContainer(); column.AddThemeConstantOverride("separation", 0); ground.AddChild(column); column.AddChild(head); column.AddChild(scroll);
+        column.AddThemeConstantOverride("separation", 0); ground.AddChild(column); column.AddChild(head);
     }
 
     public void Hold(string? part, Control? body)
     {
-        if (ReferenceEquals(body, Held) && body?.GetParent() == (View ? (Node)this : scroll)) { Part = part; return; }
-        if (Held != null && IsInstanceValid(Held) && (Held.GetParent() == scroll || Held.GetParent() == this)) ChromeWidgets.Detach(Held);
+        Node home = View ? this : column;
+        if (ReferenceEquals(body, Held) && body?.GetParent() == home) { Part = part; return; }
+        if (Held != null && IsInstanceValid(Held) && Held.GetParent() == home) ChromeWidgets.Detach(Held);
         (Part, Held) = (part, body); if (body == null) return;
         ChromeWidgets.Detach(body);
-        if (View) { AddChild(body); body.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); }
-        else { body.SizeFlagsHorizontal = SizeFlags.ExpandFill; body.SizeFlagsVertical = SizeFlags.ExpandFill; scroll.AddChild(body); }
+        home.AddChild(body); if (View) body.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
     }
 
     // Lays the seat. The head is made anew only when it says something else, so a tab is not replaced under the pointer.

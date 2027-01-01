@@ -187,9 +187,10 @@ impl Reading {
         self.disk.disk().read_start(NOTES, limit).ok().flatten().unwrap_or_default()
     }
 
-    /// How far a damaged journal is whole; `None` for one without damage.
+    /// How far a damaged journal is whole; `None` for one without damage, and for one that a newer version wrote on
+    /// ([`Reading::newer`]).
     pub fn whole(&self) -> Result<Option<Whole>, Error> {
-        if self.held.damaged.is_none() || self.torn.is_some() {
+        if self.held.damaged.is_none() || self.held.newer || self.torn.is_some() {
             return Ok(None);
         }
         let steps = self.held.transactions.len() as u64;

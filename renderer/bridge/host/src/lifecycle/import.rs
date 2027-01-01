@@ -674,7 +674,7 @@ fn fill(
 
     order.course.goes_on()?;
     let mut opened = prepare(ground, &fresh.path(), &target.menu, fresh.view(""), false).map_err(No::of)?;
-    let basis = opened.turns.preview_basis().map_err(No::other)?.1;
+    let basis = opened.turns.layer().map_err(No::other)?.locked_orbits().to_vec();
     let digest = opened.head.digest();
     if digest != head.state.digest() || digest != origin.head || !basis.iter().map(|at| *at as i64).eq(orbits) {
         return Err(No::other("the new solve does not open as the 0.4 solve stood"));

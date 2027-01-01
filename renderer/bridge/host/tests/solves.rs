@@ -304,6 +304,9 @@ fn a_solve_that_does_not_read_stays_in_the_list_with_its_reason() {
     flipped[second + 20] ^= 1;
     desk.put("damaged later", &flipped);
     desk.put("newer", &changed(&whole, |first| drop(first.insert("format".into(), text("c600-command-journal-9")))));
+    // A record that only a newer version knows, behind a start that this one reads.
+    let later = frame(br#"{"record":"command_later"}"#);
+    desk.put("newer later", &[&whole[..], &later].concat());
     desk.put("research", &changed(&whole, |first| drop(first.insert("profile".into(), text("research")))));
     fs::remove_file(desk.put("bare", &whole).join("journal")).unwrap();
     fs::write(desk.put("marked", &whole).join("unfinished"), b"").unwrap();
@@ -323,6 +326,7 @@ fn a_solve_that_does_not_read_stays_in_the_list_with_its_reason() {
         ("cut later", None),
         ("damaged later", Some("damaged")),
         ("newer", Some("version")),
+        ("newer later", Some("version")),
         ("research", Some("other")),
         ("bare", Some("missing")),
         ("marked", Some("unfinished")),
