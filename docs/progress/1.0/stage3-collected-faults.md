@@ -9,9 +9,9 @@ that page.
   solver run. Everything else waits for this package
   ([the owner's decision of 31 December 2026](../../wiki/decisions/owner-decisions-2026-12-31-lessons-and-faults.md); `AGENTS.md`, "Reads and repairs",
   rule 3). Until then nobody repairs a row singly, however small it is.
-- **Minor faults too: a reading, to be confirmed.** Measure 3 in section 7 of [the plan](stage3-plan.md) lets the owner decide on each minor fault. The
-  decision is newer and speaks of all the others together, so this page repairs the minor ones of this list too. The owner is asked only where a repair
-  would change a look, a word or a sound that they chose, or a frozen contract. The integrator confirms or changes this with the list.
+- **Minor faults too** (owner, 1 January 2027). All minor faults of this list are repaired, and the owner is not asked about each one. They are asked only
+  where a repair would change a look, a word or a sound that they chose, or a frozen contract. For this list that goes before measure 3 in section 7 of
+  [the plan](stage3-plan.md), by which the owner decides on each minor fault. What stage 3 finds itself stays under that measure.
 
 ## When
 
