@@ -14,12 +14,16 @@ mod host;
 
 use std::path::{Path, PathBuf};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use c600_kernel::json::{self, Value};
 
 use c600_command::solving::draft_ref;
-use c600_command::{draft_args, Direction, Receipt};
+use c600_command::{
+    draft_args, ActionHint, CommandLayer, Direction, MemoryStore, Receipt, Secret, Store, WorkspaceRecord,
+};
+use c600_session::command_store::SessionDisk;
+use c600_tools::workspace;
 use full::*;
 use host::Host;
 
@@ -583,4 +587,150 @@ fn a_jumble_scramble_stops_at_a_closed_layer() {
     assert_eq!(at(&refused, "status"), &text("refused"));
     assert_eq!(state(&host), stood);
     host.close().unwrap();
+}
+
+/// A copy of the folder `from` with all that is in it.
+fn copied(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let (from, to) = (entry.path(), to.join(entry.file_name()));
+        match entry.file_type().unwrap().is_dir() {
+            true => copied(&from, &to),
+            false => drop(std::fs::copy(from, to).unwrap()),
+        }
+    }
+}
+
+/// Where a solve stands for the command layer: its turns, every record with its version, its locks, its plan, and the next
+/// steps of both histories.
+fn stands(layer: &CommandLayer<impl Store>) -> (String, u64, BTreeMap<String, WorkspaceRecord>, Vec<Value>) {
+    let steps = [Direction::Undo, Direction::Redo].map(|how| [layer.undo_hint(how), layer.desk_hint(how)]);
+    let target = |step: Option<ActionHint>| step.map_or(Value::Null, |step| step.to_json());
+    let mut told: Vec<_> = steps.into_iter().flatten().map(target).collect();
+    let nothing = json::object([]);
+    told.extend([layer.solve_locks(&nothing).unwrap(), steady(layer.solve_plan(&nothing).unwrap())]);
+    (layer.snapshot().digest().to_owned(), layer.position().order, layer.records().clone(), told)
+}
+
+/// The program ends while an action is being written, at each action that the solve has: its frame in the journal stands in
+/// part, and every other file of the solve is already further on. The solve opens as it was before that action, whole: the
+/// turns, every record, every lock with its switch, the plan, and the next steps of both histories. The next action is
+/// taken, and both stand at the opening after.
+#[test]
+fn a_close_in_the_middle_of_a_commit() {
+    let tmp = Temp::new("middle");
+    let solve = full(&tmp.0);
+    let journal = std::fs::read(solve.join("journal")).unwrap();
+    let history = history(&solve);
+    let frames = c600_session::journal::scan(&journal).payloads;
+    let lengths: Vec<_> = frames.iter().map(|payload| 8 + payload.len() + 32).collect();
+    assert_eq!(lengths.iter().sum::<usize>(), journal.len());
+    let (mut whole, mut stood_at) = (0, BTreeSet::new());
+    for (n, length) in lengths.iter().enumerate() {
+        // What is there of the frame: one byte, a half, or all but the last byte.
+        let part = [1, length / 2, length - 1][n % 3];
+        let cut = tmp.0.join(format!("cut-{n}"));
+        copied(&solve, &cut);
+        std::fs::write(cut.join("journal"), &journal[..whole + part]).unwrap();
+        whole += length;
+        // A folder whose first frames are missing is no solve yet.
+        let Ok(found) = SessionDisk::read_only(&cut).unwrap().inspect() else {
+            assert!(n == 0, "frame {n}");
+            continue;
+        };
+        let actions = found.transactions.len();
+        let log = history.transactions[..actions].to_vec();
+        let (genesis, epochs) = (Some(history.genesis.clone()), found.epochs);
+        let clean = MemoryStore { log, genesis, epochs, ..MemoryStore::default() };
+        let clean = CommandLayer::open(kernel(), workspace::table(), Secret::launch(), clean).unwrap();
+        let mut desk = Desk::open(&cut);
+        assert!(stands(&desk.layer) == stands(&clean), "before frame {n}");
+        stood_at.insert(actions);
+        desk.done("set.save", &parsed(r#"{"kind": "position", "members": [40], "name": "after"}"#));
+        let next = stands(&desk.layer);
+        drop(desk);
+        assert!(stands(&Desk::open(&cut).layer) == next, "after frame {n}");
+        std::fs::remove_dir_all(&cut).unwrap();
+    }
+    assert_eq!(stood_at, (0..history.transactions.len()).collect(), "every action was the one that is cut");
+}
+
+/// The folder `to` with a solve that an older version of the program wrote, as `c600-session` keeps it: frame by frame,
+/// and the objects that they name.
+fn older(name: &str, to: &Path) {
+    let file = repo().join("rust/c600-session/tests/data/old-journals").join(format!("{name}.json"));
+    let kept = json::parse(&std::fs::read(file).unwrap()).unwrap();
+    std::fs::create_dir_all(to.join("objects")).unwrap();
+    let frames = at(&kept, "frames").as_array().unwrap().iter();
+    let journal: Vec<u8> =
+        frames.flat_map(|frame| c600_session::journal::frame(frame.canonical().as_bytes())).collect();
+    std::fs::write(to.join("journal"), journal).unwrap();
+    std::fs::write(to.join("lock"), []).unwrap();
+    let solved = kernel().solved();
+    let labels: Vec<u8> = solved.labels().iter().flat_map(|label| label.to_le_bytes()).collect();
+    std::fs::write(to.join("objects").join(solved.digest()), labels).unwrap();
+    for object in at(&kept, "objects").as_array().unwrap() {
+        let bytes = object.canonical().into_bytes();
+        std::fs::write(to.join("objects").join(c600_digest::sha256_hex(&bytes)), bytes).unwrap();
+    }
+}
+
+/// Each solve that an older version wrote opens, takes what the round adds, and has all of it at the opening after: what the
+/// older version wrote as well as the new.
+#[test]
+fn an_older_solve_opens_and_takes_the_round() {
+    let tmp = Temp::new("old");
+    for name in ["a-draft-between-commits", "both-lists-and-a-tool", "an-arrangement-by-hand"] {
+        let solve = tmp.0.join(name);
+        older(name, &solve);
+        let wrote = records(&solve);
+        assert!(!wrote.is_empty(), "{name}");
+        let host = resumed(&solve);
+        for (row, args) in [
+            ("solve.plan.set", r#"{"plan": [{"set": "order", "to": [9]}]}"#),
+            ("solve.goal.begin", r#"{"done": "", "name": "new"}"#),
+            ("protection.position.protect", r#"{"mode": "exact", "position": 100}"#),
+        ] {
+            ended(&host, row, &parsed(args));
+        }
+        let live = seen(&host);
+        host.close().unwrap();
+        let after = records(&solve);
+        assert!(
+            ["plan/", "goal/", "lock/"].iter().all(|kind| after.keys().any(|name| name.starts_with(kind))),
+            "{name}"
+        );
+        let kept = after.into_iter().filter(|(name, _)| wrote.contains_key(name)).collect();
+        assert_eq!(lost(&wrote, &kept), NOTHING, "{name}");
+        let host = resumed(&solve);
+        assert_eq!(lost(&live, &seen(&host)), NOTHING, "{name}");
+        host.close().unwrap();
+    }
+}
+
+/// A solve with something in its journal that this version does not know was written by a newer one. It is refused, in these
+/// words, and no byte of its journal changes.
+#[test]
+fn a_newer_solve_is_refused() {
+    let tmp = Temp::new("newer");
+    let solve = full(&tmp.0);
+    let journal = std::fs::read(solve.join("journal")).unwrap();
+    let Value::Object(mut last) = history(&solve).transactions.last().unwrap().to_json() else { unreachable!() };
+    last.insert("kind".to_owned(), text("braid"));
+    let record = |kind: &str, more: (&str, Value)| json::object([("record", text(kind)), more]);
+    for (n, frame) in [
+        record("command_braid", ("strand", Value::Int(1))),
+        record("command_action", ("transaction", Value::Object(last))),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let newer = tmp.0.join(format!("newer-{n}"));
+        copied(&solve, &newer);
+        let written = [journal.clone(), c600_session::journal::frame(frame.canonical().as_bytes())].concat();
+        std::fs::write(newer.join("journal"), &written).unwrap();
+        let refused = Host::new(&repo().join("assets")).unwrap().resume(&newer, &menu()).unwrap_err();
+        assert!(refused.contains("braid") && refused.contains("a newer version of the program wrote it"), "{refused}");
+        assert!(std::fs::read(newer.join("journal")).unwrap() == written, "a refused solve is changed");
+    }
 }

@@ -35,6 +35,16 @@ A test of a fault that stands is `#[ignore = "red: seam fault <n>"]`, so that th
   of record has to be decided on.
 - **An export as MPUlt's own log is refused here**, since a headless host has no native profile. Not tested.
 
+- **A newer action that has only one more member, and no kind of its own, is refused as "journal record 38 does not
+  read".** The solve is safe, but the words do not name a newer version. So whoever adds to an action gives it a kind of its
+  own, as the locks did.
+
+## The older program itself
+
+On 31 December 2026 the program of `main` (`fe04f6b5f`) was given the solve of these tests, once. It refused the solve, with
+layers closed and with layers open ("journal record 6 does not read"), and changed no byte of the journal. It refused the log
+with a closed layer ("an unknown required extension") and read the log without one. This was done by hand and is no test.
+
 ## Ways
 
 | Way | Test | State |
@@ -49,8 +59,8 @@ A test of a fault that stands is `#[ignore = "red: seam fault <n>"]`, so that th
 | Ways round a closed layer | `no_way_round_a_closed_layer`, `a_jumble_scramble_stops_at_a_closed_layer` | green |
 | The log out and in again | `a_log_out_and_in_again`, `an_import_names_what_stays_in_the_file` | green, red (fault 2) |
 | An export for an older reader | `an_export_for_an_older_reader` | green |
-| A close in the middle of a commit | | to do |
-| An older file opens, a newer one is refused | | to do |
+| A close in the middle of a commit | `a_close_in_the_middle_of_a_commit` | green |
+| An older file opens, a newer one is refused | `an_older_solve_opens_and_takes_the_round`, `a_newer_solve_is_refused` | green |
 | Claims with evidence beside the solve | | to do |
 | Nothing chooses a solving step | | to do |
 | The rescue of a damaged solve | | to do, needs `claude/k2-rescue` |

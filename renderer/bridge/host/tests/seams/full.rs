@@ -466,7 +466,7 @@ pub fn seen(host: &Host) -> BTreeMap<String, Value> {
 }
 
 /// `value` without the seconds and the numbers of an opening.
-fn steady(value: Value) -> Value {
+pub fn steady(value: Value) -> Value {
     match value {
         Value::Object(fields) => {
             let stays =
