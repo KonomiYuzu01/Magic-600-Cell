@@ -584,14 +584,14 @@ impl<S: Store> CommandLayer<S> {
             return form("a day takes `since`, a time in the form 2026-12-31T00:00:00Z");
         };
         let noted = |order: &u64| self.ledger.notes.get(order).is_some_and(|note| *note.utc >= *since);
-        let line = self.line();
-        let solves: BTreeSet<u64> = line.iter().map(|order| self.completion.solve_at(*order)).collect();
+        let mut solves: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        self.line().into_iter().for_each(|at| solves.entry(self.completion.solve_at(at)).or_default().push(at));
         let mut commits = BTreeMap::new();
         let mut finished = Some(BTreeSet::new());
-        for solve in solves {
+        for (solve, steps) in solves {
             let today = |order: &u64| self.utc_of(solve, *order).is_some_and(|utc| utc >= since);
             let made: BTreeMap<u64, usize> =
-                self.commits_in(solve).0.into_iter().filter(|(order, _)| today(order)).collect();
+                self.commits_of(solve, steps.iter()).0.into_iter().filter(|(order, _)| today(order)).collect();
             if made.is_empty() {
                 continue;
             }

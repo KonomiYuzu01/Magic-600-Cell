@@ -18,6 +18,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use c600_command::layer::kept::{Kept, Plan};
+use c600_command::layer::solve_record;
 use c600_command::layer::timer::Pulse;
 use c600_command::{
     code, draft_args, solving, Caller, Clock, CommandLayer, Direction, Error, Fate, Genesis, HeadlessFrames, History,
@@ -1171,7 +1172,42 @@ fn the_day_has_what_was_done_since() {
     assert_eq!(["commits", "finished"].map(|name| of(&after, name)), [number(3), numbers(&[7])]);
     assert_eq!(of(&after, "tomorrow"), Value::Null, "the line belongs to the plan of the solve before");
     f.turn(&star(9));
-    assert_eq!(of(&f.day(midnight), "commits"), number(4));
+    let after = f.day(midnight);
+    let finished = "an orbit that the new solve began with at home was finished by nobody";
+    assert_eq!((of(&after, "commits"), of(&after, "finished")), (number(4), numbers(&[7])), "{finished}");
+}
+
+/// Never: what is done in the first second of a day stands on the day before.
+#[test]
+fn a_day_begins_with_its_first_second() {
+    let mut f = Solve::new();
+    let midnight = NOON + 43_200;
+    WALL.set(midnight - 1);
+    f.done("solve.goal.begin", json::object([("done", text("")), ("name", text("the last one"))]));
+    f.turn(&star(4));
+    WALL.set(midnight);
+    f.done("solve.goal.end", json::object([("goal", read(r#"{"record": "goal/1", "version": 1}"#))]));
+    f.turn(&back(&star(4)));
+    let of = |since: u64| ["commits", "finished", "goals"].map(|name| f.day(since).get(name).unwrap().clone());
+    let goals = Value::Array(vec![text("the last one")]);
+    assert_eq!(of(midnight), [number(1), numbers(&[4]), goals.clone()]);
+    assert_eq!(of(midnight - 1), [number(2), numbers(&[4]), goals]);
+    assert_eq!(of(midnight + 1), [number(0), numbers(&[]), Value::Array(vec![])]);
+}
+
+/// Never: the page of a day reads the whole line of the session again for each of its solves.
+#[test]
+fn the_day_reads_the_line_once() {
+    let mut f = Solve::new();
+    for _ in 0..4 {
+        f.turn(&star(4));
+        f.turn(&star(7));
+        f.scramble();
+    }
+    f.turn(&star(9));
+    let before = solve_record::probe::lines();
+    assert_eq!(f.day(NOON - 100).get("commits"), Some(&number(9)));
+    assert_eq!(solve_record::probe::lines() - before, 1);
 }
 
 /// Never: a number that nobody knows is 0, or an action without a time stands on a day.
