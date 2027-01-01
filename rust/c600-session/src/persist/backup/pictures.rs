@@ -35,6 +35,15 @@ pub(super) fn has_notebook(log: &c600_log::Log) -> bool {
     log.documents.iter().any(|doc| doc.kind == DocumentKind::Notebook.name())
 }
 
+/// The digests of the pictures that the backup with this `manifest` has.
+pub(crate) fn pictures_in(manifest: &Json) -> BTreeSet<String> {
+    let Some(Json::List(members)) = manifest.get("payload").and_then(|payload| payload.get("members")) else {
+        return BTreeSet::new();
+    };
+    let pictures = members.iter().filter(|member| member.get("role").and_then(Json::as_text) == Some(ROLE));
+    pictures.filter_map(|one| sha_of(one.get("blob")?.get("decoded")?).map(str::to_owned)).collect()
+}
+
 /// What the members of a backup take before its pictures.
 pub(super) struct Used {
     pub members: u64,

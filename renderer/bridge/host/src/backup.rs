@@ -3,7 +3,8 @@
 //!
 //! A backup is one file, [`FILE`], in the solver's folder, which may hold other files of theirs. It holds the solve at one
 //! moment: its whole history, its workspace, and the texts of its open documents, saved or not. Of a document's file it has the
-//! name and no folder.
+//! name and no folder. A picture that lies in the folder beside its notebook's file is not in it, and the result names that
+//! folder.
 //!
 //! ## Backing up: [`m6h_backup_start`]
 //!
@@ -17,7 +18,9 @@
 //!
 //! - `completed`: the result ([`crate::results::m6h_job_result`]) is a `document` whose value has `publication`, `file`, and
 //!   as `manifest` `{"session", "puzzle", "step", "turns", "bytes", "replaced"}`: the last step that the backup holds, how
-//!   many turns stand there, the size of the file, and whether an earlier backup of this solve gave way to it. With
+//!   many turns stand there, the size of the file, and whether an earlier backup of this solve gave way to it. Where the
+//!   backup lacks a picture that a text in it names, the `manifest` has `pictures_left` and `message` too, the sentence that the
+//!   window shows ([`c600_session::documents::backup::Capture::pictures_left`]). With
 //!   `publication` `published` all is well. With `uncertain` the backup got its name, and `problem` has a code and a sentence
 //!   for what is not known. [`UNCONFIRMED`]: it reads back whole, and the folder could not confirm that it outlasts a power
 //!   cut, as a network folder cannot. [`UNCHECKED`]: the folder did not answer any more after that, as when a drive is pulled

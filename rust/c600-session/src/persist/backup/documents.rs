@@ -6,7 +6,7 @@ use c600_command::{DocumentKind, SESSION_DOCUMENT};
 use c600_digest::Sha256;
 use std::sync::Arc;
 
-pub(super) const ROLE: &str = "documents";
+pub const ROLE: &str = "documents";
 pub(crate) const FILE: &str = "saves/documents";
 const HEADER: usize = 12;
 

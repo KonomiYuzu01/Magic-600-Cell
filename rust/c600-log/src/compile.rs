@@ -19,6 +19,7 @@ use c600_kernel::{Derivation, Error, Kernel, ProtectedSet, Refusal, Snapshot, St
 
 use crate::jumble::{self, Jumble, JumbleAct, Jumbling, NoEngine, Off, On, Turn};
 use crate::log::{self, Author, Commit, Log, MoveAction, MoveEntry, Start};
+use crate::notebooks;
 use crate::problem::{code, Gate, Problem};
 
 /// What a gate did.
@@ -127,7 +128,8 @@ pub fn compile_with<E: Jumbling>(kernel: &Kernel, engine: Option<&E>, bytes: &[u
         poses: None,
         scripts: Vec::new(),
     };
-    let log = match log::read(bytes) {
+    // The reader keeps the notebooks as an extension that it does not look into.
+    let log = match log::read(bytes).and_then(|log| notebooks::read(&log).map(|_| log)) {
         Ok(log) => log,
         Err(problem) => {
             compiled.problems.push(problem);

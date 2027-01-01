@@ -13,12 +13,13 @@ use c600_command::{
     Transaction, TransactionKind, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_SCRAMBLE_ROW, JUMBLE_WORD_ROW,
     SESSION_DOCUMENT,
 };
+use c600_editor::notebook::{self, Notebook};
 use c600_jumble::twist::Menu;
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_log::jumble::{JumbleAct, JumbleStep, Scrambled};
 use c600_log::solve::{Line, Stands};
-use c600_log::{Log, MoveAction};
+use c600_log::{notebooks, Log, MoveAction};
 use c600_session::disk::MemDisk;
 use c600_session::documents::{session_log, DocumentStore, MemFiles};
 use c600_session::JournalStore;
@@ -566,8 +567,8 @@ fn a_log_opens_under_its_own_menu_alone() {
 }
 
 /// An import is one commit of the standard puzzle's turns, so it cannot take over a way through Jumble: the check says so
-/// beside what it found, and the import is refused with the same words. A way of the same log that does not lead there is
-/// taken over.
+/// beside what it found, and the import is refused with the same words. So it promises nothing of the notebooks that the
+/// log carries. A way of the same log that does not lead there is taken over, and they with it.
 #[test]
 fn an_import_takes_over_no_way_through_jumble() {
     let (mut f, logs) = two_logs();
@@ -578,8 +579,16 @@ fn an_import_takes_over_no_way_through_jumble() {
         let checked = CheckedFile { file: FILE.into(), sha256: c600_digest::sha256_hex(bytes) };
         (answer, service.store.import_plan(&checked))
     };
-    for bytes in &logs {
+    let with_a_notebook = |bytes: &[u8]| {
+        let mut log = c600_log::read(bytes).unwrap();
+        let book = notebook::write(&Notebook::new("Rings").unwrap());
+        let put = notebooks::put(&mut log, &[("a.6nb", &book)], &mut |_, _| unreachable!("it has no picture"));
+        assert_eq!(put.unwrap().notebooks, 1);
+        c600_log::write(&log).unwrap()
+    };
+    for bytes in &logs.map(|bytes| with_a_notebook(&bytes)) {
         let (answer, refused) = plan(bytes);
+        assert_eq!((answer.get("notebooks"), answer.get("message")), (None, None));
         let refused: Error = refused.unwrap_err();
         assert_eq!(refused.code, "KN4:input.branch_path_unproved");
         assert!(refused.detail.contains("leads through Jumble") && refused.detail.contains("backup"));
@@ -589,8 +598,9 @@ fn an_import_takes_over_no_way_through_jumble() {
     for _ in 0..4 {
         f.undo();
     }
-    let (answer, taken) = plan(&log(&f).0);
+    let (answer, taken) = plan(&with_a_notebook(&log(&f).0));
     assert!(answer.get("no_import").is_none());
+    assert_eq!(get(&answer, "notebooks"), &number(1));
     assert_eq!(taken.unwrap().state, f.digest());
 }
 

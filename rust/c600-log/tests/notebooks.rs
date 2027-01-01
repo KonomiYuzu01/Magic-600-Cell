@@ -16,7 +16,8 @@ use std::collections::BTreeMap;
 
 use c600_editor::notebook;
 use c600_kernel::json::{self, Value};
-use c600_log::notebooks::{put, read, Carried, Held, LeftOut, NAME};
+use c600_log::notebooks::{put, read, Carried, Held, LeftOut, Put, NAME};
+use c600_log::solve::{Goal, Parts};
 use c600_log::{code, compile, record, wire, write, Extension, Gate, Log, Recorder};
 
 use common::{kernel, sha256};
@@ -74,7 +75,7 @@ fn through(log: &Log) -> Log {
     back
 }
 
-fn none(_: &str, picture: &str) -> Result<Vec<u8>, String> {
+fn none(_: usize, picture: &str) -> Result<Vec<u8>, String> {
     panic!("nobody asked for {picture}")
 }
 
@@ -106,13 +107,13 @@ fn notebooks_with_their_pictures_come_out_as_they_went_in() {
     whole.extensions = vec![other("a.first"), other("x.later")];
     let before = whole.clone();
     let asked = RefCell::new(Vec::new());
-    let mut picture = |notebook: &str, name: &str| {
+    let mut picture = |notebook: usize, name: &str| {
         asked.borrow_mut().push(format!("{notebook}: {name}"));
         Ok(if name == "ring.png" { ring.clone() } else { layer.clone() })
     };
     let out = put(&mut whole, &[("ring.6nb", one.as_bytes()), ("theirs.6NB", two.as_bytes())], &mut picture).unwrap();
-    assert_eq!(out, []);
-    assert_eq!(*asked.borrow(), ["ring.6nb: ring.png", "ring.6nb: layer 2.JPG"]);
+    assert_eq!(out, Put { notebooks: 2, pictures: 2, left: vec![] });
+    assert_eq!(*asked.borrow(), ["0: ring.png", "0: layer 2.JPG"]);
     let names: Vec<_> = whole.extensions.iter().map(|extension| (&*extension.name, extension.required)).collect();
     assert_eq!(names, [("a.first", false), (NAME, false), ("x.later", false)]);
 
@@ -126,7 +127,7 @@ fn notebooks_with_their_pictures_come_out_as_they_went_in() {
 
     // All else in the log is as before, and a second time they take the place of the first.
     let mut again = back.clone();
-    assert_eq!(put(&mut again, &[], &mut none), Ok(vec![]));
+    assert_eq!(put(&mut again, &[], &mut none), Ok(Put::default()));
     assert_eq!(again, before);
     put(&mut again, &[("b.6nb", two.as_bytes())], &mut none).unwrap();
     put(&mut again, &[("ring.6nb", one.as_bytes()), ("theirs.6NB", two.as_bytes())], &mut picture).unwrap();
@@ -138,11 +139,12 @@ fn a_solve_without_notebooks_has_the_bytes_of_before() {
     let mut whole = log();
     let before = write(&whole).unwrap();
     assert_eq!(read(&whole), Ok(Held::None));
-    assert_eq!(put(&mut whole, &[], &mut none), Ok(vec![]));
+    assert_eq!(put(&mut whole, &[], &mut none), Ok(Put::default()));
     assert_eq!(write(&whole).unwrap(), before);
     // Nor has one whose notebooks all stay out.
     let out = put(&mut whole, &[("ring.6nb", b"{")], &mut none).unwrap();
-    assert_eq!(out, [left("ring.6nb", None, "it cannot be read: line 1: the file ends before the notebook does")]);
+    assert_eq!((out.notebooks, out.pictures), (0, 0));
+    assert_eq!(out.left, [left("ring.6nb", None, "it cannot be read: line 1: the file ends before the notebook does")]);
     assert_eq!(write(&whole).unwrap(), before);
 }
 
@@ -158,6 +160,22 @@ fn what_a_build_does_not_know_stays_unread() {
     assert_eq!(read(&back), Ok(Held::Later(2)));
 }
 
+/// Two documents can have one name, such as one that came back while another took its file. Each goes with its own pictures.
+#[test]
+fn two_notebooks_of_one_name_keep_their_own_pictures() {
+    let all = [bytes(1, 40), bytes(2, 40)];
+    let texts = all.each_ref().map(|data| file("", &[picture_cell("a", "one.png", data)]));
+    let files: Vec<(&str, &[u8])> = texts.iter().map(|text| ("home/a.6nb", text.as_bytes())).collect();
+    let mut whole = log();
+    let out = put(&mut whole, &files, &mut |n, _| Ok(all[n].clone())).unwrap();
+    assert_eq!(out, Put { notebooks: 2, pictures: 2, left: vec![] });
+    let there = there(&through(&whole));
+    assert_eq!(there.iter().map(|one| &*one.name).collect::<Vec<_>>(), ["a.6nb", "a-2.6nb"]);
+    for (n, one) in there.iter().enumerate() {
+        assert_eq!((&one.text, &one.pictures["one.png"]), (&texts[n], &all[n]));
+    }
+}
+
 /// The solver gets the solve's log and the list of what is not in it.
 #[test]
 fn what_cannot_travel_is_told_and_stops_nothing() {
@@ -167,11 +185,11 @@ fn what_cannot_travel_is_told_and_stops_nothing() {
     };
     let ring = file("", &cells(&["ok.png", "gone.png", "other.png", "longer.png", "desktop.ini", "ok2.png"]));
     let empty = file("", &cells(&[]));
-    let mut picture = |notebook: &str, name: &str| match name {
+    let mut picture = |notebook: usize, name: &str| match name {
         "gone.png" => Err("its file is not there".to_owned()),
         "other.png" => Ok(bytes(4, 900)),
         "longer.png" => Ok([&data[..], b"\n"].concat()),
-        "ok.png" | "ok2.png" if notebook.ends_with("ring.6nb") => Ok(data.clone()),
+        "ok.png" | "ok2.png" if notebook == 0 => Ok(data.clone()),
         _ => panic!("nobody asked for {name}"),
     };
     let files: [(&str, &[u8]); 9] = [
@@ -186,7 +204,8 @@ fn what_cannot_travel_is_told_and_stops_nothing() {
         ("环", empty.as_bytes()),
     ];
     let mut whole = log();
-    let out = put(&mut whole, &files, &mut picture).unwrap();
+    let Put { notebooks, pictures, left: out } = put(&mut whole, &files, &mut picture).unwrap();
+    assert_eq!((notebooks, pictures), (6, 2));
     let changed = "its file is not the picture that was put into the notebook";
     let name = "its name is not one that a file has on every system";
     assert_eq!(out.len(), 7, "{out:#?}");
@@ -243,20 +262,22 @@ fn a_log_without_room_is_written_with_what_fits() {
     let pictures = |log: &Log| there(log).iter().map(|one| one.pictures.len()).collect::<Vec<_>>();
 
     let (whole, out) = with(room);
-    assert_eq!((size(&whole), out.unwrap(), pictures(&whole)), (wire::RECORD_DECODED - 2, vec![], vec![2, 0]));
+    assert_eq!((size(&whole), pictures(&whole)), (wire::RECORD_DECODED - 2, vec![2, 0]));
+    assert_eq!(out.unwrap(), Put { notebooks: 2, pictures: 2, left: vec![] });
     assert!(write(&whole).is_ok());
     let (whole, out) = with(room + 1);
-    assert_eq!((out.unwrap(), pictures(&whole)), (vec![left("ring.6nb", Some("two.png"), why)], vec![1, 0]));
+    let without = Put { notebooks: 2, pictures: 1, left: vec![left("ring.6nb", Some("two.png"), why)] };
+    assert_eq!((out.unwrap(), pictures(&whole)), (without, vec![1, 0]));
     assert_eq!(*asked.borrow(), 1, "a picture without room is not even read");
     assert!(size(&whole) <= wire::RECORD_DECODED);
     // The texts come first: with room for them alone, both travel.
     let room = wire::RECORD_DECODED - 1 - size(&bare);
     let (whole, out) = with(room);
-    assert_eq!((out.unwrap().len(), pictures(&whole)), (2, vec![0, 0]));
+    assert_eq!((out.unwrap().left.len(), pictures(&whole)), (2, vec![0, 0]));
     assert_eq!(size(&whole), wire::RECORD_DECODED - 1);
     // A later one still does when an earlier one does not.
-    let (whole, out) = with(room + 200);
-    assert_eq!(out.unwrap(), [left("ring.6nb", None, why)]);
+    let (whole, out) = with(room + 300);
+    assert_eq!(out.unwrap(), Put { notebooks: 1, pictures: 0, left: vec![left("ring.6nb", None, why)] });
     assert!(there(&whole).len() == 1 && size(&whole) <= wire::RECORD_DECODED);
 }
 
@@ -303,10 +324,28 @@ fn a_damaged_one_is_a_problem_of_the_step_format() {
         (|v| set(book(v), "name", text("C:ring.6nb")), "notebooks[0].name", "not the name of a notebook's file"),
         (|v| set(book(v), "name", text("nul.6nb")), "notebooks[0].name", "not the name of a notebook's file"),
         (|v| set(book(v), "name", text("ring.exe")), "notebooks[0].name", "not the name of a notebook's file"),
-        (|v| set(book(v), "text", text("{}")), "notebooks[0].text", "the notebook cannot be read: line 1: this is no"),
+        (|v| drop(book(v).remove("sha256")), "notebooks[0].sha256", "a required field is missing"),
+        // A notebook still, and not the one that went into the log.
+        (
+            |v| {
+                let other = book(v)["text"].as_str().unwrap().replace("caption\":\"", "caption\":\"x");
+                set(book(v), "text", text(&other));
+            },
+            "notebooks[0].sha256",
+            "the notebook was changed or cut",
+        ),
+        (
+            |v| {
+                set(book(v), "text", text("{}"));
+                set(book(v), "sha256", text(&sha256(b"{}")));
+            },
+            "notebooks[0].text",
+            "the notebook cannot be read: line 1: this is no",
+        ),
         (
             |v| {
                 let cut = book(v)["text"].as_str().unwrap().replace("ring.png", "a/ring.png");
+                set(book(v), "sha256", text(&sha256(cut.as_bytes())));
                 set(book(v), "text", text(&cut));
             },
             "notebooks[0].text",
@@ -360,13 +399,24 @@ fn a_damaged_one_is_a_problem_of_the_step_format() {
         let mut bad = whole.clone();
         let Value::Object(fields) = &mut bad.extensions[0].value else { panic!() };
         change(fields);
-        // The log's own reader does not look inside.
-        let bad = through(&bad);
+        // The log's own reader does not look inside. Its check does, and then nothing of the log is taken.
+        let bytes = write(&bad).unwrap();
+        let bad = c600_log::read(&bytes).unwrap();
         let problem = read(&bad).unwrap_err();
+        let compiled = compile(kernel(), &bytes);
+        assert!(compiled.log().is_none() && compiled.state().is_none(), "{n}");
+        assert_eq!(compiled.problems(), [problem.clone()], "{n}");
         assert_eq!((problem.code, problem.gate), (code::PERSISTENCE_FORMAT, Gate::Format), "{n}: {problem}");
         assert_eq!(problem.at, format!("extensions[0].value.{at}"), "{n}: {problem}");
         assert!(problem.message.contains(message), "{n}: {problem}");
     }
     whole.extensions[0].value = Value::Array(vec![]);
     assert_eq!(read(&whole).unwrap_err().gate, Gate::Format);
+    // In a log with other parts of the solve the problem names the place in the file too.
+    let goal = Goal { name: Some("a".to_owned()), done: None, from: 0, to: None };
+    whole.solve = Parts { goals: vec![goal], ..Parts::default() };
+    let all = record(&whole).unwrap();
+    let names = all.get("extensions").and_then(Value::as_array).unwrap().iter().map(|one| one.get("name").unwrap());
+    let at = names.map(|name| name.as_str().unwrap()).position(|name| name == NAME).unwrap();
+    assert!(at == 1 && read(&whole).unwrap_err().at.starts_with("extensions[1].value"));
 }

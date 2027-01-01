@@ -1,21 +1,24 @@
 //! The session store's jumbling records: stored menu words ([`word::admit_in`], PS1.18 and PS1.21) and the episodes
 //! KN5's journal keeps ([`JournalStore`], PS1.40), with a menu word committed whole (`jumble.word.commit`, draft;
-//! ADR-D01.12). CT-PS1-11 and CT-PS1-22, headless, with PHS.62 markers. The twist menu is the I_a fixture's
+//! ADR-D01.12), with them every kind of action of a solve: what is written reads back
+//! ([`every_kind_of_action_reads_back_or_is_not_written`]). CT-PS1-11 and CT-PS1-22, headless, with PHS.62 markers. The twist menu is the I_a fixture's
 //! (`research/jumbling/fixtures/wj-I_a.json`), as in c600-command's jumbling tests; Windows, display and performance
 //! parts are not run here.
 
 mod common;
 mod persist_support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
-use c600_command::layer::{JUMBLE_ON_MODE, MODE};
+use c600_command::layer::{gives_its_form, record_kinds, JUMBLE_ON_MODE, MODE};
+use c600_command::things::ROW as THINGS_ROW;
 use c600_command::{
-    code, draft_args, CommandLayer, Completion, CompletionKind, Direction, Error, HeadlessFrames, PreviewState,
-    Receipt, Secret, Shell, Status, Table, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW,
+    code, draft_args, CommandLayer, Completion, CompletionKind, Direction, Error, Fate, HeadlessFrames, PreviewState,
+    Provenance, Receipt, RecordValue, RecordWrite, Reopen, Secret, Shell, Stands, Status, Store as _, Table,
+    Transaction, TransactionKind, BOX_ROW, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW,
     POLICY_ROW, TWIST_ROW,
 };
 use c600_jumble::codes::MENU_WORD_NEEDS_JUMBLE_ON;
@@ -543,6 +546,133 @@ fn a_menu_word_journals_as_one_record_and_replays_on_reopen() {
     let h = reopen_pinned(&disk);
     assert!(h.layer.recovery().is_none(), "{:?}", h.layer.recovery());
     assert_eq!(kept(&h.layer), again);
+}
+
+/// What a solve writes reads back, or it is not written (KN5.23). Must never happen: an action that the journal does not
+/// read, which ends the solve before it and takes every later turn with it. First one press at least of each kind of action
+/// that the layer has; then each kind once more with every kind of record of every row that writes one, with a value and
+/// taken away, in each history. What the store takes, the journal gives back as the same action after a reopen, and what the
+/// journal would not read writes nothing.
+#[test]
+fn every_kind_of_action_reads_back_or_is_not_written() {
+    struct Any;
+    impl Provenance for Any {
+        fn check(&self, _: &[u8]) -> Result<(), Error> {
+            Ok(())
+        }
+        fn admit(&self, _: &[u8]) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+    let args = |args: &str| json::parse(args.as_bytes()).unwrap();
+    let disk = MemDisk::new();
+    let mut f = create(&disk, true);
+    f.layer.set_provenance(Box::new(Any));
+    for (row, press) in [
+        (POLICY_ROW, r#"{"confirm": true, "policy": "strict"}"#),
+        (POLICY_ROW, r#"{"confirm": true, "policy": "net"}"#),
+        ("protection.orbit.set", r#"{"orbits": [12]}"#),
+        ("protection.orbit.set", r#"{"confirm": true, "orbits": []}"#),
+        ("workspace.set", r#"{"payload": 1, "provenance": "own", "record": "mine"}"#),
+        ("solve.goal.begin", r#"{"done": "", "name": "the first ring"}"#),
+    ] {
+        let receipt = f.shell.invoke(&mut f.layer, row, args(press)).unwrap();
+        assert!(matches!(receipt.status, Status::Completed(_)), "{row}: {:?}", receipt.status);
+    }
+    for direction in [Direction::Undo, Direction::Redo] {
+        let hint = f.layer.desk_hint(direction).expect("a step of the desk").to_json();
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        let receipt = f.shell.invoke(&mut f.layer, row, json::object([("hint", hint)])).unwrap();
+        assert!(matches!(receipt.status, Status::Committed(_) | Status::Completed(_)), "{row}: {:?}", receipt.status);
+    }
+    assert!(committed(&f.commit(&recipe(&[2]))));
+    let step = f.layer.position().order;
+    assert!(committed(&f.twist(&item(6))));
+    for direction in [Direction::Undo, Direction::Redo] {
+        assert!(committed(&f.step(direction)));
+    }
+    let open = args(&format!(r#"{{"at": {step}, "name": "another way"}}"#));
+    let receipt = f.shell.invoke(&mut f.layer, "session.branch.open", open).unwrap();
+    assert!(committed(&receipt), "{:?}", receipt.status);
+    assert!(committed(&f.enter()) && committed(&f.menu_twist(&item(6))) && committed(&f.exit()));
+    assert!(committed(&f.enter()) && committed(&f.word(&[item(12), item(30)])));
+
+    let wrote = |f: &Fixture| f.layer.store().history_reader().history().unwrap().transactions;
+    let (stood, live) = (kept(&f.layer), wrote(&f));
+    let has: BTreeSet<&str> = live.iter().map(|action| action.kind.name()).collect();
+    assert_eq!(has, TransactionKind::ALL.into_iter().map(TransactionKind::name).collect());
+    drop(f);
+    let f = reopen_pinned(&disk);
+    assert_eq!(f.layer.recovery(), None);
+    assert_eq!(kept(&f.layer), stood);
+    assert!(wrote(&f) == live, "an action reads back as another one");
+    drop(f);
+
+    let table = Table::h08().with_drafts();
+    // No table has the row by which a practice copy gets the things of its solve.
+    let rows = || table.rows().map(|row| row.id.as_str()).chain([THINGS_ROW]);
+    let writers: Vec<(&str, &str)> = record_kinds()
+        .flat_map(|kind| rows().filter(move |row| gives_its_form(row, kind)).map(move |row| (row, kind)))
+        .collect();
+    let written: BTreeSet<&str> = writers.iter().map(|(_, kind)| *kind).collect();
+    assert_eq!(written, record_kinds().collect(), "a kind of records that no row writes");
+
+    disk.end_holder();
+    let mut store = JournalStore::open(Box::new(disk.clone())).unwrap();
+    let (mut all, mut away) = (live.clone(), BTreeSet::new());
+    for kind in TransactionKind::ALL {
+        let of = live.iter().rfind(|action| action.kind == kind).unwrap();
+        for &(row, record) in &writers {
+            let name = if record.ends_with(['/', '.']) { format!("{record}x") } else { record.to_owned() };
+            let value = Some(RecordValue { payload: args(r#"{"n": 1}"#), provenance: "own".into() });
+            for (value, alone) in [(value.clone(), false), (None, false), (value, true), (None, true)] {
+                let taken = value.is_none();
+                let write = RecordWrite { name: name.clone(), value };
+                let (one, many) = if alone { (Some(write), Vec::new()) } else { (None, vec![write]) };
+                for (row, history) in [&*of.row, row]
+                    .into_iter()
+                    .flat_map(|row| [None, Some(Stands::Desk), Some(Stands::Nowhere)].map(|h| (row, h)))
+                {
+                    let order = all.len() as u64 + 1;
+                    let (event, row) = (format!("more-{order}"), row.to_owned());
+                    let action = Transaction {
+                        event,
+                        order,
+                        row,
+                        record: one.clone(),
+                        records: many.clone(),
+                        history,
+                        ..of.clone()
+                    };
+                    let before = disk.durable("journal").map(|bytes| bytes.len());
+                    match store.transact(&action) {
+                        Fate::Durable => {
+                            if kind == TransactionKind::Workspace && taken {
+                                away.insert((action.row.clone(), record));
+                            }
+                            all.push(action);
+                        }
+                        Fate::RolledBack(why) => {
+                            assert!(
+                                taken || kind != TransactionKind::Workspace || alone,
+                                "{} {name}: {why:?}",
+                                action.row
+                            );
+                            assert_eq!(disk.durable("journal").map(|bytes| bytes.len()), before, "{}", action.row);
+                        }
+                        Fate::Unknown => panic!("an unknown fate without a fault"),
+                    }
+                }
+            }
+        }
+    }
+    drop(store);
+    disk.end_holder();
+    let read = JournalStore::open(Box::new(disk.clone())).unwrap().history().unwrap();
+    assert_eq!(read.damaged, None, "the journal holds {} of {} actions", read.transactions.len(), all.len());
+    assert!(read.transactions == all, "an action reads back as another one");
+    // The rows that take a record away. Another one is refused at its first press, until the reader knows it.
+    assert_eq!(away, BTreeSet::from([(BOX_ROW.to_owned(), "box/")]));
 }
 
 /// How an append fails, and what the power loss after it keeps.

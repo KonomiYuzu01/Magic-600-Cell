@@ -49,13 +49,13 @@ impl PictureState {
 
 /// A picture as a cell of a notebook names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Named {
-    name: String,
-    sha256: String,
+pub(super) struct Named {
+    pub(super) name: String,
+    pub(super) sha256: String,
 }
 
 /// The pictures that the notebook `contents` names, each once: cells with one name have one picture ([`notebook::read`]).
-fn named(contents: &[u8]) -> Result<Vec<Named>, notebook::Problem> {
+pub(super) fn named(contents: &[u8]) -> Result<Vec<Named>, notebook::Problem> {
     let notebook = notebook::read(contents)?;
     let mut pictures: Vec<Named> = Vec::new();
     for cell in notebook.cells() {
@@ -71,8 +71,13 @@ fn named(contents: &[u8]) -> Result<Vec<Named>, notebook::Problem> {
 /// The file of the picture `name` of the notebook `file`, by the names that the documents have, and with the letters' case
 /// that it has on the disk: the notebook or the picture may have got another one since.
 fn beside(files: &dyn Files, file: &str, name: &str) -> Option<String> {
+    Some(files.spelled(&format!("{}/{name}", folder(file)?)))
+}
+
+/// The folder of the pictures of the notebook `file`.
+pub(super) fn folder(file: &str) -> Option<String> {
     let (folder, leaf) = file.rsplit_once('/').map_or(("", file), |(_, leaf)| file.split_at(file.len() - leaf.len()));
-    Some(files.spelled(&format!("{folder}{}/{name}", notebook::pictures_folder(leaf)?)))
+    Some(format!("{folder}{}", notebook::pictures_folder(leaf)?))
 }
 
 /// A problem of a notebook's text, as the answers have it: `cell` counts from 1 and is null for one of the whole file.
@@ -105,7 +110,7 @@ fn look(files: &dyn Files, at: &str, sha256: &str) -> Found {
 
 /// The picture that a cell names: from the folder of the notebook's file, or from the session's files. Other bytes under its
 /// name are its own only when the picture itself is nowhere.
-fn find(files: &dyn Files, own: &dyn Files, file: Option<&str>, picture: &Named) -> Found {
+pub(super) fn find(files: &dyn Files, own: &dyn Files, file: Option<&str>, picture: &Named) -> Found {
     if !notebook::picture_name(&picture.name) {
         return (PictureState::Unread, Vec::new());
     }
@@ -270,6 +275,13 @@ pub(super) fn add(held: &mut impl Held, document: &str, name: &str, bytes: &[u8]
     Ok(json::object([("name", text(&name)), ("sha256", text(&sha256)), ("bytes", size)]))
 }
 
+/// Whether the folder opens in which the notebook `file` lies, or lay. Beside one whose drive or folder is gone nothing can be
+/// looked at, and that holds no picture back: it is kept with the solve, and the next save there looks and puts it beside the
+/// notebook.
+fn opens(files: &dyn Files, file: &str) -> bool {
+    files.exists(file).is_ok()
+}
+
 /// The name that `bytes` get as a picture of the notebook with the text `contents` in `file`, with their digest: `name`, or one
 /// made from it while that is taken. Refused is what is no picture for it. Nothing is kept here.
 fn chosen(
@@ -291,8 +303,7 @@ fn chosen(
     };
     let sha256 = sha256_hex(bytes);
     let files = held.with(|s| Ok(s.files.clone()))?;
-    // Beside a notebook whose folder is gone nothing can be looked at. The next save there does it.
-    let file = file.filter(|file| files.exists(file).is_ok());
+    let file = file.filter(|file| opens(files.as_ref(), file));
     // A folder of pictures that does not open, as a link, says so once, and not for each name.
     if let Some(at) = file.as_deref().and_then(|file| beside(files.as_ref(), file, "c600-0.png")) {
         let closed = |e: Error| Error::new(e.code, format!("the folder of the notebook's pictures: {}", e.detail));
@@ -318,7 +329,7 @@ fn chosen(
 }
 
 /// Keeps a picture's `bytes` under their digest in the session's own files, synced.
-fn keep(held: &mut impl Held, sha256: &str, bytes: &[u8]) -> Result<(), Error> {
+pub(super) fn keep(held: &mut impl Held, sha256: &str, bytes: &[u8]) -> Result<(), Error> {
     let (own, places) = held.with(|s| {
         // From here on no sweep takes it, though no text names it yet.
         s.pictures.insert(sha256.to_owned());
@@ -398,8 +409,12 @@ pub(super) fn cell(
     new: &NewPicture<'_>,
 ) -> Result<PictureCell, Error> {
     let refused = |problem: notebook::Problem| Error::new(layer_code::ARGUMENT_FORM, problem.to_string());
-    notebook_of(held, (document, Some(number)))?;
-    after_saves(held, number, |held| links::present(held, document, number))?;
+    let (_, file) = notebook_of(held, (document, Some(number)))?;
+    let files = held.with(|s| Ok(s.files.clone()))?;
+    after_saves(held, number, |held| match links::present(held, document, number) {
+        Err(_) if file.as_deref().is_some_and(|file| !opens(files.as_ref(), file)) => Ok(None),
+        looked => looked,
+    })?;
     // The name, the cell and its place are all of this one text.
     let (contents, (edit, file)) = held.with(|s| {
         let doc = s.current(document, number)?;

@@ -19,9 +19,10 @@ use super::inventory;
 use crate::disk::BackupFiles;
 use crate::place::{self, Input};
 use crate::{command_store::Basis, HANDED};
-use documents::ROLE as DOCUMENTS;
+pub use documents::ROLE as DOCUMENTS;
 pub use documents::{Snapshot, Tab};
 pub(crate) use documents::{FILE as DOCUMENT_FILE, NEWEST as NEWEST_TEXTS};
+pub(crate) use pictures::pictures_in;
 use pictures::ROLE as PICTURES;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,12 +50,19 @@ use crate::command_store::{io as storage, object_name, read_record, record_value
 use crate::documents::{Files, FsFiles, Places};
 use crate::{journal, Built, Fresh, NotOpen, NOTES};
 
-const KIND: &str = "c600-session-backup";
-const MANIFEST: &str = "manifest.json";
-const JOURNAL: &str = "journal";
-const INVENTORY: &str = "workspace.json";
+/// What the table of contents says that the file is.
+pub const KIND: &str = "c600-session-backup";
+/// The versions of a backup, which this program writes and reads: one of an earlier build, the usual one, and one of a solve
+/// that has a notebook. Whoever reads a backup, here or in the host, takes these and no others, and the writer takes its
+/// own from here, so that no backup is made that does not come back.
+pub const VERSIONS: [i64; 3] = [1, 2, 3];
+/// The member that is the table of contents.
+pub const MANIFEST: &str = "manifest.json";
+/// The roles of the members that the host looks into, beside [`NOTES`].
+pub const JOURNAL: &str = "journal";
+pub const INVENTORY: &str = "workspace.json";
+pub const DRAFTS: &str = "drafts";
 const OBJECT: &str = "object";
-const DRAFTS: &str = "drafts";
 const LOG: &str = "saves/session.c600log";
 
 #[cfg(any(debug_assertions, feature = "test-hooks"))]
@@ -1106,10 +1114,11 @@ impl Plan {
             ),
             ("excluded", self.disclosure.excluded()),
         ]);
+        let [earlier, usual, with_notebooks] = VERSIONS;
         let version = match self.disclosure.legacy {
-            true => 1,
-            false if s.notebooks => 3,
-            false => 2,
+            true => earlier,
+            false if s.notebooks => with_notebooks,
+            false => usual,
         };
         Json::object([
             ("format", Json::text(KIND)),
@@ -1741,10 +1750,11 @@ impl Plan {
         let manifest = codec::read_canonical(&bytes).map_err(refusal)?;
         b.digits(&manifest)?;
         check(manifest.get("format").and_then(Json::as_text) == Some(KIND), "foreign manifest")?;
-        let legacy = manifest.get("version") == Some(&Json::Int(1));
-        if !legacy && !matches!(manifest.get("version"), Some(Json::Int(2 | 3))) {
-            return Err(Error::new(VERSION, "backup version"));
-        }
+        let version = match manifest.get("version") {
+            Some(Json::Int(version)) if VERSIONS.contains(version) => *version,
+            _ => return Err(Error::new(VERSION, "backup version")),
+        };
+        let legacy = version == VERSIONS[0];
         identity(manifest.get("identity") == Some(&as_json(&identity_json(&b.kernel.identity()))), "manifest model")?;
         let payload = manifest.get("payload").ok_or_else(|| bad("missing payload"))?;
         identity(payload.get("menu") == Some(&b.menu()), "manifest menu identity or order")?;

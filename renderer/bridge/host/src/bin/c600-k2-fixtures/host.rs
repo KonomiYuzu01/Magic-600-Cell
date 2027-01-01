@@ -13,6 +13,7 @@ use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::backup::{m6h_backup_restore, m6h_backup_start};
 use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_take, m6h_session_inventory};
+use c600_shell_host::pictures::{m6h_picture_add, m6h_picture_free, m6h_picture_new, m6h_picture_take};
 use c600_shell_host::readings::m6h_solve_read;
 use c600_shell_host::research::{
     m6h_research_grant_read, m6h_research_invoke, m6h_research_open, m6h_research_read, m6h_research_status,
@@ -254,6 +255,33 @@ impl Host {
         // SAFETY: a live handle and a writable number.
         self.done(unsafe { m6h_receipts(self.handle, 0, &mut latest) })?;
         self.answer()
+    }
+}
+
+/// The pictures of its notebooks.
+#[allow(dead_code)] // for host/tests/seams.rs
+impl Host {
+    /// Puts the picture `bytes` into the notebook that `request` names
+    /// (`{"opening", "document", "number", "name", "caption", "after"}`), and answers once its cell is there.
+    pub fn add_picture(&self, request: &Value, bytes: &[u8]) -> Result<Value, String> {
+        let (request, mut ticket, mut picture) = (request.canonical(), 0, ptr::null_mut());
+        // SAFETY: a live handle, readable bytes and writable outputs; the picture is freed once and used no more.
+        self.done(unsafe {
+            m6h_picture_new(bytes.as_ptr(), bytes.len(), &mut picture);
+            let asked = m6h_picture_add(self.handle, request.as_ptr(), request.len(), picture, &mut ticket);
+            m6h_picture_free(picture);
+            asked
+        })?;
+        for _ in 0..30_000 {
+            // SAFETY: a live handle and a writable output, which this answer leaves null: it shows no picture.
+            self.done(unsafe { m6h_picture_take(self.handle, &mut picture) })?;
+            let answer = self.answer()?;
+            if answer.get("ticket") == Some(&Value::Int(ticket as i64)) {
+                return Ok(answer);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Err("the picture does not come in".to_owned())
     }
 }
 
