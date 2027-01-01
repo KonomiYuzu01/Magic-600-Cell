@@ -204,7 +204,8 @@ fn inv1_puzzle_unchanged_before_commit_and_no_turn_or_moment() {
     let _ = f.call(JUMBLE_TWIST_ROW, twist_args(0, 1, rev));
     let stop = f.call(RECORDING_STOP_ROW, json::object([("recording", text("rec"))]));
     assert!(matches!(stop.status, Status::Completed(_)));
-    let rows: Vec<&str> = f.layer.recording("rec").unwrap().steps.iter().map(|s| s.row.as_str()).collect();
+    let steps = f.layer.recording("rec").map_or_else(Vec::new, |recording| recording.steps);
+    let rows: Vec<&str> = steps.iter().map(|s| s.row.as_str()).collect();
     assert!(!rows.contains(&JUMBLE_SCRAMBLE_ROW), "scramble staging recorded: {rows:?}");
     assert!(!rows.contains(&"operation.preview"), "scramble preview recorded: {rows:?}");
     assert!(!rows.contains(&JUMBLE_WORD_ROW), "scramble commit recorded: {rows:?}");

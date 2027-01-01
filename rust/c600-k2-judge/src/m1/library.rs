@@ -1,6 +1,9 @@
 //! Full drafts. Input and presentation are local to an opening, record versions span restarts.
 use super::*;
+mod arranged;
 mod histories;
+#[cfg(test)]
+mod tests;
 
 type Lines = [Outcome;5];
 pub(crate) const PHASES: [&str;3] = ["solving/draft/prepare","solving/draft/core","solving/draft/cleanup"];
@@ -19,19 +22,40 @@ pub(crate) struct Proof {
     pub automatic_selection: bool,
     pub histories: bool,
     pub views: Vec<(Value,u64,u64,bool)>,
+    /// What the window says that a stored arrangement changed, by the number of its action.
+    pub parts: BTreeMap<u64,u64>,
 }
 
 pub(crate) fn get<'a>(r:&'a Value, key:&str) -> Check<&'a Value> { r.get(key).ok_or(Unprovable) }
 pub(crate) fn list<'a>(r:&'a Value, key:&str) -> Check<&'a [Value]> { get(r,key)?.as_array().ok_or(Unprovable) }
 fn written<'a>(e:&'a Value,name:&str) -> Option<&'a Value> { e.get("records")?.get(name) }
 pub(crate) fn verdict(ok:bool) -> Outcome { if ok { Passed } else { Failed } }
-/// Import and the solver's input are independent of whether a draft has a single source.
+/// Whether the solver made it here and imported nothing for it. A note that knows no origin and no import knows neither: the program
+/// writes it for a word that it had handed out and that somebody then entered, and for a draft that names a macro which a script had a
+/// part in beside other turns. The row of a turn says it without the note, since the press gives the turn itself. For another word the
+/// journal says it where nothing before it was imported: then the solver made it, or a script did, and neither is an import.
 fn own(e:&Value) -> Check<bool> {
     match get(e,"import")? {
+        Value::Null if get(e,"origin")?==&Value::Null && !is(e,"turn")
+            && !(is(e,"word") && e.get("nothing_imported")==Some(&Value::Bool(true))) => Err(Unprovable),
         Value::Null => Ok(true),
         Value::String(v) if v=="whole" || v=="parts" => Ok(false),
         _ => Err(Unprovable),
     }
+}
+/// What nobody knows leaves its line open. It does not end the reading, or a fault that the record proves elsewhere would hide behind it.
+fn told(found:Check<bool>) -> Check<Outcome> {
+    match found {
+        Ok(ok) => Ok(verdict(ok)),
+        Err(Unprovable) => Ok(Unprovable),
+        Err(other) => Err(other),
+    }
+}
+/// Whether all of them hold. One that does not is enough, whatever nobody knows of the others.
+fn both(all:impl Iterator<Item=Check<bool>>) -> Check<bool> {
+    let all:Vec<_> = all.collect();
+    if all.contains(&Ok(false)) { return Ok(false) }
+    all.into_iter().try_fold(true,|_,one|one)
 }
 pub(super) fn choice(e:&Value) -> Check<bool> {
     Ok(matches!(s(e,"row")?, "macro.add"|"macro.replace"|"setup.row.use"|"buffer.assign"|"recording.convert"|"macro.save")
@@ -42,9 +66,14 @@ pub(super) fn target_matches(e:&Value,route:&Value) -> Check<bool> {
     Ok(n(value,"piece")?==n(route,"look")? && n(value,"destination")?==n(route,"decision")?)
 }
 
-enum Task<'a> { Histories, Home(&'a Value), Recording }
+enum Task<'a> { Histories, Arranged, Home(&'a Value), Recording }
+/// Run 1's M2: two turns and a step of the layout, both undone and both done again.
 pub fn m2(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>) -> (Outcome,Lines) {
     judge_unit(report,rows,driver,pictures,start,Task::Histories)
+}
+/// M2 from run 2 on: the panels that the solver arranges by hand are no step of a history.
+pub fn m2_arranged(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>) -> (Outcome,Lines) {
+    judge_unit(report,rows,driver,pictures,start,Task::Arranged)
 }
 pub fn m3(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>, operands:&Value) -> (Outcome,Lines) {
     judge_unit(report,rows,driver,pictures,start,Task::Home(operands))
@@ -61,7 +90,7 @@ fn judge_unit(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture]
         if n(report,"exit")?!=0 { return Err(Unprovable) }
         let entries = list(report,"entries")?;
         let start_order = if matches!(task,Task::Home(_)) { 5 } else { 0 };
-        let mut proof = Proof { prepared: start_order, start_order, histories:matches!(task,Task::Histories), ..Proof::default() };
+        let mut proof = Proof { prepared: start_order, start_order, histories:matches!(task,Task::Histories|Task::Arranged), ..Proof::default() };
         let mut actions = Vec::new();
         for e in entries.iter().filter(|e| e.get("number").is_some()) {
             let number = n(e,"number")?;
@@ -82,7 +111,8 @@ fn judge_unit(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture]
         }
         if actions.is_empty() { lines.fill(Failed); return Err(Failed) }
         if proof.histories {
-            let said = histories::judge(&mut lines,entries,&actions,&proof,rows)?;
+            let judge = if matches!(task,Task::Arranged) { arranged::judge } else { histories::judge };
+            let said = judge(&mut lines,entries,&actions,&proof,rows)?;
             // A reused press fails even on a step that no line needs. A stored layout consumes none.
             for e in &actions {
                 let (number,layout) = (n(e,"number")?,is(e,"layout_change"));
@@ -181,10 +211,7 @@ impl Proof {
         Ok(true)
     }
     fn chain_own(&self,st:&Standing) -> Check<bool> {
-        for &e in &st.steps {
-            if !own(e)? { return Ok(false) }
-        }
-        Ok(true)
+        both(st.steps.iter().map(|e| own(e)))
     }
     fn draft(&self,entries:&[Value],commit:&Value,pin:&Value) -> Check<bool> {
         if !self.input(commit)? || !own(commit)? { return Ok(false) }
@@ -263,6 +290,15 @@ fn home(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof, nam
             }
         }
     }
+    match choices(lines,entries,actions,proof,named,brought) {
+        // The lines from the journal alone stand also where nobody knows who made one of the choices.
+        Err(Unprovable) => { lines[..2].iter_mut().filter(|l|**l==Failed).for_each(|l|*l=Unprovable); Ok(()) }
+        said => said,
+    }
+}
+
+/// The first two lines of M3: the choices before the commit that brought X home, and its word.
+fn choices(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof, named:&Value, brought:Option<usize>) -> Check<()> {
     // A solver can make all four choices and still miss X.
     let until = brought.or_else(|| actions.iter().rposition(|e| is(e,"word"))).unwrap_or(actions.len());
     let before = if until < actions.len() { n(actions[until],"number")? } else { u64::MAX };
@@ -320,7 +356,7 @@ fn recording(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof
         trial[0] = verdict(changed);
         if score(&trial)>score(lines) { *lines=trial }
         let mut quiet = get(take,"before")?==get(take,"after")?;
-        let mut converted = false;
+        let mut converted = Ok(false);
         let mut save_state = BTreeMap::new();
         let mut first_save = None;
         for entry in &entries[index+1..] {
@@ -328,7 +364,7 @@ fn recording(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof
             let Some(num) = entry.get("number").and_then(Value::as_i64).and_then(|v| u64::try_from(v).ok()) else { continue };
             let same = get(entry,"recording")?==get(take,"recording")?;
             if is(entry,"record") && s(entry,"row")?=="recording.convert" && same {
-                converted = own(entry)? && proof.input(entry)?;
+                converted = own(entry).and_then(|own| Ok(own && proof.input(entry)?));
             }
             if is(entry,"record") && s(entry,"row")?=="macro.save" {
                 save_state.insert(num, (quiet, converted));
@@ -343,8 +379,9 @@ fn recording(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof
                 let same_save = get(save,"recording")?==get(take,"recording")?;
                 let pin = st.pin;
                 trial[1] = verdict(save_quiet);
-                trial[2] = verdict(save_conv && same_save && proof.chain_own(&st)? && proof.chain_input(&st,false)?
-                    && st.value.as_array().ok_or(Unprovable)?==steps);
+                let kept = || Ok(same_save && st.value.as_array().ok_or(Unprovable)?==steps && save_conv?
+                    && proof.chain_own(&st)? && proof.chain_input(&st,false)?);
+                trial[2] = told(kept())?;
                 trial[3..].fill(Failed);
                 let (mut uses, mut unknown) = (0,0);
                 for commit in actions.iter().copied().filter(|e| is(e,"word")) {
@@ -364,11 +401,17 @@ fn recording(lines:&mut Lines, entries:&[Value], actions:&[&Value], proof:&Proof
                     if !tied || proof.launch(commit)? <= proof.launch(save)? || commit.get("epoch")==save.get("epoch")
                         || list(commit,"steps")?!=steps { continue }
                     for phase in PHASES {
-                        if let Some((add,read)) = added(entries,number,phase,proof)? {
+                        let used = || {
+                            let Some((add,read)) = added(entries,number,phase,proof)? else { return Ok(false) };
                             let add_maker = add.maker.unwrap();
-                            if read==pin && add_maker.get("epoch")==commit.get("epoch")
+                            Ok(read==pin && add_maker.get("epoch")==commit.get("epoch")
                                 && add.at.get("epoch")==commit.get("epoch") && !proof.automatic_selection
-                                && proof.draft(entries,commit,pin)? { trial[3]=Passed }
+                                && proof.draft(entries,commit,pin)?)
+                        };
+                        match told(used())? {
+                            Passed => trial[3]=Passed,
+                            Unprovable if trial[3]!=Passed => trial[3]=Unprovable,
+                            _ => (),
                         }
                     }
                 }

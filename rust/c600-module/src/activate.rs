@@ -69,7 +69,7 @@ use c600_run::provenance::{self, digest_ref, hex, Json, Pin};
 use c600_syntax::Lowered;
 
 use crate::code::{CONTRACT_MISMATCH, IR_REJECTED, MODULE_NOT_CHECKED, NOT_GRANTED, STALE_ACTIVATION_BASE};
-use crate::fork::Assembled;
+use crate::fork::{least, Assembled};
 use crate::{
     approve, approve_under, load, refuse, verify, Approval, Closure, Entry, Files, Halt, HostPolicy, Identity, Outcome,
     Ready, Refusal, RunContext, RunRequest, FORM_VERSION,
@@ -114,6 +114,20 @@ struct Version {
     entries: BTreeMap<String, Ready>,
     reference: CheckReference,
     record: Vec<u8>,
+    /// What the solver calls their own modules in the closure: each with its version.
+    called: BTreeMap<String, String>,
+}
+
+/// Where the texts of a check came from: the digest of the evidence, and the own modules in it by their versions.
+pub(crate) struct Came {
+    evidence: Option<[u8; 32]>,
+    called: BTreeMap<String, String>,
+}
+
+impl From<Option<[u8; 32]>> for Came {
+    fn from(evidence: Option<[u8; 32]>) -> Came {
+        Came { evidence, called: BTreeMap::new() }
+    }
 }
 
 impl Version {
@@ -255,19 +269,17 @@ impl Modules {
     }
 
     /// Checks a script with imports as [`Modules::check`] checks a draft, under the set's own policy with the copies that are
-    /// in the script.
+    /// in the script. An entry has the class of the whole ([`Assembled::author`]) where that is less trusted than its own.
     pub fn check_script(&self, script: &Assembled, entries: &[Entry]) -> Result<Candidate, Refusal> {
         let package = &script.package;
         let policy = self.policy().map(|policy| policy.clone().with_copies_of(&script.policy));
-        self.check_with_origin(
-            policy.as_ref(),
-            &package.manifest,
-            &package.lock,
-            &package.files,
-            entries,
-            script.origin,
-        )
-        .map_err(|(error, _)| error)
+        let entry = |entry: &Entry| Entry { author: least(entry.author, script.author), ..entry.clone() };
+        let entries: Vec<_> = entries.iter().map(entry).collect();
+        let own = script.used.iter().filter(|used| used.version.is_some());
+        let called = own.map(|used| (used.module.clone(), used.called())).collect();
+        let came = Came { evidence: script.origin, called };
+        self.check_with_origin(policy.as_ref(), &package.manifest, &package.lock, &package.files, &entries, came)
+            .map_err(|(error, _)| error)
     }
 
     /// Also binds managed import and origin evidence, retaining the failing entry as data.
@@ -278,8 +290,9 @@ impl Modules {
         lock: &[u8],
         files: &Files,
         entries: &'a [Entry],
-        origin: Option<[u8; 32]>,
+        came: impl Into<Came>,
     ) -> Result<Candidate, (Refusal, Option<&'a str>)> {
+        let Came { evidence: origin, called } = came.into();
         let closure = verify(manifest, lock, files, &self.identity).map_err(|e| (e, None))?;
         let module = closure.manifest.module.clone();
         if entries.is_empty() {
@@ -319,6 +332,7 @@ impl Modules {
             closure,
             lowered,
             entries: approved,
+            called,
         });
         let candidate = version.candidate();
         let mut state = self.state();
@@ -566,10 +580,15 @@ impl Binding {
     }
 
     /// The bound version's modules in the lock's order, which is the order its lowering read them: each module's name,
-    /// source digest and bytes.
+    /// source digest and bytes. An own module that a script imports has its version in its name, `cycles@3`.
     pub fn sources(&self) -> Vec<(&str, [u8; 32], &[u8])> {
-        let c = &self.version.closure;
-        c.lock.modules.iter().map(|m| (m.module.as_str(), m.source, c.sources[&m.source].as_slice())).collect()
+        let (c, called) = (&self.version.closure, &self.version.called);
+        let mut all = Vec::new();
+        for m in &c.lock.modules {
+            let name = called.get(&m.module).unwrap_or(&m.module);
+            all.push((name.as_str(), m.source, c.sources[&m.source].as_slice()));
+        }
+        all
     }
 
     /// The source ranges of the bound version's lowering (LG4.12).

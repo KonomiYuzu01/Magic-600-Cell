@@ -64,6 +64,7 @@ use crate::{evidence, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMEN
 
 mod copies;
 mod keys;
+pub(crate) use copies::{file_of, leans, write_ends, Ended, Lean, Permits};
 
 /// The version field of every JSON object this module answers.
 pub const OVERLAY_VERSION: i64 = 1;
@@ -970,8 +971,8 @@ fn write(
         let overlay = held(shell)?;
         overlay.enforce(laid, true);
         overlay.unseen = Some(at.or_else(|| overlay.unseen.take().flatten()));
-        let stands = overlay.stands();
-        shell.bench.stand(stands);
+        let (stands, permits) = overlay.stands();
+        shell.bench.stand(stands, permits);
     }
     Ok(written?)
 }
@@ -1011,8 +1012,8 @@ fn refresh(shell: &mut ShellHost, product: Option<Product>) -> Result<Observatio
             let overlay = held(shell)?;
             overlay.enforce(next, unreadable.is_none());
             overlay.unseen = Some(None);
-            let stands = overlay.stands();
-            shell.bench.stand(stands);
+            let (stands, permits) = overlay.stands();
+            shell.bench.stand(stands, permits);
         }
     }
     if let Some(product) = product {
@@ -1329,6 +1330,9 @@ pub unsafe extern "C" fn m6h_overlay_open(
             overlay.store = Some(store);
             overlay.tell(None, true);
             shell.bench.account_in(folder);
+            // Until the lay nobody has read what the solver agreed to.
+            let (stands, permits) = held(shell)?.stands();
+            shell.bench.stand(stands, permits);
             let view = refresh(shell, None)?;
             shell.answer = held(shell)?.state(&view, Value::Null, None, Value::Null).canonical();
             Ok(())
@@ -1693,14 +1697,19 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
     unsafe { with_host(handle, |shell| commit_with_hook(shell, id, &mut |_| Ok(()))) }
 }
 
-/// Answers `request` (UTF-8 JSON, `request_len` bytes) about the solver's own copies of shipped modules ([`crate::m6h_answer`]).
+/// Answers `request` (UTF-8 JSON, `request_len` bytes) about the solver's own copies of shipped modules and the library of what
+/// they wrote and saved as modules ([`crate::m6h_answer`]).
 /// A copy is named by `module` and `digest`, as the list has them. No request puts one in use: [`m6h_overlay_preview`] does.
 ///
 /// Two requests are answered at once, from memory:
 ///
 /// - `{"do": "stands"}` has what is in use in the place of a shipped module, for `m6e_set_modules`: `{"version", "stands":
 ///   [{"replaces", "digest", "line": [{"record", "text"}], "reason"}]}`, with a `reason` and no line for a copy that cannot be
-///   used. It is the same until the overlay in force changes.
+///   used. It is the same until the overlay in force or the library changes. Each version of the library stands under the name
+///   that an import has for it, such as `cycles@3`. With `text`, a script, only the versions that this one uses have their
+///   texts, and those that cannot be used are left out unless it names them or their module has no other; `take` has the edits
+///   of it that take newer ones, as in the list but without a `reason`. A window asks so at every change of a text, since the
+///   texts of a whole library are too long for a frame.
 /// - `{"do": "take"}` has the oldest finished answer to one of the others, once: `{"version", "number", "answer", "refused",
 ///   "waits"}`. `refused` is the sentence for the solver where there is no `answer`. Without a finished one `number` is null,
 ///   and `waits` says whether another call may have one.
@@ -1712,12 +1721,18 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 ///
 /// | request | answer |
 /// |---|---|
-/// | `{"do": "list"}` | `{"version", "safe_mode", "modules", "entries", "copies", "told"}` |
+/// | `{"do": "list"}` | `{"version", "safe_mode", "modules", "entries", "copies", "library", "consents", "take", "told"}` |
 /// | `{"do": "copy", "module"}` or with `digest` | a new copy of a shipped module or of a copy: `{"version", "module", "digest", "replaces", "line", "text", "told"}` |
-/// | `{"do": "text", "module", "digest"}` | the same of a copy that is there |
+/// | `{"do": "text", "module", "digest"}` | the same of a copy that is there, or of a version of the library, whose `module` is `cycles@3` and whose answer has the module's name |
 /// | `{"do": "check", "module", "digest"}` or with `text` | whether it, or the changed `text`, may take the place: `{"version", "module", "replaces", "fits", "reason", "exports"}` |
 /// | `{"do": "keep", "module", "digest", "text"}` | keeps the changed text beside the one before, with a digest of its own; answers as `text` |
-/// | `{"do": "remove", "name"}` | removes a file that was set aside, and answers the list |
+/// | `{"do": "save", "text"}` | saves the text of a script as the next version of the module that it names: `{"version", "module", "number", "digest", "origin", "told"}` |
+/// | `{"do": "remove", "name"}` | removes a file that was set aside, or a version by its digest that no other one and no open script uses, and answers the list |
+/// | `{"do": "restore", "name", "version", "digest"}` | brings a removed version back with its number and its text, and answers the list |
+/// | `{"do": "package", "text"}` | what the file of a package of another author has and asks for: `{"version", "id", "title", "author", "file", "module", "digest", "digest_matches", "capabilities", "entries": [{"name", "kind", "asks", "reads_state", "in_a_solve"}], "in_a_solve", "sheet", "consent"}` |
+/// | `{"do": "script", "digest"}` | the same of an open script of another author, with what it asks for as its `capabilities`: `{"version", "module", "digest", "capabilities", "entries", "in_a_solve", "sheet", "consent"}`; a stage for the own view has one entry, of the kind `stage`, and asks for nothing |
+/// | `{"do": "agree", "digest", "sheet"}` | writes the solver's consent for what the `sheet` had down; the module of a package is saved first, unless the library has it: `{"version", "module", "number", "digest", "agreed", "told"}`, where `module`, `number` and `digest` name the version in the library and are null without one |
+/// | `{"do": "withdraw", "digest"}` | takes the consent back: `{"version", "digest", "told"}` |
 ///
 /// - `modules` are the names of the shipped modules that may be copied. `entries` is what the overlay names, each as
 ///   `{"replaces", "module", "digest", "in_use", "reason"}`: with a reason the shipped module works in its place.
@@ -1725,6 +1740,35 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 ///   `state` is `whole`, `damaged` or `set-aside`, and `name` its digest, or the file's name for one that was set aside. `line`
 ///   is what it was copied from, its parent first and the shipped module last. `outdated` says that the shipped module has
 ///   another text by now. `reason` says why it cannot be used, and is null for one that can.
+/// - `library` is each module that was saved, as `{"name", "versions": [{"version", "digest", "removed", "saved", "origin",
+///   "reason", "consent"}], "used_by": [{"name", "version", "on", "newest"}]}`. `saved` is in seconds since 1970. `origin` is
+///   the class of the version with all that it uses, `own` or `imported`, and null where one of these does not read. `reason`
+///   says why it cannot be used. `used_by` has each version of another module that imports the version `on` of this one. A version with `removed` true was removed: it
+///   cannot be used and has no `origin`, its number is never given again, and `reason` says why it cannot be brought back, and
+///   is null for one that can.
+/// - `consent` is null for a module that the solver wrote. For one of another author it is `{"digest", "script", "id",
+///   "title", "author", "capabilities", "entries", "in_a_solve", "sheet", "agreed", "withdrawn", "reason"}`: the digest
+///   of the text, which `agree` and `withdraw` take, whether the consent is for an opened script and not for a package,
+///   what the package said of itself, the words that the consent has, or that the text asks for where there is none,
+///   the entries as `package` has them while there is no consent and null after that, what `agree` takes for these, the
+///   two times in seconds since 1970, and why nothing of it may run now, or null. `consents` has the same for each
+///   consent that is there, with the `versions` that it is for, such as `rings@1`.
+/// - `reads_state` says whether an entry reads the state of the solve, and `in_a_solve` what a solve withholds of it in spite of
+///   a consent, as one sentence for the sheet, or null where that is nothing: who reads the state shows nothing, drawings
+///   included, and no preview is prepared. Beside `entries` it says so of the whole text: one entry that the check refuses
+///   keeps all of them from running as a script, and a script of the solver's own can use the others.
+/// - The digest in `script`, `agree` and `withdraw` is the SHA-256 of the text, that of a script with plain line ends, with
+///   `sha256:` before it or without. A withdrawal stops the text with the call itself, a run of it with the next frame.
+///   `agreed` is false where the module was saved and the consent was not; `told` says why.
+/// - `sheet` stands for what the solver is shown: the text, the words and what the package says of itself. `agree` takes the one
+///   that was shown, and refuses where the program has no other one for that text by now. It looks at the package that was
+///   read last, the consent that is there, the library and the open scripts.
+/// - A script of another author, opened from a file, is activated and runs only by a consent. What the solver types into it
+///   goes on by that one while it asks for no more, and asks anew otherwise. The consent ends when the file has another text
+///   than the program knows of; `reason` says so. That for a package is for its bytes alone.
+/// - `take` has, for the newest version of each module and each module of which it imports an earlier version than the newest,
+///   `{"name", "module", "from", "to", "edit": {"start", "end", "text"}, "reason"}`: the edit of its text that takes the
+///   newest, with places in Unicode scalars. `reason` says why the text would be refused after that edit alone.
 /// - `text` is for a script of the session that is shown as `opened` ([`crate::programs::m6h_program_text`]): the host knows
 ///   it as a copy, in this session only: once another one is open, the answers of `copy` and `text` are refused. A changed
 ///   text is kept once its script was saved, as the text that the host then knows as this copy's.

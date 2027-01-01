@@ -33,6 +33,7 @@ use c600_render::FakeCore;
 use c600_shell_host::acts::{m6h_act, m6h_act_state, ActStep};
 use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_start, m6h_lifecycle_take};
 use c600_shell_host::own_views::m6h_own_view_leave;
+use c600_shell_host::pictures::{m6h_picture_add, m6h_picture_free, m6h_picture_new, m6h_picture_take};
 use c600_shell_host::preview::{
     m6h_preview_bind, m6h_preview_build, m6h_preview_report, m6h_preview_result, m6h_preview_state,
 };
@@ -915,6 +916,59 @@ fn a_text_is_judged_for_the_open_solve_meanwhile() {
     gate.open();
     assert_eq!(run.ends(ticket).code, M6H_OK);
     assert_eq!(run.tells(Some(&digest), "opened"), before);
+}
+
+/// 2. A picture for a notebook is asked for while the act has the session, and no call waits for that. It comes in after it.
+#[test]
+fn a_picture_comes_in_after_the_act() {
+    let (folder, run) = (Temp::new("picture"), Run::new());
+    run.turned(&folder.at("a"));
+    run.done("file.document.new", &json::object([("kind", text("notebook"))]));
+    // SAFETY: a live handle.
+    run.ok(unsafe { services::m6h_documents(run.host) });
+    let told = run.answer();
+    let opened = at(&told, "documents").as_array().unwrap().iter().find_map(|one| at(one, "number").as_i64());
+    let request = json::object([
+        ("after", Value::Null),
+        ("caption", text("")),
+        ("document", at(&told, "active").clone()),
+        ("name", text("ring.png")),
+        ("number", Value::Int(opened.unwrap())),
+        ("opening", at(&told, "opening").clone()),
+    ]);
+    let take = || {
+        // SAFETY: a live handle and a writable output.
+        run.ok(unsafe { m6h_picture_take(run.host, &mut ptr::null_mut()) });
+        run.answer()
+    };
+    let gate = Gate::at(&run, ActStep::Turned(0));
+    let act = run.acts("session.rollback", &run.back_to(3));
+    let gate = gate.reached();
+    let (request, mut picture, mut ticket) = (request.canonical(), ptr::null_mut(), 0);
+    // SAFETY: a live handle, readable bytes, writable outputs, and an object that is freed once.
+    unsafe {
+        let bytes = b"\x89PNG\r\n\x1a\n and more";
+        assert_eq!(m6h_picture_new(bytes.as_ptr(), bytes.len(), &mut picture), M6H_OK);
+        run.ok(m6h_picture_add(run.host, request.as_ptr(), request.len(), picture, &mut ticket));
+        m6h_picture_free(picture);
+    }
+    for _ in 0..3 {
+        let told = take();
+        assert_eq!((at(&told, "ticket"), at(&told, "waits")), (&Value::Null, &Value::Bool(true)));
+    }
+    gate.open();
+    assert_eq!(run.ends(act).code, M6H_OK);
+    let end = Instant::now() + Duration::from_secs(60);
+    let told = loop {
+        let told = take();
+        if at(&told, "ticket") != &Value::Null {
+            break told;
+        }
+        assert!(Instant::now() < end, "the picture does not come");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!((number(&told, "ticket"), at(&told, "code")), (ticket as i64, &Value::Null), "{told:?}");
+    assert_eq!(at(&told, "cell/name"), &text("ring.png"));
 }
 
 /// 7. What is short is answered in the call, as `m6h_invoke_on` does, and so is what the call has to refuse.

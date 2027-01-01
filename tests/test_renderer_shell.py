@@ -201,7 +201,7 @@ class ShellProject(unittest.TestCase):
         for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Import": "lifecycle/import", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
                                      "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past",
-                                     "Backup": "backup"}.items():
+                                     "Backup": "backup", "Pictures": "pictures"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
             partial_file = "HostLibrary.Films.cs" if package == "Past" else f"HostLibrary.{package}.cs"
             partial = text(PROJECT / partial_file)

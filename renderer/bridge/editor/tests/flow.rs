@@ -8,6 +8,8 @@
 //! frame a fake core's; none of this is Windows, input or GPU evidence.
 
 mod driver;
+#[path = "../../tests/older/mod.rs"]
+mod older;
 #[path = "../../../../rust/c600-overlay/tests/common/mod.rs"]
 mod sample;
 
@@ -619,10 +621,11 @@ fn a_mixed_customisation_stages_nothing() {
     }
 }
 
-/// A recording names the version of an own tool that its step ran, which the host knows from the activation itself: the
-/// window says nothing. The recording plays while that version is active, and no longer once another one is.
+/// A recording of a build before OV-6 names the version of an own tool that its step ran, and which one is active the host
+/// knows from the activation itself: the window says nothing. The recording plays while that version is active, and no
+/// longer once another one is.
 #[test]
-fn a_recorded_step_names_the_version_that_the_host_activated() {
+fn an_older_recording_plays_while_the_version_that_its_step_names_is_active() {
     let (host, editor) = (Host::open("recorded"), Editor::new());
     let macro_of = |word: &str| BROKEN.replace("true", word);
     let give = |source: &str| {
@@ -632,12 +635,10 @@ fn a_recorded_step_names_the_version_that_the_host_activated() {
         program
     };
     let program = give(&macro_of(FIX));
+    let step = older::step(ROW, json::object([]), Some(field(&program, "closure")));
+    host.reopen_after(|folder| drop(older::keep(folder, "r", vec![step])));
+    give(&macro_of(FIX));
     assert_eq!(host.register("flow", "shown", "Shown", ""), M6H_OK, "{}", host.error());
-    let sent = |row: &str, args: &str| host.invoke_with(row, args).0;
-    assert_ne!(status(&sent("recording.start", r#"{"name":"r"}"#)), "refused");
-    host.invoke(ROW);
-    assert_eq!(field(&host.ran().0, "status"), "completed");
-    assert_ne!(status(&sent("recording.stop", r#"{"recording":"r"}"#)), "refused");
     let playable = || {
         // SAFETY: a live handle.
         host.ok(unsafe { m6h_documents(host.host) }, "documents");
@@ -790,4 +791,53 @@ fn a_stage_is_read_and_its_check_says_why_it_is_no_program() {
     editor
         .set_text("edition \"6cs-1\";\nmodule m requires [];\n\nexport fn f() -> Nat effects [] {\n    return 1;\n}\n");
     assert_eq!(editor.diagnose().get("draws"), None);
+}
+
+/// What must never happen (point 5): a stage whose declared `ops` is smaller than its counted work must never read as
+/// `checked` in the editor and only be refused when drawn.
+#[test]
+fn a_stage_with_too_few_ops_is_refused_by_the_editors_check() {
+    let editor = Editor::new();
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/examples");
+    for (file, from) in [("stages/01_hopf_rings.6cs", "ops 193"), ("glsl/01_angle_ball.6cs", "ops 86")] {
+        let text = std::fs::read_to_string(examples.join(file)).unwrap().replace("\r\n", "\n");
+        let too_small = text.replacen(from, "ops 1", 1);
+        assert_ne!(text, too_small, "{file}");
+        editor.set_text(&too_small);
+        let read = editor.diagnose();
+        assert_eq!(field(&read, "verdict"), "refused", "{file}: {}", read.canonical());
+        let diags = read.get("diagnostics").and_then(Value::as_array).expect("diagnostics");
+        assert!(!diags.is_empty(), "{file}: {}", read.canonical());
+        assert_eq!(field(&diags[0], "code"), "LG2:type.stage_rule_violation", "{file}: {}", read.canonical());
+        assert!(field(&diags[0], "summary").contains("below"), "{file}: {}", read.canonical());
+        let line = diags[0].get("at").and_then(|at| at.get("line")).and_then(Value::as_i64);
+        assert!(line.is_some_and(|n| n > 0), "{file}: {}", read.canonical());
+    }
+}
+
+/// What must never happen (point 6): a stage that imports another module or stage must never read as `checked` in the
+/// editor when the own view refuses stages with imports.
+#[test]
+fn a_stage_that_imports_another_module_is_refused_by_the_editors_check() {
+    let editor = Editor::new();
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/examples");
+    let other_stage = std::fs::read_to_string(examples.join("glsl/01_angle_ball.6cs")).unwrap().replace("\r\n", "\n");
+    let other_digest = c600_digest::sha256_hex(other_stage.as_bytes());
+    let imported_words = "edition \"6cs-1\";\nstage vertex s ops 20 overdraw 108;\nimport m \"words\";\n\n\
+                          export fn main(x: Approx<P24>, y: Approx<P24>, z: Approx<P24>, w: Approx<P24>) \
+                          -> record { x: Approx<P24>, y: Approx<P24>, z: Approx<P24> } effects [] {\n\
+                              return record { x = x, y = y, z = z };\n}\n";
+    let imported_stage = imported_words.replace("import m \"words\";", &format!("import h \"{other_digest}\";"));
+    for (label, text) in [("shipped module", imported_words), ("stage digest", imported_stage.as_str())] {
+        editor.set_text(text);
+        let read = editor.diagnose();
+        assert_eq!(field(&read, "verdict"), "refused", "{label}: {}", read.canonical());
+        let diags = read.get("diagnostics").and_then(Value::as_array).expect("diagnostics");
+        assert!(
+            diags.iter().any(|d| field(d, "code") == "LG2:type.stage_rule_violation"
+                && d.get("at").and_then(|at| at.get("line")).and_then(Value::as_i64) == Some(3)),
+            "{label}: {}",
+            read.canonical()
+        );
+    }
 }

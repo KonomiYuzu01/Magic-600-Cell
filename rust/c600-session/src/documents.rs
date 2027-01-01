@@ -48,6 +48,7 @@
 
 pub mod backup;
 pub(crate) mod generation;
+mod lines;
 mod links;
 mod parts;
 mod passing;
@@ -69,6 +70,7 @@ use c600_command::documents::{
     joined, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, MacroExport, MacroImportPlan,
     MacroSnap, Made, Opened, Reserved, SESSION_DOCUMENT,
 };
+use c600_command::layer::branches::OPEN as LINE_OPEN_ROW;
 use c600_command::layer::kept::Boxed;
 use c600_command::layer::marks::SAVE_ROW as MARK_ROW;
 use c600_command::layer::solve_record::SOLVE_NOTE_ROW;
@@ -94,8 +96,9 @@ use crate::types::code;
 
 #[doc(hidden)]
 pub use crate::place::{on_durable_step, on_hard_link, on_sync_directory};
+pub use c600_editor::notebook::MAX_PICTURE_BYTES;
 pub use links::Version;
-pub use pictures::PictureState;
+pub use pictures::{NewPicture, PictureCell, PictureState};
 
 /// The log file's extension with its dot (`c600_log::EXTENSION`).
 const LOG_SUFFIX: &str = ".c600log";
@@ -190,7 +193,8 @@ fn pass(point: Point) -> Option<bool> {
 // ----- one at a time -----
 
 /// How long an operation waits for another one that has what it needs. Nothing waits without a limit, an exit least of all;
-/// whoever waited so long is refused as busy and changes nothing.
+/// whoever waited so long is refused as busy and changes nothing. Only a thread of its own that the window asks for a
+/// picture's cell looks again ([`after_saves`]).
 const PATIENCE: Duration = c600_command::documents::TURN_LIMIT;
 
 /// Things that are had by one operation at a time: documents, while they are saved, or folders, while a file in them gets
@@ -1255,11 +1259,15 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     });
     let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
     let mut desk = Desk::default();
+    let mut lines = lines::Lines::default();
     let mut told = Vec::new();
     for t in &history.transactions {
         // An action without an entry of its own says as much as the one before it.
         told.push((t.order, log.moves.len()));
         let stands = t.stands_in(table);
+        if t.kind != TransactionKind::Commit {
+            lines.follow(t, stands, 0, false);
+        }
         if (stands.is_none() && of_the_window(t, table)) || desk.took(t) {
             continue;
         }
@@ -1268,12 +1276,12 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
             TransactionKind::Commit => {
                 let recipe = kernel.recipe(&t.recipe)?;
                 let stars = recipe.steps().iter().filter(|step| matches!(step, Step::Star(_))).count() as u64;
+                let scramble = kernel.letters(&recipe).ok().and_then(|word| summary::scrambled(&desk.stands, t, &word));
+                lines.follow(t, stands, recipe.primitive_count() as u64, scramble.is_some());
                 let stepped = if t.row == PARTIAL_UNDO_ROW { c.maker() } else { None };
                 let maker = stepped.unwrap_or_else(|| {
                     let mut made = made_by(t, &kept, notes.get(&t.order));
-                    if let Some(says) =
-                        kernel.letters(&recipe).ok().and_then(|word| summary::scrambled(&desk.stands, t, &word))
-                    {
+                    if let Some(says) = scramble {
                         made.2 = with_ways(made.2, &[says]);
                     }
                     made
@@ -1303,6 +1311,11 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
             }
             TransactionKind::Branch => {
                 c.go(&mut log, t)?;
+                if t.row == LINE_OPEN_ROW {
+                    // The line is no entry of the history, and has an id of its own.
+                    let id = c.id();
+                    c.opened.insert(t.order, (id, log.moves.len() as u64));
+                }
                 continue;
             }
             TransactionKind::Workspace if stands == Some(StepHistory::Layout) => {
@@ -1348,7 +1361,8 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         c.node(&mut log, t.order, MoveAction::Workspace(node), state);
     }
     told.push((u64::MAX, log.moves.len()));
-    let entries = parts::Entries { c: &c, moves: &log.moves, told: &told, model: &genesis.identity.model_id };
+    let model = &genesis.identity.model_id;
+    let entries = parts::Entries { c: &c, moves: &log.moves, told: &told, tree: &lines.tree, model };
     let (solve, unread) = parts::parts(&Passing::formed(history), &entries);
     log.solve = solve;
     let state = c.state(&genesis.digest);
@@ -1436,6 +1450,8 @@ struct Conversion {
     /// Each action order's step in the layout history, with the step's parent.
     layouts: BTreeMap<u64, String>,
     layout_parents: BTreeMap<String, Option<String>>,
+    /// The id of each line that the solver opened by itself, and how many entries of the history stood then.
+    opened: BTreeMap<u64, (String, u64)>,
     /// Where each move to another step came from and went to, by the order of its action.
     ways: BTreeMap<u64, [Option<String>; 2]>,
 }
@@ -1662,6 +1678,7 @@ struct Drafts {
     written_logs: BTreeMap<String, bool>,
     written_heads: Vec<generation::Head>,
     good: Vec<String>,
+    unreadable: Vec<(String, Error)>,
     swept: bool,
     /// Why the last look at that log failed.
     unseen: Option<Error>,
@@ -1681,6 +1698,8 @@ struct Model {
     kernel: Arc<Kernel>,
     table: Table,
     profile: Option<NativeProfile>,
+    /// [`DocumentStore::set_stage_limits`].
+    stages: Option<c600_editor::StageLimits>,
 }
 
 /// What a log's `workspace` counts, each only where there is any ([`session_log`]).
@@ -1795,7 +1814,7 @@ impl DocumentStore {
     ) -> DocumentStore {
         let _ = place::started();
         DocumentStore {
-            model: Model { kernel, table, profile: None },
+            model: Model { kernel, table, profile: None, stages: None },
             history: Arc::new(history),
             files: Arc::from(files),
             own: None,
@@ -1840,6 +1859,12 @@ impl DocumentStore {
     /// The native profile that MPUlt check and export need.
     pub fn set_native_profile(&mut self, profile: NativeProfile) {
         self.model.profile = Some(profile);
+    }
+
+    /// The limits of a stage in the host's own view, which the compile of an open script keeps as the host's editor does
+    /// (RPI.70, RPI.71). Without them a stage is checked as a module is.
+    pub fn set_stage_limits(&mut self, limits: c600_editor::StageLimits) {
+        self.model.stages = Some(limits);
     }
 
     /// Keeps the live session's log and its recovery checkpoints in `own`, apart from the documents, so that no document
@@ -2022,15 +2047,24 @@ impl DocumentStore {
     }
 
     /// The drafts of the last exit (K2 P3): `back` names the documents that came back, `kept` the files beside the
-    /// session's log that keep what could not, and `unread` is null or why the log has not been read so far.
+    /// session's log that keep what could not, and `unread` is null or why the log has not been read so far. After a failed
+    /// opening `good` names the files in `saves/` to choose from, and `unreadable`, which is there only when it names one,
+    /// those that do not read, `{"file", "code", "message"}` each.
     pub fn drafts(&self) -> Value {
         let names = |names: &[String]| Value::Array(names.iter().map(|name| text(name)).collect());
-        json::object([
+        let out = json::object([
             ("back", names(&self.drafts.back)),
             ("kept", names(&self.drafts.kept)),
             ("good", names(&self.drafts.good)),
             ("unread", self.drafts.opening.error().or(self.drafts.unseen.as_ref()).map_or(Value::Null, error_json)),
-        ])
+        ]);
+        if self.drafts.unreadable.is_empty() {
+            out
+        } else {
+            let unreadable =
+                self.drafts.unreadable.iter().map(|(file, e)| filled(error_json(e), [("file", text(file))])).collect();
+            filled(out, [("unreadable", Value::Array(unreadable))])
+        }
     }
 
     /// The files that an export wrote to a folder that was moved meanwhile, `{"file", "code", "message"}` each. The export is
@@ -2194,11 +2228,12 @@ fn compiled_json(document: &str, compiled: &Compiled) -> Value {
     ])
 }
 
-/// A script's answer: the editor services diagnose it and never run it; it binds no state. `sha256` is of the file's
-/// bytes; the services read the text with plain line ends, as the editor's field gives it to them (LG1.3).
-fn script_json(document: &str, contents: Vec<u8>) -> Value {
+/// A script's answer: the editor services diagnose it, a stage under `stages`, and never run it; it binds no state.
+/// `sha256` is of the file's bytes; the services read the text with plain line ends, as the editor's field gives it to them
+/// (LG1.3).
+fn script_json(document: &str, contents: Vec<u8>, stages: Option<c600_editor::StageLimits>) -> Value {
     let sha256 = sha256_hex(&contents);
-    let (passed, problems) = diagnosed(contents);
+    let (passed, problems) = diagnosed(contents, stages.as_ref());
     let problems = problems.iter().map(|(c, m)| json::object([("code", text(c)), ("message", text(m))])).collect();
     json::object([
         ("document", text(document)),
@@ -2211,15 +2246,16 @@ fn script_json(document: &str, contents: Vec<u8>) -> Value {
     ])
 }
 
-/// Whether the script `contents`, read with plain line ends, passes the editor services' check, and its problems. It does not
-/// run.
-fn diagnosed(contents: Vec<u8>) -> (bool, Vec<(&'static str, String)>) {
+/// Whether the script `contents`, read with plain line ends, passes the editor services' check, a stage under `stages`, and its
+/// problems. It does not run.
+fn diagnosed(contents: Vec<u8>, stages: Option<&c600_editor::StageLimits>) -> (bool, Vec<(&'static str, String)>) {
     let contents = match String::from_utf8(contents) {
         Ok(text) => text.replace("\r\n", "\n").into_bytes(),
         Err(bytes) => bytes.into_bytes(),
     };
     let source = c600_editor::Document::open(contents, c600_editor::Units::Utf8);
-    let context = c600_editor::ModuleContext::new();
+    let mut context = c600_editor::ModuleContext::new();
+    context.stage_limits = stages.cloned();
     match c600_editor::diagnose(&source, source.digest(), &context) {
         Ok(diagnosis) => {
             let passed =
@@ -2233,7 +2269,7 @@ fn diagnosed(contents: Vec<u8>) -> (bool, Vec<(&'static str, String)>) {
 
 /// A notebook's answer: its text is read as one, and each script cell is diagnosed as a script is ([`script_json`]). Nothing
 /// runs, and no state is bound. A problem names its `cell` and the `line` of the file, each null where there is none.
-fn notebook_json(document: &str, contents: Vec<u8>) -> Value {
+fn notebook_json(document: &str, contents: Vec<u8>, stages: Option<c600_editor::StageLimits>) -> Value {
     let sha256 = sha256_hex(&contents);
     let problems = match notebook::read(&contents) {
         Err(problem) => vec![pictures::problem_json(&problem)],
@@ -2241,7 +2277,7 @@ fn notebook_json(document: &str, contents: Vec<u8>) -> Value {
             let mut problems = Vec::new();
             for (at, cell) in notebook.cells().iter().enumerate() {
                 let notebook::Body::Script { text: source, .. } = &cell.body else { continue };
-                let (_, found) = diagnosed(source.clone().into_bytes());
+                let (_, found) = diagnosed(source.clone().into_bytes(), stages.as_ref());
                 let at = Value::Int(at as i64 + 1);
                 problems.extend(found.iter().map(|(code, message)| {
                     json::object([
@@ -2567,6 +2603,21 @@ fn in_turn<H: Held, T>(held: &mut H, number: u64, work: impl FnOnce(&mut H) -> R
     let turn = turns.enter(number, |one, other| one == other, PATIENCE);
     let _turn = turn.ok_or_else(|| busy("a save of this document is under way"))?;
     work(held)
+}
+
+/// [`in_turn`] for a thread that nobody waits for: it looks again for as long as the save goes on and the session is open.
+fn after_saves<H: Held, T>(
+    held: &mut H,
+    number: u64,
+    work: impl FnOnce(&mut H) -> Result<T, Error>,
+) -> Result<T, Error> {
+    loop {
+        let turns = held.with(|store| Ok(store.turns.clone()))?;
+        let turn = turns.enter(number, |one, other| one == other, PATIENCE);
+        if turn.is_some() {
+            return work(held);
+        }
+    }
 }
 
 /// Resolve the private name independently of any document. An absent folder grants no ownership.
@@ -3076,8 +3127,8 @@ fn compile_document(held: &mut impl Held, document: &str) -> Result<Value, Error
     let input = held.input(document)?;
     let answer = match input.kind {
         DocumentKind::Log => compiled_json(document, &compile(&model.kernel, &input.bytes)),
-        DocumentKind::Script => script_json(document, input.bytes),
-        DocumentKind::Notebook => notebook_json(document, input.bytes),
+        DocumentKind::Script => script_json(document, input.bytes, model.stages),
+        DocumentKind::Notebook => notebook_json(document, input.bytes, model.stages),
     };
     Ok(filled(answer, [("edit", input.edit)]))
 }
@@ -3442,6 +3493,13 @@ impl Editor<'_> {
     pub fn close(&mut self, id: &str, discard: bool) -> Result<Value, Error> {
         close(self.0, id, discard)
     }
+
+    /// Puts `cell` into its notebook's text: the document as it is then, or `None`, with the text as it was, when the text or
+    /// the notebook's file is another than the cell was made for ([`DocumentWorker::picture_cell`] makes it anew). Refused when
+    /// the notebook is closed, or its file is known to have another text by now.
+    pub fn put_picture_cell(&mut self, cell: &PictureCell) -> Result<Option<Value>, Error> {
+        pictures::put_cell(self.0, cell)
+    }
 }
 
 impl SharedDocuments {
@@ -3490,7 +3548,7 @@ impl SharedDocuments {
     /// The picture that a cell of the notebook `document` has under `name`: its state, and its bytes where it reads. It is read
     /// from the folder beside the notebook or from the session's own files, and a name that no cell has is refused.
     pub fn picture(&self, document: &str, name: &str) -> Result<(PictureState, Vec<u8>), Error> {
-        pictures::picture(&mut self.clone(), document, name)
+        pictures::picture(&mut self.clone(), (document, None), name, None)
     }
 
     /// Looks which of `files`, those in the box, are on the disk now, and which pictures the notebooks among them have, on a
@@ -3565,6 +3623,40 @@ pub struct DocumentWorker {
     store: Weak<Mutex<DocumentStore>>,
     /// Who ends the thread's job, and what it answers.
     end: Arc<JobEnd>,
+}
+
+impl DocumentWorker {
+    /// Whether the file of the open document `document` has another text now than the one that the document was opened with or
+    /// saved last, as [`SharedDocuments::on_disk`] looks at it. A document that is not open any more has none.
+    pub fn changed(&mut self, document: &str) -> Result<bool, Error> {
+        links::other_text(self, document)
+    }
+}
+
+/// The pictures of a notebook for a thread beside the window's (package P7-H3). The document is named with the number of its
+/// opening, so that no other one that has its id later is taken for it.
+impl DocumentWorker {
+    /// The picture that a cell of the notebook has under `name` with the digest `sha256` ([`SharedDocuments::picture`]).
+    pub fn picture(
+        &mut self,
+        (document, number): (&str, u64),
+        name: &str,
+        sha256: &str,
+    ) -> Result<(PictureState, Vec<u8>), Error> {
+        pictures::picture(self, (document, Some(number)), name, Some(sha256))
+    }
+
+    /// Looks at the notebook's file, keeps `new` in the session's files ([`SharedDocuments::add_picture`]) and makes the
+    /// notebook's text with a cell for it. [`Editor::put_picture_cell`] puts that into the document. Refused, with the text as it
+    /// was: what `add_picture` refuses, a cell that has no room in the notebook, a notebook that is closed, and one whose file
+    /// has another text than it read or saved there.
+    pub fn picture_cell(
+        &mut self,
+        (document, number): (&str, u64),
+        new: &NewPicture<'_>,
+    ) -> Result<PictureCell, Error> {
+        pictures::cell(self, (document, number), new)
+    }
 }
 
 fn cancelled() -> Error {

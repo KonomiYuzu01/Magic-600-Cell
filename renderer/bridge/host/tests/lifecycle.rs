@@ -5,7 +5,11 @@
 mod answers;
 #[path = "../../tests/common/mod.rs"]
 mod common;
+#[path = "../../tests/older/mod.rs"]
+mod older;
+#[macro_use]
 mod openings;
+mod rescue;
 #[path = "../../../../rust/c600-session/tests/walk/mod.rs"]
 mod walk;
 
@@ -19,6 +23,7 @@ use c600_shell_host::services::{
 };
 use c600_shell_host::*;
 use common::{functions, previews, support::SIZE, Shim};
+use openings::leaving::asks_to_leave_for;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -430,11 +435,11 @@ fn durable_solve_reset_new_undo_and_conflicting_text() {
     assert_eq!(at(&next, "inventory/preferences"), &text("dark"));
     run.invoke("session.undo", step(&next, "undo"));
     same(&before, &run.status());
-    run.create(&tmp.0.join("by-key"));
-    let key = "Ctrl+KeyZ";
-    let mut answer = M6hKey::default();
-    run.ok(unsafe { m6h_key_down(run.0, key.as_ptr(), key.len(), 0, &mut answer) });
-    assert_eq!(answer.press, M6H_PRESS_OTHER);
+    // The key asks first, and the row that carries the yes goes there.
+    let next = run.create(&tmp.0.join("by-key"));
+    asks_to_leave_for("solve", &run.pressed("Ctrl+KeyZ").unwrap_err());
+    same(&next, &run.status());
+    run.row("session.undo", step(&next, "undo"));
     same(&before, &run.status());
     run.close();
 }
@@ -1207,15 +1212,14 @@ fn a_new_session_keeps_the_place_of_the_focus() {
     run.close();
 }
 
-/// An undo that the window held back undoes the opening if it was pressed outside a text field, wherever the focus is
-/// when it is posted; one that was pressed in the editor is the text's.
+/// An undo that the window held back is the opening's if it was pressed outside a text field, wherever the focus is when it
+/// is posted, and asks before it leaves the solve; one that was pressed in the editor is the text's.
 #[test]
 fn an_undo_held_back_by_the_window_acts_where_it_was_pressed() {
     let tmp = Temp::new("held-undo");
     let run = Run::new();
     run.create(&tmp.0.join("a"));
     run.key();
-    let before = run.status();
     let next = run.create(&tmp.0.join("b"));
     let undo = |place: u32| {
         let (chord, facts) = ("Ctrl+KeyZ", M6hPressFacts { place, ..Default::default() });
@@ -1228,19 +1232,19 @@ fn an_undo_held_back_by_the_window_acts_where_it_was_pressed() {
             run.ok(m6h_key_poll(run.0, &mut answer));
         }
         assert_eq!(answer.ticket, ticket);
-        run.ok(answer.code);
-        answer.press
+        (answer.code, answer.press)
     };
-    assert_eq!(undo(M6H_FOCUS_EDITOR), M6H_PRESS_NONE);
+    assert_eq!(undo(M6H_FOCUS_EDITOR), (M6H_OK, M6H_PRESS_NONE));
     same(&next, &run.status());
     run.ok(unsafe { m6h_set_focus(run.0, M6H_FOCUS_EDITOR) });
-    assert_eq!(undo(M6H_FOCUS_PUZZLE), M6H_PRESS_OTHER);
-    same(&before, &run.status());
+    assert_eq!(undo(M6H_FOCUS_PUZZLE).0, M6H_E_SESSION);
+    asks_to_leave_for("a", &run.error());
+    same(&next, &run.status());
     run.close();
 }
 
-/// K2, never: the draft route goes along into another solve, or a key of the draft that waited behind the undo that opened
-/// the earlier solve turns that one. It was pressed in the draft, so it turns nothing there.
+/// K2, never: the draft route goes along into another solve, or a key of the draft that the window held back until the undo
+/// had opened the earlier solve turns that one. It was pressed in the draft, so it turns nothing there.
 #[test]
 fn a_key_of_the_draft_behind_an_undo_that_opens_the_earlier_solve_turns_nothing() {
     let tmp = Temp::new("draft-undo");
@@ -1257,32 +1261,35 @@ fn a_key_of_the_draft_behind_an_undo_that_opens_the_earlier_solve_turns_nothing(
     run.invoke("input.destination.set", json::object([("destination", text("draft")), ("phase", text("Core"))]));
     let drafting = facts();
     assert_eq!(drafting.route, M6H_ROUTE_DRAFT + M6H_ROUTE_CORE);
-    let tickets = ["Escape", "Ctrl+KeyZ", "KeyJ"].map(|chord| {
-        let mut ticket = 0;
-        let (at, len) = (chord.as_ptr(), chord.len());
-        run.ok(unsafe { m6h_key_post_as(run.0, at, len, 0, 0, 0, 0, &drafting, &mut ticket) });
-        ticket
-    });
-    run.ok(unsafe { m6h_key_drain(run.0) });
-    for (ticket, press) in tickets.into_iter().zip([M6H_PRESS_NONE, M6H_PRESS_OTHER, M6H_PRESS_REFUSED]) {
-        let mut answer = M6hKeyAnswer::default();
-        run.ok(unsafe { m6h_key_poll(run.0, &mut answer) });
-        run.ok(answer.code);
-        assert_eq!((answer.ticket, answer.press, answer.route), (ticket, press, M6H_ROUTE_PREPARE));
-    }
+    let press = |chord: &str| {
+        let (mut ticket, mut answer) = (0, M6hKeyAnswer::default());
+        unsafe {
+            run.ok(m6h_key_post_as(run.0, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &drafting, &mut ticket));
+            run.ok(m6h_key_drain(run.0));
+            run.ok(m6h_key_poll(run.0, &mut answer));
+        }
+        assert_eq!(answer.ticket, ticket);
+        answer
+    };
+    assert_eq!(press("Ctrl+KeyZ").code, M6H_E_SESSION);
+    asks_to_leave_for("a", &run.error());
+    assert_eq!(facts().route, drafting.route, "the question leaves the route");
+    run.row("session.undo", step(&run.status(), "undo"));
+    let answer = press("KeyJ");
+    run.ok(answer.code);
+    assert_eq!((answer.press, answer.route), (M6H_PRESS_REFUSED, M6H_ROUTE_PREPARE));
     same(&before, &run.status());
     assert_eq!(facts().route, M6H_ROUTE_PREPARE, "the earlier solve starts at its own route");
     run.close();
 }
 
 #[test]
-fn posted_undo_finishes_both_steps_and_switches_before_the_next_ticket() {
+fn posted_undo_finishes_both_steps_before_the_next_ticket() {
     let tmp = Temp::new("posted-undo");
     let run = Run::new();
-    let a = tmp.0.join("a");
-    let b = tmp.0.join("b");
-    let start = run.create(&a);
-    run.jumble(&b);
+    // No solve before it: the undo of its start stays in the solve.
+    let folder = tmp.0.join("solve");
+    run.jumble(&folder);
     let post = |chord: &str| {
         let mut ticket = 0;
         run.ok(unsafe { m6h_key_post(run.0, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut ticket) });
@@ -1302,10 +1309,10 @@ fn posted_undo_finishes_both_steps_and_switches_before_the_next_ticket() {
         last = answer.engine_revision;
     }
     let moved = run.status();
-    assert_eq!(at(&moved, "folder"), &path(&a));
-    assert_ne!(at(&moved, "revision/digest"), at(&start, "revision/digest"));
+    assert_eq!(at(&moved, "folder"), &path(&folder));
+    assert_eq!(at(&moved, "mechanical/cursor"), &Value::Int(1), "both steps went, and the turn is the only one");
     run.close();
-    assert_eq!(at(&run.resume(&b), "mechanical/cursor"), &Value::Int(0));
+    same(&moved, &run.resume(&folder));
     run.close();
 }
 
@@ -2308,6 +2315,152 @@ fn host_write_failures_table_for_staging_checkpoint_save_and_torn_backup() {
     run.close();
 }
 
+/// Runs `act` on a disk that is full from its `from`-th write on, counted from 1, and answers how many writes it tried.
+/// What takes something back still works on a full disk.
+fn on_a_full_disk(from: usize, act: impl FnOnce()) -> usize {
+    use c600_session::fresh::{watch, Step};
+    let count = std::rc::Rc::new(std::cell::Cell::new(0));
+    let tried = count.clone();
+    watch(Some(Box::new(move |step, _| {
+        if matches!(step, Step::Undo | Step::Retry | Step::Check | Step::Open) {
+            return Ok(());
+        }
+        tried.set(tried.get() + 1);
+        if tried.get() >= from {
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        Ok(())
+    })));
+    act();
+    watch(None);
+    count.get()
+}
+
+const FULL: &str = "KN4:resource_limit.disk_full: ";
+
+/// The error of a write that found no room has the store's code once and in front, where the window takes it off: what is
+/// left is a sentence that says what stands.
+fn told_as_full(run: &Run, what: &str, stands: bool) {
+    let why = run.error();
+    let Some(said) = why.strip_prefix(FULL) else { panic!("{what}: {why}") };
+    assert!(!said.contains("KN4:"), "{what}: {why}");
+    assert_eq!(said.contains("was made") || said.contains("recovery folder"), stands, "{what}: {why}");
+}
+
+/// Makes a solve or a practice copy by `ask` beside an open solve, on a disk that is full from each of its writes on, until
+/// one has the room.
+fn made_on_a_full_disk(name: &str, ask: impl Fn(&Path) -> Value) {
+    let tmp = Temp::new(&format!("full-{name}"));
+    let run = Run::new();
+    on_a_full_disk(1, || assert_eq!(run.send(ask(&tmp.0.join("first"))), M6H_E_SESSION));
+    if name != "practice" {
+        told_as_full(&run, "the first solve", false);
+    }
+    run.create(&tmp.0.join("live"));
+    run.key();
+    let before = run.status();
+    for from in 1.. {
+        let place = tmp.0.join(format!("{name}-{from}"));
+        let mut code = M6H_OK;
+        let tried = on_a_full_disk(from, || code = run.send(ask(&place)));
+        if code == M6H_OK {
+            assert!(from > 5 && tried == from - 1, "{name}: {tried} writes");
+            break;
+        }
+        assert_eq!(code, M6H_E_SESSION);
+        // Where only the sync of its name finds no room, it is whole and stands.
+        told_as_full(&run, &format!("{name} {from}"), place.exists());
+        same(&before, &run.status());
+    }
+    run.close();
+}
+
+/// W14: a full disk stays one in what the solver reads, whichever write of a new solve finds no room. The open solve stays
+/// as it was.
+#[test]
+fn a_full_disk_is_named_by_a_new_solve() {
+    made_on_a_full_disk("new", |folder| request("session.new", new_args(folder)));
+}
+
+#[test]
+fn a_full_disk_is_named_by_a_new_solve_with_jumble_on() {
+    made_on_a_full_disk("jumbled", |folder| {
+        let Value::Object(mut args) = new_args(folder) else { panic!() };
+        args.insert("puzzle".into(), text("jumble-on"));
+        request("session.new", Value::Object(args))
+    });
+}
+
+#[test]
+fn a_full_disk_is_named_by_a_practice_copy() {
+    let tmp = Temp::new("full-fixture");
+    let fixture = tmp.0.join("fixture");
+    let assets = repo().join("assets");
+    let kernel = Arc::new(c600_kernel::Kernel::load(&assets).unwrap());
+    fixture::write(kernel, &assets, Path::new(menu().as_str().unwrap()), &fixture, &["KeyK"]).unwrap();
+    let record = path(&fixture.join("fixture.json"));
+    made_on_a_full_disk("practice", |folder| {
+        let args = [("session", path(folder)), ("fixture", record.clone()), ("confirm", Value::Bool(true))];
+        request("session.practice", json::object(args))
+    });
+}
+
+/// The same for the copy before a reset, the inventory and the copy of a torn journal: the journal stays byte for byte.
+#[test]
+fn a_full_disk_is_named_by_a_reset_an_inventory_and_a_resume() {
+    let tmp = Temp::new("full");
+    let run = Run::new();
+    let live = tmp.0.join("live");
+    let status = run.create(&live);
+    run.key();
+    let journal = live.join("journal");
+    let bytes = fs::read(&journal).unwrap();
+    for from in 1.. {
+        let mut code = M6H_OK;
+        on_a_full_disk(from, || code = run.send(request("session.reset", reset_args(&status))));
+        if code == M6H_OK {
+            assert!(from > 5, "{from}");
+            break;
+        }
+        told_as_full(&run, &format!("reset {from}"), !copies(&live).is_empty());
+        assert_eq!(fs::read(&journal).unwrap(), bytes, "reset {from}");
+        without_copies(&live);
+    }
+
+    for from in 1.. {
+        let nothing =
+            [("active", Value::Null), ("tabs", Value::Array(vec![])), ("start_actions", Value::Array(vec![]))];
+        let revision = at(&run.status(), "revision").clone();
+        let snap = json::object([("revision", revision), ("inventory", json::object(nothing))]).canonical();
+        let mut code = M6H_OK;
+        on_a_full_disk(from, || code = unsafe { m6h_session_inventory(run.0, snap.as_ptr(), snap.len()) });
+        if code == M6H_OK {
+            assert!(from > 3, "{from}");
+            break;
+        }
+        told_as_full(&run, &format!("inventory {from}"), false);
+    }
+    run.close();
+
+    let mut torn = fs::read(&journal).unwrap();
+    torn.extend_from_slice(&torn[..5].to_vec());
+    fs::write(&journal, &torn).unwrap();
+    without_copies(&live);
+    let resume = request("session.resume", json::object([("session", path(&live)), ("menu", menu())]));
+    for from in 1.. {
+        let mut code = M6H_OK;
+        on_a_full_disk(from, || code = run.send(resume.clone()));
+        if code == M6H_OK {
+            assert!(from > 3, "{from}");
+            break;
+        }
+        told_as_full(&run, &format!("torn {from}"), !copies(&live).is_empty());
+        assert_eq!(fs::read(&journal).unwrap(), torn, "torn {from}");
+        without_copies(&live);
+    }
+    run.close();
+}
+
 /// Takes away what earlier runs left of copies in the solve `folder`, those that were not finished included.
 fn without_copies(folder: &Path) {
     for left in walk::unfinished(folder).into_iter().chain(copies(folder)) {
@@ -2559,6 +2712,7 @@ fn notes_that_have_another_name_are_not_written() {
 fn a_caller_gets_what_it_got_before() {
     type Fields<'a> = std::collections::BTreeMap<&'a str, &'a str>;
     const OVERLAY: &str = "101a7cf9ced8fa9020b113fd5aafa9d19148262d08c963949f788051bd2cee9c";
+    const CLAIMS: &str = "\"d77dc5b6f108d75827bf2fe831caf055a571c5b3042877454e8a1804cf5a56b4\"";
     let now = answers::answers();
     let mut before: Fields =
         include_str!("answers/4b3f7f1f.txt").lines().map(|l| l.split_once(" = ").unwrap()).collect();
@@ -2609,6 +2763,12 @@ fn a_caller_gets_what_it_got_before() {
         ("practice/mechanical/length", "0"),
         ("practice/mechanical/undo", "null"),
         ("practice/copy", "true"),
+        // The research data, by which a result is found stale, count the solver's own claims too, of which there are none here.
+        ("research/research", CLAIMS),
+        ("research again/research", CLAIMS),
+        // The start of a solve that followed another one is undone to that one, after a question (K2).
+        ("new after another/undo_leaves_to", "\"<root>/solve\""),
+        ("new by a row, then/undo_leaves_to", "\"<root>/solve\""),
     ];
     for (field, value) in opened {
         assert_eq!(now.remove(field), Some(value), "{field}");
@@ -2623,7 +2783,8 @@ fn a_caller_gets_what_it_got_before() {
         let same = before.get(field) == Some(&value);
         // K2 P3: every answer names its opening and the unsaved documents that came back, and a receipt its document.
         // SM-04: a receipt tells the moments of a finished puzzle that its command earned. K2 gap 13: every report says
-        // whether the open solve is a practice copy. ADR-D01.14: the desk has a history of its own, here without a step.
+        // whether the open solve is a practice copy, and which solve the next undo would leave it for. ADR-D01.14: the desk
+        // has a history of its own, here without a step.
         let told = [
             ("/desk/cursor", "0"),
             ("/desk/length", "0"),
@@ -2642,6 +2803,7 @@ fn a_caller_gets_what_it_got_before() {
             ("/document", "null"),
             ("/moments", "[]"),
             ("/copy", "false"),
+            ("/undo_leaves_to", "null"),
         ];
         let added = before.get(field).is_none() && told.iter().any(|(end, new)| field.ends_with(end) && value == *new);
         // The rows that the program serves grow with every package, and none of those that it served may go.
@@ -2950,10 +3112,10 @@ fn no_other_session_opens_over_unsaved_documents() {
         let next = open(&place("next"));
         let id = run.draft();
         refused(request("session.undo", step(&next, "undo")), &id);
-        let key = "Ctrl+KeyZ";
-        assert_eq!(unsafe { m6h_key_down(run.0, key.as_ptr(), key.len(), 0, ptr::null_mut()) }, M6H_E_SESSION);
-        assert!(run.error().contains("unsaved documents (1)"), "{}", run.error());
-        run.ok(unsafe { m6h_key_up(run.0, key.as_ptr(), key.len()) });
+        let earlier = place("solve");
+        let earlier = earlier.file_name().unwrap().to_str().unwrap();
+        asks_to_leave_for(earlier, &run.pressed("Ctrl+KeyZ").unwrap_err());
+        run.drafted(&id);
         same(&next, &run.status());
         run.discard(&id);
         run.row("session.undo", step(&next, "undo"));
@@ -2973,14 +3135,12 @@ fn an_accepted_resume_recovers_an_interrupted_playback_and_a_refused_one_writes_
     let folder = tmp.0.join("solve");
     let run = Run::new();
     run.create(&folder);
-    run.invoke("recording.start", json::object([("name", text("r"))]));
-    run.key();
-    run.invoke("recording.stop", json::object([("recording", text("r"))]));
     run.close();
+    let layout = json::object([("layout", text("main"))]);
+    let recording = older::keep(&folder, "r", vec![older::step("view.layout.select", layout, None)]).digest();
     let interrupt = || {
         let disk = c600_session::disk::FsDisk::new(&folder).unwrap();
         let mut recorder = c600_session::JournalStore::open(Box::new(disk)).unwrap().recorder();
-        let recording = recorder.load().unwrap().recordings["r"].digest();
         assert_eq!(recorder.save_playback("r", &PlaybackState::new("p", &recording, 0)), Fate::Durable);
     };
     // Every state of the playback that the journal holds, in order.
@@ -3086,7 +3246,7 @@ fn a_result_is_stale_in_every_other_session_and_epoch() {
     run.close();
 }
 #[test]
-fn the_checked_row_sees_a_posted_opening_undo_and_no_token_is_recycled() {
+fn the_checked_row_sees_an_undone_opening_and_no_token_is_recycled() {
     let tmp = Temp::new("opening");
     let run = Run::new();
     let none = run.status();
@@ -3096,9 +3256,7 @@ fn the_checked_row_sees_a_posted_opening_undo_and_no_token_is_recycled() {
     let row = "file.document.new";
     let args = r#"{"kind":"script"}"#;
     let mut job = 99;
-    for chord in ["Escape", "Ctrl+KeyZ"] {
-        run.ok(unsafe { m6h_key_post(run.0, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut 0) });
-    }
+    run.row("session.undo", step(&b, "undo"));
     run.ok(unsafe {
         m6h_invoke_on(run.0, mark.as_ptr(), mark.len(), row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job)
     });

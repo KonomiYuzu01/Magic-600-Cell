@@ -124,7 +124,7 @@ fn an_answer_does_not_wait_for_the_journal() {
     let ((holds, held), (go_on, waits)) = (channel(), channel::<()>());
     let journal = source.journal.clone();
     let holder = std::thread::spawn(move || {
-        let hold = |_: &[c600_command::Transaction]| {
+        let hold = |_: &c600_command::Actions| {
             holds.send(()).unwrap();
             waits.recv_timeout(NEVER).is_ok()
         };
@@ -158,7 +158,7 @@ fn the_piece_asked_for_now_goes_first() {
     let ((holds, held), (go_on, waits)) = (channel(), channel::<()>());
     let journal = source.journal.clone();
     let holder = std::thread::spawn(move || {
-        let hold = |_: &[c600_command::Transaction]| {
+        let hold = |_: &c600_command::Actions| {
             holds.send(()).unwrap();
             waits.recv_timeout(NEVER).is_ok()
         };

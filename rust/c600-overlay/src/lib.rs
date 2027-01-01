@@ -50,7 +50,10 @@ pub use keys::{
     KEYS_MAX_BYTES,
 };
 pub use lay::{changes, lay, Change, Dropped, Laid, KEPT_ROWS, LAYOUT_ORDER_PLACE};
-pub use own::{replace, take_back, Archive, Copies, Held, KeepStep, Own, Saved, IDENTITY, MODULES};
+pub use own::{
+    replace, take_back, versioned, Archive, Consent, Consents, Copies, Held, KeepStep, Library, Made, Own, Removed,
+    Saved, Version, CONSENTS, IDENTITY, LIBRARY, MODULES, REMOVED,
+};
 pub use plan::{content, content_for, plan, sets, settings, step, with_parts, without_effect, Plan, LAYOUT_IN_USE};
 pub use read::{Fault, Reason};
 pub use record::{note_now, Came, Finding, Record, RECORD, RECORD_LOCK};

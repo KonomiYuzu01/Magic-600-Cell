@@ -29,7 +29,7 @@ use c600_command::journal::event_order;
 use c600_command::layer::{run_is_stale, JUMBLE_ON_MODE};
 use c600_command::receipt::{code as cmd_code, Revision};
 use c600_command::{
-    Error as LayerError, ExpectedKind, HistoryPosition, Object as CmdObject, Position, Transaction, TransactionKind,
+    Actions, Error as LayerError, ExpectedKind, HistoryPosition, Object as CmdObject, Position, TransactionKind,
 };
 use c600_digest::{sha256, sha256_hex};
 use c600_display::jumble as display_jumble;
@@ -235,7 +235,7 @@ impl Easel {
         stopped: impl Fn() -> bool,
     ) -> Result<Option<Drawn>, LayerError> {
         let Some(Sketch { value, bytes, site }) = pad.sketch else { return Ok(None) };
-        if !matches!(maker.author, "own" | "forked_built_in") {
+        if !matches!(maker.author, "own" | "forked_built_in" | "imported") {
             return Err(ViewRefusal::new(
                 RefusalKind::InvalidSource,
                 format!("author `{}` cannot publish a view", maker.author),
@@ -1323,7 +1323,7 @@ const READ_AT_ONCE: usize = 256;
 /// most `max` of them, and how many the way has. `read` gives the journal's actions so far and holds it only that long: what
 /// is added between two parts is behind `order`.
 fn newest_turns(
-    mut read: impl FnMut(&mut dyn FnMut(&[Transaction]) -> Result<bool, PoseInputRefusal>) -> Result<bool, PoseInputRefusal>,
+    mut read: impl FnMut(&mut dyn FnMut(&Actions) -> Result<bool, PoseInputRefusal>) -> Result<bool, PoseInputRefusal>,
     order: u64,
     head: u64,
     max: usize,
@@ -1332,7 +1332,7 @@ fn newest_turns(
     // Of each change of state its place and the one before it.
     let (mut places, mut cur, mut at) = (HashMap::new(), 0, 0);
     while !read(&mut |actions| {
-        for tx in actions.iter().skip(at).take(READ_AT_ONCE) {
+        for tx in actions.from(at).take(READ_AT_ONCE) {
             if tx.order > order {
                 return Ok(true);
             }
@@ -1588,7 +1588,7 @@ pub unsafe extern "C" fn m6h_own_view_pose_tree(
                 let expected_head = event_order(&target_revision.head)
                     .ok_or_else(|| PoseInputRefusal::InvalidTrace(format!("unreadable head {}", target_revision.head)))?;
                 let max_turns = MAX_PREFIXES - 1;
-                let read = |part: &mut dyn FnMut(&[Transaction]) -> Result<bool, PoseInputRefusal>| {
+                let read = |part: &mut dyn FnMut(&Actions) -> Result<bool, PoseInputRefusal>| {
                     history_reader.read_transactions(part).map_err(|e| PoseInputRefusal::EngineError(e.detail))?
                 };
                 let (rev_records, total_turns) = newest_turns(read, target_order, expected_head, max_turns, stop)?;
@@ -1682,7 +1682,7 @@ mod tests {
     /// history because the solver went on in between.
     #[test]
     fn a_long_history_is_read_in_parts_and_as_it_was() {
-        use c600_command::Caller;
+        use c600_command::{ActionLog, Caller, Transaction};
         let turn = |n: u64| Json::Int(n as i64);
         let of = |order: u64, kind: TransactionKind, head: u64| Transaction {
             kind, order, event: format!("e{order}"), target: None, caller: Caller::Shell, command: String::new(),
@@ -1720,8 +1720,9 @@ mod tests {
         let order = actions.len() as u64 + 1;
         actions.push(Transaction { rotations: (701..=1_300).map(turn).collect(), ..of(order, TransactionKind::JumbleWord, order) });
 
+        let listed = |actions: &[Transaction]| actions.iter().cloned().collect::<ActionLog>();
         for max in [2_000, 1_300, 1_299, 900, 600, 1] {
-            let (mut now, mut held) = (actions.clone(), 0);
+            let (mut now, mut held) = (listed(&actions), 0);
             let (newest, total) = newest_turns(
                 |part| {
                     held += 1;
@@ -1746,11 +1747,13 @@ mod tests {
         let mut elsewhere = actions.clone();
         elsewhere.push(Transaction { target: Some(603), ..of(order + 1, TransactionKind::Branch, 603) });
         elsewhere.push(Transaction { rotation: Some(turn(7)), ..of(order + 2, TransactionKind::JumbleMove, order + 2) });
+        let elsewhere = listed(&elsewhere);
         for (order, head, turns) in [(order + 1, 603, &[99, 2, 1][..]), (order + 2, order + 2, &[7, 99, 2, 1])] {
             let (newest, total) = newest_turns(|part| part(&elsewhere), order, head, 9, &AtomicBool::new(false)).unwrap();
             assert_eq!(total, turns.len());
             assert!(newest.iter().map(|(record, _)| record.clone()).eq(turns.iter().copied().map(turn)), "{newest:?}");
         }
+        let actions = listed(&actions);
         let wrong = newest_turns(|part| part(&actions), order, 602, 9, &AtomicBool::new(false));
         assert!(matches!(wrong, Err(PoseInputRefusal::InvalidTrace(_))));
         let lattice = newest_turns(|part| part(&actions), 600, 600, 9, &AtomicBool::new(false));

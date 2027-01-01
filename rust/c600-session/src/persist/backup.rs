@@ -58,6 +58,29 @@ const OBJECT: &str = "object";
 const DRAFTS: &str = "drafts";
 const LOG: &str = "saves/session.c600log";
 
+#[cfg(any(debug_assertions, feature = "test-hooks"))]
+thread_local! {
+    static ON_PENDING_NOTE: std::cell::RefCell<Option<Box<dyn Fn(u64)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Test hook: invoked on the backup thread whenever capture waits for a pending action note.
+#[cfg(any(debug_assertions, feature = "test-hooks"))]
+#[doc(hidden)]
+pub fn on_pending_note(hook: Option<Box<dyn Fn(u64)>>) {
+    ON_PENDING_NOTE.set(hook);
+}
+
+fn notify_pending_note(order: u64) {
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    ON_PENDING_NOTE.with_borrow(|hook| {
+        if let Some(hook) = hook {
+            hook(order);
+        }
+    });
+    #[cfg(not(any(debug_assertions, feature = "test-hooks")))]
+    let _ = order;
+}
+
 /// Given is the complete replacement log, including all drafts the caller wants restored.
 #[derive(Clone, Copy, Default)]
 pub enum Drafts<'a> {
@@ -870,7 +893,10 @@ impl Scan {
             portable &= inventory::leaf(id) == Some(id);
             if c600_command::DocumentKind::named(&doc.kind).is_none() {
                 let name = inventory::leaf(id).unwrap_or("untitled");
-                return Err(bad(format!("unknown kind of document {name}")));
+                return Err(Error::new(
+                    VERSION,
+                    format!("document {name} has a kind from a newer version of this program"),
+                ));
             }
             count += u64::from(crate::documents::needs_draft(doc));
         }
@@ -1214,6 +1240,7 @@ impl<'a> Source<'a> {
                         format!("waiting for note of action {order}, retry backup"),
                     ));
                 }
+                notify_pending_note(order);
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 continue;
             }

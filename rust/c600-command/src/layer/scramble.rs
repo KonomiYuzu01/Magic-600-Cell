@@ -19,7 +19,7 @@ use c600_kernel::request::{menu_request, request_digest, Binding as RequestBindi
 
 use super::computing::{pin, Stop};
 use super::preview::engine;
-use super::solving::{draft_ref, phases, SCRAMBLED};
+use super::solving::{phases, SCRAMBLED};
 use super::*;
 
 pub const SCRAMBLE_ROW: &str = "session.scramble";
@@ -840,30 +840,6 @@ impl<S: Store> CommandLayer<S> {
                 Err(Error::new(code::NAMED_OBJECT_INVALID, detail))
             }
             false => Ok(()),
-        }
-    }
-
-    /// Whether a recording leaves `invocation` out: the staging of a scramble, its preview and its commit are not the
-    /// solver's work.
-    pub(super) fn scrambles(&self, invocation: &Invocation) -> bool {
-        match invocation.row.as_str() {
-            SCRAMBLE_ROW | JUMBLE_SCRAMBLE_ROW => true,
-            "operation.preview" => {
-                (invocation.args.get("draft") == Some(&draft_ref()) && self.staged_scramble().is_some())
-                    || invocation.args.get("draft") == Some(&jumble_scramble_draft())
-            }
-            "operation.execute" => {
-                let id = nat(invocation.args.get("preview"));
-                let shown = self.preview().filter(|preview| Some(preview.id) == id);
-                shown.is_some_and(|preview| matches!(preview.origin, Some(Origin::Scramble(_))))
-            }
-            JUMBLE_WORD_ROW => {
-                let id = nat(invocation.args.get(PREVIEW));
-                let shown = self.word_preview().filter(|preview| Some(preview.id) == id);
-                shown.is_some_and(|preview| matches!(preview.origin, Some(Origin::Scramble(_))))
-                    || invocation.args.get("letters") == Some(&jumble_scramble_letters())
-            }
-            _ => false,
         }
     }
 }

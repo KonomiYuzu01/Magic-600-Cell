@@ -15,11 +15,13 @@ mod driver;
 
 use std::cell::Cell;
 use std::path::Path;
+use std::ptr;
+use std::time::{Duration, Instant};
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_shell_host::own_views::m6h_own_view_read;
-use c600_shell_host::services::m6h_choose_document_on;
+use c600_shell_host::results::m6h_job_result;
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
 use driver::*;
@@ -117,26 +119,7 @@ impl Window {
     /// editor's field does not tell of it.
     fn takes_file(&self, id: &str, name: &str, contents: &str) {
         std::fs::write(Path::new(&self.folder).join(name), contents).expect("the script's file");
-        let document = self.host.document(id);
-        let mark =
-            ["document", "number", "edit", "sha256", "file"].map(|key| (key, document.get(key).unwrap().clone()));
-        let opening = document.get("opening").unwrap().clone();
-        let expect = json::object([("opening", opening), ("document", json::object(mark))]).canonical();
-        let sha256 = sha256_hex(contents.as_bytes());
-        let [expect, sha256, version] = [&*expect, &*sha256, "file"].map(str::as_bytes);
-        // SAFETY: a live handle and readable bytes.
-        let code = unsafe {
-            m6h_choose_document_on(
-                self.host.host,
-                expect.as_ptr(),
-                expect.len(),
-                sha256.as_ptr(),
-                sha256.len(),
-                version.as_ptr(),
-                version.len(),
-            )
-        };
-        self.host.ok(code, "choose");
+        self.host.choose(id, contents, "file");
         assert_eq!(field(&self.host.document(id), "contents"), contents, "the file's text was taken");
     }
 
@@ -147,6 +130,26 @@ impl Window {
         self.host.document_row("file.document.save_as", &json::object(args));
         self.closes(&id);
         self.opens(name)
+    }
+
+    /// What the session's compile of the open script `id` says.
+    fn compiles(&self, id: &str) -> Value {
+        let args = json::object([("document", Value::String(id.to_owned()))]);
+        let (started, job) = self.host.document_sent("file.document.compile", &args);
+        assert_ne!(job, 0, "{}", started.canonical());
+        let command = field(&started, "command");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while field(&self.host.receipt(), "command") != command {
+            assert!(Instant::now() < deadline, "the compile does not end");
+            std::thread::sleep(Duration::from_millis(2));
+            // SAFETY: a live handle.
+            self.host.ok(unsafe { m6h_pump(self.host.host) }, "pump");
+        }
+        // SAFETY: a live handle and readable bytes.
+        let code =
+            unsafe { m6h_job_result(self.host.host, command.as_ptr(), command.len(), ptr::null(), 0, ptr::null(), 0) };
+        self.host.ok(code, "job result");
+        self.host.answer().get("value").expect("the compile's value").clone()
     }
 
     /// Checks and activates `source`, the text of the shown script.
@@ -456,4 +459,43 @@ fn a_later_run_takes_no_mark_from_an_open_preview() {
     window.ends(VALUE_ROW);
     assert_eq!((window.host.preview().get("preview").cloned(), window.result().0.as_str()), (open, "value"));
     assert_eq!(window.host.preview().get("older"), Some(&Value::Bool(true)), "{}", window.host.preview().canonical());
+}
+
+/// Never: the session's compile of an open script passes a stage that the editor and the solver's own view refuse, or
+/// says of it something else. All three have the limits of one file (`own_stage_limits.json`).
+#[test]
+fn the_sessions_compile_of_a_stage_says_what_the_editor_says() {
+    let window = Window::open("stage-limits");
+    let shipped = |file: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/examples").join(file);
+        std::fs::read_to_string(path).expect("an example").replace("\r\n", "\n")
+    };
+    let (rings, ball) = (shipped("stages/01_hopf_rings.6cs"), shipped("glsl/01_angle_ball.6cs"));
+    let header = rings.lines().find(|line| line.starts_with("stage ")).expect("a stage's header");
+    let importing = rings.replacen(header, &format!("{header}\nimport h \"{}\";", sha256_hex(ball.as_bytes())), 1);
+    let refused = Some("LG2:type.stage_rule_violation");
+    for (label, source, code) in [
+        ("a map", rings.clone(), None),
+        ("a map in GLSL", ball.clone(), None),
+        ("a colour", shipped("stages/05_cap_shell_colours.6cs"), None),
+        ("a module", WORD.to_owned(), None),
+        ("a map that counts more than it says", rings.replacen("ops 193", "ops 1", 1), refused),
+        ("the same in GLSL", ball.replacen("ops 86", "ops 1", 1), refused),
+        ("a map that may count too much", rings.replacen("ops 193", "ops 100000", 1), refused),
+        ("a map that imports", importing, refused),
+    ] {
+        window.editor.set_text(&source);
+        let read = window.editor.diagnose();
+        let found = read.get("diagnostics").and_then(Value::as_array).expect("the diagnostics");
+        assert_eq!(found.first().map(|one| field(one, "code")), code, "{label}: {}", read.canonical());
+        let id = window.writes(&source);
+        let compiled = window.compiles(&id);
+        assert_eq!(compiled.get("passed"), Some(&Value::Bool(code.is_none())), "{label}: {}", compiled.canonical());
+        let problems = compiled.get("problems").and_then(Value::as_array).expect("the problems");
+        let words = |list: &[Value], key: &str| {
+            list.iter().map(|one| [field(one, "code"), field(one, key)].map(str::to_owned)).collect::<Vec<_>>()
+        };
+        assert_eq!(words(problems, "message"), words(found, "summary"), "{label}");
+        window.closes(&id);
+    }
 }

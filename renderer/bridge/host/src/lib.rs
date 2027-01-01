@@ -139,6 +139,7 @@ pub mod own_stage;
 pub mod own_views;
 pub mod panels;
 pub mod past;
+pub mod pictures;
 pub mod place;
 pub mod preload;
 pub mod preview;
@@ -521,6 +522,8 @@ pub struct ShellHost {
     solves: solves::Solves,
     /// K2: the look at a backup ([`backup`]).
     looks: backup::Looks,
+    /// The pictures of notebooks that the window asked for, and those that it puts in ([`pictures`]).
+    pictures: pictures::Pictures,
     pub jumble: jumble::Jumble,
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
@@ -765,6 +768,7 @@ impl ShellHost {
             places: place::Places::default(),
             solves: solves::Solves::default(),
             looks: backup::Looks::default(),
+            pictures: pictures::Pictures::default(),
             jumble: jumble::Jumble::default(),
             overlay,
             keys: keys::Keys::default(),
@@ -1490,6 +1494,7 @@ impl ShellHost {
         self.collect_views();
         self.host.pump();
         self.poll_own();
+        overlay::write_ends(self);
         self.settle_views();
         self.end_viewed();
         Refusal::optional(research::pump(&mut self.research)).map(|_| ()).map_err(refused)
@@ -1524,6 +1529,12 @@ impl ShellHost {
     #[doc(hidden)]
     pub fn watch_solves(&mut self, watch: Option<WorkerWatch>) {
         self.solves.watch = watch;
+    }
+
+    /// [`ShellHost::watch_pose_trees`] for the worker of the notebooks' pictures, before each of them. A worker that runs has none.
+    #[doc(hidden)]
+    pub fn watch_pictures(&mut self, watch: Option<WorkerWatch>) {
+        self.pictures.watch = watch;
     }
 
     /// [`ShellHost::watch_pose_trees`] for the worker of a research session, before it opens and before each of its
@@ -3362,6 +3373,10 @@ pub unsafe extern "C" fn m6h_view_draft(handle: *mut ShellHost, digest: *const u
 /// draw ([`m6h_pump`]), never here: the commit stays, and the key is not sent again. [`m6h_receipts`](results::m6h_receipts)
 /// gives the command's receipt.
 ///
+/// An undo key that would leave the open solve for the one before it does nothing by itself. It answers [`M6H_E_SESSION`]
+/// with a sentence that is for the solver, a question or why it cannot: [`m6h_lifecycle`](lifecycle::m6h_lifecycle) says
+/// what the window sends then.
+///
 /// # Safety
 ///
 /// `handle` is a live handle that no other thread is using; `chord` points to its readable bytes; `out` is null or
@@ -4345,7 +4360,8 @@ pub unsafe extern "C" fn m6h_key_post_as(
 /// [`m6h_key_down`] does; `out.ticket` is 0 when none is ready. A key that is refused behind an input that takes long is
 /// answered before that input. The call never waits: a batch still running answers 0. With
 /// nothing left to answer it hands the keys still waiting to the worker, so a frame that polls until 0 has handled
-/// every answer before the next batch takes the session.
+/// every answer before the next batch takes the session. `out.code` is [`M6H_E_SESSION`] for an undo that would leave the
+/// open solve, as at [`m6h_key_down`], and the keys behind it act in the open solve.
 ///
 /// # Safety
 ///

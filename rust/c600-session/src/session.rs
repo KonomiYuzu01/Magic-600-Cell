@@ -317,7 +317,7 @@ impl Session {
         };
         let bytes = wire::checked(&wire::header_json(&header))?;
         store.append(&bytes).map_err(|fate| match fate {
-            Fate::RolledBack => Error::new(code::DISK_FULL, "the session header was not written"),
+            Fate::RolledBack(_) => Error::new(code::DISK_FULL, "the session header was not written"),
             Fate::Unknown => Error::new(code::COMMIT_FATE, "nothing proves whether the session header was written"),
         })?;
         Ok(Session::new(kernel, store, id.to_owned(), options))
@@ -1119,7 +1119,7 @@ impl Core {
         }
         match self.store.append(&bytes) {
             Ok(()) => {}
-            Err(Fate::RolledBack) => {
+            Err(Fate::RolledBack(_)) => {
                 return (Status::Failed(Error::new(code::DISK_FULL, "the action was not written")), None);
             }
             Err(Fate::Unknown) => {

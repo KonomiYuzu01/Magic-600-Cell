@@ -85,7 +85,8 @@ impl Snapshot {
                 Untitled(s) => (inventory::key(&s, &mut ids), None),
             };
             let Some(kind) = DocumentKind::named(&doc.kind) else {
-                unknown = Some(bad(format!("unknown document kind for {id}")));
+                unknown =
+                    Some(Error::new(VERSION, format!("document {id} has a kind from a newer version of this program")));
                 continue;
             };
             tabs.push(Tab { id, name, kind, saved: doc.saved, dirty: doc.dirty, contents: Arc::new(doc.contents) });
@@ -245,7 +246,9 @@ impl Decoder {
                     && name.as_deref().is_none_or(|n| inventory::leaf(n) == Some(n)),
                 "nonportable or duplicate document",
             )?;
-            let kind = DocumentKind::named(field("kind")?).ok_or_else(invalid)?;
+            let kind = DocumentKind::named(field("kind")?).ok_or_else(|| {
+                Error::new(VERSION, format!("document {id} has a kind from a newer version of this program"))
+            })?;
             let saved = string(row, "saved")?;
             let Some(Value::Bool(dirty)) = row.get("dirty") else { return Err(invalid()) };
             let Some(Value::Int(n)) = row.get("bytes") else { return Err(invalid()) };

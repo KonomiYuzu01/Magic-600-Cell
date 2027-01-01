@@ -7,16 +7,15 @@ mod driver;
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
+use c600_kernel::Kernel;
 use c600_module::fork::catalogue;
 use c600_shell_editor::*;
-use c600_shell_host::overlay::{m6h_overlay_commit, m6h_overlay_copies, m6h_overlay_lay, m6h_overlay_preview};
+use c600_shell_host::overlay::{m6h_overlay_commit, m6h_overlay_copies, m6h_overlay_preview};
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
+use c600_tools::supports::full_relation;
 use driver::*;
 
-const PRODUCT: &str = r#"{"format": "magic600-overlay-product", "version": 1, "layouts": [], "keymap": [], "commands": {},
-    "theme": {"families": {"instrument": {"contrast": [0, 1]}}, "densities": ["default"], "scenes": ["solving"], "roles": [],
-    "scale": [0.5, 4]}}"#;
 /// What `power(word[1, 3], 2)` is as shipped, and in the copy of these tests.
 const TWICE: [i64; 4] = [1, 3, 1, 3];
 const ONCE: [i64; 2] = [1, 3];
@@ -60,8 +59,6 @@ impl Desk {
         let host = Host::open(name);
         let user = fresh(&format!("{name}-user"));
         host.account(&user);
-        // SAFETY: a live handle and readable bytes.
-        host.ok(unsafe { m6h_overlay_lay(host.host, PRODUCT.as_ptr(), PRODUCT.len()) }, "lay the overlay");
         Desk { host, editor: Editor::new(), name: name.to_owned(), user }
     }
 
@@ -260,6 +257,39 @@ fn a_run_uses_the_text_that_its_check_named() {
     assert_eq!((desk.word(NAMED), desk.word(PINNED)), (TWICE.into(), TWICE.into()));
 }
 
+/// `word_keys` in a script of the solver's own: it says which of the words that the script gives it are one word but for
+/// the order of turns that share no sticker, as the model has it. It answers a question about words that are there: such
+/// a run leaves an answer, no key, no word and no preview, and the solve stays as it was.
+#[test]
+fn a_script_takes_the_keys_of_its_own_words() {
+    let desk = Desk::new("imports-word-keys");
+    let kernel = Kernel::load(&checkout().join("assets")).expect("the model");
+    let relation = full_relation(&kernel).expect("the relation of the model");
+    let other = |independent| (3..=1_200).find(|&g| relation.independent(1, g) == independent).expect("a generator");
+    let (apart, near) = (other(true), other(false));
+    let tell =
+        |name: &str, says: String| format!("\nexport command {name}() -> Bool effects [] {{\n    return {says};\n}}\n");
+    let bodies = [
+        tell("apart", format!("k.same_word(word[1, {apart}], word[{apart}, 1])")),
+        tell("near", format!("k.same_word(word[1, {near}], word[{near}, 1])")),
+        tell("own", format!("exact_eq(trace_key(word[{apart}, 1]), k.key(word[1, {apart}]))")),
+        format!("\nexport command key() -> TraceEqualityKey effects [] {{\n    return k.key(word[{apart}, 1]);\n}}\n"),
+    ];
+    desk.install(&script("import k \"word_keys\";\n", &bodies.concat()));
+    let before = (desk.host.digest(), desk.host.journal());
+    for (row, says) in [("tool.mine.apart", "true\n"), ("tool.mine.near", "false\n"), ("tool.mine.own", "true\n")] {
+        let (run, result) = desk.run(row);
+        assert_eq!(field(&run, "status"), "completed", "{row}: {}", run.canonical());
+        assert_eq!((field(&result, "state"), result.get("word")), ("value", Some(&Value::Null)), "{row}");
+        assert_eq!(field(&result, "output"), says, "{row}");
+    }
+    // A key serves for a comparison in the run: it is no result.
+    let run = desk.run("tool.mine.key").0;
+    assert_eq!((field(&run, "status"), field(&run, "code")), ("failed", "PS1:input.noncanonical_value"));
+    assert_eq!(desk.host.preview().get("preview"), Some(&Value::Null), "a key is no word to commit");
+    assert_eq!((desk.host.digest(), desk.host.journal()), before);
+}
+
 // Must never 1: a run uses another text than the check showed.
 
 #[test]
@@ -435,24 +465,28 @@ fn an_import_gives_a_script_no_right() {
 fn an_import_makes_no_foreign_text_the_solvers() {
     let (desk, source) = (Desk::new("imports-class"), caller());
     let digest = sha256_hex(source.as_bytes());
-    let mut codes = Vec::new();
-    for (route, author) in [("imported", "imported"), ("elsewhere", "unknown")] {
+    let check = |route: &str, author: &str| {
         desk.host.came(&digest, route, "");
         assert_eq!(field(&desk.host.answer(), "author"), author);
         desk.editor.set_text(&source);
         assert_eq!((desk.editor.set_author(author), desk.hand("")), (M6E_OK, M6E_OK));
-        let (code, answer) = desk.editor.check();
-        // The library checks no text of an unknown author, and an imported one gets no preview.
-        if code == M6E_OK {
-            desk.give(&desk.activate(&parse(&answer))).unwrap();
-            let (run, result) = desk.run(NAMED);
-            assert_ne!(result.get("state").and_then(Value::as_str), Some("preview"), "{}", run.canonical());
-        } else {
-            codes.push(field(&parse(&answer), "code").to_owned());
-        }
-        desk.host.came(&sha256_hex(b""), "typed", "");
-    }
-    assert_eq!(codes.len(), 1, "{codes:?}");
+        desk.editor.check()
+    };
+    // The library checks no text of an unknown author.
+    let (code, why) = check("elsewhere", "unknown");
+    assert!(code != M6E_OK && why.contains("never approved"), "{why}");
+    desk.host.came(&sha256_hex(b""), "typed", "");
+    // One of another author runs once the solver has agreed to it, and gets no preview.
+    desk.host.receives("imports-class", &source);
+    let (code, answer) = check("opened", "imported");
+    assert_eq!(code, M6E_OK, "{answer}");
+    let program = desk.activate(&parse(&answer));
+    let why = desk.give(&program).unwrap_err();
+    assert!(why.contains("another author wrote it, and you have not agreed to it; it asks for preview"), "{why}");
+    desk.host.trust(&source);
+    desk.give(&program).unwrap();
+    let (run, result) = desk.run(NAMED);
+    assert_eq!((field(&run, "status"), field(&result, "state")), ("completed", "value"), "{}", run.canonical());
     // A copy imports nothing, as the module that it was made from.
     desk.editor.set_text(&source);
     assert_eq!(desk.editor.set_fork("forked_built_in", "[\"words\"]"), M6E_OK);

@@ -60,7 +60,16 @@ impl Full {
         (self.orbit[slot], self.pieces[slot])
     }
 
-    pub fn apply(&self, labels: &mut [i32], letters: &[i32], locks: &[usize], strict: bool) -> Result<usize> {
+    /// The stickers that a closed lock holds while `labels` stand ([`Layers::held`]).
+    pub fn held(&self, labels: &[i32], layers: &Layers, own: &[usize]) -> Result<Vec<bool>> {
+        let piece = |label: usize| self.pieces[label] as usize;
+        layers.held(own, SLOTS, |slot| self.orbit[slot], |slot| Some(piece(slot)), |slot| piece(labels[slot] as usize))
+    }
+
+    /// Turns `labels`, and proves that no sticker moves that stood on one of the slots `held` before: at the end, and
+    /// under Strict by any letter.
+    pub fn apply(&self, labels: &mut [i32], letters: &[i32], held: &[bool], strict: bool) -> Result<usize> {
+        let locked = |slot: usize| held.get(slot) == Some(&true);
         ensure(letters.iter().all(|m| (1..=GENERATORS).contains(&(m.unsigned_abs() as usize))), "invalid turn")?;
         // A single letter already has its complete support. Avoid building a dense identity map for
         // every step of a long partial undo. Copy all sources before writing any destination.
@@ -71,7 +80,7 @@ impl Full {
             let (from,to) = if letter > 0 { (a,b) } else { (b,a) };
             let mut old = Vec::with_capacity(from.len());
             for (&s,&d) in from.iter().zip(to) {
-                ensure(!strict && s==d || !locks.contains(&self.orbit[s as usize]), if strict { "protected prefix" } else { "protected net" })?;
+                ensure(!strict && s==d || !locked(s as usize), if strict { "protected prefix" } else { "protected net" })?;
                 old.push(labels[s as usize]);
             }
             for (&d,label) in to.iter().zip(old) { labels[d as usize] = label; }
@@ -84,8 +93,8 @@ impl Full {
             let range = self.offsets[i - 1] as usize..self.offsets[i] as usize;
             let (a, b) = (&self.sources[range.clone()], &self.destinations[range]);
             let (from, to) = if letter > 0 { (a, b) } else { (b, a) };
-            if strict && !locks.is_empty() {
-                ensure(!from.iter().any(|&s| locks.contains(&self.orbit[s as usize])), "protected prefix")?;
+            if strict && !held.is_empty() {
+                ensure(!from.iter().any(|&s| locked(s as usize)), "protected prefix")?;
             }
             old.clear();
             old.extend(from.iter().map(|&s| net[s as usize]));
@@ -100,7 +109,7 @@ impl Full {
         let mut moved = 0;
         for (d, &source) in net.iter().enumerate() {
             if d != source as usize {
-                ensure(!locks.contains(&self.orbit[d]), "protected net")?;
+                ensure(!locked(d), "protected net")?;
                 labels[d] = old[source as usize];
                 moved += 1;
             }

@@ -9,7 +9,8 @@
 //! - **Install** ([`m6h_set_program`]): the editor's library hands over the active version as JSON, since the libraries
 //!   share no Rust object. The host checks the same bytes again in its own module set, under policy table version 1, for
 //!   the document's class and the module's own exported commands, and activates them only at the same closure digest. A
-//!   bundle that says something else, and a program that its class may not run, are refused here with the reason (OV-5).
+//!   bundle that says something else, and a program that its class may not run, are refused here with the reason (OV-5). So is
+//!   one with a text that the solver may not have written, without their consent for it ([`crate::overlay::Permits`]).
 //! - **Run** ([`run_jobs`]): the solver invokes the program's row; the host takes its job, binds the active version and
 //!   runs it on a thread of its own, in the runtime's process (route RT1), never in this one. The engine side is
 //!   `c600_tools::bridge::Bridge` on a reading copy of the session's layer, so a run holds nothing that could change the
@@ -62,15 +63,16 @@ use c600_command::{
     PreviewState, Profile as SessionProfile, ProgramJob, Receipt, RunWord, Status, Table, JOURNAL_ROW,
 };
 use c600_digest::{hex, sha256_hex};
-use c600_ir::{Effect, Expr, FnKind, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
+use c600_ir::{Effect, Expr, FnKind, KernelOp, Prim, Puzzle as IrPuzzle, QTy, Ty};
 use c600_jumble::levels::Derived as JumbleDerived;
 use c600_jumble::Context as Exact;
+use c600_jumble_tool::locality;
 use c600_jumble_tool::rows::Rows as JumbleRows;
 use c600_jumble_tool::word::Alphabet as JumbleAlphabet;
 use c600_kernel::json::{self, Value as Json};
 use c600_kernel::{IdentityBlock, Kernel, Puzzle as KernelPuzzle, Snapshot};
 use c600_module::code::{IDENTITY_MISMATCH, MODULE_NOT_CHECKED};
-use c600_module::fork::{Script, Stands};
+use c600_module::fork::{Script, Stands, Used};
 use c600_module::{
     resolve, verify, Binding, CheckReference, Entry, Files, Halt, HostPolicy, Identity, Manifest, ModuleSets, RunContext,
     FULL_MODEL_ID,
@@ -82,6 +84,7 @@ use c600_run::meter::code::{CANCELLED_BY_USER, NOT_GRANTED};
 use c600_run::meter::Interruption;
 use c600_run::provenance::{self, field, Author, Profile};
 use c600_run::tower::{Handle, HandleTy};
+use c600_run::trace::KEY_CONTRACT_MISMATCH;
 use c600_run::value::Value;
 use c600_runtime::parent::RUNTIME_LOST;
 use c600_runtime::{BoundJob, Canceller, Config, Ended, Fault, Halter, JobOptions, Runtime};
@@ -89,6 +92,7 @@ use c600_tools::bridge::Bridge;
 use c600_tools::kernel_rows::{self, SetupTable};
 use c600_tools::modules::{bind_job, ModuleRun};
 use c600_tools::process::{stage_name, Cause};
+use c600_tools::supports::full_relation;
 use c600_tools::tool::{checker, contract};
 use c600_tools::workspace::Reader;
 
@@ -100,6 +104,7 @@ use crate::{evidence, intern, overlay, utf8, with_host, Failure, ShellHost, M6H_
 mod customisation;
 mod ends;
 pub(crate) mod inputs;
+mod lines;
 mod texts;
 mod why;
 
@@ -107,6 +112,7 @@ use crate::overlay::Asked;
 use customisation::Collector;
 use ends::{End as RunEnd, Ends, Left};
 use inputs::{Filled, Inputs, Taken, Want};
+use lines::Lines;
 use texts::{Changes, Document, Texts};
 use why::{Met, Watched};
 
@@ -213,8 +219,12 @@ struct Held {
     workers: Vec<Worker>,
     /// How many sessions the host began: the token of the open one, by which the panel knows a new session.
     sessions: u64,
-    /// The solver's copies in the place of shipped modules, as the overlay has them.
+    /// The solver's copies in the place of shipped modules, and the versions of the library that may be used, as the overlay
+    /// has them.
     stands: Arc<Stands>,
+    /// Which texts of other authors may run.
+    permits: Arc<overlay::Permits>,
+    lines: Lines,
     setups: Arc<Setups>,
 }
 
@@ -281,8 +291,15 @@ impl Bench {
     }
 
     /// Takes over what the overlay has in the place of shipped modules, at each change.
-    pub(crate) fn stand(&self, stands: Stands) {
-        self.lock().stands = Arc::new(stands);
+    pub(crate) fn stand(&self, stands: Stands, permits: overlay::Permits) {
+        let mut held = self.lock();
+        (held.stands, held.permits) = (Arc::new(stands), Arc::new(permits));
+        held.end_again();
+        held.settle();
+    }
+
+    pub(crate) fn permits(&self) -> Arc<overlay::Permits> {
+        self.lock().permits.clone()
     }
 
     pub(crate) fn stands(&self) -> Arc<Stands> {
@@ -331,6 +348,7 @@ impl Bench {
         // The scripts of the session before are closed.
         held.account.release(None);
         held.document.script = None;
+        held.lines.begin();
         Arc::make_mut(&mut held.changes).begin();
         let before = std::mem::replace(&mut held.own, own.map(Texts::of_session));
         if let Some(record) = before.and_then(Texts::end) {
@@ -377,6 +395,8 @@ struct Installed {
     /// The digest of its text, and how that came.
     text: String,
     came: Came,
+    /// The class of the program: the one of its text, or of a less trusted module that it uses.
+    author: Author,
     closure: String,
     source: String,
     /// The reference of the check that approved it.
@@ -403,6 +423,8 @@ struct Installed {
     publishes: bool,
     /// The shipped modules that it imports by name, each with the digest of the copy that it was checked with.
     uses: Vec<(String, Option<String>)>,
+    /// Its own text and the versions of the library that it is made of, with what the solver agreed to for each.
+    leans: Vec<overlay::Lean>,
     /// The puzzle/menu identity this installed version was checked for.
     identity: Identity,
 }
@@ -417,6 +439,12 @@ impl Installed {
         } else {
             None
         }
+    }
+
+    /// Why it does not run: another author wrote a text in it, and the solver's consent for that does not hold, or not for what
+    /// it asks.
+    fn unagreed(&self, permits: &overlay::Permits) -> Option<LayerError> {
+        permits.refusal(&self.leans).map(|why| LayerError::new(NOT_GRANTED, why))
     }
 
     /// Why it does not run: another text of an import is in use than at its check. The solver checks it again; nothing takes
@@ -526,9 +554,13 @@ struct Flight {
     path: PathBuf,
     /// The opening of the session that the run started in, for the changes of the shell that it may stage.
     launch: Option<overlay::Launch>,
-    /// Whether the layer ended the job while the run went on: the run is stopped, and its end counts for nothing.
+    /// Whether the layer ended the job while the run went on, or the program did ([`Flight::refused`]): the run is stopped, and
+    /// its end counts for nothing.
     over: bool,
-    /// Whether the solver ended it, and not a newer run of its row or another state.
+    /// Why the program ended the run: the solver's consent for a text in it does not hold any more. The job ends once the run
+    /// has.
+    refused: Option<Box<LayerError>>,
+    /// Whether the solver ended it, and not a newer run of its row, another state or the end of a consent.
     stopped: bool,
     /// What the ended run left, while a worker computes the preview of its word. The run goes on until the preview is there or
     /// is none, so its end says which.
@@ -913,6 +945,8 @@ impl Programs {
         let stands = self.bench.stands();
         let script = Script::read(code).map(|script| script.assemble(class, &stands, contract(), checker()));
         let mut script = script.transpose().map_err(|why| (M6H_E_HOST, format!("{}: {}", why.code, why.words)))?;
+        // The text is of `class`, and what runs is as trusted as its least trusted module.
+        let whole = script.as_ref().map_or(class, |script| script.author);
         if let Some(script) = script.as_mut().filter(|_| *session_identity != Identity::full()) {
             let mut m = Manifest::read(&script.package.manifest).map_err(refused)?;
             m.supports = vec![session_identity.clone()];
@@ -965,12 +999,19 @@ impl Programs {
             return Err(differs("what it imports is not what it was active with".to_owned()));
         }
         let report = c600_check::check(&verified.program).map_err(|error| differs(error.to_string()))?;
+        let texts = script.iter().flat_map(|script| &script.used).flat_map(Used::all);
+        let root = (!self.bench.is_the_solvers(&written, &came)).then_some((module, &*written, &came));
+        let leans = overlay::leans(&self.bench.permits(), root, texts, &stands, (&verified.program, &report));
+        let leans = leans.map_err(|why| (M6H_E_HOST, format!("{NOT_GRANTED}: {why}")))?;
         let expected = modules.active(module);
         let activation = modules
             .activate_module(module, expected, candidate.digest, CheckReference(candidate.reference.0))
             .map_err(refused)?;
         // The next start of the program knows whose text it is, also when it never ran.
         self.bench.activated(module, &written, &came);
+        if let Some(id) = &document {
+            self.bench.goes_on(id, &leans);
+        }
         // An entry that the new version does not export has no program any more.
         self.installed.retain(|_, program| program.module != module);
         let reference = hex(&candidate.reference.0);
@@ -983,7 +1024,7 @@ impl Programs {
             let (draws, takes) = drawing.get(entry).cloned().unwrap_or_default();
             let function = functions().find(|f| f.name == *entry);
             let params = function.map(|f| f.params.as_slice()).unwrap_or_default();
-            let own = matches!(class, Author::Own | Author::ForkedBuiltIn);
+            let own = matches!(whole, Author::Own | Author::ForkedBuiltIn);
             let wants = if own { inputs::wants(params) } else { Vec::new() };
             let unfilled = inputs::without(params, own).filter(|_| takes.is_none());
             let summary = report.summary(module, entry);
@@ -994,6 +1035,7 @@ impl Programs {
                 entry: entry.clone(),
                 text: written.clone(),
                 came: came.clone(),
+                author: whole,
                 closure: closure.clone(),
                 source: written.clone(),
                 reference: reference.clone(),
@@ -1008,6 +1050,7 @@ impl Programs {
                 reads,
                 publishes,
                 uses: uses.clone(),
+                leans: leans.clone(),
                 identity: session_identity.clone(),
             };
             self.installed.insert(row_id(module, entry), program);
@@ -1192,7 +1235,7 @@ impl Found {
             ("job", Json::Int(self.job as i64)),
             ("module", text(self.program.module.clone())),
             ("entry", text(self.program.entry.clone())),
-            ("author", text(texts::author(&self.program.came).name())),
+            ("author", text(self.program.author.name())),
             ("profile", text(self.basis.profile.name())),
             ("closure", text(self.program.closure.clone())),
             ("source", text(self.program.source.clone())),
@@ -1255,7 +1298,7 @@ fn literal_type(ty: &QTy) -> Option<String> {
 
 /// The entries that a check of `module` covers, in the module's order: its exported commands and views, or its
 /// exported functions when it has neither (the editor library's rule).
-fn entries(program: &c600_ir::Program, module: &str) -> Vec<String> {
+pub(crate) fn entries(program: &c600_ir::Program, module: &str) -> Vec<String> {
     let functions = || program.modules.iter().filter(|m| m.name == module).flat_map(|m| &m.functions);
     let runnable: Vec<String> = functions()
         .filter(|f| f.exported && matches!(f.kind, FnKind::Command | FnKind::View))
@@ -1279,7 +1322,7 @@ fn only_reads(summary: &c600_check::Summary) -> bool {
 }
 
 /// Whether a value of type `ty` may hold a word. A type that says nothing of its parts may.
-fn may_hold_word(ty: &Ty) -> bool {
+pub(crate) fn may_hold_word(ty: &Ty) -> bool {
     match ty {
         Ty::Word | Ty::MenuWord | Ty::CompressedWord | Ty::Var(_) | Ty::Fn(_) | Ty::Named { .. } => true,
         Ty::Record(fields) => fields.iter().any(|(_, field)| may_hold_word(&field.ty)),
@@ -1307,6 +1350,19 @@ fn drawing(
             (f.name.clone(), (publishes_drawing(program, report, module, &f.name), takes))
         })
         .collect()
+}
+
+/// Whether nothing gives the entry `name` of `module` its parameters while the script is not the solver's own. Rows that are
+/// marked in its drawing it gets ([`drawing`]).
+pub(crate) fn only_own_inputs(
+    program: &c600_ir::Program,
+    report: &c600_check::Report,
+    module: &str,
+    name: &str,
+) -> bool {
+    let functions = program.modules.iter().filter(|m| m.name == module).flat_map(|m| &m.functions);
+    let marked = drawing(program, module, report).get(name).is_some_and(|(_, takes)| takes.is_some());
+    !marked && functions.filter(|f| f.name == name).any(|f| inputs::without(&f.params, false).is_some())
 }
 
 /// Whether `function` of `module`, or a function that it may call, publishes a drawing that is written out in the call. A
@@ -1338,6 +1394,8 @@ pub(crate) fn run_jobs(turns: &mut Turns) -> Result<(), String> {
         turns.programs.flight = follow(turns, flight)?;
     }
     track(turns)?;
+    let bench = turns.programs.bench.clone();
+    bench.see_files(turns.services());
     let live = turns.live_jobs();
     let named = || live.iter().filter_map(|job| Some((job.job, job.row.as_deref()?)));
     turns.programs.views.bind(named());
@@ -1405,9 +1463,18 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
             }
         }
     }
+    if !flight.over {
+        // A consent ended while the run went on.
+        if let Some(error) = flight.program.unagreed(&turns.programs.bench.permits()) {
+            (flight.over, flight.stands.question) = (true, None);
+            flight.stop.ask();
+            turns.programs.ended(&flight, failure(&error), Some(error.clone()), None, Left::default());
+            flight.refused = Some(Box::new(error));
+        }
+    }
     if let Some(waiting) = flight.waiting.take() {
         if flight.over {
-            turns.finish_job(flight.job, Err(cancelled()));
+            turns.finish_job(flight.job, Err(flight.refused.take().map_or_else(cancelled, |error| *error)));
             return Ok(None);
         }
         return land(turns, flight, waiting);
@@ -1452,7 +1519,7 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
                 let error = ran.err().unwrap_or_else(cancelled);
                 turns.programs.ended(&flight, "failed", Some(error), None, Left::default());
             }
-            turns.finish_job(flight.job, Err(cancelled()));
+            turns.finish_job(flight.job, Err(flight.refused.take().map_or_else(cancelled, |error| *error)));
             return Ok(None);
         }
         return finish(turns, flight, ran);
@@ -1467,8 +1534,11 @@ fn look(turns: &mut Turns, program: &Installed) {
     }
 }
 
-/// Why the run `flight` is void now: what it stood on changed, or another text of an import is in use.
+/// Why the run `flight` is void now: what it stood on changed, another text of an import is in use, or a consent is gone.
 fn void(turns: &mut Turns, flight: &Flight) -> Result<Option<LayerError>, String> {
+    if let Some(why) = flight.program.unagreed(&turns.programs.bench.permits()) {
+        return Ok(Some(why));
+    }
     let outdated = outdated(turns, flight);
     Ok(flight.basis.changed(&Basis::of(turns)?, true).or(outdated))
 }
@@ -1838,6 +1908,9 @@ fn ready(turns: &Turns, job: &ProgramJob) -> Result<Installed, LayerError> {
         );
         return Err(LayerError::new(IDENTITY_MISMATCH, detail));
     }
+    if let Some(why) = program.unagreed(&turns.programs.bench.permits()) {
+        return Err(why);
+    }
     if let Some(why) = program.outdated(&turns.programs.bench.stands(), MODULE_NOT_CHECKED) {
         return Err(why);
     }
@@ -1875,18 +1948,17 @@ fn launch(
             .state()
             .menu()
             .ok_or_else(|| LayerError::new(IDENTITY_MISMATCH, "a jumbled script run requires a pinned menu"))?;
-        let alphabet = JumbleAlphabet::of(&exact, menu)
-            .map_err(|e| LayerError::new(IDENTITY_MISMATCH, e.to_string()))?
-            .pinned()
-            .map_err(|e| LayerError::new(IDENTITY_MISMATCH, e.to_string()))?;
-        Some((JumbledCopy { exact, derived }, alphabet))
+        let alphabet =
+            JumbleAlphabet::of(&exact, menu).map_err(|e| LayerError::new(IDENTITY_MISMATCH, e.to_string()))?;
+        let menu = alphabet.pinned().map_err(|e| LayerError::new(IDENTITY_MISMATCH, e.to_string()))?;
+        Some((JumbledCopy { exact, derived, alphabet }, menu))
     } else {
         None
     };
     let layer = turns.layer().map_err(closed)?;
     let launch = (!jumbled_mode).then(|| overlay::Launch::of(layer, &program.reference));
     let (jumbled, menu) = match jumbled_copy {
-        Some((copy, alphabet)) => (Some(copy), Some(alphabet)),
+        Some((copy, menu)) => (Some(copy), Some(menu)),
         None => (None, None),
     };
     let copy = Copied::of(layer, jumbled);
@@ -1916,9 +1988,17 @@ fn launch(
     let pad = Pad::new(published.clone());
     let bench = turns.programs.bench.clone();
     let past = bench.past();
+    let (consents, leans) = (bench.permits(), program.leans.clone());
+    // The solver agreed to a script, and not to what its file may have by now.
+    let file = program.document.clone().filter(|_| consents.script(&leans).is_some());
+    let mut file = file.zip(turns.services().beside());
     let work = move || {
         let mut runtime = runtime;
         let ran = catch_unwind(AssertUnwindSafe(|| {
+            // Where the file has another text, the next frame ends the consent.
+            if let Some(why) = consents.on_disk(&leans, file.as_mut()) {
+                return Err(LayerError::new(NOT_GRANTED, why));
+            }
             execute(&binding, &run, budget, &copy, &mut runtime, &given, &halt, &outbox, easel.as_ref(), pad)
         }))
         .unwrap_or_else(|_| Err(LayerError::new(RUNTIME_LOST, "the run panicked")));
@@ -1955,6 +2035,7 @@ fn launch(
         path,
         launch,
         over,
+        refused: None,
         stopped: false,
         waiting: None,
         stands: Box::default(),
@@ -2056,6 +2137,8 @@ impl Stop {
 struct JumbledCopy {
     exact: Arc<Exact>,
     derived: JumbleDerived,
+    /// The letters of the solve's menu.
+    alphabet: JumbleAlphabet,
 }
 
 /// What a run reads of the session, copied when it starts.
@@ -2299,6 +2382,26 @@ fn kept_apart(foreign: Option<&str>) -> String {
     format!("this word comes from a read of the state {why}, so it is no preview: {only}")
 }
 
+/// Whether a function that `binding` runs may take a word's trace key, so that the run pins the relation of the puzzle:
+/// which turns share no piece and may change places. The relation is of the model alone, and a key says of a word that
+/// the program has what it is under it; no word comes from it. A run without a key takes nothing of it along.
+fn takes_keys(binding: &Binding) -> bool {
+    let functions = binding.closure().program.modules.iter().flat_map(|module| &module.functions);
+    let mut open: Vec<&Expr> = functions.map(|function| &function.body).collect();
+    while let Some(one) = open.pop() {
+        if matches!(one, Expr::Prim { op: Prim::TraceKey, .. }) {
+            return true;
+        }
+        open.extend(one.children());
+    }
+    false
+}
+
+/// The end of a run whose relation could not be built.
+fn no_relation(why: impl std::fmt::Display) -> LayerError {
+    LayerError::new(KEY_CONTRACT_MISMATCH, why.to_string())
+}
+
 /// Runs the bound entry in the runtime's process, on the run's own thread.
 #[allow(clippy::too_many_arguments)]
 fn execute(
@@ -2345,7 +2448,8 @@ fn execute(
     // A stop from here on finds it at its next step.
     stop.lock().canceller = runtime.canceller();
     started.map_err(|fault| stopped(Cause::Lost(fault), stop))?;
-    let options = JobOptions { record: false, menu: run.menu.clone(), ..JobOptions::new(run.limits) };
+    let relation = takes_keys(binding).then(|| full_relation(&copied.kernel)).transpose().map_err(no_relation)?;
+    let options = JobOptions { record: false, menu: run.menu.clone(), relation, ..JobOptions::new(run.limits) };
     let job =
         BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused), stop))?;
     let context = RunContext {
@@ -2468,7 +2572,9 @@ fn execute_jumbled(
     }
     stop.lock().canceller = runtime.canceller();
     started.map_err(|fault| stopped(Cause::Lost(fault), stop))?;
-    let options = JobOptions { record: false, menu: run.menu.clone(), ..JobOptions::new(run.limits) };
+    let relation = takes_keys(binding).then(|| locality::relation(&jumbled.exact, &jumbled.alphabet));
+    let relation = relation.transpose().map_err(no_relation)?;
+    let options = JobOptions { record: false, menu: run.menu.clone(), relation, ..JobOptions::new(run.limits) };
     let job =
         BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused), stop))?;
     let context = RunContext {
@@ -2522,7 +2628,8 @@ fn execute_jumbled(
 }
 
 /// The view that a completed run of `binding` published, checked and built on the run's thread. `alone` says that the run
-/// did nothing else: it returned nothing, proposed nothing and changed nothing of the shell.
+/// did nothing else: it returned nothing, proposed nothing and changed nothing of the shell. A run of another author's script
+/// that read the state does not come here (OV-5), and none begins without the solver's consent ([`Installed::unagreed`]).
 fn draw(
     binding: &Binding,
     easel: Option<&Easel>,
@@ -2532,13 +2639,8 @@ fn draw(
     stop: &Stop,
 ) -> Result<Option<Drawn>, LayerError> {
     let author = binding.approval().entry.author;
-    if !matches!(author, Author::Own | Author::ForkedBuiltIn) {
-        let detail = format!(
-            "a script of class `{}` draws nothing: only the solver's own script or a fork of a shipped one does. Copy its \
-             text into a new script, read it, and check and activate that",
-            author.name()
-        );
-        return Err(LayerError::new(NOT_GRANTED, detail));
+    if matches!(author, Author::Unknown | Author::BuiltIn) {
+        return Err(LayerError::new(NOT_GRANTED, format!("a script of class `{}` draws nothing", author.name())));
     }
     if !alone {
         let detail = "a program that draws does nothing else: it returns nothing, proposes no word and changes nothing \
@@ -2600,6 +2702,8 @@ fn stopped(cause: Cause, stop: &Stop) -> LayerError {
 /// document ([`m6h_program_text`]) and for the module's exported commands (what it exports when it has none), and makes
 /// it the module's active version. A text that is not the document's, another class, other entries, another closure
 /// digest and a program that the policy refuses answer [`M6H_E_HOST`] with the host's code and reason and change nothing.
+/// A document of the class `imported` or `unknown` answers the same with the code `LG3:capability.not_granted` until the
+/// solver has agreed to its text (`script` and `agree` of [`crate::overlay::m6h_overlay_copies`]).
 /// The imports of a script are resolved here again, with the copies that this host has in use, and the bundle's `manifest`
 /// and `lock` count for nothing then. Once another text of an import by name is in use, no run of the module begins until it
 /// is checked and activated again, and one in progress is void.
@@ -2640,6 +2744,8 @@ fn set(shell: &mut ShellHost, program: &str, runtime: &str, kept: Option<&KeptVe
     if let Some(easel) = easel {
         turns.programs.views.set_easel(easel);
     }
+    let bench = turns.programs.bench.clone();
+    bench.see_files(turns.services());
     // Of several scripts with this text it is the one that the field shows. A kept version belongs to the script that it came from,
     // also where that has another text by now: a preview of it says so.
     let then = kept.and_then(|kept| kept.script.clone()).filter(|id| turns.services().script(id).is_some());

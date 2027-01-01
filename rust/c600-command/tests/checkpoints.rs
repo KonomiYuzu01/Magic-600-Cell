@@ -486,25 +486,32 @@ fn a_return_earns_nothing_and_changes_no_record() {
     // Turns after the end change what the record says of the start, whatever is taken back afterwards.
     f.turn(&[7, 9]);
     f.undo();
-    let (solved, facts) = (f.layer.solve_record(begun).unwrap(), f.layer.completion().facts);
+    // All but what was tried beside it: turns that a return leaves behind stay tried.
+    let record = |f: &Solve| {
+        let mut read = f.layer.solve_record(begun).unwrap().as_object().unwrap().clone();
+        let beside = ["line", "tried"].map(|name| read.remove(name).unwrap().as_i64().unwrap());
+        (Value::Object(read), beside[1])
+    };
+    let ((solved, none), facts) = (record(&f), f.layer.completion().facts);
     f.turn(&[7, 9]);
-    let other = f.layer.solve_record(begun).unwrap();
+    let other = record(&f);
+    assert_eq!((none, other.1), (0, 2));
 
     f.back_to("solved");
     assert_eq!((moments(&f), f.layer.completion().solve), (vec![("complete", done)], begun));
     // The record is again what it was at the mark: the same steps, turns, commits and dates.
-    assert_eq!(f.layer.solve_record(begun).unwrap(), solved);
+    assert_eq!(record(&f), (solved.clone(), 2));
     assert_eq!(f.layer.completion().facts, facts);
-    assert_eq!(f.reopened().layer.solve_record(begun).unwrap(), solved);
+    assert_eq!(record(&f.reopened()), (solved.clone(), 2));
     f.undo();
-    assert_eq!(f.layer.solve_record(begun).unwrap(), other);
+    assert_eq!(record(&f), other);
     f.step(Direction::Redo);
-    assert_eq!(f.layer.solve_record(begun).unwrap(), solved);
+    assert_eq!(record(&f), (solved.clone(), 2));
     // Back in the mixed puzzle and to the solved mark: neither is a step that finishes.
     f.back_to("mixed");
     f.back_to("solved");
     assert_eq!(told(&f), earned);
-    assert_eq!(f.layer.solve_record(begun).unwrap(), solved);
+    assert_eq!(record(&f), (solved.clone(), 2));
     // The solver's own turns after a return count on from the mark.
     let last = f.turn(&[1]);
     let read = f.layer.solve_record(begun).unwrap();
@@ -537,6 +544,11 @@ fn no_script_marks_a_place_or_returns() {
     f.save("mine");
     f.turn(&star(20));
     f.back_to("mine");
+    f.press(RECORDING_STOP_ROW, json::object([("recording", text("tape"))]));
+    assert_eq!(f.layer.recording("tape"), None, "the return went back before the start");
+    f.press(RECORDING_START_ROW, json::object([("name", text("tape"))]));
+    f.turn(&star(33));
+    f.save("later");
     f.press(RECORDING_STOP_ROW, json::object([("recording", text("tape"))]));
     let tape = format!("{:?}", f.layer.recording("tape").unwrap());
     assert!(tape.contains("operation.execute") && !tape.contains("checkpoint"), "{tape}");

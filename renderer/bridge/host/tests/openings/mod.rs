@@ -5,6 +5,7 @@
 //! Nor do these: a close that fails takes the opening with it, although the open solve stays; an opening that ended without
 //! its solve stands in the checker's lines as a command.
 
+pub mod leaving;
 mod practice;
 
 use super::*;
@@ -23,10 +24,10 @@ thread_local! {
 }
 
 /// While it lives, [`Run::send`] opens beside the frame whatever can, and takes it over once it stands.
-struct Beside;
+pub struct Beside;
 
 impl Beside {
-    fn on() -> Beside {
+    pub fn on() -> Beside {
         BESIDE.set(true);
         Beside
     }
@@ -427,6 +428,39 @@ fn only_the_solve_that_was_asked_for_is_taken_over() {
         assert_eq!((receipts.len(), at(&receipts[0], "outcome")), (1, &text(outcome)));
     }
     run.close();
+}
+
+/// Never 2, too: the solve that is taken over is not the one that the worker replayed, since another program changed its
+/// journal meanwhile. Nothing is written then, no step of the way there in the open solve either. Windows lets nobody change
+/// it ([`c600_session::disk::Mark`]).
+#[test]
+fn a_solve_that_changed_since_the_replay_is_taken_over_on_no_way() {
+    for way in [Way::Resume, Way::Torn, Way::Return, Way::Undo] {
+        let tmp = Temp::new(&format!("changed-{way:?}"));
+        let run = Run::new();
+        let request = ways(&tmp, &run, way);
+        let (open, journal) = (run.status(), target(&tmp, way).join("journal"));
+        let whole = fs::read(&journal).unwrap();
+        let job = run.opens(&request);
+        run.stands();
+        let mut changed = whole.clone();
+        let last = changed.len() - 30;
+        changed[last] ^= 1;
+        if fs::write(&journal, changed).is_err() {
+            assert!(run.stop(job));
+            continue;
+        }
+        let all = contents(&tmp.0);
+        assert_eq!(run.take(job), M6H_E_SESSION, "{way:?}");
+        assert!(run.error().contains("the journal changed while it was being opened"), "{way:?}: {}", run.error());
+        assert!(contents(&tmp.0) == all, "{way:?}: something was written");
+        same(&open, &run.status());
+        fs::write(&journal, whole).unwrap();
+        let job = run.opens(&request);
+        run.stands();
+        run.ok(run.take(job));
+        assert_ne!(at(&run.answer(), "session"), at(&open, "session"), "{way:?}");
+    }
 }
 
 /// Never 3: something that the solver did in the open solve while the other one was being opened is lost, or the open

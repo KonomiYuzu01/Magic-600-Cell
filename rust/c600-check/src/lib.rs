@@ -2988,6 +2988,41 @@ enum Site {
     Boundary,
 }
 
+/// How many types the checker writes out for the values in one function, and how deep one of them goes. A line can build on the
+/// one before it, so a short text can ask for a type without measure, and a text may come from anybody: what goes beyond is
+/// refused. The largest function of the shipped scripts takes about 8,300 (`example_trend.draw`).
+const TYPES: usize = 1 << 20;
+const DEEP: usize = 256;
+
+/// Takes the types that `ty` is written out of from `left`. `false` when they are more, or nested deeper than `deep`.
+fn counted(ty: &Ty, deep: usize, left: &mut usize) -> bool {
+    if deep == 0 || *left == 0 {
+        return false;
+    }
+    *left -= 1;
+    let mut within = |part: &QTy| counted(&part.ty, deep - 1, left);
+    match ty {
+        Ty::Record(fields) => fields.iter().all(|(_, field)| within(field)),
+        Ty::Fn(f) => f.params.iter().all(&mut within) && within(&f.result),
+        ty => ty.parts().into_iter().all(within),
+    }
+}
+
+/// The same of a value, which keeps the values of its fields beside its type.
+fn counted_val(v: &Val, deep: usize, left: &mut usize) -> bool {
+    counted(&v.ty, deep, left) && v.fields.iter().flatten().all(|field| counted_val(field, deep - 1, left))
+}
+
+/// In how many places a type has a type variable.
+fn variables(ty: &Ty) -> usize {
+    match ty {
+        Ty::Var(_) => 1,
+        Ty::Record(fields) => fields.iter().map(|(_, field)| variables(&field.ty)).sum(),
+        Ty::Fn(f) => f.params.iter().chain([&f.result]).map(|part| variables(&part.ty)).sum(),
+        ty => ty.parts().into_iter().map(|part| variables(&part.ty)).sum(),
+    }
+}
+
 #[derive(Default)]
 struct Env {
     vars: Vec<(String, Val)>,
@@ -3027,6 +3062,8 @@ struct Checker<'p> {
     steer: u32,
     cur: (usize, usize),
     path: Vec<u32>,
+    /// What is left of [`TYPES`] in the current function.
+    types_left: usize,
     found: Vec<Found>,
 }
 
@@ -3067,6 +3104,7 @@ impl<'p> Checker<'p> {
             steer: 0,
             cur: (0, 0),
             path: Vec::new(),
+            types_left: TYPES,
             found: Vec::new(),
         })
     }
@@ -3767,6 +3805,12 @@ impl<'p> Checker<'p> {
             self.at(arg, |c| c.mismatch_of(&expected, &supplied, |a, b| widen(a, b).is_some(), &note));
             return Ok((Val::unknown(), needs));
         }
+        // Each type variable of the result may be written out as all that the arguments are.
+        let mut left = self.types_left;
+        let within = vals.iter().all(|v| counted_val(v, DEEP, &mut left));
+        if !within || variables(&result.ty).saturating_mul(self.types_left - left) > self.types_left {
+            return Err(self.too_large());
+        }
         let v = match result_val(result, params, vals, callee, control) {
             Ok(v) => v,
             Err(Conflict { arg, var, expected, supplied }) => {
@@ -3832,6 +3876,7 @@ impl<'p> Checker<'p> {
         let f = &module.functions[fi];
         self.cur = (mi, fi);
         self.path.clear();
+        self.types_left = TYPES;
         let mut signature = f.params.iter().map(|p| &p.ty.ty).chain([&f.result.ty]);
         if let Some((code, note)) = signature.find_map(goal_index_error) {
             self.record(code, None, None, note);
@@ -3911,7 +3956,22 @@ impl<'p> Checker<'p> {
         Ok(())
     }
 
+    fn too_large(&self) -> IrError {
+        let note =
+            format!("more than {TYPES} types in the values of one function, or one nested more than {DEEP} deep");
+        self.err(format!("too large a type: {note}"))
+    }
+
+    /// Checks an expression, whose value is counted against [`TYPES`].
     fn expr(&mut self, e: &'p Expr, env: &mut Env) -> Result<(Val, Summary), IrError> {
+        let (v, s) = self.expr_of(e, env)?;
+        if !counted_val(&v, DEEP, &mut self.types_left) {
+            return Err(self.too_large());
+        }
+        Ok((v, s))
+    }
+
+    fn expr_of(&mut self, e: &'p Expr, env: &mut Env) -> Result<(Val, Summary), IrError> {
         if let Some((code, note)) = written_types(e).into_iter().find_map(goal_index_error) {
             self.record(code, None, None, note);
             return Ok((Val::unknown(), Summary::default()));

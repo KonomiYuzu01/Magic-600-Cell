@@ -26,7 +26,7 @@ const ROWS: [(&str, &str, bool); 20] = [
     ("solve.goal.begin", r#"{"name": "the first ring", "done": "when it is closed"}"#, true),
     ("solve.goal.name", r#"{"goal": {"record": "goal/1", "version": 1}, "name": "n"}"#, true),
     ("solve.goal.end", r#"{"goal": {"record": "goal/1", "version": 1}}"#, true),
-    ("recording.stretch.set", r#"{"first": 1, "last": 2, "line": 0, "name": "n"}"#, false),
+    ("recording.stretch.set", r#"{"first": 1, "last": 2, "line": 0, "name": "n"}"#, true),
     ("protection.layer.save", LAYER, true),
     ("protection.layer.switch", r#"{"layer": {"record": "lock/1", "version": 1}, "on": false}"#, true),
     ("protection.layer.remove", r#"{"layer": {"record": "lock/1", "version": 1}}"#, true),
@@ -50,25 +50,6 @@ const ROWS: [(&str, &str, bool); 20] = [
 const CLAIMS: [&str; 2] = ["research.claim.make", "research.claim.edit"];
 /// The research host's row of a check, which a script starts from a claim only.
 const CHECK: &str = "research.check.run";
-
-/// The rows whose words or numbers no recording keeps: a layer's version means nothing in another solve. The steps of the
-/// desk history are not among them.
-const UNRECORDED: [&str; 14] = [
-    "session.branch.open",
-    "session.branch.name",
-    "session.branch.take",
-    "session.branch.drop",
-    "solve.goal.begin",
-    "solve.goal.name",
-    "solve.goal.end",
-    "recording.stretch.set",
-    "protection.layer.save",
-    "protection.layer.switch",
-    "protection.layer.remove",
-    "solve.plan.set",
-    "solve.plan.take",
-    "file.box.set",
-];
 
 const SHEET: &str = r#"{"payload": [1, 2], "provenance": "block", "record": "own"}"#;
 
@@ -533,10 +514,10 @@ fn no_entry_takes_the_place_of_the_solvers_rows() {
     }
 }
 
-/// A recording keeps the steps of the desk history and their undo and redo, the solver's blocks, and none of the solver's
-/// words and locks.
+/// A recording is a stretch of the move history (ADR-D01.2), so none of these rows is a step of one: no word and no lock,
+/// and no step of the desk history either.
 #[test]
-fn a_recording_keeps_the_desks_steps_and_no_words() {
+fn a_recording_has_none_of_the_rounds_rows() {
     let mut f = fixture();
     let started = f.press(RECORDING_START_ROW, json::object([("name", text("r"))]));
     assert!(matches!(started.status, Status::Completed(_)), "{:?}", started.status);
@@ -544,11 +525,7 @@ fn a_recording_keeps_the_desks_steps_and_no_words() {
         f.press(id, parse(args));
     }
     f.press(RECORDING_STOP_ROW, json::object([("recording", text("r"))]));
-    let kept: Vec<&str> =
-        f.layer.recording("r").expect("the recording").steps.iter().map(|step| step.row.as_str()).collect();
-    let older = ["block.add_current", "block.add_home", "block.remove"];
-    let expected = ROWS.iter().map(|row| row.0).filter(|id| !UNRECORDED.contains(id)).chain(older);
-    assert_eq!(kept, expected.collect::<Vec<_>>());
+    assert_eq!((f.layer.recording("r"), f.layer.recordings().len()), (None, 0));
 }
 
 /// The references name one version of one record under the prefix of their kind, the open types take an object or a

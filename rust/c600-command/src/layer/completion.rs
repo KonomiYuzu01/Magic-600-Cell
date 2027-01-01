@@ -376,7 +376,7 @@ impl Completion {
     }
 
     /// The orbits as the action `order` of the moves left them.
-    fn stood_at(&self, order: u64) -> Option<Vec<Since>> {
+    pub(super) fn stood_at(&self, order: u64) -> Option<Vec<Since>> {
         self.stood.get(&order).and_then(|stood| (**stood).clone())
     }
 

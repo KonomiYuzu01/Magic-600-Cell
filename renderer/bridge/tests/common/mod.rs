@@ -18,6 +18,8 @@ use c600_render_ffi::{CoreFunctions, DllCore};
 #[path = "../../../../rust/c600-render/tests/support/mod.rs"]
 pub mod support;
 
+pub mod stages;
+
 pub use support::Driver;
 
 /// What a context points to.

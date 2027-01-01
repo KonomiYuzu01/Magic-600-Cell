@@ -1,6 +1,8 @@
 //! A copy in the place of the shipped module that it was made from (K2's package C3b): what its kept line says, whether it
-//! fits the program as it is now, and what changes with it. The bytes come from the archive in the overlay's folder
-//! (`c600-overlay`), which checks their digests and knows nothing of modules; this file opens none.
+//! fits the program as it is now, and what changes with it. A module that the solver wrote from nothing is kept as well
+//! (P7-H2): its line is itself alone ([`Kept::own`]), it takes no module's place, and other scripts import it. The bytes
+//! come from the archive in the overlay's folder (`c600-overlay`), which checks their digests and knows nothing of modules;
+//! this file opens none.
 //!
 //! - [`Kept`] is the line of a copy read back whole: each record with its text, nearest first. There is none of a line that
 //!   [`Document::lineage`] does not verify, so class, origin and parents are the host's record and never the text's word.
@@ -19,6 +21,7 @@ use c600_run::provenance::Pin;
 use c600_syntax::ast::{Item, ParsedFile};
 use c600_syntax::{lexemes, LexemeKind, Span};
 
+use super::script::fault_alone;
 use super::{
     catalogue, check_exports, materialize, parse, prepare, problem, target, Document, Ingress, Managed, Materialized,
     Origin, Problem, Request, Snapshot,
@@ -29,7 +32,7 @@ use crate::code::{
 use crate::{verify, Identity};
 
 /// Where [`materialize`] puts the text of the module itself.
-const ROOT: &str = "src/root.6cs";
+pub(super) const ROOT: &str = "src/root.6cs";
 
 /// Why a copy is not read or does not take a place: the stable code, and words that name the module and what does not
 /// fit. What works instead is the caller's to add.
@@ -40,7 +43,7 @@ pub struct Misfit {
 }
 
 impl Misfit {
-    fn new(problem: Problem, words: impl Into<String>) -> Misfit {
+    pub(super) fn new(problem: Problem, words: impl Into<String>) -> Misfit {
         Misfit { problem, words: words.into() }
     }
 }
@@ -51,7 +54,7 @@ impl fmt::Display for Misfit {
     }
 }
 
-/// The verified line of an own module: the module first, then each one that it was copied from.
+/// The verified line of an own module: the module first, then each one that it was copied from, if it is a copy.
 #[derive(Clone, Debug)]
 pub struct Kept {
     line: Vec<(Origin, Vec<u8>)>,
@@ -87,6 +90,22 @@ impl Kept {
             Misfit::new(problem, format!("{name} is not read: {why}"))
         })?;
         Ok(kept)
+    }
+
+    /// The module `source`, which was copied from no other and came by `ingress`, as a line that begins with
+    /// [`Origin::new`]. What its imports name is for [`super::shelve`] to judge.
+    pub fn own(source: &[u8], ingress: Ingress) -> Result<Kept, Misfit> {
+        let record = Origin::new(source, ingress).map_err(|problem| {
+            let why =
+                fault_alone(source).unwrap_or_else(|| format!("the language check refuses it ({})", problem.code));
+            Misfit::new(problem, format!("this text was not saved: {why}"))
+        })?;
+        let name = record.key().module.clone();
+        if catalogue().contains_key(&name) {
+            let why = "the program has a module of this name itself; give yours another";
+            return Err(Misfit::new(problem(NOT_GRANTED, &name), format!("{name} was not saved: {why}")));
+        }
+        Ok(Kept { line: vec![(record, source.to_vec())] })
     }
 
     /// A copy of the shipped module `place`, as this program has it, under the name `id`.

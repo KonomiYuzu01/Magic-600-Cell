@@ -18,6 +18,7 @@ use c600_command::{
     Store, Table, Transaction, TransactionKind, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW,
     LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_SAVE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
+use c600_editor::StageLimits;
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_log::{CursorAction, DocumentIdentity, LayoutAction, Log, MoveAction};
@@ -71,6 +72,15 @@ fn fixture(files: &MemFiles, preferences: &str) -> Fixture {
 }
 
 fn installed(files: &MemFiles, preferences: &str, own: Option<&MemFiles>) -> Fixture {
+    arranged(files, |service| {
+        service.set_preferences(Some(preferences.to_owned()));
+        if let Some(own) = own {
+            service.set_session_files(Box::new(own.clone()));
+        }
+    })
+}
+
+fn arranged(files: &MemFiles, arrange: impl FnOnce(&mut DocumentStore)) -> Fixture {
     let k = common::kernel();
     let store = JournalStore::create(Box::new(MemDisk::new())).expect("an empty disk takes a session");
     let reader = store.history_reader();
@@ -84,10 +94,7 @@ fn installed(files: &MemFiles, preferences: &str, own: Option<&MemFiles>) -> Fix
         ProtectedSet::none(),
     );
     let mut service = DocumentStore::new(k, Table::h08(), reader, Box::new(files.clone()), SESSION_FILE);
-    service.set_preferences(Some(preferences.to_owned()));
-    if let Some(own) = own {
-        service.set_session_files(Box::new(own.clone()));
-    }
+    arrange(&mut service);
     let docs = SharedDocuments::new(service);
     layer.set_documents(Box::new(docs.clone()));
     Fixture { layer, shell: Shell::new(Secret::fixed(SECRET), "shell"), frames: HeadlessFrames::new(), docs }
@@ -1275,4 +1282,58 @@ fn a_script_with_windows_line_ends_compiles_as_the_editor_reads_it() {
     assert_eq!(compiled("logs/windows-bad.6cs", script.replace("return 1", "return x").replace('\n', "\r\n")), bad);
     let lone = compiled("logs/lone.6cs", script.replace("return 1;\n", "return 1;\r"));
     assert_eq!(lone.0, Some(Value::Bool(false)));
+}
+
+/// Never: the compile passes a stage that the host's editor refuses. With the host's limits a stage that counts more than
+/// it says is refused, in a script and in the cell of a notebook; without them it is checked as a module is, and a module is
+/// compiled as before either way.
+#[test]
+fn a_stage_is_compiled_under_the_limits_of_the_host() {
+    let stage = |ops: u64| {
+        format!(
+            "edition \"6cs-1\";\nstage vertex s ops {ops} overdraw 1;\n\n\
+             export fn main(x: Approx<P24>, y: Approx<P24>, z: Approx<P24>, w: Approx<P24>)\n    \
+             -> record {{ x: Approx<P24>, y: Approx<P24>, z: Approx<P24> }} effects [] {{\n    \
+             return record {{ x = approx_add(x, w), y = approx_add(y, w), z = approx_add(z, w) }};\n}}\n"
+        )
+    };
+    let module = "edition \"6cs-1\";\nmodule m requires [];\n\nexport fn f() -> Nat effects [] {\n    return 1;\n}\n";
+    let notebook = |script: &str| {
+        let script = text(script).canonical();
+        format!(
+            "{{\"format\":\"600-cell-notebook-1\",\"title\":\"n\",\"cells\":[\n\
+             {{\"id\":\"a\",\"kind\":\"script\",\"module\":\"s\",\"text\":{script}}}\n],\"unknown\":{{}}}}\n"
+        )
+    };
+    let limits = StageLimits {
+        tier: 1,
+        weights: [("approx_add".to_owned(), 1)].into(),
+        max_ops: 256,
+        max_overdraw: 108,
+        max_loop_count: 8,
+        max_loop_depth: 2,
+    };
+    for limited in [false, true] {
+        let files = MemFiles::new();
+        let mut f = arranged(&files, |service| {
+            if limited {
+                service.set_stage_limits(limits.clone());
+            }
+        });
+        let mut compiled = |name: &str, contents: &str| {
+            files.put(name, contents.as_bytes());
+            f.press(DOCUMENT_OPEN_ROW, json::object([("file", text(name))]));
+            let compiled = f.job(DOCUMENT_COMPILE_ROW, json::object([("document", text(name))]));
+            let problems = compiled.get("problems").and_then(Value::as_array).unwrap();
+            let code = problems.first().map(|one| one.get("code").and_then(Value::as_str).unwrap().to_owned());
+            assert_eq!(compiled.get("passed"), Some(&Value::Bool(code.is_none())), "{}", compiled.canonical());
+            code
+        };
+        assert_eq!(compiled("logs/module.6cs", module), None);
+        assert_eq!(compiled("logs/enough.6cs", &stage(3)), None);
+        let refused = limited.then(|| "LG2:type.stage_rule_violation".to_owned());
+        assert_eq!(compiled("logs/less.6cs", &stage(2)), refused, "with the limits: {limited}");
+        assert_eq!(compiled("logs/enough.6nb", &notebook(&stage(3))), None);
+        assert_eq!(compiled("logs/less.6nb", &notebook(&stage(2))), refused, "a cell, with the limits: {limited}");
+    }
 }

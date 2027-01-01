@@ -156,7 +156,7 @@ use crate::receipt::{
     ResultRef, Revision, Status,
 };
 use crate::recording::{
-    JOB_STOP_ROW, RECORDING_CONVERT_ROW, RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW,
+    JOB_STOP_ROW, RECORDING_CONVERT_ROW, RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, STRETCH_ROW,
 };
 use crate::repair::{self, REPAIR_LIST_ROW};
 use crate::sets::{saved_set_record, SavedSet, REPLACE, SAVED_SET_PREFIX, SET_SAVE_RECORD, SET_SAVE_ROW};
@@ -225,6 +225,7 @@ mod shelves;
 pub mod sockets;
 pub mod solve_record;
 pub mod solving;
+mod stretches;
 pub mod timer;
 pub mod variants;
 use timer::{REPORT, START, STOP};
@@ -1145,14 +1146,6 @@ fn seated(id: &str) -> bool {
         || matches!(id, BOX_ROW | LOG_SUMMARY_ROW)
 }
 
-/// Whether no recording keeps `id`: what the solver says of a solve in words, where a document stands, a line, whose action
-/// number means nothing in another solve, and a layer of locks or the lock of a place, whose version means nothing there.
-/// What an older recording has stays as it is. The steps of the desk history are kept, so that a recording that undoes one
-/// plays as it was made.
-fn unrecorded(id: &str) -> bool {
-    goals::row(id) || branches::row(id) || plan::row(id) || locks::WRITERS.contains(&id) || id == BOX_ROW
-}
-
 /// The refusal of a row that nothing here carries out.
 fn not_built(id: &str) -> Error {
     Error::new(code::ROW_NOT_BUILT, format!("`{id}` is not in this build yet"))
@@ -1842,6 +1835,7 @@ impl<S: Store> CommandLayer<S> {
         self.replay_line(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_lock(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_block(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_stretch(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_plan(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_next(stored).map_err(|detail| unadmitted(&detail))?;
         if !self.timer_valid(stored) {
@@ -3269,10 +3263,11 @@ impl<S: Store> CommandLayer<S> {
         self.check_role(&row.id, args)?;
         self.check_setup(&row.id, args)?;
         self.check_solve_record(&row.id, args)?;
+        self.check_lock(&row.id, args)?;
         self.check_goal(&row.id, args)?;
+        self.check_stretch(&row.id, args)?;
         self.check_plan(&row.id, args)?;
         self.check_next(&row.id, args)?;
-        self.check_lock(&row.id, args)?;
         if row.id == MACRO_SELECT_ROW {
             self.macro_pin(&named["macro"])?;
         }
@@ -3535,9 +3530,8 @@ impl<S: Store> CommandLayer<S> {
             id if setups::row(id) => self.setups_gate(id),
             // A live job stops with or without a recorder; a playback is the only one that needs it (K2 P1, draft).
             JOB_STOP_ROW if !self.jobs.is_empty() || !self.running.is_empty() => Ok(()),
-            RECORDING_START_ROW | RECORDING_STOP_ROW | RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW | JOB_STOP_ROW => {
-                self.recording_gates(row)
-            }
+            RECORDING_START_ROW | RECORDING_STOP_ROW | STRETCH_ROW => Ok(()),
+            RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW | JOB_STOP_ROW => self.recording_gates(row),
             RECORD_ROW => match self.provenance {
                 Some(_) => Ok(()),
                 None => {
@@ -3771,9 +3765,8 @@ impl<S: Store> CommandLayer<S> {
         if self.receipts.contains_key(&key) || self.lost.contains_key(&key) {
             return self.kernel_outcome(caller, &invocation.command, &request);
         }
-        // A manual step's pending entry is dispatched now (EV4.20); capture reads the invocation before it runs.
+        // A manual step's pending entry is dispatched now (EV4.20).
         self.rec.awaiting.remove(&key);
-        let captured = self.capture_begin(caller, &invocation, &request);
         self.tell_effort(&invocation);
         let (job, status) = match self.dispatch(caller, &invocation, &request, &inputs, approved) {
             Ok(answer) => answer,
@@ -3789,9 +3782,8 @@ impl<S: Store> CommandLayer<S> {
             return receipt;
         }
         let receipt = Receipt { command: invocation.command.clone(), request: request.clone(), job, status };
-        let record = self.receipts.entry(key.clone()).or_insert(Record { request, receipt, durable: false });
+        let record = self.receipts.entry(key).or_insert(Record { request, receipt, durable: false });
         let receipt = record.receipt.clone();
-        self.capture_end(captured, key);
         self.reconcile_children();
         receipt
     }
@@ -3929,7 +3921,8 @@ impl<S: Store> CommandLayer<S> {
             RESTORE_ROW => self.return_to_mark(caller, invocation, request),
             OBJECT_COPY_ROW => self.copy_object(&row, args),
             RECORDING_START_ROW => self.recording_start(&row, args),
-            RECORDING_STOP_ROW => self.recording_stop(&row, args),
+            RECORDING_STOP_ROW => self.recording_stop(Meta::of(caller, invocation, request), &row, args),
+            STRETCH_ROW => self.write_stretch(Meta::of(caller, invocation, request), &row, &invocation.args),
             RECORDING_PLAY_ROW => self.recording_play(caller, invocation, &row, args),
             RECORDING_CONVERT_ROW => self.recording_convert(caller, invocation, request, &row, args),
             JOB_STOP_ROW => {
@@ -7751,7 +7744,7 @@ const OWNERS: [Owned; 18] = [
     Owned { prefix: plan::PREFIX, rows: &plan::WRITERS, words: &["tomorrow", "orbits.*.note"] },
     Owned { prefix: next::RECORD, rows: &next::ROWS, words: &[] },
     Owned { prefix: sockets::PREFIX, rows: &sockets::ROWS, words: &[] },
-    Owned { prefix: crate::recording::STRETCH_PREFIX, rows: &[crate::recording::STRETCH_ROW], words: &["name"] },
+    Owned { prefix: crate::recording::STRETCH_PREFIX, rows: &stretches::ROWS, words: &["name"] },
     Owned { prefix: BOX_PREFIX, rows: &[BOX_ROW], words: &[] },
     Owned {
         prefix: forms::CLAIM_PREFIX,

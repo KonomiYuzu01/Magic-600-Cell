@@ -252,7 +252,7 @@ pub enum Version {
 
 /// The digest and the bytes of the file of the opening `number`, which is read now, or `None` without one. The document
 /// says from here on how that file stands to it. One that is there and does not read is an error, and changes nothing.
-fn present(held: &mut impl Held, document: &str, number: u64) -> Result<Option<(String, Vec<u8>)>, Error> {
+pub(super) fn present(held: &mut impl Held, document: &str, number: u64) -> Result<Option<(String, Vec<u8>)>, Error> {
     let (files, place) = held.with(|s| Ok((s.files.clone(), s.current(document, number)?.file.clone())))?;
     let Some(place) = place else { return Ok(None) };
     let found = match files.read_at(&place.name, &place.at) {
@@ -286,6 +286,15 @@ pub(super) fn look(held: &mut impl Held, document: &str) -> Result<Value, Error>
             json::object([("contents", contents), ("sha256", text(&sha256))])
         });
         held.with(|s| Ok(filled(s.document(document)?, [("disk", disk)])))
+    })
+}
+
+/// Whether the document's file has another text now ([`super::DocumentWorker::changed`]).
+pub(super) fn other_text(held: &mut impl Held, document: &str) -> Result<bool, Error> {
+    let Ok(number) = held.with(|s| s.opening(document)) else { return Ok(false) };
+    in_turn(held, number, |held| {
+        present(held, document, number)?;
+        held.with(|s| Ok(s.current(document, number)?.note == Some(CHANGED)))
     })
 }
 

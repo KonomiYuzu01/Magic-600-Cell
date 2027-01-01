@@ -33,8 +33,8 @@ use c600_log::notebooks;
 use c600_session::code::DISK_FULL;
 use c600_session::disk::FsDisk;
 use c600_session::documents::{
-    on_durable_step, on_hard_link, on_points, DocumentStore, Files, Folders, FsFiles, MemFiles, PictureState, Place,
-    Places, Point, SharedDocuments, Version,
+    on_durable_step, on_hard_link, on_points, DocumentStore, Files, Folders, FsFiles, MemFiles, NewPicture,
+    PictureState, Place, Places, Point, SharedDocuments, Version,
 };
 use c600_session::fresh::{one_name, Fresh, Rules};
 use c600_session::persist::backup::{Backup, Capacity, Fs, Meter};
@@ -918,6 +918,230 @@ fn a_picture_that_is_gone_or_changed_holds_no_text_back() {
     let saved = docs.save(id).unwrap();
     assert_eq!(saved.get("problem").and_then(|p| p.get("line")), Some(&Value::Int(1)), "{saved:?}");
     assert_eq!((desk.get("home/copy.6nb"), dirty(&docs, id)), (b"{\"format\"".to_vec(), false));
+}
+
+// ----- a picture's cell -----
+
+/// The number of the opening that `id` has now.
+fn number(docs: &SharedDocuments, id: &str) -> u64 {
+    field(docs, id, "number").as_i64().unwrap() as u64
+}
+
+fn asked<'a>(name: &'a str, after: Option<&'a str>, bytes: &'a [u8]) -> NewPicture<'a> {
+    NewPicture { name, caption: "after step 12", after, bytes }
+}
+
+/// The ids and names of the pictures in the text of `id`, in their order, with the ids of the other cells.
+fn cells(docs: &SharedDocuments, id: &str) -> Vec<(String, Option<String>)> {
+    let book = notebook::read(&contents(docs, id)).unwrap();
+    let name = |cell: &Cell| match &cell.body {
+        Body::Picture { name, .. } => Some(name.clone()),
+        _ => None,
+    };
+    book.cells().iter().map(|cell| (cell.id.clone(), name(cell))).collect()
+}
+
+/// The picture is kept and its cell made beside the window's thread. The text gets the cell in one step, where the solver put
+/// it, with what the answer says.
+#[test]
+fn a_picture_and_its_cell_are_one_act() {
+    let desk = Desk::new();
+    let mut docs = desk.start();
+    let (a, b) = (picture(1), picture(2));
+    let made = create(&mut docs, &notebook("one", &[]));
+    let mut worker = docs.worker(Arc::default());
+    let at = (&*made, number(&docs, &made));
+    let before = contents(&docs, &made);
+    let cell = worker.picture_cell(at, &asked("ring.png", Some("t"), &a)).unwrap();
+    assert_eq!(contents(&docs, &made), before, "nothing is in the text yet");
+    let told = docs.with(|s| s.put_picture_cell(&cell)).unwrap().expect("the text is as it was");
+    assert_eq!(told.get("sha256"), Some(&text(&sha256_hex(&contents(&docs, &made)))));
+    assert_eq!((told.get("edit"), told.get("dirty")), (Some(&field(&docs, &made, "edit")), Some(&Value::Bool(true))));
+    let id = cell.cell.get("id").and_then(Value::as_str).unwrap().to_owned();
+    assert_eq!((cell.at, cells(&docs, &made)), (1, vec![("t".into(), None), (id, Some("ring.png".into()))]));
+    let as_written = contents(&docs, &made);
+    let line = String::from_utf8(as_written).unwrap().lines().nth(2).unwrap().trim_end_matches(',').to_owned();
+    assert_eq!(json::parse(line.as_bytes()).unwrap(), cell.cell, "the cell as the file has it");
+    assert_eq!(cell.cell.get("caption"), Some(&text("after step 12")));
+    shows(&docs, &made, "ring.png", &a);
+
+    // Without a cell to follow it comes first, and after one that is gone by then it comes last.
+    for (after, place) in [(None, 0), (Some("gone"), 3)] {
+        let cell = worker.picture_cell(at, &asked("b.png", after, &b)).unwrap();
+        docs.with(|s| s.put_picture_cell(&cell)).unwrap().unwrap();
+        assert_eq!((cell.at, cells(&docs, &made).len()), (place, place.max(2) + 1), "{after:?}");
+    }
+    docs.save_as(&made, "home/x.6nb").unwrap();
+    assert_eq!(contents(&docs, &made), whole(&desk.root.join("home/x.6nb")));
+}
+
+/// 2: whatever happens to the notebook while its picture is kept, the picture comes into the text that is there then, under a
+/// name that is free there, or the act is refused with the text as it was.
+#[test]
+fn a_picture_is_not_lost_while_its_notebook_changes() {
+    let (a, b) = (picture(1), picture(2));
+    let desk = Desk::new();
+    desk.put("home/ring.6nb", &notebook("one", &[]));
+    // Another notebook with a picture of the same name stands where the solver saves.
+    desk.put("home/other.files/new.png", &b);
+    let mut docs = desk.start();
+    let made = id(&docs.open("home/ring.6nb").unwrap());
+    let mut worker = docs.worker(Arc::default());
+    let at = (&*made, number(&docs, &made));
+    let mut ask = |bytes: &[u8]| worker.picture_cell(at, &asked("new.png", Some("t"), bytes));
+
+    // The solver typed on: the cell is made for the new text, which stays.
+    let cell = ask(&a).unwrap();
+    docs.with(|s| s.edit(&made, &notebook("two", &[]))).unwrap();
+    assert_eq!(docs.with(|s| s.put_picture_cell(&cell)).unwrap(), None);
+    assert_eq!(contents(&docs, &made), notebook("two", &[]));
+    // Also when it has the same bytes again: another edit is another text.
+    let cell = ask(&a).unwrap();
+    docs.with(|s| s.edit(&made, &notebook("two", &[]))).unwrap();
+    assert_eq!(docs.with(|s| s.put_picture_cell(&cell)).unwrap(), None);
+
+    // Two pictures with one name, both asked for before the first has its cell.
+    let (first, second) = (ask(&a).unwrap(), ask(&b).unwrap());
+    docs.with(|s| s.put_picture_cell(&first)).unwrap().unwrap();
+    assert_eq!(docs.with(|s| s.put_picture_cell(&second)).unwrap(), None, "one name for two pictures");
+    let second = ask(&b).unwrap();
+    docs.with(|s| s.put_picture_cell(&second)).unwrap().unwrap();
+    assert_eq!(second.cell.get("name"), Some(&text("new-2.png")));
+
+    // A save in between has the text without the cell, which comes after it and is saved with the next one.
+    let third = ask(&picture(3)).unwrap();
+    docs.save(&made).unwrap();
+    docs.with(|s| s.put_picture_cell(&third)).unwrap().unwrap();
+    assert!(dirty(&docs, &made));
+    docs.save(&made).unwrap();
+    let text_now = whole(&desk.root.join("home/ring.6nb"));
+    assert_eq!((text_now, cells(&docs, &made).len()), (contents(&docs, &made), 4));
+
+    // A Save As to a place where the name is another file's: the cell is made anew for the new place.
+    let mut other = notebook::read(&notebook("three", &[])).unwrap();
+    other = notebook::read(&notebook::write(&other)).unwrap();
+    docs.with(|s| s.edit(&made, &notebook::write(&other))).unwrap();
+    let cell = ask(&a).unwrap();
+    docs.save_as(&made, "home/other.6nb").unwrap();
+    assert_eq!(docs.with(|s| s.put_picture_cell(&cell)).unwrap(), None);
+    let cell = ask(&a).unwrap();
+    assert_eq!(cell.cell.get("name"), Some(&text("new-2.png")));
+    docs.with(|s| s.put_picture_cell(&cell)).unwrap().unwrap();
+    docs.save(&made).unwrap();
+    whole(&desk.root.join("home/other.6nb"));
+    assert_eq!(desk.get("home/other.files/new.png"), b, "the solver's file");
+
+    // The notebook's file has another text by now: before the picture is kept, and before the text gets its cell.
+    let cell = ask(&a).unwrap();
+    desk.put("home/other.6nb", &notebook("another program", &[]));
+    let (had, kept) = (contents(&docs, &made), desk.kept());
+    let refused = ask(&picture(9)).unwrap_err();
+    assert_eq!(refused.code, code::CONFIRMATION_REQUIRED);
+    assert!(refused.detail.contains("`home/other.6nb` changed on disk"), "{}", refused.detail);
+    assert_eq!(refusal(docs.with(|s| s.put_picture_cell(&cell))), code::CONFIRMATION_REQUIRED);
+    assert_eq!((contents(&docs, &made), desk.kept()), (had, kept), "a refusal changes nothing");
+
+    // Closed, and closed and opened again: it is not the notebook that was asked for.
+    let at_ring = id(&docs.open("home/ring.6nb").unwrap());
+    let opening = number(&docs, &at_ring);
+    let cell = worker.picture_cell((&at_ring, opening), &asked("c.png", None, &a)).unwrap();
+    docs.close(&at_ring, false).unwrap();
+    assert_eq!(refusal(docs.with(|s| s.put_picture_cell(&cell))), code::ARGUMENT_FORM);
+    assert_eq!(id(&docs.open("home/ring.6nb").unwrap()), at_ring);
+    let had = contents(&docs, &at_ring);
+    assert_eq!(refusal(docs.with(|s| s.put_picture_cell(&cell))), code::ARGUMENT_FORM);
+    assert_eq!(refusal(worker.picture_cell((&at_ring, opening), &asked("c.png", None, &a))), code::ARGUMENT_FORM);
+    assert_eq!(contents(&docs, &at_ring), had);
+}
+
+/// A cell that the notebook has no room for is refused before its picture is kept, so nothing is left that no text names.
+#[test]
+fn a_picture_without_room_for_its_cell_is_not_kept() {
+    let desk = Desk::new();
+    let mut docs = desk.start();
+    let long = "x".repeat(notebook::MAX_CELL_BYTES + 1);
+    let many: Vec<_> = (0..notebook::MAX_PICTURES as u8).map(|n| (format!("p{n}.png"), picture(n))).collect();
+    let full = notebook("full", &many.iter().map(|(name, bytes)| (&**name, &**bytes)).collect::<Vec<_>>());
+    for (text, caption) in [(notebook("one", &[]), &*long), (full, "one more")] {
+        let made = create(&mut docs, &text);
+        let new = NewPicture { name: "new.png", caption, after: None, bytes: &picture(200) };
+        let refused = docs.worker(Arc::default()).picture_cell((&made, number(&docs, &made)), &new).unwrap_err();
+        assert_eq!(refused.code, code::ARGUMENT_FORM, "{}", refused.detail);
+        assert_eq!((contents(&docs, &made), desk.kept()), (text, Vec::new()));
+    }
+}
+
+/// A save that goes on for longer than an operation waits is no reason to refuse the picture: its thread has no one waiting
+/// for it, so it looks again until the save is done, and the cell comes into the text that is there then.
+#[test]
+fn a_picture_waits_for_a_long_save() {
+    let (a, b) = (picture(1), picture(2));
+    let desk = Desk::new();
+    let mut docs = desk.start();
+    let made = create(&mut docs, &notebook("one", &[]));
+    docs.save_as(&made, "home/ring.6nb").unwrap();
+    docs.add_picture(&made, "a.png", &a).unwrap();
+    docs.with(|s| s.edit(&made, &notebook("two", &[("a.png", &a)]))).unwrap();
+
+    let (begun, begins) = std::sync::mpsc::channel();
+    let (goes, go) = std::sync::mpsc::channel::<()>();
+    let save = std::thread::spawn({
+        let (mut docs, made) = (docs.clone(), made.clone());
+        move || {
+            on_points(Some(Box::new(move |point| {
+                if point == Point::Pictured {
+                    begun.send(()).unwrap();
+                    go.recv().unwrap();
+                }
+                true
+            })));
+            docs.save(&made)
+        }
+    });
+    begins.recv().unwrap();
+    // Three times the time is over. Then the save goes on.
+    let waits = std::cell::Cell::new(0);
+    on_points(Some(Box::new(move |point| {
+        if point == Point::Waits {
+            waits.set(waits.get() + 1);
+            if waits.get() == 4 {
+                goes.send(()).unwrap();
+            }
+            std::thread::yield_now();
+        }
+        waits.get() > 3
+    })));
+    let cell = docs.worker(Arc::default()).picture_cell((&made, number(&docs, &made)), &asked("b.png", None, &b));
+    on_points(None);
+    save.join().unwrap().unwrap();
+    docs.with(|s| s.put_picture_cell(&cell.unwrap())).unwrap().expect("the text that the save wrote");
+    assert_eq!(cells(&docs, &made).len(), 3);
+    docs.save(&made).unwrap();
+    assert_eq!(whole(&desk.root.join("home/ring.6nb")), contents(&docs, &made));
+}
+
+/// 4: a picture is given for the opening and the digest that the window shows, and for no other.
+#[test]
+fn a_picture_is_read_for_the_cell_that_is_shown() {
+    let (a, b) = (picture(1), picture(2));
+    let desk = Desk::new();
+    desk.put("home/ring.6nb", &notebook("one", &[("p.png", &a)]));
+    desk.put("home/ring.files/p.png", &a);
+    let mut docs = desk.start();
+    let made = id(&docs.open("home/ring.6nb").unwrap());
+    let mut worker = docs.worker(Arc::default());
+    let opening = number(&docs, &made);
+    let mut read = |number: u64, name: &str, of: &[u8]| worker.picture((&made, number), name, &sha256_hex(of));
+    assert_eq!(read(opening, "p.png", &a).unwrap(), (PictureState::Whole, a.clone()));
+    assert_eq!(refusal(read(opening, "p.png", &b)), code::ARGUMENT_FORM);
+    assert_eq!(refusal(read(opening, "q.png", &a)), code::ARGUMENT_FORM);
+    assert_eq!(refusal(read(opening + 1, "p.png", &a)), code::ARGUMENT_FORM);
+    docs.close(&made, false).unwrap();
+    docs.open("home/ring.6nb").unwrap();
+    assert_eq!(refusal(read(opening, "p.png", &a)), code::ARGUMENT_FORM, "another opening has the id now");
+    // The session ends while a thread is at it.
+    drop(docs);
+    assert_eq!(refusal(read(opening, "p.png", &a)), code::BY_USER);
 }
 
 /// A file of the solver that has the name of a new picture refuses the save, before anything is written.

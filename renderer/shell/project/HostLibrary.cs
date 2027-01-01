@@ -329,7 +329,7 @@ public sealed unsafe partial class HostLibrary : IDisposable
         try
         {
             var exports = new Dictionary<string, IntPtr>();
-            foreach (var names in new[] { Exports, ServicesExports, ActsExports, FiltersExports, LifecycleExports, ImportExports, ResearchExports, OverlayExports, ObservationExports, ViewsExports, ReadingsExports, PlaceExports, DetailsExports, SolvesExports, EvidenceExports, FilmsExports, PastExports, OwnExports, BackupExports })
+            foreach (var names in new[] { Exports, ServicesExports, ActsExports, FiltersExports, LifecycleExports, ImportExports, ResearchExports, OverlayExports, ObservationExports, ViewsExports, ReadingsExports, PlaceExports, DetailsExports, SolvesExports, EvidenceExports, FilmsExports, PastExports, OwnExports, BackupExports, PicturesExports })
             {
                 foreach (var name in names)
                 {

@@ -58,9 +58,9 @@ pub(super) fn all(mut open: Vec<Book>, mut boxed: BTreeSet<String>) -> Vec<Book>
 }
 
 /// The files of the notebooks in the box. No undo moves one ([`c600_command::CommandLayer::in_the_box`]).
-pub(super) fn boxed(transactions: &[Transaction]) -> BTreeSet<String> {
+pub(super) fn boxed<'t>(transactions: impl IntoIterator<Item = &'t Transaction>) -> BTreeSet<String> {
     let mut files = BTreeSet::new();
-    for write in transactions.iter().flat_map(|t| t.record.iter().chain(&t.records)) {
+    for write in transactions.into_iter().flat_map(|t| t.record.iter().chain(&t.records)) {
         let Some(file) = write.name.strip_prefix(BOX_PREFIX) else { continue };
         let placed = write.value.as_ref().is_some_and(|value| Boxed::read(&write.name, &value.payload).is_ok());
         if placed && kind_of(file) == Some(DocumentKind::Notebook) {
@@ -333,7 +333,7 @@ fn arrive(held: &mut impl Held, checked: &CheckedFile) -> Result<Value, Error> {
 fn here(held: &mut impl Held) -> Result<BTreeSet<String>, Error> {
     let (files, history, open) = held.with(|store| Ok((store.files.clone(), store.history.clone(), open(store))))?;
     let mut way = Way::to(files.as_ref());
-    let books = all(open, history.read_transactions(boxed)?);
+    let books = all(open, history.read_transactions(|all| boxed(all.iter()))?);
     Ok(books.iter().filter_map(|book| Some(sha256_hex(&way.text(book).ok()?))).collect())
 }
 

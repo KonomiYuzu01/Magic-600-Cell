@@ -535,11 +535,6 @@ fn a_scripts_word_that_a_playback_proposed_stays_the_scripts() {
     assert_eq!(commits, 1);
     f.invoke(RECORDING_PLAY_ROW, json::object([("recording", text("tape"))]));
     f.layer.run_jobs();
-    // The tool's own step waits for the solver. This run of it gives no word.
-    f.shell.step(&mut f.layer, "tape", false).unwrap();
-    let job = f.layer.take_program_job().expect("the tool's job");
-    f.layer.finish_program_job(job.job, Ok(Value::Null)).expect("reported");
-    f.layer.run_jobs();
     let fresh = f.shell.step_preview(&mut f.layer, "tape").unwrap();
     let Status::Running(id) = fresh.status else { panic!("{:?}", fresh.status) };
     f.layer.run_jobs();
@@ -548,8 +543,9 @@ fn a_scripts_word_that_a_playback_proposed_stays_the_scripts() {
     assert_eq!((shown.id, shown.origin.as_ref(), shown.block.as_ref()), (id, Some(&origin), Some(&block)));
     f.frames.present(&mut f.shell, &mut f.layer, id).unwrap();
     committed(&f.shell.step(&mut f.layer, "tape", false).unwrap());
-    assert_eq!((f.last().block.as_ref(), f.log().len()), (Some(&block), 2));
-    assert_eq!(f.layer.store().notes[&2].origin.as_ref(), Some(&origin));
+    // The stretch stands between the two commits.
+    assert_eq!((f.last().block.as_ref(), f.log().len()), (Some(&block), 3));
+    assert_eq!(f.layer.store().notes[&3].origin.as_ref(), Some(&origin));
 }
 
 /// A journal written before commits kept their blocks reads and replays as before, one-key commits included. Its words

@@ -238,7 +238,14 @@ fn compute(job: Job) -> Done {
 
 fn replay(asked: Asked, mut ground: Ground) -> Done {
     ground.at(OpeningStep::Reading);
-    let replay = || asked.replay(&mut ground).map(Box::new);
+    let replay = || {
+        let mut replayed = Box::new(asked.replay(&mut ground)?);
+        // Here, and not when the solve is taken over, which the window's thread does.
+        if !ground.stopped() {
+            replayed.ready.look()?;
+        }
+        Ok(replayed)
+    };
     let made = catch_unwind(AssertUnwindSafe(replay)).unwrap_or_else(|_| Err(fail("the replay of the solve panicked")));
     // A stopped opening lets go of its folder here, before anybody hears of its end.
     let made = if ground.stopped() { Err(stopped()) } else { made };

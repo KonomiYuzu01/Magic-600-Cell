@@ -485,6 +485,26 @@ fn a_known_text_is_not_written_again() {
     assert_eq!((done.entries.came.len(), done.aside), (1, false));
 }
 
+/// A question that is no use of a text finds the same and writes nothing, also where a use gives the entry a newer place.
+#[test]
+fn a_look_at_a_text_is_no_use_of_it() {
+    let folder = folder("look");
+    let mut record = Record::new(&folder);
+    record.note(&digest("old"), &Came::Own);
+    (0..=MAX_ENTRIES / 2).for_each(|n| record.note(&digest(&n.to_string()), &Came::Own));
+    end(record);
+    let before = file(&folder);
+    let record = Record::new(&folder);
+    assert_eq!(record.look(&digest("old")), Finding::Came(Came::Own));
+    assert_eq!(record.look(&digest("never seen")), Finding::Nothing);
+    end(record);
+    assert_eq!(file(&folder), before);
+    let mut record = Record::new(&folder);
+    assert_eq!(record.find(&digest("old")), Finding::Came(Came::Own));
+    end(record);
+    assert_ne!(file(&folder), before, "a use is written down");
+}
+
 /// The costs on the caller's thread and of a write, for a full record. `cargo test --release -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]

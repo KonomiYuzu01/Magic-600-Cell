@@ -1,5 +1,5 @@
 //! Shared external document and backup places.
-use c600_platform::legacy::{entry_metadata, EntryMetadata};
+use c600_platform::legacy::{entry_metadata, handle_metadata, open_guarded, EntryMetadata};
 use std::{
     fs::{self, File},
     hash::{BuildHasher, RandomState},
@@ -210,27 +210,80 @@ fn can_sweep_entry(name: &str, meta: &EntryMetadata, modified: Option<SystemTime
         && modified.is_some_and(|m| start.duration_since(m).is_ok_and(|age| age >= START_MARGIN))
 }
 
-/// Removes leftover `c600-<16 lowercase hex>.tmp` files in `folder` that are plain files older than this
+/// A file as a look at it found it ([`crate::disk::Disk::mark`]): its length, its times, which file it is, and the session's lock. Two are
+/// equal when nothing was written to the file between them, and it was not replaced. That holds for a write at least
+/// [`Mark::grain`] after the first look: one in the same tick of the file system's clock can have the same time. A program
+/// that sets the time of its write back is seen where the system keeps the time of that change too, as Unix does.
+///
+/// While it is there, no other program on Windows can open the file to write, move it or remove it, and nowhere does another
+/// file get its number.
+pub struct Mark {
+    file: EntryMetadata,
+    lock: EntryMetadata,
+    _held: fs::File,
+}
+
+impl PartialEq for Mark {
+    fn eq(&self, other: &Mark) -> bool {
+        self.file == other.file && same_entry(&self.lock, &other.lock)
+    }
+}
+
+impl Mark {
+    /// A look at the file at `path`, for a session whose lock `held` is the file at `lock`. `None` when the name leads to no
+    /// plain file, and `io::ErrorKind::WouldBlock` when the lock's leads to another file than the held one.
+    pub(crate) fn of(path: &Path, held: &fs::File, lock: &Path) -> io::Result<Option<Mark>> {
+        let (held, lock) = (handle_metadata(held)?, entry_metadata(lock));
+        // Outside Windows the lock file can be taken away while it is held, and another opener can lock a new one.
+        let lock = lock.ok().filter(|lock| same_entry(lock, &held)).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::WouldBlock, "something took away the lock file that this opening holds")
+        })?;
+        let file = open_guarded(path)?;
+        let (marked, named) = (handle_metadata(&file)?, entry_metadata(path)?);
+        let plain = named.regular && !named.link && same_entry(&marked, &named);
+        // What a backup program notes in a file's attributes is no change of the file.
+        let marked = EntryMetadata { attributes: None, ..marked };
+        Ok(plain.then_some(Mark { file: marked, lock, _held: file }))
+    }
+
+    /// How long the file system's clock can stand still: 2 s on one that keeps whole seconds.
+    pub(crate) fn grain(&self) -> Duration {
+        const SECOND: i128 = 1_000_000_000;
+        match self.file.written {
+            Some(written) if written % SECOND != 0 => Duration::from_millis(20),
+            _ => Duration::from_secs(2),
+        }
+    }
+}
+
+/// Whether both are looks at one file or folder, whatever it holds.
+fn same_entry(one: &EntryMetadata, other: &EntryMetadata) -> bool {
+    one.link == other.link && (one.id, one.created) == (other.id, other.created)
+}
+
+/// The names in `folder` that a leftover of this program can have.
+fn temporary_names(folder: &Path) -> Vec<String> {
+    let names =
+        fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|item| item.file_name().into_string().ok());
+    names.filter(|name| own_temporary_name(name)).collect()
+}
+
+/// Removes those of the leftover `c600-<16 lowercase hex>.tmp` files `names` in `folder` that are plain files older than this
 /// program's start and not held open. Never removes another file and never acts through a link. Only for a folder that the
 /// program alone fills ([`sweep_solve_temps`]): elsewhere a name shows nobody that the file is a leftover, and what a stopped
 /// program left there stays.
-fn sweep_temps(folder: &Path) {
+fn sweep_temps(folder: &Path, names: &[String]) {
     let start = started();
     let Ok(dir_before) = entry_metadata(folder) else { return };
     if dir_before.link || !dir_before.directory {
         return;
     }
-    let Ok(entries) = fs::read_dir(folder) else { return };
     let mut removed = false;
-    for item in entries.flatten() {
-        let Ok(name) = item.file_name().into_string() else { continue };
-        if !own_temporary_name(&name) {
-            continue;
-        }
-        let path = folder.join(&name);
+    for name in names {
+        let path = folder.join(name);
         let Ok(raw_meta) = fs::symlink_metadata(&path) else { continue };
         let Ok(meta) = entry_metadata(&path) else { continue };
-        if !can_sweep_entry(&name, &meta, raw_meta.modified().ok(), start) {
+        if !can_sweep_entry(name, &meta, raw_meta.modified().ok(), start) {
             continue;
         }
         let Ok(file) = c600_platform::legacy::open_guarded(&path) else { continue };
@@ -261,9 +314,28 @@ fn sweep_temps(folder: &Path) {
 }
 
 pub(crate) fn sweep_solve_temps(root: &Path) {
-    sweep_temps(root);
-    sweep_temps(&root.join("objects"));
-    sweep_temps(&root.join("saves"));
+    Leftovers::of_solve(root).sweep();
+}
+
+/// The same in the folder of the solve's texts alone.
+pub(crate) fn sweep_saves(root: &Path) {
+    let saves = root.join("saves");
+    sweep_temps(&saves, &temporary_names(&saves));
+}
+
+/// What a stopped program may have left in a solve's folder. Finding them lists every file of the solve; removing them looks
+/// at no other file, and again at each of them.
+pub(crate) struct Leftovers(Vec<(PathBuf, Vec<String>)>);
+
+impl Leftovers {
+    pub(crate) fn of_solve(root: &Path) -> Leftovers {
+        let folders = [root.to_path_buf(), root.join("objects"), root.join("saves")];
+        Leftovers(folders.map(|folder| (folder.clone(), temporary_names(&folder))).into())
+    }
+
+    pub(crate) fn sweep(self) {
+        self.0.iter().filter(|(_, names)| !names.is_empty()).for_each(|(folder, names)| sweep_temps(folder, names));
+    }
 }
 
 pub(crate) fn same_temp(c: &EntryMetadata, v: Option<&EntryMetadata>, n: &EntryMetadata) -> bool {

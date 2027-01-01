@@ -35,6 +35,7 @@ use c600_platform::legacy::{entry_metadata, handle_metadata, EntryMetadata};
 use crate::command_store::SessionDisk;
 use crate::disk::{Disk, LOCK};
 use crate::store::JOURNAL;
+use crate::types::code::DISK_FULL;
 
 /// The files with which earlier versions marked a folder in which a creation had begun and not ended.
 const OLD_MARKS: [&str; 2] = ["unfinished", "creating"];
@@ -109,6 +110,31 @@ pub fn step(step: Step, at: &Path) -> io::Result<()> {
     let answer = watch(step, at);
     WATCH.set(Some(watch));
     answer
+}
+
+/// What `e` says; under the store's own code when the disk is full, which has to stay one in every sentence made of it. An
+/// error that says it already is not given the code again.
+pub fn said(e: &io::Error) -> String {
+    let words = e.to_string();
+    match e.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded if !words.contains(DISK_FULL) => {
+            format!("{DISK_FULL}: {words}")
+        }
+        _ => words,
+    }
+}
+
+/// The sentence that `tell` makes of `why`, with the code that `why` begins with in front of all of it: the window takes a
+/// code off the front of a sentence, and one in the middle is read as it stands.
+fn told(why: &str, tell: impl FnOnce(&str) -> String) -> String {
+    let is_code = |code: &str| {
+        let name = code.split_once(':').map_or("", |(_, name)| name);
+        name.contains('.') && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'.')
+    };
+    match why.split_once(": ").filter(|(code, _)| is_code(code)) {
+        Some((code, words)) => format!("{code}: {}", tell(words)),
+        None => tell(why),
+    }
 }
 
 /// Makes the names in `folder` durable.
@@ -383,8 +409,8 @@ struct State {
     files: BTreeMap<String, String>,
     /// The file whose write failed and all the bytes that it was to have: it may hold any beginning of them.
     part: Option<(String, Vec<u8>)>,
-    /// The write that failed: the store reports only that a record was not written.
-    cause: Option<String>,
+    /// The write that failed. Every later one gets its reason too, and so does the word of a caller that does not have it.
+    cause: Option<(ErrorKind, String)>,
     fault: Fault,
 }
 
@@ -447,8 +473,8 @@ impl State {
     /// all of it and nothing else; otherwise nothing is removed, and the text names it.
     fn fail(&mut self, why: impl fmt::Display) -> String {
         let mut why = why.to_string();
-        if let Some(cause) = self.cause.take().filter(|cause| !why.contains(cause)) {
-            why = format!("{why}: {cause}");
+        if let Some((kind, cause)) = self.cause.take().filter(|(_, cause)| !why.contains(cause)) {
+            why = said(&io::Error::new(kind, format!("{why}: {cause}")));
         }
         drop(self.close());
         if self.own.is_none() {
@@ -480,8 +506,8 @@ impl State {
 
     /// The last sync of everything, from the files outward.
     fn sync(&mut self) -> io::Result<()> {
-        if let Some(cause) = self.cause.take() {
-            return Err(io::Error::other(cause));
+        if let Some((kind, cause)) = self.cause.take() {
+            return Err(io::Error::new(kind, cause));
         }
         if let Some((name, _)) = &self.part {
             return Err(io::Error::other(format!("`{name}` was not written")));
@@ -592,27 +618,32 @@ impl State {
             .and_then(|()| self.rename());
         if let Err(e) = self.fault.note(renamed) {
             if there(&self.folder).unwrap_or(false) {
-                return Err(NotOpen::Refused(self.fail(e)));
+                return Err(NotOpen::Refused(self.fail(said(&e))));
             }
             self.keep();
             if self.restoring {
-                return Err(NotOpen::Uncertain(
-                    "Restore publication is uncertain. Check the destination before retrying.".into(),
-                ));
+                // Without the system's words, which name folders. The code of a full disk stays in front.
+                return Err(NotOpen::Uncertain(told(&said(&e), |_| {
+                    "Restore publication is uncertain. Check the destination before retrying.".into()
+                })));
             }
-            return Err(NotOpen::Uncertain(format!(
-                "it is not certain that the session in `{}` was made: {e}; look there and in `{}`, nothing was removed",
-                place.display(),
-                self.folder.display()
-            )));
+            return Err(NotOpen::Uncertain(told(&said(&e), |why| {
+                let (place, folder) = (place.display(), self.folder.display());
+                format!(
+                    "it is not certain that the session in `{place}` was made: {why}; look there and in `{folder}`, \
+                     nothing was removed"
+                )
+            })));
         }
         // From here on nothing takes the session back.
         self.keep();
         barrier(place.parent().unwrap_or(&place)).map_err(|e| {
             if self.restoring {
-                NotOpen::Published("The restore was published but folder durability is uncertain.".into())
+                NotOpen::Published(told(&said(&e), |_| {
+                    "The restore was published but folder durability is uncertain.".into()
+                }))
             } else {
-                made_but(&place, format!("its durability is not certain: {e}"))
+                made_but(&place, told(&said(&e), |why| format!("its durability is not certain: {why}")))
             }
         })
     }
@@ -625,7 +656,9 @@ impl State {
 }
 
 fn made_but(place: &Path, why: impl fmt::Display) -> NotOpen {
-    NotOpen::Published(format!("the session in `{}` was made, but it is not open: {why}", place.display()))
+    NotOpen::Published(told(&why.to_string(), |why| {
+        format!("the session in `{}` was made, but it is not open: {why}", place.display())
+    }))
 }
 
 /// The name of `at` in `folder`, with `/`.
@@ -850,8 +883,10 @@ impl Built {
             fs::remove_file(&path)?;
             barrier(&self.place)
         };
-        finish().map_err(|_| {
-            NotOpen::Published("The restore was published but its completion could not be confirmed.".into())
+        finish().map_err(|e| {
+            NotOpen::Published(told(&said(&e), |_| {
+                "The restore was published but its completion could not be confirmed.".into()
+            }))
         })?;
         self.files.remove(RESTORING);
         Ok(self)
@@ -898,13 +933,13 @@ impl FreshDisk {
     fn write(&self, write: impl FnOnce(&mut State) -> io::Result<()>) -> io::Result<()> {
         let mut state = lock(&self.0);
         // After a write that failed the attempt only goes back.
-        if let Some(cause) = &state.cause {
-            return Err(io::Error::other(cause.clone()));
+        if let Some((kind, cause)) = &state.cause {
+            return Err(io::Error::new(*kind, cause.clone()));
         }
         let written = write(&mut state);
         let written = state.fault.note(written);
         if let Err(e) = &written {
-            state.cause = Some(e.to_string());
+            state.cause = Some((e.kind(), e.to_string()));
         }
         written
     }

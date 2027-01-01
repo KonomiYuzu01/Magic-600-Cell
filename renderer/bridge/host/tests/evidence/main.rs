@@ -5,6 +5,8 @@
 
 #[path = "../../../tests/common/mod.rs"]
 mod common;
+#[path = "../../../tests/older/mod.rs"]
+mod older;
 mod scenes;
 
 use std::collections::BTreeMap;

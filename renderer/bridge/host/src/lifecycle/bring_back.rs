@@ -14,7 +14,7 @@ use c600_kernel::json::{self, Value};
 use c600_session::persist::backup::Staged;
 use c600_session::{sessions_root, Fresh};
 
-use super::{fail, id, menu, prepare, resolved, text, writable_solve, Asked, Ground, Replayed, RouteOutcome};
+use super::{fail, id, menu, prepare, resolved, storage, text, writable_solve, Asked, Ground, Replayed, RouteOutcome};
 use crate::backup::{alike, Found, Unfit, Why, RESTORE_ROW};
 use crate::turns::checked_menu;
 use crate::{research, Failure, ShellHost};
@@ -66,13 +66,13 @@ impl Asks {
         let place = match &self.place {
             Some(place) => place.clone(),
             None => {
-                let root = sessions_root().map_err(fail)?;
-                fs::create_dir_all(&root).map_err(fail)?;
+                let root = sessions_root().map_err(storage)?;
+                fs::create_dir_all(&root).map_err(storage)?;
                 root.join(id()?)
             }
         };
         let parent = place.parent().ok_or_else(|| fail("the new solve's folder has no parent folder"))?;
-        crate::backup::reaches(parent).map_err(fail)?;
+        crate::backup::reaches(parent).map_err(storage)?;
         let place =
             resolved(parent)?.join(place.file_name().ok_or_else(|| fail("the new solve's folder has no name"))?);
         writable_solve(&place)?;
@@ -98,7 +98,7 @@ impl Asks {
         let (pieces, steps) = (members + 1, usize::try_from(steps).unwrap_or(usize::MAX));
         let whole = pieces.saturating_add(steps);
         ground.part(0, whole);
-        let fresh = Fresh::start(&place, research::SOLVE).map_err(fail)?;
+        let fresh = Fresh::start(&place, research::SOLVE).map_err(storage)?;
         let (folder, unfinished) = (fresh.path(), fresh.beside().to_vec());
         let read = |done| {
             ground.goes_on(done, pieces);

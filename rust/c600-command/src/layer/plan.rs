@@ -520,9 +520,9 @@ impl<S: Store> CommandLayer<S> {
 
     /// What the reading `solve.plan` answers: `{"plan": {"record", "version"}, "order", "tiles", "next", "tomorrow",
     /// "told", "seconds_elsewhere"}`. The version is 0 before the solver wrote a plan. `tiles` has the 35 orbits by their
-    /// numbers, each with what is left of it, `null` while that is not known, as with Jumble on, and the seconds spent
-    /// there, `null` while no time was ever taken in this solve. All of them and `seconds_elsewhere`, the time without a
-    /// working orbit, are the seconds of the solve.
+    /// numbers, each with what is left of it, `null` while that is not known, as with Jumble on, how much of it the closed
+    /// locks hold (`none`, `partial` or `whole`), and the seconds spent there, `null` while no time was ever taken in this
+    /// solve. All of them and `seconds_elsewhere`, the time without a working orbit, are the seconds of the solve.
     pub fn solve_plan(&self, asked: &Value) -> Result<Value, Error> {
         if asked.as_object().is_none_or(|fields| !fields.is_empty()) {
             return none(code::ARGUMENT_FORM, "the plan of a solve takes no argument");
@@ -538,10 +538,9 @@ impl<S: Store> CommandLayer<S> {
             let of = |name: &str| fields.get(name).cloned().unwrap_or(Value::Null);
             [of("note"), or_null(own.tool.as_ref().map(|tool| self.told_tool(tool))), of("buffers")]
         };
-        let locks = self.shares()?;
         let hours = nat(self.solve_time().get("seconds")).map(|_| self.seconds_on());
         let on = |place: usize| or_null(hours.map(|hours| number(hours[place])));
-        let nothing = OrbitPlan::default();
+        let (nothing, shares) = (OrbitPlan::default(), self.shares()?);
         let of = |orbit: u64| plan.orbits.get(&orbit).unwrap_or(&nothing);
         let tile = |orbit: usize| {
             let own = of(orbit as u64);
@@ -550,7 +549,7 @@ impl<S: Store> CommandLayer<S> {
                 ("orbit", number(orbit as u64)),
                 ("left", or_null(left(orbit))),
                 ("pieces", number(members[orbit].len() as u64)),
-                ("lock", text(locks[orbit].name())),
+                ("lock", text(shares[orbit].name())),
                 ("note", note),
                 ("tool", tool),
                 ("buffers", buffers),

@@ -92,22 +92,24 @@ use c600_command::documents::{
 };
 use c600_command::filter::{FilterRef, SavedFilterRef, FILTER_SAVE_ROW};
 use c600_command::layer::kept::{Boxed, Shelf};
-use c600_command::{
-    CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Recording, Status, Table, SCRAMBLE_ROW,
-};
+use c600_command::{CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Status, Table, SCRAMBLE_ROW};
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 use c600_session::code::DISK_FULL;
-use c600_session::documents::{Agreed, DocumentStore, Folders, FsFiles, Places, SharedDocuments, Version};
+use c600_session::documents::{
+    Agreed, DocumentStore, DocumentWorker, Folders, FsFiles, Places, SharedDocuments, Version,
+};
 use c600_session::JournalStore;
 use c600_tools::workspace::{self, Reader};
 
 use crate::filters;
 use crate::further_views::SessionViews;
 use crate::results::Refusal;
-use crate::turns::Puzzle;
-use crate::{utf8, with_host, Failure, ShellHost, LOCAL, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW};
+use crate::turns::{Puzzle, Turns};
+use crate::{
+    own_stage, utf8, with_host, Failure, ShellHost, LOCAL, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW,
+};
 
 /// The version of this module's answers.
 pub const SERVICES_VERSION: i64 = 1;
@@ -160,6 +162,7 @@ pub struct Services {
     pub(crate) setups: crate::setups::Setups,
     pub(crate) effects: crate::readings::effects::Effects,
     pub(crate) laying: crate::readings::places::Laying,
+    pub(crate) fourth: crate::readings::fourth::Fourth,
     pub(crate) names: crate::find::Names,
     pub(crate) pieces: crate::readings::piece::Pieces,
     /// Why a service is absent, by its name in [`NAMES`].
@@ -197,6 +200,12 @@ pub(crate) fn script_with(documents: &SharedDocuments, digest: &str) -> Option<S
 pub(crate) fn script_named(documents: &SharedDocuments, id: &str, digest: &str) -> Option<String> {
     let script = documents.with(|store| script_of(store, id));
     script.filter(|script| script.digest == digest).map(|script| script.id)
+}
+
+/// Whether the file of the open script `id` has another text by now, for a thread beside the frame: it reads the file.
+pub(crate) fn file_changed(documents: &mut DocumentWorker, id: &str) -> Result<bool, String> {
+    let unread = |_| "its file cannot be looked at now, and may have another text; try again".to_owned();
+    documents.changed(id).map_err(unread)
 }
 
 fn script_of(store: &DocumentStore, id: &str) -> Option<Script> {
@@ -292,6 +301,25 @@ impl Services {
     pub(crate) fn script(&self, id: &str) -> Option<Script> {
         let (_, documents) = self.documents.as_ref()?;
         documents.with(|store| script_of(store, id))
+    }
+
+    /// The text of the open script `id` with plain line ends, as the editor's field has it.
+    pub(crate) fn script_text(&self, id: &str) -> Option<String> {
+        let (_, documents) = self.documents.as_ref()?;
+        let told = documents.with(|store| store.document(id)).ok()?;
+        Some(told.get("contents")?.as_str()?.replace("\r\n", "\n"))
+    }
+
+    /// Whether another text was seen in the file of the open document `id` and the solver has not chosen one of the two yet.
+    pub(crate) fn has_two_texts(&self, id: &str) -> bool {
+        let of = |(_, documents): &(Folders, SharedDocuments)| documents.with(|store| store.listed(id).ok());
+        let place = self.documents.as_ref().and_then(of).and_then(|told| told.get("place").cloned());
+        place.is_some_and(|place| place.get("state").and_then(Value::as_str) == Some("changed"))
+    }
+
+    /// The documents for a thread beside the frame, which does not keep them open.
+    pub(crate) fn beside(&self) -> Option<DocumentWorker> {
+        self.documents.as_ref().map(|(_, documents)| documents.worker(Arc::default()))
     }
 
     /// Every open script.
@@ -410,6 +438,7 @@ fn documents(
     store.set_session_files(Box::new(saves));
     store.set_places(PLACES.clone());
     store.exit_by_journal();
+    store.set_stage_limits(own_stage::limits().expect("own_stage_limits.json"));
     Ok((folders, SharedDocuments::new(store)))
 }
 
@@ -434,6 +463,17 @@ fn failed(error: Error) -> Failure {
     (M6H_E_HOST, format!("{}: {}", error.code, error.detail))
 }
 
+/// The documents of the open session for a call that waits for nothing, or why there are none.
+pub(crate) fn shared_documents(turns: Option<&mut Turns>) -> Result<SharedDocuments, Error> {
+    let services = turns.map(Turns::services).filter(|services| services.reader.is_some());
+    let services = services.ok_or_else(|| Error::new(c600_command::code::REVISION_CHANGED, "no solve is open now"))?;
+    match (&services.documents, services.absent.get("documents")) {
+        (Some((_, documents)), _) => Ok(documents.clone()),
+        (None, Some(why)) => Err(why.clone()),
+        (None, None) => Err(Error::new(ENGINE_LOST, "the solve has no documents")),
+    }
+}
+
 /// The open session's services; a closed session has none.
 fn open(shell: &mut ShellHost) -> Result<&mut Services, Failure> {
     let services = shell.turns()?.services();
@@ -453,16 +493,16 @@ pub(crate) fn why(error: &Error) -> Value {
 
 /// The session's recordings, for [`m6h_documents`].
 fn recordings(layer: &CommandLayer<JournalStore>) -> Value {
-    let row = |(name, recording): (&String, &Recording)| {
-        let playable = layer.playable(name);
+    let row = |(name, steps): (String, u64)| {
+        let playable = layer.playable(&name);
         json::object([
-            ("name", text(name)),
-            ("steps", Value::Int(recording.steps.len() as i64)),
+            ("name", text(&name)),
+            ("steps", Value::Int(steps as i64)),
             ("playable", Value::Bool(playable.is_ok())),
             ("why", playable.err().as_ref().map_or(Value::Null, why)),
         ])
     };
-    Value::Array(layer.recordings().iter().map(row).collect())
+    Value::Array(layer.recordings().into_iter().map(row).collect())
 }
 
 /// `fields` with this module's version, as an answer.
@@ -697,6 +737,8 @@ pub unsafe extern "C" fn m6h_choose_document_on(
                 return Ok(());
             }
             let services = services.ok_or_else(invalid)?;
+            // Whichever text the solver takes, a consent for the script ended with the other one.
+            shell.bench.see_files(services);
             let docs = services.documents()?.1.clone();
             match docs.choose(mark, sha256, version) {
                 Err(error) if error.code == c600_command::code::REVISION_CHANGED => {
