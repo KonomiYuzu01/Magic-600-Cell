@@ -487,6 +487,8 @@ const LAYER_ROWS: &[&str] = &[
     crate::layer::library::MACRO_SELECT_ROW,
     crate::layer::library::MACRO_ADD_ROW,
     crate::layer::library::MACRO_REPLACE_ROW,
+    crate::layer::compose::COMPOSE,
+    crate::layer::variants::CREATE,
     crate::layer::macro_notes::MACRO_METADATA_ROW,
     crate::layer::solve_record::COMPLETION_ROW,
     crate::layer::solve_record::SOLVE_NOTE_ROW,
