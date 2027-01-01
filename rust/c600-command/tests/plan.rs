@@ -1685,6 +1685,57 @@ fn on_the_orbit_that_is_worked_on_only_the_buffers_change() {
     assert!(detail.contains("Target"), "{detail}");
 }
 
+/// Never: the tool of the sheet cannot be taken because the solver is on the orbit already, or a press that changes no role
+/// costs the solver a step back, a redo or a question.
+#[test]
+fn on_the_orbit_that_is_worked_on_the_tool_alone_can_be_taken() {
+    let own = places(4);
+    let mut f = Solve::new();
+    f.turn(&star(4));
+    f.save("ring", &star(4));
+    let tool = macro_tool("ring", 1);
+    f.plan(&[order(&[4]), edit("tool", Some(4), tool.clone()), edit("buffers", Some(4), numbers(&own[..2]))]);
+    f.switch(4);
+    f.target(own[5], own[6]);
+    f.buffer("A", own[0]);
+    f.buffer("B", own[1]);
+    f.buffer("B", own[2]);
+    f.desk_undo();
+    let redo = f.layer.desk_hint(Direction::Redo);
+    assert!(redo.is_some());
+    // The tool without the buffers, and the tool with the buffers as they stand.
+    for buffers in [false, true] {
+        let before = f.stands();
+        let receipt = f.press(TAKE, f.taking(4, true, buffers));
+        let Status::Completed(done) = &receipt.status else { panic!("{:?}", receipt.status) };
+        let taken = f.layer.plan_taken(&done.result.as_ref().unwrap().digest).unwrap();
+        assert_eq!((taken.get("tool"), taken.get("orbit")), (Some(&tool), Some(&number(4))));
+        assert_eq!(taken.get("plan"), Some(&f.told("plan")));
+        assert_eq!(f.stands(), before, "nothing of the roles changed, so it is no step of a history");
+        assert_eq!(f.layer.desk_hint(Direction::Redo), redo);
+    }
+    assert_eq!(f.reopened().hands(), f.hands());
+    // Without the tool there is nothing to take, and a tool that is gone is refused here as elsewhere.
+    for buffers in [false, true] {
+        f.refuses(TAKE, f.taking(4, false, buffers), code::NAMED_OBJECT_INVALID);
+    }
+    f.plan(&[edit("tool", Some(4), macro_tool("ring", 2))]);
+    f.refuses(TAKE, f.taking(4, true, false), code::NAMED_OBJECT_INVALID);
+    f.plan(&[edit("tool", Some(4), Value::Null)]);
+    f.refuses(TAKE, f.taking(4, true, false), code::NAMED_OBJECT_INVALID);
+    // A buffer that the tool is taken with still changes as one step, after the question.
+    f.plan(&[edit("tool", Some(4), tool), edit("buffers", Some(4), numbers(&[own[0], own[3]]))]);
+    f.refuses(TAKE, f.taking(4, true, true), code::CONFIRMATION_REQUIRED);
+    f.done(TAKE, sure(f.taking(4, true, true)));
+    assert_eq!(f.hands().2, [Some(own[0]), Some(own[3])]);
+    // No journal has an action for the tool alone.
+    let mut store = f.layer.store().clone();
+    let last = store.log.last_mut().unwrap();
+    last.records.clear();
+    last.confirm = false;
+    assert!(open_as_it_is(store).recovery().is_some());
+}
+
 /// Never: a journal with a take-over, or a Next, that no press of the solver makes opens as if nothing was.
 #[test]
 fn a_take_over_that_no_press_makes_stops_the_opening() {

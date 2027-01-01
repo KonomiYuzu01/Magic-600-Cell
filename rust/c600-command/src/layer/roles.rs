@@ -346,8 +346,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The writes that go to `orbit` with `planned` as the buffers, and what the solver has set that they let go, by name.
-    /// Where the solver works on it already, the Target stays, so no buffer goes to its position, and what would change
-    /// nothing is refused.
+    /// Where the solver works on it already, the Target stays, so no buffer goes to its position, and where no buffer would
+    /// change either there is nothing to write.
     pub(super) fn to_orbit(
         &self,
         orbit: usize,
@@ -358,7 +358,7 @@ impl<S: Store> CommandLayer<S> {
         let here = self.working_orbit() == Some(orbit);
         if here {
             if planned.is_none() || pair == held {
-                return Err(invalid(format!("O{orbit:02} is the working orbit already, and no buffer would change")));
+                return Ok((Vec::new(), Vec::new()));
             }
             if let Some(place) = target.filter(|target| pair.contains(&Some(*target))) {
                 return Err(three_places("the Target", &self.place_words(place)));

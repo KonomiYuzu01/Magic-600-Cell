@@ -287,17 +287,28 @@ impl<S: Store> CommandLayer<S> {
             [None, None] => return Err(missing("buffer A and buffer B")),
         };
         let (writes, let_go) = self.to_orbit(orbit as usize, buffers)?;
+        if writes.is_empty() && tool.is_none() {
+            let why = format!("O{orbit:02} is the working orbit already, and no buffer would change.");
+            return none(code::NAMED_OBJECT_INVALID, why);
+        }
         let taken = self.taken(orbit, self.own_plan().0, tool.as_ref());
         Ok(Taking { writes, let_go, result: digest(&taken) })
     }
 
     /// `solve.plan.take {plan, orbit, tool, buffers}`: one action of the desk's history, once all of it is found to hold.
+    /// Where only the tool is taken and no role changes there is nothing to step back to, so the press completes and names
+    /// the tool without an action, and no redo is lost.
     fn take_plan(&mut self, meta: Meta, args: &Value) -> Result<(Option<u64>, Status), Error> {
         let Taking { writes, let_go, result } = self.taking(args, false)?;
         let asked = !let_go.is_empty();
         if asked && !meta.confirm {
             let why = format!("This lets go {}. It needs a confirmation.", let_go.join(", "));
             return none(code::CONFIRMATION_REQUIRED, why);
+        }
+        if writes.is_empty() {
+            let result = Some(ResultRef { job: None, digest: result });
+            let done = Completion { kind: CompletionKind::Workspace, revision: self.revision.clone(), result };
+            return Ok((None, Status::Completed(done)));
         }
         let writes = self.checked_writes(TAKE, &result, Cow::Owned(writes))?;
         let job = self.next_job();
