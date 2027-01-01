@@ -262,6 +262,25 @@ fn a_strangers_module_stays_one_when_it_is_changed_renamed_and_saved_again() {
     assert_eq!(field(&desk.version("rings", 1), "origin"), "imported");
 }
 
+/// Never: the solver's own module stops because its text came once more as another author's.
+#[test]
+fn an_own_module_stands_when_the_same_text_comes_from_another_author() {
+    let desk = Desk::new("library-twice");
+    assert_eq!(field(&desk.save(&cycles(2)).unwrap(), "origin"), "own");
+    let user = desk.user.clone();
+    drop(desk);
+    // This session has never seen the solver write it.
+    let desk = Desk::over("library-twice-again", &user, false);
+    let again = desk.save_from(&cycles(2), "imported").unwrap();
+    assert_eq!((number(&again, "number"), field(&again, "origin")), (2, "imported"));
+    desk.install(&caller("cycles@1"));
+    assert_eq!(desk.word(), times(2));
+    // Another text of that author's still waits for a consent.
+    desk.save_from(&cycles(3), "imported").unwrap();
+    let why = desk.check(&caller("cycles@3")).unwrap_err();
+    assert!(why.contains("another author wrote it, and you have not agreed to it"), "{why}");
+}
+
 /// An own tool may read the state and prepare a preview in one command (OV-9), with its own text and the built-in modules only.
 /// A module of the library is a text beside it, so that takes the right away.
 #[test]

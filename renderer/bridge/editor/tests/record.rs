@@ -810,6 +810,42 @@ fn a_practice_copy_leaves_the_solvers_record_alone() {
     assert_eq!((&*program.class("mine.6cs"), &*program.class("practice.6cs")), ("imported", "own"));
 }
 
+/// Never: a module of the solver's counts as another author's because they saved it from a practice copy, whose own record
+/// does not know the text.
+#[test]
+fn an_own_module_that_is_saved_from_a_practice_copy_is_the_solvers() {
+    let place = Place::new("module");
+    let theirs = desk::cycles(3).replace("module cycles", "module theirs");
+    fs::write(place.script("theirs.6cs"), &theirs).unwrap();
+    let program = place.start();
+    let save = |source: &str| {
+        let asked = program.host.copies(&desk::request("save", &[("text", source)]));
+        let saved = program.host.copies_told(desk::number(&asked, "number"))?;
+        Ok::<_, String>((field(&saved, "origin").to_owned(), desk::number(&saved, "number")))
+    };
+    let (id, tools) = (program.new_script(), desk::cycles(2));
+    program.types(&id, &tools);
+    program.save_as(&id, "tools.6cs");
+    assert_eq!(save(&tools), Ok(("own".to_owned(), 1)));
+    program.close(&id);
+    program.practise();
+    let (id, class) = program.open("tools.6cs");
+    assert_eq!(class, "imported");
+    assert_eq!(save(&tools), Ok(("own".to_owned(), 2)), "the account knows the text");
+    // The record of the practice copy has it as imported from now on.
+    program.save_as(&id, "again.6cs");
+    assert_eq!(save(&tools), Ok(("own".to_owned(), 3)));
+    let typed = format!("{tools}\n");
+    program.types(&id, &typed);
+    program.save_as(&id, "typed.6cs");
+    assert_eq!(save(&typed), Ok(("own".to_owned(), 4)), "typed into the solver's own text");
+    program.close(&id);
+    // Another author's stays one.
+    let (id, _) = program.open("theirs.6cs");
+    program.save_as(&id, "theirs-again.6cs");
+    assert_eq!(save(&theirs), Ok(("imported".to_owned(), 1)));
+}
+
 /// In a measured run and in a practice copy the solver's own scripts read as imported, and nobody asks for a consent for them:
 /// the account's record knows them. A text that it does not know asks there as it does everywhere.
 #[test]

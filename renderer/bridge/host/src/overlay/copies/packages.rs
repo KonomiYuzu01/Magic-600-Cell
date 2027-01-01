@@ -76,7 +76,7 @@ pub(crate) struct Permits {
     /// Why nobody knows them now.
     closed: Option<String>,
     consents: Consents,
-    /// The texts of other authors in the library, by their digests.
+    /// The texts of other authors in the library, by their digests. One that the solver has there as their own too is theirs.
     foreign: BTreeSet<String>,
     /// Those whose consent ended in this sitting, whatever the disk says.
     recalled: BTreeMap<String, Ended>,
@@ -160,13 +160,14 @@ impl Permits {
     /// The permits of `archive`, whose library is `library`.
     pub(super) fn of(archive: &Archive, library: &Stands) -> Permits {
         let (consents, closed) = archive.consents().map_or_else(|why| (Consents::new(), Some(why)), |all| (all, None));
-        let foreign =
-            library.values().flatten().filter(|stand| is_foreign(&stand.kept)).map(|stand| source(&stand.kept));
+        let (foreign, own): (Vec<_>, Vec<_>) = library.values().flatten().partition(|stand| is_foreign(&stand.kept));
+        let digests =
+            |stands: Vec<&Stand>| stands.into_iter().map(|stand| source(&stand.kept)).collect::<BTreeSet<_>>();
         Permits {
             archive: Some(archive.clone()),
             closed,
             consents,
-            foreign: foreign.collect(),
+            foreign: &digests(foreign) - &digests(own),
             recalled: BTreeMap::new(),
         }
     }

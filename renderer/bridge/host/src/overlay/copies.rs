@@ -957,7 +957,7 @@ fn keep(on: &Ground, of: (&str, &str), changed: &str) -> Result<Value, String> {
 }
 
 /// Saves `written`, the text of a script of the session that the solver wrote or got from somebody, as the next version of the
-/// module that it names. Its class is the one that the workspace record has for it, and stays with the version.
+/// module that it names. Its class is the one that [`found`] has for it, and stays with the version.
 fn save(on: &Ground, written: &str) -> Result<Value, String> {
     let archive = on.archive()?;
     let library = on.library()?.1;
@@ -1061,7 +1061,26 @@ const SAVE_FIRST: &str = "save its script first, so that the program writes down
 const NO_RECORD: &str = "the program's list of your scripts does not read now; try again later";
 
 /// What the workspace record has for `text`. The class of a script that was just saved is waited for.
+///
+/// A measured run and a practice copy have a record of their own, for which a text of the solver's is anybody's. There the
+/// account's record says what the solver wrote or copied, of the text or of the one that it was typed into, as for a run
+/// (`Bench::is_the_solvers`).
 fn found(on: &Ground, text: &str) -> Result<Finding, String> {
+    let (noted, digest) = (noted(on, text)?, sha256_hex(text.as_bytes()));
+    let of = match &noted {
+        _ if on.texts.is_none() => return Ok(noted),
+        Finding::Nothing => vec![&digest],
+        Finding::Came(Came::Imported { origin }) => vec![&digest, origin],
+        _ => return Ok(noted),
+    };
+    let account = Record::new(on.archive()?.folder());
+    let is_own = |found: &Finding| matches!(found, Finding::Came(Came::Own | Came::Forked { .. }));
+    let own = of.into_iter().map(|digest| account.look(digest)).find(is_own);
+    Ok(own.unwrap_or(noted))
+}
+
+/// The same of the record in which the open session has its texts looked up.
+fn noted(on: &Ground, text: &str) -> Result<Finding, String> {
     let (folder, digest) = (on.texts()?, sha256_hex(text.as_bytes()));
     let until = Instant::now() + if on.saved.contains(&digest) { WRITTEN } else { Duration::ZERO };
     loop {

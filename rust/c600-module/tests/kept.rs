@@ -401,3 +401,17 @@ fn an_own_module_is_kept_as_a_line_of_one() {
     let record = kept.line()[0].0.bytes();
     assert!(Kept::read([(&*record, text("mine2").as_bytes())]).is_err());
 }
+
+/// Never: a text that somebody sent ends the program because the parser calls itself for each of its parts.
+#[test]
+fn a_very_deep_text_of_another_author_is_refused_in_words() {
+    for deep in ["(".repeat(200_000), "fn() -> ".repeat(30_000)] {
+        let text = format!("edition \"6cs-1\";\nmodule deep requires [];\nfn f(x: fn({deep}");
+        let why = Kept::own(text.as_bytes(), Ingress::Import).unwrap_err().words;
+        assert!(why.starts_with("this text was not saved: line 3: "), "{why}");
+    }
+    let deep = "(".repeat(200_000);
+    let text = format!("edition \"6cs-1\";\nmodule deep requires [];\nfn f() -> Int effects [] {{ return {deep}");
+    let why = Kept::own(text.as_bytes(), Ingress::Import).unwrap_err().words;
+    assert_eq!(why, "this text was not saved: line 3: this is nested more than 48 deep");
+}

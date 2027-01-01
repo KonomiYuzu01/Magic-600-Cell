@@ -1,0 +1,108 @@
+//! How deep a text may be nested. A text that somebody sent must be refused in words, whatever it holds: the parser, the
+//! lowering and the checker call themselves for each level of it, and a deep enough one would end the program.
+
+use c600_syntax::ast::Item;
+use c600_syntax::code::UNEXPECTED_TOKEN;
+use c600_syntax::{lower, parse, ParsedFile};
+
+const WORDS: &str = "this is nested more than 48 deep";
+
+/// A module with these declarations, and one good declaration after them.
+fn module(declarations: &str) -> ParsedFile {
+    parse(format!("edition \"6cs-1\";\nmodule deep requires [];\n{declarations}\nfn good() -> Int effects [] {{ return 1; }}\n").as_bytes())
+}
+
+fn returns(expression: &str) -> String {
+    format!("fn f(x: Int) -> Int effects [] {{ return {expression}; }}")
+}
+
+#[test]
+fn a_text_that_is_nested_without_measure_is_refused_in_words() {
+    let many = 30_000;
+    let (open, close) = (|text: &str| text.repeat(many), |text: &str| text.repeat(many));
+    for (case, text) in [
+        ("brackets", returns(&format!("{}x{}", open("("), close(")")))),
+        ("calls", returns(&format!("{}x{}", open("f("), close(")")))),
+        ("calls of calls", returns(&format!("f{}", open("()")))),
+        ("fields", returns(&format!("x{}", open(".a")))),
+        ("records", returns(&format!("{}x{}", open("record { a = "), close(" }")))),
+        ("matches", returns(&format!("{}x{}", open("match x { _ => "), close("; }")))),
+        ("matched values", returns(&format!("{}x{}", open("match f("), close(") { _ => x; }")))),
+        ("closures", returns(&format!("{}x{}", open("fn(a: Int) -> Int { return "), close("; }")))),
+        (
+            "bindings in bindings",
+            returns(&format!("{}x{}", open("fn(a: Int) -> Int { let b = "), close("; return b; }"))),
+        ),
+        ("type arguments", format!("fn f(x: {}Int{}) -> Int effects [] {{ return 1; }}", open("List<"), close(">"))),
+        ("type arguments of calls", returns(&format!("g<{}Int{}>()", open("List<"), close(">")))),
+        (
+            "results of functions",
+            format!("fn f(x: {}Int{}) -> Int effects [] {{ return 1; }}", open("fn() -> "), close(" effects []")),
+        ),
+        (
+            "parameters of functions",
+            format!("fn f(x: {}Int{}) -> Int effects [] {{ return 1; }}", open("fn("), close(") -> Int effects []")),
+        ),
+        (
+            "record types",
+            format!("fn f(x: {}Int{}) -> Int effects [] {{ return 1; }}", open("record { a: "), close(" }")),
+        ),
+    ] {
+        let file = module(&text);
+        let told: Vec<_> = file.diagnostics.iter().map(|d| (d.code, d.message.as_str())).collect();
+        assert_eq!(told.first(), Some(&(UNEXPECTED_TOKEN, WORDS)), "{case}");
+        assert_eq!(file.diagnostics[0].span.map(|s| s.line), Some(3), "{case}");
+        assert!(
+            file.items.iter().any(|item| matches!(item, Item::Decl(d) if d.name.text == "good")),
+            "{case}: what stands after it is read"
+        );
+    }
+}
+
+/// What stands beside each other is not nested, however much it is.
+#[test]
+fn a_long_text_is_not_a_deep_one() {
+    let arms: String = (1..1000).map(|i| format!("{i} => g(x).a;\n")).collect();
+    let file = module(&returns(&format!("match x {{\n{arms}_ => x;\n}}")));
+    assert!(file.diagnostics.is_empty(), "{:?}", file.diagnostics.first());
+    let arms: String = (1..1000).map(|_| "a.b(1) => x;\n").collect();
+    let file = module(&returns(&format!("match x {{\n{arms}_ => x;\n}}")));
+    assert!(file.diagnostics.is_empty(), "{:?}", file.diagnostics.first());
+    let file = module(&returns(&format!("g({})", vec!["g(x)"; 1000].join(", "))));
+    assert!(file.diagnostics.is_empty(), "{:?}", file.diagnostics.first());
+}
+
+/// The deepest text that is read goes the whole way on a small stack in a release build. A build without optimization takes
+/// about ten times as much.
+#[test]
+fn the_deepest_text_that_is_read_is_lowered_and_checked() {
+    let stack = if cfg!(debug_assertions) { 32 << 20 } else { 1 << 20 };
+    std::thread::Builder::new().stack_size(stack).spawn(deepest).unwrap().join().unwrap();
+}
+
+fn deepest() {
+    let lets =
+        |from: usize, count: usize| -> String { (from..from + count).map(|i| format!("let a{i} = x; ")).collect() };
+    let calls = |levels: usize| format!("{}x{}", "f(".repeat(levels), ")".repeat(levels));
+    let inner = |count: usize| {
+        format!("{} let b = fn(y: Int) -> Int {{ {} return y; }}; return b(x);", lets(0, 200), lets(200, count))
+    };
+    for (case, text, good) in [
+        ("calls", format!("return {};", calls(47)), true),
+        ("one call more", format!("return {};", calls(48)), false),
+        ("lines", format!("{} return x;", lets(0, 400)), true),
+        ("one line more", format!("{} return x;", lets(0, 401)), false),
+        ("both", format!("{} return {};", lets(0, 400), calls(47)), true),
+        ("lines in lines", inner(200), true),
+        ("one of them more", inner(201), false),
+    ] {
+        let file = module(&format!(
+            "fn f(x: Int) -> Int effects [] {{ return x; }}\nfn g(x: Int) -> Int effects [] {{ {text} }}"
+        ));
+        assert_eq!(file.diagnostics.is_empty(), good, "{case}: {:?}", file.diagnostics.first());
+        if good {
+            let lowered = lower(std::slice::from_ref(&file)).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            c600_check::check(&lowered.program).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        }
+    }
+}
