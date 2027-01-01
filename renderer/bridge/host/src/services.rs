@@ -95,7 +95,9 @@ use crate::filters;
 use crate::further_views::SessionViews;
 use crate::results::Refusal;
 use crate::turns::Puzzle;
-use crate::{utf8, with_host, Failure, ShellHost, LOCAL, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW};
+use crate::{
+    own_stage, utf8, with_host, Failure, ShellHost, LOCAL, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW,
+};
 
 /// The version of this module's answers.
 pub const SERVICES_VERSION: i64 = 1;
@@ -383,6 +385,7 @@ fn documents(
     store.set_session_files(Box::new(saves));
     store.set_places(PLACES.clone());
     store.exit_by_journal();
+    store.set_stage_limits(own_stage::limits().expect("own_stage_limits.json"));
     Ok((folders, SharedDocuments::new(store)))
 }
 

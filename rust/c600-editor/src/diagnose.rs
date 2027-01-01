@@ -150,7 +150,9 @@ pub(crate) fn run(
     diagnostics.extend(findings(closure, &lowered, &report));
     diagnostics.extend(obligations(closure, &report, &context.obligations));
     if diagnostics.is_empty() {
-        if let (Some(limits), Some(name)) = (&context.stage_limits, is_own_stage.then(|| closure.root.module_name()).flatten()) {
+        if let (Some(limits), Some(name)) =
+            (&context.stage_limits, is_own_stage.then(|| closure.root.module_name()).flatten())
+        {
             match admit_stage(&lowered.program, name, "main", limits) {
                 Ok(admission) => {
                     diagnostics.extend(check_findings(closure, &lowered, &admission.diagnostics));

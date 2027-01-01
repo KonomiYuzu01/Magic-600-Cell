@@ -43,6 +43,7 @@ mod parse;
 mod rename;
 mod round_trip;
 
+pub use c600_check::StageLimits;
 pub use complete::{complete, Candidate, CandidateKind, Completion, CompletionContext, DeclIdentity, Missing};
 pub use context::{Dependency, IdentityField, ModelIdentity, ModuleContext, Obligation, ObligationRole};
 pub use diagnose::{diagnose, CheckedCandidate, Diagnosis, Stage, Verdict};

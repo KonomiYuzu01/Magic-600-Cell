@@ -21,7 +21,8 @@ fn own_stage_limits() -> StageLimits {
     let u64_field = |key: &str| u64::try_from(map[key].as_i64().expect("integer limit")).expect("non-negative limit");
     let mut weights = BTreeMap::new();
     for (op, value) in map["weights"].as_object().expect("weights object") {
-        weights.insert(op.clone(), u64::try_from(value.as_i64().expect("weight integer")).expect("non-negative weight"));
+        weights
+            .insert(op.clone(), u64::try_from(value.as_i64().expect("weight integer")).expect("non-negative weight"));
     }
     StageLimits {
         tier: u8::try_from(u64_field("tier")).expect("tier"),

@@ -105,7 +105,20 @@ fn the_outline_names_the_functions_of_a_stage_in_glsl() {
 #[test]
 fn own_view_limits_refuse_too_few_ops_and_imported_stages() {
     let mut weights = std::collections::BTreeMap::new();
-    for op in ["approx_add", "approx_sub", "approx_mul", "approx_div", "approx_neg", "approx_abs", "approx_less", "approx_and", "approx_not", "display_if", "exclude", "index"] {
+    for op in [
+        "approx_add",
+        "approx_sub",
+        "approx_mul",
+        "approx_div",
+        "approx_neg",
+        "approx_abs",
+        "approx_less",
+        "approx_and",
+        "approx_not",
+        "display_if",
+        "exclude",
+        "index",
+    ] {
         weights.insert(op.to_owned(), 1);
     }
     let limits = c600_check::StageLimits {

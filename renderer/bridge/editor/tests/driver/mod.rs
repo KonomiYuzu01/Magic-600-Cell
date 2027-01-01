@@ -563,9 +563,16 @@ impl Host {
         assert_eq!(self.receipt().get("code"), Some(&Value::Null), "{}", self.receipt().canonical());
     }
 
-    /// Sends a row of the documents as the window does, with what it shows of the document that `args` names, or of all
-    /// that are unsaved; the document that the row's answer names.
+    /// Sends a row of the documents and expects it to complete; the document that the row's answer names.
     pub fn document_row(&self, row: &str, args: &Value) -> Value {
+        let (answer, _) = self.document_sent(row, args);
+        assert_eq!(status(&answer), "completed", "{row}: {}", answer.canonical());
+        answer.get("document").expect("the document").clone()
+    }
+
+    /// Sends a row of the documents as the window does, with what it shows of the document that `args` names, or of all
+    /// that are unsaved; its answer and its job.
+    pub fn document_sent(&self, row: &str, args: &Value) -> (Value, u64) {
         let marks = |document: &Value, keys: &[&str]| {
             Value::Object(keys.iter().map(|&key| (key.to_owned(), document.get(key).unwrap().clone())).collect())
         };
@@ -600,9 +607,7 @@ impl Host {
             )
         };
         self.ok(code, row);
-        let answer = self.answer();
-        assert_eq!(status(&answer), "completed", "{row}: {}", answer.canonical());
-        answer.get("document").expect("the document").clone()
+        (self.answer(), job)
     }
 
     /// Closes the session and gives its control record.
