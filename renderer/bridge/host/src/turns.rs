@@ -743,6 +743,15 @@ fn expand_menu_turn(pin: &MenuPin, row: &str, mut args: Value) -> (Value, bool) 
     let field = match row {
         JUMBLE_TWIST_ROW => "letter",
         TWIST_ROW | APPEND_ROW => "rotation",
+        // The turns of a row of steps with Jumble on. The preview's answer has the word's own call with the letters written out.
+        crate::programs::PREVIEW_ROW => {
+            if let Value::Object(ref mut fields) = args {
+                if let Some(draft) = fields.remove("draft") {
+                    fields.insert("draft".to_owned(), expand_letters(pin, draft));
+                }
+            }
+            return (args, false);
+        }
         _ => return (args, false),
     };
     if let Value::Object(ref mut fields) = args {
@@ -752,6 +761,20 @@ fn expand_menu_turn(pin: &MenuPin, row: &str, mut args: Value) -> (Value, bool) 
         }
     }
     (args, false)
+}
+
+/// A word's `letters` with each menu item's number written out. What is no number, and a word without letters, stays.
+fn expand_letters(pin: &MenuPin, mut word: Value) -> Value {
+    let Value::Object(ref mut fields) = word else { return word };
+    let Some(Value::Array(letters)) = fields.get_mut("letters") else { return word };
+    for turn in letters {
+        if let Value::Object(turn) = turn {
+            if let Some(item) = turn.get("letter").and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok()) {
+                turn.insert("letter".to_owned(), menu_letter(pin, item));
+            }
+        }
+    }
+    word
 }
 
 fn menu_args(pin: &MenuPin, cap: u32, item: u64, revision: Value) -> Value {

@@ -40,14 +40,14 @@ internal static partial class Program
         Equal(tap.StartSweep(regular, queued).RowId, MotionUses.JumbleSweep);
         Check(tap.TryQueue(new MotionKey("KeyK", "KeyK", true, true, 2), queued, .05, .3f)
             && tap.TryQueue(new MotionKey("KeyK", "KeyK", false, false, 3), queued, .06, .4f), "a release left the queue");
-        Check(tap.Active is { RowId: MotionUses.JumbleSweep } a && Math.Abs(a.Seconds - .220) < 1e-9, "a release shortened its own sweep");
+        Check(tap.Active is { RowId: MotionUses.JumbleSweep } a && Math.Abs(a.Seconds - .200) < 1e-9, "a release shortened its own sweep");
         Equal(tap.PendingPresses, 0);
         tap.EndSweep(); tap.Drain(_ => { });
         Equal(tap.StartSweep(regular, queued).RowId, MotionUses.JumbleSweep, "a drained release kept the burst");
         Check(!queue.TryQueue(live, queued), "an idle key waited");
         var first = queue.StartSweep(regular, queued);
         Equal(first.RowId, MotionUses.JumbleSweep);
-        Near(first.Seconds, .220);
+        Near(first.Seconds, .200);
         float phase = first.Phase(.040, standardCurve);
         MotionKey[] events =
         {

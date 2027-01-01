@@ -16,6 +16,13 @@
 //! the draft still says whose word it is ([`undoing`]); such a part is read as its record's letters, undone. A way of the
 //! table keeps its `way` for the same reason.
 //!
+//! The solver may commit a beginning of the draft: its first turns. `{"making": {"take": k}, "of": n}` as the word of
+//! `operation.phase.edit` says so before that commit, in the record `solving/draft/making` with the state that the puzzle
+//! has then. It stands in no history. When the next state is the commit of just these turns, they are no steps of the
+//! draft any more, and what follows them stands in Core ([`CommandLayer::follow_draft`]). The journal alone says it, so a
+//! kill at any place between the two leaves the whole draft or the rest of it, and an undo of the commit brings the whole
+//! back. A mark that no such commit follows says nothing.
+//!
 //! While Cleanup is what undoes Prepare it stays so: a row that writes Prepare writes Cleanup with it, as one action and one
 //! step of the desk's history ([`CommandLayer::solving_writes`]). A Cleanup that is anything else, or that is empty, stays
 //! as it is.
@@ -51,6 +58,8 @@ pub const DRAFT: &str = "solving/draft";
 pub(super) const PREPARE: &str = "solving/draft/prepare";
 pub(super) const CORE: &str = "solving/draft/core";
 pub(super) const CLEANUP: &str = "solving/draft/cleanup";
+/// How much of the draft the solver is about to commit ([the module](self)). It is no phase.
+const MAKING: &str = "solving/draft/making";
 const PHASES: [(&str, &str); 3] = [("Prepare", PREPARE), ("Core", CORE), ("Cleanup", CLEANUP)];
 
 /// The member of a phase's part that says that its letters are a scramble.
@@ -121,26 +130,36 @@ pub struct DraftPhase {
 pub(super) struct Drafted {
     /// The commits of the draft, by their order, also those that an undo took back.
     taken: BTreeMap<u64, Taken>,
-    /// The steps that wrote a phase, in the same way, and which phases stood empty after each.
-    steps: BTreeMap<u64, [bool; 3]>,
+    /// The steps that wrote a phase, in the same way, and what stood after each.
+    steps: BTreeMap<u64, Left>,
     /// Those of both that an undo took back.
     undone: BTreeSet<u64>,
     /// The newest commit of the draft that stands, and the newest step.
     last: Option<u64>,
     step: Option<u64>,
-    /// Which phases are empty, whatever their records hold: as the newer one of the two left them.
-    emptied: [bool; 3],
+    /// As the newer one of the two left the draft.
+    left: Left,
 }
 
-/// A commit of the draft: the step that the draft was at, the phases that held its steps, how many turns they were, and
-/// the opening.
-#[derive(Clone, Copy, Debug)]
+/// What stands in the draft where its records do not say it.
+#[derive(Clone, Debug, Default)]
+struct Left {
+    /// The phases that are empty, whatever their records hold.
+    emptied: [bool; 3],
+    /// What stands in Core, whatever its record holds, since a beginning of the draft was committed.
+    rest: Option<Arc<[Value]>>,
+}
+
+/// A commit of the draft: the step that the draft was at, the phases that held its steps, how many turns they were, the
+/// opening, and what it left.
+#[derive(Clone, Debug)]
 struct Taken {
     step: Option<u64>,
     held: [bool; 3],
     turns: usize,
     epoch: u64,
     scramble: bool,
+    left: Left,
 }
 
 impl Drafted {
@@ -149,10 +168,10 @@ impl Drafted {
         let stands = |order: &&u64| !self.undone.contains(order);
         self.last = self.taken.keys().rev().find(stands).copied();
         self.step = self.steps.keys().rev().find(stands).copied();
-        self.emptied = match self.step {
-            _ if self.last > self.step => [true; 3],
-            Some(step) => self.steps[&step],
-            None => [false; 3],
+        self.left = match (self.last, self.step) {
+            (Some(last), step) if Some(last) > step => self.taken[&last].left.clone(),
+            (_, Some(step)) => self.steps[&step].clone(),
+            _ => Left::default(),
         };
     }
 }
@@ -296,6 +315,18 @@ fn whole<'a>(id: &str, args: &'a Value) -> Option<&'a Value> {
     args.get("word").filter(|word| id == EDIT_ROW && word.get("row").is_some())
 }
 
+/// The word of `args` that says how much of the draft the solver is about to commit ([the module](self)).
+fn making<'a>(id: &str, args: &'a Value) -> Option<&'a Value> {
+    args.get("word").filter(|word| id == EDIT_ROW && word.get("making").is_some())
+}
+
+/// The mark of a commit of the first `take` turns at the state `at`.
+fn mark(take: usize, at: u64) -> RecordValue {
+    let payload = json::object([("at", Value::Int(at as i64)), ("take", Value::Int(take as i64))]);
+    let provenance = format!("{EDIT_ROW}/{MAKING}/{}", digest(&payload));
+    RecordValue { payload, provenance }
+}
+
 /// Whether `value` is a phase that the solver took back into the draft after its commit.
 fn taken_back(value: &RecordValue) -> bool {
     value
@@ -315,12 +346,16 @@ impl<S: Store> CommandLayer<S> {
     /// The same, or why the record is no phase.
     pub(super) fn read_draft(&self, name: &str) -> Result<&[Value], Error> {
         let at = PHASES.iter().position(|(_, record)| *record == name);
-        let held = self.record(name).filter(|_| !at.is_some_and(|at| self.drafted.emptied[at]));
+        if let Some(rest) = self.drafted.left.rest.as_deref().filter(|_| name == CORE) {
+            return Ok(rest);
+        }
+        let held = self.record(name).filter(|_| !at.is_some_and(|at| self.drafted.left.emptied[at]));
         held.map_or(Ok(&[]), |value| parts(value).ok_or_else(|| invalid("invalid phase")))
     }
 
     /// The parts that the word with the digest `literal` was committed from: the draft as it stands, or its records as they
-    /// are, which an older build committed again from where they were.
+    /// are, which an older build committed again from where they were. Since a beginning was committed the records hold its
+    /// turns too, so then they say nothing.
     pub(super) fn committed_phases(&self, literal: &str) -> Option<[&[Value]; 3]> {
         let made = |held: &[&[Value]; 3]| {
             let words: Result<Vec<_>, _> = held.iter().map(|items| self.read_phase(items, None)).collect();
@@ -328,7 +363,55 @@ impl<S: Store> CommandLayer<S> {
         };
         let records = || PHASES.map(|(_, name)| self.record(name).and_then(parts).unwrap_or_default());
         let held = PHASES.map(|(_, name)| self.in_draft(name));
-        [held, records()].into_iter().find(made)
+        [Some(held), self.drafted.left.rest.is_none().then(records)].into_iter().flatten().find(made)
+    }
+
+    /// What the draft keeps when its first `take` turns are committed, and those turns. A part that they end inside leaves
+    /// its other turns one by one: what it was as a whole it is no more. `None` where the draft has no such beginning, or is
+    /// a scramble, which is committed as a whole.
+    fn beginning(&self, take: usize) -> Option<(Vec<i64>, Vec<Value>)> {
+        let (mut begun, mut rest) = (Vec::new(), Vec::new());
+        for item in PHASES.iter().flat_map(|(_, name)| self.in_draft(name)) {
+            if item.get(SCRAMBLED).is_some() {
+                return None;
+            }
+            if begun.len() == take {
+                rest.push(item.clone());
+                continue;
+            }
+            let mut turns = self.read_phase(std::slice::from_ref(item), None).ok()?;
+            let over = turns.split_off(turns.len().min(take - begun.len()));
+            begun.extend(turns);
+            rest.extend(over.into_iter().map(|letter| literal(vec![letter])));
+        }
+        (take > 0 && begun.len() == take && !rest.is_empty()).then_some((begun, rest))
+    }
+
+    /// What the commit `t` leaves of the draft when it is that of the beginning that the solver said before it.
+    fn made_beginning(&self, t: &Transaction) -> Option<(usize, Vec<Value>)> {
+        let said = &self.record(MAKING)?.payload;
+        let take = usize::try_from(said.get("take")?.as_i64()?).ok()?;
+        let at = said.get("at")?.as_i64()?;
+        if t.revision.state as i64 != at + 1 {
+            return None;
+        }
+        let (begun, rest) = self.beginning(take)?;
+        (crate::macros::literal_digest(Alphabet::Full, &begun) == t.literal).then_some((take, rest))
+    }
+
+    /// The mark that `word` asks for, at the state that the puzzle has now.
+    fn beginning_mark(&self, word: &Value) -> Result<RecordValue, Error> {
+        let only = |value: &Value, count: usize| value.as_object().is_some_and(|fields| fields.len() == count);
+        let shape =
+            || form("a beginning is {\"making\": {\"take\": its turns}, \"of\": the count of the workspace records}");
+        let said = word.get("making").filter(|said| only(word, 2) && only(said, 1)).ok_or_else(shape)?;
+        let take = said.get("take").and_then(Value::as_i64).ok_or_else(shape)?;
+        if word.get("of").and_then(Value::as_i64).ok_or_else(shape)? != self.revision.workspace as i64 {
+            return Err(Error::new(code::REVISION_CHANGED, "the steps changed after this row was read"));
+        }
+        let take = usize::try_from(take).ok().filter(|&take| self.beginning(take).is_some());
+        let take = take.ok_or_else(|| invalid("the draft has no such beginning"))?;
+        Ok(mark(take, self.revision.state))
     }
 
     /// Step 10 for the draft, when the records stand as the action leaves them.
@@ -349,20 +432,27 @@ impl<S: Store> CommandLayer<S> {
             let scramble = held.concat().iter().any(|item| item.get(SCRAMBLED).is_some());
             let held = held.map(|items| !items.is_empty());
             let (step, epoch) = (self.drafted.step, t.revision.epoch);
-            self.drafted.taken.insert(t.order, Taken { step, held, turns, epoch, scramble });
+            let left = Left { emptied: [true; 3], rest: None };
+            self.drafted.taken.insert(t.order, Taken { step, held, turns, epoch, scramble, left });
+        } else if let Some((turns, rest)) = committed.then(|| self.made_beginning(t)).flatten() {
+            let held = PHASES.map(|(_, name)| !self.in_draft(name).is_empty());
+            let (step, epoch) = (self.drafted.step, t.revision.epoch);
+            let left = Left { emptied: [true, false, true], rest: Some(rest.into()) };
+            self.drafted.taken.insert(t.order, Taken { step, held, turns, epoch, scramble: false, left });
         }
         let mut wrote = t.record.iter().chain(&t.records).filter(|write| phase(&write.name)).peekable();
         if wrote.peek().is_some() {
             let held = self.drafted.last.map_or([false; 3], |last| self.drafted.taken[&last].held);
-            let mut emptied = self.drafted.emptied;
+            let Left { mut emptied, mut rest } = self.drafted.left.clone();
             for write in wrote {
                 let back = write.value.as_ref().is_some_and(taken_back);
+                rest = rest.filter(|_| write.name != CORE);
                 for (at, (_, name)) in PHASES.iter().enumerate() {
                     // What is taken back has one phase as its writer, which need not be one that held steps.
                     emptied[at] &= !if back { held[at] } else { *name == write.name };
                 }
             }
-            self.drafted.steps.insert(t.order, emptied);
+            self.drafted.steps.insert(t.order, Left { emptied, rest });
         }
         if self.drafted.taken.contains_key(&t.order) || self.drafted.steps.contains_key(&t.order) {
             self.drafted.settle();
@@ -373,7 +463,7 @@ impl<S: Store> CommandLayer<S> {
     /// was taken back: what they can take back into it. A scramble is drawn again by its own row.
     pub fn just_committed(&self) -> Option<usize> {
         let taken = self.drafted.taken.get(&self.drafted.last?)?;
-        let fresh = self.drafted.emptied == [true; 3]
+        let fresh = self.drafted.left.emptied == [true; 3]
             && taken.step == self.drafted.step
             && taken.epoch == self.revision.epoch
             && !taken.scramble;
@@ -480,6 +570,9 @@ impl<S: Store> CommandLayer<S> {
         if id == TARGET_ROW {
             return Ok((TARGET, self.target_value(args)?));
         }
+        if let Some(word) = making(id, args) {
+            return Ok((MAKING, self.beginning_mark(word)?));
+        }
         if id == FROM_PREPARE_ROW {
             if args.get("draft") != Some(&draft_ref()) {
                 return Err(form("Cleanup is made from the Prepare of the draft in the window"));
@@ -533,8 +626,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether Cleanup is what undoes Prepare now, so that it follows it.
     fn cleanup_follows(&self) -> bool {
-        let there = self.in_draft(PREPARE);
-        !there.is_empty() && cleanup_of(there).as_deref() == Ok(self.in_draft(CLEANUP))
+        cleanup_of(self.in_draft(PREPARE)).as_deref() == Ok(self.in_draft(CLEANUP))
     }
 
     /// Everything that a row of this file writes in its one action, in the order in which a journal keeps the records.
@@ -642,7 +734,7 @@ impl<S: Store> CommandLayer<S> {
         request: &str,
     ) -> Result<(Option<u64>, Status), Error> {
         let mut writes = self.solving_writes(&invocation.row, &invocation.args)?;
-        let meta = Meta::of(caller, invocation, request);
+        let mut meta = Meta::of(caller, invocation, request);
         if writes.len() > 1 || whole(&invocation.row, &invocation.args).is_some() {
             let writes = self.checked_writes(&invocation.row, &result_of(&writes), Cow::Owned(writes))?;
             let job = self.next_job();
@@ -650,6 +742,10 @@ impl<S: Store> CommandLayer<S> {
             return self.transact(adoption);
         }
         let RecordWrite { name, value } = writes.remove(0);
+        if name == MAKING {
+            // No way back of the desk's history is this one: it changes no step.
+            meta.stored = Some(Some(Stands::Nowhere));
+        }
         let adoption = self.plan_record(meta, name, value.expect("a phase or the target"));
         self.transact(adoption)
     }
@@ -981,7 +1077,7 @@ impl<S: Store> CommandLayer<S> {
         }
         let standing = PHASES.map(|(_, name)| self.in_draft(name)).concat();
         let scrambled = |items: &[Value]| items.iter().any(|item| item.get(SCRAMBLED).is_some());
-        if scrambled(act) || scrambled(there) || (scrambled(&standing) && !(act.is_empty() && there.is_empty())) {
+        if scrambled(&standing) && !(act.is_empty() && there.is_empty()) {
             return Err(bad());
         }
         let own = |item: &Value| {
@@ -1005,13 +1101,19 @@ impl<S: Store> CommandLayer<S> {
         if tx.row == TARGET_ROW && name == TARGET {
             return (self.target_value(&value.payload).as_ref() == Ok(value)).then_some(()).ok_or_else(bad);
         }
+        if name == MAKING {
+            let take = value.payload.get("take").and_then(Value::as_i64).and_then(|take| usize::try_from(take).ok());
+            let take = take.filter(|&take| self.beginning(take).is_some()).ok_or_else(bad)?;
+            let made = tx.row == EDIT_ROW && tx.history == Some(Stands::Nowhere);
+            return (made && mark(take, self.revision.state) == *value).then_some(()).ok_or_else(bad);
+        }
         if !PHASES.iter().any(|(_, phase)| *phase == name) {
             return Err(bad());
         }
         let items = parts(value).ok_or_else(bad)?;
         let held = self.record(name).and_then(parts).unwrap_or_default();
         if tx.row == EDIT_ROW && taken_back(value) {
-            let fresh = self.drafted.emptied == [true; 3] && phase_value(EDIT_ROW, DRAFT, held.to_vec()) == *value;
+            let fresh = self.drafted.left.emptied == [true; 3] && phase_value(EDIT_ROW, DRAFT, held.to_vec()) == *value;
             return fresh.then_some(()).ok_or_else(bad);
         }
         self.replay_phase(tx, name, items)?;

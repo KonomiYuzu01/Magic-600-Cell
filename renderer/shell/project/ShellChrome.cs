@@ -659,6 +659,8 @@ public sealed class ShellChrome
                     else if (Tuning != null && Tuning.Escape()) { }
                     // K2 P7: then the turn that was let go comes down, before anything that may stand longer.
                     else if (ShellSlice.Escape()) { }
+                    // ADR round, P1: what the row of steps has that is not kept.
+                    else if (ShellAdapters.Steps.Escape()) { }
                     // K2 P2 (the owner's pick B1.3): then the preview goes, before any job's stop is made ready (EscOrder).
                     else if (_preview is { Pending: true }) ExecuteAt(ShellPreview.CancelRow, null, null, asked);
                     // Then the script that waits for a click waits no more.
@@ -910,6 +912,8 @@ public sealed class ShellChrome
             // A key that went before it may have opened another solve, and the turn was asked for in the one before that.
             (window as ISessionHost)?.SettleKeys();
             if (presses.Old(presses.Take(JumbleTurnRow.Row, null, own.Seen)) is { } old) frame.Say($"{registry.Commands[JumbleTurnRow.Row].Label}: {old}", true);
+            // A turn with its revision is the one that Local's slice showed: this press is the yes to it. A held seat's key shows its turn first.
+            else if (own.Turn is { Revision: null } first && ShellAdapters.Steps.Takes) ShellAdapters.Steps.Turn(first.Cap, first.Item, first.Asked);
             else if (own.Turn is { } turn) ShellAdapters.CrossingTurn.CommitMenuTurn(turn.Cap, turn.Item, turn.Revision, turn.Asked, own.Still);
         };
         _ownKey = window == null ? null : window.OwnKey;
@@ -1537,7 +1541,8 @@ public sealed class ShellChrome
 
     private bool TakesPress(InputEventKey key)
     {
-        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+        var name = WindowInput.KeyNamed(key);
+        if (LocalHas(name)) return false;
         // The Local row's key (L in Global) is also the router's twist key KeyL: in a live session the twist keeps it,
         // and the row runs from the palette or a script.
         // K2 P1: SessionRows.ChromeTakes says which of the two answers a key that has a row.
@@ -1570,7 +1575,7 @@ public sealed class ShellChrome
         if (input is InputEventMouseButton { Pressed: true }) { _typed.End(); return; }
         if (input is not InputEventKey { Pressed: true, Echo: false } key || key.Keycode is Key.Shift or Key.Ctrl or Key.Alt or Key.Meta or Key.None) return;
         _stray.Remove(key.PhysicalKeycode);
-        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+        var name = WindowInput.KeyNamed(key);
         var owner = Frame.GetViewport()?.GuiGetFocusOwner();
         var field = owner is LineEdit or TextEdit;
         // A twist key is the session's.
@@ -1614,7 +1619,7 @@ public sealed class ShellChrome
         // K2 P2 (the owner's pick B1.3): any other key, a modifier too, and an Esc that closes something else.
         if (input is not InputEventKey { Pressed: true, Echo: false } key) return;
         if (Frame.OpenOverlay != null || Routes.BeforePreview) { jobs.Disarm(); return; }
-        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+        var name = WindowInput.KeyNamed(key);
         if (Frame.Keys?.Resolve(name, Frame.KeyContexts())?.Command != KeyMapModel.StopRow) jobs.Disarm();
     }
 
@@ -1626,7 +1631,7 @@ public sealed class ShellChrome
         !SampleOn && _live && _seatKeys != null && _sessionOpen() && ShellLocal.Plan.Jumble
         && Routes.Place() == InputPlace.View && Frame.KeyCapture == null && Frame.OpenOverlay == null;
 
-    private string? CanUseSeat() => ShellAdapters.Record.InView ? LiveSeatHold.Record : _preview is { Holds: true } ? LiveSeatHold.Preview
+    private string? CanUseSeat() => ShellAdapters.Record.InView ? LiveSeatHold.Record : _preview is { Holds: true } && !ShellAdapters.Steps.OwnPreview ? LiveSeatHold.Preview
         : Jumble?.Naming.Named == null ? LiveSeatHold.NoCap : null;
 
     private bool TakeSeatKey(InputEventKey key)
@@ -1663,11 +1668,19 @@ public sealed class ShellChrome
         }
     }
 
+    // The binding of a key that makes the row or keeps its turn, where a view has the keys (StepKeys). In a text, a list or a menu the key is
+    // theirs, and while a seat is held its keys are the seat's.
+    private bool LocalHas(string name) => _live && name == "Enter" && Routes.Place() == InputPlace.View && ShellAdapters.Steps.EnterIsLocals;
+
+    private Binding? StepKey(string name, bool echo) => ShellAdapters.Steps.Takes && _live && _sessionOpen() && Frame.KeyCapture == null && Frame.OpenOverlay == null
+        && Frame.Keys?.Resolve(name, Frame.KeyContexts()) is { Command: StepsModel.KeepRow or PreviewWords.CommitRow } binding
+        && StepKeys.Of(Routes.Place(), echo, false, _liveSeats.Active, binding.Command == StepsModel.KeepRow, binding.Command == PreviewWords.CommitRow) != StepAct.None ? binding : null;
+
     // Preview bindings take precedence over a focused repair list. Text and transients keep their own keys.
     internal bool TakePreviewKey(InputEventKey key)
     {
         if (Stray(key)) return true;
-        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+        var name = WindowInput.KeyNamed(key);
         if (!key.Pressed)
         {
             if (_previewKeys.Remove(key.PhysicalKeycode, out var pressed))
@@ -1678,6 +1691,15 @@ public sealed class ShellChrome
             return TakeSeatKey(key);
         }
         if (_previewKeys.ContainsKey(key.PhysicalKeycode)) return true;
+        // ADR round, P1: Enter is Local's while a turn is on its way there, so it makes neither the row nor the preview that waits.
+        if (LocalHas(name)) return false;
+        // Enter and the plus of the row wait among the keys that turn, in the order of the presses; held, they say it once.
+        if (StepKey(name, key.Echo) is { } ofSteps)
+        {
+            _previewKeys.Add(key.PhysicalKeycode, ofSteps);
+            _ownKey?.Invoke(key, name, ofSteps);
+            return true;
+        }
         if (_preview is not { Holds: true } && TakeSeatKey(key)) return true;
         if (_preview is not { Holds: true }) return false;
         // The commit key raises operation.execute, which commits this preview through RowsA (D03-P-24). The frame
@@ -1698,7 +1720,7 @@ public sealed class ShellChrome
 
     /// <summary>The row that the window's key map gives a key press now, or null.</summary>
     internal string? RowOf(InputEventKey key) =>
-        Frame.Keys?.Resolve(Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode)), Frame.KeyContexts())?.Command;
+        Frame.Keys?.Resolve(WindowInput.KeyNamed(key), Frame.KeyContexts())?.Command;
 
     /// <summary>A key name of the key map ("L", "Shift+L") as the router's physical chord ("KeyL", "Shift+KeyL").</summary>
     internal static string PhysicalChord(string name)

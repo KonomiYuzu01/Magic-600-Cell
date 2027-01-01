@@ -644,6 +644,13 @@ public partial class Shell : Control
             }
             return;
         }
+        // ADR round, P1: a turning key is the row's. It shows its turn, and the same key once more makes it; held, it says it once. The second
+        // key of the session's group ends the group there, so that one is the session's.
+        if (!key.Second && ShellAdapters.Steps.Takes && D02.ShellTurn.ItemOf(chord) is { } item)
+        {
+            if (!key.Echo) AsPress(qpc, () => ShellAdapters.Steps.Key(chord, (int)item));
+            return;
+        }
         // Brief SF2: the key goes to the host's ordered key queue and the frame thread keeps drawing; its commit, the
         // journal write and the digests run on the host's key worker. A twist key arms its certified row (ADR-D02 B18
         // rest), which the worker reads just before the key, at the head the key will twist. Nothing of the key shows

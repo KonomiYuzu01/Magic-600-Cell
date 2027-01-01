@@ -1326,12 +1326,12 @@ internal static partial class Program
         Equal(KeyNotice.Echo("orbit.switch();", "Switch orbit", null), "orbit.switch();", "a silent call");
         Equal(KeyNotice.Echo("orbit.switch();", "Switch orbit", "Switch orbit"), "orbit.switch();", "a call that said only its label");
         Equal(KeyNotice.Echo("nonsense words", null, "unknown word `nonsense`"), "nonsense words \u00b7 unknown word `nonsense`", "a line the bar could not read");
-        // Enter opens the bar from the two view contexts, in the D03 key overlay; the default keys bind no Enter alone.
+        // F4 opens the bar from the two view contexts, in the D03 key overlay; the default keys bind no Enter alone.
         Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
         Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, defaults);
         foreach (string context in new[] { "global-view", "local-view" })
         {
-            Equal(keys.Resolve("Enter", new[] { context, Keymap.Global })?.Command, "script.bar", "Enter in " + context);
+            Equal(keys.Resolve("F4", new[] { context, Keymap.Global })?.Command, "script.bar", "F4 in " + context);
             Equal(defaults.Resolve("Enter", new[] { context, Keymap.Global }), null, "the default keys bind Enter in " + context);
         }
         Equal(keys.Resolve("Enter", new[] { Keymap.Global }), null, "Enter opens the bar outside a view");

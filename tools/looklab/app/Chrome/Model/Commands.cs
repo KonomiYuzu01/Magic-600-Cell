@@ -1075,12 +1075,12 @@ public static class CheckChipWords
     // said of this state, and "unchecked" for everything else.
     public static (string Text, string Tip, string Colour) Draft(bool runs, DraftVerdict? said)
     {
-        if (runs) return ("Draft \u00b7 checking", "The draft is checked now. Nothing is previewed or turned.", "text.dim");
-        if (said == null) return ("Draft \u00b7 unchecked", "Check what the draft would do here, without a preview", "text.dim");
-        string of = $"{said.Mode} check of {SolveHistory.Counted(said.Turns, "turn")}, for the draft, the state and the locks as they are now. ";
-        if (said.Moves.Count == 0) return ("Draft \u00b7 checked: clear", of + "No locked orbit moves.", "chip.check_mode." + said.Mode.ToString().ToLowerInvariant());
+        if (runs) return ("Steps \u00b7 checking", "The steps are checked now. Nothing is previewed or turned.", "text.dim");
+        if (said == null) return ("Steps \u00b7 unchecked", "Check what the steps would do here, without a preview", "text.dim");
+        string of = $"{said.Mode} check of {SolveHistory.Counted(said.Turns, "turn")}, for the steps, the state and the locks as they are now. ";
+        if (said.Moves.Count == 0) return ("Steps \u00b7 checked: clear", of + "No locked orbit moves.", "chip.check_mode." + said.Mode.ToString().ToLowerInvariant());
         string names = string.Join(", ", said.Moves.Take(3).Select(OrbitAtlas.Name)) + (said.Moves.Count > 3 ? $" and {said.Moves.Count - 3} more" : "");
-        return ("Draft \u00b7 checked: moves " + names, of + (said.First is { } first ? $"Turn {first} is the first that moves a locked orbit." : "Locked orbits do not end where they were."), "state.invalid");
+        return ("Steps \u00b7 checked: moves " + names, of + (said.First is { } first ? $"Turn {first} is the first that moves a locked orbit." : "Locked orbits do not end where they were."), "state.invalid");
     }
 }
 

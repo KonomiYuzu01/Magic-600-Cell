@@ -119,7 +119,7 @@ pub const CANCEL_GRACE: Duration = Duration::from_millis(500);
 /// How often a cancel is repeated until the run takes it.
 const CANCEL_STEP: Duration = Duration::from_millis(10);
 /// The row a program's proposal names (KN5.9).
-const PREVIEW_ROW: &str = "operation.preview";
+pub(crate) const PREVIEW_ROW: &str = "operation.preview";
 /// The rows served only for 600-cell-Full with Jumble off; reading one on a jumbled solve stops with
 /// `KN5:input.retained_tool_needs_jumble_off`.
 const FULL_ONLY_ROWS: [&str; 9] = [

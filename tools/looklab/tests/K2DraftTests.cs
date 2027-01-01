@@ -275,7 +275,7 @@ internal static partial class Program
         // Enter is the field's too, an echo writes nothing, and the focus stays: no key after it goes to the puzzle.
         Check(line.Contains("NameFieldKeys.SubmitLater(field, e, _ => Send(e is InputEventKey { ShiftPressed: true } ? SolveDraft.PreviewRow : SolveDraft.EditRow, SolveDraft.Enters + name))", StringComparison.Ordinal) && !line.Contains("ReleaseFocus", StringComparison.Ordinal), "Enter leaves the field");
         // Only a press that opens a field goes on in it, and it takes the keyboard in one place (K2TidyAnOpenedFieldTakesTheKeys).
-        Equal(Regex.Matches(line, "GrabFocus").Count, 1); Check(adapter.Contains("if (_model?.Takes(command, argument) is { } phase && _line is { } line", StringComparison.Ordinal), "another press takes the keys away from the turns");
+        Equal(Regex.Matches(line, "GrabFocus").Count, 1); Check(!adapter.Contains("FocusField", StringComparison.Ordinal), "another press takes the keys away from the turns");
         // Typing sends nothing at all.
         var host = new K2DraftHost(); foreach (string text in new[] { "w", "word[", "word[+1", "word[+1]" }) { host.Types("Core", text); host.Settle(2); }
         Sequence(host.Sent, Array.Empty<string>()); Equal(host.Phases["Core"].Count, 0);
@@ -340,8 +340,8 @@ internal static partial class Program
         host.Refuses = "not now"; host.Line.Press(SolveDraft.RouteRow, "draft"); Equal(host.View.Drafts, false, "a refused switch"); host.Busy = "a key has no answer yet"; host.Line.Press(SolveDraft.RouteRow, "draft"); Equal(host.View.Drafts, false); host.Busy = null;
         // The press is for what stood on the switch, also where a key on its way turns the route.
         host.OnPrepare = () => host.ToDraft = true; host.Line.Press(SolveDraft.RouteRow, null); Equal((host.View.Drafts, host.Sent[^1]), (true, """input.destination.set {"destination":"draft"}"""));
-        // The number is the one that a key press carries itself, from the same call of the host.
-        string adapter = Repo(K2P4Shell + "ShellAdapters.Draft.cs"); Check(adapter.Contains("library.KeyFacts(seat.Host, out var facts) == HostLibrary.Ok ? (int)facts.Route : 0", StringComparison.Ordinal) && !Read("app/Chrome/Model/SolveDraft.cs").Contains("input.route", StringComparison.Ordinal), "the switch reads another route than the keys");
+        // ADR round, P1: a live solve has one way for a key, so there is no switch and no number of it.
+        string adapter = Repo(K2P4Shell + "ShellAdapters.Draft.cs"); Check(adapter.Contains("int IDraftHost.Route() => 0;", StringComparison.Ordinal) && !Read("app/Chrome/Model/SolveDraft.cs").Contains("input.route", StringComparison.Ordinal), "the switch reads another route than the keys");
         Equal((int)K2DraftConst("RoutePrepare"), 1); Equal((int)K2DraftConst("RouteDraft"), 4);
     }
 
@@ -421,8 +421,8 @@ internal static partial class Program
 
     private static K2DraftHost K2Checked(params int[] moves)
     {
-        var host = new K2DraftHost(); host.Writes("Core", K2DraftHost.Turns(1, -2, 3, 4)); host.Settle(); Equal(host.Mark, "Draft · unchecked");
-        host.Line.Press(SolveDraft.CheckRow, null); Equal(host.Mark, "Draft · checking"); host.Ends(moves: moves); host.Settle();
+        var host = new K2DraftHost(); host.Writes("Core", K2DraftHost.Turns(1, -2, 3, 4)); host.Settle(); Equal(host.Mark, "Steps · unchecked");
+        host.Line.Press(SolveDraft.CheckRow, null); Equal(host.Mark, "Steps · checking"); host.Ends(moves: moves); host.Settle();
         return host;
     }
 
@@ -437,7 +437,7 @@ internal static partial class Program
         // One at a time: the second press says why.
         host.Line.Press(SolveDraft.CheckRow, null); Equal((host.Sent.Count, host.Said[^1]), (1, SolveDraft.CheckRow + ": " + SolveDraft.Checking));
         // The host holds no preview of it, and none that the check could commit.
-        host.Ends(); host.Settle(); Equal((host.Mark, host.Preview, host.Sent.Count), ("Draft · checked: clear", null, 1));
+        host.Ends(); host.Settle(); Equal((host.Mark, host.Preview, host.Sent.Count), ("Steps · checked: clear", null, 1));
         // A preview that is worked out holds no check back, and a typed word does, since it would be in none.
         host.Works = true; host.Settle(); Equal(host.Line.Why(SolveDraft.CheckRow, null), null); host.Works = false; host.Settle(); host.Types("Core", "word[9]");
         Equal(host.Line.Why(SolveDraft.CheckRow, null), "Core: " + SolveDraft.NotEntered);
@@ -446,21 +446,21 @@ internal static partial class Program
     // Never 2: the mark says "clear" where the host said something else, or nothing.
     private static void K2CheckTheMarkSaysWhatTheHostSaid()
     {
-        var clear = K2Checked(); Equal((clear.Mark, clear.Chip, clear.Line.Mark!.Value.Colour), ("Draft · checked: clear", "Net · passed", "chip.check_mode.net"));
-        var moves = K2Checked(7); Equal((moves.Mark, moves.Chip, moves.Line.Mark!.Value.Colour), ("Draft · checked: moves O07", "Net · failed", "state.invalid"));
-        Equal(K2Checked(7, 20, 33).Mark, "Draft · checked: moves O07, O20, O33"); Equal(K2Checked(1, 2, 3, 4, 5).Mark, "Draft · checked: moves O01, O02, O03 and 2 more");
+        var clear = K2Checked(); Equal((clear.Mark, clear.Chip, clear.Line.Mark!.Value.Colour), ("Steps · checked: clear", "Net · passed", "chip.check_mode.net"));
+        var moves = K2Checked(7); Equal((moves.Mark, moves.Chip, moves.Line.Mark!.Value.Colour), ("Steps · checked: moves O07", "Net · failed", "state.invalid"));
+        Equal(K2Checked(7, 20, 33).Mark, "Steps · checked: moves O07, O20, O33"); Equal(K2Checked(1, 2, 3, 4, 5).Mark, "Steps · checked: moves O01, O02, O03 and 2 more");
         var strict = new K2DraftHost { PolicyName = "strict" }; strict.Protection++; strict.Writes("Core", K2DraftHost.Turns(1, 2, -1, -2)); strict.Settle(); strict.Line.Press(SolveDraft.CheckRow, null); strict.Ends(moves: 7); strict.Settle();
-        Equal((strict.Mark, strict.Chip), ("Draft · checked: moves O07", "Strict · failed")); Check(strict.Line.Mark!.Value.Tip.Contains("Turn 3 is the first", StringComparison.Ordinal), strict.Line.Mark!.Value.Tip);
+        Equal((strict.Mark, strict.Chip), ("Steps · checked: moves O07", "Strict · failed")); Check(strict.Line.Mark!.Value.Tip.Contains("Turn 3 is the first", StringComparison.Ordinal), strict.Line.Mark!.Value.Tip);
         foreach ((string what, Action<JsonObject> change) in new (string, Action<JsonObject>)[] { ("two verdicts", a => a["value"]!["verdict"] = "moves"), ("no policy", a => a["value"]!["mode"] = "none"), ("no value", a => a["value"] = null), ("an old state", a => a["stale"] = true) })
         {
-            var of = K2Checked(); of.Line.Press(SolveDraft.CheckRow, null); of.Ends(); change(of.CheckAnswer!); of.Settle(); Equal((of.Mark, of.Chip), ("Draft · unchecked", "Net · unchecked"), "an answer with " + what);
+            var of = K2Checked(); of.Line.Press(SolveDraft.CheckRow, null); of.Ends(); change(of.CheckAnswer!); of.Settle(); Equal((of.Mark, of.Chip), ("Steps · unchecked", "Net · unchecked"), "an answer with " + what);
         }
         foreach (CommandOutcome outcome in new[] { CommandOutcome.Cancelled, CommandOutcome.Refused, CommandOutcome.Unknown })
         {
-            var of = K2Checked(); of.Line.Press(SolveDraft.CheckRow, null); of.Ends(outcome); of.Settle(); Equal(of.Mark, "Draft · unchecked", "a check that ended as " + outcome);
+            var of = K2Checked(); of.Line.Press(SolveDraft.CheckRow, null); of.Ends(outcome); of.Settle(); Equal(of.Mark, "Steps · unchecked", "a check that ended as " + outcome);
         }
         // The end of an older check is not the one of the check that runs.
-        var two = K2Checked(); two.Line.Press(SolveDraft.CheckRow, null); two.Ends(CommandOutcome.Cancelled, two.Job - 1); two.Settle(); Equal(two.Mark, "Draft · checking");
+        var two = K2Checked(); two.Line.Press(SolveDraft.CheckRow, null); two.Ends(CommandOutcome.Cancelled, two.Job - 1); two.Settle(); Equal(two.Mark, "Steps · checking");
     }
 
     // Never 3: the mark outlives a change of anything that it depends on. The host says for each whether the answer is still of now.
@@ -468,19 +468,19 @@ internal static partial class Program
     {
         void Gone(string what, Action<K2DraftHost> change)
         {
-            K2DraftHost of = K2Checked(); change(of); Equal(of.Mark, "Draft · unchecked", what + ", at once"); of.CheckAnswer!["stale"] = true; of.Settle(); Equal((of.Mark, of.Chip.Split(' ')[^1]), ("Draft · unchecked", "unchecked"), what);
+            K2DraftHost of = K2Checked(); change(of); Equal(of.Mark, "Steps · unchecked", what + ", at once"); of.CheckAnswer!["stale"] = true; of.Settle(); Equal((of.Mark, of.Chip.Split(' ')[^1]), ("Steps · unchecked", "unchecked"), what);
             // Taken back, and even if the host called the old answer fresh again: it is forgotten.
-            of.CheckAnswer["stale"] = false; of.Workspace++; of.Line.Take(of.Receipt()); of.Settle(); Equal(of.Mark, "Draft · unchecked", what + ", there and back");
+            of.CheckAnswer["stale"] = false; of.Workspace++; of.Line.Take(of.Receipt()); of.Settle(); Equal(of.Mark, "Steps · unchecked", what + ", there and back");
         }
         void Told(K2DraftHost of) { of.Workspace++; of.Line.Take(of.Receipt()); }
         Gone("another draft", of => of.Writes("Core", K2DraftHost.Turns(5))); Gone("a turn", of => of.Turn()); Gone("the locks", of => { of.Protection++; Told(of); }); Gone("the policy", of => { (of.PolicyName, of.Protection) = ("strict", 1); Told(of); });
         // Another solve has none, nor has the same one that is opened again.
-        var other = K2Checked(); other.Opening = "o2"; other.Line.Take(other.Receipt()); other.Settle(); Equal(other.Mark, "Draft · unchecked", "another opening");
+        var other = K2Checked(); other.Opening = "o2"; other.Line.Take(other.Receipt()); other.Settle(); Equal(other.Mark, "Steps · unchecked", "another opening");
         var closed = K2Checked(); closed.Line.Close(); Equal(closed.Mark, null); var jumble = K2Checked(); jumble.Mode = "jumble_on"; jumble.State++; jumble.Line.Take(jumble.Receipt()); jumble.Settle(); Equal(jumble.Mark, null, "with Jumble on");
         // What is typed and not entered is no part of what was checked.
-        var typed = K2Checked(); typed.Types("Core", "word[9]"); Equal((typed.Mark, typed.Chip), ("Draft · unchecked", "Net · unchecked")); typed.Line.Press(SolveDraft.EditRow, "drop:Core"); Equal(typed.Mark, "Draft · checked: clear");
+        var typed = K2Checked(); typed.Types("Core", "word[9]"); Equal((typed.Mark, typed.Chip), ("Steps · unchecked", "Net · unchecked")); typed.Line.Press(SolveDraft.EditRow, "drop:Core"); Equal(typed.Mark, "Steps · checked: clear");
         // A write beside the draft takes the mark for the moment, and the host gives the answer again. The line need not be in sight.
-        var beside = K2Checked(); Told(beside); Equal(beside.Mark, "Draft · unchecked"); beside.Line.Step(false, false); Equal(beside.Mark, "Draft · checked: clear");
+        var beside = K2Checked(); Told(beside); Equal(beside.Mark, "Steps · unchecked"); beside.Line.Step(false, false); Equal(beside.Mark, "Steps · checked: clear");
     }
 
     // Never 9: a word of 12,286 letters stops the frames. The measured times are in the package's report.
@@ -542,8 +542,8 @@ internal static partial class Program
         host.Refuses = "not now"; host.Line.Press(SolveDraft.PhaseRow, "open:Cleanup"); Check(host.Phase("Cleanup") is { Open: false, Active: false }, "a refused choice opens");
         host.Line.Press(SolveDraft.EditRow, null); Check(host.Phase("Core").Open, "the key of the field");
         host.Library.Clear(); host.Opening = "o2"; host.At = 1; host.Line.Take(host.Receipt()); host.Settle(); Sequence(host.Library, new[] { "Prepare quietly" });
-        // The draft answers for the choice before the library does.
-        Check(Repo(K2P4Shell + "ShellAdapters.cs").Contains("{ History, Draft, Macros,", StringComparison.Ordinal), "the library takes the choice of a phase");
+        // The steps and how they are judged answer before the library does.
+        Check(Repo(K2P4Shell + "ShellAdapters.cs").Contains("{ History, Steps, Draft, Macros,", StringComparison.Ordinal), "the library takes a row of the steps");
     }
 
     private static void K2DraftSavingIsTheLibrarys()
@@ -604,7 +604,7 @@ internal static partial class Program
         // The sample's switch sends the same words as the live one.
         Check(line.Contains("word == \"Draft\" ? \"draft\" : \"live\"", StringComparison.Ordinal) && !line.Contains("\"direct\"", StringComparison.Ordinal), "the sample sends a word that the row does not take"); var sample = new OperationDraft(); Equal((sample.SetRoute("live"), sample.Route), (null, InputRoute.Direct));
         // A watched run has no line, and nothing of the host is called after its end.
-        K2P4InOrder(adapter, "the line's place", "if (!D02.ShellJumble.Solving) return null;", "new SolveDraft(this,"); K2P4InOrder(adapter, "the end", "public void Detach()", "_seat = null;", "_model?.Close();");
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Steps.cs"), "the line's place", "!D02.ShellJumble.Solving) return null;", "ShellAdapters.Draft.Below("); K2P4InOrder(adapter, "the end", "public void Detach()", "_seat = null;", "_model?.Close();");
         // A call that no action of the solver stands behind is sent as one, and the session does not take it.
         Check(adapter.Contains("_asked is null ? null : _asked with { Confirms = confirms }", StringComparison.Ordinal) && Regex.Matches(adapter, @"seat\.Send\(").Count == 1, "the draft answers for the solver");
         // The words on the screen are few and plain.
@@ -659,7 +659,7 @@ internal static partial class Program
     // Never 3: the key acts in the editor or in a text field that is no phase's. The frame's own part of it runs in Godot (K2DraftUi).
     private static void K2DraftTheKeyOfThePreviewIsNoKeyInAText()
     {
-        string line = Read("app/Chrome/Ui/DraftLine.cs"), adapter = Repo(K2P4Shell + "ShellAdapters.Draft.cs");
+        string line = Read("app/Chrome/Ui/DraftLine.cs"), adapter = Repo(K2P4Shell + "ShellAdapters.Steps.cs");
         K2P4InOrder(adapter, "the key in a text", "public void Attach(AdapterSeat seat)", "var held = _held = seat.Frame.KeyHeldBack;", "seat.Frame.KeyHeldBack = key => held?.Invoke(key) == true || DraftLine.InText(seat.Frame, key);", "public void Detach()", "seat.Frame.KeyHeldBack = _held;");
         Check(line.Contains("frame.GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit", StringComparison.Ordinal) && line.Contains("frame.Keys?.Resolve(key, frame.KeyContexts()) is { Command: SolveDraft.PreviewRow, Argument: null, Context: Keymap.Global }", StringComparison.Ordinal), "a text gives the key away");
         // The key of the editor's own context is another row of the map and stays the editor's.

@@ -70,7 +70,8 @@ internal sealed class CrossingAdapter : IShellAdapter
                 Say(seat, command, whyBad);
                 return;
             }
-            CommitMenuTurn(cap, item, null, asked);
+            // The one way to turn: the press shows it, and the same once more makes it.
+            if (ShellAdapters.Steps.Takes) ShellAdapters.Steps.Put(cap, item, asked); else CommitMenuTurn(cap, item, null, asked);
             return;
         }
         if (seat.Prepare() is { } busy)
@@ -92,14 +93,19 @@ internal sealed class CrossingAdapter : IShellAdapter
         }
     }
 
-    /// <summary>One shared commit path for typed jumble.twist.menu, Local's slice offer, and held seat chords. still: the turn waited
+    /// <summary>The commit of the turn that Local's slice offered and the solver said yes to, and of a run that has no steps. still: the turn waited
     /// and is sent at once now, so it has no sweep.</summary>
     internal void CommitMenuTurn(int cap, int item, string? pinnedRevision, UserEvent? asked, bool still = false) =>
         Turn(JumbleTurnRow.Row, cap, item, pinnedRevision, null, asked, still);
 
     /// <summary>The Console's Again on a turn of the full puzzle: the same turn once more, at the state that it meets, with the rotation
     /// that its receipt has.</summary>
-    internal void TurnAgain(CommandReceipt done, UserEvent asked) => Turn(FullTurn.Row, done.Letters[0].Cap, done.Letters[0].Item, null, done.Args, asked, false);
+    internal void TurnAgain(CommandReceipt done, UserEvent asked)
+    {
+        // It is shown first, as every turn is.
+        if (ShellAdapters.Steps.Takes && FullTurn.Why(_crossing.Present, false) == null) ShellAdapters.Steps.Put(done.Letters[0].Cap, done.Letters[0].Item, asked);
+        else Turn(FullTurn.Row, done.Letters[0].Cap, done.Letters[0].Item, null, done.Args, asked, false);
+    }
 
     private void Turn(string row, int cap, int item, string? pinnedRevision, string? rotation, UserEvent? asked, bool still)
     {

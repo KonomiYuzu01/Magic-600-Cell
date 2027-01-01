@@ -21,10 +21,11 @@ internal static partial class Program
     // of them for the solver, its sentence goes and it leaves this table. structure.compare is also the name of a read of the
     // language, which the editor's reference lists: a script reads it, and the window still answers no row of that name.
     // The models of the ADR round name the rows of closed layers, sockets, sets and the Next target before a control stands for them.
+    // P1: the draft line of the samples names the route of the keys and the clean-up, which a solver's row of steps has no use for.
     private static readonly string[] K2InsteadNamed =
     {
-        "block.add_current", "block.remove", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit",
-        "keymap.defaults", "macro.metadata.set", "macro.replace", "macro.socket.set", "object.inspect.clear", "operation.execute", "operation.phase.append_twist", "palette.pin", "protection.layer.remove", "protection.layer.save", "protection.layer.switch", "protection.position.protect",
+        "block.add_current", "block.remove", "input.destination.set", "intent.set", "jumble.corrections.check", "jumble.scramble", "jumble.straddlers", "jumble.word.commit",
+        "keymap.defaults", "macro.metadata.set", "macro.replace", "macro.socket.set", "object.inspect.clear", "operation.cleanup.from_prepare", "palette.pin", "protection.layer.remove", "protection.layer.save", "protection.layer.switch", "protection.position.protect",
         "protection.position.release", "radial.edit", "research.claim.edit", "research.claim.make", "session.branch.select", "session.scramble", "set.save", "structure.compare", "structure.filter.compose", "target.frame.set", "target.next.activate",
         "target.next.clear", "target.next.set",
         "twist.apply", "view.names", "view.residuals", "work.surface.close", "work.surface.show",

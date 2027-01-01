@@ -62,7 +62,7 @@ public static class KeyMapModel
             && InputRoutes.Single(ctrl, alt, false, cap.Key, null) ? cap with { State = KeyCapState.OutOfContext } : cap).ToArray()).ToArray();
 
     // Twist keys have their own mark: they change the puzzle or the draft, the others do not.
-    public static bool IsTwist(string command) => command == "operation.phase.append_twist";
+    public static bool IsTwist(string command) => command == "twist.apply";
 
     // ADR-D02.42 beside ADR-D03.30: while a seat is held its four keys are the seat's, so a plain seat key runs no
     // keymap row then (over a view, C and X carry block and protection rows). With a modifier it is no seat key.

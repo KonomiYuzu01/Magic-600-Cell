@@ -6,8 +6,7 @@ using System.Linq;
 namespace Magic600.Chrome;
 
 // K2 (the owner's answer Q4.1): the ring of the eleven turns of the cell that the chosen sticker lies on. The entry that is
-// pointed at shows its turn on the puzzle, and a click or Enter makes it: at once, or as a step of the draft while the keys of
-// the turns write there.
+// pointed at shows its turn on the puzzle, and a click or Enter puts it as the loose step; the same once more makes it.
 public static class TurnRing
 {
     public const string Row = GripFrame.TwistRadialRow;
@@ -24,10 +23,12 @@ public static class TurnRing
         (10, "(12)(34)"), (11, "(13)(24)"), (1, "(14)(23)"),
     });
 
-    // The ring of `cell`. `phase` is the draft's part that a turn joins now, or null while a turn is made at once. `marks` are the
-    // numbers that the views draw now at the corners 1 to 4 of the cell's first frame, or null where they draw none.
-    public static RadialMenu Menu(int cell, string? phase, IReadOnlyList<int>? marks = null) =>
-        new(Row, "Turn " + CapNaming.Cell(cell) + (phase == null ? "" : ", into " + phase),
+    // Which entry of the ring is this turn.
+    public static int At(int item) => Turns.ToList().FindIndex(turn => turn.Item == item);
+
+    // The ring of `cell`. `marks` are the numbers that the views draw now at the corners 1 to 4 of the cell's first frame, or null where they draw none.
+    public static RadialMenu Menu(int cell, IReadOnlyList<int>? marks = null) =>
+        new(Row, "Turn " + CapNaming.Cell(cell),
             Turns.Select(turn => new RadialEntry(Row, Argument(cell, turn.Item), (turn.Cycle.Length > 5 ? "Half " : "Third ") + Cycle(turn.Cycle, marks))).ToArray(), GripFrame.TwistSectors);
 
     public static string Argument(int cell, int item) => FormattableString.Invariant($"{cell} {item}");

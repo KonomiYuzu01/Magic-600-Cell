@@ -1333,7 +1333,7 @@ fn a_damaged_act_of_several_phases_is_not_admitted() {
     [follow, whole].into_iter().for_each(|at| sealed(&mut undamaged.log[at]));
     assert_eq!(reopen(undamaged).unwrap().recovery(), None, "the damage itself is what is refused");
     for at in [follow, whole] {
-        for change in 0..9 {
+        for change in 0..10 {
             let mut bad = store.clone();
             bad.log.truncate(at + 1);
             let tx = &mut bad.log[at];
@@ -1356,6 +1356,7 @@ fn a_damaged_act_of_several_phases_is_not_admitted() {
                 5 => tx.records.swap(0, 1),
                 6 => tx.row = "macro.replace".into(),
                 7 => tx.caller = Caller::Runtime { run: "run".into() },
+                8 => tx.confirm = true,
                 _ => tx.records[1].name = "ordinary".into(),
             }
             sealed(tx);
@@ -1366,5 +1367,221 @@ fn a_damaged_act_of_several_phases_is_not_admitted() {
                 "{at} {change}"
             );
         }
+    }
+}
+
+const MAKING: &str = "solving/draft/making";
+
+/// The word of `operation.phase.edit` that says, before the commit, how many turns of the draft it will make.
+fn making(f: &Fixture, take: i64) -> Value {
+    let word = format!(r#"{{"making": {{"take": {take}}}, "of": {}}}"#, f.layer.revision().workspace);
+    edit("Core", json::parse(word.as_bytes()).unwrap())
+}
+
+/// Says it: one record, which is no step of the desk.
+fn say(f: &mut Fixture, take: i64) {
+    let back = |f: &Fixture| f.layer.desk_hint(Direction::Undo).map(|hint| hint.target);
+    let (log, hint, args) = (f.layer.store().log.len(), back(f), making(f, take));
+    let answer = f.call(EDIT, args);
+    assert!(matches!(answer.status, Status::Completed(_)), "{:?}", answer.status);
+    assert_eq!((f.layer.store().log.len(), back(f)), (log + 1, hint));
+}
+
+/// Presents the first `take` turns of the draft as the window does: cut from the draft's own preview. Its ID.
+fn beginning(f: &mut Fixture, frames: &mut c600_command::HeadlessFrames, take: i64) -> i64 {
+    f.layer.set_settle(std::time::Duration::ZERO);
+    let mut show = |f: &mut Fixture, word: Value| {
+        let Status::Running(id) = f.call("operation.preview", word).status else { panic!("no preview") };
+        f.layer.run_jobs();
+        frames.present(&mut f.shell, &mut f.layer, id).unwrap();
+        f.layer.preview().unwrap().id as i64
+    };
+    let whole = show(f, preview());
+    let part = json::object([("first", Value::Int(take)), ("preview", Value::Int(whole))]);
+    show(f, json::object([("draft", json::object([("part", part)]))]))
+}
+
+fn execute(f: &mut Fixture, preview: i64) {
+    let answer = f.call("operation.execute", json::object([("preview", Value::Int(preview))]));
+    assert!(matches!(answer.status, Status::Committed(_)), "{:?}", answer.status);
+}
+
+fn begin(f: &mut Fixture, frames: &mut c600_command::HeadlessFrames, take: i64) {
+    let shown = beginning(f, frames, take);
+    say(f, take);
+    execute(f, shown);
+}
+
+/// The draft in the solve as a kill after the last action left it: the same as without one.
+fn killed(f: &Fixture) -> Vec<Vec<Value>> {
+    let parts = |layer: &CommandLayer| layer.draft_phases().map(|phase| phase.parts).to_vec();
+    let restored = reopen(f.layer.store().clone()).unwrap();
+    assert_eq!(restored.recovery(), None);
+    assert_eq!(parts(&restored), parts(&f.layer));
+    assert_eq!(restored.revision().digest, f.layer.revision().digest);
+    parts(&f.layer)
+}
+
+/// Never: steps that are on the puzzle stand in the row as if they were still to be made, or steps that are not are gone
+/// from it, wherever the program is killed: before the commit of a beginning, after it, or after the next change of the row.
+#[test]
+fn a_kill_around_the_commit_of_a_beginning_leaves_the_whole_row_or_the_rest_of_it() {
+    let (mut f, mut frames) = (fixture(), c600_command::HeadlessFrames::new());
+    f.write(EDIT, edit("Core", typed("word[3, 4]")));
+    f.write(APPEND, into("Core", turn(1)));
+    f.write(APPEND, into("Core", turn(2)));
+    let (whole, start) = (killed(&f), f.layer.revision().digest.clone());
+    let letter = |n: i64| json::object([("letters", Value::Array(vec![Value::Int(n)]))]);
+    let rest = vec![vec![], vec![letter(4), whole[1][1].clone(), whole[1][2].clone()], vec![]];
+
+    let shown = beginning(&mut f, &mut frames, 1);
+    say(&mut f, 1);
+    assert_eq!(killed(&f), whole, "said, and nothing is made");
+    execute(&mut f, shown);
+    assert_eq!(killed(&f), rest, "made, and nothing was written since");
+    assert_eq!(f.layer.just_committed(), None, "the row still has steps");
+    let args = row(&f, "[]", "[2, 1]");
+    let answer = f.call(EDIT, args);
+    assert!(matches!(answer.status, Status::Completed(_)), "{:?}", answer.status);
+    assert_eq!(killed(&f), vec![vec![], vec![whole[1][2].clone(), whole[1][1].clone()], vec![]], "and changed since");
+
+    // A step back of the desk never brings the made steps again; a step back of the puzzle brings the row that stood then.
+    f.step(Direction::Undo);
+    assert_eq!(killed(&f), rest);
+    go(&mut f, Direction::Undo);
+    assert_eq!((killed(&f), &f.layer.revision().digest), (whole.clone(), &start));
+    go(&mut f, Direction::Redo);
+    assert_eq!(killed(&f), rest);
+    f.step(Direction::Undo);
+    assert_eq!(killed(&f), rest, "the step that is taken back is one of the made row");
+
+    // The rest is made as any row is, in parts or whole.
+    begin(&mut f, &mut frames, 1);
+    assert_eq!(killed(&f), vec![vec![], rest[1][1..].to_vec(), vec![]]);
+    commit(&mut f, &mut frames);
+    assert_eq!((killed(&f), f.layer.just_committed()), (vec![vec![]; 3], Some(retained(1).len() + retained(2).len())));
+}
+
+/// Never: what follows a beginning is made in another order than the row had it, or a macro that was made in part counts as
+/// that macro.
+#[test]
+fn what_a_beginning_leaves_of_a_bracket_and_of_a_macro() {
+    let (mut f, mut frames) = (Fixture::with_macros(), c600_command::HeadlessFrames::new());
+    f.write(APPEND, into("Prepare", turn(1)));
+    f.write("macro.add", cycle("Core"));
+    f.write(APPEND, into("Core", turn(2)));
+    f.write(FROM_PREPARE, back());
+    let [there, act, back] = <[_; 3]>::try_from(killed(&f)).unwrap();
+    let all = draft(&f).concat();
+    for (take, left) in [
+        (1, [act.clone(), back.clone()].concat()),
+        (2, [parsed(r#"[{"letters": [-4]}, {"letters": [3]}]"#), act[1..].to_vec(), back.clone()].concat()),
+        (4, [act[1..].to_vec(), back.clone()].concat()),
+    ] {
+        begin(&mut f, &mut frames, take);
+        assert_eq!(killed(&f), vec![vec![], left, vec![]], "{take}");
+        assert_eq!(draft(&f).concat(), all[take as usize..], "{take}");
+        // A step that goes to another phase of the record leaves the rest where it is.
+        f.write(APPEND, into("Prepare", turn(7)));
+        assert_eq!(draft(&f), [retained(7), all[take as usize..].to_vec(), vec![]], "{take}");
+        killed(&f);
+        f.step(Direction::Undo);
+        go(&mut f, Direction::Undo);
+        assert_eq!(killed(&f), vec![there.clone(), act.clone(), back.clone()], "{take}");
+    }
+}
+
+fn parsed(list: &str) -> Vec<Value> {
+    json::parse(list.as_bytes()).unwrap().as_array().unwrap().to_vec()
+}
+
+/// Never: a commit that is not the beginning that the solver said takes steps out of the row.
+#[test]
+fn only_the_beginning_that_was_said_leaves_the_row() {
+    let (mut f, mut frames) = (fixture(), c600_command::HeadlessFrames::new());
+    f.write(EDIT, edit("Core", typed("word[1, 1, 2]")));
+    let whole = killed(&f);
+    // Nobody said it.
+    let shown = beginning(&mut f, &mut frames, 1);
+    execute(&mut f, shown);
+    assert_eq!(killed(&f), whole);
+    // It was said, and other turns were made; and what was said then is of a state that is past.
+    say(&mut f, 2);
+    commit_of(&mut f, &mut frames, json::parse(br#"{"draft": {"recipe": [{"kind": "word", "moves": [1]}]}}"#).unwrap());
+    assert_eq!(killed(&f), whole);
+    let shown = beginning(&mut f, &mut frames, 2);
+    execute(&mut f, shown);
+    assert_eq!(killed(&f), whole);
+    // The row was changed after it was said, so that it begins with other turns.
+    let shown = beginning(&mut f, &mut frames, 1);
+    say(&mut f, 1);
+    f.write(EDIT, edit("Core", typed("word[2, 1]")));
+    let after = killed(&f);
+    f.refused("operation.execute", json::object([("preview", Value::Int(shown))]), code::REVISION_CHANGED);
+    assert_eq!(killed(&f), after);
+    // The records still hold the turns that were made. The same word from elsewhere is none of the row's, which keeps its rest.
+    begin(&mut f, &mut frames, 1);
+    let rest = killed(&f);
+    assert_eq!(draft(&f).concat(), [1]);
+    commit_of(&mut f, &mut frames, json::parse(br#"{"draft": {"recipe": [{"kind": "word", "moves": [2, 1]}]}}"#).unwrap());
+    assert_eq!(killed(&f), rest);
+}
+
+/// Never: what is said of a row that the solver does not see, or of no beginning of it, is written; or the way back of the
+/// desk stops at it.
+#[test]
+fn a_beginning_that_the_row_does_not_have_is_not_said() {
+    let mut f = fixture();
+    let args = making(&f, 1);
+    f.refused(EDIT, args, code::NAMED_OBJECT_INVALID);
+    f.write(EDIT, edit("Core", typed("word[1, 2, 3]")));
+    let late = making(&f, 1);
+    f.write(APPEND, into("Core", turn(2)));
+    f.refused(EDIT, late, code::REVISION_CHANGED);
+    for take in [-1, 0, 3 + retained(2).len() as i64, i64::MAX] {
+        let args = making(&f, take);
+        f.refused(EDIT, args, code::NAMED_OBJECT_INVALID);
+    }
+    for word in [r#"{"making": {"take": 1}}"#, r#"{"making": {"at": 0, "take": 1}, "of": 2}"#, r#"{"making": 1, "of": 2}"#] {
+        f.refused(EDIT, edit("Core", json::parse(word.as_bytes()).unwrap()), code::ARGUMENT_FORM);
+    }
+    f.refused(EDIT, edit("Core", reference(MAKING)), code::NAMED_OBJECT_INVALID);
+    say(&mut f, 1);
+    // A scramble is made as a whole.
+    let mut f = fixture();
+    let drawn = f.call("session.scramble", json::parse(br#"{"length": 9, "phase": "Core", "seed": 1}"#).unwrap());
+    assert!(matches!(drawn.status, Status::Completed(_)), "{:?}", drawn.status);
+    let args = making(&f, 1);
+    f.refused(EDIT, args, code::NAMED_OBJECT_INVALID);
+}
+
+/// Never: a journal says of the row what no press said.
+#[test]
+fn a_damaged_mark_of_a_beginning_is_not_admitted() {
+    let (mut f, mut frames) = (fixture(), c600_command::HeadlessFrames::new());
+    f.write(EDIT, edit("Core", typed("word[1, 2, 3]")));
+    begin(&mut f, &mut frames, 1);
+    let store = f.layer.store().clone();
+    let at = store.log.iter().position(|tx| tx.record.as_ref().is_some_and(|write| write.name == MAKING)).unwrap();
+    for change in 0..6 {
+        let mut bad = store.clone();
+        bad.log.truncate(at + 1);
+        let tx = &mut bad.log[at];
+        let value = tx.record.as_mut().unwrap().value.as_mut().unwrap();
+        let mut set = |said: &str| {
+            value.payload = json::parse(said.as_bytes()).unwrap();
+            value.provenance = format!("{EDIT}/{MAKING}/{}", c600_command::digest(&value.payload));
+        };
+        match change {
+            0 => set(r#"{"at": 0, "take": 1}"#),
+            1 => set(r#"{"at": 1, "take": 1}"#),
+            2 => set(r#"{"at": 0, "take": 3}"#),
+            3 => set(r#"{"at": 0, "more": 1, "take": 1}"#),
+            4 => tx.history = Some(c600_command::Stands::Desk),
+            _ => tx.row = APPEND.into(),
+        }
+        let recovery = reopen(bad).unwrap().recovery().map(|error| error.code);
+        let expected = (change > 0).then_some(code::UNADMITTED_JOURNAL_ACTION);
+        assert_eq!(recovery, expected, "{change}: the damage itself is what is refused");
     }
 }

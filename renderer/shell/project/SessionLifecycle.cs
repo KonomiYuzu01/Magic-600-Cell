@@ -188,7 +188,7 @@ internal sealed class SessionLifecycle
     public const string ConfirmArgument = "confirm", QuestionInput = "session question";
     public const string ConfirmWord = "Confirm", CancelWord = "Cancel", CloseWord = "Close";
     /// <summary>The words of a mix: its stop, and the one button of a mix that ended before it was whole.</summary>
-    public const string StopWord = "Stop", MixWord = "Mix it", ClearWord = "Clear the draft";
+    public const string StopWord = "Stop", MixWord = "Mix it", ClearWord = "Empty the steps";
     /// <summary>The argument of session.practice that opens the last copy once more. Without one it makes a new copy.</summary>
     public const string AgainArgument = "again";
     /// <summary>The host's names of the two puzzles of a new solve.</summary>
@@ -645,7 +645,7 @@ internal sealed class SessionLifecycle
         get
         {
             if (Mix is not { } mix || mix is { At: MixAt.Mixed, Left: null }) return null;
-            string? why = mix.Why is { } said ? Plain(said) : null, still = mix.UsesDraft ? "The scramble still stands in the draft" : "The staged scramble could not be cleared",
+            string? why = mix.Why is { } said ? Plain(said) : null, still = mix.UsesDraft ? "The scramble still stands in the steps" : "The staged scramble could not be cleared",
                 left = mix.Left is not { } kept ? mix.Staged ? "A scramble is staged." : null : kept.Length == 0 ? still + "." : still + ": " + Plain(kept);
             var (title, lines, answers) = mix.At switch
             {

@@ -252,6 +252,10 @@ public static class SliceKeys
         return stop != null ? Say(stop) : new(SliceAct.Hold);
     }
 
+    // ADR round, P1: whether Enter in a view is Local's and not the row of steps'. A turn that is on its way in Local, clear or refused, has
+    // it; and where the row has nothing to make (row) and no preview waits, Local says what its next turn needs.
+    public static bool HasEnter(CutSlice slice, SliceNow now, bool row) => now.Jumble && now.Here && (Busy(slice, now) || now.Local && !row && !now.Preview);
+
     private static string? Closed(SliceNow now) => now.Raw ? RawView : now.Hidden ? Hidden : now.Cap == null ? NoCap : null;
 
     // Whether a turn is previewed, checked, clear or refused: Enter asks about it then, whichever view was chosen.

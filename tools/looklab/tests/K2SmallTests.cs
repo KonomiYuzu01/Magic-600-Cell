@@ -243,10 +243,10 @@ internal static partial class Program
             "operation.preview(\"C58:17\");",
             "operation.preview(\"C58:17 C1:3\");",
             "operation.preview(\"word[+1, +8, -1]\");",
-            "operation.preview(\"draft\");",
+            "operation.preview(\"steps\");",
             "operation.preview(\"macro cycle\");",
             "operation.preview(\"first 3 turns\");",
-            "operation.preview(\"Prepare\");", "operation.preview(\"Core\");", "operation.preview(\"Cleanup\");", "operation.preview(\"scramble\");",
+            "operation.preview(\"There\");", "operation.preview(\"Act\");", "operation.preview(\"Back\");", "operation.preview(\"scramble\");",
             "operation.preview(\"C58:17 C1:3\");",
             $"operation.preview(\"{sixteen}\");", $"operation.preview(\"{sixteen} … and 1 more\");", $"operation.preview(\"{sixteen} … and 1,284 more\");",
         }, "preview console lines: " + string.Join(" | ", feed.Console.Console));

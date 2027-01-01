@@ -439,7 +439,7 @@ class SweepShell(unittest.TestCase):
         self.assertIn('seconds <= 0 ? "static" : half ? "flash" : "sweep"', self.turn)
         motion = json.loads(text(CHROME.parent.parent / "data" / "design" / "motion.json"))
         rows = {row["id"]: row for row in motion["motions"]}
-        self.assertEqual((rows["jumble.sweep"]["duration"], rows["jumble.half_turn"]["duration"]), ("twist", "flash"))
+        self.assertEqual((rows["jumble.sweep"]["duration"], rows["jumble.half_turn"]["duration"]), ("twist", "half"))
 
     def test_the_flash_draws_on_the_overlay_entry_and_the_sweep_on_the_row(self):
         style = text(PROJECT / "D02" / "ShellStyle.cs")
@@ -456,7 +456,7 @@ class SweepShell(unittest.TestCase):
         motions = []
         for revision, kind in enumerate(kinds, 3):
             motion = {"kind": kind, "revision": revision, "angle": math.pi if kind == "flash" else 1.2566, "moving": 1909,
-                      "duration_ms": {"flash": 320, "sweep": 220}.get(kind, 0), "ended": "static", "popped": False,
+                      "duration_ms": {"flash": 250, "sweep": 200}.get(kind, 0), "ended": "static", "popped": False,
                       "shown_ms": 0, "ms": [], "phases": []}
             if kind == "flash":
                 motion.update(ended="done", shown_ms=336.4)

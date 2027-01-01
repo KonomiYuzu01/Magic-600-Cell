@@ -911,7 +911,7 @@ internal static partial class Program
             Equal(map.Resolve("Ctrl+Shift+Enter", new[] { "editor", Keymap.Global })?.Command, "operation.execute", "Ctrl+Shift+Enter in the editor");
             Check(map.Resolve("Ctrl+Shift+Enter", new[] { Keymap.Global }) == null, "Ctrl+Shift+Enter is bound outside the editor");
             Check(map.Bindings.All(b => b.Command != "operation.preview.commit"), "operation.preview.commit has a default key");
-            Equal(map.KeysFor(KeyRules.Commit, null), "Ctrl+Enter, Ctrl+Shift+Enter", "the commit bar's key hint");
+            Equal(map.KeysFor(KeyRules.Commit, null), map == keys ? "Ctrl+Enter, Ctrl+Shift+Enter, Enter" : "Ctrl+Enter, Ctrl+Shift+Enter", "the commit bar's key hint");
             Equal(KeyRules.RunCommitClashes(map).Count, 0, "a shipped key both runs and commits");
         }
         Equal(KeyRules.Commit, "operation.execute", "the commit row");

@@ -38,7 +38,7 @@ internal sealed class WindowInput
     private bool KeyMapPinned => _keyMap() is { Shown.Pinned: true };
 
     /// <summary>Whether Esc closes something that lies nearer than the preview.</summary>
-    internal bool BeforePreview => D02.ShellSlice.Model.Checking != null || EscOrder.BeforePreview(_frame.OpenOverlay != null, KeyMapPinned, _frame.DrawerOpen, _tuning() is { InView: true, Model.Pending: true }) || ShellAdapters.Record.InView;
+    internal bool BeforePreview => D02.ShellSlice.Model.Checking != null || EscOrder.BeforePreview(_frame.OpenOverlay != null, KeyMapPinned, _frame.DrawerOpen, _tuning() is { InView: true, Model.Pending: true }, ShellAdapters.Steps.Loose) || ShellAdapters.Record.InView;
 
     /// <summary>Where the keyboard is now.</summary>
     internal InputPlace Place()
@@ -76,10 +76,15 @@ internal sealed class WindowInput
         return true;
     }
 
+    /// <summary>A key as the key map names it. The plus is the sign that is typed, whatever key and Shift a keyboard has it on, and the
+    /// number pad's too.</summary>
+    internal static string KeyNamed(InputEventKey key) => !key.CtrlPressed && !key.AltPressed && !key.MetaPressed && (key.Unicode == '+' || key.Keycode == Key.KpAdd) ? "Plus"
+        : Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+
     private KeyAsk Ask(InputEventKey key)
     {
         var bare = OS.GetKeycodeString(key.Keycode);
-        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, bare);
+        var name = KeyNamed(key);
         var code = KeyChord.Code(key.PhysicalKeycode);
         var rows = _frame.Keys?.Bindings.Where(b => b.Key == name && b.Command.Length > 0).ToArray() ?? [];
         var viewOnly = rows.Any(b => b.Context is "global-view" or "local-view") && _frame.Keys?.Resolve(name, _frame.KeyContexts()) == null;

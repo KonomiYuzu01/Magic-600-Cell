@@ -13,7 +13,7 @@ use c600_command::{
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 
-use super::{Puzzle, Turns};
+use super::{menu_letter, Puzzle, Turns};
 use crate::filters::Applied;
 use crate::results::{Outcome, Source, Step};
 
@@ -305,6 +305,30 @@ fn menu_turn_invoke_commits_c58_item_17_refuses_stale_and_jumble_off() {
     // Undo returns to the exact starting digest.
     on.key_down("Ctrl+KeyZ", false).expect("undo");
     assert_eq!(on.layer.as_deref().expect("layer").revision().digest, digest0);
+
+    // A row of steps names its turns by their numbers too, in the draft of its preview, whose answer has the call that makes it.
+    let turn = |item| json::object([("cap", Value::Int(57)), ("letter", Value::Int(item))]);
+    let word = json::object([("letters", Value::Array(vec![turn(17), turn(2)]))]);
+    let sent = on.invoke("operation.preview", json::object([("draft", word)])).expect("the preview is asked for");
+    assert!(!matches!(sent.status, Status::Refused(_)), "the numbers are not read: {sent:?}");
+    let asked = std::time::Instant::now();
+    while on.layer.as_deref().expect("layer").word_preview().is_none() {
+        assert!(asked.elapsed() < std::time::Duration::from_secs(120), "no preview of the two turns");
+        on.run_jobs().expect("the jobs run");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let id = on.layer.as_deref().expect("layer").word_preview().expect("the word").id;
+    let shown = on.preview_result(id).expect("its answer");
+    let call = shown.get("value").and_then(|value| value.get("commit_args")).expect("the call that makes it").clone();
+    let letters = call.get("letters").and_then(Value::as_array).expect("its letters");
+    let asked = [17, 2].map(|item| json::object([("cap", Value::Int(57)), ("letter", menu_letter(&on.pin, item))]));
+    assert_eq!(letters[..], asked[..], "the word has other turns than the row");
+    // No frame has shown it here, so it is not made (tests/preview_commit.rs shows one and makes it).
+    let unseen = on.invoke(c600_command::JUMBLE_WORD_ROW, call).expect("the word is sent");
+    assert!(
+        matches!(&unseen.status, Status::Refused(e) if e.code == c600_command::receipt::code::NO_FRESH_PREVIEW),
+        "a word that nobody saw: {unseen:?}"
+    );
     drop(on);
     let _ = std::fs::remove_dir_all(&folder_on);
 

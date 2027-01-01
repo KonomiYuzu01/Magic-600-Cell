@@ -459,10 +459,10 @@ public sealed class SessionFeed
         if (draft.TryGetProperty("record", out JsonElement record) && record.ValueKind == JsonValueKind.String)
             return record.GetString() switch
             {
-                "solving/draft" => "draft",
-                "solving/draft/prepare" => "Prepare",
-                "solving/draft/core" => "Core",
-                "solving/draft/cleanup" => "Cleanup",
+                "solving/draft" => "steps",
+                "solving/draft/prepare" => "There",
+                "solving/draft/core" => "Act",
+                "solving/draft/cleanup" => "Back",
                 "jumble/scramble" => "scramble",
                 var other => other,
             };
