@@ -58,6 +58,12 @@
 //! such an export. A file that another document or operation has is refused in every case, with
 //! another code and without `exists`. A row without an expectation, a key and a program write over the file, as the row says.
 //!
+//! The result of an export in a form that has no locks (`c600`, `mpult`) has the number of the solve's closed layers of locks
+//! as `closed_locks`, if there are any: they stayed behind. A window that asks the solver about that first says
+//! `"without_locks": false` in the expectation. Then such an export is refused in the same way, with `closed_locks` beside
+//! `status` and without `exists`, and the window sends the row again with `"without_locks": true` once the solver agreed.
+//! Each of the two questions needs its own yes, and they are asked one after the other.
+//!
 //! ## Two texts of one document
 //!
 //! A document whose own file has another text than the one that it read or saved there has `changed` as the `state` of its
@@ -89,7 +95,7 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 use c600_session::code::DISK_FULL;
-use c600_session::documents::{DocumentStore, Folders, FsFiles, Places, SharedDocuments, Version};
+use c600_session::documents::{Agreed, DocumentStore, Folders, FsFiles, Places, SharedDocuments, Version};
 use c600_session::JournalStore;
 use c600_tools::workspace::{self, Reader};
 
@@ -801,12 +807,20 @@ fn may_replace(row: &str, given: &Value) -> bool {
     }
 }
 
+/// Whether the expectation of `row` may say `without_locks` with `given`: whether the solver agreed that an export leaves
+/// closed locks behind.
+fn may_leave_locks(row: &str, given: &Value) -> bool {
+    row == LOG_EXPORT_ROW && matches!(given, Value::Bool(_))
+}
+
 /// The expectation in `bytes` for `row`, or for a call that sends none (an empty one).
 fn expectation(bytes: &str, need: Needs, row: &str) -> Result<Value, Failure> {
     let v = json::parse(bytes.as_bytes()).map_err(|_| invalid())?;
     name(&v, "opening")?;
     let whole = |mut names: Vec<&str>| {
         names.extend(v.get("replace").is_some_and(|given| may_replace(row, given)).then_some("replace"));
+        names
+            .extend(v.get("without_locks").is_some_and(|given| may_leave_locks(row, given)).then_some("without_locks"));
         exact(&v, &names)
     };
     let valid = match need {
@@ -996,8 +1010,8 @@ pub unsafe extern "C" fn m6h_edit_document_on(
 
 /// Invoke a row against the window's picture. The answer is read through m6h_answer: the row's receipt, or what is current
 /// when the picture is stale (for `app.exit` the list of what is unsaved now), or the refused receipt with `"exists": true`
-/// for a Save As or an export onto a file that is there and not the document's own. The module says each form, under
-/// "An expectation".
+/// for a Save As or an export onto a file that is there and not the document's own, or with `"closed_locks"` for an export
+/// that would leave them behind. The module says each form, under "An expectation".
 /// # Safety
 /// Same as m6h_invoke, with readable expectation bytes. Concurrent edit attempts return busy.
 #[no_mangle]
@@ -1054,7 +1068,9 @@ pub(super) unsafe fn invoke(
                 None => None,
             };
             let replace = expected.as_ref().and_then(|e| e.get("replace")).cloned();
-            let asks = (replaces(row) && expected.is_some() || row == MACRO_EXPORT_ROW) && replace.is_none();
+            let asks = replaces(row) && expected.is_some() || row == MACRO_EXPORT_ROW;
+            let without_locks = expected.as_ref().and_then(|e| e.get("without_locks")) != Some(&Value::Bool(false));
+            let agreed = Agreed { replace: replace.is_some(), without_locks };
             shell.drain_keys()?;
             admission.after_drain(&shell.opening);
             let services = shell.turns.as_mut().map(|turns| turns.services());
@@ -1083,8 +1099,8 @@ pub(super) unsafe fn invoke(
                 .then(|| (args.get("document").cloned(), args.get("destination").cloned()));
             let hand = crate::further_views::for_hand(turns, row, &args);
             let asking = turns.services().documents.as_ref().filter(|_| asks).map(|(_, docs)| docs.clone());
-            let receipt = match asking {
-                Some(docs) => docs.asking(|| turns.invoke(row, args)),
+            let receipt = match &asking {
+                Some(docs) => docs.agreed(agreed, || turns.invoke(row, args)),
                 None => crate::setups::invoke(turns, row, &args).unwrap_or_else(|| turns.invoke(row, args)),
             };
             drop(hand);
@@ -1135,9 +1151,14 @@ pub(super) unsafe fn invoke(
                 let id = document.as_ref().and_then(Value::as_str);
                 docs.is_some_and(|(_, docs)| docs.with(|store| store.told(id, None)).get("file") == file.as_ref())
             });
-            let exists = |e: &Error| asks && !own && e.code == c600_command::code::CONFIRMATION_REQUIRED;
+            let closed = asking.map_or(0, |docs| docs.with(|store| store.closed_locks()));
+            let asked = |e: &Error| asks && !own && e.code == c600_command::code::CONFIRMATION_REQUIRED;
             if let (Value::Object(fields), Status::Refused(error)) = (&mut answer, &receipt.status) {
-                fields.extend(exists(error).then(|| ("exists".to_owned(), Value::Bool(true))));
+                let what = match closed {
+                    0 => (!agreed.replace).then_some(("exists", Value::Bool(true))),
+                    closed => Some(("closed_locks", Value::Int(closed as i64))),
+                };
+                fields.extend(what.filter(|_| asked(error)).map(|(name, value)| (name.to_owned(), value)));
                 if let Some(name) = name.filter(|_| error.code == c600_command::code::SAVED_SET_EXISTS) {
                     let existing =
                         shell.turns.as_mut().and_then(|turns| turns.layer().ok()?.saved_filter_destination(&name).ok());

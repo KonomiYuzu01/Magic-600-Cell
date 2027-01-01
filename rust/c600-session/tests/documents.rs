@@ -23,7 +23,7 @@ use c600_kernel::ProtectedSet;
 use c600_log::{CursorAction, DocumentIdentity, LayoutAction, MoveAction};
 use c600_session::disk::MemDisk;
 use c600_session::documents::{
-    session_log, DocumentStore, Files, Folders, FsFiles, MemFiles, Place, Places, SharedDocuments,
+    session_log, Agreed, DocumentStore, Files, Folders, FsFiles, MemFiles, Place, Places, SharedDocuments,
 };
 use c600_session::JournalStore;
 
@@ -139,6 +139,66 @@ impl Fixture {
         let transactions = self.layer.store().clone_history().transactions.len();
         (self.digest(), self.layer.revision().clone(), transactions)
     }
+}
+
+/// A session with a turn and a closed layer of locks.
+fn locked(files: &MemFiles) -> Fixture {
+    let mut f = fixture(files, "{}");
+    f.commit(&[1]);
+    let list = |places: &[i64]| Value::Array(places.iter().copied().map(Value::Int).collect());
+    let holds = [("groups", list(&[])), ("orbits", list(&[])), ("pieces", list(&[])), ("places", list(&[7]))];
+    let layer = [("holds", json::object(holds)), ("name", text("Cross")), ("on", Value::Bool(true))];
+    let kept = f.press("protection.layer.save", json::object(layer));
+    assert!(matches!(kept.status, Status::Completed(_)), "{:?}", kept.status);
+    f
+}
+
+/// Never: a closed lock stays behind in an export and nobody says it. A caller that asks the solver first has the export
+/// refused before anything is written, with the number of the locks, until it has their word for that too. Every other one
+/// reads it in the answer. A log has the locks, and there is nothing to say.
+#[test]
+fn an_export_says_that_it_leaves_closed_locks_behind() {
+    let files = MemFiles::new();
+    let mut f = locked(&files);
+    let export = |file: &str| {
+        let format = if file.ends_with("log") { "c600log" } else { "c600" };
+        let of = [("destination", text(file)), ("format", text(format)), ("history", text(SESSION_DOCUMENT))];
+        json::object(of)
+    };
+    let says = |answer: Value| answer.get("closed_locks").and_then(Value::as_i64);
+    assert_eq!(says(f.job(LOG_EXPORT_ROW, export("a.c600log"))), None);
+    assert_eq!(says(f.job(LOG_EXPORT_ROW, export("a.c600"))), Some(1));
+
+    let docs = f.docs.clone();
+    let mut asked = |file: &str, replace: bool, without_locks: bool| {
+        let receipt = docs.agreed(Agreed { replace, without_locks }, || f.press(LOG_EXPORT_ROW, export(file)));
+        match receipt.status {
+            Status::Refused(error) => {
+                assert_eq!(error.code, c600_command::code::CONFIRMATION_REQUIRED, "{error:?}");
+                Err(docs.with(|store| store.closed_locks()))
+            }
+            _ => {
+                f.layer.run_jobs();
+                let receipt = f.layer.kernel_outcome(&c600_command::Caller::Shell, &receipt.command, &receipt.request);
+                Ok(says(f.answer(&receipt)))
+            }
+        }
+    };
+    assert_eq!(asked("b.c600", false, false), Err(1));
+    assert_eq!(asked("b.c600", true, false), Err(1), "a yes to one question is none to the other");
+    assert!(files.get("b.c600").is_none());
+    assert_eq!(asked("b.c600", false, true), Ok(Some(1)));
+    assert_eq!(asked("b.c600", false, true), Err(0), "the file is there, and that is the question");
+    assert_eq!(asked("b.c600", true, true), Ok(Some(1)));
+    assert_eq!(asked("b.c600log", false, false), Ok(None));
+
+    let off = json::object([
+        ("confirm", Value::Bool(true)),
+        ("layer", json::object([("record", text("lock/1")), ("version", Value::Int(1))])),
+        ("on", Value::Bool(false)),
+    ]);
+    f.press("protection.layer.switch", off);
+    assert_eq!(says(f.job(LOG_EXPORT_ROW, export("c.c600"))), None, "an open one holds nothing");
 }
 
 /// What the journal holds, read through a reader of the same store.

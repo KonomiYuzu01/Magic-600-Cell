@@ -35,7 +35,7 @@
 //!   ([`Files::write_at`]). An export is told as done at that moment ([`JobEnd`]), and not when its thread has ended. That
 //!   its folder was moved meanwhile is a second statement, which can come later ([`DocumentStore::moved`]).
 //! - A Save As and an export write over a file that is there, as their rows say. A caller that asks the solver first has them
-//!   refused instead ([`SharedDocuments::asking`]).
+//!   refused instead ([`SharedDocuments::agreed`]), and with them an export that leaves the solve's closed locks behind.
 //! - Files get their names one after the other in one folder, whatever name leads to it, and independently in others. No
 //!   operation waits for a folder or document without a limit. File operations run outside the document lock.
 //!
@@ -1605,8 +1605,23 @@ struct Model {
     profile: Option<NativeProfile>,
 }
 
-/// A log's bytes, and how many of the solver's texts it leaves out.
-type Written = (Vec<u8>, Option<Value>);
+/// The live session's log.
+struct Written {
+    bytes: Vec<u8>,
+    /// How many of the solver's texts it leaves out, if any.
+    left_out: Option<(&'static str, Value)>,
+    /// How many of its layers of locks are closed.
+    closed: usize,
+}
+
+/// What an operation may do without a question first ([`SharedDocuments::agreed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Agreed {
+    /// The file that is there goes.
+    pub replace: bool,
+    /// The file has none of the solve's closed locks.
+    pub without_locks: bool,
+}
 
 /// What the live session's log is made of, as the store held it when an answer began.
 struct Live {
@@ -1634,8 +1649,10 @@ pub struct DocumentStore {
     saved_as: Option<(Place, Option<String>)>,
     /// [`DocumentStore::exit_by_journal`].
     by_journal: bool,
-    /// [`SharedDocuments::asking`].
-    asks: bool,
+    /// [`SharedDocuments::agreed`], while such a call runs.
+    agreed: Option<Agreed>,
+    /// [`DocumentStore::closed_locks`].
+    closed: usize,
     preferences: Option<String>,
     documents: BTreeMap<String, Doc>,
     /// The document that the last `new` or `open` gave.
@@ -1684,7 +1701,8 @@ impl DocumentStore {
             log: None,
             saved_as: None,
             by_journal: false,
-            asks: false,
+            agreed: None,
+            closed: 0,
             preferences: None,
             documents: BTreeMap::new(),
             active: None,
@@ -1739,6 +1757,17 @@ impl DocumentStore {
     /// documents are kept in `saves/` as texts generations; otherwise unsaved documents stop the exit.
     pub fn exit_by_journal(&mut self) {
         self.by_journal = true;
+    }
+
+    /// How many closed layers of locks the export that [`SharedDocuments::agreed`] ran last would have left behind, where it
+    /// was refused for them, and 0 otherwise.
+    pub fn closed_locks(&self) -> usize {
+        self.closed
+    }
+
+    /// Whether the caller asks the solver about what `yes` says and has no yes yet.
+    fn asks(&self, yes: fn(&Agreed) -> bool) -> bool {
+        self.agreed.as_ref().is_some_and(|agreed| !yes(agreed))
     }
 
     /// Where the live session's log is saved.
@@ -2149,14 +2178,17 @@ impl Live {
         Ok(log)
     }
 
-    /// The log's bytes, and how many of the solver's texts it leaves out, if any.
     fn written(self) -> Result<Written, Error> {
         let log = self.log()?;
-        Ok((c600_log::write(&log).map_err(from_problem)?, log.workspace.get("left_out").cloned()))
+        Ok(Written {
+            bytes: c600_log::write(&log).map_err(from_problem)?,
+            left_out: log.workspace.get("left_out").map(|n| ("left_out", n.clone())),
+            closed: log.solve.layers.values().filter(|layer| layer.on).count(),
+        })
     }
 
     fn bytes(self) -> Result<Vec<u8>, Error> {
-        self.written().map(|(bytes, _)| bytes)
+        self.written().map(|written| written.bytes)
     }
 }
 
@@ -2572,7 +2604,7 @@ fn save_as(held: &mut impl Held, document: &str, destination: &str) -> Result<Va
         let back = s.documents.get(document).is_some_and(|doc| doc.link.is_some() && doc.link == path);
         let own = back || s.holder(&at).is_some();
         let place = s.take(Some(document), destination, at)?;
-        Ok((place, turns.enter(number, PartialEq::eq, Duration::ZERO), own, back, s.asks && !own))
+        Ok((place, turns.enter(number, PartialEq::eq, Duration::ZERO), own, back, s.asks(|yes| yes.replace) && !own))
     })?;
     let _turn = turn
         .or_else(|| turns.enter(number, PartialEq::eq, PATIENCE))
@@ -2760,7 +2792,7 @@ fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Valu
     generation::require(held, chosen.is_none())?;
     let (live, snapshot) = held.with(|s| s.save_input())?;
     let unsaved = live.unsaved();
-    let (bytes, left_out) = match live.written() {
+    let Written { bytes, left_out, .. } = match live.written() {
         Err(error) if chosen.is_none() && journal && error.code == layer_code::ROW_NOT_BUILT => {
             let Some(input) = snapshot else { return Err(error) };
             pass(Point::Taken);
@@ -2776,7 +2808,7 @@ fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Valu
     pass(Point::Taken);
     save_log(held, place.clone(), &bytes, drafts, snapshot, (&mut Vec::new(), &notice))?;
     let answer = logged(held, Some((&place.name, &bytes)), &notice)?;
-    Ok(filled(answer, left_out.map(|n| ("left_out", n))))
+    Ok(filled(answer, left_out))
 }
 
 /// A draft's name, kind and contents.
@@ -2952,6 +2984,18 @@ fn reserve(held: &mut impl Held, format: LogFormat, destination: &str) -> Result
     })?;
     reserve_for(held, destination, |held| {
         let written = held.with(|s| Ok(s.live()))?.written();
+        if let Some(closed) = written.as_ref().ok().map(|log| log.closed).filter(|n| *n > 0 && format != LogFormat::Log)
+        {
+            held.with(|store| {
+                if !store.asks(|yes| yes.without_locks) {
+                    return Ok(());
+                }
+                store.closed = closed;
+                let locks = if closed == 1 { "a closed lock" } else { "closed locks" };
+                let detail = format!("the solve has {locks}, which only a log ({LOG_SUFFIX}) keeps");
+                Err(Error::new(layer_code::CONFIRMATION_REQUIRED, detail))
+            })?;
+        }
         Ok(Input::Log(format, written.map(Arc::new)))
     })
 }
@@ -2964,7 +3008,7 @@ fn reserve_for<H: Held>(
 ) -> Result<Reserved, Error> {
     let (files, issuer) = held.with(|store| Ok((store.files.clone(), Arc::downgrade(&store.turns))))?;
     let at = self::destination(held, files.as_ref(), destination)?;
-    let (place, new) = held.with(|s| Ok((s.take(None, destination, at)?, s.asks)))?;
+    let (place, new) = held.with(|s| Ok((s.take(None, destination, at)?, s.asks(|yes| yes.replace))))?;
     pass(Point::Placed);
     unused(files.as_ref(), destination, new)?;
     let input = input(held)?;
@@ -2980,13 +3024,17 @@ fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
         .ok_or_else(cancelled)?;
     let (format, bytes, texts) = match input {
         Input::Log(format, log) => {
-            let (log, left_out) = &*log?;
-            let bytes = model.export(log.clone(), format, destination.ends_with(".gz"))?;
-            (format.name(), bytes, left_out.clone().map(|n| ("left_out", n)))
+            let Written { bytes, left_out, closed } = &*log?;
+            let bytes = model.export(bytes.clone(), format, destination.ends_with(".gz"))?;
+            let mut says = Vec::from_iter(left_out.clone());
+            if *closed > 0 && format != LogFormat::Log {
+                says.push(("closed_locks", Value::Int(*closed as i64)));
+            }
+            (format.name(), bytes, says)
         }
-        Input::Made(made) => (made.format, made.bytes.clone(), Some(("texts", Value::Int(made.texts as i64)))),
+        Input::Made(made) => (made.format, made.bytes.clone(), vec![("texts", Value::Int(made.texts as i64))]),
         Input::MacroSet(bytes, count) => {
-            (crate::persist::macro_set::FORMAT_SET, (*bytes).clone(), Some(("macros", Value::Int(count as i64))))
+            (crate::persist::macro_set::FORMAT_SET, (*bytes).clone(), vec![("macros", Value::Int(count as i64))])
         }
     };
     let fields = [("format", text(format)), ("file", text(&destination)), ("sha256", text(&sha256_hex(&bytes)))];
@@ -3277,13 +3325,19 @@ impl SharedDocuments {
     /// file is not asked about here: while another program's text is in it, every save of the document is refused with that
     /// code ([`Self::choose`]).
     pub fn asking<T>(&self, work: impl FnOnce() -> T) -> T {
+        self.agreed(Agreed { replace: false, without_locks: true }, work)
+    }
+
+    /// [`Self::asking`] with what the solver said yes to already. Without a yes to it, an export in a form that has no locks is
+    /// refused in the same way while a layer of them is closed ([`DocumentStore::closed_locks`]).
+    pub fn agreed<T>(&self, agreed: Agreed, work: impl FnOnce() -> T) -> T {
         struct Asks<'a>(&'a SharedDocuments);
         impl Drop for Asks<'_> {
             fn drop(&mut self) {
-                self.0.with(|s| s.0.asks = false);
+                self.0.with(|s| s.0.agreed = None);
             }
         }
-        self.with(|s| s.0.asks = true);
+        self.with(|s| (s.0.agreed, s.0.closed) = (Some(agreed), 0));
         let _asks = Asks(self);
         work()
     }
