@@ -101,7 +101,7 @@ it, so an answer that stands nowhere needs its decision page first.
 | `not-from-a-run` | 23 | A running program that asks for the row is refused. | `KN5:capability.commit_row_refused` |
 | `explore-pauses` | 19 | While the explore state is on, the row is refused before its token is spent. |  |
 | `hint` | 7 | If another durable action came after the hint was read, the row is refused. | `KN5:stale.undo_superseded` |
-| `undo-new-session` | 2 | After session.new one session.undo goes back to the solve that was open before. A practice copy ends where it began: there the undo is refused. | `KN5:stale.undo_superseded` |
+| `undo-new-session` | 2 | After session.new one session.undo would leave the new solve: without the solver's yes it is refused and changes nothing, and with it the solve that was open before opens again. A practice copy ends where it began: there the undo is refused. | `KN5:input.confirmation_required`, `KN5:stale.undo_superseded` |
 | `undo-journal` | 13 | One session.undo takes the whole action back to the full-state hash before it, and one session.redo restores it. Neither desk.undo nor layout.undo reaches it. |  |
 | `undo-workspace` | 52 | One desk.undo takes the edit back with head, state revision and puzzle hash unchanged. Neither session.undo nor layout.undo reaches it. |  |
 | `undo-layout` | 20 | One layout.undo takes the change back. Neither session.undo nor desk.undo reaches it. |  |

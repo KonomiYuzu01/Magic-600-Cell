@@ -1,6 +1,7 @@
 //! The row checks: what the catalogue asks of a row beside its outcome in a context.
 use std::path::Path;
 
+use c600_command::code;
 use c600_kernel::json::{self, Value};
 
 use crate::judge::{Sent, Verdict, AS_STATED, NOT_BUILT};
@@ -386,16 +387,29 @@ impl Worker {
                 if row == "session.practice" {
                     // The copy has nothing to undo and so no hint; the one of the solve that it was made of has the form.
                     let undone = Worker::send(stand, "session.undo", &json::object([("hint", hint)]));
-                    return refused(&undone, codes, "session.undo in the new copy").map(|verdict| (verdict, false));
+                    let superseded = [code::UNDO_SUPERSEDED];
+                    return refused(&undone, &superseded, "session.undo in the new copy")
+                        .map(|verdict| (verdict, false));
                 }
-                let undo = json::object([("hint", open_place("status/mechanical/undo"))]);
-                let told = match does(place, "session.undo", undo) {
+                // It would leave the new solve, so it asks first and goes back only with a yes.
+                let undo = json::object([("hint", at(&stand.status(), "mechanical/undo"))]);
+                let asked = Worker::send(stand, "session.undo", &undo);
+                let asks = refused(&asked, &[code::CONFIRMATION_REQUIRED], "session.undo without a yes")?;
+                if asks.result != AS_STATED {
+                    return Ok((asks, false));
+                }
+                let yes = [("hint", open_place("status/mechanical/undo")), ("confirm", Value::Bool(true))];
+                let told = match does(place, "session.undo", json::object(yes)) {
                     Err(why) => format!("session.undo does not go back: {why}"),
                     Ok(()) if word(&stand.status(), "revision/digest") == sent.before.digest() => String::new(),
                     Ok(()) => "session.undo goes to another state than the one before".to_owned(),
                 };
                 let back = told.is_empty();
-                let told = if back { "session.undo goes back to the solve before".to_owned() } else { told };
+                let told = if back {
+                    "session.undo asks first, and with a yes goes back to the solve before".to_owned()
+                } else {
+                    told
+                };
                 Ok((Verdict::when(back, told), false))
             }
             "key-set-check" => Err("the window reads the file of a key set itself".to_owned()),
