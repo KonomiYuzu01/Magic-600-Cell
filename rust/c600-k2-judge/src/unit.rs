@@ -77,14 +77,24 @@ fn label(o: m1::Outcome) -> &'static str {
 /// M2 by its second text, which run 2 plays.
 const ARRANGED: &str = "M2 with panels arranged by hand";
 
+/// The version of the driver's task file and its digest, as this judge was built with it.
+fn task_file() -> Option<(i64, String)> {
+    let file = include_bytes!("../../../renderer/shell/k2_reference/tasks.json");
+    Some((json::parse(file).ok()?.get("version")?.as_i64()?, sha256_hex(file)))
+}
+
 /// The version of the tasks by whose text M2 was played: the first asks for a step of the layout, and the second for panels arranged by
-/// hand, which are no step. The driver's first row names it (`tasks` of its `pins`). Run 1 was played by the first, before the driver
-/// did. Of any other unit nobody knows it then, nor where the driver was started again with another one.
-fn m2_text(log: &[Value], run: &str) -> Option<i64> {
-    let mut told = log.iter().filter(|r| is(r, "began")).map(|r| r.get("pins").and_then(|pins| pins.get("tasks")));
+/// hand, which are no step. Run 1 was played by the first, and no other unit is, whatever its driver says. The second one holds where the
+/// driver's first row names it (`tasks` of its `pins`) with the digest (`tasks_digest`) of the file that this judge knows, `own`. Of any
+/// other unit nobody knows it, nor where the driver was started again with another one.
+fn m2_text(log: &[Value], run: &str, own: Option<(i64, String)>) -> Option<i64> {
+    let mut told = log.iter().filter(|r| is(r, "began")).map(|r| r.get("pins").map(|pins| ["tasks", "tasks_digest"].map(|key| pins.get(key))));
     let first = told.next()?;
     if !told.all(|other| other == first) { return None }
-    first.map_or(es::first_run(run).then_some(1), Value::as_i64).filter(|version| [1, 2].contains(version))
+    let [version, digest] = first?;
+    let told = version.map(Value::as_i64);
+    if es::first_run(run) { return Some(1).filter(|&one| told.is_none_or(|told| told == Some(one))) }
+    own.filter(|(known, file)| *known == 2 && told == Some(Some(2)) && digest == Some(&text(file))).map(|(known, _)| known)
 }
 
 /// Name what the task required even for predicates that only return a line number.
@@ -878,11 +888,11 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                     let (outcome, lines) = judge(&main_rep, &sbodies, &cbodies, &pictures, Ok(&start_digest));
                     (outcome, lines.to_vec())
                 };
-                match m2_text(&log, parts[0]) {
+                match m2_text(&log, parts[0], task_file()) {
                     Some(version) => by(version == 2),
                     // It is failed only where it fails by either text.
                     None => {
-                        v.missing.push("nobody knows which text of M2 the solver had: the driver's first row names no version of the tasks that this judge knows (pins.tasks)".into());
+                        v.missing.push("nobody knows which text of M2 the solver had: the driver's first row does not name the second version and the task file that this judge was built with (pins.tasks, pins.tasks_digest)".into());
                         let fails = |outcome| matches!(outcome, m1::Outcome::Failed | m1::Outcome::Contradiction);
                         let second = by(true);
                         if fails(second.0) && fails(by(false).0) { second } else { (m1::Outcome::Unprovable, vec![m1::Outcome::Unprovable; 5]) }
@@ -958,7 +968,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
                 if overall == m1::Outcome::Passed { m1::Outcome::Unprovable } else { overall }
             }
         };
-        let asked = if task == "M2" && m2_text(&log, parts[0]) != Some(1) { ARRANGED } else { &task };
+        let asked = if task == "M2" && m2_text(&log, parts[0], task_file()) != Some(1) { ARRANGED } else { &task };
         match overall {
             m1::Outcome::Passed => {
                 v.verdict = "Passed";
@@ -1098,6 +1108,30 @@ mod tests {
             assert_eq!(judged(&choices, true), said(what));
             assert_eq!(judged(&choices, false), said("the window named no press"));
         }
+    }
+
+    /// Each thing that the second text needs, and that nobody else than run 1 has the first one.
+    #[test]
+    fn m2_has_the_second_text_only_by_the_task_file_that_the_judge_knows() {
+        let began = |pins: Value| object([("kind", text("began")), ("pins", pins)]);
+        let named = |version: i64, file: &str| began(object([("tasks", Value::Int(version)), ("tasks_digest", text(file))]));
+        let own = |version: i64| Some((version, "own".to_owned()));
+        let good = named(2, "own");
+        for run in ["run2", "run10", "trial"] {
+            assert_eq!((m2_text(&[good.clone()], run, own(2)), m2_text(&[named(1, "own")], run, own(1))), (Some(2), None), "{run}");
+        }
+        let none = [
+            ("no version", vec![began(object([("tasks_digest", text("own"))]))], own(2)), ("no digest", vec![began(object([("tasks", Value::Int(2))]))], own(2)),
+            ("the first version", vec![named(1, "own")], own(2)), ("a third version", vec![named(3, "own")], own(2)),
+            ("another file", vec![named(2, "another")], own(2)), ("the judge has the first file", vec![good.clone()], own(1)),
+            ("the judge has a third file", vec![named(3, "own")], own(3)), ("the judge has no file", vec![good.clone()], None),
+            ("another file later", vec![good.clone(), named(2, "another")], own(2)), ("another version later", vec![good.clone(), named(1, "own")], own(2)),
+            ("no pins later", vec![good.clone(), object([("kind", text("began"))])], own(2)), ("no row at all", vec![], own(2)),
+        ];
+        for (what, log, own) in none { assert_eq!(m2_text(&log, "run2", own), None, "{what}"); }
+        assert_eq!(m2_text(&[good.clone(), good.clone()], "run2", own(2)), Some(2));
+        assert_eq!([began(object([])), named(1, "another"), good].map(|row| m2_text(&[row], "run1", own(2))), [Some(1), Some(1), None]);
+        assert!(task_file().is_some_and(|(version, file)| version > 0 && file.len() == 64));
     }
 
     /// Without it nobody can tell panels from a colour, so run 2's M2 stays open, and its answer names what is missing.

@@ -97,7 +97,15 @@ Replay carries the head, both pairs of targets, protection revision and orbits a
 
 `m1::m2_arranged` judges the unit by the second text of the task, which run 2 plays, since the owner decided on 31 December 2026 (Q2.3) that what the solver arranges by hand is no step of a history any more: two turns; the panels arranged by hand; a view of the state after the first turn; the second turn taken back; the program closed and opened again, with the arrangement, the locks and the unsaved text as they were and the turn there to be put back; the turn put back; then "Back to the stored layout". At the end the two turns stand, and that layout.
 
-The version of the tasks decides which text holds. The driver's first row names it as `tasks` in its `pins`: 1 for `m1::m2` and 2 for `m1::m2_arranged`. Run 1 (`run1`, `run1b`, but not `run10`) was played by the first text before the driver named one. Of any other unit without a version, with one that the judge does not know, or whose driver was started again with another one, nobody knows what the solver was asked. It is failed only where it fails by either text, and is unprovable otherwise.
+Run 1 (`run1`, `run1b`, but not `run10`) was played by the first text, `m1::m2`, and no other unit is, whatever its driver says. The second text holds where the driver's first row names version 2 and the digest of the task file, and both are those of the file that this judge was built with. Of any other unit nobody knows what the solver was asked. It is failed only where it fails by either text, and is unprovable otherwise.
+
+What the driver has to write for it, and does not yet:
+
+1. Both fields stand in `pins` of its `began` row, in every `began` row of the unit alike.
+2. `tasks` is the whole number `version` at the top of `renderer/shell/k2_reference/tasks.json`. It is 1 today, and the new wording of M2 makes it 2.
+3. `tasks_digest` is the SHA-256 of that file's bytes as they lie on the disk, in lower-case hexadecimal. Read the file once, and take the brief and the digest from the same bytes.
+4. Any change of the file, also in another task, changes the digest. Build the judge from the same commit as the run's task file, or M2 stays unprovable.
+5. A change of what M2 asks needs a new version and a change of `m1::m2_arranged`. The judge accepts no version but 2 until then.
 
 The check tries every pair of turns with every arrangement and every restart. A unit is failed only where each of them breaks a sentence, and it stays unprovable where one of them breaks none and lacks a proof.
 

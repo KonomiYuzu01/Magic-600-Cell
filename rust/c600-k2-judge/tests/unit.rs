@@ -1139,28 +1139,36 @@ fn m5_and_m11_get_their_operands_filters_and_general_part() {
     assert_eq!((v(&val, "general"), &v(&val, "lines").as_array().unwrap()[1]), (&passed, &unprovable), "{}", val.canonical());
 }
 
-/// The first version of M2 asks for a step of the layout, the second one for panels arranged by hand, which are no step. The driver's first
-/// row names the version. Run 1 was played before it did, and of another unit without it nobody knows what the solver was asked.
+/// The first version of M2 asks for a step of the layout, the second one for panels arranged by hand, which are no step. Run 1 was played by
+/// the first one, and no other unit is: a driver cannot choose it. The second one holds where the driver's first row names it with the
+/// digest of the task file that this judge was built with. Of any other unit nobody knows what the solver was asked.
 #[test]
 fn m2_is_held_to_the_text_of_its_version() {
-    #[derive(PartialEq)]
+    #[derive(PartialEq, Clone, Copy)]
     enum Text { First, Second, Nobody }
     use Text::*;
+    let file = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../renderer/shell/k2_reference/tasks.json")).unwrap();
+    let (version, own) = (v(&json::parse(&file).unwrap(), "version").clone(), text(&sha256_hex(&file)));
+    // The file has the second text from its version 2 on.
+    let second = if version == int(2) { Second } else { Nobody };
+    let none = Value::Null;
     let cases = [
-        ("run1", None, First), ("run1b", None, First), ("run1", Some(int(1)), First), ("trial", Some(int(1)), First), ("run2", Some(int(2)), Second),
-        ("run1c", Some(int(2)), Second), ("run2", None, Nobody), ("run10", None, Nobody), ("run2", Some(int(3)), Nobody), ("run2", Some(text("2")), Nobody),
-        ("run1", Some(Value::Null), Nobody),
+        ("run2", Some(int(1)), &own, Nobody), ("run1", None, &none, First), ("run1b", None, &none, First), ("run1", Some(int(1)), &none, First),
+        ("run1", Some(int(2)), &own, Nobody), ("run2", Some(int(2)), &own, second), ("run10", Some(int(2)), &own, second), ("run2", Some(int(2)), &none, Nobody),
+        ("run2", Some(int(2)), &hash("another file"), Nobody), ("trial", Some(int(1)), &own, Nobody), ("run2", None, &own, Nobody), ("run10", None, &none, Nobody),
+        ("run2", Some(int(3)), &own, Nobody), ("run2", Some(text("2")), &own, Nobody), ("run1", Some(Value::Null), &none, Nobody),
     ];
-    for (at, (run, version, asked)) in cases.into_iter().enumerate() {
+    for (at, (run, version, digest, asked)) in cases.into_iter().enumerate() {
         let p = Played::new(&format!("m2-of-{at}"), &format!("{run}/M2/1"), "M2", "m2_stored");
         let dispatch = |stream: &mut Vec<Value>, name: &str, key: &str, to: Value| {
             set(stream.iter_mut().find(|r| is(r, "dispatch") && v(r, "row") == &hash(name)).unwrap(), key, to);
         };
         p.edit(|stream, _, log| {
             dispatch(stream, "work.layout.set", "layout_parts", int(4));
-            let Some(version) = version else { return };
             let Value::Object(began) = &mut log[0] else { panic!() };
-            set(began.get_mut("pins").unwrap(), "tasks", version);
+            let pins = began.get_mut("pins").unwrap();
+            if let Some(version) = version { set(pins, "tasks", version); }
+            if digest != &Value::Null { set(pins, "tasks_digest", digest.clone()); }
         });
         // The program was never closed and opened again. The first text's check leaves that open where the window told no view.
         let (_, val, _) = p.run_unit("whole.json");
@@ -1186,7 +1194,9 @@ fn m2_is_held_to_the_text_of_its_version() {
         let mut again = log[0].clone();
         for (row, version) in [(&mut log[0], 2), (&mut again, 1)] {
             let Value::Object(began) = row else { panic!() };
-            set(began.get_mut("pins").unwrap(), "tasks", int(version));
+            let pins = began.get_mut("pins").unwrap();
+            set(pins, "tasks", int(version));
+            set(pins, "tasks_digest", own.clone());
         }
         log.insert(log.iter().position(|r| is(r, "end")).unwrap(), again);
     });
