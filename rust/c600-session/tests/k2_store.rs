@@ -2793,6 +2793,11 @@ fn pin_and_jumble_on(s: &mut Solve) -> c600_kernel::IdentityBlock {
     pin
 }
 
+/// Preferences with which the session has no log, since the log would be larger than any reader takes (W13).
+fn beyond_any_log() -> Option<String> {
+    Some(text(&"x".repeat(c600_log::wire::RECORD_DECODED)).canonical())
+}
+
 fn backdate(path: &Path, secs: u64) {
     let old = std::time::SystemTime::now() - Duration::from_secs(secs);
     fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(old).unwrap();
@@ -2816,7 +2821,7 @@ fn k2_2_1_journal_only_solve_keeps_unsaved_scripts_across_exit_reopen_and_backup
         "session.c600log",
     );
     store.set_session_files(Box::new(FsFiles::inside(&s.path, "saves").unwrap()));
-    store.set_preferences(Some("{}".into()));
+    store.set_preferences(beyond_any_log());
     store.exit_by_journal();
     let mut d = SharedDocuments::new(store);
     d.restore().unwrap();
@@ -2825,15 +2830,17 @@ fn k2_2_1_journal_only_solve_keeps_unsaved_scripts_across_exit_reopen_and_backup
     d.with(|st| st.edit(&linked, b"linked-v2")).unwrap();
     let untitled = add_doc(&mut d, "unsaved-jumble-script");
 
-    // Explicit save_as to a .c600log still refuses because Jumble converts to no log.
+    // Explicit save_as to a .c600log is refused: that file would have no log.
     let err_as = d.save_as(SESSION_DOCUMENT, &format!("{grant}/out.c600log")).unwrap_err();
-    assert_eq!(err_as.code, code::ROW_NOT_BUILT);
+    assert_eq!(err_as.code, c600_log::code::PERSISTENCE_SIZE);
 
     // Exit keeps unsaved scripts in saves/ via the existing texts generation format.
     let exited = d.exit().expect("point 1: journal-only solve exit must keep unsaved scripts");
     assert_eq!(exited.get("file"), Some(&Value::Null));
     assert_eq!(exited.get("documents"), Some(&Value::Int(2)));
     assert_eq!(exited.get("unwritten"), Some(&Value::Null));
+    let why = exited.get("no_log").expect("the exit says why there is no log");
+    assert_eq!(why.get("code"), Some(&text(c600_log::code::PERSISTENCE_SIZE)));
     assert!(s.path.join("saves/recovery.json").is_file());
     assert!(!s.path.join("saves/session.c600log").exists());
 
@@ -2841,6 +2848,7 @@ fn k2_2_1_journal_only_solve_keeps_unsaved_scripts_across_exit_reopen_and_backup
     d.with(|st| st.edit(&untitled, b"unsaved-jumble-script-v2")).unwrap();
     let saved = d.save(SESSION_DOCUMENT).expect("point 1: journal-only solve save must keep unsaved scripts");
     assert_eq!(saved.get("file"), Some(&Value::Null));
+    assert_eq!(saved.get("no_log").and_then(|why| why.get("code")), why.get("code"));
 
     // Backup of the solve carries the unsaved scripts from saves/texts-*.
     let k = common::kernel();
@@ -3379,6 +3387,7 @@ fn k2_2_9_a_journal_only_exit_that_cannot_keep_the_texts_is_refused() {
     let history = s.layer.store().history_reader();
     let mut store = DocumentStore::new(common::kernel(), Table::h08(), history, Box::new(files), "session.c600log");
     store.set_session_files(Box::new(FsFiles::inside(&s.path, "saves").unwrap()));
+    store.set_preferences(beyond_any_log());
     store.exit_by_journal();
     let mut d = SharedDocuments::new(store);
     d.restore().unwrap();

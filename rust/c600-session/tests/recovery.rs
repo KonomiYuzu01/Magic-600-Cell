@@ -976,8 +976,9 @@ fn admission_detects_changes_and_releases_edits() {
     assert_eq!(d.with(|s| s.unsaved()), 1);
 }
 
+/// A backup reads the journal and the open texts, never the session's log, so it is the same with Jumble on and after it.
 #[test]
-fn backup_without_a_native_session_log() {
+fn backup_of_a_session_that_had_jumble_on() {
     let tmp = Temp::new();
     let mut layer = tmp.create();
     let k = common::kernel();
@@ -1003,7 +1004,7 @@ fn backup_without_a_native_session_log() {
     for (i, row) in [JUMBLE_ON_ROW, JUMBLE_OFF_ROW].into_iter().enumerate() {
         let args = object([("revision", layer.revision().to_json())]);
         assert_eq!(shell.invoke(&mut layer, row, args).unwrap().status.code(), None);
-        assert!(d.session().is_err());
+        assert_eq!(d.session().unwrap().solve.jumble.map(|jumble| jumble.steps.len()), Some(i + 1));
         let path = tmp.0.join(format!("backup-{i}"));
         let capture = d.capture(|| None).unwrap();
         let writer = capture.reserve(&path, admission::SOLVE.single).unwrap();

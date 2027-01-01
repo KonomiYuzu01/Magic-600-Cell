@@ -85,6 +85,8 @@ ALLOWED_PATH_ATTRIBUTES: dict[tuple[str, str], str] = {
         "Shares the JSON vector reader.",
     ("rust/c600-runtime/tests/ct_rte_04.rs", "../../c600-check/tests/support/json.rs"):
         "Shares the JSON vector reader.",
+    ("rust/c600-session/tests/log_jumble.rs", "../../c600-command/tests/game/mod.rs"):
+        "Shares the solve that a test plays through the rows.",
     ("rust/c600-session/tests/log_lines.rs", "../../c600-command/tests/game/mod.rs"):
         "Shares the solve that a test plays through the rows.",
     ("rust/c600-session/tests/persist_support/mod.rs", "../../../c600-check/tests/support/json.rs"):

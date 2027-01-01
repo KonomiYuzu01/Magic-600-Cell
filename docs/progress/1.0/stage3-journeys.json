@@ -203,7 +203,7 @@
     {"do": {"command": "jumble.off", "args": {"revision": {"@": "status/revision"}, "token": "solver-action-3"}}, "expect": "Refused, KN5:input.jumble_off_pieces_off_lattice; the message names the pieces that are off the lattice."},
     {"do": {"command": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "token": "solver-action-4"}}, "expect": "committed; the digest is j0."},
     {"do": {"command": "jumble.off", "args": {"revision": {"@": "status/revision"}, "token": "solver-action-5"}}, "expect": "committed; one exit entry; mode jumble_off, digest d0, the solved labels."},
-    {"do": {"command": "app.exit", "args": {}}, "expect": "The process ends by itself with exit code 0, although a solve with a crossing converts to no log."},
+    {"do": {"command": "app.exit", "args": {}}, "expect": "The process ends by itself with exit code 0; the solve's own log has the crossing, the turn that was undone and the exit."},
     {"do": {"action": "process", "event": "start"}, "expect": "A new process runs; the epoch in status/revision differs from the one before."},
     {"do": {"command": "session.resume", "args": {"session": {"@file": "solve"}}}, "expect": "Digest d0, mode jumble_off; the transactions hold the crossing, the turn that was undone and the exit, in this order."}
    ],
@@ -1990,10 +1990,10 @@
     {"do": {"command": "jumble.twist.menu", "args": {"cap": 57, "letter": 17, "revision": {"@": "status/revision"}, "token": "solver-action-6"}}, "expect": "committed; j0 to j1, one entry."},
     {"do": {"action": "repeat", "until": "six steps back", "step": {"command": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}}}}, "expect": "The digests are j0, s0, s1, s2, s1, s0 in this order; the mode is jumble_on after the first and jumble_off after every other one."},
     {"do": {"action": "repeat", "until": "six steps forward", "step": {"command": "session.redo", "args": {"hint": {"@": "status/mechanical/redo"}}}}, "expect": "The digests are s1, s2, s1, s0, j0, j1 in this order; the mode is jumble_on after the last two."},
-    {"do": {"command": "file.log.export", "args": {"history": "session", "format": "c600log", "destination": "files/b.c600log"}}, "expect": "Refused, KN5:input.row_not_built: a solve that had Jumble on goes into no log yet; no file files/b.c600log."},
+    {"do": {"command": "file.log.export", "args": {"history": "session", "format": "c600log", "destination": "files/b.c600log"}}, "expect": "completed(file); the file has the crossing and the turn, and its saved poses are j1."},
     {"do": {"command": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "token": "solver-action-7"}}, "expect": "committed; the digest is j0."},
     {"do": {"command": "jumble.off", "args": {"revision": {"@": "status/revision"}, "token": "solver-action-8"}}, "expect": "committed; s0 in mode jumble_off."},
-    {"do": {"command": "file.log.export", "args": {"history": "session", "format": "c600log", "destination": "files/b.c600log"}}, "expect": "Refused, KN5:input.row_not_built, also after Jumble was left; no file files/b.c600log."}
+    {"do": {"command": "file.log.export", "args": {"history": "session", "format": "c600log", "destination": "files/b.c600log"}}, "expect": "completed(file); the file has the exit too, and ends at s0."}
    ],
    "ends": "Digest s0 in mode jumble_off; every one of the six entries went back and forward to the same digest.",
    "runs": "headless",

@@ -4756,9 +4756,11 @@ amend them; owner, 23 November 2026), a draft.
     `.log`); a new log document is an empty log of the model.
   - A partial undo and a rollback step convert as what the journal holds: a commit of the retained word and cursor
     moves, not the log's `partial_undo` form.
-- Not built: a session with Jumble on converts to no log (`KN5:input.row_not_built`); MPUlt check and export without
-  the host's native profile; a range inside the session's journal; the rows' keys, dialogs and tabs; a host that
-  installs the service (the renderer bridge is outside this work).
+- Since W13 a session that had Jumble on converts to a log as any other (the log's extension `solve.jumble`:
+  `docs/progress/1.0/wiring-2/W13.md`). An import and the exports to other programs refuse a way that leads through
+  Jumble.
+- Not built: MPUlt check and export without the host's native profile; a range inside the session's journal; the rows'
+  keys, dialogs and tabs; a host that installs the service (the renderer bridge is outside this work).
 - Evidence kind: source and synthetic. No Windows, input, display or timing claim.
 
 ## Status of LP4, LP4-11: soft disclosure (`c600-command`)
