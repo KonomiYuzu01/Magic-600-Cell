@@ -47,7 +47,7 @@ def walk():
     key("Shift+Equal")
     gone("steps.loose")
     see("steps.step.0")
-    key("K")
+    key("L")
     see("steps.loose")
     key("Shift+Equal")
     gone("steps.loose")
