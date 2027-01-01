@@ -21,6 +21,9 @@ internal readonly record struct HostAnswer(HostSays Says, JsonElement Result = d
 {
     private const string Unread = "the answer cannot be read", NoReason = "the host gives no reason";
 
+    // The engine's sentence without its full stop: the window puts a reason into a sentence of its own.
+    public static string Reason(string? said) => RowWords.Plain(said)?.TrimEnd('.') is { Length: > 0 } why ? why : NoReason;
+
     public static HostAnswer Ask(Func<string, string?> observe, string request, string kind, JumbleHead at, int? cap)
     {
         try
@@ -41,8 +44,8 @@ internal readonly record struct HostAnswer(HostSays Says, JsonElement Result = d
                 "pending" => result.ValueKind == JsonValueKind.Object ? new(HostSays.Give, result.Clone()) : new(HostSays.Wait),
                 "cancelled" => new(HostSays.Wait),
                 "cut_off" => new(HostSays.End, Why: CapStraddlers.AtLimit),
-                "refused" => new(HostSays.End, Why: RowWords.Plain(root.GetProperty("refusal").GetProperty("message").GetString()) ?? NoReason),
-                "failed" => new(HostSays.End, Why: RowWords.Plain(root.GetProperty("message").GetString()) ?? NoReason),
+                "refused" => new(HostSays.End, Why: Reason(root.GetProperty("refusal").GetProperty("message").GetString())),
+                "failed" => new(HostSays.End, Why: Reason(root.GetProperty("message").GetString())),
                 _ => new(HostSays.End, Why: Unread),
             };
         }
@@ -161,7 +164,7 @@ public sealed class CapFactsModel
         Safe.Raise(Changed);
         return true;
 
-        // What is there stays there when a further page fails; it only does not go on.
+        // What is there stays there when a further page fails; it does not go on, and Line says so.
         CapFactPage Without(string? why) => had.State == CapFactState.Here ? had with { Next = null, Why = why } : had with { State = CapFactState.Ended, Why = why };
     }
 
@@ -239,8 +242,11 @@ public sealed class CapFactsModel
         _ => "the host gives no reason",
     };
 
-    // The fact in one sentence, for its head.
-    public string? Line => Page is not { } page ? null : page switch
+    // The fact in one sentence, for its head, and a second one where its list could not be fetched to the end.
+    public string? Line => Page is not { } page ? null : Fact(page) + (page is { State: CapFactState.Here, Why: { } why }
+        ? $" The list stops at {LiveJumble.N(page.Straddlers.Count + page.Pieces.Count)} of {LiveJumble.N(page.Total ?? 0)}: {why}." : "");
+
+    private string Fact(CapFactPage page) => page switch
     {
         { State: CapFactState.Waiting } => "Not known yet.",
         { State: CapFactState.Ended, Why: NoCap } => NoCap,
@@ -254,9 +260,18 @@ public sealed class CapFactsModel
         { Kind: CapFactKind.Covers } => page.Covers!.DomainLine(),
         { Kind: CapFactKind.Nu, Nu: { } nu } => !nu.Defined ? "ν is not defined: " + nu.Undefined + "." : nu.Nonzero.Count == 0 ? "ν is zero."
             : "ν: " + string.Join(" ", nu.Nonzero.Select(n => n.Name.StartsWith("C5_", StringComparison.Ordinal) ? n.Name + "=" + n.Value.ToString(CultureInfo.InvariantCulture) : n.Name)),
-        { Kind: CapFactKind.Seat } => $"Seat {Seat.ToString(CultureInfo.InvariantCulture)} at cap {Cell}: {page.Checks.Count(c => c.Check.Allowed)} of {page.Checks.Count} twists are possible.",
+        { Kind: CapFactKind.Seat } => $"Seat {Seat.ToString(CultureInfo.InvariantCulture)} at cap {Cell}: {page.Checks.Count(c => c.Check.Allowed)} of {page.Checks.Count} twists are possible{Others(page.Checks)}.",
         _ => ExitLine(page),
     };
+
+    // The twists of a seat that are not possible, and those of which that is not known: they are not the same.
+    private static string Others(IReadOnlyList<(int Item, SliceAnswer Check)> checks)
+    {
+        int blocked = checks.Count(c => c.Check is { State: SliceState.Checked, Allowed: false }), undecided = checks.Count(c => c.Check.State == SliceState.Undecided);
+        int unknown = checks.Count(c => c.Check.State is not (SliceState.Checked or SliceState.Undecided));
+        return string.Concat(new[] { (blocked, "blocked"), (undecided, "undecided"), (unknown, "not known") }.Where(of => of.Item1 > 0)
+            .Select(of => FormattableString.Invariant($", {of.Item1} {(of.Item1 == 1 ? "is" : "are")} {of.Item2}")));
+    }
 
     private string Cell => CapNaming.Cell(Named!.Value);
 

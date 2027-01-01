@@ -17,6 +17,7 @@ internal static partial class Program
         ("AdrP8ATwistByKeyPressAndNumberIsOneStep", AdrP8ATwistByKeyPressAndNumberIsOneStep),
         ("AdrP8NothingIsLaidByItself", AdrP8NothingIsLaidByItself),
         ("AdrP8FiveWordsAndOnlyBlockedSaysWhat", AdrP8FiveWordsAndOnlyBlockedSaysWhat),
+        ("AdrP8ABlockedPlaceAfterKeptStepsGoesToTheRow", AdrP8ABlockedPlaceAfterKeptStepsGoesToTheRow),
         ("AdrP8ACheckStandsOnlyAtItsOwnCapAndState", AdrP8ACheckStandsOnlyAtItsOwnCapAndState),
         ("AdrP8TheLineOverFortyCommits", AdrP8TheLineOverFortyCommits),
         ("AdrP8OneDigestAtTwoStepsAndJumbleOffAndOn", AdrP8OneDigestAtTwoStepsAndJumbleOffAndOn),
@@ -28,6 +29,11 @@ internal static partial class Program
         ("AdrP8AtMostFourWordsAndNoneForTheList", AdrP8AtMostFourWordsAndNoneForTheList),
         ("AdrP8TheGauges", AdrP8TheGauges),
         ("AdrP8TheGaugesKnowNoOtherState", AdrP8TheGaugesKnowNoOtherState),
+        ("AdrP8WhatHasNoNumberSaysWhy", AdrP8WhatHasNoNumberSaysWhy),
+        ("AdrP8TheEndOfAScaleSaysWhatItIs", AdrP8TheEndOfAScaleSaysWhatItIs),
+        ("AdrP8ARefusedWordStandsWithItsReason", AdrP8ARefusedWordStandsWithItsReason),
+        ("AdrP8AListThatStopsSaysSo", AdrP8AListThatStopsSaysSo),
+        ("AdrP8ASeatCountsWhatIsNotKnown", AdrP8ASeatCountsWhatIsNotKnown),
         ("AdrP8TheFiveFactsOfACap", AdrP8TheFiveFactsOfACap),
         ("AdrP8OneFactIsAskedForAtATime", AdrP8OneFactIsAskedForAtATime),
         ("AdrP8NoWordRanks", AdrP8NoWordRanks),
@@ -47,6 +53,8 @@ internal static partial class Program
             Turns.Add(turn); bool again = Row.Loose?.Word == turn.Word; if (again) Yes++;
             Row = Row with { Loose = again ? null : turn }; Changed?.Invoke(); return Why;
         }
+        public void Keep() => Row = Row with { Steps = Row.Steps.Append(Row.Loose!).ToArray(), Loose = null };
+        public void Empty() => Row = StepsRow.Empty;
         public string? Lead(RowStep turn, UserEvent asked) => throw new InvalidOperationException("the dial leads no turn");
         public string? Add(RowStep macro, UserEvent asked) => throw new InvalidOperationException("the dial adds no macro");
     }
@@ -246,6 +254,25 @@ internal static partial class Program
         // A blocked cap bars all 59. Any other class says "possible" of none.
         dial.Stand(58, host.Head, 0); dial.Read(58, host.Head, CapClass.AboveFloor); Check(dial.Places.Skip(1).All(p => p.State == DialState.Unknown), "a class says that a twist is possible");
         dial.Read(58, host.Head, CapClass.Blocked, new[] { 7 }); Check(dial.Places.Skip(1).All(p => p.State == DialState.Blocked && p.Pieces.Single() == 7) && dial.Place(0).State == DialState.Rest, "a blocked cap");
+    }
+
+    // The engine judges a row turn by turn: a kept turn can open a cap that is blocked on the screen. What the dial knows is of the
+    // screen, so it refuses a blocked place only while no step is kept.
+    private static void AdrP8ABlockedPlaceAfterKeptStepsGoesToTheRow()
+    {
+        var host = new AdrP8Host(); var dial = new TwistDial(AdrP8Seats()); int place = dial.PlaceOf(20);
+        foreach (bool byCap in new[] { true, false })
+        {
+            var steps = new AdrP8Steps(); string why = byCap ? "the cap is blocked" : "the twist is blocked";
+            dial.Stand(57, host.Head, 0); Equal(dial.Press(place, AdrP8Hand, steps), null); dial.Stand(58, host.Head, 0);
+            if (byCap) dial.Read(58, host.Head, CapClass.Blocked, new[] { 7 }); else dial.Watching((cap, item) => SliceAnswer.Read(K2P7No(cap, "7"), item))(58, 20);
+            // A loose step alone is no kept one: the next press takes its place, at the state on the screen.
+            string blocks = dial.Blocks(dial.Place(place))!; Equal(dial.Press(place, AdrP8Hand, steps), blocks, why); Equal(steps.Turns.Count, 1, why + ", and no step is kept");
+            steps.Keep(); Equal(dial.Press(place, AdrP8Hand, steps), null, why + " on the screen, and the row has a kept step"); Equal((steps.Turns.Count, steps.Turns[^1].Word), (2, TurnRing.Argument(58, 20)));
+            dial.Press(place, AdrP8Hand, steps); Equal(steps.Yes, 1, "the second press"); steps.Why = "its shadow does not stand yet"; Equal(dial.Press(place, AdrP8Hand, steps), steps.Why); steps.Why = null;
+            Equal((dial.Place(place).Word, dial.Blocks(dial.Place(place))), ("blocked", blocks), "what is known of the screen stays"); Equal(dial.Press(0, AdrP8Hand, steps), TwistDial.Resting);
+            int put = steps.Turns.Count; steps.Empty(); Equal(dial.Press(place, AdrP8Hand, steps), blocks); Equal(steps.Turns.Count, put, "the row is empty again");
+        }
     }
 
     private static void AdrP8ACheckStandsOnlyAtItsOwnCapAndState()
@@ -454,7 +481,7 @@ internal static partial class Program
         live.Facts.Caps.Count(cap, Numeral.Of(40), null); compare.Show(new[] { (cap, 20) }, cap); gauges.Read(head, live, cap, line, compare); Equal((gauges.Across.NowText, gauges.Across.ThenText, gauges.Across.Second), ("40", "not known yet", null));
         // The preview adds a second needle and leaves the first one. What passes the scale stands at its end and says so.
         double first = gauges.N.Needle!.Value; host.After = (_, _) => host.Numbers(4492, 9000, blocked, blocked + 1, cap: (cap, 40, 60)); compare.Follow(host.Observe); gauges.Read(head, live, cap, line, compare);
-        Equal((gauges.N.Needle, gauges.N.Second, gauges.N.ThenBeyond, gauges.N.NowBeyond), ((double?)first, 1.0, true, false)); Equal(gauges.N.Words, "N: now 4,492, then 9,000, beyond the scale, scale 0 to 4,492");
+        Equal((gauges.N.Needle, gauges.N.Second, gauges.N.ThenBeyond, gauges.N.NowBeyond), ((double?)first, 1.0, true, false)); Equal(gauges.N.Words, "N: now 4,492, then 9,000, beyond the scale, scale 0 to 4,492, the largest N known so far");
         Equal((gauges.Across.ThenText, gauges.Across.ThenBeyond, gauges.Blocked.ThenText), ("60", true, LiveJumble.N(blocked + 1)));
         // The scale of N ends at the largest one since Jumble went on, also where the present N is smaller.
         host.Commit(3); host.Way[0] = (1, 634); long largest = AdrP8Host.N(634); host.Head = head; line = new JumbleTrend(); AdrP8Settle(line, host); gauges = new JumbleGauges(); gauges.Read(head, live, null, line, compare); Equal(gauges.N.End, Math.Max(largest, 4492));
@@ -478,6 +505,101 @@ internal static partial class Program
         // Another solve begins its own scales; without a jumbled state there is nothing.
         gauges.Read(new JumbleHead("o9", 3, live.Digest), LiveJumble.Unknown, 17, line, compare); Equal((gauges.N.End, gauges.Across.End), (null, null));
         gauges.Read(null, live, 17, line, compare); Equal((gauges.N.Needle, gauges.Across.NowText), (null, "Jumble is off"));
+    }
+
+    // A refusal as the engine writes it, with its full stop (after.rs), and what the window says of it.
+    private const string AdrP8Refusal = "Turn 2 of the word cannot be made: a piece lies across the cut of cap 57.", AdrP8Refused = "Turn 2 of the word cannot be made: a piece lies across the cut of cap C58";
+    private static string AdrP8NoWord(JumbleHead at, int? cap) => AdrP8Says("after", "refused", at, cap, refusal: $"{{\"code\":\"word\",\"message\":\"{AdrP8Refusal}\"}}");
+
+    // "not known yet" is only for what is on its way. What ended without a number says that, and why.
+    private static void AdrP8WhatHasNoNumberSaysWhy()
+    {
+        (LiveReads reads, _) = K2P7Shown(); LiveJumble live = reads.Now; var head = new JumbleHead(live.Opening, live.Revision, live.Digest); int cap = K2P7Blocked(live.Facts!.Caps);
+        var line = new JumbleTrend(); line.Stand(head); var none = new RepairCompare(); none.Stand(head); var gauges = new JumbleGauges();
+        foreach (var (says, why) in new (string?, string)[] { (AdrP8NoWord(head, cap), AdrP8Refused), (AdrP8Says("after", "failed", head, cap, message: "\"no memory\""), "no memory"), ("{", "the answer cannot be read"), (null, "the host refused the question") })
+        {
+            var compare = new RepairCompare(); compare.Stand(head); compare.Show(new[] { (cap, 20), (57, 1) }, cap); gauges.Read(head, live, cap, line, compare);
+            foreach (Gauge gauge in new[] { gauges.N, gauges.Blocked, gauges.Across }) Equal(gauge.ThenText, "not known yet");
+            int asked = 0; for (int i = 0; i < 3; i++) compare.Follow(_ => { asked++; return says; }); Equal(asked, 1, "a word that ended is asked about again"); gauges.Read(head, live, cap, line, compare);
+            foreach (Gauge gauge in new[] { gauges.N, gauges.Blocked, gauges.Across })
+            {
+                Equal((gauge.Second, gauge.ThenText), (null, "not known"), gauge.Name + " after a preview that ended: " + why);
+                Check(gauge.Words.EndsWith(", then not known: " + why, StringComparison.Ordinal) || gauge.Words.Contains(", then not known: " + why + ", scale", StringComparison.Ordinal), gauge.Words);
+            }
+            Equal(gauges.N.NowText, "4,492", "the number of the state on the screen stays");
+        }
+        // The same for the first needle: a count that ended, caps that stay undecided, a total that is not whole, facts that could not be read.
+        gauges.Read(head, live, cap, line, none); Equal(gauges.Across.Words, "pieces across " + CapNaming.Cell(cap) + ": now not known yet"); live.Facts.Caps.Count(cap, Numeral.Incomplete, CapStraddlers.AtLimit);
+        gauges.Read(head, live, cap, line, none); Equal((gauges.Across.NowText, gauges.Across.Words), ("not known", "pieces across " + CapNaming.Cell(cap) + ": now not known: the exact check stopped at its limit"));
+        LiveJumble open = live with { Facts = live.Facts with { Caps = CapMapModel.Pending(), Totals = live.Facts.Totals with { N = Numeral.Incomplete } } }; gauges.Read(head, open, cap, line, none);
+        Equal((gauges.Across.NowText, gauges.Blocked.Words), ("not known", "blocked caps: now not known: the exact check stopped at its limit, scale 0 to 600")); Check(gauges.N.Words.StartsWith("N: now not known: the count is not whole", StringComparison.Ordinal), gauges.N.Words);
+        LiveJumble failed = live with { State = LiveState.Failed, Facts = null, Message = "no memory" }; gauges.Read(head, failed, cap, line, none); Equal(gauges.Blocked.Words, "blocked caps: now not known: no memory, scale 0 to 600"); Equal((gauges.N.NowText, gauges.Across.NowText), ("not known", "not known"));
+        gauges.Read(head, live with { State = LiveState.Pending, Facts = null }, cap, line, none); Equal((gauges.N.NowText, gauges.Blocked.NowText, gauges.Across.NowText), ("not known yet", "not known yet", "not known yet"));
+        // With Jumble off nothing is on its way.
+        gauges.Read(null, live, cap, line, none); Equal((gauges.N.NowText, gauges.Blocked.NowText, gauges.Across.NowText), ("Jumble is off", "Jumble is off", "Jumble is off"));
+    }
+
+    private static void AdrP8TheEndOfAScaleSaysWhatItIs()
+    {
+        (LiveReads reads, _) = K2P7Shown(); LiveJumble live = reads.Now; var head = new JumbleHead(live.Opening, live.Revision, live.Digest); int cap = K2P7Blocked(live.Facts!.Caps);
+        var host = new AdrP8Host { Head = head, CountsAtOnce = false }; host.Way.Add((1, 634)); host.Way.Add((2, 3)); var line = new JumbleTrend(); var compare = new RepairCompare(); compare.Stand(head); var gauges = new JumbleGauges();
+        const string soFar = ", the largest N known so far", since = ", the largest N since Jumble went on"; string most = LiveJumble.N(Math.Max(AdrP8Host.N(634), 4492));
+        void Ends(string with, string when) { gauges.Read(head, live, null, line, compare); Check(gauges.N.Words.EndsWith(with, StringComparison.Ordinal), when + ": " + gauges.N.Words); }
+        Ends("scale 0 to 4,492" + soFar, "the line is of no state"); line.Stand(head); Ends(soFar, "nothing of the line is there"); line.Follow(host.Observe); Ends(soFar, "its numbers are missing");
+        host.CountsAtOnce = true; AdrP8Settle(line, host); Ends("scale 0 to " + most + since, "the line is whole");
+        var stopped = new JumbleTrend(); stopped.Stand(head); stopped.Follow(_ => null); Check(stopped.Why != null, "the line goes on"); line = stopped; gauges = new JumbleGauges(); Ends("scale 0 to 4,492" + soFar, "the line has ended without its numbers");
+        // The host keeps no history of one cap: that end is what this window has seen, and its words say so.
+        live.Facts.Caps.Count(cap, Numeral.Of(40), null); gauges.Read(head, live, cap, line, compare); Equal(gauges.Across.Words, "pieces across " + CapNaming.Cell(cap) + ": now 40, scale 0 to 40, the largest number that this window has seen there");
+        live.Facts.Caps.Count(cap, Numeral.Of(30), null); gauges.Read(head, live, cap, line, compare); Equal(gauges.Across.Words, "pieces across " + CapNaming.Cell(cap) + ": now 30, scale 0 to 40, the largest number that this window has seen there");
+        // From 0 the preview's number gives the end, and the words do not call it the largest one.
+        live.Facts.Caps.Count(cap, Numeral.Of(0), null); gauges = new JumbleGauges(); compare.Show(new[] { (17, 20) }, cap); host.After = (_, _) => host.Numbers(4492, 9000, cap: (cap, 0, 6)); compare.Follow(host.Observe); gauges.Read(head, live, cap, line, compare);
+        Equal(gauges.Across.Words, "pieces across " + CapNaming.Cell(cap) + ": now 0, then 6, scale 0 to 6, the number after the preview"); Check(gauges.Blocked.Words.EndsWith(", scale 0 to 600", StringComparison.Ordinal), gauges.Blocked.Words);
+    }
+
+    private static void AdrP8ARefusedWordStandsWithItsReason()
+    {
+        var host = new AdrP8Host(); host.Commit(12); RepairListModel list = AdrP8List(host); var compare = new RepairCompare(); compare.Stand(host.Head);
+        foreach (int at in new[] { 0, 1, 2 }) compare.Press(list, list.Rows[at], AdrP8Hand);
+        // The second of three words is refused: it says why, beside its turns, and the two others have their numbers.
+        string refused = compare.Rows[1].Word.Request(); host.Instead = request => request == refused ? AdrP8NoWord(host.Head, 57) : null;
+        host.After = (word, _) => host.Numbers(5000, 5000 + list.Rows.Single(r => AdrP8Word(r, 57) == word).DeltaN, cap: (57, 1, 1)); Check(compare.Follow(host.Observe), "nothing came");
+        Sequence(compare.Rows[1].Cells, new[] { "not known: " + AdrP8Refused }); Check(compare.Rows[1].Turns.Count == compare.Rows[1].Row.Witness(57).Count && compare.Rows[0].Cells.Count == 3 && compare.Rows[2].Cells.Count == 3, "a refused word takes its neighbours along");
+        host.Questions.Clear(); Check(!compare.Follow(host.Observe) && host.Questions.Count == 0, "a refused word is asked about again");
+        // The reason belongs to the state: at another one the row is gone, and there the same word is asked about anew.
+        host.Instead = null; RepairRow row = list.Rows[1]; host.Moved(); host.Head = host.Head with { Digest = AdrP8Digest(12) }; compare.Stand(host.Head); Equal(compare.Press(list, row, AdrP8Hand), null); Check(compare.Rows.Single().Word.Waits, "the refusal of the state before stays");
+        compare.Follow(host.Observe); Check(compare.Rows.Single().Word.Numbers != null, "the word is not asked about at the new state");
+    }
+
+    private static void AdrP8AListThatStopsSaysSo()
+    {
+        var at = new JumbleHead("o1", 4, AdrP8Digest(4)); string refusal = $"{{\"code\":\"word\",\"message\":\"{AdrP8Refusal}\"}}";
+        foreach (var (kind, name, cap, first, line) in new[]
+        {
+            (CapFactKind.Straddlers, "straddlers", (int?)57, $"{{\"blocked\":true,\"cap\":57,\"counts\":{{}},\"exact_evaluations\":9,\"next\":7,\"rows\":[{AdrP8Certificate(7)}],\"total\":3}}", "3 pieces lie across the cut of cap C58."),
+            (CapFactKind.Exit, "exit_pieces", null, "{\"allowed\":false,\"checkpoint\":null,\"detail\":null,\"fact\":{\"fact\":\"off_lattice\",\"off\":3},\"next\":4,\"pieces\":[4],\"reason\":\"off_lattice\",\"total\":3}", "Jumble stays on: 3 pieces are off the lattice."),
+        })
+            foreach (var (says, why) in new (string?, string)[] { (AdrP8Says(name, "failed", at, cap, message: "\"no memory\""), "no memory"), (AdrP8Says(name, "refused", at, cap, refusal: refusal), AdrP8Refused), (AdrP8Says(name, "cut_off", at, cap, cut: "{}"), CapStraddlers.AtLimit), ("{", "the answer cannot be read"), (null, "the host refused the question") })
+            {
+                var facts = new CapFactsModel(); facts.Stand(at, 57); facts.Press(kind, AdrP8Hand); facts.Follow(_ => AdrP8Says(name, "complete", at, cap, first), false); Equal(facts.Line, line, "the first page alone");
+                facts.PressMore(AdrP8Hand); int asked = 0; for (int i = 0; i < 3; i++) facts.Follow(_ => { asked++; return says; }, false);
+                Equal((asked, facts.Line), (1, line + " The list stops at 1 of 3: " + why + ".")); Equal(facts.Page!.Straddlers.Count + facts.Page.Pieces.Count, 1, "what was there is gone");
+            }
+        // The engine's sentence has its full stop, and the window's has one.
+        var ended = new CapFactsModel(); ended.Stand(at, 57); ended.Press(CapFactKind.Straddlers, AdrP8Hand); ended.Follow(_ => AdrP8Says("straddlers", "refused", at, 57, refusal: refusal), false); Equal(ended.Line, "Not known: " + AdrP8Refused + ".");
+    }
+
+    private static void AdrP8ASeatCountsWhatIsNotKnown()
+    {
+        var at = new JumbleHead("o1", 4, AdrP8Digest(4)); int[] items = AdrP8Seats().Seat(2).Twists.Select(t => t.Item).Order().ToArray();
+        const string uncertain = """{"status":"ok","admissible":false,"failing_status":"uncertain","letter_cap":60,"rim_after":null,"floor":null}""", broken = "{\"status\":\"error\"}";
+        string Said(params string[] first)
+        {
+            var facts = new CapFactsModel(); facts.Stand(at, 60); facts.Press(CapFactKind.Seat, AdrP8Hand); facts.PressSeat(2, AdrP8Hand);
+            facts.Follow(_ => AdrP8Says("seat_checks", "complete", at, 60, $"{{\"cap\":60,\"checks\":[{string.Join(",", items.Select((item, i) => $"{{\"check\":{(i < first.Length ? first[i] : K2P7Yes(60))},\"item\":{item}}}"))}],\"items\":[{string.Join(",", items)}],\"seat\":2,\"total\":12}}"), false);
+            return facts.Line!;
+        }
+        Equal(Said(), "Seat 2 at cap C61: 12 of 12 twists are possible."); Equal(Said(K2P7No(60, "7"), K2P7No(60, "7")), "Seat 2 at cap C61: 10 of 12 twists are possible, 2 are blocked.");
+        Equal(Said(uncertain), "Seat 2 at cap C61: 11 of 12 twists are possible, 1 is undecided."); Equal(Said(K2P7No(60, "7"), uncertain, broken, broken), "Seat 2 at cap C61: 8 of 12 twists are possible, 1 is blocked, 1 is undecided, 2 are not known.");
     }
 
     // One certificate as Certificate::to_json writes it.
@@ -510,7 +632,7 @@ internal static partial class Program
         // The checks of a seat go to their places on the dial, and to those of no other cap.
         facts.Press(CapFactKind.Seat, AdrP8Hand); facts.PressSeat(2, AdrP8Hand); int[] items = AdrP8Seats().Seat(2).Twists.Select(t => t.Item).Order().ToArray();
         host = _ => AdrP8Says("seat_checks", "complete", at, 60, $"{{\"cap\":60,\"checks\":[{string.Join(",", items.Select((item, i) => $"{{\"check\":{(i == 0 ? "{\"status\":\"ok\",\"admissible\":false,\"failing_status\":\"blocked\",\"letter_cap\":60,\"rim_after\":null,\"floor\":null}" : K2P7Yes(60))},\"item\":{item}}}"))}],\"items\":[{string.Join(",", items)}],\"seat\":2,\"total\":12}}"); Check(facts.Follow(observe, false), "the checks");
-        Check(asked[^1] == "{\"kind\":\"seat_checks\",\"cap\":60,\"seat\":2}", asked[^1]); Equal(facts.Line, "Seat 2 at cap C61: 11 of 12 twists are possible.");
+        Check(asked[^1] == "{\"kind\":\"seat_checks\",\"cap\":60,\"seat\":2}", asked[^1]); Equal(facts.Line, "Seat 2 at cap C61: 11 of 12 twists are possible, 1 is blocked.");
         var dial = new TwistDial(AdrP8Seats()); dial.Stand(61, at, 0); dial.Read(facts); Check(dial.Places.Skip(1).All(p => p.State == DialState.Unknown), "the checks of another cap"); dial.Stand(60, at, 0); dial.Read(facts);
         Sequence(dial.Places.Where(p => p.State is DialState.Possible or DialState.Blocked).Select(p => p.Item).Order(), items); Equal(dial.Place(dial.PlaceOf(items[0])).Word, "blocked");
         // Another state takes every fact away.
@@ -557,7 +679,7 @@ internal static partial class Program
         string mod = Repo("renderer/bridge/host/src/jumble/mod.rs"), after = Repo("renderer/bridge/host/src/jumble/after.rs"), compute = Repo("renderer/bridge/host/src/jumble/compute.rs"), tests = Repo("renderer/bridge/host/tests/jumble_observe.rs");
         foreach (string part in new[] { "\"{{\\\"counter\\\":{counter},\\\"cut_off\\\":{},\\\"key\\\":{},\\\"kind\\\":\\\"{}\\\",\\\"message\\\":{},\\\"protection_revision\\\":{},\\\"refusal\\\":{},\\\"result\\\":{result_json},\\\"", "(\"opening\", Value::String(h.opening.clone()))",
             "\\\"next\\\":{},\\\"rows\\\":{rows_json},\\\"total\\\":{}}}", "(\"allowed\", Value::Bool(*allowed))", "Some((&head, None)), revision, protection" }) Check(mod.Contains(part, StringComparison.Ordinal), "the envelope has another form: " + part);
-        foreach (string part in new[] { "rows.push(Value::Array(vec![Value::Int(*step as i64), n, heights]));", "let mut heights = up_to_6(counts).to_vec();", "[2, 4, 6].map(", "(\"blocked\"", "(\"stay\", ints(stay))", "(\"id\", Value::Int(i64::from(id)))", "(\"above_6\", both(", "(\"largest\", both(", "(\"head\", Value::String(self.head.clone()))",
+        foreach (string part in new[] { "rows.push(Value::Array(vec![Value::Int(*step as i64), n, heights]));", "let mut heights = up_to_6(counts).to_vec();", "[2, 4, 6].map(", "(\"blocked\"", "(\"stay\", ints(stay))", "(\"id\", Value::Int(i64::from(id)))", "(\"above_6\", both(", "(\"largest\", both(", "(\"head\", Value::String(self.head.clone()))", "Turn {at} of the word cannot be made: a piece lies across the cut of cap {}.",
             "(if whole { \"complete\" } else { \"pending\" }, result.canonical(), Value::Null)" }) Check(after.Contains(part, StringComparison.Ordinal) || part == "(\"blocked\"" && after.Contains("\"blocked\",", StringComparison.Ordinal), "the gauges' answers have another form: " + part);
         foreach (string part in new[] { "(\"seat\", int(i64::from(seat)))", "(\"item\", int(item as i64)), (\"check\", check)", "(\"nonzero\", nonzero_json(v))" }) Check(compute.Contains(part, StringComparison.Ordinal), "the facts have another form: " + part);
         // The letter of a word is the one that the engine's own test asks with.

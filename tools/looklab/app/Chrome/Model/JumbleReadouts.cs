@@ -137,34 +137,41 @@ public static class ReadoutChanges
 }
 
 // One gauge over the views (ADR-D02.22): a scale from 0 to End, a needle at the present number and, while a preview stands, a second
-// one, dashed, at the number after it. The first needle stays where it is. A number that is not known has no needle and says so. A
-// number beyond the scale stands at its end and says that it is beyond. Nothing says which way is up or down for the solver.
+// one, dashed, at the number after it. The first needle stays where it is. A number that is not known has no needle and says so:
+// "not known yet" only while it is on its way, and where it ended without one (NowWhy, ThenWhy) "not known", with the reason in the
+// words. EndIs says what the end of the scale is. A number beyond the scale stands at its end and says that it is beyond. Nothing says
+// which way is up or down for the solver.
 public sealed record Gauge(string Name, Numeral Now, Numeral? Then, long? End, string? Empty = null)
 {
-    public const string NotYet = "not known yet";
+    public const string NotYet = "not known yet", NotKnown = "not known";
+    public string? NowWhy { get; init; }
+    public string? ThenWhy { get; init; }
+    public string? EndIs { get; init; }
     public double? Needle => At(Now);
     public double? Second => Then is { } then ? At(then) : null;
     public bool NowBeyond => Beyond(Now);
     public bool ThenBeyond => Then is { } then && Beyond(then);
-    public string NowText => Empty ?? Text(Now);
-    public string? ThenText => Then is { } then ? Text(then) : null;
+    public string NowText => Empty ?? Text(Now, NowWhy);
+    public string? ThenText => Then is { } then ? Text(then, ThenWhy) : null;
     public string? EndText => End is long end ? LiveJumble.N(end) : null;
 
     private double? At(Numeral n) => n.Number is long value && End is long end ? end == 0 ? 0 : Math.Clamp((double)value / end, 0, 1) : null;
     private bool Beyond(Numeral n) => n.Number is long value && End is long end && value > end;
-    private static string Text(Numeral n) => n.Number is long value ? LiveJumble.N(value) : NotYet;
+    private static string Text(Numeral n, string? why) => n.Number is long value ? LiveJumble.N(value) : why == null ? NotYet : NotKnown;
+    private static string Reason(Numeral n, string? why) => n.Number == null && why != null ? ": " + why : "";
 
     // The gauge in words: now, then, the scale.
-    public string Words => Empty != null ? Name + ": " + Empty : $"{Name}: now {NowText}{(NowBeyond ? ", beyond the scale" : "")}"
-        + (ThenText is { } then ? $", then {then}{(ThenBeyond ? ", beyond the scale" : "")}" : "") + (EndText is { } end ? $", scale 0 to {end}" : "");
+    public string Words => Empty != null ? Name + ": " + Empty : $"{Name}: now {NowText}{Reason(Now, NowWhy)}{(NowBeyond ? ", beyond the scale" : "")}"
+        + (ThenText is { } then ? $", then {then}{Reason(Then!.Value, ThenWhy)}{(ThenBeyond ? ", beyond the scale" : "")}" : "") + (EndText is { } end ? $", scale 0 to {end}{(EndIs is { } what ? ", " + what : "")}" : "");
 }
 
 // The three gauges: N, the blocked caps, and the pieces across the cap that the solver named. The scale of N ends at the largest N
-// since Jumble went on, as the line of N has it. The host keeps no such history for one cap, so that scale ends at the largest number
-// that this window has seen there in this solve.
+// since Jumble went on, as the line of N has it, and while that line is not whole at the largest one known so far. The host keeps no
+// such history for one cap, so that scale ends at the largest number that this window has seen there in this solve. The words say which.
 public sealed class JumbleGauges
 {
-    public const string NoCap = "no cap is named";
+    public const string NoCap = "no cap is named", Since = "the largest N since Jumble went on", SoFar = "the largest N known so far",
+        Seen = "the largest number that this window has seen there", OfPreview = "the number after the preview", NotWhole = "the count is not whole";
     private readonly Dictionary<int, long> across = new();
     private string? opening;
     private long? largest;
@@ -177,31 +184,44 @@ public sealed class JumbleGauges
     public void Read(JumbleHead? at, LiveJumble live, int? named, JumbleTrend line, RepairCompare compare)
     {
         if (at?.Opening != opening) { (opening, largest) = (at?.Opening, null); across.Clear(); }
-        LiveFacts? facts = at != null && (live.Digest, live.Revision) == (at.Digest, at.Revision) ? live.Facts : null;
-        AfterWord? shown = at != null && compare.At == at ? compare.Preview : null;
+        if (at == null)
+        {
+            N = new("N", Numeral.Pending, null, null, LiveJumble.Off); Blocked = new("blocked caps", Numeral.Pending, null, CapLayout.Caps, LiveJumble.Off);
+            Across = new("pieces across the named cap", Numeral.Pending, null, null, LiveJumble.Off);
+            return;
+        }
+        LiveJumble? own = (live.Digest, live.Revision) == (at.Digest, at.Revision) ? live : null;
+        LiveFacts? facts = own?.Facts;
+        // Facts that could not be read give no number any more. Facts that are there are the last word of this state.
+        string? unread = own is { State: LiveState.Failed, Facts: null } ? HostAnswer.Reason(own.Message) : null;
+        AfterWord? shown = compare.At == at ? compare.Preview : null;
         AfterNumbers? preview = shown?.Numbers;
         Numeral? Then(long? value) => shown == null ? null : value is long v ? Numeral.Of(v) : Numeral.Pending;
         // The preview's own "now" is counted at this same state, so it serves until the facts are there.
         static Numeral Now(Numeral? fact, long? of) => fact is { Number: not null } known ? known : of is long v ? Numeral.Of(v) : Numeral.Pending;
 
         Numeral n = Now(facts?.Totals.N, preview?.NNow);
-        if (at != null && line.At == at) largest = Greatest(line.Whole ? null : largest, line.Largest, n.Number);
-        else largest = Greatest(largest, n.Number);
-        N = new("N", n, Then(preview?.NThen), End(largest, preview?.NThen));
+        bool whole = line.At == at && line.Whole;
+        largest = Greatest(whole ? null : largest, line.At == at ? line.Largest : null, n.Number);
+        N = Scale("N", n, preview?.NThen, largest, whole ? Since : SoFar, facts == null ? unread : NotWhole);
 
-        Blocked = new("blocked caps", Now(facts == null ? null : CountBlocked(facts.Caps), preview?.BlockedNow), Then(preview?.BlockedThen), CapLayout.Caps);
+        Blocked = new("blocked caps", Now(facts == null ? null : CountBlocked(facts.Caps), preview?.BlockedNow), Then(preview?.BlockedThen), CapLayout.Caps)
+            { NowWhy = facts == null ? unread : CapStraddlers.AtLimit, ThenWhy = shown?.Why };
 
-        if (at == null || named is not int cap) { Across = new("pieces across the named cap", Numeral.Pending, null, null, at == null ? LiveJumble.Off : NoCap); return; }
-        (int Id, long Now, long Then)? own = preview?.Cap is { } of && of.Id == cap ? of : null;
-        Numeral u = Now(facts?.Caps.Readout(cap).U, own?.Now);
+        if (named is not int cap) { Across = new("pieces across the named cap", Numeral.Pending, null, null, NoCap); return; }
+        (int Id, long Now, long Then)? there = preview?.Cap is { } of && of.Id == cap ? of : null;
+        Numeral u = Now(facts?.Caps.Readout(cap).U, there?.Now);
         if (u.Number is long seen) across[cap] = Math.Max(seen, across.GetValueOrDefault(cap));
-        Across = new("pieces across " + CapNaming.Cell(cap), u, Then(own?.Then), End(across.TryGetValue(cap, out long most) ? most : null, own?.Then));
+        Across = Scale("pieces across " + CapNaming.Cell(cap), u, there?.Then, across.TryGetValue(cap, out long most) ? most : null, Seen,
+            facts == null ? unread : facts.Caps.Class(cap) == CapClass.Pending ? CapStraddlers.AtLimit : facts.Caps.WhyNoCount(cap));
+
+        // A scale from 0 to 0 has no length: there the preview's own number gives the end, and EndIs says so.
+        Gauge Scale(string name, Numeral now, long? then, long? end, string endIs, string? why) =>
+            (end is 0 && then is > 0 ? new Gauge(name, now, Then(then), then) { EndIs = OfPreview } : new Gauge(name, now, Then(then), end) { EndIs = endIs })
+            with { NowWhy = why, ThenWhy = shown?.Why };
     }
 
     private static long? Greatest(params long?[] values) => values.Max();
-
-    // A scale from 0 to 0 has no length: there the preview's own number gives the end.
-    private static long? End(long? largest, long? then) => largest is 0 && then is > 0 ? then : largest;
 
     private static Numeral CountBlocked(CapMapModel caps)
     {

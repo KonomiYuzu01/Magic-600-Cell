@@ -182,7 +182,9 @@ public sealed class TwistDial
         : held == null ? seats.Retained.FirstOrDefault(r => r.Key == key)?.Item : seats.OfKey(held)?.Twists.FirstOrDefault(t => t.With == key)?.Item;
 
     // Enter: the chosen twist goes to the row of steps as a loose step. The same again gives the same turn again, and it is the row that
-    // takes this as "yes". Null when the row took it, else the sentence that says why not. A blocked place says what blocks it.
+    // takes this as "yes". Null when the row took it, else the sentence that says why not. The checks are of the state on the screen, and
+    // the engine judges a row turn by turn: a kept step can open what is blocked here. So a blocked place says what blocks it only while no
+    // step is kept; after one, the turn goes to the row, and its picture decides.
     public string? Take(UserEvent asked, IStepsHost steps)
     {
         ArgumentNullException.ThrowIfNull(asked);
@@ -191,7 +193,7 @@ public sealed class TwistDial
         if (Cap is not int cap) return NoCap;
         if (Choice is not { } place) return NoPlace;
         if (place.State == DialState.Rest) return Resting;
-        if (place.State == DialState.Blocked) return Blocks(place);
+        if (place.State == DialState.Blocked && steps.Row.Steps.Count == 0) return Blocks(place);
         return steps.Put(StepTurns.Of(cap, place.Item, Name(place)), asked);
     }
 
