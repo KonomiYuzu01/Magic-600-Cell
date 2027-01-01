@@ -37,7 +37,7 @@ namespace Magic600.Shell;
 public sealed unsafe partial class HostLibrary : IDisposable
 {
     /// <summary>The C interface this shell speaks; the library's m6h_abi_version must answer it.</summary>
-    public const uint AbiVersion = 18;
+    public const uint AbiVersion = 19;
 
     /// <summary>The name of the correctness control that <see cref="CloseSession"/> runs (the run row's).</summary>
     public const string CorrectnessControl = "journal-reopen-and-kernel-replay";
@@ -121,6 +121,8 @@ public sealed unsafe partial class HostLibrary : IDisposable
     public const uint JobResearch = 2;
     /// <summary>The owner of a job in <see cref="CancelJob"/>: the solve that is being opened (<see cref="LifecycleStart"/>).</summary>
     public const uint JobOpening = 3;
+    /// <summary>The owner of a job in <see cref="CancelJob"/>: the 0.4 solve that is being imported (<see cref="ImportStart"/>).</summary>
+    public const uint JobImport = 4;
 
     /// <summary>The library's exports, in the order the Rust source declares them; a package's own are in its partial
     /// file's list.</summary>
@@ -327,7 +329,7 @@ public sealed unsafe partial class HostLibrary : IDisposable
         try
         {
             var exports = new Dictionary<string, IntPtr>();
-            foreach (var names in new[] { Exports, ServicesExports, ActsExports, FiltersExports, LifecycleExports, ResearchExports, OverlayExports, ObservationExports, ViewsExports, ReadingsExports, PlaceExports, DetailsExports, SolvesExports, EvidenceExports, FilmsExports, PastExports, OwnExports })
+            foreach (var names in new[] { Exports, ServicesExports, ActsExports, FiltersExports, LifecycleExports, ImportExports, ResearchExports, OverlayExports, ObservationExports, ViewsExports, ReadingsExports, PlaceExports, DetailsExports, SolvesExports, EvidenceExports, FilmsExports, PastExports, OwnExports, BackupExports })
             {
                 foreach (var name in names)
                 {
@@ -1095,7 +1097,8 @@ public sealed unsafe partial class HostLibrary : IDisposable
 
     /// <summary>
     /// Cancels the live job <paramref name="job"/> of <paramref name="owner"/> (<see cref="JobSession"/>,
-    /// <see cref="JobView"/> or <see cref="JobResearch"/>; K2 P1). An earlier result stays.
+    /// <see cref="JobView"/>, <see cref="JobResearch"/>, <see cref="JobOpening"/> or <see cref="JobImport"/>; K2 P1). An
+    /// earlier result stays.
     /// <paramref name="cancelled"/> is true when this call ended it; <see cref="Answer"/> gives {"version", "cancelled",
     /// "code", "message"}.
     /// </summary>

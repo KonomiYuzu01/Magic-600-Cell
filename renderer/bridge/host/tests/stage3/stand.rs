@@ -143,7 +143,7 @@ impl Stand {
         Ok(self.answer())
     }
 
-    /// What the open solve holds: its revision, both histories, the protection and the inventory.
+    /// What the open solve holds: its revision, its three histories, the protection and the inventory.
     pub fn status(&self) -> Value {
         self.lifecycle(&json::object([])).unwrap_or(Value::Null)
     }

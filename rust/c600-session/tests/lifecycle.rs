@@ -107,13 +107,15 @@ fn recover_both_redo_stacks_layout_live_state_protection_and_no_old_permissions(
     }
     let hint = layer.layout_hint(Direction::Undo).unwrap().to_json();
     shell.invoke(&mut layer, "layout.undo", json::object([("hint", hint)])).unwrap();
-    for orbits in [vec![Value::Int(1)], vec![Value::Int(1), Value::Int(2)]] {
-        shell.invoke(&mut layer, "protection.orbit.set", json::object([("orbits", Value::Array(orbits))])).unwrap();
-    }
-    let hint = layer.undo_hint(Direction::Undo).unwrap().to_json();
-    shell.invoke(&mut layer, "session.undo", json::object([("hint", hint), ("confirm", Value::Bool(true))])).unwrap();
+    let lock = json::object([("orbits", Value::Array(vec![Value::Int(1)]))]);
+    shell.invoke(&mut layer, "protection.orbit.set", lock).unwrap();
+    let note = [("payload", text("mine")), ("provenance", text("block")), ("record", text("note"))];
+    let note = shell.invoke(&mut layer, "workspace.set", json::object(note)).unwrap();
+    assert!(matches!(note.status, Status::Completed(_)), "{:?}", note.status);
+    let hint = layer.desk_hint(Direction::Undo).unwrap().to_json();
+    shell.invoke(&mut layer, "desk.undo", json::object([("hint", hint), ("confirm", Value::Bool(true))])).unwrap();
     let mut pos = layer.position();
-    assert_eq!((pos.moves.redo, pos.layout.redo), (1, 1));
+    assert_eq!((pos.moves.redo, pos.layout.redo, pos.desk.redo), (0, 1, 1));
     let labels = layer.snapshot().labels().to_vec();
     let stale = shell.prepare(&layer, "session.reset", args("session.reset")).unwrap();
     shell.invoke(&mut layer, "operation.preview", draft_args(&recipe)).unwrap();

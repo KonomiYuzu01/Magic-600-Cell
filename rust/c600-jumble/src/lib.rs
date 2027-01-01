@@ -47,6 +47,7 @@ pub mod observe;
 pub mod polytope;
 pub mod q5;
 pub mod regions;
+pub mod rigid;
 pub mod rotation;
 pub mod state;
 pub mod twist;

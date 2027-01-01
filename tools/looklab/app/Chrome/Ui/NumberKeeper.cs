@@ -163,6 +163,10 @@ public sealed partial class NumberKeeper : Node
         return (left - at, right - at);
     }
 
+    // A control of which nothing can be seen keeps all of its text. No edge goes through it, so nobody would look at it again when one scrolls it
+    // wholly into view in one step, and a field would stay empty there.
+    private static bool Away((float Left, float Right) seen, float wide) => seen.Right <= 0 || seen.Left >= wide;
+
     // One blank is measured in a row of them, as it is drawn: a width is a whole number of pixels.
     private static double Wide(Font font, int size, string text) => text == "\u00a0" ? Wide(font, size, new string('\u00a0', 32)) / 32 : font.GetStringSize(text, HorizontalAlignment.Left, -1, size).X;
 
@@ -246,7 +250,7 @@ public sealed partial class NumberKeeper : Node
     {
         bool clips = Clips(control), flows = Flows(control);
         // A single sign is an icon.
-        if (text.Length < 2 || !clips && !flows && seen.Left <= 0 && seen.Right >= control.Size.X || !control.IsVisibleInTree()) return null;
+        if (text.Length < 2 || !clips && !flows && seen.Left <= 0 && seen.Right >= control.Size.X || Away(seen, control.Size.X) || !control.IsVisibleInTree()) return null;
         Font font = control.GetThemeFont("font"); int size = control.GetThemeFontSize("font_size"); StyleBox style = control.GetThemeStylebox("normal");
         (float left, float right) = seen;
         float before = style.GetMargin(Side.Left), room = control.Size.X - style.GetMinimumSize().X; HorizontalAlignment side;
@@ -303,7 +307,8 @@ public sealed partial class NumberKeeper : Node
     {
         if (field.HasFocus() || field.Secret || field.Text.Length == 0 || field.Alignment != HorizontalAlignment.Left) return null;
         Font font = field.GetThemeFont("font"); int size = field.GetThemeFontSize("font_size"); StyleBox style = field.GetThemeStylebox("normal");
-        (float left, float right) = Window(field); float before = style.GetMargin(Side.Left);
+        (float left, float right) = Window(field); if (Away((left, right), field.Size.X)) return null;
+        float before = style.GetMargin(Side.Left);
         return WholeNumbers.Line(field.Text, part => Wide(font, size, part), left - before, Math.Min(field.Size.X - style.GetMinimumSize().X, right - before));
     }
 

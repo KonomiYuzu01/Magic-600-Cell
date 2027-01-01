@@ -66,6 +66,7 @@ it (`tests/test_path_b_import.py::test_f6_corrupt_packages_are_refused_by_frozen
 
 ## Not in this build
 
-- Opening a published import as a live session (the journal and protection set restored) is K2's entry point, not
-  LP6's (exit packet, section 3, LP6-15).
+- `c600-import` publishes an import and does not open it as a live session (exit packet, section 3, LP6-15). The
+  program's own import does, with the journal and the protection set restored
+  ([K2 import host](../progress/1.0/k2-import-host.md)).
 - The converters for filters, twist keys and command keys come with a later format version.

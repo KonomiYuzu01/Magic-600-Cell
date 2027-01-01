@@ -1427,13 +1427,19 @@ fn the_row_backs_up_the_moment_of_its_admission_to_its_one_place() {
     assert_ne!(fs::read(out.join("a.6cs")).unwrap(), first);
     assert_eq!(fs::read_dir(&out).unwrap().count(), 1, "no part of the stopped one stays");
 
-    // An action before the writer began: the backup would be of another moment than it says, so there is none.
+    // An action before the writer began: the backup is of its admission all the same, and not of the solve as it is now.
     let last = fs::read(out.join("a.6cs")).unwrap();
     let started = press(&mut layer.lock().unwrap(), BACKUP_ROW, args.clone());
+    let Status::Running(job) = started.status else { panic!("{:?}", started.status) };
     act(press(&mut layer.lock().unwrap(), "protection.orbit.set", protect(1)).status);
-    let status = wait(&started);
-    assert!(matches!(&status, Status::Failed(e) if e.code == code::LANE_FULL), "{status:?}");
-    assert_eq!(fs::read(out.join("a.6cs")).unwrap(), last);
+    while said.try_recv().is_err() {
+        layer.lock().unwrap().run_jobs();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    go.send(()).unwrap();
+    act(wait(&started));
+    assert!(!layer.lock().unwrap().backup_is_current(job), "the solver went on");
+    assert_eq!(fs::read(out.join("a.6cs")).unwrap(), last, "nothing was done between the two admissions");
 }
 
 // ----- where the documents' files are, over a restart -----

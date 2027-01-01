@@ -7,6 +7,9 @@
 //! - The worker runs the code of the direct call, [`Asked::replay`], over a [`Ground`] that holds nothing of the open
 //!   solve. What it makes has written nothing: the epoch of the new opening, and the cut of a torn journal, are staged
 //!   in it, and a practice copy is still in the folder beside its place, which is taken back when it is dropped.
+//! - A solve that is brought back ([`super::bring_back`]) stands beside the open one, which has no say. Its folder may lie on a
+//!   drive that answers slowly, so the worker also gives it its place, and takes it back after a stop. The first taking
+//!   over begins that, and once the solve has its place every further one tells of it.
 //! - Whatever the present solve must agree to is asked at the taking over: its unsaved documents, its history, its keys
 //!   and its preferences are the ones that it has then.
 //! - One opening runs at a time, and what would switch the solve is refused meanwhile ([`ShellHost::no_opening`]).
@@ -18,7 +21,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::TryRecvError;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use c600_command::code::{BY_USER, LANE_FULL};
 use c600_command::{HistoryPosition, Position, Revision};
@@ -26,6 +29,7 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::Value;
 use c600_kernel::Kernel;
 
+use super::bring_back::Stood;
 use super::last::Last;
 use super::{fail, invalid, nothing_unsaved, respond, Asked, Replayed};
 use crate::computing::Worker;
@@ -47,6 +51,8 @@ pub enum OpeningStep {
     Reading,
     /// After this many of the opening's transactions.
     Replayed(u64),
+    /// Before a solve that was brought back gets its place.
+    Standing,
     /// Before the result goes back; a stopped opening has let go of its folder.
     Done,
     /// On the host's thread: the opening was told to stop, and nobody waits for its worker yet.
@@ -60,10 +66,34 @@ pub type Watch = Arc<dyn Fn(OpeningStep) + Send + Sync>;
 /// What the window's thread and the worker tell each other about one opening.
 #[derive(Default)]
 struct Course {
-    stopped: AtomicBool,
+    /// Shared with what a replay waits for ([`Ground::stopping`]).
+    stopped: Arc<AtomicBool>,
+    /// Whether a solve that came back has the word for its place. Whoever decides holds it, so a stop comes before that or
+    /// too late.
+    stands: Mutex<bool>,
     done: AtomicU64,
     /// 0 until the journal is read.
     total: AtomicU64,
+}
+
+impl Course {
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    fn stop(&self) {
+        let stands = self.stands.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*stands {
+            self.stopped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The last word before a solve that came back gets its place.
+    fn may_stand(&self) -> bool {
+        let mut stands = self.stands.lock().unwrap_or_else(PoisonError::into_inner);
+        *stands = !self.stopped();
+        *stands
+    }
 }
 
 enum Model {
@@ -95,6 +125,22 @@ impl Ground {
             origins: shell.lifecycle.origins.keys().cloned().collect(),
             check: shell.overlay.as_ref().map(overlay::check_of),
             model: model.or_else(|| shell.exact.take().map(Model::Loading)),
+            assets: shell.assets.clone(),
+            course: Arc::default(),
+            part: (0, None),
+            watch: None,
+            held: Held::default(),
+        }
+    }
+
+    /// [`Ground::of`] for work beside the openings: it takes nothing out of the host, and loads the exact model itself
+    /// when the host has none yet.
+    pub(super) fn apart(shell: &ShellHost) -> Ground {
+        Ground {
+            kernel: shell.kernel.clone(),
+            origins: Vec::new(),
+            check: shell.overlay.as_ref().map(overlay::check_of),
+            model: shell.lifecycle.exact.clone().map(Model::Known),
             assets: shell.assets.clone(),
             course: Arc::default(),
             part: (0, None),
@@ -148,28 +194,56 @@ impl Ground {
         self.watch.iter().for_each(|watch| watch(step));
     }
 
+    /// Set once the opening is told to stop, for a step that asks for itself.
+    pub(super) fn stopping(&self) -> Arc<AtomicBool> {
+        self.course.stopped.clone()
+    }
+
     fn stopped(&self) -> bool {
-        self.course.stopped.load(Ordering::SeqCst)
+        self.course.stopped()
     }
 }
 
-type Job = (Asked, Ground);
-
-/// What came of a job. What it was asked for comes back with it.
-struct Done {
-    /// `None` when the thread is lost.
-    job: Option<Job>,
-    made: Result<Box<Replayed>, Failure>,
+enum Job {
+    Replay(Asked, Ground),
+    /// A solve that was brought back gets its place, or goes when its opening was stopped.
+    Stand(Box<Replayed>, Arc<Course>, Option<Watch>),
 }
 
-fn compute((asked, mut ground): Job) -> Done {
+/// What came of a job.
+enum Done {
+    Replayed {
+        /// What it was asked for, or `None` when the thread is lost.
+        job: Option<(Asked, Ground)>,
+        made: Result<Box<Replayed>, Failure>,
+    },
+    Stood(Result<Stood, Failure>),
+}
+
+fn compute(job: Job) -> Done {
+    match job {
+        Job::Replay(asked, ground) => replay(asked, ground),
+        Job::Stand(replayed, course, watch) => {
+            let at = |step| watch.iter().for_each(|watch| watch(step));
+            at(OpeningStep::Standing);
+            let stand = || replayed.stand(&|| course.may_stand());
+            let stood = catch_unwind(AssertUnwindSafe(stand));
+            let stood = stood.unwrap_or_else(|_| Err(fail("the step that gives the solve its place panicked")));
+            let stood = if course.stopped() { Err(stopped()) } else { stood };
+            at(OpeningStep::Done);
+            Done::Stood(stood)
+        }
+    }
+}
+
+fn replay(asked: Asked, mut ground: Ground) -> Done {
     ground.at(OpeningStep::Reading);
     let replay = || asked.replay(&mut ground).map(Box::new);
     let made = catch_unwind(AssertUnwindSafe(replay)).unwrap_or_else(|_| Err(fail("the replay of the solve panicked")));
     // A stopped opening lets go of its folder here, before anybody hears of its end.
     let made = if ground.stopped() { Err(stopped()) } else { made };
     ground.at(OpeningStep::Done);
-    Done { job: Some((asked, ground)), made }
+    Done::Replayed { job: Some((asked, ground)), made }
 }
 
 fn stopped() -> Failure {
@@ -195,8 +269,9 @@ pub(crate) struct Openings {
     /// A job that no thread took, computed where it stood.
     here: Option<Done>,
     now: Option<Now>,
-    /// The newest opening that ended without its solve, and why: what a late taking over is answered.
-    ended: Option<(u64, Failure)>,
+    /// The newest opening that ended without its solve, and why, or with one that came back: what a late taking over is
+    /// answered.
+    ended: Option<(u64, Result<Stood, Failure>)>,
     issued: u64,
     watch: Option<Watch>,
     /// Goes after the worker, which the end of the handle waits for.
@@ -207,15 +282,17 @@ impl Drop for Openings {
     /// Stops the worker, which the end of its handle waits for.
     fn drop(&mut self) {
         self.stop();
-        if let Some(now) = &mut self.now {
-            std::mem::take(&mut now.work).end(Fate::Cancelled);
-        }
+        let Some(now) = &mut self.now else { return };
+        let (late, work) = (!now.course.stopped(), std::mem::take(&mut now.work));
+        // A solve that has the word for its place gets it.
+        let stood = late && matches!(self.next(true), Some(Done::Stood(Ok(_))));
+        work.end(if stood { Fate::Completed } else { Fate::Cancelled });
     }
 }
 
 impl Openings {
     pub(crate) fn job(&self) -> Option<JobRow> {
-        let now = self.now.as_ref().filter(|now| !now.course.stopped.load(Ordering::SeqCst))?;
+        let now = self.now.as_ref().filter(|now| !now.course.stopped())?;
         let total = now.course.total.load(Ordering::Relaxed);
         Some(JobRow {
             owner: M6H_JOB_OPENING,
@@ -230,17 +307,22 @@ impl Openings {
 
     fn stop(&self) {
         if let Some(now) = &self.now {
-            now.course.stopped.store(true, Ordering::SeqCst);
+            now.course.stop();
             self.watch.iter().for_each(|watch| watch(OpeningStep::Stopping));
         }
     }
 
-    fn submit(&mut self, job: Job, row: &str, files: Option<Value>) -> u64 {
+    fn submit(&mut self, asked: Asked, ground: Ground, row: &str, files: Option<Value>) -> u64 {
         self.issued += 1;
         let number = FIRST + self.issued;
-        let course = Arc::clone(&job.1.course);
+        let course = Arc::clone(&ground.course);
         let work = Solve::job(Some(&format!("opening/{number}")));
         self.now = Some(Now { job: number, row: row.to_owned(), files, course, ready: None, work });
+        self.hand(Job::Replay(asked, ground));
+        number
+    }
+
+    fn hand(&mut self, job: Job) {
         if self.worker.is_none() {
             self.worker = Worker::start("c600-shell-opening", compute);
         }
@@ -249,7 +331,16 @@ impl Openings {
             None => Some(job),
         };
         self.here = left.map(compute);
-        number
+    }
+
+    /// Hands a solve that was brought back, and that waits, to the worker, which gives it its place, or takes it back after a
+    /// stop. Whether one waited.
+    fn stand(&mut self) -> bool {
+        let Some(now) = &mut self.now else { return false };
+        let Some((_, ready)) = now.ready.take_if(|(_, ready)| ready.back.is_some()) else { return false };
+        let job = Job::Stand(ready, now.course.clone(), self.watch.clone());
+        self.hand(job);
+        true
     }
 
     /// What the worker finished, or, with `wait`, will have finished. A thread that ended with its job answers for it,
@@ -265,7 +356,7 @@ impl Openings {
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => {
                 self.worker = None;
-                Some(Done { job: None, made: Err(fail("the thread that opened the solve ended")) })
+                Some(Done::Replayed { job: None, made: Err(fail("the thread that opened the solve ended")) })
             }
         }
     }
@@ -282,7 +373,7 @@ impl ShellHost {
     pub(super) fn open_beside(&mut self, asked: Asked, row: &str, files: Option<Value>) -> u64 {
         let mut ground = Ground::of(self);
         ground.watch = self.openings.watch.clone();
-        self.openings.submit((asked, ground), row, files)
+        self.openings.submit(asked, ground, row, files)
     }
 
     /// Refuses what would switch or end the open solve while another one is being opened.
@@ -307,13 +398,17 @@ impl ShellHost {
         }
     }
 
-    fn landed(&mut self, Done { job, made }: Done) {
+    fn landed(&mut self, done: Done) {
+        let (job, made) = match done {
+            Done::Replayed { job, made } => (job, made),
+            Done::Stood(stood) => return self.stood(stood),
+        };
         let asked = job.map(|(asked, ground)| {
             ground.back(self);
             asked
         });
         let Some(now) = &mut self.openings.now else { return };
-        let stop = now.course.stopped.load(Ordering::SeqCst);
+        let stop = now.course.stopped();
         match (asked, made) {
             (Some(asked), Ok(ready)) if !stop => now.ready = Some((asked, ready)),
             (_, made) => {
@@ -323,13 +418,26 @@ impl ShellHost {
         }
     }
 
+    /// A solve that came back has its place, so its opening ends, also when nobody asks for it any more.
+    fn stood(&mut self, stood: Result<Stood, Failure>) {
+        let stop = self.openings.now.as_ref().is_some_and(|now| now.course.stopped());
+        let stood = match stood {
+            Ok(stood) => stood,
+            Err(failure) => return self.end_opening(failure, stop),
+        };
+        let Some(Now { job, row, work, .. }) = self.openings.now.take() else { return };
+        work.end(Fate::Completed);
+        self.opening_receipt(job, row, None);
+        self.openings.ended = Some((job, Ok(stood)));
+    }
+
     /// The opening ends without its solve: its one receipt.
     fn end_opening(&mut self, failure: Failure, stop: bool) {
         let Some(Now { job, row, work, .. }) = self.openings.now.take() else { return };
         work.end(if stop { Fate::Cancelled } else { Fate::Refused });
         self.openings.last.mark = None;
         self.opening_receipt(job, row, Some((&failure.1, stop)));
-        self.openings.ended = Some((job, failure));
+        self.openings.ended = Some((job, Err(failure)));
     }
 
     fn opening_receipt(&mut self, job: u64, row: String, why: Option<(&str, bool)>) {
@@ -345,9 +453,13 @@ impl ShellHost {
         self.receive(step, self.assigned);
     }
 
-    /// The solver stops the opening. One that waits to be taken over ends here, and one that runs once its worker let go.
+    /// The solver stops the opening. One that waits to be taken over ends here, and one that runs, or was brought back, once its
+    /// worker let go. A solve that is getting its place by then keeps it.
     pub(crate) fn stop_opening(&mut self) {
         self.openings.stop();
+        if self.openings.stand() {
+            return;
+        }
         if self.openings.now.as_mut().is_some_and(|now| now.ready.take().is_some()) {
             self.end_opening(stopped(), true);
         }
@@ -373,11 +485,17 @@ impl ShellHost {
         self.drain_keys()?;
         self.land_opening();
         if self.openings.now.as_ref().is_none_or(|now| now.job != job) {
-            let ended = self.openings.ended.as_ref().filter(|(ended, _)| *ended == job);
-            return Err(ended.map_or_else(|| invalid(format!("{job} is no opening")), |(_, why)| why.clone()));
+            return match self.openings.ended.as_ref().filter(|(ended, _)| *ended == job) {
+                Some((_, Ok(stood))) => respond(self, None, Some(stood.outcome(job))),
+                Some((_, Err(why))) => Err(why.clone()),
+                None => Err(invalid(format!("{job} is no opening"))),
+            };
+        }
+        if self.openings.stand() {
+            return Err(fail(format!("{LANE_FULL}: the solve is getting its place")));
         }
         if let Some(now) = self.openings.now.as_ref().filter(|now| now.ready.is_none()) {
-            let stop = now.course.stopped.load(Ordering::SeqCst);
+            let stop = now.course.stopped();
             return Err(if stop { stopped() } else { fail(format!("{LANE_FULL}: the solve is still being opened")) });
         }
         let ready = self.openings.now.as_ref().and_then(|now| now.ready.as_ref());
@@ -399,7 +517,7 @@ impl ShellHost {
             Ok(outcome) => respond(self, files.as_ref(), Some(outcome)),
             Err(failure) => {
                 self.openings.last.mark = None;
-                self.openings.ended = Some((job, failure.clone()));
+                self.openings.ended = Some((job, Err(failure.clone())));
                 Err(failure)
             }
         }
@@ -407,7 +525,7 @@ impl ShellHost {
 }
 
 /// The position of a handle that has no solve open and had none, for a receipt that must name one.
-fn nowhere(kernel: &Kernel) -> Position {
+pub(super) fn nowhere(kernel: &Kernel) -> Position {
     let (none, at) = (String::new, HistoryPosition::default());
     let revision = Revision {
         session: none(),
@@ -420,5 +538,5 @@ fn nowhere(kernel: &Kernel) -> Position {
         protection: 0,
         digest: none(),
     };
-    Position { revision, order: 0, moves: at, layout: at, moments: Vec::new() }
+    Position { revision, order: 0, moves: at, layout: at, desk: at, moments: Vec::new() }
 }

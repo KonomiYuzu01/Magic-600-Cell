@@ -13,7 +13,7 @@ use c600_command::layer::roles::Roles;
 use c600_command::solving::{self, CarriedDraft};
 use c600_command::{
     CommandLayer, Error, Fate, FrameChain, FrameStamp, PresentedFrame, Profile, Receipt, Secret, Shell, ShownPreview,
-    Status, Table,
+    Status, Table, WayHere,
 };
 use c600_digest::sha256_hex;
 use c600_jumble::Context as Exact;
@@ -24,13 +24,17 @@ use c600_session::fresh::{self, barrier, step, Own};
 use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen, HANDED, NOTES};
 
 use crate::evidence::Held;
-use crate::results::{Refusal, Step};
+use crate::results::{JobRow, Refusal, Step};
 use crate::turns::{checked_menu, head_digest, Head, Opening, Puzzle, Turns};
 use crate::{fixture, research, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
+mod bring_back;
+pub mod import;
 mod last;
 mod openings;
 mod rescue;
+pub(crate) use bring_back::bring_back;
+pub(crate) use import::Imports;
 use openings::Ground;
 pub(crate) use openings::Openings;
 pub use openings::{OpeningStep, Watch};
@@ -182,6 +186,8 @@ impl Ready {
 struct Replayed {
     ready: Box<Ready>,
     made: Option<Made>,
+    /// The solve of a backup, in the folder that it was brought back in.
+    back: Option<bring_back::Back>,
 }
 
 /// A new solve that stands beside its place, and is taken back when it is dropped.
@@ -231,6 +237,11 @@ impl Lifecycle {
             }
         }
         self.notice = None;
+    }
+
+    /// The folder of the open solve and its workspace as it was saved last.
+    pub(super) fn stands(&self) -> Option<(&Path, &Value)> {
+        self.active.as_ref().map(|place| (place.folder.as_path(), &place.workspace))
     }
 
     pub(super) fn durable(&self) -> bool {
@@ -298,8 +309,11 @@ pub(crate) fn resolved(path: &Path) -> Result<PathBuf, Failure> {
     if !path.is_absolute() {
         return Err(fail("use an absolute session folder"));
     }
-    let folder = path.canonicalize().map_err(storage)?;
-    // Keep ordinary drive paths in the same spelling at the C boundary.
+    ordinary(path.canonicalize().map_err(storage)?)
+}
+
+/// `folder`, which has no links, with an ordinary drive path in the spelling that it has at the C boundary.
+fn ordinary(folder: PathBuf) -> Result<PathBuf, Failure> {
     #[cfg(windows)]
     if let Some(drive) = path_text(&folder)?.strip_prefix(r"\\?\") {
         if Path::new(drive).is_absolute() {
@@ -358,9 +372,10 @@ fn checkpoint(source: &Path, fresh: &Fresh, name: &str) -> Result<(), Failure> {
             fresh.file(&inner(file), &fs::read(source.join(file)).map_err(storage)?).map_err(storage)?;
         }
     }
-    // The notes and the words that runs handed out decide nothing: a copy without them is still the whole solve, with
-    // times and origins not recorded. So they come last, and one that is missing or does not read fails no copy.
-    for file in [NOTES, HANDED] {
+    // The notes, the words that runs handed out and the import that a solve came from decide nothing: a copy without them
+    // is still the whole solve, with times and origins not recorded. So they come last, and one that is missing or does
+    // not read fails no copy.
+    for file in [NOTES, HANDED, import::POINTER] {
         if let Ok(bytes) = fs::read(source.join(file)) {
             fresh.file(&inner(file), &bytes).map_err(storage)?;
         }
@@ -660,6 +675,7 @@ fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
     // Only an accepted opening can write its interrupted pause.
     pause(shell);
     shell.note_last();
+    crate::backup::follow(shell);
     ready.receipt
 }
 
@@ -764,8 +780,8 @@ fn practice(
 
 /// The open solve as a practice copy takes it over, read on the window's thread at the request.
 struct Present {
-    /// The solver's own turns from the last solved head to this one ([`CommandLayer::way_here`]).
-    way: Vec<i64>,
+    /// The solver's own turns from the last solved head, or from the solve's start, to this one, and the state there.
+    way: WayHere,
     digest: String,
     orbits: Vec<usize>,
     policy: ProtectionMode,
@@ -792,7 +808,7 @@ fn present(shell: &mut ShellHost, args: &Value) -> Result<Option<Present>, Failu
     let (digest, orbits) = (head_digest(layer), layer.protected().orbits().to_vec());
     let mut roles = layer.roles().map_err(store_error)?;
     // Without a turn there is no earlier state that the copy could name an old Target at, and a fresh one it is not.
-    roles.target = roles.target.filter(|target| target.current || !way.is_empty());
+    roles.target = roles.target.filter(|target| target.current || !way.letters.is_empty());
     Ok(Some(Present { way, digest, orbits, policy: layer.policy(), roles, draft: layer.carried_draft() }))
 }
 
@@ -872,7 +888,7 @@ fn repeat(
     let early = old && present.draft.scramble.is_none();
     let mut presses = if old { naming(&present.roles) } else { Vec::new() };
     presses.extend(draft(early));
-    presses.extend((!present.way.is_empty()).then_some(Making::Way));
+    presses.extend((!present.way.letters.is_empty()).then_some(Making::Way));
     if present.policy != ProtectionMode::Net {
         let args = [("policy", text(c600_command::store::policy_name(present.policy))), ("confirm", Value::Bool(true))];
         presses.push(Making::Row("protection.policy.set", json::object(args)));
@@ -895,7 +911,8 @@ fn repeat(
         let held = &ground.held;
         match step {
             Making::Way => {
-                let preview = rebuild_word(held, shell, layer, c600_command::draft_args(&steps_of(&present.way)))?;
+                let preview =
+                    rebuild_word(held, shell, layer, c600_command::draft_args(&steps_of(&present.way.letters)))?;
                 let args = json::object([("preview", Value::Int(preview as i64))]);
                 press(held, shell, layer, "operation.execute", args)?;
             }
@@ -1031,7 +1048,8 @@ fn stage(
     match opened {
         Ok((ready, digest)) => {
             let held = std::mem::take(&mut ground.held);
-            Ok(Replayed { ready, made: Some(Made { fresh, digest, start: None, held, rescued: None }) })
+            let made = Made { fresh, digest, start: None, held, rescued: None };
+            Ok(Replayed { ready, made: Some(made), back: None })
         }
         Err((code, why)) => Err((code, fresh.fail(why))),
     }
@@ -1111,7 +1129,7 @@ fn create(shell: &mut ShellHost, plan: Plan) -> Result<RouteOutcome, Failure> {
     let mut ground = Ground::of(shell);
     let staged = stage(&mut ground, &plan, &mut |start| invoke(shell, &plan.row, start).map(drop));
     ground.back(shell);
-    let Replayed { ready, made } = staged?;
+    let Replayed { ready, made, .. } = staged?;
     raise(shell, &plan.row, &plan.folder, ready, made.ok_or_else(|| fail("no new solve was made"))?)
 }
 
@@ -1178,7 +1196,8 @@ fn fill(
         launch.clone(),
         store,
         session,
-        ground.kernel.solved(),
+        // An imported solve did not begin solved, and its copy has no way there either.
+        present.as_ref().map_or_else(|| ground.kernel.solved(), |present| present.way.start.clone()),
         ProtectedSet::none(),
     ));
     if let Some(e) = layer.recovery() {
@@ -1255,6 +1274,8 @@ enum Asked {
     Practice(Plan),
     /// A new solve of the whole steps of a damaged one.
     Rescue(Rescue),
+    /// The solve of a backup, which becomes one of its own.
+    Restore(bring_back::Asks),
 }
 
 impl Asked {
@@ -1309,7 +1330,7 @@ impl Asked {
 
     /// Whether the open solve stays open.
     fn stays(&self) -> bool {
-        matches!(self, Asked::Practice(plan) if !plan.open)
+        matches!(self, Asked::Restore(_)) || matches!(self, Asked::Practice(plan) if !plan.open)
     }
 
     fn replay(&self, ground: &mut Ground) -> Result<Replayed, Failure> {
@@ -1335,11 +1356,13 @@ impl Asked {
                 staged.made.iter_mut().for_each(|made| made.start = start.take());
                 return Ok(staged);
             }
+            Asked::Restore(asks) => return asks.replay(ground),
         };
-        Ok(Replayed { ready, made: None })
+        Ok(Replayed { ready, made: None, back: None })
     }
 
-    fn enter(self, shell: &mut ShellHost, Replayed { mut ready, made }: Replayed) -> Result<RouteOutcome, Failure> {
+    fn enter(self, shell: &mut ShellHost, replayed: Replayed) -> Result<RouteOutcome, Failure> {
+        let Replayed { mut ready, made, .. } = replayed;
         // A new solve settles in its own place, once it is there.
         if made.is_none() {
             ready.settle(shell)?;
@@ -1358,6 +1381,7 @@ impl Asked {
                 let made = made.ok_or_else(|| fail("no new solve was made"))?;
                 raise(shell, rescue::ROW, &rescue.place, ready, made)
             }
+            Asked::Restore(_) => Err(fail("a solve that was brought back stands beside the open one")),
             Asked::Practice(plan) => {
                 let mut made = made.ok_or_else(|| fail("no practice copy was made"))?;
                 let start = made.start.take().ok_or_else(|| fail("practice requires an open solve"))?;
@@ -1425,7 +1449,7 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(fail(e)),
+        Err(e) => Err(storage(e)),
     }
 }
 
@@ -1532,9 +1556,32 @@ fn leaving(shell: &mut ShellHost, place: &Place) -> Failure {
         return busy;
     }
     let Some(origin) = shell.lifecycle.origins.get(&place.folder) else { return no_way_back(place) };
-    let name = origin.folder.file_name().unwrap_or(origin.folder.as_os_str()).to_string_lossy();
-    let code = c600_command::code::CONFIRMATION_REQUIRED;
-    fail(format!("{code}: this undo leaves this solve and goes back to the earlier one, `{name}`"))
+    let name = origin.folder.file_name().unwrap_or(origin.folder.as_os_str()).to_string_lossy().into_owned();
+    let (code, behind) = (c600_command::code::CONFIRMATION_REQUIRED, behind(shell));
+    fail(format!("{code}: this undo leaves this solve and goes back to the earlier one, `{name}`{behind}"))
+}
+
+/// What the undo over the start of the open solve takes away beside its turns, for the question before it: what stays behind
+/// in the solve's folder, which the earlier solve does not have, and what ends because no folder keeps it.
+fn behind(shell: &mut ShellHost) -> String {
+    let Some(turns) = shell.turns.as_mut() else { return String::new() };
+    let (desk, live) = (turns.position().desk.undo, turns.live_jobs());
+    let Ok(layer) = turns.layer() else { return String::new() };
+    let is_preview = |job: &&JobRow| job.row.as_deref() == Some("operation.preview");
+    let previews = live.iter().filter(is_preview).count();
+    let preview = previews > 0 || layer.preview().is_some() || layer.word_preview().is_some();
+    let counted = |n: u64, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
+    let list = |words: [Option<String>; 2]| words.into_iter().flatten().collect::<Vec<_>>().join(" and ");
+    let stays = list([
+        counted(desk, "step of the desk", "steps of the desk"),
+        (!layer.locks().is_empty()).then(|| "the closed locks".to_owned()),
+    ]);
+    let ends = list([
+        preview.then(|| "the preview".to_owned()),
+        counted((live.len() - previews) as u64, "running job", "running jobs"),
+    ]);
+    let told = |words: &str, list: String| if list.is_empty() { list } else { format!("; {words}: {list}") };
+    told("what stays behind in this solve", stays) + &told("what ends with it", ends)
 }
 
 /// What a key meets that can undo the start of the open solve.
@@ -1873,6 +1920,7 @@ fn report(shell: &mut ShellHost, files: Option<&Value>) -> Result<Value, Failure
         ("mechanical", history(position.moves)),
         ("undo_leaves_to", leaves_to.unwrap_or(Value::Null)),
         ("workspace", history(position.layout)),
+        ("desk", history(position.desk)),
         ("protection", Value::Array(orbits.into_iter().map(|o| Value::Int(o as i64)).collect())),
         ("practice", practice),
         ("copy", Value::Bool(place.practice.is_some())),
@@ -2037,7 +2085,8 @@ fn respond(shell: &mut ShellHost, files: Option<&Value>, outcome: Option<RouteOu
 ///
 /// An undo over the start of a new solve leaves it for the solve before it, and the host does not do that by itself (K2,
 /// draft). The undo key, `session.undo` and a `session.rollback` to the start, by whichever call they come, are refused with
-/// [`M6H_E_SESSION`] and `KN5:input.confirmation_required: ` before a sentence that names the earlier solve. Nothing has
+/// [`M6H_E_SESSION`] and `KN5:input.confirmation_required: ` before a sentence that names the earlier solve, the steps of the
+/// desk and the closed locks that stay behind in this one, and the preview and the jobs that end with it. Nothing has
 /// happened then: the time runs on, and the preview, the jobs and the texts are there. What the window sends:
 ///
 /// 1. After that refusal, `{}`. In its answer `undo_leaves_to` is the folder of the earlier solve and `mechanical.undo` the
@@ -2154,6 +2203,10 @@ fn begin(shell: &mut ShellHost, row: &str, args: &Value, files: Option<Value>) -
 /// and changes nothing else. An opening that has ended answers why, if it was the newest, and an unknown number
 /// [`M6H_E_INVALID_ARGUMENT`].
 ///
+/// A solve that is brought back ([`crate::backup::m6h_backup_restore`]) needs no switch, and its folder may lie on a slow
+/// drive. The first call begins to give it its place and answers `KN7:busy.lane_full`, and so does each further one until it
+/// has it. Then the opening has its receipt, and a call answers what was made.
+///
 /// # Safety
 /// The handle is live and exclusive.
 #[no_mangle]
@@ -2188,7 +2241,9 @@ pub unsafe extern "C" fn m6h_session_inventory(handle: *mut ShellHost, request: 
             let data = value.get("inventory").ok_or_else(|| invalid("no inventory"))?;
             let updated = workspace(turns, data.clone())?;
             let place = shell.lifecycle.active.as_mut().ok_or_else(|| fail("no durable solve is open"))?;
-            save(place, updated)?;
+            let saved = save(place, updated);
+            crate::backup::follow(shell);
+            saved?;
             shell.answer = report(shell, None)?.canonical();
             Ok(())
         })

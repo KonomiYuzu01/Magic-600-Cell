@@ -62,7 +62,7 @@ mod notes;
 mod timer;
 mod whole;
 pub use notes::{HANDED, NOTES};
-pub use whole::Whole;
+pub use whole::{Locks, Whole};
 
 /// The record format (a draft).
 pub const FORMAT: &str = "c600-command-journal-draft-1";
@@ -120,6 +120,9 @@ pub(crate) struct Prefix {
     pub digests: c600_digest::Sha256,
     pub notes_revision: u64,
     pub pending_note: Option<u64>,
+    /// The handed-out words since the opening: how often their file was replaced, or may be torn, and how many bytes were
+    /// appended to it.
+    pub handed: (u64, u64),
 }
 
 impl Prefix {
@@ -618,6 +621,7 @@ impl Inner {
         let Ok(scan) = self.journal.reread() else { return };
         if let Ok(mut held) = load(&mut self.journal, scan) {
             held.prefix.notes_revision = self.held.prefix.notes_revision;
+            held.prefix.handed = self.held.prefix.handed;
             held.prefix.pending_note = self.held.prefix.pending_note.filter(|&n| n == held.transactions.len() as u64);
             self.held = held;
             self.unsettled = false;
@@ -833,7 +837,14 @@ impl Store for JournalStore {
         let mut inner = self.inner();
         // Replacement as well as append changes the evidence beside this prefix.
         inner.held.prefix.notes_revision += 1;
-        inner.hand_out(lines, anew)
+        let written = inner.hand_out(lines, anew);
+        let (replaced, appended) = &mut inner.held.prefix.handed;
+        if written && !anew {
+            *appended += lines.len() as u64;
+        } else {
+            *replaced += 1;
+        }
+        written
     }
 
     fn handed_out(&mut self, limit: usize) -> Vec<u8> {
@@ -849,19 +860,18 @@ pub struct HistoryReader(Arc<Mutex<Inner>>);
 #[derive(Clone)]
 pub struct Basis {
     opening: std::sync::Weak<Mutex<Inner>>,
-    end: u64,
+    prefix: Prefix,
     digest: [u8; 32],
-    revision: u64,
 }
 impl Basis {
     /// Names the bytes and the evidence, for this opening alone.
     pub(crate) fn name(&self) -> String {
-        format!("{}:{}:{}", self.end, c600_digest::hex(&self.digest), self.revision)
+        format!("{}:{}:{}", self.prefix.end, c600_digest::hex(&self.digest), self.prefix.notes_revision)
     }
     pub(crate) fn matches(&self, reader: &HistoryReader, prefix: &Prefix) -> bool {
         self.opening.ptr_eq(&Arc::downgrade(&reader.0))
             && prefix.pending_note.is_none()
-            && (self.end, self.revision) == (prefix.end, prefix.notes_revision)
+            && (self.prefix.end, self.prefix.notes_revision) == (prefix.end, prefix.notes_revision)
             && self.digest == prefix.digests.clone().finish()
     }
 }
@@ -871,12 +881,17 @@ impl HistoryReader {
         if prefix.pending_note.is_some() {
             return Err(Error::new(c600_command::code::LANE_FULL, "action note pending"));
         }
-        Ok(Basis {
-            opening: Arc::downgrade(&self.0),
-            end: prefix.end,
-            digest: prefix.digests.finish(),
-            revision: prefix.notes_revision,
-        })
+        Ok(Basis { opening: Arc::downgrade(&self.0), digest: prefix.digests.clone().finish(), prefix })
+    }
+
+    /// What `basis` was taken of, and how many bytes of handed-out words were appended since. The opening only adds to its
+    /// journal and its notes, so the prefix is there still, whatever became of a later append. `None` in another opening,
+    /// and when the handed-out words of that moment were replaced since.
+    pub(crate) fn since(&self, basis: &Basis) -> Option<(Prefix, u64)> {
+        let now = self.0.lock().unwrap_or_else(PoisonError::into_inner).held.prefix.handed;
+        let (replaced, appended) = basis.prefix.handed;
+        (basis.opening.ptr_eq(&Arc::downgrade(&self.0)) && now.0 == replaced)
+            .then(|| (basis.prefix.clone(), now.1 - appended))
     }
 
     pub(crate) fn recovery_folder(&self) -> Result<std::path::PathBuf, Error> {

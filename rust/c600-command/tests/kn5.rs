@@ -151,6 +151,15 @@ impl Fixture {
         self.shell.invoke(&mut self.layer, "operation.preview.cancel", preview_args(id)).unwrap()
     }
 
+    /// The session as the build before the desk's history left it: no action says where it stands (ADR-D01.14).
+    fn older(&mut self) {
+        let mut store = self.layer.store().clone();
+        store.log.iter_mut().for_each(|action| action.history = None);
+        self.layer = CommandLayer::open(kernel(), Table::h08(), Secret::fixed(SECRET), store).unwrap();
+        assert_eq!(self.layer.recovery(), None);
+        self.layer.set_settle(Duration::ZERO);
+    }
+
     /// The undo or redo chord for the current hint, prepared and not sent; `confirm` confirms a release (LI.26).
     fn step_press(&mut self, direction: Direction, confirm: bool) -> Invocation {
         let hint = self.layer.undo_hint(direction).expect("an eligible target");
@@ -335,13 +344,14 @@ fn a_press_whose_preview_ended_is_refused_by_how_it_ended() {
 #[test]
 fn an_action_that_moves_nothing_keeps_the_preview_and_the_jobs() {
     let mut f = fixture(&[]);
+    assert!(committed(&f.commit(&word(&[1]))));
+    assert!(matches!(f.protect("[1]", false).status, Status::Completed(_)));
+    f.older();
     f.layer.register_overlay("tool.full.inspect", Kind::Query, &[], overlay("inspect")).unwrap();
     let granted = c600_command::Registration::default().granting(c600_command::Grant::File);
     f.layer.register_overlay_with("tool.full.export", Kind::File, &[], overlay("export"), granted).unwrap();
     f.layer.register_overlay("tool.full.note", Kind::Workspace, &[], overlay("note")).unwrap();
     f.layer.set_program_capacity(3);
-    assert!(committed(&f.commit(&word(&[1]))));
-    assert!(matches!(f.protect("[1]", false).status, Status::Completed(_)));
     let query = f.shell.invoke(&mut f.layer, "tool.full.inspect", json::object([])).unwrap();
     let export = f.shell.invoke(&mut f.layer, "tool.full.export", json::object([])).unwrap();
     let note = f.shell.invoke(&mut f.layer, "tool.full.note", json::object([])).unwrap();
@@ -352,7 +362,7 @@ fn an_action_that_moves_nothing_keeps_the_preview_and_the_jobs() {
     f.present(p);
     let press = f.press(p);
 
-    // The undo of the protection change releases orbit 1, so it confirms (LI.26).
+    // The undo of the protection change, which a solve of an earlier build has, releases orbit 1, so it confirms (LI.26).
     let before = f.layer.revision().clone();
     let undone = f.step(Direction::Undo, true);
     let Status::Committed(record) = &undone.status else { panic!("{:?}", undone.status) };
@@ -756,6 +766,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         // session state; the change itself is an ordinary `invoke`, which a stage without an approval does not pass, and
         // no run, row or recording reaches one (`tests/layout_history.rs`).
         ("set_overlay", false),
+        ("set_settings", false),
         ("stage_customisation", false),
         ("drop_customisation", false),
         ("approve_customisation", false),
@@ -831,6 +842,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("ahead.rs", &[]),
+        ("blocks.rs", &[]),
+        ("branches.rs", &[]),
         ("check.rs", &check),
         ("completion.rs", &[]),
         ("computing.rs", &computing),
@@ -842,16 +855,22 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("filter_preview.rs", &filter_preview),
         ("filter_writes.rs", &filter_writes),
         ("filters.rs", &filters),
+        ("goals.rs", &[]),
         ("history.rs", &history),
+        ("kept.rs", &[]),
         ("library.rs", &library),
         ("lifecycle.rs", &lifecycle),
         ("listing.rs", &listing),
+        ("lock_rows.rs", &[]),
+        ("locks.rs", &[]),
         ("look.rs", &[]),
         ("macro_notes.rs", &[]),
         ("marks.rs", &[]),
         ("names.rs", &names),
         ("notes.rs", &notes),
         ("origins.rs", &[]),
+        ("piece.rs", &[]),
+        ("plan.rs", &[]),
         ("playback.rs", &playback),
         ("preview.rs", &[]),
         ("record_file.rs", &[]),
@@ -859,6 +878,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("run_preview.rs", &runs),
         ("scramble.rs", &scramble),
         ("setups.rs", &[]),
+        ("shelves.rs", &[]),
+        ("sockets.rs", &[]),
         ("solve_record.rs", &[]),
         ("solving.rs", &solving),
         ("timer.rs", &[("take_interruption", false)]),
@@ -881,7 +902,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         .collect();
     calls.sort_unstable();
     calls.dedup();
-    // `layout_hint` is the layout history's hint (ADR-D01.14), read as `undo_hint` is.
+    // `layout_hint` and `desk_hint` are the hints of the two other histories (ADR-D01.14), read as `undo_hint` is.
     // `step_arguments` and `step_draft` read the step a playback waits at (EV4.20, LP4-9).
     // `computing` and `none_computing` read the preview that a worker still computes (K2 P4).
     // `availability`, `completion` and `jumbled` read whether turns may go into the draft (K2, the draft route).
@@ -890,6 +911,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         "availability",
         "completion",
         "computing",
+        "desk_hint",
         "frame",
         "identity_binding",
         "jumbled",
@@ -969,10 +991,10 @@ fn the_earliest_failing_step_answers() {
     f.refused(press, code::STATE_HASH_MISMATCH, "steps 7 and 8");
     f.layer.fault_replace_head(saved);
 
-    // Steps 6 and 8, and L18 (d): a release and its undo leave the set as it was; the press is still stale.
+    // Steps 6 and 8, and L18 (d): a release and the same lock again leave the set as it was; the press is still stale.
     let press = f.press(m);
     assert!(matches!(f.protect("[]", true).status, Status::Completed(_)));
-    assert!(committed(&f.step(Direction::Undo, false)));
+    assert!(matches!(f.protect("[1]", false).status, Status::Completed(_)));
     assert_eq!(f.layer.protected().orbits().to_vec(), vec![1]);
     f.refused(press, code::REVISION_CHANGED, "steps 6 and 8");
 

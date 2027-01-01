@@ -163,8 +163,9 @@ fn the_live_jobs_are_listed_with_their_commands() {
     assert!(f.layer.live_jobs().is_empty());
 }
 
-/// Items 1 and 3: where the move history stands after a commit, an undo, a redo, a protection change and a new step
-/// that ends the redo. The layout history stays where it was, and a refusal moves neither.
+/// Items 1 and 3: where the move history stands after a commit, an undo, a redo and a new commit that ends the redo. A
+/// protection change moves no history and leaves the turns' redo (ADR-D01.14). The other two stay where they were, and a
+/// refusal moves none.
 #[test]
 fn the_histories_place_follows_every_step() {
     let mut f = fixture();
@@ -175,6 +176,8 @@ fn the_histories_place_follows_every_step() {
         let hint = |direction| f.layer.undo_hint(direction).map(|hint| hint.target);
         assert_eq!(place.moves.undo_target, hint(Direction::Undo));
         assert_eq!(place.moves.redo_target, hint(Direction::Redo));
+        assert_eq!(f.layer.desk_hint(Direction::Undo), None);
+        assert_eq!((place.desk.undo, place.desk.redo), (0, 0));
         (place.moves.undo, place.moves.redo, place.order)
     };
     assert_eq!(place(&f), (0, 0, 0));
@@ -191,6 +194,9 @@ fn the_histories_place_follows_every_step() {
     let refused = f.press("session.undo", json::object([("hint", stale.to_json())]));
     assert_eq!(refused.status.code(), Some(code::UNDO_SUPERSEDED));
     assert_eq!(place(&f), (1, 1, 5), "a refusal moves nothing");
+    f.commit(&[3]);
+    assert_eq!(place(&f), (2, 0, 6), "a new commit ends the redo");
+    f.step(Direction::Undo);
     f.press("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(0)]))]));
-    assert_eq!(place(&f), (2, 0, 6), "a protection change is a step of the move history and ends its redo");
+    assert_eq!(place(&f), (1, 1, 8), "a protection change is a step of no history and leaves the redo of the turns");
 }

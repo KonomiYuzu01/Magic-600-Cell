@@ -101,8 +101,8 @@ impl Solves {
 
 /// One name in the folder of the solves, before anything in it is read.
 pub(crate) struct Found {
-    folder: PathBuf,
-    link: bool,
+    pub(crate) folder: PathBuf,
+    pub(crate) link: bool,
     pub(crate) copy: bool,
     written: Option<i64>,
     size: u64,
@@ -229,7 +229,20 @@ fn begun(found: &Found) -> Result<(bool, Option<Puzzle>), &'static str> {
         about => about.map_err(|_| "unread")?,
     };
     let mut file = File::open(journal).map_err(|_| "unread")?;
-    let start = record(&mut file)?.ok_or("damaged")?;
+    kind(|| record(&mut file))
+}
+
+/// The session of the solve in `folder`, by the first record of its journal, if that reads.
+pub(crate) fn session(folder: &Path) -> Option<String> {
+    let start = record(&mut File::open(folder.join("journal")).ok()?).ok()??;
+    start.get("session").and_then(Value::as_str).map(str::to_owned)
+}
+
+/// [`begun`] by the first records themselves, which `next` gives one after the other.
+pub(crate) fn kind(
+    mut next: impl FnMut() -> Result<Option<Value>, &'static str>,
+) -> Result<(bool, Option<Puzzle>), &'static str> {
+    let start = next()?.ok_or("damaged")?;
     let of = |record: &Value, name: &str| record.get(name).and_then(Value::as_str).map(str::to_owned);
     if of(&start, "record").as_deref() != Some("command_session") {
         return Err("other");
@@ -247,7 +260,7 @@ fn begun(found: &Found) -> Result<(bool, Option<Puzzle>), &'static str> {
             of(action, "row").as_deref() == Some(row) && of(action, "command").is_some_and(|c| c.starts_with("start/"))
         })
     };
-    let (first, second) = (record(&mut file)?, record(&mut file)?);
+    let (first, second) = (next()?, next()?);
     let practice = made_by(&first, "session.practice");
     let puzzle = if made_by(&second, "jumble.on") { Puzzle::JumbleOn } else { Puzzle::JumbleOff };
     Ok((practice, (practice || made_by(&first, "session.new")).then_some(puzzle)))

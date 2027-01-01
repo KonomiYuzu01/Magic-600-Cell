@@ -7,11 +7,15 @@
 //! What is lost is counted by the numbers of the steps, which leave none out: a step that still reads behind the damage says
 //! how many there were before it, and so does a note ([`super::NOTES`]). Where neither reaches the end, more may be lost,
 //! and [`Whole::least`] says so.
+//!
+//! The locks in the new session are those of the last whole step. Whether a step behind it changed them is known where that
+//! step reads, and where what is left of it says another row with the same locked orbits ([`Locks`]).
 
 use std::collections::BTreeMap;
 
 use c600_command::recording::RECORDING_FORMAT;
-use c600_command::Error;
+use c600_command::{Error, Table};
+use c600_kernel::json::Value;
 
 use super::{io, nat, read_record, Frames, Note, Reading, Record, ACTION, EPOCH, NOTES, NOTE_BYTES, WORKSPACE};
 use crate::store::JOURNAL;
@@ -31,6 +35,17 @@ pub struct Whole {
     pub least: bool,
     /// Whether a recording that was made or changed behind the whole steps is lost, which is no step.
     pub recordings: bool,
+    /// Whether the locks were changed behind the whole steps.
+    pub locks: Locks,
+}
+
+/// Whether the steps behind the whole ones changed what is locked: an orbit, a layer, or the policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Locks {
+    Same,
+    /// A step behind them does not say what it did, or nothing says that there was none.
+    Perhaps,
+    Changed,
 }
 
 impl Whole {
@@ -50,9 +65,17 @@ impl Whole {
             (n, true) => format!("At least {n} steps after it are lost."),
         };
         let recordings = if self.recordings { " Recordings made or changed after it are lost too." } else { "" };
-        format!("The solve is whole up to step {}. {lost}{recordings}", self.steps)
+        let locks = match self.locks {
+            Locks::Same => "",
+            Locks::Perhaps => " Changes to the locks after it may be lost too: look at the locks before you turn.",
+            Locks::Changed => " Changes to the locks after it are lost too: look at the locks before you turn.",
+        };
+        format!("The solve is whole up to step {}. {lost}{recordings}{locks}", self.steps)
     }
 }
+
+/// How the names of the rows that change the locks begin.
+const LOCK_ROWS: &str = "protection.";
 
 /// What is known of the steps behind the whole ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,11 +86,45 @@ struct Behind {
     most: Option<u64>,
     /// Whether a recording was among the records.
     recordings: bool,
+    locks: Locks,
 }
 
-/// What stands in `rest`, behind the whole steps, of which `last` is the last.
-fn behind(rest: &[u8], last: u64) -> Behind {
-    let mut known = Behind { last, most: Some(last), recordings: false };
+/// What the action `action` did to the locks, where those orbits were locked by themselves before it. A return of the
+/// session's own rows can change the orbits and the policy, and no row but those of the locks a layer.
+fn changed(action: &Value, orbits: &Value) -> Locks {
+    let row = action.get("row").and_then(Value::as_str).unwrap_or_default();
+    let same = !row.starts_with(LOCK_ROWS) && action.get("orbits") == Some(orbits) && action.get("policy").is_none();
+    if same {
+        Locks::Same
+    } else {
+        Locks::Changed
+    }
+}
+
+/// The same of an action whose record does not read, by what is left of its `payload`.
+fn may_have_changed(payload: &[u8], orbits: &Value) -> Locks {
+    let says = |words: &str| payload.windows(words.len()).position(|part| part == words.as_bytes());
+    let row = says("\"row\":\"").and_then(|at| {
+        let rest = &payload[at + "\"row\":\"".len()..];
+        let end = rest.iter().position(|&byte| byte == b'"')?;
+        std::str::from_utf8(&rest[..end]).ok()
+    });
+    match row {
+        Some(row) if row.starts_with(LOCK_ROWS) => Locks::Changed,
+        Some(row)
+            if Table::h08().row(row).is_some()
+                && says(&format!("\"orbits\":{}", orbits.canonical())).is_some()
+                && says("\"policy\":").is_none() =>
+        {
+            Locks::Same
+        }
+        _ => Locks::Perhaps,
+    }
+}
+
+/// What stands in `rest`, behind the whole steps, of which `last` is the last and left `orbits` locked by themselves.
+fn behind(rest: &[u8], last: u64, orbits: &Value) -> Behind {
+    let mut known = Behind { last, most: Some(last), recordings: false, locks: Locks::Same };
     let mut at = 0;
     while at < rest.len() {
         let here = &rest[at..];
@@ -78,6 +135,7 @@ fn behind(rest: &[u8], last: u64) -> Behind {
             }
             // Nothing says where this frame ends.
             known.most = None;
+            known.locks = known.locks.max(Locks::Perhaps);
             at = (at + 1..rest.len()).find(|&next| journal::whole(&rest[next..]).is_some()).unwrap_or(rest.len());
             continue;
         };
@@ -91,14 +149,20 @@ fn behind(rest: &[u8], last: u64) -> Behind {
                 // Its number counts everything before it.
                 known.last = action.get("order").and_then(nat).map_or(known.last + 1, |order| known.last.max(order));
                 known.most = Some(known.last);
+                known.locks = known.locks.max(changed(&action, orbits));
             }
             Some(_) => {}
             None => {
-                // One record, whatever it is.
-                let step = names(ACTION);
-                known.last += u64::from(step);
+                // One record, whatever it is. The damage may lie in what names its kind.
                 let other = names(EPOCH) || names(WORKSPACE);
+                let step = names(ACTION) || names("transaction") && !other;
+                known.last += u64::from(step);
                 known.most = known.most.map(|most| most + u64::from(step || !other));
+                known.locks = known.locks.max(match (step, other) {
+                    (true, _) => may_have_changed(payload, orbits),
+                    (_, true) => Locks::Same,
+                    _ => Locks::Perhaps,
+                });
             }
         }
         known.recordings |= names(WORKSPACE) && names(RECORDING_FORMAT);
@@ -130,14 +194,19 @@ impl Reading {
         }
         let steps = self.held.transactions.len() as u64;
         let bytes = self.bytes()?;
-        let Behind { mut last, most, recordings } = behind(&bytes[self.held.whole as usize..], steps);
+        let orbits = self.held.transactions.last().map_or(&self.genesis().orbits, |action| &action.orbits);
+        let orbits = Value::Array(orbits.iter().map(|&orbit| Value::Int(orbit as i64)).collect());
+        let Behind { mut last, most, recordings, mut locks } =
+            behind(&bytes[self.held.whole as usize..], steps, &orbits);
         // A note is written after its step. One of a step that is not known otherwise says that it was there.
         for (_, note) in self.lines(last).split(|&byte| byte == b'\n').filter_map(Note::read) {
-            last = last.max(note.order);
+            if note.order > last {
+                (last, locks) = (note.order, locks.max(Locks::Perhaps));
+            }
         }
         let least = most.is_none_or(|most| most > last);
         let start = self.held.transactions.iter().take_while(|action| action.command.starts_with("start/")).count();
-        Ok(Some(Whole { steps, start: start as u64, lost: last - steps, least, recordings }))
+        Ok(Some(Whole { steps, start: start as u64, lost: last - steps, least, recordings, locks }))
     }
 
     /// Puts the whole steps into the new session's folder that `fresh` builds: the journal up to the damage and the notes of

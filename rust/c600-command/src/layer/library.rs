@@ -22,6 +22,7 @@ use std::ops::Bound;
 
 use super::macro_notes::MacroNote;
 use super::setups::TableWay;
+use super::sockets::Socket;
 use super::*;
 use crate::macros::MENU_ITEMS;
 
@@ -49,11 +50,8 @@ impl MacroRevisionRef {
 
     /// Reads [`MacroRevisionRef::to_json`]'s form strictly.
     pub fn from_json(value: &Value) -> Option<MacroRevisionRef> {
-        let fields = value.as_object().filter(|fields| fields.len() == 2)?;
-        let record = fields.get("record")?.as_str()?;
-        let version = u64::try_from(fields.get("version")?.as_i64()?).ok().filter(|&version| version > 0)?;
-        let named = record.strip_prefix(MACRO_PREFIX).is_some_and(|name| !name.is_empty());
-        named.then(|| MacroRevisionRef { record: record.to_owned(), version })
+        let (record, version) = forms::record_ref(value, MACRO_PREFIX)?;
+        Some(MacroRevisionRef { record: record.to_owned(), version })
     }
 }
 
@@ -77,6 +75,8 @@ pub struct LibraryMacro {
     /// The ways of the program's table in the word.
     pub ways: Vec<TableWay>,
     pub note: MacroNote,
+    /// The places where the solver joins it to others, in the solver's order.
+    pub sockets: Vec<Socket>,
 }
 
 /// What a macro's record says of its word.
@@ -221,6 +221,7 @@ impl<S: Store> CommandLayer<S> {
                 .map(|note| note.utc.clone()),
             ways: read.as_ref().map(Macro::ways).unwrap_or_default(),
             note: self.macro_note(record),
+            sockets: self.macro_sockets(record),
             word: read.ok().map(|read| LibraryWord {
                 applies: read.alphabet == Alphabet::Full && read.identity == self.kernel.identity(),
                 alphabet: read.alphabet,
@@ -372,16 +373,48 @@ impl<S: Store> CommandLayer<S> {
             let detail = format!("`{}` belongs to another model", read.name);
             return Err(Error::new(c600_kernel::codes::IDENTITY_MISMATCH, detail));
         }
-        if admit && self.profile == Profile::Solving {
-            let unread = || Error::new(code::NOT_GRANTED, "a macro needs the host's provenance reader (KN5.26)");
-            let reader = self.provenance.as_ref().ok_or_else(unread)?;
-            let block = match value.provenance == MACRO_PROVENANCE {
-                true => reader.assemble("draft", None, &[])?,
-                false => value.provenance.clone(),
-            };
-            reader.admit_kept(block.as_bytes(), &self.blocks)?;
+        if admit {
+            self.admit_macro(value)?;
         }
         Ok(())
+    }
+
+    /// Whether the word of the macro in `value` may become a preview of this solve: the host's reader must admit its block
+    /// and every part of it, at any depth, as it must a kept record's word (KN5.26, BND.84). No turn is read. A host that
+    /// hands out other turns made from a macro's own asks this first, since turns that come back are taken as typed.
+    pub fn admit_macro(&self, value: &RecordValue) -> Result<(), Error> {
+        if self.profile != Profile::Solving {
+            return Ok(());
+        }
+        let unread = || Error::new(code::NOT_GRANTED, "a macro needs the host's provenance reader (KN5.26)");
+        let reader = self.provenance.as_ref().ok_or_else(unread)?;
+        let block = match value.provenance == MACRO_PROVENANCE {
+            true => reader.assemble("draft", None, &[])?,
+            false => value.provenance.clone(),
+        };
+        reader.admit_kept(block.as_bytes(), &self.blocks)
+    }
+
+    /// Whose parts a word with `block` has, as a sentence for a text that is made from the word (BND.32), and `None` for a
+    /// word that the solver alone wrote. It names each program with its author, says when a part came from a file, and
+    /// names the block.
+    pub fn makers(&self, block: &str) -> Option<String> {
+        if !others(block) {
+            return None;
+        }
+        let of = |value: &Value, name: &str| value.get(name).and_then(Value::as_str).unwrap_or("unknown").to_owned();
+        let tools = self.block_source(block).map(|(_, tools)| tools).unwrap_or_default();
+        let mut makers: Vec<String> = Vec::new();
+        for tool in &tools {
+            let program = tool.get("program").unwrap_or(&Value::Null);
+            let (entry, module, author) = (of(program, "entry"), of(program, "module"), of(tool, "author"));
+            makers.push(format!("the program `{entry}` of the module {module}, author `{author}`"));
+        }
+        makers.extend(self.block_import(block).map(|_| "a file that was brought in".to_owned()));
+        if makers.is_empty() {
+            makers.push("words that were kept before".to_owned());
+        }
+        Some(format!("It has parts of {} (block {}).", makers.join("; "), sha256_hex(block.as_bytes())))
     }
 
     /// Puts `value` into the record `name` with no action and no check, as a damaged session would hold it: no journal that
@@ -390,7 +423,7 @@ impl<S: Store> CommandLayer<S> {
     #[doc(hidden)]
     pub fn fault_replace_record(&mut self, name: &str, value: RecordValue) {
         let version = self.records.get(name).map_or(0, |held| held.version) + 1;
-        self.records.insert(name.to_owned(), WorkspaceRecord { version, value: Some(value) });
+        self.records.insert(name.to_owned(), WorkspaceRecord { version, value: Some(Arc::new(value)) });
     }
 
     /// The block of an inline macro: the host's own, or [`MACRO_PROVENANCE`] while the host gives none.

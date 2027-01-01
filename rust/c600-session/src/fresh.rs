@@ -24,12 +24,13 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use c600_command::Error;
 use c600_digest::{hex, sha256_hex, Sha256};
-use c600_platform::legacy::{entry_metadata, handle_metadata, is_sharing_violation, EntryMetadata};
+use c600_platform::fault::{kind, may_pass, PATIENCE};
+use c600_platform::legacy::{entry_metadata, handle_metadata, EntryMetadata};
 
 use crate::command_store::SessionDisk;
 use crate::disk::{Disk, LOCK};
@@ -71,9 +72,6 @@ pub fn restore_state(dir: &Path) -> io::Result<RestoreState> {
         RestoreState::Uncertain
     })
 }
-
-/// How long a rename is tried again that another program holds up.
-const PATIENCE: Duration = Duration::from_secs(2);
 
 /// One change to the file system, or one look at it that decides, for [`watch`].
 #[doc(hidden)]
@@ -370,6 +368,25 @@ impl fmt::Display for NotOpen {
     }
 }
 
+/// What stood in the way of the first file or folder of a new session that failed, for whoever has to tell it: the store
+/// passes only words on, and a full disk, a denied access and a held file ask for different things.
+#[derive(Clone, Debug, Default)]
+pub struct Fault(Arc<OnceLock<ErrorKind>>);
+
+impl Fault {
+    /// The error's kind as [`kind`] gives it, or none while nothing failed.
+    pub fn kind(&self) -> Option<ErrorKind> {
+        self.0.get().copied()
+    }
+
+    fn note<T>(&self, done: io::Result<T>) -> io::Result<T> {
+        done.inspect_err(|error| {
+            // The first one stays.
+            let _ = self.0.set(kind(error));
+        })
+    }
+}
+
 /// A new session, from the first name of its folder to the rename that publishes it. Dropping it takes it back.
 pub struct Fresh {
     state: Arc<Mutex<State>>,
@@ -394,6 +411,7 @@ struct State {
     part: Option<(String, Vec<u8>)>,
     /// The write that failed. Every later one gets its reason too, and so does the word of a caller that does not have it.
     cause: Option<(ErrorKind, String)>,
+    fault: Fault,
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -572,11 +590,10 @@ impl State {
                 crate::place::outside(&resolved(&self.place)?, None)?;
             }
             let Err(e) = fs::rename(&self.folder, &self.place) else { return Ok(()) };
-            let held_up = matches!(e.kind(), ErrorKind::PermissionDenied | ErrorKind::ResourceBusy);
             if matches!(e.kind(), ErrorKind::DirectoryNotEmpty | ErrorKind::AlreadyExists) {
                 return Err(taken());
             }
-            if !(held_up || is_sharing_violation(&e)) || Instant::now() >= until {
+            if !may_pass(&e) || Instant::now() >= until {
                 return Err(e);
             }
             step(Step::Retry, &self.place)?;
@@ -599,15 +616,16 @@ impl State {
             .and_then(|()| self.compare())
             .and_then(|()| decide())
             .and_then(|()| self.rename());
-        if let Err(e) = renamed {
+        if let Err(e) = self.fault.note(renamed) {
             if there(&self.folder).unwrap_or(false) {
                 return Err(NotOpen::Refused(self.fail(said(&e))));
             }
             self.keep();
             if self.restoring {
-                return Err(NotOpen::Uncertain(
-                    "Restore publication is uncertain. Check the destination before retrying.".into(),
-                ));
+                // Without the system's words, which name folders. The code of a full disk stays in front.
+                return Err(NotOpen::Uncertain(told(&said(&e), |_| {
+                    "Restore publication is uncertain. Check the destination before retrying.".into()
+                })));
             }
             return Err(NotOpen::Uncertain(told(&said(&e), |why| {
                 let (place, folder) = (place.display(), self.folder.display());
@@ -621,7 +639,9 @@ impl State {
         self.keep();
         barrier(place.parent().unwrap_or(&place)).map_err(|e| {
             if self.restoring {
-                NotOpen::Published("The restore was published but folder durability is uncertain.".into())
+                NotOpen::Published(told(&said(&e), |_| {
+                    "The restore was published but folder durability is uncertain.".into()
+                }))
             } else {
                 made_but(&place, told(&said(&e), |why| format!("its durability is not certain: {why}")))
             }
@@ -694,7 +714,7 @@ impl Fresh {
         let begun: io::Result<_> = begin();
         let (folder, beside) = match begun {
             Ok(begun) => begun,
-            Err(e) => return Err(io::Error::new(e.kind(), own.fail(e))),
+            Err(e) => return Err(io::Error::new(kind(&e), own.fail(e))),
         };
         let state = State {
             rules,
@@ -708,11 +728,12 @@ impl Fresh {
             files: BTreeMap::new(),
             part: None,
             cause: None,
+            fault: Fault::default(),
         };
         let fresh = Fresh { state: Arc::new(Mutex::new(state)), beside };
         match fresh.file(LOCK, &[]) {
             Ok(()) => Ok(fresh),
-            Err(e) => Err(io::Error::new(e.kind(), fresh.fail(e))),
+            Err(e) => Err(io::Error::new(kind(&e), fresh.fail(e))),
         }
     }
 
@@ -725,6 +746,11 @@ impl Fresh {
     /// The disk of the session while it is built: it writes only what it makes itself, and nobody else opens it.
     pub fn disk(&self) -> Box<dyn Disk> {
         Box::new(FreshDisk(self.state.clone()))
+    }
+
+    /// What stood in the way of the first change that failed, also after [`Fresh::publish`].
+    pub fn fault(&self) -> Fault {
+        lock(&self.state).fault.clone()
     }
 
     /// The folder in which the session is built, for its builder alone.
@@ -792,7 +818,8 @@ impl Fresh {
         self.folder("objects")?;
         let mut state = lock(&self.state);
         let at = state.folder.join(JOURNAL);
-        state.journal = Some(state.own()?.create(&at)?);
+        let made = state.own()?.create(&at);
+        state.journal = Some(state.fault.note(made)?);
         Ok(())
     }
 
@@ -800,12 +827,15 @@ impl Fresh {
     pub fn folder(&self, name: &str) -> io::Result<()> {
         let mut state = lock(&self.state);
         let at = at(&state.folder, name);
-        state.own()?.folder(&at)
+        let made = state.own()?.folder(&at);
+        state.fault.note(made)
     }
 
     /// Makes the file `name` in the session's folder.
     pub fn file(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        lock(&self.state).file(name, bytes)
+        let mut state = lock(&self.state);
+        let made = state.file(name, bytes);
+        state.fault.note(made)
     }
 
     /// Publishes the session: from here on it exists, unless this fails with [`NotOpen::Refused`]. Nothing may use the
@@ -853,8 +883,10 @@ impl Built {
             fs::remove_file(&path)?;
             barrier(&self.place)
         };
-        finish().map_err(|_| {
-            NotOpen::Published("The restore was published but its completion could not be confirmed.".into())
+        finish().map_err(|e| {
+            NotOpen::Published(told(&said(&e), |_| {
+                "The restore was published but its completion could not be confirmed.".into()
+            }))
         })?;
         self.files.remove(RESTORING);
         Ok(self)
@@ -905,6 +937,7 @@ impl FreshDisk {
             return Err(io::Error::new(*kind, cause.clone()));
         }
         let written = write(&mut state);
+        let written = state.fault.note(written);
         if let Err(e) = &written {
             state.cause = Some((e.kind(), e.to_string()));
         }

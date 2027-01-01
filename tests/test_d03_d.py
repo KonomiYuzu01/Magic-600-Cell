@@ -2078,16 +2078,19 @@ class D18ViewDrag(unittest.TestCase):
         # The shell says so where it sends each of the three, before the frame the next hover asks on. The read of
         # #516 (minor 1) named four more sends that change a view's picture: Global's view fields, Local's cap and
         # focus, Local's shape and zoom where its panes are laid, and the raw view's clip as it moves.
-        self.assertEqual(shell.count("D02.ShellPick.ViewMoved();\n"), 7)
+        # K0: Local's panes are laid in HostPanes.cs, which the shell calls before the pick's step.
+        panes = text(PROJECT / "HostPanes.cs")
+        self.assertEqual((shell + panes).count("D02.ShellPick.ViewMoved();\n"), 7)
         step = shell.index("D02.ShellPick.Step(library, _host)")
         for sent in ("            _camera.Dirty = false;\n            turning.Dirty = false;\n            D02.ShellPick.ViewMoved();\n",
                      "D02.ShellJumble.Zoom.Factor(view)));\n                D02.ShellPick.ViewMoved();\n",
                      "        _panSent[view] = pan;\n        D02.ShellPick.ViewMoved();\n",
                      "            _globalProjection = projection;\n            // ADR-D03 D18: the view fields changed Global's picture",
                      "cell != HostLibrary.FocusNone && !hidden));\n        D02.ShellPick.ViewMoved();\n",
-                     "D02.ShellJumble.Zoom.Factor(HostLibrary.Local)));\n                D02.ShellPick.ViewMoved();\n"):
+                     "            SetPanes("):
             self.assertIn(sent, shell)
             self.assertLess(shell.index(sent), step)
+        self.assertIn("D02.ShellJumble.Zoom.Factor(HostLibrary.Local)));\n            D02.ShellPick.ViewMoved();\n", panes)
         # The raw clip moves from the motion's own step; a hover in flight then is one asked before the move.
         self.assertIn("                HostLibrary.ProjectionStereographic, (uint)cell, h, shape.Spread));\n            D02.ShellPick.ViewMoved();\n", shell)
         # The release that ends a reference drag is no click.

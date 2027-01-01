@@ -407,9 +407,38 @@ impl Solve {
 
     pub fn step(&mut self, row: &str) {
         let direction = if row.ends_with("undo") { Direction::Undo } else { Direction::Redo };
-        let hint =
-            if row.starts_with("layout") { self.layer.layout_hint(direction) } else { self.layer.undo_hint(direction) };
+        let hint = match row.split('.').next() {
+            Some("layout") => self.layer.layout_hint(direction),
+            Some("desk") => self.layer.desk_hint(direction),
+            _ => self.layer.undo_hint(direction),
+        };
         self.send(row, object([("hint", hint.unwrap().to_json())]));
+    }
+
+    /// The same solve, opened again, as a build before the history of the desk wrote it: no action says where it stands,
+    /// and the steps of the desk are steps among the moves.
+    pub fn older(self) -> Self {
+        let Self { layer, folder, fault, versions, .. } = self;
+        drop(layer);
+        let (path, notes) = (folder.join("journal"), folder.join("notes"));
+        let mut told = fs::read_to_string(&notes).unwrap_or_default();
+        let mut frames = Vec::new();
+        for payload in c600_session::journal::scan(&fs::read(&path).unwrap()).payloads {
+            let mut record = json::parse(&payload).unwrap();
+            if record.get("transaction").is_some() {
+                let Value::Object(action) = change(&mut record, "transaction") else { panic!() };
+                action.remove("history");
+                let row = action["row"].as_str().unwrap().replace("desk.", "session.");
+                action.insert("row".into(), text(&row));
+                told = told.replace(&sha256_hex(&payload), &sha256_hex(record.canonical().as_bytes()));
+            }
+            frames.extend(c600_session::journal::frame(record.canonical().as_bytes()));
+        }
+        fs::write(path, frames).unwrap();
+        if notes.exists() {
+            fs::write(notes, told).unwrap();
+        }
+        Self { fault, versions, ..Self::open(&folder) }
     }
 
     pub fn rollback(&mut self, to: u64, interrupt: bool) {

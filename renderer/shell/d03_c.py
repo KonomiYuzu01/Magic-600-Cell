@@ -1068,10 +1068,9 @@ IN_SAMPLE_MODE.add(PREVIEW)
 
 CHANGE = "d03-c-layout-change"
 CHANGE_STEPS = ["start", "chord 3", "chord F", "chord F", "wait 3500 ms", "chord M", "chord M", "wait 2500 ms",
-                "command work.layout.set layout:script", "click LabelsToggle", "chord Ctrl+Alt+Z"]
-CHANGE_UNDO = "Ctrl+Alt+Z"
+                "command work.layout.set layout:script", "click LabelsToggle", "command layout.undo"]
 # The line the bar shows after each step (none where no line stands), and its parts: kind, what, others, key. What the
-# solver arranges is no step (Q2.3, owner, 31 December 2026), so the line names no undo and the last chord changes nothing.
+# solver arranges is no step (Q2.3, owner, 31 December 2026), so the line names no undo and the last row changes nothing.
 CHANGE_LINES = {
     1: "Layout: Analyse by 3", 2: "Focus: on (+1 more) by F", 3: "Focus: off (+2 more) by F", 4: "Focus: off (+2 more) by F",
     5: "Maximise: on by M", 6: "Maximise: off (+1 more) by M", 7: "Maximise: off (+1 more) by M", 8: "Layout: Script", 9: None, 10: None,

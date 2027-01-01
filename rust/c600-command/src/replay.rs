@@ -1177,8 +1177,9 @@ impl Audit {
             block: tx.block.clone(),
             blocks: tx.blocks.clone(),
             budget: tx.budget,
+            history: None,
         };
-        self.layer.replay(&stand_in)
+        self.layer.replay_unseen(&stand_in)
     }
 
     fn moved(
@@ -1311,6 +1312,7 @@ impl Audit {
         self.layer.jumbled =
             walk.poses.as_ref().map(|poses| Jumbled { derived: poses.clone(), digest: revision.digest.clone() });
         self.layer.revision = revision;
+        self.layer.follow_move(tx, motion.turns(), inside);
         Ok(())
     }
 

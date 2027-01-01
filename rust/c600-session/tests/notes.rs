@@ -59,17 +59,28 @@ impl Session {
         Session { disk: disk.clone(), layer, shell: Shell::new(secret, "solver") }
     }
 
-    /// A new session with one durable action for each of `n` protected sets.
+    /// A new session with `n` durable actions, each a step of the draft.
     fn new(n: i64) -> Session {
         let disk = MemDisk::new();
         let mut session = Session::over(&disk, JournalStore::create(Box::new(disk.clone())).unwrap(), false);
-        (1..=n).for_each(|orbit| session.act(orbit));
+        (1..=n).for_each(|letter| session.act(letter));
         session
     }
 
-    fn act(&mut self, orbit: i64) {
-        let receipt = self.shell.invoke(&mut self.layer, "protection.orbit.set", protect(orbit)).unwrap();
+    /// Writes the turn `letter` into the draft: a step of the desk's history, whose entries have the notes' times.
+    fn act(&mut self, letter: i64) {
+        let word = json::object([("text", Value::String(format!("word[{letter}]")))]);
+        let args = json::object([("phase", Value::String("Core".into())), ("word", word)]);
+        let receipt = self.shell.invoke(&mut self.layer, "operation.phase.edit", args).unwrap();
         assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    }
+
+    /// The number of the write that appends the next action's note: an action writes its frame, syncs it and appends its
+    /// note last.
+    fn note_of_the_next(&self) -> u64 {
+        let an_action = Session::new(2).disk.writes() - Session::new(1).disk.writes();
+        assert!(an_action >= 3, "{an_action} writes");
+        self.disk.writes() + an_action - 1
     }
 
     fn reopen(self) -> Session {
@@ -86,7 +97,7 @@ impl Session {
 /// The orders of the entries that have a time, and how many could not be noted.
 fn noted(layer: &CommandLayer<JournalStore>) -> (Vec<i64>, i64) {
     let request = json::object([
-        ("history", Value::String("moves".into())),
+        ("history", Value::String("desk".into())),
         ("limit", Value::Int(100)),
         ("before", Value::Null),
         ("at", Value::Null),
@@ -124,10 +135,10 @@ fn each_durable_action_has_its_line_beside_the_journal_and_a_reopening_reads_it(
     assert_eq!(file(&session.disk), None, "a new session has no notes");
     let mut session = Session::new(3);
     assert_eq!(file(&session.disk).unwrap(), lines(&session.disk).concat());
-    let hint = session.layer.undo_hint(c600_command::Direction::Undo).unwrap().to_json();
+    let hint = session.layer.desk_hint(c600_command::Direction::Undo).unwrap().to_json();
     session
         .shell
-        .invoke(&mut session.layer, "session.undo", json::object([("hint", hint), ("confirm", Value::Bool(true))]))
+        .invoke(&mut session.layer, "desk.undo", json::object([("hint", hint), ("confirm", Value::Bool(true))]))
         .unwrap();
     assert_eq!(file(&session.disk).unwrap(), lines(&session.disk).concat(), "an undo is an action too");
     assert_eq!(lines(&session.disk).len(), 4);
@@ -320,8 +331,7 @@ fn a_rolled_back_frame_leaves_a_line_that_fits_nothing() {
 fn a_note_that_fails_changes_no_answer_and_is_counted() {
     for fault in [Fault::Error, Fault::Partial(7), Fault::Partial(400), Fault::Persisted] {
         let mut session = Session::new(1);
-        // An action writes its frame, syncs it and then appends its note.
-        let note = session.disk.writes() + 2;
+        let note = session.note_of_the_next();
         session.disk.fail_write(note, fault);
         session.act(8);
         assert_eq!(session.disk.writes(), note + 1);
@@ -462,7 +472,7 @@ fn an_action_that_gets_no_note_is_waited_for_no_longer() {
     assert_eq!(session.noted(), (vec![1], 1), "no time is made up for it");
     // The disk refuses the next one.
     session.layer.set_wall_clock(noon);
-    session.disk.fail_write(session.disk.writes() + 2, Fault::Error);
+    session.disk.fail_write(session.note_of_the_next(), Fault::Error);
     session.act(9);
     assert_eq!((settled(&session), session.noted()), (Ok(()), (vec![1], 2)));
     session.act(10);

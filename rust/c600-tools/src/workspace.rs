@@ -61,16 +61,35 @@ impl Reader {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `answer` over the blocks and the pick records the host keeps, with the part blocks the session keeps (`kept`),
-    /// each under the digest of its own bytes whatever its key in `kept`.
-    fn over<T>(&self, kept: &BTreeMap<String, String>, answer: impl FnOnce(&RunStore) -> T) -> T {
+    /// `answer` over what the word of `block` reaches: its parts at any depth, from the blocks that the host keeps and the
+    /// part blocks that the session keeps (`kept`, by the SHA-256 hex of their bytes), and the pick records that these and
+    /// `block` name. Nothing else is copied. A long solve keeps a block for each word of a program, and a window that asks
+    /// for the places of a macro waits for this in its frame. A block that `kept` has under another digest than its own is
+    /// not taken, so its word reads unknown.
+    fn over<T>(&self, block: &[u8], kept: &BTreeMap<String, String>, answer: impl FnOnce(&RunStore) -> T) -> T {
         let held = self.kept();
         if kept.is_empty() {
             return answer(&held);
         }
-        let mut store = RunStore { blocks: held.blocks.clone(), picks: held.picks.clone(), ..RunStore::default() };
-        for part in kept.values() {
-            store.keep(part.as_bytes());
+        let mut store = RunStore::default();
+        let mut pending = Vec::new();
+        let take = |block: &[u8], pending: &mut Vec<[u8; 32]>, store: &mut RunStore| {
+            let Ok(read) = provenance::read(block) else { return };
+            let pick = field::pick_record(&read).and_then(|digest| held.picks.get_key_value(&digest));
+            store.picks.extend(pick.map(|(digest, record)| (*digest, record.clone())));
+            pending.extend(field::parts(&read));
+        };
+        take(block, &mut pending, &mut store);
+        while let Some(digest) = pending.pop() {
+            if store.blocks.contains_key(&digest) {
+                continue;
+            }
+            let session = || kept.get(&provenance::hex(&digest)).map(String::as_bytes);
+            let own = |part: &&[u8]| c600_digest::sha256(part) == digest;
+            let part = held.blocks.get(&digest).map(Vec::as_slice).or_else(|| session().filter(own));
+            let Some(part) = part else { continue };
+            take(part, &mut pending, &mut store);
+            store.blocks.insert(digest, part.to_vec());
         }
         answer(&store)
     }
@@ -147,7 +166,7 @@ impl Provenance for Reader {
     /// [`Provenance::admit`] with the part blocks the session keeps (`kept`) as well as the host's: a part is read
     /// from either, and a part that neither holds reads `unknown` and fails closed (BND.21, BND.85).
     fn admit_kept(&self, block: &[u8], kept: &BTreeMap<String, String>) -> Result<(), Error> {
-        self.over(kept, |store| {
+        self.over(block, kept, |store| {
             admit_preview_under(block, store, &self.pins, &self.policy).map_err(|refusal| {
                 let again = if pick_lost(block, store) { "; run its tool and pick again" } else { "" };
                 Error::new(refusal.code, format!("{}{again}", refusal.detail))
@@ -159,7 +178,7 @@ impl Provenance for Reader {
     /// The producer of the list a picked word was picked from, as admission resolves it, so that the word's preview
     /// names its source (BND.85; OV-5's decision 9).
     fn pick_origin(&self, block: &[u8], kept: &BTreeMap<String, String>) -> Option<PickOrigin> {
-        match self.over(kept, |store| boundary::pick_origin(block, store, &self.policy))? {
+        match self.over(block, kept, |store| boundary::pick_origin(block, store, &self.policy))? {
             boundary::PickOrigin::Producer(bytes) => String::from_utf8(bytes).ok().map(PickOrigin::Producer),
             boundary::PickOrigin::ObjectSet => Some(PickOrigin::ObjectSet),
         }

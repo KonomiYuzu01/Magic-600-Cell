@@ -109,7 +109,7 @@ PREVIEWS = ("operation.preview", "filter.preview")
 # from. A restart ends them all and a commit all but a predicate, which is a workspace record: only a new write of it, an
 # undo's included, ends it with its previews (rust/c600-command/src/filter.rs).
 PREDICATES = ("structure.layer", "filter.load")
-REWRITES = (*PREDICATES, "session.undo", "session.redo", "session.rollback")
+REWRITES = (*PREDICATES, "session.undo", "session.redo", "session.rollback", "desk.undo", "desk.redo")
 LIVES = {
     "operation.preview": ("operation.preview",), "filter.preview": REWRITES, "structure.layer": REWRITES,
     "filter.load": REWRITES, "jumble.repair.list": ("jumble.repair.list", "jumble.cap.name"),
@@ -125,8 +125,11 @@ CONFIRMED = (("B3", "2a", "orbit.switch"), ("B3", "2b", "orbit.switch"), ("B6", 
 ROLES = ("target.current.set", "buffer.assign")
 RAIL = "the orbit rail"
 DISAGREEING = ("answer", "key", "undo")
-# The layout history's own two rows are commits that change no state; exploration does not pause them.
-LAYOUT_ROWS = ("layout.undo", "layout.redo")
+# The rows that step the desk's history and the layout's are commits that change no state; exploration does not pause them.
+STEP_ROWS = ("desk.undo", "desk.redo", "layout.undo", "layout.redo")
+# A session's three histories (ADR-D01.14), and the one that a row of each undo class writes its entry to.
+HISTORIES = ("moves", "desk", "layout")
+HISTORY = {"journal": "moves", "workspace": "desk", "layout": "layout"}
 # What the program may supply beside the solver's act, with its type.
 PROGRAM = {
     "hint": ("ActionHint",), "revision": ("RevisionRef",), "snapshot": ("StateRef",),
@@ -509,8 +512,9 @@ class Script:
         # The states with Jumble on. A state's name covers its mode, so an undo needs no care.
         self.jumbled = {(name, start["state"]) for name, start in doc["start"]["sessions"].items() if start.get("jumble")}
         self.sessions = {
-            name: {"state": start["state"], "moves": [(entry, None) for entry in start["moves"]], "moves redo": [],
-                   "layout": [(entry, None) for entry in start["layout"]], "layout redo": [], "exploring": False}
+            name: {"state": start["state"], "exploring": False}
+            | {history: [(entry, None) for entry in start[history]] for history in HISTORIES}
+            | {f"{history} redo": [] for history in HISTORIES}
             for name, start in doc["start"]["sessions"].items()}
         # The sessions where nothing can be done now, with the reason; the open practice copy with the solve that it suspended;
         # and the session of the last completed step.
@@ -723,7 +727,7 @@ class Script:
                 if manifest in self.operands and members in self.operands:
                     self.imported.setdefault(here, set()).add((manifest, members))
             self.end(f"a later {command} ended it", lambda _, session, maker: session == here and command in LIVES[maker])
-            if self.table.rows.get(command, {}).get("kind") == "commit" and command not in LAYOUT_ROWS:
+            if self.table.rows.get(command, {}).get("kind") == "commit" and command not in STEP_ROWS:
                 self.end("the state changed", lambda _, session, maker: session == here and maker not in PREDICATES)
         for result, ty in step.get("gives", {}).items():
             result = f"{step.get('id')}.{result}"
@@ -851,7 +855,7 @@ class Script:
 
     def expectation(self, step: dict, row: dict | None) -> list[str]:
         expect = step.get("expect") or {}
-        lost = [field for field in ("outcome", "state", "moves", "layout", "check") if not expect.get(field)]
+        lost = [field for field in ("outcome", "state", *HISTORIES, "check") if not expect.get(field)]
         if lost or expect["outcome"] not in OUTCOMES or not all(isinstance(text, str) and text for text in expect["check"]):
             return [f"missing expectation: {', '.join(lost) or 'an outcome or a check'}"]
         session = self.sessions.get(self.where(step))
@@ -867,7 +871,7 @@ class Script:
         errors = self.play(session, step, row) if row and expect["outcome"] == "done" else []
         after = {"state": session["state"]} | {
             name: [session[name][-1][0] if session[name] else None, session[f"{name} redo"][-1][0] if session[f"{name} redo"] else None]
-            for name in ("moves", "layout")}
+            for name in HISTORIES}
         return errors + [f"expects {name} {expect[name]}, but the steps so far leave {now}" for name, now in after.items()
                          if expect[name] != now]
 
@@ -896,11 +900,12 @@ class Script:
             return []
         if command == "session.practice":
             return []  # an opening's entry is the copy's first one, below the prepared turns; the way back leaves the solve's alone
-        if session["exploring"] and row["kind"] == "commit" and command not in LAYOUT_ROWS:
+        if session["exploring"] and row["kind"] == "commit" and command not in STEP_ROWS:
             return ["commits are paused while exploration is on"]
-        history = "layout" if row["undo"] == "layout" else "moves"
+        steps = command.removesuffix(".undo").removesuffix(".redo")
+        history = {"session": "moves", "desk": "desk", "layout": "layout"}.get(steps) or HISTORY.get(row["undo"], "moves")
         done, redo = session[history], session[f"{history} redo"]
-        if command in ("session.undo", "layout.undo", "session.redo", "layout.redo"):
+        if command in ("session.undo", "session.redo", *STEP_ROWS):
             return self.walk(session, history, "undo" if command.endswith("undo") else "redo", 1)
         if command == "session.rollback":
             return self.rollback(session, step)

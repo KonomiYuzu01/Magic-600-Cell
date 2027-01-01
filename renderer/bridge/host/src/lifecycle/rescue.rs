@@ -8,9 +8,11 @@
 //!   written or removed.
 //! - The yes names the number of steps that stay. When the journal says another number, or there is no yes, the rescue is
 //!   refused with the sentence that has both numbers ([`Whole::says`]), and nothing is made.
-//! - The steps come byte for byte, with their objects, their notes, the documents of the solve and the texts that its last
-//!   exit kept. What does not read of the documents is said. A text that does not read is told by the opening, as in every
-//!   solve ([`crate::services`]).
+//! - The steps come byte for byte, with their objects, their notes, the documents of the solve, the texts that its last exit
+//!   kept, the pictures of its notebooks and what says that it came from 0.4. What does not read of the documents is said. A
+//!   text that does not read is told by the opening, as in every solve ([`crate::services`]).
+//! - The locks are those of the last whole step. The sentence says when a later step changed them, or may have
+//!   ([`c600_session::command_store::Locks`]).
 //! - Copies of the solve that stand in its folder stay there.
 
 use std::fs;
@@ -26,7 +28,7 @@ use c600_session::{fresh, sessions_root, Fresh, HANDED};
 
 use super::openings::Ground;
 use super::{
-    copied_objects, empty_inventory, fail, field, new_place, prepare, resolved, storage, store_error, text,
+    copied_objects, empty_inventory, fail, field, import, new_place, prepare, resolved, storage, store_error, text,
     workspace_of, writable_solve, Made, Recorded, Replayed, INVENTORY,
 };
 use crate::services::SAVES;
@@ -119,7 +121,8 @@ impl Rescue {
             fields.insert("from".into(), text(&from.to_string_lossy()));
         }
         let (digest, held) = (recorded.end, std::mem::take(&mut ground.held));
-        Ok(Replayed { ready, made: Some(Made { fresh, digest, start: None, held, rescued: Some(told) }) })
+        let made = Made { fresh, digest, start: None, held, rescued: Some(told) };
+        Ok(Replayed { ready, made: Some(made), back: None })
     }
 
     /// Copies the inventory of the documents. One that is gone or damaged is made anew without any: whether it was whole.
@@ -147,26 +150,38 @@ impl Rescue {
     }
 }
 
-/// Copies what decides nothing in the solve and is the solver's all the same: the texts that its last exit kept, and the
-/// words that runs handed out. What does not read here stays in the old solve, and the opening tells of a text that is
-/// missing.
+/// Copies what decides nothing in the solve and is the solver's all the same: the import that it came from, the words that
+/// runs handed out, and the texts that its last exit kept, with the pictures of its notebooks. What does not read here stays
+/// in the old solve, and the opening tells of a text that is missing.
 fn texts(from: &Path, fresh: &Fresh) -> Result<(), Failure> {
-    if let Ok(bytes) = fs::read(from.join(HANDED)) {
-        fresh.file(HANDED, &bytes).map_err(storage)?;
+    for file in [HANDED, import::POINTER] {
+        if let Ok(bytes) = fs::read(from.join(file)) {
+            fresh.file(file, &bytes).map_err(storage)?;
+        }
     }
-    let saves = from.join(SAVES);
-    if !saves.symlink_metadata().is_ok_and(|about| about.is_dir()) {
+    files(from, fresh, SAVES)
+}
+
+/// Copies the files of `folder` and of the folders in it, and follows no link.
+fn files(from: &Path, fresh: &Fresh, folder: &str) -> Result<(), Failure> {
+    let there = from.join(folder);
+    if !there.symlink_metadata().is_ok_and(|about| about.is_dir()) {
         return Ok(());
     }
-    fresh.folder(SAVES).map_err(storage)?;
-    for entry in fs::read_dir(saves).map_err(storage)?.flatten() {
+    fresh.folder(folder).map_err(storage)?;
+    for entry in fs::read_dir(there).map_err(storage)?.flatten() {
         let name = entry.file_name();
         // A name with a dot in front is of a write that did not end.
         let Some(name) = name.to_str().filter(|name| !name.starts_with('.')) else { continue };
-        if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            if let Ok(bytes) = fs::read(entry.path()) {
-                fresh.file(&format!("{SAVES}/{name}"), &bytes).map_err(storage)?;
+        let name = format!("{folder}/{name}");
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => files(from, fresh, &name)?,
+            Ok(kind) if kind.is_file() => {
+                if let Ok(bytes) = fs::read(entry.path()) {
+                    fresh.file(&name, &bytes).map_err(storage)?;
+                }
             }
+            _ => {}
         }
     }
     Ok(())

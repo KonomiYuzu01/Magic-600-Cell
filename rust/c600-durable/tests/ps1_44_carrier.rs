@@ -64,7 +64,7 @@ fn kinds(disk: &MemDisk) -> Vec<String> {
 
 /// PS1.44, FP.37, PS1.16 (draft carrier): a recording and every playback-state write are `command_workspace` records
 /// of the session's journal, interleaved with its actions and outside their order: the session holds four actions (two
-/// recorded writes and two played ones), and the move history's undo target after the playback is the newest played
+/// recorded writes and two played ones), and the desk's undo target after the playback is the newest played
 /// write, never a cursor. The recovery checkpoint, a reopen after a power loss, reads the recording and the state
 /// back from the same journal.
 #[test]
@@ -78,7 +78,7 @@ fn ps1_44_recordings_and_states_are_workspace_records_of_the_session_journal() {
     let last_action = kinds.iter().rposition(|kind| kind == "command_action").unwrap();
     assert_eq!(kinds.last().map(String::as_str), Some("command_workspace"), "the finished state follows the actions");
     assert!(last_action < kinds.len() - 1);
-    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(4), "the newest played write");
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|hint| hint.target), Some(4), "the newest played write");
     let (recording, state) = (f.layer.recording("r").cloned(), f.layer.playback("r").cloned());
     drop(f);
     disk.crash();

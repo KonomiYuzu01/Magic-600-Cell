@@ -5,7 +5,7 @@
  "title": "Two histories and the second day",
  "start": {
   "text": "Solved, no locks, saved layout L0 with the history view already open, both histories empty, one script document with unsaved changes.",
-  "sessions": {"solve": {"state": "S", "moves": [], "layout": []}}
+  "sessions": {"solve": {"state": "S", "moves": [], "desk": [], "layout": []}}
  },
  "twin": "A new session in which the solver repeats the turns. The journal is another one.",
  "operands": {
@@ -25,6 +25,7 @@
     "outcome": "done",
     "state": "S",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["G1 holds before anything else is done."]
    }
@@ -35,14 +36,14 @@
    "mark": "ok",
    "arguments": {"cap": {"operand": "T1.cap"}, "rotation": {"operand": "T1.rotation"}},
    "gives": {"entry": "JournalEntry"},
-   "expect": {"outcome": "done", "state": "a", "moves": ["a", null], "layout": [null, null], "check": ["One commit."]}
+   "expect": {"outcome": "done", "state": "a", "moves": ["a", null], "desk": [null, null], "layout": [null, null], "check": ["One commit."]}
   },
   {
    "id": "2a",
    "command": "camera.rotate",
    "mark": "-",
    "arguments": {"view": {"value": "global"}, "rotation": {"free": "any turn that moves the view"}},
-   "expect": {"outcome": "done", "state": "a", "moves": ["a", null], "layout": [null, null], "check": ["No history entry."]},
+   "expect": {"outcome": "done", "state": "a", "moves": ["a", null], "desk": [null, null], "layout": [null, null], "check": ["No history entry."]},
    "note": "The text marks it as a shell function."
   },
   {
@@ -50,7 +51,7 @@
    "command": "camera.zoom",
    "mark": "-",
    "arguments": {"view": {"value": "global"}, "scale": {"free": "any other scale"}},
-   "expect": {"outcome": "done", "state": "a", "moves": ["a", null], "layout": [null, null], "check": ["No history entry."]},
+   "expect": {"outcome": "done", "state": "a", "moves": ["a", null], "desk": [null, null], "layout": [null, null], "check": ["No history entry."]},
    "note": "The text marks it as a shell function."
   },
   {
@@ -62,6 +63,7 @@
     "outcome": "done",
     "state": "a",
     "moves": ["a", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["No history entry (N4)."]
    }
@@ -76,6 +78,7 @@
     "outcome": "done",
     "state": "a",
     "moves": ["a", null],
+    "desk": [null, null],
     "layout": ["L1", null],
     "check": ["One layout step and no move entry."]
    }
@@ -85,7 +88,7 @@
    "command": "twist.apply",
    "mark": "ok",
    "arguments": {"cap": {"operand": "T2.cap"}, "rotation": {"operand": "T2.rotation"}},
-   "expect": {"outcome": "done", "state": "ab", "moves": ["b", null], "layout": ["L1", null], "check": ["One commit."]}
+   "expect": {"outcome": "done", "state": "ab", "moves": ["b", null], "desk": [null, null], "layout": ["L1", null], "check": ["One commit."]}
   },
   {
    "id": "6a",
@@ -99,6 +102,7 @@
     "outcome": "done",
     "state": "ab",
     "moves": ["b", null],
+    "desk": [null, null],
     "layout": ["L1", null],
     "check": ["The history view shows a while the live pair shows ab."]
    },
@@ -113,6 +117,7 @@
     "outcome": "done",
     "state": "ab",
     "moves": ["b", null],
+    "desk": [null, null],
     "layout": ["L1", null],
     "check": ["Commits are paused."]
    }
@@ -126,6 +131,7 @@
     "outcome": "refused",
     "state": "ab",
     "moves": ["b", null],
+    "desk": [null, null],
     "layout": ["L1", null],
     "check": ["The message says that commits are paused."]
    }
@@ -139,6 +145,7 @@
     "outcome": "done",
     "state": "ab",
     "moves": ["b", null],
+    "desk": [null, null],
     "layout": ["L1", null],
     "check": ["Commits are possible again."]
    }
@@ -154,6 +161,7 @@
     "outcome": "done",
     "state": "ab",
     "moves": ["b", null],
+    "desk": [null, null],
     "layout": ["L1", null],
     "check": ["The view shows the present state."]
    },
@@ -169,6 +177,7 @@
     "outcome": "done",
     "state": "a",
     "moves": ["a", "b"],
+    "desk": [null, null],
     "layout": ["L1", null],
     "check": ["Only the move history changed."]
    }
@@ -176,7 +185,6 @@
   {
    "id": "10",
    "command": "layout.undo",
-   "key": "Ctrl+Alt+Z",
    "mark": "S",
    "needs": "P4",
    "arguments": {"hint": {"program": "hint"}},
@@ -184,6 +192,7 @@
     "outcome": "done",
     "state": "a",
     "moves": ["a", "b"],
+    "desk": [null, null],
     "layout": [null, "L1"],
     "check": ["Only the layout history changed."]
    }
@@ -200,6 +209,7 @@
     "outcome": "refused",
     "state": "a",
     "moves": ["a", "b"],
+    "desk": [null, null],
     "layout": [null, "L1"],
     "check": ["The message says that nothing is previewed."]
    }
@@ -214,6 +224,7 @@
     "outcome": "done",
     "state": "a",
     "moves": ["a", "b"],
+    "desk": [null, null],
     "layout": [null, "L1"],
     "check": ["The process has really ended."]
    }
@@ -223,7 +234,7 @@
    "act": "start a new process on the same session folder",
    "mark": "0",
    "needs": "P2",
-   "expect": {"outcome": "done", "state": "a", "moves": ["a", "b"], "layout": [null, "L1"], "check": ["The epoch is new."]}
+   "expect": {"outcome": "done", "state": "a", "moves": ["a", "b"], "desk": [null, null], "layout": [null, "L1"], "check": ["The epoch is new."]}
   },
   {
    "id": "12c",
@@ -235,6 +246,7 @@
     "outcome": "done",
     "state": "a",
     "moves": ["a", "b"],
+    "desk": [null, null],
     "layout": [null, "L1"],
     "check": [
      "Unsaved text, layout and locks are back.",
@@ -247,7 +259,6 @@
   {
    "id": "13",
    "command": "layout.redo",
-   "key": "Ctrl+Alt+Y",
    "mark": "S",
    "needs": "P4",
    "arguments": {"hint": {"program": "hint"}},
@@ -255,6 +266,7 @@
     "outcome": "done",
     "state": "a",
     "moves": ["a", "b"],
+    "desk": [null, null],
     "layout": ["L1", null],
     "check": ["Only the layout history changed."]
    }
@@ -269,6 +281,7 @@
     "outcome": "done",
     "state": "ab",
     "moves": ["b", null],
+    "desk": [null, null],
     "layout": ["L1", null],
     "check": ["Only the move history changed."]
    }
@@ -283,6 +296,7 @@
     "outcome": "done",
     "state": "a",
     "moves": ["a", "b"],
+    "desk": [null, null],
     "layout": ["L1", null],
     "check": ["Only the move history changed."]
    }
@@ -297,6 +311,7 @@
     "outcome": "done",
     "state": "S",
     "moves": [null, "a"],
+    "desk": [null, null],
     "layout": ["L1", null],
     "check": ["Only the move history changed."]
    }
@@ -304,7 +319,6 @@
   {
    "id": "16",
    "command": "layout.undo",
-   "key": "Ctrl+Alt+Z",
    "mark": "S",
    "needs": "P4",
    "arguments": {"hint": {"program": "hint"}},
@@ -312,6 +326,7 @@
     "outcome": "done",
     "state": "S",
     "moves": [null, "a"],
+    "desk": [null, null],
     "layout": [null, "L1"],
     "check": ["Only the layout history changed."]
    }
@@ -322,7 +337,7 @@
    "mark": "R",
    "needs": "P4",
    "arguments": {"view": {"value": "global"}},
-   "expect": {"outcome": "done", "state": "S", "moves": [null, "a"], "layout": [null, "L1"], "check": ["No history entry."]}
+   "expect": {"outcome": "done", "state": "S", "moves": [null, "a"], "desk": [null, null], "layout": [null, "L1"], "check": ["No history entry."]}
   }
  ],
  "companions": [

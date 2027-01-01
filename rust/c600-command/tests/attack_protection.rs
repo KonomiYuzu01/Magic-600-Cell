@@ -87,6 +87,16 @@ fn fixture(orbits: &[i64]) -> Fixture {
 }
 
 impl Fixture {
+    /// The session as the build before the desk's history left it: no action says where it stands (ADR-D01.14).
+    fn older(&mut self) {
+        let mut store = self.layer.store().clone();
+        store.log.iter_mut().for_each(|action| action.history = None);
+        let table = Table::h08().with_drafts();
+        self.layer =
+            CommandLayer::open_with_menu(kernel(), table, Secret::fixed(SECRET), store, ctx(), pinned()).unwrap();
+        assert_eq!(self.layer.recovery(), None);
+    }
+
     /// A crossing row's press, naming the current revision.
     fn cross(&mut self, row: &str) -> Receipt {
         let revision = self.layer.revision().to_json();
@@ -204,7 +214,8 @@ fn b5_a_round_trip_through_jumble_does_not_move_a_protected_orbit() {
 /// Guard (refuted, class D). A commit that moved orbit 0 before the orbit was protected cannot be undone past the
 /// protection: the protection change is the undo target first, and its undo releases the orbit, so it needs the
 /// solver's confirmation (LI.26). A redo cannot bring a word back over a protection that came later either: the
-/// protection change is a new action and empties the redo stack.
+/// protection change is a new action and empties the redo stack. So it is in the solves of earlier builds; a protection
+/// of today stands in no history, and the next test holds for it.
 #[test]
 fn undo_and_redo_do_not_step_over_a_later_protection() {
     // The retained word of item 1 moves orbit 0; find a plain word that does, by trying letters under protection.
@@ -218,6 +229,7 @@ fn undo_and_redo_do_not_step_over_a_later_protection() {
     assert!(committed(&f.commit(&word(&[letter]))));
     let after_word = f.layer.revision().digest.clone();
     assert!(completed(&f.protect(&[0], false)));
+    f.older();
     let unconfirmed = f.step(Direction::Undo, false);
     assert!(matches!(unconfirmed.status, Status::Refused(_)), "{:?}", unconfirmed.status);
     assert_eq!(f.layer.revision().digest, after_word);
@@ -230,13 +242,58 @@ fn undo_and_redo_do_not_step_over_a_later_protection() {
     let solved = g.layer.revision().digest.clone();
     assert!(g.layer.undo_hint(Direction::Redo).is_some());
     assert!(completed(&g.protect(&[0], false)));
+    g.older();
     assert!(g.layer.undo_hint(Direction::Redo).is_none(), "the word is still a redo target under the protection");
     assert_eq!(g.layer.revision().digest, solved);
 }
 
+/// CT-LI-04 and ADR-D01.14 (the integrator, 31 December 2026): no undo and no redo opens a lock or closes one. The undo
+/// takes the last commit, and the redo the one that was undone, over a protection that came later. Either is judged
+/// against the lock that stands, is refused whatever the press confirms, and changes nothing. Once the solver has let the
+/// lock go in the row of their own, both land.
+#[test]
+fn an_undo_takes_the_commit_and_is_judged_against_the_lock() {
+    let mut probe = fixture(&[0]);
+    let letter = (1..40)
+        .find(|&l| probe.commit(&word(&[l])).status.code() == Some(code::ORBIT_WOULD_MOVE))
+        .expect("a letter that moves orbit 0");
+    for undone in [false, true] {
+        let mut f = fixture(&[]);
+        assert!(committed(&f.commit(&word(&[letter]))));
+        if undone {
+            assert!(committed(&f.step(Direction::Undo, false)));
+        }
+        let way = if undone { Direction::Redo } else { Direction::Undo };
+        let hint = |f: &Fixture| f.layer.undo_hint(way).map(|hint| hint.target);
+        let state = f.layer.revision().digest.clone();
+        assert!(completed(&f.protect(&[0], false)));
+        for reopened in [false, true] {
+            if reopened {
+                let (table, store) = (Table::h08().with_drafts(), f.layer.store().clone());
+                f.layer = CommandLayer::open_with_menu(kernel(), table, Secret::fixed(SECRET), store, ctx(), pinned())
+                    .unwrap();
+            }
+            assert_eq!(
+                (hint(&f), f.layer.desk_hint(Direction::Undo), f.layer.desk_hint(Direction::Redo)),
+                (Some(1), None, None)
+            );
+            for confirm in [false, true] {
+                let over = f.step(way, confirm);
+                assert_eq!(over.status.code(), Some(code::ORBIT_WOULD_MOVE), "{:?}", over.status);
+                assert_eq!((&f.layer.revision().digest, f.layer.protected().orbits()), (&state, &[0][..]));
+            }
+        }
+        assert!(completed(&f.protect(&[], true)));
+        assert_eq!(hint(&f), Some(1));
+        assert!(committed(&f.step(way, false)));
+        assert_ne!(f.layer.revision().digest, state);
+    }
+}
+
 /// Guard (refuted, class D). The undo of a protection change that the solver later redoes is judged again: after the
 /// protection is undone (a confirmed release) and the word that moves the orbit is committed, the redo of the
-/// protection is gone, so no redo protects an orbit a commit has since moved without the solver setting it again.
+/// protection is gone, so no redo protects an orbit a commit has since moved without the solver setting it again. The
+/// solve is one of an earlier build, where a protection change has an undo.
 #[test]
 fn a_redo_of_a_protection_does_not_outlive_a_commit() {
     let mut probe = fixture(&[0]);
@@ -245,6 +302,7 @@ fn a_redo_of_a_protection_does_not_outlive_a_commit() {
         .expect("a letter that moves orbit 0");
     let mut f = fixture(&[]);
     assert!(completed(&f.protect(&[0], false)));
+    f.older();
     assert!(committed(&f.step(Direction::Undo, true)), "the confirmed release");
     assert!(f.layer.protected().orbits().is_empty());
     assert!(committed(&f.commit(&word(&[letter]))));

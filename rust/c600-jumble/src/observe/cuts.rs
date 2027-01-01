@@ -178,6 +178,70 @@ fn rim_summary_inner(
     ]))
 }
 
+/// What a line over the steps of a solve shows of a state (ADR-D02.22): N and the pieces at each height.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Counts {
+    /// N: the misaligned cut cells on all cuts, on a grip or off it.
+    pub n: i64,
+    /// How many pieces stand at each left height that occurs.
+    pub heights: BTreeMap<i64, i64>,
+}
+
+impl Counts {
+    /// The pieces above height 6.
+    pub fn above_6(&self) -> i64 {
+        self.heights.range(7..).map(|(_, pieces)| pieces).sum()
+    }
+
+    /// The largest height above 6 that a piece stands at, or `None` where none stands above 6.
+    pub fn largest_above_6(&self) -> Option<i64> {
+        self.heights.range(7..).next_back().map(|(&height, _)| height)
+    }
+}
+
+/// What the three gauges of ADR-D02.22 show of a state: its counts and the status of every cap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub counts: Counts,
+    /// The status of each of the 600 caps, by its number.
+    pub caps: Vec<Status>,
+}
+
+impl Standing {
+    /// The caps that cannot turn, ascending by their number.
+    pub fn blocked(&self) -> Vec<u32> {
+        (0..).zip(&self.caps).filter(|(_, &status)| status == Status::Blocked).map(|(cap, _)| cap).collect()
+    }
+}
+
+/// The gauges of `state` in one read of its pose facts, which `cancel` ends between two items, a cap's pose groups
+/// included. A stopped read leaves `state` with the caches that it had.
+pub fn standing_until(ctx: &Context, state: &mut State, cancel: Cancel) -> Result<Standing, Halt> {
+    let saved = state.cache_snapshot();
+    let out = standing_inner(ctx, state, cancel);
+    if matches!(out, Err(Halt::Cancelled)) {
+        state.restore_cache(saved);
+    }
+    out
+}
+
+fn standing_inner(ctx: &Context, state: &mut State, cancel: Cancel) -> Result<Standing, Halt> {
+    let counts = counts_until(ctx, state, cancel)?;
+    let status = |c| Ok(state.classify_until(ctx, c, false, true, None, cancel)?.status());
+    Ok(Standing { counts, caps: (0..POLES).map(status).collect::<Result<_, Halt>>()? })
+}
+
+/// N and the heights of `state` in one read of its pose facts, which `cancel` ends between two items.
+pub fn counts_until(ctx: &Context, state: &State, cancel: Cancel) -> Result<Counts, Halt> {
+    let t = tables_until(ctx, cancel)?;
+    let facts = pose_facts_until(ctx, t, state, cancel)?;
+    let heights = left_stats(&facts, &pose_counts(state)).counts;
+    let dom = domains_until(ctx, t, state, &facts, cancel)?;
+    let mut n = 0;
+    seam_scan(t, &dom, cancel, |_, _, occ| n += i64::from(occ != 0))?;
+    Ok(Counts { n, heights })
+}
+
 /// The rim of cap c on a state, counted over [`cap_cells`]; it is the cap's rim when c is admissible there.
 fn cap_rim_until(ctx: &Context, t: &Tables, state: &State, c: usize, cancel: Cancel) -> Result<Rim, Halt> {
     let facts = pose_facts_until(ctx, t, state, cancel)?;

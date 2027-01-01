@@ -7,10 +7,13 @@
 //!   macros, Library entries and scripts with their author classes, and the preferences, recorded and never applied.
 //! - [`write`] and [`read`] are its record: FP.11 with format `c600-log-draft`, version 1, null provenance, in FP.5's
 //!   `c600-json-1` or FP.7's stored gzip, sealed by a content digest. The extension is [`EXTENSION`] (`.c600log`).
+//! - [`solve`] is what a log carries of a solve beside its moves: goals, lines, stretches, the plan and the layers of locks,
+//!   each an extension of the record that only a solve with any of it has.
 //! - [`compile`] checks a log's bytes (ADR-D01.81, revision 6's R-2): format, `model_match`, every move with its legal
 //!   witness, the final full-state hash, the embedded macros, and the embedded scripts through the editor services.
 //!   It never changes live state and never runs a script; a log whose first four gates did not pass binds no state.
 //! - [`Recorder`] writes a log action by action with the kernel computing each state.
+//! - [`notebooks`] is the optional extension with the notebooks of the solve's box and their pictures.
 //! - [`c600`] and [`mpult`] check, import and export 0.4's `C600-STUDIO-SESSION-v1` and MPUltimate v1 logs of
 //!   600-cell-Full with 0.4's limits.
 
@@ -20,8 +23,10 @@ pub mod c600;
 mod compile;
 mod log;
 pub mod mpult;
+pub mod notebooks;
 mod problem;
 mod record;
+pub mod solve;
 pub mod wire;
 
 pub use compile::{compile, Compiled, GateResult, ScriptCheck};

@@ -153,13 +153,13 @@ fn fp28_revalidates_package_before_writing() {
             model().expand_recipe(steps)
         }
 
-        fn replay(&self, events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
+        fn replay_from(&self, labels: Option<&[i32]>, events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
             let calls = self.0.get() + 1;
             self.0.set(calls);
             if calls == 2 {
                 return Err(Refusal::new(CHECKPOINT_REPLAY));
             }
-            model().replay(events)
+            model().replay_from(labels, events)
         }
     }
 

@@ -40,7 +40,7 @@ impl Look {
     /// The first thing in which `self` and `after` differ.
     pub fn changed(&self, after: &Look) -> Option<String> {
         let mut parts = Vec::new();
-        for part in ["revision", "mechanical", "workspace", "protection", "drafts", "practice", "inventory"] {
+        for part in ["revision", "mechanical", "workspace", "desk", "protection", "drafts", "practice", "inventory"] {
             if at(&self.status, part) != at(&after.status, part) {
                 parts.push(part);
             }
