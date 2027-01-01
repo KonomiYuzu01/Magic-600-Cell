@@ -201,7 +201,9 @@ impl<'a> Unit<'a> {
 
     fn history(&self) -> Check<History<'a>> {
         let (mut path, mut played): (Vec<&Value>, Vec<(u64, &Value)>) = (Vec::new(), Vec::new());
+        let mut tops = BTreeMap::new();
         let moves = |e: &&Value| list(e, "steps").is_ok_and(|steps| !steps.is_empty());
+        let top = |path: &[&Value]| path.iter().rfind(|e| moves(e)).map_or(Ok(0), |e| n(e, "number"));
         for entry in self.entries().filter(|e| s(e, "history") == Ok("moves")) {
             let back = entry.get("rollback").and_then(|r| r.get("direction")).and_then(Value::as_str).unwrap_or(s(entry, "kind")?);
             match back {
@@ -211,18 +213,21 @@ impl<'a> Unit<'a> {
                 }
                 "redo" => path.push(one(self.entries().filter(|e| e.get("number") == entry.get("target")))?),
                 _ => {
-                    played.push((path.iter().rfind(|e| moves(e)).map_or(Ok(0), |e| n(e, "number"))?, entry));
+                    played.push((top(&path)?, entry));
                     path.push(entry);
                 }
             }
+            tops.insert(n(entry, "number")?, top(&path)?);
         }
         path.retain(moves);
         let stands: BTreeSet<u64> = path.iter().map(|e| n(e, "number")).collect::<Check<_>>()?;
-        let mut undone: BTreeMap<u64, Vec<&Value>> = BTreeMap::new();
+        let (mut undone, mut below): (BTreeMap<u64, Vec<&Value>>, _) = (BTreeMap::new(), BTreeMap::new());
         for (before, entry) in played.into_iter().filter(|(_, e)| moves(e)) {
-            if !stands.contains(&n(entry, "number")?) { undone.entry(before).or_default().push(entry); }
+            let number = n(entry, "number")?;
+            below.insert(number, (before, entry));
+            if !stands.contains(&number) { undone.entry(before).or_default().push(entry); }
         }
-        Ok(History { path, stands, undone })
+        Ok(History { path, stands, undone, below, tops })
     }
 
     fn walk(&self, model: &Model, bar: &Bar, history: &Check<History>) -> Check<Walk> {
@@ -240,6 +245,10 @@ struct History<'a> {
     stands: BTreeSet<u64>,
     /// Those that were taken back, by the number of the entry on which each was played, or 0 for the solved puzzle.
     undone: BTreeMap<u64, Vec<&'a Value>>,
+    /// Each of them all by its number, with the number of the one on which it was played.
+    below: BTreeMap<u64, (u64, &'a Value)>,
+    /// The number of the last one that stood after each entry of this history.
+    tops: BTreeMap<u64, u64>,
 }
 
 /// Line 2 beside the previews: nothing came from outside, the start stands, and the scramble is in no word of the solver's.
@@ -479,8 +488,7 @@ fn ends(walk: &Walk) -> BTreeMap<usize, u64> {
 }
 
 /// The passages, and the orbits that another action than a commit finished, such as the return to a checkpoint.
-fn passages<'a>(unit: &Unit, model: &Model, record: &Record<'a>, commits: &'a [Commit<'a>], walk: &Walk, ends: &BTreeMap<usize, u64>) -> (Vec<Passage<'a>>, Vec<usize>) {
-    let words = Words::new(unit, model, walk);
+fn passages<'a>(unit: &Unit, words: &Words, record: &Record<'a>, commits: &'a [Commit<'a>], walk: &Walk, ends: &BTreeMap<usize, u64>) -> (Vec<Passage<'a>>, Vec<usize>) {
     let finished = |number: u64| ends.iter().filter(move |(_, &end)| end == number).map(|(&orbit, _)| orbit).collect::<Vec<_>>();
     let left = |number: u64| ends.iter().filter(move |(_, &end)| end > number).map(|(&orbit, _)| orbit).collect::<Vec<_>>();
     let passed = commits.iter().filter_map(|commit| {
@@ -499,7 +507,7 @@ fn passages<'a>(unit: &Unit, model: &Model, record: &Record<'a>, commits: &'a [C
         };
         let (mut end, mut doubt, mut elsewhere) = (None, None, 0);
         for preview in act.and_then(|act| record.next_previews(act)).into_iter().flatten() {
-            match words.place(&preview, &open) {
+            match words.place(&preview, commit.number, &open) {
                 Place::Next(moves) => { end = Some((stop(preview), moves)); break }
                 Place::Elsewhere => elsewhere += 1,
                 Place::Unknown(why) => if doubt.is_none() { doubt = Some((stop(preview), why)) },
@@ -577,16 +585,16 @@ fn read(unit: &Unit, model: &Model, told: &mut Findings, facts: &mut Vec<(&'stat
     boundary(unit, model, &commits, &history, told, facts);
     sights(&commits, told);
     let walk = unit.walk(model, &bar, &history);
-    let share = match &walk {
-        Ok(walk) => {
+    let share = match (&walk, &history) {
+        (Ok(walk), Ok(history)) => {
             finish(unit, walk, last.as_ref(), saves.as_deref(), told);
             let ends = ends(walk);
-            let (passed, others) = passages(unit, model, &record, &commits, walk, &ends);
+            let (passed, others) = passages(unit, &Words::new(unit, model, walk, history), &record, &commits, walk, &ends);
             automation(&passed, &others, told);
             facts.push(("transitions", ledger::lines(unit, model, &record, &commits, &ends, &passed)));
             Some(factors(unit, &record, &bar, &commits, walk, told))
         }
-        Err(outcome) => {
+        (Err(outcome), _) | (_, Err(outcome)) => {
             for line in [3, 4] { told.add(line, *outcome, "the steps of the commits do not lead to the state at the end"); }
             None
         }

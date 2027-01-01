@@ -30,6 +30,7 @@ enum Step {
     /// A turn of the solver's own hand, without a preview.
     Turn(i64),
     Undo,
+    Redo,
     /// So many keys that do nothing here.
     Keys(usize),
     /// A document saved under a name, in the window of the solve or in a practice copy.
@@ -173,6 +174,7 @@ impl Played {
                 }
                 Step::Turn(turn) => played.act("turn", "puzzle.twist", object([("kind", text("direct"))]), &[turn], 0),
                 Step::Undo => played.undo(),
+                Step::Redo => played.redo(),
                 Step::Return => {
                     let word = played.back();
                     played.act("return", "session.checkpoint.restore", Value::Null, &word, 0);
@@ -380,6 +382,12 @@ impl Played {
         let (gone, word) = (self.entries.len(), self.back());
         self.act("undo", "session.undo", Value::Null, &word, 0);
         set(self.entries.last_mut().unwrap(), "target", int(gone));
+    }
+    /// What the last undo took back stands again.
+    fn redo(&mut self) {
+        let (again, word) = (v(self.entries.last().unwrap(), "target").clone(), self.back());
+        self.act("redo", "session.redo", Value::Null, &word, 0);
+        set(self.entries.last_mut().unwrap(), "target", again);
     }
     /// The solver names an orbit or a place in it.
     fn name(&mut self, row: &str, key: &str, to: Value) {
@@ -1019,6 +1027,41 @@ fn line_4_tells_where_nobody_knows_the_orbit_of_a_preview() {
     unsure(&[Step::Saved(&[(22, 7), (21, 3)]), both, Step::Keys(8)], "it moves the finished orbit 22 as well as the open orbit 21");
 }
 
+/// A preview ends the count only where the orbits stand as the commit left them that finished one. The solver can have taken that commit back,
+/// or made another one on the finished orbit, and then nobody knows whether they were in the next orbit already.
+#[test]
+fn line_4_counts_on_over_a_preview_on_a_state_without_the_finished_orbit() {
+    let (large, next) = (Step::Star(21, 0), Step::Preview(21, 0));
+    let play = |steps: &[Step]| Played::new(&[MIDDLE, large], &[&[MIDDLE], steps, &[large]].concat(), false);
+    let unsure = |played: &Played| {
+        let judged = played.only(4, Unprovable);
+        let why = "on the state that it was made on, that commit did not stand or a later one had moved a finished orbit";
+        assert!(judged.open.iter().any(|open| open.contains("nobody knows whether preview") && open.contains(why)), "{:?}", judged.open);
+    };
+    // With ten inputs in all it does not matter, and with more than ten up to that preview it does not help.
+    play(&[Step::Undo, next, Step::Redo, Step::Keys(6)]).lines([Passed; 4]);
+    unsure(&play(&[Step::Undo, next, Step::Redo, Step::Keys(7)]));
+    play(&[Step::Undo, Step::Keys(9), next, Step::Redo]).only(4, Failed);
+    play(&[Step::Undo, Step::Redo, next, Step::Keys(20)]).lines([Passed; 4]);
+    play(&[Step::Star(22, 5), next, Step::Undo, Step::Keys(5)]).lines([Passed; 4]);
+    unsure(&play(&[Step::Star(22, 5), next, Step::Undo, Step::Keys(6)]));
+    // The row says itself on which state it was made.
+    for (key, to) in [("state", hash("another state")), ("order", Value::Null), ("order", int(1))] {
+        let mut played = play(&[next, Step::Keys(9)]);
+        played.lines([Passed; 4]);
+        set(played.rows.iter_mut().filter(|r| is(r, "previews")).nth(1).unwrap(), key, to);
+        unsure(&played);
+    }
+    // Nobody knows it of the first preview, but the second one is known, on a commit that moved the open orbit alone.
+    let stars = [MIDDLE, large, Step::Star(21, 5)];
+    let mut played = Played::new(&stars, &stars, false);
+    set(played.rows.iter_mut().filter(|r| is(r, "previews")).nth(1).unwrap(), "state", hash("another state"));
+    assert_eq!(played.judge().lines[3], Passed);
+    // A commit between them that leaves the finished orbits alone changes nothing. Orbit 26 is not in run 1's bar.
+    let other = Step::Star(26, 0);
+    Played::new(&[MIDDLE, other, large], &[MIDDLE, other, next, Step::Keys(20), large], false).lines([Passed; 4]);
+}
+
 /// A star on orbit 29 moves six pieces of orbit 26 as well, which is no factor there. So it is work on orbit 29.
 #[test]
 fn a_correction_that_moves_the_next_orbit_in_passing_does_not_end_the_count() {
@@ -1049,8 +1092,7 @@ fn line_4_counts_on_over_a_preview_on_another_solve() {
         // Right after the commit that finished the first orbit.
         let done = played.rows.iter().position(|r| is(r, "action")).unwrap() + 1;
         let at = v(&played.rows[done - 1], "at").as_i64().unwrap() + 1;
-        let own = |kind: &str, fields: [(&str, Value); 2]| {
-            let mut row = object(fields);
+        let own = |kind: &str, mut row: Value| {
             for (key, to) in [("at", Value::Int(at)), ("from", text("host")), ("kind", text(kind)), ("launch", int(1)), ("opening", int(2)), ("seq", Value::Int(at))] {
                 set(&mut row, key, to);
             }
@@ -1058,7 +1100,8 @@ fn line_4_counts_on_over_a_preview_on_another_solve() {
         };
         // Its word is that of the next orbit, so only the solve tells the two apart.
         let next = v(played.entries.iter().rfind(|e| is(e, "word")).unwrap(), "literal").clone();
-        let rows = [own("opening", [("epoch", int(2)), ("genesis", hash(genesis))]), own("previews", [("id", int(9001)), ("last", next)])];
+        let preview = object([("id", int(9001)), ("last", next), ("order", int(2)), ("state", v(&played.entries[1], "after").clone())]);
+        let rows = [own("opening", object([("epoch", int(2)), ("genesis", hash(genesis))])), own("previews", preview)];
         played.rows.splice(done..done, rows);
         assert_eq!(played.judge().lines[3], outcome, "{genesis}");
     }
