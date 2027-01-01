@@ -246,7 +246,8 @@ impl<S: Store> CommandLayer<S> {
         let (version, plan) = self.own_plan();
         let orbit = self.working_orbit()? as u64;
         let tool = plan.orbits.get(&orbit).and_then(|own| own.tool.as_ref());
-        let taken = [None, tool].map(|tool| self.taken(orbit, version, tool));
+        let now = tool.map(|tool| self.tool_now(tool).unwrap_or_else(|_| tool.clone()));
+        let taken = [None, now.as_ref()].map(|tool| self.taken(orbit, version, tool));
         taken.into_iter().find(|taken| digest(taken) == hash)
     }
 
@@ -270,12 +271,8 @@ impl<S: Store> CommandLayer<S> {
         let missing =
             |what: &str| Error::new(code::NAMED_OBJECT_INVALID, format!("The plan has no {what} for O{orbit:02}."));
         let tool = match own.tool.filter(|_| with_tool) {
-            Some(tool) => {
-                if !(replayed && matches!(tool, PlanTool::Module { .. })) {
-                    self.tool_there(&tool)?;
-                }
-                Some(tool)
-            }
+            Some(tool) if replayed && matches!(tool, PlanTool::Module { .. }) => Some(tool),
+            Some(tool) => Some(self.tool_now(&tool)?),
             None if with_tool => return Err(missing("tool")),
             None => None,
         };
@@ -287,17 +284,28 @@ impl<S: Store> CommandLayer<S> {
             [None, None] => return Err(missing("buffer A and buffer B")),
         };
         let (writes, let_go) = self.to_orbit(orbit as usize, buffers)?;
+        if writes.is_empty() && tool.is_none() {
+            let why = format!("O{orbit:02} is the working orbit already, and no buffer would change.");
+            return none(code::NAMED_OBJECT_INVALID, why);
+        }
         let taken = self.taken(orbit, self.own_plan().0, tool.as_ref());
         Ok(Taking { writes, let_go, result: digest(&taken) })
     }
 
     /// `solve.plan.take {plan, orbit, tool, buffers}`: one action of the desk's history, once all of it is found to hold.
+    /// Where only the tool is taken and no role changes there is nothing to step back to, so the press completes and names
+    /// the tool without an action, and no redo is lost.
     fn take_plan(&mut self, meta: Meta, args: &Value) -> Result<(Option<u64>, Status), Error> {
         let Taking { writes, let_go, result } = self.taking(args, false)?;
         let asked = !let_go.is_empty();
         if asked && !meta.confirm {
             let why = format!("This lets go {}. It needs a confirmation.", let_go.join(", "));
             return none(code::CONFIRMATION_REQUIRED, why);
+        }
+        if writes.is_empty() {
+            let result = Some(ResultRef { job: None, digest: result });
+            let done = Completion { kind: CompletionKind::Workspace, revision: self.revision.clone(), result };
+            return Ok((None, Status::Completed(done)));
         }
         let writes = self.checked_writes(TAKE, &result, Cow::Owned(writes))?;
         let job = self.next_job();
@@ -420,47 +428,45 @@ impl<S: Store> CommandLayer<S> {
         Ok(None)
     }
 
-    /// Whether `tool` is there at exactly the version that the plan names, or why it is not. The engine keeps the macros and
-    /// asks the host about a module ([`ModuleVersions::there`]).
-    fn tool_there(&self, tool: &PlanTool) -> Result<(), Error> {
+    /// `tool` as it stands now, or why it is not there. A macro is there while its record holds what it held at the version
+    /// that the plan names, and the answer has the version of now: a step taken back and again brings the same macro back
+    /// at a later one. The engine keeps the macros and asks the host about a module ([`ModuleVersions::there`]).
+    fn tool_now(&self, tool: &PlanTool) -> Result<PlanTool, Error> {
         match tool {
-            PlanTool::Macro { .. } => {
-                self.macro_pin(&tool.write()).map(|_| ()).or_else(|gone| none(code::NAMED_OBJECT_INVALID, gone.detail))
+            PlanTool::Macro { record, version } => {
+                let named = self.macro_versions.get(&(record.clone(), *version));
+                match self.records.get(record).filter(|held| named.is_some() && held.value.as_ref() == named) {
+                    Some(held) => Ok(PlanTool::Macro { record: record.clone(), version: held.version }),
+                    None => {
+                        let gone = self.macro_pin(&tool.write()).err().map(|error| error.detail);
+                        none(code::NAMED_OBJECT_INVALID, gone.unwrap_or_else(|| format!("`{record}` is another macro")))
+                    }
+                }
             }
             PlanTool::Module { module } => match self.module_there(module) {
-                Some(true) => Ok(()),
+                Some(true) => Ok(tool.clone()),
                 Some(false) => none(code::NAMED_OBJECT_INVALID, format!("The module `{module}` is not there.")),
                 None => none(code::NAMED_OBJECT_INVALID, format!("Nobody can say here whether `{module}` is there.")),
             },
         }
     }
 
-    /// A tool as the readings give it: as the plan names it, with its name and whether it is missing, which is `null` for a
-    /// module while no host can say.
+    /// A tool as the readings give it: as it stands now, or as the plan names it where it is missing, with its name and
+    /// whether it is missing, which is `null` for a module while no host can say.
     fn told_tool(&self, tool: &PlanTool) -> Value {
+        let now = self.tool_now(tool);
         let (name, missing) = match tool {
-            PlanTool::Macro { record, .. } => {
-                (record.strip_prefix(MACRO_PREFIX).unwrap_or(record), Some(self.tool_there(tool).is_err()))
-            }
+            PlanTool::Macro { record, .. } => (record.strip_prefix(MACRO_PREFIX).unwrap_or(record), Some(now.is_err())),
             PlanTool::Module { module } => {
                 (module.split('@').next().unwrap_or(module), self.module_there(module).map(|there| !there))
             }
         };
-        let mut told = tool.write();
+        let mut told = now.as_ref().unwrap_or(tool).write();
         if let Value::Object(fields) = &mut told {
             fields.insert("name".to_owned(), text(name));
             fields.insert("missing".to_owned(), or_null(missing.map(Value::Bool)));
         }
         told
-    }
-
-    /// How the closed locks hold `orbit`: `none`, `partial` or `whole`.
-    fn lock_of(&self, orbit: usize) -> &'static str {
-        if self.protected.orbits().contains(&orbit) {
-            "whole"
-        } else {
-            "none"
-        }
     }
 
     /// Follows the action `t`, once the records, the solve and the timer have taken it over.
@@ -532,6 +538,7 @@ impl<S: Store> CommandLayer<S> {
             let of = |name: &str| fields.get(name).cloned().unwrap_or(Value::Null);
             [of("note"), or_null(own.tool.as_ref().map(|tool| self.told_tool(tool))), of("buffers")]
         };
+        let locks = self.shares()?;
         let hours = nat(self.solve_time().get("seconds")).map(|_| self.seconds_on());
         let on = |place: usize| or_null(hours.map(|hours| number(hours[place])));
         let nothing = OrbitPlan::default();
@@ -543,7 +550,7 @@ impl<S: Store> CommandLayer<S> {
                 ("orbit", number(orbit as u64)),
                 ("left", or_null(left(orbit))),
                 ("pieces", number(members[orbit].len() as u64)),
-                ("lock", text(self.lock_of(orbit))),
+                ("lock", text(locks[orbit].name())),
                 ("note", note),
                 ("tool", tool),
                 ("buffers", buffers),
@@ -581,14 +588,14 @@ impl<S: Store> CommandLayer<S> {
             return form("a day takes `since`, a time in the form 2026-12-31T00:00:00Z");
         };
         let noted = |order: &u64| self.ledger.notes.get(order).is_some_and(|note| *note.utc >= *since);
-        let line = self.line();
-        let solves: BTreeSet<u64> = line.iter().map(|order| self.completion.solve_at(*order)).collect();
+        let mut solves: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        self.line().into_iter().for_each(|at| solves.entry(self.completion.solve_at(at)).or_default().push(at));
         let mut commits = BTreeMap::new();
         let mut finished = Some(BTreeSet::new());
-        for solve in solves {
+        for (solve, steps) in solves {
             let today = |order: &u64| self.utc_of(solve, *order).is_some_and(|utc| utc >= since);
             let made: BTreeMap<u64, usize> =
-                self.commits_in(solve).0.into_iter().filter(|(order, _)| today(order)).collect();
+                self.commits_of(solve, steps.iter()).0.into_iter().filter(|(order, _)| today(order)).collect();
             if made.is_empty() {
                 continue;
             }

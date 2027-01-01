@@ -18,6 +18,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use c600_command::layer::kept::{Kept, Plan};
+use c600_command::layer::solve_record;
 use c600_command::layer::timer::Pulse;
 use c600_command::{
     code, draft_args, solving, Caller, Clock, CommandLayer, Direction, Error, Fate, Genesis, HeadlessFrames, History,
@@ -593,6 +594,10 @@ fn the_answer_has_the_form_that_the_window_reads() {
     let lock = json::object([("confirm", Value::Bool(true)), ("orbits", numbers(&[7]))]);
     f.done("protection.orbit.set", lock);
     assert_eq!([4, 7].map(|orbit| f.tile(orbit, "lock")), [text("none"), text("whole")]);
+    // A closed layer that holds one place of an orbit says so too.
+    let holds = format!(r#"{{"groups": [], "orbits": [], "pieces": [], "places": [{}]}}"#, own[0]);
+    f.done("protection.layer.save", read(&format!(r#"{{"holds": {holds}, "name": "one place", "on": true}}"#)));
+    assert_eq!([4, 7, 1].map(|orbit| f.tile(orbit, "lock")), [text("partial"), text("whole"), text("none")]);
 }
 
 // ----- 2: the edits -----
@@ -1170,6 +1175,39 @@ fn the_day_has_what_was_done_since() {
     assert_eq!(of(&f.day(midnight), "commits"), number(4));
 }
 
+/// Never: what is done in the first second of a day stands on the day before.
+#[test]
+fn a_day_begins_with_its_first_second() {
+    let mut f = Solve::new();
+    let midnight = NOON + 43_200;
+    WALL.set(midnight - 1);
+    f.done("solve.goal.begin", json::object([("done", text("")), ("name", text("the last one"))]));
+    f.turn(&star(4));
+    WALL.set(midnight);
+    f.done("solve.goal.end", json::object([("goal", read(r#"{"record": "goal/1", "version": 1}"#))]));
+    f.turn(&back(&star(4)));
+    let of = |since: u64| ["commits", "finished", "goals"].map(|name| f.day(since).get(name).unwrap().clone());
+    let goals = Value::Array(vec![text("the last one")]);
+    assert_eq!(of(midnight), [number(1), numbers(&[4]), goals.clone()]);
+    assert_eq!(of(midnight - 1), [number(2), numbers(&[4]), goals]);
+    assert_eq!(of(midnight + 1), [number(0), numbers(&[]), Value::Array(vec![])]);
+}
+
+/// Never: the page of a day reads the whole line of the session again for each of its solves.
+#[test]
+fn the_day_reads_the_line_once() {
+    let mut f = Solve::new();
+    for _ in 0..4 {
+        f.turn(&star(4));
+        f.turn(&star(7));
+        f.scramble();
+    }
+    f.turn(&star(9));
+    let before = solve_record::probe::lines();
+    assert_eq!(f.day(NOON - 100).get("commits"), Some(&number(9)));
+    assert_eq!(solve_record::probe::lines() - before, 1);
+}
+
 /// Never: a number that nobody knows is 0, or an action without a time stands on a day.
 #[test]
 fn what_is_not_known_of_a_day_is_null() {
@@ -1270,6 +1308,45 @@ fn a_tool_that_is_gone_is_missing_by_its_own_name() {
         let told = [("missing", missing), ("module", text(module)), ("name", text(name))];
         assert_eq!(f.tile(4, "tool"), json::object(told));
     }
+}
+
+/// Never: a macro that a step back and the step again brought back is said to be missing. It stands at a later version, as
+/// every record does (KN0.8), and is the macro that the plan names: the plan says at which version, and takes it over.
+/// Another macro in its place is another one, whatever its version.
+#[test]
+fn a_tool_that_came_back_is_the_tool_of_the_plan() {
+    let mut f = Solve::new();
+    f.turn(&star(4));
+    f.save("ring", &star(4));
+    f.plan(&[order(&[4]), edit("tool", Some(4), macro_tool("ring", 1))]);
+    let tool = |missing: bool, version: i64| {
+        let Value::Object(mut tool) = macro_tool("ring", version) else { unreachable!() };
+        tool.extend([("name".to_owned(), text("ring")), ("missing".to_owned(), Value::Bool(missing))]);
+        Value::Object(tool)
+    };
+    let told = |f: &Solve, tool: Value| {
+        for f in [f, &f.reopened()] {
+            assert_eq!((f.tile(4, "tool"), f.told("next").get("tool")), (tool.clone(), Some(&tool)));
+        }
+    };
+    f.desk_undo();
+    told(&f, tool(true, 1));
+    f.refuses(TAKE, f.taking(4, true, false), code::NAMED_OBJECT_INVALID);
+    f.desk_redo();
+    told(&f, tool(false, 3));
+    f.save("ring", &star(7));
+    told(&f, tool(true, 1));
+    f.refuses(TAKE, f.taking(4, true, false), code::NAMED_OBJECT_INVALID);
+    f.desk_undo();
+    told(&f, tool(false, 5));
+    f.switch(4);
+    let receipt = f.press(TAKE, f.taking(4, true, false));
+    let Status::Completed(done) = &receipt.status else { panic!("{:?}", receipt.status) };
+    let taken = f.layer.plan_taken(&done.result.as_ref().unwrap().digest).unwrap();
+    assert_eq!(taken.get("tool"), Some(&macro_tool("ring", 5)));
+    // At a version that never stood there is nothing, also where the macro itself stands.
+    f.plan(&[edit("tool", Some(4), macro_tool("ring", 6))]);
+    told(&f, tool(true, 6));
 }
 
 // ----- 6: a stop, and a journal -----
@@ -1681,6 +1758,57 @@ fn on_the_orbit_that_is_worked_on_only_the_buffers_change() {
     assert!(detail.contains("Target"), "{detail}");
 }
 
+/// Never: the tool of the sheet cannot be taken because the solver is on the orbit already, or a press that changes no role
+/// costs the solver a step back, a redo or a question.
+#[test]
+fn on_the_orbit_that_is_worked_on_the_tool_alone_can_be_taken() {
+    let own = places(4);
+    let mut f = Solve::new();
+    f.turn(&star(4));
+    f.save("ring", &star(4));
+    let tool = macro_tool("ring", 1);
+    f.plan(&[order(&[4]), edit("tool", Some(4), tool.clone()), edit("buffers", Some(4), numbers(&own[..2]))]);
+    f.switch(4);
+    f.target(own[5], own[6]);
+    f.buffer("A", own[0]);
+    f.buffer("B", own[1]);
+    f.buffer("B", own[2]);
+    f.desk_undo();
+    let redo = f.layer.desk_hint(Direction::Redo);
+    assert!(redo.is_some());
+    // The tool without the buffers, and the tool with the buffers as they stand.
+    for buffers in [false, true] {
+        let before = f.stands();
+        let receipt = f.press(TAKE, f.taking(4, true, buffers));
+        let Status::Completed(done) = &receipt.status else { panic!("{:?}", receipt.status) };
+        let taken = f.layer.plan_taken(&done.result.as_ref().unwrap().digest).unwrap();
+        assert_eq!((taken.get("tool"), taken.get("orbit")), (Some(&tool), Some(&number(4))));
+        assert_eq!(taken.get("plan"), Some(&f.told("plan")));
+        assert_eq!(f.stands(), before, "nothing of the roles changed, so it is no step of a history");
+        assert_eq!(f.layer.desk_hint(Direction::Redo), redo);
+    }
+    assert_eq!(f.reopened().hands(), f.hands());
+    // Without the tool there is nothing to take, and a tool that is gone is refused here as elsewhere.
+    for buffers in [false, true] {
+        f.refuses(TAKE, f.taking(4, false, buffers), code::NAMED_OBJECT_INVALID);
+    }
+    f.plan(&[edit("tool", Some(4), macro_tool("ring", 2))]);
+    f.refuses(TAKE, f.taking(4, true, false), code::NAMED_OBJECT_INVALID);
+    f.plan(&[edit("tool", Some(4), Value::Null)]);
+    f.refuses(TAKE, f.taking(4, true, false), code::NAMED_OBJECT_INVALID);
+    // A buffer that the tool is taken with still changes as one step, after the question.
+    f.plan(&[edit("tool", Some(4), tool), edit("buffers", Some(4), numbers(&[own[0], own[3]]))]);
+    f.refuses(TAKE, f.taking(4, true, true), code::CONFIRMATION_REQUIRED);
+    f.done(TAKE, sure(f.taking(4, true, true)));
+    assert_eq!(f.hands().2, [Some(own[0]), Some(own[3])]);
+    // No journal has an action for the tool alone.
+    let mut store = f.layer.store().clone();
+    let last = store.log.last_mut().unwrap();
+    last.records.clear();
+    last.confirm = false;
+    assert!(open_as_it_is(store).recovery().is_some());
+}
+
 /// Never: a journal with a take-over, or a Next, that no press of the solver makes opens as if nothing was.
 #[test]
 fn a_take_over_that_no_press_makes_stops_the_opening() {
@@ -1764,6 +1892,26 @@ impl Solve {
     fn activate(&mut self) -> u64 {
         self.done(NEXT[2], self.bookmark())
     }
+}
+
+/// Never: a record under the name of Next that another row wrote while the name was free counts as the solver's Next.
+#[test]
+fn a_record_that_another_row_wrote_is_no_next() {
+    let mut f = Solve::new();
+    let own = places(4);
+    let payload = json::object([("destination", number(own[6])), ("piece", number(own[5]))]);
+    f.done(RECORD_ROW, json::object([("payload", payload), ("provenance", text("{}")), ("record", text("next"))]));
+    let mut store = f.layer.store().clone();
+    store.log[0].record.as_mut().unwrap().name = "solving/next".into();
+    store.log[0].history = None;
+    let layer = open(store);
+    assert_eq!(layer.recovery(), None);
+    let mut f = Solve::over(layer);
+    assert!(f.layer.record("solving/next").is_some());
+    assert_eq!(f.kept(), Value::Null);
+    f.next_at(4, 1, 2);
+    assert_eq!((f.kept().get("piece"), f.kept().get("version")), (Some(&number(own[1])), Some(&number(2))));
+    assert_eq!(f.reopened().kept(), f.kept());
 }
 
 /// Never: Next stands there that the solver did not set, or a step loses it.
@@ -1874,12 +2022,13 @@ fn next_is_refused_as_the_target_is_and_by_its_version() {
     let pair =
         |piece: i64, destination: i64| json::object([("destination", number(destination)), ("piece", number(piece))]);
     let centre = places(-1)[0];
-    for (piece, destination) in [(own[0], other[0]), (-1, own[0]), (own[0], PIECES as i64), (centre, places(-1)[1])] {
+    for (piece, destination) in [(own[0], other[0]), (-1, own[0]), (centre, places(-1)[1])] {
         let args = pair(piece, destination);
         let target = refusal(&f.press("target.current.set", args.clone())).code;
         f.refuses(NEXT[0], args, target);
     }
     f.refuses(NEXT[0], pair(centre, centre), code::NAMED_OBJECT_INVALID);
+    f.refuses(NEXT[0], pair(own[0], PIECES as i64), code::ARGUMENT_FORM);
     f.refuses(NEXT[0], json::object([("piece", number(own[0]))]), code::ARGUMENT_FORM);
     f.refuses(NEXT[0], args_with(pair(own[0], own[1]), "piece", text("0")), code::ARGUMENT_FORM);
     f.refuses(NEXT[0], sure(pair(own[0], own[1])), code::ARGUMENT_FORM);

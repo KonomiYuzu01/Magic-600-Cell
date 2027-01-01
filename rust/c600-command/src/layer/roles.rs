@@ -99,17 +99,18 @@ pub(super) fn goes(row: &str) -> bool {
     [SWITCH_ROW, plan::TAKE, next::ACTIVATE].contains(&row)
 }
 
-/// Whether `transaction`, under a row of this file or one that goes to another orbit, may write the record `name`: such a
-/// row the four records of a switch, an assignment the one buffer that it assigns, and an unlock none.
+/// Whether `row`, one of this file or one that goes to another orbit, writes the record `name`: such a row the four records
+/// of a switch, an assignment a buffer, and an unlock none.
+pub(super) fn writes(row: &str, name: &str) -> bool {
+    (goes(row) && SWITCHED.contains(&name)) || (row == ASSIGN_ROW && BUFFERS.contains(&name))
+}
+
+/// Whether `transaction`, under such a row, may write the record `name`: an assignment alone only the one buffer that it
+/// assigns.
 pub(super) fn owns(transaction: &Transaction, name: &str) -> bool {
-    match transaction.row.as_str() {
-        row if goes(row) => SWITCHED.contains(&name),
-        ASSIGN_ROW => {
-            let one = transaction.record.as_ref().is_some_and(|write| write.name == name);
-            BUFFERS.contains(&name) && (one || transaction.kind == TransactionKind::Workspace)
-        }
-        _ => false,
-    }
+    let one = || transaction.record.as_ref().is_some_and(|write| write.name == name);
+    writes(&transaction.row, name)
+        && (goes(&transaction.row) || transaction.kind == TransactionKind::Workspace || one())
 }
 
 /// Whether a replayed write of `name` alone under `row` is this file's to judge ([`CommandLayer::replay_role`]).
@@ -345,8 +346,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The writes that go to `orbit` with `planned` as the buffers, and what the solver has set that they let go, by name.
-    /// Where the solver works on it already, the Target stays, so no buffer goes to its position, and what would change
-    /// nothing is refused.
+    /// Where the solver works on it already, the Target stays, so no buffer goes to its position, and where no buffer would
+    /// change either there is nothing to write.
     pub(super) fn to_orbit(
         &self,
         orbit: usize,
@@ -357,7 +358,7 @@ impl<S: Store> CommandLayer<S> {
         let here = self.working_orbit() == Some(orbit);
         if here {
             if planned.is_none() || pair == held {
-                return Err(invalid(format!("O{orbit:02} is the working orbit already, and no buffer would change")));
+                return Ok((Vec::new(), Vec::new()));
             }
             if let Some(place) = target.filter(|target| pair.contains(&Some(*target))) {
                 return Err(three_places("the Target", &self.place_words(place)));

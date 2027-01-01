@@ -175,6 +175,12 @@ fn the_receipt_of_a_take_over_names_the_tool_with_its_version() {
         undo();
         assert_eq!(at(&host.reading("solve.roles").unwrap(), "orbit"), &Value::Null);
     }
+    // On the orbit already, with the buffers as the plan has them: the tool is named, and there is nothing to step back to.
+    take(false);
+    let before = at(&host.status().unwrap(), "desk").clone();
+    assert_eq!(at(&take(true), "tool"), &parsed(tool));
+    assert_eq!(at(&newest(&host), "result/tool"), &parsed(tool));
+    assert_eq!(at(&host.status().unwrap(), "desk"), &before);
     // A shipped module is there by its name; whether a version of the solver's own is, this host cannot say yet.
     let missing = |module: &str| {
         plan(&host, &format!(r#"[{{"set":"tool","orbit":7,"to":{{"module":"{module}"}}}}]"#));
@@ -186,7 +192,7 @@ fn the_receipt_of_a_take_over_names_the_tool_with_its_version() {
     let lines = host.record_lines().unwrap();
     let results = lines.as_array().unwrap().iter().map(|line| at(line, "receipt/result"));
     let taken: Vec<_> = results.filter(|result| result.get("type") == Some(&text("plan"))).collect();
-    assert_eq!(taken.len(), 2);
+    assert_eq!(taken.len(), 4);
     assert!(taken.iter().all(|result| result.get("tool").is_none()));
 }
 
