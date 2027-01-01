@@ -531,7 +531,7 @@ struct Step {
 }
 
 /// Every action that says where it stands, in the desk's history or in none, and the undo and redo of the desk.
-fn steps() -> [Step; 14] {
+fn steps() -> [Step; 17] {
     let nothing: fn(&mut Solve) = |_| {};
     [
         Step { name: "an edit of the draft", setup: nothing, act: |f| f.edit("Core", &[3, 4]) },
@@ -567,6 +567,31 @@ fn steps() -> [Step; 14] {
                 f.layer("Cross", 812, true);
             },
             act: |f| f.remove("lock/1"),
+        },
+        Step {
+            name: "the lock of a place",
+            setup: |f| {
+                f.ok("protection.position.protect", object([("mode", text("exact")), ("position", number(812))]));
+            },
+            act: |f| {
+                let args = [("confirm", Value::Bool(true)), ("mode", text("both")), ("position", number(812))];
+                f.ok("protection.position.release", object(args));
+            },
+        },
+        Step {
+            name: "a block",
+            setup: nothing,
+            act: |f| {
+                f.ok("block.add_home", object([("mode", text("exact")), ("positions", letters(&[812, 7]))]));
+            },
+        },
+        Step {
+            name: "a set that the solver saves",
+            setup: nothing,
+            act: |f| {
+                let args = [("kind", text("position")), ("members", letters(&[812, 7])), ("name", text("ring"))];
+                f.ok("set.save", object(args));
+            },
         },
         Step { name: "an arrangement", setup: |f| f.arrange("YWJj"), act: |f| f.arrange("ZGVm") },
         Step { name: "a tool's record", setup: nothing, act: |f| f.tool("words/kept", "one") },

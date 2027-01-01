@@ -75,14 +75,15 @@ const SHEET: &str = r#"{"payload": [1, 2], "provenance": "block", "record": "own
 const RESERVED: [&str; 9] =
     ["branch/", "goal/", "stretch/", "lock/", "block/", "plan/", "macro-socket/", "box/", "claim/"];
 
-/// The older rows that nobody had built, which go to the handlers of the round's packages, as in [`ROWS`].
+/// The older rows that go to the handlers of the round's packages, with arguments of their forms; the last member says
+/// whether the row is built.
 const OLDER: [(&str, &str, bool); 6] = [
     ("session.branch.select", r#"{"head": 0}"#, true),
-    ("protection.position.protect", r#"{"mode": "exact", "position": 7}"#, false),
-    ("protection.position.release", r#"{"mode": "both", "position": 7}"#, false),
-    ("block.add_current", r#"{"mode": "exact", "positions": [7]}"#, false),
-    ("block.add_home", r#"{"mode": "position", "positions": [7]}"#, false),
-    ("block.remove", r#"{"requirement": "r"}"#, false),
+    ("protection.position.protect", r#"{"mode": "exact", "position": 7}"#, true),
+    ("protection.position.release", r#"{"mode": "both", "position": 7}"#, true),
+    ("block.add_current", r#"{"mode": "exact", "positions": [7]}"#, true),
+    ("block.add_home", r#"{"mode": "position", "positions": [7]}"#, true),
+    ("block.remove", r#"{"requirement": {"position": 7}}"#, true),
 ];
 
 struct Reader;
@@ -173,11 +174,7 @@ fn the_rounds_rows_are_the_tables() {
 fn a_row_that_is_not_built_says_so_and_writes_nothing() {
     let mut f = fixture();
     for (id, args, _) in ROWS.into_iter().chain(OLDER).filter(|row| !row.2) {
-        let mut args = parse(args);
-        if id == "block.add_current" {
-            let Value::Object(given) = &mut args else { unreachable!("an object") };
-            given.insert("revision".to_owned(), f.layer.revision().to_json());
-        }
+        let args = parse(args);
         let before = (f.layer.revision().clone(), f.layer.store().log.len());
         assert_eq!(f.layer.availability(id).unwrap_err().code, code::ROW_NOT_BUILT, "{id}");
         let receipt = f.press(id, args);
@@ -605,6 +602,27 @@ fn the_rounds_arguments_have_closed_forms() {
         r#"{"groups": [], "more": [], "orbits": [], "pieces": [], "places": []}"#.to_owned(),
     ] {
         cases.push(("LayerMembers", bad, false));
+    }
+    let forms = [
+        ("PositionId", &["0", "177119"][..], &["-1", "177120", "\"1\"", "[1]", "null"][..]),
+        ("PositionIds", &["[0]", "[177119, 5, 5]"], &["[]", "[177120]", "[-1]", "7", "[\"1\"]", "null"]),
+        (
+            "BlockRequirementRef",
+            &[r#"{"position": 7}"#, r#"{"block": "home", "position": 7}"#, r#"{"block": "current", "position": 0}"#],
+            &[
+                "7",
+                "{}",
+                r#"{"block": "home"}"#,
+                r#"{"position": 177120}"#,
+                r#"{"block": "other", "position": 7}"#,
+                r#"{"block": null, "position": 7}"#,
+                r#"{"more": 1, "position": 7}"#,
+            ],
+        ),
+    ];
+    for (ty, good, bad) in forms {
+        cases.extend(good.iter().map(|value| (ty, value.to_string(), true)));
+        cases.extend(bad.iter().map(|value| (ty, value.to_string(), false)));
     }
     for ty in ["PlanEdits", "SocketList", "ClaimText", "ClaimOrigin"] {
         let most = 256 * 1024;

@@ -842,6 +842,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("ahead.rs", &[]),
+        ("blocks.rs", &[]),
         ("branches.rs", &[]),
         ("check.rs", &check),
         ("completion.rs", &[]),

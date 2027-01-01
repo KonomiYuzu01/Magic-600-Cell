@@ -1,5 +1,6 @@
 //! What the page of a piece reads of the session beside its journal (ADR-D01.24, revision 7; K2 P5-H): the end of the line
-//! on which the solver is, the macros of the library, and the saved filters and sets with all that the filters read.
+//! on which the solver is, the macros of the library, and the solver's saved filters, sets and blocks with all that the
+//! filters read.
 //!
 //! Each is captured on the layer's thread, which copies no word and no list of members for it: the records are shared. A
 //! host works them out on a thread of its own, and asks the layer whether what it captured still stands.
@@ -13,12 +14,14 @@ use c600_kernel::PIECES;
 use super::filter_check::{check_filter_record, FilterWorkspace};
 use super::filter_eval::{FilterInputs, SyncFilterEvaluator};
 use super::library::MacroRevisionRef;
+use super::lock_rows::Group;
+use super::locks::BLOCK_PREFIX;
 use super::origins::RecordOrigin;
 use super::{CommandLayer, MODE};
 use crate::filter::{decode_saved_filter_name, FilterAtomDeps, OpenPreviewBasis, FILTER_SAVED_PREFIX};
 use crate::macros::MACRO_PREFIX;
 use crate::receipt::Error;
-use crate::sets::{SavedSet, SAVED_SET_PREFIX};
+use crate::sets::SAVED_SET_PREFIX;
 use crate::store::Store;
 use crate::workspace::{RecordValue, WorkspaceRecord};
 
@@ -36,7 +39,7 @@ pub struct LineEnd {
 /// The macros of the library as they were captured, in its order, those that cannot be used included.
 pub type LibraryRecords = Vec<(MacroRevisionRef, Arc<RecordValue>)>;
 
-/// The saved filters and sets as they were captured, and all that the filters read.
+/// The saved filters, the sets and the blocks as they were captured, and all that the filters read.
 #[derive(Clone, Debug)]
 pub struct Holding(Arc<Captured>);
 
@@ -52,14 +55,14 @@ struct Captured {
     moved: Vec<i32>,
 }
 
-/// Which places the saved filters select, and which pieces or places the saved sets hold.
+/// Which places the saved filters select, and which pieces and places the sets and the blocks hold.
 pub struct Holders {
     /// What the filters read, besides the records.
     deps: FilterAtomDeps,
     /// `None` with Jumble on.
     filters: Option<Vec<(String, Bits)>>,
-    /// Each set's record, whether it holds pieces and not places, and its members.
-    sets: Vec<(String, bool, Bits)>,
+    /// The record of each block and set with its pieces and its places.
+    groups: Vec<(String, Bits, Bits)>,
 }
 
 /// The names of what holds one piece, in the order of the records.
@@ -67,8 +70,8 @@ pub struct Holders {
 pub struct HeldBy {
     /// `None` with Jumble on.
     pub filters: Option<Vec<String>>,
-    /// The records of the sets.
-    pub sets: Vec<String>,
+    /// The records of the blocks and of the sets.
+    pub groups: Vec<String>,
 }
 
 /// A set of pieces or places.
@@ -96,9 +99,13 @@ fn valued<'a>(
     here.filter_map(|(name, record)| Some((name, record.version, record.value.as_ref()?)))
 }
 
-/// The saved filters and sets among `records`.
+/// The saved filters, the blocks and the saved sets among `records`.
 fn holding(records: &BTreeMap<String, WorkspaceRecord>) -> impl Iterator<Item = (&String, u64, &Arc<RecordValue>)> {
-    valued(records, FILTER_SAVED_PREFIX).chain(valued(records, SAVED_SET_PREFIX))
+    valued(records, FILTER_SAVED_PREFIX).chain(groups(records))
+}
+
+fn groups(records: &BTreeMap<String, WorkspaceRecord>) -> impl Iterator<Item = (&String, u64, &Arc<RecordValue>)> {
+    valued(records, BLOCK_PREFIX).chain(valued(records, SAVED_SET_PREFIX))
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -136,7 +143,7 @@ impl<S: Store> CommandLayer<S> {
         })))
     }
 
-    /// Whether the filters and the sets hold now what they held when `captured` was. What `holders` says that no filter
+    /// Whether the filters, the sets and the blocks hold now what they held when `captured` was. What `holders` says that no filter
     /// reads is not compared, so that a turn or a preview works nothing out again that it does not touch.
     pub fn holding_stands(&self, captured: &Holding, holders: Option<&Holders>) -> bool {
         let then = &*captured.0;
@@ -166,8 +173,8 @@ impl<S: Store> CommandLayer<S> {
 }
 
 impl SyncFilterEvaluator {
-    /// Works out what the captured filters select and what the sets hold. A filter that cannot be used now selects nothing,
-    /// and a set that cannot be read holds nothing. `None` once `goes_on` says no.
+    /// Works out what the captured filters select and what the sets and the blocks hold. A filter that cannot be used now
+    /// selects nothing, and a set or a block that cannot be read holds nothing. `None` once `goes_on` says no.
     pub fn holders(&self, captured: &Holding, goes_on: &dyn Fn() -> bool) -> Result<Option<Holders>, Error> {
         let Captured { records, origins, model, inputs, moved, .. } = &*captured.0;
         let mut deps = FilterAtomDeps::default();
@@ -190,17 +197,16 @@ impl SyncFilterEvaluator {
                 filters.push((name, Bits::of(places)));
             }
         }
-        let mut sets = Vec::new();
-        for (record, _, value) in valued(records, SAVED_SET_PREFIX) {
+        let mut held = Vec::new();
+        for (record, _, value) in groups(records) {
             if !goes_on() {
                 return Ok(None);
             }
-            let name = &record[SAVED_SET_PREFIX.len()..];
-            let Ok(stored) = SavedSet::from_record(name, model, &value.payload) else { continue };
-            let members = stored.set.members.iter().map(|&member| member as usize);
-            sets.push((record.clone(), stored.set.kind == "identity", Bits::of(members)));
+            let Ok(group) = Group::read(record, Some(&value.payload), model) else { continue };
+            let bits = |members: &[u64]| Bits::of(members.iter().map(|&member| member as usize));
+            held.push((record.clone(), bits(&group.pieces), bits(&group.places)));
         }
-        Ok(Some(Holders { deps, filters: inputs.as_ref().map(|_| filters), sets }))
+        Ok(Some(Holders { deps, filters: inputs.as_ref().map(|_| filters), groups: held }))
     }
 }
 
@@ -211,11 +217,10 @@ impl Holders {
         let filters = |filters: &Vec<(String, Bits)>| {
             filters.iter().filter(|(_, places)| there(places)).map(|(name, _)| name.clone()).collect()
         };
-        let holds =
-            |(_, pieces, members): &&(String, bool, Bits)| if *pieces { members.has(piece) } else { there(members) };
+        let holds = |(_, pieces, places): &&(String, Bits, Bits)| pieces.has(piece) || there(places);
         HeldBy {
             filters: self.filters.as_ref().map(filters),
-            sets: self.sets.iter().filter(holds).map(|(record, ..)| record.clone()).collect(),
+            groups: self.groups.iter().filter(holds).map(|(record, ..)| record.clone()).collect(),
         }
     }
 }
@@ -230,6 +235,7 @@ mod tests {
 
     use super::*;
     use crate::filter::{saved_filter_record, FilterRule, SavedFilter};
+    use crate::sets::SavedSet;
     use crate::{HeadlessFrames, MemoryStore, Secret, Shell, Status, Table};
 
     const NAMES: [&str; 7] = ["orbit", "state", "active", "selected", "protected", "preview", "by set"];
@@ -315,7 +321,7 @@ mod tests {
         }
         // Each filter alone, since another one's dependencies would hide a missing one of its own.
         type Change = (&'static str, fn(&mut Solve));
-        let changes: [Change; 9] = [
+        let changes: [Change; 10] = [
             ("an orbit", |solve| drop(solve.run("orbit.switch", json::object([("orbit", Value::Int(3))])))),
             ("a piece", |solve| solve.layer.set_selected_piece(Some(70)).unwrap()),
             ("a lock", |solve| {
@@ -334,6 +340,11 @@ mod tests {
                 drop(solve.run("operation.execute", json::object([("preview", Value::Int(id as i64))])))
             }),
             ("a set", |solve| solve.set("ring", "position", &[7, 14, 21])),
+            ("a block", |solve| {
+                let places = Value::Array(vec![Value::Int(5), Value::Int(70)]);
+                let args = [("mode", Value::String("exact".to_owned())), ("positions", places)];
+                drop(solve.run("block.add_home", json::object(args)))
+            }),
             ("none", |_| {}),
         ];
         let mut again: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -373,8 +384,14 @@ mod tests {
         assert_eq!((read("a preview"), read("another preview")), (&["preview"][..], &["preview"][..]));
         assert!(["state", "preview"].iter().all(|name| read("a turn").contains(name)), "{again:?}");
         assert!(!read("a turn").contains(&"orbit"), "{again:?}");
-        assert_eq!(read("a set"), NAMES);
+        assert_eq!((read("a set"), read("a block")), (&NAMES[..], &NAMES[..]));
         assert_eq!(read("none"), [""; 0]);
+        // A block holds its pieces and its places, as a layer that holds the block does.
+        let groups = |piece, place| before[0].1.of(piece, place).groups;
+        assert_eq!(groups(5, Some(70)), ["block/home"]);
+        assert_eq!([groups(5, Some(9)), groups(9, Some(5)), groups(5, None)], [["block/home"]; 3]);
+        assert_eq!(groups(70, Some(7)), ["block/home", "set/ring"]);
+        assert_eq!(groups(9, Some(10)), [""; 0]);
         // The evaluation says no when it is told to stop.
         assert!(evaluator.holders(&before[0].0, &|| false).unwrap().is_none());
     }

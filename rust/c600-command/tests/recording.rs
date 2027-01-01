@@ -797,6 +797,7 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
             || matches!(row.id.as_str(), "session.timer.start" | "session.timer.stop")
             || row.id == "setup.row.use"
             || row.id == "protection.position.protect"
+            || row.id == "block.add_current"
             || row.action_guard.is_some()
             || recording::recording_row(&row.id)
             || CUSTOMISATION_ROWS.contains(&row.id.as_str());
@@ -818,6 +819,9 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
     // Closing the lock of a place asks nothing, so nothing but this keeps a playback from closing one with nobody there.
     assert_eq!(of("protection.position.protect"), Eligibility::User(UserReason::Confirmation));
     assert_eq!(of("protection.position.release"), Eligibility::User(UserReason::Confirm));
+    // What stands on a place is bound where the solver sees it. The home pieces are the same everywhere.
+    assert_eq!(of("block.add_current"), Eligibility::User(UserReason::Confirmation));
+    assert_eq!(of("block.add_home"), Eligibility::Unattended(Unattended::ViewOrWorkspace));
     assert_eq!(of("operation.preview"), Eligibility::User(UserReason::ExclusiveLane));
     assert_eq!(of("job.stop"), Eligibility::User(UserReason::FileOrApp));
     assert_eq!(of(RECORDING_PLAY_ROW), Eligibility::User(UserReason::Job));
