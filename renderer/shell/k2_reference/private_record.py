@@ -88,7 +88,7 @@ WORDS = frozenset((*WORKS, *"""at from kind launch seq driver host nonce exit co
     state end fate running committed completed refused failed cancelled superseded unknown_outcome stop lost look frame previews row delivery
     decision handed press pressed events outcome done undone unknown dropped actions last rows past copy
     research ropen rclose rbegin rfile rend rread rrefused overlay
-    counted checked saved located help view density was now layout_press""".split()))
+    counted checked saved located help view density was now layout_press layout_parts""".split()))
 DIGEST = re.compile("[0-9a-f]{64}")
 # The copies of a solve that the program keeps in a solve's folder (`renderer/bridge/host/src/lifecycle.rs`).
 COPY = re.compile("start|previous|recovery-[0-9a-f]{64}")

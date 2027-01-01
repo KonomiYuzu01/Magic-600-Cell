@@ -2283,7 +2283,7 @@ class C19LayoutKeeps(unittest.TestCase):
     def test_the_shell_gives_the_frame_what_a_layout_keeps_with_d02(self):
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertIn("if (ShellJumble.On) { frame.Keeps = new LayoutKeeps(); frame.ResetRow = RowsC.LayoutResetRow; }", chrome)
-        self.assertIn('case "workspace.reset": frame.ResetWorkspace(); break;', chrome)
+        self.assertIn('case "workspace.reset": ShellAdapters.LayoutBack(frame, null); break;', chrome)
         self.assertIn('"workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName => LayoutKeeps.NameReason(saveName, frame.PresetNames),', chrome)
         self.assertIn('case "workspace.set" when frame.Keeps is { } kept && LayoutKeeps.SwitchOf(argument) is { } load: frame.Say(kept.SetLoadSession(load)); break;', chrome)
         # The two forms come before the row's own arm, which reads every other argument as a layout's name.
@@ -2294,7 +2294,7 @@ class C19LayoutKeeps(unittest.TestCase):
         # ADR-D03 A20: the row that loads a layout file is carried beside the two.
         self.assertIn("|| ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow || command == LayoutKeeps.ApplyRow) && Keeps != null)\n", c)
         self.assertIn("LayoutResetRow => Frame?.Invoke()?.ResetReason(argument),", c)
-        self.assertIn("Frame?.Invoke()?.ResetWorkspace(LayoutKeeps.ResetLayout(argument));", c)
+        self.assertIn("if (Frame?.Invoke() is { } framed) ShellAdapters.LayoutBack(framed, LayoutKeeps.ResetLayout(argument));", c)
         self.assertIn("framed.Say(LayoutKeeps.CheckLine(argument, System.Text.Encoding.UTF8.GetString(bytes), framed.PresetNames, out bool refused), refused);", c)
         self.assertIn('["in_use"] = kept.Workspace, ["rearranged"] = kept.WorkspaceModified, ["saved"] = keeps.Saved.Select(id => keeps.Name(id)).ToArray(),', c)
         # Look Lab's own host keeps no layouts: its frame is as it was.

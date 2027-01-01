@@ -102,10 +102,16 @@ impl Kept {
         }
     }
 
+    /// Takes the folder away. Each source over its journal has to be dropped before: it has the journal's file open.
     fn end(self) {
         let Kept { pieces, layer, folder, .. } = self;
         drop((pieces, layer));
-        std::fs::remove_dir_all(folder).unwrap();
+        // The thread that reads the journal ends by itself, and nobody waits for it: until then Windows keeps the file.
+        let start = Instant::now();
+        while let Err(why) = std::fs::remove_dir_all(&folder) {
+            assert!(start.elapsed() < NEVER, "the folder stays in use: {why}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -144,6 +150,7 @@ fn an_answer_does_not_wait_for_the_journal() {
     let page = solve.whole(&source);
     let steps: Vec<_> = rows(&page, "steps").iter().map(|step| get(step, "step").clone()).collect();
     assert_eq!(steps, [number(2), number(1)]);
+    drop(source);
     solve.end();
 }
 
@@ -197,6 +204,7 @@ fn the_piece_asked_for_now_goes_first() {
         assert!(start.elapsed() < NEVER, "no page comes");
         std::thread::sleep(Duration::from_millis(1));
     }
+    drop(source);
     solve.end();
 }
 
@@ -220,6 +228,7 @@ fn a_list_that_failed_is_tried_again() {
     for list in ["filters", "groups", "macros"] {
         assert_eq!(rows(&page, list), [], "{list}");
     }
+    drop(late);
     solve.end();
     other.end();
 }
@@ -240,6 +249,7 @@ fn a_page_of_another_journal_gives_no_list() {
     assert_eq!(get(&solve.whole(&wrong), "steps"), &Value::Null);
     solve.pieces = Pieces::default();
     assert_eq!(rows(&solve.whole(&own), "steps").len(), 1);
+    drop((own, wrong));
     solve.end();
     other.end();
 }

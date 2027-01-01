@@ -16,6 +16,8 @@ CHECKS = (
     ("k0-life", r"LOOKLAB_K0_LIFE_PASS looked=[1-9]\d{2}"),
     # P5: no press and no key opens a lock unasked, in the part as it stands in its seat (app/Live/P5LocksUi.cs).
     ("p5-locks", r"LOOKLAB_P5_LOCKS_PASS looked=[3-9]\d"),
+    # P1: the steps stand in the tab that the layouts open, and the ring takes its turns by Enter (app/Live/AdrP1Ui.cs).
+    ("p1-steps", r"LOOKLAB_P1_STEPS_PASS looked=[1-9]\d"),
 )
 # What depends on how wide a text is runs a second time in the system's faces where the checkout has the packaged ones. GitHub's has
 # none, and its other widths found a field that stayed empty (31 December 2026).
@@ -47,6 +49,7 @@ FAULTS = (
     ("k0-over", "k0-over-box"),
     ("k0-life", "k0-life-keys"),
     ("p5-locks", "p5-locks-unasked"),
+    ("p1-steps", "p1-steps-drawer"),
 )
 
 

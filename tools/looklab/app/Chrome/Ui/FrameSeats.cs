@@ -205,6 +205,11 @@ public sealed partial class ChromeFrame
 
     private void Keep(string name, IPartControl part) { brought[name] = part; needs?.Put(part); part.Changed += () => dirty = true; dirty = true; }
 
+    // A layout opens the tab of a part that stands in a drawer, so the tab says that it is not open. That is the program's own fault, and the log
+    // tells of it, once.
+    private readonly HashSet<string> astray = new(StringComparer.Ordinal);
+    private void Astray(string pane) { if (brought.ContainsKey(pane) && astray.Add(pane)) Safe.Report($"a layout opens the tab {PaneName(pane)}, and its part stands in a drawer"); }
+
     // The parts that the frame has a control of its own for, until a package brings one.
     private static readonly IReadOnlyList<string> Framed = Array.AsReadOnly(new[] { Parts.Bar, Parts.Tools, Parts.Rail, Parts.Commit, Parts.Keys });
     // The one control of such a part.

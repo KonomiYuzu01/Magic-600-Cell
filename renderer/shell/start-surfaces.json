@@ -157,6 +157,9 @@
   "renderer/shell/project/ShellAdapters.Steps.cs": [
    {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the row of steps of the open solve in the column of the steps"}
   ],
+  "renderer/shell/project/ShellParts.cs": [
+   {"at": "else if (ShellJumble.Solving) Safe.Report(", "verdict": "live", "what": "a part that a package brings and that was not made is told of in the log"}
+  ],
   "renderer/shell/project/ShellAdapters.Strip.cs": [
    {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the relation strip of the open solve in the steps, and its marks in the views"}
   ],

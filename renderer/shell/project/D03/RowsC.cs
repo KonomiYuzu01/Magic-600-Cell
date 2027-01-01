@@ -191,7 +191,7 @@ public sealed class RowsC : IShellRows
         // C19 (ADR-D03.4): Reset is the one way back to a layout's own arrangement.
         if (command == LayoutResetRow)
         {
-            Frame?.Invoke()?.ResetWorkspace(LayoutKeeps.ResetLayout(argument));
+            if (Frame?.Invoke() is { } framed) ShellAdapters.LayoutBack(framed, LayoutKeeps.ResetLayout(argument));
             return;
         }
         // C19 (CR-D03-8): the user's layouts as a file of the sample store, and a file's check, which refuses it whole.

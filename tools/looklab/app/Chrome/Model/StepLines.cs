@@ -24,7 +24,7 @@ public static class StepLines
         if (row.IsEmpty) { lines.Add(new("none", new[] { new PartCell(Empty, PartCell.Dim, TextRole.Hint) }, Wraps: true)); return lines; }
         if (row.Steps is [{ Kind: RowStepKind.Bracket } round])
         {
-            lines.Add(new("there", new[] { Head("There"), new PartCell("Open", "accent.text", TextRole.Hint, Act: Open, Tip: "Make ordinary steps of the bracket again", End: true) }, Stop: true, Enter: Open));
+            lines.Add(new("there", new[] { Head("There"), new PartCell("Open", PartCell.Press, TextRole.Hint, Act: Open, Tip: "Make ordinary steps of the bracket again", End: true) }, Stop: true, Enter: Open));
             Steps(round.There, false);
             lines.Add(new("act", new[] { Head("Act") }));
             Steps(round.Act, false);
@@ -36,7 +36,7 @@ public static class StepLines
             lines.Add(new(Loose, new PartCell?[]
             {
                 new("+", PartCell.Dim, TextRole.Label), new(loose.Name, state is ShadowState.Held or ShadowState.Refused ? PartCell.Off : PartCell.Pending), Word(state),
-                new("+", "accent.text", Act: Keep, Tip: "Keep this step in the row (+)", End: true), new("\u00d7", Act: Drop, Tip: "Drop it (Esc)", End: true),
+                new("+", PartCell.Press, Act: Keep, Tip: "Keep this step in the row (+)", End: true), new("\u00d7", Act: Drop, Tip: "Drop it (Esc)", End: true),
             }.OfType<PartCell>().ToArray(), Stop: true, Enter: Keep, Tip: Says(state), Of: new StepOf(loose.Id, 0, 1, true)));
         return lines;
 
@@ -57,7 +57,7 @@ public static class StepLines
                 if (i < steps.Count - 1) Entry(Down, "Down");
                 if (row.Loose is { } with) Entry(Replace, "Put " + with.Name + " here");
                 Entry(Out, "Take it out");
-                void Entry(string act, string words) => lines.Add(new(step.Id + "/" + act, new[] { new PartCell(words, "accent.text", TextRole.Hint) }, 2, true, Act: act, Of: of));
+                void Entry(string act, string words) => lines.Add(new(step.Id + "/" + act, new[] { new PartCell(words, PartCell.Press, TextRole.Hint) }, 2, true, Act: act, Of: of));
             }
         }
     }

@@ -16,6 +16,8 @@ public enum SwitchSign { None, NotKnown, Off, On, Wrong }
 public sealed record PartCell(string Text, string Ink = PartCell.Plain, TextRole Type = TextRole.Value, string? Icon = null, SwitchSign Switch = SwitchSign.None, string? Act = null, string? Tip = null, bool End = false)
 {
     public const string Plain = "ink.primary", Dim = "ink.secondary", Off = "ink.off", Pending = "state.pending", Old = "state.stale", Warning = "severity.warning";
+    // What can be pressed, in words or as a sign, and what the pointer is on. Not "accent.text": that is the ink on the filled accent, dark on a dark ground.
+    public const string Press = "accent.line";
 }
 
 // One row. Stop: the arrows come to it. Act: what a press on the row does; Enter: what the key does, where that is another act. Of: whose

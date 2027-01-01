@@ -421,7 +421,10 @@ class LanguagePartsTests(unittest.TestCase):
         self.assertEqual(sorted(name for part in parts for name in part), sorted(members - self.without))
         self.assertLessEqual(set(rh.WINDOWS_RUST_SECONDS), members)
         loads = [sum(rh.WINDOWS_RUST_SECONDS.get(name, rh.DEFAULT_RUST_CRATE_SECONDS) for name in part) for part in parts]
-        self.assertLess(max(loads), 1.25 * min(loads))
+        # No part cuts a crate, so the longest one may be a part by itself and longer than the others.
+        shared = [load for load, part in zip(loads, parts) if len(part) > 1]
+        self.assertGreaterEqual(len(shared), self.rust.PARTS - 1)
+        self.assertLess(max(shared), 1.25 * min(shared))
 
     def test_crates_that_need_one_call_stay_together_and_no_crate_is_lost_unseen(self):
         def crate(name, asks=()):

@@ -114,7 +114,7 @@ fn files(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
                 open.push(entry.path());
             } else {
                 let name = entry.path().strip_prefix(folder).unwrap().to_owned();
-                found.push((name, fs::read(entry.path()).unwrap()));
+                found.push((name, common::bytes_beside_an_open_solve(&entry.path())));
             }
         }
     }

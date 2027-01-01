@@ -387,8 +387,10 @@ fn a_runs_word_typed_again_stays_the_scripts() {
         // A script of another author runs once the solver agreed to it.
         let trusted = |source: &str| {
             if author == "imported" {
-                host.receives("typed-again", source);
-                host.came(&sha256_hex(source.as_bytes()), "opened", "");
+                // Each in a folder of its own: a file that is open already is not read again.
+                let digest = sha256_hex(source.as_bytes());
+                host.receives(&format!("typed-again-{}", &digest[..8]), source);
+                host.came(&digest, "opened", "");
                 host.trust(source);
             }
         };

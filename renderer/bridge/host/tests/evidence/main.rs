@@ -142,9 +142,12 @@ fn works(told: &Told) -> Vec<Work> {
             "stop" => &["lost"],
             "press" => &["id"],
             "pressed" => &["id", "press"],
-            "dispatch" if row.get("layout_press").is_some() => {
-                assert_eq!(word(row, "row"), sha256_hex(b"work.layout.set"), "only a stored layout names the input that changed it");
-                &["id", "press", "events", "row", "previews", "look", "decision", "layout_press"]
+            "dispatch" if row.get("layout_press").or(row.get("layout_parts")).is_some() => {
+                assert_eq!(word(row, "row"), sha256_hex(b"work.layout.set"), "only a stored layout says what changed, and by which input");
+                match row.get("layout_press") {
+                    Some(_) => &["id", "press", "events", "row", "previews", "look", "decision", "layout_press", "layout_parts"],
+                    None => &["id", "press", "events", "row", "previews", "look", "decision", "layout_parts"],
+                }
             }
             "dispatch" => &["id", "press", "events", "row", "previews", "look", "decision"],
             "refused" => &["id", "work", "command", "press", "actions"],
@@ -265,8 +268,11 @@ fn journal(told: &Told, folder: &Path) {
             found.push(format!("epoch {}", epoch.canonical()));
         } else if let Some(tx) = frame.get("transaction") {
             let command = word(tx, "command");
-            let command =
-                if word(tx, "row") == "session.rollback" { command.rsplit_once('#').unwrap().0 } else { command };
+            let command = match word(tx, "row") {
+                "session.rollback" => command.rsplit_once('#').unwrap().0,
+                "file.box.set" => command.strip_suffix("#box").unwrap_or(command),
+                _ => command,
+            };
             let command = sha256_hex(command.as_bytes());
             found.push(format!("{} {command} {}", number(tx, "order"), word(tx, "post")));
         }
@@ -681,10 +687,25 @@ fn what_was_found_shown_and_saved_has_a_row() {
     let views: Vec<_> = of("view").iter().map(|row| (word(row, "row").to_owned(), number(row, "look"))).collect();
     assert_eq!(views, [(sha256_hex(b"analyse"), 1), (sha256_hex(b"solve"), 0)]);
     assert_eq!(["press", "was", "now"].map(|name| number(one("density"), name)), [502, 1, 0]);
-    // The first stored layout names the input that changed it, long over by then. Of the second nobody knew one, nor of the third.
-    let layouts: Vec<_> = of("dispatch").into_iter().filter(|row| word(row, "row") == sha256_hex(b"work.layout.set"))
-        .map(|row| (number(row, "press"), row.get("layout_press").and_then(Value::as_i64))).collect();
-    assert_eq!(layouts, [(0, Some(502)), (0, None), (0, None)]);
+
+    // Never: the record is lost because a file came into the box, an action of its own that the receipt does not name.
+    for (row, actions) in [("file.document.save_as", 1), ("file.document.save", 0), ("file.document.open", 1)] {
+        let (work, id) = (word(end(row)[0], "work"), at(end(row)[0], "id"));
+        assert_eq!(of("action").iter().filter(|action| (word(action, "work"), at(action, "id")) == (work, id)).count(), actions, "{row}");
+    }
+    journal(&told, &place.0.join("a"));
+}
+
+/// Never: a stored arrangement without what the window told of it, with what it told of another one, or with a press that is long over as
+/// its own. What the window tells is in no other row, and nobody guesses it where the window told nothing.
+#[test]
+fn a_stored_arrangement_says_what_changed() {
+    let told = told("arranged", &Place::new("arranged"));
+    whole(&told);
+    let stored = sha256_hex(b"work.layout.set");
+    let rows: Vec<_> = told.lines.iter().filter(|row| row.get("row").and_then(Value::as_str) == Some(&stored)).collect();
+    let layouts: Vec<_> = rows.iter().map(|row| (word(row, "kind"), number(row, "press"), ["layout_press", "layout_parts"].map(|name| row.get(name).and_then(Value::as_i64)))).collect();
+    assert_eq!(layouts, [("dispatch", 0, [Some(502), Some(4)]), ("dispatch", 0, [Some(502), Some(36)]), ("dispatch", 0, [None, None]), ("dispatch", 0, [None, Some(0)])]);
 }
 
 #[test]

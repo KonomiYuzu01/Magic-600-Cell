@@ -110,7 +110,8 @@ fn held(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
             if at.is_dir() {
                 open.push(at);
             } else {
-                found.insert(at.clone(), std::fs::read(at).unwrap());
+                let bytes = common::bytes_beside_an_open_solve(&at);
+                found.insert(at, bytes);
             }
         }
     }

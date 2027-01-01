@@ -721,7 +721,7 @@ public sealed partial class OverlaySession
                     if (reload) ReadLayouts();
                 }
                 // The solve has gone back to what it kept before that step. What stands now is kept in the next frame.
-                if (_held && _input != null) _pending.Add((ByHand(_window!.Tracker.Capture()), _input, 0, true));
+                if (_held && _input != null) Pends(ByHand(_window!.Tracker.Capture()), 0, true, false);
             }
             Came(receipt);
         });

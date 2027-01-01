@@ -680,7 +680,7 @@ public sealed class ShellChrome
                 case "workspace.set" when argument == "layout:focus": frame.Model.SetFocusMode(!frame.Model.FocusMode); break;
                 case "workspace.set" when argument == "layout:maximise": frame.Model.SetPairMaximised(!frame.Model.PairMaximised); break;
                 // The layout reset button and the row are one path (owner's bug list, 26 November 2026).
-                case "workspace.reset": frame.ResetWorkspace(); break;
+                case "workspace.reset": ShellAdapters.LayoutBack(frame, null); break;
                 // C19: "Save as" writes the user's store and the frame shows the saved layout; the switch says its state.
                 case "workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName:
                     if (frame.SaveWorkspace(saveName) is { } unsaved) frame.Say(unsaved, true);

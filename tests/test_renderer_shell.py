@@ -3079,7 +3079,12 @@ class D02Repair(unittest.TestCase):
         # C2-1's nit: a UserEvent is made only by an input handler, in the list control.
         app = ROOT / "tools" / "looklab" / "app"
         makers = sorted(path.name for path in app.rglob("*.cs") if "UserEvent.Key(" in text(path) or "UserEvent.Click(" in text(path))
-        self.assertEqual(makers, ["JumbleHost.cs", "JumbleLists.cs", "PieceFilterUi.cs", "StepsRowView.cs"])
+        # AdrP1Ui.cs is a check of the lab that plays the person. The build of the shell takes the files of app/Live by
+        # name, and this is none of them.
+        self.assertEqual(makers, ["AdrP1Ui.cs", "JumbleHost.cs", "JumbleLists.cs", "PieceFilterUi.cs", "StepsRowView.cs"])
+        taken = re.search(r"^LIVE_FILES = \((.*?)\)$", text(SHELL / "build_shell.py"), re.M).group(1)
+        self.assertIn('"LabSolve.cs"', taken)
+        self.assertNotIn("AdrP1Ui.cs", taken)
         # The host makes them only for the palette's Enter: on filter.apply, and (B32 findings) on the repair list's
         # focus and stage rows, where the solver names the row; the focus layer editor makes its Apply click.
         host_text = text(app / "Chrome" / "Ui" / "JumbleHost.cs")

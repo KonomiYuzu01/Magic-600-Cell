@@ -18,7 +18,7 @@ internal sealed class PartKeep
     // Whether a text in the middle of an input method would be cut off. The frame then waits with a rebuild that can wait.
     public static bool Composing(Viewport? port) => port?.GuiGetFocusOwner() switch { TextEdit text => text.HasImeText(), LineEdit line => line.HasImeText(), _ => false };
 
-    // `bodies` are about to leave their places. A field in one of them has the keyboard again afterwards; anything else only where `all` says
+    // `bodies` are about to leave their places. A field or a part's list in one of them has the keyboard again afterwards; anything else only where `all` says
     // so, since a button that kept it would take the keys of the views.
     // `owed`: what an earlier way could not give back, since nobody saw the field where it came to.
     public PartKeep(Viewport? port, IEnumerable<(Control Body, bool All)> bodies, Control frame, PartKeep? owed = null)
@@ -28,7 +28,7 @@ internal sealed class PartKeep
         foreach (var (body, all) in bodies)
         {
             if (!GodotObject.IsInstanceValid(body) || !body.IsInsideTree()) continue;
-            if (owner != null && (all || owner is TextEdit or LineEdit or IOwnKeys) && (body == owner || body.IsAncestorOf(owner))) field = owner;
+            if (owner != null && (all || owner is TextEdit or LineEdit or IOwnKeys or PartLines) && (body == owner || body.IsAncestorOf(owner))) field = owner;
             foreach (ScrollContainer scroll in body.FindChildren("*", nameof(ScrollContainer), true, false).OfType<ScrollContainer>().Concat(body is ScrollContainer own ? new[] { own } : Array.Empty<ScrollContainer>()))
                 if (Of(scroll) is var at && at != Vector2I.Zero) within.Add((scroll, at));
             // The scroll round it is the frame's, and is made anew.

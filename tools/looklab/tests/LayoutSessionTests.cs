@@ -80,7 +80,7 @@ internal static partial class Program
         var host = new K2C1Host();
         var w = HandWindow(host, () => busy);
         var told = new List<long>();
-        w.Overlay.PressNow = () => now; w.Overlay.TellsPress = told.Add; w.Model.Changed += w.Overlay.LayoutChangesNow;
+        w.Overlay.PressNow = () => now; w.Overlay.TellsStore = (by, _) => told.Add(by); w.Model.Changed += w.Overlay.LayoutChangesNow;
         // The window hears of the change while the input is at work, and records the layout when the frame is laid out again.
         void Change(long press, double ratio, string input)
         {

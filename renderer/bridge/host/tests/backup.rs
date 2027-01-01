@@ -140,7 +140,7 @@ fn all(folder: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
             let bytes = match (kind.is_symlink(), kind.is_dir()) {
                 (true, _) => Some(fs::read_link(&at).unwrap().to_string_lossy().into_owned().into_bytes()),
                 (_, true) => None,
-                _ => Some(fs::read(&at).unwrap()),
+                _ => Some(common::bytes_beside_an_open_solve(&at)),
             };
             open.extend(bytes.is_none().then(|| at.clone()));
             found.insert(at.strip_prefix(folder).unwrap().to_owned(), bytes);
