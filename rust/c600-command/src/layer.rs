@@ -299,6 +299,18 @@ impl Transaction {
         }
     }
 
+    /// Where the builds until 31 December 2026 counted the action when they made a backup: as [`Transaction::stands_in`],
+    /// and a completion that writes no record or keeps what the solver arranged by hand was a step as well. No history goes
+    /// by it; it is there to read the place that such a backup names.
+    pub fn was_counted_in(&self, table: &Table) -> Option<History> {
+        match self.history {
+            _ if matches!(self.kind, TransactionKind::Undo | TransactionKind::Redo) => None,
+            Some(Stands::Desk) => Some(History::Desk),
+            Some(Stands::Nowhere) => None,
+            None => stood_in(self.kind, &self.row, table),
+        }
+    }
+
     /// The histories in which the action ends the steps that wrote one of its records: an undo there would write over its
     /// write. A step inverts the ones beneath it in order, so it ends those of the other histories alone. What the solver
     /// arranged by hand ends nothing: the window puts it over the step that an undo brings.

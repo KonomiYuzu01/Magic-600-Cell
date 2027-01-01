@@ -255,13 +255,19 @@ impl Solve {
     }
     /// The solve that a journal of an earlier build holds (`old_journals.rs`).
     fn older(tmp: &Temp, name: &str) -> Self {
+        Self::older_at(tmp, name, usize::MAX)
+    }
+    /// The same solve as it was after its first `actions`.
+    fn older_at(tmp: &Temp, name: &str, actions: usize) -> Self {
         let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/old-journals").join(format!("{name}.json"));
         let kept = c600_kernel::json::parse(&fs::read(kept).unwrap()).unwrap();
         let list = |field: &str| kept.get(field).unwrap().as_array().unwrap();
+        // The first frame is the solve's start.
+        let frames = || list("frames").iter().take(actions.saturating_add(1));
         let (path, solved) = (tmp.empty("older"), common::kernel().solved());
         fs::create_dir_all(path.join("objects")).unwrap();
-        let frames = list("frames").iter().flat_map(|frame| c600_session::journal::frame(frame.canonical().as_bytes()));
-        fs::write(path.join("journal"), frames.collect::<Vec<u8>>()).unwrap();
+        let journal = frames().flat_map(|frame| c600_session::journal::frame(frame.canonical().as_bytes()));
+        fs::write(path.join("journal"), journal.collect::<Vec<u8>>()).unwrap();
         fs::write(path.join("lock"), b"").unwrap();
         let labels: Vec<u8> = solved.labels().iter().flat_map(|label| label.to_le_bytes()).collect();
         fs::write(path.join("objects").join(solved.digest()), labels).unwrap();
@@ -271,7 +277,7 @@ impl Solve {
         }
         let store = JournalStore::open(Box::new(FsDisk::new(&path).unwrap())).unwrap();
         let layer = CommandLayer::open(common::kernel(), Table::h08().with_drafts(), secret(), store).unwrap();
-        let unnoted = list("frames").iter().filter(|frame| frame.get("transaction").is_some()).count();
+        let unnoted = frames().filter(|frame| frame.get("transaction").is_some()).count();
         Self { unnoted, ..Self::serve(layer, path, "older") }
     }
 }
@@ -447,6 +453,45 @@ fn an_older_arrangement_by_hand_is_no_step_anywhere() {
             }
         }
     }
+}
+
+/// Never: a whole backup of an earlier build is refused because that build counted as a step what the solver arranged by hand
+/// or a completion without a record. No other count is taken, nor that one once an undo went past it.
+#[test]
+fn a_backup_that_counted_an_arrangement_by_hand_is_still_whole() {
+    let tmp = Temp::new();
+    // A turn, a kept run, a turn and a pane that was moved by hand.
+    let mut s = Solve::older_at(&tmp, "an-arrangement-by-hand", 4);
+    let (k, disk) = (common::kernel(), Fs::default());
+    let b = Backup::new(&k, None, &disk);
+    let read = |s: &Solve, name: &str, steps: u64, target: u64| {
+        let path = tmp.file(name);
+        let mut m = s.save(&b, &path);
+        let layout = field(field(field(&mut m, "payload"), "saved"), "layout");
+        *field(layout, "undo") = codec::nat_text(steps.into());
+        *field(layout, "undo_target") = codec::nat_text(target.into());
+        let (raw, wire) = (codec::canonical(&m), fs::read(&path).unwrap());
+        let mut entries = zip::read(&wire).unwrap();
+        entries[0].1 = &raw;
+        fs::write(&path, zip::write(&entries).unwrap()).unwrap();
+        b.unpack(&path, &tmp.empty(&format!("{name}-read")), &mut |_| {}, &run()).map(|read| assert_eq!(read, m))
+    };
+    let refused = |answer: Result<(), _>| {
+        let e: Error = answer.unwrap_err();
+        assert!(e.detail.contains("manifest saved disagrees"), "{e:?}");
+    };
+    read(&s, "now", 1, 2).unwrap();
+    read(&s, "before", 2, 4).unwrap();
+    refused(read(&s, "mixed", 2, 2));
+    refused(read(&s, "more", 3, 4));
+    let Status::Running(job) = s.act("theme.select", object([("family", text("dawn"))])) else { panic!() };
+    s.layer.take_program_job().unwrap();
+    let output = JobOutput { value: Value::Null, views: vec![], records: [].into() };
+    s.layer.finish_program_job_with(job, Ok(output)).unwrap();
+    read(&s, "completed", 1, 2).unwrap();
+    read(&s, "completed-before", 3, 5).unwrap();
+    s.step("layout.undo");
+    refused(read(&s, "undone", 2, 4));
 }
 
 /// Never: a completion that wrote no record, which no undo reaches, is a step in the backup or in the log.

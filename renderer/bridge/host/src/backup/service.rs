@@ -15,7 +15,7 @@ use std::sync::Arc;
 use c600_command::code::{BY_USER, LANE_FULL, NOT_GRANTED};
 use c600_command::documents::{
     BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, MacroExport, MacroImportPlan,
-    MacroSnap, Made, Reserved, SolveMoment, TextsMoment,
+    MacroSnap, Made, Opened, Reserved, SolveMoment, TextsMoment,
 };
 use c600_command::Error;
 use c600_kernel::json::{self, Value};
@@ -189,6 +189,9 @@ impl<D: Documents> Documents for Keeper<D> {
     fn open(&mut self, file: &str) -> Result<Value, Error> {
         self.docs.open(file)
     }
+    fn opened(&self) -> Vec<Opened> {
+        self.docs.opened()
+    }
     fn save(&mut self, document: &str) -> Result<Value, Error> {
         self.docs.save(document)
     }
@@ -203,6 +206,9 @@ impl<D: Documents> Documents for Keeper<D> {
     }
     fn check(&mut self, file: &str) -> Result<Value, Error> {
         self.docs.check(file)
+    }
+    fn summary(&mut self, file: &str) -> Result<Value, Error> {
+        self.docs.summary(file)
     }
     fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
         self.docs.export(format, destination)
@@ -463,4 +469,27 @@ fn may_go(file: &Path, session: &str, solve: &Path, texts: Option<Vec<Text>>, st
         names.push_str(&format!(" and {more} more"));
     }
     stays(super::HOLDS_TEXTS, &only_there(&names))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    /// The functions of the block of `source` that begins with `head`.
+    fn functions<'a>(source: &'a str, head: &str) -> BTreeSet<&'a str> {
+        let (_, block) = source.split_once(head).unwrap_or_else(|| panic!("no `{head}`"));
+        let block = block.split_once("\n}\n").expect("the end of the block").0;
+        let names = block.lines().filter_map(|line| line.strip_prefix("    fn "));
+        names.map(|line| line.split(['(', '<']).next().unwrap()).collect()
+    }
+
+    /// Never: a row answers that it is not built because [`super::Keeper`] keeps a call to itself. The trait has answers of
+    /// its own for a service without a call, so the compiler says nothing of one that is not passed on.
+    #[test]
+    fn every_call_of_the_document_service_is_passed_on() {
+        let calls = include_str!("../../../../../rust/c600-command/src/documents.rs");
+        let calls = functions(calls, "pub trait Documents: Send {");
+        assert!(calls.len() > 20 && calls.contains("reserve_backup"), "{calls:?}");
+        assert_eq!(functions(include_str!("service.rs"), "impl<D: Documents> Documents for Keeper<D> {"), calls);
+    }
 }
