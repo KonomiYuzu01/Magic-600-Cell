@@ -43,7 +43,8 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
-        if (args.Length != 1) { Console.Error.WriteLine("LookLab.Tests: expected repository root"); return 2; }
+        // While a change is made, only its own tests: `LookLab.Tests <root> AdrP2,K2Names` runs those whose names begin so.
+        if (args.Length is < 1 or > 2) { Console.Error.WriteLine("LookLab.Tests: expected repository root, and beginnings of test names"); return 2; }
         Root = System.IO.Path.GetFullPath(args[0]); Lab = System.IO.Path.Combine(Root, "tools/looklab");
         var tests = new List<(string Name, Action Run)>
         {
@@ -625,14 +626,25 @@ internal static partial class Program
         tests.AddRange(K2StyleS1Tests());
         tests.AddRange(K2StyleS2Tests()); tests.AddRange(K2StyleS3Tests()); tests.AddRange(K2StyleGB1Tests());
         tests.AddRange(WindowTests());
-        int passed = 0, failed = 0, skipped = 0;
+        int passed = 0, failed = 0, skipped = 0, all = tests.Count;
+        if (args.Length == 2)
+        {
+            string[] begins = args[1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            string[] empty = begins.Where(one => !tests.Any(t => t.Name.StartsWith(one, StringComparison.Ordinal))).ToArray();
+            if (begins.Length == 0 || empty.Length > 0) { Console.Error.WriteLine("LookLab.Tests: no test begins with " + string.Join(", ", empty)); return 2; }
+            tests.RemoveAll(t => !begins.Any(one => t.Name.StartsWith(one, StringComparison.Ordinal)));
+        }
+        var times = new List<(string Name, double Seconds)>();
         foreach (var (name, run) in tests)
         {
+            long began = System.Diagnostics.Stopwatch.GetTimestamp();
             try { run(); Console.WriteLine("PASS " + name); passed++; }
             catch (SkipException ex) { Console.WriteLine("SKIP " + name + ": " + ex.Message); skipped++; }
             catch (Exception ex) { Console.WriteLine("FAIL " + name + ": " + ex); failed++; }
+            times.Add((name, System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalSeconds));
         }
-        Console.WriteLine($"LookLab.Tests: {tests.Count} tests; {passed} passed, {skipped} skipped, {failed} failed");
+        Console.WriteLine("Slowest: " + string.Join(", ", times.OrderByDescending(t => t.Seconds).Take(8).Select(t => $"{t.Name} {t.Seconds:F1} s")));
+        Console.WriteLine($"LookLab.Tests: {tests.Count} tests{(tests.Count < all ? $" of {all}" : "")}; {passed} passed, {skipped} skipped, {failed} failed");
         return failed == 0 ? 0 : 1;
     }
 
