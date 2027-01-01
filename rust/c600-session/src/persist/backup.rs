@@ -32,8 +32,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use c600_command::{
-    code, identity_json, Caller, Error, Note, Profile, RecordValue, Recorded, StepHistory as Side, Table, Transaction,
-    TransactionKind as Action, DESK_REDO_ROW, DESK_UNDO_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, NOTE_BYTES,
+    code, identity_json, unread, Caller, Error, Note, Profile, RecordValue, Recorded, StepHistory as Side, Table,
+    Transaction, TransactionKind as Action, DESK_REDO_ROW, DESK_UNDO_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, NOTE_BYTES,
 };
 use c600_digest::{hex, sha256, sha256_hex};
 use c600_kernel::{
@@ -680,7 +680,8 @@ impl Scan {
                             *v = RecordValue { payload: Value::Null, provenance: String::new() }.to_json();
                         }
                     }
-                    let mut t = Transaction::from_json(&form).ok_or_else(|| bad("invalid command action"))?;
+                    let why = || bad(unread(&form).unwrap_or_else(|| "invalid command action".into()));
+                    let mut t = Transaction::from_json(&form).ok_or_else(why)?;
                     if let Some(name) = cited.filter(|_| t.keeps_an_arrangement()) {
                         let bytes = value(&name)?;
                         digest(sha256_hex(&bytes) == name, "record object digest")?;
