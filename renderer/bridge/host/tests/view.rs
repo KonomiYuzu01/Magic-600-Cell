@@ -937,10 +937,10 @@ mod k2_puzzle_marks {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// Rules 2, 4 & 6: imported/unknown programs cannot draw on the puzzle, Jumble-on draws nothing, and a drawing
-    /// program cannot also propose a word or change the puzzle.
+    /// Rules 2, 4 & 6: a program of an unknown author cannot draw on the puzzle, and an imported one only by a consent;
+    /// Jumble-on draws nothing, and a drawing program cannot also propose a word or change the puzzle.
     #[test]
-    fn puzzle_marks_refuse_imported_unknown_jumble_and_mutations() {
+    fn puzzle_marks_refuse_unknown_jumble_and_mutations() {
         let src = "edition \"6cs-1\";\nmodule alien requires [];\n\
             export command draw() -> Unit effects [view] {\n\
             let rows = list<record { label: Text, mark: Text, piece: Nat }>(\
@@ -948,6 +948,7 @@ mod k2_puzzle_marks {
             return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), \
             kind = \"piece\", label = \"label\", layout = \"puzzle\", link = \"piece\", radii = list<Nat>(), \
             rows = rows, size = \"\", status = \"\", v = 1, value = \"\", x = \"\", y = \"\" });\n}\n";
+        // What another person's script draws without a read of the state is shown, by the solver's consent ([`agreed`]).
         for route in ["imported", "bogus_unknown"] {
             let run = Run::with_runtime();
             let folder = fresh(&format!("puzzle-{route}"));
@@ -957,16 +958,13 @@ mod k2_puzzle_marks {
                 agreed(&run, &account, src);
             }
             let installed = install(&run, "alien", "draw", src, route);
+            assert_eq!(installed == M6H_OK, route == "imported", "{route}: {}", last_error(run.host));
             if installed == M6H_OK {
                 let (state, drawing) = run_and_read(&run, "tool.alien.draw");
-                assert!(drawing.is_none(), "{route} must not produce a drawing: {state:?}");
-                // The refusal says whose script it is, and not only what a drawing one may do.
-                assert!(
-                    state.canonical().contains(" draws nothing: only the solver's own script"),
-                    "{route}: {state:?}"
-                );
+                let drawing = drawing.unwrap_or_else(|| panic!("no drawing: {state:?}"));
+                let drawing = json::parse(drawing.as_bytes()).unwrap();
+                assert_eq!(drawing.get("author").and_then(Value::as_str), Some("imported"), "{drawing:?}");
             }
-            assert!(route != "imported" || installed == M6H_OK, "{}", last_error(run.host));
             drop(run);
             let _ = std::fs::remove_dir_all(&folder);
             let _ = std::fs::remove_dir_all(&account);

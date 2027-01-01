@@ -11,7 +11,8 @@
 //! 4. a run goes on after its consent was taken back;
 //! 5. a script of another author that is only opened runs, or goes on by a consent for other bytes, for fewer words than it
 //!    asks for, or for a file that changed since;
-//! 6. more is written down than the solver was shown.
+//! 6. more is written down than the solver was shown;
+//! 7. a consent promises what a solve then withholds, or a drawing shows something of the state that its program read.
 
 mod driver;
 
@@ -1531,23 +1532,154 @@ fn a_withdrawal_that_is_not_written_down_holds_until_the_end_of_the_program() {
     assert_eq!(field(&desk.pressed().0, "status"), "completed");
 }
 
-/// A consent opens nothing that the class of the text does not: only the solver's own script draws.
+// Never 7: a consent promises what a solve then withholds, or a drawing of another author shows something of the state.
+
+/// A read of the journal, which is of the state of the solve.
+const JOURNAL: &str =
+    "length(read_snapshot<record { entries: List<record { event: Text, exit: Text, kind: Text, letters: Nat, \
+                       solved: Bool }>, next: Text }>(\"journal\", record { cursor = \"\", from = \"\", limit = 8 \
+                       }).entries)";
+
+/// The command `name` with the effects `effects` and the result `returns`.
+fn command(name: &str, effects: &str, returns: &str, body: &str) -> String {
+    format!("export command {name} -> {returns} effects [{effects}] {{\n    return {body};\n}}\n\n")
+}
+
+/// A publication of one row with the number `n`.
+fn drawn(n: &str) -> String {
+    format!(
+        "publish_view(record {{\n        cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), kind = \"none\", \
+         label = \"\", layout = \"table\", link = \"\", radii = list<Nat>(), rows = list<record {{ n: Nat }}>(record {{ n = \
+         {n} }}), size = \"\", status = \"\", v = 1, value = \"\", x = \"\", y = \"\"\n    }})"
+    )
+}
+
+const READS: &str = "It reads the state of your solve, so in a solve it shows nothing.";
+const NO_PREVIEW: &str = "In a solve it prepares no preview.";
+const NO_INPUTS: &str = "It needs inputs, and only a script of your own gets them.";
+
+impl Desk {
+    /// The drawing that the panel shows, or null.
+    fn drawing(&self) -> Value {
+        // SAFETY: a live handle.
+        self.host.ok(unsafe { m6h_own_view_read(self.host.host) }, "read");
+        self.host.answer().get("drawing").expect("`drawing`").clone()
+    }
+}
+
+/// The name of an entry, whether it reads the state, and what a solve withholds of it.
+type Line = (String, bool, Option<String>);
+
+/// What a sheet says of a solve: of each entry its name, whether it reads the state and what a solve withholds of it, and the
+/// same of the whole.
+fn in_a_solve(sheet: &Value) -> (Vec<Line>, Option<String>) {
+    let line = |of: &Value| of.get("in_a_solve").expect("`in_a_solve`").as_str().map(str::to_owned);
+    let reads = |of: &Value| of.get("reads_state") == Some(&Value::Bool(true));
+    let all = rows(sheet, "entries");
+    (all.iter().map(|one| (field(one, "name").to_owned(), reads(one), line(one))).collect(), line(sheet))
+}
+
+/// The sheet of a package and that of an opened script say of each entry what a solve withholds of it, and the run keeps to it:
+/// what reads nothing of the state is shown, and of what reads it nothing is.
 #[test]
-fn a_consent_gives_a_package_no_right_that_its_class_has_not() {
+fn a_sheet_says_what_a_solve_withholds_and_the_run_keeps_to_it() {
+    let none = |name: &str| -> Line { (name.to_owned(), false, None) };
+    let some = |name: &str, reads: bool, why: &str| (name.to_owned(), reads, Some(why.to_owned()));
+    let whole = |entry: &str| Some(format!("In a solve none of it runs as a script, because of its entry {entry}."));
+    // A read of what is the same in every solve is none of the state.
+    let fixed = "length(read_snapshot<List<record { orbit: Int, pieces: List<Nat> }>>(\"orbits\", list<Int>(0)))";
+    let (two, count) = (command("turn()", "", "Nat", "2"), command("count()", "snapshot", "Nat", JOURNAL));
+    let seen = command("seen()", "snapshot, view", "Unit", &drawn(JOURNAL));
+    let offers = "export command gives() -> Text effects [preview] {\n    let r = propose(word[1, 3], \
+                  target(\"operation.preview\"));\n    return receipt_id(r);\n}\n";
+    let twice = "export fn twice(n: Nat) -> Nat effects [] {\n    return exact_add(n, n);\n}\n";
+    let cases = [
+        ("value", two.clone() + &count + twice, vec![none("turn"), some("count", true, READS), none("twice")], None),
+        ("fixed", command("turn()", "snapshot", "Nat", fixed), vec![none("turn")], None),
+        ("reads", command("turn()", "snapshot", "Nat", JOURNAL), vec![some("turn", true, READS)], None),
+        ("word", command("turn()", "", "Word", "word[1, 3]"), vec![some("turn", false, NO_PREVIEW)], None),
+        ("input", command("turn(n: Nat)", "", "Nat", "n"), vec![some("turn", false, NO_INPUTS)], None),
+        ("draws", command("turn()", "view", "Unit", &drawn("1")), vec![none("turn")], None),
+        ("seen", two.clone() + &seen, vec![none("turn"), some("seen", true, READS)], whole("seen")),
+        ("gives", two + offers, vec![none("turn"), some("gives", false, NO_PREVIEW)], whole("gives")),
+    ];
+    for (name, body, entries, all) in cases {
+        let desk = Desk::new(&format!("packages-solve-{name}"));
+        let source = source("rings", "", &body);
+        let said = (entries, all);
+        let id = desk.receives(&source);
+        assert_eq!(in_a_solve(&desk.sheet(&source).unwrap()), said, "{name}, the script");
+        desk.closes(&id);
+        assert_eq!(in_a_solve(&desk.read_package(&package(&source, &["preview", "read", "view"], &[])).unwrap()), said);
+        desk.agree(&source).unwrap_or_else(|why| panic!("{name}: {why}"));
+        let opened = desk.open(&source);
+        assert_eq!(opened.is_err(), said.1.is_some(), "{name}: {opened:?}");
+        if said.1.is_some() {
+            continue;
+        }
+        let (run, result) = desk.pressed();
+        let withheld = matches!(said.0[0].2.as_deref(), Some(READS | NO_INPUTS));
+        assert_eq!(field(&run, "status"), if withheld { "failed" } else { "completed" }, "{name}: {}", run.canonical());
+        assert_eq!(result == Value::Null, withheld, "{name}: {}", result.canonical());
+        assert_eq!(desk.host.preview().get("preview"), Some(&Value::Null), "{name}");
+        assert_eq!(desk.drawing() != Value::Null, name == "draws", "{name}");
+    }
+}
+
+/// Where the solver agrees in the list of the modules, it says the same of a version that they did not agree to yet.
+#[test]
+fn the_list_says_what_a_solve_withholds_of_a_version() {
+    let desk = Desk::new("packages-solve-list");
+    let source = reads_too(2);
+    desk.save_from(&source, "imported").unwrap();
+    let consent = desk.consent("rings", 1);
+    let said = vec![
+        ("turn".to_owned(), false, Some(NO_PREVIEW.to_owned())),
+        ("count".to_owned(), true, Some(READS.to_owned())),
+    ];
+    assert_eq!(in_a_solve(&consent), (said, None));
+    assert_eq!(rows(&rows(&consent, "entries")[1], "asks"), [text("read")]);
+}
+
+/// A drawing that reads nothing of the state is shown after the consent, with the class of its author, and a run without the
+/// consent takes it away.
+#[test]
+fn a_drawing_of_another_author_is_shown_by_a_consent_only() {
     let desk = Desk::new("packages-drawing");
-    let body = "export command turn() -> Unit effects [view] {\n    return publish_view(record {\n        cuts = list<Nat>(), edges = \
-                list<List<Nat>>(), ink = list<Text>(), kind = \"none\", label = \"\", layout = \"table\", link = \"\", radii = \
-                list<Nat>(), rows = list<record { n: Nat }>(record { n = 1 }), size = \"\", status = \"\", v = 1, value = \"\", x \
-                = \"\", y = \"\"\n    });\n}\n";
-    let draws = source("rings", "", body);
+    let draws = source("rings", "", &command("turn()", "view", "Unit", &drawn("1")));
+    let why = desk.open(&draws).unwrap_err();
+    assert!(why.contains(NOT_AGREED), "{why}");
+    assert_eq!(desk.drawing(), Value::Null);
     desk.take_in(&draws, &["canvas"]);
     desk.open(&draws).unwrap();
     let (run, _) = desk.pressed();
-    assert_eq!((field(&run, "status"), field(&run, "view")), ("failed", "none"), "{}", run.canonical());
-    assert!(field(&run, "detail").contains("a script of class `imported` draws nothing"), "{}", run.canonical());
-    // SAFETY: a live handle.
-    desk.host.ok(unsafe { m6h_own_view_read(desk.host.host) }, "read");
-    assert!(is_null(&desk.host.answer(), "drawing"));
+    assert_eq!((field(&run, "status"), field(&run, "view")), ("completed", "drawn"), "{}", run.canonical());
+    assert_ne!(desk.drawing(), Value::Null);
+    desk.withdraw(&draws).unwrap();
+    refused_again(&desk.pressed(), TAKEN_BACK);
+    assert_eq!(desk.drawing(), Value::Null);
+}
+
+/// The solver's own script that draws by a module of another author draws by the consent for that, and shows nothing of what the
+/// module reads.
+#[test]
+fn an_own_script_draws_with_a_module_of_another_author() {
+    let desk = Desk::new("packages-drawing-by-own");
+    let fixed = source("fixed", "", "export fn many() -> Nat effects [] {\n    return 7;\n}\n");
+    let reads =
+        source("reads", "", &format!("export fn many() -> Nat effects [snapshot] {{\n    return {JOURNAL};\n}}\n"));
+    let by = |module: &str, effects: &str| {
+        let draws = command("turn()", effects, "Unit", &drawn("other.many()"));
+        source("near", &format!("import other \"{module}@1\";\n"), &draws)
+    };
+    desk.take_in(&fixed, &[]);
+    desk.take_in(&reads, &["read"]);
+    desk.install(&by("fixed", "view"));
+    let (run, _) = desk.pressed();
+    assert_eq!((field(&run, "status"), field(&run, "view")), ("completed", "drawn"), "{}", run.canonical());
+    assert_ne!(desk.drawing(), Value::Null);
+    let why = desk.check(&by("reads", "snapshot, view")).unwrap_err();
+    assert!(why.contains("that read the state publishes nothing in a solving session"), "{why}");
 }
 
 /// No call of a frame waits: what a package needs of the disk is done beside it.

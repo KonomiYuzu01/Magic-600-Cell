@@ -1729,8 +1729,8 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 /// | `{"do": "save", "text"}` | saves the text of a script as the next version of the module that it names: `{"version", "module", "number", "digest", "origin", "told"}` |
 /// | `{"do": "remove", "name"}` | removes a file that was set aside, or a version by its digest that no other one and no open script uses, and answers the list |
 /// | `{"do": "restore", "name", "version", "digest"}` | brings a removed version back with its number and its text, and answers the list |
-/// | `{"do": "package", "text"}` | what the file of a package of another author has and asks for: `{"version", "id", "title", "author", "file", "module", "digest", "digest_matches", "capabilities", "entries": [{"name", "kind", "asks"}], "sheet", "consent"}` |
-/// | `{"do": "script", "digest"}` | the same of an open script of another author, with what it asks for as its `capabilities`: `{"version", "module", "digest", "capabilities", "entries", "sheet", "consent"}`; a stage for the own view has one entry, of the kind `stage`, and asks for nothing |
+/// | `{"do": "package", "text"}` | what the file of a package of another author has and asks for: `{"version", "id", "title", "author", "file", "module", "digest", "digest_matches", "capabilities", "entries": [{"name", "kind", "asks", "reads_state", "in_a_solve"}], "in_a_solve", "sheet", "consent"}` |
+/// | `{"do": "script", "digest"}` | the same of an open script of another author, with what it asks for as its `capabilities`: `{"version", "module", "digest", "capabilities", "entries", "in_a_solve", "sheet", "consent"}`; a stage for the own view has one entry, of the kind `stage`, and asks for nothing |
 /// | `{"do": "agree", "digest", "sheet"}` | writes the solver's consent for what the `sheet` had down; the module of a package is saved first, unless the library has it: `{"version", "module", "number", "digest", "agreed", "told"}`, where `module`, `number` and `digest` name the version in the library and are null without one |
 /// | `{"do": "withdraw", "digest"}` | takes the consent back: `{"version", "digest", "told"}` |
 ///
@@ -1746,12 +1746,17 @@ pub unsafe extern "C" fn m6h_overlay_commit(handle: *mut ShellHost, id: u64) -> 
 ///   says why it cannot be used. `used_by` has each version of another module that imports the version `on` of this one. A version with `removed` true was removed: it
 ///   cannot be used and has no `origin`, its number is never given again, and `reason` says why it cannot be brought back, and
 ///   is null for one that can.
-/// - `consent` is null for a module that the solver wrote. For one of another author it is `{"digest", "script", "id", "title",
-///   "author", "capabilities", "sheet", "agreed", "withdrawn", "reason"}`: the digest of the text, which `agree` and `withdraw`
-///   take, whether the consent is for an opened script and not for a package, what the package said of itself, the words that
-///   the consent has, or that the text asks for where there is none, what `agree` takes for these, the two times in seconds
-///   since 1970, and why nothing of it may run now, or null. `consents` has the same for each consent that is there, with the
-///   `versions` that it is for, such as `rings@1`.
+/// - `consent` is null for a module that the solver wrote. For one of another author it is `{"digest", "script", "id",
+///   "title", "author", "capabilities", "entries", "in_a_solve", "sheet", "agreed", "withdrawn", "reason"}`: the digest
+///   of the text, which `agree` and `withdraw` take, whether the consent is for an opened script and not for a package,
+///   what the package said of itself, the words that the consent has, or that the text asks for where there is none,
+///   the entries as `package` has them while there is no consent and null after that, what `agree` takes for these, the
+///   two times in seconds since 1970, and why nothing of it may run now, or null. `consents` has the same for each
+///   consent that is there, with the `versions` that it is for, such as `rings@1`.
+/// - `reads_state` says whether an entry reads the state of the solve, and `in_a_solve` what a solve withholds of it in spite of
+///   a consent, as one sentence for the sheet, or null where that is nothing: who reads the state shows nothing, drawings
+///   included, and no preview is prepared. Beside `entries` it says so of the whole text: one entry that the check refuses
+///   keeps all of them from running as a script, and a script of the solver's own can use the others.
 /// - The digest in `script`, `agree` and `withdraw` is the SHA-256 of the text, that of a script with plain line ends, with
 ///   `sha256:` before it or without. A withdrawal stops the text with the call itself, a run of it with the next frame.
 ///   `agreed` is false where the module was saved and the consent was not; `told` says why.

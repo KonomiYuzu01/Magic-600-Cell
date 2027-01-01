@@ -7,6 +7,9 @@
 //!   clock, chance, a change of the solver's records, a call that the check cannot follow, and a module of a library.
 //! - **A script** that the solver opened is shown the same way ([`script`]), with what it asks for by the check as its words. A
 //!   stage for the solver's own view asks for none, since it is a function of a point alone ([`crate::own_stage`]).
+//! - **Of a solve** the sheet says what it withholds of each export, as the check of a run judges it ([`judged`]): another
+//!   author's text shows nothing of a state that it read, drawings included (OV-5), and prepares no preview. A consent lifts
+//!   neither.
 //! - **The consent** is for the digest of the text ([`c600_overlay::Archive::agree`]) and names the words of the sheet, which
 //!   [`agree`] takes by the sheet's own digest ([`sheet`]): nothing is written down that the solver was not shown. The text of a
 //!   package is saved as a version of the class `imported` first. Every text of that class in the library needs a consent, also
@@ -22,15 +25,16 @@
 //!   refuses, the text stays stopped until the program ends, and a withdrawal says so.
 //! - Where nobody can say what the solver agreed to, as in safe mode, no text of another author runs at all.
 
-use c600_check::{Report, Row, Summary};
+use c600_check::{AuthorClass, Grant, Report, Row, Summary};
 use c600_ir::{Capability, Effect, Expr, FnKind, Function, Program};
-use c600_module::fork::Used;
+use c600_module::fork::{Shelved, Used};
+use c600_module::{HostPolicy, Identity};
 use c600_overlay::{Consent, Consents};
 
 use super::*;
 use crate::own_stage::stage_in;
 use crate::own_views::is_drawing;
-use crate::programs::{entries, may_hold_word};
+use crate::programs::{entries, may_hold_word, only_own_inputs};
 use crate::services::file_changed;
 use c600_session::documents::DocumentWorker;
 
@@ -387,6 +391,64 @@ fn asks(program: &Program, report: &Report, module: &str) -> Result<Vec<Asks>, S
     Ok(all)
 }
 
+/// What a solve withholds of another author's text, for the sheet.
+const READS_STATE: &str = "It reads the state of your solve, so in a solve it shows nothing.";
+const NO_PREVIEW: &str = "In a solve it prepares no preview.";
+const NO_INPUTS: &str = "It needs inputs, and only a script of your own gets them.";
+
+/// The entries of a sheet, and what a solve withholds of the whole, or null.
+type Judged = (Value, Value);
+
+/// What the sheet has of `exports`, those of another author's module `name`: what each asks for, whether it reads the state,
+/// and what a solve withholds of it, by the check that lets a run of it begin ([`c600_check::admit_on`]). One entry that this
+/// refuses keeps the whole text from being activated.
+fn judged(shelved: &Shelved, name: &str, exports: &[Asks]) -> Result<Judged, String> {
+    let (program, policy) = (&shelved.program, HostPolicy::v1());
+    let (puzzle, runnable) = (Identity::full().puzzle(), entries(program, name));
+    let mut stopped = None;
+    let mut one = |one: &Asks| {
+        let admission = c600_check::admit_on(
+            puzzle,
+            policy.table(),
+            program,
+            name,
+            &one.name,
+            AuthorClass::Imported,
+            &Grant::none(),
+            &shelved.shipped,
+        )
+        .map_err(|why| format!("the program cannot look into its entry {}: {why}", one.name))?;
+        let runs = runnable.contains(&one.name);
+        let refused = admission.diagnostics.first().filter(|_| runs);
+        if refused.is_some() && stopped.is_none() {
+            stopped = Some(format!("In a solve none of it runs as a script, because of its entry {}.", one.name));
+        }
+        let why = if admission.separation.reads_state {
+            Some(READS_STATE.to_owned())
+        } else if runs && only_own_inputs(program, &shelved.report, name, &one.name) {
+            Some(NO_INPUTS.to_owned())
+        } else if admission.separation.prepares_previews || one.words.contains("preview") {
+            Some(NO_PREVIEW.to_owned())
+        } else {
+            refused.map(|refused| format!("In a solve it does not run: {}.", refused.note))
+        };
+        Ok(entry_of(one, admission.separation.reads_state, why.as_deref()))
+    };
+    let all = exports.iter().map(&mut one).collect::<Result<_, String>>()?;
+    Ok((Value::Array(all), stopped.map_or(Value::Null, |why| text(&why))))
+}
+
+/// One entry of a sheet.
+fn entry_of(one: &Asks, reads_state: bool, in_a_solve: Option<&str>) -> Value {
+    json::object([
+        ("name", text(&one.name)),
+        ("kind", text(one.kind)),
+        ("asks", list_of(&one.words)),
+        ("reads_state", Value::Bool(reads_state)),
+        ("in_a_solve", in_a_solve.map_or(Value::Null, text)),
+    ])
+}
+
 fn all_asks(program: &Program, report: &Report, module: &str) -> Result<BTreeSet<String>, String> {
     Ok(asks(program, report, module)?.into_iter().flat_map(|one| one.words).collect())
 }
@@ -601,7 +663,7 @@ fn is_hidden(c: char) -> bool {
 struct Looked {
     kept: Kept,
     uses: BTreeMap<String, String>,
-    exports: Vec<Asks>,
+    judged: Judged,
 }
 
 /// The reason of a refusal in the words of a save.
@@ -632,18 +694,12 @@ fn look(on: &Ground, library: &Stands, manifest: &Manifest) -> Result<Looked, St
             return Err(format!("its entry {} asks for {more}, and the package does not say so", one.name));
         }
     }
-    Ok(Looked { uses: shelved.uses, exports, kept })
+    let judged = judged(&shelved, name, &exports)?;
+    Ok(Looked { uses: shelved.uses, judged, kept })
 }
 
 fn list_of<'a>(words: impl IntoIterator<Item = &'a String>) -> Value {
     Value::Array(words.into_iter().map(|word| text(word)).collect())
-}
-
-/// What the exports ask for, for the window.
-fn entries_of(exports: &[Asks]) -> Value {
-    let one =
-        |one: &Asks| json::object([("name", text(&one.name)), ("kind", text(one.kind)), ("asks", list_of(&one.words))]);
-    Value::Array(exports.iter().map(one).collect())
 }
 
 /// What the sheet shows of the package `file`. Nothing is written; the program keeps it in memory for [`agree`].
@@ -653,6 +709,7 @@ pub(super) fn package(on: &Ground, file: &str) -> Result<Value, String> {
     let permits = on.permits(&library);
     let manifest = Manifest::read(file).map_err(refused)?;
     let looked = look(on, &library, &manifest).map_err(refused)?;
+    let (entries, in_a_solve) = looked.judged;
     let answer = json::object([
         ("version", Value::Int(OVERLAY_VERSION)),
         ("id", text(&manifest.id)),
@@ -663,7 +720,8 @@ pub(super) fn package(on: &Ground, file: &str) -> Result<Value, String> {
         ("digest", text(&manifest.digest)),
         ("digest_matches", Value::Bool(true)),
         ("capabilities", list_of(&manifest.words)),
-        ("entries", entries_of(&looked.exports)),
+        ("entries", entries),
+        ("in_a_solve", in_a_solve),
         ("sheet", text(&sheet(&manifest.consent()))),
         ("consent", permits.earlier(&manifest.digest)),
     ]);
@@ -693,8 +751,8 @@ impl Opened {
         }
     }
 
-    /// What the script would be agreed to for, and what its exports ask for.
-    fn look(&mut self, on: &Ground, library: &Stands) -> Result<(Consent, Vec<Asks>), String> {
+    /// What the script would be agreed to for, and what the sheet has of its exports.
+    fn look(&mut self, on: &Ground, library: &Stands) -> Result<(Consent, Judged), String> {
         match &self.came {
             Came::Imported { .. } => {}
             Came::Own | Came::Forked { .. } => {
@@ -706,13 +764,13 @@ impl Opened {
         if let Some(stage) = stage_in(&self.source) {
             let name = stage.map_err(|why| format!("your own view does not take it: {why}"))?;
             let one = Asks { name: "main".to_owned(), kind: "stage", words: BTreeSet::new() };
-            return Ok((plain(self.digest.clone(), true, &name, BTreeSet::new()), vec![one]));
+            // It is a function of a point alone and sees nothing of the solve.
+            let judged = (Value::Array(vec![entry_of(&one, false, None)]), Value::Null);
+            return Ok((plain(self.digest.clone(), true, &name, BTreeSet::new()), judged));
         }
         let kept = Kept::own(self.source.as_bytes(), Ingress::Import).map_err(|why| because(why.words))?;
-        let shelved = shelve(&kept, &on.open(library)).map_err(|why| because(why.words))?;
-        let exports = asks(&shelved.program, &shelved.report, module(&kept))?;
-        let words = exports.iter().flat_map(|one| one.words.iter().cloned()).collect();
-        Ok((plain(self.digest.clone(), true, module(&kept), words), exports))
+        let (words, judged) = of_a_module(&kept, &on.open(library))?;
+        Ok((plain(self.digest.clone(), true, module(&kept), words), judged))
     }
 }
 
@@ -721,13 +779,14 @@ pub(super) fn script(on: &Ground, opened: Option<Opened>) -> Result<Value, Strin
     let refused = |why: String| format!("this script was not looked at: {why}");
     let mut opened = opened.ok_or_else(|| refused("no open script has this text".to_owned()))?;
     let library = on.library()?.1;
-    let (consent, exports) = opened.look(on, &library).map_err(refused)?;
+    let (consent, (entries, in_a_solve)) = opened.look(on, &library).map_err(refused)?;
     Ok(json::object([
         ("version", Value::Int(OVERLAY_VERSION)),
         ("module", text(&consent.id)),
         ("digest", text(&consent.digest)),
         ("capabilities", list_of(&consent.words)),
-        ("entries", entries_of(&exports)),
+        ("entries", entries),
+        ("in_a_solve", in_a_solve),
         ("sheet", text(&sheet(&consent))),
         ("consent", on.permits(&library).earlier(&consent.digest)),
     ]))
@@ -752,7 +811,7 @@ pub(super) fn agree(on: &Ground, digest: &str, shown: &str, opened: Option<Opene
     saved.clone_from(&there.map(|((module, number), stand)| (module.to_owned(), number, stand.digest.clone())));
     // Each of them that is there, so that a refusal is about the one that the solver looks at.
     let earlier = archive.consent(digest).ok().flatten();
-    let kept = there.map(|(_, stand)| of_a_version(&stand.kept, &on.open(&library)));
+    let kept = there.map(|(_, stand)| of_a_version(&stand.kept, &on.open(&library)).map(|(consent, _)| consent));
     let mut opened = opened;
     let two = opened.as_mut().and_then(|opened| opened.one_text().err());
     let script = opened.map(|mut opened| opened.look(on, &library).map(|(consent, _)| consent));
@@ -815,11 +874,18 @@ pub(super) fn agree(on: &Ground, digest: &str, shown: &str, opened: Option<Opene
     ]))
 }
 
-/// The consent that the solver would give for `kept`, a version of the library of another author.
-fn of_a_version(kept: &Kept, open: &Stands) -> Result<Consent, String> {
+/// What the module `kept` of another author asks for in all, and what a sheet has of its exports.
+fn of_a_module(kept: &Kept, open: &Stands) -> Result<(BTreeSet<String>, Judged), String> {
     let shelved = shelve(kept, open).map_err(|why| because(why.words))?;
-    let words = all_asks(&shelved.program, &shelved.report, module(kept))?;
-    Ok(plain(source(kept), false, module(kept), words))
+    let exports = asks(&shelved.program, &shelved.report, module(kept))?;
+    let judged = judged(&shelved, module(kept), &exports)?;
+    Ok((exports.into_iter().flat_map(|one| one.words).collect(), judged))
+}
+
+/// The consent that the solver would give for `kept`, a version of the library of another author, and what a sheet has of it.
+fn of_a_version(kept: &Kept, open: &Stands) -> Result<(Consent, Judged), String> {
+    let (words, judged) = of_a_module(kept, open)?;
+    Ok((plain(source(kept), false, module(kept), words), judged))
 }
 
 /// Writes down that the consent for the text with `digest` was taken back. The program has stopped that text already.
@@ -850,7 +916,7 @@ pub(super) fn outdate(on: &Ground, digest: &str) -> Result<Value, String> {
 impl Permits {
     /// The consent for the text with `digest` as the list has it. `would` is the one that the solver would give, for a text
     /// without one that reads.
-    fn told(&self, digest: &str, would: Option<Result<Consent, String>>) -> Value {
+    fn told(&self, digest: &str, would: Option<Result<(Consent, Judged), String>>) -> Value {
         let consent = self.consents.get(digest).and_then(|consent| consent.as_ref().ok());
         let line = |of: fn(&Consent) -> &String| consent.map_or(Value::Null, |consent| text(of(consent)));
         let time = |of: fn(&Consent) -> Option<i64>| consent.and_then(of).map_or(Value::Null, Value::Int);
@@ -859,6 +925,8 @@ impl Permits {
             Some(Err(why)) => (None, Some(format!("no consent is possible: {why}"))),
             None => (None, None),
         };
+        let (would, (entries, in_a_solve)) =
+            would.map_or((None, (Value::Null, Value::Null)), |(would, judged)| (Some(would), judged));
         let shown = consent.or(would.as_ref());
         let why = more.or_else(|| self.text(digest)?.err());
         json::object([
@@ -868,6 +936,8 @@ impl Permits {
             ("title", line(|consent| &consent.title)),
             ("author", line(|consent| &consent.author)),
             ("capabilities", shown.map_or(Value::Null, |shown| list_of(&shown.words))),
+            ("entries", entries),
+            ("in_a_solve", in_a_solve),
             ("sheet", shown.map_or(Value::Null, |shown| text(&sheet(shown)))),
             ("agreed", time(|consent| Some(consent.agreed))),
             ("withdrawn", time(|consent| consent.withdrawn)),

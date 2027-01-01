@@ -777,6 +777,8 @@ pub struct Shelved {
     /// The module with all that it uses, and what the language finds of each function in it.
     pub program: Program,
     pub report: Report,
+    /// The modules of the program in it, by their names. A copy in the place of one is none.
+    pub shipped: BTreeSet<String>,
 }
 
 /// Whether the own module `kept` may be saved beside the versions of `stands`: each of its imports is there, no import leads
@@ -811,7 +813,9 @@ pub fn shelve(kept: &Kept, stands: &Stands) -> Result<Shelved, Misfit> {
     let (program, report) = whole(name, &package, &used).map_err(|why| refused(problem(IR_REJECTED, name), &why))?;
     let uses = used.iter().filter_map(|used| Some((used.called(), used.digest.clone()?))).collect();
     let author = used.iter().fold(record.class, |author, used| least(author, used.author));
-    Ok(Shelved { uses, author, program, report })
+    let shipped = used.iter().flat_map(Used::all).filter(|used| used.version.is_none() && used.copy.is_none());
+    let shipped = shipped.map(|used| used.module.clone()).collect();
+    Ok(Shelved { uses, author, program, report, shipped })
 }
 
 /// The program of `package` with the language's report, or the first thing in it that the language refuses, with the line of
