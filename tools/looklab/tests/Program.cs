@@ -621,6 +621,7 @@ internal static partial class Program
         // S1 of the styles: the reader of a style file, its resolver, and plain as data.
         tests.AddRange(K2StyleS1Tests());
         tests.AddRange(K2StyleS2Tests());
+        tests.AddRange(K2StyleGB1Tests());
         tests.AddRange(WindowTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)

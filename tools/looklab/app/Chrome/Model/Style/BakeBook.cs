@@ -149,6 +149,10 @@ public sealed class BakeHold : IDisposable
     public BakePicture? Shown => Now?.Stage == BakeStage.Stands ? Now : Old;
     // Another picture can be drawn, or none any more.
     public event Action? Changed;
+    // Place() had no place to give, and now the picture is there after all: who drew the flat ink by hand draws again. A box of the theme
+    // hears only this one, since a picture that had its place from the start needs no word.
+    public event Action? Late;
+    internal bool Flat;
     public void Ask(BakeWish? wish) => book.Ask(this, wish);
     // The same, and the picture gets its place at once, filled with the flat ink. Who draws that place need not be told when the picture is
     // there, which is what a box of the theme wants: a word from it would lay out the whole window again. It is for small pictures, since
@@ -159,6 +163,7 @@ public sealed class BakeHold : IDisposable
     public void Dispose() => book.Leave(this);
     internal bool Seen { get { try { return seen?.Invoke() ?? true; } catch (Exception) { return true; } } }
     internal void Tell() => Safe.Raise(Changed);
+    internal void Stands() { Tell(); if (!Flat || Gone || Now is not { Placed: true }) return; Flat = false; Safe.Raise(Late); }
 }
 
 // What draws the pictures: the graphics card (Baker.cs), or a test.
@@ -243,7 +248,10 @@ public sealed class BakeBook
     public BakePace Pace { get; } = new();
     // Pictures that are wished, in every stage; the bytes of those that have their place; and how many were baked since the start.
     public int Count => pictures.Count;
-    public long Bytes => pictured + press.Own;
+    public long Bytes => pictured + press.Own + beside;
+    // What a style keeps on the card besides these pictures, such as the light of its bodies (LightBaker.cs): it has its share of the same budget.
+    public long Beside { get => beside; set { long before = beside; beside = Math.Max(0, value); if (beside < before) Wake(); } }
+    private long beside;
     public int Baked { get; private set; }
     public IEnumerable<BakePicture> Pictures => pictures.Values;
     // There is something to lay, or a time to hear of. At rest this is false and the press sleeps.
@@ -275,9 +283,9 @@ public sealed class BakeBook
 
     internal BakePicture? Place(BakeHold hold, BakeWish wish)
     {
-        Ask(hold, wish); if (hold.Now is not { } one) return null;
+        Ask(hold, wish); hold.Flat = false; if (hold.Now is not { } one) return null;
         one.Early = true; if (!one.Placed && one.Stage == BakeStage.Waiting && press.Gone == null && one.Width <= BakeWish.Most && one.Height <= BakeWish.Most && Room(one)) Put(one);
-        Bare(); return one.Placed ? one : null;
+        hold.Flat = !one.Placed; Bare(); return one.Placed ? one : null;
     }
 
     // Null, or why there is no place for it.
@@ -340,7 +348,10 @@ public sealed class BakeBook
                     if (Put(one) is { } no) { Fail(one, no); ready.Add(one); continue; }
                     one.Stage = BakeStage.Laying;
                 }
-                while (!one.Whole && one.Next(Pace.Pixels(shader, left)) is { } piece)
+                // A material may be so dear that not even the least part fits into a whole frame's share. One such part goes through then, or it
+                // would wait for ever.
+                int fits(bool whole) => Math.Max(Pace.Pixels(shader, left), whole ? Least * Step : 0);
+                while (!one.Whole && one.Next(fits(!begun && left >= BakePace.FrameMs)) is { } piece)
                 {
                     if (!begun) { begun = true; press.Begin(); Pace.Begin(); }
                     if (!press.Lay(piece)) { full = true; break; }
@@ -355,7 +366,7 @@ public sealed class BakeBook
         // Told last, since a part that hears of its picture may wish the next one.
         foreach (BakePicture one in ready)
             foreach (BakeHold user in one.Users.ToArray())
-                if (ReferenceEquals(user.Now, one)) { Drop(user, user.Old, one); user.Old = null; user.Tell(); }
+                if (ReferenceEquals(user.Now, one)) { Drop(user, user.Old, one); user.Old = null; user.Stands(); }
         Bare();
     }
 
@@ -409,6 +420,13 @@ public static class BakeText
         if (Regex.Match(bare, @"^[ \t]*(#\w+)", RegexOptions.Multiline) is { Success: true } line) throw new FormatException($"the material {shader} has a line {line.Groups[1].Value}; #include is the only one that the baker reads");
         foreach (string word in Never) if (Regex.IsMatch(bare, $@"\b{Regex.Escape(word)}(?!\w)")) throw new FormatException($"the material {shader} uses {word}, which no baked picture has; a place is bake_at(UV)");
         return text;
+    }
+
+    // A material that runs in the window, frame by frame (set.moving and the like): what it includes stands in it, and the rest is its own.
+    public static string Live(string shader, Func<string, string?> file)
+    {
+        if (!Regex.IsMatch(shader, @"^[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]+)*$", RegexOptions.CultureInvariant)) throw new FormatException($"'{shader}' is no name of a material");
+        string text = Whole(shader, shader + ".gdshader", file, new HashSet<string>(StringComparer.Ordinal)); return Regex.IsMatch(Remark.Replace(text, " "), @"\bshader_type\s+canvas_item\s*;") ? text : throw new FormatException($"the material {shader} is no canvas_item shader");
     }
 
     // The same material as the card's picture-maker takes it. A style writes a canvas_item, which Look Lab and a live layer can show as it is;
