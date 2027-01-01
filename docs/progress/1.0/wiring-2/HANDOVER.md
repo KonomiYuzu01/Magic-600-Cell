@@ -21,8 +21,8 @@ Faults that only the joined state showed, each repaired with a test that was red
 | --- | --- | --- |
 | `b70b39f5`, the rest of W9 joined | host: `lesson_jumble`, `lesson_deeds`, `lesson_branches`, `reads`, `seams`, `turns`, `results`, and `lifecycle` with `lesson`. Python: `test_d03_e`, `test_language_scans`, `test_ci_headless` | `test_renderer_shell`, five, the same as before the join |
 | `771674c7`, W4 joined | host `lifecycle`: things, slot map, answers (8) | none |
-| The same without the last repair, which is two lines in `plan()` of `lifecycle.rs` | host `lifecycle` whole, in parts (166 tests, 2 ignored), lib 138, `k2_fixtures` 21, `overlay` 114, `backup` 25; shell editor 248; `c600-session` 587; `c600-overlay` 167 (with R0's next state beside it); `c600-k2-judge` 192 and `c600-command` 615, both stopped before their end because R0's line moved | `lifecycle` `a_session_in_recovery_keeps_its_unsaved_documents`; lib, two; editor, four; session `r2_1`, `r2_3` |
-| `7bc376fc`, R0 joined up to `722ac9a3` | `c600-log` 70, `c600-overlay` 167, `c600-session` 603. At `2d57906f`, which adds only the inventory: `language_package.py check`, `docs.py --check`, `test_command_table`, `test_d03_e`, `test_language_scans`, `test_ci_headless`. **Still running when this was written: `c600-command`, the host whole** | session `r2_1`, `r2_3` |
+| The same without the last repair, which is two lines in `plan()` of `lifecycle.rs` | host `lifecycle` whole, in parts (166 tests, 2 ignored), lib 138, `k2_fixtures` 21, `overlay` 114, `backup` 25; shell editor 248; `c600-session` 587; `c600-overlay` 167 (with R0's next state beside it); `c600-k2-judge` 192 and `c600-command` 615, both stopped before their end because R0's line moved | `lifecycle`, two, as root; lib, two; editor, four; session `r2_1`, `r2_3` |
+| `7bc376fc`, R0 joined up to `722ac9a3` | `c600-log` 70, `c600-overlay` 167, `c600-session` 603, `c600-command` 1168 (whole, 15 slow ones ignored). At `2d57906f`, which adds only the inventory: `language_package.py check`, `docs.py --check`, `test_command_table`, `test_d03_e`, `test_language_scans`, `test_ci_headless`. **Still running when this was written: the host whole, the shell editor, `c600-k2-judge`** | session `r2_1`, `r2_3` |
 | `ea57f9f7`, the import | `c600-migrate` whole, 180 | none. The host's `import` is not run |
 
 Host `lifecycle` needs more than 11 GB in one process, and the system ended it once. In parts of seven tests, each part a process, it takes under 1 GB and a fraction of the time.
@@ -31,8 +31,8 @@ Not run: the other suites of the host on `771674c7`, clippy, anything that needs
 
 ## Red, and why
 
-- As root only: `a_session_in_recovery_keeps_its_unsaved_documents`, `audit_a_failed_opening_changes_nothing` (a file that may not be written is written all the same), session `r2_1` and `r2_3`.
-- Without Windows: `audit_p8_02_bridge_paths_post_grant_session_and_nested_open` (paths that begin with `\\\\?\\`), host lib `program_initial_start_requires_checked_runtime` and `program_restart_requires_checked_runtime`; `test_renderer_shell` `test_a_d02_launch…` and `test_a_solver_s_start_brings_no_session` (PowerShell).
+- As root only, where a file that may not be written is written all the same: `a_session_in_recovery_keeps_its_unsaved_documents`, `session_in_recovery_can_close_and_releases_lock`, `audit_a_failed_opening_changes_nothing`, session `r2_1` and `r2_3`. All five are green on the join of R0 when an ordinary user runs them (1 January 2027).
+- Without Windows: `audit_p8_02_bridge_paths_post_grant_session_and_nested_open` (it tries the long form of a Windows path), host lib `program_initial_start_requires_checked_runtime` and `program_restart_requires_checked_runtime`; `test_renderer_shell` `test_a_d02_launch…` and `test_a_solver_s_start_brings_no_session` (PowerShell).
 - Recorded answers of the editor (`imports`, `filter_answers`, `preview_answers`, `research_answers`): R0's line has them anew.
 - For the window's half: `test_the_host_library_calls_match_its_rust_source` misses W8's `m6h_film_seek`, `_play` and `_stop` in the C# list, and two tests of `solve-state.json` miss a verdict for 180 members of the window that came with the round.
 
