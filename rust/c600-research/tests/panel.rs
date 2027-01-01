@@ -438,7 +438,8 @@ fn panel_driver_end_to_end() {
     for id in H08_ROWS {
         // The command layer builds no `session.branch.select`, and `job.stop` has no job to end yet.
         let answer = palette.answer(id, &c600_command::Binding::Computed);
-        assert_eq!(answer, Some(Err(code::ROW_NOT_BUILT)), "{id}");
+        let why = if id == "job.stop" { code::JOB_NOT_LIVE } else { code::ROW_NOT_BUILT };
+        assert_eq!(answer, Some(Err(why)), "{id}");
     }
 
     // Before an import the inventory is empty.

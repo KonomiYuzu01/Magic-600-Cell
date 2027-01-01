@@ -132,6 +132,7 @@ mod further_views;
 mod grip;
 pub mod jumble;
 mod keys;
+pub mod lessons;
 pub mod lifecycle;
 pub mod observation;
 pub mod overlay;
@@ -525,6 +526,10 @@ pub struct ShellHost {
     looks: backup::Looks,
     /// The pictures of notebooks that the window asked for, and those that it puts in ([`pictures`]).
     pictures: pictures::Pictures,
+    /// K2: the levels that the solver passed ([`lessons`]).
+    marks: c600_overlay::Marks,
+    /// The opening in which the solver gave a command a key of their own last ([`overlay`]), for a level that asks for it.
+    gave_key: Option<String>,
     pub jumble: jumble::Jumble,
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
@@ -769,6 +774,8 @@ impl ShellHost {
             observation: observation::Observation::default(),
             places: place::Places::default(),
             solves: solves::Solves::default(),
+            marks: c600_overlay::Marks::default(),
+            gave_key: None,
             looks: backup::Looks::default(),
             pictures: pictures::Pictures::default(),
             jumble: jumble::Jumble::default(),
@@ -3886,7 +3893,8 @@ pub unsafe extern "C" fn m6h_destroy(handle: *mut ShellHost) {
     if !handle.is_null() {
         // SAFETY: the contract; a panic in a destructor is not carried across the C boundary.
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            let shell = unsafe { Box::from_raw(handle) };
+            let mut shell = unsafe { Box::from_raw(handle) };
+            lifecycle::dropped(&mut shell);
             let bench = shell.bench.clone();
             drop(shell);
             bench.close();

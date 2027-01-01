@@ -536,13 +536,18 @@ impl Timed {
         self.turns.layer().unwrap().set_documents(Box::new(Leave(false)));
     }
 
+    /// Whether the next exit is the end of the session, as the host's own close says it ([`c600_command::CommandLayer::leave`]).
+    fn leaves(&mut self, leaves: bool) {
+        self.turns.layer().unwrap().leave(leaves);
+    }
+
     fn runs(&mut self) -> bool {
         self.turns.layer().unwrap().timer_open()
     }
 }
 
-/// Plays a solve of its own, and gives how its record tells every command: the actions and the end, and
-/// for a refusal whether it changed something. The record lost nothing, and its actions are those of the journal, each once.
+/// Plays a solve of its own, whose exits end the session, and gives how its record tells every command: the actions and the
+/// end, and for a refusal whether it changed something. The record lost nothing, and its actions are those of the journal, each once.
 fn timed(name: &str, play: impl FnOnce(&mut Timed)) -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let (assets, menu) = (root.join("assets"), root.join("research/jumbling/fixtures/wj-I_a.json"));
@@ -556,6 +561,7 @@ fn timed(name: &str, play: impl FnOnce(&mut Timed)) -> Vec<String> {
     let layer = timed.turns.layer().unwrap();
     layer.set_clock(Box::new(Watch(timed.seconds.clone())));
     layer.set_documents(Box::new(Leave(true)));
+    timed.leaves(true);
     play(&mut timed);
     drop(timed);
     record.stop();
@@ -633,6 +639,31 @@ fn an_exit_that_paused_nothing_tells_no_pause() {
         assert!(solve.runs(), "the pause was not written");
     });
     assert_eq!(unwritten, ["1 action 1", "1 completed", "2 completed"]);
+    let asked = timed("asked", |solve| {
+        solve.leaves(false);
+        solve.send(START);
+        solve.send(EXIT);
+        assert!(solve.runs(), "the solver may still stay");
+    });
+    assert_eq!(asked, ["1 action 1", "1 completed", "2 completed"]);
+}
+
+/// Never: a lost record of what the host does with the time by itself: it starts it again behind a close that is refused, and
+/// stops it as it goes behind an exit that no close followed.
+#[test]
+fn the_time_that_the_host_starts_and_stops_by_itself_is_told() {
+    let told = timed("again", |solve| {
+        solve.refuses_exits();
+        solve.send(START);
+        solve.send(EXIT);
+        solve.leaves(false);
+        solve.turns.invoke(START, json::object([])).unwrap();
+        assert!(solve.runs());
+        solve.turns.invoke("session.timer.stop", json::object([])).unwrap();
+    });
+    let (start, exit) = (["1 action 1", "1 completed"], ["2 changed 0", "2 action 2", "2 failed"]);
+    let (again, gone) = (["3 action 3", "3 completed"], ["4 action 4", "4 completed"]);
+    assert_eq!(told, [&start[..], &exit, &again, &gone].concat());
 }
 
 /// Never: a lost record when a command pauses the time first and then lands an action of its own.

@@ -779,7 +779,7 @@ fn a_stop_that_comes_after_a_document_job_began_to_write_does_not_cancel_it() {
     for _ in 0..2 {
         let stop = f.press("job.stop", json::object([("job", Value::Int(job as i64))]));
         word.send(()).unwrap();
-        assert_eq!(code_of(&stop), code::ROW_NOT_BUILT);
+        assert_eq!(code_of(&stop), code::JOB_NOT_LIVE);
     }
     let receipt = settled(&mut f, &export);
     let (kind, answer) = f.answer(&receipt);

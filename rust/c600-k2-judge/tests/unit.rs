@@ -183,6 +183,7 @@ impl Played {
             solve.turn(1);
             if mode == "es_exit" {
                 solve.layer.enable_journal_exit();
+                solve.layer.leave(true);
                 solve.send("app.exit", object([]));
             }
         }

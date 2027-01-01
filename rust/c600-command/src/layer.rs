@@ -3209,7 +3209,8 @@ impl<S: Store> CommandLayer<S> {
     /// checks an invocation makes before admission. The arguments are an object, a confirmable row's `confirm` is a
     /// boolean, the names fit the row's arguments, and each argument of a type whose form the layer knows has that
     /// form and, for a `RevisionRef`, names the current revision; `object.copy`'s reference has its form
-    /// ([`CanonicalObjectRef::from_json`]); a `FilterRef` resolves, and a row that takes the gate
+    /// ([`CanonicalObjectRef::from_json`]); a menu twist's item is one that turns in the mode in force
+    /// ([`CommandLayer::menu_item`]); a `FilterRef` resolves, and a row that takes the gate
     /// `fresh_filter_preview` names a fresh filter preview; a preview's draft is one of the mode in force
     /// ([`CommandLayer::draft_mode`]). Like every hint it grants nothing: an invocation checks its actual arguments and
     /// the current inputs again.
@@ -3290,6 +3291,9 @@ impl<S: Store> CommandLayer<S> {
             self.draft_mode(draft)?;
         }
         self.check_filter_refs(row, named)?;
+        if row.id == JUMBLE_TWIST_ROW {
+            self.menu_item(args)?;
+        }
         self.fresh_filter_gate(row, args)?;
         self.admit_filter_row(row, named).map(|_| ())
     }
@@ -3528,10 +3532,9 @@ impl<S: Store> CommandLayer<S> {
             id if roles::row(id) => self.roles_gate(id),
             id if next::row(id) => self.next_gate(),
             id if setups::row(id) => self.setups_gate(id),
-            // A live job stops with or without a recorder; a playback is the only one that needs it (K2 P1, draft).
-            JOB_STOP_ROW if !self.jobs.is_empty() || !self.running.is_empty() => Ok(()),
+            JOB_STOP_ROW => self.job_stop_gate(),
             RECORDING_START_ROW | RECORDING_STOP_ROW | STRETCH_ROW => Ok(()),
-            RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW | JOB_STOP_ROW => self.recording_gates(row),
+            RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW => self.recording_gates(row),
             RECORD_ROW => match self.provenance {
                 Some(_) => Ok(()),
                 None => {
@@ -3560,13 +3563,14 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether read-only recovery refuses `row`. The rows of the open documents change nothing of the session, and what
     /// only a document holds must still be saved or discarded there (K2 P3); an import, an exit and a change of the box write
-    /// the session, and a backup vouches for it.
+    /// the session, and a backup vouches for it. A stop ends a job and writes nothing, but for a playback's, which
+    /// [`CommandLayer::job_stop`] refuses itself.
     fn mutates(row: &Row) -> bool {
         use crate::documents::{document_row, BACKUP_ROW, EXIT_ROW, LOG_IMPORT_ROW, MACRO_IMPORT_ROW};
         if document_row(&row.id) {
             return matches!(row.id.as_str(), LOG_IMPORT_ROW | MACRO_IMPORT_ROW | EXIT_ROW | BACKUP_ROW | BOX_ROW);
         }
-        row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
+        row.id == "operation.preview" || !(matches!(row.kind, Kind::Query | Kind::View) || row.id == JOB_STOP_ROW)
     }
 
     /// Whether the exclusive lane takes a job of the solver's. A preview or a repair list that a worker computes holds it
@@ -3868,6 +3872,7 @@ impl<S: Store> CommandLayer<S> {
             "app.exit" if self.journal_only_exit(&row) => {
                 self.lifecycle_gate(&row)?;
                 self.pause_before_exit();
+                self.timer.exited = true;
                 Ok((
                     None,
                     Status::Completed(Completion {
@@ -7061,22 +7066,10 @@ impl<S: Store> CommandLayer<S> {
         request: &str,
         row: &Row,
     ) -> Result<(Option<u64>, Status), Error> {
-        let Some(twists) = &self.twists else {
-            return refused(code::ROW_NOT_BUILT, format!("`{JUMBLE_TWIST_ROW}` needs the host's pinned twist menu"));
-        };
         let args = invocation.args.as_object().expect("the dispatch checked that the arguments are an object");
         forms::check_forms(row, args)?;
-        let binding = twist::binding_at(&invocation.args, "letter")?;
-        let resolution = rotation::resolve(&twists.context, Some(&*twists.menu), &binding)?;
-        if *resolution.twist.matrix == identity4() {
-            return refused(c600_kernel::codes::RECIPE_SHAPE, "the menu's identity item moves no piece");
-        }
-        // With Jumble off a retained item dispatches to its retained word, and a jumble item needs Jumble on; with
-        // Jumble on every item is a pose move (JI.35).
-        let recipe = match self.jumbled {
-            Some(_) => None,
-            None => Some(self.kernel.word(&rotation::retained_word(&twists.context, &resolution)?)?),
-        };
+        let (resolution, word) = self.menu_item(&invocation.args)?;
+        let recipe = word.map(|word| self.kernel.word(&word)).transpose()?;
         let token = self.authenticate(invocation)?;
         self.commit_lane()?;
         self.bound(&token, invocation)?;
@@ -7098,6 +7091,26 @@ impl<S: Store> CommandLayer<S> {
             None => self.plan_pose(meta, resolution.twist.clone(), resolution.to_json())?,
         };
         self.transact(adoption)
+    }
+
+    /// The item of the pinned menu that `args` of `jumble.twist.menu` name, for the hint as for the press, with its
+    /// retained word while Jumble is off. There a jumble item is refused; with Jumble on every item is a pose move and has
+    /// no word (JI.35).
+    fn menu_item(&self, args: &Value) -> Result<(rotation::Resolution, Option<Vec<i64>>), Error> {
+        let Some(twists) = &self.twists else {
+            let detail = format!("`{JUMBLE_TWIST_ROW}` needs the host's pinned twist menu");
+            return Err(Error::new(code::ROW_NOT_BUILT, detail));
+        };
+        let binding = twist::binding_at(args, "letter")?;
+        let resolution = rotation::resolve(&twists.context, Some(&*twists.menu), &binding)?;
+        if *resolution.twist.matrix == identity4() {
+            return Err(Error::new(c600_kernel::codes::RECIPE_SHAPE, "the menu's identity item moves no piece"));
+        }
+        let word = match self.jumbled {
+            Some(_) => None,
+            None => Some(rotation::retained_word(&twists.context, &resolution)?),
+        };
+        Ok((resolution, word))
     }
 
     // ----- jumble.word.commit -----

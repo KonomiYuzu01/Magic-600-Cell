@@ -45,6 +45,7 @@
     "properties": {
      "asks": {"$ref": "#/$defs/text"},
      "see": {"$ref": "#/$defs/text", "description": "What bears on the question without settling it."},
+     "proposal": {"$ref": "#/$defs/text", "description": "An answer that nobody has decided. No rule states it."},
      "scenarios": {"type": "integer", "minimum": 1}
     }
    }

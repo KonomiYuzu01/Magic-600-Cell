@@ -465,6 +465,29 @@ fn with_jumble_off_an_item_dispatches_by_its_kind() {
     assert_eq!(kinds, [TransactionKind::Commit, TransactionKind::Crossing, TransactionKind::JumbleMove]);
 }
 
+/// F04 of the stage 3 player: the hint for one item answers as its press does. With Jumble off the row stays open, since a
+/// retained item turns there, and a jumble item says that it needs Jumble on before anybody presses it.
+#[test]
+fn the_hint_for_an_item_answers_as_its_press() {
+    let mut f = fixture(&[]);
+    let told = |f: &Fixture, binding: &Binding| {
+        let args = menu_args(binding, &f.layer.revision().to_json());
+        f.layer.availability_for(JUMBLE_TWIST_ROW, &args).map_err(|error| error.code)
+    };
+    let menu = [item(6), item(12), quarter(Operation::MenuDrag), item(0)];
+    let off = [Ok(()), Err(MENU_WORD_NEEDS_JUMBLE_ON), Err(MENU_WORD_NEEDS_JUMBLE_ON), Err(RECIPE_SHAPE)];
+    assert_eq!(f.layer.availability(JUMBLE_TWIST_ROW), Ok(()));
+    assert_eq!(menu.each_ref().map(|binding| told(&f, binding)), off);
+    for (binding, expected) in menu.iter().zip(off) {
+        let Err(expected) = expected else { continue };
+        let press = f.press(binding);
+        f.refused(press, expected, "the press of the same item");
+    }
+    assert!(committed(&f.enter()));
+    let on = [Ok(()), Ok(()), Ok(()), Err(RECIPE_SHAPE)];
+    assert_eq!(menu.each_ref().map(|binding| told(&f, binding)), on);
+}
+
 /// KN2.4, KN2.7, KN1.11, JI.5 and the owner's reading of 18 November 2026 for finding B5 (protection holds inside
 /// Jumble). With Jumble off a retained item's word is judged under the protection set and policy in force, so with
 /// orbit 0 protected item 1 is `KN2:protection.orbit_would_move` under Net and under Strict, with nothing changed. With

@@ -17,6 +17,8 @@
 //!   place of a shipped module ([`replace()`], [`take_back()`]; K2's package C3b).
 //! - [`record`](mod@record): the workspace record beside it, which knows how the text of each script came (BND.18), with
 //!   the same safe write. Safe mode does not reach it: it changes nothing of the program ([`Record`]; K2's package P6).
+//! - [`marks`](mod@marks): the levels of the lessons that the solver passed, in the same folder and by the same safe write
+//!   ([`Marks`]; K2's wiring round 2, W9). Safe mode does not reach them either.
 //! - [`kernel`]: the check of the kernel zone's files against the list that the build wrote.
 //!
 //! Two kinds of fault are kept apart. A file that breaks the format is set aside whole. An entry that is well formed
@@ -37,6 +39,7 @@ pub mod form;
 pub mod kernel;
 pub mod keys;
 pub mod lay;
+pub mod marks;
 pub mod own;
 pub mod plan;
 pub mod read;
@@ -50,6 +53,7 @@ pub use keys::{
     KEYS_MAX_BYTES,
 };
 pub use lay::{changes, lay, Change, Dropped, Laid, KEPT_ROWS, LAYOUT_ORDER_PLACE};
+pub use marks::{Marks, MARKS, MARKS_LOCK};
 pub use own::{
     replace, take_back, versioned, Archive, Consent, Consents, Copies, Held, KeepStep, Library, Made, Own, Removed,
     Saved, Version, CONSENTS, IDENTITY, LIBRARY, MODULES, REMOVED,

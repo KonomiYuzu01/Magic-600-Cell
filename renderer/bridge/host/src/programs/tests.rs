@@ -260,6 +260,46 @@ fn choices_and_state_survive_changes_to_the_live_layer_together() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+/// With Jumble off the read of a row that only a jumbled solve has says so (F15 of the stage 3 player): it was refused as
+/// one that a script may not make at all. What nobody has stays refused as that.
+#[test]
+fn a_jumble_read_with_jumble_off_names_jumble() {
+    let (mut turns, bench, folder) = open("jumble-reads");
+    let copy = Copied::of(turns.layer().unwrap(), None);
+    let mut worker = copy.layer();
+    let (frame, _) = mpsc::channel();
+    let stop = Stop::default();
+    let mut desk = Desk {
+        bridge: copy.bridge(&mut worker, "copy"),
+        changes: Collector::default(),
+        pad: Pad::default(),
+        copied: &copy,
+        frame: &frame,
+        stop: &stop,
+        steps: 1,
+        proposed: false,
+        control: false,
+    };
+    let ty = kernel_rows::choices_type();
+    let alone = ["heights", "height_counts", "nu", "rim_summary", "sticker_test", "label_checkpoint"];
+    let keyed = ["covers", "straddlers", "units", "word_check", "classify", "retained_checkpoint"];
+    let mut reads: Vec<_> = alone.iter().map(|query| Request::Snapshot { query, ty: &ty }).collect();
+    reads.extend(keyed.iter().map(|query| Request::SnapshotWith { query, arg: b"57", ty: &ty }));
+    reads.push(Request::Kernel { op: KernelOp::Snapshot(IrPuzzle::Jumbling), args: &[], ty: &ty });
+    for read in &reads {
+        assert_eq!(desk.tariff(read).err(), Some(MENU_WORD_NEEDS_JUMBLE_ON), "{read:?}");
+        assert_eq!(desk.perform(read).err(), Some(MENU_WORD_NEEDS_JUMBLE_ON), "{read:?}");
+    }
+    let nobodys = Request::Snapshot { query: "no_such_read", ty: &ty };
+    assert_eq!((desk.tariff(&nobodys).err(), desk.perform(&nobodys).err()), (Some(NOT_GRANTED), Some(NOT_GRANTED)));
+    // Both puzzles have a read of this name, and it is served here.
+    let protection = Request::SnapshotWith { query: kernel_rows::PROTECTION, arg: b"57", ty: &ty };
+    assert_ne!(desk.tariff(&protection).err(), Some(MENU_WORD_NEEDS_JUMBLE_ON));
+    drop(turns);
+    bench.close();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 /// P5-H: a run reads a copy under the locks that were closed when it started, the layers too, whatever the solver opens
 /// or closes while it runs.
 #[test]

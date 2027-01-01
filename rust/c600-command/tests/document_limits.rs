@@ -781,7 +781,7 @@ fn a_backup_is_stopped_or_published_and_told_once() {
         }
         assert!(matches!(b.stop(job), Status::Completed(_)), "early: {early}");
         assert_eq!(b.outcome(&started), Status::Cancelled(CancelReason::ByUser));
-        assert_eq!(b.stop(job).code(), Some(code::ROW_NOT_BUILT), "the second stop finds no job");
+        assert_eq!(b.stop(job).code(), Some(code::JOB_NOT_LIVE), "the second stop finds no job");
         if !early {
             b.go.send(()).unwrap();
             b.until("stopped");
