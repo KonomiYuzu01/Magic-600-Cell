@@ -309,7 +309,8 @@ class PlayerFiles(unittest.TestCase):
     def setUpClass(cls):
         cls.table, cls.catalogue = bs.load(bs.TABLE), bs.load(bs.CATALOGUE)
         cls.samples = bs.load("tools/stage3/sample_arguments.json")
-        cls.findings, cls.left_out = (bs.load("tools/stage3/player_findings.json")[part] for part in ("findings", "left_out"))
+        known = bs.load("tools/stage3/player_findings.json")
+        cls.findings, cls.unproved = known["findings"], known["left_out"] + known["not_shown"]
 
     def test_every_argument_type_has_a_value_or_a_reason(self):
         types = self.samples["types"]
@@ -338,15 +339,15 @@ class PlayerFiles(unittest.TestCase):
         ids = {entry["id"] for part in ("command_scenarios", "row_scenarios", "read_scenarios") for entry in catalogue[part]}
         # Two reads stand in the table once for each puzzle under one name, so their lines name the puzzle.
         ids |= {f"{name}@{puzzle}" for name in ids if "#" in name for puzzle in ("full", "jumbling")}
-        for finding in self.findings + self.left_out:
+        for finding in self.findings + self.unproved:
             for place, rows in finding["entries"].items():
                 for row in rows:
                     name = f"{row}{place}" if place.startswith("#") else f"{place}/{row}"
                     self.assertIn(name, ids, finding["id"])
                     self.assertNotIn(name, seen, finding["id"])
                     seen.add(name)
-        for left_out in self.left_out:
-            self.assertTrue(left_out["shows"] and left_out["why"], left_out["id"])
+        for one in self.unproved:
+            self.assertTrue(one["shows"] and one["why"], one["id"])
         for finding in self.findings:
             self.assertTrue(finding["shows"] and finding["stated"] and finding["happened"], finding["id"])
             for where in finding["where"]:

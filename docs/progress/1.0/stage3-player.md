@@ -1,6 +1,6 @@
 # Stage 3: what the catalogue player found (S3-05, lane A)
 
-The player presses every entry of the scenario catalogue in the real host, without a window and with the fake render core. This page reports its round of 31 December 2026 on `d1adc39f` (release build, Linux, 726 s beside other builds; 291 s alone in the round before). It is headless evidence: it says nothing about Windows, DirectX, the picture or the input. The rules of a result line stand in [the package](stage3-packages.md) S3-05; the catalogue is [stage3-scenarios.md](stage3-scenarios.md). A run writes `work/stage3/<round>/results.jsonl`, and it is red for every entry that goes otherwise than stated and stands in no finding of `tools/stage3/player_findings.json`, for every finding that no longer holds, and for every entry that is not played without a stated reason or for a reason that does not hold.
+The player presses every entry of the scenario catalogue in the real host, without a window and with the fake render core. This page reports its round of 31 December 2026 on `d1adc39f` (release build, Linux, 726 s beside other builds; 291 s alone in the round before). It is headless evidence: it says nothing about Windows, DirectX, the picture or the input. The rules of a result line stand in [the package](stage3-packages.md) S3-05; the catalogue is [stage3-scenarios.md](stage3-scenarios.md). A run writes `work/stage3/<round>/results.jsonl`, and it is red for every entry that goes otherwise than stated and stands in no finding of `tools/stage3/player_findings.json`, for every finding that no longer holds, and for every entry that is not played or shows nothing without a stated reason or for a reason that does not hold.
 
 ```bash
 cd renderer/bridge && C600_STAGE3_ROUND=<round> C600_STAGE3_ENTRIES=, cargo test --release --locked --offline -p c600-shell-host --test stage3_catalogue -- the_catalogue --nocapture
@@ -26,7 +26,7 @@ Without the two variables it plays five entries. `C600_STAGE3_FRESH=1` gives eac
 
 `seen`: the catalogue states no outcome there (its open questions), so the line tells what happened and judges nothing.
 
-`not shown`: the entry was played, and nothing that a host without a window gives says whether it went as stated: the row never came to an end that the check could start from, its job gave nothing that shows of which kind it is, or an undo changed nothing that the player reads. No such line counts for an item of the catalogue. [stage3-gaps.md](stage3-gaps.md) section 5 lists them; before the read of 31 December 2026 the player called 33 of them "as stated".
+`not shown`: the entry was played, and nothing that a host without a window gives says whether it went as stated: the row never came to an end that the check could start from, its job gave nothing that shows of which kind it is, or an undo changed nothing that the player reads. No such line counts for an item of the catalogue. [stage3-gaps.md](stage3-gaps.md) section 5 explains them, and `not_shown` of `tools/stage3/player_findings.json` lists them, so a check that showed something and no longer does turns the run red; before the read of 31 December 2026 the player called 33 of them "as stated".
 
 ## What a host without a window can answer
 

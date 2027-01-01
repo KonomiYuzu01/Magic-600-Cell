@@ -1,6 +1,6 @@
 {
   "format": "c600-stage3-findings-1",
-  "says": "What lane A of the catalogue player (S3-05) found, worst first. The entries of a finding are known not to go as stated, and their reasons have the words in `shows`; the player turns red for any other entry that goes wrong, for one that goes wrong otherwise, and for one of these that goes as stated again. `left_out` lists in the same way the entries that are not played, but for the rows that are not in this build, which the host says itself; the player turns red for any other. `entries` lists rows by context, or by check after a `#`.",
+  "says": "What lane A of the catalogue player (S3-05) found, worst first. The entries of a finding are known not to go as stated, and their reasons have the words in `shows`; the player turns red for any other entry that goes wrong, for one that goes wrong otherwise, and for one of these that goes as stated again. `left_out` lists in the same way the entries that are not played, but for the rows that are not in this build, which the host says itself; the player turns red for any other. `not_shown` lists in the same way the entries that are played and show nothing. `entries` lists rows by context, or by check after a `#`.",
   "findings": [
     {
       "id": "F01",
@@ -488,6 +488,32 @@
       "why": "Only a program that ships gets the read (OV-5), and it does not run in the other mode.",
       "shows": "only a program that ships gets this read (OV-5)",
       "entries": {"#needs-jumble-on": ["word_check", "correction_set_check", "seam_facts", "correction_lookup", "classify", "survey", "repair_list", "sticker_test", "retained_checkpoint", "label_checkpoint"]}
+    }
+  ],
+  "not_shown": [
+    {
+      "id": "S1",
+      "why": "The row's only receipt is `accepted` (finding F09), so no completed action is there whose undo or slot map could be looked at.",
+      "shows": "the row does not come to its end here: accepted",
+      "entries": {"#slot-map-kept": ["session.resume", "operation.phase.select", "macro.select", "input.destination.set", "command.find", "session.history", "session.completion", "view.open", "view.close", "explore.set"], "#undo-none": ["operation.phase.select", "macro.select", "input.destination.set", "command.find", "session.history", "session.completion", "view.open", "view.close", "explore.set"]}
+    },
+    {
+      "id": "S2",
+      "why": "One undo goes a step back, and nothing that the player reads had changed, so it cannot tell whether the right thing came back.",
+      "shows": "goes a step back, but nothing that the player reads had changed",
+      "entries": {"#undo-workspace": ["worksheet.save", "worksheet.load", "grip.rebind", "filter.apply", "jumble.scramble", "workspace.set"], "#undo-layout": ["work.layout.set"]}
+    },
+    {
+      "id": "S3",
+      "why": "The job's receipt names no kind, and the job gives nothing that shows one.",
+      "shows": "completed(nothing that shows its kind)",
+      "entries": {"standard": ["filter.open"], "jumble_off": ["filter.open"], "jumble_on": ["filter.open"], "read_only": ["filter.open"], "preview_open": ["filter.open"], "program_running": ["filter.open"], "safe_mode": ["filter.open"]}
+    },
+    {
+      "id": "S4",
+      "why": "The job ends before a stop can reach it.",
+      "shows": "it ended before a stop could reach it",
+      "entries": {"#job": ["worksheet.compare"]}
     }
   ]
 }

@@ -169,6 +169,9 @@ brought in what was there already, so both showed nothing.
 **An entry that is not played** can turn red now. A reason that names a code is held against the host's palette, and each other reason must stand in `left_out`
 of `tools/stage3/player_findings.json`, for the entries that it is given for.
 
+**An entry that shows nothing** turns red in the same way, unless it stands in `not_shown` of that file with its reason. So a check that was shown in one round
+and is not in the next one is never only a number in the counts, and an entry of the list that shows something again has to leave it.
+
 **Still open in the player,** to be dealt with together:
 
 | What | What can slip through | What it takes |

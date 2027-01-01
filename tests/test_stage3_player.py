@@ -54,7 +54,8 @@ class Player(unittest.TestCase):
         cls.program = next(m["executable"] for m in messages
                            if m.get("executable") and m.get("target", {}).get("name") == "stage3_catalogue")
 
-    def play(self, *, commands=(), rows=(), reads=(), findings=(), left_out=(), parts=2, limit=60, change=None, samples=None):
+    def play(self, *, commands=(), rows=(), reads=(), findings=(), left_out=(), not_shown=(), parts=2, limit=60, change=None,
+             samples=None):
         """Plays made entries in a copy of the catalogue: the exit code, the lines by id and what was printed. `samples` changes
         a copy of the arguments."""
         catalogue = load(CATALOGUE)
@@ -64,7 +65,8 @@ class Player(unittest.TestCase):
         name = f"test-{os.getpid()}"
         out = ROOT / "work" / "stage3" / name
         with tempfile.TemporaryDirectory() as folder:
-            files = {"CATALOGUE": catalogue, "FINDINGS": {"findings": list(findings), "left_out": list(left_out)}}
+            files = {"CATALOGUE": catalogue, "FINDINGS": {"findings": list(findings), "left_out": list(left_out),
+                                                            "not_shown": list(not_shown)}}
             if samples:
                 files["SAMPLES"] = load(SAMPLES)
                 samples(files["SAMPLES"])
@@ -123,7 +125,7 @@ class Player(unittest.TestCase):
         }, printed)
         self.assertIn("committed", lines["standard/seen"]["reason"])
         self.assertIn("no value for ExactFrameRef", lines["standard/no-value"]["reason"])
-        self.assertIn("3 entries are not as stated", printed)
+        self.assertIn("3 entries are not as known", printed)
         self.assertIn("not played 1: no value for ExactFrameRef", printed)
 
     def test_what_nothing_shows_is_never_as_stated(self):
@@ -156,7 +158,7 @@ class Player(unittest.TestCase):
             "macro.select#slot-map-kept": "not shown",
             "file.log.export#undo-none": "as stated",
         }, printed)
-        self.assertIn("4 entries are not as stated", printed)
+        self.assertIn("7 entries are not as known", printed)
         self.assertIn("#undo-none: 1 not shown", printed)
         self.assertIn("not shown: macro.select#undo-none: the row does not come to its end here: accepted", printed)
 
@@ -182,6 +184,24 @@ class Player(unittest.TestCase):
         code, _, printed = self.play(commands=[entry], left_out=[known])
         self.assertNotEqual(code, 0)
         self.assertIn("standard/session.undo: as stated now, so it leaves L1", printed)
+
+    def test_a_check_that_shows_nothing_any_more_turns_the_run_red(self):
+        silent = {"id": "macro.select#undo-none", "command": "macro.select", "check": "undo-none"}
+        shown = {"id": "file.log.export#undo-none", "command": "file.log.export", "check": "undo-none"}
+
+        def known(shows, *rows):
+            return [{"id": "S1", "shows": shows, "entries": {"#undo-none": [row["command"] for row in rows]}}]
+
+        code, lines, printed = self.play(rows=[silent, shown])
+        self.assertNotEqual(code, 0)
+        self.assertEqual([line["result"] for line in lines.values()], ["not shown", "as stated"], printed)
+        self.assertIn("macro.select#undo-none: not shown, and nobody states why: the row does not come to its end", printed)
+        code, _, printed = self.play(rows=[silent, shown], not_shown=known("does not come to its end here: accepted", silent))
+        self.assertEqual(code, 0, printed)
+        code, _, printed = self.play(rows=[silent, shown], not_shown=known("other words", silent, shown))
+        self.assertNotEqual(code, 0)
+        self.assertIn("macro.select#undo-none: not shown, but not as S1 has it", printed)
+        self.assertIn("file.log.export#undo-none: as stated now, so it leaves S1", printed)
 
     def test_a_script_gets_the_reads_that_the_samples_give_it(self):
         served = [{"id": f"{read}#served", "read": read, "check": "served"} for read in ("structure.compare", "classify")]
@@ -223,11 +243,11 @@ class Player(unittest.TestCase):
         known = finding("K1", "stated refused; committed", self.PLANTED)
         code, _, printed = self.play(commands=[self.UNDO, self.PLANTED], findings=[known])
         self.assertEqual(code, 0, printed)
-        self.assertIn("known K1: 1 not as stated", printed)
+        self.assertIn("known K1: 1\n", printed)
         code, _, printed = self.play(commands=[self.UNDO, self.PLANTED],
                                      findings=[finding("K1", "other words", self.PLANTED), finding("K2", "x", self.UNDO)])
         self.assertNotEqual(code, 0)
-        self.assertIn("standard/planted: not as K1 has it", printed)
+        self.assertIn("standard/planted: not as stated, but not as K1 has it", printed)
         self.assertIn("standard/session.undo: as stated now, so it leaves K2", printed)
 
 

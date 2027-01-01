@@ -41,5 +41,5 @@ fn the_catalogue_plays_as_it_is_stated() {
         return;
     }
     let wrong = Round::new(Asked::read()).run();
-    assert!(wrong.is_empty(), "{} entries are not as stated:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(wrong.is_empty(), "{} entries are not as known:\n{}", wrong.len(), wrong.join("\n"));
 }

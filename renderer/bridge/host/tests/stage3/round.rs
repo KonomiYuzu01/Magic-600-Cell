@@ -291,7 +291,12 @@ impl Round {
         println!("{} entries played in {:.1} s in {parts} parts", entries.len(), start.elapsed().as_secs_f32());
         self.write(&entries, &done);
         let findings = read(&self.asked.findings);
-        let mut wrong = self.report(&entries, &done, &known(&findings, "findings"), &known(&findings, "left_out"));
+        let known =
+            [(NOT_AS_STATED, "findings"), (NOT_PLAYED, "left_out"), (NOT_SHOWN, "not_shown")].map(|(result, part)| {
+                let about = known(&findings, part);
+                (result, about)
+            });
+        let mut wrong = self.report(&entries, &done, &known);
         if self.asked.entries.iter().any(String::is_empty) {
             left_over(&catalogue, &entries, &done);
         }
@@ -320,15 +325,15 @@ impl Round {
         std::fs::write(self.asked.round.join("results.jsonl"), lines).expect("the round's lines");
     }
 
-    /// Prints the counts. The answer is what is not known: an entry that does not go as stated and is in no finding, or goes
-    /// wrong otherwise than its finding says, and a finding's entry that goes as stated now. In the same way an entry that is
-    /// not played needs its reason: the host says that the row is not in this build, or `left_out` has the entry.
+    /// Prints the counts. The answer is what is not known. An entry that does not go as stated, is not played or shows
+    /// nothing stands in the part of the findings for that result, and its reason has the words that stand there; an entry
+    /// that stands there and ends otherwise has left it. Only a row that is not in this build needs no place there: the
+    /// host itself says so.
     fn report(
         &self,
         entries: &[Value],
         done: &BTreeMap<String, Verdict>,
-        known: &BTreeMap<String, (String, String)>,
-        left_out: &BTreeMap<String, (String, String)>,
+        known: &[(&'static str, BTreeMap<String, (String, String)>)],
     ) -> Vec<String> {
         let mut found: BTreeMap<&str, usize> = BTreeMap::new();
         let mut counts: BTreeMap<(String, &str), usize> = BTreeMap::new();
@@ -347,25 +352,20 @@ impl Round {
             if verdict.result == NOT_PLAYED {
                 *unplayed.entry(&verdict.reason).or_default() += 1;
             }
-            match (left_out.get(&id), verdict.result == NOT_PLAYED) {
-                (Some((_, shows)), true) if verdict.reason.contains(shows) => {}
-                (None, true) if verdict.reason.contains(NOT_BUILT) => {}
-                (_, true) => wrong.push(format!("{id}: not played, and nobody states why: {}", verdict.reason)),
-                (Some((name, _)), false) => {
-                    wrong.push(format!("{id}: {} now, so it leaves {name}: {}", verdict.result, verdict.reason));
+            let Verdict { result, reason } = verdict;
+            for (of, about) in known {
+                match (about.get(&id), result == of) {
+                    (Some((name, shows)), true) if reason.contains(shows) => *found.entry(name).or_default() += 1,
+                    (Some((name, _)), true) => {
+                        wrong.push(format!("{id}: {result}, but not as {name} has it: {reason}"))
+                    }
+                    (None, true) if *of == NOT_PLAYED && reason.contains(NOT_BUILT) => {}
+                    (None, true) => wrong.push(format!("{id}: {result}, and nobody states why: {reason}")),
+                    (Some((name, _)), false) => {
+                        wrong.push(format!("{id}: {result} now, so it leaves {name}: {reason}"));
+                    }
+                    (None, false) => {}
                 }
-                (None, false) => {}
-            }
-            match (known.get(&id), verdict.result == NOT_AS_STATED) {
-                (Some((finding, shows)), true) if verdict.reason.contains(shows) => {
-                    *found.entry(finding).or_default() += 1;
-                }
-                (Some((finding, _)), true) => wrong.push(format!("{id}: not as {finding} has it: {}", verdict.reason)),
-                (None, true) => wrong.push(format!("{id}: {}", verdict.reason)),
-                (Some((finding, _)), false) => {
-                    wrong.push(format!("{id}: {} now, so it leaves {finding}: {}", verdict.result, verdict.reason));
-                }
-                (None, false) => {}
             }
         }
         for ((part, result), count) in &counts {
@@ -378,15 +378,15 @@ impl Round {
             println!("not shown: {line}");
         }
         for (finding, count) in &found {
-            println!("known {finding}: {count} not as stated");
+            println!("known {finding}: {count}");
         }
         wrong
     }
 }
 
-/// The finding of each entry that is known not to go as stated, and the words that its reason has; with `left_out`, the same
-/// of the entries that are known not to be played. A finding lists its entries as rows by their context, or by their check
-/// with a `#` before it.
+/// The finding of each entry that is known not to go as stated, and the words that its reason has; with `left_out` and
+/// `not_shown`, the same of the entries that are known not to be played or to show nothing. A finding lists its entries as
+/// rows by their context, or by their check with a `#` before it.
 fn known(findings: &Value, part: &str) -> BTreeMap<String, (String, String)> {
     let mut known = BTreeMap::new();
     for finding in find(findings, part).and_then(Value::as_array).unwrap_or_default() {
