@@ -76,7 +76,7 @@ use c600_command::{
     class_before, code as layer_code, Error, History, Note, Origin, RecordWrite, StepHistory, Table, Transaction,
     TransactionKind, UndoClass, DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
 };
-use c600_digest::sha256_hex;
+use c600_digest::{hex, sha256_hex, Sha256};
 use c600_editor::notebook;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, Snapshot, Step};
@@ -332,19 +332,28 @@ pub trait Files: Send + Sync {
     fn read_most(&self, file: &str, max: usize) -> Result<Vec<u8>, Error> {
         let place = self.place(file, false)?;
         if let Some(folder) = place.folder {
-            return folder.read_bounded(&place.name, max);
+            return folder.read_bounded(file, &place.name, max);
         }
         let bytes = self.read(file)?;
-        let large = || Error::new(crate::persist::codes::SIZE, format!("`{file}` > {max} B"));
-        (bytes.len() <= max).then_some(bytes).ok_or_else(large)
+        (bytes.len() <= max).then_some(bytes).ok_or_else(|| too_large(file, max))
     }
 
-    /// Reads the file at `place`, which [`Files::place`] gave for `file`.
+    /// Reads the file at `place`, which [`Files::place`] gave for `file`, when it is no larger than one of its kind can be
+    /// ([`most`]).
     fn read_at(&self, file: &str, place: &FilePlace) -> Result<Vec<u8>, Error> {
         self.reached(file)?;
         match &place.folder {
-            Some(folder) => folder.read(&place.name).map_err(|e| unread(file, e)),
+            Some(folder) => folder.read_bounded(file, &place.name, most(file)),
             None => self.read(file),
+        }
+    }
+
+    /// The digest of the file at `place`, which is read piece by piece and can have any size.
+    fn digest_at(&self, file: &str, place: &FilePlace) -> Result<String, Error> {
+        self.reached(file)?;
+        match &place.folder {
+            Some(folder) => folder.digest(&place.name).map_err(|e| unread(file, e)),
+            None => self.read(file).map(|bytes| sha256_hex(&bytes)),
         }
     }
 
@@ -450,6 +459,16 @@ fn unread(file: &str, error: io::Error) -> Error {
     Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` does not read: {error}"))
 }
 
+fn too_large(file: &str, max: usize) -> Error {
+    let size = match max {
+        _ if max % (1 << 20) == 0 => format!("{} MB", max >> 20),
+        _ if max % (1 << 10) == 0 => format!("{} KB", max >> 10),
+        _ => format!("{max} bytes"),
+    };
+    let why = format!("`{file}` is too large: such a file can have up to {size}");
+    Error::new(crate::persist::codes::SIZE, why)
+}
+
 fn unwritten(file: &str, error: io::Error) -> Error {
     let code = if error.kind() == io::ErrorKind::WouldBlock { layer_code::LANE_FULL } else { code::DISK_FULL };
     Error::new(code, format!("`{file}` was not written: {error}"))
@@ -536,14 +555,32 @@ impl Root {
         Ok(bytes)
     }
 
-    fn read_bounded(&self, name: &str, max: usize) -> Result<Vec<u8>, Error> {
-        let (u, big) = (|e| unread(name, e), || Error::new(crate::persist::codes::SIZE, format!("`{name}` > {max} B")));
+    /// Reads the file `name`, which the documents call `file`, when it has at most `max` bytes. A larger one is refused before
+    /// any of it is read.
+    fn read_bounded(&self, file: &str, name: &str, max: usize) -> Result<Vec<u8>, Error> {
+        let (u, big) = (|e| unread(file, e), || too_large(file, max));
         let f = std::fs::File::open(self.file(name).map_err(u)?).map_err(u)?;
         (f.metadata().map_err(u)?.len() <= max as u64).then_some(()).ok_or_else(big)?;
         let mut b = Vec::new();
         f.take((max + 1) as u64).read_to_end(&mut b).map_err(u)?;
         self.file(name).map_err(u)?;
         (b.len() <= max).then_some(b).ok_or_else(big)
+    }
+
+    fn digest(&self, name: &str) -> io::Result<String> {
+        let mut file = std::fs::File::open(self.file(name)?)?;
+        let (mut hash, mut piece) = (Sha256::new(), vec![0; 64 << 10]);
+        loop {
+            match file.read(&mut piece) {
+                Ok(0) => break,
+                Ok(n) => hash.update(&piece[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // The folder may have changed while the file was read.
+        self.file(name)?;
+        Ok(hex(&hash.finish()))
     }
 
     /// Sync a fresh temporary file, then publish it under the folder's bounded naming turn.
@@ -1004,7 +1041,8 @@ impl Files for Folders {
 
     fn read_most(&self, file: &str, max: usize) -> Result<Vec<u8>, Error> {
         let (files, rest) = self.named(file, false)?;
-        files.read_most(rest, max)
+        let place = files.place(rest, false)?;
+        place.folder.as_ref().expect("a place on the disk has one").read_bounded(file, &place.name, max)
     }
 
     fn existing(&self, file: &str) -> Result<Option<FilePlace>, Error> {
@@ -2458,6 +2496,17 @@ fn kind_of(file: &str) -> Option<DocumentKind> {
     }
 }
 
+/// How many bytes a file of this name can have to be read: what its kind takes, and a log's for every other name.
+fn most(file: &str) -> usize {
+    match (format_of(file), kind_of(file)) {
+        (Some(LogFormat::C600), _) => c600::MAX_LOG_BYTES,
+        (Some(LogFormat::Mpult), _) => mpult::MAX_LOG_BYTES,
+        (_, Some(DocumentKind::Script)) => crate::persist::codec::bounds("source_bytes").1 as usize,
+        (_, Some(DocumentKind::Notebook)) => notebook::MAX_BYTES,
+        _ => c600_log::wire::RECORD_STORED,
+    }
+}
+
 fn format_of(file: &str) -> Option<LogFormat> {
     if file.ends_with(LOG_SUFFIX) {
         Some(LogFormat::Log)
@@ -2785,7 +2834,7 @@ fn write_document(
         // Only what the file was known to hold before is certain still. A new text in it may not last: its folder was not
         // synced, or was moved. The document stays unsaved then.
         let file = held.with(|store| Ok(store.current(document, number)?.file.clone())).ok().flatten();
-        let found = file.and_then(|file| files.read_at(&file.name, &file.at).ok()).map(|bytes| sha256_hex(&bytes));
+        let found = file.and_then(|file| files.digest_at(&file.name, &file.at).ok());
         let _ = held.with(|store| {
             let doc = store.current(document, number)?;
             if found.is_some() && found == before {
@@ -2855,7 +2904,7 @@ fn write_log(
         written.push(json::object([("file", text(&place.name)), ("sha256", text(&hash))]));
     });
     // Also after a failure the log can be there, with its drafts.
-    let there = done.is_ok() || files.read_at(&place.name, &place.at).is_ok_and(|found| found == bytes);
+    let there = done.is_ok() || files.digest_at(&place.name, &place.at).is_ok_and(|found| found == hash);
     held.with(|s| {
         match drafts {
             Some(dirty) if there => (s.drafts.held, s.drafts.seen) = (dirty, Some(hash)),
@@ -2969,7 +3018,7 @@ fn keep_named(held: &mut impl Held, prefix: &str, suffix: &str, dedup: bool, byt
     for number in 1u64.. {
         let name = format!("{prefix}-{number}{suffix}");
         let Some(place) = places.acquire(files.as_ref(), &name)? else { continue };
-        if files.create(&place, bytes)? || (dedup && files.read_at(&name, &place.at)? == bytes) {
+        if files.create(&place, bytes)? || (dedup && files.digest_at(&name, &place.at)? == sha256_hex(bytes)) {
             return Ok(name);
         }
     }
@@ -3055,7 +3104,7 @@ fn close(held: &mut impl Held, document: &str, discard: bool) -> Result<Value, E
 
 fn check(held: &mut impl Held, file: &str) -> Result<Value, Error> {
     let (files, model) = held.with(|store| Ok((store.files.clone(), store.model.clone())))?;
-    let (checked, check, answer) = model.check(file, &files.read(file)?)?;
+    let (checked, check, answer) = model.check(file, &files.read_most(file, most(file))?)?;
     held.decide()?;
     held.with(|store| {
         store.checks.insert((checked.file, checked.sha256), check);
@@ -3183,7 +3232,7 @@ fn import_plan(held: &mut impl Held, checked: &CheckedFile) -> Result<ImportPlan
         }
         Ok((store.files.clone(), check.plan.clone().expect("a passed check has its plan")))
     })?;
-    if sha256_hex(&files.read(&checked.file)?) != checked.sha256 {
+    if sha256_hex(&files.read_most(&checked.file, most(&checked.file))?) != checked.sha256 {
         return Err(Error::new(code::DIGEST_MISMATCH, "the file's bytes changed since its check"));
     }
     Ok(plan)

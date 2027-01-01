@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use c600_command::documents::BOX_ROW;
+use c600_command::documents::{CheckedFile, BOX_ROW};
 use c600_command::{
     code, CommandLayer, DocumentKind, Documents, Error, LogFormat, Secret, Shell, Status, Table, DOCUMENT_COMPILE_ROW,
     DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
@@ -435,6 +435,94 @@ fn a_folder_that_is_gone_keeps_the_text_of_either_kind() {
     }
 }
 
+/// Makes the file at `name` have `size` bytes, which take no place on the disk.
+fn sized(desk: &Desk, name: &str, size: u64) {
+    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(desk.root.join(name)).unwrap();
+    file.set_len(size).unwrap();
+}
+
+/// Never: a file that is read whole although it is larger than one of its kind can be. It is refused with the limit that its
+/// kind has, and nothing opens. One of exactly that size is read.
+#[test]
+fn a_file_that_is_too_large_for_its_kind_is_refused_in_words() {
+    let desk = Desk::new();
+    let mut docs = desk.start();
+    let said = |file: &str, most: u64| {
+        let detail = format!("`{file}` is too large: such a file can have up to {most} MB");
+        ("PS1:resource_limit.persistence_size", detail)
+    };
+    for (name, most) in [("a.6cs", 8), ("a.6nb", 16), ("a.c600log", 68)] {
+        let file = format!("home/{name}");
+        sized(&desk, &file, (most << 20) + 1);
+        let refused = docs.open(&file).unwrap_err();
+        assert_eq!((refused.code, refused.detail), said(&file, most));
+        assert_eq!(docs.with(|s| s.open_documents().len()), 0, "{name}");
+        // The refused one holds no place.
+        sized(&desk, &file, most << 20);
+        docs.open(&file).unwrap();
+        docs.close(&file, false).unwrap();
+    }
+    for (name, most) in [("b.c600log", 68), ("b.c600.json", 16), ("b.c600.json.gz", 16), ("b.log", 16)] {
+        let file = format!("home/{name}");
+        sized(&desk, &file, (most << 20) + 1);
+        let refused = docs.check(&file).unwrap_err();
+        assert_eq!((refused.code, refused.detail), said(&file, most));
+    }
+    // One that grew after its check.
+    let file = "home/c.c600log".to_owned();
+    docs.export(LogFormat::Log, &file).unwrap();
+    let sha256 = docs.check(&file).unwrap().get("sha256").and_then(Value::as_str).unwrap().to_owned();
+    sized(&desk, &file, (68 << 20) + 1);
+    let refused = docs.import_plan(&CheckedFile { file: file.clone(), sha256 }).err().expect("a refusal");
+    assert_eq!((refused.code, refused.detail), said(&file, 68));
+}
+
+/// Another program makes the file of an open document that large. The document keeps its text, the look says why it shows
+/// nothing, and the next save goes over nothing without asking, here and after a restart.
+#[test]
+fn a_file_that_became_too_large_takes_no_text() {
+    for (kind, name, [one, two, _]) in kinds() {
+        let (desk, file) = (Desk::new(), format!("home/{name}"));
+        desk.put(&file, &one);
+        let mut docs = desk.start();
+        docs.open(&file).unwrap();
+        docs.with(|s| s.edit(&file, &two)).unwrap();
+        let size = if kind == DocumentKind::Script { 8 << 20 } else { 16 << 20 } + 1;
+        sized(&desk, &file, size);
+        for _ in 0..2 {
+            let id = docs.with(|s| s.open_documents()[0].to_owned());
+            let refused = docs.on_disk(&id).unwrap_err();
+            assert!(refused.detail.contains("is too large"), "{}", refused.detail);
+            assert_eq!(refusal(docs.save(&id)), code::CONFIRMATION_REQUIRED);
+            assert_eq!((contents(&docs, &id), dirty(&docs, &id)), (two.clone(), true));
+            assert_eq!(fs::metadata(desk.root.join(&file)).unwrap().len(), size);
+            docs.exit().unwrap();
+            drop(docs);
+            docs = desk.start();
+        }
+        let id = docs.with(|s| s.open_documents()[0].to_owned());
+        docs.save_as(&id, &format!("home/other-{name}")).unwrap();
+        assert_eq!(desk.get(&format!("home/other-{name}")), two);
+    }
+}
+
+/// A script that the solver typed beyond that size is saved each time: what stands in its file is known by its digest.
+#[test]
+fn a_script_of_any_size_is_saved_again() {
+    let desk = Desk::new();
+    let mut docs = desk.start();
+    let made = id(&docs.create(DocumentKind::Script).unwrap());
+    let text_of = |n: u8| vec![b'0' + n; (8 << 20) + 5];
+    docs.with(|s| s.edit(&made, &text_of(1))).unwrap();
+    let big = id(&docs.save_as(&made, "home/big.6cs").unwrap());
+    for n in 2..4 {
+        docs.with(|s| s.edit(&big, &text_of(n))).unwrap();
+        docs.save(&big).unwrap();
+        assert!(desk.get("home/big.6cs") == text_of(n), "{n}");
+        assert!(!dirty(&docs, &big));
+    }
+}
+
 // ----- pictures -----
 
 /// A new picture lies in the session's own files until a save puts it beside the notebook; a Save As takes the pictures
@@ -619,6 +707,68 @@ fn a_picture_asks_a_closed_folder_once() {
     let refused = docs.add_picture(&id, "red.png", &picture(1)).unwrap_err();
     assert!(refused.detail.contains("home/ring.files"), "{}", refused.detail);
     assert!(disk.looks.load(Ordering::Relaxed) < 10, "{:?} looks", disk.looks);
+}
+
+/// A drive that is pulled out, or a folder that another one stands for, holds no picture back: it is kept with the solve, as
+/// for a notebook without a file, and the next save puts it beside the notebook once the folder is there again.
+#[test]
+fn a_picture_needs_no_drive() {
+    type Gone = (&'static str, fn(&Path), fn(&Path));
+    let gone: [Gone; 4] = [
+        (
+            "the drive",
+            |at| fs::rename(at.join("home"), at.join("away")).unwrap(),
+            |at| fs::rename(at.join("away"), at.join("home")).unwrap(),
+        ),
+        (
+            "another folder there",
+            |at| {
+                fs::rename(at.join("home"), at.join("away")).unwrap();
+                fs::create_dir(at.join("home")).unwrap();
+            },
+            |at| {
+                fs::remove_dir(at.join("home")).unwrap();
+                fs::rename(at.join("away"), at.join("home")).unwrap();
+            },
+        ),
+        (
+            "the folder in it",
+            |at| fs::rename(at.join("home/deep"), at.join("away")).unwrap(),
+            |at| fs::rename(at.join("away"), at.join("home/deep")).unwrap(),
+        ),
+        (
+            "a file for the folder in it",
+            |at| {
+                fs::rename(at.join("home/deep"), at.join("away")).unwrap();
+                fs::write(at.join("home/deep"), b"").unwrap();
+            },
+            |at| {
+                fs::remove_file(at.join("home/deep")).unwrap();
+                fs::rename(at.join("away"), at.join("home/deep")).unwrap();
+            },
+        ),
+    ];
+    for (what, goes, comes) in gone {
+        let (desk, red, blue) = (Desk::new(), picture(1), picture(2));
+        desk.put("home/deep/a.6nb", &notebook("one", &[("red.png", &red)]));
+        desk.put("home/deep/a.files/red.png", &red);
+        let mut docs = desk.start();
+        let id = id(&docs.open("home/deep/a.6nb").unwrap());
+        goes(&desk.root);
+        let cell = docs.add_picture(&id, "blue.png", &blue).unwrap_or_else(|e| panic!("{what}: {}", e.detail));
+        assert_eq!(cell.get("name"), Some(&text("blue.png")), "{what}");
+        assert_eq!(cell.get("sha256"), Some(&text(&sha256_hex(&blue))), "{what}");
+        let two = notebook("two", &[("red.png", &red), ("blue.png", &blue)]);
+        docs.with(|s| s.edit(&id, &two)).unwrap();
+        shows(&docs, &id, "blue.png", &blue);
+        // A name that a cell has is still no other picture's.
+        let other = docs.add_picture(&id, "blue.png", &picture(3)).unwrap();
+        assert_eq!(other.get("name"), Some(&text("blue-2.png")), "{what}");
+        comes(&desk.root);
+        assert_eq!(told(&docs.save(&id).unwrap()), "[]", "{what}");
+        assert_eq!(desk.get("home/deep/a.files/blue.png"), blue, "{what}");
+        shows(&docs, &id, "red.png", &red);
+    }
 }
 
 /// What is no picture for a notebook is refused and kept nowhere.

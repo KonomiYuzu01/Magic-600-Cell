@@ -131,6 +131,11 @@ impl<F: Files> Files for Gated<F> {
         self.files.read_at(file, place)
     }
 
+    fn digest_at(&self, file: &str, place: &FilePlace) -> Result<String, Error> {
+        self.reading.pass();
+        self.files.digest_at(file, place)
+    }
+
     fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
         self.writing.pass();
         assert!(*self.broken.at() != At::Armed, "the write breaks");

@@ -1190,6 +1190,13 @@ fn d020_unconfirmed_log_no_duplicate_and_returning_doc_keeps_detached_and_dirty(
             }
             self.inner.read_at(file, place)
         }
+        fn digest_at(
+            &self,
+            file: &str,
+            place: &c600_session::documents::FilePlace,
+        ) -> Result<String, c600_command::Error> {
+            self.read_at(file, place).map(|bytes| c600_digest::sha256_hex(&bytes))
+        }
     }
 
     let tmp = Temp::new("d020");
@@ -1215,6 +1222,9 @@ fn d020_unconfirmed_log_no_duplicate_and_returning_doc_keeps_detached_and_dirty(
         }
         fn read_at(&self, f: &str, p: &c600_session::documents::FilePlace) -> Result<Vec<u8>, c600_command::Error> {
             self.0.read_at(f, p)
+        }
+        fn digest_at(&self, f: &str, p: &c600_session::documents::FilePlace) -> Result<String, c600_command::Error> {
+            self.0.digest_at(f, p)
         }
     }
 

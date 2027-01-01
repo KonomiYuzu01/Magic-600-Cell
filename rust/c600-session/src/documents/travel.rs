@@ -279,7 +279,7 @@ fn arrive(held: &mut impl Held, checked: &CheckedFile) -> Result<Value, Error> {
         return Ok(Value::Null);
     }
     let files = held.with(|store| Ok(store.files.clone()))?;
-    let bytes = files.read_most(&checked.file, c600_log::wire::RECORD_STORED)?;
+    let bytes = files.read_most(&checked.file, most(&checked.file))?;
     if sha256_hex(&bytes) != checked.sha256 {
         return Err(Error::new(code::DIGEST_MISMATCH, "its bytes changed since the check"));
     }
