@@ -882,6 +882,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("sockets.rs", &[]),
         ("solve_record.rs", &[]),
         ("solving.rs", &solving),
+        ("stretches.rs", &[]),
         ("timer.rs", &[("take_interruption", false)]),
     ];
     let sources = layer_sources();
@@ -907,6 +908,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // `computing` and `none_computing` read the preview that a worker still computes (K2 P4).
     // `availability`, `completion` and `jumbled` read whether turns may go into the draft (K2, the draft route).
     // `nothing_to_undo` words the refusal of an undo with nothing to take back (K2 gap 13).
+    // `word_preview` is the shown word with Jumble on, whose own numbers a step of a playback takes (P3-H).
     let reads = [
         "availability",
         "completion",
@@ -923,6 +925,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         "step_draft",
         "table",
         "undo_hint",
+        "word_preview",
     ];
     let mut expected = vec!["begin_step", "invoke", "present", "presentation_unavailable"];
     expected.extend(reads);

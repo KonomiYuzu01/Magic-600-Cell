@@ -343,10 +343,10 @@ fn recording_letters(rec: &Recording) -> Option<Vec<i64>> {
 }
 
 fn recordings_json<S: Store>(layer: &CommandLayer<S>) -> Value {
-    let capturing = layer.capturing().map(|name| {
-        json::object([("name", text(name)), ("steps", number(layer.captured().len() as u64))])
-    });
-    let mut names: std::collections::BTreeSet<String> = layer.recordings().keys().cloned().collect();
+    let capturing =
+        layer.capturing().map(|name| json::object([("name", text(name)), ("steps", number(layer.captured()))]));
+    let steps = layer.recordings();
+    let mut names: std::collections::BTreeSet<String> = steps.keys().cloned().collect();
     for (record, held) in layer.records() {
         if held.value.is_some() {
             if let Some(name) = record.strip_prefix(DRAFT_PREFIX) {
@@ -356,11 +356,12 @@ fn recordings_json<S: Store>(layer: &CommandLayer<S>) -> Value {
     }
     let items = names.into_iter().map(|name| {
         let record = format!("{DRAFT_PREFIX}{name}");
-        let rec = layer.recording(&name);
-        let steps = rec.map(|r| number(r.steps.len() as u64)).unwrap_or(Value::Null);
+        let count = steps.get(&name);
         let draft = layer.record(&record).and_then(|val| {
             let letters = val.operation()?;
-            if rec.is_some_and(|r| recording_letters(r).as_deref() != Some(letters.as_slice())) {
+            // Only where there is a draft are the steps themselves read: those of a stretch are written out for it.
+            let rec = count.and_then(|_| layer.recording(&name));
+            if rec.is_some_and(|rec| recording_letters(&rec).as_deref() != Some(letters.as_slice())) {
                 return None;
             }
             let list = (letters.len() <= PHASE_BYTES / 2)
@@ -373,6 +374,7 @@ fn recordings_json<S: Store>(layer: &CommandLayer<S>) -> Value {
                 ("letters", list.unwrap_or(Value::Null)),
             ]))
         });
+        let steps = count.map_or(Value::Null, |count| number(*count));
         json::object([("name", text(&name)), ("steps", steps), ("draft", draft.unwrap_or(Value::Null))])
     });
     json::object([("capturing", capturing.unwrap_or(Value::Null)), ("items", Value::Array(items.collect()))])

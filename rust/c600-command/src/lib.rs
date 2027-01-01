@@ -874,6 +874,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/sockets.rs", include_bytes!("layer/sockets.rs")),
     ("c600-command/src/layer/solve_record.rs", include_bytes!("layer/solve_record.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
+    ("c600-command/src/layer/stretches.rs", include_bytes!("layer/stretches.rs")),
     ("c600-command/src/layer/timer.rs", include_bytes!("layer/timer.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),
     ("c600-command/src/macros.rs", include_bytes!("macros.rs")),

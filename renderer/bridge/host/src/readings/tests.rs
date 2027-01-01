@@ -1146,13 +1146,16 @@ fn a_recording_and_its_draft_are_read_with_the_phases() {
     assert_eq!(get(saved, "origin.kind"), &text("recorded"));
     assert_eq!(get(saved, "word.length"), &number(recorded_letters.len() as u64));
 
-    // Re-recording r1 with different turns hides the stale draft until converted again.
+    // Another stretch of the name r1 takes the name, and the draft made from the older one is not shown as its own. The older
+    // one is in the history as before and goes by its number.
     third.run("recording.start", json::object([("name", text("r1"))]));
     third.turn("twist.apply", "rotation", 1);
     third.run("recording.stop", json::object([("recording", text("r1"))]));
     let rerecorded = third.value(&bare("draft.phases"));
-    let [item] = rows(&rerecorded, "value.recordings.items") else { panic!("one re-recorded item") };
-    assert_eq!((get(item, "steps"), get(item, "draft")), (&number(1), &Value::Null));
+    let [item, older] = rows(&rerecorded, "value.recordings.items") else { panic!("both stretches") };
+    assert_eq!((get(item, "name"), get(item, "steps"), get(item, "draft")), (&text("r1"), &number(1), &Value::Null));
+    assert_eq!((get(older, "steps"), get(older, "draft")), (&number(3), &Value::Null));
+    assert!(get(older, "name").as_str().unwrap().starts_with("stretch/"), "{}", older.canonical());
 }
 
 /// One page of a history of 10,000 actions, and the library of 1,000 macros, as the frame thread reads them.

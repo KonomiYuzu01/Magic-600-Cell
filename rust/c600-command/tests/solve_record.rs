@@ -641,7 +641,7 @@ fn no_run_and_no_answer_has_the_words() {
     let turn = f.done(TWIST_ROW, twist(3));
     f.press(RECORDING_STOP_ROW, json::object([("recording", text("tape"))]));
     let tape = format!("{:?}", f.layer.recording("tape").unwrap());
-    assert!(tape.contains(TWIST_ROW) && !tape.contains(NOTE) && !tape.contains(SECRET_WORDS), "{tape}");
+    assert!(tape.contains("operation.execute") && !tape.contains(NOTE) && !tape.contains(SECRET_WORDS), "{tape}");
     assert!(!format!("{receipt:?}").contains(SECRET_WORDS));
 
     let run = Caller::Runtime { run: "tool".into() };

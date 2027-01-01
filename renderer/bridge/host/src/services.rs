@@ -83,7 +83,7 @@ use c600_command::documents::{
 use c600_command::filter::{FilterRef, SavedFilterRef, FILTER_SAVE_ROW};
 use c600_command::layer::kept::{Boxed, Shelf};
 use c600_command::{
-    CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Recording, Status, Table, SCRAMBLE_ROW,
+    CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Status, Table, SCRAMBLE_ROW,
 };
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
@@ -432,16 +432,16 @@ pub(crate) fn why(error: &Error) -> Value {
 
 /// The session's recordings, for [`m6h_documents`].
 fn recordings(layer: &CommandLayer<JournalStore>) -> Value {
-    let row = |(name, recording): (&String, &Recording)| {
-        let playable = layer.playable(name);
+    let row = |(name, steps): (String, u64)| {
+        let playable = layer.playable(&name);
         json::object([
-            ("name", text(name)),
-            ("steps", Value::Int(recording.steps.len() as i64)),
+            ("name", text(&name)),
+            ("steps", Value::Int(steps as i64)),
             ("playable", Value::Bool(playable.is_ok())),
             ("why", playable.err().as_ref().map_or(Value::Null, why)),
         ])
     };
-    Value::Array(layer.recordings().iter().map(row).collect())
+    Value::Array(layer.recordings().into_iter().map(row).collect())
 }
 
 /// `fields` with this module's version, as an answer.

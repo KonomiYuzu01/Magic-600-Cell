@@ -4,6 +4,8 @@
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
+#[path = "../../tests/older/mod.rs"]
+mod older;
 
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -554,18 +556,14 @@ fn a_new_session_and_a_reopened_one_have_the_same_services() {
     let saved = run.document(&id);
     assert_eq!((field(&saved, "file"), field(&saved, "dirty")), (string(&file), Value::Bool(false)));
 
-    // A recording of a module's row, whose active version its step names, and of a twist.
+    // A module's version, and a recording of a twist.
     run.tool();
     assert_eq!(run.activate("m", "ABC"), M6H_E_INVALID_ARGUMENT);
     run.ok(run.activate("m", &"a1".repeat(32)));
     assert_eq!((word(&run.answer(), "module"), word(&run.answer(), "closure")), ("m".to_owned(), "a1".repeat(32)));
     run.ok(run.activate("m", ""));
     assert_eq!(field(&run.answer(), "closure"), Value::Null, "no version is active any more");
-    run.ok(run.activate("m", &"a1".repeat(32)));
     run.done("recording.start", args([("name", "r")]));
-    let (command, _) = run.send("tool.m.go", json::object([]));
-    run.work("1");
-    run.ended(&command);
     run.press();
     run.done("recording.stop", args([("recording", "r")]));
 
@@ -581,8 +579,10 @@ fn a_new_session_and_a_reopened_one_have_the_same_services() {
     assert_eq!(run.views(), two);
     run.done("view.open", view("chart"));
 
+    // A solve that an older build played has a recording of a module's row, whose active version its step names.
+    let of = |version: &str| vec![older::step("tool.m.go", json::object([]), Some(&version.repeat(32)))];
     let state = run.state();
-    run.reopen(|| ());
+    run.reopen(|| drop(older::keep(&run.session, "older", of("a1"))));
     assert_eq!((run.absent(), run.state()), (vec![], state), "the same services at the same state");
     assert_eq!(run.views(), two, "the further view was retired with its session");
     run.done("view.open", view("chart"));
@@ -610,13 +610,17 @@ fn a_new_session_and_a_reopened_one_have_the_same_services() {
     run.done("file.document.save", args([("document", &id)]));
     assert_eq!(std::fs::read(run.docs.join("a.6cs")).expect("the file"), b"// three\n");
 
-    // The recording was kept, and it plays with the version of the module that its step names, not with another.
+    // Both recordings were kept, and the older one plays with the version of the module that its step names, not with
+    // another.
     run.tool();
     run.ok(run.activate("m", &"b2".repeat(32)));
-    let (code, _) = run.refused("recording.play", args([("recording", "r")]));
+    let (code, _) = run.refused("recording.play", args([("recording", "older")]));
     assert_eq!(code, "EV4:input.recording_identity_mismatch");
     run.ok(run.activate("m", &"a1".repeat(32)));
-    run.done("recording.play", args([("recording", "r")]));
+    run.done("recording.play", args([("recording", "older")]));
+    let playable = |row: &Value| (word(row, "name"), field(row, "playable"));
+    let listed = field(&run.documents(), "recordings").as_array().expect("a list").iter().map(playable).collect::<Vec<_>>();
+    assert_eq!(listed, [("older".to_owned(), truth(true)), ("r".to_owned(), truth(true))]);
 }
 
 /// K2 A-01: a file with another text than its document read or saved there is written over by no row, a yes to a Save As
@@ -1176,29 +1180,34 @@ fn the_inventory_lists_the_recordings_and_whether_they_play() {
     let run = Run::open("recordings");
     let recordings = || field(&run.documents(), "recordings");
     assert_eq!(recordings(), Value::Array(vec![]));
-    run.tool();
-    let play = || run.invoke("recording.play", args([("recording", "r")]));
-    let version = |digest: &str| run.ok(run.activate("m", &digest.repeat(32)));
-    version("a1");
     for name in ["r", "empty"] {
         run.done("recording.start", args([("name", name)]));
         if name == "r" {
-            let (command, _) = run.send("tool.m.go", json::object([]));
-            run.work("1");
-            run.ended(&command);
             run.press();
         }
         run.done("recording.stop", args([("recording", name)]));
     }
+    // One of an older build, whose first step ran a module's version: it plays while that version is active.
+    let steps = || {
+        let layout = args([("layout", "main")]);
+        let module = Some("a1".repeat(32));
+        vec![older::step("tool.m.go", json::object([]), module.as_deref()), older::step("view.layout.select", layout, None)]
+    };
+    run.reopen(|| drop(older::keep(&run.session, "older", steps())));
+    run.tool();
+    let play = || run.invoke("recording.play", args([("recording", "older")]));
+    let version = |digest: &str| run.ok(run.activate("m", &digest.repeat(32)));
+    version("a1");
     // What the list says is what the row does.
     let listed = |code: Option<&str>| {
         let rows = recordings().as_array().expect("a list").to_vec();
-        assert_eq!(rows.iter().map(|row| word(row, "name")).collect::<Vec<_>>(), ["empty", "r"]);
-        assert_eq!(rows.iter().map(|row| field(row, "steps")).collect::<Vec<_>>(), [int(0), int(2)]);
-        assert_eq!(field(&rows[1], "playable"), truth(code.is_none()), "{}", rows[1].canonical());
+        assert_eq!(rows.iter().map(|row| word(row, "name")).collect::<Vec<_>>(), ["older", "r"], "nothing marked is none");
+        assert_eq!(rows.iter().map(|row| field(row, "steps")).collect::<Vec<_>>(), [int(2), int(1)]);
+        assert_eq!((field(&rows[1], "playable"), field(&rows[1], "why")), (truth(true), Value::Null));
+        assert_eq!(field(&rows[0], "playable"), truth(code.is_none()), "{}", rows[0].canonical());
         match code {
-            Some(code) => assert_eq!(word(&rows[1], "why/code"), code),
-            None => assert_eq!(field(&rows[1], "why"), Value::Null),
+            Some(code) => assert_eq!(word(&rows[0], "why/code"), code),
+            None => assert_eq!(field(&rows[0], "why"), Value::Null),
         }
     };
     listed(None);

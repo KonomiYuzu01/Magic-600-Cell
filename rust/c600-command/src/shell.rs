@@ -430,6 +430,13 @@ impl Shell {
             "operation.execute" | JUMBLE_WORD_ROW => {
                 layer.none_computing()?;
                 let shown = self.presented.as_ref().ok_or_else(|| self.no_preview(layer))?;
+                // A menu word names where it leads and which orbits are locked, as its preview found them here.
+                let found = layer.word_preview().filter(|preview| row == JUMBLE_WORD_ROW && preview.id == shown.id);
+                let found = found.map(|preview| preview.commit_args());
+                for name in ["post", "orbits"] {
+                    let found = found.as_ref().and_then(|found| found.get(name)).cloned();
+                    args.extend(found.map(|found| (name.to_owned(), found)));
+                }
                 args.insert("preview".to_owned(), Value::Int(shown.id as i64))
             }
             _ => None,

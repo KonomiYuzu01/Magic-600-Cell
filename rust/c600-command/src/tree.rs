@@ -98,11 +98,13 @@ pub struct Way {
     pub crossings: u64,
 }
 
-/// The solver's own steps and turns on a way, from the start of its solve.
+/// The solver's own steps and turns on a way, from the start of its solve, and the commits: the steps with turns and those
+/// that turned Jumble on or off.
 #[derive(Clone, Copy, Default)]
 struct Sums {
     steps: u64,
     turns: u64,
+    commits: u64,
 }
 
 struct Step {
@@ -142,8 +144,8 @@ pub struct SolveTree {
     at: Place,
     /// The solve that the solver was in from each of these actions on.
     solves: BTreeMap<u64, u64>,
-    /// The step at which the solver stood from each action on that moved them.
-    stood: BTreeMap<u64, u64>,
+    /// Where the solver stood from each action on that moved them.
+    stood: BTreeMap<u64, Place>,
     /// The partial undos of each step, in the order in which they were made.
     parts: BTreeMap<u64, Vec<u64>>,
 }
@@ -183,7 +185,7 @@ impl SolveTree {
             hidden: BTreeSet::new(),
             at,
             solves: BTreeMap::from([(0, 0)]),
-            stood: BTreeMap::from([(0, 0)]),
+            stood: BTreeMap::from([(0, at)]),
             parts: BTreeMap::new(),
         }
     }
@@ -238,6 +240,10 @@ impl SolveTree {
         };
         sums.steps += u64::from(turns > 0);
         sums.turns += turns;
+        sums.commits += u64::from(match act {
+            Act::Kept { of, .. } => own(self.steps[&of].act),
+            act => own(act),
+        });
         let moved = goes || opens || begins || base != from;
         let step = Step { act, after, line, out, solve, from, to, moved, aside: goes, sums };
         self.steps.insert(order, step);
@@ -266,7 +272,7 @@ impl SolveTree {
     /// act led.
     fn note(&mut self, order: u64) {
         let solve = self.solve();
-        self.stood.insert(order, self.at.step);
+        self.stood.insert(order, self.at);
         self.hidden.remove(&self.at.line);
         if self.solve_at(order) != solve {
             self.solves.insert(order, solve);
@@ -276,7 +282,11 @@ impl SolveTree {
     /// The step at which the solver stood after the action `order`, whatever that action was: the one before it where it
     /// moved nothing.
     pub fn after(&self, order: u64) -> u64 {
-        self.stood.range(..=order).next_back().map_or(0, |(_, step)| *step)
+        self.stood_at(order).step
+    }
+
+    fn stood_at(&self, order: u64) -> Place {
+        *self.stood.range(..=order).next_back().expect("the start is there").1
     }
 
     fn solve_at(&self, order: u64) -> u64 {
@@ -355,6 +365,12 @@ impl SolveTree {
     /// The line that holds the act `order`.
     pub fn holder(&self, order: u64) -> Option<u64> {
         self.steps.get(&order).map(|step| step.line)
+    }
+
+    /// The line on which the action `order` of the moves stands: the one that holds the act, or for an action that is none
+    /// the one on which the solver was.
+    pub fn line_of(&self, order: u64) -> u64 {
+        self.holder(order).unwrap_or_else(|| self.stood_at(order).line)
     }
 
     /// The step that `step` is on a way: for an act that goes somewhere, where it leads.
@@ -488,7 +504,11 @@ impl SolveTree {
         let upto = self.steps[&last].sums;
         let before = after.map(|after| &self.steps[&after]).filter(|step| step.solve == self.steps[&last].solve);
         let before = before.map(|step| step.sums).unwrap_or_default();
-        Sums { steps: upto.steps - before.steps, turns: upto.turns - before.turns }
+        Sums {
+            steps: upto.steps - before.steps,
+            turns: upto.turns - before.turns,
+            commits: upto.commits - before.commits,
+        }
     }
 
     fn line_row(&self, name: u64, line: &Line) -> Value {
@@ -518,11 +538,62 @@ impl SolveTree {
         found.next_back().filter(|step| self.steps[step].solve == solve)
     }
 
-    fn stretch_row(&self, stretch: &Stretch) -> Option<Value> {
-        let first = self.first_of(stretch.first, stretch.last)?;
-        let shown = self.steps[&first].solve == self.solve() && self.lines.contains_key(&stretch.line);
+    /// The sums of the steps from `first` to `last` on the way to `last`, when it leads over `first`.
+    fn sums_of(&self, first: u64, last: u64) -> Option<Sums> {
+        let first = self.first_of(first, last)?;
         // What begins a solve is no step of the solver's, and nothing of the solve is before it.
-        let after = Some(self.steps[&first].after).filter(|after| *after != first);
+        Some(self.between(Some(self.steps[&first].after).filter(|after| *after != first), last))
+    }
+
+    /// The commits of a stretch: its steps, without the places at which the solver opened a line.
+    pub fn commits_of(&self, first: u64, last: u64) -> Option<Vec<u64>> {
+        let mut steps = self.steps_of(first, last)?;
+        steps.retain(|step| self.of_a_goal(*step));
+        Some(steps)
+    }
+
+    /// How many [`SolveTree::commits_of`] gives.
+    pub fn commits(&self, first: u64, last: u64) -> Option<u64> {
+        self.sums_of(first, last).map(|sums| sums.commits)
+    }
+
+    /// Why the steps from `first` to `last` are no stretch of `line`, if they are none.
+    pub fn no_stretch(&self, line: u64, first: u64, last: u64) -> Option<&'static str> {
+        let commit = |end| self.steps.contains_key(&end) && self.of_a_goal(end);
+        if !commit(first) || !commit(last) {
+            return Some("A stretch begins and ends with a step that the solver made.");
+        }
+        // A step whose place a partial undo took stays on the line that holds it.
+        if !self.lines.contains_key(&line) || !self.passes(line, last) && self.holder(last) != Some(line) {
+            return Some("The line does not have the last step.");
+        }
+        self.steps_of(first, last).is_none().then_some("The way to the last step does not lead over the first one.")
+    }
+
+    /// The first and the last commit on the way to here since the solver stood at the step `from`, after the action `order`.
+    /// Where the way does not lead over that step any more, they are of what was made after the action.
+    pub fn since(&self, from: u64, order: u64) -> Option<(u64, u64)> {
+        let (begins, mut at) = (self.leads(self.at.step, from), self.at.step);
+        let mut ends = None;
+        while at != from && (begins || self.made(at) > order) {
+            if self.of_a_goal(at) {
+                ends = Some((at, ends.map_or(at, |(_, last)| last)));
+            } else if !matches!(self.steps[&at].act, Act::Open { .. }) {
+                break;
+            }
+            at = self.steps[&at].after;
+        }
+        ends
+    }
+
+    /// The step before `step` on its way.
+    pub fn before(&self, step: u64) -> Option<u64> {
+        self.steps.get(&step).map(|step| step.after)
+    }
+
+    fn stretch_row(&self, stretch: &Stretch) -> Option<Value> {
+        let turns = self.sums_of(stretch.first, stretch.last)?.turns;
+        let shown = self.steps[&stretch.last].solve == self.solve() && self.lines.contains_key(&stretch.line);
         shown.then(|| {
             json::object([
                 ("stretch", stretch.record.to_json()),
@@ -530,7 +601,7 @@ impl SolveTree {
                 ("line", number(stretch.line)),
                 ("first", number(stretch.first)),
                 ("last", number(stretch.last)),
-                ("turns", number(self.between(after, stretch.last).turns)),
+                ("turns", number(turns)),
             ])
         })
     }
@@ -543,9 +614,9 @@ impl SolveTree {
         }
     }
 
-    /// Whether an act of a way is one that a goal is made of: turns of the solver's, or Jumble on or off.
+    /// Whether an act of a way is one that a goal and a stretch are made of.
     fn of_a_goal(&self, order: u64) -> bool {
-        matches!(self.steps[&self.made(order)].act, Act::Turns(_) | Act::Crossing)
+        own(self.steps[&self.made(order)].act)
     }
 
     /// Whether an act is a step of a way that is more than a line's beginning.
@@ -570,7 +641,7 @@ impl SolveTree {
             if let Some(n) = of(self.made(at)).filter(|_| turns > 0 && self.of_a_goal(at)) {
                 let (_, last, sums) = on[n].entry(step.line).or_insert((at, at, Sums::default()));
                 *last = at;
-                *sums = Sums { steps: sums.steps + 1, turns: sums.turns + turns };
+                *sums = Sums { steps: sums.steps + 1, turns: sums.turns + turns, ..*sums };
             }
         }
         let before = |step: &u64| (*step != 0).then(|| self.steps[step].after);
@@ -690,6 +761,11 @@ impl Ref {
     fn to_json(&self) -> Value {
         json::object([("record", Value::String(self.record.clone())), ("version", number(self.version))])
     }
+}
+
+/// Whether an act is the solver's own: turns, or Jumble on or off.
+fn own(act: Act) -> bool {
+    matches!(act, Act::Turns(_) | Act::Crossing)
 }
 
 fn number(n: u64) -> Value {

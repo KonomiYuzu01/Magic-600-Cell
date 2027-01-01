@@ -538,6 +538,11 @@ fn no_script_marks_a_place_or_returns() {
     f.turn(&star(20));
     f.back_to("mine");
     f.press(RECORDING_STOP_ROW, json::object([("recording", text("tape"))]));
+    assert_eq!(f.layer.recording("tape"), None, "the return went back before the start");
+    f.press(RECORDING_START_ROW, json::object([("name", text("tape"))]));
+    f.turn(&star(33));
+    f.save("later");
+    f.press(RECORDING_STOP_ROW, json::object([("recording", text("tape"))]));
     let tape = format!("{:?}", f.layer.recording("tape").unwrap());
     assert!(tape.contains("operation.execute") && !tape.contains("checkpoint"), "{tape}");
 

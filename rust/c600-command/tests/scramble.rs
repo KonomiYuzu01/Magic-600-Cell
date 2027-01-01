@@ -355,7 +355,8 @@ fn a_scramble_and_the_solver_s_turns_never_share_a_draft() {
     assert_eq!(f.letters("Core"), [5]);
 }
 
-/// A practice copy is made beside the work, so its making is no step of a running recording: a playback makes no copy.
+/// A practice copy is made beside the work, so its making is no step of a running recording, which has commits alone: a
+/// playback makes no copy.
 #[test]
 fn a_recording_leaves_the_making_of_a_practice_copy_out() {
     let mut f = fixture();
@@ -364,8 +365,7 @@ fn a_recording_leaves_the_making_of_a_practice_copy_out() {
     let copy = json::object([("session", text("copy")), ("fixture", text("start")), ("confirm", Value::Bool(true))]);
     f.call("session.practice", copy);
     f.done(RECORDING_STOP_ROW, json::object([("recording", text("r"))]));
-    let recording = f.layer.recording("r").unwrap();
-    assert!(recording.steps.is_empty(), "{:?}", recording.steps);
+    assert_eq!(f.layer.recording("r"), None, "nothing to play");
 }
 
 /// 2. A running recording keeps the solver's own work and leaves the scramble out, as 0.4 left it out of a macro.
@@ -384,7 +384,7 @@ fn a_recording_leaves_the_scramble_out() {
     let rows: Vec<&str> = recording.steps.iter().map(|step| &*step.row).collect();
     assert!(!rows.contains(&SCRAMBLE), "{rows:?}");
     let count = |of: &str| rows.iter().filter(|row| **row == of).count();
-    assert_eq!((count("operation.preview"), count("operation.execute")), (1, 1), "{rows:?}");
+    assert_eq!((rows.len(), count("operation.execute")), (1, 1), "{rows:?}");
     f.done(RECORDING_CONVERT_ROW, json::object([("recording", text("r")), ("target", text("draft"))]));
     let draft = f.layer.record("draft/recording/r").and_then(|value| value.operation());
     assert_eq!(draft, Some(vec![8, -10]));

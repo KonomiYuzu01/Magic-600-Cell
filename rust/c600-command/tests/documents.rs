@@ -975,14 +975,17 @@ fn a_service_that_did_not_open_refuses_with_its_own_reason() {
         let Status::Refused(error) = f.press(row, args_of(row)).status else { panic!("{row} is not refused") };
         assert_eq!((error.code, error.detail.as_str()), (code::PERSISTENCE_FORMAT, "the session's files do not open"));
     }
+    let play = json::object([("recording", text("r"))]);
+    assert_eq!(f.layer.availability("recording.play").unwrap_err().code, code::COMMIT_FATE);
+    assert_eq!(code_of(&f.press("recording.play", play.clone())), code::COMMIT_FATE);
+    // A stretch stands in the solve itself, so the mark of its start needs no such service.
     let start = json::object([("name", text("r"))]);
-    assert_eq!(f.layer.availability("recording.start").unwrap_err().code, code::COMMIT_FATE);
-    assert_eq!(code_of(&f.press("recording.start", start.clone())), code::COMMIT_FATE);
+    assert!(matches!(f.press("recording.start", start).status, Status::Completed(_)));
     assert_eq!(f.live(), before);
 
     // The service that opens later takes the reason away.
     f.layer.set_documents(Box::new(f.fake.clone()));
     f.layer.set_recorder(Box::new(MemoryRecorder::new())).unwrap();
     assert_eq!(f.layer.availability(DOCUMENT_NEW_ROW), Ok(()));
-    assert!(matches!(f.press("recording.start", start).status, Status::Completed(_)));
+    assert_eq!(code_of(&f.press("recording.play", play)), code::NAMED_OBJECT_INVALID, "no recording named `r`");
 }
