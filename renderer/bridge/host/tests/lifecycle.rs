@@ -5,6 +5,7 @@
 mod answers;
 #[path = "../../tests/common/mod.rs"]
 mod common;
+mod lessons;
 mod openings;
 #[path = "../../../../rust/c600-session/tests/walk/mod.rs"]
 mod walk;

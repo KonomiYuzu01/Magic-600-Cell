@@ -25,6 +25,7 @@ use c600_session::fresh::{self, barrier, step, Own};
 use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen, HANDED, NOTES};
 
 use crate::evidence::Held;
+use crate::lessons::start;
 use crate::results::{Refusal, Step};
 use crate::turns::{checked_menu, head_digest, Head, Opening, Puzzle, Turns};
 use crate::{fixture, research, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
@@ -1176,13 +1177,20 @@ fn fill(
     begin: &mut dyn FnMut(Value) -> Result<(), Failure>,
 ) -> Result<Filled, Failure> {
     let Plan { row, args, menu, session, source, present, mut puzzle, .. } = plan;
-    let fixture = if row == "session.practice" && present.is_none() {
+    let named = if row == "session.practice" && present.is_none() {
         if source.is_none() {
             return Err(fail("practice requires an open solve"));
         }
-        let path = field(args, "fixture").ok_or_else(|| fail("a practice fixture is required"))?;
-        let fixture = fixture::read(Path::new(path)).map_err(fail)?;
-        let parent = Path::new(path).parent().ok_or_else(|| fail("a practice fixture needs a parent folder"))?;
+        Some(Path::new(field(args, "fixture").ok_or_else(|| fail("a practice fixture is required"))?))
+    } else {
+        None
+    };
+    // The start of a level is a state and no turns: the copy begins there, and its history says nothing of a way.
+    let lesson = named.filter(|path| start::is(path));
+    let lesson = lesson.map(|path| start::read(&ground.kernel, path)).transpose().map_err(fail)?;
+    let fixture = if let (Some(path), None) = (named, &lesson) {
+        let fixture = fixture::read(path).map_err(fail)?;
+        let parent = path.parent().ok_or_else(|| fail("a practice fixture needs a parent folder"))?;
         let directory = parent.join(fixture::SESSION);
         // Read immutable fixtures without opening or requiring a lock file and without any write.
         let disk = SessionDisk::read_only(&directory).map_err(store_error)?;
@@ -1211,6 +1219,7 @@ fn fill(
     let first_menu = checked_menu(exact.clone(), menu, &ground.gate()?).map_err(fail)?;
     let pins = (first_menu.identity.clone(), first_menu.order.clone());
     let copied = present.as_ref().map(|p| &p.digest).or(fixture.as_ref().map(|f| &f.digest));
+    let copied = copied.or(lesson.as_ref().map(|start| &start.lesson.digest));
     let start = action(session, copied.map(String::as_str));
     if source.is_some() {
         begin(start.clone())?;
@@ -1224,8 +1233,12 @@ fn fill(
         launch.clone(),
         store,
         session,
-        // An imported solve did not begin solved, and its copy has no way there either.
-        present.as_ref().map_or_else(|| ground.kernel.solved(), |present| present.way.start.clone()),
+        // An imported solve did not begin solved, and its copy has no way there either. Nor did a level's start.
+        match (present, lesson) {
+            (Some(present), _) => present.way.start.clone(),
+            (None, Some(start)) => start.state,
+            (None, None) => ground.kernel.solved(),
+        },
         ProtectedSet::none(),
     ));
     if let Some(e) = layer.recovery() {

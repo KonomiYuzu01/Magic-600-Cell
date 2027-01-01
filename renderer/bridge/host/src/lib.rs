@@ -132,6 +132,7 @@ mod further_views;
 mod grip;
 pub mod jumble;
 mod keys;
+pub mod lessons;
 pub mod lifecycle;
 pub mod observation;
 pub mod overlay;
