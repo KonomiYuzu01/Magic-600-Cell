@@ -187,7 +187,7 @@ const KNOWN: [Known; 6] = [
         write: |parts| write_layers(parts, false),
         read: |value, at, _, parts| read_layers(value, at, parts, false),
     },
-    // Here comes `solve.notebooks`, not required, of P7-H1: its form, writer and reader have a file of their own.
+    // Here comes `solve.notebooks`, not required: its form, writer and reader have a file of their own (`notebooks.rs`).
     Known { name: "solve.plans", required: false, write: write_plans, read: read_plans },
     Known { name: "solve.stretches", required: false, write: write_stretches, read: read_stretches },
 ];

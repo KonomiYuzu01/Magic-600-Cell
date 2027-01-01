@@ -26,6 +26,7 @@ use c600_session::command_store::HistoryReader;
 use c600_session::documents::backup::Capture;
 use c600_session::documents::{DocumentWorker, SharedDocuments};
 use c600_session::persist::backup::{Folder, Phase, Progress, Publication};
+use c600_session::persist::codec::Json;
 use c600_session::persist::codes::SIZE;
 use c600_session::JournalStore;
 
@@ -217,6 +218,9 @@ impl<D: Documents> Documents for Keeper<D> {
     fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
         self.docs.reserve(format, destination)
     }
+    fn reserve_without_notebooks(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
+        self.docs.reserve_without_notebooks(format, destination)
+    }
     fn reserve_made(&mut self, made: Made, destination: &str) -> Result<Reserved, Error> {
         self.docs.reserve_made(made, destination)
     }
@@ -237,6 +241,9 @@ impl<D: Documents> Documents for Keeper<D> {
     }
     fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> {
         self.docs.import_plan(checked)
+    }
+    fn take_notebooks(&mut self, checked: &CheckedFile) -> Value {
+        self.docs.take_notebooks(checked)
     }
     fn checkpoint(&mut self) -> Result<String, Error> {
         self.docs.checkpoint()
@@ -311,25 +318,27 @@ impl Admitted {
         };
         let backup = capture.backup(Some(&here.identity), &disk);
         let end = backup.write_deciding(&history, &here.folder, &file, progress, stop, || decide());
-        let told = || {
+        let told = |manifest: &Json| {
             let number = |n: u64| Value::Int(n as i64);
             let puzzle = if moment.revision.mode == c600_command::layer::JUMBLE_ON_MODE {
                 Puzzle::JumbleOn
             } else {
                 Puzzle::JumbleOff
             };
-            json::object([
+            let all = [
                 ("session", text(&moment.revision.session)),
                 ("puzzle", text(puzzle.name())),
                 ("step", number(moment.order)),
                 ("turns", number(moment.moves.undo)),
                 ("bytes", number(disk.seen().bytes.load(Ordering::Relaxed))),
                 ("replaced", Value::Bool(disk.seen().replaced.load(Ordering::Relaxed))),
-            ])
+            ];
+            let all = all.into_iter().chain(capture.pictures_left(manifest));
+            Value::Object(all.map(|(name, value)| (name.to_owned(), value)).collect())
         };
         match end {
-            Publication::Published(_) => BackupEnd::Published(told()),
-            Publication::DurabilityUncertain(_, e) => BackupEnd::Uncertain(told(), uncertain(&e)),
+            Publication::Published(manifest) => BackupEnd::Published(told(&manifest)),
+            Publication::DurabilityUncertain(manifest, e) => BackupEnd::Uncertain(told(&manifest), uncertain(&e)),
             Publication::Unknown(e) => BackupEnd::Unknown(Error::new(
                 e.code,
                 "the folder went away while the backup got its name: look at the folder before you rely on it",

@@ -9,6 +9,8 @@
 //! 5. The session's copy of a picture taken away while a text of the session names it.
 //! 6. A `.6cs` changed by opening, checking or closing it, and a script that runs because its notebook is opened or checked.
 //! 7. A backup of the solve that lacks a picture which one of its texts names and does not say so.
+//! 8. A log of the solve that lacks a notebook or a picture of the box, or has another one than the solver sees, and does not
+//!    say so; one that was damaged and is taken in; and an import that writes over anything or forgets to say what it left.
 
 mod common;
 
@@ -18,9 +20,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use c600_command::documents::BOX_ROW;
 use c600_command::{
     code, CommandLayer, DocumentKind, Documents, Error, LogFormat, Secret, Shell, Status, Table, DOCUMENT_COMPILE_ROW,
-    DOCUMENT_NEW_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
+    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
 };
 use c600_digest::sha256_hex;
 use c600_editor::notebook::{self, Body, Cell, Edit, Notebook};
@@ -78,6 +81,8 @@ fn notebook(says: &str, pictures: &[(&str, &[u8])]) -> Vec<u8> {
 struct Desk {
     root: PathBuf,
     layer: CommandLayer<JournalStore>,
+    /// The solver's hand on the rows.
+    hand: Shell,
 }
 
 /// The documents of the session in `solve` before anything of it is read.
@@ -106,7 +111,7 @@ impl Desk {
         let journal = JournalStore::create(Box::new(FsDisk::new(&root.join("solve")).unwrap())).unwrap();
         let (k, none) = (common::kernel(), ProtectedSet::none());
         let layer = CommandLayer::new(k.clone(), Table::h08(), Secret::fixed([7; 32]), journal, "s1", k.solved(), none);
-        Desk { root, layer }
+        Desk { root, layer, hand: Shell::new(Secret::fixed([7; 32]), "hand") }
     }
 
     /// The session's documents as a start of the program finds them, with the solver's folder open.
@@ -474,9 +479,9 @@ fn pictures_go_with_their_notebook() {
     assert_eq!(third.get("name"), Some(&text("c.webp")));
     let three = notebook("three", &[("ring.png", &a), ("c.webp", &c)]);
     docs.with(|s| s.edit(&made, &three)).unwrap();
-    let before = files(&desk.root.join("home/deep"));
+    let before = files(&desk.root.join("home/0"));
     docs.save_as(&made, "home/new.6nb").unwrap();
-    assert_eq!(files(&desk.root.join("home/deep")), before);
+    assert_eq!(files(&desk.root.join("home/0")), before);
     assert_eq!(whole(&desk.root.join("home/new.6nb")), three);
     assert_eq!(names(&desk.root.join("home")).len(), 3 + 3);
     shows(&docs, &made, "c.webp", &c);
@@ -1465,23 +1470,309 @@ fn a_folder_that_does_not_sync_leaves_a_whole_notebook() {
     }
 }
 
-/// A whole log out and in, once the session's log carries the notebooks of the box: `session_log` (P3-H's) then calls
-/// [`c600_log::notebooks::put`], and an import takes in what [`c600_log::notebooks::read`] gives. Until both are joined no
-/// log has a notebook that the session does not have open, and no picture.
+// ----- the log -----
+
+fn members(all: &[(&str, Value)]) -> Value {
+    Value::Object(all.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect())
+}
+
+/// What a row answers, a job's too.
+fn answer(desk: &mut Desk, row: &str, args: &[(&str, Value)]) -> Value {
+    let mut receipt = desk.hand.invoke(&mut desk.layer, row, members(args)).unwrap();
+    if matches!(receipt.status, Status::Running(_)) {
+        desk.layer.run_jobs();
+        receipt = desk.layer.kernel_outcome(&c600_command::Caller::Shell, &receipt.command, &receipt.request);
+    }
+    let Status::Completed(done) = &receipt.status else { panic!("{row}: {:?}", receipt.status) };
+    let result = done.result.as_ref().and_then(|result| desk.layer.document_result(&result.digest));
+    result.cloned().unwrap_or(Value::Null)
+}
+
+/// The answer to an export of the solve, with or without its notebooks, or as the row does it by itself.
+fn exported(desk: &mut Desk, file: &str, notebooks: Option<bool>) -> Value {
+    let format = if file.ends_with(".c600") { "c600" } else { "c600log" };
+    let mut args = vec![("history", text(SESSION_DOCUMENT)), ("format", text(format)), ("destination", text(file))];
+    args.extend(notebooks.map(|with| ("notebooks", Value::Bool(with))));
+    answer(desk, LOG_EXPORT_ROW, &args)
+}
+
+/// What an answer says of the notebooks: how many there are and how many pictures, what stays behind with why, and the
+/// sentence for the solver.
+fn says(answer: &Value) -> (Option<i64>, Option<i64>, Vec<(String, Option<String>, String)>, Option<String>) {
+    let count = |name: &str| answer.get(name).and_then(Value::as_i64);
+    let of = |one: &Value, name: &str| one.get(name).and_then(Value::as_str).map(str::to_owned);
+    let stay = answer.get("stay").and_then(Value::as_array).into_iter().flatten();
+    let stay = stay.map(|one| (of(one, "notebook").unwrap(), of(one, "picture"), of(one, "why").unwrap())).collect();
+    (count("notebooks"), count("pictures"), stay, of(answer, "message"))
+}
+
+fn stays(notebook: &str, picture: Option<&str>, why: &str) -> (String, Option<String>, String) {
+    (notebook.to_owned(), picture.map(str::to_owned), why.to_owned())
+}
+
+/// The notebooks of a log: the name, the bytes and the pictures of each.
+fn carried(log: &[u8]) -> Vec<(String, Vec<u8>, BTreeMap<String, Vec<u8>>)> {
+    match notebooks::read(&c600_log::read(log).unwrap()).unwrap() {
+        notebooks::Held::None => Vec::new(),
+        notebooks::Held::Here(all) => {
+            all.into_iter().map(|one| (one.name, one.text.into_bytes(), one.pictures)).collect()
+        }
+        later => panic!("{later:?}"),
+    }
+}
+
+fn pictures<const N: usize>(all: [(&str, &Vec<u8>); N]) -> BTreeMap<String, Vec<u8>> {
+    all.into_iter().map(|(name, bytes)| (name.to_owned(), bytes.clone())).collect()
+}
+
+fn is_in(bytes: &[u8], word: &str) -> bool {
+    bytes.windows(word.len()).any(|at| at == word.as_bytes())
+}
+
+/// Never: a log that lacks a notebook of the solve without a word, or has another text than the solver sees. It takes those
+/// that are open as they stand in the window, saved or not, those that are only in the box as they lie on the disk, and
+/// none that the solver took out of the box. Each is there once.
 #[test]
-#[ignore = "waits for P3-H: session_log does not carry the notebooks of the box yet"]
+fn a_log_takes_the_notebooks_of_the_box_as_they_are_now() {
+    let mut desk = Desk::new();
+    let (red, blue, green) = (picture(1), picture(2), picture(3));
+    let closed = notebook("closed", &[("red.png", &red), ("blue.png", &blue)]);
+    desk.put("home/a.6nb", &closed);
+    desk.put("home/a.files/red.png", &red);
+    desk.put("home/a.files/blue.png", &blue);
+    desk.put("home/b.6nb", &notebook("as it was saved", &[]));
+    desk.put("home/c.6nb", &notebook("taken out of the box", &[]));
+    desk.put("home/d.6cs", b"% a script");
+    let mut docs = desk.start();
+    desk.layer.set_documents(Box::new(docs.clone()));
+    for file in ["home/a.6nb", "home/b.6nb", "home/c.6nb", "home/d.6cs"] {
+        answer(&mut desk, DOCUMENT_OPEN_ROW, &[("file", text(file))]);
+    }
+    for file in ["home/a.6nb", "home/c.6nb"] {
+        docs.close(file, false).unwrap();
+    }
+    answer(&mut desk, BOX_ROW, &[("document", text("home/c.6nb")), ("shelf", text(""))]);
+    let typed = notebook("as it stands in the window", &[]);
+    docs.with(|s| s.edit("home/b.6nb", &typed)).unwrap();
+    // One that was never saved, with a picture that lies in the session's own files.
+    let new = create(&mut docs, &notebook("new", &[]));
+    docs.add_picture(&new, "green.png", &green).unwrap();
+    let fresh = notebook("new", &[("green.png", &green)]);
+    docs.with(|s| s.edit(&new, &fresh)).unwrap();
+    let before = files(&desk.root.join("home"));
+
+    let told = exported(&mut desk, "home/solve.c600log", None);
+    let sentence = "The log carries 3 notebooks and 3 pictures.";
+    assert_eq!(says(&told), (Some(3), Some(3), vec![], Some(sentence.to_owned())));
+    let log = desk.get("home/solve.c600log");
+    let expected = [
+        ("a.6nb".to_owned(), closed, pictures([("red.png", &red), ("blue.png", &blue)])),
+        ("b.6nb".to_owned(), typed, pictures([])),
+        (format!("{new}.6nb"), fresh, pictures([("green.png", &green)])),
+    ];
+    assert_eq!(carried(&log), expected);
+    let read = c600_log::read(&log).unwrap();
+    assert_eq!(read.documents.iter().map(|one| &*one.kind).collect::<Vec<_>>(), ["script"], "each is there once");
+    assert!(!is_in(&log, "as it was saved") && !is_in(&log, "taken out of the box"));
+    // No name of a folder of this computer.
+    assert!(!is_in(&log, desk.root.file_name().unwrap().to_str().unwrap()));
+    let mut after = files(&desk.root.join("home"));
+    after.remove("solve.c600log").unwrap();
+    assert_eq!(after, before);
+
+    // A solve without any has a log as it was, and an answer without a word.
+    let mut bare = Desk::new();
+    let mut docs = bare.start();
+    bare.layer.set_documents(Box::new(docs.clone()));
+    let told = exported(&mut bare, "home/solve.c600log", None);
+    assert_eq!(says(&told), (None, None, vec![], None));
+    docs.export(LogFormat::Log, "home/other.c600log").unwrap();
+    assert!(c600_log::read(&bare.get("home/other.c600log")).unwrap().extensions.is_empty());
+    for desk in [&mut desk, &mut bare] {
+        desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
+    }
+}
+
+/// Never: a picture or a notebook that stays behind without a word, or that keeps the solver from their log. The answer names
+/// each with why, and the log itself says how many notebooks it lacks, as it does for the solver's other texts.
+#[test]
+fn what_a_log_cannot_take_is_named_and_stops_nothing() {
+    let mut desk = Desk::new();
+    let all: Vec<_> = (1..=4).map(picture).collect();
+    let names = ["whole.png", "gone.png", "changed.png", "folder.png"];
+    let named: Vec<_> = names.iter().copied().zip(all.iter().map(Vec::as_slice)).collect();
+    let book = notebook("four pictures", &named);
+    desk.put("home/a.6nb", &book);
+    desk.put("home/a.files/whole.png", &all[0]);
+    desk.put("home/a.files/changed.png", &all[0]);
+    desk.put("home/a.files/folder.png/x", b"");
+    let others = ["home/b.6nb", "home/c.6nb", "away/d.6nb", "away/e.6nb", "home/0/f.6nb", "home/g.6nb"];
+    others.iter().for_each(|file| desk.put(file, &notebook("text", &[])));
+    let (mut docs, folders) = opened(&desk.root.join("solve"), desk.layer.store());
+    for name in ["home", "away"] {
+        assert_eq!(folders.grant(&desk.root.join(name)).unwrap(), name);
+    }
+    desk.layer.set_documents(Box::new(docs.clone()));
+    for file in others.into_iter().chain(["home/a.6nb"]) {
+        answer(&mut desk, DOCUMENT_OPEN_ROW, &[("file", text(file))]);
+        docs.close(file, false).unwrap();
+    }
+    fs::remove_file(desk.root.join("home/b.6nb")).unwrap();
+    desk.put("home/c.6nb", b"no notebook");
+    fs::remove_dir_all(desk.root.join("away")).unwrap();
+    // One folder that does not open keeps no other one of the same place behind.
+    fs::remove_dir_all(desk.root.join("home/0")).unwrap();
+    desk.put("home/0", b"no folder");
+    desk.put("home/g.6nb", &vec![b' '; notebook::MAX_BYTES + 1]);
+
+    let told = exported(&mut desk, "home/solve.c600log", Some(true));
+    let (gone, unread) = ("its file is not there", "its file does not open");
+    let (there, pictures_there, mut stay, message) = says(&told);
+    assert_eq!((there, pictures_there), (Some(1), Some(1)), "{told:?}");
+    let other = stay.iter().position(|one| one.0 == "home/c.6nb").map(|at| stay.remove(at)).expect("the third");
+    assert!(other.1.is_none() && other.2.starts_with("it cannot be read: line 1"), "{other:?}");
+    stay.sort();
+    let expected = [
+        stays("away/d.6nb", None, unread),
+        stays("away/e.6nb", None, unread),
+        stays("home/0/f.6nb", None, unread),
+        stays("home/a.6nb", Some("changed.png"), "its file is not the picture that was put into the notebook"),
+        stays("home/a.6nb", Some("folder.png"), unread),
+        stays("home/a.6nb", Some("gone.png"), gone),
+        stays("home/b.6nb", None, gone),
+        stays("home/g.6nb", None, "its file is too large for a notebook"),
+    ];
+    assert_eq!(stay, expected);
+    let sentence = "The log carries 1 notebook and 1 picture. 6 notebooks and 3 pictures stay behind.";
+    assert_eq!(message.as_deref(), Some(sentence));
+    let log = desk.get("home/solve.c600log");
+    assert_eq!(carried(&log), [("a.6nb".to_owned(), book, pictures([("whole.png", &all[0])]))]);
+    let read = c600_log::read(&log).unwrap();
+    assert_eq!(read.workspace.get("notebooks_left_out"), Some(&Value::Int(6)));
+    // The window tells this one as words on solves and macros.
+    assert_eq!((read.workspace.get("left_out"), told.get("left_out")), (None, None));
+    let (passed, told) = docs_check(&mut desk, "home/solve.c600log");
+    let sentence =
+        "An import opens the 1 notebook and 1 picture of this log here. 6 notebooks of the solve are not in \
+                    this log.";
+    assert_eq!(
+        (passed, says(&told)),
+        (true, (Some(1), Some(1), vec![], Some(sentence.to_owned()))),
+        "a reader is told too"
+    );
+    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
+}
+
+/// Never: a solve that gets no log because its pictures are larger than one. What has room goes.
+#[test]
+fn a_log_has_the_pictures_that_it_has_room_for() {
+    let mut desk = Desk::new();
+    let large = |n: u8| vec![n; notebook::MAX_PICTURE_BYTES as usize];
+    let all = [large(1), large(2), large(3)];
+    let names = ["a.png", "b.png", "c.png"];
+    let named: Vec<_> = names.iter().copied().zip(all.iter().map(Vec::as_slice)).collect();
+    desk.put("home/a.6nb", &notebook("three large ones", &named));
+    for (name, bytes) in &named {
+        desk.put(&format!("home/a.files/{name}"), bytes);
+    }
+    let mut docs = desk.start();
+    docs.open("home/a.6nb").unwrap();
+    desk.layer.set_documents(Box::new(docs));
+    let told = exported(&mut desk, "home/solve.c600log", None);
+    let why = "the log has no room for it: a log has up to 64 MB";
+    let sentence = "The log carries 1 notebook and 2 pictures. 1 picture stays behind.";
+    let stay = vec![stays("home/a.6nb", Some("c.png"), why)];
+    assert_eq!(says(&told), (Some(1), Some(2), stay, Some(sentence.to_owned())));
+    assert!(docs_check(&mut desk, "home/solve.c600log").0);
+    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
+}
+
+/// Whether the check of a log passed, with its answer.
+fn docs_check(desk: &mut Desk, file: &str) -> (bool, Value) {
+    let told = answer(desk, LOG_CHECK_ROW, &[("file", text(file))]);
+    (told.get("passed") == Some(&Value::Bool(true)), told)
+}
+
+/// Never: a word of a notebook in a log that the solver wanted without them, or in one whose form has no place for them and
+/// does not say so.
+#[test]
+fn a_log_without_the_notebooks_has_no_word_of_them() {
+    let mut desk = Desk::new();
+    let red = picture(1);
+    desk.put("home/a.6nb", &notebook("kept to myself", &[("red.png", &red)]));
+    desk.put("home/a.files/red.png", &red);
+    let mut docs = desk.start();
+    docs.open("home/a.6nb").unwrap();
+    create(&mut docs, &notebook("and this", &[]));
+    desk.layer.set_documents(Box::new(docs.clone()));
+    let plain = |why: &str| vec![stays("home/a.6nb", None, why), stays("untitled-1", None, why)];
+    let sentence = Some("2 notebooks stay behind.".to_owned());
+
+    let told = exported(&mut desk, "home/solve.c600log", Some(false));
+    assert_eq!(says(&told), (Some(0), Some(0), plain("this log is written without notebooks"), sentence.clone()));
+    let log = desk.get("home/solve.c600log");
+    for word in ["kept to myself", "and this", "600-cell-notebook", "a.6nb", "red.png"] {
+        assert!(!is_in(&log, word), "{word}");
+    }
+    let (passed, told) = docs_check(&mut desk, "home/solve.c600log");
+    let lacks = "2 notebooks of the solve are not in this log.";
+    assert_eq!((passed, says(&told)), (true, (Some(0), Some(0), vec![], Some(lacks.to_owned()))));
+
+    let told = exported(&mut desk, "home/solve.c600", None);
+    assert_eq!(says(&told), (Some(0), Some(0), plain("a log of this form has no place for notebooks"), sentence));
+    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
+}
+
+/// Never: the solve's file loses the notebooks that it had, at a later save or at the exit. A solve that is saved as a file is
+/// a log as an export is one, each time. Its own log among the session's files has none: what is unsaved comes back from it
+/// as before.
+#[test]
+fn a_solve_that_is_saved_as_a_file_keeps_its_notebooks_there() {
+    let desk = Desk::new();
+    let (red, blue) = (picture(1), picture(2));
+    let book = notebook("mine", &[("red.png", &red), ("blue.png", &blue)]);
+    desk.put("home/a.6nb", &book);
+    desk.put("home/a.files/red.png", &red);
+    desk.put("home/a.files/blue.png", &blue);
+    let mut docs = desk.start();
+    docs.open("home/a.6nb").unwrap();
+    let all = || [("a.6nb".to_owned(), book.clone(), pictures([("red.png", &red), ("blue.png", &blue)]))];
+    let sentence = || Some("The log carries 1 notebook and 2 pictures.".to_owned());
+
+    let told = docs.save_as(SESSION_DOCUMENT, "home/solve.c600log").unwrap();
+    assert_eq!(says(&told), (Some(1), Some(2), vec![], sentence()));
+    assert_eq!(carried(&desk.get("home/solve.c600log")), all());
+    let told = docs.open("home/solve.c600log").unwrap();
+    assert_eq!(told.get("dirty"), Some(&Value::Bool(false)), "it was just saved: {told:?}");
+    let told = docs.save(SESSION_DOCUMENT).unwrap();
+    assert_eq!(says(&told), (Some(1), Some(2), vec![], sentence()));
+    let told = docs.exit().unwrap();
+    assert_eq!(told.get("file"), Some(&text("home/solve.c600log")));
+    assert_eq!(carried(&desk.get("home/solve.c600log")), all());
+
+    fs::remove_file(desk.root.join("home/a.files/red.png")).unwrap();
+    let told = docs.exit().unwrap();
+    let stay = vec![stays("home/a.6nb", Some("red.png"), "its file is not there")];
+    let sentence = "The log carries 1 notebook and 1 picture. 1 picture stays behind.";
+    assert_eq!(says(&told), (Some(1), Some(1), stay, Some(sentence.to_owned())));
+
+    for (name, bytes) in files(&desk.root.join("solve/saves")) {
+        if name.ends_with(".c600log") {
+            assert!(carried(&bytes).is_empty(), "{name}");
+        }
+    }
+}
+
+/// A whole log out and in: another solve takes it in, and has the same notebooks with the same bytes, as new documents that
+/// are not saved yet. Never: a file written into the solver's folders, a notebook twice after a second import, a notebook
+/// from a log that is gone after a return.
+#[test]
 fn a_whole_log_out_and_in_keeps_the_notebooks_and_their_pictures() {
     let (red, blue) = (picture(1), picture(2));
     let book = notebook("the rings", &[("red.png", &red), ("blue.png", &blue)]);
-    let carried = |bytes: &[u8]| {
-        let log = c600_log::read(bytes).unwrap();
-        let notebooks::Held::Here(all) = notebooks::read(&log).unwrap() else { panic!("no notebooks in the log") };
-        all.into_iter().map(|one| (one.name, one.text.into_bytes(), one.pictures)).collect::<Vec<_>>()
-    };
-    let pictures = BTreeMap::from([("red.png".to_owned(), red.clone()), ("blue.png".to_owned(), blue.clone())]);
-    let expected = [("a.6nb".to_owned(), book.clone(), pictures)];
-
-    let out = Desk::new();
+    let expected = [("a.6nb".to_owned(), book.clone(), pictures([("red.png", &red), ("blue.png", &blue)]))];
+    let mut out = Desk::new();
+    turn(&mut out);
     for (file, bytes) in [("a.6nb", &book), ("a.files/red.png", &red), ("a.files/blue.png", &blue)] {
         out.put(&format!("home/{file}"), bytes);
     }
@@ -1491,19 +1782,159 @@ fn a_whole_log_out_and_in_keeps_the_notebooks_and_their_pictures() {
     let log = out.get("home/solve.c600log");
     assert_eq!(carried(&log), expected);
 
-    // Another solve takes the log in, and its own log has the same notebooks with the same bytes.
     let mut into = Desk::new();
     into.put("home/solve.c600log", &log);
     let mut docs = into.start();
     into.layer.set_documents(Box::new(docs.clone()));
-    let checked = docs.check("home/solve.c600log").unwrap();
-    assert_eq!(checked.get("passed"), Some(&Value::Bool(true)), "{checked:?}");
-    let checked = json::object(["file", "sha256"].map(|name| (name, checked.get(name).unwrap().clone())));
-    let args = json::object([("checked", checked), ("confirm", Value::Bool(true))]);
-    let receipt = Shell::new(Secret::fixed([7; 32]), "solver").invoke(&mut into.layer, LOG_IMPORT_ROW, args).unwrap();
-    assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
+    let (passed, told) = docs_check(&mut into, "home/solve.c600log");
+    assert!(passed, "{told:?}");
+    let before = "An import opens the 1 notebook and 2 pictures of this log here.";
+    assert_eq!(says(&told), (Some(1), Some(2), vec![], Some(before.to_owned())));
+    let told = imported(&mut into, "home/solve.c600log", &told);
+    let after = "1 notebook from the log is open now and not saved yet.";
+    assert_eq!(told.get("message"), Some(&text(after)), "{told:?}");
+    assert_eq!(told.get("opened").unwrap().canonical(), "[\"a.6nb\"]");
+    let taken = "a.6nb";
+    assert_eq!(contents(&docs, taken), book);
+    assert!(dirty(&docs, taken) && field(&docs, taken, "file") == Value::Null);
+    for (name, bytes) in [("red.png", &red), ("blue.png", &blue)] {
+        shows(&docs, taken, name, bytes);
+    }
+    assert_eq!(names(&into.root.join("home")), ["solve.c600log"], "nothing is written beside the log");
+
+    // Its own log has it again, and another import of the same one brings nothing twice.
     docs.export(LogFormat::Log, "home/again.c600log").unwrap();
     assert_eq!(carried(&into.get("home/again.c600log")), expected);
+    let (_, told) = docs_check(&mut into, "home/solve.c600log");
+    let told = imported(&mut into, "home/solve.c600log", &told);
+    assert_eq!(told.get("message"), Some(&text("1 notebook of the log is here already.")), "{told:?}");
+    assert_eq!(docs.with(|s| s.open_documents().len()), 1);
+    // Once the solver has changed theirs, the log's comes beside it.
+    let mine = notebook("the rings, and more", &[("red.png", &red), ("blue.png", &blue)]);
+    docs.with(|s| s.edit(taken, &mine)).unwrap();
+    let (_, told) = docs_check(&mut into, "home/solve.c600log");
+    let told = imported(&mut into, "home/solve.c600log", &told);
+    assert_eq!(told.get("opened").unwrap().canonical(), "[\"a-2.6nb\"]");
+    assert_eq!((contents(&docs, taken), contents(&docs, "a-2.6nb")), (mine.clone(), book.clone()));
+
+    // It comes back as every unsaved text does.
+    docs.exit().unwrap();
+    into.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the session is over"));
+    drop(docs);
+    let docs = into.start();
+    assert_eq!((contents(&docs, taken), contents(&docs, "a-2.6nb")), (mine, book));
+    shows(&docs, "a-2.6nb", "red.png", &red);
+}
+
+/// A turn in the solve, so that its log has one to bring in.
+fn turn(desk: &mut Desk) {
+    let word = json::object([("kind", text("word")), ("moves", Value::Array(vec![Value::Int(1)]))]);
+    let args = c600_command::draft_args(&Value::Array(vec![word]));
+    let asked = desk.hand.invoke(&mut desk.layer, "operation.preview", args).unwrap();
+    let Status::Running(id) = asked.status else { panic!("{:?}", asked.status) };
+    desk.layer.run_jobs();
+    c600_command::HeadlessFrames::new().present(&mut desk.hand, &mut desk.layer, id).unwrap();
+    let args = json::object([("preview", Value::Int(id as i64))]);
+    let done = desk.hand.invoke(&mut desk.layer, "operation.execute", args).unwrap().status;
+    assert!(matches!(done, Status::Committed(_)), "{done:?}");
+}
+
+/// The import of a log whose check answered `checked`, and what the solver is told after it.
+fn imported(desk: &mut Desk, file: &str, checked: &Value) -> Value {
+    let sha256 = checked.get("sha256").unwrap().clone();
+    let checked = json::object([("file", text(file)), ("sha256", sha256)]);
+    let args = json::object([("checked", checked), ("confirm", Value::Bool(true))]);
+    let receipt = desk.hand.invoke(&mut desk.layer, LOG_IMPORT_ROW, args).unwrap();
+    assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
+    desk.layer.import_told()
+}
+
+/// Never: a log whose notebook was cut or changed, or has text for a picture or a picture for text, that passes the check and
+/// is taken in. One of a later version is not damaged: its turns come in, and the solver reads that the notebooks do not.
+#[test]
+fn a_damaged_notebook_in_a_log_is_refused_and_a_later_one_is_told() {
+    let red = picture(1);
+    let mut out = Desk::new();
+    turn(&mut out);
+    out.put("home/a.6nb", &notebook("the rings", &[("red.png", &red)]));
+    out.put("home/a.files/red.png", &red);
+    let mut docs = out.start();
+    docs.open("home/a.6nb").unwrap();
+    docs.export(LogFormat::Log, "home/solve.c600log").unwrap();
+    let whole = c600_log::read(&out.get("home/solve.c600log")).unwrap();
+    let changed = |change: &dyn Fn(&str) -> String| {
+        let mut log = whole.clone();
+        let value = &mut log.extensions[0].value;
+        let new = change(&value.canonical());
+        assert_ne!(new, value.canonical());
+        *value = json::parse(new.as_bytes()).unwrap();
+        c600_log::write(&log).unwrap()
+    };
+    let data = whole.extensions[0].value.get("notebooks").unwrap().as_array().unwrap()[0].clone();
+    let data = data.get("pictures").unwrap().as_array().unwrap()[0].get("data").unwrap().as_str().unwrap().to_owned();
+    let cases: [(&str, &dyn Fn(&str) -> String, &str); 4] = [
+        ("cut", &|all| all.replace("the rings", "the rin"), "sha256"),
+        ("a picture changed", &|all| all.replace(&data, &data.replace("AQEB", "AgIC")), "pictures[0].data"),
+        ("text for a picture", &|all| all.replace(&data, "dGhlIHJpbmdz"), "pictures[0].data"),
+        ("a picture for text", &|all| all.replace("600-cell-notebook-1", &data), "sha256"),
+    ];
+    let mut desk = Desk::new();
+    let docs = desk.start();
+    desk.layer.set_documents(Box::new(docs.clone()));
+    for (what, change, at) in cases {
+        desk.put("home/bad.c600log", &changed(change));
+        let (passed, told) = docs_check(&mut desk, "home/bad.c600log");
+        let problems = told.get("problems").and_then(Value::as_array).unwrap();
+        assert!(!passed && problems.len() == 1, "{what}: {told:?}");
+        let of = |name: &str| problems[0].get(name).and_then(Value::as_str).unwrap();
+        assert_eq!((of("code"), of("gate")), (c600_log::code::PERSISTENCE_FORMAT, "format"), "{what}");
+        assert_eq!(of("at"), format!("extensions[0].value.notebooks[0].{at}"), "{what}");
+        assert_eq!(says(&told), (None, None, vec![], None), "{what}");
+        let checked =
+            json::object([("file", text("home/bad.c600log")), ("sha256", told.get("sha256").unwrap().clone())]);
+        let args = json::object([("checked", checked), ("confirm", Value::Bool(true))]);
+        let receipt = desk.hand.invoke(&mut desk.layer, LOG_IMPORT_ROW, args).unwrap();
+        assert!(matches!(receipt.status, Status::Refused(_)), "{what}: {:?}", receipt.status);
+    }
+    desk.put("home/later.c600log", &changed(&|all| all.replace("\"version\":1", "\"version\":2")));
+    let (passed, told) = docs_check(&mut desk, "home/later.c600log");
+    let sentence = "The notebooks of this log are of a later version of the program. They stay in the file.";
+    assert_eq!((passed, says(&told)), (true, (None, None, vec![], Some(sentence.to_owned()))), "{told:?}");
+    let told = imported(&mut desk, "home/later.c600log", &told);
+    assert_eq!(told.get("message"), Some(&text(sentence)));
+    assert!(docs.with(|s| s.open_documents().is_empty()));
+    assert!(desk.kept().is_empty());
+    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
+}
+
+/// Never: an import that is done and says nothing of a picture that it could not keep. The notebook is open all the same.
+#[test]
+fn an_import_names_the_picture_that_it_could_not_keep() {
+    let (red, blue) = (picture(1), picture(2));
+    let mut out = Desk::new();
+    turn(&mut out);
+    out.put("home/a.6nb", &notebook("the rings", &[("red.png", &red), ("blue.png", &blue)]));
+    out.put("home/a.files/red.png", &red);
+    out.put("home/a.files/blue.png", &blue);
+    let mut docs = out.start();
+    docs.open("home/a.6nb").unwrap();
+    docs.export(LogFormat::Log, "home/solve.c600log").unwrap();
+
+    let mut desk = Desk::new();
+    desk.put("home/solve.c600log", &out.get("home/solve.c600log"));
+    let docs = desk.start();
+    desk.layer.set_documents(Box::new(docs.clone()));
+    // A folder stands where the copy of this one would.
+    desk.put(&format!("solve/saves/pictures/{}/x", sha256_hex(&red)), b"");
+    let (_, told) = docs_check(&mut desk, "home/solve.c600log");
+    let told = imported(&mut desk, "home/solve.c600log", &told);
+    let (.., stay, message) = says(&told);
+    assert_eq!(stay.iter().map(|one| (&*one.0, one.1.as_deref())).collect::<Vec<_>>(), [("a.6nb", Some("red.png"))]);
+    let sentence = "1 notebook from the log is open now and not saved yet. 1 picture stays in the file.";
+    assert_eq!(message.as_deref(), Some(sentence));
+    shows(&docs, "a.6nb", "blue.png", &blue);
+    assert_eq!(docs.picture("a.6nb", "red.png").unwrap().0, PictureState::Missing);
+    desk.layer.refuse_documents(Error::new(code::ROW_NOT_BUILT, "the test is over"));
 }
 
 // ----- the backup -----
@@ -1632,6 +2063,56 @@ fn a_backup_says_that_a_picture_is_not_in_it() {
     docs.open("home/a.6nb").unwrap();
     let (manifest, _) = there_and_back(&desk, &docs, "back");
     assert_eq!(in_backup(&manifest), (vec![], true), "the solver's own folder is not in a backup");
+}
+
+/// Never: a backup that the solver takes for more than it is. What its answer says names each notebook whose pictures it has
+/// not all, with the folder where they lie, and counts them. A picture that it has is none of them, wherever it lies.
+#[test]
+fn a_backup_names_the_folders_of_the_pictures_that_it_has_not() {
+    let (desk, red, blue, green) = (Desk::new(), picture(1), picture(2), picture(3));
+    for (file, all) in [
+        ("home/a.6nb", vec![("red.png", &red), ("blue.png", &blue), ("red.png", &red)]),
+        ("away/deep/a.6nb", vec![("red.png", &red)]),
+        ("home/none.6nb", vec![]),
+    ] {
+        let given: Vec<(&str, &[u8])> = all.iter().map(|(name, bytes)| (*name, bytes.as_slice())).collect();
+        desk.put(file, &notebook("", &given));
+    }
+    let said = |docs: &SharedDocuments, to: &str| {
+        let moment = docs.capture(|| None).unwrap();
+        let (manifest, _) = there_and_back(&desk, docs, to);
+        let left = moment.pictures_left(&manifest).into_iter().map(|(name, value)| (name.to_owned(), value));
+        Value::Object(left.collect()).canonical()
+    };
+    let (mut docs, folders) = opened(&desk.root.join("solve"), desk.layer.store());
+    for name in ["home", "away"] {
+        assert_eq!(folders.grant(&desk.root.join(name)).unwrap(), name);
+    }
+    docs.open("home/none.6nb").unwrap();
+    assert_eq!(said(&docs, "nothing"), "{}");
+
+    docs.open("home/a.6nb").unwrap();
+    assert_eq!(
+        said(&docs, "one"),
+        r#"{"message":"The backup lacks 2 pictures. Copy their folder home/a.files too.","pictures_left":[{"folder":"home/a.files","notebook":"home/a.6nb","pictures":2}]}"#
+    );
+    // One that waits in the solve for the next save is in the backup.
+    docs.add_picture("home/none.6nb", "green.png", &green).unwrap();
+    docs.with(|s| s.edit("home/none.6nb", &notebook("", &[("green.png", &green)]))).unwrap();
+    docs.open("away/deep/a.6nb").unwrap();
+    let id = create(&mut docs, &notebook("", &[]));
+    docs.add_picture(&id, "blue.png", &blue).unwrap();
+    docs.with(|s| s.edit(&id, &notebook("", &[("blue.png", &blue)]))).unwrap();
+    fs::write(desk.root.join("solve/saves/pictures").join(sha256_hex(&blue)), b"other").unwrap();
+    let deep = r#"{"folder":"away/deep/a.files","notebook":"away/deep/a.6nb","pictures":1}"#;
+    let home = r#"{"folder":"home/a.files","notebook":"home/a.6nb","pictures":2}"#;
+    let message = "The backup lacks 3 pictures. Copy their folders away/deep/a.files and home/a.files too. \
+        It lacks 1 picture that is damaged, gone or too large for it.";
+    let own = format!(r#"{{"folder":null,"notebook":"{id}","pictures":1}}"#);
+    let mut all = [deep, home, &own];
+    all.sort_by_key(|one| one.split_once("notebook").unwrap().1);
+    let expected = format!(r#"{{"message":"{message}","pictures_left":[{}]}}"#, all.join(","));
+    assert_eq!(said(&docs, "all changed"), expected);
 }
 
 /// The archive that an exit keeps in the session's own folder has no second copy of the pictures beside it, and brings the

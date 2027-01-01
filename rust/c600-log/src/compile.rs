@@ -14,6 +14,7 @@ use c600_editor::{diagnose, Document, Envelope, ModuleContext, Units, Verdict};
 use c600_kernel::{Derivation, Error, Kernel, ProtectedSet, Snapshot, Step};
 
 use crate::log::{self, Author, Commit, Log, MoveAction, Start};
+use crate::notebooks;
 use crate::problem::{code, Gate, Problem};
 
 /// What a gate did.
@@ -106,7 +107,8 @@ pub fn compile(kernel: &Kernel, bytes: &[u8]) -> Compiled {
         state: None,
         scripts: Vec::new(),
     };
-    let log = match log::read(bytes) {
+    // The reader keeps the notebooks as an extension that it does not look into.
+    let log = match log::read(bytes).and_then(|log| notebooks::read(&log).map(|_| log)) {
         Ok(log) => log,
         Err(problem) => {
             compiled.problems.push(problem);

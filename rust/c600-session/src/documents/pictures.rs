@@ -49,13 +49,13 @@ impl PictureState {
 
 /// A picture as a cell of a notebook names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Named {
-    name: String,
-    sha256: String,
+pub(super) struct Named {
+    pub(super) name: String,
+    pub(super) sha256: String,
 }
 
 /// The pictures that the notebook `contents` names, each once: cells with one name have one picture ([`notebook::read`]).
-fn named(contents: &[u8]) -> Result<Vec<Named>, notebook::Problem> {
+pub(super) fn named(contents: &[u8]) -> Result<Vec<Named>, notebook::Problem> {
     let notebook = notebook::read(contents)?;
     let mut pictures: Vec<Named> = Vec::new();
     for cell in notebook.cells() {
@@ -71,8 +71,13 @@ fn named(contents: &[u8]) -> Result<Vec<Named>, notebook::Problem> {
 /// The file of the picture `name` of the notebook `file`, by the names that the documents have, and with the letters' case
 /// that it has on the disk: the notebook or the picture may have got another one since.
 fn beside(files: &dyn Files, file: &str, name: &str) -> Option<String> {
+    Some(files.spelled(&format!("{}/{name}", folder(file)?)))
+}
+
+/// The folder of the pictures of the notebook `file`.
+pub(super) fn folder(file: &str) -> Option<String> {
     let (folder, leaf) = file.rsplit_once('/').map_or(("", file), |(_, leaf)| file.split_at(file.len() - leaf.len()));
-    Some(files.spelled(&format!("{folder}{}/{name}", notebook::pictures_folder(leaf)?)))
+    Some(format!("{folder}{}", notebook::pictures_folder(leaf)?))
 }
 
 /// A problem of a notebook's text, as the answers have it: `cell` counts from 1 and is null for one of the whole file.
@@ -105,7 +110,7 @@ fn look(files: &dyn Files, at: &str, sha256: &str) -> Found {
 
 /// The picture that a cell names: from the folder of the notebook's file, or from the session's files. Other bytes under its
 /// name are its own only when the picture itself is nowhere.
-fn find(files: &dyn Files, own: &dyn Files, file: Option<&str>, picture: &Named) -> Found {
+pub(super) fn find(files: &dyn Files, own: &dyn Files, file: Option<&str>, picture: &Named) -> Found {
     if !notebook::picture_name(&picture.name) {
         return (PictureState::Unread, Vec::new());
     }
@@ -271,11 +276,7 @@ pub(super) fn add(held: &mut impl Held, document: &str, name: &str, bytes: &[u8]
         Err(problem) => return refused(format!("the notebook does not read: {problem}")),
     };
     let sha256 = sha256_hex(bytes);
-    let (files, own, places) = held.with(|s| {
-        // From here on no sweep takes it, though no text names it yet.
-        s.pictures.insert(sha256.clone());
-        Ok((s.files.clone(), s.own(), s.places.clone()))
-    })?;
+    let files = held.with(|s| Ok(s.files.clone()))?;
     // Beside a notebook whose folder is gone nothing can be looked at. The next save there does it.
     let file = file.filter(|file| files.exists(file).is_ok());
     // A folder of pictures that does not open, as a link, says so once, and not for each name.
@@ -299,16 +300,28 @@ pub(super) fn add(held: &mut impl Held, document: &str, name: &str, bytes: &[u8]
     let Some(name) = names.find(free) else {
         return refused(format!("no name made from `{name}` is free beside the notebook"));
     };
-    let at = stored(&sha256);
+    keep(held, &sha256, bytes)?;
+    let size = Value::Int(bytes.len() as i64);
+    Ok(json::object([("name", text(&name)), ("sha256", text(&sha256)), ("bytes", size)]))
+}
+
+/// Puts the picture `bytes` with the digest `sha256` among the session's own files, for a notebook without a file or one
+/// that no save has put beside it yet.
+pub(super) fn keep(held: &mut impl Held, sha256: &str, bytes: &[u8]) -> Result<(), Error> {
+    let (own, places) = held.with(|s| {
+        // From here on no sweep takes it, though no text names it yet.
+        s.pictures.insert(sha256.to_owned());
+        Ok((s.own(), s.places.clone()))
+    })?;
+    let at = stored(sha256);
     let place = places.acquire(own.as_ref(), &at)?.ok_or_else(|| busy("this picture is being written"))?;
-    if look(own.as_ref(), &at, &sha256).0 != PictureState::Whole {
+    if look(own.as_ref(), &at, sha256).0 != PictureState::Whole {
         // What has the name does not have its bytes: a damaged copy, which nobody can read.
         if !own.create(&place, bytes)? {
             own.write_at(place, bytes, &mut || ())?;
         }
     }
-    let size = Value::Int(bytes.len() as i64);
-    Ok(json::object([("name", text(&name)), ("sha256", text(&sha256)), ("bytes", size)]))
+    Ok(())
 }
 
 /// The picture `name` of the notebook `document` ([`SharedDocuments::picture`]).

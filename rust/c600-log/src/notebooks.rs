@@ -1,8 +1,9 @@
-//! The notebooks of a solve's box in its log (ADR-D01.79; package P7-H1): an optional extension of `c600-log-draft`,
-//! [`NAME`], only where there is a notebook. A build that does not know it keeps it unread (FP.10).
+//! The notebooks of a solve's box in its log (ADR-D01.79 and .80; package P7-H1): an optional extension of
+//! `c600-log-draft`, [`NAME`], only where there is a notebook. A build that does not know it keeps it unread (FP.10).
 //!
 //! ```json
-//! {"notebooks":[{"name":"ring.6nb","pictures":[{"data":"<base64>","name":"ring.png"}],"text":"<the file>"}],"version":1}
+//! {"notebooks":[{"name":"ring.6nb","pictures":[{"data":"<base64>","name":"ring.png"}],"sha256":"<of the file>",
+//!   "text":"<the file>"}],"version":1}
 //! ```
 //!
 //! - **The file travels as it is**, byte for byte, also one of another build with members that this one does not know. A
@@ -13,9 +14,10 @@
 //! - **What does not fit stays out and is told** ([`LeftOut`]). A log has 64 MB (FP.9) and the pictures of one notebook can
 //!   have a GB. So a picture that is not there, that changed or that is too large never stops the export of a solve: its
 //!   cell travels, and says there that the picture is missing. The texts go before the pictures.
-//! - **A damaged one is a problem of the step `format`**, and so is a file that this program would not write as a picture:
-//!   whoever takes a log over may save what [`read`] gives. A build that carries more counts [`VERSION`] up, and
-//!   this one leaves that unread.
+//! - **A damaged one is a problem of the step `format`** of the log's [`compile`](crate::compile), and so is a file that this
+//!   program would not write as a picture: whoever takes a log over may save what [`read`] gives. The text has its digest,
+//!   and the cells have those of the pictures, so none of them is cut or changed unseen. A build that carries more counts
+//!   [`VERSION`] up, and this one leaves that unread.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,7 +29,7 @@ use crate::problem::Problem;
 use crate::wire::{base64, json_bytes, object, unbase64, Fields, RECORD_DECODED};
 
 /// The extension's name.
-pub const NAME: &str = "notebooks";
+pub const NAME: &str = "solve.notebooks";
 /// The version of its value.
 pub const VERSION: i64 = 1;
 
@@ -63,17 +65,26 @@ pub struct LeftOut {
     pub why: String,
 }
 
-/// Gives the bytes of a picture by the name of its notebook and its own, or why they cannot be had.
-pub type PictureOf<'a> = &'a mut dyn FnMut(&str, &str) -> Result<Vec<u8>, String>;
+/// Gives the bytes of a picture by the place of its notebook among those given to [`put`] and its own name, or why they
+/// cannot be had.
+pub type PictureOf<'a> = &'a mut dyn FnMut(usize, &str) -> Result<Vec<u8>, String>;
+
+/// What [`put`] did: how many notebooks and pictures the log has now, and what stays out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Put {
+    pub notebooks: usize,
+    pub pictures: usize,
+    pub left: Vec<LeftOut>,
+}
 
 /// Puts `notebooks`, each the document's name and its file's bytes, into `log`, in place of those that it has, and tells what
 /// stays out. `picture` is asked only for those that have room. To be called when all else is in the log, since they take
 /// what room is left: none, when it is too large without them. The one error is that the log has a value that no record
 /// can have.
-pub fn put(log: &mut Log, notebooks: &[(&str, &[u8])], picture: PictureOf<'_>) -> Result<Vec<LeftOut>, Problem> {
+pub fn put(log: &mut Log, notebooks: &[(&str, &[u8])], picture: PictureOf<'_>) -> Result<Put, Problem> {
     log.extensions.retain(|extension| extension.name != NAME);
     if notebooks.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Put::default());
     }
     let at = log.extensions.partition_point(|extension| extension.name.as_str() < NAME);
     log.extensions.insert(at, extension(Vec::new()));
@@ -87,7 +98,7 @@ pub fn put(log: &mut Log, notebooks: &[(&str, &[u8])], picture: PictureOf<'_>) -
         left.push(LeftOut { notebook: notebook.to_owned(), picture: picture.map(str::to_owned), why });
     };
     let (mut names, mut texts) = (BTreeSet::new(), Vec::new());
-    for &(given, bytes) in notebooks {
+    for (n, &(given, bytes)) in notebooks.iter().enumerate() {
         let read = match notebook::read(bytes) {
             Ok(read) => read,
             Err(problem) => {
@@ -107,10 +118,11 @@ pub fn put(log: &mut Log, notebooks: &[(&str, &[u8])], picture: PictureOf<'_>) -
         }
         room -= size;
         names.insert(name_key(&name));
-        texts.push((given, name, text, read));
+        texts.push((n, name, text, read));
     }
-    let mut entries = Vec::new();
-    for (given, name, text, read) in texts {
+    let (mut entries, mut carries) = (Vec::new(), 0);
+    for (n, name, text, read) in texts {
+        let given = notebooks[n].0;
         let (mut seen, mut pictures) = (BTreeSet::new(), Vec::new());
         for cell in read.cells() {
             let Body::Picture { name, sha256, bytes, .. } = &cell.body else { continue };
@@ -127,7 +139,7 @@ pub fn put(log: &mut Log, notebooks: &[(&str, &[u8])], picture: PictureOf<'_>) -
                 out(given, Some(name), no_room());
                 continue;
             }
-            match picture(given, name) {
+            match picture(n, name) {
                 Err(why) => out(given, Some(name), why),
                 Ok(data) if data.len() as u64 != *bytes || c600_digest::sha256_hex(&data) != *sha256 => {
                     out(given, Some(name), "its file is not the picture that was put into the notebook".to_owned());
@@ -138,18 +150,23 @@ pub fn put(log: &mut Log, notebooks: &[(&str, &[u8])], picture: PictureOf<'_>) -
                 }
             }
         }
+        carries += pictures.len();
         entries.push(entry(&name, &text, pictures));
     }
+    let put = Put { notebooks: entries.len(), pictures: carries, left };
     if !entries.is_empty() {
         log.extensions.insert(at, extension(entries));
     }
-    Ok(left)
+    Ok(put)
 }
 
 /// The notebooks of a log.
 pub fn read(log: &Log) -> Result<Held, Problem> {
     let Some(n) = log.extensions.iter().position(|extension| extension.name == NAME) else { return Ok(Held::None) };
-    let mut fields = Fields::of(&log.extensions[n].value, &format!("extensions[{n}].value"))?;
+    let value = &log.extensions[n].value;
+    // The record has the parts of the solve among the others, in the order of their names.
+    let n = n + crate::solve::write(&log.solve).filter(|part| *part.name < *NAME).count();
+    let mut fields = Fields::of(value, &format!("extensions[{n}].value"))?;
     let at = fields.path("version");
     let version = fields.value("version")?.as_i64().filter(|&version| version > 0);
     let version = version.ok_or_else(|| Problem::format(at, "a version is a whole number from 1"))?;
@@ -177,6 +194,10 @@ fn read_one(value: &Value, at: &str) -> Result<Carried, Problem> {
         return Err(Problem::format(fields.path("name"), "this is not the name of a notebook's file"));
     }
     let list = fields.path("pictures");
+    let at = fields.path("sha256");
+    if fields.text("sha256")? != c600_digest::sha256_hex(text.as_bytes()) {
+        return Err(Problem::format(at, "this is the digest of another text, so the notebook was changed or cut"));
+    }
     let read = notebook::read(text.as_bytes())
         .map_err(|problem| Problem::format(fields.path("text"), format!("the notebook cannot be read: {problem}")))?;
     let mut named = BTreeMap::new();
@@ -235,8 +256,9 @@ fn extension(notebooks: Vec<Value>) -> Extension {
 }
 
 fn entry(name: &str, text: &str, pictures: Vec<Value>) -> Value {
-    let text = Value::String(text.to_owned());
-    object(vec![("name", Value::String(name.to_owned())), ("text", text), ("pictures", Value::Array(pictures))])
+    let sha256 = Value::String(c600_digest::sha256_hex(text.as_bytes()));
+    let (name, text) = (Value::String(name.to_owned()), Value::String(text.to_owned()));
+    object(vec![("name", name), ("text", text), ("sha256", sha256), ("pictures", Value::Array(pictures))])
 }
 
 fn carried(name: &str, data: String) -> Value {

@@ -938,6 +938,67 @@ fn the_box_has_the_closed_files_too() {
     assert!(run.docs.join("b.6nb").exists());
 }
 
+/// ADR-D01.80: a log takes the notebooks of the box with their pictures, and an import opens them again. What the solver is
+/// told of it is in the answers of the rows, each time.
+#[test]
+fn the_notebooks_go_with_a_log_and_come_back() {
+    let run = Run::open("log-notebooks");
+    let folder = run.docs();
+    let data = b"a picture, as far as a log knows";
+    let sha256 = c600_digest::sha256_hex(data);
+    let cell = |id: &str, name: &str| {
+        let n = data.len();
+        format!(r#"{{"id":"{id}","kind":"picture","name":"{name}","sha256":"{sha256}","bytes":{n},"caption":""}}"#)
+    };
+    let cells = [cell("a", "red.png"), cell("b", "gone.png")].join(",\n");
+    let book = format!("{{\"format\":\"600-cell-notebook-1\",\"title\":\"\",\"cells\":[\n{cells}\n]}}\n");
+    std::fs::create_dir(run.docs.join("a.files")).expect("the pictures' folder");
+    std::fs::write(run.docs.join("a.files/red.png"), data).expect("a picture");
+    std::fs::write(run.docs.join("a.6nb"), &book).expect("a notebook");
+    let (at, log, bare) =
+        (format!("{folder}/a.6nb"), format!("{folder}/solve.c600log"), format!("{folder}/bare.c600log"));
+    let id = word(&run.told("file.document.open", args([("file", &at)])), "document");
+    run.done("file.document.close", args([("document", &id)]));
+    run.press();
+    let says = |answer: &Value| {
+        let n = |name: &str| answer.get(name).cloned().unwrap_or(Value::Null).canonical();
+        (n("notebooks"), n("pictures"), n("message"))
+    };
+    let told = |notebooks: &str, pictures: &str, message: &str| {
+        (notebooks.to_owned(), pictures.to_owned(), string(message).canonical())
+    };
+    let export = |file: &str, more: Option<bool>| {
+        let Value::Object(mut args) = args([("history", "session"), ("format", "c600log"), ("destination", file)])
+        else {
+            unreachable!()
+        };
+        args.extend(more.map(|with| ("notebooks".to_owned(), truth(with))));
+        run.result(&run.done("file.log.export", Value::Object(args)))
+    };
+    let answer = export(&log, None);
+    assert_eq!(says(&answer), told("1", "1", "The log carries 1 notebook and 1 picture. 1 picture stays behind."));
+    let stays = format!(r#"[{{"notebook":"{at}","picture":"gone.png","why":"its file is not there"}}]"#);
+    assert_eq!(field(&answer, "stay").canonical(), stays);
+    assert_eq!(says(&export(&bare, Some(false))), told("0", "0", "1 notebook stays behind."));
+
+    for (file, notebooks, pictures) in [(&log, 1, 1), (&bare, 0, 0)] {
+        let says = run.result(&run.done("file.log.summary", args([("file", file)])));
+        assert_eq!((field(&says, "notebooks"), field(&says, "pictures")), (int(notebooks), int(pictures)), "{file}");
+    }
+
+    run.done("file.box.set", args([("document", &at), ("shelf", "")]));
+    let checked = run.result(&run.done("file.log.check", args([("file", &log)])));
+    assert_eq!(says(&checked), told("1", "1", "An import opens the 1 notebook and 1 picture of this log here."));
+    let checked = args([("file", &log), ("sha256", &word(&checked, "sha256"))]);
+    let (command, _) =
+        run.send("file.log.import", json::object([("checked", checked), ("confirm", Value::Bool(true))]));
+    let answer = run.answer();
+    assert_eq!(field(&answer, "message"), string("1 notebook from the log is open now and not saved yet."));
+    assert_eq!(field(&answer, "opened").canonical(), r#"["a.6nb"]"#);
+    assert_eq!(field(&run.ended(&command), "outcome"), string("committed"));
+    assert_eq!(field(&run.document("a.6nb"), "contents"), string(&book));
+}
+
 /// What a log says of its solve is the answer of a job, and nothing of the solve or its documents changes.
 #[test]
 fn a_logs_summary_is_a_jobs_answer() {

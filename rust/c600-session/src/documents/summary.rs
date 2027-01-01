@@ -35,6 +35,9 @@ struct Summary {
     scripts: Option<Vec<String>>,
     /// How many macros it holds.
     macros: Option<u64>,
+    /// How many notebooks it has for an import, and how many pictures with them. Not known where this build does not read
+    /// them, and then `unread` has their name.
+    notebooks: Option<(u64, u64)>,
     puzzle: Option<&'static str>,
     /// How many of the solver's own texts it says that it left out.
     left_out: Option<u64>,
@@ -76,6 +79,8 @@ pub(super) fn summary(held: &mut impl Held, file: &str) -> Result<Value, Error> 
         ("seconds", number(says.seconds)),
         ("scripts", texts(says.scripts)),
         ("macros", number(says.macros)),
+        ("notebooks", number(says.notebooks.map(|(notebooks, _)| notebooks))),
+        ("pictures", number(says.notebooks.map(|(_, pictures)| pictures))),
         ("puzzle", says.puzzle.map_or(Value::Null, text)),
         ("left_out", number(says.left_out)),
         ("checked", checked),
@@ -123,9 +128,15 @@ fn of_log(kernel: &Kernel, bytes: &[u8]) -> Option<Summary> {
 
     let mut unread: Vec<String> = log.extensions.iter().map(|extension| extension.name.clone()).collect();
     let mut carried = Vec::new();
-    if let Ok(notebooks::Held::Here(all)) = notebooks::read(&log) {
-        carried = all;
-        unread.retain(|name| name != notebooks::NAME);
+    match notebooks::read(&log) {
+        Ok(notebooks::Held::None) => says.notebooks = Some((0, 0)),
+        Ok(notebooks::Held::Here(all)) => {
+            let pictures = all.iter().map(|one| one.pictures.len() as u64).sum();
+            says.notebooks = Some((all.len() as u64, pictures));
+            carried = all;
+            unread.retain(|name| name != notebooks::NAME);
+        }
+        _ => {}
     }
     says.unread = Some(unread);
     let mut scripts: Vec<String> = log.scripts.iter().map(|script| script.name.clone()).collect();

@@ -22,6 +22,7 @@ use crate::{command_store::Basis, HANDED};
 use documents::ROLE as DOCUMENTS;
 pub use documents::{Snapshot, Tab};
 pub(crate) use documents::{FILE as DOCUMENT_FILE, NEWEST as NEWEST_TEXTS};
+pub(crate) use pictures::pictures_in;
 use pictures::ROLE as PICTURES;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
