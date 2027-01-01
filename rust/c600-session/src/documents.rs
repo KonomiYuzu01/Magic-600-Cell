@@ -36,6 +36,8 @@
 //!   its folder was moved meanwhile is a second statement, which can come later ([`DocumentStore::moved`]).
 //! - A Save As and an export write over a file that is there, as their rows say. A caller that asks the solver first has them
 //!   refused instead ([`SharedDocuments::agreed`]), and with them an export that leaves the solve's closed locks behind.
+//! - A solve that no log can say is whole in its journal all the same. Where that is kept, a save and an exit go on
+//!   without a log and say why there is none ([`NoLog`]).
 //! - Files get their names one after the other in one folder, whatever name leads to it, and independently in others. No
 //!   operation waits for a folder or document without a limit. File operations run outside the document lock.
 //!
@@ -1151,7 +1153,8 @@ fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// window that no undo reaches is none of the solve's, and the log leaves it out ([`of_the_window`]).
 ///
 /// What may pass of the solve's records is a closed list ([`passing`]): the solver's own words, and whatever nobody decided,
-/// stay at home. The log's `workspace` says how many texts and records it left out, `{"left_out": n}`, or stays null.
+/// stay at home. The log's `workspace` says how many texts and records it left out, `{"left_out": n}`, and how many layers of
+/// locks it has as closed without what they hold, because their records do not read, `{"unread_locks": n}`, or stays null.
 pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<Log, Error> {
     noted_log(kernel, table, history, &BTreeMap::new())
 }
@@ -1186,15 +1189,21 @@ fn of_the_window(t: &Transaction, table: &Table) -> bool {
         }
 }
 
-/// [`session_log`] with the notes that stand beside the journal, by the order of their actions.
-fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap<u64, Note>) -> Result<Log, Error> {
+/// Refuses a history that broke and one of another model.
+fn sound(kernel: &Kernel, history: &History) -> Result<(), Error> {
     if let Some(damaged) = &history.damaged {
         return Err(damaged.clone());
     }
-    let genesis = &history.genesis;
-    if genesis.identity != kernel.identity() {
+    if history.genesis.identity != kernel.identity() {
         return Err(Error::new(c600_kernel::codes::IDENTITY_MISMATCH, "the session belongs to another model"));
     }
+    Ok(())
+}
+
+/// [`session_log`] with the notes that stand beside the journal, by the order of their actions.
+fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap<u64, Note>) -> Result<Log, Error> {
+    sound(kernel, history)?;
+    let genesis = &history.genesis;
     let mut log = Log::new(genesis.identity.clone(), &genesis.digest);
     if genesis.digest != kernel.solved().digest() {
         log.start = Start::Labels(genesis.labels.clone());
@@ -1300,19 +1309,19 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         c.node(&mut log, t.order, MoveAction::Workspace(node), state);
     }
     told.push((u64::MAX, log.moves.len()));
-    log.solve = parts::parts(
-        &Passing::formed(history),
-        &parts::Entries { c: &c, moves: &log.moves, told: &told, model: &genesis.identity.model_id },
-    )?;
+    let entries = parts::Entries { c: &c, moves: &log.moves, told: &told, model: &genesis.identity.model_id };
+    let (solve, unread) = parts::parts(&Passing::formed(history), &entries);
+    log.solve = solve;
     let state = c.state(&genesis.digest);
     for (what, value) in desk.results(&passes) {
         let node = WorkspaceStep { parent: c.head.clone(), what: what.to_owned(), value: in_log(value) };
         c.node(&mut log, 0, MoveAction::Workspace(node), state.clone());
     }
     log.saved = Saved { moves: c.head.clone(), layout: c.layout_head.clone(), state };
-    let left = passes.left_out(history);
-    if left > 0 {
-        log.workspace = json::object([("left_out", Value::Int(left as i64))]);
+    let says = [("left_out", passes.left_out(history)), (UNREAD_LOCKS, unread)].into_iter().filter(|(_, n)| *n > 0);
+    let says: BTreeMap<_, _> = says.map(|(what, n)| (what.to_owned(), Value::Int(n as i64))).collect();
+    if !says.is_empty() {
+        log.workspace = Value::Object(says);
     }
     Ok(log)
 }
@@ -1635,13 +1644,32 @@ struct Model {
     profile: Option<NativeProfile>,
 }
 
+/// What a log's `workspace` counts, each only where there is any ([`session_log`]).
+const LEAVES: [&str; 2] = ["left_out", UNREAD_LOCKS];
+const UNREAD_LOCKS: &str = "unread_locks";
+
 /// The live session's log.
 struct Written {
     bytes: Vec<u8>,
-    /// How many of the solver's texts it leaves out, if any.
-    left_out: Option<(&'static str, Value)>,
+    /// What its `workspace` says: how many of the solver's texts it leaves out, and how many locks do not read, if any.
+    says: Vec<(&'static str, Value)>,
     /// How many of its layers of locks are closed.
     closed: usize,
+}
+
+/// Why there is no log of the live session.
+enum NoLog {
+    /// No log can say this solve, which is whole in its journal: one with Jumble on, or with more than the form has room for.
+    Unsaid(Error),
+    /// The session does not read, or it is no session of this model.
+    Unread(Error),
+}
+
+impl From<NoLog> for Error {
+    fn from(why: NoLog) -> Error {
+        let (NoLog::Unsaid(error) | NoLog::Unread(error)) = why;
+        error
+    }
 }
 
 /// What an operation may do without a question first ([`SharedDocuments::agreed`]).
@@ -1782,8 +1810,9 @@ impl DocumentStore {
         self.places = places;
     }
 
-    /// Lets a session that converts to no log, one with Jumble on, exit with its journal alone (K2 P3): for a host whose
-    /// session keeps its journal in a lasting folder. When the solve has its own folder (`set_session_files`), unsaved
+    /// Lets a session that converts to no log, one with Jumble on or with more than a log has room for, exit with its journal
+    /// alone (K2 P3): for a host whose session keeps its journal in a lasting folder. The answer says the second as `no_log`,
+    /// `{"file", "code", "message"}`. When the solve has its own folder (`set_session_files`), unsaved
     /// documents are kept in `saves/` as texts generations; otherwise unsaved documents stop the exit.
     pub fn exit_by_journal(&mut self) {
         self.by_journal = true;
@@ -2198,26 +2227,28 @@ impl Live {
         self.documents.iter().filter(|doc| doc.dirty).count()
     }
 
-    fn log(self) -> Result<Log, Error> {
+    fn log(self) -> Result<Log, NoLog> {
         let (history, notes) = (self.history.history(), self.history.notes());
         // A reader keeps the journal open and its session locked, so it goes as soon as it has read.
         drop(self.history);
-        let mut log = noted_log(&self.model.kernel, &self.model.table, &history?, &notes)?;
+        let (kernel, table) = (&self.model.kernel, &self.model.table);
+        let history = history.and_then(|history| sound(kernel, &history).map(|()| history)).map_err(NoLog::Unread)?;
+        let mut log = noted_log(kernel, table, &history, &notes).map_err(NoLog::Unsaid)?;
         log.preferences = self.preferences;
         log.documents = self.documents;
         Ok(log)
     }
 
-    fn written(self) -> Result<Written, Error> {
+    fn written(self) -> Result<Written, NoLog> {
         let log = self.log()?;
         Ok(Written {
-            bytes: c600_log::write(&log).map_err(from_problem)?,
-            left_out: log.workspace.get("left_out").map(|n| ("left_out", n.clone())),
+            bytes: c600_log::write(&log).map_err(|problem| NoLog::Unsaid(from_problem(problem)))?,
+            says: LEAVES.iter().filter_map(|what| Some((*what, log.workspace.get(what)?.clone()))).collect(),
             closed: log.solve.layers.values().filter(|layer| layer.on).count(),
         })
     }
 
-    fn bytes(self) -> Result<Vec<u8>, Error> {
+    fn bytes(self) -> Result<Vec<u8>, NoLog> {
         self.written().map(|written| written.bytes)
     }
 }
@@ -2750,6 +2781,14 @@ fn write_document(
     })
 }
 
+/// What an answer says of the log that there is none of, `error`, as `no_log`: the file that would have it, and why. With
+/// Jumble on that is how the puzzle is, and there is nothing to say.
+fn unsaid(held: &mut impl Held, error: &Error) -> Result<Option<(&'static str, Value)>, Error> {
+    let file = held.with(|store| Ok(store.session_file().to_owned()))?;
+    let why = (error.code != layer_code::ROW_NOT_BUILT).then(|| filled(error_json(error), [("file", text(&file))]));
+    Ok(why.map(|why| ("no_log", why)))
+}
+
 /// What an answer says about the live session's log, which was written with these bytes at this file, or nowhere.
 fn logged(held: &mut impl Held, written: Option<(&str, &[u8])>, notice: &Notice) -> Result<Value, Error> {
     let written = written.map(|(file, bytes)| (text(file), text(&sha256_hex(bytes)), Value::Bool(false)));
@@ -2822,12 +2861,12 @@ fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Valu
     generation::require(held, chosen.is_none())?;
     let (live, snapshot) = held.with(|s| s.save_input())?;
     let unsaved = live.unsaved();
-    let Written { bytes, left_out, .. } = match live.written() {
-        Err(error) if chosen.is_none() && journal && error.code == layer_code::ROW_NOT_BUILT => {
+    let Written { bytes, says, .. } = match live.written() {
+        Err(NoLog::Unsaid(error)) if chosen.is_none() && journal => {
             let Some(input) = snapshot else { return Err(error) };
             pass(Point::Taken);
             input.prepare(None)?.commit(held, Some(&notice))?;
-            return logged(held, None, &notice);
+            return Ok(filled(logged(held, None, &notice)?, unsaid(held, &error)?));
         }
         other => other?,
     };
@@ -2838,7 +2877,7 @@ fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Valu
     pass(Point::Taken);
     save_log(held, place.clone(), &bytes, drafts, snapshot, (&mut Vec::new(), &notice))?;
     let answer = logged(held, Some((&place.name, &bytes)), &notice)?;
-    Ok(filled(answer, left_out))
+    Ok(filled(answer, says))
 }
 
 /// A draft's name, kind and contents.
@@ -3026,7 +3065,7 @@ fn reserve(held: &mut impl Held, format: LogFormat, destination: &str) -> Result
                 Err(Error::new(layer_code::CONFIRMATION_REQUIRED, detail))
             })?;
         }
-        Ok(Input::Log(format, written.map(Arc::new)))
+        Ok(Input::Log(format, written.map(Arc::new).map_err(Error::from)))
     })
 }
 
@@ -3054,9 +3093,9 @@ fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
         .ok_or_else(cancelled)?;
     let (format, bytes, texts) = match input {
         Input::Log(format, log) => {
-            let Written { bytes, left_out, closed } = &*log?;
+            let Written { bytes, says, closed } = &*log?;
             let bytes = model.export(bytes.clone(), format, destination.ends_with(".gz"))?;
-            let mut says = Vec::from_iter(left_out.clone());
+            let mut says = says.clone();
             if *closed > 0 && format != LogFormat::Log {
                 says.push(("closed_locks", Value::Int(*closed as i64)));
             }
@@ -3150,7 +3189,7 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
             let ((live, snapshot), generation, journal) =
                 held.with(|s| Ok((s.save_input()?, s.inventory, s.by_journal)))?;
             let (open, unsaved) = (live.documents.len(), live.unsaved());
-            let bytes = live.bytes();
+            let log = live.written();
             pass(Point::Taken);
             let report = |error: Error, written: &[Value]| {
                 if written.is_empty() {
@@ -3162,9 +3201,9 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
                 )
             };
             let mut unwritten = Value::Null;
-            let answer = match bytes {
-                Err(error) if journal && error.code == layer_code::ROW_NOT_BUILT => {
-                    if let Some(input) = snapshot {
+            let answer = match log {
+                Err(NoLog::Unsaid(error)) if journal => {
+                    let answer = if let Some(input) = snapshot {
                         if unsaved > 0 || held.with(|s| Ok(s.drafts.saved_inventory != s.inventory))? {
                             input
                                 .prepare(None)
@@ -3181,10 +3220,11 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
                         }
                         forget(held, &mut written, Some(&notice)).map_err(|e| report(e, &written))?;
                         logged(held, None, &notice)?
-                    }
+                    };
+                    filled(answer, unsaid(held, &error)?)
                 }
-                Err(error) => return Err(report(error, &written)),
-                Ok(bytes) => {
+                Err(why) => return Err(report(why.into(), &written)),
+                Ok(Written { bytes, says, .. }) => {
                     let own = claim(held, true)?.unwrap();
                     let chosen = held.with(|s| Ok(s.saved_as.as_ref().map(|p| p.0.clone())))?;
                     let mut file = own.name.clone();
@@ -3203,7 +3243,9 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
                             }
                         }
                     }
-                    logged(held, Some((&file, &bytes)), &notice)?
+                    // What a log leaves at home it leaves there every time, and the solve keeps it. A lock that does not read is news.
+                    let unread = says.into_iter().filter(|(what, _)| *what == UNREAD_LOCKS);
+                    filled(logged(held, Some((&file, &bytes)), &notice)?, unread)
                 }
             };
             if held.with(|s| Ok(s.inventory == generation))? {
@@ -3373,7 +3415,7 @@ impl SharedDocuments {
     }
 
     pub fn session(&self) -> Result<Log, Error> {
-        self.with(|s| s.live()).log()
+        self.with(|s| s.live()).log().map_err(Error::from)
     }
 
     /// Brings back the texts of the session's last save ([`DocumentStore::drafts`]) and looks at its log, before anything is

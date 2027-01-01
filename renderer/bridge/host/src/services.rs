@@ -30,7 +30,11 @@
 //! by now. `new` adds `untitled`, `close` adds `discarded`, and an exit adds `documents`, how many were open, and
 //! `unwritten`, null or the log that was not written and why (`{"file", "code", "message"}`). A save or an exit of a
 //! session that converts to no log, one with Jumble on, has null as `file`, `sha256` and `dirty`: every open document is
-//! kept with the solve, for its next opening. One that cannot keep them is refused. For the live session,
+//! kept with the solve, for its next opening. One that cannot keep them is refused. The same is so for a solve of which no
+//! log can be made for another reason, as more layers of locks than a log has room for, and `no_log` says it then, in the
+//! form of `unwritten`; the solve itself is whole in its journal. A lock that this version cannot read costs no log: it is in
+//! there as closed, without what it holds, and a save, an exit and an export as a log say how many there are as
+//! `unread_locks`. For the live session,
 //! `document` is `session`, and `number`, `edit` and `readable` are null: it has no text of its own here. A row that was
 //! refused tells the document and the file that it named, with `made` false; the receipt's `code` and `message` say why.
 //! Where the folder could not confirm that a file which was written and read back outlasts a power cut, as a network folder

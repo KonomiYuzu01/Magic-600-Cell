@@ -5,8 +5,10 @@
 //! - They stand there without the solver's words. What a goal, a line, a stretch, a layer or an orbit's note is called stays in
 //!   the solve and its backup with every other sentence ([`super::passing`]), and the log counts it.
 //! - They say what stands at the end of the history: what the solver or an undo took away is not in the log.
-//! - A closed layer is in the log whatever else is wrong, or there is no log: a reader that does not see it would open the
-//!   solve unlocked. Of a goal, a line or a stretch that names an action without an entry in the log, nothing is said.
+//! - A closed layer is in the log whatever else is wrong: a reader that does not see it would open the solve unlocked. One
+//!   whose record does not read, as one of a later version, holds every turn (the rule of the locks), so the log has it as
+//!   closed, without what it holds, and says how many there are. Of a goal, a line or a stretch that names an action without
+//!   an entry in the log, nothing is said.
 //! - A line that the solver opened by itself and the line that they chose to stand are actions of their own kind. The package
 //!   that builds them gives the log what it says of them (`opened`, [`c600_log::solve::Stands`]).
 
@@ -14,7 +16,7 @@ use std::collections::BTreeMap;
 
 use c600_command::kept::{Block, BlockMode, Branch, Goal, Kept, Lock, OrbitPlan, Plan, PlanTool, Stretch};
 use c600_command::sets::{SavedSet, SAVED_SET_PREFIX};
-use c600_command::{Error, RecordValue};
+use c600_command::RecordValue;
 use c600_kernel::json::Value;
 use c600_kernel::PIECES;
 use c600_log::solve::{self, Moves, Parts};
@@ -35,8 +37,8 @@ pub(super) struct Entries<'c> {
     pub(super) model: &'c str,
 }
 
-/// The parts of a solve whose records `stand`.
-pub(super) fn parts(stand: &Stand, entries: &Entries) -> Result<Parts, Error> {
+/// The parts of a solve whose records `stand`, and how many of its layers do not read.
+pub(super) fn parts(stand: &Stand, entries: &Entries) -> (Parts, usize) {
     let stretches: Vec<Stretch> = of_kind(stand).filter_map(|(_, stretch)| stretch).collect();
     // The history is looked through once for all stretches, and for none not at all.
     let moves = Moves::new(if stretches.is_empty() { &[] } else { entries.moves });
@@ -47,9 +49,13 @@ pub(super) fn parts(stand: &Stand, entries: &Entries) -> Result<Parts, Error> {
         plans: of_kind::<Plan>(stand).filter_map(|(number, plan)| entries.plan(number, plan?)).collect(),
         ..Parts::default()
     };
+    let mut unread = 0;
     for (number, lock) in of_kind::<Lock>(stand) {
-        // A layer that does not read may be closed.
-        let lock = lock.map_or_else(|| Lock::read(Lock::PREFIX, &Value::Null), Ok)?;
+        let Some(lock) = lock else {
+            unread += 1;
+            parts.layers.insert(number, solve::Layer { name: None, on: true, holds: solve::Holds::default() });
+            continue;
+        };
         let holds = solve::Holds {
             places: lock.holds.places.into_iter().collect(),
             pieces: lock.holds.pieces.into_iter().collect(),
@@ -59,7 +65,7 @@ pub(super) fn parts(stand: &Stand, entries: &Entries) -> Result<Parts, Error> {
         parts.groups.extend(holds.groups.iter().map(|name| (name.clone(), group(stand, name, entries.model))));
         parts.layers.insert(number, solve::Layer { name: None, on: lock.on, holds });
     }
-    Ok(parts)
+    (parts, unread)
 }
 
 /// The records of a kind by their numbers, each with what it says, or `None` where it does not read. One that holds null was

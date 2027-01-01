@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use c600_command::{
     draft_args, CheckedFile, CommandLayer, Completion, CompletionKind, Direction, DocumentKind, Documents, Error,
     HeadlessFrames, JobEnd, LogFormat, Provenance, Receipt, RecordValue, RecordWrite, Secret, Shell, Stands, Status,
-    Table, Transaction, TransactionKind, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW,
+    Store, Table, Transaction, TransactionKind, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW,
     LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_SAVE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
@@ -199,6 +199,46 @@ fn an_export_says_that_it_leaves_closed_locks_behind() {
     ]);
     f.press("protection.layer.switch", off);
     assert_eq!(says(f.job(LOG_EXPORT_ROW, export("c.c600"))), None, "an open one holds nothing");
+}
+
+/// Never: a solver cannot save or leave because a lock of their solve does not read, as one of a later version, or its log
+/// shows the solve as open. The log has the lock as closed, and each answer says how many there are.
+#[test]
+fn a_lock_that_does_not_read_is_closed_in_the_log_and_keeps_nobody_from_leaving() {
+    let files = MemFiles::new();
+    let mut f = locked(&files);
+    let last = f.layer.store().clone_history().transactions.last().unwrap().clone();
+    let later = json::object([("holds", Value::Null), ("name", text("Evening")), ("on", Value::Bool(false))]);
+    let value = RecordValue { payload: later, provenance: "protection.layer.save".into() };
+    let records = vec![RecordWrite { name: "lock/2".into(), value: Some(value) }];
+    let next = Transaction { order: last.order + 1, event: format!("{}-2", last.event), records, ..last };
+    assert!(matches!(f.layer.store_mut().transact(&next), c600_command::Fate::Durable));
+    let says = |answer: &Value, what: &str| answer.get(what).and_then(Value::as_i64);
+    let export = |file: &str, format: &str| {
+        let of = [("destination", text(file)), ("format", text(format)), ("history", text(SESSION_DOCUMENT))];
+        json::object(of)
+    };
+    let answer = f.job(LOG_EXPORT_ROW, export("a.c600log", "c600log"));
+    assert_eq!((says(&answer, "unread_locks"), says(&answer, "closed_locks")), (Some(1), None));
+    let answer = f.job(LOG_EXPORT_ROW, export("a.c600", "c600"));
+    assert_eq!(says(&answer, "closed_locks"), Some(2), "one that does not read holds every turn");
+    let named = json::object([("destination", text("b.c600log")), ("document", text(SESSION_DOCUMENT))]);
+    for (row, args) in [
+        ("file.document.save", json::object([("document", text(SESSION_DOCUMENT))])),
+        ("file.document.save_as", named),
+        (EXIT_ROW, json::object([])),
+    ] {
+        let receipt = f.press(row, args);
+        let answer = f.answer(&receipt);
+        assert_eq!((says(&answer, "unread_locks"), answer.get("no_log")), (Some(1), None), "{row}");
+        let bytes = files.get(answer.get("file").unwrap().as_str().unwrap()).unwrap();
+        let log = c600_log::read(&bytes).unwrap();
+        assert_eq!(log.workspace.get("unread_locks"), Some(&Value::Int(1)), "{row}");
+        let layers: Vec<_> =
+            log.solve.layers.iter().map(|(n, layer)| (*n, layer.on, layer.holds.places.len())).collect();
+        assert_eq!(layers, [(1, true, 1), (2, true, 0)], "{row}");
+        assert!(!String::from_utf8_lossy(&bytes).contains("Evening"), "{row}");
+    }
 }
 
 /// What the journal holds, read through a reader of the same store.
