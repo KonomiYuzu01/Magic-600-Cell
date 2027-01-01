@@ -359,11 +359,17 @@ pub(crate) fn astray<'a>(entries: impl Iterator<Item = &'a Value>, prepared: u64
     found
 }
 
+/// The solver's own actions leave the `prepared` ones as they were. `entries` are all of the solve, since a move to a line says only
+/// where it went, and the rest of the way stands in the entries before it.
+pub(crate) fn check_targets(entries: &[Value], prepared: u64) -> Result<()> {
+    ensure(astray(entries.iter(), prepared).is_empty(), "a move to a line left the prepared entries")?;
+    check_taken_back(entries, prepared)
+}
+
 /// No action after the `prepared` ones takes back one of them: a move, or a step of the desk such as a saved macro. The two
 /// histories number their steps together, so a prepared move may come after the steps of the desk. Only a prepared step of
 /// the layout history is free: nobody told the solver to leave those alone.
-pub(crate) fn check_targets(entries: &[Value], prepared: u64) -> Result<()> {
-    ensure(astray(entries.iter(), prepared).is_empty(), "a move to a line left the prepared entries")?;
+pub(crate) fn check_taken_back(entries: &[Value], prepared: u64) -> Result<()> {
     let own = |e: &Value| nat(e, "number").is_ok_and(|number| number > prepared);
     let free = entries.iter().filter(|e| !own(e) && string(e, "history").ok() == Some("layout"));
     let free: BTreeSet<i64> = free.filter_map(|e| e.get("number")?.as_i64()).collect();

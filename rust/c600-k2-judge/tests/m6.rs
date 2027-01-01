@@ -516,6 +516,25 @@ fn a_copy_keeps_the_common_rules() {
     assert_eq!(back, (2, "action targeted a prepared entry".into()));
 }
 
+/// The solver tries something in a copy, goes back to where the practice began and tries something else, and then returns to the
+/// first. The step where it began is a prepared one, and going there takes nothing back.
+#[test]
+fn a_copy_may_go_back_to_its_start_and_between_its_lines() {
+    let select = |trial: &mut Solve, head| trial.send("session.branch.select", object([("head", int(head)), ("confirm", Value::Bool(true))]));
+    let mut world = World::new("m6-lines");
+    world.practised(|trial| {
+        trial.word(&[1, 3]); // 3
+        select(trial, 2);
+        trial.word(&[5]); // 5
+        select(trial, 3);
+        trial.send("session.branch.open", object([("at", int(2))]));
+        trial.word(&[9]);
+    });
+    let kept = world.kept().map_err(|failure| failure.detail).unwrap();
+    let heads = actions(&kept.copies[0].report).into_iter().filter(|e| is(e, "branch")).map(|e| num(e, "head"));
+    assert_eq!(heads.collect::<Vec<_>>(), [2, 3, 2]);
+}
+
 #[test]
 fn a_practice_of_another_kind_or_none_is_no_practice_copy() {
     let mut other = practice();
