@@ -2,6 +2,14 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2027-01-01] decision | The card of fourteen questions, and the sounds
+
+Recorded in [owner-decisions-2027-01-01-card](decisions/owner-decisions-2027-01-01-card.md): the pace without a paid API, the limits and counting rules of run 2, what another author's script may draw, small window matters, and a ZIP with only the application. Added to [owner-decisions-2026-12-31-styles](decisions/owner-decisions-2026-12-31-styles.md): the timbres of the sounds are final and their melodies are composed anew.
+
+## [2026-12-31] decision | The six window styles are final to look at
+
+Added to [owner-decisions-2026-12-31-styles](decisions/owner-decisions-2026-12-31-styles.md): the pictures are final, the program has to move as smoothly as the page, and the sounds of all six are made again from references.
+
 ## [2026-12-31] decision | The lessons, and which faults wait for stage 3
 
 Recorded in [owner-decisions-2026-12-31-lessons-and-faults](decisions/owner-decisions-2026-12-31-lessons-and-faults.md): the twelve open points of the lessons are settled as proposed, and until stage 3 only five kinds of faults are repaired.
