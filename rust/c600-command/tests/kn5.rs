@@ -825,6 +825,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     ];
     // K2: who hears how far a long action is. It changes nothing of the action (`src/layer/effort.rs`).
     let effort = [("watch_effort", false)];
+    // Which `app.exit` is the session's end, and so pauses its time. It writes nothing itself.
+    let time = [("take_interruption", false), ("leave", false)];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("ahead.rs", &[]),
@@ -858,7 +860,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("setups.rs", &[]),
         ("solve_record.rs", &[]),
         ("solving.rs", &solving),
-        ("timer.rs", &[("take_interruption", false)]),
+        ("timer.rs", &time),
     ];
     let sources = layer_sources();
     assert_eq!(sources.iter().map(|(file, _)| file.as_str()).collect::<Vec<_>>(), expected.map(|(file, _)| file));

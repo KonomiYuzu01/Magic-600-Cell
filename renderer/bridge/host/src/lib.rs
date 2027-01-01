@@ -3821,7 +3821,8 @@ pub unsafe extern "C" fn m6h_destroy(handle: *mut ShellHost) {
     if !handle.is_null() {
         // SAFETY: the contract; a panic in a destructor is not carried across the C boundary.
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            let shell = unsafe { Box::from_raw(handle) };
+            let mut shell = unsafe { Box::from_raw(handle) };
+            lifecycle::dropped(&mut shell);
             let bench = shell.bench.clone();
             drop(shell);
             bench.close();

@@ -1822,12 +1822,44 @@ fn gone(shell: &mut ShellHost) -> Result<(), Failure> {
     closing(&mut shell.lifecycle).map_err(fail)
 }
 
+/// Closes the open solve ([`ended`]). Its own exit is the one that pauses a running time. A close that fails keeps the
+/// session and gives it its time back.
+pub(super) fn close(shell: &mut ShellHost) -> Result<Value, Failure> {
+    let running = leave(shell, true);
+    let closed = ended(shell);
+    if closed.is_err() {
+        let runs = leave(shell, false);
+        if let Some(turns) = shell.turns.as_mut().filter(|_| running && !runs) {
+            let _ = turns.invoke("session.timer.start", json::object([]));
+            shell.reconcile();
+        }
+    }
+    closed
+}
+
+/// Says whether the open session's next exit is its end ([`CommandLayer::leave`]), and answers whether its time runs.
+fn leave(shell: &mut ShellHost, leaves: bool) -> bool {
+    let layer = shell.turns.as_mut().and_then(|turns| turns.layer().ok());
+    layer.is_some_and(|layer| {
+        layer.leave(leaves);
+        layer.timer_open()
+    })
+}
+
+/// The host goes. A solver's window may drop it right behind the exit, without a close; its time is paused then.
+pub(crate) fn dropped(shell: &mut ShellHost) {
+    let layer = shell.turns.as_mut().and_then(|turns| turns.layer().ok());
+    if layer.is_some_and(|layer| layer.time_runs_behind_exit()) {
+        pause(shell);
+    }
+}
+
 /// Product close compares the live head and both histories with a second replay
 /// under the still-held lock. A session whose exit failed is still released and reports
 /// `pass: false, whole: false` and the reason, but never with unsaved documents
 /// ([`failed_exit`]). `log` is what the exit says about the session's log
 /// ([`crate::services`]), or null when it failed.
-pub(super) fn close(shell: &mut ShellHost) -> Result<Value, Failure> {
+fn ended(shell: &mut ShellHost) -> Result<Value, Failure> {
     let place = shell.lifecycle.active.clone().ok_or_else(|| fail("no solve is open"))?;
     // The exit pauses a running time, so the head that the second replay must reach is the one after it.
     let sent = shell.turns()?.send("app.exit", json::object([]));

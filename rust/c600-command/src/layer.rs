@@ -3585,6 +3585,7 @@ impl<S: Store> CommandLayer<S> {
             "app.exit" if self.journal_only_exit(&row) => {
                 self.lifecycle_gate(&row)?;
                 self.pause_before_exit();
+                self.timer.exited = true;
                 Ok((
                     None,
                     Status::Completed(Completion {

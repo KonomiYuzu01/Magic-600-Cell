@@ -552,7 +552,11 @@ impl<S: Store> CommandLayer<S> {
                 let discard = args.get("discard") == Some(&Value::Bool(true));
                 (CompletionKind::App, service.close(text(args, "document"), discard)?)
             }
-            EXIT_ROW => (CompletionKind::App, service.exit()?),
+            EXIT_ROW => {
+                let answer = service.exit()?;
+                self.timer.exited = true;
+                (CompletionKind::App, answer)
+            }
             other => return refused(code::ROW_NOT_BUILT, format!("`{other}` is not a document row")),
         };
         Ok((None, self.document_answer(kind, None, answer)))

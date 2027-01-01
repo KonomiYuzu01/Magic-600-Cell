@@ -497,10 +497,10 @@ fn the_timer_stays_with_the_solve_across_practice_and_close() {
     run.close();
 }
 
-/// The solver's window sends only the exit row, and its host is dropped: no close runs after it. An unsaved text is kept
-/// by the exit and stays unsaved.
+/// The solver's window sends only the exit row, and its host goes: no close runs after it. The time is paused then, and not
+/// before, since the solver may still stay. An unsaved text is kept by the exit and stays unsaved.
 #[test]
-fn the_exit_row_pauses_the_time_also_beside_an_unsaved_text() {
+fn a_host_that_goes_after_the_exit_pauses_the_time_also_beside_an_unsaved_text() {
     let tmp = Temp::new("timer-exit");
     let folder = tmp.0.join("solve");
     let mut run = Run::new();
@@ -512,7 +512,7 @@ fn the_exit_row_pauses_the_time_also_beside_an_unsaved_text() {
         run.invoke("session.timer.start", json::object([]));
         assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
         run.invoke("app.exit", json::object([]));
-        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false), "round {round}");
+        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true), "round {round}");
         // The last round ends with the close and its second replay as well.
         if round == 2 {
             run.close();
@@ -525,6 +525,68 @@ fn the_exit_row_pauses_the_time_also_beside_an_unsaved_text() {
         assert!(time.get("notice").is_none(), "round {round}");
         assert_eq!(run.documents().len(), usize::from(draft), "round {round}");
     }
+}
+
+/// The rows of the journal in `folder`, in order.
+fn journal_rows(run: &Run, folder: &Path) -> Vec<String> {
+    let records = at(&run.request(json::object([("inspect", path(folder))])), "records").clone();
+    records.as_array().unwrap().iter().map(|record| at(record, "row").as_str().unwrap().to_owned()).collect()
+}
+
+/// Lead 5 of the stage 3 player. The window sends the exit row before it asks the solver. Never: one who stays has their time
+/// stopped by it, or the exit writes a stop and a start that nobody asked for.
+#[test]
+fn an_exit_that_the_solver_takes_back_leaves_the_time() {
+    let tmp = Temp::new("timer-stay");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    run.create(&folder);
+    run.invoke("session.timer.start", json::object([]));
+    let before = journal_rows(&run, &folder);
+    for _ in 0..2 {
+        run.invoke("app.exit", json::object([]));
+        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
+    }
+    assert_eq!(journal_rows(&run, &folder), before);
+    run.key();
+    run.invoke("app.exit", json::object([]));
+    run.close();
+    let rows = journal_rows(&run, &folder);
+    let of_the_time: Vec<_> = rows.iter().filter(|row| row.starts_with("session.timer.")).collect();
+    assert_eq!(of_the_time, ["session.timer.start", "session.timer.stop"]);
+    assert_eq!(rows.last().map(String::as_str), Some("session.timer.stop"), "the close is what ends the time");
+    run.resume(&folder);
+    assert_eq!(at(&solve_time(&run), "interrupted"), &Value::Bool(false));
+    run.close();
+}
+
+/// Never: a close that is refused, so that the session stays, leaves its time stopped.
+#[test]
+fn a_refused_close_leaves_the_time() {
+    let tmp = Temp::new("timer-refused");
+    let (folder, docs) = (tmp.0.join("solve"), tmp.0.join("docs"));
+    fs::create_dir(&docs).unwrap();
+    let run = Run::new();
+    run.create(&folder);
+    run.open_folder(&docs);
+    run.choose_log("docs/log.c600log");
+    let id = run.draft();
+    // A folder stands where the log goes.
+    fs::remove_file(docs.join("log.c600log")).unwrap();
+    fs::create_dir_all(docs.join("log.c600log").join("held")).unwrap();
+    // A time that does not run is not started by a close that is refused.
+    run.stays();
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false));
+    run.invoke("session.timer.start", json::object([]));
+    for _ in 0..2 {
+        run.stays();
+        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
+    }
+    run.discard(&id);
+    run.close();
+    run.resume(&folder);
+    assert_eq!(at(&solve_time(&run), "interrupted"), &Value::Bool(false));
+    run.close();
 }
 
 /// F19 of the stage 3 player: a row that opens or closes a solve refuses its arguments with the code that every other row
@@ -613,7 +675,7 @@ fn the_exit_by_the_journal_alone_pauses_the_time() {
     run.invoke("session.timer.start", json::object([]));
     assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
     run.invoke("app.exit", json::object([]));
-    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false));
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
     drop(run);
     let run = Run::new();
     run.resume(&folder);

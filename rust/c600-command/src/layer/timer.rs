@@ -12,6 +12,10 @@ pub(super) struct Timer {
     totals: BTreeMap<u64, u64>,
     open: Option<Open>,
     interrupted: bool,
+    /// The next `app.exit` is the end of the session ([`CommandLayer::leave`]).
+    leaves: bool,
+    /// An `app.exit` has completed.
+    pub(super) exited: bool,
 }
 
 struct Open {
@@ -201,10 +205,24 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// Every road out of the solve goes through the exit row, and a solver's window may drop its host right after it. A
-    /// pause that cannot be written does not keep the solver in: the next opening ends the stretch as an interruption.
+    /// Whether the next `app.exit` is the end of the session. The window sends that row before its solver has said yes to
+    /// closing, and a solver who stays keeps their running time, so only the host's own close says so. One that is refused
+    /// takes it back.
+    pub fn leave(&mut self, leaves: bool) {
+        self.timer.leaves = leaves;
+    }
+
+    /// Whether the time still runs behind a completed `app.exit`: a host that goes without a close pauses it then.
+    pub fn time_runs_behind_exit(&self) -> bool {
+        self.timer.exited && self.timer_open()
+    }
+
+    /// The exit that ends the session pauses its time ([`CommandLayer::leave`]). A pause that cannot be written does not
+    /// keep the solver in: the next opening ends the stretch as an interruption.
     pub(super) fn pause_before_exit(&mut self) {
-        let _ = self.pause_timer();
+        if self.timer.leaves {
+            let _ = self.pause_timer();
+        }
     }
 
     /// Stops the time in front of steps that leave the solve, and only when they get there: a way that ends before leaves
