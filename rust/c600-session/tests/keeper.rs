@@ -1,0 +1,711 @@
+//! The texts while the program runs (`documents::keeper`), by the cases that must never happen: its module lists them by
+//! these numbers. A kill is a copy of the solve's folder, of any moment, that another opening reads.
+mod common;
+
+use c600_command::{code, CommandLayer, DocumentKind, Documents, Secret, Table};
+use c600_digest::sha256_hex;
+use c600_kernel::{json::Value, ProtectedSet};
+use c600_session::{
+    disk::FsDisk,
+    documents::{
+        keeper::{Keeper, Keeping, Kept, Pace},
+        on_durable_step, on_sync_directory, DocumentStore, Folders, FsFiles, Places, SharedDocuments, Version,
+    },
+    JournalStore,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant, SystemTime},
+};
+
+const MS: Duration = Duration::from_millis(1);
+/// How long a test waits for what comes: the machine may be busy.
+const LONG: Duration = Duration::from_secs(60);
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new(tag: &str) -> Temp {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let base = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        let path = base.join(format!("keeper-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir_all(&path).unwrap();
+        Temp(path)
+    }
+    fn at(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An open solve with its documents, as the host has them.
+struct Solve {
+    docs: SharedDocuments,
+    folders: Folders,
+    dir: PathBuf,
+    _layer: CommandLayer<JournalStore>,
+}
+
+impl Solve {
+    fn new(dir: &Path) -> Solve {
+        let k = common::kernel();
+        let store = JournalStore::create(Box::new(FsDisk::new(dir).unwrap())).unwrap();
+        let none = ProtectedSet::none();
+        let layer = CommandLayer::new(k.clone(), Table::h08(), Secret::fixed([7; 32]), store, "s1", k.solved(), none);
+        let (docs, folders) = documents(dir, layer.store());
+        docs.restore().unwrap();
+        Solve { docs, folders, dir: dir.to_owned(), _layer: layer }
+    }
+
+    fn add(&self, body: &str) -> String {
+        let made = self.docs.clone().create(DocumentKind::Script).unwrap();
+        let id = made.get("document").unwrap().as_str().unwrap().to_owned();
+        self.edit(&id, body);
+        id
+    }
+
+    /// Opens `file` of the folder `own`, where the solver has scripts.
+    fn open(&self, own: &Path, file: &str) -> String {
+        let folder = self.folders.grant(own).unwrap();
+        let told = self.docs.clone().open(&format!("{folder}/{file}")).unwrap();
+        told.get("document").unwrap().as_str().unwrap().to_owned()
+    }
+
+    fn edit(&self, id: &str, body: &str) {
+        self.docs.with(|s| s.edit(id, body.as_bytes())).unwrap();
+    }
+
+    /// The texts that another start has after a kill at this moment.
+    fn killed(&self, to: &Path) -> BTreeMap<String, String> {
+        copy_tree(&self.dir, to);
+        after(to)
+    }
+
+    fn files(&self) -> BTreeMap<String, (String, SystemTime)> {
+        files(&self.dir)
+    }
+}
+
+fn documents(dir: &Path, store: &JournalStore) -> (SharedDocuments, Folders) {
+    let folders = Folders::new(dir).unwrap();
+    let files = Box::new(folders.clone());
+    let history = store.history_reader();
+    let mut docs = DocumentStore::new(common::kernel(), Table::h08(), history, files, "session.c600log");
+    docs.set_session_files(Box::new(FsFiles::inside(dir, "saves").unwrap()));
+    docs.set_places(Places::default());
+    docs.exit_by_journal();
+    (SharedDocuments::new(docs), folders)
+}
+
+fn copy_tree(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let (from, to) = {
+            let entry = entry.unwrap();
+            (entry.path(), dst.join(entry.file_name()))
+        };
+        if from.is_dir() {
+            copy_tree(&from, &to);
+        } else if let Err(error) = fs::copy(&from, &to) {
+            // A temporary file that the writing took away meanwhile.
+            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{}", from.display());
+        }
+    }
+}
+
+/// Every file below `dir` with its digest and its time.
+fn files(dir: &Path) -> BTreeMap<String, (String, SystemTime)> {
+    let mut all = BTreeMap::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                // The lock of the open solve does not read, and says nothing of what was written.
+                let Ok(bytes) = fs::read(&path) else { continue };
+                if bytes.is_empty() {
+                    continue;
+                }
+                let told = (sha256_hex(&bytes), fs::metadata(&path).unwrap().modified().unwrap());
+                all.insert(path.strip_prefix(dir).unwrap().to_string_lossy().into_owned(), told);
+            }
+        }
+    }
+    all
+}
+
+/// The texts by their ids, each of which is unsaved.
+fn texts(docs: &SharedDocuments) -> BTreeMap<String, String> {
+    docs.with(|s| {
+        let of = |id: &str| {
+            let told = s.document(id).unwrap();
+            assert_eq!(told.get("dirty"), Some(&Value::Bool(true)), "{id} came back as saved");
+            (id.to_owned(), told.get("contents").unwrap().as_str().unwrap().to_owned())
+        };
+        s.open_documents().into_iter().map(of).collect()
+    })
+}
+
+/// Opens the solve in `dir` as the next start does.
+fn opened(dir: &Path) -> (JournalStore, SharedDocuments) {
+    let store = JournalStore::open(Box::new(FsDisk::new(dir).unwrap())).unwrap();
+    let (docs, _) = documents(dir, &store);
+    docs.restore().unwrap_or_else(|e| panic!("{}: {e:?}", dir.display()));
+    (store, docs)
+}
+
+fn after(dir: &Path) -> BTreeMap<String, String> {
+    texts(&opened(dir).1)
+}
+
+/// The open documents in order, each as its text, `*` while it is unsaved, and what the store says of its file.
+fn shown(docs: &SharedDocuments) -> Vec<String> {
+    docs.with(|s| {
+        let of = |id: &str| {
+            let told = s.document(id).unwrap();
+            let unsaved = if told.get("dirty") == Some(&Value::Bool(true)) { "*" } else { "" };
+            let place = told.get("place").and_then(|place| place.get("state")).and_then(Value::as_str);
+            let text = told.get("contents").unwrap().as_str().unwrap();
+            format!("{text}{unsaved}{}", place.map(|state| format!(" ({state})")).unwrap_or_default())
+        };
+        s.open_documents().into_iter().map(of).collect()
+    })
+}
+
+fn one(id: &str, text: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([(id.to_owned(), text.to_owned())])
+}
+
+fn until(what: &str, mut so: impl FnMut() -> bool) -> Duration {
+    let start = Instant::now();
+    while !so() {
+        assert!(start.elapsed() < LONG, "{what} did not come");
+        std::thread::sleep(2 * MS);
+    }
+    start.elapsed()
+}
+
+fn digest(bytes: &[u8]) -> Option<String> {
+    Some(sha256_hex(bytes))
+}
+
+fn start(docs: &SharedDocuments, quiet: Duration, longest: Duration) -> Keeper {
+    Keeper::start(docs, Pace { quiet, longest, look: 10 * MS }, digest)
+}
+
+fn never() -> bool {
+    false
+}
+
+// ----- 1: a kill loses no more than the last seconds -----
+
+#[test]
+fn case_1_a_text_stands_after_a_kill_once_the_typing_rests_and_while_it_goes_on() {
+    assert_eq!(
+        (Pace::default().quiet, Pace::default().longest),
+        (Duration::from_secs(2), Duration::from_secs(15)),
+        "what the program runs with"
+    );
+    let tmp = Temp::new("pace");
+    let solve = Solve::new(&tmp.at("solve"));
+    let (quiet, longest) = (400 * MS, 1600 * MS);
+    let keeper = start(&solve.docs, quiet, longest);
+    let id = solve.add("first");
+    let typed = Instant::now();
+    until("the writing after the typing", || keeper.writings() == 1);
+    assert!(typed.elapsed() >= quiet, "written while it was typed: {:?}", typed.elapsed());
+    assert_eq!(solve.killed(&tmp.at("rested")), one(&id, "first"));
+
+    // Typing that never rests: a letter every 50 ms.
+    let (start, mut number) = (Instant::now(), 0);
+    while keeper.writings() == 1 {
+        number += 1;
+        solve.edit(&id, &format!("typed {number}"));
+        std::thread::sleep(50 * MS);
+        assert!(start.elapsed() < LONG, "nothing was written while the typing went on");
+    }
+    assert!(start.elapsed() >= longest, "{:?}", start.elapsed());
+    let kept = solve.killed(&tmp.at("typing"));
+    assert!(kept[&id].strip_prefix("typed ").is_some_and(|n| n.parse::<u32>().unwrap() >= 1), "{kept:?}");
+}
+
+#[test]
+fn case_1_a_kill_at_every_step_of_a_writing_leaves_the_one_before_or_the_new_one() {
+    let tmp = Temp::new("steps");
+    let solve = Solve::new(&tmp.at("solve"));
+    let mut keeping = Keeping::of(&solve.docs);
+    let id = solve.add("text 0");
+    let made = Rc::new(RefCell::new(Vec::new()));
+    for number in 0..4 {
+        solve.edit(&id, &format!("text {number}"));
+        let (made, dir, root) = (made.clone(), solve.dir.clone(), tmp.at("copies"));
+        on_durable_step(Some(Box::new(move |step, _| {
+            let mut made = made.borrow_mut();
+            let to = root.join(format!("{number}-{:03}-{step}", made.len()));
+            copy_tree(&dir, &to);
+            made.push((number, step.to_owned(), to));
+        })));
+        assert!(matches!(keeping.keep(&solve.docs, &never), Ok(Kept::Written(_))));
+        on_durable_step(None);
+    }
+    let made = made.take();
+    for step in ["texts_write", "texts_sync", "recovery_rename", "numbered", "retire"] {
+        assert!(made.iter().any(|(_, tag, _)| tag == step), "{step} was not passed");
+    }
+    for (number, step, dir) in made {
+        let texts = after(&dir);
+        let new = one(&id, &format!("text {number}"));
+        let before = if number == 0 { BTreeMap::new() } else { one(&id, &format!("text {}", number - 1)) };
+        assert!(texts == new || texts == before, "{}: {step}: {texts:?}", dir.display());
+    }
+}
+
+// ----- 2: nothing waits for a writing, and none is made for nothing -----
+
+#[test]
+fn case_2_nothing_is_written_when_nothing_changed() {
+    let tmp = Temp::new("same");
+    let solve = Solve::new(&tmp.at("solve"));
+    let id = solve.add("text");
+    let keeper = start(&solve.docs, 20 * MS, 100 * MS);
+    solve.edit(&id, "text and more");
+    until("the writing", || keeper.writings() == 1);
+    let stands = solve.files();
+    std::thread::sleep(300 * MS);
+    // Taken back before it was kept, and what only the log records.
+    solve.edit(&id, "x");
+    solve.edit(&id, "text and more");
+    let asked = keeper.bell().ask();
+    assert!(keeper.bell().wait(asked, LONG));
+    std::thread::sleep(300 * MS);
+    assert_eq!((solve.files(), keeper.writings()), (stands, 1));
+    // An exit keeps the same store: nothing is left to write after it.
+    solve.edit(&id, "at the exit");
+    solve.docs.clone().exit().unwrap();
+    let stands = solve.files();
+    std::thread::sleep(300 * MS);
+    assert_eq!(solve.files(), stands);
+}
+
+/// The times that the report gives: `cargo test -p c600-session --release --test keeper case_2_times -- --nocapture`.
+#[test]
+fn case_2_times_of_a_large_text_and_of_twenty_tabs() {
+    let tmp = Temp::new("times");
+    for (name, tabs, size) in [("one text of 1 MB", 1, 1 << 20), ("twenty tabs of 1 MB", 20, 1 << 20)] {
+        let solve = Solve::new(&tmp.at(&format!("solve-{tabs}")));
+        let body = "let word = [1, 2, 3];\n".repeat(size / 22);
+        let ids: Vec<_> = (0..tabs).map(|n| solve.add(&format!("// {n}\n{body}"))).collect();
+        let keeper = start(&solve.docs, Duration::ZERO, Duration::ZERO);
+        // The first look is the one that the keeper began with, so each change after it is written at once.
+        let (mut worst, mut calls) = (Duration::ZERO, 0u32);
+        let begun = Instant::now();
+        for n in 0..5 {
+            solve.edit(&ids[0], &format!("// edit {n}\n{body}"));
+            let asked = keeper.bell().ask();
+            while !keeper.bell().wait(asked, Duration::ZERO) {
+                // What a frame asks while the writing goes on.
+                let call = Instant::now();
+                let _ = solve.docs.with(|s| s.unsaved_marks());
+                worst = worst.max(call.elapsed());
+                calls += 1;
+                std::thread::yield_now();
+            }
+        }
+        let each = begun.elapsed() / 5;
+        println!("{name}: {each:?} a writing; {calls} calls meanwhile, the longest {worst:?}");
+        assert!(keeper.writings() >= 5 && worst < 500 * MS, "{name}: a call waited {worst:?}");
+    }
+}
+
+// ----- 3: the solver's file, the mark and the question stay -----
+
+#[test]
+fn case_3_a_writing_changes_no_file_of_the_solver_and_nothing_that_the_window_shows() {
+    let tmp = Temp::new("marks");
+    let (solve, own) = (Solve::new(&tmp.at("solve")), tmp.at("scripts"));
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("mine.6cs"), "saved").unwrap();
+    let mine = solve.open(&own, "mine.6cs");
+    solve.edit(&mine, "changed");
+    solve.add("untitled");
+    let told = |docs: &SharedDocuments| {
+        docs.with(|s| {
+            let rows: Vec<_> = s.open_documents().into_iter().map(|id| s.document(id).unwrap().canonical()).collect();
+            (s.unsaved_marks().canonical(), rows, s.active().map(str::to_owned), s.unsaved(), s.drafts().canonical())
+        })
+    };
+    let (shown, file) = (told(&solve.docs), files(&own));
+    let mut keeping = Keeping::of(&solve.docs);
+    solve.add("one more");
+    let (marks, ..) = told(&solve.docs);
+    assert_ne!(marks, shown.0);
+    let shown = told(&solve.docs);
+    assert!(matches!(keeping.keep(&solve.docs, &never), Ok(Kept::Written(_))));
+    assert_eq!((told(&solve.docs), files(&own)), (shown, file));
+    // After a kill it is the same text beside the same file, still unsaved.
+    let back = solve.killed(&tmp.at("killed"));
+    let named = |(id, _): &(&String, &String)| id.ends_with("mine.6cs");
+    assert_eq!(back.iter().filter(named).map(|(_, text)| text.as_str()).collect::<Vec<_>>(), ["changed"], "{back:?}");
+    assert_eq!(fs::read(own.join("mine.6cs")).unwrap(), b"saved");
+}
+
+// ----- 4: what was thrown away stays away -----
+
+#[test]
+fn case_4_a_text_that_was_thrown_away_does_not_come_back_after_a_kill() {
+    let tmp = Temp::new("discard");
+    let solve = Solve::new(&tmp.at("solve"));
+    // Nothing but the closing itself is a reason to write in this test.
+    let keeper = start(&solve.docs, LONG, LONG);
+    let (kept, thrown) = (solve.add("kept"), solve.add("thrown away"));
+    let asked = keeper.bell().ask();
+    assert!(keeper.bell().wait(asked, LONG));
+    assert_eq!(solve.killed(&tmp.at("before")).len(), 2);
+    solve.docs.with(|s| s.close(&thrown, true)).unwrap();
+    until("the writing without it", || keeper.writings() == 2);
+    assert_eq!(solve.killed(&tmp.at("after")), one(&kept, "kept"));
+    solve.docs.with(|s| s.close(&kept, true)).unwrap();
+    until("the writing without any", || keeper.writings() == 3);
+    assert_eq!(solve.killed(&tmp.at("none")), BTreeMap::new());
+}
+
+/// Every way out of an unsaved text that the store has, each on a text that is kept. The typing that goes before some of them
+/// is no reason to write in this test, so only the end of the text is.
+#[test]
+fn case_4_every_act_that_ends_an_unsaved_text_is_written_at_once() {
+    type Act = fn(&Solve, &Path, &str);
+    fn save(solve: &Solve, _: &Path, id: &str) {
+        solve.edit(id, "newer");
+        solve.docs.clone().save(id).unwrap();
+    }
+    fn save_as(solve: &Solve, own: &Path, id: &str) {
+        solve.edit(id, "newer");
+        let folder = solve.folders.grant(own).unwrap();
+        solve.docs.clone().save_as(id, &format!("{folder}/other.6cs")).unwrap();
+    }
+    fn choose(solve: &Solve, own: &Path, id: &str, version: Version) {
+        fs::write(own.join("mine.6cs"), "theirs").unwrap();
+        solve.docs.on_disk(id).unwrap();
+        let mark = solve.docs.with(|s| s.mark(id)).unwrap();
+        solve.docs.choose(&mark, &sha256_hex(b"theirs"), version).unwrap();
+    }
+    let of_a_file: [(&str, Act, &[&str]); 7] = [
+        ("save", save, &["newer"]),
+        ("save as", save_as, &["newer"]),
+        ("save and close", |solve, own, id| (save(solve, own, id), solve.docs.with(|s| s.close(id, false)).unwrap()).0, &[]),
+        ("take the file's text", |solve, own, id| choose(solve, own, id, Version::File), &["theirs"]),
+        ("keep the text against the file's", |solve, own, id| choose(solve, own, id, Version::Text), &["kept*"]),
+        ("go back to the saved text", |solve, _, id| solve.edit(id, "saved"), &["saved"]),
+        ("throw away", |solve, _, id| drop(solve.docs.with(|s| s.close(id, true)).unwrap()), &[]),
+    ];
+    let untitled: [(&str, Act, &[&str]); 2] = [
+        ("save an untitled text", save_as, &["newer"]),
+        ("throw an untitled text away", |solve, _, id| drop(solve.docs.with(|s| s.close(id, true)).unwrap()), &[]),
+    ];
+    let mut wrong = Vec::new();
+    for (named, (what, act, stands)) in
+        of_a_file.into_iter().map(|way| (true, way)).chain(untitled.into_iter().map(|way| (false, way)))
+    {
+        let tmp = Temp::new("ends");
+        let (solve, own) = (Solve::new(&tmp.at("solve")), tmp.at("scripts"));
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("mine.6cs"), "saved").unwrap();
+        let keeper = start(&solve.docs, 10 * LONG, 10 * LONG);
+        let id = if named { solve.open(&own, "mine.6cs") } else { solve.add("") };
+        solve.edit(&id, "kept");
+        assert!(keeper.bell().wait(keeper.bell().ask(), LONG));
+        copy_tree(&solve.dir, &tmp.at("before"));
+        assert_eq!(shown(&opened(&tmp.at("before")).1), ["kept*"], "{what}");
+        act(&solve, &own, &id);
+        let ended = Instant::now();
+        while keeper.writings() == 1 && ended.elapsed() < 10_000 * MS {
+            std::thread::sleep(2 * MS);
+        }
+        copy_tree(&solve.dir, &tmp.at("after"));
+        let after = shown(&opened(&tmp.at("after")).1);
+        if keeper.writings() != 2 || after != stands {
+            wrong.push(format!("{what}: {} writings, then {after:?}", keeper.writings()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A kill after the file has the new text and before the next writing, or while nothing can be written in the solve's folder:
+/// the older text that is kept there is not the newer one. It asks, and it takes nothing from the file.
+#[test]
+fn case_4_a_kept_text_that_is_older_than_the_save_does_not_stand_over_the_file() {
+    for typed in ["kept", "saved"] {
+        let tmp = Temp::new("overtaken");
+        let (solve, own) = (Solve::new(&tmp.at("solve")), tmp.at("scripts"));
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("mine.6cs"), "saved").unwrap();
+        let mut keeping = Keeping::of(&solve.docs);
+        let id = solve.open(&own, "mine.6cs");
+        solve.edit(&id, typed);
+        assert!(matches!(keeping.keep(&solve.docs, &never), Ok(Kept::Written(_))));
+        solve.edit(&id, "newer");
+        solve.docs.clone().save(&id).unwrap();
+        copy_tree(&solve.dir, &tmp.at("killed"));
+        drop(solve);
+
+        let (_store, docs) = opened(&tmp.at("killed"));
+        assert_eq!(shown(&docs), [format!("{typed}* (changed)")]);
+        let id = docs.with(|s| s.open_documents()[0].to_owned());
+        assert_eq!(docs.clone().save(&id).unwrap_err().code, code::CONFIRMATION_REQUIRED);
+        docs.clone().exit().unwrap();
+        assert_eq!(fs::read(own.join("mine.6cs")).unwrap(), b"newer");
+        let mark = docs.with(|s| s.mark(&id)).unwrap();
+        docs.choose(&mark, &sha256_hex(b"newer"), Version::File).unwrap();
+        assert_eq!(shown(&docs), ["newer"]);
+    }
+}
+
+// ----- 5: the order, and the solve -----
+
+#[test]
+fn case_5_an_exit_goes_before_a_writing_that_runs_and_its_texts_stand() {
+    for at in ["texts_write", "texts_sync", "sync_dir"] {
+        let tmp = Temp::new("exit");
+        let solve = Solve::new(&tmp.at("solve"));
+        let mut keeping = Keeping::of(&solve.docs);
+        let id = solve.add("older");
+        let (docs, edited, leaves) = (solve.docs.clone(), id.clone(), Rc::new(Cell::new(None)));
+        let (left, begun) = (leaves.clone(), Cell::new(false));
+        on_durable_step(Some(Box::new(move |step, _| {
+            if step == at && !begun.replace(true) {
+                docs.with(|s| s.edit(&edited, b"newer")).unwrap();
+                let mut docs = docs.clone();
+                left.set(Some(std::thread::spawn(move || {
+                    let asked = Instant::now();
+                    (docs.exit(), asked.elapsed())
+                })));
+                // It waits for the session's turn by now.
+                std::thread::sleep(300 * MS);
+            }
+        })));
+        let kept = keeping.keep(&solve.docs, &never);
+        on_durable_step(None);
+        assert!(matches!(kept, Ok(Kept::Later)), "{at}: the writing went on before the exit");
+        let (exit, took) = leaves.take().expect(at).join().unwrap();
+        exit.unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        assert!(took < Duration::from_secs(2), "{at}: the exit waited {took:?}");
+        assert!(matches!(keeping.keep(&solve.docs, &never), Ok(Kept::Same)), "{at}: written again after the exit");
+        assert_eq!(solve.killed(&tmp.at("left")), one(&id, "newer"), "{at}");
+        // The writing that gave way left nothing.
+        let texts = files(&solve.dir).into_keys().filter(|name| name.contains("texts-") || name.ends_with(".tmp"));
+        assert_eq!(texts.count(), 1, "{at}");
+    }
+}
+
+#[test]
+fn case_5_an_older_writing_never_follows_a_newer_one() {
+    let tmp = Temp::new("order");
+    let solve = Solve::new(&tmp.at("solve"));
+    let keeper = start(&solve.docs, Duration::ZERO, Duration::ZERO);
+    let id = solve.add("0");
+    for number in 1..=40 {
+        solve.edit(&id, &number.to_string());
+        if number % 8 == 0 {
+            solve.docs.clone().exit().unwrap();
+            let stands = solve.killed(&tmp.at(&format!("exit-{number}")))[&id].parse::<u32>().unwrap();
+            assert_eq!(stands, number, "an older text stands after an exit");
+        }
+    }
+    let asked = keeper.bell().ask();
+    assert!(keeper.bell().wait(asked, LONG));
+    assert_eq!(solve.killed(&tmp.at("end")), one(&id, "40"));
+}
+
+#[test]
+fn case_5_after_its_end_nothing_is_written_and_the_next_opening_has_the_solve() {
+    let tmp = Temp::new("end");
+    let [one_dir, other_dir] = ["one", "other"].map(|name| tmp.at(name));
+    let large = "x".repeat(4 << 20);
+    for round in 0..3 {
+        let solve = if round == 0 { Some(Solve::new(&one_dir)) } else { None };
+        let back = solve.is_none().then(|| opened(&one_dir));
+        let docs = solve.as_ref().map_or_else(|| back.as_ref().unwrap().1.clone(), |solve| solve.docs.clone());
+        let mut keeper = start(&docs, Duration::ZERO, Duration::ZERO);
+        let id = docs.with(|s| s.open_documents().first().map(|id| (*id).to_owned()));
+        let id = id.unwrap_or_else(|| {
+            let made = docs.clone().create(DocumentKind::Script).unwrap();
+            made.get("document").unwrap().as_str().unwrap().to_owned()
+        });
+        docs.with(|s| s.edit(&id, format!("{round}{large}").as_bytes())).unwrap();
+        // The end comes while it writes, or just before.
+        std::thread::sleep(15 * MS * round);
+        keeper.stop();
+        let stands = files(&one_dir);
+        docs.with(|s| s.edit(&id, b"after the end")).unwrap();
+        keeper.bell().ask();
+        std::thread::sleep(50 * MS);
+        assert_eq!(files(&one_dir), stands);
+        // Another solve begins at once, and then this one again, whose lock is free.
+        drop((docs, back, solve));
+        if round == 0 {
+            let other = Solve::new(&other_dir);
+            let keeper = start(&other.docs, Duration::ZERO, Duration::ZERO);
+            let theirs = other.add("the other's");
+            until("the other's writing", || keeper.writings() > 0);
+            assert!(files(&one_dir) == stands && other.killed(&tmp.at("copy")).contains_key(&theirs));
+        }
+        let (_store, docs) = opened(&one_dir);
+        assert!(texts(&docs).values().all(|text| text.ends_with('x')), "a text of after the end, or of another solve");
+    }
+}
+
+// ----- 6: a disk that takes nothing -----
+
+#[test]
+fn case_6_a_place_that_takes_nothing_is_told_once_and_tried_again() {
+    let tmp = Temp::new("trouble");
+    let solve = Solve::new(&tmp.at("solve"));
+    // A file where the folder of the texts belongs: nothing can be written there, as on a full or write-protected disk.
+    let saves = solve.dir.join("saves");
+    fs::write(&saves, b"in the way").unwrap();
+    let keeper = start(&solve.docs, 30 * MS, 90 * MS);
+    let id = solve.add("typed");
+    let bell = keeper.bell();
+    until("the news of the trouble", || bell.trouble().is_some());
+    let news = bell.news();
+    for n in 0..20 {
+        solve.edit(&id, &format!("typed {n}"));
+        std::thread::sleep(20 * MS);
+    }
+    bell.ask();
+    std::thread::sleep(200 * MS);
+    assert_eq!((bell.news(), keeper.writings()), (news, 0), "it was told again");
+    fs::remove_file(&saves).unwrap();
+    until("the writing that follows", || keeper.writings() == 1 && bell.trouble().is_none());
+    assert_eq!(solve.killed(&tmp.at("killed")), one(&id, "typed 19"));
+    // Trouble that comes again soon is no second sentence.
+    #[cfg(windows)]
+    {
+        let (news, held) = (bell.news(), hold(&saves.join("recovery.json")));
+        solve.edit(&id, "typed on");
+        std::thread::sleep(400 * MS);
+        assert_eq!((bell.news(), bell.trouble().is_some(), keeper.writings()), (news, false, 1));
+        drop(held);
+        until("the last writing", || keeper.writings() == 2);
+    }
+}
+
+/// A scanner or a backup has the folder for a moment: the next try goes through, and nobody hears of it.
+#[test]
+fn case_6_one_writing_that_failed_is_not_told() {
+    let tmp = Temp::new("moment");
+    let solve = Solve::new(&tmp.at("solve"));
+    let saves = solve.dir.join("saves");
+    fs::write(&saves, b"in the way").unwrap();
+    let keeper = start(&solve.docs, 1000 * MS, 1000 * MS);
+    let (id, bell) = (solve.add("typed"), keeper.bell());
+    assert!(bell.wait(bell.ask(), 30_000 * MS));
+    assert_eq!((bell.news(), bell.trouble().is_some(), keeper.writings()), (0, false, 0));
+    fs::remove_file(&saves).unwrap();
+    until("the next try", || keeper.writings() == 1);
+    assert_eq!((bell.news(), solve.killed(&tmp.at("killed"))), (0, one(&id, "typed")));
+}
+
+/// Lets others read the file, as a program that makes a backup does, and lets nobody replace it.
+#[cfg(windows)]
+fn hold(file: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new().read(true).share_mode(1).open(file).unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn case_6_a_file_that_another_program_holds_is_waited_for() {
+    let tmp = Temp::new("held");
+    let solve = Solve::new(&tmp.at("solve"));
+    let mut keeping = Keeping::of(&solve.docs);
+    let id = solve.add("first");
+    assert!(matches!(keeping.keep(&solve.docs, &never), Ok(Kept::Written(_))));
+    let held = hold(&solve.dir.join("saves/recovery.json"));
+    solve.edit(&id, "second");
+    let before = files(&solve.dir);
+    for _ in 0..3 {
+        assert!(keeping.keep(&solve.docs, &never).is_err());
+    }
+    assert_eq!(files(&solve.dir), before, "a writing that failed left something");
+    drop(held);
+    assert!(matches!(keeping.keep(&solve.docs, &never), Ok(Kept::Written(_))));
+    assert_eq!(solve.killed(&tmp.at("killed")), one(&id, "second"));
+}
+
+#[test]
+fn case_6_a_writing_whose_folder_did_not_sync_stops_no_exit() {
+    let tmp = Temp::new("sync");
+    let solve = Solve::new(&tmp.at("solve"));
+    let mut keeping = Keeping::of(&solve.docs);
+    let id = solve.add("first");
+    // The folder fails to sync once the new selection has its name, and never before.
+    let named = Rc::new(Cell::new(false));
+    let (seen, fails) = (named.clone(), named.clone());
+    on_durable_step(Some(Box::new(move |step, _| seen.set(seen.get() || step == "recovery_rename"))));
+    on_sync_directory(Some(Box::new(move |_| fails.get().then(|| Err(io::Error::other("no sync"))))));
+    let error = keeping.keep(&solve.docs, &never).expect_err("the folder did not sync");
+    assert_eq!(error.code, code::COMMIT_FATE);
+    on_durable_step(None);
+    on_sync_directory(None);
+    assert_eq!(texts(&solve.docs), one(&id, "first"), "the uncertain writing changed the open texts");
+    solve.edit(&id, "second");
+    solve.docs.clone().exit().unwrap();
+    assert_eq!(solve.killed(&tmp.at("killed")), one(&id, "second"));
+}
+
+// ----- 7: a solve that is only looked at -----
+
+#[test]
+fn case_7_a_solve_that_is_only_looked_at_is_not_written_to() {
+    let tmp = Temp::new("look");
+    let dir = tmp.at("solve");
+    let own = tmp.at("scripts");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("mine.6cs"), "saved").unwrap();
+    {
+        let solve = Solve::new(&dir);
+        let mine = solve.open(&own, "mine.6cs");
+        solve.edit(&mine, "changed");
+        solve.add("untitled");
+        solve.docs.clone().exit().unwrap();
+    }
+    let (_store, docs) = opened(&dir);
+    let stands = files(&dir);
+    let keeper = start(&docs, Duration::ZERO, Duration::ZERO);
+    let _ = docs.with(|s| (s.unsaved_marks(), s.drafts()));
+    for _ in 0..3 {
+        let asked = keeper.bell().ask();
+        assert!(keeper.bell().wait(asked, LONG));
+        std::thread::sleep(50 * MS);
+    }
+    assert_eq!((files(&dir), keeper.writings()), (stands, 0));
+}
+
+/// What the host writes down beside a writing: the unsaved scripts with a new text, by the digest of it.
+#[test]
+fn the_scripts_that_a_writing_kept_are_named_once() {
+    let tmp = Temp::new("names");
+    let solve = Solve::new(&tmp.at("solve"));
+    let keeper = start(&solve.docs, LONG, LONG);
+    let (one, two) = (solve.add("one"), solve.add("two"));
+    let bell = keeper.bell();
+    let keep = || assert!(bell.wait(bell.ask(), LONG));
+    keep();
+    let name = |id: &str, text: &str| (id.to_owned(), sha256_hex(text.as_bytes()));
+    assert_eq!(keeper.take_kept(), BTreeMap::from([name(&one, "one"), name(&two, "two")]));
+    solve.edit(&two, "two, changed");
+    keep();
+    assert_eq!(keeper.take_kept(), BTreeMap::from([name(&two, "two, changed")]));
+    assert_eq!(keeper.take_kept(), BTreeMap::new());
+}

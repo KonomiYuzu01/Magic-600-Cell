@@ -75,7 +75,7 @@ internal sealed class PastAdapter : IPastHost
 
 public partial class Shell
 {
-    private readonly PastDrag _pastDrag = new();
+    private readonly D02.ShellFurther _further = new();
     private PaneSpec? pastPane, _panedPast;
     private uint pastFirst;
     private bool pastWaits;
@@ -90,9 +90,9 @@ public partial class Shell
         bool split = main != null && (D02.ShellRaw.On ? D02.ShellRaw.PaneKey.Antipode : D02.ShellSlice.Split);
         if (PastView.AllocatePaneSlot(primary.Length + (split ? 1 : 0) + previews.Length, true) is null) { ShellAdapters.Past.Room(false, true); return (area, main); }
         var size = DisplayServer.WindowGetSize();
-        bool fits = ViewPanes.Inside(new PaneRect(0, 0, size.X, size.Y), rect);
+        bool fits = ViewPanes.Inside(new PaneRect(0, 0, size.X, size.Y), rect) && !primary.Concat(previews).Any(p => p.Rect.Overlaps(rect));
         ShellAdapters.Past.Room(true, fits);
-        if (!fits || primary.Concat(previews).Any(p => p.Rect.Overlaps(rect))) return (area, main);
+        if (!fits) return (area, main);
         var all = ViewPanes.Layout(primary.Concat(previews).Append(new PaneSpec("History", rect)).ToArray());
         var s = all.Surface; previewPanes = all.Panes.Skip(primary.Length).Take(previews.Length).ToArray(); pastPane = all.Panes[^1];
         return (new Rect2I(s.X, s.Y, s.Width, s.Height), main == null ? null : new PaneLayout(s, all.Panes.Take(primary.Length).ToArray()));
@@ -110,16 +110,13 @@ public partial class Shell
         _panedPast = pastPane;
     }
 
-    private bool InPast(Vector2 point) => ShellAdapters.Past.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;
+    private bool InPast(Vector2 point) => _panedPast is not null && ShellAdapters.Past.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;
 
-    private bool TurnPast(InputEvent input, bool blocked) => TurnPane(_pastDrag, input, blocked, InPast);
+    private bool InPreview(Vector2 point) => !previewWaits && panedPreview.Any(pane => pane.Rect.Contains((int)point.X - _area.Position.X, (int)point.Y - _area.Position.Y));
 
-    // A drag that starts in a further 3D pane turns the camera that the pane shares with Global.
-    private bool TurnPane(PastDrag drag, InputEvent input, bool blocked, Func<Vector2, bool> within)
-    {
-        bool isPress = input is InputEventMouseButton { Pressed: true }, isRel = input is InputEventMouseButton { Pressed: false }, isMot = input is InputEventMouseMotion;
-        int btn = input is InputEventMouseButton b ? (b.ButtonIndex == MouseButton.Left ? 1 : b.ButtonIndex == MouseButton.Right ? 2 : 0) : 0;
-        bool ctrl = input is InputEventMouseButton bc && bc.CtrlPressed, starts = input is InputEventMouseButton bp && _camera.Armed == D02.ShellCamera.DragKind.None && within(bp.Position);
-        return drag.Follow(blocked, isPress, isRel, isMot, btn, ctrl, starts, () => _camera.Follow(input, within), _camera.LetGo);
-    }
+    // A further pane is drawn there and nothing of the window lies over it. Each has Global's camera, zoom and pan (ShellFurther).
+    private bool InFurther(Vector2 point) => (InPast(point) || InOwn(point) || InPreview(point)) && _chrome?.Routes.Free(point) != false;
+
+    private bool FollowFurther(InputEvent input, bool blocked) => _further.Follow(input, blocked, InFurther, HostLibrary.View, _camera,
+        D02.ShellJumble.Pan, PaneSize, D02.ShellJumble.Zoom.Factor, D02.ShellJumble.Zoom.Follow);
 }

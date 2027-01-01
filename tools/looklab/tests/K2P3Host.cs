@@ -584,11 +584,18 @@ internal static partial class Program
         public (bool, string, string) Documents() => Give("documents", "documents", () => new
         {
             version = 1, opening = Opening, session = session.Name, epoch = 1, moved = false, folders = Folders.Keys.Order(StringComparer.Ordinal), session_file = sessionFile ?? "session.c600log", active = active == "session" || active != null && Docs.ContainsKey(active) ? active : null,
-            documents = Docs.Keys.Select(Listed).ToArray(), drafts = new { back, kept = Array.Empty<string>(), unread = (object?)null },
+            documents = Docs.Keys.Select(Listed).ToArray(), drafts = new { back, kept = Array.Empty<string>(), unread = (object?)null }, keeping = stuck == null ? null : new { code = "KN4:resource_limit.disk_full", message = "KN4:resource_limit.disk_full: " + stuck },
             recordings = Absent.ContainsKey("recording") ? null : Recordings.Select(one => new { name = one.Key, steps = one.Value, playable = !Unplayable.ContainsKey(one.Key), why = Unplayable.TryGetValue(one.Key, out string? why) ? new { code = "EV4:input.recording_state", message = why } : null }).ToArray(),
         });
         (bool, string, string) IServiceHost.Document(string document) => Give("document " + document, "documents", () =>
         Whole(document));
+        // The host writes the unsaved texts by itself (keeper.rs): why it cannot now, and a number that grows when it has that to tell.
+        // AskedFor: the texts that the session had each time the window asked for it at once.
+        private string? stuck;
+        private ulong news;
+        public readonly List<string> AskedFor = new();
+        public void Sticks(string? why) => (stuck, news) = (why, news + 1);
+        ulong IServiceHost.KeepTexts(bool now) { if (now) AskedFor.Add(Texts); return news; }
         // An edit answers no key: with one on its way it does nothing.
         public (bool, string, string) Edit(string expect, string contents)
         {

@@ -247,9 +247,13 @@ impl Inputs {
         }
     }
 
-    /// Ends what waits when `holds` says that its program, by row and closure, is not the present one. Whether one did.
-    pub(super) fn hold(&mut self, holds: impl Fn(&str, &str) -> bool) -> bool {
-        self.asking.take_if(|asking| !holds(&asking.row, &asking.closure)).is_some()
+    /// Ends what waits when `holds` says that its program, by row and closure, is not the present one, and with `jumbled` also
+    /// what asks for a click, which Jumble has none for. Whether one did.
+    pub(super) fn hold(&mut self, jumbled: bool, holds: impl Fn(&str, &str) -> bool) -> bool {
+        let ends = |asking: &mut Asking| {
+            !holds(&asking.row, &asking.closure) || jumbled && needs_jumble_off(&asking.wants)
+        };
+        self.asking.take_if(ends).is_some()
     }
 
     /// The controls of `row`, which are made anew where `program` asks for something else than before.

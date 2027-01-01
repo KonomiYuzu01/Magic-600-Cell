@@ -278,6 +278,10 @@ public sealed partial class CommandPalette : ChromeOverlay
         if (text != null) Notice.AddThemeColorOverride("font_color", Tokens().C("severity.warning"));
     }
 
+    // Every refusal that leaves what was typed in the query ends here: the text stays to be read and is marked as a whole, so the
+    // next typing replaces it and an arrow key keeps it. A field of a form that was refused does the same (FocusActiveField).
+    private bool Refuse(string? why) { Tell(why); Query.GrabFocus(); Query.SelectAll(); return false; }
+
     // The acceptance run of 8 December 2026 (A5): the refusal the frame said for this command during a run, or null. A run that
     // opened a panel of its own did not end there.
     private string? Refusal(string command, int before) =>
@@ -298,8 +302,8 @@ public sealed partial class CommandPalette : ChromeOverlay
         base.Open(); MenuRow = -1; AliasFor = null; ActiveForm = form;
         form?.ApplyRefusal(Model.Label(row.Command), refusal);
         Query.Text = query; Query.CaretColumn = query.Length; Stand(stands);
-        if (form != null) { Tell(null); FocusActiveField(); }
-        else { Tell(refusal); Query.GrabFocus(); }
+        if (form == null) return Refuse(refusal);
+        Tell(null); FocusActiveField();
         return false;
     }
 
@@ -346,7 +350,9 @@ public sealed partial class CommandPalette : ChromeOverlay
     {
         if (ActiveForm == null || formControls.Count == 0) return;
         Control target = formControls[Math.Clamp(ActiveForm.ActiveField, 0, formControls.Count - 1)];
-        if (IsInstanceValid(target)) target.GrabFocus();
+        if (!IsInstanceValid(target)) return;
+        target.GrabFocus();
+        if (target is LineEdit field && ActiveForm.Errors[ActiveForm.ActiveField] != null) field.SelectAll();
     }
 
     private void Typed(InputEvent e)
@@ -394,7 +400,7 @@ public sealed partial class CommandPalette : ChromeOverlay
         if (AliasFor != null) { Model.Alias(AliasFor, Query.Text.TrimStart('=')); Leave(); return true; }
         if (Model.Enter(Query.Text) is var (does, bad))
         {
-            if (does == null) { Tell(bad); return false; }
+            if (does == null) return Refuse(bad);
             Close(); Safe.Raise(does);
             return true;
         }
@@ -402,10 +408,10 @@ public sealed partial class CommandPalette : ChromeOverlay
         if (Query.Text.StartsWith('>') && Query.Text.Substring(1).Trim() is { Length: > 0 } line && (Rows.Count == 0 || line.Contains('(') && (scripts || !Model.Calls(line))))
         {
             // K2, run 1 (F23): nobody runs a script line here, so the line stays.
-            if (!scripts) { Tell(NoScripts); return false; }
+            if (!scripts) return Refuse(NoScripts);
             // The acceptance run of 8 December 2026 (A4): a typed call of a row that needs its argument, with none
             // ("> target.current.set();"), is refused with the argument's form; it never runs and never picks one.
-            if (Model.Lacking(line) is { } lacking) { Tell(Model.Needs(lacking.Command, lacking.Argument)); return false; }
+            if (Model.Lacking(line) is { } lacking) return Refuse(Model.Needs(lacking.Command, lacking.Argument));
             History.Add(line); Close(); Safe.Raise(TypedLine, line);
             return true;
         }
@@ -426,7 +432,7 @@ public sealed partial class CommandPalette : ChromeOverlay
                 ActiveForm = form; MenuRow = -1; Tell(null); Refresh(false); FocusActiveField();
                 return false;
             }
-            if (why != row.Unavailable) Refresh(); Describe(); Tell($"{row.Label}: {why}"); Query.SelectAll(); return false;
+            if (why != row.Unavailable) Refresh(); Describe(); return Refuse($"{row.Label}: {why}");
         }
         if (Model.OpensForm(row, null) && Model.OpenForm(row, Query.Text) is { } openForm)
         {

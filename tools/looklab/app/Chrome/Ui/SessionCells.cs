@@ -15,7 +15,7 @@ internal static class SessionCellWidgets
     }
 }
 
-public sealed partial class TimerCell : PanelContainer
+public sealed partial class TimerCell : PanelContainer, IShortForm
 {
     private readonly SessionTimer timer;
     private readonly Func<TokenSet> tokens;
@@ -26,7 +26,12 @@ public sealed partial class TimerCell : PanelContainer
     private readonly Button key = ChromeWidgets.Tool("", SessionTimer.Certifies);
     // While the clock waits for the first act: the solver leaves it stopped instead. What comes and goes stands behind the key, so that
     // the key stays under the pointer.
-    private readonly Button stay = ChromeWidgets.Tool("Keep stopped", "The next act does not start the timer. " + SessionTimer.Certifies);
+    private const string Stay = "Keep stopped";
+    private readonly Button stay = ChromeWidgets.Tool(Stay, Stay + ": the next act does not start the timer. " + SessionTimer.Certifies);
+    // Where the bar has no room for the words of the two keys they stand as icons, and the hover text says the words.
+    private bool brief;
+    public bool Short { get => brief; set { if (brief == value) return; brief = value; Refresh(); } }
+    public float Saved { get; private set; }
     private SolveTime? live;
     // The second that the label shows, or null: it is to be written anew. Unknown is a second of its own.
     private long? shownSecond;
@@ -89,11 +94,28 @@ public sealed partial class TimerCell : PanelContainer
             : stopped ? $"Timer is stopped by hand. {SessionTimer.Certifies}"
             : $"Timer is paused. {SessionTimer.Certifies}";
         SessionCellWidgets.Lamp(lamp, "lamp.running", running, lampTip, t);
-        key.Text = running ? "Pause" : "Start";
-        key.TooltipText = key.Text + " the timer. " + SessionTimer.Certifies;
+        string act = running ? "Pause" : "Start";
+        key.TooltipText = act + " the timer. " + SessionTimer.Certifies;
+        // Both forms are measured and the one that is due stands last.
+        float[] wide = new float[2];
+        foreach (bool icons in new[] { !brief, brief })
+        {
+            Face(key, act, icons ? running ? "follow.pause" : "script.run" : null, t); Face(stay, Stay, icons ? "task.cancel" : null, t);
+            wide[icons ? 1 : 0] = key.GetCombinedMinimumSize().X + (waiting ? stay.GetCombinedMinimumSize().X : 0);
+        }
+        Saved = wide[0] - wide[1];
         key.Disabled = live is { Open: false };
         RefreshTime(); SetProcess(running);
     }
+
+    private static void Face(Button button, string word, string? icon, TokenSet t)
+    {
+        if (icon != null) { ChromeIcons.Apply(button, icon, t.Px("icon.small")); return; }
+        button.RemoveThemeFontOverride("font"); button.RemoveThemeFontSizeOverride("font_size"); button.RemoveMeta("icon"); button.Text = word;
+    }
+
+    // The letters may have another size now, and the two forms other widths.
+    public override void _Notification(int what) { if (what == NotificationThemeChanged && IsInsideTree() && IsNodeReady()) Refresh(); }
 
     private void RefreshTime()
     {

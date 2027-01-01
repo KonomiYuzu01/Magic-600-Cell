@@ -119,6 +119,8 @@ internal static partial class Program
         // The only one left is found again. None left is said, and what is not known is no finished orbit.
         host.Away.Clear(); host.Away[7] = 7; Equal(Press(7), ("O33: piece 7, 1 unfinished", false)); host.Away.Clear(); selected = null; Equal(Press(7), ("O33: nothing is unfinished", false)); Equal(selected, null);
         host.Uncounted = true; Equal(Press(7), ("O33: " + SolveRail.NotKnown, true));
+        // A place that was found by its name before is left, or its ring stands beside the new piece.
+        string finder = Repo("tools/looklab/app/Chrome/Model/SolveFind.cs"); Check(finder.Contains("show(line!.Position): (next, Place) = (null, null); return", StringComparison.Ordinal), "the next piece leaves the place that was found before");
     }
 
     // Never: a piece that was unfinished before a turn is selected after it, or a press of one solve selects in the next.

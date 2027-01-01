@@ -15,10 +15,11 @@ namespace Magic600.Shell;
 // ShellAdapters.Lifecycle.cs draws the questions and calls the host, and tools/looklab/tests/K2P2Tests.cs runs these rules
 // against a host of its own.
 //
-// An unsaved text has one source, over a close and an opening too: the host's documents. The exit writes them into the log in the
-// solve's folder, in the call that compares them with what the window showed, and the next opening has them again
-// (rust/c600-session/src/documents.rs). The tabs of the folder's workspace.json could hold such a text as well, but nothing
-// compares those. So the window writes no text there and reads none, and the host leaves that file as it is.
+// An unsaved text has one source, over a close and an opening too: the host's documents. The host writes them into the solve's folder
+// shortly after each change, and the exit does it once more and into the log beside them, in the call that compares them with what the
+// window showed; the next opening has them again, also after a crash (rust/c600-session/src/documents.rs and documents/keeper.rs).
+// The tabs of the folder's workspace.json could hold such a text as well, but nothing compares those. So the window writes no text
+// there and reads none, and the host leaves that file as it is.
 
 /// <summary>One opening of one solve, as the host names it: session, epoch and opening id; all null for no solve. Mode changes within one opening.</summary>
 internal readonly record struct SolveOpening(string? Session, string? Epoch, string? Opening = null)
@@ -269,6 +270,9 @@ internal sealed class SessionLifecycle
     /// <summary>Whether the host left the last solve by itself (<see cref="Follows"/>): nobody was asked then about what the window
     /// held of it.</summary>
     public bool ByHost { get; private set; }
+    /// <summary>Whether no question named the words that were typed before the last change of <see cref="Open"/>, so that they stay: the host left the solve
+    /// by itself, or it was a reset, which stays in its opening.</summary>
+    public bool Unasked { get; private set; }
     /// <summary>The practice copy's window beside this one, or null where none may start.</summary>
     public PracticeWindow? Beside { get; set; }
     /// <summary>Whether this window was started for a practice copy. It opens that copy and nothing else.</summary>
@@ -337,7 +341,7 @@ internal sealed class SessionLifecycle
             if (now.Puzzle != wasMode) ModeChanged?.Invoke(wasMode, now.Puzzle);
             return;
         }
-        (Mix, unmixed, ByHost, looks) = (null, null, !anew, Open.IsOpen && !Measured && !InCopy ? 0 : null);
+        (Mix, unmixed, ByHost, Unasked, looks) = (null, null, !anew, !anew || now.Opening == before, Open.IsOpen && !Measured && !InCopy ? 0 : null);
         Decline();
         Changed();
     }

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Magic600.Chrome;
+using Magic600.Shell;
 
 // The owner's answers of 31 December 2026 that the program says in words. Q12.4: which pieces are shown is one sentence.
 // Q3.4: the Console is a record. Q4.4: a cap has both numbers and a turn one notation. Q10.5: a stretch of turns is checked with one press.
@@ -15,6 +16,8 @@ internal static partial class Program
         (nameof(K2SayASentenceIsItsFilter), K2SayASentenceIsItsFilter), (nameof(K2SayALayerTakesThreePresses), K2SayALayerTakesThreePresses),
         (nameof(K2SayTheSentenceIsWhatTheViewsShow), K2SayTheSentenceIsWhatTheViewsShow), (nameof(K2SayAChosenWordOutlivesTheApply), K2SayAChosenWordOutlivesTheApply), (nameof(K2SayAWordKeepsItsPlace), K2SayAWordKeepsItsPlace), (nameof(K2SayPresetsAndStoredOnesStart), K2SayPresetsAndStoredOnesStart),
         (nameof(K2SayTheRestHasOneWord), K2SayTheRestHasOneWord),
+        (nameof(K2SayTypedFilterWordsAreAskedAbout), K2SayTypedFilterWordsAreAskedAbout), (nameof(K2SayEnterSavesWhatItsButtonSaves), K2SayEnterSavesWhatItsButtonSaves),
+        (nameof(K2SayAFilterIsOnByItsCondition), K2SayAFilterIsOnByItsCondition),
         (nameof(K2SayACapHasBothNumbers), K2SayACapHasBothNumbers), (nameof(K2SayTheFinderTakesEither), K2SayTheFinderTakesEither),
         (nameof(K2SayAScriptsNumberHasItsCell), K2SayAScriptsNumberHasItsCell), (nameof(K2SayATurnIsWrittenOneWay), K2SayATurnIsWrittenOneWay),
         (nameof(K2SayTheRecordIsInPlainWords), K2SayTheRecordIsInPlainWords),
@@ -171,6 +174,95 @@ internal static partial class Program
         (_, SolveFilter panel) = K2P5Applied(); FilterPicture picture = panel.PictureAt(2)!; int hidden = Array.IndexOf(picture.Outside, true); Check(FilterPicture.Among(null, picture, null)![hidden] && !FilterPicture.Among(null, picture, null, hidden)![hidden], "a hidden piece stays hidden after it was found");
     }
 
+    // Never: a close or another solve takes an expression or a name that was typed and that nothing has, without a question of just these words.
+    private static void K2SayTypedFilterWordsAreAskedAbout()
+    {
+        const string expression = "Focus layer: a typed expression that is not counted", name = "Focus layer: a typed name that is not saved";
+        K2P5Host host = K2SayHost("saved"); var panel = new SolveFilter(); panel.Follow(host, 2);
+        void Lost(string what, params (string, string)[] typed) => Sequence(panel.Unentered, typed, what);
+        Lost("nothing is typed"); panel.SetText("  "); panel.SetName(" "); Lost("blanks are words"); panel.SetText("rank > 3"); panel.SetName("Near"); Lost("typed", (expression, "rank > 3"), (name, "Near"));
+        // The host has the expression once Enter counted it. A text that it does not take, or whose count did not come, is still only typed.
+        panel.CountText(host); Lost("counted", (name, "Near")); panel.SetText("rank > 4"); Lost("typed on", (expression, "rank > 4"), (name, "Near")); panel.SetText("rank > 3 "); Lost("typed back", (name, "Near"));
+        var makes = host.Makes; host.Makes = _ => (null, "no such word"); panel.SetText("rnak"); panel.CountText(host); Check(panel.Problem != null, "it says nothing"); Lost("refused", (expression, "rnak"), (name, "Near"));
+        host.Makes = makes; panel.SetText("rank > 5"); panel.CountText(host); Lost("on its way", (name, "Near")); for (int i = 0; i < 200; i++) { host.Now += 100; panel.Follow(host, 2); } Check(!panel.Busy && panel.Problem != null, "it waits for ever"); Lost("its count did not come", (expression, "rank > 5"), (name, "Near"));
+        // The applied filter's own text in the field is nobody's typing.
+        panel.Edit(); Equal(panel.Text, "O30"); Lost("the applied filter's text", (name, "Near")); panel.SetText("O30 & solved"); Lost("changed", (expression, "O30 & solved"), (name, "Near")); panel.SetText("");
+        // A name is typed until the session has the filter under it: not while it asks whether another one goes, and not after a refusal.
+        (host, panel) = K2P5Applied(); panel.SetName(" Near "); host.Answers = _ => new SentCall(SentState.NotSent, Why: "busy"); panel.Store(host); Lost("refused", (name, " Near "));
+        host.Answers = _ => K2P5Answered("save, sent"); panel.Store(host); Lost("on its way", (name, " Near ")); panel.Received(K2P5Receipt("save, ended")); Equal(panel.Done, "Saved as Near."); Lost("saved"); panel.SetName("Near 2"); Lost("another name", (name, "Near 2"));
+        // The words go with their solve, and along where the host left it by itself and nobody was asked.
+        panel.SetText("rank > 3"); (string, string) typed = panel.Typed; panel.Forget(); Equal((panel.Text, panel.Name), ("", "")); Lost("another solve"); panel.Type(typed); Equal((panel.Text, panel.Name), ("rank > 3", "Near 2"), "nobody said that they go"); Lost("they went along", (expression, "rank > 3"), (name, "Near 2"));
+        // Another solve and the close of the window ask about the text that stood, and about a changed one once more.
+        Loss[] Losses() => panel.Unentered.Select(one => new Loss(one.Name, Of: one.Of)).ToArray();
+        var window = new K2P2Window(); window.Life.Drops = Losses; Equal(window.Asks(SessionLifecycle.New, SessionLifecycle.Standard).End, SolveEnd.Asked); Sequence(window.Life.Question!.Drops, Losses()); Check(window.Life.Question.Lines.Contains(expression) && window.Life.Question.Lines.Contains(name), "the question does not name them");
+        panel.SetText("rank > 4"); Equal((window.Yes(SessionLifecycle.New).End, window.Host.Rows.Count), (SolveEnd.Asked, 0), "a changed text is lost"); Equal(window.Yes(SessionLifecycle.New).End, SolveEnd.Switched);
+        var docs = new K2P3Host(); Equal(docs.Leaves(Losses()), expression + " | " + name); panel.SetName("Near 3"); Equal(docs.Decides(Losses()), expression + " | " + name, "the close loses it"); Equal(docs.Decides(Losses()), "", "the close asks for ever");
+        // A reset names no typed word, since they stay; so does a solve that the host left. Only a switch that asked takes them.
+        (K2P2Host solves, SessionLifecycle life) = K2P2Open(); var stay = new List<bool>(); life.Drops = Losses; life.Changed = () => stay.Add(life.Unasked);
+        foreach (string row in new[] { SessionLifecycle.New, SessionLifecycle.Reset }) { life.Run(row, null, UserEvent.Key("Enter")); Equal(life.Question!.Lines.Contains(expression), row == SessionLifecycle.New, row); Equal(life.Run(row, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Switched, row); }
+        solves.Opens(@"C:\solves\before", "sb"); Check(life.Follows(solves.Receipts(), out _), "the opening is not followed"); Sequence(stay, new[] { false, true, true }, "words that no question named are gone");
+        // The window, which needs the shell: both questions have the one list, the field's text is the model's, and a solve that the host left hands it on.
+        Check(Repo(K2P5Project + "ShellAdapters.Services.cs").Contains("Draft.Unentered.Concat(Record.Unsaved).Concat(Filters.Unentered).Select(", StringComparison.Ordinal), "the close is silent about them");
+        Check(Repo(K2P5Project + "ShellAdapters.Filters.cs").Contains("Unentered => _filter.Unentered;", StringComparison.Ordinal) && Repo(K2P5Project + "D02/ShellFilter.cs").Contains("_name.TextChanged += _filter.SetName;", StringComparison.Ordinal), "the list is of something else");
+        K2P4InOrder(Repo(K2P5Project + "ShellAdapters.Lifecycle.cs"), "the switch", "var filter = lifecycle.Unasked ? ShellAdapters.Filters.Typed", "Clear(seat, lifecycle);", "seat.Switched(lifecycle.Open.EngineRevision);", "ShellAdapters.Filters.Type(filter);");
+    }
+
+    // Never: Enter in the name's field does what the button beside it refuses.
+    private static void K2SayEnterSavesWhatItsButtonSaves()
+    {
+        static (K2P5Host, SolveFilter) At(string state)
+        {
+            K2P5Host at = K2SayHost(state); var of = new SolveFilter(); of.Follow(at, 2); return (at, of);
+        }
+        // A script asks for another filter while one is applied: from its press to the solver's Apply, the views do not show what the script asked for.
+        (K2P5Host host, SolveFilter panel) = K2P5Applied(); (host.Answers, host.Makes) = (K2SayHost().Answers, K2SayHost().Makes); host.State["saved"] = K2P5Real("saved")["saved"]!.DeepClone(); host.Number++; panel.Follow(host, 2); panel.SetName("Mine");
+        void Refuses(string when, string? why = null)
+        {
+            string? not = panel.NoStore; int sent = host.Sent.Count; Check(not is { Length: > 0 }, when + ": the button is on"); if (why != null) Equal(not, why, when);
+            panel.Store(host); Equal((host.Sent.Count, panel.Problem), (sent, not), when + ": Enter saves the filter before, or says something else than the button");
+        }
+        Equal(panel.NoStore, null); panel.Load(host, "near three"); Check(panel.Busy, "it is not staged"); Refuses("staged"); JsonNode applied = host.State["applied"]!.DeepClone();
+        host.Goes("staged"); host.State["applied"] = applied.DeepClone(); panel.Received(K2P5Receipt("preset, ended")); panel.Follow(host, 2); Refuses("counting", "Apply this sentence first");
+        host.Goes("preset, counted"); host.State["applied"] = applied.DeepClone(); panel.Received(K2P5Receipt("preview, ended")); panel.Follow(host, 2); Check(panel.Applicable != null, "it is not counted: " + panel.Problem); Refuses("counted", "Apply this sentence first");
+        // What was refused while something was on its way is not said on once that has ended.
+        (host, panel) = K2P5Applied(); host.Answers = K2SayHost().Answers; panel.SetName("Mine"); panel.CountConditions(host); Refuses("the applied sentence is counted once more"); host.Goes("applied"); panel.Received(K2P5Receipt("preview, ended")); Equal((panel.Problem, panel.NoStore), (null, null), "an old refusal stands");
+        // In every state the two are one: nothing goes where the button is off, and it goes where that is on.
+        foreach (string state in new[] { "nothing", "saved", "applied", "twisted", "jumble on" })
+        {
+            (host, panel) = At(state); panel.SetName("Mine"); bool on = panel.NoStore == null; Equal(on, state is "saved" or "applied" or "twisted", state); if (!on) { Refuses(state); continue; }
+            host.Number++; Equal(panel.NoStore, null); host.Between = () => host.Number++; panel.Follow(host, 2, true); host.Between = null; Refuses(state + ", overtaken"); panel.Follow(host, 2, true); panel.SetName(" "); panel.Store(host); Equal((panel.Problem, host.Sent.Count), ("Type a name first", 0), state);
+            panel.SetName("Mine"); host.Answers = _ => K2P5Answered("save, sent"); panel.Store(host); Equal((host.Sent.Count, host.Sent[^1].Row), (1, "filter.save"), state); Check(host.Sent[^1].Args.StartsWith("{\"name\":\"Mine\",", StringComparison.Ordinal), host.Sent[^1].Args); Refuses(state + ", saving");
+        }
+        panel = new SolveFilter(); host = K2SayHost(); Refuses("no solve");
+        // The panel: the button, Enter and the button's reason are this one question, and the fields' other Enters ask by the model before they send.
+        string shown = Repo(K2P5Project + "D02/ShellFilter.cs"); foreach (string way in new[] { "_save.Pressed += Save;", "_name.TextSubmitted += _ => Save();", "private void Save() => _press(_filter.Store);", "Can(_save, _filter.NoStore,", "_text.TextSubmitted += _ => _press(_filter.CountText);" }) Check(shown.Contains(way, StringComparison.Ordinal), "another way: " + way);
+        Equal(Regex.Matches(shown + Read("app/Chrome/Ui/FilterSentenceView.cs"), "TextSubmitted").Count, 3, "a field has an Enter that nobody looked at");
+    }
+
+    // Never: a filter with a condition counts as none because it leaves nothing out at this moment, and the next turn hides pieces without a sign.
+    private static void K2SayAFilterIsOnByItsCondition()
+    {
+        const string on = "Focus layer on", whole = "Focus layer on: every piece matches now";
+        var host = new K2P5Host(); var panel = new SolveFilter(); ulong revision = 2;
+        // The host after a step: the filter with this text is applied, and leaves so many pieces out.
+        void Is(string text, int left, string opening = "o4", bool drawn = true)
+        {
+            host.Goes("applied"); host.Shows = opening; host.State["opening"] = opening; host.State["applied"]!["filter"]!["rules"]![0]!["text"] = text; JsonNode shown = host.State["applied"]!["shown"]!;
+            (shown["work"]!["pieces"], shown["left_out"]!["pieces"]) = (SolveFilter.PieceCount - left, left); host.Bytes = _ => Enumerable.Range(0, SolveFilter.PieceCount).Select(piece => (byte)(piece < left ? 0 : 1)).ToArray();
+            (host.NoPicture, host.Assigned) = (!drawn, ++revision); for (int i = 0; i < 4; i++) panel.Follow(host, revision);
+        }
+        void Says(string when, string? band) { Equal(panel.Sign?.Text, band, when); Equal(StateBand.Filter(panel.Sign)?.Words, band, when + ": the band"); Equal(panel.NoEverything, band == null ? "Every piece shows" : null, when + ": Show everything"); }
+        Is("solved", 0); Says("a solved puzzle", whole); Equal((panel.Sign!.Value.Token, panel.Sign.Value.More), ("lamp.active", "Show solved pieces of every orbit anywhere"));
+        // A turn, an undo of it, and a turn whose count is not there yet.
+        Is("solved", 104); Says("after a turn", on); Is("solved", 0); Says("after an undo", whole); host.Twist(); panel.Follow(host, revision); Says("a turn that is being counted", "Focus layer: earlier state");
+        // The solve is opened again, and its filter with it: before its first picture and after that.
+        panel.Forget(); Says("no solve", null); Is("solved", 0, "o5", false); Says("opened again", "Focus layer: counting"); Is("solved", 0, "o5"); Says("opened again, drawn", whole);
+        // A piece that is left out and only marked shows as well. That is no match.
+        Is("solved", 1); host.Bytes = _ => Enumerable.Range(0, SolveFilter.PieceCount).Select(piece => piece == 0 ? FilterPicture.Selected : (byte)1).ToArray(); host.Number++; panel.Follow(host, revision); Check(!panel.PictureAt(revision)!.Outside.Contains(true), "the selected piece is hidden"); Says("one is kept", on);
+        // One press puts it off. Every piece without a condition is no filter, before its picture and after it.
+        host.Sent.Clear(); (host.Answers, host.Makes) = (K2SayHost().Answers, K2SayHost().Makes); panel.Everything(host); Equal(host.Sent.Count, 1, "Show everything does nothing"); Is("all", 0, drawn: false); Says("everything, not drawn", null); Is("all", 0); Says("everything", null); host.Goes("nothing"); panel.Follow(host, revision); Says("nothing is applied", null);
+    }
+
     // Q4.4: the cell and the script's number stand side by side where a cap is named.
     private static void K2SayACapHasBothNumbers()
     {
@@ -237,7 +329,7 @@ internal static partial class Program
             ("operation.preview.commit(\"7\");", null, "Preview and commit own macro", true, false), ("operation.execute(\"4294967299\");", null, "Execute", true, false),
             ("operation.preview.cancel(\"7\");", null, "Cancel preview", true, false),
             // A drag's row, whose "Again" could only say that it needs an argument.
-            ("work.layout.set();", null, rows.Commands["work.layout.set"].Label, true, false), ("work.layout.set(\"preview:3\");", null, rows.Commands["work.layout.set"].Label + ": preview:3", true, false),
+            ("work.layout.set();", null, rows.Commands["work.layout.set"].Label, true, false), ("work.layout.set(\"preview:3\");", null, rows.Commands["work.layout.set"].Label, true, false),
             ("> frobnicate(3)", "There is no command frobnicate", "frobnicate(3) did not run: There is no command frobnicate", false, false),
             ("Theme: Graphite → Paper", null, "Theme: Graphite → Paper", null, false),
             ("x Undo: there is nothing to undo", null, "Undo did not work: there is nothing to undo", false, false),

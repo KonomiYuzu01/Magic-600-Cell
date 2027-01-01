@@ -91,7 +91,8 @@
    {"at": "\"M600_CHROME\"", "verdict": "live", "what": "the practice copy's window has the frame, as the solve's has"}
   ],
   "renderer/shell/project/Shell.Input.cs": [
-   {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run keeps its keys"}
+   {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run keeps its keys"},
+   {"at": "ShellJumble.On && ShellRaw.Has(key)", "verdict": "live", "what": "a key of the raw view is a view's key and acts only there"}
   ],
   "renderer/shell/project/Shell.Evidence.cs": [
    {"at": "\"M600_EVIDENCE\"", "verdict": "live", "what": "the private run records window input and confirmed previews in the host pipe"}
@@ -188,7 +189,7 @@
    {"at": "if (ShellJumble.On && sample != null) FeedbackModel jobs", "verdict": "sample", "what": "sample mode's jobs"},
    {"at": "if (ShellJumble.On && sample != null) palette.RadialTargets", "verdict": "sample", "what": "the radial editor on the sample's store"},
    {"at": "appearance.StartTheme = startTheme", "verdict": "live", "what": "the palette's settings"},
-   {"at": "learnPane.Command += Execute", "verdict": "live", "what": "the Learn pane's buttons"},
+   {"at": "learnPane.Command += (command, argument)", "verdict": "live", "what": "the Learn pane's buttons"},
    {"at": "bool spoke = frame.Said != said;", "verdict": "live", "what": "a key says what it ran"},
    {"at": "KeySets.LayoutPart(keySets, ShellJumble.On)", "verdict": "live", "what": "the layout history keeps the key set"},
    {"at": "KeySets.Restores(keySets, ShellJumble.On, v)", "verdict": "live", "what": "and brings it back"},

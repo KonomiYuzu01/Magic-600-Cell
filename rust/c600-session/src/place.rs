@@ -165,20 +165,14 @@ pub(crate) fn whole(folder: &Path, bytes: &[u8], publish: impl FnOnce(&Path) -> 
         }
     }
     let (new, mut out) = temporary(folder, |path| fs::OpenOptions::new().write(true).create_new(true).open(path))?;
-    // The file stays open until it has its name, so that no other program's sweep takes it for a leftover. On Windows the
-    // open file refuses the sweep, and a lock would stop whoever reads the file under its name; elsewhere the lock does.
-    if !cfg!(windows) {
-        let _ = out.try_lock();
-    }
+    // The file stays open until it has its name, so that no other program's sweep takes it for a leftover.
+    c600_platform::hold_while_open(&out);
     let _guard = Guard(new.clone(), entry_metadata(&new)?);
     let published = io::Write::write_all(&mut out, bytes).and_then(|()| out.sync_all()).and_then(|()| {
         durable_step("temp_sync", &new);
         publish(&new)
     });
     drop(out);
-    if published.is_ok() {
-        sweep_temps(folder);
-    }
     published
 }
 
@@ -189,8 +183,10 @@ fn can_sweep_entry(name: &str, meta: &EntryMetadata, modified: Option<SystemTime
 }
 
 /// Removes leftover `c600-<16 lowercase hex>.tmp` files in `folder` that are plain files older than this
-/// program's start and not held open. Never removes another file and never acts through a link.
-pub(crate) fn sweep_temps(folder: &Path) {
+/// program's start and not held open. Never removes another file and never acts through a link. Only for a folder that the
+/// program alone fills ([`sweep_solve_temps`]): elsewhere a name shows nobody that the file is a leftover, and what a stopped
+/// program left there stays.
+fn sweep_temps(folder: &Path) {
     let start = started();
     let Ok(dir_before) = entry_metadata(folder) else { return };
     if dir_before.link || !dir_before.directory {

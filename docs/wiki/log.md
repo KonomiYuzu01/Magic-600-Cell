@@ -2,6 +2,14 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-31] decision | The lessons, and which faults wait for stage 3
+
+Recorded in [owner-decisions-2026-12-31-lessons-and-faults](decisions/owner-decisions-2026-12-31-lessons-and-faults.md): the twelve open points of the lessons are settled as proposed, and until stage 3 only five kinds of faults are repaired.
+
+## [2026-12-31] decision | The six moving styles go straight into the art round
+
+Added to [owner-decisions-2026-12-31-styles](decisions/owner-decisions-2026-12-31-styles.md): three points to mend, then more scenes and the sounds; the work is used as it stands.
+
 ## [2026-12-31] decision | The four new window styles are passed
 
 Added to [owner-decisions-2026-12-31-styles](decisions/owner-decisions-2026-12-31-styles.md): all four drawings are passed; still pictures of the whole program come next, and the styles go into the product directly after the round of the ADR changes.

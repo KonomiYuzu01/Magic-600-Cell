@@ -828,7 +828,9 @@ public partial class Shell : Control
         if (@event is InputEventMouseButton { ButtonIndex: MouseButton.Left } left)
             _contextMenuPress = contextMenuOpen && left.Pressed;
         // K2 P2: until the open solve is drawn, the pointer is on the picture of the earlier one and picks nothing there.
-        menuPointer |= !OfOpenSolve(@event);
+        // It is asked once: the answer for a release forgets the press.
+        bool earlier = !OfOpenSolve(@event);
+        menuPointer |= earlier;
         menuPointer |= let;
         // K2 P2: a press that did not go down in a view is not the view's, wherever it goes and ends.
         menuPointer |= RoutePointer(@event, let);
@@ -840,10 +842,10 @@ public partial class Shell : Control
         // Owner, 1 December 2026: right-drag rotates in 4D, left-drag in 3D, Ctrl+left-drag pans the view under the
         // press and Ctrl+right-drag is unbound; the release of a drag, a pan's included, is no click.
         var beforeTurns = _camera.Turns;
-        bool pastBlocked = contextMenuOpen || _contextMenuPress || !OfOpenSolve(@event) || let || _chrome?.Frame.OpenOverlay != null;
-        var pastTurned = !carried && (TurnPast(@event, pastBlocked) | TurnOwn(@event, pastBlocked));
+        bool furtherBlocked = contextMenuOpen || _contextMenuPress || earlier || let || _chrome?.Frame.OpenOverlay != null;
+        var further = !carried && FollowFurther(@event, furtherBlocked);
         var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));
-        turned |= pastTurned;
+        turned |= further;
         if (_camera.Turns > beforeTurns)
         {
             _log?.Steps("camera_turn", qpc);
@@ -954,6 +956,7 @@ public partial class Shell : Control
         _camera.LetGo();
         D02.ShellLocal.Own.LetGo();
         D02.ShellJumble.Pan.LetGo();
+        _further.LetGo();
         if (_viewDrag.Release() && GetViewport().GuiIsDragging()) GetViewport().GuiCancelDrag();
     }
 
@@ -1006,7 +1009,7 @@ public partial class Shell : Control
         {
             return false;
         }
-        if (_pastDrag.Owned) return false;
+        if (_further.Owned) return false;
         if (D02.ShellLocal.Linked)
         {
             return _camera.Follow(input, point => InOpening(point) || InLocal(point));
@@ -1056,7 +1059,7 @@ public partial class Shell : Control
     /// pane, clamped by its pane and its zoom (<see cref="D02.ShellPan"/>).
     /// </summary>
     private bool Pan(InputEvent input) =>
-        !_menuPointer && D02.ShellJumble.Pan.Follow(input, ViewAt, PaneSize, D02.ShellJumble.Zoom.Factor);
+        !_menuPointer && !_further.Owned && D02.ShellJumble.Pan.Follow(input, ViewAt, PaneSize, D02.ShellJumble.Zoom.Factor);
 
     /// <summary>A view's pane in window pixels: Global's opening, or Local's drawn opening.</summary>
     private Vector2 PaneSize(ulong view)
@@ -1325,6 +1328,8 @@ public partial class Shell : Control
             GivenBack(dropped, Magic600.Chrome.MotionQueue.Unfinished);
         }
         if (what == NotificationWMWindowFocusOut) LetGo();
+        // The second window's editor may have had the front, so the whole program's loss of it counts too.
+        if (what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut) ShellAdapters.Services.LeavesFront();
         if (what == (int)NotificationWMCloseRequest && !GetTree().AutoAcceptQuit)
         {
             _unitClose = TakeUnitExternalClose();

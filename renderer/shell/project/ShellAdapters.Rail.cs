@@ -20,6 +20,10 @@ internal interface IRailAdapter : IPartAdapter
 
     /// <summary>Whether that position was chosen from the page's list, and not by a click on a piece in a view.</summary>
     bool Listed { get; }
+
+    /// <summary>Escape closes the orbit's page that has the keyboard (<see cref="OrbitPageView.HasEscape"/>). False where it is not the page's.</summary>
+    bool Escape();
+
     /// <summary>The orbits as the rail lays them out now, or null without a rail.</summary>
     IReadOnlyList<int>? Order { get; }
 }
@@ -148,8 +152,20 @@ internal sealed class RailAdapter : IRailAdapter, IRailHost
         if (_page is not { } page) return null;
         page.Open(orbit);
         if (Shows(_view)) _view!.Refresh();
-        else _view = new OrbitPageView(page, () => frame.Tokens, text => { DisplayServer.ClipboardSet(text); frame.Say("Copied"); });
+        else
+        {
+            var view = _view = new OrbitPageView(page, () => frame.Tokens, text => { DisplayServer.ClipboardSet(text); frame.Say("Copied"); });
+            // The rail puts it in after this call.
+            Callable.From(() => { if (Shows(view)) view.TakeKeyboard(frame); }).CallDeferred();
+        }
         return _view;
+    }
+
+    public bool Escape()
+    {
+        if (_seat is not { } seat || _rail is not { Expanded: not null } rail || !Shows(_view) || !_view!.HasEscape(seat.Frame)) return false;
+        rail.Expand(null);
+        return true;
     }
 
     public void Attach(AdapterSeat seat)
