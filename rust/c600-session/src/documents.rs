@@ -46,6 +46,7 @@
 
 pub mod backup;
 pub(crate) mod generation;
+mod lines;
 mod links;
 mod parts;
 mod passing;
@@ -66,6 +67,7 @@ use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, MacroExport, MacroImportPlan,
     MacroSnap, Made, Opened, Reserved, SESSION_DOCUMENT,
 };
+use c600_command::layer::branches::OPEN as LINE_OPEN_ROW;
 use c600_command::layer::kept::Boxed;
 use c600_command::layer::marks::SAVE_ROW as MARK_ROW;
 use c600_command::layer::solve_record::SOLVE_NOTE_ROW;
@@ -1207,11 +1209,15 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     });
     let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
     let mut desk = Desk::default();
+    let mut lines = lines::Lines::default();
     let mut told = Vec::new();
     for t in &history.transactions {
         // An action without an entry of its own says as much as the one before it.
         told.push((t.order, log.moves.len()));
         let stands = t.stands_in(table);
+        if t.kind != TransactionKind::Commit {
+            lines.follow(t, stands, 0, false);
+        }
         if (stands.is_none() && of_the_window(t, table)) || desk.took(t) {
             continue;
         }
@@ -1220,12 +1226,12 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
             TransactionKind::Commit => {
                 let recipe = kernel.recipe(&t.recipe)?;
                 let stars = recipe.steps().iter().filter(|step| matches!(step, Step::Star(_))).count() as u64;
+                let scramble = kernel.letters(&recipe).ok().and_then(|word| summary::scrambled(&desk.stands, t, &word));
+                lines.follow(t, stands, recipe.primitive_count() as u64, scramble.is_some());
                 let stepped = if t.row == PARTIAL_UNDO_ROW { c.maker() } else { None };
                 let maker = stepped.unwrap_or_else(|| {
                     let mut made = made_by(t, &kept, notes.get(&t.order));
-                    if let Some(says) =
-                        kernel.letters(&recipe).ok().and_then(|word| summary::scrambled(&desk.stands, t, &word))
-                    {
+                    if let Some(says) = scramble {
                         made.2 = with_ways(made.2, &[says]);
                     }
                     made
@@ -1255,6 +1261,11 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
             }
             TransactionKind::Branch => {
                 c.go(&mut log, t)?;
+                if t.row == LINE_OPEN_ROW {
+                    // The line is no entry of the history, and has an id of its own.
+                    let id = c.id();
+                    c.opened.insert(t.order, (id, log.moves.len() as u64));
+                }
                 continue;
             }
             TransactionKind::Workspace if stands == Some(StepHistory::Layout) => {
@@ -1302,7 +1313,7 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     told.push((u64::MAX, log.moves.len()));
     log.solve = parts::parts(
         &Passing::formed(history),
-        &parts::Entries { c: &c, moves: &log.moves, told: &told, model: &genesis.identity.model_id },
+        &parts::Entries { c: &c, moves: &log.moves, told: &told, tree: &lines.tree, model: &genesis.identity.model_id },
     )?;
     let state = c.state(&genesis.digest);
     for (what, value) in desk.results(&passes) {
@@ -1388,6 +1399,8 @@ struct Conversion {
     /// Each action order's step in the layout history, with the step's parent.
     layouts: BTreeMap<u64, String>,
     layout_parents: BTreeMap<String, Option<String>>,
+    /// The id of each line that the solver opened by itself, and how many entries of the history stood then.
+    opened: BTreeMap<u64, (String, u64)>,
     /// Where each move to another step came from and went to, by the order of its action.
     ways: BTreeMap<u64, [Option<String>; 2]>,
 }

@@ -132,12 +132,23 @@ struct Line {
     head: u64,
 }
 
+/// What a solve has up to a place, and what its other lines have beside that ([`SolveTree::counts`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// The solver's turns up to the place, by the action that made them, without what was taken back of it.
+    pub made: BTreeMap<u64, u64>,
+    /// The turns that only other lines have, by the action of the place's line after which they were tried.
+    pub tried: BTreeMap<u64, u64>,
+}
+
 /// The lines of a session. The start is the step 0.
 pub struct SolveTree {
     steps: BTreeMap<u64, Step>,
     lines: BTreeMap<u64, Line>,
-    /// The line that stands in each solve, by the action that began the solve.
+    /// The line that stands in each solve, by the action that began the solve, and the one that would without a line that the
+    /// solver took.
     stands: BTreeMap<u64, u64>,
+    untaken: BTreeMap<u64, u64>,
     said: BTreeMap<u64, Said>,
     /// The dropped lines.
     hidden: BTreeSet<u64>,
@@ -181,6 +192,7 @@ impl SolveTree {
             steps: BTreeMap::from([(0, start)]),
             lines: BTreeMap::from([(0, Line { solve: 0, head: 0 })]),
             stands: BTreeMap::from([(0, 0)]),
+            untaken: BTreeMap::from([(0, 0)]),
             said: BTreeMap::new(),
             hidden: BTreeSet::new(),
             at,
@@ -209,8 +221,10 @@ impl SolveTree {
         let line = if goes || goes_on { base.line } else { order };
         if line == order {
             self.lines.insert(order, Line { solve, head: order });
-            if begins || !opens && self.stands[&solve] == base.line {
-                self.stands.insert(solve, order);
+            for stands in [&mut self.stands, &mut self.untaken] {
+                if begins || !opens && stands[&solve] == base.line {
+                    stands.insert(solve, order);
+                }
             }
         } else if !goes {
             self.lines.get_mut(&line).expect("a line").head = order;
@@ -254,9 +268,11 @@ impl SolveTree {
         self.note(order);
     }
 
-    /// Follows the action `by`, which undid the action `order`. One that is no act of the tree changes nothing.
+    /// Follows the action `by`, which undid the action `order`. One that is no act of the tree changes nothing. Where the
+    /// solver was is where a redo leads: a step before the act may be on a line that was opened after it.
     pub fn undone(&mut self, by: u64, order: u64) {
-        let Some(step) = self.steps.get(&order) else { return };
+        let Some(step) = self.steps.get_mut(&order) else { return };
+        step.to = self.at;
         self.at = if step.moved { step.from } else { Place { step: step.from.step, ..self.at } };
         self.note(by);
     }
@@ -264,7 +280,7 @@ impl SolveTree {
     /// Follows the action `by`, which redid the action `order`.
     pub fn redone(&mut self, by: u64, order: u64) {
         let Some(step) = self.steps.get(&order) else { return };
-        self.at = if step.moved { step.to } else { Place { step: step.to.step, ..self.at } };
+        self.at = step.to;
         self.note(by);
     }
 
@@ -350,6 +366,80 @@ impl SolveTree {
     /// The line of the present solve that stands.
     pub fn stands(&self) -> u64 {
         self.stands[&self.solve()]
+    }
+
+    /// Every line of every solve, in the order in which they began.
+    pub fn lines(&self) -> impl Iterator<Item = u64> + '_ {
+        self.lines.keys().copied()
+    }
+
+    /// The solves in which another line stands than the turns alone say, each by the action that began it, with that line.
+    pub fn taken(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let taken = |(solve, line): &(&u64, &u64)| self.untaken.get(solve) != Some(line);
+        self.stands.iter().filter(taken).map(|(solve, line)| (*solve, *line))
+    }
+
+    /// The line of the solve `solve` that stands, with its last step.
+    pub fn stands_in(&self, solve: u64) -> Option<Place> {
+        let line = *self.stands.get(&solve)?;
+        Some(Place { line, step: self.lines[&line].head })
+    }
+
+    /// Where the solver is in the solve `solve`, or was when the next one on the way to them began. None for a solve that is
+    /// not on that way.
+    pub fn place_in(&self, solve: u64) -> Option<Place> {
+        let mut at = self.at;
+        while self.steps[&at.step].solve > solve {
+            at = self.steps.get(&self.steps[&at.step].solve)?.from;
+        }
+        Some(at).filter(|at| self.steps[&at.step].solve == solve)
+    }
+
+    /// The steps that lead to `step` within its solve, in their order, with what began the solve.
+    pub fn way_to(&self, step: u64) -> Vec<u64> {
+        let solve = self.steps[&step].solve;
+        let before = |step: &u64| (*step != 0).then(|| self.steps[step].after);
+        let mut way: Vec<u64> =
+            std::iter::successors(Some(step), before).take_while(|step| self.steps[step].solve == solve).collect();
+        way.reverse();
+        way
+    }
+
+    /// What the solve has up to the place `at`, and beside the whole line of it. What was undone on that line itself is in
+    /// neither, and a turn that several lines share counts once.
+    pub fn counts(&self, at: Place) -> Counts {
+        let turned = |step: &u64| {
+            let (made, turns) = (self.made(*step), self.steps[step].act);
+            let (Act::Turns(turns) | Act::Kept { turns, .. }) = turns else { return None };
+            matches!(self.steps[&made].act, Act::Turns(_)).then_some((made, turns))
+        };
+        let made = self.way_to(at.step).iter().filter_map(turned).filter(|(_, turns)| *turns > 0).collect();
+        // The whole line, and every step of another one with the action of this line after which it was tried.
+        let whole = self.way_to(self.lines[&at.line].head);
+        let own: BTreeMap<u64, u64> = whole.iter().filter_map(turned).collect();
+        let mut after: BTreeMap<u64, u64> = whole.iter().map(|step| (*step, self.made(*step))).collect();
+        let (solve, mut most) = (self.steps[&at.step].solve, BTreeMap::<u64, (u64, u64)>::new());
+        for line in self.lines.values().filter(|line| line.solve == solve) {
+            let (mut step, mut other) = (line.head, Vec::new());
+            while !after.contains_key(&step) && self.steps[&step].solve == solve {
+                other.push(step);
+                step = self.steps[&step].after;
+            }
+            let left = after.get(&step).copied().unwrap_or(solve);
+            for step in other {
+                after.insert(step, left);
+                if let Some((made, turns)) = turned(&step) {
+                    let tried = most.entry(made).or_insert((left, 0));
+                    tried.1 = tried.1.max(turns);
+                }
+            }
+        }
+        let mut tried = BTreeMap::new();
+        for (made, (left, turns)) in most {
+            *tried.entry(left).or_insert(0) += turns.saturating_sub(own.get(&made).copied().unwrap_or(0));
+        }
+        tried.retain(|_, turns| *turns > 0);
+        Counts { made, tried }
     }
 
     /// The name that the solver gave `line`.
@@ -644,11 +734,7 @@ impl SolveTree {
                 *sums = Sums { steps: sums.steps + 1, turns: sums.turns + turns, ..*sums };
             }
         }
-        let before = |step: &u64| (*step != 0).then(|| self.steps[step].after);
-        let mut way: Vec<u64> = std::iter::successors(Some(self.at.step), before)
-            .take_while(|step| self.steps[step].solve == solve)
-            .collect();
-        way.reverse();
+        let way = self.way_to(self.at.step);
         let mut mine: Vec<Option<(usize, usize)>> = vec![None; goals.len()];
         for (at, step) in way.iter().enumerate().filter(|(_, step)| self.of_a_goal(**step)) {
             if let Some(n) = of(self.made(*step)) {

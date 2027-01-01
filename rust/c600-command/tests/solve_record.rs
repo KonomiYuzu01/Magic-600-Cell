@@ -453,7 +453,9 @@ fn a_way_to_another_line_takes_the_orbits_as_they_were_there() {
     assert_eq!(f.reopened().read(begun), f.read(begun));
     f.undo();
     assert_eq!(f.finished(begun), [given.clone(), here]);
-    f.done("session.branch.open", json::object([("at", number(first))]));
+    let trial = f.done("session.branch.open", json::object([("at", number(first))]));
+    assert_eq!(f.finished(begun), [given.clone(), (other, vec![33])], "the record is of the line that stands");
+    f.done("session.branch.take", json::object([("line", number(trial))]));
     assert_eq!(f.finished(begun), [given, (first, vec![20])]);
     assert_eq!(f.reopened().read(begun), f.read(begun));
 }
@@ -866,6 +868,88 @@ fn a_record_says_what_the_solver_did() {
     let read = f.read(0);
     assert_eq!((read.get("puzzle"), read.get("complete")), (Some(&text("jumble-on")), Some(&Value::Bool(true))));
     assert_eq!((read.get("entry"), read.get("start")), (Some(&number(0)), Some(&text("home"))));
+}
+
+/// Never: turns that another line has count for the line that stands, or are told nowhere; or a solve that is finished on a
+/// trial has the numbers of another line (ADR-D01.16).
+#[test]
+fn the_turns_of_the_line_that_stands_count_and_the_others_were_tried() {
+    let mut f = Solve::new();
+    let counts = |f: &Solve| {
+        let read = f.read(0);
+        assert_eq!(f.reopened().read(0), read);
+        ["line", "turns", "tried", "commits"].map(|name| read.get(name).unwrap().as_i64().unwrap() as usize)
+    };
+    let complete = |f: &Solve| f.read(0).get("complete") == Some(&Value::Bool(true));
+    let (mix, home33, home20) = ([star(33), star(20)].concat(), back(&star(33)), back(&star(20)));
+    let (n, n33, n20) = (mix.len(), home33.len(), home20.len());
+    let mixed = f.turn(&mix);
+    // Nothing was finished at the start, where everything is at home from the beginning.
+    f.done("session.branch.open", json::object([("at", number(0))]));
+    assert_eq!((counts(&f), complete(&f)), ([0, n, 0, 1], false));
+    f.undo();
+    f.turn(&home20);
+    assert_eq!(counts(&f), [0, n + n20, 0, 2]);
+    // What is undone is on no other line until the solver turns anew.
+    f.undo();
+    assert_eq!(counts(&f), [0, n, 0, 1]);
+    let other = f.turn(&[9]);
+    let at = other as usize;
+    assert_eq!(counts(&f), [at, n + 1, n20, 2]);
+
+    // A trial counts nothing for the solve until it is finished there, and then it counts its own way.
+    let trial = f.done("session.branch.open", json::object([("at", number(mixed))]));
+    assert_eq!(counts(&f), [at, n + 1, n20, 2]);
+    let first = f.turn(&home33);
+    let stands = f.read(0);
+    assert_eq!(counts(&f), [at, n + 1, n20 + n33, 2]);
+    assert_eq!((f.finished(0), stands.get("entry")), (vec![], Some(&Value::Null)));
+    let (file, _) = f.file(0, Some(first), false);
+    assert_eq!(
+        parsed(&file).get("turns"),
+        Some(&number((n + n33) as u64)),
+        "the file of a step is of the step's own line"
+    );
+    let last = f.turn(&home20);
+    let whole = [trial as usize, n + n33 + n20, n20 + 1, 3];
+    assert_eq!((counts(&f), complete(&f)), (whole, true));
+    assert_eq!(f.finished(0).into_iter().map(|(entry, _)| entry).collect::<Vec<_>>(), [0, first, last]);
+
+    // The files of its steps share the turns among them, those on the other lines too, and end where the steps did.
+    let of = |f: &mut Solve, entry: Option<u64>| {
+        let file = parsed(&f.file(0, entry, false).0);
+        let number = |name: &str| file.get(name).unwrap().as_i64().unwrap() as usize;
+        (["turns", "tried", "commits"].map(number), file.get("state").unwrap().clone())
+    };
+    let solved = text(&f.layer.revision().digest);
+    assert_eq!(of(&mut f, None), ([whole[1], whole[2], whole[3]], solved.clone()));
+    assert_eq!(of(&mut f, Some(last)), ([n20, 0, 1], solved.clone()));
+    let (step, state) = of(&mut f, Some(first));
+    assert_eq!((step, state != solved), ([n + n33, n20 + 1, 2], true));
+
+    // A solve that begins there leaves the record as it was. So does a way to another line, once the trial is taken over.
+    let record = f.read(0);
+    f.session("session.reset");
+    assert_eq!(f.read(0), record);
+    f.undo();
+    let select = |head: u64| json::object([("confirm", Value::Bool(true)), ("head", number(head))]);
+    f.done("session.branch.select", select(other));
+    assert_eq!((counts(&f), complete(&f)), ([at, n + 1, n20 + n33 + n20, 2], false));
+    let gone = json::object([("record", reference(0, Some(first))), ("text", text("mine"))]);
+    assert_eq!(refusal(&f.press(NOTE, gone)), code::REVISION_GONE, "no line that the record is of has the step");
+    f.done("session.branch.take", json::object([("line", number(trial))]));
+    assert_eq!(f.read(0), record);
+    assert_eq!(f.reopened().read(0), record);
+    f.say(0, Some(first), "mine");
+
+    // A hidden line was tried too. The puzzle is the one of the line that stands.
+    let hide = |line: u64| json::object([("line", number(line)), ("on", Value::Bool(true))]);
+    f.done("session.branch.drop", hide(0));
+    assert_eq!(counts(&f), whole);
+    f.done("session.branch.open", json::object([("at", number(mixed))]));
+    let revision = f.layer.revision().to_json();
+    f.done(JUMBLE_ON_ROW, json::object([("revision", revision)]));
+    assert_eq!((counts(&f), f.read(0).get("puzzle")), (whole, Some(&text("jumble-off"))));
 }
 
 /// The list of the macros is cut, and the record and its file say how many it leaves out, of the whole solve and of a

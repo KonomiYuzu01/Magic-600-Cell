@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use c600_command::tree::{Act, Goal, Place, Ref, Said, SolveTree, Stretch, Way, LONGEST};
+use c600_command::tree::{Act, Counts, Goal, Place, Ref, Said, SolveTree, Stretch, Way, LONGEST};
 use c600_command::{
     code, Caller, Direction, Invocation, Shell, Status, Transaction, TransactionKind, PARTIAL_UNDO_ROW,
 };
@@ -493,6 +493,7 @@ struct Written {
 struct Done {
     order: u64,
     before: Place,
+    /// Where it led, and once it is undone where the solver was before the undo: a redo is the opposite of an undo.
     after: Place,
     /// Whether it took the solver to another line by itself, so that its undo leads back to the older one.
     moved: bool,
@@ -610,7 +611,8 @@ impl Model {
     }
 
     fn back(&mut self) -> Option<u64> {
-        let done = self.undo.pop()?;
+        let mut done = self.undo.pop()?;
+        done.after = self.place;
         let line = if done.moved { done.before.line } else { self.place.line };
         self.place = Place { line, step: done.before.step };
         self.redo.push(done);
@@ -620,8 +622,7 @@ impl Model {
 
     fn forward(&mut self) -> Option<u64> {
         let done = self.redo.pop()?;
-        let line = if done.moved { done.after.line } else { self.place.line };
-        self.place = Place { line, step: done.after.step };
+        self.place = done.after;
         self.undo.push(done);
         self.show();
         Some(done.order)
@@ -643,6 +644,28 @@ impl Model {
         let (back, forward) = (self.counts(&from[shared..]), self.counts(&to[shared..]));
         let crossings = from[shared..].iter().chain(&to[shared..]).filter(|step| self.steps[step].crossing).count();
         Way { back: back.0, forward: forward.0, turns: back.1 + forward.1, crossings: crossings as u64 }
+    }
+
+    /// What the solve has up to `at` and beside the whole line of it, turn by turn: a turn is the step that made it and its
+    /// place in that step.
+    fn tried(&self, at: Place) -> Counts {
+        let turns =
+            |step: &u64| (0..self.steps[step].turns).map(|turn| (self.steps[step].of, turn)).collect::<Vec<_>>();
+        let mut made = BTreeMap::new();
+        for (of, _) in self.steps[&at.step].way.iter().flat_map(turns) {
+            *made.entry(of).or_default() += 1;
+        }
+        let whole = &self.lines[&at.line];
+        let own: BTreeSet<(u64, u64)> = whole.iter().flat_map(turns).collect();
+        let mut others = BTreeMap::new();
+        for way in self.lines.values() {
+            let shared = way.iter().zip(whole).take_while(|(one, other)| one == other).count();
+            let after = self.steps[&way[shared - 1]].of;
+            others.extend(way.iter().flat_map(turns).filter(|turn| !own.contains(turn)).map(|turn| (turn, after)));
+        }
+        let mut tried = BTreeMap::new();
+        others.into_values().for_each(|after| *tried.entry(after).or_default() += 1);
+        Counts { made, tried }
     }
 
     fn goal(&self, goal: &Goal) -> Value {
@@ -884,7 +907,7 @@ fn act(dice: &mut Dice, tree: &mut Solve, model: &mut Model, made: &mut Made) {
 /// rows on pages of any size, and at every fiftieth the same way to every step.
 #[test]
 fn random_acts_leave_what_a_plain_model_has() {
-    let (mut made, mut found) = (Made::new(), 0);
+    let (mut made, mut found, mut shared) = (Made::new(), 0, 0);
     for seed in 0..24 {
         let (mut dice, mut tree, mut model) = (Dice(seed), Solve::new(), Model::new());
         let mut stood = vec![0];
@@ -898,6 +921,13 @@ fn random_acts_leave_what_a_plain_model_has() {
             }
             if count % 10 != 9 {
                 continue;
+            }
+            let stands = Place { line: model.stands, step: *model.lines[&model.stands].last().unwrap() };
+            assert_eq!(tree.stands_in(0), Some(stands), "seed {seed}, act {count}");
+            for at in [model.place, stands] {
+                let counts = model.tried(at);
+                assert_eq!(tree.counts(at), counts, "seed {seed}, act {count}: {at:?}");
+                shared += usize::from(counts.tried.keys().any(|after| counts.made.contains_key(after)));
             }
             let read = |from: u64, limit: usize| tree.page(&model.goals, &model.stretches, from, limit);
             pages_are(&read, &model, 500);
@@ -921,6 +951,7 @@ fn random_acts_leave_what_a_plain_model_has() {
     assert_eq!(made.len(), 12, "{made:?}");
     assert!(made.values().all(|times| *times > 80), "{made:?}");
     assert!(found > 80, "{found} stretches begin at a partial undo of their first step");
+    assert!(shared > 80, "{shared} places have turns that were tried after one of their steps");
 }
 
 /// A page of 20,000 steps on 200 lines with 200 goals and 200 stretches, for the record of what it costs.
@@ -1047,6 +1078,33 @@ fn a_way_to_another_line_moves_the_solver_and_counts_no_turn() {
     let split = f.turn(&star(9));
     assert_eq!(f.place(), (split, split, other), "turning where another line stands leaves that one standing");
     f.reopened();
+}
+
+/// Never: undo and redo leave the solver on another line than before, so that the next turn is a trial, or opens one more
+/// line. A step back keeps the line of the turns, also over the act that led there.
+#[test]
+fn a_redo_leads_back_to_the_line_that_its_undo_left() {
+    let mut f = Game::new();
+    let first = f.turn(&[1]);
+    f.turn(&[2]);
+    f.go(first);
+    let line = f.turn(&[3]);
+    f.turn(&[4]);
+    let mut places = vec![f.told("current")];
+    for _ in 0..4 {
+        f.undo();
+        places.push(f.told("current"));
+    }
+    assert_eq!((f.place().0, places.len()), (0, 5));
+    for place in places.iter().rev().skip(1) {
+        f.redo();
+        assert_eq!(f.told("current"), *place);
+        assert_eq!(f.reopened().told("current"), *place);
+    }
+    let lines = |f: &Game| f.told("lines").as_array().unwrap().len();
+    let before = lines(&f);
+    f.turn(&[5]);
+    assert_eq!((f.place().0, f.told("stands"), lines(&f)), (line, number(line), before));
 }
 
 /// The solver may open a line at any step and say its name at once. It has no turns yet and is a trial until it is taken.
