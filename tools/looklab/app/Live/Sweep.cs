@@ -108,7 +108,7 @@ internal static class Sweep
                 }
         kit.Appearance.Edit(a => { a.SetTheme(kit.Themes[0]); a.SetSceneLook(ThemeFamily.SceneLooks[0]); a.SetDensity(kit.Densities[0]); }, true, true);
         // Real presses: every plain button that is on screen, in every workspace and with each right-dock panel open.
-        int clicks = 0;
+        int clicks = 0, scrolledBack = 0;
         var settings = new List<(string Workspace, string? Right)>();
         foreach (string workspace in frame.Workspaces.Order)
         {
@@ -158,6 +158,8 @@ internal static class Sweep
                 for (int attempt = 0; attempt < 2 && !fired && GodotObject.IsInstanceValid(button) && button.IsVisibleInTree(); attempt++)
                 {
                     await Frames(1 + 3 * attempt);
+                    // A row that scrolls may have moved since the button was chosen: it is scrolled back, as a person would do it. If it does not stay, the press fails below.
+                    if (!InSight(frame, frame.GetViewport().GetVisibleRect(), button) && ScrolledBack(frame, button)) { scrolledBack++; Trace("scrolled back to " + path); await Frames(2); }
                     at = button.GetGlobalRect().GetCenter();
                     Input.ParseInputEvent(new InputEventMouseMotion { Position = at, GlobalPosition = at }); await Frames(1);
                     under = frame.GetViewport().GuiGetHoveredControl();
@@ -181,6 +183,7 @@ internal static class Sweep
         // The close request keeps the view and logs nothing.
         session.Closing(false); await Frames(1); Clean("the close request");
         if (!File.Exists(Path.Combine(folder, "view.json"))) throw new Exception((fault.Length > 0 ? fault : Mode) + ": the close request did not keep the view");
+        GD.Print($"LOOKLAB_A5_SCROLLED_BACK buttons={scrolledBack}");
         GD.Print($"LOOKLAB_A5_SWEEP_PASS commands={commands} clicks={clicks} errors=0");
     }
 
@@ -219,6 +222,15 @@ internal static class Sweep
         for (Node? up = control.GetParent(); up != null && up != frame; up = up.GetParent())
             if (up is Control c && (c.ClipContents || c is ScrollContainer) && !c.GetGlobalRect().HasPoint(at)) return false;
         return true;
+    }
+
+    // Brings a control into sight in the scrolls around it; false where no scroll holds it.
+    private static bool ScrolledBack(ChromeFrame frame, Control control)
+    {
+        bool any = false;
+        for (Node? up = control.GetParent(); up != null && up != frame; up = up.GetParent())
+            if (up is ScrollContainer scroll) { scroll.EnsureControlVisible(control); any = true; }
+        return any;
     }
 
     private static Button[] Visible(ChromeFrame frame, LabApp app)
