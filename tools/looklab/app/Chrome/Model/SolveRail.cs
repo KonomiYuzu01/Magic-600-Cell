@@ -29,6 +29,8 @@ public interface IRailSource
     bool Earlier => false;
     // Whether the lower part of a cell is its lock.
     bool Locks => false;
+    // Whether the cells have their locks alone, since Jumble is on: no numbers, no working orbit and no page.
+    bool Off => false;
     // The working orbit that became finished in this solve, and the line that says so.
     int? Finished => null;
     string FinishedWords => "";
@@ -161,19 +163,20 @@ public sealed class SolveRail : IRailSource
 
     public event Action? Changed, Switched;
     public OrbitAtlas Atlas { get; }
-    public bool Locks => !Off;
+    public bool Locks => true;
     public int? Finished => Due ? null : finished;
     public string FinishedWords => Finished is { } orbit ? OrbitAtlas.Name(orbit) + " is finished" : "";
     // The orbit that a typed row names, as O07, or null.
     public static int? Named(string? argument) => Enumerable.Range(0, OrbitAtlas.Count).Where(id => OrbitAtlas.Name(id) == argument).Select(id => (int?)id).FirstOrDefault();
-    // The counts and the roles belong to the puzzle without Jumble.
-    private bool Off => present is { Mode: not "jumble_off" };
-    public bool Due => counts.Wants || roles.Wants;
-    public bool Earlier => !Off && (roles.Wants && roles.Shown != null || counts.Wants && counts.Shown != null);
+    // The counts and the working orbit belong to the puzzle without Jumble. The locks are the session's, and the layer opens them in
+    // both (roles.rs, roles_gate), so with Jumble on the rail has them alone.
+    public bool Off => present is { Mode: not "jumble_off" };
+    public bool Due => roles.Wants || !Off && counts.Wants;
+    public bool Earlier => roles.Wants && roles.Shown != null || !Off && counts.Wants && counts.Shown != null;
     public string? Note => Off ? JumbleOff : Earlier ? EarlierState : Missing;
     private IReadOnlyList<OrbitCount>? Known => Off || roles.Shown == null ? null : counts.Shown?.Orbits;
     // Why there are no numbers, or null where there are.
-    private string? Missing => roles.Shown == null ? roles.Untold?.Why ?? NotRead : counts.Shown == null ? counts.Untold?.Why ?? NotRead : counts.Shown.Orbits == null ? NotKnown : null;
+    private string? Missing => present == null && roles.Untold == null ? SessionRows.NoSession : roles.Shown == null ? roles.Untold?.Why ?? NotRead : counts.Shown == null ? counts.Untold?.Why ?? NotRead : counts.Shown.Orbits == null ? NotKnown : null;
 
     // A receipt says where the solve stands. What changed nothing leaves the numbers and the question; what moved no piece
     // leaves the counts, which are the state's.
@@ -207,6 +210,10 @@ public sealed class SolveRail : IRailSource
         Safe.Raise(Changed);
     }
 
+    // Why one of the rail's rows cannot run now, or null: the window, the palette and the keys ask here.
+    public string? Why(string command, string? argument) => present == null ? SessionRows.NoSession : command == SolveStrip.TargetRow ? null
+        : command == SwitchRow && Off ? JumbleOff : Named(argument) is null ? BlockKeys.BadOrbit : null;
+
     public void Close() { Forget(); told.Clear(); Safe.Raise(Changed); }
 
     private void Forget() { (present, asked, unfinished, finished, works) = (null, null, null, null, null); counts.Forget(); roles.Forget(); }
@@ -215,7 +222,7 @@ public sealed class SolveRail : IRailSource
     // (seen), a turn moves or a key is on its way (waits).
     public void Step(bool seen, bool waits)
     {
-        if (!seen || waits || Off || !Due || present is not { } at) return;
+        if (!seen || waits || !Due || present is not { } at) return;
         Reads(at);
     }
 
@@ -241,23 +248,23 @@ public sealed class SolveRail : IRailSource
 
     public IReadOnlyList<RailCell> Cells(bool byId)
     {
-        SolveRoles? now = Off ? null : roles.Shown; IReadOnlyList<OrbitCount>? known = Known;
+        SolveRoles? now = roles.Shown; IReadOnlyList<OrbitCount>? known = Known;
         return OrbitRailModel.Order(Atlas, byId).Select(orbit =>
         {
             OrbitCount? count = known?[orbit]; ProtectionKinds held = now?.Locked.Contains(orbit) == true ? ProtectionKinds.Orbit : ProtectionKinds.None;
             return new RailCell(orbit, OrbitAtlas.Name(orbit), Atlas.Orbits[orbit].Orientation, count == null ? null : (double)(count.Pieces - count.Home) / count.Pieces, count?.Solved == true,
-                Protections.Lock(held), now?.Orbit == orbit, false, count == null ? "unknown_frame" : count.Solved ? "solved" : "open", held);
+                Protections.Lock(held), !Off && now?.Orbit == orbit, false, count == null ? "unknown_frame" : count.Solved ? "solved" : "open", held);
         }).ToArray();
     }
 
     // At most two lines: how far the orbit is, and what it is now or what a press does.
     public string? Tip(int orbit, bool mark)
     {
-        if (Off) return "The rail is " + JumbleOff + ".\nThe locks stand; they open here once Jumble is off.";
         string name = OrbitAtlas.Name(orbit); SolveRoles? now = roles.Shown; OrbitCount? count = Known?[orbit]; bool held = now?.Locked.Contains(orbit) == true;
         static string N(int number) => number.ToString("N0", CultureInfo.InvariantCulture);
-        string far = count == null ? Missing ?? NotKnown : count.Solved ? $"finished, {N(count.Pieces)} home" : $"{N(count.Home)} of {N(count.Pieces)} home";
-        string[] stands = new[] { now?.Orbit == orbit ? "you work here" : null, held ? "locked" : null, now?.Orbit == orbit ? "press: what is left" : null }.OfType<string>().ToArray();
+        string far = Off ? JumbleOff : count == null ? Missing ?? NotKnown : count.Solved ? $"finished, {N(count.Pieces)} home" : $"{N(count.Home)} of {N(count.Pieces)} home";
+        bool here = !Off && now?.Orbit == orbit;
+        string[] stands = new[] { here ? "you work here" : null, held ? "locked" : null, here ? "press: what is left" : Off ? "its lock works" : null }.OfType<string>().ToArray();
         string line = $"{name} · {far}{(Earlier ? " · " + EarlierState : "")}";
         return now == null ? line : line + "\n" + (mark ? $"Press: {(held ? "unlock" : "lock")} {name}" : stands.Length > 0 ? string.Join(" · ", stands) : "Press: work here");
     }
@@ -315,8 +322,9 @@ public sealed class SolveRail : IRailSource
     private SolveRoles? Settled(string row)
     {
         string? opening = present?.Opening, why = host.Prepare();
-        if (why == null && present?.Opening == opening && !Off && roles.Wants && present is { } at) { Reads(at); if (roles.Wants) why = Moved; }
-        why = present?.Opening != opening ? SessionRows.OtherSession : Off ? JumbleOff : present == null ? SessionRows.NoSession : why ?? (roles.Shown == null ? roles.Untold?.Why ?? NotRead : null);
+        bool off = Off && row == SwitchRow;
+        if (why == null && present?.Opening == opening && !off && roles.Wants && present is { } at) { Reads(at); if (roles.Wants) why = Moved; }
+        why = present?.Opening != opening ? SessionRows.OtherSession : off ? JumbleOff : present == null ? SessionRows.NoSession : why ?? (roles.Shown == null ? roles.Untold?.Why ?? NotRead : null);
         if (why == null) return roles.Shown;
         host.Say(row, why);
         return null;

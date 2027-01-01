@@ -74,6 +74,9 @@ namespace Magic600.Shell.D02
         private bool Unshown => unread != 0 && !Pending;
         /// <summary>Whether the preview's keys are read: a preview stands, also one that cannot be shown, or the host works a word out.</summary>
         internal bool Holds => Pending || Model.Working != null || unread != 0;
+        // The number of the preview that waits for the solver, or null: the host says it, since a key may have made one that no frame has
+        // shown yet. One that is committed is lost by nothing, though its picture still stands.
+        internal ulong? Held => (HostNow() is { } now ? now.Id : unread != 0 ? unread : preview.Facts?.Id) is { } id && !(Model.Done && id == preview.Facts?.Id) ? id : null;
         // ADR-D03 C11: whether the script's pending overlay is switched on (preview.overlay.script.toggle flips it).
         internal bool ScriptOverlay => preview.Overlay;
         // Whether the check list lies over a point of the frame.

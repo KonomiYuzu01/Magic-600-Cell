@@ -303,11 +303,11 @@ internal static partial class Program
         Equal(stripHost.Strip.Marks().Count, 4, "strip marks did not return after exit/undo");
         Check(stripHost.Strip.Cells().Any(c => c.Slot == "target" && c.Value == "431"), "Target did not return after exit/undo");
 
-        // Rail and Orbit page clear orbit counts / unfinished lines on jumble_on and restore on jumble_off.
-        K2RailHost railHost = K2RailOpen();
+        // Rail and Orbit page clear orbit counts / unfinished lines on jumble_on and restore on jumble_off. The locks are the session's and hold in both.
+        K2RailHost railHost = K2RailOpen(); OrbitLock[] locks = railHost.Rail.Cells(false).Select(c => c.Lock).ToArray(); Check(locks.Any(held => held != OrbitLock.None), "no orbit is locked");
         Check(railHost.Rail.Cells(false).Any(c => c.Level != null), "rail should show counts in jumble_off");
         railHost.Mode = SolveCrossing.JumbleOn; railHost.Change(); railHost.Rail.Step(true, false);
-        Check(railHost.Rail.Cells(false).All(c => c.Level == null && !c.Working && c.Lock == OrbitLock.None), "rail kept orbit counts/locks in jumble_on");
+        Check(railHost.Rail.Cells(false).All(c => c.Level == null && !c.Working), "rail kept orbit counts in jumble_on"); Sequence(railHost.Rail.Cells(false).Select(c => c.Lock), locks, "the locks in jumble_on"); Check(railHost.Rail.Off, "the rail does not say that Jumble is on");
         Equal(railHost.Rail.Note, SolveRail.JumbleOff);
         railHost.Mode = SolveCrossing.JumbleOff; railHost.Change(); K2RailFrames(railHost);
         Check(railHost.Rail.Cells(false).Any(c => c.Level != null), "rail did not restore orbit counts after exit");
@@ -578,9 +578,9 @@ internal static partial class Program
         orbitHost.Frames();
         Equal(orbitHost.Page.Orbit, null, "closed page reopened unexpectedly on undo");
 
-        // OrbitRail collapses Expanded when SolveRail reports JumbleOff.
+        // OrbitRail collapses Expanded when SolveRail is off, which it is with Jumble on (K2CrossingNoOtherModeDataStands).
         string railUi = Read("app/Chrome/Ui/OrbitRail.cs");
-        Check(railUi.Contains("SolveRail.JumbleOff", StringComparison.Ordinal) && railUi.Contains("Expanded = null;", StringComparison.Ordinal),
+        Check(railUi.Contains("if (source.Off) { wish.Drop(); Expanded = null; }", StringComparison.Ordinal),
             "OrbitRail does not collapse Expanded when Jumble goes on");
     }
 

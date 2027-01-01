@@ -34,11 +34,12 @@ public static class OrbitMap
         return $"{cells.Count(cell => cell.Solved)} of {OrbitAtlas.Count} finished" + (unknown > 0 ? $", {unknown} {NotKnown}" : "") + (source.Sample != null ? " · " + SolvingDemo.Mark : "");
     }
 
-    // The rail's own words for how far the orbit is, and what a press here does. While Jumble is on a press does nothing, and the rail says why.
+    // The rail's own words for how far the orbit is, and what a press here does. While Jumble is on, or before the solve is read, a press
+    // opens nothing, and the rail says why.
     public static string Tip(RailCell cell, IRailSource source)
     {
         string? own = source.Tip(cell.Orbit, false);
-        if (own != null && !source.Locks) return own;
+        if (own != null && (source.Off || !own.Contains('\n'))) return own.Split('\n')[0];
         return (own?.Split('\n')[0] ?? cell.Id + " · " + Words(cell, source)) + "\n" + (cell.Working ? "You work here · press: what is left" : "Press: work here, and see what is left");
     }
 }

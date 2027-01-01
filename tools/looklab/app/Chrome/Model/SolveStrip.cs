@@ -43,6 +43,8 @@ public interface IStripRoles
     NameChoices Names(string slot, string typed);
     void Swap();
     void Clear();
+    // Why none can be named now, or null.
+    string? NoRole => null;
 }
 
 // The demo session behind the strip.
@@ -63,8 +65,9 @@ public interface ISetupSource
     // What the list is for, and why there is none.
     string? Head { get; }
     string? Reason { get; }
-    // Why no way can be used now, or null.
+    // Why no way can be used now, or null, and why none can be looked for.
     string? NoUse { get; }
+    string? NoSearch => null;
     void Search(string named);
     void Preview(StripWay way);
     void Use(StripWay way);
@@ -167,8 +170,9 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
         BothFirst = "name both buffers first", NoneNamed = "nothing is named", OrbitFirst = "work in an orbit first: press it on the rail";
     // The role of buffer.assign that exchanges the two (roles.rs).
     public const string SwapRole = "swap";
-    // The host's own sentence (setups.rs), said before the press where the draft shows it.
-    public const string EmptyCore = "put your macro into Core first";
+    // The host's own sentences (setups.rs), said before the press where the draft and the mode show them.
+    public const string EmptyCore = "put your macro into Core first", WaysOff = "the ways to a place need Jumble off";
+    private const string OnALine = "press Use on one of the ways under the Target";
 
     private readonly SolveOne<StripRoles> roles = new(SolveStripRequests.Roles);
     private readonly SolveOne<SolvePhases> draft = new(SolveRequests.Phases);
@@ -457,6 +461,13 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
         host.Say(row, SolveRail.Moved);
         return false;
     }
+
+    public string? NoSearch => present == null ? SessionRows.NoSession : Off ? WaysOff : null;
+    public string? NoRole => present == null ? SessionRows.NoSession : Off ? SolveRail.JumbleOff : null;
+
+    // Why one of the strip's rows cannot run now, or null: the window, the palette and the keys ask here.
+    public string? Why(string command, string? argument) => command is TargetRow or BufferRow ? NoRole ?? (!Steps(argument) ? null : command == BufferRow ? ChooseOne : PickOne)
+        : NoSearch ?? (command == SetupSearch.Use ? NoUse ?? OnALine : Way(argument) == null ? "nothing to do for " + argument : null);
 
     private string? ReadyFor(string row)
     {

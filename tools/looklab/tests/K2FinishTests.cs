@@ -124,10 +124,10 @@ internal static partial class Program
     private static void K2FinishNotKnownIsNotZero()
     {
         void Nothing(IRailSource rail, string why, string when) { Equal(OrbitMap.Head(rail), why, when); Check(!Regex.IsMatch(K2FinishAll(rail), "[0-9]|finished"), when + ": the map has a number: " + K2FinishAll(rail)); }
-        var none = new K2RailHost(); none.Rail = new SolveRail(Atlas, none); Nothing(none.Rail, SolveRail.NotRead, "before any receipt"); none.Rail.Take(none.Receipt()); Nothing(none.Rail, SolveRail.NotRead, "before the first reading");
+        var none = new K2RailHost(); none.Rail = new SolveRail(Atlas, none); Nothing(none.Rail, SessionRows.NoSession, "before any receipt"); none.Rail.Take(none.Receipt()); Nothing(none.Rail, SolveRail.NotRead, "before the first reading");
         Nothing(K2RailOpen(host => host.Counts["facts"] = null).Rail, SolveRail.NotKnown, "no counts"); Nothing(K2RailOpen(host => host.Fails = "the host is busy").Rail, "the host is busy", "a reading that failed");
         Nothing(K2RailOpen(host => host.Mode = "jumble_on").Rail, SolveRail.JumbleOff, "Jumble is on");
-        K2RailHost open = K2RailOpen(); open.Opening = "o2"; open.Rail.Take(open.Receipt()); Nothing(open.Rail, SolveRail.NotRead, "another solve"); open.Rail.Close(); Nothing(open.Rail, SolveRail.NotRead, "no solve");
+        K2RailHost open = K2RailOpen(); open.Opening = "o2"; open.Rail.Take(open.Receipt()); Nothing(open.Rail, SolveRail.NotRead, "another solve"); open.Rail.Close(); Nothing(open.Rail, SessionRows.NoSession, "no solve");
         // One orbit alone is not known, and one whose pieces are all in their places is not finished yet: neither has a number.
         static RailCell Cell(int orbit, double? level, bool solved) => new(orbit, OrbitAtlas.Name(orbit), "", level, solved, OrbitLock.None, false, false, solved ? "solved" : "unknown_frame");
         var some = new K2FinishCells(null, Cell(0, 0, true), Cell(1, null, false), Cell(2, 0, false));

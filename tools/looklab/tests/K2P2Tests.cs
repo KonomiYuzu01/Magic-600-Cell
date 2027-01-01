@@ -427,7 +427,7 @@ internal static partial class Program
         // The window: a question that names texts is asked in the sheet of a close, and any other in the lifecycle's own.
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), services = Repo(K2P2Source + "ShellAdapters.Services.cs"); string Body(string text, string head) => text.Split(head)[1].Split("\n    }")[0];
         Check(Regex.IsMatch(Body(adapter, "public void Execute(string command, string? argument, UserEvent? asked)"), @"case SolveEnd\.Asked when call\.Words != null:\s*//[^\n]*\n\s*Callable\.From\(\(\) => Ask\(seat, lifecycle\)\)\.CallDeferred\(\);\s*break;\s*case SolveEnd\.Asked:\s*Ask\(seat, lifecycle\);\s*break;\s*case SolveEnd\.Leaves:\s*Leave\(seat\);\s*break;\s*case SolveEnd\.Switched:\s*Ended\(seat, call\);"), "a row goes on another way than its answer says");
-        Check(Regex.IsMatch(Body(adapter, "private void Ask(AdapterSeat seat, SessionLifecycle lifecycle)"), @"if \(lifecycle\.Question is not \{ \} question\)\s*\{\s*return;\s*\}\s*if \(question\.Texts\.Count == 0\)\s*\{\s*_sheet\?\.Ask\(question\);\s*return;\s*\}\s*ShellAdapters\.Services\.Asks\(question,"), "the texts that a yes gives up are not named");
+        Check(Regex.IsMatch(Body(adapter, "private void Ask(AdapterSeat seat, SessionLifecycle lifecycle)"), @"if \(lifecycle\.Question is not \{ \} question\)\s*\{\s*return;\s*\}\s*if \(!question\.Loses\)\s*\{\s*_sheet\?\.Ask\(question\);\s*return;\s*\}\s*ShellAdapters\.Services\.Asks\(question,"), "the texts that a yes gives up are not named");
         Check(Body(services, "public void Asks(SolveQuestion question, Action yes, Action left)").Contains("Ask(seat, question.Title, question.Lines, question.Texts.Select(text => new Loss(services.Name(text), text.Id)).ToArray(), new(question.Answers[0], yes), left);", StringComparison.Ordinal) && Body(services, "public bool Leaves(Action again)").Contains("Ask(seat, QuestionSheet.Leave, parting.Words, parting.Losses,", StringComparison.Ordinal), "a switch and a close ask in two forms");
         // The keyboard stands on the answer that keeps everything.
         Check(services.Split("sealed partial class QuestionSheet : ChromeOverlay")[1].Contains("stays.GrabFocus();", StringComparison.Ordinal), "Enter drops the texts of a question that was just shown");
@@ -1056,11 +1056,11 @@ internal static partial class Program
     // out of the window asks first; only the solver's answer drops a text, or the flag of a test that ends its own run.
     private static void K2P2AnExitWithUnsavedTextKeepsTheWindow()
     {
-        // What was typed last is handed over first. That it could not be stops the exit: it is among what would be lost, by its name, and
-        // the session's own texts are kept all the same.
+        // What was typed last is handed over first. That it could not be stops the exit: it is among what would be lost, by its name. The
+        // yes to that keeps the session's own texts.
         var window = new K2P2Window(); K2P3Host docs = window.Docs; docs.Opened("a.6cs", "old a"); string id = window.Text("let a = 1;"); docs.Show("solves/a.6cs"); var box = new K2P3Box(docs); docs.NoEdit = "the text is too long"; box.Type("typed last", false);
-        string asks = docs.Leaves(); Equal(asks, "a.6cs: the text that the session did not take [copy]", "an exit with an unsaved text goes on"); Equal((docs.Leaves(), box.Text), (asks, "typed last"), "a question that was left gives the text up"); Sequence(docs.Logged, new[] { "let a = 1;" });
-        Equal(docs.Decides(), ""); docs.NoEdit = null; docs.Services.Take(); Equal(docs.Leaves(), "");
+        string asks = docs.Leaves(); Equal(asks, "a.6cs: the text that the session did not take [copy]", "an exit with an unsaved text goes on"); Equal((docs.Leaves(), box.Text), (asks, "typed last"), "a question that was left gives the text up"); Equal((docs.Logged.Length, docs.Rows("app.exit")), (0, 0), "the exit goes out before the answer");
+        Equal(docs.Decides(), ""); Sequence(docs.Logged, new[] { "let a = 1;" }); docs.NoEdit = null; docs.Services.Take(); Equal(docs.Leaves(), "");
         // A switch waits while the session does not have what was typed last. Then it is asked about the unsaved ones, and the host's
         // document goes only at the solver's yes.
         docs.NoEdit = "the text is too long"; box.Type("typed again", false); Equal(window.Asks(SessionLifecycle.Resume, @"C:\solves\two"), new SolveCall(SolveEnd.Refused, docs.Services.Field.Held())); Equal((window.Host.Rows.Count, box.Text), (0, "typed again")); docs.NoEdit = null; docs.Services.Take();
@@ -1084,7 +1084,7 @@ internal static partial class Program
         Check(Regex.IsMatch(failed, @"OpenChrome\(\);\s*NoteSolve\(\);[^\n]*(\s*//[^\n]*)*\s*if \(PracticeWindow\.MustOpen && !ShellAdapters\.Lifecycle\.Open\.IsOpen\) GetTree\(\)\.Quit\(SessionLifecycle\.UnopenedExit\);"), "a copy that was refused stays, and closes as one that was used");
         // Before the frame stands there is nothing that a question could be about, and no sheet.
         string leaves = Body(Repo(K2P2Source + "ShellAdapters.Services.cs"), "public bool Leaves(Action again)");
-        Check(Regex.IsMatch(leaves, @"\A\s*\{\s*if \(_services is not \{ \} services \|\| _seat is not \{ \} seat\)\s*\{\s*return true;\s*\}") && Regex.Matches(leaves, "return true;").Count == 2 && Regex.IsMatch(leaves, @"_decided = parting;\s*again\(\);\s*\}\)\);\s*return false;\s*\z"), "a window that asks goes on all the same");
+        Check(Regex.IsMatch(leaves, @"\A\s*\{\s*if \(_services is not \{ \} services \|\| _seat is not \{ \} seat\)\s*\{\s*return true;\s*\}") && Regex.Matches(leaves, "return true;").Count == 2 && Regex.IsMatch(leaves, @"_decided = parting;\s*again\(\);\s*\}\), ShellAdapters\.Lifecycle\.Stays\);\s*return false;\s*\z"), "a window that asks goes on all the same");
     }
 
     // The host refused to close the session, whichever it is: the window comes back with the reason and the session.
@@ -1112,17 +1112,17 @@ internal static partial class Program
         {
             SessionLifecycle run = Run(); Equal((run.Closed(answered, stays, error, check), run.ExitCode), ((SolveQuestion?)null, exit), "a measured run waits for an answer to: " + error + check);
         }
-        // The question before the close names a text in three ways. A running job and a preview are none.
+        // The question before the close names a text in three ways, and the exit after it keeps one of them. A running job and a preview are none.
         var window = new K2P2Window(); window.Text("let a = 1;"); window.Docs.Refuse(); Check(window.Docs.Leaves() != "", "the exit does not ask"); Parting parting = window.Docs.Question!;
         Equal((window.Life.Passes(parting), window.Life.ExitCode), ((string?)null, 0), "a solver's window goes past its question");
-        foreach (var (loss, exit) in new[] { (parting.Losses[0], code), (new Loss("a.6cs", Saved: true), code), (new Loss("a.6cs: the text that the session did not take", Copies: true), code), (new Loss("A running job: Compile"), 0) })
+        foreach (var (loss, exit) in new[] { (parting.Losses[0], code), (new Loss("a.6cs", Saved: true), 0), (new Loss("a.6cs: the text that the session did not take", Copies: true), code), (new Loss("A running job: Compile"), 0) })
         {
             SessionLifecycle run = Run(); Equal((run.Passes(new Parting(parting.Words, new[] { loss }, "")), run.ExitCode), (parting.Words[0] + "; " + loss.Words, exit), "the end over " + loss.Words);
         }
         // The window: the question is passed before its sheet opens, and each end of the run gives the code. A script that stopped (1),
         // a wrong launch (2, launch.py) and a close without an answer (3) have others.
         string shell = Repo(K2P2Source + "Shell.cs"), leaves = Repo(K2P2Source + "ShellAdapters.Services.cs").Split("public bool Leaves(Action again)")[1].Split("\n    }")[0];
-        Check(Regex.IsMatch(leaves, @"if \(parting\.Goes \|\| ShellAdapters\.Lifecycle\.Passes\(parting\)\)\s*\{\s*return true;\s*\}\s*Ask\("), "a measured run opens the question's sheet");
+        Check(leaves.Contains("_decided, ShellAdapters.Lifecycle.Passes);", StringComparison.Ordinal) && Regex.IsMatch(leaves, @"if \(parting\.Goes\)\s*\{\s*return true;\s*\}\s*Ask\("), "a measured run opens the question's sheet");
         foreach (var (head, end) in new[] { ("private void BeginClose()", "private void FinishClose("), ("private void FinishClose(bool answered)", "private bool TellClose(") })
         {
             string body = shell.Split(head)[1].Split(end)[0]; Equal(Regex.Matches(body, @"GetTree\(\)\.Quit\(").Count, Regex.Matches(body, @"GetTree\(\)\.Quit\(ShellAdapters\.Lifecycle\.ExitCode\);").Count, head + " ends without the run's exit code");

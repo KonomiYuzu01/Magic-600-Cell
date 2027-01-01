@@ -43,7 +43,6 @@ internal static partial class ShellAdapters
 /// to by the one way to the session (<see cref="SessionGate"/>).</summary>
 internal sealed class StripAdapter : IStripAdapter, IRailHost
 {
-    private const string OnALine = "press Use on one of the ways under the Target";
     private SolveStrip? _model;
     private RelationStrip? _strip;
     private AdapterSeat? _seat;
@@ -188,9 +187,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
 
     public bool Handles(string command, string? argument) => _seat != null && (command is SetupSearch.Search or SetupSearch.Use or SolveStrip.BufferRow || command == SolveStrip.TargetRow && argument != null);
 
-    public string? Unavailable(string command, string? argument) => _model is not { } model ? SessionRows.NoSession : command == SetupSearch.Use ? model.NoUse ?? OnALine
-        : command is SolveStrip.TargetRow or SolveStrip.BufferRow ? !model.Ordinary ? SolveRail.JumbleOff : !SolveStrip.Steps(argument) ? null : command == SolveStrip.BufferRow ? SolveStrip.ChooseOne : SolveStrip.PickOne
-        : SolveStrip.Way(argument) == null ? "nothing to do for " + argument : null;
+    public string? Unavailable(string command, string? argument) => _model is { } model ? model.Why(command, argument) : SessionRows.NoSession;
 
     /// <summary>A typed search is the press on its button, whose list stands under the Target in the steps: they come into sight
     /// first. A typed role is the one that its name names.</summary>

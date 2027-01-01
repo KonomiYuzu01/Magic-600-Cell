@@ -35,6 +35,7 @@ internal static partial class Program
         (nameof(K2StripANameThatIsStillReadEndsWithItsSolve), K2StripANameThatIsStillReadEndsWithItsSolve),
         (nameof(K2StripThePickedPieceGoesHome), K2StripThePickedPieceGoesHome),
         (nameof(K2StripATypedSearchNamesWhereItGoes), K2StripATypedSearchNamesWhereItGoes),
+        (nameof(K2StripWhatCannotRunIsOffAndSaysWhy), K2StripWhatCannotRunIsOffAndSaysWhy),
         (nameof(K2StripAnotherNameOfAPieceIsSaid), K2StripAnotherNameOfAPieceIsSaid),
     };
 
@@ -512,7 +513,21 @@ internal static partial class Program
     {
         Equal((SolveStrip.Way(null), SolveStrip.Way("target"), SolveStrip.Way("wanted")), ("target", "target", "wanted")); foreach (string other in new[] { "", "512", "wanted target" }) Equal(SolveStrip.Way(other), null, other);
         K2StripHost host = K2StripOpen(); host.Strip.Search(SolveStrip.Way("target")!); Equal(host.Sent.Single(), """setup.search {"for":"target"}""");
-        string strip = Repo(K2P4Shell + "ShellAdapters.Strip.cs");
-        Check(strip.Contains(": SolveStrip.Way(argument) == null ? \"nothing to do for \" + argument", StringComparison.Ordinal) && strip.Contains("_model?.Search(SolveStrip.Way(argument)!)", StringComparison.Ordinal), "the window reads the word in another way");
+        Equal((host.Strip.Why(SetupSearch.Search, "512"), host.Strip.Why(SetupSearch.Search, "wanted")), ("nothing to do for 512", null)); Check(Repo(K2P4Shell + "ShellAdapters.Strip.cs").Contains("_model?.Search(SolveStrip.Way(argument)!)", StringComparison.Ordinal), "the window reads the word in another way");
+    }
+
+    // With no solve, and with Jumble on, no way can be looked for and no role named. The strip, its buttons, the palette and the keys
+    // say the one reason; the ways have the layer's own sentence.
+    private static void K2StripWhatCannotRunIsOffAndSaysWhy()
+    {
+        (string Row, string? Argument)[] ways = { (SetupSearch.Search, null), (SetupSearch.Search, "wanted"), (SetupSearch.Use, null) }, roles = { (SolveStrip.BufferRow, "A:@O33.C7.d"), (SolveStrip.BufferRow, SolvingDemo.NextWord), (SolveStrip.TargetRow, "O33.C64.d"), (SolveStrip.TargetRow, null) };
+        K2StripHost open = K2StripOpen(), none = K2StripOpen(), jumble = K2StripOpen(one => one.Mode = "jumble_on"); none.Strip.Close(); const string needs = "the ways to a place need Jumble off"; Check(Repo("rust/c600-command/src/layer/setups.rs").Contains(needs, StringComparison.Ordinal), "not the layer's sentence");
+        foreach (var (row, argument) in ways.Concat(roles)) Equal((none.Strip.Why(row, argument), jumble.Strip.Why(row, argument)), (SessionRows.NoSession, ways.Contains((row, argument)) ? needs : SolveRail.JumbleOff), $"{row} {argument}");
+        foreach (var (row, argument) in new[] { ways[0], ways[1], roles[0], roles[2], roles[3] }) Equal(open.Strip.Why(row, argument), null, $"{row} {argument}");
+        static (string?, string?) Buttons(K2StripHost host) => (((ISetupSource)host.Strip).NoSearch, ((IStripRoles)host.Strip).NoRole); Equal((Buttons(open), Buttons(none), Buttons(jumble)), ((null, null), (SessionRows.NoSession, SessionRows.NoSession), (needs, SolveRail.JumbleOff)));
+        // A button that cannot act is off with the reason on it, and the adapters ask the model alone, the piece's key too.
+        string view = Read("app/Chrome/Ui/SetupSlotView.cs"), entry = Read("app/Chrome/Ui/RoleEntry.cs"), own = Repo(K2P4Shell + "ShellAdapters.Strip.cs"), piece = Repo(K2P4Shell + "ShellAdapters.Piece.cs");
+        Check(view.Contains("source.NoSearch", StringComparison.Ordinal) && entry.Contains("roles.NoRole", StringComparison.Ordinal), "a button is offered that cannot act"); Check(own.Contains("Unavailable(string command, string? argument) => _model is { } model ? model.Why(command, argument) : SessionRows.NoSession;", StringComparison.Ordinal), "the palette asks somebody else");
+        Check(piece.Contains("command == SolveStrip.TargetRow ? ShellAdapters.Strip.Unavailable(command, argument)", StringComparison.Ordinal), "the key of the Target is offered without a solve");
     }
 }

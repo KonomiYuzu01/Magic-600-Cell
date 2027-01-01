@@ -161,7 +161,7 @@ internal sealed partial class PieceAdapter : IPieceAdapter
 
     public bool Handles(string command, string? argument) => _seat != null && (Homes(command, argument) || command == TurnRing.Row || command == PieceButtons.SwitchRow && GodotObject.IsInstanceValid(D03.RowsA.Look));
 
-    public string? Unavailable(string command, string? argument) => command == TurnRing.Row ? WhyNoRing(argument) : argument is null or "on" or "off" ? null : "nothing to do for " + argument;
+    public string? Unavailable(string command, string? argument) => command == SolveStrip.TargetRow ? ShellAdapters.Strip.Unavailable(command, argument) : command == TurnRing.Row ? WhyNoRing(argument) : argument is null or "on" or "off" ? null : "nothing to do for " + argument;
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
