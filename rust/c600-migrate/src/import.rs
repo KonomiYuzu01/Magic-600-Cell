@@ -161,11 +161,10 @@ pub enum Unlike {
     Model,
 }
 
-/// What is said of a log that is damaged before a commit, which SQLite leaves out without a word. Whether 0.4 had confirmed
-/// that commit cannot be told from the file: a power loss while the last one was written leaves the same.
+/// What is said of a log that is damaged before a commit mark ([`LATER_COMMIT`]).
 pub const TORN: &str =
-    "The log of the 0.4 solve is damaged, and changes behind the damage would be left out, so nothing was \
-                        taken over. 0.4 itself opens the solve without them: copy its folder first.";
+    "The log of the 0.4 solve is damaged, and changes behind the damage may be left out, so nothing was taken over. Copy its \
+     folder, then open and close the solve in 0.4, and look whether your last turns are there.";
 
 fn invalid(error: SqliteError) -> Refusal {
     refusal(FORMAT, if error == LATER_COMMIT { TORN } else { "The staged SQLite database is invalid." })

@@ -797,7 +797,7 @@ fn what_is_no_sound_solve_of_the_model_gives_none() {
 }
 
 /// N1, N7: a 0.4 solve whose log is damaged before its last turns is not taken over without them: the look and the import say
-/// that changes would be left out.
+/// that changes may be left out.
 #[test]
 fn a_log_that_is_damaged_before_later_turns_gives_no_solve() {
     let home = Home::new();
@@ -811,7 +811,7 @@ fn a_log_that_is_damaged_before_later_turns_gives_no_solve() {
     let before = everything(&source);
     let seen = desk.one(&source);
     assert_eq!((word(&seen, "code"), word(&seen, "why")), (Some(FORMAT), Some("damaged")), "{}", seen.canonical());
-    assert!(seen.canonical().contains("changes behind the damage would be left out"), "{}", seen.canonical());
+    assert!(seen.canonical().contains("changes behind the damage may be left out"), "{}", seen.canonical());
     refused(&desk.ends(desk.starts(&source, &target)), FORMAT, &target);
     assert_eq!(word(&desk.state(), "import/why"), Some("damaged"));
     assert_eq!(everything(&source), before);

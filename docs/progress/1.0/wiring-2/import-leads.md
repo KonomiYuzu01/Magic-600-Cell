@@ -6,7 +6,7 @@ Branch `claude/k2-import-leads`, from the joined line of wiring round 2. Everyth
 
 0.4 writes its turns to SQLite's log (`session.sqlite3-wal`) before they reach the main file. SQLite reads that log up to the first frame that does not check, and leaves the rest out without a word. The import did the same, so a single damaged frame could cost every later turn, and the import still reported success.
 
-**What proves a loss.** Behind the damaged frame stands a frame with this log's salts, a page number and a commit mark. Frames that SQLite itself leaves behind are no damage, and both kinds have a fixture made by SQLite:
+**What counts as a loss.** Behind the first frame that does not check stands a frame with this log's salts, a page number and a commit mark. Two kinds of frames that SQLite itself leaves behind are no damage, and each has a fixture made by SQLite:
 
 | Left behind | Salts | Commit mark | Fixture |
 | --- | --- | --- | --- |
@@ -15,7 +15,7 @@ Branch `claude/k2-import-leads`, from the joined line of wiring round 2. Everyth
 
 **What happens now.** The reader refuses such a log (`sqlite::LATER_COMMIT`). The look and the import answer with the code `PS1:input.persistence_format`, the word `damaged` and the sentence `import::TORN`. No solve is made, and the 0.4 folder stays as it was.
 
-**Where it is stricter than SQLite.** A power loss while 0.4 wrote its last commit can leave the same bytes: the first frames bad and the mark good. 0.4 had not confirmed that commit, so nothing is missing, and the import refuses all the same, because the file does not tell the two apart. The way on is in the sentence: copy the folder, then open and close the solve in 0.4, which drops what stands behind the damage.
+**Where a sound solve is refused.** A power loss while 0.4 wrote a commit can leave its first frames bad and its mark good. 0.4 had not confirmed that commit, so nothing is missing. Its mark can even stand behind newer commits, when 0.4 went on in the same log with a shorter commit and then ended without closing. The import refuses both, because nothing in the file tells them from a commit that is missing. So the sentence says "may", and it says the way on: copy the folder, then open and close the solve in 0.4, which removes the log, and look whether the last turns are there. The fresh reader of this change found the second case and showed it with SQLite.
 
 **What is still silent.** A damaged last commit whose own mark is in the damaged frame looks like a commit that was never finished. Nothing behind it proves otherwise.
 

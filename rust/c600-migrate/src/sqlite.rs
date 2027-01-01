@@ -25,7 +25,7 @@ impl fmt::Display for SqliteError {
 
 impl std::error::Error for SqliteError {}
 
-/// Commits stand in the WAL behind a frame that does not check. SQLite leaves them out and says nothing.
+/// A commit mark of this WAL stands behind a frame that does not check. SQLite leaves out what is there and says nothing.
 pub const LATER_COMMIT: SqliteError = SqliteError("Damaged SQLite WAL frame before a later commit");
 
 /// An entry in `sqlite_schema`, including automatic indexes.
@@ -368,8 +368,9 @@ fn committed_pages(wal: &[u8], page_size: usize) -> Result<(Option<u32>, WalPage
         }
         read = index + 1;
     }
-    // What SQLite itself leaves behind the last frame that checks is no damage: the frames of a transaction that was taken
-    // back have no commit mark, and those of the log before have other salts.
+    // Of what SQLite itself leaves behind the last frame that checks, the frames of a transaction that was taken back have no
+    // commit mark, and those of the log before have other salts. A commit that a power loss tore may leave its mark there,
+    // and nothing in the file tells it from a commit that is missing.
     let later = |frame: &[u8]| frame[8..16] == header[16..24] && be32(frame, 0) != 0 && be32(frame, 4) != 0;
     if frames.clone().skip(read + 1).any(later) {
         return Err(LATER_COMMIT);
