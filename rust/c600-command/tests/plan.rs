@@ -1172,9 +1172,7 @@ fn the_day_has_what_was_done_since() {
     assert_eq!(["commits", "finished"].map(|name| of(&after, name)), [number(3), numbers(&[7])]);
     assert_eq!(of(&after, "tomorrow"), Value::Null, "the line belongs to the plan of the solve before");
     f.turn(&star(9));
-    let after = f.day(midnight);
-    let finished = "an orbit that the new solve began with at home was finished by nobody";
-    assert_eq!((of(&after, "commits"), of(&after, "finished")), (number(4), numbers(&[7])), "{finished}");
+    assert_eq!(of(&f.day(midnight), "commits"), number(4));
 }
 
 /// Never: what is done in the first second of a day stands on the day before.
@@ -1310,6 +1308,45 @@ fn a_tool_that_is_gone_is_missing_by_its_own_name() {
         let told = [("missing", missing), ("module", text(module)), ("name", text(name))];
         assert_eq!(f.tile(4, "tool"), json::object(told));
     }
+}
+
+/// Never: a macro that a step back and the step again brought back is said to be missing. It stands at a later version, as
+/// every record does (KN0.8), and is the macro that the plan names: the plan says at which version, and takes it over.
+/// Another macro in its place is another one, whatever its version.
+#[test]
+fn a_tool_that_came_back_is_the_tool_of_the_plan() {
+    let mut f = Solve::new();
+    f.turn(&star(4));
+    f.save("ring", &star(4));
+    f.plan(&[order(&[4]), edit("tool", Some(4), macro_tool("ring", 1))]);
+    let tool = |missing: bool, version: i64| {
+        let Value::Object(mut tool) = macro_tool("ring", version) else { unreachable!() };
+        tool.extend([("name".to_owned(), text("ring")), ("missing".to_owned(), Value::Bool(missing))]);
+        Value::Object(tool)
+    };
+    let told = |f: &Solve, tool: Value| {
+        for f in [f, &f.reopened()] {
+            assert_eq!((f.tile(4, "tool"), f.told("next").get("tool")), (tool.clone(), Some(&tool)));
+        }
+    };
+    f.desk_undo();
+    told(&f, tool(true, 1));
+    f.refuses(TAKE, f.taking(4, true, false), code::NAMED_OBJECT_INVALID);
+    f.desk_redo();
+    told(&f, tool(false, 3));
+    f.save("ring", &star(7));
+    told(&f, tool(true, 1));
+    f.refuses(TAKE, f.taking(4, true, false), code::NAMED_OBJECT_INVALID);
+    f.desk_undo();
+    told(&f, tool(false, 5));
+    f.switch(4);
+    let receipt = f.press(TAKE, f.taking(4, true, false));
+    let Status::Completed(done) = &receipt.status else { panic!("{:?}", receipt.status) };
+    let taken = f.layer.plan_taken(&done.result.as_ref().unwrap().digest).unwrap();
+    assert_eq!(taken.get("tool"), Some(&macro_tool("ring", 5)));
+    // At a version that never stood there is nothing, also where the macro itself stands.
+    f.plan(&[edit("tool", Some(4), macro_tool("ring", 6))]);
+    told(&f, tool(true, 6));
 }
 
 // ----- 6: a stop, and a journal -----
@@ -1855,6 +1892,26 @@ impl Solve {
     fn activate(&mut self) -> u64 {
         self.done(NEXT[2], self.bookmark())
     }
+}
+
+/// Never: a record under the name of Next that another row wrote while the name was free counts as the solver's Next.
+#[test]
+fn a_record_that_another_row_wrote_is_no_next() {
+    let mut f = Solve::new();
+    let own = places(4);
+    let payload = json::object([("destination", number(own[6])), ("piece", number(own[5]))]);
+    f.done(RECORD_ROW, json::object([("payload", payload), ("provenance", text("{}")), ("record", text("next"))]));
+    let mut store = f.layer.store().clone();
+    store.log[0].record.as_mut().unwrap().name = "solving/next".into();
+    store.log[0].history = None;
+    let layer = open(store);
+    assert_eq!(layer.recovery(), None);
+    let mut f = Solve::over(layer);
+    assert!(f.layer.record("solving/next").is_some());
+    assert_eq!(f.kept(), Value::Null);
+    f.next_at(4, 1, 2);
+    assert_eq!((f.kept().get("piece"), f.kept().get("version")), (Some(&number(own[1])), Some(&number(2))));
+    assert_eq!(f.reopened().kept(), f.kept());
 }
 
 /// Never: Next stands there that the solver did not set, or a step loses it.

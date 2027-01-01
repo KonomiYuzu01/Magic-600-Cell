@@ -246,7 +246,8 @@ impl<S: Store> CommandLayer<S> {
         let (version, plan) = self.own_plan();
         let orbit = self.working_orbit()? as u64;
         let tool = plan.orbits.get(&orbit).and_then(|own| own.tool.as_ref());
-        let taken = [None, tool].map(|tool| self.taken(orbit, version, tool));
+        let now = tool.map(|tool| self.tool_now(tool).unwrap_or_else(|_| tool.clone()));
+        let taken = [None, now.as_ref()].map(|tool| self.taken(orbit, version, tool));
         taken.into_iter().find(|taken| digest(taken) == hash)
     }
 
@@ -270,12 +271,8 @@ impl<S: Store> CommandLayer<S> {
         let missing =
             |what: &str| Error::new(code::NAMED_OBJECT_INVALID, format!("The plan has no {what} for O{orbit:02}."));
         let tool = match own.tool.filter(|_| with_tool) {
-            Some(tool) => {
-                if !(replayed && matches!(tool, PlanTool::Module { .. })) {
-                    self.tool_there(&tool)?;
-                }
-                Some(tool)
-            }
+            Some(tool) if replayed && matches!(tool, PlanTool::Module { .. }) => Some(tool),
+            Some(tool) => Some(self.tool_now(&tool)?),
             None if with_tool => return Err(missing("tool")),
             None => None,
         };
@@ -431,33 +428,40 @@ impl<S: Store> CommandLayer<S> {
         Ok(None)
     }
 
-    /// Whether `tool` is there at exactly the version that the plan names, or why it is not. The engine keeps the macros and
-    /// asks the host about a module ([`ModuleVersions::there`]).
-    fn tool_there(&self, tool: &PlanTool) -> Result<(), Error> {
+    /// `tool` as it stands now, or why it is not there. A macro is there while its record holds what it held at the version
+    /// that the plan names, and the answer has the version of now: a step taken back and again brings the same macro back
+    /// at a later one. The engine keeps the macros and asks the host about a module ([`ModuleVersions::there`]).
+    fn tool_now(&self, tool: &PlanTool) -> Result<PlanTool, Error> {
         match tool {
-            PlanTool::Macro { .. } => {
-                self.macro_pin(&tool.write()).map(|_| ()).or_else(|gone| none(code::NAMED_OBJECT_INVALID, gone.detail))
+            PlanTool::Macro { record, version } => {
+                let named = self.macro_versions.get(&(record.clone(), *version));
+                match self.records.get(record).filter(|held| named.is_some() && held.value.as_ref() == named) {
+                    Some(held) => Ok(PlanTool::Macro { record: record.clone(), version: held.version }),
+                    None => {
+                        let gone = self.macro_pin(&tool.write()).err().map(|error| error.detail);
+                        none(code::NAMED_OBJECT_INVALID, gone.unwrap_or_else(|| format!("`{record}` is another macro")))
+                    }
+                }
             }
             PlanTool::Module { module } => match self.module_there(module) {
-                Some(true) => Ok(()),
+                Some(true) => Ok(tool.clone()),
                 Some(false) => none(code::NAMED_OBJECT_INVALID, format!("The module `{module}` is not there.")),
                 None => none(code::NAMED_OBJECT_INVALID, format!("Nobody can say here whether `{module}` is there.")),
             },
         }
     }
 
-    /// A tool as the readings give it: as the plan names it, with its name and whether it is missing, which is `null` for a
-    /// module while no host can say.
+    /// A tool as the readings give it: as it stands now, or as the plan names it where it is missing, with its name and
+    /// whether it is missing, which is `null` for a module while no host can say.
     fn told_tool(&self, tool: &PlanTool) -> Value {
+        let now = self.tool_now(tool);
         let (name, missing) = match tool {
-            PlanTool::Macro { record, .. } => {
-                (record.strip_prefix(MACRO_PREFIX).unwrap_or(record), Some(self.tool_there(tool).is_err()))
-            }
+            PlanTool::Macro { record, .. } => (record.strip_prefix(MACRO_PREFIX).unwrap_or(record), Some(now.is_err())),
             PlanTool::Module { module } => {
                 (module.split('@').next().unwrap_or(module), self.module_there(module).map(|there| !there))
             }
         };
-        let mut told = tool.write();
+        let mut told = now.as_ref().unwrap_or(tool).write();
         if let Value::Object(fields) = &mut told {
             fields.insert("name".to_owned(), text(name));
             fields.insert("missing".to_owned(), or_null(missing.map(Value::Bool)));
