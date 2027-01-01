@@ -12,6 +12,25 @@ mod common;
 #[allow(dead_code)]
 #[path = "stage3/stand.rs"]
 mod stand;
+/// What the stand asks for a row of a research session, once it is joined with the stage 3 player's. No level has one.
+#[allow(dead_code)]
+mod research {
+    use super::{Broken, Stand, Value};
+
+    pub fn is_research(_row: &str) -> bool {
+        false
+    }
+
+    impl Stand {
+        pub fn research_send(&self, row: &str, _args: &Value) -> Result<(Value, u64), Broken> {
+            unreachable!("{row} is no row of a level")
+        }
+
+        pub fn research_ended(&self, _row: &str, _answer: &Value) -> Option<Value> {
+            None
+        }
+    }
+}
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -211,15 +230,47 @@ impl Try {
         self.commit();
     }
 
+    /// Drafts one turn as a twist key does.
+    fn twist(&self, phase: &str, cap: i64, item: u32) {
+        let Value::Object(mut args) = of_cap(cap, item) else { unreachable!() };
+        args.insert("phase".to_owned(), text(phase));
+        self.done("operation.phase.append_twist", Value::Object(args));
+    }
+
+    /// The macro `name` of `moves` as it comes from a file, which the solver wrote from a macro of their own.
+    fn imported(&self, name: &str, moves: &[i64]) -> Value {
+        let docs = self.home.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        self.stand.open_folder(&docs).unwrap();
+        let file = format!("{}/mine.c600macros", word(&self.stand.answer(), "folder"));
+        let mine = self.macro_of("mine", moves);
+        let export = json::object([("destination", text(&file)), ("macros", Value::Array(vec![mine]))]);
+        self.done("file.macro.export", export);
+        let receipt = self.done("file.macro.check", json::object([("file", text(&file))]));
+        let found = at(&receipt, "value");
+        let checked = [("check", at(&found, "check")), ("file", text(&file)), ("sha256", at(&found, "sha256"))];
+        let import = [
+            ("checked", json::object(checked)),
+            ("confirm", Value::Bool(true)),
+            ("rename", json::object([("mine", text(name))])),
+        ];
+        self.done("file.macro.import", json::object(import));
+        json::object([("record", text(&format!("macro/{name}"))), ("version", Value::Int(1))])
+    }
+
     fn macro_of(&self, name: &str, moves: &[i64]) -> Value {
         let args = [("name", text(name)), ("word", letters(moves)), ("confirm", Value::Bool(true))];
         self.done("macro.save", json::object(args));
         json::object([("record", text(&format!("macro/{name}"))), ("version", Value::Int(1))])
     }
 
+    fn add(&self, phase: &str, reference: &Value) {
+        self.done("macro.add", json::object([("macro", reference.clone()), ("phase", text(phase))]));
+    }
+
     fn core(&self, reference: &Value) {
         self.phase("Core", &[]);
-        self.done("macro.add", json::object([("macro", reference.clone()), ("phase", text("Core"))]));
+        self.add("Core", reference);
     }
 
     fn target(&self, place: i64) {
@@ -279,6 +330,18 @@ fn lv2_takes_the_turn_back_with_undo_and_with_its_opposite() {
     run.undo();
     run.undo();
     run.turn(&[-2]);
+    assert_eq!(run.undone(), NOTHING);
+}
+
+/// The same with the turns as the twist keys make them: the two third-turns of the first cell.
+#[test]
+fn lv2_takes_the_turns_of_the_twist_keys() {
+    let run = Try::new("LV2");
+    run.done("twist.apply", rotation(2));
+    run.undo();
+    assert_eq!(run.undone(), ["opposite"]);
+    run.done("twist.apply", rotation(2));
+    run.done("twist.apply", rotation(5));
     assert_eq!(run.undone(), NOTHING);
 }
 
@@ -364,6 +427,37 @@ fn lv6_commits_prepare_and_its_inverse_around_nothing() {
     assert_eq!((run.head(), run.undone()), (before, vec![]));
 }
 
+/// The turns as the twist keys draft them. Most turns of a cell take two recorded moves, and a half-turn is its own
+/// opposite.
+#[test]
+fn lv6_counts_the_turns_and_not_their_moves() {
+    for (turns, opposite, left) in [
+        ([(0, 3), (1, 4)], vec![], vec![]),
+        ([(0, 3), (0, 1)], vec![], vec![]),
+        // The opposite turn by turn: a half-turn again, and the other third-turn.
+        ([(0, 1), (1, 2)], vec![(1, 5), (0, 1)], vec![]),
+        ([(0, 1), (1, 2)], vec![(1, 5)], vec!["deed"]),
+    ] {
+        let run = Try::new("LV6");
+        // One turn of two moves, there and back.
+        run.twist("Prepare", 0, 3);
+        run.done("operation.cleanup.from_prepare", draft());
+        run.commit();
+        assert_eq!(run.undone(), ["deed"], "one turn is not two");
+        for (cap, item) in turns {
+            run.twist("Prepare", cap, item);
+        }
+        if opposite.is_empty() {
+            run.done("operation.cleanup.from_prepare", draft());
+        }
+        for (cap, item) in opposite {
+            run.twist("Cleanup", cap, item);
+        }
+        run.commit();
+        assert_eq!(run.undone(), left, "{turns:?}");
+    }
+}
+
 #[test]
 fn lv7_says_what_the_own_macro_does() {
     let run = Try::new("LV7");
@@ -414,6 +508,55 @@ fn lv8_brings_the_wanted_piece_home_with_an_own_macro() {
     assert_eq!(run.undone(), NOTHING);
 }
 
+/// The macro that does it must be the solver's own, and must stand in Core: not one from a file beside an own one that turns
+/// nothing, and not one in Prepare after a commit that had it in Core.
+#[test]
+fn lv8_is_no_other_macro_s_deed() {
+    let run = Try::new("LV8");
+    let word = back(&turns_of("LV8"));
+    let theirs = run.imported("theirs", &word);
+    let idle = run.macro_of("idle", &[1, -1]);
+    run.target(2561);
+    run.core(&theirs);
+    run.add("Core", &idle);
+    run.commit();
+    assert_eq!(run.undone(), ["macro", "deed"]);
+    run.undo();
+    let mine = json::object([("record", text("macro/mine")), ("version", Value::Int(1))]);
+    run.target(3489);
+    run.core(&mine);
+    run.commit();
+    run.phase("Prepare", &back(&word));
+    run.commit();
+    run.target(2561);
+    run.add("Prepare", &mine);
+    run.commit();
+    assert_eq!(run.undone(), ["deed"], "Core was empty");
+}
+
+/// The deed is seen when a phase holds a kept word, and after the macro was saved anew.
+#[test]
+fn lv8_sees_the_macro_as_it_was_at_the_commit() {
+    let run = Try::new("LV8");
+    let word = back(&turns_of("LV8"));
+    let mine = run.macro_of("mine", &word[1..]);
+    let kept = [
+        ("record", text("kept")),
+        ("payload", ints(&word[..1])),
+        ("provenance", text(&String::from_utf8(c600_tools::tool::named_word_block()).unwrap())),
+    ];
+    run.done("workspace.set", json::object(kept));
+    run.target(2561);
+    run.done(
+        "operation.phase.edit",
+        json::object([("phase", text("Prepare")), ("word", json::object([("record", text("kept"))]))]),
+    );
+    run.core(&mine);
+    run.commit();
+    run.macro_of("mine", &[1, 2, -1, -2]);
+    assert_eq!(run.undone(), NOTHING);
+}
+
 /// The turns that make the start of `level`, found here only to go back: the maker has them in its own file.
 fn turns_of(level: &str) -> Vec<i64> {
     let source = include_str!("../src/bin/c600-k2-lessons/turns.rs");
@@ -424,6 +567,11 @@ fn turns_of(level: &str) -> Vec<i64> {
 
 /// The arguments of `twist.apply` for the turn `item` of cap 0.
 fn rotation(item: u32) -> Value {
+    of_cap(0, item)
+}
+
+/// The same for the turn `item` of `cap`.
+fn of_cap(cap: i64, item: u32) -> Value {
     let order = "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c";
     let set = "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c";
     let rotation = json::object([
@@ -431,7 +579,7 @@ fn rotation(item: u32) -> Value {
         ("operation", json::object([("kind", text("menu_direct"))])),
         ("request", text(&format!("LX9B1|M|{set}|{order}|{item}\n"))),
     ]);
-    json::object([("cap", Value::Int(0)), ("rotation", rotation)])
+    json::object([("cap", Value::Int(cap)), ("rotation", rotation)])
 }
 
 fn sheet(version: i64) -> Value {
@@ -465,11 +613,19 @@ fn lv9_uses_a_sheet_again_against_what_is_protected() {
         ("provenance", text(&String::from_utf8(c600_tools::tool::named_word_block()).unwrap())),
     ];
     run.done("workspace.set", json::object(own));
-    run.target(2561);
     let record = |name: &str| json::object([("draft", json::object([("record", text(name))]))]);
-    let Value::Object(mut save) = record("own") else { panic!() };
-    save.insert("name".to_owned(), text("sheet"));
-    run.done("worksheet.save", Value::Object(save));
+    let save = |name: &str| {
+        let Value::Object(mut save) = record("own") else { panic!() };
+        save.insert("name".to_owned(), text(name));
+        run.done("worksheet.save", Value::Object(save));
+    };
+    // One from before the first Target: the first is no second one.
+    save("early");
+    run.target(2561);
+    let early = json::object([("record", text("early")), ("version", Value::Int(1))]);
+    run.done("worksheet.load", json::object([("worksheet", early)]));
+    assert_eq!(run.undone(), ["sheet", "lock", "deed"]);
+    save("sheet");
     let protect = json::object([("position", Value::Int(place)), ("mode", text("exact"))]);
     run.done("protection.position.protect", protect);
     run.done("operation.preview", record("sheet"));
@@ -546,6 +702,12 @@ fn lv10_wants_a_block_that_was_brought_right() {
         run.done("block.add_home", json::object([("positions", ints(places)), ("mode", text("position"))]));
     };
     add(&home[..2]);
+    assert_eq!(run.undone(), ["block", "deed", "lock"]);
+    // What an undo brings back is no extension.
+    let out = json::object([("position", Value::Int(home[1])), ("block", text("home"))]);
+    run.done("block.remove", json::object([("requirement", out)]));
+    let hint = at(&run.stand.status(), "desk/undo");
+    run.done("desk.undo", json::object([("hint", hint)]));
     assert_eq!(run.undone(), ["block", "deed", "lock"]);
     add(&home[2..3]);
     assert_eq!(run.undone(), ["deed", "lock"]);
@@ -730,10 +892,6 @@ fn the_tasks_call_everything_by_its_name() {
 #[test]
 fn a_macro_from_a_file_is_no_own_macro() {
     let run = Try::new("LV7");
-    let docs = run.home.join("docs");
-    std::fs::create_dir_all(&docs).unwrap();
-    run.stand.open_folder(&docs).unwrap();
-    let file = format!("{}/mine.c600macros", word(&run.stand.answer(), "folder"));
     let word_of = [1, 2, -1, -2];
     let effect = kernel().effect(&kernel().word(&word_of).unwrap()).unwrap();
     let orbits: Vec<i64> = effect.support.iter().map(|row| i64::from(row.orbit)).filter(|orbit| *orbit >= 0).collect();
@@ -741,18 +899,7 @@ fn a_macro_from_a_file_is_no_own_macro() {
         let reference = json::object([("record", text(&format!("macro/{name}"))), ("version", Value::Int(1))]);
         json::object([("macro", reference), ("orbits", ints(&orbits)), ("three_cycle", Value::Bool(false))])
     };
-    let mine = run.macro_of("mine", &word_of);
-    let export = json::object([("destination", text(&file)), ("macros", Value::Array(vec![mine]))]);
-    run.done("file.macro.export", export);
-    let receipt = run.done("file.macro.check", json::object([("file", text(&file))]));
-    let found = at(&receipt, "value");
-    let checked = [("check", at(&found, "check")), ("file", text(&file)), ("sha256", at(&found, "sha256"))];
-    let import = [
-        ("checked", json::object(checked)),
-        ("confirm", Value::Bool(true)),
-        ("rename", json::object([("mine", text("theirs"))])),
-    ];
-    run.done("file.macro.import", json::object(import));
+    run.imported("theirs", &word_of);
     assert_eq!(run.missing(answer("theirs")), ["macro", "orbits", "three_cycle"]);
     assert_eq!(run.missing(answer("mine")), NOTHING);
 }

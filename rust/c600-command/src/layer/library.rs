@@ -212,6 +212,14 @@ impl<S: Store> CommandLayer<S> {
         records.take_while(|name| name.starts_with(MACRO_PREFIX)).filter_map(|name| self.library_macro(name))
     }
 
+    /// Where the word of the macro `value` came from, as [`LibraryMacro::origin`] tells it, also for a version that is no
+    /// longer the one that stands; `None` for a record that gives no macro.
+    pub fn macro_origin(&self, value: &RecordValue) -> Option<Value> {
+        let read = read_macro(value).ok()?;
+        let import = if value.provenance == MACRO_PROVENANCE { None } else { self.block_import(&value.provenance) };
+        Some(Import::mark(self.library_origin(&read, &value.provenance), import))
+    }
+
     fn library_macro(&self, record: &str) -> Option<LibraryMacro> {
         let held = self.records.get(record)?;
         let value = held.value.as_ref()?;

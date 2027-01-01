@@ -29,6 +29,8 @@ type Layer = CommandLayer<JournalStore>;
 const TARGET: &str = "solving/target";
 const HOME_BLOCK: &str = "block/home";
 const LOCK_PREFIX: &str = "lock/";
+/// The names of the draft's phases behind [`DRAFT`].
+const PHASES: [&str; 3] = ["/prepare", "/core", "/cleanup"];
 /// The rows that commit what the solver drafted.
 const COMMITS: [&str; 2] = ["operation.execute", "operation.preview.commit"];
 
@@ -67,16 +69,23 @@ struct Act {
     writes: Vec<(String, Option<RecordValue>)>,
 }
 
-/// A commit of the draft, with the word of each phase as it was then and the macros in Core.
+/// A commit of the draft, with what each phase held then.
 struct Drafted {
     order: u64,
-    phases: [Vec<i64>; 3],
-    core: Vec<MacroRevisionRef>,
+    phases: [Phase; 3],
+}
+
+/// What a phase of the draft held: its word, the turns that made it, and the macros in it, each as it was then.
+#[derive(Clone, Default)]
+struct Phase {
+    letters: Vec<i64>,
+    turns: usize,
+    macros: Vec<RecordValue>,
 }
 
 impl Drafted {
     fn letters(&self) -> Vec<i64> {
-        self.phases.concat()
+        self.phases.iter().flat_map(|phase| &phase.letters).copied().collect()
     }
 }
 
@@ -173,11 +182,15 @@ impl Copy<'_> {
     fn drafted(&self, acts: &[Act]) -> Vec<Drafted> {
         let mut records: HashMap<&str, &RecordValue> = HashMap::new();
         let mut found = Vec::new();
+        let mut fresh = 0;
         for act in acts {
             if act.kind == TransactionKind::Commit && COMMITS.contains(&act.row.as_str()) {
-                found.extend(drafted(&records, act));
+                found.extend(drafted(&records, fresh, act));
+                fresh = 0;
             }
             for (name, value) in &act.writes {
+                let phase = PHASES.iter().position(|phase| name.strip_prefix(DRAFT) == Some(*phase));
+                fresh |= phase.map_or(0, |at| 1 << at);
                 match value {
                     Some(value) => records.insert(name, value),
                     None => records.remove(name.as_str()),
@@ -187,20 +200,11 @@ impl Copy<'_> {
         found
     }
 
-    /// Whether the Library has the macro `reference` and nobody but the solver had a part in it, as the Library says it.
-    fn own(&self, reference: &MacroRevisionRef) -> bool {
-        self.layer.macro_library_after(None).any(|held| {
-            let kind = held.origin.get("kind").and_then(Value::as_str);
-            held.reference == *reference
-                && held.origin.get("label") == Some(&Value::Null)
-                && !matches!(kind, None | Some("program" | "imported"))
-        })
-    }
-
-    /// The commits of the draft with an own macro in Core, newest first.
+    /// The commits of the draft with a macro in Core and none there but the solver's own, newest first.
     fn with_own_macro(&self, acts: &[Act]) -> Vec<Drafted> {
+        let own = |held: &RecordValue| self.layer.macro_origin(held).is_some_and(|origin| own(&origin));
         let mut all = self.drafted(acts);
-        all.retain(|commit| commit.core.iter().any(|reference| self.own(reference)));
+        all.retain(|commit| !commit.phases[1].macros.is_empty() && commit.phases[1].macros.iter().all(own));
         all.reverse();
         all
     }
@@ -379,9 +383,11 @@ impl Copy<'_> {
 
     fn empty_core(&self) -> Result<Vec<Point>, Error> {
         let acts = self.acts()?;
+        // With nothing in Core and the same state behind it, Cleanup is the inverse, however it is spelled: the two turns of
+        // a half-turn back are the half-turn again.
         let pure = |commit: &Drafted| {
             let [prepare, core, cleanup] = &commit.phases;
-            prepare.len() == 2 && core.is_empty() && *cleanup == undone(prepare)
+            prepare.turns == 2 && core.letters.is_empty() && !cleanup.letters.is_empty()
         };
         let same = |order: u64| acts.iter().any(|act| act.order == order && act.pre == act.post);
         let done = self.drafted(&acts).iter().any(|commit| pure(commit) && same(commit.order));
@@ -394,8 +400,11 @@ impl Copy<'_> {
     }
 
     fn own_macro(&self, named: &Value, moves: &Value, three_cycle: &Value) -> Result<Vec<Point>, Error> {
-        let reference = MacroRevisionRef::from_json(named).filter(|reference| self.own(reference));
-        let held = reference.and_then(|reference| self.layer.record(&reference.record));
+        let held = MacroRevisionRef::from_json(named).and_then(|reference| {
+            let mut library = self.layer.macro_library_after(None);
+            library.find(|held| held.reference == reference && own(&held.origin))?;
+            self.layer.record(&reference.record)
+        });
         let effect = match held.and_then(|value| Macro::read(&value.payload).ok()) {
             Some(held) if held.alphabet == Alphabet::Full && held.identity == self.kernel().identity() => {
                 Some(self.effect(&held.letters)?)
@@ -474,7 +483,7 @@ impl Copy<'_> {
                 "macro",
                 used,
                 "A macro of your own was committed in Core.",
-                "No commit has a macro of your own in Core yet.",
+                "No commit has a macro of your own, and no other macro, in Core yet.",
             ),
             point(
                 "deed",
@@ -508,7 +517,7 @@ impl Copy<'_> {
                 "deed",
                 done,
                 "A commit with a macro of your own set one of them right.",
-                "No commit with a macro of your own in Core set one of them right yet.",
+                "No commit with a macro of your own, and no other macro, in Core set one of them right yet.",
             ),
         ])
     }
@@ -528,7 +537,7 @@ impl Copy<'_> {
                     continue;
                 };
                 let (then, now) = (named_target(&acts, saved.order), named_target(&acts, loaded.order));
-                if now.is_some() && then.map(|target| target.0) != now.map(|target| target.0) {
+                if then.zip(now).is_some_and(|(then, now)| then.0 != now.0) {
                     loads.push((loaded, held));
                 }
             }
@@ -545,7 +554,8 @@ impl Copy<'_> {
                 done |= drafted.iter().any(|commit| {
                     let under = stood(&acts, commit.order).map(|act| act.protection);
                     let [prepare, core, _] = &commit.phases;
-                    let changed = !core.is_empty() && *core == held.phases[1] && *prepare != held.phases[0];
+                    let kept = !core.letters.is_empty() && core.letters == held.phases[1];
+                    let changed = kept && prepare.letters != held.phases[0];
                     commit.order > *after && under == locks && changed
                 });
             }
@@ -574,15 +584,18 @@ impl Copy<'_> {
 
     fn home_block(&mut self) -> Result<Vec<Point>, Error> {
         let acts = self.acts()?;
-        // How many members the block had after each of its changes.
-        let sizes =
-            acts.iter().flat_map(|act| &act.writes).filter(|(name, _)| name == HOME_BLOCK).map(|(name, value)| {
+        // How many members the block had after each of its changes. What an undo brings back is no extension.
+        let (mut size, mut extended) = (0, false);
+        for act in &acts {
+            for (name, value) in act.writes.iter().filter(|(name, _)| name == HOME_BLOCK) {
                 let block = value.as_ref().and_then(|value| Block::read(name, &value.payload).ok());
-                block.map_or(0, |block| block.members.len())
-            });
-        let sizes: Vec<usize> = sizes.collect();
+                let now = block.map_or(0, |block| block.members.len());
+                extended |= act.kind != TransactionKind::Undo && size > 0 && now > size;
+                size = now;
+            }
+        }
         let block: Block = self.kept(HOME_BLOCK).unwrap_or_default();
-        let grew = block.members.len() > 1 && sizes.windows(2).any(|pair| pair[0] > 0 && pair[1] > pair[0]);
+        let grew = block.members.len() > 1 && extended;
         let pieces: Vec<i64> = block.members.iter().map(|member| member.piece as i64).collect();
         let stands = |state: &Snapshot| -> Result<bool, Error> {
             let found = self.layer.kernel().positions(state, &pieces)?;
@@ -699,52 +712,77 @@ fn named_target(acts: &[Act], order: u64) -> Option<(usize, usize)> {
     Some((id("piece")?, id("destination")?))
 }
 
-/// The phases of the draft, or else of a work sheet, whose word `act` committed, from the records as they stood then.
-fn drafted(records: &HashMap<&str, &RecordValue>, act: &Act) -> Option<Drafted> {
-    let phases = ["prepare", "core", "cleanup"].map(|phase| {
-        let value = records.get(format!("{DRAFT}/{phase}").as_str());
+/// Whether nobody but the solver had a part in a macro of this origin, as the Library tells it.
+fn own(origin: &Value) -> bool {
+    let kind = origin.get("kind").and_then(Value::as_str);
+    origin.get("label") == Some(&Value::Null) && !matches!(kind, None | Some("program" | "imported"))
+}
+
+/// The phases of the draft, or else of a work sheet, whose word `act` committed, from the records as they stood then. Of
+/// the phases, `fresh` are those that were written since the commit before.
+fn drafted(records: &HashMap<&str, &RecordValue>, fresh: u8, act: &Act) -> Option<Drafted> {
+    let phases = PHASES.map(|phase| {
+        let value = records.get(format!("{DRAFT}{phase}").as_str());
         let parts = value.and_then(|value| value.payload.get("parts")?.as_array()).unwrap_or_default();
-        let mut letters = Vec::new();
-        let mut macros = Vec::new();
+        let mut held = Phase::default();
         for part in parts {
-            letters.extend(part_letters(records, part)?);
-            if let Some(record) = part.get("record").and_then(Value::as_str).filter(|r| r.starts_with(MACRO_PREFIX)) {
-                let version = part.get("version").and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok())?;
-                macros.push(MacroRevisionRef { record: record.to_owned(), version });
-            }
+            let (letters, named) = part_letters(records, part)?;
+            held.turns += turns(&letters)?;
+            held.letters.extend(letters);
+            held.macros.extend(named);
         }
-        Some((letters, macros))
+        Some(held)
     });
-    // First every phase, and then without those that an earlier commit emptied.
-    for kept in [7u8, 6, 5, 3, 4, 2, 1] {
-        let held = |at: usize| (kept >> at & 1 == 1).then(|| phases[at].as_ref());
-        let one = |at: usize| held(at).map_or(Some((Vec::new(), Vec::new())), |phase| phase.cloned());
-        let (Some(prepare), Some(core), Some(cleanup)) = (one(0), one(1), one(2)) else { continue };
-        let phases = [prepare.0, core.0, cleanup.0];
-        if literal_digest(Alphabet::Full, &phases.concat()) == act.literal {
-            return Some(Drafted { order: act.order, phases, core: core.1 });
+    let made = |phases: &[Phase; 3]| {
+        let letters: Vec<i64> = phases.iter().flat_map(|phase| &phase.letters).copied().collect();
+        literal_digest(Alphabet::Full, &letters) == act.literal
+    };
+    // An earlier commit emptied the phases that were not written since, unless an undo took it back. So first the fresh
+    // ones, then every phase, and then the rest.
+    for kept in [fresh, 7, 6, 5, 3, 4, 2, 1] {
+        let held = |at: usize| match &phases[at] {
+            _ if kept >> at & 1 == 0 => Some(Phase::default()),
+            phase => phase.clone(),
+        };
+        let (Some(prepare), Some(core), Some(cleanup)) = (held(0), held(1), held(2)) else { continue };
+        let phases = [prepare, core, cleanup];
+        if made(&phases) {
+            return Some(Drafted { order: act.order, phases });
         }
     }
     // A work sheet is previewed and committed as it stands, without the draft.
     let sheets = records.values().filter_map(|value| Worksheet::from_payload(&value.payload));
     let sheet = sheets.into_iter().find(|sheet| literal_digest(Alphabet::Full, &sheet.letters()) == act.literal)?;
-    let core = sheet.macro_version.iter().filter(|held| held.record.starts_with(MACRO_PREFIX));
-    let core = core.map(|held| MacroRevisionRef { record: held.record.clone(), version: held.version }).collect();
-    Some(Drafted { order: act.order, phases: sheet.phases, core })
+    let named = sheet.macro_version.iter().filter(|held| held.record.starts_with(MACRO_PREFIX));
+    let named = named.filter_map(|held| records.get(held.record.as_str()).map(|value| RecordValue::clone(value)));
+    let mut macros = [Vec::new(), named.collect(), Vec::new()].into_iter();
+    let phases = sheet.phases.map(|letters| {
+        let turns = turns(&letters).unwrap_or_default();
+        Phase { letters, turns, macros: macros.next().unwrap_or_default() }
+    });
+    Some(Drafted { order: act.order, phases })
 }
 
-/// The letters of one part of a phase: those that it spells out, or those of the record that it names.
-fn part_letters(records: &HashMap<&str, &RecordValue>, part: &Value) -> Option<Vec<i64>> {
-    let list = |value: &Value| value.as_array()?.iter().map(Value::as_i64).collect::<Option<Vec<_>>>();
+/// The letters of one part of a phase, those that it spells out or those of the record that it names, and the record when
+/// it is a macro.
+fn part_letters(records: &HashMap<&str, &RecordValue>, part: &Value) -> Option<(Vec<i64>, Option<RecordValue>)> {
     if let Some(letters) = part.get("letters") {
-        return list(letters);
+        return Some((letters.as_array()?.iter().map(Value::as_i64).collect::<Option<_>>()?, None));
     }
-    let value = records.get(part.get("record")?.as_str()?)?;
-    let letters = match Macro::read(&value.payload) {
-        Ok(held) => held.letters,
-        Err(_) => list(value.payload.get("letters")?)?,
+    let name = part.get("record")?.as_str()?;
+    let value: &RecordValue = records.get(name)?;
+    let (letters, named) = if name.starts_with(MACRO_PREFIX) {
+        (Macro::read(&value.payload).ok()?.letters, Some(value.clone()))
+    } else {
+        (value.operation()?, None)
     };
-    Some(if part.get("inverse").is_some() { undone(&letters) } else { letters })
+    Some((if part.get("inverse").is_some() { undone(&letters) } else { letters }, named))
+}
+
+/// How many turns make `letters`, where the letters of one turn stand together: most turns of a cell take two or more.
+fn turns(letters: &[i64]) -> Option<usize> {
+    let letters: Vec<i32> = letters.iter().map(|&letter| i32::try_from(letter).ok()).collect::<Option<_>>()?;
+    c600_names::turns(&letters).ok().map(|turns| turns.len())
 }
 
 /// Whether three places change their pieces in the whole effect, and nothing else moves.
