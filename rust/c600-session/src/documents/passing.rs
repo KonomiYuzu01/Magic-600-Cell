@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use c600_command::layer::{gives_its_form, is_of, own_words};
-use c600_command::{History, RecordWrite, TransactionKind};
+use c600_command::{History, RecordValue, RecordWrite, Transaction, TransactionKind};
 use c600_kernel::json::Value;
 
 /// What passes of a kind of records.
@@ -57,7 +57,7 @@ const DECIDED: [(&str, Goes); 34] = [
         ),
     ),
     ("macro-socket/", Goes::With("sockets.*.name sockets.*.slot sockets.*.type")),
-    ("block/", Goes::With("members.*.mode members.*.piece members.*.place")),
+    ("block/", Goes::With("members.*.mode members.*.piece members.*.place members.*.slots")),
     // The two last ones are the form of the earliest builds.
     ("filter.apply", Goes::With("bindings format kind members model references revision rules epoch job")),
     (
@@ -120,13 +120,15 @@ pub(super) struct Passing<'h> {
 
 impl<'h> Passing<'h> {
     pub(super) fn of(history: &'h History) -> Passing<'h> {
-        // An undo and a redo write again what stood before.
-        let writers = history
-            .transactions
-            .iter()
-            .filter(|t| !matches!(t.kind, TransactionKind::Undo | TransactionKind::Redo))
-            .flat_map(|t| t.record.iter().chain(&t.records).map(|write| (&*t.row, &*write.name)));
-        Passing { free: writers.filter(|(row, name)| !gives_its_form(row, name)).map(|(_, name)| name).collect() }
+        let free = Self::writers(history).filter(|(row, name)| !gives_its_form(row, name));
+        Passing { free: free.map(|(_, name)| name).collect() }
+    }
+
+    /// Each write of `history`, its row and its record. An undo and a redo write again what stood before, and are left out.
+    fn writers(history: &'h History) -> impl Iterator<Item = (&'h str, &'h str)> {
+        let own = |t: &&Transaction| !matches!(t.kind, TransactionKind::Undo | TransactionKind::Redo);
+        let writes = |t: &'h Transaction| t.record.iter().chain(&t.records).map(|write| (&*t.row, &*write.name));
+        history.transactions.iter().filter(own).flat_map(writes)
     }
 
     /// The decision for the record `name`, `None` where there is none.
@@ -147,20 +149,33 @@ impl<'h> Passing<'h> {
         Some(Value::Object(says))
     }
 
-    /// How many texts and records of the solver's own stand at the end of `history` and not in its log: those that the solver
-    /// or an undo took away are not among them. A record of which a part stays counts as one.
-    pub(super) fn left_out(&self, history: &History) -> usize {
+    /// The records that stand at the end of `history`, by their names, without those that the solver or an undo took away.
+    fn standing(history: &'h History) -> impl Iterator<Item = (&'h str, &'h RecordValue)> {
         let writes = history.transactions.iter().flat_map(|t| t.record.iter().chain(&t.records));
         let stand: BTreeMap<&str, &RecordWrite> = writes.map(|write| (&*write.name, write)).collect();
-        let held = stand.into_values().filter_map(|write| Some((write, &write.value.as_ref()?.payload)));
-        let stays = |(write, payload): (&RecordWrite, &Value)| match self.decided(&write.name) {
+        stand.into_iter().filter_map(|(name, write)| Some((name, write.value.as_ref()?)))
+    }
+
+    /// Those of them that a row of their kind wrote last. An undo and a redo write again what stood before.
+    pub(super) fn formed(history: &'h History) -> BTreeMap<&'h str, &'h RecordValue> {
+        let last: BTreeMap<&str, &str> = Self::writers(history).map(|(row, name)| (name, row)).collect();
+        Self::standing(history)
+            .filter(|(name, _)| last.get(name).is_some_and(|row| gives_its_form(row, name)))
+            .collect()
+    }
+
+    /// How many texts and records of the solver's own stand at the end of `history` and not in its log. A record of which a
+    /// part stays counts as one.
+    pub(super) fn left_out(&self, history: &'h History) -> usize {
+        let stays = |(name, held): (&str, &RecordValue)| match self.decided(name) {
             Some(Goes::With(ways)) => {
-                usize::from(!whole(&of_ways(payload, &ways.split(' ').collect::<Vec<_>>()), payload))
+                let part = of_ways(&held.payload, &ways.split(' ').collect::<Vec<_>>());
+                usize::from(!whole(&part, &held.payload))
             }
             Some(Goes::Apart) => 0,
-            Some(Goes::Stays) | None => own_words(&write.name, Some(payload)).unwrap_or(1),
+            Some(Goes::Stays) | None => own_words(name, Some(&held.payload)).unwrap_or(1),
         };
-        held.map(stays).sum()
+        Self::standing(history).map(stays).sum()
     }
 }
 

@@ -5,15 +5,16 @@ internal static partial class Program
 {
     private static void D02DockRebuildKeepsPanelFocus()
     {
-        string source = Read("app/Chrome/Ui/ChromeFrame.cs");
-        int capture = source.IndexOf("var focusOwner = IsInsideTree() ? GetViewport().GuiGetFocusOwner()", StringComparison.Ordinal);
-        int detach = source.IndexOf("foreach (DockPanel panel in dockPanels) ChromeWidgets.Detach(panel.Content)", StringComparison.Ordinal);
-        int attach = source.IndexOf("SideDock(docks[1], DockSide.Right", detach, StringComparison.Ordinal);
-        int restore = source.IndexOf("focusOwner.GrabFocus()", StringComparison.Ordinal);
+        // K0: PartKeep does it, for a dock's control and for a text anywhere; the lane k0-seats sees it happen (app/Live/K0SeatsUi.cs).
+        string source = K2P4Body(Read("app/Chrome/Ui/ChromeFrame.cs"), "private void Build()"), keep = Read("app/Chrome/Ui/PartKeep.cs");
+        int capture = source.IndexOf("new PartKeep(IsInsideTree() ? GetViewport() : null, Bodies(), this)", StringComparison.Ordinal);
+        int detach = source.IndexOf("DetachParts();", StringComparison.Ordinal);
+        int attach = source.IndexOf("Arranged();", StringComparison.Ordinal);
+        int restore = source.IndexOf("keep.Back(this);", StringComparison.Ordinal);
         Check(capture >= 0 && capture < detach && detach < attach && attach < restore,
             "the frame must restore a dock control's keyboard focus after reattaching it");
-        Check(source.Contains("panel.Content.IsAncestorOf(focusOwner)")
-            && source.Contains("focusOwner.IsVisibleInTree() && GetViewport().GuiGetFocusOwner() == null"),
+        Check(keep.Contains("body.IsAncestorOf(owner)") && Read("app/Chrome/Ui/FrameSeats.cs").Contains("dockPanels.Select(panel => ((Control)panel.Content, true))")
+            && keep.Contains("field.IsVisibleInTree() && field.GetViewport().GuiGetFocusOwner() == null) field.GrabFocus();"),
             "only a visible dock control may retake focus, and only when no other control has it");
     }
 

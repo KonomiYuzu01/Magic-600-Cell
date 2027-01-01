@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use c600_command::kept::{Branch, Goal, Holds, Kept, Lock, OrbitPlan, Plan, Stretch};
+use c600_command::kept::{Block, BlockMember, BlockMode, Branch, Goal, Holds, Kept, Lock, OrbitPlan, Plan, Stretch};
 use c600_command::layer::{gives_its_form, record_kinds};
 use c600_command::{
     draft_args, CommandLayer, Direction, HeadlessFrames, History, LogFormat, Provenance, Receipt, RecordValue,
@@ -390,8 +390,8 @@ fn sample(kind: &str) -> (&'static str, Value) {
             ("macro.socket.set", object([("sockets", list(socket))]))
         }
         "block/" => {
-            let member = object([("mode", text("exact")), ("piece", zero()), ("place", zero())]);
-            ("block.add_current", object([("members", list(member))]))
+            let member = BlockMember { place: 0, piece: 0, mode: BlockMode::Exact, slots: Some(vec![0]) };
+            ("block.add_current", Block { members: vec![member] }.to_payload())
         }
         "filter.apply" => ("filter.apply", definition()),
         "filter/draft" => {

@@ -1509,7 +1509,7 @@ class CaptureViews(unittest.TestCase):
         self.assertIn('if (row.FindChild("EntryWords", true, false)?.GetChild(0) is Label named) named.Name = EntryName(index);', selects[:900])
         self.assertIn('button.Name = "DockRail_" + panel.Id.Replace(\'.\', \'_\');', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
         self.assertIn('public const string HistoryPanel = "history.sample";', text(LAB / "app" / "Live" / "SampleMount.cs"))
-        self.assertIn('(DockSide.Right, "inspector", "Inspector", "panel.inspector")', text(PROJECT / "ShellChrome.cs"))
+        self.assertIn('(DockSide.Right, "inspector", "Inspector", "panel.inspector")', text(PROJECT / "ShellParts.cs"))
         self.assertIn('choose.Name = "Scope" + scope;', text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs"))
         self.assertIn('ViewName = name; Name = name + "Frame";', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
         clicks = [step.get("click_control") or step.get("hover_control") for step in self.script["steps"] if "click_control" in step or "hover_control" in step]
@@ -2015,9 +2015,8 @@ class C17PanelStates(unittest.TestCase):
         self.assertIn("public static string CancelName(string id) => \"PanelCancel_\" + id.Replace('.', '_');", box)
         self.assertIn("cancel.Name = CancelName(id); cancel.FocusMode = Control.FocusModeEnum.All;", box)
         self.assertIn('frame.HostKeys["F12"] = () => ShowPanelState(panelState + 1);', text(LAB / "app" / "Live" / "SampleMount.cs"))
-        chrome = text(PROJECT / "ShellChrome.cs")
-        self.assertIn('(DockSide.Left, "scripts", "Scripts", "panel.scripts")', chrome)
-        self.assertIn('(DockSide.Bottom, "tasks", "Tasks", "panel.tasks")', chrome)
+        self.assertIn('(DockSide.Left, "scripts", "Scripts", "panel.scripts")', text(PROJECT / "ShellParts.cs"))
+        self.assertIn('(DockSide.Bottom, "tasks", "Tasks", "panel.tasks")', text(PROJECT / "ShellParts.cs"))
 
     def test_the_shell_turns_the_axes_on_with_d02_and_shows_the_sample_jobs(self):
         chrome = text(PROJECT / "ShellChrome.cs")
