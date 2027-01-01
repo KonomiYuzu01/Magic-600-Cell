@@ -3498,6 +3498,14 @@ pub struct DocumentWorker {
     end: Arc<JobEnd>,
 }
 
+impl DocumentWorker {
+    /// Whether the file of the open document `document` has another text now than the one that the document was opened with or
+    /// saved last, as [`SharedDocuments::on_disk`] looks at it. A document that is not open any more has none.
+    pub fn changed(&mut self, document: &str) -> Result<bool, Error> {
+        links::other_text(self, document)
+    }
+}
+
 fn cancelled() -> Error {
     Error::new(layer_code::BY_USER, "the job was cancelled")
 }

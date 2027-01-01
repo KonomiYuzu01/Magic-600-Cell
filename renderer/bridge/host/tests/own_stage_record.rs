@@ -15,12 +15,14 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::{ptr, slice};
 
+use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_render::abi::{Sa2ViewStageFrame, Status};
 use c600_render::api::{CoreAbi, StageKind, StagePoll};
 use c600_render::FakeCore;
 use c600_render_ffi::StageFunctions;
 use c600_shell_host::own_stage::*;
+use c600_shell_host::programs::m6h_program_text;
 use c600_shell_host::*;
 use common::support::SIZE;
 use common::{functions, Shim};
@@ -128,7 +130,9 @@ fn play() {
     let drawn = |what: &str| core().view_stages.is_some_and(|set| set.fragment != 0) == (what == "drawn");
     frames();
     assert!(drawn("not drawn"));
-    let name = "colour";
+    let (name, route, digest) = ("colour", "typed", sha256_hex(COLOUR.replace("\r\n", "\n").as_bytes()));
+    // The solver typed it. SAFETY: as above.
+    ok(unsafe { m6h_program_text(host, digest.as_ptr(), 64, route.as_ptr(), route.len(), ptr::null(), 0) });
     // SAFETY: as above.
     ok(unsafe { m6h_own_stage_check(host, name.as_ptr(), name.len(), COLOUR.as_ptr(), COLOUR.len()) });
     clock::wait_until("the stage in the view", || {

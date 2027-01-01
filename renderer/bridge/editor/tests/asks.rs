@@ -210,7 +210,11 @@ fn a_script_waits_for_what_its_parameter_names() {
         assert_eq!((field(&ran, "status"), field(&ran, "code")), ("failed", "KN5:input.argument_form"), "{params}");
         let why = format!("nothing gives `{name}` a value: no control is there for");
         assert!(field(&ran, "detail").starts_with(&why), "{}", ran.canonical());
-        assert_eq!(controls(&host).get("none").and_then(Value::as_str), Some(field(&ran, "detail")), "said before a run too");
+        assert_eq!(
+            controls(&host).get("none").and_then(Value::as_str),
+            Some(field(&ran, "detail")),
+            "said before a run too"
+        );
         assert_eq!(asks(&host), None);
     }
 }
@@ -424,7 +428,10 @@ fn a_foreign_program_gets_no_click() {
     let (host, editor) = (Host::open("foreign"), Editor::new());
     assert_eq!(editor.set_author("imported"), c600_shell_editor::M6E_OK, "{}", editor.error());
     let (document, program) = editor.program(&look());
-    host.came(&document, "imported", "");
+    host.account(&fresh("foreign-user"));
+    host.receives("foreign", &look());
+    host.came(&document, "opened", "");
+    host.trust(&look());
     assert_eq!(host.set_program(&program), M6H_OK, "{}", host.error());
     let _ = host.register("look", "at", "at", "");
     assert_eq!(run(&host, LOOK), "failed");
@@ -535,9 +542,8 @@ fn shown(host: &Host) -> String {
 /// Sets the controls of `row` to `values`, and with `run` asks for the run with them: whether the window is to start it.
 fn hold(host: &Host, row: &str, values: &str, run: bool) -> Result<bool, String> {
     // SAFETY: a live handle and readable bytes.
-    let code = unsafe {
-        m6h_own_view_hold(host.host, row.as_ptr(), row.len(), values.as_ptr(), values.len(), u32::from(run))
-    };
+    let code =
+        unsafe { m6h_own_view_hold(host.host, row.as_ptr(), row.len(), values.as_ptr(), values.len(), u32::from(run)) };
     match code {
         M6H_OK => Ok(host.answer().get("ready") == Some(&Value::Bool(true))),
         // The window asks again later, and says every other refusal.
@@ -666,7 +672,10 @@ fn a_control_starts_no_second_run() {
     host.invoke(LOOK);
     assert_eq!(hold(&host, LOOK, "[3]", true).unwrap_err(), "later: a run of this program is on its way");
     assert_eq!(field(&host.ran().0, "status"), "completed");
-    assert_eq!((got(&host), inputs(&host), shown(&host)), (vec!["1".to_owned()], r#"[["n",1]]"#.to_owned(), "n 3".to_owned()));
+    assert_eq!(
+        (got(&host), inputs(&host), shown(&host)),
+        (vec!["1".to_owned()], r#"[["n",1]]"#.to_owned(), "n 3".to_owned())
+    );
     assert_eq!(stale(&host).as_deref(), Some("it is of n 1, and the controls show another value"));
     assert_eq!(hold(&host, LOOK, "[3]", true), Ok(true));
     // A run that the window could not start takes its inputs with it, and the control keeps the value.
@@ -816,7 +825,10 @@ fn an_open_preview_says_of_which_inputs_it_is() {
     assert_eq!(host.preview().get("preview"), told.1.get("preview"), "the preview is still open");
     assert_eq!(others(&host), [None, Some(OF_3.to_owned())]);
     // Another preview has nothing of that one's.
-    host.invoke_with("operation.preview.cancel", &format!("{{\"preview\":{}}}", told.1.get("preview").unwrap().canonical()));
+    host.invoke_with(
+        "operation.preview.cancel",
+        &format!("{{\"preview\":{}}}", told.1.get("preview").unwrap().canonical()),
+    );
     assert_eq!(run(&host, LOOK), "completed");
     assert_eq!((field(&host.programs().1, "state"), others(&host)), ("preview", [None, None]));
 }

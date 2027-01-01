@@ -99,7 +99,9 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 use c600_session::code::DISK_FULL;
-use c600_session::documents::{Agreed, DocumentStore, Folders, FsFiles, Places, SharedDocuments, Version};
+use c600_session::documents::{
+    Agreed, DocumentStore, DocumentWorker, Folders, FsFiles, Places, SharedDocuments, Version,
+};
 use c600_session::JournalStore;
 use c600_tools::workspace::{self, Reader};
 
@@ -202,6 +204,12 @@ pub(crate) fn script_named(documents: &SharedDocuments, id: &str, digest: &str) 
     script.filter(|script| script.digest == digest).map(|script| script.id)
 }
 
+/// Whether the file of the open script `id` has another text by now, for a thread beside the frame: it reads the file.
+pub(crate) fn file_changed(documents: &mut DocumentWorker, id: &str) -> Result<bool, String> {
+    let unread = |_| "its file cannot be looked at now, and may have another text; try again".to_owned();
+    documents.changed(id).map_err(unread)
+}
+
 fn script_of(store: &DocumentStore, id: &str) -> Option<Script> {
     let told = store.document(id).ok()?;
     let kind = told.get("kind").and_then(Value::as_str);
@@ -295,6 +303,25 @@ impl Services {
     pub(crate) fn script(&self, id: &str) -> Option<Script> {
         let (_, documents) = self.documents.as_ref()?;
         documents.with(|store| script_of(store, id))
+    }
+
+    /// The text of the open script `id` with plain line ends, as the editor's field has it.
+    pub(crate) fn script_text(&self, id: &str) -> Option<String> {
+        let (_, documents) = self.documents.as_ref()?;
+        let told = documents.with(|store| store.document(id)).ok()?;
+        Some(told.get("contents")?.as_str()?.replace("\r\n", "\n"))
+    }
+
+    /// Whether another text was seen in the file of the open document `id` and the solver has not chosen one of the two yet.
+    pub(crate) fn has_two_texts(&self, id: &str) -> bool {
+        let of = |(_, documents): &(Folders, SharedDocuments)| documents.with(|store| store.listed(id).ok());
+        let place = self.documents.as_ref().and_then(of).and_then(|told| told.get("place").cloned());
+        place.is_some_and(|place| place.get("state").and_then(Value::as_str) == Some("changed"))
+    }
+
+    /// The documents for a thread beside the frame, which does not keep them open.
+    pub(crate) fn beside(&self) -> Option<DocumentWorker> {
+        self.documents.as_ref().map(|(_, documents)| documents.worker(Arc::default()))
     }
 
     /// Every open script.
@@ -701,6 +728,8 @@ pub unsafe extern "C" fn m6h_choose_document_on(
                 return Ok(());
             }
             let services = services.ok_or_else(invalid)?;
+            // Whichever text the solver takes, a consent for the script ended with the other one.
+            shell.bench.see_files(services);
             let docs = services.documents()?.1.clone();
             match docs.choose(mark, sha256, version) {
                 Err(error) if error.code == c600_command::code::REVISION_CHANGED => {

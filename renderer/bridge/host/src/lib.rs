@@ -1490,6 +1490,7 @@ impl ShellHost {
         self.collect_views();
         self.host.pump();
         self.poll_own();
+        overlay::write_ends(self);
         self.settle_views();
         self.end_viewed();
         Refusal::optional(research::pump(&mut self.research)).map(|_| ()).map_err(refused)

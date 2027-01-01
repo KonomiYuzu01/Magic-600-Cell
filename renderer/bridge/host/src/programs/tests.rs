@@ -425,6 +425,7 @@ fn the_ends_that_are_kept_have_bounds() {
         entry: "shown".into(),
         text: String::new(),
         came: Came::Own,
+        author: Author::Own,
         closure: String::new(),
         source: String::new(),
         reference: String::new(),
@@ -439,6 +440,7 @@ fn the_ends_that_are_kept_have_bounds() {
         wants: Vec::new(),
         unfilled: None,
         uses: Vec::new(),
+        leans: Vec::new(),
         identity: Identity::full(),
     };
     let mut ends = Ends::default();
