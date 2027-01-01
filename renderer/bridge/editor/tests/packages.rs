@@ -870,6 +870,7 @@ fn a_typed_change_that_asks_for_more_asks_again() {
         desk.activate().unwrap();
     }
     desk.saves(&id);
+    desk.host.document_row("app.exit", &json::object([]));
     drop(desk);
     let desk = Desk::at_home("opened-wider-2", &user);
     let id = desk.opens(FILE);
@@ -935,10 +936,15 @@ fn a_file_that_changes_on_the_disk_ends_the_consent_for_its_script() {
     desk.host.choose(&id, &rings(4), "text");
     desk.shows(&id);
     stays_out(&desk, CHANGED);
+    desk.host.document_row("app.exit", &json::object([]));
     drop(desk);
     let desk = Desk::at_home("opened-changed-2", &user);
+    // The unsaved text came back with the solve, and its file was changed meanwhile. The solver takes the file's.
     std::fs::write(desk.file(FILE), rings(2)).unwrap();
     let id = desk.opens(FILE);
+    desk.host.document_file(&id);
+    desk.host.choose(&id, &rings(2), "file");
+    desk.shows(&id);
     stays_out(&desk, CHANGED);
     desk.types(&id, &rings(3));
     stays_out(&desk, CHANGED);
