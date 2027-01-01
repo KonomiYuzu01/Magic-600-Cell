@@ -33,6 +33,27 @@ pub(super) struct Followed {
     closed: Arc<Layers>,
     /// Which piece stands on every place with Jumble on, for the state with this digest.
     on: Mutex<Option<(String, Arc<Vec<u32>>)>>,
+    /// How often a record was written that a layer is made of.
+    writes: u64,
+    told: Mutex<Option<Told>>,
+}
+
+/// What `solve.locks` answered while nothing that it says changed: the list, and the layer that was asked for last. The
+/// window reads them for every picture, and an answer goes through all slots.
+struct Told {
+    of: Standing,
+    list: Option<Value>,
+    layer: Option<(Value, Value)>,
+}
+
+/// All that an answer of `solve.locks` depends on.
+#[derive(PartialEq)]
+struct Standing {
+    state: String,
+    jumble: bool,
+    policy: ProtectionMode,
+    orbits: Vec<usize>,
+    writes: u64,
 }
 
 /// The members of a set or a block that a layer holds as a group.
@@ -299,6 +320,7 @@ impl<S: Store> CommandLayer<S> {
         if self.layers.own.is_empty() || !writes().any(bears) {
             return;
         }
+        self.layers.writes += 1;
         let closed = |(record, version, lock): (&str, u64, Result<Lock, Error>)| match lock {
             Ok(lock) => (lock.on && !lock.holds.is_empty()).then(|| self.read_in(record, version, &lock)),
             Err(error) => {
@@ -641,6 +663,35 @@ impl<S: Store> CommandLayer<S> {
     /// What the reading `solve.locks` answers: every layer, and with a `layer` its members and, when `slots` asks for
     /// them, the slots that it holds now.
     pub fn solve_locks(&self, asked: &Value) -> Result<Value, Error> {
+        let of = Standing {
+            state: self.state_digest().to_owned(),
+            jumble: self.jumbled.is_some(),
+            policy: self.policy,
+            orbits: self.protected.orbits().to_vec(),
+            writes: self.layers.writes,
+        };
+        let mut kept = self.layers.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let told = match &mut *kept {
+            Some(told) if told.of == of => told,
+            other => other.insert(Told { of, list: None, layer: None }),
+        };
+        let whole = asked.as_object().is_some_and(|fields| fields.is_empty());
+        let known = match whole {
+            true => told.list.as_ref(),
+            false => told.layer.as_ref().filter(|(layer, _)| layer == asked).map(|(_, answer)| answer),
+        };
+        if let Some(answer) = known {
+            return Ok(answer.clone());
+        }
+        let answer = self.read_locks(asked)?;
+        match whole {
+            true => told.list = Some(answer.clone()),
+            false => told.layer = Some((asked.clone(), answer.clone())),
+        }
+        Ok(answer)
+    }
+
+    fn read_locks(&self, asked: &Value) -> Result<Value, Error> {
         let form =
             || Error::new(code::ARGUMENT_FORM, "the locks are read with a layer, and its slots, or with nothing");
         let fields = asked.as_object().ok_or_else(form)?;

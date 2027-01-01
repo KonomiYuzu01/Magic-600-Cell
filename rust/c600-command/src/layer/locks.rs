@@ -40,6 +40,11 @@ pub(super) fn row(id: &str) -> bool {
     ROWS.contains(&id)
 }
 
+/// Whether `id` writes the layers of locks, and so raises the revision of the protection.
+pub(crate) fn writes(id: &str) -> bool {
+    WRITERS.contains(&id)
+}
+
 /// The most places and pieces that a layer holds one by one, and the most groups.
 pub const MEMBERS: usize = 4_096;
 /// How many pieces a [`Touch`] names; the rest of them are counted.
