@@ -15,12 +15,14 @@ My own code in it, which nobody else has read: `bc4fdf32`, `fcc64bdc`, and all o
 | `bc4fdf32`, Rust workspace, each touched crate | command 1151, session 575, overlay 158, jumble-tool 119, render 53, research 142, k2-judge 363, migrate 177, editor 56 and the small ones | session `k2_store` r2_1 and r2_3 (only as root); research `panel_driver_end_to_end` (mended by `b0752871`, which comes with W13) |
 | `bc4fdf32`, host without `lifecycle` | all but the list in the draft | `research` `all_eleven_built_rows_run_live_and_unbuilt_rows_say_so_plainly`: not on any earlier list, perhaps mended by `b0752871` too; look at it |
 | `bc4fdf32`, shell editor | 246 | four, explained below |
-| `bc4fdf32`, host `lifecycle` | not finished when this was written | |
+| `bc4fdf32`, host `lifecycle` | 113 of 142; I stopped the run before the last 25 | `a_caller_gets_what_it_got_before` twice and `a_session_in_recovery_keeps_its_unsaved_documents`, all known; `an_undo_goes_back_over_a_start_with_a_slot_map`, new, below |
 | `5a36febf`, log and session | 69 and 584 | r2_1 and r2_3 |
 | The last commit, `c600-overlay --test own` | 43 | none |
 | The last commit, `c600-shell-editor --test packages` | 64, two of them new | none |
 
 Nothing else ran on the last commit: no other suite of the host, no `c600-command`, no clippy.
+
+`an_undo_goes_back_over_a_start_with_a_slot_map` is a seam of W9 with the round. It undoes a new solve without the solver's yes, by the row and by the key, and the round refuses both now. So the test is most likely older than the rule. I read only the test; its message was not seen.
 
 The four reds of the shell editor are no faults of the program:
 
