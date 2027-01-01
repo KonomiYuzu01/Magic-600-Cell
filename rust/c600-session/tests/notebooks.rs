@@ -899,6 +899,72 @@ fn a_picture_is_not_lost_while_its_notebook_changes() {
     assert_eq!(contents(&docs, &at_ring), had);
 }
 
+/// A cell that the notebook has no room for is refused before its picture is kept, so nothing is left that no text names.
+#[test]
+fn a_picture_without_room_for_its_cell_is_not_kept() {
+    let desk = Desk::new();
+    let mut docs = desk.start();
+    let long = "x".repeat(notebook::MAX_CELL_BYTES + 1);
+    let many: Vec<_> = (0..notebook::MAX_PICTURES as u8).map(|n| (format!("p{n}.png"), picture(n))).collect();
+    let full = notebook("full", &many.iter().map(|(name, bytes)| (&**name, &**bytes)).collect::<Vec<_>>());
+    for (text, caption) in [(notebook("one", &[]), &*long), (full, "one more")] {
+        let made = create(&mut docs, &text);
+        let new = NewPicture { name: "new.png", caption, after: None, bytes: &picture(200) };
+        let refused = docs.worker(Arc::default()).picture_cell((&made, number(&docs, &made)), &new).unwrap_err();
+        assert_eq!(refused.code, code::ARGUMENT_FORM, "{}", refused.detail);
+        assert_eq!((contents(&docs, &made), desk.kept()), (text, Vec::new()));
+    }
+}
+
+/// A save that goes on for longer than an operation waits is no reason to refuse the picture: its thread has no one waiting
+/// for it, so it looks again until the save is done, and the cell comes into the text that is there then.
+#[test]
+fn a_picture_waits_for_a_long_save() {
+    let (a, b) = (picture(1), picture(2));
+    let desk = Desk::new();
+    let mut docs = desk.start();
+    let made = create(&mut docs, &notebook("one", &[]));
+    docs.save_as(&made, "home/ring.6nb").unwrap();
+    docs.add_picture(&made, "a.png", &a).unwrap();
+    docs.with(|s| s.edit(&made, &notebook("two", &[("a.png", &a)]))).unwrap();
+
+    let (begun, begins) = std::sync::mpsc::channel();
+    let (goes, go) = std::sync::mpsc::channel::<()>();
+    let save = std::thread::spawn({
+        let (mut docs, made) = (docs.clone(), made.clone());
+        move || {
+            on_points(Some(Box::new(move |point| {
+                if point == Point::Pictured {
+                    begun.send(()).unwrap();
+                    go.recv().unwrap();
+                }
+                true
+            })));
+            docs.save(&made)
+        }
+    });
+    begins.recv().unwrap();
+    // Three times the time is over. Then the save goes on.
+    let waits = std::cell::Cell::new(0);
+    on_points(Some(Box::new(move |point| {
+        if point == Point::Waits {
+            waits.set(waits.get() + 1);
+            if waits.get() == 4 {
+                goes.send(()).unwrap();
+            }
+            std::thread::yield_now();
+        }
+        waits.get() > 3
+    })));
+    let cell = docs.worker(Arc::default()).picture_cell((&made, number(&docs, &made)), &asked("b.png", None, &b));
+    on_points(None);
+    save.join().unwrap().unwrap();
+    docs.with(|s| s.put_picture_cell(&cell.unwrap())).unwrap().expect("the text that the save wrote");
+    assert_eq!(cells(&docs, &made).len(), 3);
+    docs.save(&made).unwrap();
+    assert_eq!(whole(&desk.root.join("home/ring.6nb")), contents(&docs, &made));
+}
+
 /// 4: a picture is given for the opening and the digest that the window shows, and for no other.
 #[test]
 fn a_picture_is_read_for_the_cell_that_is_shown() {

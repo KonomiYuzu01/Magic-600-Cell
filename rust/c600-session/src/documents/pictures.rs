@@ -263,24 +263,34 @@ fn notebook_of(
 
 /// Keeps `bytes` as a picture for the notebook `document` ([`SharedDocuments::add_picture`]).
 pub(super) fn add(held: &mut impl Held, document: &str, name: &str, bytes: &[u8]) -> Result<Value, Error> {
-    let refused = |why: String| Err(Error::new(layer_code::ARGUMENT_FORM, why));
     let (contents, file) = notebook_of(held, (document, None))?;
+    let (name, sha256) = chosen(held, (&contents, file), name, bytes)?;
+    keep(held, &sha256, bytes)?;
+    let size = Value::Int(bytes.len() as i64);
+    Ok(json::object([("name", text(&name)), ("sha256", text(&sha256)), ("bytes", size)]))
+}
+
+/// The name that `bytes` get as a picture of the notebook with the text `contents` in `file`, with their digest: `name`, or one
+/// made from it while that is taken. Refused is what is no picture for it. Nothing is kept here.
+fn chosen(
+    held: &mut impl Held,
+    (contents, file): (&[u8], Option<String>),
+    name: &str,
+    bytes: &[u8],
+) -> Result<(String, String), Error> {
+    let refused = |why: String| Err(Error::new(layer_code::ARGUMENT_FORM, why));
     if !notebook::picture_name(name) {
         return refused(format!("`{name}` is not the name of a picture's file (.png, .jpg, .jpeg, .webp or .bmp)"));
     }
     if bytes.is_empty() || bytes.len() as u64 > MAX_PICTURE_BYTES {
         return refused(format!("a picture has 1 byte to {} MiB", MAX_PICTURE_BYTES >> 20));
     }
-    let pictures = match named(&contents) {
+    let pictures = match named(contents) {
         Ok(pictures) => pictures,
         Err(problem) => return refused(format!("the notebook does not read: {problem}")),
     };
     let sha256 = sha256_hex(bytes);
-    let (files, own, places) = held.with(|s| {
-        // From here on no sweep takes it, though no text names it yet.
-        s.pictures.insert(sha256.clone());
-        Ok((s.files.clone(), s.own(), s.places.clone()))
-    })?;
+    let files = held.with(|s| Ok(s.files.clone()))?;
     // Beside a notebook whose folder is gone nothing can be looked at. The next save there does it.
     let file = file.filter(|file| files.exists(file).is_ok());
     // A folder of pictures that does not open, as a link, says so once, and not for each name.
@@ -301,19 +311,28 @@ pub(super) fn add(held: &mut impl Held, document: &str, name: &str, bytes: &[u8]
     let (stem, end) = name.rsplit_once('.').unwrap_or((name, ""));
     let numbered = (2u32..=10_000).map(|n| format!("{stem}-{n}.{end}"));
     let mut names = std::iter::once(name.to_owned()).chain(numbered).filter(|name| notebook::picture_name(name));
-    let Some(name) = names.find(free) else {
-        return refused(format!("no name made from `{name}` is free beside the notebook"));
-    };
-    let at = stored(&sha256);
+    match names.find(free) {
+        Some(name) => Ok((name, sha256)),
+        None => refused(format!("no name made from `{name}` is free beside the notebook")),
+    }
+}
+
+/// Keeps a picture's `bytes` under their digest in the session's own files, synced.
+fn keep(held: &mut impl Held, sha256: &str, bytes: &[u8]) -> Result<(), Error> {
+    let (own, places) = held.with(|s| {
+        // From here on no sweep takes it, though no text names it yet.
+        s.pictures.insert(sha256.to_owned());
+        Ok((s.own(), s.places.clone()))
+    })?;
+    let at = stored(sha256);
     let place = places.acquire(own.as_ref(), &at)?.ok_or_else(|| busy("this picture is being written"))?;
-    if look(own.as_ref(), &at, &sha256).0 != PictureState::Whole {
+    if look(own.as_ref(), &at, sha256).0 != PictureState::Whole {
         // What has the name does not have its bytes: a damaged copy, which nobody can read.
         if !own.create(&place, bytes)? {
             own.write_at(place, bytes, &mut || ())?;
         }
     }
-    let size = Value::Int(bytes.len() as i64);
-    Ok(json::object([("name", text(&name)), ("sha256", text(&sha256)), ("bytes", size)]))
+    Ok(())
 }
 
 /// The picture `name` of the notebook `document` ([`SharedDocuments::picture`]), and only one with the digest `sha256` where
@@ -380,15 +399,14 @@ pub(super) fn cell(
 ) -> Result<PictureCell, Error> {
     let refused = |problem: notebook::Problem| Error::new(layer_code::ARGUMENT_FORM, problem.to_string());
     notebook_of(held, (document, Some(number)))?;
-    in_turn(held, number, |held| links::present(held, document, number))?;
-    // Before the picture gets its name, so that a name which is taken since is never put into the text.
+    after_saves(held, number, |held| links::present(held, document, number))?;
+    // The name, the cell and its place are all of this one text.
     let (contents, (edit, file)) = held.with(|s| {
         let doc = s.current(document, number)?;
         Ok((doc.contents.clone(), stands(doc)?))
     })?;
-    let kept = add(held, document, new.name, new.bytes)?;
-    let word = |key: &str| kept.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-    let (name, sha256, bytes) = (word("name"), word("sha256"), new.bytes.len() as u64);
+    let (name, sha256) = chosen(held, (&contents, file.clone()), new.name, new.bytes)?;
+    let bytes = new.bytes.len() as u64;
     let mut book = notebook::read(&contents).map_err(refused)?;
     let at = new.after.map_or(0, |after| book.place(after).map_or(book.cells().len(), |at| at + 1));
     let id = book.fresh_id();
@@ -400,8 +418,10 @@ pub(super) fn cell(
         ("bytes", Value::Int(bytes as i64)),
         ("caption", text(new.caption)),
     ]);
-    let body = Body::Picture { name, sha256, bytes, caption: new.caption.to_owned() };
+    let body = Body::Picture { name, sha256: sha256.clone(), bytes, caption: new.caption.to_owned() };
     notebook::apply(&mut book, Edit::Insert { at, cell: Cell { id, body, extra: Vec::new() } }).map_err(refused)?;
+    // Only a picture that gets its cell is kept.
+    keep(held, &sha256, new.bytes)?;
     let contents = notebook::write(&book);
     Ok(PictureCell { document: document.to_owned(), number, edit, file, contents, cell: told, at })
 }

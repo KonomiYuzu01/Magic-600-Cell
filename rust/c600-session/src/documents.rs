@@ -185,7 +185,8 @@ fn pass(point: Point) -> Option<bool> {
 // ----- one at a time -----
 
 /// How long an operation waits for another one that has what it needs. Nothing waits without a limit, an exit least of all;
-/// whoever waited so long is refused as busy and changes nothing.
+/// whoever waited so long is refused as busy and changes nothing. Only a thread of its own that the window asks for a
+/// picture's cell looks again ([`after_saves`]).
 const PATIENCE: Duration = c600_command::documents::TURN_LIMIT;
 
 /// Things that are had by one operation at a time: documents, while they are saved, or folders, while a file in them gets
@@ -2408,6 +2409,21 @@ fn in_turn<H: Held, T>(held: &mut H, number: u64, work: impl FnOnce(&mut H) -> R
     let turn = turns.enter(number, |one, other| one == other, PATIENCE);
     let _turn = turn.ok_or_else(|| busy("a save of this document is under way"))?;
     work(held)
+}
+
+/// [`in_turn`] for a thread that nobody waits for: it looks again for as long as the save goes on and the session is open.
+fn after_saves<H: Held, T>(
+    held: &mut H,
+    number: u64,
+    work: impl FnOnce(&mut H) -> Result<T, Error>,
+) -> Result<T, Error> {
+    loop {
+        let turns = held.with(|store| Ok(store.turns.clone()))?;
+        let turn = turns.enter(number, |one, other| one == other, PATIENCE);
+        if turn.is_some() {
+            return work(held);
+        }
+    }
 }
 
 /// Resolve the private name independently of any document. An absent folder grants no ownership.
