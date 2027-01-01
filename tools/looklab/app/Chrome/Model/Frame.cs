@@ -442,8 +442,17 @@ public sealed class FrameModel
     public static bool Same(string a, string b)
     {
         if (a == b) return true;
-        try { using JsonDocument one = J.Parse(a), two = J.Parse(b); return JsonElement.DeepEquals(one.RootElement, two.RootElement); } catch (JsonException) { return false; }
+        try { using JsonDocument one = J.Parse(a), two = J.Parse(b); return Same(one.RootElement, two.RootElement); } catch (JsonException) { return false; }
     }
+    // .NET has this from version 9 on; the product is built for 8.
+    private static bool Same(JsonElement a, JsonElement b) => a.ValueKind == b.ValueKind && a.ValueKind switch
+    {
+        JsonValueKind.Object => a.EnumerateObject().Count() == b.EnumerateObject().Count() && a.EnumerateObject().All(one => b.TryGetProperty(one.Name, out JsonElement other) && Same(one.Value, other)),
+        JsonValueKind.Array => a.GetArrayLength() == b.GetArrayLength() && a.EnumerateArray().Zip(b.EnumerateArray()).All(pair => Same(pair.First, pair.Second)),
+        JsonValueKind.Number => a.GetDouble().Equals(b.GetDouble()),
+        JsonValueKind.String => a.GetString() == b.GetString(),
+        _ => true,
+    };
     // The arrangement that is shown, whoever made it.
     public string Plain() => Text(null);
     // The arrangement as the solver's hand left it: what is told as rearranged, and what is written to a file.
