@@ -361,11 +361,13 @@ impl<'a> Host<'a> {
             object(vec![("run", Json::text(&entry.run)), ("answer", super::answers::reproduction_json(&entry.answer))])
         });
         let exports = self.exports.iter().map(super::answers::export_json);
-        // The version counts every write of a record, so it says as much as its bytes.
+        // The version counts every write of a record, so it says as much as its bytes. Without a claim nothing is said of
+        // them, and the digest is the one that a session had before there were claims.
         let own = self.own.iter().map(|(name, record)| {
             object(vec![("record", Json::text(name)), ("version", int(record.version as usize))])
         });
-        sha(&object(vec![
+        let own: Vec<Json> = own.collect();
+        let mut data = vec![
             ("grant", self.grant.json()),
             ("imports", list(imports)),
             (
@@ -379,8 +381,11 @@ impl<'a> Host<'a> {
             ),
             ("reproductions", list(reproductions)),
             ("exports", list(exports)),
-            ("own", list(own)),
-        ]))
+        ];
+        if !own.is_empty() {
+            data.push(("own", list(own)));
+        }
+        sha(&object(data))
     }
 
     /// Takes every queued program job from `layer` and runs those of [`MODULE`]; the jobs of other entries are
