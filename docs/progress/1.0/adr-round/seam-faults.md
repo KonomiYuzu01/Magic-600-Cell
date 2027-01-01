@@ -27,6 +27,15 @@ A test of a fault that stands is `#[ignore = "red: seam fault <n>"]`, so that th
 - **What would repair it:** `left_out` of the check (`left_out` in `rust/c600-session/src/documents.rs`) also counts the
   records of the log's workspace nodes, at least the macros and the sets by their kinds.
 
+### 3. A research session without a claim had another digest than before (P9-H, repaired)
+
+- **What happens:** the digest of the research data (`research` in the answers of the research host) names the solver's own
+  claims since P9-H, also where there are none. So a caller got another digest for a session that had not changed. It tells
+  only whether an answer is stale, is compared within one run of the program and is kept in no solve, so nothing was lost.
+- **Test:** `a_caller_gets_what_it_got_before` and its copy beside an opening (`tests/lifecycle.rs`), red in the round.
+- **Repaired** here in `Host::research` (`rust/c600-research/src/panel/host.rs`): claims count once there is one. The stored
+  answer stays as it was.
+
 ## Open points, no faults
 
 - **A practice copy does not say what it leaves out.** It has the locks, the plan, Next, the roles and the drafts of its
