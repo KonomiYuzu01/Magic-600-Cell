@@ -616,6 +616,8 @@ internal static partial class Program
         tests.AddRange(K2NamesTests());
         // k2-b-days: Q13.4, B-41, B-42, B-40, B-22.
         tests.AddRange(K2DaysTests());
+        // ADR round, P1: one way to turn, and the row of steps.
+        tests.AddRange(AdrP1Tests());
         tests.AddRange(WindowTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)

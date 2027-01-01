@@ -1755,8 +1755,9 @@ impl<S: Store> CommandLayer<S> {
             return Err(unadmitted("invalid solve timer entry"));
         }
         let meta = Meta::replay(stored);
-        if solving::row(&stored.row) && stored.kind != TransactionKind::Record {
-            return Err(unadmitted("a solving row must write one record"));
+        let writes = matches!(stored.kind, TransactionKind::Record | TransactionKind::Workspace);
+        if solving::row(&stored.row) && !writes {
+            return Err(unadmitted("a solving row writes records and nothing else"));
         }
         if roles::row(&stored.row) {
             self.replay_role_action(stored).map_err(|detail| unadmitted(&detail))?;
@@ -1891,6 +1892,8 @@ impl<S: Store> CommandLayer<S> {
                     self.replay_macro_import(stored).map_err(|detail| unadmitted(&detail))?;
                 } else if setups::row(&stored.row) {
                     self.replay_setup(stored)?;
+                } else if solving::row(&stored.row) {
+                    self.replay_solving_writes(stored).map_err(|detail| unadmitted(&detail))?;
                 } else if !roles::switches(&stored.row)
                     && stored.records.iter().any(|write| reserved_by_row(&write.name))
                 {
@@ -3161,7 +3164,7 @@ impl<S: Store> CommandLayer<S> {
         let named = argument_names(row, args)?;
         forms::check(row, named, &self.revision)?;
         if solving::row(&row.id) {
-            self.solving_value(&row.id, args)?;
+            self.solving_writes(&row.id, args)?;
         }
         self.check_role(&row.id, args)?;
         self.check_setup(&row.id, args)?;
