@@ -1310,6 +1310,45 @@ fn a_tool_that_is_gone_is_missing_by_its_own_name() {
     }
 }
 
+/// Never: a macro that a step back and the step again brought back is said to be missing. It stands at a later version, as
+/// every record does (KN0.8), and is the macro that the plan names: the plan says at which version, and takes it over.
+/// Another macro in its place is another one, whatever its version.
+#[test]
+fn a_tool_that_came_back_is_the_tool_of_the_plan() {
+    let mut f = Solve::new();
+    f.turn(&star(4));
+    f.save("ring", &star(4));
+    f.plan(&[order(&[4]), edit("tool", Some(4), macro_tool("ring", 1))]);
+    let tool = |missing: bool, version: i64| {
+        let Value::Object(mut tool) = macro_tool("ring", version) else { unreachable!() };
+        tool.extend([("name".to_owned(), text("ring")), ("missing".to_owned(), Value::Bool(missing))]);
+        Value::Object(tool)
+    };
+    let told = |f: &Solve, tool: Value| {
+        for f in [f, &f.reopened()] {
+            assert_eq!((f.tile(4, "tool"), f.told("next").get("tool")), (tool.clone(), Some(&tool)));
+        }
+    };
+    f.desk_undo();
+    told(&f, tool(true, 1));
+    f.refuses(TAKE, f.taking(4, true, false), code::NAMED_OBJECT_INVALID);
+    f.desk_redo();
+    told(&f, tool(false, 3));
+    f.save("ring", &star(7));
+    told(&f, tool(true, 1));
+    f.refuses(TAKE, f.taking(4, true, false), code::NAMED_OBJECT_INVALID);
+    f.desk_undo();
+    told(&f, tool(false, 5));
+    f.switch(4);
+    let receipt = f.press(TAKE, f.taking(4, true, false));
+    let Status::Completed(done) = &receipt.status else { panic!("{:?}", receipt.status) };
+    let taken = f.layer.plan_taken(&done.result.as_ref().unwrap().digest).unwrap();
+    assert_eq!(taken.get("tool"), Some(&macro_tool("ring", 5)));
+    // At a version that never stood there is nothing, also where the macro itself stands.
+    f.plan(&[edit("tool", Some(4), macro_tool("ring", 6))]);
+    told(&f, tool(true, 6));
+}
+
 // ----- 6: a stop, and a journal -----
 
 /// Never: a line that the solver wrote is lost at a stop, or half of a press stands there. Wherever the journal ends, the

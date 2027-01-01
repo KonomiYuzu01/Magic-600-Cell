@@ -1398,6 +1398,9 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     last_seen: Option<u64>,
     /// The workspace records by name (KN5's stage 3).
     records: BTreeMap<String, WorkspaceRecord>,
+    /// What each version of a macro held, by its record and version. A step taken back and taken again writes the same macro
+    /// at a later version, and it is still the one that a plan named before ([`plan`]). A replay rebuilds it.
+    macro_versions: BTreeMap<(String, u64), Arc<RecordValue>>,
     /// The values the solver kept with `workspace.set`, as record name and value digest (ADR-D01.12; draft): what the
     /// one-key commit takes as the solver's own macro. A replay rebuilds them.
     kept: BTreeSet<(String, String)>,
@@ -1557,6 +1560,7 @@ impl<S: Store> CommandLayer<S> {
             settle_interval: SETTLE_DRAFT,
             last_seen: None,
             records: BTreeMap::new(),
+            macro_versions: BTreeMap::new(),
             kept: BTreeSet::new(),
             rollback: None,
             last_step: None,
@@ -4803,6 +4807,9 @@ impl<S: Store> CommandLayer<S> {
             let record = self.records.entry(name.clone()).or_default();
             record.version += 1;
             let before = std::mem::replace(&mut record.value, value.clone().map(Arc::new));
+            if let Some(value) = record.value.as_ref().filter(|_| name.starts_with(MACRO_PREFIX)) {
+                self.macro_versions.insert((name.clone(), record.version), value.clone());
+            }
             let words = before.and_then(|before| solve_record::read(name, &before));
             self.completion.earlier.extend(words.map(|words| (name.clone(), words)));
         }
