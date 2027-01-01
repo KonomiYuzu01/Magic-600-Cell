@@ -340,7 +340,7 @@ impl<S: Store> CommandLayer<S> {
     /// pieces home there (`better`) or fewer (`worse`), or why there is none now (`unavailable`). It loads no state.
     pub fn checkpoints(&self, after: Option<u64>, limit: usize) -> Result<Value, Error> {
         let (gate, now) = (self.availability(RESTORE_ROW), self.completion().facts);
-        let prints = (!self.protected.orbits().is_empty()).then(|| self.prints()).flatten();
+        let prints = (!self.locks().is_empty()).then(|| self.prints()).flatten();
         let row = |(order, mark): (&u64, &Mark)| {
             let orbits = |better: bool| {
                 let rows = now.iter().zip(&mark.home).flat_map(|(now, then)| now.orbits.iter().zip(then).skip(1));

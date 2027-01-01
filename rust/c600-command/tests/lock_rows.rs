@@ -1024,6 +1024,52 @@ fn an_orbit_is_held_not_at_all_in_part_or_whole() {
 const PROTECT: &str = "protection.position.protect";
 const RELEASE: &str = "protection.position.release";
 
+/// Never: the list of the marks names a return that the press makes as one that cannot be made, or the other way round. A
+/// layer that holds whole orbits stands in the way of a return as an orbit that is locked by itself does: under Net when
+/// the return changes the orbit, under Strict always.
+#[test]
+fn the_list_of_marks_says_of_a_return_what_the_press_does() {
+    let changed = |letters: &[i64]| -> BTreeSet<u64> {
+        let kernel = kernel();
+        let recipe = kernel.word(letters).unwrap();
+        let turned = kernel.derive(&kernel.solved(), &recipe, &ProtectedSet::none()).unwrap();
+        let c600_kernel::Derivation::Derived(end) = turned else { panic!("nothing is locked") };
+        let moved = end.state.labels().iter().enumerate().filter(|(slot, label)| *slot as i32 != **label);
+        moved.map(|(slot, _)| orbit_of(kernel.slot_positions()[slot] as u64)).collect()
+    };
+    let all: BTreeSet<u64> = (0..c600_kernel::ORBITS as u64).collect();
+    let words = (3..1_200).step_by(2).map(|b| [1, b, -1, -b]);
+    let mut words = words.map(|word| (word, changed(&word))).filter(|(_, orbits)| !orbits.is_empty());
+    let (word, moves) = words.find(|(_, orbits)| orbits.len() < all.len()).expect("a word that leaves an orbit alone");
+    let (moved, still) = (*moves.first().unwrap(), *all.difference(&moves).next().unwrap());
+
+    for (policy, orbit, by_layer) in [("net", still, true), ("net", moved, true), ("strict", still, true)]
+        .into_iter()
+        .chain([("net", still, false), ("net", moved, false), ("strict", still, false)])
+    {
+        let case = format!("{policy}, orbit {orbit}, a layer: {by_layer}");
+        let mut f = Solve::new();
+        mark(&mut f);
+        f.turn(&word);
+        f.policy(policy);
+        if by_layer {
+            f.keep("Ring", holds(&[], &[], &[], &[orbit]), true);
+        } else {
+            f.lock_orbits(&[orbit]);
+        }
+        let page = f.layer.checkpoints(None, 10).unwrap();
+        let way = page.get("marks").and_then(Value::as_array).unwrap()[0].get("return").unwrap().clone();
+        let free = policy == "net" && orbit == still;
+        assert_eq!(way.get("unavailable").is_none(), free, "{case}: {way:?}");
+        let pressed = restore(&mut f);
+        assert_eq!(landed(&pressed), free, "{case}: {:?}", pressed.status);
+        if !free {
+            let said = way.get("unavailable").and_then(Value::as_str).unwrap();
+            assert_eq!(said, refusal(&pressed).detail, "{case}");
+        }
+    }
+}
+
 fn at_place(place: u64, mode: &str) -> Value {
     object([("position", number(place)), ("mode", text(mode))])
 }
