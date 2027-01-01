@@ -815,6 +815,7 @@ pub use workspace::{
 /// The sources of the command layer and its loop runner, with the stored command table, hashed into [`build`].
 pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/Cargo.toml", include_bytes!("../Cargo.toml")),
+    ("c600-command/src/actions.rs", include_bytes!("actions.rs")),
     ("c600-command/src/assistance.rs", include_bytes!("assistance.rs")),
     ("c600-command/src/availability.rs", include_bytes!("availability.rs")),
     ("c600-command/src/bin/c600-jumble-route.rs", include_bytes!("bin/c600-jumble-route.rs")),
