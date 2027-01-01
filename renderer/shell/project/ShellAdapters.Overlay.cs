@@ -34,6 +34,13 @@ internal sealed record OverlayChrome(AppearancePanel Appearance, Action<Keymap> 
 internal static partial class ShellAdapters
 {
     public static IOverlayAdapter Overlay { get; } = new OverlayAdapter();
+
+    /// <summary>The press back to the stored layout (work.layout.reset, workspace.reset). The record of a run tells it from a pull at the
+    /// panels that ends in the same place. Of a layout that is not in use nothing moves.</summary>
+    internal static void LayoutBack(ChromeFrame frame, string? layout)
+    {
+        if (frame.ResetWorkspace(layout) && (layout ?? frame.Workspace) == frame.Workspace) Overlay.Session.LayoutBack();
+    }
 }
 
 internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow

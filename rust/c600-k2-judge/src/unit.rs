@@ -1243,6 +1243,21 @@ mod tests {
         assert!(!said(ARRANGED, &[named(int(4)), row("twist.apply")]));
     }
 
+    /// Three rows as the program's host wrote them (its test `a_stored_arrangement_says_what_changed`): a pull at a panel, the way back, and
+    /// the same arrangement once more, of which no press is known.
+    #[test]
+    fn m2_reads_the_rows_that_the_host_wrote() {
+        let rows = [(r#""layout_parts":4,"layout_press":502,"#, 13), (r#""layout_parts":36,"layout_press":502,"#, 17), (r#""layout_parts":0,"#, 25)].map(|(told, seq)| {
+            let row = format!(r#"{{"at":48191073710900,"decision":0,"events":0,"from":"host","id":2,"kind":"dispatch","launch":7,{told}"look":0,"press":0,"previews":0,"row":"fae85529362d97408ca30bc639c734365abca4bfc60671dc12ccb59d8119ebb7","seq":{seq}}}"#);
+            json::parse(row.as_bytes()).unwrap()
+        });
+        assert_eq!(
+            rows.iter().map(|row| (evidence::foreign(row), nat(row, "layout_parts").unwrap())).collect::<Vec<_>>(),
+            [(None, 4), (None, 36), (None, 0)]
+        );
+        assert!(gaps(ARRANGED, &rows, &[]).is_empty());
+    }
+
     /// The window can store a layout some time after the input that changed it, and names that input then.
     #[test]
     fn a_stored_layout_names_its_input_by_every_condition() {

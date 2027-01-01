@@ -476,6 +476,7 @@ internal static partial class Program
         tests.AddRange(K2C1Tests());
         tests.AddRange(K2C5Tests());
         tests.AddRange(HandTests());
+        tests.AddRange(PartsTests());
         // K2 wiring package P2: the solve's lifecycle in the window.
         tests.AddRange(K2P2Tests());
         // K2 wiring package P3: the session's documents, recorder and views in the window.

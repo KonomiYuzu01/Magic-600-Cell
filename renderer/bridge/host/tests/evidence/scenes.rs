@@ -55,6 +55,7 @@ pub fn play(name: &str, root: &Path) {
         "turns" => turns(root),
         "customised" => customised::play(root),
         "found" => found(root),
+        "arranged" => arranged(root),
         "back" => back(root),
         "again" => again(root),
         "damaged" => damaged(),
@@ -1166,6 +1167,25 @@ fn views() {
     runs("forever");
 }
 
+/// The window stores arrangements of its own, and tells of each what it changed and which press did it. Of the third it tells nothing,
+/// and what it told before the fourth was of one that never went out.
+fn arranged(root: &Path) {
+    let run = Run::new();
+    run.open(&root.join("a"), M6H_PUZZLE_JUMBLE_OFF);
+    let stored = |hand: &str| run.invoke("work.layout.set", json::object([("layout", args([("hand1", hand)]))]));
+    m6h_evidence(1, 502, 0);
+    m6h_evidence(1, 0, 0);
+    m6h_evidence(17, 502, 4);
+    run.invoke("timer.pause", args([("reason", "user")]));
+    stored("AAAAYWJj");
+    m6h_evidence(17, 502, 36);
+    stored("AAAAZGVm");
+    stored("AAAAZ2hp");
+    m6h_evidence(17, 502, 36);
+    m6h_evidence(17, 0, 0);
+    stored("AAAAYWJj");
+}
+
 /// A full M9 research flow beside a live solve: refused import, valid import, claims, R01 check + report + read +
 /// reproduce, second failed check, synchronously refused call, close, and solve untouched.
 /// The rows that say what was counted, checked and saved, and what only the window knows: an object that it showed, a help card, the
@@ -1235,19 +1255,6 @@ fn found(root: &Path) {
     named(2, 0, "solve");
     m6h_evidence(15, 1, 0);
     m6h_evidence(1, 0, 0);
-    let stored = |ratio: &str| {
-        let layout = json::object([("pair", args([("ratio", ratio)]))]);
-        run.invoke("work.layout.set", json::object([("layout", layout)]));
-        run.answer();
-    };
-    m6h_evidence(17, 502, 0);
-    run.invoke("timer.pause", args([("reason", "user")]));
-    run.answer();
-    stored("0.4");
-    stored("0.6");
-    m6h_evidence(17, 502, 0);
-    m6h_evidence(17, 0, 0);
-    stored("0.5");
     run.close();
 }
 
