@@ -40,9 +40,10 @@ public sealed partial class ValueField : HBoxContainer
         Caption.Pressed += () => model.Reset(field.Id);
         Value = ChromeWidgets.Tool("", "", false, field.IsFact ? "FieldFact" : "FieldValue");
         Value.Alignment = HorizontalAlignment.Right; Value.CustomMinimumSize = new Vector2(tokens().Px("control.height") * (field.IsFact ? 3f : 2.4f), 0);
-        if (!field.IsFact) { Value.MouseDefaultCursorShape = CursorShape.Hsize; Value.GuiInput += Gesture; Value.FocusMode = FocusModeEnum.All; AddChild(Mark); }
-        AddChild(Caption); AddChild(Value);
-        if (!field.IsFact) { AddChild(Ladder); Ladder.Draw += DrawLadder; }
+        if (!field.IsFact) { Value.MouseDefaultCursorShape = CursorShape.Hsize; Value.GuiInput += Gesture; Value.FocusMode = FocusModeEnum.All; Ladder.Draw += DrawLadder; }
+        // A fact has neither mark nor ladder. They stand in it all the same, so that they go when it goes.
+        Mark.Visible = Ladder.Visible = !field.IsFact;
+        AddChild(Mark); AddChild(Caption); AddChild(Value); AddChild(Ladder);
         Refresh();
     }
 

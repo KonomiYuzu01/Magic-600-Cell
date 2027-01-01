@@ -177,22 +177,23 @@ public static class Parts
 // of them cannot leave, those that left go home and the caller hears of it; when one cannot come home, the others wait with it.
 public sealed class PartsTogether : ISurfaceBody
 {
-    public IReadOnlyList<IPart> Parts { get; }
+    public IReadOnlyList<ISurfaceBody> Parts { get; }
     // Those that left where they stood and are not home yet.
-    private readonly List<IPart> left = new();
-    public PartsTogether(IEnumerable<IPart> parts)
+    private readonly List<ISurfaceBody> left = new();
+    public PartsTogether(IEnumerable<ISurfaceBody> parts)
     {
         Parts = parts.ToArray();
         if (Parts.Count == 0) throw new ArgumentException("a unit without a part");
     }
 
-    public void Settle() { foreach (IPart part in Parts) Safe.Raise(part.Settle); }
+    // Each tells of its text, also after one that cannot; the first reason stands for the unit.
+    public string? Settle() { string? no = null; foreach (ISurfaceBody part in Parts) { string? its = Surfaces.Told(part); no ??= its; } return no; }
 
     public void Leave()
     {
         Exception? stuck = null;
         left.Clear();
-        foreach (IPart part in Parts)
+        foreach (ISurfaceBody part in Parts)
             try { part.Leave(); left.Add(part); } catch (Exception error) { stuck ??= error; }
         if (stuck == null) return;
         Home();
@@ -201,13 +202,13 @@ public sealed class PartsTogether : ISurfaceBody
 
     public bool Home()
     {
-        var came = new List<IPart>();
-        foreach (IPart part in left)
+        var came = new List<ISurfaceBody>();
+        foreach (ISurfaceBody part in left)
         {
             bool home = false;
             try { home = part.Home(); } catch (Exception error) { Safe.Report(error); }
             if (home) { came.Add(part); continue; }
-            foreach (IPart one in came) Safe.Raise(one.Leave);
+            foreach (ISurfaceBody one in came) Safe.Raise(one.Leave);
             return false;
         }
         left.Clear();

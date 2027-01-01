@@ -27,7 +27,7 @@ public sealed class ShellChrome
 {
     public const string NotHere = "not in this build yet";
     // K2: what an empty place says in the solver's start.
-    private static string Stands(string place) => ShellJumble.Solving ? Instead.At(place) : NotHere;
+    private static string Stands => ShellJumble.Solving ? RowWords.NotBuilt : NotHere;
 
     public ChromeFrame Frame { get; }
     /// <summary>Runs a row as the palette does (unavailable reason, echo, then the row): the D02 script player's command step.</summary>
@@ -194,11 +194,11 @@ public sealed class ShellChrome
         // History entry that earned it, and rewards off hides only the mark's drawing.
         if (history != null) history.EarnedMarks = ShellJumble.On;
         frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));
-        foreach (var panel in ShellParts.Panels)
+        foreach (var panel in ShellParts.Panels.Where(panel => ShellParts.Here(panel.Id)))
         {
             // K2 P4: the Library is the open solve's own. The sample window puts its library there itself.
             frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)
-                : ChromeBody.PaneState("notdrawn", panel.Title + ": " + Stands(panel.Id)), draws: panel.Id is "slot.1" or "slot.2");
+                : ChromeBody.PaneState("notdrawn", panel.Title + ": " + Stands), draws: panel.Id is "slot.1" or "slot.2");
         }
         var appearance = new AppearancePanel(look);
         frame.AddDockPanel(DockSide.Right, "appearance", "Appearance", "panel.appearance", appearance);
@@ -223,13 +223,13 @@ public sealed class ShellChrome
         }
         var specimen = new TokenSpecimen();
         frame.AddDockPanel(DockSide.Left, "tokens", "Tokens", "panel.tokens", specimen);
-        foreach (var pane in ShellParts.Panes)
+        foreach (var pane in ShellParts.Panes.Where(pane => ShellParts.Here(pane.Id)))
         {
             if (pane.Id == ShellPreview.Pane && live && ShellJumble.On && !SampleOn) continue;
             // The preview view is a free view bound to the preview (ADR-D01.10, ADR-D01.42), drawn or not.
             // The live editor stands in its own pane; sample mode puts the sample's there.
             frame.AddPane(pane.Id, pane.Title, pane.Id == Editor.EditorPlace.Pane ? ShellAdapters.Editor.Content(frame, pane.Title)
-                    : ChromeBody.PaneState("notdrawn", pane.Title + ": " + Stands(pane.Id)),
+                    : ChromeBody.PaneState("notdrawn", pane.Title + ": " + Stands),
                 pane.Id == "preview" ? ViewBinding.Preview : null);
         }
         // The core draws one view, beneath the window: the Global view is an opening. The Local view is not drawn yet.
@@ -395,7 +395,7 @@ public sealed class ShellChrome
         palette.DraftRows.UnionWith(OwnChanges.Rows.Concat(OwnModules.Rows).Concat(ResearchDesk.WindowRows).Select(row => row.Id));
         // K2: what no build has answered yet is not offered to the solver. A row of the command table stays, with its reason.
         if (ShellJumble.Solving) commands.Leaves = row => palette.DraftRows.Contains(row.Command) && RowWords.Plain(Unavailable(row.Command, row.Argument)) == NotHere;
-        palette.Contexts = () => frame.GetViewport()?.GuiGetFocusOwner() is TextEdit ? [Editor.EditorPlace.Pane, .. frame.KeyContexts()] : frame.KeyContexts();
+        palette.Contexts = () => frame.KeyPort?.GuiGetFocusOwner() is TextEdit ? [Editor.EditorPlace.Pane, .. frame.KeyContexts()] : frame.KeyContexts();
         frame.Overlays.AddChild(palette);
         // The acceptance run of 8 December 2026 (A15): the key's notice "Space · Find command" stood after the palette
         // had closed; it is withdrawn when the palette closes, and a notice a row said since is kept.
@@ -539,6 +539,8 @@ public sealed class ShellChrome
         }
         void ExecuteAt(string command, string? argument, Vector2? pointer, UserEvent? asked = null)
         {
+            // K0: a room is changed by one row, which has no undo and stands in no history (ADR-D03.7); an older call is led to it.
+            if (ShellJumble.On && Rooms.Older(command, argument)) command = Rooms.Row;
             if (asked != null) overlay.LayoutInput(asked);
             // K2 P4-02: a press is for what the solver saw, so that is taken before anything that waits goes to the session. A
             // key that waited itself has its turn now, and what waits behind it stays behind it.
@@ -630,7 +632,7 @@ public sealed class ShellChrome
                 case "help.open":
                     // K2 P0 (R7 of ADR-D03's acceptance): F1 answers for the control under the pointer, else for the focused
                     // one, and with no help for it says so. It opens the palette no more (ADR-D02.12's F1 route).
-                    var topic = HelpRoute.Topic(argument, HelpTopics.At(frame.GetViewport()), HelpTopics.Of(frame.GetViewport().GuiGetFocusOwner()));
+                    var topic = HelpRoute.Topic(argument, HelpTopics.At(frame.KeyPort), HelpTopics.Of(frame.KeyPort.GuiGetFocusOwner()));
                     // ADR-D01.74: the key list's topic pins the key map, or lets it go; its List button opens the list.
                     if (topic == HelpCatalog.Keys) { if (keyMap != null) keyMap.Shown.Pin(!keyMap.Shown.Pinned); else if (sheet.IsOpen) sheet.Close(); else { sheet.Open(); if (asked?.Kind == "key") sheet.FinishOpening(); } }
                     else if (topic == null) frame.Say(HelpRoute.None, true);

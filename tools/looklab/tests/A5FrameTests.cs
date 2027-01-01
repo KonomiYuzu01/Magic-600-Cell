@@ -256,7 +256,7 @@ internal static partial class Program
         Refuse(() => StatusLine.Compose("a", Array.Empty<string>(), null, 3), "cap");
         WorkspaceSet shipped = WorkspaceSet.Load(FileAt("data/design/workspaces.json"));
         Sequence(shipped.Order, new[] { "solve", "script", "analyse", "reference", "finish-", "gallery" });
-        Sequence(shipped.Order.Select(id => shipped.Names[id]), new[] { "Solve", "Script", "Analyse", "Learn", "Finish", "Gallery" });
+        Sequence(shipped.Order.Select(id => shipped.Names[id]), new[] { "Solve", "Write", "Research", "Learn", "Review", "Gallery" });
         foreach (string id in shipped.Order) { FrameModel f = Frame(); Check(f.Apply(shipped.Stored[id]) && f.IsOpen(FrameModel.Pair) && !f.FocusMode, id + " not applied"); }
         string text = Read("data/design/workspaces.json");
         Refuse(() => WorkspaceSet.Parse(text.Replace("\"id\": \"script\"", "\"id\": \"solve\"")), "solve");

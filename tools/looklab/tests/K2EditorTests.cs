@@ -198,7 +198,7 @@ internal static partial class Program
             string put = K2EditorTree(model.Centre); model.Bring("editor"); Equal((K2EditorTree(model.Centre), asks()), (put, K2EditorSolve), "shown again"); model.Close("editor"); Equal(asks(), "", "closed again, nothing is left of it");
         }
         // A pane that the hand closes in the layout that has it of its own is a rearrangement, whoever showed it last. So is a pane dropped on the window's.
-        (window, model, asks) = K2EditorOpened(); window.Pick("script"); model.Bring("editor"); model.Close("editor"); Equal(asks(), "Layout Script: panes rearranged", "the editor's pane closed in Script");
+        (window, model, asks) = K2EditorOpened(); window.Pick("script"); model.Bring("editor"); model.Close("editor"); Equal(asks(), "Layout Write: panes rearranged", "the editor's pane closed in Write");
         (window, model, asks) = K2EditorOpened(); model.Bring("editor"); model.Drop("canvas", "editor", DropZone.Tab); Equal((K2EditorTree(model.Centre), asks()), ("(pair | editor+canvas)", K2EditorSolve), "a pane dropped on the script's");
         // A log that the solver moved and the window takes away leaves nothing to keep.
         (window, model, asks) = K2EditorOpened(); model.Bring("document:a.m6"); model.Drop("document:a.m6", FrameModel.Pair, DropZone.Bottom); Equal(asks(), K2EditorSolve, "a moved log"); model.Itself(() => model.Close("document:a.m6")); Equal(asks(), "", "a moved log that is gone");

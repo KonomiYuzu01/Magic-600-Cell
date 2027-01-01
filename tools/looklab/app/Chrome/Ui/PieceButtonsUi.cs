@@ -40,9 +40,6 @@ public sealed partial class PieceButtonsUi : HBoxContainer
     public PieceBox? Placed(Func<Vector2, PieceBox?> beside) { Fit(true); if (beside(Room) is { } box) return box; Fit(false); return beside(Room); }
     private void Fit(bool room) { if (roomy == room) return; roomy = room; names.Now(); }
 
-    // Whether one of the buttons lies under a point of the window.
-    public bool Has(Vector2 at) => Visible && buttons.Values.Any(button => button.GetGlobalRect().HasPoint(at));
-
     // The room that the buttons need.
     public Vector2 Room => GetCombinedMinimumSize();
 

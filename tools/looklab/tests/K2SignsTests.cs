@@ -150,6 +150,6 @@ internal static partial class Program
         K2P4InOrder(own, "a frame", "public void Step(", "if (now == _drawn) return;", "Marks(tables)", "EdgeSigns.Put(Away("); K2P4InOrder(own, "the marks", "D02.ShellPick.Selection", "ShellAdapters.Strip.Marked", "ShellAdapters.Find.Slots", "ShellAdapters.Views.Marked", "D02.ShellPreview.FewMovingAt(_adopted)");
         Check(!System.Text.RegularExpressions.Regex.IsMatch(own, @"\.Send(On)?\(|\.Run\(|Choose\(|Aim\(|OrderBy|MinBy|MaxBy"), "it sends, chooses or ranks");
         K2P4InOrder(own, "a view that is not drawn", "if (pane.Name == view) return pane;", "return null;", "private void Go("); K2P4InOrder(own, "reduced motion", "MotionRow?.Invoke(MotionUses.ViewTransition)", "Retarget(1,"); K2P4InOrder(own, "the solver's hand", "camera.Dragging || pan.Dragging", "_glide = null;");
-        Check(Repo(K2P4Shell + "ShellAdapters.cs").Contains("Crossing, Signs }", StringComparison.Ordinal) && Repo(K2P4Shell + "Shell.Input.cs").Contains("ShellAdapters.Signs.Has(", StringComparison.Ordinal), "a press on a sign is the view's");
+        Check(Repo(K2P4Shell + "ShellAdapters.cs").Contains("Crossing, Signs }", StringComparison.Ordinal) && own.Contains("Frame.OnViews.AddChild(", StringComparison.Ordinal), "a press on a sign is the view's");
     }
 }

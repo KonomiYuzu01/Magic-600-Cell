@@ -28,6 +28,15 @@ public static class ViewPanes
 {
     public const int MaxPanes = 4;
     public const int MainSlotMinHeight = 128;
+    // The least side of the core's surface.
+    public const int LeastSurface = 128;
+    // The rectangle, as much larger on both sides as it takes to be at least that long and that high. Nothing stays nothing.
+    public static PaneRect AtLeast(PaneRect of, int least)
+    {
+        if (of.IsEmpty) return of;
+        int wide = Math.Max(of.Width, least), high = Math.Max(of.Height, least);
+        return new PaneRect(of.X - (wide - of.Width) / 2, of.Y - (high - of.Height) / 2, wide, high);
+    }
 
     // A split Local leaves one opening for the preview. The chosen side returns when there is space again.
     public static PreviewSide Comparison(PreviewSide side, int mainPanes) =>

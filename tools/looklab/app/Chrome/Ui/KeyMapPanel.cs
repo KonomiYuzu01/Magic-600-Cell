@@ -17,6 +17,12 @@ public sealed partial class KeyMapPanel : PanelContainer
     // ADR-D03 A11 (ADR-D03.53): whether a job's stop is armed; the host answers, and the cap of the stop key reads armed.
     public Func<bool>? StopArmed { get; set; }
     public IDictionary<string, string> Host { get; } = new Dictionary<string, string>(SeatSteps.Words, StringComparer.Ordinal);
+    // The two keys of the second window are named where there is one.
+    private void Second()
+    {
+        bool has = frame.Surfaces?.Window != null;
+        foreach (var (key, words) in SecondSteps.Words) if (has) Host.TryAdd(key, words); else if (Host.TryGetValue(key, out string? now) && now == words) Host.Remove(key);
+    }
     public IReadOnlyList<IReadOnlyList<KeyCap>> Caps { get; private set; } = Array.Empty<IReadOnlyList<KeyCap>>();
     public string Header => head.Text;
     public Button PinButton { get; }
@@ -255,7 +261,7 @@ public sealed partial class KeyMapPanel : PanelContainer
 
     public void Refresh()
     {
-        Watch();
+        Watch(); Second();
         if (Settings?.Invoke() is { } settings && settings != settingsShown) ShowSettings(settings);
         if (frame.Keys is not { } keys) return;
         IReadOnlyList<string> contexts = ContextsOverride ?? frame.KeyContexts();

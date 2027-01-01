@@ -32,6 +32,9 @@ internal static class ShellParts
     };
     // End of today's lists.
 
+    /// <summary>Whether a place of these lists is in this window. The empty ones are the sample's alone, which fills them (Parts.Gone).</summary>
+    public static bool Here(string place) => ShellChrome.SampleOn || !Parts.Gone.ContainsKey(place);
+
     /// <summary>A part that a package brings: its id, what makes its one control (null where this window has none), and the sign of its button.</summary>
     internal sealed record Brings(string Part, Func<ShellChrome, IPartControl?> Make, string? Glyph = null);
     private static readonly Brings[] Brought =
@@ -41,12 +44,14 @@ internal static class ShellParts
     /// <summary>The parts of the packages go into the frame, after everything that the shell hands over itself.</summary>
     public static void Bring(ShellChrome chrome)
     {
+        chrome.Frame.Surfaces = ShellAdapters.Surfaces; chrome.Frame.TreeExiting += () => chrome.Frame.Surfaces = null;
         foreach (var one in Brought) Safe.Raise(() => { if (one.Make(chrome) is { } part) chrome.Frame.Put(part, one.Glyph); });
         // The rooms have other plans while the Jumble puzzle is on.
         void Follow(JumbleState now) => chrome.Frame.Jumbling = now.Mode;
         ShellJumble.Feed.Changed += Follow; chrome.Frame.TreeExiting += () => ShellJumble.Feed.Changed -= Follow; Follow(ShellJumble.Feed.State);
         // The pace of the window, the plays of a style and the parts that come all hear of the solve here.
-        chrome.Frame.Needs = new Needs();
+        // The program's own settings have brought it where they are kept, with what came before this start (OwnSettings.Parts).
+        chrome.Frame.Needs ??= new Needs();
         ShellAdapters.Lifecycle.Events.Begins(events => events.Happened += batch => { if (GodotObject.IsInstanceValid(chrome.Frame)) foreach (SolveEvent one in batch) chrome.Frame.Happened(one); });
     }
 }

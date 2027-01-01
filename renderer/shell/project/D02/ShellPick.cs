@@ -337,6 +337,7 @@ public static class ShellPick
         json.WriteStartObject("pick");
         Write(json, "selection", Selection);
         Write(json, "hover", Hover);
+        json.WriteNumber("clicked", Count);
         json.WriteNumber("asked", _asked);
         json.WriteNumber("hits", _hits);
         json.WriteNumber("misses", _misses);

@@ -1072,11 +1072,11 @@ CHANGE_STEPS = ["start", "chord 3", "chord F", "chord F", "wait 3500 ms", "chord
 # The line the bar shows after each step (none where no line stands), and its parts: kind, what, others, key. What the
 # solver arranges is no step (Q2.3, owner, 31 December 2026), so the line names no undo and the last row changes nothing.
 CHANGE_LINES = {
-    1: "Layout: Analyse by 3", 2: "Focus: on (+1 more) by F", 3: "Focus: off (+2 more) by F", 4: "Focus: off (+2 more) by F",
-    5: "Maximise: on by M", 6: "Maximise: off (+1 more) by M", 7: "Maximise: off (+1 more) by M", 8: "Layout: Script", 9: None, 10: None,
+    1: "Layout: Research by 3", 2: "Focus: on (+1 more) by F", 3: "Focus: off (+2 more) by F", 4: "Focus: off (+2 more) by F",
+    5: "Maximise: on by M", 6: "Maximise: off (+1 more) by M", 7: "Maximise: off (+1 more) by M", 8: "Layout: Write", 9: None, 10: None,
 }
-CHANGE_PARTS = {1: ("Layout", "Analyse", 0, "3"), 3: ("Focus", "off", 2, "F"), 5: ("Maximise", "on", 0, "M"),
-                8: ("Layout", "Script", 0, None)}
+CHANGE_PARTS = {1: ("Layout", "Research", 0, "3"), 3: ("Focus", "off", 2, "F"), 5: ("Maximise", "on", 0, "M"),
+                8: ("Layout", "Write", 0, None)}
 # The steps whose change marks the two main views, and the steps where no cell carries a mark: before any change,
 # after the long wait, after the pointer's own step and after the undo that has nothing to undo. (After the shorter wait the marks of
 # the step before may or may not have cleared, so that step is not read.)

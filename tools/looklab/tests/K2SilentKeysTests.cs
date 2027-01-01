@@ -285,9 +285,9 @@ internal static partial class Program
     private static void K2SilentTheFooterIsAPartOfItsView()
     {
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), input = Repo(K2P4Shell + "Shell.Input.cs");
-        Check(frame.Contains("new[] { Global, Local }.FirstOrDefault(v => v != null && IsInstanceValid(v) && v.IsVisibleInTree() && v.GetGlobalRect().HasPoint(Inside(window)));", StringComparison.Ordinal), "a view is not its whole frame");
-        K2P4InOrder(frame, "the footer stands in the view's frame", "public ViewFrame(string name, TokenSet tokens)", "AddChild(column);", "column.Add(Slot, main: true);", "column.Add(footer, footer.NaturalHeight", "lines.AddChild(Readouts);");
-        K2P4InOrder(input, "a press in a view's frame chooses it", "internal bool Press(InputEventMouseButton down, string? drawn)", "var view = _frame.ViewUnder(down.Position);", "if (on == PressOn.View) Choose(view!.ViewName);");
+        Check(Read("app/Chrome/Ui/FrameOver.cs").Contains("|| !view.GetGlobalRect().HasPoint(at)) continue;", StringComparison.Ordinal), "a view is not its whole frame");
+        K2P4InOrder(frame, "the footer stands in the view's frame", "public ViewFrame(string name, TokenSet tokens)", "AddChild(column);", "Place = new RoundPlace(Slot); column.Add(Place, main: true);", "column.Add(footer, footer.NaturalHeight", "lines.AddChild(Readouts);");
+        K2P4InOrder(Read("app/Chrome/Ui/PointerGate.cs"), "a press in a view's frame chooses it", "private bool Press(InputEventMouseButton down, string? drawn)", "frame.OwnerAt(down.Position);", "if (owner.On == PressOn.View) frame.Choose(owner.View!.ViewName);"); Check(input.Contains("new PointerGate(frame, _routes, Views)", StringComparison.Ordinal), "the window has no gate");
     }
 
     private static void K2SilentTheShellAsksTheRules()

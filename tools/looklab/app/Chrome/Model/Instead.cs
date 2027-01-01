@@ -159,20 +159,11 @@ public static class Instead
         Script = "take turns out with \"Copy history entries as script\"", Keys = "choose a set with \"Key set\"", Grip = "turn with the keys", Cell = "select a sticker: Local shows its cell",
         Scene = "use \"Set scene look\"", Motion = "use \"Set reduced motion\"", Surface = "each one is a pane of this window", Slot = "a program's panel opens in Script panel 1";
 
-    // The panels and panes of the window that nothing fills, by their ids there.
-    private static readonly IReadOnlyDictionary<string, string> Empty = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
-        ["scripts"] = "open a script with \"Open document\"", ["inspector"] = "keep a piece on a card with \"Follow piece\"", ["tune"] = "change the number in the script's text",
-        ["slot.2"] = Slot, ["canvas"] = Slot, ["scriptview"] = Slot, ["greybox"] = "the puzzle stands in Global and Local",
-    };
-
     public static IEnumerable<string> Rows => Elsewhere.Keys.Concat(Waits.Keys);
     public static IEnumerable<string> OfSamples => Samples.Keys;
-    public static IEnumerable<string> Places => Empty.Keys;
 
-    // The sentence of a row, and of an empty panel or pane.
+    // The sentence of a row.
     public static string Of(string row) => Elsewhere.TryGetValue(row, out string? way) ? way : With(Waits.GetValueOrDefault(row) ?? Samples.GetValueOrDefault(row));
-    public static string At(string place) => With(Empty.GetValueOrDefault(place));
 
     // The reason that a row's own code gave, or the row's sentence where that says no more than that the build has it not.
     public static string? Told(string row, string? reason) => reason == RowWords.NotBuilt ? Of(row) : reason;

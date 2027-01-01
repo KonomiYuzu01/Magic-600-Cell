@@ -45,8 +45,7 @@ internal sealed class FindAdapter : IShellAdapter
         if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero) return;
         _seat = seat;
         var ring = _ring = new StripMarks(() => seat.Frame.Tokens) { Name = "FoundPlace" };
-        seat.Frame.Overlays.AddChild(ring);
-        seat.Frame.Overlays.MoveChild(ring, 0);
+        seat.Frame.OnViews.AddChild(ring); seat.Frame.OnViews.MoveChild(ring, 0);
         seat.Feed.Received += _find.Take;
         seat.Feed.Closed += _find.Close;
         seat.Frame.Rebuilt += Entries;

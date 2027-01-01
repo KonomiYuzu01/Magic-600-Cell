@@ -2675,7 +2675,8 @@ class C21LayoutChange(unittest.TestCase):
         self.assertIn("bool burst = Line != null && sinceChange <= BurstSeconds;", model)
         # The maximised pair takes the centre in the cells; a stored layout never holds it.
         boxes = text(LAB / "app" / "Chrome" / "Model" / "LayoutPreviews.cs")
-        self.assertIn("if (shown.PairMaximised) Views(shown, left, 0, 1 - left - right, 1 - bottom, boxes);\n        else Walk(shown, shown.Centre, left, 0, 1 - left - right, 1 - bottom, boxes);", boxes)
+        self.assertIn("if (shown.PairMaximised) Views(shown, left, 0, 1 - left - right, 1 - bottom, boxes);\n        else if (shown.Corner is { } corner)", boxes)
+        self.assertIn("        else Walk(shown, shown.Seen, left, 0, 1 - left - right, 1 - bottom, boxes);", boxes)
 
     def test_review_a8_the_maximised_pair_is_a_part_of_the_layout_history(self):
         """The outside review of 8 December 2026, A-8 (ADR-D03.7, CR-D03-5): the maximised pair was no part of the layout
@@ -2716,7 +2717,7 @@ class C21LayoutChange(unittest.TestCase):
         self.assertIn("private void NoteLayoutChange() { changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0); previews?.Look(); }", frame)
         # The change is seen before the bar that says it is made, and the marks are shown once the cells are.
         build = frame[frame.index("    private void Build()"):frame.index("    private void ShowActivity()")]
-        self.assertLess(build.index("changes?.See(LayoutFacts());"), build.index("column.AddChild(TopBar());"))
+        self.assertLess(build.index("changes?.See(LayoutFacts());"), build.index("Control bar = TopBar(); column.AddChild(Of(Parts.Bar, bar)!);"))
         self.assertLess(build.index("Safe.Raise(Rebuilt);"), build.index("ShowLayoutMarks();"))
         self.assertIn("if (LayoutLine is { } changed)\n", frame)
         self.assertIn('layoutLine = ChromeWidgets.Text(changed, "DimLabel", true); layoutLine.Name = LayoutLineName;', frame)

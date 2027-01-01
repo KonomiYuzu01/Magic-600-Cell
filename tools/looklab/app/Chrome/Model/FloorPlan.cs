@@ -19,7 +19,12 @@ public abstract record PlanNode(string? Mount)
 }
 public readonly record struct PlanShare(int Share, PlanNode Node);
 public sealed record PlanBox(bool Row, IReadOnlyList<PlanShare> Of, string? Mount) : PlanNode(Mount) { public override IEnumerable<PlanNode> Nodes => Of.Select(one => one.Node); }
-public sealed record PlanLeaf(string Seat, string Shape, IReadOnlyList<string> Parts, string? Mount) : PlanNode(Mount) { public override IEnumerable<PlanNode> Nodes => Array.Empty<PlanNode>(); }
+public sealed record PlanLeaf(string Seat, string Shape, IReadOnlyList<string> Parts, string? Mount) : PlanNode(Mount)
+{
+    public override IEnumerable<PlanNode> Nodes => Array.Empty<PlanNode>();
+    // Those of its parts that are in front at once, as one tab: a script beside its console.
+    public IReadOnlyList<string> Together { get; init; } = Array.Empty<string>();
+}
 // What stands at a named point of its base: below it (Z under 0, in a hole that the base leaves free) or on it.
 public readonly record struct PlanPoint(string At, int Z, PlanNode Node);
 public sealed record PlanOn(PlanNode Base, IReadOnlyList<PlanPoint> On, string? Mount) : PlanNode(Mount) { public override IEnumerable<PlanNode> Nodes => On.Select(one => one.Node).Prepend(Base); }
@@ -27,8 +32,25 @@ public sealed record PlanOn(PlanNode Base, IReadOnlyList<PlanPoint> On, string? 
 // One step by which a plan gives way: the seat, and the shape that it takes then.
 public readonly record struct PlanStep(string Seat, string To);
 
+// Where the third view opens: at one side of the place that a seat of the plan has, with that share of it. From is the least window, at
+// text size 1, in which this style opens it at all. Without this it opens in the place of the views (PlanSet.Third).
+public sealed record PlanThird(string Seat, string Side, int Share, PartSize From)
+{
+    public const string Left = "left", Right = "right", Below = "below";
+    public bool Beside => Side != Below;
+}
+// The third view in an arrangement that stands: the leaf that gives it room.
+public sealed record PlanOpening(PlanLeaf Leaf, PlanThird Third);
+
 public sealed record FloorPlan(string Style, Room Room, bool Jumble, PlanNode Tree, IReadOnlyList<PlanStep> Gives, string Small)
 {
+    // The seat that keeps the most of the window. With Jumble on in Solve the views share it with the dial.
+    public string? Main { get; init; } = Jumble ? null : Rooms.MainSeat(Room);
+    public PlanThird? Third { get; init; }
+    // The small plan of one that was made from another plan (PlanSet.Large, PlanSet.Focus); else Small names it.
+    public (PlanNode Tree, IReadOnlyList<PlanStep> Gives)? Less { get; init; }
+    // Focus mode: a part that the plan does not name joins no seat of it. It waits in its drawer.
+    public bool Alone { get; init; }
     // The seat that a part has here: the plan's, or where the plan does not name it the part's own. With Jumble on the hand is the dial's,
     // and the preview's slider, which a prepared repair needs, stands at the side.
     public string? SeatOf(string part) => Tree.Leaves().FirstOrDefault(leaf => leaf.Parts.Contains(part))?.Seat ?? (Jumble && part == Parts.Stops ? Seats.Aside : Parts.Of(part)?.Seat);
@@ -39,7 +61,7 @@ public readonly record struct PlanWindow(int Width, int Height, double Text);
 
 // The arrangement that stands: the plan's own tree (Small is "") or a small one, and the steps by which it gave way. Holds is false where
 // not even the last step fits; the window then shows it all the same, since a window is never empty.
-public sealed record PlanFit(string Small, PlanNode Tree, IReadOnlyList<PlanStep> Given, IReadOnlyDictionary<string, string> Shapes, bool Holds);
+public sealed record PlanFit(string Small, PlanNode Tree, IReadOnlyList<PlanStep> Given, IReadOnlyDictionary<string, string> Shapes, bool Holds) { public bool Alone { get; init; } public PlanOpening? Further { get; init; } }
 
 // All plans of one style, and the shapes and small plans that they use. What a style lacks comes from Behind, which is `plain`.
 public sealed class PlanSet
@@ -47,6 +69,8 @@ public sealed class PlanSet
     public const string Drawer = "drawer", Beside = "beside";
     // Between two neighbours, at text size 1; and the share of the window that the seat a room is for keeps.
     public const int Gap = 2;
+    // The band has a line of its own, which stands also while it is empty; in any other shape it lies over the views.
+    public const string BandRow = "row";
     public const double MainShare = .4;
 
     public string Style { get; }
@@ -129,8 +153,13 @@ public sealed class PlanSet
                 Whole("small plan " + one.Name, faults, () =>
                 {
                     PlanNode tree = Node(one.Value.GetProperty("tree")); IReadOnlyList<PlanStep> gives = Steps(one.Value.GetProperty("gives"));
-                    string[] wrong = Wrong("small plan " + one.Name, tree, gives, null, known).ToArray();
-                    if (wrong.Length == 0) small.Add(one.Name, (tree, gives));
+                    string name = "small plan " + one.Name; var wrong = Wrong(name, tree, gives, null, known).ToList();
+                    if (one.Name.EndsWith(Focused, StringComparison.Ordinal))
+                    {
+                        foreach (string part in new[] { Parts.Global, Parts.Local }.Except(tree.Leaves().SelectMany(leaf => leaf.Parts))) wrong.Add($"{name}: no {part}");
+                        if (tree.Leaves().Any(leaf => leaf.Seat == Seats.Corner)) wrong.Add($"{name}: the views are large in focus mode");
+                    }
+                    if (wrong.Count == 0) small.Add(one.Name, (tree, gives));
                     return wrong;
                 });
         var plans = new Dictionary<(Room, bool), FloorPlan>();
@@ -141,14 +170,23 @@ public sealed class PlanSet
             bool jumble = one.GetProperty("jumble").GetBoolean(); string name = $"{style}, {room}{(jumble ? " with Jumble" : "")}";
             Whole(name, faults, () =>
             {
-                var plan = new FloorPlan(style, room, jumble, Node(one.GetProperty("tree")), Steps(one.GetProperty("gives")), J.Text(one, "small"));
+                var plan = new FloorPlan(style, room, jumble, Node(one.GetProperty("tree")), Steps(one.GetProperty("gives")), J.Text(one, "small")) { Third = one.TryGetProperty("third", out JsonElement further) ? Opens(further) : null };
                 var wrong = Wrong(name, plan.Tree, plan.Gives, room, known).ToList();
+                if (plan.Third is { } third && (!Free(plan.Tree).Any(leaf => leaf.Seat == third.Seat) || third.Seat == Seats.Band || third.Side is not (PlanThird.Left or PlanThird.Right or PlanThird.Below) || third.Share is < 1 or > 99))
+                    wrong.Add($"{name}: the third view cannot open {third.Side} in {third.Seat} with {third.Share} of 100");
                 if (!small.ContainsKey(plan.Small) && behind?.SmallOf(plan.Small) == null) wrong.Add($"{name}: no small plan {plan.Small}");
                 if (wrong.Count == 0 && !plans.TryAdd((room, jumble), plan)) wrong.Add(name + " stands twice");
                 return wrong;
             });
         }
         return new PlanSet(style, behind, shapes, small, plans, faults);
+    }
+
+    // `in` is the seat, `from` the least window. What else stands there says how a drawing shows it.
+    private static PlanThird Opens(JsonElement value)
+    {
+        int[] from = value.TryGetProperty("from", out JsonElement least) ? J.Numbers(least, "from", 2).Select(size => (int)size).ToArray() : new[] { 0, 0 };
+        return new PlanThird(J.Text(value, "in"), J.Text(value, "side"), value.GetProperty("share").GetInt32(), new PartSize(from[0], from[1]));
     }
 
     // A plan that is no plan at all is left out as one that is wrong is: the others of the style stand.
@@ -164,8 +202,8 @@ public sealed class PlanSet
         string[] keys(params string[] own) => mount == null ? own : own.Append("mount").ToArray();
         if (value.TryGetProperty("seat", out _))
         {
-            J.Keys(value, "leaf", keys("seat", "shape", "parts"));
-            return new PlanLeaf(J.Text(value, "seat"), J.Text(value, "shape"), J.Strings(value.GetProperty("parts"), "parts"), mount);
+            bool several = value.TryGetProperty("together", out JsonElement front); J.Keys(value, "leaf", several ? keys("seat", "shape", "parts", "together") : keys("seat", "shape", "parts"));
+            return new PlanLeaf(J.Text(value, "seat"), J.Text(value, "shape"), J.Strings(value.GetProperty("parts"), "parts"), mount) { Together = several ? J.Strings(front, "together") : Array.Empty<string>() };
         }
         if (value.TryGetProperty("base", out JsonElement of))
         {
@@ -192,8 +230,10 @@ public sealed class PlanSet
             else if (size(leaf.Seat, leaf.Shape) == null) yield return $"{name}: seat {leaf.Seat} has no shape {leaf.Shape}";
             foreach (string part in leaf.Parts.Where(part => !Parts.Knows(part))) yield return $"{name}: {part} is no part";
             if (leaf.Parts.Contains(Parts.Stops) && leaf.Parts.Contains(Parts.Dial)) yield return $"{name}: the slider of the preview and the dial of turns share {leaf.Seat}";
+            if (leaf.Together.Count > 0 && (leaf.Together.Count < 2 || Seats.IsView(leaf.Seat) || leaf.Together.Distinct().Count() < leaf.Together.Count || leaf.Together.Except(leaf.Parts).Any())) yield return $"{name}: in {leaf.Seat} {string.Join(" and ", leaf.Together)} cannot stand together";
         }
-        foreach (string seat in Twice(leaves.Select(leaf => leaf.Seat)).Where(seat => seat != Seats.Views)) yield return $"{name}: seat {seat} stands twice";
+        // The pair may stand in two seats, and so may the orbits and the gauges over the views.
+        foreach (string seat in Twice(leaves.Select(leaf => leaf.Seat)).Where(seat => seat is not (Seats.Views or Seats.Over) || leaves.Count(leaf => leaf.Seat == seat) > 2)) yield return $"{name}: seat {seat} stands twice";
         foreach (string part in Twice(shown)) yield return $"{name}: {part} stands twice";
         if (room != null) foreach (string part in new[] { Parts.Global, Parts.Local, Parts.Bar, Parts.Tools, Parts.Band, Parts.Keys }.Except(shown)) yield return $"{name}: no {part}";
         if (room == Room.Solve && leaves.Any(leaf => leaf.Seat == Seats.Corner)) yield return $"{name}: the views are large in Solve";
@@ -223,6 +263,67 @@ public sealed class PlanSet
     // Every room has a plan with Jumble on and off; only Solve needs two of them.
     public FloorPlan Of(Room room, bool jumble) => plans.GetValueOrDefault((room, jumble)) ?? (jumble && room != Room.Solve ? plans.GetValueOrDefault((room, false)) : null)
         ?? Behind?.Of(room, jumble) ?? throw J.Error(Style, $"no plan for {room}{(jumble ? " with Jumble" : "")}");
+
+    // Plans that are made from the plan of a room, each once, so that a choice knows one that it has.
+    private readonly Dictionary<(FloorPlan Of, bool Focus), FloorPlan> made = new();
+
+    // The share of a tree that each leaf has.
+    private static IEnumerable<(PlanLeaf Leaf, double Share)> Shares(PlanNode node, double of = 1) => node switch
+    {
+        PlanLeaf leaf => new[] { (leaf, of) },
+        PlanOn on => Shares(on.Base, of).Concat(on.On.SelectMany(one => Shares(one.Node, of * 25 / 64))),
+        PlanBox box => box.Of.SelectMany(one => Shares(one.Node, of * one.Share / 100)),
+        _ => Array.Empty<(PlanLeaf, double)>(),
+    };
+
+    // The views at full size, in the place of a room's work or in their own, whichever is larger: the work and the third view go.
+    public FloorPlan Large(FloorPlan plan)
+    {
+        if (made.TryGetValue((plan, false), out FloorPlan? had)) return had;
+        if (plan.Tree.Leaves().Any(leaf => leaf.Seat == Seats.Views)) return plan; // They are.
+        (PlanNode, IReadOnlyList<PlanStep>) Of(PlanNode tree, IReadOnlyList<PlanStep> gives)
+        {
+            bool there = tree.Leaves().Any(leaf => leaf.Seat == Seats.Views); string into = Shares(tree).Where(one => one.Leaf.Seat is Seats.Page or Seats.Corner).OrderByDescending(one => one.Share).ThenBy(one => one.Leaf.Seat == Seats.Corner).Select(one => one.Leaf.Seat).FirstOrDefault() ?? Seats.Corner;
+            PlanNode large = Without(tree, leaf => leaf.Seat is Seats.Page or Seats.Corner or Seats.Third, leaf => !there && leaf.Seat == into ? Pair : null) ?? Pair;
+            return (large, Left(large, gives));
+        }
+        (PlanNode tree, IReadOnlyList<PlanStep> gives) = Of(plan.Tree, plan.Gives); var less = SmallOf(plan.Small);
+        return made[(plan, false)] = plan with { Tree = tree, Gives = gives, Main = plan.Main == null ? null : Seats.Views, Third = null, Less = less is { } small ? Of(small.Tree, small.Gives) : null };
+    }
+
+    // Focus mode (ADR-D01.36): the views have the room of every seat beside, over and under them. The band, the slider of a preview, the
+    // commit and the line of keys stay; everything else is in its drawer, and stands where it stood when the mode is off. A style whose views
+    // stand in something of its own has a small plan for them, `<style>.focus`; the lines that it does not name stand round it.
+    private const string Focused = ".focus";
+    public FloorPlan Focus(FloorPlan plan)
+    {
+        if (made.TryGetValue((plan, true), out FloorPlan? had)) return had;
+        var (views, gives) = SmallOf(Style + Focused) ?? (Pair, Array.Empty<PlanStep>());
+        string[] named = views.Leaves().SelectMany(leaf => leaf.Parts).ToArray(), seats = views.Leaves().Select(leaf => leaf.Seat).ToArray(); var lines = new List<PlanShare> { new(84, views) };
+        PlanLeaf[] acts = new PlanLeaf[] { new(Seats.Under, "line", new[] { Parts.Commit }, null), new(Seats.Hand, "slider", new[] { Parts.Stops }, null) }.Where(leaf => !named.Contains(leaf.Parts[0]) && !seats.Contains(leaf.Seat)).ToArray();
+        if (!named.Contains(Parts.Band)) lines.Insert(0, new(2, new PlanLeaf(Seats.Band, "line", new[] { Parts.Band }, null)));
+        if (acts.Length > 0) lines.Add(new(10, new PlanBox(true, acts.Select(leaf => new PlanShare(leaf.Seat == Seats.Under ? 72 : 28, leaf)).ToArray(), null)));
+        if (!named.Contains(Parts.Keys)) lines.Add(new(4, new PlanLeaf(Seats.Keys, "line", new[] { Parts.Keys }, null)));
+        return made[(plan, true)] = plan with { Tree = new PlanBox(false, lines, null), Gives = gives, Small = "", Main = Seats.Views, Third = null, Less = null, Alone = true };
+    }
+
+    private static readonly PlanLeaf Pair = new(Seats.Views, "row", new[] { Parts.Global, Parts.Local }, null);
+    // The tree without some of its seats, or with others in their place. What stood at a point of such a seat goes with it.
+    private static PlanNode? Without(PlanNode node, Func<PlanLeaf, bool> goes, Func<PlanLeaf, PlanLeaf?> instead)
+    {
+        switch (node)
+        {
+            case PlanLeaf leaf: return goes(leaf) ? instead(leaf) : leaf;
+            case PlanOn on:
+                if (Without(on.Base, goes, instead) is not { } under) return null;
+                return on.Base.Leaves().Any(goes) ? under : on with { Base = under, On = on.On.Select(one => (one, Node: Without(one.Node, goes, instead))).Where(one => one.Node != null).Select(one => one.one with { Node = one.Node! }).ToArray() };
+            default:
+                var box = (PlanBox)node; PlanShare[] stay = box.Of.Select(one => (one.Share, Node: Without(one.Node, goes, instead))).Where(one => one.Node != null).Select(one => new PlanShare(one.Share, one.Node!)).ToArray();
+                return stay.Length == 0 ? null : box with { Of = stay };
+        }
+    }
+    private static IReadOnlyList<PlanStep> Left(PlanNode tree, IReadOnlyList<PlanStep> gives) => gives.Where(step => tree.Leaves().Any(leaf => leaf.Seat == step.Seat)).ToArray();
+
     public PartSize? Size(string seat, string shape) => shapes.TryGetValue(seat, out var own) && own.TryGetValue(shape, out PartSize size) ? size : Behind?.Size(seat, shape);
     private (PlanNode Tree, IReadOnlyList<PlanStep> Gives)? SmallOf(string name) => small.TryGetValue(name, out var found) ? found : Behind?.SmallOf(name);
 
@@ -234,48 +335,59 @@ public sealed class PlanSet
     public PlanFit Fit(FloorPlan plan, PlanWindow window, IReadOnlyDictionary<string, string>? asked = null, Func<string, bool>? stands = null)
     {
         // What is asked for is a wish: a window that cannot have it stands as it would without.
+        if (plan.Third is { } third && !Box(window).Holds(third.From)) asked = null;
         PlanFit fit = Fitted(plan, window, asked, stands);
         return fit.Holds || asked == null ? fit : Fitted(plan, window, null, stands);
     }
 
-    // What a pane that draws with the core asks for: a third opening beside the two views, or beside the work of a room whose views are the
-    // picture in the corner.
+    private static PartSize Box(PlanWindow window) => new((int)(window.Width / window.Text), (int)(window.Height / window.Text));
+
+    // What a pane that draws with the core asks for: a third opening. It stands where the plan says (PlanThird), while that seat stands; else
+    // beside the two views, or beside the work of a room whose views are the picture in the corner.
     public static readonly IReadOnlyDictionary<string, string> Third = new Dictionary<string, string>(StringComparer.Ordinal) { [Seats.Views] = Beside };
 
     private PlanFit Fitted(FloorPlan plan, PlanWindow window, IReadOnlyDictionary<string, string>? asked, Func<string, bool>? stands)
     {
-        var box = new PartSize((int)(window.Width / window.Text), (int)(window.Height / window.Text));
-        string? main = plan.Jumble ? null : Rooms.MainSeat(plan.Room);
+        PartSize box = Box(window);
+        string? main = plan.Main;
         PlanFit? last = null;
-        (PlanNode Tree, IReadOnlyList<PlanStep> Gives) less = SmallOf(plan.Small)!.Value;
-        foreach (var (name, tree, gives) in new[] { ("", plan.Tree, plan.Gives), (plan.Small, less.Tree, less.Gives) })
+        var trees = new List<(string, PlanNode, IReadOnlyList<PlanStep>)> { ("", plan.Tree, plan.Gives) };
+        if ((plan.Less ?? SmallOf(plan.Small)) is { } less) trees.Add((plan.Small, less.Tree, less.Gives));
+        foreach (var (name, tree, gives) in trees)
             for (int given = 0; given <= gives.Count; given++)
             {
                 var shapes = new Dictionary<string, string>(asked ?? new Dictionary<string, string>(), StringComparer.Ordinal);
                 if (shapes.GetValueOrDefault(Seats.Views) == Beside && tree.Leaves().All(leaf => leaf.Seat != Seats.Views)) { shapes.Remove(Seats.Views); shapes[Seats.Page] = Beside; }
                 foreach (PlanStep step in gives.Take(given)) shapes[step.Seat] = step.To;
-                last = new PlanFit(name, tree, gives.Take(given).ToArray(), shapes, true);
-                if (!box.Holds(Least(tree, shapes, stands))) continue;
-                if (main != null && Most(tree, main, box, shapes, stands) is { } room && (room.Width < MainShare * box.Width || room.Height < MainShare * box.Height)) continue;
+                PlanOpening? further = asked?.GetValueOrDefault(Seats.Views) == Beside && name.Length == 0 && plan.Third is { } place && Free(tree).First(leaf => leaf.Seat == place.Seat) is var into
+                    && Least(into, shapes, stands) != default ? new(into, place) : null;
+                if (further != null) foreach (string seat in new[] { Seats.Views, Seats.Page }) if (shapes.GetValueOrDefault(seat) == Beside) shapes.Remove(seat);
+                last = new PlanFit(name, tree, gives.Take(given).ToArray(), shapes, true) { Alone = plan.Alone, Further = further };
+                if (!box.Holds(Least(tree, shapes, stands, further))) continue;
+                if (main != null && Most(tree, main, box, shapes, stands, further) is { } room && (room.Width < MainShare * box.Width || room.Height < MainShare * box.Height)) continue;
                 return last;
             }
         return last! with { Holds = false };
     }
 
+    // The leaves that stand on nothing.
+    private static IEnumerable<PlanLeaf> Free(PlanNode node) => node switch { PlanLeaf leaf => new[] { leaf }, PlanOn on => Free(on.Base), _ => node.Nodes.SelectMany(Free) };
+
     private static bool Stands(PlanLeaf leaf, Func<string, bool>? stands) => stands == null || Seats.Stays(leaf.Seat) || leaf.Parts.Any(stands);
 
     // The least size of a tree at text size 1; none for a drawer, a menu and a seat with nothing in it.
-    internal PartSize Least(PlanNode node, IReadOnlyDictionary<string, string> given, Func<string, bool>? stands)
+    internal PartSize Least(PlanNode node, IReadOnlyDictionary<string, string> given, Func<string, bool>? stands, PlanOpening? further = null)
     {
         if (node is PlanLeaf leaf)
         {
             string shape = given.GetValueOrDefault(leaf.Seat, leaf.Shape);
             if (shape == Beside && Size(leaf.Seat, Beside) == null) return Together(true, new[] { Size(leaf.Seat, leaf.Shape) ?? default, Size(Seats.Third, "view") ?? default });
-            return shape == Drawer || !Stands(leaf, stands) ? default : Size(leaf.Seat, shape) ?? default;
+            PartSize own = shape == Drawer || !Stands(leaf, stands) ? default : Size(leaf.Seat, shape) ?? default;
+            return own != default && ReferenceEquals(leaf, further?.Leaf) ? Together(further!.Third.Beside, new[] { own, Size(Seats.Third, "view") ?? default }) : own;
         }
         // What stands at a point, or in the hole, asks for no room of its own. Without its base it has the place alone.
-        if (node is PlanOn on) return Least(on.Base, given, stands) is { IsNone: false } size ? size : Together(true, on.On.Select(one => Least(one.Node, given, stands)));
-        return Together(((PlanBox)node).Row, node.Nodes.Select(one => Least(one, given, stands)));
+        if (node is PlanOn on) return Least(on.Base, given, stands, further) is { IsNone: false } size ? size : Together(true, on.On.Select(one => Least(one.Node, given, stands, further)));
+        return Together(((PlanBox)node).Row, node.Nodes.Select(one => Least(one, given, stands, further)));
     }
 
     private static PartSize Together(bool row, IEnumerable<PartSize> sizes)
@@ -287,22 +399,22 @@ public sealed class PlanSet
     }
 
     // The room that a seat has when all others take their least.
-    private PartSize? Most(PlanNode node, string seat, PartSize box, IReadOnlyDictionary<string, string> given, Func<string, bool>? stands)
+    private PartSize? Most(PlanNode node, string seat, PartSize box, IReadOnlyDictionary<string, string> given, Func<string, bool>? stands, PlanOpening? further)
     {
         if (node is PlanLeaf leaf) return leaf.Seat == seat ? box : null;
         PlanNode[] nodes = node.Nodes.ToArray();
         int at = Array.FindIndex(nodes, one => one.Leaves().Any(l => l.Seat == seat));
         if (at < 0) return null;
         if (node is PlanBox { Row: var row })
-            foreach (PartSize size in nodes.Where((_, i) => i != at).Select(one => Least(one, given, stands)).Where(size => size != default))
+            foreach (PartSize size in nodes.Where((_, i) => i != at).Select(one => Least(one, given, stands, further)).Where(size => size != default))
                 box = row ? box with { Width = box.Width - size.Width - Gap } : box with { Height = box.Height - size.Height - Gap };
-        return Most(nodes[at], seat, box, given, stands);
+        return Most(nodes[at], seat, box, given, stands, further);
     }
 
     // ----- where everything stands -----
 
     /// <summary>The places of an arrangement in a window. Nothing gets less than its least size where the arrangement fits; what is over
-    /// goes by the shares. The band lies over the upper edge of the views and takes no room there.</summary>
+    /// goes by the shares. The band has its row, or lies over the upper edge of the views and takes no room there.</summary>
     public Places Lay(PlanFit fit, PlanWindow window, IPartStyle style, Func<string, bool>? stands = null)
     {
         var laid = new Layout(this, fit, window.Text, style, stands);
@@ -320,12 +432,9 @@ public sealed class PlanSet
         public Layout(PlanSet set, PlanFit fit, double text, IPartStyle style, Func<string, bool>? stands)
         { (this.set, this.fit, this.text, this.style, this.stands) = (set, fit, text, style, stands); PlanLeaf[] views = fit.Tree.Leaves().Where(leaf => leaf.Seat == Seats.Views).ToArray(); overViews = views.Length > 0; beside = views.FirstOrDefault(Free(fit.Tree).Contains) ?? views.FirstOrDefault() ?? fit.Tree.Leaves().FirstOrDefault(leaf => leaf.Seat == Seats.Page); }
 
-        // The leaves that stand on nothing.
-        private static IEnumerable<PlanLeaf> Free(PlanNode node) => node switch { PlanLeaf leaf => new[] { leaf }, PlanOn on => Free(on.Base), _ => node.Nodes.SelectMany(Free) };
-
         private int Px(double size) => (int)Math.Floor(size * text);
-        private bool Over(PlanNode node) => overViews && node is PlanLeaf { Seat: Seats.Band };
-        private PartSize Least(PlanNode node) { PartSize size = set.Least(node, fit.Shapes, stands); return new(Px(size.Width), Px(size.Height)); }
+        private bool Over(PlanNode node) => overViews && node is PlanLeaf { Seat: Seats.Band, Shape: not BandRow };
+        private PartSize Least(PlanNode node) { PartSize size = set.Least(node, fit.Shapes, stands, fit.Further); return new(Px(size.Width), Px(size.Height)); }
 
         public void Divide(PlanNode node, PaneRect at, int z, string? on, string? mount)
         {
@@ -361,14 +470,23 @@ public sealed class PlanSet
             var seat = new Seat(leaf.Seat, on != null ? SeatKind.OnPoint : Seats.Kind(leaf.Seat));
             string[] shown = leaf.Parts.Where(part => stands == null || Seats.Stays(leaf.Seat) || stands(part)).ToArray();
             if (shape == Beside && !ReferenceEquals(leaf, beside)) shape = leaf.Shape;
+            void third(PaneRect its) => places.Add(new Place(new Seat(Seats.Third, SeatKind.Fill), "view", its, new[] { Parts.Further }, z, mount, on));
             if (shape == Beside)
             {
                 // The third view opens in the place of the views, which then stand one over the other, or of a room's work.
                 int half = (at.Width - Px(Gap)) / 2;
-                places.Add(new Place(new Seat(Seats.Third, SeatKind.Fill), "view", at with { X = at.X + half + Px(Gap), Width = at.Width - half - Px(Gap) }, new[] { Parts.Further }, z, mount, on));
+                third(at with { X = at.X + half + Px(Gap), Width = at.Width - half - Px(Gap) });
                 at = at with { Width = half };
             }
-            if (leaf.Seat is not (Seats.Views or Seats.Corner) || shown.Length != 2) { places.Add(new Place(seat, shape, at, shown, z, mount, on)); return; }
+            else if (fit.Further is { Third: var opens } further && ReferenceEquals(leaf, further.Leaf))
+            {
+                // Or where the plan says, and the views keep their form.
+                PartSize own = set.Size(leaf.Seat, shape) ?? default, view = set.Size(Seats.Third, "view") ?? default; bool beside = opens.Beside, left = opens.Side == PlanThird.Left; int gap = Px(Gap);
+                int its = ByShares((beside ? at.Width : at.Height) - gap, new[] { 100 - opens.Share, opens.Share }, beside ? new[] { Px(own.Width), Px(view.Width) } : new[] { Px(own.Height), Px(view.Height) })[1];
+                if (beside) { third(at with { X = left ? at.X : at.Right - its, Width = its }); at = at with { X = left ? at.X + its + gap : at.X, Width = at.Width - its - gap }; }
+                else { third(at with { Y = at.Bottom - its, Height = its }); at = at with { Height = at.Height - its - gap }; }
+            }
+            if (leaf.Seat is not (Seats.Views or Seats.Corner) || shown.Length != 2) { places.Add(new Place(seat, shape, at, shown, z, mount, on) { Together = leaf.Together }); return; }
             // Two views have an opening each.
             bool side = leaf.Seat == Seats.Corner ? at.Width >= at.Height : shape == "row";
             int length = (side ? at.Width : at.Height) - Px(Gap), first = length / 2;
@@ -417,7 +535,7 @@ public sealed class PlanSet
                 int left = views.Min(view => view.At.X), top = views.Min(view => view.At.Y), right = views.Max(view => view.At.Right);
                 places.Add(new Place(new Seat(Seats.Band, SeatKind.Edge), state.Shape, new PaneRect(left, top, right - left, Px(set.Size(Seats.Band, state.Shape)?.Height ?? 0)), state.Parts, 1 + places.Max(place => place.Z), state.Mount, null));
             }
-            return new Places(window, places.OrderBy(place => place.Z).ToArray(), drawers.Select(leaf => new Place(new Seat(leaf.Seat, SeatKind.Drawer), fit.Shapes.GetValueOrDefault(leaf.Seat, leaf.Shape), default, leaf.Parts, 0, null, null)).ToArray(), style) { Text = text };
+            return new Places(window, places.OrderBy(place => place.Z).ToArray(), drawers.Select(leaf => new Place(new Seat(leaf.Seat, SeatKind.Drawer), fit.Shapes.GetValueOrDefault(leaf.Seat, leaf.Shape), default, leaf.Parts, 0, null, null) { Together = leaf.Together }).ToArray(), style) { Text = text, Alone = fit.Alone };
         }
     }
 
@@ -450,7 +568,11 @@ public sealed class PlanSet
 }
 
 // One seat, or one of the two views in it, in the window's pixels. Several parts are tabs. On is the seat that this one stands on.
-public sealed record Place(Seat Seat, string Shape, PaneRect At, IReadOnlyList<string> Parts, int Z, string? Mount, string? On);
+public sealed record Place(Seat Seat, string Shape, PaneRect At, IReadOnlyList<string> Parts, int Z, string? Mount, string? On)
+{
+    // Those of its parts that are in front at once.
+    public IReadOnlyList<string> Together { get; init; } = Array.Empty<string>();
+}
 
 // Where everything stands after a layout. A layer of a style finds everything here and by named points: it knows no place in the window.
 public sealed class Places
@@ -463,6 +585,8 @@ public sealed class Places
     private readonly IPartStyle style;
     // The size of the text that they are for.
     public double Text { get; init; } = 1;
+    // Whether a part that they do not name stays out of them.
+    public bool Alone { get; init; }
     public Places(PaneRect window, IReadOnlyList<Place> all, IReadOnlyList<Place> drawers, IPartStyle style) { Window = window; All = all; Drawers = drawers; this.style = style; }
 
     public Place? Of(string part) => All.FirstOrDefault(place => place.Parts.Contains(part));
@@ -524,7 +648,7 @@ public sealed class PlanChoice
         if (dragging && Stands != null && ReferenceEquals(plan, Plan)) return false;
         PlanFit next = set.Fit(plan, window, asked, stands);
         bool same = ReferenceEquals(plan, Plan) && Stands is { } now && (now.Small, now.Holds) == (next.Small, next.Holds) && now.Given.SequenceEqual(next.Given)
-            && now.Shapes.Count == next.Shapes.Count && now.Shapes.All(one => next.Shapes.GetValueOrDefault(one.Key) == one.Value);
+            && Equals(now.Further, next.Further) && now.Shapes.Count == next.Shapes.Count && now.Shapes.All(one => next.Shapes.GetValueOrDefault(one.Key) == one.Value);
         (Plan, Stands) = (plan, next);
         return !same;
     }

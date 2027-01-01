@@ -26,7 +26,7 @@ internal static partial class Program
     };
 
     private static readonly string[] K2FinishFour = { "solve", "script", "analyse", "reference" };
-    private static string K2FinishId(WorkspaceSet of) => of.Order.Single(id => of.Names[id] == "Finish");
+    private static string K2FinishId(WorkspaceSet of) => of.Order.Single(id => of.Names[id] == Rooms.Name(Room.Review));
     // What ChromeFrame.OwnHolds answers: whether the layout's own arrangement has the map.
     private static bool K2FinishHas(K2C1Window window) => WorkspaceSet.Holds(window.Layouts.Stored.GetValueOrDefault(window.Layout) ?? window.Keeps!.Stored(window.Layout), OrbitMap.Pane);
 
@@ -146,8 +146,8 @@ internal static partial class Program
         window.Pick("solve"); Check(Stands() && model.IsOpen(SolvingSteps.Pane), "Solve has no steps"); Equal(asks(), "", "the steps in Solve"); window.Pick(id); Stands(); Equal((K2EditorTree(model.Centre), asks()), (own, ""), "Finish after Solve");
         model.Bring(SolvingSteps.Preview); Equal(asks(), "", "a preview in Finish"); model.Itself(() => model.Close(SolvingSteps.Preview)); Equal((K2EditorTree(model.Centre), asks()), (own, ""), "a preview that ends");
         // The solver's own hand there is the solver's: the steps, and the map closed. A layout that they save from it is without the steps as well.
-        model.Drop(SolvingSteps.Pane, FrameModel.Pair, DropZone.Right); Check(!Stands(true), "steps that the solver opened count as the program's"); Equal(asks(), "Layout Finish: panes rearranged", "steps that the solver opened");
-        model.Close(SolvingSteps.Pane); model.Close(OrbitMap.Pane); Equal(asks(), "Layout Finish: panes rearranged", "the map, closed"); Check(!Stands(true) && !steps.Owed, "the steps come where the solver closed the map");
+        model.Drop(SolvingSteps.Pane, FrameModel.Pair, DropZone.Right); Check(!Stands(true), "steps that the solver opened count as the program's"); Equal(asks(), "Layout Review: panes rearranged", "steps that the solver opened");
+        model.Close(SolvingSteps.Pane); model.Close(OrbitMap.Pane); Equal(asks(), "Layout Review: panes rearranged", "the map, closed"); Check(!Stands(true) && !steps.Owed, "the steps come where the solver closed the map");
         window.ResetLayout(id); window.SaveAs("Last orbits"); Check(!Stands() && !model.IsOpen(SolvingSteps.Pane), "the steps come into a layout that was saved from Finish");
     }
 
@@ -166,21 +166,21 @@ internal static partial class Program
         var sample = new SampleRail(new SolvingDemo(Atlas)); Check(sample.Cells(false).All(cell => OrbitMap.Tip(cell, sample).Contains("ress: ", StringComparison.Ordinal)), "a cell of the sample does not say what a press does");
     }
 
-    // The bar has the four and Finish, each with its picture; the key and the ring's place go by the same order. The Gallery, a page of
-    // the program's own parts, has no tab and is still chosen from the ring and by the search.
+    // The bar has the four rooms, each with its picture; the key and the ring's place go by the same order. The help, and the Gallery, a page of
+    // the program's own parts, have no tab and are still chosen by key, from the ring and by the search.
     private static void K2FinishTheBarHasFive()
     {
-        var (shipped, keys, registry, _) = K2C1Product(); string id = K2FinishId(shipped); string[] bar = shipped.Order.Where(shipped.InBar).ToArray(); Sequence(bar, K2FinishFour.Append(id), "the bar: " + string.Join(", ", bar));
+        var (shipped, keys, registry, _) = K2C1Product(); string id = K2FinishId(shipped); string[] bar = shipped.Order.Where(shipped.InBar).ToArray(); Sequence(bar, K2FinishFour.Append(id).Except(new[] { "reference" }), "the bar: " + string.Join(", ", bar));
         JsonNode icons = JsonNode.Parse(Repo("tools/looklab/data/design/icons.json"))!["icons"]!, rows = JsonNode.Parse(Repo("tools/looklab/data/design/command-icons.json"))!; string used = rows.ToJsonString();
         for (int i = 0; i < bar.Length; i++)
         {
-            string layout = "layout:" + bar[i]; Equal(keys.Resolve((i + 1).ToString(CultureInfo.InvariantCulture), new[] { "global" })?.Argument, layout, "the key"); Check(icons["workspace." + bar[i]] != null && used.Contains($"\"workspace.set {layout}\":\"workspace.{bar[i]}\"", StringComparison.Ordinal), bar[i] + " has no picture");
+            string layout = "layout:" + bar[i]; Equal(keys.Resolve((shipped.Order.ToList().IndexOf(bar[i]) + 1).ToString(CultureInfo.InvariantCulture), new[] { "global" })?.Argument, layout, "the key"); Check(icons["workspace." + bar[i]] != null && used.Contains($"\"workspace.set {layout}\":\"workspace.{bar[i]}\"", StringComparison.Ordinal), bar[i] + " has no picture");
             Check(icons.AsObject().Count(icon => icon.Value!["glyph"]?.ToString() == icons["workspace." + bar[i]]!["glyph"]!.ToString()) == 1, bar[i] + " has the picture of something else");
         }
         foreach (string file in new[] { "keymap.json", "keymap-d03.json" })
         {
             JsonNode map = JsonNode.Parse(Repo("tools/looklab/data/design/" + file))!; string[] ring = map["radials"]!.AsObject().SelectMany(of => of.Value is JsonArray list ? list : of.Value!["entries"]!.AsArray()).Select(entry => (string?)entry!["argument"] ?? "").Where(argument => argument.StartsWith("layout:", StringComparison.Ordinal)).ToArray();
-            Sequence(ring, shipped.Order.Select(one => "layout:" + one), file + ": the ring: " + string.Join(", ", ring)); JsonNode five = map["bindings"]!.AsArray().Single(bound => (string)bound!["key"]! == "5" && (string)bound["context"]! == "global")!; Equal(((string?)five["argument"], (string?)five["label"]), ("layout:" + id, "Workspace: Finish"), file);
+            Sequence(ring, shipped.Order.Select(one => "layout:" + one), file + ": the ring: " + string.Join(", ", ring)); JsonNode five = map["bindings"]!.AsArray().Single(bound => (string)bound!["key"]! == "5" && (string)bound["context"]! == "global")!; Equal(((string?)five["argument"], (string?)five["label"]), ("layout:" + id, "Room: Review"), file);
         }
         // A set that comes back from the host has no word of the bar, so the frame asks the one that the program ships.
         Check(Repo("tools/looklab/app/Chrome/Ui/ChromeFrame.cs").Contains("if (!shipped.InBar(id) && id != Workspace) continue;", StringComparison.Ordinal), "the bar does not ask the shipped set"); Check(shipped.InBar("mine"), "a layout of the solver's has no tab");

@@ -12,7 +12,7 @@ namespace Magic600.Shell;
 
 /// <summary>
 /// The program's own settings, in one small file beside the customisations (settings.json): sound, the small marks, high contrast,
-/// reduced motion, the buttons beside a piece, how the pieces outside the focus layer show, and the side panels' widths and pins. ADR-D01.4 keeps them out of the customisations, and no solve carries them. The
+/// reduced motion, the buttons beside a piece, how the pieces outside the focus layer show, and the side panels' widths and pins, and the parts that came into the window. ADR-D01.4 keeps them out of the customisations, and no solve carries them. The
 /// file is read once, at the start, and written after each change of the appearance, an undo's too. The window's appearance has
 /// the values; this class only reads and writes them.
 /// The theme, the text size and the fine tuning are the customisations'. What the person has chosen of them in the window, and has
@@ -28,8 +28,8 @@ internal sealed class OwnSettings
     public const string FileName = "settings.json", Format = "magic600-own-settings", NotRead = FileName + " is not read";
     public const int Version = 1;
     private const string Off = "Your settings of sound, marks and display are not in use: ", Damaged = FileName + " is damaged", Held = FileName + " cannot be read",
-        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/", Rest = "left_out", Names = "button_names", Uses = "button_uses/", Worn = "look/";
-    private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { "high_contrast", "reduced_motion", "piece_buttons", Rest, Names }).ToArray();
+        Unwritten = FileName + " cannot be written", Later = "a later version keeps it in another form", Cues = "sound/cues/", Rest = "left_out", Names = "button_names", Uses = "button_uses/", Came = "parts_came", Worn = "look/";
+    private static readonly string[] Fields = new[] { "sound/on", "sound/level", "marks/all" }.Concat(Occasions.Each.Select(o => "marks/" + o.Id)).Concat(new[] { Came, "high_contrast", "reduced_motion", "piece_buttons", Rest, Names }).ToArray();
 
     private enum Found { None, Good, Damaged, Held }
     private readonly string _path;
@@ -60,6 +60,8 @@ internal sealed class OwnSettings
     public Func<string>? Given { get; init; }
     /// <summary>The side panels' widths and pins, for each workspace and panel; null where no window has any.</summary>
     public SideSizes? Sides { get; init; }
+    /// <summary>The parts that came into the window so far, which are there from the next start on; null where no window has any.</summary>
+    public Needs? Parts { get; init; }
     /// <summary>The customisations are out of use, as in safe mode: this start comes up as the program ships it, and the file keeps what it has.</summary>
     public bool Plain { get; init; }
     /// <summary>Whether the next start has this place of the look again, although the customisations do not have it.</summary>
@@ -112,6 +114,7 @@ internal sealed class OwnSettings
         var worn = new List<(string Path, JsonNode? Value)>();
         foreach (var (path, value) in _start)
             if (IsSide(path)) { if (path.StartsWith(SideSizes.PinPath, StringComparison.Ordinal)) Sides?.Lay(path, value!.GetValue<bool>()); else Sides?.Lay(path, value!.GetValue<int>()); }
+            else if (path == Came) Parts?.Restore(value!.GetValue<string>());
             else if (!path.StartsWith(Worn, StringComparison.Ordinal)) Set(look, path, value);
             else if (Given != null && !Plain && Wear(look, path[Worn.Length..], value?.GetValue<string>())) worn.Add((path, value));
         _kept = Values(look, true);
@@ -166,6 +169,7 @@ internal sealed class OwnSettings
         if (look.ButtonNames.Mode != ButtonNameMode.UntilKnown) values[Names] = "\"" + ButtonNames.Word(look.ButtonNames.Mode) + "\"";
         foreach (var use in look.ButtonNames.Counts) values[Uses + use.Key] = use.Value.ToString(CultureInfo.InvariantCulture);
         if (Sides != null) foreach (var (path, json) in Sides.Kept()) values[path] = json;
+        if (Parts?.Store() is { Length: > 0 } came) values[Came] = JsonSerializer.Serialize(came);
         if (!rests) foreach (var (path, value) in _kept!.Where(entry => entry.Key.StartsWith(Worn, StringComparison.Ordinal))) values[path] = value;
         else if (Given?.Invoke() is { } given)
         {
@@ -210,6 +214,7 @@ internal sealed class OwnSettings
 
     private static bool Fits(string path, JsonNode? value) => path.StartsWith(SideSizes.WidthPath, StringComparison.Ordinal) ? value is JsonValue wide && wide.GetValueKind() == JsonValueKind.Number && wide.TryGetValue(out int width) && width is >= 1 and <= SideSizes.Widest
         : path.StartsWith(Worn, StringComparison.Ordinal) ? value?.GetValueKind() is null or JsonValueKind.String
+        : path == Came ? value?.GetValueKind() == JsonValueKind.String
         : path == Rest ? value is JsonValue word && word.TryGetValue(out string? way) && FilterRest.Words.Contains(way)
         : path == Names ? value is JsonValue mode && mode.TryGetValue(out string? name) && ButtonNames.IsMode(name)
         : path.StartsWith(Uses, StringComparison.Ordinal) ? value is JsonValue used && used.GetValueKind() == JsonValueKind.Number && used.TryGetValue(out int n) && n is >= 1 and <= ButtonNames.KnownAfter
