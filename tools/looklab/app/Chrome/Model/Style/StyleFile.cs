@@ -60,6 +60,10 @@ public sealed class StyleFile
     public IReadOnlyDictionary<string, IReadOnlyList<string>> Swaps { get; private init; } = new Dictionary<string, IReadOnlyList<string>>();
     public StyleWords? Words { get; private init; }
 
+    // The most characters or bytes that a file may have; `plain`, which has the most to say, has a tenth of it.
+    public const int Most = 256 * 1024;
+    public static readonly IReadOnlyDictionary<string, TextRole> Roles = Enum.GetValues<TextRole>().ToDictionary(role => role.ToString().ToLowerInvariant(), role => role, StringComparer.Ordinal);
+
     // The text of a file whose folder is `id`. `plain` is the file of plain, and null while that one is read itself.
     public static StyleFile Read(string id, string text, DesignSystem system, IReadOnlyList<ThemeFamily> themes, StyleFile? plain) => new Reader(id, system, themes, plain).Read(text);
 
@@ -70,7 +74,6 @@ public sealed class StyleFile
         private static readonly string[] Always = { "format", "version", "id", "about", "family", "scheme" }, Looks = { "inks", "metrics", "corner", "lines", "type", "moves" },
             Besides = { "fallback", "high", "materials", "forms", "plays", "layers", "sounds", "swaps" }, PlainOnly = { "tokens", "steps", "parts" };
         private static readonly IReadOnlyDictionary<string, PartStates> States = Enum.GetValues<PartStates>().ToDictionary(state => state.ToString().ToLowerInvariant(), state => state, StringComparer.Ordinal);
-        private static readonly IReadOnlyDictionary<string, TextRole> Roles = Enum.GetValues<TextRole>().ToDictionary(role => role.ToString().ToLowerInvariant(), role => role, StringComparer.Ordinal);
         private readonly string id; private readonly DesignSystem system; private readonly IReadOnlyList<ThemeFamily> themes;
         // `plain` has the names that exist, and says them itself while it is read.
         private readonly StyleFile? plain; private StyleWords? words; private readonly bool isPlain; private ThemeFamily[] families = Array.Empty<ThemeFamily>();
@@ -97,15 +100,15 @@ public sealed class StyleFile
                 if (isPlain) words = Words(Block("inks"), Block("tokens"), Block("steps"), Block("parts"));
                 var file = new StyleFile
                 {
-                    Id = id, Families = families.Select(family => family.Id).ToArray(), Words = isPlain ? words : null, Fallback = At("fallback") is { } behind ? Name(behind, "fallback") : PlainStyle.Id,
+                    Id = id, Families = families.Select(family => family.Id).ToArray(), Words = isPlain ? words : null, Fallback = At("fallback") is { } behind ? Plain(behind, "fallback") : PlainStyle.Id,
                     Inks = isPlain ? new Dictionary<string, Two<StyleInk>>() : Inks(Block("inks")), High = Inks(Block("high")), Metrics = Each(Block("metrics"), Metric),
                     Corner = At("corner") is { } corner ? Both(corner, "corner", value => Name(value, "corner") is "cut" or "round" or "square" ? value.GetString()! : throw No($"a corner is cut, round or square, and not {value.GetString()}")) : null,
                     Lines = At("lines") is { } lines ? Both(lines, "lines", value => value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : throw No("lines is true or false")) : null,
                     Type = Block("type").ToDictionary(one => Roles.TryGetValue(one.Key, out TextRole role) ? role : throw No("there is no type role " + one.Key), one => Font(one.Key, one.Value)),
                     Moves = Each(Block("moves"), Move), Materials = Each(Block("materials"), Material), Forms = Each(Block("forms"), Form),
                     Plays = Block("plays").ToDictionary(one => Enum.GetNames<SolveKind>().Contains(one.Key) ? Enum.Parse<SolveKind>(one.Key) : throw No("there is no event " + one.Key), one => Scene(one.Key, one.Value)),
-                    Layers = At("layers") is { } layers ? Layers(layers) : null, Sounds = At("sounds") is { } sounds ? Name(sounds, "sounds") : null,
-                    Swaps = Each(Block("swaps"), (part, value) => { Known(words!.Kin.ContainsKey(part), "part", part); return (IReadOnlyList<string>)List(value, "swaps." + part); }),
+                    Layers = At("layers") is { } layers ? Layers(layers) : null, Sounds = At("sounds") is { } sounds ? Plain(sounds, "sounds") : null,
+                    Swaps = Each(Block("swaps"), (part, value) => { Known(words!.Kin.ContainsKey(part), "part", part); return Plains(value, "swaps." + part); }),
                 };
                 if (isPlain) Whole(file);
                 return file;
@@ -136,6 +139,7 @@ public sealed class StyleFile
             All("metric", system.DensityTable.Keys.Concat(new[] { "edge", "inset", "gap" }), file.Metrics.ContainsKey); All("step", system.Type.Values.SelectMany(face => face.Ramp.Keys.Select(step => face.Id + "." + step)), words.Steps.ContainsKey);
             All("type role", Roles.Keys, name => file.Type.TryGetValue(Roles[name], out StyleText? font) && font is { Step: not null, Weight: not null }); All("move", PlainStyle.NotYet, file.Moves.ContainsKey);
             All("move with all it needs, which is", file.Moves.Keys, name => file.Moves[name] is { Calm: not null, Full: not null, Ease: not null, Still: not null }); All("part", Parts.All.Select(part => part.Id), words.Kin.ContainsKey);
+            foreach (ThemeFamily family in families) foreach (bool high in new[] { false, true }) if (StyleInks.Made(Array.Empty<StyleFile>(), words, family, high).Fault is { } fault) throw No(fault);
             if (file.Corner == null || file.Lines == null) throw No("it does not say its corner and its lines");
         }
 
@@ -211,7 +215,7 @@ public sealed class StyleFile
 
         private JsonElement Material(string name, JsonElement value)
         {
-            foreach (string key in new[] { "tone", "ink" }) if (Map(value, name).TryGetValue(key, out JsonElement ink)) Known(words!.Stands.ContainsKey(Name(ink, name)), "ink", ink.GetString()!);
+            Plain(name, "a material"); foreach (string key in new[] { "tone", "ink" }) if (Map(value, name).TryGetValue(key, out JsonElement ink)) Known(words!.Stands.ContainsKey(Name(ink, name)), "ink", ink.GetString()!);
             return value.Clone();
         }
 
@@ -220,14 +224,14 @@ public sealed class StyleFile
             Known(words!.Kin.ContainsKey(name), "part", name); Dictionary<string, JsonElement> says = Map(value, name, "kind", "make", "material", "states", "with"); string kind = Text(says, "kind");
             if (kind is not ("nine" or "vector" or "code" or "layer")) throw No($"the form of {name} is {kind}, and a form is nine, vector, code or layer");
             var states = (says.TryGetValue("states", out JsonElement named) ? Map(named, name) : new()).ToDictionary(one => States.TryGetValue(one.Key, out PartStates state) ? state : throw No($"there is no state {one.Key}"), one => one.Value.Clone());
-            return new StyleForm(kind, says.TryGetValue("make", out JsonElement make) ? Name(make, name) : null, says.TryGetValue("material", out JsonElement material) ? Name(material, name) : null, states, says.TryGetValue("with", out JsonElement with) ? with.Clone() : null);
+            return new StyleForm(kind, says.TryGetValue("make", out JsonElement make) ? Plain(make, name) : null, says.TryGetValue("material", out JsonElement material) ? Name(material, name) : null, states, says.TryGetValue("with", out JsonElement with) ? with.Clone() : null);
         }
 
         private string Scene(string name, JsonElement value) => Name(value, name) is var path && Regex.IsMatch(path, @"\Ascenes/[a-z0-9_-]+\.json\z") ? path : throw No($"the play of {name} is {path} and not scenes/<name>.json");
 
         private (IReadOnlyList<string>, IReadOnlyList<string>) Layers(JsonElement value)
         {
-            Dictionary<string, JsonElement> says = Map(value, "layers", "below", "above"); string[] Of(string key) => says.TryGetValue(key, out JsonElement list) ? List(list, key) : Array.Empty<string>();
+            Dictionary<string, JsonElement> says = Map(value, "layers", "below", "above"); IReadOnlyList<string> Of(string key) => says.TryGetValue(key, out JsonElement list) ? Plains(list, key) : Array.Empty<string>();
             return (Of("below"), Of("above"));
         }
 
@@ -253,6 +257,10 @@ public sealed class StyleFile
         private static JsonElement Need(Dictionary<string, JsonElement> map, string key, string name) => map.TryGetValue(key, out JsonElement value) ? value : throw No($"{name} does not say its {key}");
         private static string Text(Dictionary<string, JsonElement> map, string key) => Name(Need(map, key, "it"), key);
         private static string Name(JsonElement value, string name) => value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text ? text : throw No($"{name} is no text");
+        // A name that others look a thing up by, and that can be the name of a file there: no way to another folder.
+        private static string Plain(string text, string name) => Regex.IsMatch(text, @"\A[a-z0-9]+([._-][a-z0-9]+)*\z") ? text : throw No($"{name} is {text}, which is no plain name");
+        private static string Plain(JsonElement value, string name) => Plain(Name(value, name), name);
+        private static IReadOnlyList<string> Plains(JsonElement value, string name) => List(value, name).Select(one => Plain(one, name)).ToArray();
         private static double Number(JsonElement value, string name, double least, double most) => value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double number) && number >= least && number <= most ? number : throw No(FormattableString.Invariant($"{name} has a value that is no number from {least} to {most}"));
         private static string[] List(JsonElement value, string name) => value.ValueKind == JsonValueKind.Array && value.EnumerateArray().Select(one => Name(one, name)).ToArray() is { Length: > 0 } list && list.Distinct().Count() == list.Length ? list : throw No($"{name} is no list of different names");
     }

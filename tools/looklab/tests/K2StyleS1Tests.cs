@@ -16,6 +16,7 @@ internal static partial class Program
         S1EveryInkOfTodayComesOutOfTheFile, S1EverySizeFontAndLineOfTodayComesOutOfTheFile, S1EveryMoveOfTodayComesOutOfTheFile, S1WhatTheThemeNamesIsThere, S1NothingStandsBesideTheFile,
         S1TheNamesAreThoseOfTheTables, S1AMissingValueComesFromTheFallback, S1AWrongFileLeavesPlainWhole, S1PlainStandsWithoutItsFile, S1NothingIsReadTwice, S1AnotherStyleLeavesNoOldValue,
         S1AWrongNameIsHeard, S1EveryAskInTheSourcesHasAName, S1TheUsersOwnLiesOverTheStyle, S1ThemeContrastTextAndMotion, S1FormsPlaysAndSwaps,
+        S1NoFileEndsTheProgram, S1WhatMustDifferDiffers, S1AFileHasItsLimits, S1AskingAgainMakesNothing,
     }.Select(run => (run.Method.Name, run));
 
     private const string S1Plain = "plain/style.json";
@@ -231,6 +232,14 @@ internal static partial class Program
             // Values that no window can draw.
             Wrong("ink.off", file => file["inks"]!["ink.off"] = JsonNode.Parse("""{"L": 1.4, "C": 0, "h": 0}""")); Wrong("edge", file => file["metrics"]!["edge"] = -1); Wrong("edge", file => file["metrics"]!["edge"] = JsonNode.Parse("[1, 2]")); Wrong("edge", file => file["metrics"]!["edge"] = "3"); Wrong("label", file => file["type"]!["label"] = JsonNode.Parse("""{"size": 2}"""));
             Wrong("mount.open", file => file["moves"]!["mount.open"]!["calm"] = -5); Wrong("mount.open", file => file["moves"]!["mount.open"]!["ease"] = JsonNode.Parse("[0.2, 0, 0.2, 1.4]")); Wrong("dark", file => file["inks"]!["ink.off"] = JsonNode.Parse("""{"dark": "red.8"}"""));
+            // Names are names and no ways to a file; and a mix is made of colours, not of itself, whatever lies between: nobody draws with mark.hovered today, so it is ink.secondary.
+            Wrong("../glass", file => file["sounds"] = "../glass"); Wrong("C:/glass", file => file["sounds"] = "C:/glass"); Wrong("a\\b", file => file["layers"]!["below"] = new JsonArray("a\\b")); Wrong("falls/..", file => file["layers"]!["above"] = new JsonArray("falls/..")); Wrong("..", file => file["forms"]!["el.mount"]!["make"] = ".."); Wrong("../slab", file => file["materials"]!["../slab"] = new JsonObject()); Wrong("../other", file => file["swaps"]!["timeline"] = new JsonArray("../other")); Wrong("../a", file => file["fallback"] = "../a");
+            foreach (var (ink, end) in new[] { ("ink.secondary", "mark.hovered"), ("ground.control", "ground.icon"), ("ink.off", "ink.off") }) Wrong($"{ink} is a mix with {end}, which is a mix itself", file => file["inks"]![ink] = JsonNode.Parse($$"""{"mix": ["{{end}}", "ground.body"], "knob": "gridIntensity", "scale": 0.5}"""));
+            Left("line.grid is a mix with ink.primary", new() { ["good/style.json"] = S1Style("good", "\"fallback\": \"b\", \"inks\": {\"ink.primary\": {\"mix\": [\"ground.body\", \"ground.read\"], \"knob\": \"gridIntensity\", \"scale\": 1}}"), ["b/style.json"] = S1Style("b", "\"inks\": {\"line.grid\": {\"mix\": [\"ground.body\", \"ink.primary\"], \"knob\": \"gridIntensity\", \"scale\": 1}}") });
+            // Nobody writes files of this size, or nine styles that stand on each other.
+            Left("good/style.json is larger than 256 KB", new() { ["good/style.json"] = text + new string(' ', 256 * 1024) }); Left("good/scenes/commit.json is larger than 256 KB", new() { ["good/style.json"] = text, [scene.Item1] = new string(' ', 256 * 1024 + 1) });
+            Dictionary<string, string?> Long(int steps) => Enumerable.Range(0, steps).ToDictionary(at => (at == 0 ? "good" : "s" + at) + "/style.json", at => (string?)S1Style(at == 0 ? "good" : "s" + at, at == steps - 1 ? "" : $"\"fallback\": \"s{at + 1}\""));
+            Left("more than 8 styles", Long(9)); StyleResolver eight = S1Styles(Long(8)); Equal(eight.Look("good", tokens).Name, "good", eight.Why("good") ?? "");
             // And the good one stands.
             StyleResolver right = S1Styles(new Dictionary<string, string?> { ["good/style.json"] = text, [scene.Item1] = scene.Item2 }); Equal(right.Look("good", tokens).Name, "good", right.Why("good") ?? "");
         }
@@ -408,5 +417,127 @@ internal static partial class Program
         // `plain` may be offered too; and a style of the other theme, or one that is gone, leaves the part as it was and says why.
         StyleLook host = styles.Look("host", tokens); StyleLook From(string other) => styles.Look("host", tokens, swaps: new Dictionary<string, string> { [Parts.Timeline] = other }); Equal((From("plain").Ink(Parts.Timeline, "ink.primary"), From("plain").Ink(Parts.Steps, "ink.primary"), said.Count), (plain.Ink("ink.primary"), host.Ink("ink.primary"), 0), "plain's part");
         foreach (var (other, why) in new[] { ("light", "light is not drawn for graphite"), ("gone", "there is no such style") }) { said.Clear(); S1Same(From(other), host, other); Check(said.Count == 1 && said[0].EndsWith(": " + why, StringComparison.Ordinal), string.Join(" | ", said)); }
+        // Two styles that stand can be a mix of mixes together: then the part stays too.
+        string mix(string ink, string end) => "\"inks\": {\"" + ink + "\": {\"mix\": [\"" + end + "\", \"ground.body\"], \"knob\": \"gridIntensity\", \"scale\": 0.5}}"; StyleResolver two = S1Styles(S1Of(("one", mix("ink.sign", "ground.read") + ", \"swaps\": {\"timeline\": [\"two\"]}"), ("two", mix("ink.off", "ink.sign"))), said); said.Clear(); StyleLook one = two.Look("one", tokens); Equal((two.Why("one"), two.Why("two")), (null, null)); S1Same(two.Look("one", tokens, swaps: new Dictionary<string, string> { [Parts.Timeline] = "two" }), one, "a mix of mixes");
+        Sequence(said, new[] { "The style one keeps its own timeline: ink.off is a mix with ink.sign, which is a mix itself" }); Equal(one.Ink(Parts.Timeline, "ink.off"), plain.Ink("ink.off"));
+    }
+
+    // ----- whatever a file says -----
+
+    // Mixes, names that stand for others, fallbacks in rings and swaps at random, in the styles and in `plain` itself: every name has an answer. A ring that
+    // is followed ends the program, and with it this test.
+    private static void S1NoFileEndsTheProgram()
+    {
+        var random = new Random(600); T Any<T>(IReadOnlyList<T> of) => of[random.Next(of.Count)]; bool In(double share) => random.NextDouble() < share; JsonArray Two(IReadOnlyList<string> of) { string a = Any(of), b = Any(of); while (b == a) b = Any(of); return new JsonArray(a, b); } string[] inks = S1Keys("inks"), tokens = S1Keys("tokens"), parts = { Parts.Timeline, Parts.Steps, "timeline.step" }; int answers = 0, stood = 0, refused = 0, swaps = 0, broken = 0, odd = 0, met = 0;
+        string[] plainly = inks.Where(name => (string)S1File["tokens"]![(string)S1File["inks"]![name]!]!["means"]! != name).ToArray(), drawn = tokens.Where(name => S1File["tokens"]![name] is JsonObject).ToArray();
+        for (int walk = 0; walk < 40; walk++)
+        {
+            // A few names, so that they meet; those that nobody draws today and the two inks that stand for them are always among them.
+            string[] pool = Enumerable.Range(0, 5).Select(_ => Any(inks)).Concat(new[] { Any(plainly), Any(plainly), "ink.secondary", "ink.primary", "ground.control", "ground.icon" }).Distinct().ToArray(), ids = Enumerable.Range(0, 6).Select(at => "s" + at).ToArray(); double mixed = new[] { 0, .05, .2, .6 }[walk % 4];
+            // Most mixes of a style are made of what it does not mix itself, so that it stands alone and meets the other ones' mixes as a fallback and as a swap.
+            (JsonObject Inks, JsonObject High) Blocks()
+            {
+                string[] mixes = pool.Where(_ => In(mixed)).ToArray(), rest = pool.Except(mixes).ToArray();
+                JsonNode One(string name) => mixes.Contains(name) ? new JsonObject { ["mix"] = Two(rest.Length > 1 && In(.9) ? rest : pool), ["knob"] = Any(ThemeFamily.KnobIds), ["scale"] = .5 } : In(.5) ? $"{Any(new[] { "red", "blue", "neutral" })}.{random.Next(12)}" : new JsonObject { ["L"] = random.NextDouble(), ["C"] = .3 * random.NextDouble(), ["h"] = 360 * random.NextDouble() };
+                JsonObject Block() => new(pool.Where(_ => In(.5)).Select(name => KeyValuePair.Create(name, (JsonNode?)(In(.3) ? new JsonObject { ["dark"] = One(name), ["light"] = One(name) } : One(name))))); return (Block(), Block());
+            }
+            var files = ids.ToDictionary(id => id + "/style.json", id => { var (own, strong) = Blocks(); return (string?)new JsonObject { ["format"] = "magic600-style", ["version"] = 1, ["id"] = id, ["family"] = new JsonArray("graphite", "paper"), ["scheme"] = new JsonArray("dark", "light"), ["fallback"] = In(.5) ? Any(ids) : PlainStyle.Id, ["inks"] = own, ["high"] = strong, ["swaps"] = new JsonObject { ["timeline"] = new JsonArray(ids.Select(one => (JsonNode)one).ToArray()) } }.ToJsonString(); }, StringComparer.Ordinal);
+            // Now and then it is `plain` that leads back to itself.
+            if (walk % 5 == 4)
+            {
+                JsonObject plain = S1File; string[] few = Enumerable.Range(0, 6).Select(_ => Any(drawn)).Distinct().ToArray(), ends = walk % 2 == 0 ? few : drawn; foreach (string token in few.Take(walk % 2 == 0 ? 6 : 2)) { plain["tokens"]![token]!["ink"] = new JsonObject { ["mix"] = Two(ends), ["knob"] = "tone", ["scale"] = 1 }; plain["tokens"]![token]!["means"] = Any(inks); }
+                foreach (string ink in pool) plain["inks"]![ink] = Any(few); files[S1Plain] = plain.ToJsonString();
+            }
+            var said = new List<string>(); StyleResolver styles = S1Styles(files, said, strict: false); if (walk % 5 == 4) { if (styles.Why(PlainStyle.Id) != null) broken++; else odd++; } if (styles.Why(PlainStyle.Id) is { } reason && !reason.Contains("is a mix with", StringComparison.Ordinal)) throw new Exception("plain is refused for another reason: " + reason);
+            foreach (string id in ids.Append(PlainStyle.Id)) foreach (ThemeFamily theme in Themes()) foreach (bool high in new[] { false, true })
+            {
+                string other = Any(ids); said.Clear(); StyleLook look = styles.Look(id, new TokenSet(Design, theme, "compact", 1, null, null, high), swaps: new Dictionary<string, string> { ["timeline"] = other }); bool stands = styles.Why(id) == null; if (id != PlainStyle.Id) { if (stands) stood++; else refused++; if (stands && !said.Any(line => line.Contains("keeps its own timeline", StringComparison.Ordinal))) swaps++; if (stands && said.Any(line => line.Contains("keeps its own timeline: ", StringComparison.Ordinal) && line.Contains("is a mix with", StringComparison.Ordinal) && !line.Contains("cannot be used", StringComparison.Ordinal) && styles.Why(other) == null)) met++; }
+                foreach (string part in parts) foreach (string name in inks.Concat(tokens)) { if (look.Ink(part, name) == TokenSet.MissingColour) throw new Exception($"walk {walk}, {id}, {part}: {name} has no colour, and nobody said so"); answers++; }
+            }
+        }
+        Check(stood >= 100 && refused >= 100 && swaps >= 50 && broken >= 3 && odd >= 2 && met >= 5, $"the walk is too narrow: {stood} looks stood, {refused} were refused, {swaps} swaps were taken, {met} made a mix of mixes, and plain was broken {broken} times and only another one {odd} times"); Equal(answers, 40 * 7 * 4 * 3 * (95 + 159), "a name without an answer");
+    }
+
+    // What must not be taken for another thing (coordinator's read of S1): a preview, a lock, a conflict or an error, and the selection; and the classes among themselves. A conflict is a
+    // case of state.invalid, and an error has its colour.
+    private static readonly string[] S1Apart = { "state.preview", "mark.protected", "state.invalid", "severity.error", "mark.selected" }, S1Classes = { "class.1", "class.2", "class.3", "class.4", "class.5", "class.6", "class.overflow" };
+    private static void S1WhatMustDifferDiffers()
+    {
+        // The limits are those of the sticker palettes, which the check of the colour table has too.
+        Check(Repo("tools/design/colour_meanings.py").Contains(FormattableString.Invariant($"NEEDED, NEEDED_SIMULATED = {StickerPalette.Needed:.0##}, {StickerPalette.NeededSimulated:.0##}\n"), StringComparison.Ordinal), "the table's limits are others");
+        JsonArray rows = JsonNode.Parse(Repo("docs/architecture/1.0/design/colour-meanings.json"))!["rows"]!.AsArray(); Sequence(S1Classes, rows.Where(row => (string?)row!["family"] == "classes").Select(row => (string)row!["id"]!)); Equal(rows.Where(row => ((string)row!["meaning"]!).Contains("conflict", StringComparison.Ordinal)).Select(row => (string)row!["id"]!).ToArray() is ["state.invalid"], true, "a conflict has a row of its own");
+        (string, string)[] pairs = S1Apart.Concat(S1Classes).SelectMany((a, at) => S1Apart.Concat(S1Classes).Skip(at + 1).Select(b => (a, b))).Where(pair => S1Apart.Contains(pair.a) == S1Apart.Contains(pair.b) && pair is not ("state.invalid", "severity.error")).ToArray(); Equal(pairs.Length, 9 + 21);
+        double Far(StyleLook look, string a, string b, string sight) => ColourMetric.Distance(ColourMetric.Simulate(look.Ink(a), sight), ColourMetric.Simulate(look.Ink(b), sight));
+        ThemeFamily dark = Themes().Single(theme => theme.Scheme == "dark"); var tokens = new TokenSet(Design, dark, "compact", 1); StyleLook plain = S1Styles().Look(PlainStyle.Id, tokens);
+        // Two that are one: both are plain's again, under every name that they have, the rest of the style stands, and it is said once.
+        var said = new List<string>(); StyleResolver styles = S1Styles(S1Of(("same", "\"inks\": {\"state.preview\": \"red.8\", \"state.invalid\": \"red.8\", \"class.1\": \"blue.9\", \"class.2\": \"blue.9\", \"ink.primary\": \"blue.10\", \"state.stale\": \"red.8\"}"), ("heir", "\"fallback\": \"same\""), ("error", "\"inks\": {\"state.invalid\": \"red.7\", \"severity.error\": \"red.7\"}"), ("plains", "\"inks\": {\"mark.protected\": \"green.8\", \"state.invalid\": \"red.8\"}"), ("half", "\"inks\": {\"state.preview\": \"green.8\"}")), said);
+        StyleLook same = styles.Look("same", tokens); styles.Look("same", tokens, true); Equal(said.Count, 2, string.Join(" | ", said)); Equal(styles.Why("same"), null);
+        foreach (var (a, b) in new[] { ("state.preview", "state.invalid"), ("class.1", "class.2") }) { string line = said.Single(line => line.Contains(a, StringComparison.Ordinal)); Check(line.StartsWith("The style same ", StringComparison.Ordinal) && line.Contains(b, StringComparison.Ordinal) && !Regex.IsMatch(line, @"\.(\s|$)"), line); }
+        foreach (string name in new[] { "state.preview", "pattern.preview", "state.invalid", "slot.tool.refused", "class.1", "class.2" }) Equal(same.Ink(name), plain.Ink(name), name); Check(same.Ink("ink.primary") != plain.Ink("ink.primary") && same.Ink("state.stale") == same.Tokens.Theme.Step("red", 8, tokens.Knobs).ToSrgb(), "the rest of the style is gone too");
+        said.Clear(); StyleLook heir = styles.Look("heir", tokens); Equal((heir.Ink("state.preview"), said.Count, said.All(line => line.StartsWith("The style heir ", StringComparison.Ordinal))), (plain.Ink("state.preview"), 2, true), "what it takes from its fallback"); said.Clear();
+        // An error may have the colour of what is refused. What is as close in plain, as green and red are without one kind of cone, is no fault of a style. One colour that comes too close to plain's is.
+        Check(Far(plain, "mark.protected", "state.invalid", "deutan") < StickerPalette.NeededSimulated, "plain's lock and refusal are apart now, and the case below asks nothing"); Check(styles.Look("error", tokens).Ink("state.invalid") != plain.Ink("state.invalid") && styles.Look("plains", tokens).Ink("state.invalid") == plain.Ink("state.invalid") && said.Count == 0, string.Join(" | ", said));
+        Equal((styles.Look("half", tokens).Ink("state.preview"), said.Count, said.FirstOrDefault()?.Contains("mark.protected", StringComparison.Ordinal)), (plain.Ink("state.preview"), 1, true), string.Join(" | ", said)); said.Clear();
+        // The user's own colour is the user's.
+        var mine = new Oklch(.7, .15, 25); Equal(styles.Look("half", new TokenSet(Design, dark, "compact", 1, null, new Dictionary<string, Oklch> { ["state.preview"] = mine })).Ink("state.preview"), mine.ToSrgb());
+        // At random: no two of them are ever closer than the limit, or than plain has them where plain is closer, in any sight, theme or contrast, and a colour that is not the style's is named.
+        var random = new Random(52); int kept = 0, taken = 0;
+        for (int turn = 0; turn < 30; turn++)
+        {
+            string Some(double share) => string.Join(", ", S1Apart.Concat(S1Classes).Where(_ => random.NextDouble() < share).Select(name => FormattableString.Invariant($$"""\"{{name}}\": {\"L\": {{.45 + .45 * random.NextDouble():0.###}}, \"C\": {{.05 + .15 * random.NextDouble():0.###}}, \"h\": {{random.Next(360)}}}""").Replace("\\\"", "\"", StringComparison.Ordinal))); string inks = Some(turn % 3 == 0 ? .25 : .6), high = Some(.2); ThemeFamily theme = Themes()[turn % 2];
+            foreach (bool on in new[] { false, true })
+            {
+                var with = new TokenSet(Design, theme, "compact", 1, null, null, on); said.Clear(); StyleLook look = S1Styles(new Dictionary<string, string?> { ["wild/style.json"] = S1Style("wild", $"\"inks\": {{{inks}}}, \"high\": {{{high}}}", theme.Id, theme.Scheme) }, said).Look("wild", with), today = S1Styles().Look(PlainStyle.Id, with); Equal(look.Name, "wild");
+                foreach (var (a, b) in pairs) foreach (string sight in ColourMetric.Visions) Check(Far(look, a, b, sight) >= Math.Min(sight == "normal" ? StickerPalette.Needed : StickerPalette.NeededSimulated, Far(today, a, b, sight)), $"{turn}: {a} and {b} are {Far(look, a, b, sight):0.000} apart in {sight} sight");
+                JsonNode file = JsonNode.Parse("{" + inks + "}")!; foreach (string name in S1Apart.Concat(S1Classes)) if (file[name] != null) { bool own = look.Ink(name) != today.Ink(name); if (own) kept++; else taken++; Check(own != said.Any(line => Regex.IsMatch(line, $@"\b{Regex.Escape(name)}\b")) || own, $"{turn}: {name} is plain's, and nobody said so"); }
+            }
+        }
+        Check(kept >= 50 && taken >= 50, $"{kept} colours were kept and {taken} taken from plain");
+    }
+
+    // A file that is too large is not even read, and one of a folder that is none is not there.
+    private static void S1AFileHasItsLimits()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "s1-" + Guid.NewGuid().ToString("N")); void Put(string id, string text) { Directory.CreateDirectory(Path.Combine(folder, "styles", id)); File.WriteAllText(Path.Combine(folder, "styles", id, "style.json"), text); }
+        try
+        {
+            Put(PlainStyle.Id, S1Text); Put("small", S1Style("small", "")); Put("large", S1Style("large", "") + new string(' ', 256 * 1024)); var said = new List<string>(); var styles = new StyleResolver(folder, Design, Themes()) { Report = said.Add }; TokenSet tokens = S1Ways().First().Tokens;
+            Sequence(styles.Ids, new[] { PlainStyle.Id, "large", "small" });
+            // Nobody else may read this one meanwhile, so that whoever opens it before it is measured says something else.
+            using FileStream held = new(Path.Combine(folder, "styles", "large", "style.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None); Equal((styles.Look("small", tokens).Name, said.Count, styles.Look("large", tokens).Name, said.Count), ("small", 0, PlainStyle.Id, 1)); Equal(styles.Why("large"), "large/style.json is larger than 256 KB"); held.Dispose(); Check(S1Text.Length * 4 < 256 * 1024, "plain itself comes near the limit");
+            // What the format page shows as an example is a style that stands.
+            string example = Regex.Match(Repo("docs/progress/1.0/k2-style-format.md").Replace("\r", "", StringComparison.Ordinal), "```json\n(.*?)```", RegexOptions.Singleline).Groups[1].Value; StyleResolver page = S1Styles(new Dictionary<string, string?> { ["paper-bold/style.json"] = example, ["paper-bold/scenes/commit.json"] = "{}" }); Equal(page.Look("paper-bold", tokens).Name, "paper-bold", page.Why("paper-bold") ?? "");
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    // What a part asks each time that it draws costs no memory after the first time, in a style with swaps too, for a pane that is no part, and for a wrong name.
+    private static void S1AskingAgainMakesNothing()
+    {
+        var files = new Dictionary<string, string?>(StringComparer.Ordinal) { ["good/style.json"] = S1Style("good", S1Rich), ["good/scenes/commit.json"] = "{}", ["other/style.json"] = S1Style("other", "\"inks\": {\"ink.primary\": \"red.8\"}") }; TokenSet tokens = S1Ways().First().Tokens;
+        string[] inks = S1Keys("inks").Concat(S1Keys("tokens")).Append("ink.primry").ToArray(), sizes = S1Keys("metrics").Append("space.9").ToArray(), fonts = S1Keys("type").Concat(S1Keys("steps")).Append("subtitle").ToArray(), moves = S1Keys("moves").Append("mount.opens").ToArray(), parts = S1Keys("parts").Concat(new[] { "timeline.step", "program.own", "history.view" }).ToArray(); TextRole[] roles = Enum.GetValues<TextRole>();
+        foreach (string? broken in new[] { null, "{" })
+        {
+            if (broken != null) files[S1Plain] = broken; StyleResolver styles = S1Styles(files, new List<string>(), strict: false); styles.Makers["nine"] = styles.Makers["disc-mount"] = (_, _, look) => new S1Nine(look.Name);
+            foreach (StyleLook look in new[] { styles.Look(PlainStyle.Id, tokens), styles.Look("good", tokens), styles.Look("good", tokens, swaps: new Dictionary<string, string> { ["timeline"] = "other" }) })
+            {
+                double sum = 0;
+                long Asked(int times, string what)
+                {
+                    long before = GC.GetAllocatedBytesForCurrentThread();
+                    for (int i = 0; i < times; i++)
+                    {
+                        if (what == "Ink") { foreach (string name in inks) { sum += look.Ink(name).R; sum += look.Ink("timeline.step", name).R; } }
+                        else if (what == "Size") { foreach (string name in sizes) sum += look.Size(name); }
+                        else if (what == "Type") { foreach (string name in fonts) sum += look.Type(name).Size; foreach (TextRole role in roles) sum += look.Type(role).Size + look.Spacing(role); }
+                        else if (what == "Move") { foreach (string name in moves) sum += look.Move(name).Ms; }
+                        else if (what == "parts") { foreach (string name in parts) { sum += look.Of(name).Gap; sum += look.Form(name) == null ? 1 : 0; sum += look.Ink(name, "ink.primary").G; } }
+                        else { sum += look.Corner.Length + look.Below.Count + look.Above.Count + look.Swaps.Count; sum += look.Lines ? 1 : 0; sum += look.Name.Length; }
+                    }
+                    return GC.GetAllocatedBytesForCurrentThread() - before;
+                }
+                foreach (string what in new[] { "Ink", "Size", "Type", "Move", "parts", "the rest" }) { Asked(1, what); Equal(Asked(50, what), 0L, $"{look.Name}{(broken == null ? "" : ", built in")}: bytes for {what}"); }
+            }
+        }
     }
 }

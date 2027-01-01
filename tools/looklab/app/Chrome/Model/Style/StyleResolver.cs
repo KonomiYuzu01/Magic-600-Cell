@@ -27,7 +27,9 @@ public sealed class StyleResolver
 {
     private readonly string design; private readonly DesignSystem system; private readonly IReadOnlyList<ThemeFamily> themes; private readonly MotionTable? motions;
     // A style with those that it falls back to, itself first and `plain` left out; or why it cannot be used.
-    private sealed record Chain(IReadOnlyList<StyleFile> Steps, string? Why);
+    private sealed record Chain(IReadOnlyList<StyleFile> Steps, string? Why) { public Dictionary<(string Theme, bool High), StyleInks> Inks { get; } = new(); }
+    // The most styles that stand on each other, without `plain`.
+    private const int MostSteps = 8;
     private readonly Dictionary<string, (StyleFile? File, string? Why)> files = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Chain> chains = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?> scenes = new(StringComparer.Ordinal);
@@ -78,16 +80,22 @@ public sealed class StyleResolver
         if (families.Count > 0 && !families.Contains(tokens.Theme.Id))
             on = new TokenSet(system, themes.First(theme => theme.Id == families[0]), tokens.Density, tokens.DisplayScale, null, null, tokens.HighContrast)
                 { OtherCharacter = tokens.OtherCharacter, ReducedMotion = tokens.ReducedMotion, FaceStep = tokens.FaceStep, ButtonNames = tokens.ButtonNames };
+        StyleInks? inks = plain == null ? null : InksOf(chain, plain.Words!, on.Theme, on.HighContrast); Judged($"The style {id}", inks);
         var built = new PlainStyle(on, motions); var swapped = new Dictionary<string, StyleLook>(StringComparer.Ordinal);
         foreach (var (part, other) in chain.Steps.Count > 0 && swaps != null ? swaps : new Dictionary<string, string>())
         {
             Chain from = ChainOf(other); bool offered = chain.Steps[0].Swaps.TryGetValue(part, out IReadOnlyList<string>? offers) && offers.Contains(other), fits = from.Steps.Count == 0 || from.Steps[0].Families.Contains(on.Theme.Id);
-            if (from.Why != null || !offered || !fits) Say($"The style {id} keeps its own {part}: {from.Why ?? (offered ? $"{other} is not drawn for {on.Theme.Id}" : $"it does not offer that of {other}")}");
-            else swapped[part] = new StyleLook(this, plain, other == PlainStyle.Id ? from.Steps : from.Steps.Concat(chain.Steps).ToArray(), new Dictionary<string, StyleLook>(), on, showing, built);
+            string? why = from.Why ?? (!offered ? $"it does not offer that of {other}" : !fits ? $"{other} is not drawn for {on.Theme.Id}" : null); IReadOnlyList<StyleFile> both = other == PlainStyle.Id ? from.Steps : from.Steps.Concat(chain.Steps).ToArray();
+            // Two styles that are right in themselves can make a mix of mixes together.
+            StyleInks? with = why == null ? StyleInks.Made(both, plain!.Words!, on.Theme, on.HighContrast) : null; if ((why ?? with!.Fault) is { } not) { Say($"The style {id} keeps its own {part}: {not}"); continue; }
+            Judged($"The style {id} with the {part} of {other}", with); swapped[part] = new StyleLook(this, plain, with, both, new Dictionary<string, StyleLook>(), on, showing, built);
         }
-        var look = new StyleLook(this, plain, chain.Steps, swapped, on, showing, built); last = (id, tokens, showing, asked, look);
+        var look = new StyleLook(this, plain, inks, chain.Steps, swapped, on, showing, built); last = (id, tokens, showing, asked, look);
         return look;
     }
+
+    private static StyleInks InksOf(Chain chain, StyleWords words, ThemeFamily theme, bool high) => chain.Inks.TryGetValue((theme.Id, high), out StyleInks? had) ? had : chain.Inks[(theme.Id, high)] = StyleInks.Made(chain.Steps, words, theme, high);
+    private void Judged(string who, StyleInks? inks) { if (inks == null) return; foreach (string pair in inks.Close) Say($"{who} has {pair}"); foreach (string pair in inks.Near) Tell($"{who} has {pair}"); }
 
     // ----- files -----
 
@@ -101,8 +109,10 @@ public sealed class StyleResolver
 
     private string? Text(string path)
     {
-        if (Open != null) return Open(path);
-        string file = Path.Combine(design, "styles", path); return File.Exists(file) ? File.ReadAllText(file) : null;
+        // A file of any size is measured before it is read.
+        FormatException large() => StyleFile.No($"{path} is larger than {StyleFile.Most / 1024} KB"); string? text;
+        if (Open != null) text = Open(path); else { var file = new FileInfo(Path.Combine(design, "styles", path)); if (!file.Exists) return null; if (file.Length > StyleFile.Most) throw large(); text = File.ReadAllText(file.FullName); }
+        return text is { Length: > StyleFile.Most } ? throw large() : text;
     }
 
     // An error as the end of a sentence: one line without its full stop.
@@ -115,6 +125,7 @@ public sealed class StyleResolver
         for (string at = id; at != PlainStyle.Id && why == null; at = steps[^1].Fallback)
         {
             if (steps.Any(step => step.Id == at)) { why = "its fallback goes in a circle: " + string.Join(", ", steps.Select(step => step.Id).Append(at)); break; }
+            if (steps.Count == MostSteps) { why = $"it falls back through more than {MostSteps} styles"; break; }
             var (file, wrong) = FileOf(at);
             if (file == null) why = at == id ? wrong : $"its fallback {at} cannot be used: {wrong}";
             else if (steps.Count > 0 && steps[0].Families.FirstOrDefault(family => !file.Families.Contains(family)) is { } lacks) why = $"its fallback {at} is drawn for {string.Join(" and ", file.Families)} and not for {lacks}";
@@ -124,18 +135,15 @@ public sealed class StyleResolver
         if (id == PlainStyle.Id) why = FileOf(id).Why;
         // Each step is right in itself before one stands on it.
         if (why == null && steps.Count > 1 && ChainOf(steps[1].Id).Why is { } below) why = $"its fallback {steps[1].Id} cannot be used: {below}";
-        if (why == null && steps.Count > 0) try { Joined(steps); } catch (Exception error) { why = Clause(error); }
-        Chain chain = chains[id] = why == null ? new Chain(steps, null) : new Chain(Array.Empty<StyleFile>(), why);
-        return chain;
+        var chain = new Chain(steps, null); if (why == null && steps.Count > 0) try { Joined(chain); } catch (Exception error) { why = Clause(error); }
+        return chains[id] = why == null ? chain : new Chain(Array.Empty<StyleFile>(), why);
     }
 
     // What a file can be asked only together with those that it falls back to.
-    private void Joined(IReadOnlyList<StyleFile> steps)
+    private void Joined(Chain chain)
     {
-        StyleFile own = steps[0], plain = FileOf(PlainStyle.Id).File!; StyleWords words = plain.Words!;
-        bool mixed(Two<StyleInk> ink) => ink.Dark is StyleInk.Mix || ink.Light is StyleInk.Mix;
-        foreach (var (name, two) in own.Inks.Concat(own.High)) foreach (StyleInk.Mix mix in new[] { two.Dark, two.Light }.OfType<StyleInk.Mix>()) foreach (string end in new[] { mix.From, mix.To })
-            if (mixed(steps.FirstOrDefault(step => step.Inks.ContainsKey(end))?.Inks[end] ?? words.Tokens[words.Stands[end]].Ink)) throw StyleFile.No($"{name} is a mix with {end}, which is a mix itself");
+        IReadOnlyList<StyleFile> steps = chain.Steps; StyleFile own = steps[0], plain = FileOf(PlainStyle.Id).File!;
+        foreach (ThemeFamily theme in themes.Where(theme => own.Families.Contains(theme.Id))) foreach (bool high in new[] { false, true }) if (InksOf(chain, plain.Words!, theme, high).Fault is { } fault) throw StyleFile.No(fault);
         foreach (TextRole role in Enum.GetValues<TextRole>())
         {
             (string face, _, _, int weight) = Font(steps, plain, role);
@@ -188,18 +196,23 @@ public sealed class StyleResolver
 // One style as it looks now. It never changes: another style, theme, contrast, text size, motion or scene is another look. For the window's own thread.
 public sealed class StyleLook : IPartStyle
 {
-    private readonly StyleResolver resolver; private readonly StyleFile? plain; private readonly IReadOnlyList<StyleFile> steps; private readonly IReadOnlyDictionary<string, StyleLook> swapped;
-    private readonly bool showing, dark, owned; private readonly int density; private readonly PlainStyle built;
-    private readonly Dictionary<string, Rgb> inks = new(StringComparer.Ordinal); private readonly Dictionary<string, IPartForm> forms = new(StringComparer.Ordinal); private readonly Dictionary<string, Metrics> metrics = new(StringComparer.Ordinal);
+    private static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> NoSwaps = new Dictionary<string, IReadOnlyList<string>>();
+    private readonly StyleResolver resolver; private readonly StyleFile? plain; private readonly StyleInks? source; private readonly StyleFile[] steps; private readonly IReadOnlyDictionary<string, StyleLook> swapped;
+    private readonly bool showing, owned; private readonly int density; private readonly PlainStyle built;
+    // What was asked once. A part asks at each drawing, and the second time costs a look into a table and no memory.
+    private readonly Dictionary<string, Rgb> inks = new(StringComparer.Ordinal); private readonly Dictionary<string, double> sizes = new(StringComparer.Ordinal); private readonly Dictionary<string, TextLook> fonts = new(StringComparer.Ordinal); private readonly Dictionary<TextRole, TextLook> roles = new();
+    private readonly Dictionary<string, Move> moves = new(StringComparer.Ordinal); private readonly Dictionary<string, IPartForm> forms = new(StringComparer.Ordinal); private readonly Dictionary<string, Metrics> metrics = new(StringComparer.Ordinal); private readonly Dictionary<string, StyleLook> answers = new(StringComparer.Ordinal);
 
-    // plain: null where its file cannot be used; then everything is `built`, the look from before the styles.
-    internal StyleLook(StyleResolver resolver, StyleFile? plain, IReadOnlyList<StyleFile> steps, IReadOnlyDictionary<string, StyleLook> swapped, TokenSet tokens, bool showing, PlainStyle built)
+    // plain and source: null where the file of plain cannot be used; then everything is `built`, the look from before the styles.
+    internal StyleLook(StyleResolver resolver, StyleFile? plain, StyleInks? source, IReadOnlyList<StyleFile> steps, IReadOnlyDictionary<string, StyleLook> swapped, TokenSet tokens, bool showing, PlainStyle built)
     {
-        this.resolver = resolver; this.plain = plain; this.steps = steps; this.swapped = swapped; Tokens = tokens; this.showing = showing; this.built = built;
-        dark = tokens.Theme.Scheme == "dark"; owned = tokens.Colours.Values.Any(colour => colour.Overridden); density = tokens.System.Densities.ToList().IndexOf(tokens.Density);
+        this.resolver = resolver; this.plain = plain; this.source = source; this.steps = steps.ToArray(); this.swapped = swapped; Tokens = tokens; this.showing = showing; this.built = built;
+        owned = tokens.Colours.Values.Any(colour => colour.Overridden); density = tokens.System.Densities.ToList().IndexOf(tokens.Density); bool dark = tokens.Theme.Scheme == "dark" != tokens.OtherCharacter;
+        Corner = (steps.FirstOrDefault(step => step.Corner != null)?.Corner ?? plain?.Corner)?.Of(dark) ?? (tokens.Lines ? "square" : "round"); Lines = (steps.FirstOrDefault(step => step.Lines != null)?.Lines ?? plain?.Lines)?.Of(dark) ?? tokens.Lines;
+        (Below, Above) = steps.FirstOrDefault(step => step.Layers != null)?.Layers ?? (Array.Empty<string>(), Array.Empty<string>()); Sounds = steps.FirstOrDefault(step => step.Sounds != null)?.Sounds; Swaps = steps.Count > 0 ? steps[0].Swaps : NoSwaps;
     }
 
-    public string Name => steps.Count > 0 ? steps[0].Id : PlainStyle.Id;
+    public string Name => steps.Length > 0 ? steps[0].Id : PlainStyle.Id;
     // What the user has on, in the theme that the style stands in.
     public TokenSet Tokens { get; }
 
@@ -210,46 +223,19 @@ public sealed class StyleLook : IPartStyle
     public Rgb Ink(string role)
     {
         if (inks.TryGetValue(role, out Rgb known)) return known;
-        if (plain == null) return built.Ink(Parts.Bar, role);
-        if (plain.Words!.Token(role) is not { } token) return resolver.Wrong("ink", role, TokenSet.MissingColour);
-        Rgb ink = Find(role, true);
+        return inks[role] = plain == null ? built.Ink(Parts.Bar, role) : plain.Words!.Token(role) is { } token ? Worn(role, token) : resolver.Wrong("ink", role, TokenSet.MissingColour);
+    }
+
+    private Rgb Worn(string role, string token)
+    {
+        Rgb ink = Worn(role);
         // K2 C5: whose a script's drawing is stays to be seen on the user's own colours.
-        if (owned && token == "script.frame" && Find("surface.panel", true) is var panel && Oklch.Contrast(ink, panel) < TokenSet.LeastEdge)
+        if (owned && token == "script.frame" && Worn("surface.panel") is var panel && Oklch.Contrast(ink, panel) < TokenSet.LeastEdge)
             ink = Oklch.Contrast(new Rgb(0, 0, 0), panel) > Oklch.Contrast(new Rgb(1, 1, 1), panel) ? new Rgb(0, 0, 0) : new Rgb(1, 1, 1);
-        return inks[role] = ink;
+        return ink;
     }
-
-    // The user's own colour, then high contrast, then the style's, then plain's. Without `worn` a colour is asked as the ends of a mix have it: without the first two.
-    private Rgb Find(string role, bool worn)
-    {
-        StyleWords words = plain!.Words!; string token = words.Token(role)!; StyleToken today = words.Tokens[token]; string means = today.Means; bool high = worn && Tokens.HighContrast;
-        Two<StyleInk>? Of(string ink, Func<StyleFile, IReadOnlyDictionary<string, Two<StyleInk>>> table) => steps.FirstOrDefault(step => table(step).ContainsKey(ink)) is { } step ? table(step)[ink] : null;
-        // Nobody draws with this meaning today: the style's own ink for it, or the plain ink that stands for it.
-        bool plainly = words.Stands.ContainsKey(role) && means != role; string asked = plainly ? role : means;
-        if (!plainly && worn && Tokens.Colours[token] is { Overridden: true } mine) return mine.Value;
-        if (high && (Of(asked, step => step.High) ?? (plainly ? null : today.High)) is { } strong) return Value(strong, asked, true);
-        if (Of(asked, step => step.Inks) is { } own) return Value(own, asked, false);
-        return plainly ? Find(token, worn) : Value(today.Ink, means, false);
-    }
-
-    private Rgb Value(Two<StyleInk> two, string means, bool strong)
-    {
-        IReadOnlyDictionary<string, double> knobs = Tokens.Knobs;
-        switch (two.Of(dark))
-        {
-            case StyleInk.Ramp ramp: return Tokens.Theme.Step(ramp.Name, ramp.At, knobs).ToSrgb();
-            case StyleInk.Mix mix:
-                Rgb a = Find(mix.From, false), b = Find(mix.To, false); double t = Math.Clamp(knobs[mix.Knob] * mix.Scale, 0, 1);
-                return new Rgb(a.R + (b.R - a.R) * t, a.G + (b.G - a.G) * t, a.B + (b.B - a.B) * t);
-            // The ends of the scale, which high contrast is for, are no matter of taste.
-            case StyleInk.Own { Colour: var own } when strong: return own.ToSrgb();
-            case StyleInk.Own { Colour: var own }:
-                // The knobs move a colour of the style's own as ThemeFamily.Step moves a ramp; the hue of the accent is the accent's alone.
-                double l = Math.Clamp(.5 + (own.L - .5) * knobs["contrast"] + knobs["tone"], 0, 1), hue = knobs["accentHue"];
-                return new Oklch(knobs["blackLevel"] + (1 - knobs["blackLevel"]) * l, own.C, means.StartsWith("accent.", StringComparison.Ordinal) && hue != Tokens.Theme.Knobs["accentHue"].Default ? hue : own.H).ToSrgb();
-            default: throw new InvalidOperationException("an ink of no kind");
-        }
-    }
+    // The user's own colour wins over the style's.
+    private Rgb Worn(string role) => source!.Of(role) is var at && at.Token != null && Tokens.Colours.TryGetValue(at.Token, out ResolvedColour? mine) && mine.Overridden ? mine.Value : StyleInks.Colour(at, Tokens.Theme, Tokens.Knobs);
 
     // The pairs of ADR-D01.50 that fall below their contrast in this style, as TokenSet.ContrastIssues says them.
     public IReadOnlyList<string> ContrastIssues() => Tokens.System.Contrast.Select(rule => (rule, ratio: Oklch.Contrast(Ink(rule.Text), Ink(rule.Surface)))).Where(one => one.ratio < one.rule.Minimum)
@@ -258,7 +244,8 @@ public sealed class StyleLook : IPartStyle
     // ----- sizes, fonts, edges -----
 
     // In pixels, at the density and the text size that are on.
-    public double Size(string name)
+    public double Size(string name) => sizes.TryGetValue(name, out double had) ? had : sizes[name] = Sized(name);
+    private double Sized(string name)
     {
         if (plain == null) return Tokens.Size(name switch { "edge" => "border.width", "inset" => "space.2", "gap" => "space.1", _ => name });
         if (!plain.Metrics.ContainsKey(name)) return resolver.Wrong("size", name, Tokens.System.Unit);
@@ -266,24 +253,26 @@ public sealed class StyleLook : IPartStyle
     }
 
     // A text role by its name ("title"), or a step of today's ramps ("ui.small"), which no style changes.
-    public TextLook Type(string name)
+    public TextLook Type(string name) => fonts.TryGetValue(name, out TextLook? had) ? had : fonts[name] = Font(name);
+    private TextLook Font(string name)
     {
-        foreach (TextRole role in Enum.GetValues<TextRole>()) if (role.ToString().ToLowerInvariant() == name) return Type(role);
+        if (StyleFile.Roles.TryGetValue(name, out TextRole role)) return Type(role);
         int dot = name.IndexOf('.'); if (dot < 0 || !Tokens.System.Type.TryGetValue(name[..dot], out TypeRole? face) || !face.Ramp.ContainsKey(name[(dot + 1)..])) return resolver.Wrong("type", name, Type(TextRole.Body));
         return new TextLook(face.Id, plain == null ? Tokens.TypeSize(face.Id, name[(dot + 1)..]) : Math.Round(plain.Words!.Steps[name] * Tokens.DisplayScale), 400, face.Tabular);
     }
-    public TextLook Type(TextRole role)
+    public TextLook Type(TextRole role) => roles.TryGetValue(role, out TextLook? had) ? had : roles[role] = Font(role);
+    private TextLook Font(TextRole role)
     {
         // A face with figures of one width shows them everywhere, as the theme does (ADR-D01.47); a number has them in any face.
         if (plain == null) return built.Of(Parts.Bar).Type[role] is var old ? old with { Tabular = role == TextRole.Number || Tokens.System.Type[old.Face].Tabular } : throw new InvalidOperationException();
         (string face, double px, double factor, int weight) = StyleResolver.Font(steps, plain, role); return new TextLook(face, Math.Round(px * factor * Tokens.DisplayScale), weight, role == TextRole.Number || Tokens.System.Type[face].Tabular);
     }
     // Between the letters, in parts of the size. K0's TextLook has no place for it.
-    public double Spacing(TextRole role) => steps.Select(step => step.Type.TryGetValue(role, out StyleText? says) ? says.Spacing : null).FirstOrDefault(said => said != null) ?? 0;
+    public double Spacing(TextRole role) { foreach (StyleFile step in steps) if (step.Type.TryGetValue(role, out StyleText? says) && says.Spacing is { } spacing) return spacing; return 0; }
 
     // "cut", "round" or "square"; and whether plain surfaces have a hairline. The comparison character turns what has both.
-    public string Corner => plain == null ? Tokens.Lines ? "square" : "round" : (steps.FirstOrDefault(step => step.Corner != null)?.Corner ?? plain.Corner!.Value).Of(dark != Tokens.OtherCharacter);
-    public bool Lines => plain == null ? Tokens.Lines : (steps.FirstOrDefault(step => step.Lines != null)?.Lines ?? plain.Lines!.Value).Of(dark != Tokens.OtherCharacter);
+    public string Corner { get; }
+    public bool Lines { get; }
 
     public Metrics Of(string part)
     {
@@ -293,14 +282,15 @@ public sealed class StyleLook : IPartStyle
 
     // ----- moves and plays -----
 
-    public Move Move(string name)
+    public Move Move(string name) => moves.TryGetValue(name, out Move? had) ? had : moves[name] = Timed(name);
+    private Move Timed(string name)
     {
         if (plain == null) return built.Move(name); if (!plain.Moves.ContainsKey(name)) return resolver.Wrong("move", name, new Move(name, 0, Tokens.System.Curves["linear"], ""));
         StyleMove[] says = steps.Append(plain).Where(step => step.Moves.ContainsKey(name)).Select(step => step.Moves[name]).ToArray(); int ms = (showing ? says.First(one => one.Full != null).Full : says.First(one => one.Calm != null).Calm)!.Value;
         return new Move(name, Tokens.ReducedMotion ? 0 : ms, says.First(one => one.Ease != null).Ease!, says.First(one => one.Still != null).Still!);
     }
 
-    public Play Play(in SolveEvent of) { SolveKind kind = of.Kind; return steps.FirstOrDefault(step => step.Plays.ContainsKey(kind)) is { } step ? resolver.PlayOf(step.Id, step.Plays[kind]) : Chrome.Play.None; }
+    public Play Play(in SolveEvent of) { foreach (StyleFile step in steps) if (step.Plays.TryGetValue(of.Kind, out string? path)) return resolver.PlayOf(step.Id, path); return Chrome.Play.None; }
 
     // ----- forms -----
 
@@ -322,14 +312,15 @@ public sealed class StyleLook : IPartStyle
 
     // ----- layers, sounds, swaps -----
 
-    public IReadOnlyList<string> Below => steps.FirstOrDefault(step => step.Layers != null)?.Layers?.Below ?? Array.Empty<string>();
-    public IReadOnlyList<string> Above => steps.FirstOrDefault(step => step.Layers != null)?.Layers?.Above ?? Array.Empty<string>();
-    public string? Sounds => steps.FirstOrDefault(step => step.Sounds != null)?.Sounds;
-    // The parts that may take their form from another style, and from which.
-    public IReadOnlyDictionary<string, IReadOnlyList<string>> Swaps => steps.Count > 0 ? steps[0].Swaps : new Dictionary<string, IReadOnlyList<string>>();
+    public IReadOnlyList<string> Below { get; }
+    public IReadOnlyList<string> Above { get; }
+    public string? Sounds { get; }
+    // The parts that may be taken from another style, and from which.
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> Swaps { get; }
 
     // Who answers for a part: the look of the style that it is swapped with, which has that style's inks, sizes and materials, or this one. A detail goes with its part.
-    private StyleLook At(string part)
+    private StyleLook At(string part) => answers.TryGetValue(part, out StyleLook? had) ? had : answers[part] = Answers(part);
+    private StyleLook Answers(string part)
     {
         if (plain != null && !plain.Words!.Kin.ContainsKey(part) && Parts.OfStored(part) == null) resolver.Stranger(part);
         if (swapped.Count > 0) for (string at = part; ; at = at[..at.LastIndexOf('.')]) { if (swapped.TryGetValue(at, out StyleLook? other)) return other; if (at.LastIndexOf('.') < 0) break; }
