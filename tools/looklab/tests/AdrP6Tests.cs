@@ -35,14 +35,19 @@ internal static partial class Program
         (nameof(P6NoAnswerForAnOlderVersion), P6NoAnswerForAnOlderVersion),
         (nameof(P6AnswersThatContradictThemselves), P6AnswersThatContradictThemselves),
         (nameof(P6EndsOfADrag), P6EndsOfADrag),
+        (nameof(P6ADragThatEndsBeforeTheAnswer), P6ADragThatEndsBeforeTheAnswer),
+        (nameof(P6AnotherMacroWhileOneIsRead), P6AnotherMacroWhileOneIsRead),
         (nameof(P6ThePointerFindsTheNearestPlace), P6ThePointerFindsTheNearestPlace),
         (nameof(P6TheShelfStandsInTheRailsOrder), P6TheShelfStandsInTheRailsOrder),
         (nameof(P6TheShelfLosesNoMacro), P6TheShelfLosesNoMacro),
         (nameof(P6TheShelfStandsStillUnderThePointer), P6TheShelfStandsStillUnderThePointer),
         (nameof(P6TheShelfByKeysAndItsFurtherShelves), P6TheShelfByKeysAndItsFurtherShelves),
         (nameof(P6TheSocketsShowTheRoles), P6TheSocketsShowTheRoles),
+        (nameof(P6WhichSocketsThereAre), P6WhichSocketsThereAre),
+        (nameof(P6WhatAValueTakes), P6WhatAValueTakes),
         (nameof(P6WhatIsPluggedInIsCheckedAnew), P6WhatIsPluggedInIsCheckedAnew),
         (nameof(P6ASocketOfAMacroThatIsGone), P6ASocketOfAMacroThatIsGone),
+        (nameof(P6SocketsGoWithTheName), P6SocketsGoWithTheName),
         (nameof(P6NoWordWeighsOrPromises), P6NoWordWeighsOrPromises),
     };
 
@@ -363,11 +368,10 @@ internal static partial class Program
         Equal(preview.Args, $$$"""{"draft":{"recipe":[{"kind":"word","moves":[{{{string.Join(",", host.Letters("one", shown))}}}]}]}}"""); Equal(host.Asked.Count(one => one.Contains("macro.placed", StringComparison.Ordinal)), 3); host.Frames(); Equal(host.Previews.Count, 1, "it goes out twice");
         // While a further copy is still looked for, the one that is shown goes out.
         host = new P6Host(1); host.Draw(6); host.Lift("one"); host.Point(1005); host.Frames(); host.Stencil.Wheel(1); Check(host.Stencil.Waits, "nothing is looked for"); host.Stencil.LetGo(P6Press); host.Frames(); Equal(host.Previews.Single().Args, StencilRequests.Recipe(host.Letters("one", host.Through("one", 1005)[0])));
-        // Before the engine has answered there is no copy to preview: a key and a press leave the macro in hand, and a drag is over.
-        foreach (bool drag in new[] { false, true })
+        // Before the engine has answered there is no copy to preview: a key and a press leave the macro in hand. (A drag waits: P6ADragThatEndsBeforeTheAnswer.)
         {
-            host = new P6Host { Pends = 1000 }; host.Draw(6); host.Lift("one", P6Press, drag); host.Point(1005); host.Frames(10); Check(!host.Stencil.LetGo(P6Enter) && host.Stencil.InHand, "Enter ends it"); Equal(host.Stencil.Why, Stencil.NotTold);
-            Check(!host.Stencil.LetGo(P6Release), "a copy that nobody saw goes out"); Equal((host.Stencil.InHand, host.Stencil.Why), (!drag, (string?)Stencil.NotTold)); host.Pends = 0; host.Frames(); Equal(host.Previews.Count, 0);
+            host = new P6Host { Pends = 1000 }; host.Draw(6); host.Lift("one", P6Press); host.Point(1005); host.Frames(10); Check(!host.Stencil.LetGo(P6Enter) && host.Stencil.InHand, "Enter ends it"); Equal(host.Stencil.Why, Stencil.NotTold);
+            Check(!host.Stencil.LetGo(P6Release), "a copy that nobody saw goes out"); Equal((host.Stencil.InHand, host.Stencil.Why), (true, (string?)Stencil.NotTold)); host.Pends = 0; host.Frames(); Equal(host.Previews.Count, 0);
         }
     }
 
@@ -457,6 +461,39 @@ internal static partial class Program
         kept.Stencil.LetGo(P6Release); kept.Frames(); Equal(kept.Previews.Count, 1);
     }
 
+    // A release over a place that the engine has not told of yet: the copy there is shown, and then goes out. It waits a while and no longer.
+    private static void P6ADragThatEndsBeforeTheAnswer()
+    {
+        P6Host Released(int pends) { var host = new P6Host(); host.Draw(6); host.Lift("one", P6Press, drag: true); host.Point(1005); host.Frames(); host.Pends = pends; host.Point(1010); host.Frames(1); Check(host.Stencil.LetGo(P6Release), "it is put back"); Equal((host.Stencil.InHand, host.Stencil.Due, host.Stencil.Place, host.Stencil.Shown), (false, true, (int?)1010, (StencilCopy?)null)); return host; }
+        P6Host host = Released(3); int copy = host.Through("one", 1010)[0]; var shown = new List<int?>(); host.Stencil.Changed += () => shown.Add(host.Stencil.Held?.Rotation);
+        // The pointer, the wheel and the keys are free: nothing that they do reaches the macro any more.
+        Check(!host.Point(1020) && !host.Stencil.Wheel(1) && !host.Stencil.Copies(1) && !host.Stencil.Arrow("global", 1, 0) && !host.Stencil.Cell("5") && !host.Stencil.LetGo(P6Release), "it is still in hand"); host.Stencil.Leave(); Equal(host.Stencil.Place, 1010); Check(host.Stencil.Line.EndsWith("not known yet, and its preview waits for it", StringComparison.Ordinal), host.Stencil.Line);
+        host.Frames(); Equal(host.Previews.Single(), new StencilPreview(StencilRequests.Recipe(host.Letters("one", copy)), P6Release)); Check(shown.Contains(copy), "the copy is never shown"); Equal((host.Stencil.Due, host.Stencil.Held), (false, (StencilCopy?)null));
+        // The state changes meanwhile: the copy is the one of that place as it is told then.
+        host = Released(3); host.Turn(); host.Frames(); Equal(host.Previews.Single().Args, StencilRequests.Recipe(host.Letters("one", copy)));
+        // The solver puts it back, the solve closes, and the engine refuses: nothing goes out.
+        foreach ((Action<P6Host> end, string? why) in new (Action<P6Host>, string?)[] { (of => Check(of.Stencil.PutBack(), "nothing was there"), null), (of => { of.Opening = "o2"; of.Tell(); }, null), (of => { of.Mode = "jumble_on"; of.Tell(); }, Stencil.JumbleOn), (of => of.RefusedAfter = "This macro has no turns.", "This macro has no turns."), (of => of.Fails = "the engine is away", "the engine is away") })
+        { host = Released(3); end(host); host.Frames(); Equal((host.Stencil.Due, host.Stencil.Place, host.Stencil.Why, host.Previews.Count), (false, (int?)null, why, 0)); }
+        // No copy lies there: so it is put back, and says so.
+        host = new P6Host(); SolveMacro macro = host.Macro("one"); host.Library["one"] = new(1, 6, [], 14); host.Draw(6); host.Stencil.Lift(macro, 6, P6Press, drag: true); host.Point(1010); host.Stencil.LetGo(P6Release); host.Frames(); Equal((host.Stencil.Due, host.Stencil.Why, host.Previews.Count), (false, (string?)Stencil.NoCopy, 0));
+        // The answer does not come: after a while the macro is back, with a sentence, and nobody asks any more.
+        host = Released(int.MaxValue); long from = host.Now; while (host.Stencil.Due) { host.Now += 16; host.Stencil.Step(host, host.Now); Check(host.Now - from < 11_000, "it waits for ever"); } Check(host.Now - from >= 10_000, "it waits no time"); int asked = host.Asked.Count; host.Frames(50); Equal((host.Stencil.Why, host.Asked.Count, host.Previews.Count), ((string?)Stencil.TooLate, asked, 0));
+        // In another solve nothing is said of it any more.
+        bool told = false; host.Stencil.Changed += () => told = true; host.Turn(); Equal((host.Stencil.Why, told), ((string?)Stencil.TooLate, false)); host.Opening = "o2"; host.Tell(); Equal((host.Stencil.Why, told), ((string?)null, true));
+        // By a key or a press a copy that nobody has seen does not go out: the macro stays in hand.
+        host = new P6Host { Pends = 3 }; host.Draw(6); host.Lift("one", P6Press, drag: true); host.Point(1005); Check(!host.Stencil.LetGo(P6Enter), "a copy that nobody saw"); Equal((host.Stencil.InHand, host.Stencil.Why), (true, (string?)Stencil.NotTold)); host.Frames(); Equal(host.Stands, (1005, host.Through("one", 1005)[0]));
+    }
+
+    // Another macro is taken in hand while the turns of one that was let go are still read: the first has no preview, and the window says so.
+    private static void P6AnotherMacroWhileOneIsRead()
+    {
+        var host = new P6Host(); host.Library["two"] = new(1, 6, [1, 2], 9); host.Draw(6); host.Lift("one"); Equal(host.Stencil.Missed, null); host.Point(1005); host.Frames(); host.Pends = 2; host.Stencil.LetGo(P6Press); host.Frames(1);
+        Check(host.Lift("two", P6Key), "it is not taken in hand"); Equal(host.Stencil.Missed, "one was not previewed: a macro was taken in hand before its turns were read."); host.Frames(); Equal((host.Stencil.Name, host.Previews.Count, host.Stencil.InHand), ((string?)"two", 0, true));
+        host.Lift("one", P6Press, drag: true); Equal(host.Stencil.Missed, null, "a macro that was not let go"); host.Point(1040); host.Stencil.LetGo(P6Release); Check(host.Stencil.Due, "it does not wait"); host.Lift("two"); Check(host.Stencil.Missed?.StartsWith("one was not previewed", StringComparison.Ordinal) == true, "it is lost without a word"); host.Frames(); Equal(host.Previews.Count, 0);
+        host.Lift("one"); host.Point(1005); host.Frames(); host.Stencil.LetGo(P6Press); host.Frames(); Equal(host.Previews.Count, 1); host.Lift("one"); Equal(host.Stencil.Missed, null, "its preview went out");
+        host.Point(1005); host.Frames(); host.Pends = 5; host.Stencil.LetGo(P6Press); host.Lift("two"); Check(host.Stencil.Missed != null, "nothing is said"); host.Opening = "o2"; host.Tell(); Equal((host.Stencil.Missed, host.Stencil.InHand), ((string?)null, false));
+    }
+
     private static void P6ThePointerFindsTheNearestPlace()
     {
         var random = new Random(600); StencilPoint[] some = Enumerable.Range(0, 3000).Select(k => new StencilPoint(k % 1000, random.NextDouble() * 900 - 100, random.NextDouble() * 700, random.Next(4))).ToArray(); var field = new StencilField("local", some, 9); bool Takes(int at) => at % 3 != 0;
@@ -471,6 +508,8 @@ internal static partial class Program
     }
 
     private static SolveMacro P6Of(string name, long turns, params int[] orbits) => new("macro/" + name, 1, name, $"{{\"record\":\"macro/{name}\",\"version\":1}}", new SolveWord("full", turns, name), null, new SolveMacroOrigin("typed", null, null, null, false, 0), Effect: "[" + string.Join(",", orbits.Select(orbit => $"[{orbit},3,3]")) + "]");
+    private static SolveMacro P6Socketed(string name, string sockets) => P6Of(name, 5, 6) with { Sockets = sockets };
+    private const string P6FourRoles = """[{"slot":"target"},{"slot":"buffer_a"},{"slot":"buffer_b"},{"slot":"target_frame"}]""", P6Engine = """[{"slot": "target"}, {"slot": "value", "name": "times", "type": "Nat"}, {"slot": "buffer_b"}, {"slot": "buffer_a"}, {"slot": "target_frame"}, {"slot": "value", "name": "Lead_in2", "type": "Word"}]""";
     private static SolveLibraryPage P6Page(params SolveMacro[] macros) => new(null, macros, null, "{}");
     private static string P6Shown(Shelf shelf) => string.Join(" | ", shelf.Rows.Select(row => row.Head + ": " + string.Join(" ", row.Tiles.Select(tile => tile.Macro.Name))));
 
@@ -507,7 +546,7 @@ internal static partial class Program
         shelf.Order(Enumerable.Range(0, 35).ToArray()); shelf.Find(" EN "); Equal(P6Shown(shelf), $"O04: pending | {Shelf.CentresHead}: centres | {Shelf.UnknownHead}: menu"); shelf.Find("o04"); Equal(P6Shown(shelf), "O04: pending x"); shelf.Find(""); Equal(shelf.Rows.Sum(row => row.Tiles.Count), 6);
         // Who made it, on the tip and before its source.
         SolveMacro Made(string kind, bool program = false, string? import = null, bool read = false) => P6Of("made", 5, 4) with { Origin = new(kind, null, null, null, program, 0, import, read), Note = "my note", Tile = new(3, 1) };
-        foreach ((SolveMacro macro, string? maker) in new[] { (Made("typed"), null), (Made("program", true), "made by a program"), (Made("typed", true), "a program had a part in it"), (Made("typed", false, "parts"), "partly imported"), (Made("imported"), "imported"), (Made("program", true, "whole", true), "made by a program · imported · read the state") })
+        foreach ((SolveMacro macro, string? maker) in new[] { (Made("typed"), null), (Made("program", true), "made by a program"), (Made("typed", true), "a program had a part in it"), (Made("typed", false, "parts"), "partly imported"), (Made("imported"), "imported · its file carries no sockets"), (Made("program", true, "whole", true), "made by a program · imported · read the state · its file carries no sockets") })
         { Equal(Shelf.Maker(macro), maker); shelf.Take("o1", P6Page(macro)); string tip = shelf.Rows[0].Tiles[0].Tip; Check(maker?.Split(" · ").All(part => tip.Contains(part, StringComparison.Ordinal)) ?? !tip.Contains("program", StringComparison.Ordinal), tip); Check(tip.Contains("my note", StringComparison.Ordinal) && tip.Contains(MacroTiles.Words(macro.Tile), StringComparison.Ordinal), tip); }
         // The library as the host's own recorded answer has it.
         SolveLibraryPage told = K2ReadTold("library first", SolveRequests.Library(3)); shelf.Take("o1", told); Sequence(shelf.Rows.SelectMany(row => row.Tiles).Select(tile => tile.Macro.Name).Distinct().Order(), told.Macros.Select(macro => macro.Name).Order());
@@ -540,46 +579,109 @@ internal static partial class Program
     // Test 6 of the brief.
     private static void P6TheSocketsShowTheRoles()
     {
-        var sockets = new Sockets(_ => null); Equal(sockets.Rows.Count, 0); sockets.Open(P6Of("one", 5, 6)); Equal(P6Stands(sockets), "target: not known yet | buffer_a: not known yet | buffer_b: not known yet | target_frame: not given"); sockets.Take(null, "it is away"); Check(P6Stands(sockets).StartsWith("target: it is away", StringComparison.Ordinal), P6Stands(sockets));
+        var sockets = new Sockets(_ => null); Equal((sockets.Rows.Count, sockets.Told), (0, false)); sockets.Open(P6Of("one", 5, 6)); Equal((sockets.Rows.Count, sockets.Told, sockets.Free.Count), (0, true, 4), "a macro without sockets");
+        sockets.Open(P6Socketed("one", P6FourRoles)); Equal(P6Stands(sockets), "target: not known yet | buffer_a: not known yet | buffer_b: not known yet | target_frame: not given"); sockets.Take(null, "it is away"); Check(P6Stands(sockets).StartsWith("target: it is away", StringComparison.Ordinal), P6Stands(sockets));
         sockets.Take(P6Roles); string target = PlaceNames.Place(1005), a = PlaceNames.Place(1044); Equal(P6Stands(sockets), $"target: {target} | buffer_a: {a} | buffer_b: {SolveStrip.NotNamed} | target_frame: not given"); Check(sockets.Rows.All(row => row.ByRole), "it is not the role that stands there");
-        Sequence(sockets.Rows.Select(row => row.Mark), new[] { "mark.target", "mark.buffer_a", "mark.buffer_b", "ink.sign" });
+        Sequence(sockets.Rows.Select(row => row.Mark), new[] { "mark.target", "mark.buffer_a", "mark.buffer_b", "ink.sign" }); Equal((sockets.Place(SocketKind.Target), sockets.Place(SocketKind.BufferB), sockets.Place(SocketKind.Frame), sockets.Free.Count), ((int?)1005, (int?)null, (int?)null, 0));
         // A role changes, and with it what stands in its socket.
         sockets.Take(P6Roles with { B = new(1050, 3), Target = P6Roles.Target! with { Current = false } }); Equal(sockets.Rows[2].Stands, PlaceNames.Place(1050)); Equal(sockets.Rows[0].Stands, target + ", named in an earlier state");
-        // While the engine tells no sockets nothing goes out, and what was typed stays with the reason.
-        sockets.Type("target", "@O06.C1.a"); Equal(sockets.Enter("target", P6Enter), null); Equal((sockets.Rows[0].Typed, sockets.Rows[0].Why, sockets.Told), ("@O06.C1.a", (string?)Sockets.NoPlace, false)); sockets = new(_ => 1012); sockets.Open(P6Of("one", 5, 6)); sockets.Type("target", "x"); Equal(sockets.Enter("target", P6Enter), null); Equal((sockets.Rows[0].Typed, sockets.Rows[0].Why), ("x", (string?)RowWords.NotBuilt));
+        // A name that is no place stays in the field with the reason, and the role's place stays in the socket.
+        sockets.Type("target", "@O06.C1.a"); Check(!sockets.Enter("target"), "no place is plugged in"); Equal((sockets.Rows[0].Typed, sockets.Rows[0].Why, sockets.Rows[0].ByRole), ("@O06.C1.a", (string?)Sockets.NoPlace, true)); Check(!sockets.Plug("target_frame", 1005) && sockets.Rows[3].Why == Sockets.NoFrame, "the frame is a place");
     }
 
-    // Against the form alone: the engine has not built macro.socket.set yet, and its form for a list of sockets is open.
+    // The list goes out in the engine's own form: P6Engine is the list of its test (rust/c600-command/tests/making.rs), and its limits are those of its file.
+    private static void P6WhichSocketsThereAre()
+    {
+        string engine = Repo("rust/c600-command/src/layer/sockets.rs"), tests = Repo("rust/c600-command/tests/making.rs"); static string Flat(string text) => Regex.Replace(text, @"\s+", "");
+        Check(Flat(tests).Contains(Flat(P6Engine), StringComparison.Ordinal), "the engine's test has another list"); Check(engine.Contains("pub const ROLES: [&str; 4] = [\"target\", \"buffer_a\", \"buffer_b\", \"target_frame\"];") && engine.Contains("pub const SOCKETS: usize = 16;") && engine.Contains("pub const NAME_LENGTH: usize = 64;")
+            && engine.Contains($"pub const TYPES: [&str; 6] = [{string.Join(", ", Enum.GetNames<SocketType>().Select(type => $"\"{type}\""))}];"), "the engine has other slots, types or limits");
+        var sockets = new Sockets(_ => 1012); SolveMacro macro = P6Of("one", 5, 6); sockets.Open(macro); SocketSend? send = null;
+        void Takes(SocketSend? sent) { send = sent ?? throw new Exception("it does not go out: " + sockets.Why); Equal((send.Row, send.By), ("macro.socket.set", P6Enter)); sockets.Answered(null); sockets.Follow(macro = macro with { Sockets = P6Kept(send.Args, macro) }); }
+        Takes(sockets.Add(SocketKind.Target, P6Enter)); Takes(sockets.Add(" times ", SocketType.Nat, P6Enter)); Takes(sockets.Add(SocketKind.BufferB, P6Enter)); Takes(sockets.Add(SocketKind.BufferA, P6Enter)); Takes(sockets.Add(SocketKind.Frame, P6Enter)); Takes(sockets.Add("Lead_in2", SocketType.Word, P6Enter));
+        Check(JsonNode.DeepEquals(JsonNode.Parse(send!.Args), JsonNode.Parse($"{{\"macro\":{macro.Reference},\"sockets\":{P6Engine}}}")), send.Args); Sequence(sockets.Rows.Select(row => row.Name), new[] { "target", "times", "buffer_b", "buffer_a", "target_frame", "Lead_in2" });
+        // What is plugged in is never in the list.
+        sockets.Type("times", "3"); Check(sockets.Enter("times") && sockets.Plug("target", 1050), "it is not plugged in"); Takes(sockets.Move("times", -1, P6Enter)); Check(!Regex.IsMatch(send.Args, @"1050|""value"":|position") && JsonNode.Parse(send.Args)!["sockets"]![0]!.AsObject().Count == 3, "what is plugged in goes out: " + send.Args); Equal((sockets.Rows[0].Stands, sockets.Rows[1].Stands), ("3", PlaceNames.Place(1050)), "the order changes what is plugged in");
+        Equal(sockets.Move("times", -1, P6Enter), null, "beyond the end"); Equal(sockets.Why, null); Takes(sockets.Remove("target_frame", P6Enter)); Check(!send.Args.Contains("target_frame", StringComparison.Ordinal), send.Args); Sequence(sockets.Free, new[] { SocketKind.Frame });
+        // What the engine refuses does not go out, and says why: each case of its own test that the window can come to.
+        void Denied(SocketSend? sent, string why) { Equal(sent, null, why); Equal(sockets.Why, why); }
+        Denied(sockets.Add(SocketKind.Target, P6Enter), Sockets.Twice); Denied(sockets.Add("times", SocketType.Int, P6Enter), Sockets.Twice); Denied(sockets.Add("target_frame", SocketType.Int, P6Enter), Sockets.Twice); Denied(sockets.Remove("nobody", P6Enter), Sockets.NotIts); Denied(sockets.Move("nobody", 1, P6Enter), Sockets.NotIts);
+        foreach (string name in new[] { "", "2n", "a b", "_n", "n\u00e9", "n-1", new string('n', 65) }) Denied(sockets.Add(name, SocketType.Nat, P6Enter), Sockets.BadName);
+        for (int k = sockets.Rows.Count; k < 16; k++) Takes(sockets.Add(k == 15 ? new string('n', 64) : "n" + k, SocketType.Bool, P6Enter)); Denied(sockets.Add("more", SocketType.Nat, P6Enter), Sockets.Full);
+        sockets.Answered("`macro/one` is at version 2 now, not 1."); Equal(sockets.Why, "`macro/one` is at version 2 now, not 1."); Equal(sockets.Rows.Count, 16);
+        // Reading: another slot, another type, a value without its name or type and a name that stands twice are no answer.
+        (_, SolveMoment at, string answer) = K2ReadCase("library first"); SolveRequest<SolveLibraryPage> request = SolveRequests.Library(3); SolveAnswer<SolveLibraryPage> Reads(string list) { JsonNode whole = JsonNode.Parse(answer)!; whole["value"]!["macros"]![0]!["sockets"] = JsonNode.Parse(list); return request.Read(whole.ToJsonString(), at); }
+        foreach (string wrong in new[] { """[{"slot":"elsewhere"}]""", """[{"slot":"value","name":"n","type":"Preview"}]""", """[{"slot":"value","name":"n"}]""", """[{"slot":"value","type":"Nat"}]""", """[{"slot":"target"},{"slot":"target"}]""", """[{"name":"target"}]""", """["target"]""", "{}", "null" })
+            Check(Reads(wrong) is SolveUntold<SolveLibraryPage> { Reason.Code: SolveRequests.Unread }, "it is taken: " + wrong);
+        Sequence(SocketForm.Of(((SolveTold<SolveLibraryPage>)Reads(P6Engine)).Value.Macros[0]), SocketForm.Of(P6Socketed("x", P6Engine)));
+    }
+
+    // What the host keeps of a list that goes out to it: it refuses the list of another macro or version.
+    private static string P6Kept(string args, SolveMacro of) { JsonObject sent = JsonNode.Parse(args)!.AsObject(); Check(sent.Count == 2 && JsonNode.DeepEquals(sent["macro"], JsonNode.Parse(of.Reference)), args); return SocketForm.Json(SocketForm.Read(JsonDocument.Parse(sent["sockets"]!.ToJsonString()).RootElement)); }
+
+    // Each type takes what a literal of the language is (rust/c600-syntax/src/lex.rs and parse.rs), and gives it back as a script writes it.
+    private static void P6WhatAValueTakes()
+    {
+        foreach ((SocketType type, string typed, string? script) in new (SocketType, string, string?)[]
+        {
+            (SocketType.Bool, " true ", "true"), (SocketType.Bool, "false", "false"), (SocketType.Bool, "True", null), (SocketType.Bool, "1", null),
+            (SocketType.Nat, " 5 ", "5"), (SocketType.Nat, "+007", "7"), (SocketType.Nat, "-0", "0"), (SocketType.Nat, "99999999999999999999999", "99999999999999999999999"), (SocketType.Nat, "-1", null), (SocketType.Nat, "2.5", null), (SocketType.Nat, "two", null), (SocketType.Nat, "1 2", null), (SocketType.Nat, "\u0663", null),
+            (SocketType.Int, "-12", "-12"), (SocketType.Int, "+0", "0"), (SocketType.Int, "- 1", null), (SocketType.Int, "1/2", null),
+            (SocketType.Rat, "1/2", "1/2"), (SocketType.Rat, "-02/4", "-2/4"), (SocketType.Rat, "3/-4", "-3/4"), (SocketType.Rat, "-3/-4", "3/4"), (SocketType.Rat, "0/-4", "0/4"), (SocketType.Rat, "7", "7"), (SocketType.Rat, "1/0", null), (SocketType.Rat, "1/-0", null), (SocketType.Rat, "1 / 2", null), (SocketType.Rat, "0.5", null), (SocketType.Rat, "1/2/3", null),
+            (SocketType.Text, "a b", "\"a b\""), (SocketType.Text, "say \"hi\" \\", "\"say \\\"hi\\\" \\\\\""), (SocketType.Text, "\"a\\nb\"", "\"a\\nb\""), (SocketType.Text, "\"\"", "\"\""), (SocketType.Text, "\u0001", "\"\\u0001\""), (SocketType.Text, "\u00e9\ud83d\ude00", "\"\u00e9\ud83d\ude00\""), (SocketType.Text, "\"a\\qb\"", null), (SocketType.Text, "\"a\"b\"", null), (SocketType.Text, "\ud800", null), (SocketType.Text, "\"\\ud800\"", null),
+            (SocketType.Word, "word[+1, +8, -1]", "word[+1, +8, -1]"), (SocketType.Word, " word [1,-1200 , 01] ", "word[+1, -1200, +1]"), (SocketType.Word, "word[]", "word[]"), (SocketType.Word, "word[0]", null), (SocketType.Word, "word[1201]", null), (SocketType.Word, "word[+1,]", null), (SocketType.Word, "word[+1 +8]", null), (SocketType.Word, "[1]", null), (SocketType.Word, "menu[0:1]", null), (SocketType.Word, "word[1]]", null), (SocketType.Word, "word[99999999999999999999]", null),
+        })
+        {
+            var sockets = new Sockets(_ => 1012); sockets.Open(P6Socketed("one", $$"""[{"slot":"value","name":"v","type":"{{type}}"}]""")); sockets.Type("v", typed); Equal((sockets.Rows[0].Why, sockets.Rows[0].Stands, sockets.Rows[0].Script), ((string?)null, Sockets.Empty, (string?)null));
+            Equal(sockets.Enter("v"), script != null, type + ": " + typed); SocketRow row = sockets.Rows[0]; Equal(row.Script, script, type + ": " + typed);
+            Equal((row.Typed, row.Why), script != null ? (null, null) : ((string?)typed, (string?)SocketValue.Takes(type)), type + ": " + typed);
+        }
+        Equal(SocketValue.Of(SocketType.Word, "word[" + string.Join(",", Enumerable.Repeat("1", 13)) + "]")!.Shown, "word[" + string.Join(", ", Enumerable.Repeat("+1", 12)) + ", \u2026], 13 turns"); Equal(SocketValue.Of(SocketType.Text, "\"\"")!.Shown, "\"\"");
+    }
+
     private static void P6WhatIsPluggedInIsCheckedAnew()
     {
-        SocketForm[] told = [new("target", SocketKind.Target), new("a", SocketKind.BufferA, 1050), new("k", SocketKind.Value, null, 1, 5)]; var sockets = new Sockets(text => text == "@here" ? 1012 : null); SolveMacro macro = P6Of("one", 5, 6); sockets.Open(macro, told); sockets.Take(P6Roles);
-        Equal(P6Stands(sockets), $"target: {PlaceNames.Place(1005)} | a: {PlaceNames.Place(1050)} | k: {Sockets.Empty}"); Sequence(sockets.Rows.Select(row => row.ByRole), new[] { true, false, false });
-        // A value out of its range, and one that is none, stay in the field with the reason, and nothing goes out.
-        foreach (string bad in new[] { "0", "6", "-1", "2.5", "two", "", "99999999999999999999" }) { sockets.Type("k", bad); Equal(sockets.Rows[2].Why, null); Equal(sockets.Enter("k", P6Enter), null, bad); Equal((sockets.Rows[2].Typed, sockets.Rows[2].Why, sockets.Rows[2].Stands), (bad, (string?)"Type a whole number from 1 to 5.", Sockets.Empty)); }
-        sockets.Type("k", " 5 "); SocketSend send = sockets.Enter("k", P6Enter)!; Equal((send.Name, send.By, send.Row), ("k", P6Enter, "macro.socket.set")); const string Rest = "{\"name\":\"target\",\"kind\":\"target\"},{\"name\":\"a\",\"kind\":\"buffer_a\",\"position\":1050}";
-        Equal(send.Args, $"{{\"macro\":{macro.Reference},\"sockets\":[{Rest},{{\"name\":\"k\",\"kind\":\"value\",\"low\":1,\"high\":5,\"value\":5}}]}}"); Check(!send.Args.Contains("null", StringComparison.Ordinal), "a null goes out");
-        // The engine refuses: what was typed stays, with its sentence. It takes it: the field is free.
-        sockets.Answered("k", "This value needs the Target."); Equal((sockets.Rows[2].Typed, sockets.Rows[2].Why), (" 5 ", (string?)"This value needs the Target.")); sockets.Answered("k", null); Equal((sockets.Rows[2].Typed, sockets.Rows[2].Why), ((string?)null, (string?)null));
-        // A place by its name, by a piece that is dragged there, and back to the role by an empty field.
-        sockets.Type("target", "@here"); Check(sockets.Enter("target", P6Enter)!.Args.Contains("{\"name\":\"target\",\"kind\":\"target\",\"position\":1012}", StringComparison.Ordinal), "the place"); Check(sockets.Plug("a", 1099, P6Release)!.Args.Contains("\"position\":1099", StringComparison.Ordinal), "the piece"); Equal(sockets.Plug("k", 1099, P6Release), null); Equal(sockets.Rows[2].Why, Sockets.Typing);
-        Equal(sockets.Enter("k", P6Enter), null, "a field in which nothing was typed"); sockets.Type("a", ""); Check(sockets.Enter("a", P6Enter)!.Args.Contains("{\"name\":\"a\",\"kind\":\"buffer_a\"}", StringComparison.Ordinal), "back to the role"); Equal(sockets.Plug("nobody", 1, P6Release), null);
+        const string List = """[{"slot":"target"},{"slot":"buffer_a"},{"slot":"value","name":"k","type":"Nat"}]""";
+        var host = new P6Host(); var sockets = new Sockets(text => text == "@here" ? 1012 : null); SolveMacro macro = P6Socketed("one", List), other = P6Socketed("two", List); sockets.Take(host.Receipt().Moment); sockets.Open(macro); sockets.Take(P6Roles);
+        // A place by its name, by a piece that is dragged there, and back to the role by an empty field. A piece is no value.
+        sockets.Type("target", " @here "); Check(sockets.Enter("target") && sockets.Plug("buffer_a", 1099) && !sockets.Plug("k", 1099) && !sockets.Plug("nobody", 1), "the places"); Equal(sockets.Rows[2].Why, Sockets.Typing); sockets.Type("k", "5"); Check(sockets.Enter("k"), "the value"); Check(!sockets.Enter("k"), "a field in which nothing was typed");
+        Equal(P6Stands(sockets), $"target: {PlaceNames.Place(1012)} | buffer_a: {PlaceNames.Place(1099)} | k: 5"); Check(sockets.Rows.All(row => !row.ByRole && row.Typed == null && row.Why == null), "something is left of the fields"); Equal(sockets.Place(SocketKind.Target), 1012);
+        sockets.Type("buffer_a", " "); Check(sockets.Enter("buffer_a") && sockets.Rows[1].ByRole, "back to the role"); Equal(sockets.Place(SocketKind.BufferA), 1044);
+        // It is this macro's: another one has its own, and a look at it and back loses nothing. It goes with the solve.
+        sockets.Open(other); Equal(sockets.Rows[2].Stands, Sockets.Empty); sockets.Type("k", "7"); sockets.Enter("k"); sockets.Open(macro); Equal((sockets.Rows[0].Stands, sockets.Rows[2].Stands), (PlaceNames.Place(1012), "5"));
+        // A socket that is taken away and comes back has it again, and one of another type is empty.
+        sockets.Follow(macro with { Sockets = "[]" }); Equal(sockets.Rows.Count, 0); sockets.Follow(P6Socketed("one", List.Replace("Nat", "Text"))); Equal(sockets.Rows[2].Stands, Sockets.Empty); sockets.Follow(macro); Equal(sockets.Rows[2].Stands, "5");
         // Never: an earlier check stands for what is plugged in now, also when the old value is back.
-        foreach (Action change in new Action[] { () => sockets.Open(macro, [told[0], told[1], told[2] with { Set = 3 }]), () => sockets.Open(macro, told), () => sockets.Take(P6Roles with { A = null }), () => sockets.Take(P6Roles), () => sockets.Answered("k", null), sockets.Moved, () => sockets.Follow(null) })
+        void Enters(string text) { sockets.Type("k", text); Check(sockets.Enter("k"), text); }
+        foreach (Action change in new Action[] { () => Enters("3"), () => Enters("5"), () => sockets.Plug("target", 1012), () => sockets.Take(P6Roles with { A = null }), () => sockets.Take(P6Roles), () => sockets.Follow(macro with { Sockets = "[]" }), () => sockets.Follow(macro), () => sockets.Open(macro), () => { host.State++; sockets.Take(host.Receipt().Moment); }, () => { host.Workspace++; sockets.Take(host.Receipt().Moment); }, () => sockets.Follow(null) })
         { long edition = sockets.Edition; Check(sockets.TakeCheck(edition, "it moves 3 pieces"), "a check is not taken"); Equal(sockets.Check, "it moves 3 pieces"); change(); Equal(sockets.Check, null, "an earlier check stands"); Check(!sockets.TakeCheck(edition, "late"), "a check of before is taken"); }
+        host.Opening = "o2"; sockets.Take(host.Receipt().Moment); Equal((sockets.Macro, sockets.Rows.Count, sockets.Told), ((SolveMacro?)null, 0, false)); sockets.Open(macro); Equal((sockets.Rows[2].Stands, sockets.Rows[0].Stands), (Sockets.Empty, Stencil.NotKnown), "it stays plugged in, in another solve");
     }
 
     private static void P6ASocketOfAMacroThatIsGone()
     {
-        var sockets = new Sockets(_ => 1012); SolveMacro macro = P6Of("one", 5, 6); SocketForm[] told = [new("target", SocketKind.Target), new("k", SocketKind.Value)]; sockets.Open(macro, told); sockets.Type("k", "7"); sockets.Follow(macro); Equal(sockets.Gone, null);
-        sockets.Follow(macro with { Version = 2 }); Equal(sockets.Gone, "one is at version 2 now, not 1. Open it again."); Equal(sockets.Enter("k", P6Enter), null); Equal(sockets.Plug("target", 1012, P6Release), null); Equal((sockets.Rows[1].Typed, sockets.Rows[1].Why), ("7", sockets.Gone)); Check(!sockets.TakeCheck(sockets.Edition, "x"), "a macro that is gone is checked");
-        sockets.Open(macro with { Version = 2, Reference = "{\"record\":\"macro/one\",\"version\":2}" }, told); Equal((sockets.Gone, sockets.Rows[1].Typed), ((string?)null, "7"), "what was typed is lost with the version"); Check(sockets.Enter("k", P6Enter)!.Args.Contains("\"version\":2", StringComparison.Ordinal), "it goes to the old version");
-        sockets.Follow(null); Equal(sockets.Gone, "one is not in the library any more."); sockets.Open(P6Of("two", 5, 6), told); Equal((sockets.Gone, sockets.Rows[1].Typed), ((string?)null, (string?)null));
+        const string List = """[{"slot":"target"},{"slot":"value","name":"k","type":"Nat"}]""";
+        var sockets = new Sockets(_ => 1012); SolveMacro macro = P6Socketed("one", List); sockets.Open(macro); sockets.Type("k", "7"); sockets.Follow(macro); Equal(sockets.Gone, null);
+        sockets.Follow(macro with { Version = 2 }); Equal(sockets.Gone, "one is at version 2 now, not 1. Open it again."); Check(!sockets.Enter("k") && !sockets.Plug("target", 1012), "it is plugged into a macro that is gone"); Equal((sockets.Rows[1].Typed, sockets.Rows[1].Why), ("7", sockets.Gone)); Check(!sockets.TakeCheck(sockets.Edition, "x"), "a macro that is gone is checked");
+        Equal(sockets.Add(SocketKind.BufferA, P6Enter), null, "the list of a macro that is gone goes out"); Equal(sockets.Why, sockets.Gone);
+        sockets.Open(macro with { Version = 2, Reference = "{\"record\":\"macro/one\",\"version\":2}" }); Equal((sockets.Gone, sockets.Rows[1].Typed), ((string?)null, "7"), "what was typed is lost with the version"); Check(sockets.Enter("k") && sockets.Remove("target", P6Enter)!.Args.Contains("\"version\":2", StringComparison.Ordinal), "it goes to the old version");
+        sockets.Follow(null); Equal(sockets.Gone, "one is not in the library any more."); sockets.Open(P6Socketed("two", List)); Equal((sockets.Gone, sockets.Rows[1].Typed), ((string?)null, (string?)null));
+    }
+
+    // A macro that is saved again keeps its sockets, a file carries none, and the window says both where it speaks of the macro.
+    private static void P6SocketsGoWithTheName()
+    {
+        SolveMacro macro = P6Socketed("one", P6Engine), none = P6Of("one", 5, 6); string Asks(SolveMacro stands) => new MacroNaming("word", "{}", "Core, 4 turns", null, "one", stands).Text;
+        Equal(Asks(macro), "This makes version 2 of one, which keeps its 6 sockets. Save Core, 4 turns?"); Equal(Asks(none), "This makes version 2 of one. Save Core, 4 turns?"); Equal(Asks(P6Socketed("one", """[{"slot":"target"}]""")), "This makes version 2 of one, which keeps its 1 socket. Save Core, 4 turns?");
+        string Tip(SolveMacro of) { var shelf = new Shelf(); shelf.Take("o1", P6Page(of)); return shelf.Rows[0].Tiles[0].Tip; }
+        Check(Tip(macro).Contains("Sockets: Target, times (Nat), Buffer B, Buffer A, Target frame, Lead_in2 (Word)", StringComparison.Ordinal) && !Tip(none).Contains("ocket", StringComparison.Ordinal), Tip(macro));
+        var imported = new SolveMacroOrigin("imported", null, null, null, false, 0); Equal((Shelf.Maker(none with { Origin = imported }), Shelf.Maker(macro with { Origin = imported }), Shelf.Maker(none)), ((string?)"imported · its file carries no sockets", (string?)"imported", (string?)null));
+        Check(Repo("tools/looklab/app/Chrome/Ui/MacroFilesSheet.cs").Contains("MacroFiles.NoSockets", StringComparison.Ordinal), "the sheet does not say it"); Check(!Repo("rust/c600-session/src/persist/macro_set.rs").Contains("socket", StringComparison.OrdinalIgnoreCase), "the file carries sockets now");
     }
 
     // Test 7 of the brief: every sentence of the three models, and what they say in use.
     private static void P6NoWordWeighsOrPromises()
     {
-        var said = new List<string>(); foreach (Type of in new[] { typeof(Stencil), typeof(Shelf), typeof(Sockets) }) said.AddRange(of.GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy).Where(one => one.IsLiteral && one.FieldType == typeof(string) && one.Name != nameof(Sockets.SetRow)).Select(one => (string)one.GetRawConstantValue()!)); Check(said.Count > 15, "no sentences");
+        var said = new List<string>(); said.AddRange(Enum.GetValues<SocketType>().Select(SocketValue.Takes)); foreach (Type of in new[] { typeof(Stencil), typeof(Shelf), typeof(Sockets) }) said.AddRange(of.GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy).Where(one => one.IsLiteral && one.FieldType == typeof(string) && one.Name != nameof(Sockets.SetRow)).Select(one => (string)one.GetRawConstantValue()!)); Check(said.Count > 15, "no sentences");
         var host = new P6Host(2); host.Roles["target"] = 1005; host.Roles["buffer_a"] = 1300; host.Library["big"] = new(1, 6, Enumerable.Range(0, 260).ToArray(), 1); host.Stencil.Changed += () => { said.Add(host.Stencil.Line); if (host.Stencil.Why is { } why) said.Add(why); };
         host.Lift("one", P6Key); host.Frames(); string line = host.Stencil.Line; Check(line.StartsWith($"one at {PlaceNames.Place(1005)}: copy 1 here, {Stencil.NotAll} · holds the Target and buffer A · ", StringComparison.Ordinal) && line.EndsWith(" turns · moves 3 pieces of this orbit", StringComparison.Ordinal), line);
         host.Stencil.Copies(-1); host.Frames(); host.Stencil.Copies(1); host.Frames(); host.Stencil.LetGo(P6Enter); host.Frames(); host.Lift("big", P6Key); host.Frames(); Check(host.Stencil.Line.EndsWith("moves more than the 200 pieces that are drawn", StringComparison.Ordinal), host.Stencil.Line); host.Stencil.Cell("0"); host.Stencil.Cell("7"); host.Frames();
