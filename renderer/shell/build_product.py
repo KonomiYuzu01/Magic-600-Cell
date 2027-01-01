@@ -177,9 +177,10 @@ def fixture_command(build: Path, puzzle: str = "jumble-off") -> list[str]:
 
 
 def lessons_command(build: Path) -> list[str]:
-    """The maker of the lessons' starts over the build's own model, into the staged learn/ (build_shell.check_starts)."""
+    """The maker of the lessons' starts over the build's own model and menu, into the staged learn/
+    (build_shell.check_starts)."""
     return [str(FIXTURE_TARGET / "release" / "c600-k2-lessons.exe"), "--assets", str(build / ASSETS),
-            "--out", str(build / LEARN / build_shell.STARTS)]
+            "--menu", str(build / MENU), "--out", str(build / LEARN / build_shell.STARTS)]
 
 
 def part_paths(build: Path) -> dict[str, Path]:
@@ -370,7 +371,8 @@ def record(build: Path, executable: Path, head: str, dirty: bool) -> dict:
                                          "renderer/bridge/target/fixture-builder --manifest-path "
                                          "renderer/bridge/Cargo.toml -p c600-shell-host "
                                          "--bin c600-shell-session-fixture --bin c600-k2-lessons"),
-                     "lessons": f"c600-k2-lessons --assets <build>/assets --out <build>/{LEARN}/{build_shell.STARTS}",
+                     "lessons": ("c600-k2-lessons --assets <build>/assets --menu <build>/menu/wj-I_a.json "
+                                 f"--out <build>/{LEARN}/{build_shell.STARTS}"),
                      "lx4": ("cargo build --locked --offline --release --manifest-path renderer/bridge/Cargo.toml "
                              "-p c600-shell-lx4"),
                      "editor": ("cargo build --locked --offline --release --manifest-path renderer/bridge/Cargo.toml "

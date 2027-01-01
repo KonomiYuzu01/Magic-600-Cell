@@ -297,6 +297,31 @@ fn lv8_is_no_other_macro_s_deed() {
     assert_eq!(run.undone(), ["deed"], "Core was empty");
 }
 
+/// A word of a program that the solver kept, saved as a macro, stays the program's.
+#[test]
+fn lv8_is_no_program_s_deed() {
+    use c600_run::provenance::{canonical, program, Author, Producer, Profile};
+    let run = Try::new("LV8");
+    let word = back(&turns_of("LV8"));
+    let producer = Producer {
+        contract: c600_tools::tool::contract(),
+        checker: None,
+        author: Author::Own,
+        module: c600_digest::sha256(b"a module"),
+        entry: "run".into(),
+        profile: Profile::Solving,
+    };
+    let block = String::from_utf8(canonical(&program(&producer, false, &[]))).unwrap();
+    let kept = [("record", text("kept")), ("payload", ints(&word)), ("provenance", text(&block))];
+    run.done("workspace.set", json::object(kept));
+    let word = json::object([("record", text("kept"))]);
+    run.done("macro.save", json::object([("name", text("theirs")), ("word", word), ("confirm", Value::Bool(true))]));
+    run.target(2561);
+    run.core(&json::object([("record", text("macro/theirs")), ("version", Value::Int(1))]));
+    run.commit();
+    assert_eq!(run.undone(), ["macro", "deed"]);
+}
+
 /// The deed is seen when a phase holds a kept word, and after the macro was saved anew.
 #[test]
 fn lv8_sees_the_macro_as_it_was_at_the_commit() {
@@ -559,12 +584,12 @@ fn only_the_open_copy_of_the_level_is_checked() {
     };
     let check = |level: &str| json::object([("check", text(level)), ("answer", json::object([]))]);
     let list = run.list();
-    assert_eq!((at(&list, "open"), at(&list, "marks/lasting")), (Value::Null, Value::Bool(true)));
+    assert_eq!((at(&list, "open"), at(&list, "marks/lasting")), (Value::Array(vec![]), Value::Bool(true)));
     refused(check("LV1"), M6H_E_SESSION);
     run.stand.create(&home.join("solve"), false);
     refused(check("LV1"), M6H_E_SESSION);
     run.open("LV0");
-    assert_eq!(word(&run.list(), "open"), "LV0");
+    assert_eq!(at(&run.list(), "open"), Value::Array(vec![text("LV0")]));
     let told = run.ask(&check("LV0")).unwrap();
     assert_eq!((at(&told, "passed"), at(&told, "points")), (Value::Bool(false), Value::Array(vec![])));
     refused(check("LV1"), M6H_E_SESSION);
@@ -610,14 +635,16 @@ fn a_mark_lasts_in_the_settings_and_never_in_a_solve() {
     assert!(home.join("user/lesson-marks.json").is_file());
 }
 
-/// The names in the tasks are those of the exact model, and no task has one that the list does not give.
+/// The names in the tasks and in what they ask are those of the exact model, and none has one that the list does not give.
 #[test]
 fn the_tasks_call_everything_by_its_name() {
-    let exact = c600_shell_host::preload::load_exact(&checkout().join("assets")).unwrap();
-    let names = Names::new(kernel().clone(), exact).unwrap();
+    let names = Names::new(kernel().clone(), exact().clone()).unwrap();
     let mut wanted = std::collections::BTreeMap::new();
-    let readings = lessons().readings.iter().map(|reading| &reading.task);
-    for task in lessons().lessons.iter().map(|lesson| &lesson.task).chain(readings) {
+    let table = lessons();
+    let tasks = table.lessons.iter().map(|lesson| (&lesson.task, &lesson.asks));
+    let tasks = tasks.chain(table.readings.iter().map(|reading| (&reading.task, &reading.asks)));
+    let texts = tasks.flat_map(|(task, asks)| std::iter::once(task).chain(asks.iter().map(|ask| &ask.words)));
+    for task in texts.chain(table.research.iter().map(|research| &research.task)) {
         for piece in task.split('{').skip(1) {
             let token = piece.split_once('}').expect("a closed brace").0;
             let (kind, number) = token.split_once(' ').unwrap();
@@ -626,6 +653,7 @@ fn the_tasks_call_everything_by_its_name() {
                 "piece" => names.typed(Object::Piece(number)).unwrap(),
                 "place" => names.typed(Object::Position(number)).unwrap(),
                 "orbit" => names.short(Object::Orbit(number)).unwrap(),
+                "cap" => names.short(Object::Cell(number)).unwrap(),
                 "turn" => turns(&[number as i32]).unwrap()[0].to_string(),
                 other => panic!("{other}"),
             };

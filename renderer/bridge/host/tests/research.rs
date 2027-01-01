@@ -19,6 +19,7 @@ use c600_render::FakeCore;
 use c600_research::panel;
 use c600_session::disk::FsDisk;
 use c600_session::JournalStore;
+use c600_shell_host::lessons::m6h_lesson;
 use c600_shell_host::research::*;
 use c600_shell_host::results::*;
 use c600_shell_host::*;
@@ -377,6 +378,19 @@ impl Run {
         // SAFETY: live handle.
         self.ok(unsafe { m6h_research_status(self.host) });
         self.answer()
+    }
+
+    /// What the check of LJ6 says; `None` without a research session.
+    fn reached(&self) -> Option<bool> {
+        let request = json::object([("check", string("LJ6")), ("answer", json::object([]))]).canonical();
+        // SAFETY: a live handle and readable bytes.
+        match unsafe { m6h_lesson(self.host, request.as_ptr(), request.len()) } {
+            M6H_E_SESSION => None,
+            code => {
+                self.ok(code);
+                Some(field(&self.answer(), "passed") == Value::Bool(true))
+            }
+        }
     }
 
     fn research_palette(&self) -> Value {
@@ -1175,15 +1189,20 @@ fn jobs_run_off_frame_thread_with_cancel_and_earlier_result_stays() {
 fn reopen_restores_imports_and_runs_reproduces_equally_and_rejects_bad_evidence_or_provenance() {
     let mut run = Run::new();
     let folder = fresh("reopen-c");
+    // LJ6 is reached by a run that came out the same again, and by nothing before it.
+    assert_eq!(run.reached(), None, "no research is open");
     run.research_open(&folder, false);
+    assert_eq!(run.reached(), Some(false));
     let _scratch = run.grant_exported_files("reopen-files");
 
     run.research_run(panel::rows::IMPORT, four_members_args());
     let (_, check1) = run.research_run(panel::rows::CHECK, r01_check_args());
     let run1 = field(&check1, "answer/answer");
     let sha = field(&run1, "run").as_str().expect("sha").to_owned();
+    assert_eq!(run.reached(), Some(false), "a run alone reaches nothing");
     let (_, repro1) = run.research_run(panel::rows::REPRODUCE, json::object([("run", string(&sha))]));
     assert_eq!(field(&repro1, "answer/answer/answer/kind"), string("same"));
+    assert_eq!(run.reached(), Some(true));
     let payload_sha_1 = field(&repro1, "answer/answer/answer/payload");
     run.research_close();
 
@@ -1240,6 +1259,7 @@ fn reopen_restores_imports_and_runs_reproduces_equally_and_rejects_bad_evidence_
     assert_eq!(field(missing_row, "reading/code"), string("LG4:input.repro_input_missing"));
     let (_, repro_missing) = run.research_run(panel::rows::REPRODUCE, json::object([("run", string(&sha))]));
     assert_eq!(field(&repro_missing, "answer/answer/answer/kind"), string("not_run"));
+    assert_eq!(run.reached(), Some(false), "it did not run again");
     run.research_close();
 
     // Negative provenance test: tamper provenance & digest of the stored workspace record in the journal.

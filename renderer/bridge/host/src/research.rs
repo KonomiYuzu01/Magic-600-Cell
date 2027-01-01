@@ -333,6 +333,12 @@ fn grant_names(row: &str, args: &Value) -> Vec<String> {
     names
 }
 
+/// Whether `answer` is that of a run which was run again and came out the same.
+fn same_again(row: &str, answer: &Fp5) -> bool {
+    let kind = || answer.get("answer")?.get("answer")?.get("kind")?.as_text();
+    row == "research.run.reproduce" && kind() == Some("same")
+}
+
 fn evidence_summary<'a>(row: &str, answer: Option<&'a Fp5>) -> (&'a str, u64, u64) {
     let Some(inner) = answer.and_then(|a| a.get("answer")) else { return ("", 0, 0) };
     let verdict = |v: Option<&Fp5>| match v.and_then(|v| v.get("kind")).and_then(Fp5::as_text) {
@@ -726,6 +732,8 @@ struct Session {
     answers: BTreeMap<u64, Fp5>,
     results: VecDeque<ResultRow>,
     last_valid: BTreeMap<String, u64>,
+    /// Whether a run of the session came out the same again since it was opened.
+    reproduced: bool,
     research_digest: String,
     ev_opening: u64,
     ev_jobs: BTreeMap<u64, u64>,
@@ -839,6 +847,7 @@ impl Session {
             answers: BTreeMap::new(),
             results: VecDeque::new(),
             last_valid: BTreeMap::new(),
+            reproduced: false,
             research_digest: String::new(),
             ev_opening,
             ev_jobs,
@@ -1003,6 +1012,7 @@ impl Session {
                             let name = row.row.expect("research row");
                             let state = answer.get("research").and_then(Fp5::as_text).unwrap().to_owned();
                             self.last_valid.insert(name.clone(), job);
+                            self.reproduced |= same_again(&name, &answer);
                             self.answers.insert(job, answer);
                             self.results.push_back(ResultRow {
                                 opening: String::new(),
@@ -1166,6 +1176,12 @@ impl Research {
         }
         Ok(session)
     }
+}
+
+/// Whether a run of the open research session came out the same again since it was opened, for the level of the research
+/// (LJ6); `None` without a session. The session holds only its own runs: what an archive brought is none of them.
+pub(crate) fn reproduced(state: &mut Research) -> Option<bool> {
+    Some(state.session_mut().ok()?.reproduced)
 }
 
 pub fn revision(state: &Research) -> Option<&Revision> {
@@ -1772,6 +1788,7 @@ mod tests {
             answers: BTreeMap::new(),
             results: VecDeque::new(),
             last_valid: BTreeMap::new(),
+            reproduced: false,
             research_digest: String::new(),
             ev_opening,
             ev_jobs: BTreeMap::new(),

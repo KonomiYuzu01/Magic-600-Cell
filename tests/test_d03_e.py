@@ -75,6 +75,7 @@ class LessonStarts(unittest.TestCase):
     and nothing else of them."""
 
     def setUp(self):
+        import array
         import hashlib
         import tempfile
         sys.path.insert(0, str(SHELL))
@@ -95,6 +96,20 @@ class LessonStarts(unittest.TestCase):
             (session / "lock").write_bytes(b"")
             (session / "journal").write_bytes(b"a beginning")
             self.record(name, level=level, digest=digest)
+        # Two levels of the jumbled puzzle with one start, which holds the solved state and the word in its journal.
+        digest = hashlib.sha256(b"jumbled").hexdigest()
+        rows += [{"level": level, "puzzle": "jumble-on", "start": "lj1-cap", "digest": digest}
+                 for level in ("LJ1", "LJ2")]
+        session = self.learn / "practice" / "lj1-cap" / "session"
+        (session / "objects").mkdir(parents=True)
+        solved = array.array("i", range(259800))
+        self.assertEqual(solved.itemsize, 4)
+        (session / "objects" / build_shell.SOLVED).write_bytes(solved.tobytes())
+        (session / "lock").write_bytes(b"")
+        (session / "journal").write_bytes(b"a beginning and a word")
+        self.jumbled = {"level": "LJ1", "digest": digest, "model": {
+            "puzzle": "jumbling", "model_id": self.model, "contract_rev": "a", "menu_id": "b", "menu_order": "c"}}
+        self.record("lj1-cap", **self.jumbled)
         self.write("lessons.json", {"model_id": self.model, "lessons": rows})
         self.first = self.learn / "practice" / "lv1-locate"
 
@@ -112,7 +127,7 @@ class LessonStarts(unittest.TestCase):
             self.build_shell.check_starts(self.learn)
 
     def test_the_starts_of_the_levels_pass(self):
-        self.assertEqual(self.build_shell.check_starts(self.learn), 2)
+        self.assertEqual(self.build_shell.check_starts(self.learn), 3)
 
     def test_a_start_too_many_or_too_few_is_refused(self):
         other = self.learn / "practice" / "other"
@@ -123,14 +138,37 @@ class LessonStarts(unittest.TestCase):
         self.refused("lv1-locate")
         import shutil
         shutil.rmtree(self.learn / "practice")
-        self.refused("lv1-locate, lv2-return")
+        self.refused("lj1-cap, lv1-locate, lv2-return")
 
     def test_a_start_with_anything_more_in_it_is_refused(self):
         (self.first / "turns.json").write_bytes(b"[1, 2]")
         self.refused("turns.json")
         (self.first / "turns.json").unlink()
+        (self.first / "turns").mkdir()
+        self.refused("turns")
+        (self.first / "turns").rmdir()
+        try:
+            (self.first / "other").symlink_to(self.learn, target_is_directory=True)
+        except OSError:
+            pass  # Windows makes links for some accounts alone.
+        else:
+            self.refused(r"other \(a link\)")
+            (self.first / "other").unlink()
         (self.first / "session" / "lock").unlink()
         self.refused("session/lock")
+
+    def test_a_start_of_the_jumbled_puzzle_holds_the_solved_state_and_says_which_puzzle_it_is(self):
+        full = {"puzzle": "full", "model_id": self.model, "contract_rev": None, "menu_id": None, "menu_order": None}
+        for other in ({"model": full}, {"level": "LJ2"}, {"digest": "0" * 64}, {"letters": [1, 2]},
+                      {"model": {**self.jumbled["model"], "model_id": "0" * 64}}):
+            self.record("lj1-cap", **{**self.jumbled, **other})
+            self.refused("not that of LJ1")
+        self.record("lj1-cap", **self.jumbled)
+        objects = self.learn / "practice" / "lj1-cap" / "session" / "objects"
+        (objects / self.build_shell.SOLVED).write_bytes(b"jumbled")
+        self.refused("another state")
+        (objects / self.build_shell.SOLVED).rename(objects / self.jumbled["digest"])
+        self.refused("lj1-cap holds other files")
 
     def test_a_start_of_another_state_level_or_model_is_refused(self):
         state = next((self.first / "session" / "objects").iterdir())
@@ -151,8 +189,26 @@ class LessonStarts(unittest.TestCase):
         starts = {row["level"]: row["start"] for row in load(LEARN / "lessons.json")["lessons"]}
         named = {row["id"]: row["fixture"] for row in load(LEARN / "levels.json")["levels"]
                  if row["id"] in starts and row["fixture"] is not None}
-        self.assertEqual(len(named), 11)
+        self.assertEqual(len(named), 12)
         self.assertEqual(named, {level: starts[level] for level in named})
+
+
+class LessonTasks(unittest.TestCase):
+    """The tasks of lessons.json. The names in them are held by the host's tests (lesson_deeds.rs)."""
+
+    def test_no_task_is_longer_than_forty_words(self):
+        lessons = load(LEARN / "lessons.json")
+        rows = [row for kind in ("lessons", "readings", "research") for row in lessons[kind]]
+        self.assertEqual(len(rows), 29)
+        long = {row["level"]: len(row["task"].split()) for row in rows if len(row["task"].split()) > 40}
+        self.assertEqual(long, {})
+
+    def test_every_level_stands_once_in_a_part_or_a_branch(self):
+        lessons = load(LEARN / "lessons.json")
+        rows = [row["level"] for kind in ("lessons", "readings", "research") for row in lessons[kind]]
+        held = [level for part in lessons["parts"] + lessons["branches"] for level in part["levels"]]
+        self.assertEqual(sorted(held), sorted(rows))
+        self.assertEqual(len(set(held)), len(held))
 
 
 class LanguagePath(unittest.TestCase):

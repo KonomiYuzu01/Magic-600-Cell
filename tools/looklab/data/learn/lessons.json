@@ -1,6 +1,6 @@
 {
   "format": "magic600-lessons/1",
-  "note": "The lessons as the program checks them (K2, wiring round 2, W9). levels.json stays the ladder; here stand each level's task in the practice copy, what its check asks for, and the SHA-256 of the start state that renderer/bridge/host/src/bin/c600-k2-lessons makes. No turn and no answer stands here: the host works every answer out from the open copy. A reading has no practice copy: its start is the recorded files at their digests, of which the program shows only the named parts, and the host works its answers out from those files.",
+  "note": "The lessons as the program checks them (K2, wiring round 2, W9). levels.json stays the ladder; here stand each level's task in the practice copy, what its check asks for, and the SHA-256 of the start state that renderer/bridge/host/src/bin/c600-k2-lessons makes. A level of the jumbled puzzle names it, and levels that begin at one state have one start together. No turn and no answer stands here: the host works every answer out from the open copy. A reading has no practice copy: its start is the recorded files at their digests, of which the program shows only the named parts, and the host works its answers out from those files.",
   "model_id": "58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9",
   "parts": [
     {
@@ -57,6 +57,18 @@
     }
   ],
   "branches": [
+    {
+      "part": "jumble",
+      "name": "The Jumble path",
+      "levels": [
+        "LJ1",
+        "LJ2",
+        "LJ3",
+        "LJ4",
+        "LJ5",
+        "LJ6"
+      ]
+    },
     {
       "part": "language",
       "name": "The language path",
@@ -298,6 +310,171 @@
       "deed": {
         "kind": "whole"
       }
+    },
+    {
+      "level": "LJ1",
+      "puzzle": "jumble-on",
+      "start": "lj1-cap",
+      "digest": "88d8b110bbf0eae42ca22a857c289ee36c5204d0f82631d5b56317611b9ab9cd",
+      "task": "The puzzle is jumbled. Name the cap {cap 91} and read two numbers of its cut: N_c, the seams that it has now, and its floor.",
+      "asks": [
+        {
+          "name": "count",
+          "form": "number",
+          "words": "N_c of {cap 91}"
+        },
+        {
+          "name": "floor",
+          "form": "number",
+          "words": "The floor of {cap 91}"
+        }
+      ],
+      "deed": {
+        "kind": "seams",
+        "cap": 91
+      }
+    },
+    {
+      "level": "LJ2",
+      "puzzle": "jumble-on",
+      "start": "lj1-cap",
+      "digest": "88d8b110bbf0eae42ca22a857c289ee36c5204d0f82631d5b56317611b9ab9cd",
+      "task": "The cap {cap 10} cannot turn here. Read how many pieces block it. Then read the covers of {cap 150} and of {cap 91}, and answer what they say of it.",
+      "asks": [
+        {
+          "name": "blocking",
+          "form": "number",
+          "words": "Pieces that block {cap 10}"
+        },
+        {
+          "name": "covers_150",
+          "form": "choice",
+          "words": "{cap 10} covers {cap 150}",
+          "options": [
+            "yes",
+            "no",
+            "not defined"
+          ]
+        },
+        {
+          "name": "covers_91",
+          "form": "choice",
+          "words": "{cap 10} covers {cap 91}",
+          "options": [
+            "yes",
+            "no",
+            "not defined"
+          ]
+        },
+        {
+          "name": "covered_by_91",
+          "form": "choice",
+          "words": "{cap 91} covers {cap 10}",
+          "options": [
+            "yes",
+            "no",
+            "not defined"
+          ]
+        }
+      ],
+      "deed": {
+        "kind": "blocked_cap",
+        "cap": 10,
+        "covers": [
+          {
+            "ask": "covers_150",
+            "by": 10,
+            "of": 150
+          },
+          {
+            "ask": "covers_91",
+            "by": 10,
+            "of": 91
+          },
+          {
+            "ask": "covered_by_91",
+            "by": 91,
+            "of": 10
+          }
+        ]
+      }
+    },
+    {
+      "level": "LJ3",
+      "puzzle": "jumble-on",
+      "start": "lj1-cap",
+      "digest": "88d8b110bbf0eae42ca22a857c289ee36c5204d0f82631d5b56317611b9ab9cd",
+      "task": "Name a cap, hold one of its seats and let two or more turns of the seat go, each before the one before it is checked. Then read the list: the newest row that says \"not checked\" shows no ΔN.",
+      "asks": [
+        {
+          "name": "unchecked",
+          "form": "number",
+          "words": "Turns in the newest row that says \"not checked\""
+        },
+        {
+          "name": "why",
+          "form": "choice",
+          "words": "Why no ΔN stands there",
+          "options": [
+            "they change no N",
+            "the next turn was let go before the check ended",
+            "the turns are blocked"
+          ]
+        }
+      ],
+      "deed": {
+        "kind": "let_go"
+      }
+    },
+    {
+      "level": "LJ4",
+      "puzzle": "jumble-on",
+      "start": "lj1-cap",
+      "digest": "88d8b110bbf0eae42ca22a857c289ee36c5204d0f82631d5b56317611b9ab9cd",
+      "task": "Ask for the repair list at {cap 194}: how many pairs did it try to find none? Then ask at a cap of your choice, take one row, step through its turns and commit it whole. Read the new N.",
+      "asks": [
+        {
+          "name": "pairs",
+          "form": "number",
+          "words": "Pairs that the list without a row tried"
+        },
+        {
+          "name": "n",
+          "form": "number",
+          "words": "N after the repair"
+        }
+      ],
+      "deed": {
+        "kind": "repair"
+      }
+    },
+    {
+      "level": "LJ5",
+      "puzzle": "jumble-on",
+      "start": "lj5-lattice",
+      "digest": "3d7669e3933bbc1644f30daad23c04cb8e677916b82b5038e57ad7423d303f00",
+      "task": "N is 0, and ν says what still parts this state from 600-cell-Full. Read how many ν values are not 0. Mark any ν-corrections, each with how often and which way, have the set checked and read the number then.",
+      "asks": [
+        {
+          "name": "before",
+          "form": "number",
+          "words": "ν values that are not 0 now"
+        },
+        {
+          "name": "after",
+          "form": "number",
+          "words": "ν values that are not 0 after your set"
+        }
+      ],
+      "deed": {
+        "kind": "nu_after_set"
+      }
+    }
+  ],
+  "research": [
+    {
+      "level": "LJ6",
+      "task": "No research is passed or failed. Open a research session, give a check its budget and run it. Then have the run made again: the level is reached when it comes out the same under the budget that it declares."
     }
   ],
   "readings": [
@@ -733,6 +910,10 @@
     }
   ],
   "names": {
+    "cap 10": "C11",
+    "cap 150": "C151",
+    "cap 194": "C195",
+    "cap 91": "C92",
     "orbit 12": "O12",
     "orbit 26": "O26",
     "orbit 33": "O33",

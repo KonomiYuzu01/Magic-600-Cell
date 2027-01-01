@@ -15,14 +15,15 @@ use c600_command::layer::CERTIFICATE;
 use c600_command::macros::{literal_digest, MACRO_PREFIX};
 use c600_command::solving::DRAFT;
 use c600_command::{
-    code, Alphabet, CommandLayer, Error, ExpectedKind, Macro, MacroRevisionRef, Object, RecordValue, SavedSet,
+    code, Alphabet, CommandLayer, Error, ExpectedKind, Macro, MacroRevisionRef, Object, Origin, RecordValue, SavedSet,
     TransactionKind, Worksheet, SAVED_SET_PREFIX, WORKSHEET_LOAD_ROW, WORKSHEET_SAVE_ROW,
 };
 use c600_kernel::json::Value;
 use c600_kernel::{Derivation, Effect, Kernel, ProtectedSet, Snapshot, ORBITS};
 use c600_session::JournalStore;
 
-use super::table::Deed;
+use super::facts::Found;
+use super::table::{Cover, Deed};
 
 type Layer = CommandLayer<JournalStore>;
 
@@ -33,6 +34,9 @@ const LOCK_PREFIX: &str = "lock/";
 const PHASES: [&str; 3] = ["/prepare", "/core", "/cleanup"];
 /// The rows that commit what the solver drafted.
 const COMMITS: [&str; 2] = ["operation.execute", "operation.preview.commit"];
+
+/// Why a turn that was let go was not checked, as an option of the ask says it.
+const NEXT_CAME: &str = "the next turn was let go before the check ended";
 
 /// One thing that the level asks for. `name` is that of the answer that it is about, or of the deed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,19 +93,35 @@ impl Drafted {
     }
 }
 
+/// What the host remembers of this opening of the copy, and what it computed of the state. None of it is in the journal, so
+/// it is gone with the opening.
+#[derive(Default)]
+pub struct Seen {
+    /// The refusals, oldest first. They are kept with the window's receipts.
+    pub refused: Vec<Refused>,
+    /// The previews that touch a closed lock: the literal digest of each word, and the newest entry that the journal had
+    /// then.
+    pub stopped: Vec<(String, u64)>,
+    /// Whether the solver gave a command a key of their own. Settings have no history of their own that would say so: a
+    /// change by hand is in no journal.
+    pub gave_key: bool,
+    /// The newest turns that were let go at the head and not checked: how many go together, and whether the last of them and
+    /// the turn that came before its check are of one seat.
+    pub unchecked: Option<(usize, bool)>,
+    /// How many pairs the newest repair list without a row had tried.
+    pub tried_in_vain: Option<u64>,
+    /// How many ν values are not 0 at the head, and how many after the newest set that was checked there.
+    pub after_set: Option<(usize, usize)>,
+    /// What was computed of the state for the deeds that ask for it ([`super::facts`]); `None` with Jumble off too.
+    pub found: Option<Found>,
+}
+
 /// The open copy, as a check reads it.
 pub struct Copy<'a> {
     pub layer: &'a mut Layer,
     /// How many actions made the copy. What the solver did comes after them.
     pub start: u64,
-    /// The refusals of this opening, oldest first. They are kept with the window's receipts and not in the journal.
-    pub refused: Vec<Refused>,
-    /// The previews of this opening that touch a closed lock: the literal digest of each word, and the newest entry that
-    /// the journal had then.
-    pub stopped: Vec<(String, u64)>,
-    /// Whether the solver gave a command a key of their own in this opening. Settings have no history of their own that
-    /// would say so: a change by hand is in no journal.
-    pub gave_key: bool,
+    pub seen: Seen,
 }
 
 fn failed(error: c600_kernel::Error) -> Error {
@@ -113,6 +133,11 @@ fn failed(error: c600_kernel::Error) -> Error {
 
 fn undone(letters: &[i64]) -> Vec<i64> {
     letters.iter().rev().map(|letter| -letter).collect()
+}
+
+/// Whether nothing blocks the cap that a level has as a blocked one.
+fn is_open(found: &Found) -> bool {
+    matches!(found, Found::Blocked { pieces: 0, .. })
 }
 
 fn number(value: &Value, below: usize) -> Option<usize> {
@@ -226,7 +251,7 @@ impl Copy<'_> {
     }
 
     /// Whether `deed` is done, point by point, with what the solver answered.
-    pub fn check(&mut self, deed: &Deed, answer: &Value) -> Result<Vec<Point>, Error> {
+    pub fn check(&mut self, deed: &'static Deed, answer: &Value) -> Result<Vec<Point>, Error> {
         let said = |name: &str| answer.get(name).unwrap_or(&Value::Null);
         match deed {
             Deed::None => Ok(Vec::new()),
@@ -249,7 +274,7 @@ impl Copy<'_> {
             Deed::OwnKey => {
                 let yes = "The command has your key.";
                 let no = "No command was given a key of your own since the practice was opened.";
-                Ok(vec![point("deed", self.gave_key, yes, no)])
+                Ok(vec![point("deed", self.seen.gave_key, yes, no)])
             }
             Deed::Orientation { pieces } => self.orientation(pieces, said("groups")),
             Deed::ExactOrbit => {
@@ -262,7 +287,113 @@ impl Copy<'_> {
                 let done = self.layer.snapshot().digest() == self.kernel().solved().digest();
                 Ok(vec![point("deed", done, "The puzzle is solved.", "The puzzle is not solved yet.")])
             }
+            Deed::Seams { .. } => Ok(self.seams(said("count"), said("floor"))),
+            Deed::BlockedCap { covers, .. } => Ok(self.blocked_cap(covers, answer)),
+            Deed::LetGo => Ok(self.let_go(said("unchecked"), said("why"))),
+            Deed::Repair => self.repair(said("n"), said("pairs")),
+            Deed::NuAfterSet => Ok(self.nu_after_set(said("before"), said("after"))),
         }
+    }
+
+    fn seams(&self, count: &Value, floor: &Value) -> Vec<Point> {
+        let Some(Found::Seams(Some(stands))) = self.seen.found else {
+            return vec![Point { name: "count", done: false, says: "The cap cannot turn in this state.".to_owned() }];
+        };
+        vec![
+            point("count", count.as_i64() == Some(stands.0), "That is its N_c.", "Its N_c is another number."),
+            point("floor", floor.as_i64() == Some(stands.1), "That is its floor.", "Its floor is another number."),
+        ]
+    }
+
+    fn blocked_cap(&self, asked: &'static [Cover], answer: &Value) -> Vec<Point> {
+        let Some(Found::Blocked { pieces, covers }) = self.seen.found.as_ref().filter(|found| !is_open(found)) else {
+            let says = "Nothing blocks the cap any more. Open the practice again.".to_owned();
+            return vec![Point { name: "blocking", done: false, says }];
+        };
+        let blocking = answer.get("blocking").and_then(Value::as_i64) == Some(*pieces as i64);
+        let (yes, no) = ("So many pieces block the cap.", "Another number of pieces blocks the cap.");
+        let mut points = vec![point("blocking", blocking, yes, no)];
+        for (cover, stands) in asked.iter().zip(covers) {
+            let right = match stands {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "not defined",
+            };
+            let said = answer.get(&cover.ask).and_then(Value::as_str) == Some(right);
+            points.push(point(
+                &cover.ask,
+                said,
+                "So it stands in the covers.",
+                "The covers say otherwise, or nothing is said.",
+            ));
+        }
+        points
+    }
+
+    fn let_go(&self, unchecked: &Value, why: &Value) -> Vec<Point> {
+        let (count, seated) = self.seen.unchecked.unwrap_or((0, false));
+        let said = unchecked.as_i64();
+        vec![
+            point(
+                "deed",
+                seated,
+                "The next turn of the seat was let go before the check of the one before it ended.",
+                "No turn of a seat was let go here before the check of its turn before had ended.",
+            ),
+            point(
+                "unchecked",
+                count > 0 && said == i64::try_from(count).ok(),
+                "So many turns stand in the newest row of turns that were not checked.",
+                "Another number of turns stands in the newest row of turns that were not checked.",
+            ),
+            point("why", why.as_str() == Some(NEXT_CAME), "That is why.", "That is not why."),
+        ]
+    }
+
+    fn repair(&self, n: &Value, pairs: &Value) -> Result<Vec<Point>, Error> {
+        let listed = |order| self.layer.origin_at(order) == Some(Origin::Repair);
+        let of_list = |act: &Act| act.kind == TransactionKind::JumbleWord && listed(act.order);
+        let committed = self.acts()?.iter().any(of_list);
+        let stands = match self.seen.found {
+            Some(Found::Count(stands)) => n.as_i64() == Some(stands),
+            _ => false,
+        };
+        let tried = self.seen.tried_in_vain;
+        let none = "No repair list without a row was read since the practice was opened.";
+        let other = "The newest list without a row tried another number of pairs.";
+        Ok(vec![
+            point(
+                "deed",
+                committed,
+                "A row of a repair list was committed whole.",
+                "No row of a list was committed whole.",
+            ),
+            point("n", stands, "That is N now.", "N is another number now."),
+            point(
+                "pairs",
+                tried.is_some_and(|tried| pairs.as_i64() == i64::try_from(tried).ok()),
+                "So many pairs were tried.",
+                if tried.is_some() { other } else { none },
+            ),
+        ])
+    }
+
+    fn nu_after_set(&self, before: &Value, after: &Value) -> Vec<Point> {
+        let Some(stands) = self.seen.after_set else {
+            let says = "No set of corrections was checked in this state.".to_owned();
+            return vec![Point { name: "deed", done: false, says }];
+        };
+        let says = |said: &Value, stands: usize| said.as_i64() == i64::try_from(stands).ok();
+        vec![
+            point("deed", true, "A set of corrections was checked.", ""),
+            point("before", says(before, stands.0), "So many are not 0.", "Another number of them is not 0."),
+            point(
+                "after",
+                says(after, stands.1),
+                "So many are not 0 after the set.",
+                "Another number of them is not 0 then.",
+            ),
+        ]
     }
 
     fn there_and_back(&self, turn: i64) -> Result<Vec<Point>, Error> {
@@ -341,7 +472,7 @@ impl Copy<'_> {
                 && by_lock(refused)
                 && stood(&acts, refused.after).is_some_and(|act| act.orbits.contains(&orbit))
         };
-        let tried = self.refused.iter().any(|refused| held(&refused));
+        let tried = self.seen.refused.iter().any(|refused| held(&refused));
         let solved = self.exact_orbits_now()?.contains(&orbit);
         Ok(vec![
             point("lock", locked && solved, "The solved orbit is locked.", "The solved orbit is not locked."),
@@ -548,7 +679,7 @@ impl Copy<'_> {
         let (mut stopped, mut done) = (false, false);
         for (loaded, held) in &loads {
             let word = literal_digest(Alphabet::Full, &held.letters());
-            for (_, after) in self.stopped.iter().filter(|(met, after)| *met == word && *after >= loaded.order) {
+            for (_, after) in self.seen.stopped.iter().filter(|(met, after)| *met == word && *after >= loaded.order) {
                 let locks = stood(&acts, *after).map(|act| act.protection);
                 stopped = true;
                 done |= drafted.iter().any(|commit| {

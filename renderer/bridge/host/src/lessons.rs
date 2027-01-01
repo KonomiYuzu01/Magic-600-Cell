@@ -1,19 +1,22 @@
 //! The back end of the lessons (K2, wiring round 2, W9; draft): the start of each level ([`start`]), the check of what was
 //! done in its practice copy ([`deeds`]), the lessons that are readings of recorded files ([`readings`]), and the levels
-//! that the solver passed, which lie with their settings ([`c600_overlay::marks`]). Its must-never cases, the readings that its clauses leave open and what the window
-//! has to do stand in `docs/progress/1.0/wiring-2/W9.md`.
+//! that the solver passed, which lie with their settings ([`c600_overlay::marks`]). Its must-never cases, the readings that
+//! its clauses leave open and what the window has to do stand in `docs/progress/1.0/wiring-2/W9.md`.
 //!
 //! The window asks by one call, [`m6h_lesson`]. No question changes the open solve or its journal.
 
 pub mod deeds;
+pub mod facts;
 pub mod readings;
 pub mod start;
 pub mod table;
 
 use c600_kernel::json::{self, Value};
 
-use crate::{utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
-use deeds::{Copy, Point, Refused};
+use crate::turns::{head_digest, Puzzle};
+use crate::{research, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
+use deeds::{Copy, Point, Refused, Seen};
+use facts::Of;
 use table::{lessons, Ask, Deed, Lesson, Part};
 
 const VERSION: i64 = 1;
@@ -22,13 +25,32 @@ fn text(value: &str) -> Value {
     Value::String(value.to_owned())
 }
 
-/// The level whose start the open practice copy has, and how many actions made the copy.
-fn here(shell: &mut ShellHost) -> Option<(&'static Lesson, u64)> {
+/// The open practice copy of a level's start.
+struct Here {
+    /// The levels that begin there.
+    levels: Vec<&'static Lesson>,
+    /// How many actions made the copy.
+    start: u64,
+}
+
+fn here(shell: &mut ShellHost) -> Option<Here> {
     let start = shell.lifecycle.practice()?;
     let layer = shell.turns_read().ok()?.layer().ok()?;
-    let mut copy = Copy { layer, start, refused: Vec::new(), stopped: Vec::new(), gave_key: false };
-    let digest = copy.state(0).ok()?.digest().to_owned();
-    lessons().lessons.iter().find(|lesson| lesson.digest == digest).map(|lesson| (lesson, start))
+    // A level of the jumbled puzzle begins behind one word, which is the last action of the start, and no session does.
+    let word = layer.store().history_reader().read_transactions(|all| {
+        let last = all.iter().find(|action| action.order == start)?;
+        (last.row == "jumble.word.commit").then(|| last.post.clone())
+    });
+    let (puzzle, digest) = match word.ok()? {
+        Some(digest) => (Puzzle::JumbleOn, digest),
+        None => {
+            let mut copy = Copy { layer, start, seen: Seen::default() };
+            (Puzzle::JumbleOff, copy.state(0).ok()?.digest().to_owned())
+        }
+    };
+    let begins = |lesson: &&Lesson| lesson.puzzle == puzzle && lesson.digest == digest;
+    let levels: Vec<_> = lessons().lessons.iter().filter(begins).collect();
+    (!levels.is_empty()).then_some(Here { levels, start })
 }
 
 fn marks(shell: &mut ShellHost) -> Value {
@@ -52,16 +74,19 @@ fn asked(ask: &Ask) -> Value {
 
 /// The ladder, its main line and its side branches, with the marks of the solver.
 fn list(shell: &mut ShellHost) -> Value {
-    let open = here(shell).map_or(Value::Null, |(lesson, _)| text(&lesson.level));
+    let open = here(shell).map_or(vec![], |open| open.levels.iter().map(|lesson| text(&lesson.level)).collect());
     let passed = shell.marks.passed().clone();
     let level = |name: &String| {
         let reading = lessons().reading(name);
         let lesson = lessons().level(name);
         let (kind, start, task, asks, checked) = match (reading, lesson) {
-            (Some(reading), _) => ("reading", Value::Null, &reading.task, &reading.asks, true),
-            (None, lesson) => {
-                let lesson = lesson.expect("a part holds levels of the lessons");
-                ("copy", text(&lesson.start), &lesson.task, &lesson.asks, lesson.deed != Deed::None)
+            (Some(reading), _) => ("reading", Value::Null, &reading.task, &reading.asks[..], true),
+            (None, Some(lesson)) => {
+                ("copy", text(&lesson.start), &lesson.task, &lesson.asks[..], lesson.deed != Deed::None)
+            }
+            (None, None) => {
+                let research = lessons().research(name).expect("a part holds levels of the lessons");
+                ("research", Value::Null, &research.task, &[][..], true)
             }
         };
         json::object([
@@ -91,7 +116,7 @@ fn list(shell: &mut ShellHost) -> Value {
         ("parts", Value::Array(parts)),
         ("branches", Value::Array(branches)),
         ("names", Value::Object(names)),
-        ("open", open),
+        ("open", Value::Array(open)),
         ("marks", marks(shell)),
     ])
 }
@@ -128,8 +153,9 @@ fn check(shell: &mut ShellHost, level: &str, answer: &Value) -> Result<Value, Fa
     let bad = |why: &str| (M6H_E_INVALID_ARGUMENT, why.to_owned());
     let (reading, lesson) = (lessons().reading(level), lessons().level(level));
     let asks = match (reading, lesson) {
-        (Some(reading), _) => &reading.asks,
-        (None, Some(lesson)) => &lesson.asks,
+        (Some(reading), _) => &reading.asks[..],
+        (None, Some(lesson)) => &lesson.asks[..],
+        (None, None) if lessons().research(level).is_some() => &[],
         (None, None) => return Err(bad("there is no such level")),
     };
     let fields = answer.as_object().filter(|fields| fields.keys().all(|key| asks.iter().any(|ask| ask.name == *key)));
@@ -141,7 +167,8 @@ fn check(shell: &mut ShellHost, level: &str, answer: &Value) -> Result<Value, Fa
             let points = readings::check(reading, &shell.assets, answer);
             Some(points.map_err(|error| (M6H_E_HOST, error))?)
         }
-        (None, lesson) => in_the_copy(shell, lesson.expect("one of the two"), answer)?,
+        (None, Some(lesson)) => in_the_copy(shell, lesson, answer)?,
+        (None, None) => Some(vec![in_research(shell)?]),
     };
     let Some(points) = points else {
         return Ok(json::object([("version", Value::Int(VERSION)), ("pending", Value::Bool(true))]));
@@ -162,23 +189,49 @@ fn check(shell: &mut ShellHost, level: &str, answer: &Value) -> Result<Value, Fa
     ]))
 }
 
-/// The points of `lesson` in its open practice copy; `None` while the names are being made.
-fn in_the_copy(shell: &mut ShellHost, lesson: &Lesson, answer: &Value) -> Result<Option<Vec<Point>>, Failure> {
-    let Some((_, start)) = here(shell).filter(|(open, _)| open.level == lesson.level) else {
+/// The point of the level of the research: nothing there is solved or passed, and it is reached when a run of the solver's
+/// own came out the same again. A run declares its budget in its record, and is run again under that one.
+fn in_research(shell: &mut ShellHost) -> Result<Point, Failure> {
+    let none = || (M6H_E_SESSION, "no research session is open".to_owned());
+    let done = research::reproduced(&mut shell.research).ok_or_else(none)?;
+    let yes = "A run of yours came out the same again, under the budget that it declares.";
+    let no = "No run of yours came out the same again since this research was opened.";
+    Ok(Point { name: "deed", done, says: if done { yes } else { no }.to_owned() })
+}
+
+/// The points of `lesson` in its open practice copy; `None` while the names are being made or the state is being read.
+fn in_the_copy(shell: &mut ShellHost, lesson: &'static Lesson, answer: &Value) -> Result<Option<Vec<Point>>, Failure> {
+    let own = |open: &Here| open.levels.iter().any(|open| open.level == lesson.level);
+    let Some(Here { start, .. }) = here(shell).filter(own) else {
         return Err((M6H_E_SESSION, format!("the practice copy of {} is not open", lesson.level)));
+    };
+    let found = match shell.turns_read()?.jumbled_snapshot().filter(|_| facts::asks(&lesson.deed)) {
+        None => None,
+        Some((exact, derived)) => {
+            let digest = head_digest(shell.turns_read()?.layer().map_err(|error| (M6H_E_SESSION, error))?);
+            let of = Of { opening: shell.opening.clone(), digest, deed: &lesson.deed };
+            match shell.facts.ask(of, || (exact, derived.state().clone())).map_err(|error| (M6H_E_HOST, error))? {
+                None => return Ok(None),
+                found => found,
+            }
+        }
     };
     let refusals = shell.results.refusals(&shell.opening);
     let refused = refusals.map(|(row, code, after)| Refused { row: row.into(), code: code.into(), after });
     let refused = refused.collect();
     let stopped = shell.results.stopped(&shell.opening).map(|(word, after)| (word.to_owned(), after)).collect();
     let gave_key = shell.gave_key.as_ref() == Some(&shell.opening);
+    let after_set = shell.jumble.nonzero_after_set();
     let turns = shell.turns_read()?;
+    let (unchecked, tried_in_vain) = turns.lesson_reads();
+    let unchecked = unchecked.map(|(unchecked, one_seat)| (unchecked.items.len(), one_seat));
+    let seen = Seen { refused, stopped, gave_key, unchecked, tried_in_vain, after_set, found };
     let names = turns.services().names.clone();
     let layer = turns.layer().map_err(|error| (M6H_E_SESSION, error))?;
     if names_something(lesson, answer) && !names.ready(layer) {
         return Ok(None);
     }
-    let mut copy = Copy { layer, start, refused, stopped, gave_key };
+    let mut copy = Copy { layer, start, seen };
     copy.check(&lesson.deed, answer).map(Some).map_err(|error| (M6H_E_SESSION, error.detail))
 }
 
@@ -187,25 +240,28 @@ fn in_the_copy(shell: &mut ShellHost, lesson: &Lesson, answer: &Value) -> Result
 /// - `{"read": "list"}`: `{"version", "parts", "branches", "names", "open", "marks"}`. `parts` is the main line and
 ///   `branches` the side branches, each of them in the order of its levels. A part is `{"part", "name", "levels",
 ///   "passed"}` and is passed once each of its levels that has a check is. A level is `{"level", "kind", "start", "task",
-///   "asks", "checked", "passed"}`: `kind` is `copy` for a level with a practice copy and `reading` for one of recorded
-///   files, `start` is the name of the copy's folder in `learn/practice` or null, `task` has things in braces, as
-///   `{piece 1372}`, that `names` gives the name of by what stands between the braces, an ask is `{"name", "form",
-///   "words", "options"}`, and `checked` is false for a level that asks for nothing. `open` is the level whose practice
-///   copy is open, or null. It needs no open solve.
+///   "asks", "checked", "passed"}`: `kind` is `copy` for a level with a practice copy, `reading` for one of recorded files
+///   and `research` for the one that a run in a research session reaches, `start` is the name of the copy's folder in
+///   `learn/practice` or null, `task` and the words of an ask have things in braces, as `{piece 1372}`, that `names` gives
+///   the name of by what stands between the braces, an ask is `{"name", "form", "words", "options"}`, and `checked` is
+///   false for a level that asks for nothing. `open` lists the levels whose practice copy is open: none, one, or those that
+///   have one start together. It needs no open solve.
 /// - `{"read": "<level>"}` for a reading: `{"version", "level", "pages"}`. A page is `{"file", "sha256", "rows"}` and a row
 ///   `{"name", "value"}`: where it stands in the file, and the text there. It needs no open solve. A file of the program
 ///   that is not the recorded one is refused with [`M6H_E_HOST`].
-/// - `{"check": "<level>", "answer": {…}}`: `{"version", "level", "passed", "points", "marks"}` for the open practice copy
-///   of that level, or for a reading without one. `answer` has a member for each ask that is answered, in the ask's form:
-///   `number` is a whole number, `orbits` a list of them, `place` and `piece` a number or a typed name, `macro` a
-///   reference as the Library gives it, `yes_no` a boolean, `pieces_or_places` one of these words, `groups` an object from
-///   each piece's number to its group's short name, as `A5`, `choice` one of the ask's options, `choices` a list of them
-///   that may be empty, and `text` what was typed. A point is `{"name", "done", "says"}`; `says` tells what is missing and
-///   never what would be right. While the names are being made the answer is `{"version", "pending": true}`: ask again.
+/// - `{"check": "<level>", "answer": {…}}`: `{"version", "level", "passed", "points", "marks"}` for the open practice
+///   copy of that level, for a reading without one, and for the level of the research in the open research session.
+///   `answer` has a member for each ask that is answered, in the ask's form: `number` is a whole number, `orbits` a
+///   list of them, `place` and `piece` a number or a typed name, `macro` a reference as the Library gives it, `yes_no`
+///   a boolean, `pieces_or_places` one of these words, `groups` an object from each piece's number to its group's short
+///   name, as `A5`, `choice` one of the ask's options, `choices` a list of them that may be empty, and `text` what was
+///   typed. A point is `{"name", "done", "says"}`; `says` tells what is missing and never what would be right. While
+///   the names are being made, or a jumbled state is being read, which takes seconds, the answer is `{"version",
+///   "pending": true}`: ask again.
 ///
 /// `marks` is `{"lasting", "fault", "line"}`: whether what was passed stands in the solver's settings, why not, and a line
 /// about a damaged list, given once. For a level with a copy, another copy than its own, a solve, and no open session are
-/// refused with [`M6H_E_SESSION`].
+/// refused with [`M6H_E_SESSION`], and so is the level of the research without a research session.
 ///
 /// # Safety
 ///

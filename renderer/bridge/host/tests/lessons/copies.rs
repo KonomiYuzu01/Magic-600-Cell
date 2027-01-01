@@ -1,6 +1,9 @@
 //! What the tests of the lessons share: the maker's starts, and one program with a solve and the practice copy of a level.
 
 use super::*;
+use c600_jumble::twist::Menu;
+use c600_jumble::Context as Exact;
+use c600_shell_host::lessons::start::Begin;
 
 pub fn kernel() -> &'static Arc<Kernel> {
     static KERNEL: OnceLock<Arc<Kernel>> = OnceLock::new();
@@ -21,8 +24,9 @@ pub fn starts() -> &'static Path {
     static MADE: OnceLock<PathBuf> = OnceLock::new();
     MADE.get_or_init(|| {
         let out = folder("starts").join("practice");
+        let assets = checkout().join("assets");
         let maker = Command::new(env!("CARGO_BIN_EXE_c600-k2-lessons"))
-            .args([Path::new("--assets"), &checkout().join("assets"), Path::new("--out"), &out])
+            .args([Path::new("--assets"), &assets, Path::new("--menu"), &stand::menu(), Path::new("--out"), &out])
             .output()
             .unwrap();
         assert!(maker.status.success(), "{}", String::from_utf8_lossy(&maker.stderr));
@@ -54,10 +58,26 @@ pub fn turned(state: &Snapshot, word: &[i64]) -> Snapshot {
     }
 }
 
-/// The start state of `level`.
+pub fn exact() -> &'static Arc<Exact> {
+    static EXACT: OnceLock<Arc<Exact>> = OnceLock::new();
+    EXACT.get_or_init(|| c600_shell_host::preload::load_exact(&checkout().join("assets")).unwrap())
+}
+
+pub fn pinned() -> &'static Arc<Menu> {
+    static MENU: OnceLock<Arc<Menu>> = OnceLock::new();
+    MENU.get_or_init(|| {
+        let file = json::parse(&std::fs::read(stand::menu()).unwrap()).unwrap();
+        Arc::new(Menu::from_record(exact(), &at(&file, "menu")).unwrap())
+    })
+}
+
+/// The start state of `level`, which is none of the jumbled puzzle.
 pub fn start(level: &str) -> Snapshot {
     let record = starts().join(&lessons().level(level).unwrap().start).join("fixture.json");
-    c600_shell_host::lessons::start::read(kernel(), &record).unwrap().state
+    match c600_shell_host::lessons::start::read(kernel(), exact(), pinned(), &record).unwrap().begin {
+        Begin::State(state) => state,
+        Begin::Word(_) => panic!("{level} begins behind a word"),
+    }
 }
 
 /// The arguments of `twist.apply` for the turn `item` of cap 0.

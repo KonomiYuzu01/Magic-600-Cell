@@ -3,6 +3,27 @@
 //!
 //! None of them is a word to solve with, and no part of two turns or more is: each such part moves hundreds of pieces in
 //! many orbits (the test below). LV3, LV4 and LV14 need orbits that are still solved, so theirs are commutators.
+//!
+//! The ways of the jumbled puzzle come from files that the product has anyway ([`jumbled`]): a random walk, which is no
+//! word to solve with either, and a correction that the Library lists by its number. Such a start holds its word, since no session can begin at a jumbled state
+//! (`c600_shell_host::lessons::start`).
+
+/// A way to the start of levels of the jumbled puzzle.
+pub enum Jumbled {
+    /// The first turns of the walk that the menu's file records.
+    Walk(usize),
+    /// One ν-correction of the program's list, by its number: N is 0 behind it and ν is not.
+    Correction(u32),
+}
+
+/// The ways of the starts of the jumbled puzzle, each by its first level.
+pub fn jumbled(level: &str) -> Option<Jumbled> {
+    match level {
+        "LJ1" => Some(Jumbled::Walk(300)),
+        "LJ5" => Some(Jumbled::Correction(0)),
+        _ => None,
+    }
+}
 
 const TURNS: [(&str, &[i64]); 16] = [
     ("LV0", &[15, 240]),
@@ -35,7 +56,7 @@ mod tests {
     use c600_kernel::Kernel;
 
     use super::*;
-    use crate::{lessons, state};
+    use crate::{lessons, state, Puzzle};
 
     /// Fewer pieces or orbits than this, and a part of the turns could be somebody's tool.
     const PIECES_AT_LEAST: usize = 500;
@@ -44,11 +65,13 @@ mod tests {
     #[test]
     fn every_level_has_turns_whose_state_is_its_own_and_no_part_of_them_is_a_tool() {
         let kernel = Kernel::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets")).unwrap();
-        let levels: Vec<_> = lessons().lessons.iter().map(|lesson| lesson.level.as_str()).collect();
+        let mut levels: Vec<_> = lessons().lessons.iter().collect();
+        levels.retain(|lesson| lesson.puzzle == Puzzle::JumbleOff);
+        let levels: Vec<_> = levels.into_iter().map(|lesson| lesson.level.as_str()).collect();
         assert_eq!(TURNS.map(|(level, _)| level).to_vec(), levels);
         assert_eq!(kernel.identity().model_id, lessons().model_id);
         let mut digests = BTreeSet::from([kernel.solved().digest().to_owned()]);
-        for lesson in &lessons().lessons {
+        for lesson in lessons().lessons.iter().filter(|lesson| lesson.puzzle == Puzzle::JumbleOff) {
             assert_eq!(state(&kernel, &lesson.level).unwrap().digest(), lesson.digest, "{}", lesson.level);
             assert!(digests.insert(lesson.digest.clone()), "{} has a state of its own", lesson.level);
             let turns = of(&lesson.level).unwrap();

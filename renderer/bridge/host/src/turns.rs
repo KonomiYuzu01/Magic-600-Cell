@@ -99,7 +99,8 @@ use crate::grip::Grip;
 use crate::preload::load_exact;
 use crate::preview::effect::{Session, Whole};
 use crate::programs::{self, Programs};
-use crate::reads::Reads;
+use crate::jumble::one_seat;
+use crate::reads::{Reads, Slice, Unchecked};
 use crate::results::{moved, JobRow, KeyInput, Refusal, Source, Step, Typed, M6H_JOB_SESSION, TAKEN};
 use crate::services::{self, Services, SessionPlace};
 use crate::{lifecycle, overlay, ENGINE_REVISION};
@@ -735,7 +736,7 @@ fn standing(layer: &CommandLayer<JournalStore>, row: &str, mut args: Value) -> V
 
 /// The absolute menu arguments of item `item` at cap `cap` at `revision`: the one builder the fixture's letters, a
 /// read-only preview, its explicit commit and the twist rows (read on the frame thread or ahead) all use.
-fn menu_letter(pin: &MenuPin, item: u64) -> Value {
+pub(crate) fn menu_letter(pin: &MenuPin, item: u64) -> Value {
     let text = |s: &str| Value::String(s.to_owned());
     let request = String::from_utf8_lossy(&menu_request(&pin.set, &pin.order, item)).into_owned();
     json::object([
@@ -1583,10 +1584,39 @@ impl Turns {
     /// An exact release check of the selected menu letter at the current head, which a worker computes on a copy
     /// ([`crate::reads`]): its canonical text, or `None` while it is computed.
     pub(crate) fn release_check(&mut self, cap: u32, item: u64) -> Result<Option<String>, String> {
+        self.slice(cap, item, Reads::check)?
+    }
+
+    /// The selected menu letter is let go at the current head ([`crate::reads::m6h_slice_release`]).
+    pub(crate) fn let_go(&mut self, cap: u32, item: u64) -> Result<(), String> {
+        self.slice(cap, item, Reads::let_go)
+    }
+
+    fn slice<T>(&mut self, cap: u32, item: u64, read: impl FnOnce(&mut Reads, Slice) -> T) -> Result<T, String> {
         let letter = binding(&self.twist_args(cap, item)?, "letter")?;
         let layer = self.layer.as_deref().ok_or("the session is closed")?;
         let jumbled = layer.jumbled().ok_or("a twist check needs Jumble on")?;
-        self.reads.check(&self.exact, layer.revision(), jumbled.state(), letter, item)
+        let slice = Slice { exact: &self.exact, head: layer.revision(), state: jumbled.state(), letter, item };
+        Ok(read(&mut self.reads, slice))
+    }
+
+    /// The newest letter that was let go is taken back before its check was handed out.
+    pub(crate) fn take_back(&mut self) {
+        self.reads.take_back();
+    }
+
+    /// What the lessons ask of the reads of this session: the newest turns that were let go and not checked with whether the
+    /// last of them and the next one are of one seat, and the pairs that the newest repair list without a row had tried.
+    pub(crate) fn lesson_reads(&self) -> (Option<(Unchecked, bool)>, Option<u64>) {
+        let unchecked = self.reads.unchecked().map(|unchecked| {
+            let (cap, then) = unchecked.then;
+            let last = unchecked.items.last().copied();
+            let menu = self.layer.as_deref().and_then(|layer| layer.jumbled()?.state().menu());
+            let seated = menu.zip(last).is_some_and(|(menu, last)| one_seat(&self.exact, menu, [last, then]));
+            let seated = seated && cap == unchecked.cap;
+            (unchecked, seated)
+        });
+        (unchecked, self.reads.tried_in_vain())
     }
 
     /// ADR-D02 B18 (row J03): the certified transform row of item `item` of the pinned menu at cap `cap` at the head,

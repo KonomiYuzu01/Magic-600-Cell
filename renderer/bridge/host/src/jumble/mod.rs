@@ -26,6 +26,8 @@ use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT};
 mod after;
 mod compute;
 
+pub(crate) use compute::one_seat;
+
 /// Maximum rows returned in one page of a paged observation.
 pub const MAX_PAGE_ROWS: usize = 1000;
 /// Maximum canonical JSON bytes for one page of rows (512 KiB).
@@ -165,6 +167,8 @@ pub struct Jumble {
     active: Option<QueryKey>,
     run: Option<Run>,
     kept: VecDeque<(WorkKey, Outcome)>,
+    /// How many of the ν values were not 0 at a head, and how many after the newest set that was checked there.
+    after_set: Option<(HeadKey, usize, usize)>,
     counter: u64,
     gauges: Gauges,
 }
@@ -193,9 +197,20 @@ impl Jumble {
     }
 
     fn keep(&mut self, key: WorkKey, outcome: Outcome) {
+        let some = key.query.corrections.iter().any(|(_, times)| *times != 0);
+        if let Some((now, then)) = nonzero(&outcome).filter(|_| some) {
+            self.after_set = Some((key.head.clone(), now, then));
+        }
         self.kept.retain(|(k, _)| k != &key);
         self.kept.push_back((key, outcome));
         while self.kept.len() > KEPT { self.kept.pop_front(); }
+    }
+
+    /// The ν values that are not 0 at the present head, and after the newest set that the solver had checked there: how
+    /// many of each.
+    pub(crate) fn nonzero_after_set(&self) -> Option<(usize, usize)> {
+        let (_, now, then) = self.after_set.as_ref().filter(|(of, ..)| Some(of) == self.present.as_ref().map(|p| &p.key))?;
+        Some((*now, *then))
     }
 
     fn land(&mut self) {
@@ -211,6 +226,13 @@ impl Jumble {
             if let Some(outcome) = outcome { self.keep(of, outcome); }
         }
     }
+}
+
+/// How many of the ν values are not 0 at the head, and after the set that was checked, where both are defined.
+fn nonzero(outcome: &Outcome) -> Option<(usize, usize)> {
+    let Outcome::Complete(Payload::Nu { value }) = outcome else { return None };
+    let count = |part: &str| Some(value.get(part)?.get("nonzero")?.as_array()?.len());
+    count("nu").zip(count("check"))
 }
 
 fn invalid(msg: &str) -> Failure { (M6H_E_INVALID_ARGUMENT, format!("the observation request {msg}")) }
