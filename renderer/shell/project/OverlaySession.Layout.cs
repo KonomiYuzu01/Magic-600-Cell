@@ -18,8 +18,6 @@ public sealed partial class OverlaySession
     private readonly List<(LayoutStep Step, UserEvent Press, long By, bool Hand)> _pending = new();
     // How the data of an arrangement by hand begin, which the solve keeps and which is no step of its history (layer.rs, BY_HAND).
     private const string HandMark = "AAAA";
-    // Whether the open solve keeps such an arrangement.
-    private bool _held;
     private long _by;
     private bool _warned;
     // The steps that this window has sent to the open solve. They alone bring back the look that they were made in.
@@ -67,13 +65,14 @@ public sealed partial class OverlaySession
         _sent.Clear();
         _input = null;
         _by = 0;
-        _warned = _held = false;
+        _warned = false;
         if (_home != null && _window is { } window)
         {
             (window.Tracker.Journal, window.Tracker.Arranged) = (null, null);
             var home = _home.State.Split(LayoutTracker.Cut);
             home[0] = AsNow(InForce != null ? Over(LaidLook()) : home[0]);
-            if (window.Layouts.Stored.TryGetValue(InWindow(home[1]), out string? own)) home[2] = own;
+            // The layout of before stands at its own arrangement: what was arranged is the left solve's.
+            if (OwnPanes(home[1]) is { } own) (home[2], home[5]) = (own, "");
             home[^1] = _mark;
             window.Tracker.Picture(new[] { _home with { State = string.Join(LayoutTracker.Cut, home) } }, 0);
             window.Keeps?.LeaveSolve();
@@ -89,42 +88,86 @@ public sealed partial class OverlaySession
         return true;
     }
 
-    // What is arranged by hand is no step: the solve keeps it for its next opening. A run that waits to be stored has it too.
+    // What is arranged by hand is no step: the solve keeps it in its record. A run that waits to be stored has it too.
     private void Arranged(string state)
     {
         if (_pending.Count > 0 && !_pending[^1].Hand) { _pending[^1].Step.State = state; return; }
         _window!.Tracker.Layout.Arrange(state);
-        Waits(ByHand(state), true);
+        Waits(_window.Tracker.Current, true);
+    }
+
+    // ----- the record: what stands, and after which step of the solve's log -----
+
+    // The solve has one record (HandMark), written after each change of the layout, whoever made it. Its old parts are what stands, as
+    // the programs before this one read them, and in the place of a step's name, beside what the customisations say of the look, this
+    // line has the rest: the step of the log that it came after, by its number; the words of the sixth part; the arrangement that the
+    // layout had of its own; and for each step that can go back or forth what that one did (LayoutWork), as places in the list of
+    // arrangements. Which of two came last is said by the log's numbers alone.
+    private const string RecordLine = "steps";
+    private sealed record Row(string? Order, int Before, int Made, string Parts);
+    private sealed record Stood(string? Order, int At, string Words, string? Given, Row[] Rows, string[] All);
+
+    // The number of the log's step that the next undo or redo takes: "0" where it has none, null where no receipt says it.
+    private string? StepNumber(string way)
+    {
+        if (_window!.Feed.Last == null) return null;
+        if (Hint(way) is not { } hint) return "0";
+        using JsonDocument read = JsonDocument.Parse(hint);
+        return read.RootElement.TryGetProperty("target", out JsonElement target) ? target.GetRawText() : null;
+    }
+
+    // The steps of this window get their numbers in the log. While a change waits for the file, the log is a step away from them, but for
+    // a run that it has taken just now, `made`.
+    private void Numbered(bool made = false)
+    {
+        LayoutHistory layout = _window!.Tracker.Layout;
+        if (Waiting != null && !made || StepNumber(UndoRow) is not { } number) return;
+        layout.Steps[layout.Cursor].Order = number;
+        if (layout.Cursor + 1 < layout.Steps.Count) layout.Steps[layout.Cursor + 1].Order = StepNumber(RedoRow);
+    }
+
+    // The step of this window that the log stands at: the one with its number. Else, after a way back or forth, the next one, where no
+    // number of it is known; -1 where the log has a step that this window does not.
+    private int Towards(string? way)
+    {
+        LayoutHistory layout = _window!.Tracker.Layout; string? number = StepNumber(UndoRow);
+        for (int i = 0; number != null && i < layout.Steps.Count; i++) if (layout.Steps[i].Order == number) return i;
+        int next = way == null ? -1 : layout.Cursor + (way == RedoRow ? 1 : -1);
+        return number != null && next >= 0 && next < layout.Steps.Count && layout.Steps[next].Order != null ? -1 : next;
+    }
+
+    private string? Record()
+    {
+        LayoutHistory layout = _window!.Tracker.Layout; IReadOnlyList<LayoutStep> steps = layout.Steps; int at = layout.Cursor;
+        string look = string.Join("\n", LaidLook().Select(value => value.Key + "=" + value.Value)), stands = steps[at].State;
+        string[] parts = stands.Split(LayoutTracker.Cut);
+        Numbered();
+        // It has a bound (layer.rs, hand_data): the steps furthest away go first.
+        for (int from = 0, to = steps.Count - 1; ;)
+        {
+            var all = new List<string>();
+            int Place(string state) { string kept = string.Join(LayoutTracker.Cut, state.Split(LayoutTracker.Cut).Take(6)); int place = all.IndexOf(kept); if (place < 0) { place = all.Count; all.Add(kept); } return place; }
+            Row[] rows = Enumerable.Range(from, to - from + 1).Select(i => i > from && steps[i].Work is { } work
+                ? new Row(steps[i].Order, Place(work.Before), Place(work.Made), string.Join(" ", work.Parts.Where(part => part is not ("6" or "7")))) : new Row(steps[i].Order, -1, -1, "")).ToArray();
+            string line = RecordLine + "=" + JsonSerializer.Serialize(new Stood(steps[at].Order, at - from, parts[5], Given(parts[1]), rows, all.ToArray()), Plainly);
+            if (Pack(look.Length == 0 ? line : look + "\n" + line, stands, stands) is { } packed) return HandMark + packed;
+            if (from == at && to == at) return null;
+            if (to > at) to = at + (to - at) / 2; else from = at - (at - from) / 2;
+        }
+    }
+    private static readonly JsonSerializerOptions Plainly = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    // What stands is kept again, when nothing runs and no button is down: now, or with the next picture.
+    private void Keeps(UserEvent? press)
+    {
+        if (_home != null && press != null && (_pending.Count == 0 || !_pending[^1].Hand)) _pending.Add((_window!.Tracker.Current, press, 0, true));
     }
 
     // What the customisations say of the look: nothing where none are in force.
     private IReadOnlyDictionary<string, string> LaidLook() => InForce == null ? new Dictionary<string, string>() : Here().Look;
-    // The panes that they give a layout as its own, as this frame stores them; null where it has the program's.
-    private string? LaidPanes(string layout)
-    {
-        string id = InWindow(layout);
-        if (InForce == null || !_window!.Layouts.Stored.TryGetValue(id, out string? own)) return null;
-        FrameModel probe = LayoutPreviews.CopyOf(_window.Model);
-        string panes = Stored(probe, own);
-        return _shippedLayouts!.Stored.TryGetValue(id, out string? shipped) && Stored(probe, shipped) == panes ? null : panes;
-    }
-    // An arrangement by hand has both, as they were then, in the place of a step's name.
-    private const string PanesThen = "layout";
-    private LayoutStep ByHand(string state)
-    {
-        var said = LaidLook().Select(value => value.Key + "=" + value.Value);
-        return new(string.Join("\n", LaidPanes(state.Split(LayoutTracker.Cut)[1]) is { } panes ? said.Append(PanesThen + "=" + panes) : said), state);
-    }
-
-    // The panes of a layout that were arranged while the customisations gave it `then` as its own. Where they give it others by now,
-    // those came after the hand and stand, as when they came into force (ChromeFrame.TakeWorkspaces). While none are in force, as in
-    // safe mode, what the solver had arranged over theirs stays.
-    private string PanesNow(string layout, string panes, string? then)
-    {
-        if (!_window!.Layouts.Stored.TryGetValue(InWindow(layout), out string? own)) return panes;
-        string? now = LaidPanes(layout);
-        return now == then || InForce == null && panes != then ? panes : now ?? Stored(LayoutPreviews.CopyOf(_window.Model), own);
-    }
+    // The arrangement that a layout has of its own now: the customisations', the program's, or a saved one's.
+    private string? OwnPanes(string layout) => _window!.Layouts.Stored.GetValueOrDefault(InWindow(layout)) ?? _window.Keeps?.Stored(layout);
+    private string? Given(string layout) => OwnPanes(layout) is { } own ? Stored(LayoutPreviews.CopyOf(_window!.Model), own) : null;
 
     private void Waits(LayoutStep step, bool hand)
     {
@@ -148,7 +191,7 @@ public sealed partial class OverlaySession
         {
             var (step, press, by, hand) = _pending[0];
             _pending.RemoveAt(0);
-            string? data = !hand ? Pack(tracker.Current, step) : Pack(step, step) is { } kept ? HandMark + kept : null;
+            string? data = hand ? Record() : Pack(step.Name, tracker.Current.State, step.State);
             TellsPress?.Invoke(by);
             var sent = data == null ? null : Send("work.layout.set", JsonSerializer.Serialize(new { layout = new { hand1 = data } }), press);
             if (sent?.Receipt?.KeptLayout(hand) != true)
@@ -160,16 +203,22 @@ public sealed partial class OverlaySession
                 return;
             }
             _sent.Add(data!);
-            if (hand) _held = true; else tracker.Layout.Record(step.Name, step.State);
+            if (hand) continue;
+            tracker.Layout.Record(step.Name, step.State);
+            Numbered(made: true);
+            Keeps(press);
         }
     }
 
-    // hand1 is a name and both arrangements, six parts each, Brotli in base64.
-    // The previous position may be the start, or a preview with no hand data.
-    private static string? Pack(LayoutStep from, LayoutStep to)
+    // hand1 is a name and both arrangements, six parts each, Brotli in base64. Of the sixth part it has the maximised pair alone.
+    private static string? Pack(string name, string from, string to)
     {
-        static IEnumerable<string> Parts(LayoutStep step) => step.State.Split(LayoutTracker.Cut).Take(6);
-        byte[] bytes = Encoding.UTF8.GetBytes(string.Join(LayoutTracker.Cut, Parts(from).Concat(Parts(to)).Prepend(to.Name)));
+        static IEnumerable<string> Parts(string state)
+        {
+            string[] parts = state.Split(LayoutTracker.Cut)[..6]; parts[5] = LayoutTracker.Says(parts, LayoutTracker.Maximised) ? LayoutTracker.Maximised : "";
+            return parts;
+        }
+        byte[] bytes = Encoding.UTF8.GetBytes(string.Join(LayoutTracker.Cut, Parts(from).Concat(Parts(to)).Prepend(name)));
         byte[] packed = new byte[6141];
         return bytes.Length <= 65536 && BrotliEncoder.TryCompress(bytes, packed, out int n, 5, 16)
             ? Convert.ToBase64String(packed, 0, n) : null;
@@ -212,16 +261,28 @@ public sealed partial class OverlaySession
         return parts;
     }
 
+    private static Stood? StoodOf(string? line)
+    {
+        try { return line == null || JsonSerializer.Deserialize<Stood>(line) is not { Rows: { } rows, All: { } all, Words: not null } read || read.At < 0 || read.At >= rows.Length
+            || rows.Any(row => row.Parts == null || row.Before >= all.Length || row.Made >= all.Length) ? null : read; }
+        catch (JsonException) { return null; }
+    }
+
+    // The steps of the solve's log, and what stands. The record says both where it came after the log's step of now, or has that step
+    // among its own, as after a stop between a step and its record. Else the log's step has been made without this window, and what it
+    // left stands. A record that names no step is one of a program before this one: what the solver arranged in it stands.
     private void ReadLayouts()
     {
         LayoutTracker tracker = _window!.Tracker;
         if (Ask(_layouts!) is not { } page) { _window.Say("The layout history could not be read", true); return; }
         int at = page.GetProperty("at").GetInt32();
         var steps = page.GetProperty("steps").EnumerateArray().Select(item => item.GetString()).ToArray();
-        string[] live = tracker.Capture().Split(LayoutTracker.Cut);
-        var names = Enumerable.Repeat("Prepared layout", steps.Length + 1).ToArray();
-        names[0] = "Opened";
-        var states = new string[steps.Length + 1][];
+        string? now = page.TryGetProperty("now", out JsonElement hand) ? hand.GetString() : null;
+        string here = tracker.Capture();
+        string[] live = here.Split(LayoutTracker.Cut);
+        // An arrangement is its solve's (ADR-D01.38, ADR-D03.4). What a practice copy had here before is none of the one that opens, so
+        // without an arrangement of its own that one begins with the layout's.
+        if (TakesUp && Given(live[1]) is { } begins) (live[2], live[5]) = (begins, LayoutTracker.Own);
         byte[] bytes = new byte[65536], compressed = new byte[6144];
         string[]? Parts(string packed)
         {
@@ -229,47 +290,80 @@ public sealed partial class OverlaySession
                 && Encoding.UTF8.GetString(bytes, 0, n).Split(LayoutTracker.Cut) is { Length: 13 } parts) return parts;
             MissingPart(); return null;
         }
-        for (int i = 0; i < steps.Length; i++)
+        // An arrangement, as this window can show it; each is looked at once.
+        var known = new Dictionary<(string, bool), string>();
+        string Shown(string state, bool sent) => known.TryGetValue((state, sent), out string? shown) ? shown : known[(state, sent)] = string.Join(LayoutTracker.Cut, Known(state.Split(LayoutTracker.Cut), sent));
+
+        // The record.
+        bool ours = now != null && _sent.Contains(now);
+        string[]? stood = now == null ? null : Parts(now[HandMark.Length..]);
+        var then = stood == null ? new() : Values(string.Join("\n", stood[0].Split('\n').Where(line => line.Contains('='))));
+        then.Remove(RecordLine, out string? line);
+        Stood? record = StoodOf(line);
+        string? stands = null, number = StepNumber(UndoRow);
+        // While a step waits for the file, the window stands where it stood before that step, as in the sitting: a step away from the log.
+        string? waits = record == null || record.Order == number ? null : Waiting?.Step;
+        if (waits == UndoStep && at < steps.Length) at++;
+        else if (waits != null && waits != UndoStep && at > 0) { at--; if (waits != RedoStep) steps = steps[..at]; }
+        LayoutStep[] rows = Array.Empty<LayoutStep>(); int row = -1;
+        if (stood != null)
         {
-            if (steps[i] is not { } packed || Parts(packed) is not { } parts) continue;
-            names[i + 1] = parts[0];
-            bool sent = _sent.Contains(packed);
-            states[i] = Known(parts[1..7], sent);
-            states[i + 1] = Known(parts[7..], sent);
+            string[] parts = stood[7..];
+            // The customisations may say something else of the look by now. That goes over the solver's own, as when it came into force.
+            parts[0] = ForSolve(LookOver(parts[0], _shippedLook, then, LaidLook()));
+            if (record != null) parts[5] = record.Words;
+            stands = Shown(string.Join(LayoutTracker.Cut, parts), ours);
         }
-        // A prepared step holds no arrangement: the customisation file gives its look and its keys, as it stands now, and the panes
-        // stay as the hand left them before it. Of a layout that stood there as the program ships it, the file gives the panes too.
-        for (int i = 1; i < states.Length; i++)
-            if (states[i] == null && states[i - 1] is { } before)
+        if (record != null)
+        {
+            // Of the look that an earlier sitting's step changed, the density alone is the solve's.
+            rows = record.Rows.Select((one, i) => new LayoutStep("", i == record.At ? stands! : "")
             {
-                bool shipped = _shippedLayouts?.Stored.GetValueOrDefault(InWindow(before[1])) is { } own && Stored(LayoutPreviews.CopyOf(_window.Model), own) == before[2];
-                string panes = PanesNow(before[1], before[2], shipped ? null : LaidPanes(before[1]));
-                states[i] = new[] { live[0], before[1], panes, before[3], live[4], panes == before[2] ? before[5] : "" };
+                Order = one.Order, Work = one.Before < 0 || one.Made < 0 ? null : new LayoutWork(Shown(record.All[one.Before], ours), Shown(record.All[one.Made], ours),
+                    one.Parts.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(part => ours || part[0] != '.' || part == ".density").ToArray()),
+            }).ToArray();
+            LayoutHistory.Follow(rows, record.At);
+            row = waits != null || number == null || record.Order == number ? record.At : Array.FindIndex(rows, one => one.Order == number);
+            stands = row >= 0 && rows[row].State.Length > 0 ? rows[row].State : null;
+        }
+
+        // The steps. A prepared one separates two runs of the window's own; only the run in force has the live mark.
+        int runs = ++_taken, segment = steps.Take(at).Count(step => step == null);
+        string Mark(int i) => steps.Take(i).Count(step => step == null) is var run && run == segment ? _mark : "prepared " + runs + "." + run;
+        string Marked(string state, int i) => state + LayoutTracker.Cut + live[^2] + LayoutTracker.Cut + Mark(i);
+        string plain = string.Join(LayoutTracker.Cut, live.Take(6)), before = plain;
+        bool forth = row >= 0 && row + 1 < rows.Length && (waits == UndoStep || rows[row + 1].Order is { } next && next == (waits == RedoStep ? number : StepNumber(RedoRow)));
+        string? Numbers(int i) => row + i - at is var kept && row >= 0 && kept >= 0 && kept < rows.Length && (i <= at || forth) ? rows[kept].Order : null;
+        var picture = new List<LayoutStep> { new("Opened", "") { Order = Numbers(0) } };
+        for (int i = 1; i <= steps.Length; i++)
+        {
+            string name = "Prepared layout"; LayoutWork? work = null; int kept = row + i - at;
+            bool told = row >= 0 && kept > 0 && kept < rows.Length && (i <= at || forth);
+            if (told) work = rows[kept].Work;
+            if (steps[i - 1] is { } packed && Parts(packed) is { } parts)
+            {
+                name = parts[0]; bool sent = _sent.Contains(packed);
+                work ??= LayoutWork.Of(Shown(string.Join(LayoutTracker.Cut, parts[1..7]), sent), Shown(string.Join(LayoutTracker.Cut, parts[7..]), sent));
             }
-        // A prepared step separates two runs. Only this run has the live mark.
-        int segment = steps.Take(at).Count(x => x == null), run = 0;
-        var picture = new List<LayoutStep>();
-        for (int i = 0; i < states.Length; i++)
-        {
-            if (i > 0 && steps[i - 1] == null) run++;
-            var parts = (states[i] ?? live).Take(6).Append(live[^2]).Append(run == segment ? _mark : "prepared " + run);
-            picture.Add(new LayoutStep(names[i], string.Join(LayoutTracker.Cut, parts)));
+            // A prepared step that no record tells of: the customisations give its look and its keys, and the panes stay as they were.
+            if (work == null) { string[] made = before.Split(LayoutTracker.Cut); (made[0], made[4]) = (live[0], live[4]); work = LayoutWork.Of(before, string.Join(LayoutTracker.Cut, made)); }
+            before = work.Made;
+            bool sure = Mark(i - 1) == Mark(i);
+            picture.Add(new LayoutStep(name, "") { Work = new(Marked(work.Before, i - 1), Marked(work.Made, i), sure ? work.Parts : work.Parts.Append("7").ToArray()), Order = Numbers(i) });
         }
-        string? now = page.TryGetProperty("now", out JsonElement hand) ? hand.GetString() : null;
-        tracker.Picture(picture, at, states[at] != null && now == null);
-        if (now == null) return;
-        // What the solver arranged by hand after that step stands over it.
-        _held = true;
-        if (Parts(now[HandMark.Length..]) is { } newest)
+
+        // No record says what stands: what the log's step left.
+        if (stands == null && steps.Length > 0 && steps[Math.Max(at - 1, 0)] is { } last && Parts(last) is { } ends) stands = Shown(string.Join(LayoutTracker.Cut, at > 0 ? ends[7..] : ends[1..7]), _sent.Contains(last));
+        else if (stands == null && at > 0 && (stood?[7..12].Append(record!.Words).ToArray() ?? (steps.Take(at).LastOrDefault(step => step != null) is { } run && Parts(run) is { } made ? made[7..] : null)) is { } left)
         {
-            // The customisations may say something else of the look and of the panes by now. That goes over the solver's own, as when it
-            // came into force.
-            var then = Values(string.Join("\n", newest[0].Split('\n').Where(line => line.Contains('='))));
-            then.Remove(PanesThen, out string? gave);
-            newest[7] = ForSolve(LookOver(newest[7], _shippedLook, then, LaidLook()));
-            if (PanesNow(newest[8], newest[9], gave) is var panes && panes != newest[9]) (newest[9], newest[12]) = (panes, "");
-            tracker.Layout.Arrange(string.Join(LayoutTracker.Cut, Known(newest[7..], _sent.Contains(now)).Append(live[^2]).Append(_mark)));
+            // A prepared one, which a script or another window made: it gives the look and the keys. A layout that it shows, or gives another
+            // arrangement than it had, stands at that one, and so does one that stood at its own; what the solver had arranged stays.
+            if (_owed?.Layout is { } shows) (left[1], left[5]) = (InSteps(shows), LayoutTracker.Own);
+            (left[0], left[4]) = (live[0], live[4]);
+            if (Given(left[1]) is { } own && LayoutTracker.Says(left, LayoutTracker.Own) is var stoodSo && (stoodSo || record != null && record.Given != own)) (left[2], left[5]) = (own, stoodSo ? left[5] : LayoutTracker.Own);
+            stands = Shown(string.Join(LayoutTracker.Cut, left), ours);
         }
-        tracker.Restore(tracker.Current);
+        picture[at] = picture[at] with { State = Marked(stands ?? plain, at), Order = waits == null ? number : Numbers(at) };
+        tracker.Picture(picture, at, stands != null || picture[at].State != here);
     }
 }

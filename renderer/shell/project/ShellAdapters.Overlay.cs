@@ -140,6 +140,7 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
     LayoutPreviews? IOverlayWindow.Previews => Frame.Previews;
     Appearance IOverlayWindow.Look => _chrome!.Appearance.Look;
     LayoutTracker IOverlayWindow.Tracker => _chrome!.Tracker;
+    bool IOverlayWindow.Rearranged => Frame.WorkspaceModified;
     Keymap IOverlayWindow.Keys => _chrome!.Keys();
     string? IOverlayWindow.KeySet => _chrome!.KeySet();
     IReadOnlyDictionary<string, Keymap> IOverlayWindow.KeySets => _chrome!.KeySets;

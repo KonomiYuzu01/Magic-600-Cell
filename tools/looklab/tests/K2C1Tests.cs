@@ -160,9 +160,16 @@ internal static partial class Program
         public readonly List<K2C1Custom> Steps = new() { new K2C1Custom('0') };
         public readonly Dictionary<int, string> Hand = new();
         /// <summary>What the record of the layout holds, what it held before each step, and the arrangement by hand in it.</summary>
-        private string? record;
+        public string? Record;
+        /// <summary>The session that is open is a practice copy, which keeps no arrangement.</summary>
+        public bool Copy;
         private readonly Dictionary<int, string?> earlier = new();
-        public string? Now => record?.StartsWith("AAAA", StringComparison.Ordinal) == true ? record : null;
+        public string? Now => Record?.StartsWith("AAAA", StringComparison.Ordinal) == true ? Record : null;
+        // The number of the action that made each step of the history, which the hint of an undo or a redo names (layer.rs, ActionHint).
+        private readonly List<int> numbers = new();
+        private int numbered;
+        private int Number(int at) { while (numbers.Count < Steps.Count) numbers.Add(++numbered); return numbers[at]; }
+        private void Cut() { Number(0); Steps.RemoveRange(At + 1, Steps.Count - At - 1); numbers.RemoveRange(At + 1, numbers.Count - At - 1); }
         public int At;
         public K2C1Custom File;
         // What the next script asks for, and what the host tells of it beside the changes that follow from it.
@@ -260,10 +267,11 @@ internal static partial class Program
         /// <summary>The session as it is now, to come back to: it is opened again then.</summary>
         public Action Leaves()
         {
-            var was = (Steps: Steps.ToArray(), Before: before.ToArray(), At, start, goal, Owed, owedWith, way);
+            Number(0); var was = (Steps: Steps.ToArray(), Before: before.ToArray(), At, start, goal, Owed, owedWith, way); var had = (Hand: Hand.ToArray(), Earlier: earlier.ToArray(), Record, Numbers: numbers.ToArray());
             return () =>
             {
-                Another(null, null, false); Steps.Clear(); Steps.AddRange(was.Steps); foreach (var (at, had) in was.Before) before[at] = had;
+                Another(null, null, false); Steps.Clear(); Steps.AddRange(was.Steps); foreach (var (at, one) in was.Before) before[at] = one;
+                foreach (var (at, one) in had.Hand) Hand[at] = one; foreach (var (at, one) in had.Earlier) earlier[at] = one; Record = had.Record; numbers.Clear(); numbers.AddRange(had.Numbers);
                 (At, start, goal, Owed, owedWith, way) = (was.At, was.start, was.goal, was.Owed, was.owedWith, was.way);
             };
         }
@@ -386,7 +394,7 @@ internal static partial class Program
             {
                 (start, goal) = (File with { Shown = it.InUse }, it.After);
                 if (owedWith == File.Text) owedWith = null;
-                Steps.RemoveRange(At + 1, Steps.Count - At - 1); Steps.Add(goal); before[++At] = start;
+                Cut(); Steps.Add(goal); before[++At] = start; Hand.Remove(At);
                 Selects();
                 way = "change"; Receipt("work.layout.set", "step");
             }
@@ -529,10 +537,10 @@ internal static partial class Program
                 Calls.Add(row);
                 string hand = JsonNode.Parse(args)!["layout"]!["hand1"]!.GetValue<string>();
                 // rust/c600-command (layer.rs, BY_HAND): what is arranged by hand is kept and is no step.
-                if (hand.StartsWith("AAAA", StringComparison.Ordinal)) { record = hand; Receipt(row, null); return (true, 0, null); }
-                Steps.RemoveRange(At + 1, Steps.Count - At - 1);
+                if (hand.StartsWith("AAAA", StringComparison.Ordinal)) { Record = hand; Receipt(row, null); return (true, 0, null); }
+                Cut();
                 Steps.Add(File);
-                Hand[++At] = hand; (earlier[At], record) = (record, hand);
+                Hand[++At] = hand; (earlier[At], Record) = (Record, hand);
                 Receipt(row, "step");
                 return (true, 0, null);
             }
@@ -562,7 +570,7 @@ internal static partial class Program
         {
             if (Hand.ContainsKey(by < 0 ? At : At + 1))
             {
-                record = by < 0 ? earlier.GetValueOrDefault(At) : Hand[At + 1];
+                Record = by < 0 ? earlier.GetValueOrDefault(At) : Hand[At + 1];
                 At += by;
                 Receipt(by < 0 ? OverlaySession.UndoRow : OverlaySession.RedoRow, by < 0 ? "undo" : "redo", job: job);
                 return;
@@ -583,7 +591,7 @@ internal static partial class Program
         /// <paramref name="from"/> to <paramref name="to"/>, which its solver may have taken back.</summary>
         public void Another(K2C1Custom? from, K2C1Custom? to, bool undone)
         {
-            Hand.Clear(); record = null;
+            Hand.Clear(); Record = null; numbers.Clear();
             Openings++; Steps.Clear(); before.Clear(); Steps.Add(from ?? new K2C1Custom('0')); (At, start, goal, Owed, owedWith, StepRuns) = (0, Steps[0], Steps[0], null, null, 0);
             if (to != null) { Steps.Add(to); before[1] = Steps[0]; (At, start, goal, way) = undone ? (0, to, Steps[0], "undo") : (1, Steps[0], to, "change"); }
             // What the window was not told yet of the file, the next answer still tells.
@@ -597,7 +605,7 @@ internal static partial class Program
             Feed!.Take("{\"version\":1,\"oldest\":1,\"latest\":" + sequence + ",\"receipts\":[" + text + "]}");
         }
 
-        private string Hint(int to) => to >= 0 && to < Steps.Count ? "{\"to\":" + to + "}" : "null";
+        private string Hint(int to) => to >= 0 && to < Steps.Count ? "{\"to\":" + to + ",\"target\":" + Number(Math.Max(to, At)) + "}" : "null";
         /// <summary>A receipt of the layout history as it stands; without a row, the session's opening.</summary>
         public void Receipt(string? row, string? how, string outcome = "committed", ulong job = 0)
         {
@@ -646,7 +654,7 @@ internal static partial class Program
             Model.Apply(Layouts.Stored[Layout]);
             Previews = previews ? new LayoutPreviews(Model) { Rest = () => Layout + Look.Density } : null;
             Func<IReadOnlyList<string>> state = () => new[] { Look.Store(), Layout, Model.Store(), "off", Magic600.Chrome.KeySets.LayoutPart(sets, keySteps), LayoutTracker.MaximisedPart(Model, Bared) };
-            Action<IReadOnlyList<string>> put = parts => { string was = Look.Density; Look.Restore(parts[0]); if (Look.Density != was) Densities.Add((Look.Density, Overlay.TakesUp)); if (OwnArrangement(parts[1]) != null) Pick(parts[1]); LayoutTracker.ApplyPanes(Model, parts, () => { if (Bared) column!.Show(); }); if (Magic600.Chrome.KeySets.Restores(sets, keySteps, parts[4])) UseKeySet(parts[4]); };
+            Action<IReadOnlyList<string>> put = parts => { string was = Look.Density; Look.Restore(parts[0]); if (Look.Density != was) Densities.Add((Look.Density, Overlay.TakesUp)); if (OwnArrangement(parts[1]) != null) Pick(parts[1]); LayoutTracker.ApplyPanes(Model, parts, closed => { if (column?.Takes(Layout, closed, WorkspaceSet.Holds(OwnArrangement(Layout), OrbitMap.Pane)) == true) furnished = true; }); if (Magic600.Chrome.KeySets.Restores(sets, keySteps, parts[4])) UseKeySet(parts[4]); };
             Tracker.Track(state.With(Overlay), put.With(Overlay));
             Feed = host.Feed = new SessionFeed(registry, () => "12:00");
             gate = new SessionGate(registry, Feed, host);
@@ -736,7 +744,7 @@ internal static partial class Program
         /// <summary>The steps of a live solve in the right column (ShellAdapters.Place), which the window stands there by itself.</summary>
         public K2C1Window WithSteps()
         {
-            column = new SolvingSteps(Model); Model.Changed += column.Follow; Rebuilt();
+            column = new SolvingSteps(Model); Model.Changed += column.Follow; Keeps!.Left += column.Forget; Rebuilt();
             Previews!.Stands = layout => column.Comes(layout ??= Layout, WorkspaceSet.Holds(OwnArrangement(layout), OrbitMap.Pane)) ? SolvingSteps.Pane : null;
             return this;
         }

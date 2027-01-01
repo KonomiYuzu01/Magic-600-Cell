@@ -35,6 +35,20 @@ internal static partial class Program
         (nameof(HandAScriptsLayoutSetAside), HandAScriptsLayoutSetAside),
         (nameof(HandAScriptsLayoutAfterAStepOfTheWindow), HandAScriptsLayoutAfterAStepOfTheWindow),
         (nameof(HandTheStepsStandAsTheSheetSays), HandTheStepsStandAsTheSheetSays),
+        (nameof(HandAnOlderRecordLeavesTheHandStanding), HandAnOlderRecordLeavesTheHandStanding),
+        (nameof(HandTheLastOneStandsWhateverItSays), HandTheLastOneStandsWhateverItSays),
+        (nameof(HandAnUndoBringsWhatStoodBeforeTheStep), HandAnUndoBringsWhatStoodBeforeTheStep),
+        (nameof(HandAScriptAfterPutBack), HandAScriptAfterPutBack),
+        (nameof(HandTheProgramStopsBeforeTheRecord), HandTheProgramStopsBeforeTheRecord),
+        (nameof(HandAChangeThatWaitsForTheFile), HandAChangeThatWaitsForTheFile),
+        (nameof(HandAnUndoAloneStandsTheSteps), HandAnUndoAloneStandsTheSteps),
+        (nameof(HandTheStepsOfSolveComeWithEachStart), HandTheStepsOfSolveComeWithEachStart),
+        (nameof(HandANewSolveStandsAtTheLayoutsOwn), HandANewSolveStandsAtTheLayoutsOwn),
+        (nameof(HandAResumedSolveStandsAsItWasLeft), HandAResumedSolveStandsAsItWasLeft),
+        (nameof(HandAPracticeCopyStandsAtTheLayoutsOwn), HandAPracticeCopyStandsAtTheLayoutsOwn),
+        (nameof(HandTheRecordStaysSmall), HandTheRecordStaysSmall),
+        (nameof(HandARestartChangesNothing), HandARestartChangesNothing),
+        (nameof(HandARestartIsNotNoticed), HandARestartIsNotNoticed),
     };
 
     private static K2C1Window HandWindow(K2C1Host host, Func<bool>? busy = null, Func<bool>? drag = null, bool solve = true, bool safe = false, Action<Appearance>? now = null, TestFolder? settings = null, bool steps = false)
@@ -43,11 +57,13 @@ internal static partial class Program
         if (steps) w.WithSteps();
         if (settings != null) SettingsWorn(w, settings);
         if (now != null) w.Tune(now);
-        JsonElement? Page() => JsonSerializer.SerializeToElement(new
+        // The engine's window of 100 places on the history (layer.rs, hand_layouts).
+        JsonElement? Page()
         {
-            at = host.At, now = host.Now, steps = Enumerable.Range(1, host.Steps.Count - 1).Select(i => host.Hand.GetValueOrDefault(i)).ToArray()
-        });
-        w.Overlay.BindLayouts(() => solve, Page, busy ?? (() => false), drag ?? (() => false), id => id != "gone");
+            int redo = Math.Min(host.Steps.Count - 1 - host.At, 99 - Math.Min(host.At, 50)), at = Math.Min(host.At, 99 - redo);
+            return JsonSerializer.SerializeToElement(new { at, now = host.Now, steps = Enumerable.Range(host.At - at + 1, at + redo).Select(i => host.Hand.GetValueOrDefault(i)).ToArray() });
+        }
+        w.Overlay.BindLayouts(() => solve && !host.Copy, Page, busy ?? (() => false), drag ?? (() => false), id => id != "gone");
         w.Overlay.LayoutInput(UserEvent.Click("layout"));
         return w;
     }
@@ -120,9 +136,11 @@ internal static partial class Program
     // The solve keeps a step of the window's, and no arrangement by hand after it.
     private static void HandAScriptsLayoutAfterAStepOfTheWindow()
     {
-        var host = new K2C1Host(); var w = HandInScript(host); w.RunLook(a => a.SetDensity("comfortable")); w.Frame(); Equal(host.Now, null);
+        var host = new K2C1Host(); var w = HandInScript(host); w.RunLook(a => a.SetDensity("comfortable")); w.Frame(); host.Record = host.Hand[1]; Equal(host.Now, null);
         HandRuns(w, HandViews("stacked", .6)); w = HandNext(host); Equal((host.At, HandShows(w)), (2, ("script", "stacked", .6, false)), "the next start");
         w.Press(K2C1Undo); w.Frame(); Equal((host.At, HandShows(w)), (1, ("script", "side", .5, false)), "its undo");
+        // A program before this one leaves no record there at all: what the log's own steps say stands.
+        host.Record = null; w = HandNext(host); Equal((host.At, HandShows(w), w.Look.Density), (1, ("script", "side", .5, false), "comfortable"), "no record");
     }
 
     // Never: the sheet says that a pane closes which stays, or the next start or an undo takes the steps away that stood there. Closed by
@@ -147,6 +165,236 @@ internal static partial class Program
         host = new K2C1Host(); w = HandWindow(host, steps: true); w.Arrange(.7); w.Frame(); w = HandNext(host); Equal((Tree(w), HandShows(w)), ("(pair | steps)", ("solve", "side", .7, true)), "a hand alone");
         // A layout that has the map of the orbits in their place has none, and the sheet says so.
         host = new K2C1Host(); w = HandInScript(host); w.Script(new K2C1Custom('u') { Shown = "finish-" }); value = w.Previews!.Current!.Value; Check(w.Previews.Closes(value).Contains(SolvingSteps.Pane), "the steps stay in Finish");
+    }
+
+    // ----- one record says what stands, and a start asks nothing else -----
+
+    private static string HandUnpacked(string packed) { var bytes = new byte[65536]; Check(BrotliDecoder.TryDecompress(Convert.FromBase64String(packed), bytes, out int n), "what is kept cannot be read by the programs before this one"); return Encoding.UTF8.GetString(bytes, 0, n); }
+    private static string HandPacked(string text) { var bytes = new byte[6141]; Check(BrotliEncoder.TryCompress(Encoding.UTF8.GetBytes(text), bytes, out int n, 5, 16), "too large"); return Convert.ToBase64String(bytes, 0, n); }
+    // The record as a program before this one wrote it: what the customisations said of the look, and the old parts.
+    private static void HandOlder(K2C1Host host)
+    {
+        string[] parts = HandUnpacked(host.Now![4..]).Split(LayoutTracker.Cut); Equal(parts.Length, 13, "the old parts");
+        Check(parts[6] is "" or "maximised" && parts[12] is "" or "maximised", "a program before this one does not read the pair: " + parts[12]);
+        parts[0] = string.Join("\n", parts[0].Split('\n').Where(line => line.StartsWith("density=", StringComparison.Ordinal) || line.StartsWith("theme=", StringComparison.Ordinal))); host.Record = "AAAA" + HandPacked(string.Join(LayoutTracker.Cut, parts));
+    }
+    private static void HandDrags(K2C1Window w, string direction, double ratio) => w.Panes(m => m.SetPairArrangement(direction, ratio));
+    private static void HandOpens(K2C1Window w, string panel) => w.Panes(m => m.ToggleDock(DockSide.Right, panel));
+    private static string? HandOpen(K2C1Window w) => w.Model.Docks[DockSide.Right].Open;
+
+    // Never: the first start of this program over an older record shows the script's layout, where the hand had arranged it since.
+    private static void HandAnOlderRecordLeavesTheHandStanding()
+    {
+        var host = new K2C1Host(); var w = HandInScript(host); HandRuns(w, HandViews("stacked", .6)); HandDrags(w, "stacked", .35); HandOpens(w, "history"); HandOlder(host);
+        w = HandNext(host); Equal((HandShows(w), HandOpen(w)), (("script", "stacked", .35, true), "history"), "the first start over an older record");
+        w.Press(K2C1Undo); w.Frame(); HandDrags(w, "side", .55); w = HandNext(host); Equal(HandShows(w), ("script", "side", .55, true), "and it goes on from there");
+    }
+
+    // Never: an arrangement that looks like an older one is taken for it. The last one stands, whoever made it.
+    private static void HandTheLastOneStandsWhateverItSays()
+    {
+        var host = new K2C1Host(); var w = HandInScript(host); HandDrags(w, "side", .7); HandRuns(w, HandViews("stacked", .6)); HandRuns(w, HandViews("side", .5)); Equal(HandShows(w), ("script", "side", .5, false));
+        w = HandNext(host); Equal(HandShows(w), ("script", "side", .5, false), "a script that stands the views as they were shipped");
+        host = new K2C1Host(); w = HandInScript(host); HandRuns(w, HandViews("stacked", .6)); HandDrags(w, "stacked", .35); HandRuns(w, HandViews("side", .7)); HandRuns(w, HandViews("stacked", .6)); Equal(HandShows(w), ("script", "stacked", .6, false));
+        w = HandNext(host); Equal(HandShows(w), ("script", "stacked", .6, false), "the first script again, after a hand over it");
+        // A script that shows another layout and arranges it: both are the script's.
+        host = new K2C1Host(); w = HandWindow(host, steps: true); HandDrags(w, "side", .7); HandRuns(w, HandViews("stacked", .6)); w = HandNext(host); Equal(HandShows(w), ("script", "stacked", .6, false), "another layout");
+        w.Press(K2C1Undo); w.Frame(); Equal(HandShows(w), ("solve", "side", .7, true), "its undo"); Equal(HandShows(HandNext(host)), ("solve", "side", .7, true));
+    }
+
+    // Never: an undo brings something else after a restart than in the sitting, or anything but what stood before the step.
+    private static void HandAnUndoBringsWhatStoodBeforeTheStep()
+    {
+        foreach (bool restart in new[] { false, true })
+            foreach (var since in new Action<K2C1Window>[] { _ => { }, w => HandOpens(w, "history"), w => HandDrags(w, "stacked", .35), w => { w.Pick("solve"); w.Panes(_ => { }); }, w => HandDrags(w, "side", .7) })
+            {
+                var host = new K2C1Host(); var w = HandInScript(host); HandDrags(w, "side", .7); HandOpens(w, "inspector"); HandRuns(w, HandViews("stacked", .6)); since(w); if (restart) w = HandNext(host);
+                w.Press(K2C1Undo); w.Frame(); var before = (("script", "side", .7, true), "inspector"); Equal((HandShows(w), HandOpen(w)), before, "the undo, restart " + restart); w = HandNext(host); Equal((HandShows(w), HandOpen(w)), before, "the start after it");
+                // The redo is the step's own result, and its undo brings what stood before the redo.
+                HandDrags(w, "side", .3); w.Press(K2C1Redo); w.Frame(); Equal((HandShows(w), HandOpen(w)), (("script", "stacked", .6, false), (string?)null), "the redo"); if (restart) w = HandNext(host); Equal(HandShows(w), ("script", "stacked", .6, false));
+                w.Press(K2C1Undo); w.Frame(); Equal((HandShows(w), HandOpen(w)), (("script", "side", .3, true), "inspector"), "the undo of the redo");
+            }
+    }
+
+    private static void HandAScriptAfterPutBack()
+    {
+        var host = new K2C1Host(); var w = HandInScript(host); HandDrags(w, "side", .7); w.Tune(a => a.SetDensity("comfortable")); w.Frame(); w.Back("theme.density"); w.Frame(); Equal((w.Look.Density, host.At, host.Now != null), ("compact", 1, true), w.Notice);
+        w = HandNext(host); Equal(HandShows(w), ("script", "side", .7, true), "the start after Put back"); HandRuns(w, HandViews("stacked", .6)); w = HandNext(host); Equal(HandShows(w), ("script", "stacked", .6, false), "the script after it");
+        w.Press(K2C1Undo); w.Frame(); Equal(HandShows(w), ("script", "side", .7, true), "its undo"); w.Press(K2C1Undo); w.Frame(); Equal((HandShows(w), w.Look.Density), (("script", "side", .7, true), "comfortable"), "the undo of Put back");
+    }
+
+    // The step is in the solve's log and the program stops before the record of it: the log's step is what stands.
+    private static void HandTheProgramStopsBeforeTheRecord()
+    {
+        var host = new K2C1Host(); var w = HandInScript(host); HandDrags(w, "side", .7); string? record = host.Record; HandRuns(w, HandViews("stacked", .6)); string? after = host.Record;
+        host.Record = record; w = HandNext(host); Equal(HandShows(w), ("script", "stacked", .6, false), "stopped after the script"); host.Record = after;
+        // What stood before an undone step is in the record of that step.
+        w = HandNext(host); HandDrags(w, "stacked", .35); record = host.Record; w.Press(K2C1Undo); w.Frame(); host.Record = record; w = HandNext(host); Equal(HandShows(w), ("script", "side", .7, true), "stopped after the undo");
+        w.Press(K2C1Redo); w.Frame(); Equal(HandShows(w), ("script", "stacked", .6, false), "the redo after that");
+        // A run of a script has both arrangements in the log, and takes the record's place there.
+        host = new K2C1Host(); w = HandInScript(host); HandDrags(w, "side", .7); w.RunPair(.4); w.Frame(); HandDrags(w, "side", .3); host.Record = host.Hand[1]; w = HandNext(host); Equal(HandShows(w), ("script", "side", .4, true), "stopped after a run"); w.Press(K2C1Undo); w.Frame(); Equal(HandShows(w), ("script", "side", .7, true));
+    }
+
+    // The step is in the log and the file cannot be written, so nothing of it stands yet: not in the sitting, and not after a start. Once
+    // a retry has the file take it, it is that step, and its undo brings what stood before it.
+    private static void HandAChangeThatWaitsForTheFile()
+    {
+        var hand = ("script", "side", .7, true); var script = ("script", "stacked", .6, false); const string full = "the disk is full";
+        foreach (bool restart in new[] { false, true })
+        {
+            var host = new K2C1Host(); var w = HandInScript(host);
+            void Waits(Action act, (string, string, double, bool) stands, (string, string, double, bool) then, string what)
+            {
+                what += restart ? " over a start" : ""; host.WriteFails = full; act(); w.Frame(); Equal((HandShows(w), w.Overlay.Waiting != null), (stands, true), what + " waits");
+                if (restart) { w = HandNext(host); Equal((HandShows(w), w.Overlay.Waiting != null), (stands, true), what + " waits at the start"); }
+                host.WriteFails = null; w.Press(OverlaySession.RetryRow); w.Apply(); w.Frame(); w.Frame(); Equal((HandShows(w), w.Overlay.Waiting == null, w.Tracker.Layout.Cursor), (then, true, host.At), what);
+                if (restart) { w = HandNext(host); Equal(HandShows(w), then, what + ", and the next start"); }
+            }
+            HandDrags(w, "side", .7); Waits(() => HandRuns(w, HandViews("stacked", .6)), hand, script, "a script");
+            Waits(() => w.Press(K2C1Undo), script, hand, "its undo"); Waits(() => w.Press(K2C1Redo), hand, script, "its redo");
+            HandDrags(w, "stacked", .35); w.Press(K2C1Undo); w.Frame(); Equal(HandShows(w), hand, "the undo after all that"); Equal(HandShows(HandNext(host)), hand);
+        }
+    }
+
+    // Never: the steps come back only since the look was drawn again.
+    private static void HandAnUndoAloneStandsTheSteps()
+    {
+        foreach (string layout in new[] { "script", "solve" })
+        {
+            var host = new K2C1Host(); var w = HandWindow(host, steps: true); w.Pick(layout); w.Panes(_ => { }); HandDrags(w, "side", .7); string tree = K2EditorTree(w.Model.Centre); Check(tree.Contains("steps"), tree);
+            HandRuns(w, HandViews("stacked", .6, "reference")); w.Press(K2C1Undo); Equal((w.Layout, K2EditorTree(w.Model.Centre), w.Model.PairRatio), (layout, tree, .7), "the undo of another layout");
+            w.RunPair(.4); w.Frame(); w.Press(K2C1Undo); Equal((K2EditorTree(w.Model.Centre), w.Model.PairRatio), (tree, .7), "the undo of a divider");
+            // Closed by hand before the step, they are closed after its undo.
+            w.Panes(m => m.Close(SolvingSteps.Pane)); HandRuns(w, HandViews("stacked", .6, "reference")); w.Press(K2C1Undo); w.Frame(); Check(!w.Model.IsOpen(SolvingSteps.Pane), "the steps stand where the solver had closed them"); Check(!HandNext(host).Model.IsOpen(SolvingSteps.Pane), "and after a start");
+        }
+    }
+
+    // Never: the steps are gone from Solve after a start, where no layout was ever applied; or they come back where the solver closed them.
+    private static void HandTheStepsOfSolveComeWithEachStart()
+    {
+        const string with = "(pair | steps)"; string Tree(K2C1Window w) => w.Layout + " " + K2EditorTree(w.Model.Centre) + (w.Rearranged ? " rearranged" : "");
+        var host = new K2C1Host(); var w = HandWindow(host, steps: true); w.Frame(); Equal(Tree(w), "solve " + with); w = HandNext(host); Equal((Tree(w), host.Record), ("solve " + with, null), "a start with nothing arranged"); Equal(Tree(HandNext(host)), "solve " + with);
+        // A panel opened by hand, which is kept, as this program and as the ones before it write it.
+        foreach (bool older in new[] { false, true }) { host = new K2C1Host(); w = HandWindow(host, steps: true); w.Frame(); HandOpens(w, "inspector"); Check(host.Now != null, "not kept"); if (older) HandOlder(host); for (int i = 0; i < 2; i++) { w = HandNext(host); Equal((Tree(w), HandOpen(w)), ("solve " + with + " rearranged", "inspector"), "a panel opened by hand, older " + older); } }
+        // Closed by hand, they stay closed until the layout is reset.
+        host = new K2C1Host(); w = HandWindow(host, steps: true); w.Frame(); w.Panes(m => m.Close(SolvingSteps.Pane)); Equal(Tree(w), "solve pair rearranged"); for (int i = 0; i < 2; i++) { w = HandNext(host); Equal(Tree(w), "solve pair rearranged", "closed by hand"); }
+        HandOpens(w, "inspector"); w = HandNext(host); Equal(Tree(w), "solve pair rearranged", "closed by hand, and a panel after it");
+        // Chosen again, with another thing of the solver's in it too.
+        w.Pick("script"); w.Panes(_ => { }); w.Pick("solve"); w.Panes(_ => { }); Equal(Tree(w), "solve pair rearranged", "chosen again"); w = HandNext(host); Equal(Tree(w), "solve pair rearranged", "closed by hand, chosen again, and a start");
+        w.ResetLayout("solve"); w.Panes(_ => { }); Equal(Tree(w), "solve " + with, "the reset"); Equal(Tree(HandNext(host)), "solve " + with, "the start after the reset");
+    }
+
+    // ----- the three ways into another solve: an arrangement is its session's (ADR-D01.38, ADR-D03.4, ADR-D03.5), never a half of one -----
+
+    private const string HandSolve = "solve | compact | (pair | steps)", HandWrite = "script | compact | ((pair | steps) | editor)";
+    private static string HandWhole(K2C1Window w) => w.Layout + (w.Rearranged ? ", rearranged" : "") + (w.Model.PairMaximised ? ", maximised" : "") + " | " + w.Look.Density + " | " + K2EditorTree(w.Model.Centre);
+    // A solve with all that a hand can do to it: nothing; a turn of the divider; the steps closed in two layouts; the pair maximised; a script.
+    private static readonly Action<K2C1Window>[] HandDone =
+    {
+        _ => { }, w => HandDrags(w, "side", .7), w => { w.Panes(m => m.Close(SolvingSteps.Pane)); w.Pick("script"); w.Panes(m => m.Close(SolvingSteps.Pane)); w.Pick("solve"); w.Panes(_ => { }); },
+        w => w.Panes(m => m.SetPairMaximised(true)), w => { w.RunPair(.4); w.Frame(); },
+    };
+    private static (K2C1Host, K2C1Window) HandDoes(Action<K2C1Window> does) { var host = new K2C1Host(); var w = HandWindow(host, steps: true); w.Frame(); Equal(HandWhole(w), HandSolve); does(w); return (host, w); }
+
+    // Another solve is open, and its solver has the mouse.
+    private static void HandComes(K2C1Window w, Action? back = null) { if (back == null) w.Switch(); else { back(); w.Host.Receipt(null, null); w.Follows(); } w.Frame(); w.Overlay.LayoutInput(UserEvent.Click("layout")); }
+
+    private static void HandANewSolveStandsAtTheLayoutsOwn()
+    {
+        foreach (var does in HandDone)
+        {
+            var (host, w) = HandDoes(does); HandComes(w); Equal((HandWhole(w), w.Model.PairRatio, host.Record), (HandSolve, .5, null), "a new solve");
+            w.Pick("script"); w.Panes(_ => { }); Equal(HandWhole(w), HandWrite, "another layout in it");
+            Equal(HandWhole(HandNext(host)), HandWrite, "its next start");
+        }
+    }
+
+    private static void HandAResumedSolveStandsAsItWasLeft()
+    {
+        foreach (var does in HandDone)
+        {
+            var (host, w) = HandDoes(does); string left = HandStands(w); Action back = host.Leaves();
+            HandComes(w); HandDrags(w, "stacked", .35); w.Panes(m => m.Close(SolvingSteps.Pane)); int writes = w.Called("work.layout.set");
+            HandComes(w, back); Equal((HandStands(w), w.Called("work.layout.set")), (left, writes), "resumed"); Equal(HandStands(HandNext(host)), left, "its next start");
+        }
+    }
+
+    private static void HandAPracticeCopyStandsAtTheLayoutsOwn()
+    {
+        foreach (var does in HandDone)
+        {
+            var (host, w) = HandDoes(does); string left = HandStands(w); Action back = host.Leaves(); int writes = w.Called("work.layout.set");
+            host.Copy = true; HandComes(w); Equal((HandWhole(w), w.Model.PairRatio), (HandSolve, .5), "a practice copy");
+            // What is arranged in the copy is the window's alone, and the solve comes back as it was left.
+            HandDrags(w, "stacked", .35); w.Panes(m => m.Close(SolvingSteps.Pane)); w.Panes(m => m.SetPairMaximised(true)); Equal(w.Called("work.layout.set"), writes, "the copy keeps an arrangement");
+            host.Copy = false; HandComes(w, back); Equal(HandStands(w), left, "the solve after the copy");
+            // And a new solve after it has nothing of the copy.
+            host.Copy = true; HandComes(w); w.Panes(m => m.Close(SolvingSteps.Pane)); host.Copy = false; HandComes(w); Equal((HandWhole(w), w.Model.PairRatio, host.Record), (HandSolve, .5, null), "a new solve after the copy");
+        }
+    }
+
+    // What is kept has a bound of its own (layer.rs, hand_data): the latest steps stay, however many there were.
+    private static void HandTheRecordStaysSmall()
+    {
+        var host = new K2C1Host(); var w = HandInScript(host); var random = new Random(5); var stood = new List<(string, string, double, bool)>();
+        for (int i = 0; i < 70; i++) { HandDrags(w, i % 3 == 0 ? "stacked" : "side", Math.Round(.3 + random.NextDouble() * .4, 6)); stood.Add(HandShows(w)); HandRuns(w, HandViews(i % 2 == 0 ? "stacked" : "side", Math.Round(.3 + random.NextDouble() * .4, 6))); Check(host.Now is { Length: <= 8192 }, "step " + i + ": " + host.Now?.Length); }
+        w = HandNext(host); Equal(w.Said.Count(said => said.Warns), 0, w.Notice); for (int i = 69; i >= 60; i--) { w.Press(K2C1Undo); w.Frame(); Equal(HandShows(w), stood[i], "the undo of step " + i); }
+    }
+
+    // What stands, whole: the named layout, its arrangement, every pane that is open, the pair, the look of the solve, and whether it is marked.
+    private static string HandStands(K2C1Window w) => w.Layout + (w.Rearranged ? ", rearranged" : "") + (w.Model.PairMaximised ? ", maximised" : "") + " | " + w.Look.Density + " | " + K2EditorTree(w.Model.Centre) + " | " + w.Model.Arranged();
+
+    // One act of a random sitting, by its number. `alike`: a layout that is chosen shows its own arrangement, since the edits of a layout that is
+    // not in use are this window's alone, and no start brings them. So are its closed steps: they are closed in one layout alone, which no script shows from another.
+    private static string HandActs(K2C1Window w, Random random, bool alike)
+    {
+        double Ratio() => new[] { .3, .35, .5, .6, .7 }[random.Next(5)]; string Way() => random.Next(2) == 0 ? "side" : "stacked"; string Id() => new[] { "script", "solve", "reference" }[random.Next(3)];
+        void Runs(K2C1Custom asked) { w.Script(asked); w.Apply(); w.Frame(); w.Frame(); }
+        string way = Way(), id = Id(); double ratio = Ratio();
+        switch (random.Next(14))
+        {
+            case 0: case 1: HandDrags(w, way, ratio); return "drag " + way + " " + ratio;
+            case 2: string panel = ratio < .5 ? "history" : "inspector"; HandOpens(w, panel); return "toggle " + panel;
+            case 3: if (alike && w.Layout != "script") return "nothing"; if (w.Model.IsOpen(SolvingSteps.Pane)) w.Panes(m => m.Close(SolvingSteps.Pane)); else w.Panes(m => m.Drop(SolvingSteps.Pane, FrameModel.Pair, DropZone.Right)); return "steps opened or closed";
+            case 4: case 5: if (alike && id == "script") id = w.Layout; if (alike && id != w.Layout) w.Keeps!.Forget(id); Runs(HandViews(way, ratio, id)); return "script " + id + " " + way + " " + ratio;
+            case 6: Runs(K2C1Dense with { Shown = w.Layout, Layouts = w.Host.File.Layouts, Look = new() { ["density"] = ratio < .5 ? "compact" : "comfortable" } }); return "script of the density";
+            case 7: w.Pick(id); if (alike) w.ResetLayout(id); w.Panes(_ => { }); return "pick " + id;
+            case 8: if (ratio < .5 || alike) { w.Tune(a => a.SetDensity(ratio < .6 ? "compact" : "comfortable")); w.Frame(); w.Back("theme.density"); } else w.Back("layouts." + id); w.Frame(); return "put back";
+            case 9: w.RunPair(ratio); w.Frame(); return "run " + ratio;
+            case 10: w.Panes(m => m.SetPairMaximised(!m.PairMaximised)); return "maximise";
+            case 11: w.Press(K2C1Redo); w.Frame(); return "redo";
+            case 12: string to = random.Next(Math.Max(1, w.Steps.Length)).ToString(System.Globalization.CultureInfo.InvariantCulture); w.Press(K2C1Roll, to); w.Frame(); return "roll " + to;
+            default: w.Press(K2C1Undo); w.Frame(); return "undo";
+        }
+    }
+
+    // Never: a start shows anything but what stood when the program was closed, whatever came before it; or it writes; or it loses a step.
+    private static void HandARestartChangesNothing()
+    {
+        for (int seed = 1; seed <= 16; seed++)
+        {
+            var random = new Random(seed); var host = new K2C1Host(); var w = HandWindow(host, steps: true); w.Frame(); var did = new List<string>();
+            for (int i = 0; i < 150; i++)
+            {
+                did.Add(HandActs(w, random, false)); if (random.Next(4) != 0) continue;
+                string stood = HandStands(w), trail = "seed " + seed + ", act " + i + ": " + string.Join("; ", did.TakeLast(10)); int writes = w.Called("work.layout.set"), at = host.At;
+                w = HandNext(host); did.Add("RESTART"); Equal(HandStands(w), stood, trail); Equal((w.Called("work.layout.set"), host.At), (writes, at), "the start writes: " + trail); Equal(w.Steps.Length, Math.Min(100, host.Steps.Count), "the steps: " + trail);
+            }
+        }
+    }
+
+    // The same acts in two windows, and one of them is closed and started again between them: both show the same after each act.
+    private static void HandARestartIsNotNoticed()
+    {
+        for (int seed = 101; seed <= 112; seed++)
+        {
+            K2C1Host one = new(), two = new(); var w = HandWindow(one, steps: true); var other = HandWindow(two, steps: true); var rests = new Random(seed * 7); var did = new List<string>(); w.Frame(); other.Frame();
+            for (int i = 0; i < 45; i++)
+            {
+                did.Add(HandActs(w, new Random(seed * 1000 + i), true)); HandActs(other, new Random(seed * 1000 + i), true); string trail = "seed " + seed + ", act " + i + ": " + string.Join("; ", did.TakeLast(12));
+                Equal((HandStands(w), one.At), (HandStands(other), two.At), trail); if (rests.Next(3) == 0) { w = HandNext(one); did.Add("RESTART"); Equal(HandStands(w), HandStands(other), trail); }
+            }
+        }
     }
 
     // Q2.3 of the owner's picks of 31 December 2026: what the hand arranges is kept with the solve, once for a whole drag. It is no
@@ -196,22 +444,22 @@ internal static partial class Program
         // A key that changed nothing, and after it a change that no input made: the last press is not named for it.
         w.Overlay.LayoutInput(UserEvent.Key("K")); w.Arrange(.65); w.Frame();
         Equal(string.Join(" ", told), "7 0", "a press that changed nothing was named");
-        // An undo of a script's step has what the hand arranged beside it stored again. Its input is not named for that or for the next change.
+        // A run has what stands stored after it, and so has its undo. The input is not named for that or for the next change.
         w.RunPair(.68); w.Frame();
         now = 8; w.Press(K2C1Undo); now = 0; w.Overlay.LayoutTaken();
         Equal(w.Model.PairRatio, .65);
         w.Arrange(.72); w.Frame();
-        Equal(string.Join(" ", told), "7 0 0 0", "the input of an undo was named");
+        Equal(string.Join(" ", told), "7 0 0 0 0 0", "the input of an undo was named");
         // A change that no input made, and an input that has the frame laid out before its turn: it only records what stands there.
         w.Model.SetPairArrangement(w.Model.PairArrangement, .45);
         w.Overlay.LayoutInput(UserEvent.Click("e")); now = 12; w.Tracker.Record(); now = 0; w.Frame();
-        Equal(string.Join(" ", told), "7 0 0 0 0", "the input that recorded a change was named for it");
+        Equal(string.Join(" ", told), "7 0 0 0 0 0 0", "the input that recorded a change was named for it");
         // Two that wait keep their own, and a drag is one step under the press that began it.
         busy = true;
         Change(9, .5, "c"); w.Tracker.Record();
         Change(10, .55, "d"); w.Tracker.Record(); w.Arrange(.57);
         busy = false; w.Frame();
-        Equal(string.Join(" ", told), "7 0 0 0 0 9 10", "changes that waited");
+        Equal(string.Join(" ", told), "7 0 0 0 0 0 0 9 10", "changes that waited");
     }
 
     private static void HandSkipsWindowChanges()
@@ -302,9 +550,9 @@ internal static partial class Program
         void Stands(K2C1Window w, string? key, string theme, string density, double pair, string when) => Equal((w.Row("F8"), w.Look.Theme, w.Look.Density, w.Model.PairRatio), (key, theme, density, pair), when);
         K2C1Window Next(K2C1Host host, bool safe = false) { var w = HandWindow(host.Reopened(), safe: safe); w.Frame(); return w; }
         var host = new K2C1Host(); var w = HandWindow(host); w.Arrange(.7); w.Frame(); w.Script(K2C1Studio); w.Apply(); w.Frame(); w.Tracker.Record(); w.Frame();
-        Equal(w.Called("work.layout.set"), 1, "what the customisation changed is stored as the hand's");
-        w = Next(host); Stands(w, "display.frame.toggle", "paper", "comfortable", .7, "arranged before the customisation");
-        w.Press(K2C1Undo); w.Frame(); Stands(w, null, "graphite", "compact", .7, "its undo"); w.Press(K2C1Redo); w.Frame(); Stands(w, "display.frame.toggle", "paper", "comfortable", .7, "its redo");
+        Equal(w.Called("work.layout.set"), 2, "what stands is stored once by the hand, and once after the customisation");
+        w = Next(host); Stands(w, "display.frame.toggle", "paper", "comfortable", .6, "arranged before the customisation, which shows a layout that it arranged itself");
+        w.Press(K2C1Undo); w.Frame(); Stands(w, null, "graphite", "compact", .7, "its undo"); w.Press(K2C1Redo); w.Frame(); Stands(w, "display.frame.toggle", "paper", "comfortable", .6, "its redo");
         host = new K2C1Host(); w = HandWindow(host); w.Script(K2C1Studio); w.Apply(); w.Arrange(.7); w.Frame();
         w = Next(host); Stands(w, "display.frame.toggle", "paper", "comfortable", .7, "arranged under the customisation");
         w.Press(K2C1Undo); w.Frame(); Stands(w, null, "graphite", "compact", .5, "the undo of the customisation under it");
@@ -312,7 +560,7 @@ internal static partial class Program
         host = new K2C1Host(); w = HandWindow(host); w.Script(K2C1Studio); w.Apply(); w.Arrange(.7); w.Frame(); w.Press(K2C1Undo); w.Frame(); Stands(w, null, "graphite", "compact", .5, "the undo in the sitting itself");
         // The turn that ran held the arrangement back until the customisation was applied.
         bool busy = true; host = new K2C1Host(); w = HandWindow(host, () => busy); w.Arrange(.7); w.Script(K2C1Studio); w.Apply(); busy = false; w.Frame();
-        Equal(w.Called("work.layout.set"), 1); Stands(Next(host), "display.frame.toggle", "paper", "comfortable", .7, "held back by a turn");
+        Equal(w.Called("work.layout.set"), 2); Stands(Next(host), "display.frame.toggle", "paper", "comfortable", .6, "held back by a turn");
         // A customisation of the keys alone leaves the density that the solver chose.
         host = new K2C1Host(); w = HandWindow(host); w.Tune(a => a.SetDensity("comfortable")); w.Frame(); w.Script(new('k') { Keys = new() { ["F8"] = "display.frame.toggle" } }); w.Apply(); w.Frame();
         Stands(Next(host), "display.frame.toggle", "graphite", "comfortable", .5, "the solver's own density");
@@ -343,14 +591,14 @@ internal static partial class Program
         Check(BrotliDecoder.TryDecompress(Convert.FromBase64String(host.Hand[1]), buffer, out int n), "layout payload");
         var text = Encoding.UTF8.GetString(buffer, 0, n).Replace("theme=graphite", "theme=retired");
         Check(BrotliEncoder.TryCompress(Encoding.UTF8.GetBytes(text), buffer, out n), "test theme");
-        host.Hand[1] = Convert.ToBase64String(buffer, 0, n);
+        host.Hand[1] = host.Record = Convert.ToBase64String(buffer, 0, n);
         var next = HandWindow(host.Reopened());
         Equal((next.Look.Theme, next.Look.Density), ("graphite", "comfortable"));
         next.Press(K2C1Undo); next.Press(K2C1Redo);
         Equal(next.Said.Count(s => s.Warns), 0, "a theme that is not taken is missed");
         // The density is taken, so one that is gone is said, once, and the density of now stands.
         Check(BrotliEncoder.TryCompress(Encoding.UTF8.GetBytes(text.Replace("density=comfortable", "density=retired")), buffer, out n), "test density");
-        host.Hand[1] = Convert.ToBase64String(buffer, 0, n);
+        host.Hand[1] = host.Record = Convert.ToBase64String(buffer, 0, n);
         next = HandWindow(host.Reopened());
         Equal((next.Look.Theme, next.Look.Density), ("graphite", "compact"));
         next.Press(K2C1Undo); next.Press(K2C1Redo);
@@ -471,7 +719,7 @@ internal static partial class Program
     {
         var host = HandOldSolve(); var w = HandWindow(host); host.Calls.Clear();
         w.RunLook(a => a.SetTheme("paper")); w.Frame(); w.RunLook(a => a.SetDisplayScale(2)); w.Frame(); w.RunLook(a => a.SetDensity("compact")); w.Frame();
-        Equal((host.At, host.Calls.Count(call => call == "work.layout.set")), (8, 3), "a step of the look is not sent");
+        Equal((host.At, host.Calls.Count(call => call == "work.layout.set")), (8, 6), "a step of the look is not sent, and what stands after it");
         (string, double, string) Now() => (w.Look.Theme, w.Look.DisplayScale, w.Look.Density);
         w.Press(K2C1Undo); Equal(Now(), ("paper", 2.0, "comfortable")); w.Press(K2C1Undo); Equal(Now(), ("paper", 1.0, "comfortable"));
         w.Press(K2C1Undo); Equal(Now(), ("graphite", 1.0, "comfortable")); w.Press(K2C1Undo); Equal((Now(), w.Model.PairRatio), (("graphite", 1.0, "comfortable"), .5));

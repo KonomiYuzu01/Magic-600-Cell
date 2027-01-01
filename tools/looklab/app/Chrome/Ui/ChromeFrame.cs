@@ -851,13 +851,12 @@ public sealed partial class ChromeFrame : Control
     private bool Rearranged => WorkspaceModified || Sizes.Has(Workspace);
     public void MarkBaseline() { baseline = Model.Arranged(); furnished = null; dirty = true; }
     // A pane that the window stands in every layout (the steps of a live solve): once it was open in the layout in use, that
-    // layout without it is one that the solver rearranged (Bared). Reset brings it back, and `again` puts it up where a step of the
-    // layout history, or a solve that opens, brought an arrangement: that one knows the solver's own panes alone.
+    // layout without it is one that the solver rearranged (Bared). Reset brings it back. Where a step of the layout history, or a solve
+    // that opens, brought an arrangement, which knows the solver's own panes alone, Furnish stands it there, or has it closed.
     private string? furnished;
-    private Action? again;
-    public void Furnished(string pane, Action again) => (furnished, this.again) = (pane, again);
+    public void Furnished(string pane) => furnished = pane;
     public bool Bared => furnished != null && !Model.IsOpen(furnished);
-    public void Furnish() { if (Bared) again!(); }
+    public Action<bool>? Furnish { get; set; }
 
     private static double Ratio(SplitContainer split)
     {

@@ -39,8 +39,9 @@ internal sealed class SolvingSteps(FrameModel model)
         }
         if (changed)
         {
-            if (_had.Contains(layout)) _closed.Add(layout); else Owed = true;
-            return false;
+            Owed = !_had.Contains(layout);
+            if (!Owed) _closed.Add(layout);
+            return !Owed;
         }
         // The layout in use is its own again only by a reset. One that is chosen again stays without the steps closed there.
         if (same || !_closed.Contains(layout))
@@ -51,6 +52,21 @@ internal sealed class SolvingSteps(FrameModel model)
         }
         return true;
     }
+
+    /// <summary>A step of the layout history, or a solve that opens, brought this layout: the steps stand there as they did then, or
+    /// are closed where the solver had closed them. Whether they belong to it.</summary>
+    public bool Takes(string layout, bool closed, bool bare)
+    {
+        (_in, Owed) = (layout, false);
+        if (bare) return false;
+        _had.Add(layout);
+        if (closed) _closed.Add(layout); else _closed.Remove(layout);
+        if (!closed && !model.IsOpen(Pane)) Show();
+        return true;
+    }
+
+    /// <summary>The solve was left: where its solver had closed the steps says nothing of the next one.</summary>
+    public void Forget() { _closed.Clear(); _had.RemoveWhere(layout => layout != _in); }
 
     /// <summary>Whether a layout that is shown or reset at its own arrangement gets the steps (<see cref="Stand"/>): what the sheet of
     /// a prepared layout goes by.</summary>

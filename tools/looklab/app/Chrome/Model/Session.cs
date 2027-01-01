@@ -526,7 +526,57 @@ public sealed class MoveHistory
 }
 
 // State changes where the solver arranges something by hand while the step stands.
-public sealed record LayoutStep(string Name, string State) { public string State { get; internal set; } = State; }
+public sealed record LayoutStep(string Name, string State)
+{
+    // What a roll to this step shows; for the one in force, what stands.
+    public string State { get; internal set; } = State;
+    // What the step itself did, or null for the first one, where the history begins.
+    public LayoutWork? Work { get; internal set; }
+    // The number of the action that made the step in an open solve, whose log names it by that; "0" for the log's start.
+    public string? Order { get; internal set; }
+}
+
+// What one step did to the layout: the arrangement that stood before it, the one that it made, and the parts that it changed. It goes
+// back and forth by these alone, and no arrangement is compared with another step's. So its undo brings what stood before it, with
+// what the solver arranged since in the same part gone; what they arranged in another part is not the step's and stays.
+public sealed record LayoutWork(string Before, string Made, IReadOnlyList<string> Parts)
+{
+    public static LayoutWork Of(string before, string made)
+    {
+        Dictionary<string, string> was = Values(before), now = Values(made);
+        List<string> parts = was.Keys.Union(now.Keys).Where(key => was.GetValueOrDefault(key) != now.GetValueOrDefault(key)).ToList();
+        // The named layout, its panes and the words beside them are one (LayoutTracker.Bared, Own). The maximised pair is a part alone.
+        if (parts.Intersect(Panes).Any()) parts = parts.Union(Panes.Append(Pair).Where(now.ContainsKey)).ToList();
+        return new(before, made, parts);
+    }
+
+    private const string Pair = "pair";
+    private static readonly string[] Panes = { "1", "2", "5" };
+
+    // What stands, `stands`, after the undo of the step, and after its redo.
+    public string Back(string stands) => Over(stands, Before, Parts);
+    public string Forth(string stands) => Over(stands, Made, Parts);
+
+    // `stands` with these parts as `gives` has them.
+    public static string Over(string stands, string gives, IEnumerable<string> parts)
+    {
+        Dictionary<string, string> there = Values(stands), from = Values(gives);
+        foreach (string key in parts) if (from.TryGetValue(key, out string? value)) there[key] = value; else there.Remove(key);
+        if (there.Remove(Pair, out string? pair)) there["5"] = (pair + " " + there["5"]).Trim();
+        return string.Join("\n", there.Where(one => one.Key[0] == '.').Select(one => one.Value))
+            + string.Concat(there.Where(one => one.Key[0] != '.').OrderBy(one => int.Parse(one.Key, CultureInfo.InvariantCulture)).Select(one => LayoutTracker.Cut + one.Value));
+    }
+
+    // What an arrangement says, one by one: each line of its look by its name, and its other parts by their places.
+    private static Dictionary<string, string> Values(string state)
+    {
+        string[] parts = state.Split(LayoutTracker.Cut); var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string line in parts[0].Split('\n')) values["." + line.Split('=')[0]] = line;
+        for (int i = 1; i < parts.Length; i++) values[i.ToString(CultureInfo.InvariantCulture)] = parts[i];
+        if (parts.Length > 5) (values[Pair], values["5"]) = (LayoutTracker.Says(parts, LayoutTracker.Maximised) ? LayoutTracker.Maximised : "", string.Join(" ", parts[5].Split(' ').Where(word => word != LayoutTracker.Maximised)));
+        return values;
+    }
+}
 
 // The steps that a script, an applied preview or a change of the customisation file made of the layout, apart from the move
 // history and with their own undo (layout.undo, layout.redo). Each holds the whole arrangement as the host stores it. What
@@ -543,39 +593,35 @@ public sealed class LayoutHistory
     {
         if (Cursor >= 0 && steps[Cursor].State == state) return false;
         steps.RemoveRange(Cursor + 1, steps.Count - Cursor - 1);
-        steps.Add(new LayoutStep(name, state));
+        steps.Add(new LayoutStep(name, state) { Work = Cursor < 0 ? null : LayoutWork.Of(steps[Cursor].State, state) });
         if (steps.Count > Kept) steps.RemoveAt(0);
         Cursor = steps.Count - 1; Safe.Raise(Changed);
         return true;
     }
 
-    // The arrangement by hand: the step in force has it, and so has each step before and after it as far as what changed was
-    // the same there. So an undo takes back what its step did, and nothing that the solver arranged beside it.
+    // What stands now while the step in force stays: the solver arranged something by hand, or the window took it up.
     public void Arrange(string state)
     {
-        Dictionary<string, string> was = Values(steps[Cursor].State), now = Values(state);
-        steps[Cursor].State = state;
-        foreach (int by in new[] { -1, 1 })
-        {
-            List<string> changed = was.Keys.Union(now.Keys).Where(key => was.GetValueOrDefault(key) != now.GetValueOrDefault(key)).ToList();
-            for (int i = Cursor + by; i >= 0 && i < steps.Count && changed.Count > 0; i += by)
-            {
-                Dictionary<string, string> there = Values(steps[i].State);
-                changed.RemoveAll(key => there.GetValueOrDefault(key) != was.GetValueOrDefault(key));
-                foreach (string key in changed) if (now.TryGetValue(key, out string? value)) there[key] = value; else there.Remove(key);
-                steps[i].State = string.Join("\n", there.Where(one => one.Key[0] == '.').Select(one => one.Value)) + string.Concat(there.Where(one => one.Key[0] != '.').Select(one => LayoutTracker.Cut + one.Value));
-            }
-        }
+        if (steps[Cursor].State == state) return;
+        steps[Cursor].State = state; Follow(steps, Cursor);
     }
 
-    // What an arrangement says, one by one: each line of its look by its name, and its other parts by their places.
-    private static Dictionary<string, string> Values(string state)
+    // Each step beside the one in force shows what a roll to it would: the steps between, taken back or done again one by one.
+    internal static void Follow(IReadOnlyList<LayoutStep> steps, int at)
     {
-        string[] parts = state.Split(LayoutTracker.Cut); var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (string line in parts[0].Split('\n')) values["." + line.Split('=')[0]] = line;
-        for (int i = 1; i < parts.Length; i++) values[i.ToString(CultureInfo.InvariantCulture)] = parts[i];
-        return values;
+        for (int i = at; i > 0; i--) if (steps[i].Work is { } work) steps[i - 1].State = work.Back(steps[i].State);
+        for (int i = at + 1; i < steps.Count; i++) if (steps[i].Work is { } work) steps[i].State = work.Forth(steps[i - 1].State);
     }
+
+    // Another history in this one's place, as an open solve keeps it; who holds this one keeps it.
+    internal void Show(IReadOnlyList<LayoutStep> history, int at)
+    {
+        steps.Clear(); steps.AddRange(history); Cursor = at;
+        Follow(steps, at); Safe.Raise(Changed);
+    }
+
+    // The parts of the layout that the last way back or forth changed.
+    internal IReadOnlyList<string> Passed { get; private set; } = Array.Empty<string>();
 
     public LayoutStep? Undo() => Move(-1);
     public LayoutStep? Redo() => Move(1);
@@ -585,7 +631,10 @@ public sealed class LayoutHistory
     {
         int to = Cursor + by;
         if (Cursor < 0 || to < 0 || to >= steps.Count) return null;
-        Cursor = to; Safe.Raise(Changed);
+        Passed = steps.Skip(Math.Min(to, Cursor) + 1).Take(Math.Abs(by)).SelectMany(step => step.Work?.Parts ?? Array.Empty<string>()).Distinct().ToArray();
+        // A step that is done again was done over what stood just now: its undo brings that.
+        for (int i = Cursor + 1; i <= to; i++) if (steps[i].Work is { } work) steps[i].Work = work with { Before = steps[i - 1].State, Made = steps[i].State };
+        Cursor = to; Follow(steps, to); Safe.Raise(Changed);
         return steps[to];
     }
 }

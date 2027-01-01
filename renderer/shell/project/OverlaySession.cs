@@ -44,6 +44,8 @@ public interface IOverlayWindow
     LayoutPreviews? Previews { get; }
     Appearance Look { get; }
     LayoutTracker Tracker { get; }
+    /// <summary>The layout in use does not stand at its own arrangement: what its tab is marked by.</summary>
+    bool Rearranged { get; }
     /// <summary>The keys in force, with the key set in use over the laid ones; its name, or null without key sets; and every
     /// key set over the keys that the program ships.</summary>
     Keymap Keys { get; }
@@ -531,9 +533,10 @@ public sealed partial class OverlaySession
             // The file has the change, and an entry of it may not be in use all the same.
             if (laid.Left.Except(_laid!.Left).ToArray() is { Length: > 0 } left) _did = (_did!.Value.Line + "; " + LeftWords(left), true);
             Waiting = null;
-            Take(laid, LayoutPreviews.StepName(preview), way, way != null);
+            Take(laid, LayoutPreviews.StepName(preview), way, way != null, preview.Source != FromSession);
         });
         TakeReceipts();
+        Keeps(asked);
         if (outcome.Code != NotRecorded) previews.Dismiss();
         (string line, bool warns) = _did ?? (outcome.Message!, true);
         _window.Say(line, warns);
@@ -544,7 +547,8 @@ public sealed partial class OverlaySession
 
     // Where a change comes from that is tried again, and the row of the step back or forth that waits.
     private const string FromSession = "session", FromModules = "modules";
-    private string? WaitingWay => Waiting?.Step switch { "undo" => UndoRow, "redo" => RedoRow, _ => null };
+    private const string UndoStep = "undo", RedoStep = "redo";
+    private string? WaitingWay => Waiting?.Step switch { UndoStep => UndoRow, RedoStep => RedoRow, _ => null };
 
     private static string LeftWords(IReadOnlyList<OverlayLeft> left) =>
         left.Count == 1 ? "not in use: " + left[0].Place + ": " + left[0].Reason : left.Count + " parts are not in use, the Console says which";
@@ -597,6 +601,7 @@ public sealed partial class OverlaySession
         };
         if (why != null) _window!.Say(RowWords.Plain(why)!, true);
         else if (command != LayoutPreviews.ApplyRow) _window!.Unsay();
+        if (_home != null && _pending.Count > 0 && !_busy!() && !_dragging!()) FlushLayout();
     }
 
     // ----- the layout history -----
@@ -606,7 +611,7 @@ public sealed partial class OverlaySession
     internal IReadOnlyList<string> Beside(IReadOnlyList<string> parts)
     {
         string[] all = parts.Append(_own.ToString(CultureInfo.InvariantCulture)).Append(_mark).ToArray(); all[1] = InSteps(all[1]);
-        if (_home != null) { all[0] = ForSolve(all[0]); all[2] = _window!.Model.Arranged(); }
+        if (_home != null) { all[0] = ForSolve(all[0]); all[2] = _window!.Model.Arranged(); if (!_window.Rearranged) all[5] = (all[5] + " " + LayoutTracker.Own).Trim(); }
         return all;
     }
 
@@ -617,7 +622,11 @@ public sealed partial class OverlaySession
         _own = int.Parse(parts[^2], CultureInfo.InvariantCulture);
         _taking?.Invoke();
         string[] here = parts.ToArray(); here[1] = InWindow(here[1]);
-        if (_home != null) here[0] = WithSettings(here[0]);
+        if (_home == null) return here;
+        // A way back or forth brings those lines of the look alone that its step had changed: the others are as the customisations left
+        // them just now. A layout that stood at its own arrangement does so again, whatever that is now.
+        here[0] = WithSettings(_window!.Tracker.Passing is { } passed ? LayoutWork.Over(_window.Look.Store(), parts[0], passed.Where(part => part[0] == '.')) : parts[0]);
+        if (LayoutTracker.Says(parts, LayoutTracker.Own) && OwnPanes(parts[1]) is { } own) here[2] = own;
         return here;
     }
 
@@ -700,27 +709,43 @@ public sealed partial class OverlaySession
             if (receipt is { Outcome: CommandOutcome.Committed, Changed: HistoryChange.Workspace, Way: HistoryWay.Undo or HistoryWay.Redo })
             {
                 string way = receipt.Way == HistoryWay.Undo ? UndoRow : RedoRow;
-                if (_home != null && Beyond(way) == _mark)
-                {
-                    LayoutHistory layout = _window!.Tracker.Layout; int at = layout.Cursor, to = at + (way == UndoRow ? -1 : 1);
-                    // A step that has nothing left to change, such as an earlier sitting's theme, which is no solve's: the press is answered.
-                    string? nothing = layout.Steps[at].State == layout.Steps[to].State ? layout.Steps[Math.Max(at, to)].Name + NothingHere : null;
-                    if (Walk(to, _input) is { } why) _window.Say(why, true);
-                    else if (nothing != null) _window.Say(nothing, false);
-                }
-                else
-                {
-                    _written = null;
-                    bool reload = _home != null && (Beyond(way) is not { } mark || !_marks.ContainsKey(mark));
-                    if (!reload || Beyond(way) != null) Follow(way);
-                    else Follow(null);
-                    if (reload) ReadLayouts();
-                }
-                // The solve has gone back to what it kept before that step. What stands now is kept in the next frame.
-                if (_held && _input != null) _pending.Add((ByHand(_window!.Tracker.Capture()), _input, 0, true));
+                if (_home != null) Moved(way);
+                else { _written = null; Follow(way); }
             }
             Came(receipt);
         });
+    }
+
+    // The solve's log went one step back or forth, and the window goes there.
+    private void Moved(string way)
+    {
+        LayoutTracker tracker = _window!.Tracker; LayoutHistory layout = tracker.Layout; int at = layout.Cursor, to = Towards(way);
+        bool here = to >= 0 && to < layout.Steps.Count;
+        if (here && to != at && MarkOf(layout.Steps[to]) == _mark)
+        {
+            // A step that has nothing left to change, such as an earlier sitting's theme, which is no solve's: the press is answered.
+            string? nothing = layout.Steps[at].State == layout.Steps[to].State ? layout.Steps[Math.Max(at, to)].Name + NothingHere : null;
+            if (Walk(to, _input) is { } why) _window.Say(why, true);
+            else if (nothing != null) _window.Say(nothing, false);
+        }
+        else
+        {
+            _written = null;
+            Follow(way);
+            // Without the customisations nothing comes into force with the step: the window goes there by itself.
+            if (here && to != at && layout.Cursor == at && Waiting == null) Goes(to, null);
+            // The log goes on past the steps that the window had read.
+            else if (!here) ReadLayouts();
+        }
+        Keeps(_input);
+    }
+
+    // To a step that was made under other customisations; `over` puts in force what is in the file now.
+    private void Goes(int to, Action? over)
+    {
+        (_mark, _taking) = (MarkOf(_window!.Tracker.Layout.Steps[to]), over);
+        _marks.TryAdd(_mark, new Mark(InForce?.Digest ?? "", null));
+        try { _window.Tracker.Execute(RollRow, to.ToString(CultureInfo.InvariantCulture)); } finally { _taking = null; }
     }
 
     // Asks how the customisations stand: after each opening of a session, before a change is shown and after it is committed,
@@ -799,8 +824,8 @@ public sealed partial class OverlaySession
 
     // The window takes over what is in force, as one step of its layout history: the step that it went back or forth to, when
     // that one was made under the same customisations, else a new one under `name`.
-    // `under`: it is the session's own step, which goes under what this window has set aside.
-    private void Take(OverlayLaid laid, string name, string? way, bool under)
+    // `under`: it is the session's own step, which goes under what this window has set aside. `made`: the step is made just now.
+    private void Take(OverlayLaid laid, string name, string? way, bool under, bool made = false)
     {
         OverlayLaid before = Here(); IOverlayWindow window = _window!;
         LogNew(laid); Owes(laid);
@@ -815,17 +840,18 @@ public sealed partial class OverlaySession
             if (look != live) window.TakeLook(look);
             window.TakeLayouts(here.Layouts, laid.Show);
         }
-        if (way != null && Beyond(way) is { } mark && mark != _mark && _marks.GetValueOrDefault(mark)?.Digest == laid.Digest)
-        {
-            (_mark, _taking) = (mark, Over);
-            try { window.Tracker.Execute(way, null); } finally { _taking = null; }
-        }
-        else
-        {
-            _mark = laid.Digest + " " + ++_taken;
-            _marks[_mark] = new Mark(laid.Digest, _file);
-            window.Tracker.Run(name, Over);
-        }
+        LayoutHistory layout = window.Tracker.Layout;
+        // In an open solve the log says which step this is: one of the window's, or one that it does not have yet, as a change that
+        // waited for the file. What came into force by no step of the log is none of the window's either.
+        int to = _home != null && !made ? Towards(way) : way == null ? -1 : layout.Cursor + (way == RedoRow ? 1 : -1);
+        string? mark = to != layout.Cursor && to >= 0 && to < layout.Steps.Count ? MarkOf(layout.Steps[to]) : null;
+        // It is that step, whatever is in the file by now.
+        if (_home != null && mark != null && mark != _mark && _marks.GetValueOrDefault(mark)?.Digest != laid.Digest) _marks[mark] = new Mark(laid.Digest, null);
+        if (mark != null && mark != _mark && _marks.GetValueOrDefault(mark)?.Digest == laid.Digest) { Goes(to, Over); return; }
+        _mark = laid.Digest + " " + ++_taken;
+        _marks[_mark] = new Mark(laid.Digest, _file);
+        if (_home != null && (way != null || to >= 0)) window.Tracker.Change(Over); else window.Tracker.Run(name, Over);
+        if (way == null && !made) Keeps(_input);
     }
 
     // ----- the look -----
