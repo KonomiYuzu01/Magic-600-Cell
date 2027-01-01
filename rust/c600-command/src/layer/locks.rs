@@ -74,6 +74,33 @@ pub struct ClosedLayer {
     pub fault: Option<String>,
 }
 
+/// Counts how often this thread worked out what the locks hold, by a walk over all places, pieces or slots, for the tests
+/// that nothing is worked out without need. It exists only in builds with debug assertions or the `test-hooks` feature.
+#[cfg(any(debug_assertions, feature = "test-hooks"))]
+#[doc(hidden)]
+pub mod probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static WALKS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn walked() {
+        WALKS.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The walks that this thread has made.
+    pub fn walks() -> u64 {
+        WALKS.with(Cell::get)
+    }
+}
+
+/// Notes one walk for [`probe`].
+fn note_walk() {
+    #[cfg(any(debug_assertions, feature = "test-hooks"))]
+    probe::walked();
+}
+
 /// The closed layers, in the order of their numbers.
 #[derive(Debug, Default)]
 pub(super) struct Layers {
@@ -126,6 +153,7 @@ impl Layers {
     }
 
     fn bits(&self) -> Members {
+        note_walk();
         let of = |list: fn(&ClosedLayer) -> &[u32]| {
             let mut bits = vec![0; PIECES];
             for (at, layer) in self.all.iter().enumerate() {
@@ -422,6 +450,7 @@ pub(super) const NOBODY: u32 = u32::MAX;
 /// Which piece stands whole on every place with Jumble on, [`NOBODY`] where none does. A fixed centre never leaves its
 /// place, also when it is turned off the grid there.
 pub(super) fn standing(context: &Context, state: &State) -> Result<Vec<u32>, Error> {
+    note_walk();
     let tables = levels::tables(context).map_err(engine)?;
     let mut on = vec![NOBODY; PIECES];
     for piece in 0..PIECES {
@@ -650,6 +679,7 @@ impl Locks {
         piece: impl Fn(usize) -> Option<u32>,
         mut held: impl FnMut(usize, usize),
     ) {
+        note_walk();
         let (positions, orbits) = (kernel.slot_positions(), kernel.position_orbits());
         let (whole, members) = (self.of_whole_orbits(), self.layers.members());
         for (slot, &place) in positions.iter().enumerate() {
@@ -681,10 +711,11 @@ impl Locks {
         if !self.has_layers() {
             let (orbits, locked) = (kernel.position_orbits(), self.singles());
             let held = |&place: &usize| usize::try_from(orbits[place]).is_ok_and(|orbit| locked[orbit] != 0);
-            return match self.is_empty() {
-                true => Vec::new(),
-                false => (0..PIECES).filter(held).map(|place| place as u32).collect(),
-            };
+            if self.is_empty() {
+                return Vec::new();
+            }
+            note_walk();
+            return (0..PIECES).filter(held).map(|place| place as u32).collect();
         }
         let (labels, positions) = (state.labels(), kernel.slot_positions());
         self.places(kernel, |slot| Some(positions[labels[slot] as usize] as u32))

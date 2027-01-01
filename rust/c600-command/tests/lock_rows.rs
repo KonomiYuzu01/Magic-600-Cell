@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use c600_command::layer::locks::probe;
 use c600_command::{
     code, draft_args, Caller, CommandLayer, Direction, Error, HeadlessFrames, JobOutput, MemoryStore, Overlay,
     Provenance, Receipt, RecordValue, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW,
@@ -1020,30 +1021,6 @@ fn a_mark_keeps_the_names_of_the_closed_layers() {
     assert_eq!(after.get("layers"), Some(&Value::Array(vec![closed])));
 }
 
-/// Counts the bytes that each thread asks for.
-struct Counted;
-
-thread_local! {
-    static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-// SAFETY: every call goes on to the system's allocator as it came.
-unsafe impl std::alloc::GlobalAlloc for Counted {
-    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        let _ = ASKED.try_with(|asked| asked.set(asked.get() + layout.size()));
-        // SAFETY: the caller's own promise.
-        unsafe { std::alloc::System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, at: *mut u8, layout: std::alloc::Layout) {
-        // SAFETY: the caller's own promise.
-        unsafe { std::alloc::System.dealloc(at, layout) }
-    }
-}
-
-#[global_allocator]
-static COUNTED: Counted = Counted;
-
 /// A turn that the solver only points at asks what is held, whatever the solver locked. Without a closed lock that costs
 /// nothing in either puzzle, and the answer with orbits alone is the one with a layer of the same orbits.
 #[test]
@@ -1052,16 +1029,17 @@ fn nothing_is_worked_out_while_nothing_is_closed() {
     f.turn(&[1, 7]);
     f.keep("Open", holds(&[7], &[], &[], &[3]), false);
     let held = |f: &Solve| {
-        let before = ASKED.get();
+        let before = probe::walks();
         let held = match f.layer.jumbled() {
             Some(jumbled) => f.layer.locks().held(&ctx(), jumbled.state()),
             None => f.layer.held_places(),
         };
-        (held, ASKED.get() - before)
+        (held, probe::walks() - before)
     };
     assert_eq!(held(&f), (vec![], 0), "Jumble off");
     f.lock_orbits(&[3, 30]);
-    let alone = held(&f).0;
+    let (alone, walks) = held(&f);
+    assert!(walks > 0, "a closed lock is worked out");
     let of_them = (0..c600_kernel::PIECES as u32).filter(|&place| [3, 30].contains(&orbit_of(place.into())));
     assert!(alone.iter().copied().eq(of_them), "{} places", alone.len());
     f.lock_orbits(&[]);
@@ -1137,15 +1115,14 @@ fn the_layers_are_worked_out_once_until_something_changes() {
         [object([]), layer]
     };
     let counted = |f: &Solve, asked: &Value| {
-        let before = ASKED.get();
+        let before = probe::walks();
         let answer = f.locks(asked.clone());
-        (answer, ASKED.get() - before)
+        (answer, probe::walks() - before)
     };
     // What the solver writes at the desk says nothing of the locks.
     asks(&f).iter().for_each(|asked| drop(f.locks(asked.clone())));
     f.done("operation.phase.edit", object([("phase", text("Core")), ("word", object([("recipe", word(&[3]))]))]));
-    let bytes = counted(&f, &object([])).1;
-    assert!(bytes < 20_000, "an edit of the draft: {bytes}");
+    assert_eq!(counted(&f, &object([])).1, 0, "an edit of the draft");
     for (what, change) in changes {
         change(&mut f);
         let fresh = Solve::opened(f.layer.store().clone());
@@ -1154,10 +1131,8 @@ fn the_layers_are_worked_out_once_until_something_changes() {
             assert_eq!(answer, fresh.locks(asked.clone()), "{what}");
             let (again, second) = counted(&f, &asked);
             assert_eq!(again, answer, "{what}");
-            assert!(
-                second < 20_000 && second < first,
-                "{what}: {first} bytes, and {second} for the answer that stands"
-            );
+            assert!(first > 0, "{what}: the answer is worked out anew");
+            assert_eq!(second, 0, "{what}: the answer stands");
         }
     }
 }
