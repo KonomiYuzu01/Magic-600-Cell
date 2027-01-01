@@ -16,7 +16,7 @@ internal static partial class Program
     {
         K0T1EveryOldArrangementOpens, K0T1EveryPanelOfTodayHasAPartOrIsNamed, K0T2TheTableOfPartsIsTheFilesTable, K0T2ThePlansGiveWayAsTheFileSays,
         K0T2TheThirdViewOpensInThePlaceOfTheViews, K0T2EveryPlanStandsInEveryWindow, K0T2AFaultyPlanFallsBackToPlain, K0T2SharesNeverGoUnderTheLeast,
-        K0T2NothingChangesWhileAnEdgeIsDragged, K0T3AUnitLeavesAndComesHomeWhole, K0T4APreviewHasItsPlaceOrSaysSo, K0T4WhatHasNothingIsNoTab, K0TheKeyboardGoesFromSeatToSeat, K0T4AWrongFileOfPlansIsSaidOnce, K0T4ADrawerFollowsTheText, K0T4AnotherStyleNeedsNoOtherPart, K0RoomsKeepTheirOldIds,
+        K0T2NothingChangesWhileAnEdgeIsDragged, K0T3AUnitLeavesAndComesHomeWhole, K0T4APreviewHasItsPlaceOrSaysSo, K0T4WhatHasNothingIsNoTab, K0T4SafeModeIsPlainForEveryPart, K0TheKeyboardGoesFromSeatToSeat, K0T4AWrongFileOfPlansIsSaidOnce, K0T4ADrawerFollowsTheText, K0T4AnotherStyleNeedsNoOtherPart, K0RoomsKeepTheirOldIds,
         K0NeedsGrowAndTheSwitchAddsNothing, K0PlainAnswersEveryQuestion, K0OutlinesTellInsideFromOutside, K0T1WhatHasNoPlaceIsSaidAndKept, K0T1ThePairKeepsItsPlace,
         K0T3EveryPartStandsOnce, K0T3ASeatKeepsItsTabAndOneDrawerIsOpen, K0T5AFormIsMadeOnce, K0T5TheGroundLiesBesideAnOutline, K0T5TheShellAsksTheFrame,
     }.Select(run => (run.Method.Name, run));
@@ -424,6 +424,20 @@ internal static partial class Program
         Check(wider > wide && seating.Of(Parts.Piece)!.Drawer && seating.Of(Parts.Shelf)!.Drawer && !seating.Of(Parts.Steps)!.Parts.Contains(Parts.Piece), "a part with nothing has a place: " + string.Join("; ", seating.Now.Select(seat => seat.Key + " " + string.Join(",", seat.Parts))));
         Check(seating.Show(Parts.Piece) && seating.Shows(Parts.Piece), "a part with nothing cannot be asked for");
         Check(!Repo("tools/looklab/app/Chrome/Ui/FrameSeats.cs").Contains("space, PartStyles.Now, Seating.Has)", StringComparison.Ordinal), "the frame lays out what is there and not what has something");
+    }
+
+    // Safe mode is `plain` for every part that asks, whatever is chosen before it or in it.
+    private static void K0T4SafeModeIsPlainForEveryPart()
+    {
+        IPartStyle? was = PartStyles.Chosen; var ring = new K0Ring(); PlainStyle plain = K0PlainStyle(); int told = 0; void Told() => told++;
+        try
+        {
+            PartStyles.Put(ring); PartStyles.Changed += Told; PartStyles.Guard(plain); Check(ReferenceEquals(PartStyles.Now, plain) && told == 1, "safe mode keeps the chosen style");
+            var other = new K0Counting(); PartStyles.Put(other); Check(ReferenceEquals(PartStyles.Now, plain) && told == 1, "a style that is chosen in safe mode stands in it"); Check(ReferenceEquals(PartStyles.Chosen, other), "the choice is lost");
+            PartStyles.Guard(null); Check(ReferenceEquals(PartStyles.Now, other) && told == 2, "safe mode does not end");
+        }
+        finally { PartStyles.Changed -= Told; PartStyles.Guard(null); PartStyles.Put(was ?? K0PlainStyle()); }
+        Check(Repo("renderer/shell/project/ShellChrome.cs").Contains("frame.SafeLook = live && overlay.SafeMode;", StringComparison.Ordinal), "the program's safe mode does not reach the look");
     }
 
     // A file of plans that is wrong in whatever way is said once, and the window stands by those of `plain`.
