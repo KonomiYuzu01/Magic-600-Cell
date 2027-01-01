@@ -165,7 +165,7 @@ public sealed class ShellChrome
         // K2: a solver has no use for the page of the program's own parts: neither the layout, nor its keys, nor the pane below.
         if (ShellJumble.Solving) workspaces = workspaces.Without(WorkspaceSet.Parts);
         // The one reader of the styles. `plain` comes out of its file from now on, and where that cannot be used the built-in one stands.
-        Styles = new StyleResolver(folder, design, themes, motions); PartStyles.Plain = (tokens, _) => Styles.Look(PlainStyle.Id, tokens);
+        Styles = new StyleResolver(folder, design, themes, motions); Controls.Into(Styles); PartStyles.Plain = (tokens, _) => Styles.Look(PlainStyle.Id, tokens);
         Baker.Folder = Path.Combine(folder, "styles", "materials");
         var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions, PlansOf = PlanSet.From(folder, Safe.Report) };
         frame.Overlays.ChildEnteredTree += child => { if (child is ChromeOverlay overlay) overlay.Motions = motions; };

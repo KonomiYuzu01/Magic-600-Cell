@@ -222,16 +222,16 @@ public sealed partial class Baker : Node, IBakePress
     internal Rid TextureOf(BakePicture? picture) => picture != null && places.TryGetValue(picture, out Place? place) ? place.Window : default;
 
     // The picture in its place. A nine-slice keeps its edges; every other picture that stands in for one of another size is drawn out.
-    internal void Show(Rid item, BakePicture picture, Rect2 at)
+    internal void Show(Rid item, BakePicture picture, Rect2 at, float cover = 1)
     {
-        Rid texture = TextureOf(picture); BakeEdges edges = picture.Edges;
-        if (picture.Wish.Nine == null) { RenderingServer.CanvasItemAddTextureRect(item, at, texture); return; }
+        Rid texture = TextureOf(picture); BakeEdges edges = picture.Edges; Color? thin = cover < 1 ? new Color(1, 1, 1, cover) : null;
+        if (picture.Wish.Nine == null) { RenderingServer.CanvasItemAddTextureRect(item, at, texture, false, thin); return; }
         var mode = picture.Wish.Tiled ? RenderingServer.NinePatchAxisMode.Tile : RenderingServer.NinePatchAxisMode.Stretch;
-        RenderingServer.CanvasItemAddNinePatch(item, at, new Rect2(0, 0, picture.Width, picture.Height), texture, new Vector2(edges.Left, edges.Top), new Vector2(edges.Right, edges.Bottom), mode, mode);
+        RenderingServer.CanvasItemAddNinePatch(item, at, new Rect2(0, 0, picture.Width, picture.Height), texture, new Vector2(edges.Left, edges.Top), new Vector2(edges.Right, edges.Bottom), mode, mode, true, thin);
     }
 
-    private static Color Flat(BakeWish wish) => new((float)wish.Flat.R, (float)wish.Flat.G, (float)wish.Flat.B, (float)wish.FlatCover);
-    internal static void Flat(Rid item, BakeWish wish, Rect2 at) { if (wish.FlatCover > 0) RenderingServer.CanvasItemAddRect(item, at, Flat(wish)); }
+    private static Color Flat(BakeWish wish, float cover = 1) => new((float)wish.Flat.R, (float)wish.Flat.G, (float)wish.Flat.B, (float)wish.FlatCover * cover);
+    internal static void Flat(Rid item, BakeWish wish, Rect2 at, float cover = 1) { if (wish.FlatCover > 0) RenderingServer.CanvasItemAddRect(item, at, Flat(wish, cover)); }
 }
 
 // One picture of a part. It goes with the part; Dispose lets it go before.
@@ -310,28 +310,53 @@ public sealed partial class BakedBox : StyleBox
         foreach (var form in forms) { BakeWish wish = form(1000, 1000).Wish; common.Add(wish.Key()); Place(wish); }
     }
 
-    private BakePicture? Place(BakeWish wish)
+    private BakeHold Place(BakeWish wish)
     {
         string key = wish.Key(); int at = holds.FindIndex(one => one.Key == key); (string Key, BakeHold Hold) use = at >= 0 ? holds[at] : (key, Hold());
         if (at >= 0) holds.RemoveAt(at); else if (holds.Count >= Most + common.Count && holds.FindIndex(one => !common.Contains(one.Key)) is >= 0 and var first) { holds[first].Hold.Dispose(); holds.RemoveAt(first); }
-        holds.Add(use); return use.Hold.Place(wish);
+        holds.Add(use); use.Hold.Place(wish); return use.Hold;
     }
 
-    // A box that found no room was drawn in flat ink by hand, and is drawn again when its picture is there. The hold knows the box weakly, so
-    // that one which is dropped is still collected.
-    private bool bare;
-    private BakeHold Hold() { BakeHold hold = baker.Book.Hold(); var box = new WeakReference<BakedBox>(this); hold.Changed += () => { if (box.TryGetTarget(out BakedBox? one)) one.Late(); }; return hold; }
-    private void Late() { if (!bare) return; bare = false; Callable.From(() => { if (IsInstanceValid(this)) EmitChanged(); }).CallDeferred(); }
-
-    public override void _Draw(Rid toCanvasItem, Rect2 rect)
+    // Who is drawn again when a picture changes its worth: where it found no room and was drawn in flat ink by hand, and where its material turns
+    // out to be none. Only they are told; a word from the box itself would go through the theme and lay out the whole window again. The box gives
+    // that word only for somebody that it cannot name. The hold knows the box weakly, so that one which is dropped is still collected.
+    private readonly HashSet<ulong> waits = new(); private bool bare, unnamed, told;
+    private BakeHold Hold() { BakeHold hold = baker.Book.Hold(); var box = new WeakReference<BakedBox>(this); hold.Changed += () => { if (box.TryGetTarget(out BakedBox? one)) one.Late(hold); }; return hold; }
+    private void Late(BakeHold hold)
     {
+        if (!bare && hold.Now?.Stage != BakeStage.Failed) { if (holds.All(one => one.Hold.Now is not { Stage: BakeStage.Waiting or BakeStage.Laying })) { waits.Clear(); unnamed = false; } return; }
+        if (told) return;
+        told = true; Callable.From(Tell).CallDeferred();
+    }
+
+    private void Tell()
+    {
+        told = false; if (!IsInstanceValid(this)) return;
+        ulong[] all = waits.ToArray(); bool word = unnamed; waits.Clear(); bare = unnamed = false;
+        foreach (ulong one in all) if (InstanceFromId(one) is CanvasItem item) item.QueueRedraw();
+        if (word) EmitChanged();
+    }
+
+    public override void _Draw(Rid toCanvasItem, Rect2 rect) => Show(toCanvasItem, rect, GetCurrentItemDrawn());
+
+    // False: a material of it cannot be used, and whoever draws has to show by itself what the picture would say. `on` is who is drawn, cover how
+    // much of it is seen.
+    public bool Show(Rid to, Rect2 rect, CanvasItem? on, float cover = 1)
+    {
+        bool good = true, waiting = false;
         foreach (var form in forms)
         {
             var (wish, grown) = form(rect.Size.X, rect.Size.Y); if (wish.Width <= 0 || wish.Height <= 0) continue;
-            var at = new Rect2(rect.Position - new Vector2(grown.Left, grown.Top), rect.Size + new Vector2(grown.Left + grown.Right, grown.Top + grown.Bottom));
-            if (Place(wish) is { } picture) baker.Show(toCanvasItem, picture, at); else { bare = true; Baker.Flat(toCanvasItem, wish, at); }
+            var at = new Rect2(rect.Position - new Vector2(grown.Left, grown.Top), rect.Size + new Vector2(grown.Left + grown.Right, grown.Top + grown.Bottom)); BakeHold hold = Place(wish); BakeStage? stage = hold.Now?.Stage;
+            if (hold.Now is { Placed: true } picture) baker.Show(to, picture, at, cover); else { bare |= stage != BakeStage.Failed; Baker.Flat(to, wish, at, cover); }
+            good &= stage != BakeStage.Failed; waiting |= stage is null or BakeStage.Waiting or BakeStage.Laying;
         }
+        if (waiting) { if (on != null) waits.Add(on.GetInstanceId()); else unnamed = true; }
+        return good;
     }
+
+    // Everything of it that is drawn at any size stands.
+    public bool Stands => holds.All(one => !common.Contains(one.Key) || one.Hold.Now?.Stage == BakeStage.Stands);
 
     public override Rect2 _GetDrawRect(Rect2 rect)
     {
