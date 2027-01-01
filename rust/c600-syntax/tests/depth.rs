@@ -80,12 +80,16 @@ fn a_long_text_is_not_a_deep_one() {
     assert!(file.diagnostics.is_empty(), "{:?}", file.diagnostics.first());
 }
 
-/// The deepest text that is read goes the whole way on a small stack in a release build. A build without optimization takes
-/// about ten times as much.
+/// Runs `test` on a small stack in a release build. A build without optimization takes about ten times as much.
+fn on_a_small_stack(test: fn()) {
+    let stack = if cfg!(debug_assertions) { 32 << 20 } else { 1 << 20 };
+    std::thread::Builder::new().stack_size(stack).spawn(test).unwrap().join().unwrap();
+}
+
+/// The deepest text that is read goes the whole way.
 #[test]
 fn the_deepest_text_that_is_read_is_lowered_and_checked() {
-    let stack = if cfg!(debug_assertions) { 32 << 20 } else { 1 << 20 };
-    std::thread::Builder::new().stack_size(stack).spawn(deepest).unwrap().join().unwrap();
+    on_a_small_stack(deepest);
 }
 
 fn deepest() {
@@ -155,6 +159,10 @@ fn deepest() {
 /// out, so it refuses one that grows too large, in words.
 #[test]
 fn a_type_that_grows_without_measure_is_refused_in_words() {
+    on_a_small_stack(growing);
+}
+
+fn growing() {
     let record =
         |levels: usize, inner: &str| format!("{}{inner}{}", "record { a = ".repeat(levels), " }".repeat(levels));
     let lists = format!("{}T{}", "List<".repeat(20), ">".repeat(20));
