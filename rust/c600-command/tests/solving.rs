@@ -1527,6 +1527,118 @@ fn only_the_beginning_that_was_said_leaves_the_row() {
     assert_eq!(killed(&f), rest);
 }
 
+/// The press "Last row", which names `phase`.
+fn again(phase: &str) -> Value {
+    edit(phase, reference("solving/draft"))
+}
+
+/// The letters `from` to `to`, as the solver types them.
+fn run(from: i64, to: i64) -> Value {
+    let letters: Vec<String> = (from..=to).map(|letter| letter.to_string()).collect();
+    typed(&format!("word[{}]", letters.join(", ")))
+}
+
+/// Never: turns that were made with a beginning of the row stand in the row again, are shown or are made a second time when
+/// the solver asks for the row that was made last, wherever the row stood and whichever phase the press names; or a press
+/// that is refused changes the row.
+#[test]
+fn the_row_that_is_asked_for_again_has_no_turn_of_a_beginning() {
+    let cases: [(&str, &[(&str, i64, i64)], &[i64], i64); 6] = [
+        ("Prepare", &[("Core", 1, 12)], &[5], 6),
+        ("Core", &[("Core", 1, 12)], &[5], 6),
+        ("Cleanup", &[("Core", 1, 12)], &[5], 6),
+        ("Prepare", &[("Prepare", 1, 12)], &[5], 6),
+        ("Prepare", &[("Prepare", 1, 2), ("Core", 3, 10), ("Cleanup", 11, 12)], &[5], 6),
+        ("Prepare", &[("Core", 1, 12)], &[5, 3], 9),
+    ];
+    for (phase, row, beginnings, first) in cases {
+        let case = format!("{phase}, {row:?}, {beginnings:?}");
+        let (mut f, mut frames) = (fixture(), c600_command::HeadlessFrames::new());
+        row.iter().for_each(|&(phase, from, to)| f.write(EDIT, edit(phase, run(from, to))));
+        beginnings.iter().for_each(|&take| begin(&mut f, &mut frames, take));
+        let left = [vec![], (first..=12).collect::<Vec<i64>>(), vec![]];
+        assert_eq!(draft(&f), left, "{case}");
+        let rest = killed(&f);
+        f.refused(EDIT, again(phase), code::NAMED_OBJECT_INVALID);
+        assert_eq!(killed(&f), rest, "{case}: a refusal changes nothing");
+        commit(&mut f, &mut frames);
+        let made = f.layer.store().log.last().unwrap().literal.clone();
+        for _ in 0..2 {
+            assert_eq!((draft(&f), f.layer.just_committed()), (NONE, Some(left[1].len())), "{case}");
+            f.act(EDIT, again(phase));
+            assert_eq!((killed(&f), draft(&f)), (rest.clone(), left.clone()), "{case}");
+            f.refused(EDIT, again(phase), code::NAMED_OBJECT_INVALID);
+            commit(&mut f, &mut frames);
+            assert_eq!(f.layer.store().log.last().unwrap().literal, made, "{case}: other turns are made");
+        }
+    }
+}
+
+/// Never: a step that the solver put before what a beginning left is lost when they ask for the row again, or the way back of
+/// either history then brings turns into the row that are on the puzzle.
+#[test]
+fn the_row_that_is_asked_for_again_keeps_the_steps_that_came_after_a_beginning() {
+    let (mut f, mut frames) = (fixture(), c600_command::HeadlessFrames::new());
+    f.write(EDIT, edit("Prepare", run(1, 2)));
+    f.write(EDIT, edit("Core", run(3, 12)));
+    let whole = killed(&f);
+    begin(&mut f, &mut frames, 5);
+    let rest = killed(&f);
+    f.write(APPEND, into("Prepare", turn(7)));
+    let row = killed(&f);
+    assert_eq!(draft(&f), [retained(7), (6..=12).collect(), vec![]]);
+    commit(&mut f, &mut frames);
+    f.act(EDIT, again("Prepare"));
+    assert_eq!(killed(&f), row);
+    // The row that was asked for stays what it is while its commits go back. Without it, the row is what each of them left.
+    go(&mut f, Direction::Undo);
+    assert_eq!(killed(&f), row);
+    f.step(Direction::Undo);
+    assert_eq!(killed(&f), row);
+    f.step(Direction::Undo);
+    assert_eq!(killed(&f), rest);
+    go(&mut f, Direction::Undo);
+    assert_eq!(killed(&f), whole);
+}
+
+/// Never: a solve in which an older build took the whole record back, with the turns of the beginning, does not open any
+/// more; or a journal takes back what no press wrote.
+#[test]
+fn a_row_that_was_taken_back_opens_as_it_was_written() {
+    let (mut f, mut frames) = (fixture(), c600_command::HeadlessFrames::new());
+    f.write(EDIT, edit("Core", run(1, 12)));
+    begin(&mut f, &mut frames, 5);
+    commit(&mut f, &mut frames);
+    taken_back(&mut f);
+    let store = f.layer.store().clone();
+    let written = |name: &str, letters: std::ops::RangeInclusive<i64>| {
+        let mut old = store.clone();
+        let write = old.log.last_mut().unwrap().record.as_mut().unwrap();
+        let word = json::object([("letters", Value::Array(letters.map(Value::Int).collect()))]);
+        let items = if word.get("letters").unwrap().as_array().unwrap().is_empty() { vec![] } else { vec![word] };
+        let payload = json::object([("parts", Value::Array(items))]);
+        let provenance = format!("{EDIT}/solving/draft/{}", c600_command::digest(&payload));
+        write.name = name.to_owned();
+        write.value = Some(c600_command::RecordValue { payload, provenance });
+        reopen(old).unwrap()
+    };
+    // The older build wrote the record of the phase that the press named as it was. There the solver took the made turns out.
+    for (name, letters) in [("solving/draft/prepare", 1..=0), (CORE, 1..=12)] {
+        let old = written(name, letters);
+        assert_eq!(old.recovery(), None, "{name}");
+        assert_eq!(old.current_draft().unwrap(), [vec![], (1..=12).collect(), vec![]], "{name}");
+        let mut f = Fixture { layer: old, shell: Shell::new(Secret::fixed(SECRET), "again") };
+        let left: Vec<String> = (6..=12).map(|letter| format!(r#"{{"letters": [{letter}]}}"#)).collect();
+        let args = row(&f, "[]", &format!("[{}]", left.join(", ")));
+        f.act(EDIT, args);
+        assert_eq!(draft(&f), [vec![], (6..=12).collect(), vec![]], "{name}");
+    }
+    for (name, letters) in [(CORE, 6..=12), (CORE, 5..=12), (CORE, 1..=0), ("solving/draft/prepare", 6..=12)] {
+        let recovery = written(name, letters.clone()).recovery().map(|error| error.code);
+        assert_eq!(recovery, Some(code::UNADMITTED_JOURNAL_ACTION), "{name} {letters:?}");
+    }
+}
+
 /// Never: what is said of a row that the solver does not see, or of no beginning of it, is written; or the way back of the
 /// desk stops at it.
 #[test]

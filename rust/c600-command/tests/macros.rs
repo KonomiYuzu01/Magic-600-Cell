@@ -780,6 +780,60 @@ fn a_forged_macro_of_a_phase_does_not_reopen() {
     }
 }
 
+/// Never: a macro of the row has turns that were made with a beginning of it already, wherever the row stood; or the solve
+/// with that macro does not open again.
+#[test]
+fn what_a_beginning_left_is_saved_without_the_turns_that_were_made() {
+    for (phase, record) in [("Core", CORE), ("Prepare", "solving/draft/prepare")] {
+        let mut f = fixture();
+        f.write(MACRO_SAVE_ROW, save("m", recipe(&[20, 21, 22])));
+        f.write(EDIT, edit(phase, typed("word[1, 2, 3, 4, 5, 6, 7, 8, 9]")));
+        f.write(ADD, add(phase, revision("m", 1)));
+        f.begin(5);
+        f.write(MACRO_SAVE_ROW, save("rest", stored(CORE)));
+        assert_eq!(f.saved("rest").letters, [6, 7, 8, 9, 20, 21, 22], "{phase}");
+        assert_eq!(f.block("macro/rest"), manual(&[&manual(&[])]), "{phase}: the macro in it is named");
+        f.begin(6);
+        f.write(MACRO_SAVE_ROW, save("last", stored(CORE)));
+        assert_eq!(f.saved("last").letters, [22], "{phase}: the end of a macro that was made in part");
+        f.play(preview());
+        for name in [CORE, record] {
+            f.refused(MACRO_SAVE_ROW, save("none", stored(name)), code::NAMED_OBJECT_INVALID);
+        }
+        f.turn_back();
+        f.write(MACRO_SAVE_ROW, save("again", stored(CORE)));
+        assert_eq!(f.saved("again").letters, [22], "{phase}");
+        let again = reopened(f.layer.store().clone());
+        assert_eq!(again.layer.records(), f.layer.records(), "{phase}");
+    }
+}
+
+/// Never: a journal gives a macro of the rest of a row the turns that were made already; or a solve in which an older build
+/// saved the whole record as a macro does not open any more.
+#[test]
+fn a_macro_of_the_rest_of_a_row_is_read_by_what_it_pins() {
+    let mut f = fixture();
+    f.write(EDIT, edit("Core", typed("word[1, 2, 3, 4]")));
+    let whole = f.pin(CORE).digest;
+    f.begin(1);
+    f.write(MACRO_SAVE_ROW, save("rest", stored(CORE)));
+    let (store, rest) = (f.layer.store().clone(), f.saved("rest"));
+    assert_ne!(rest.stored(), Some((CORE, &*whole)), "the record holds the turn that was made, too");
+    let pinned = |digest: &str, letters: &[i64]| {
+        let mut old = store.clone();
+        let mut read = Macro { source: stored_source(CORE, digest), letters: letters.to_vec(), ..rest.clone() };
+        (read.length, read.literal) = (letters.len() as u64, literal_digest(Alphabet::Full, letters));
+        let value = old.log.last_mut().unwrap().record.as_mut().unwrap().value.as_mut().unwrap();
+        value.payload = read.to_payload();
+        open(old).recovery().map(|error| error.code)
+    };
+    let (_, own) = rest.stored().unwrap();
+    assert_eq!((pinned(own, &[2, 3, 4]), pinned(&whole, &[1, 2, 3, 4])), (None, None));
+    for (digest, letters) in [(own, &[1, 2, 3, 4][..]), (&*whole, &[2, 3, 4]), (own, &[3, 4])] {
+        assert_eq!(pinned(digest, letters), Some(code::UNADMITTED_JOURNAL_ACTION), "{letters:?}");
+    }
+}
+
 /// The macros are the solver's: no run selects or adds one, no entry serves either row, and with Jumble on the draft
 /// takes none while the library still selects.
 #[test]
@@ -966,6 +1020,17 @@ impl Fixture {
 
     fn turn(&mut self, moves: &[i64]) -> u64 {
         self.play(json::object([("draft", recipe(moves))]))
+    }
+
+    /// Commits the first `take` turns of the draft, which the solver says before it.
+    fn begin(&mut self, take: i64) {
+        let of = Value::Int(self.layer.revision().workspace as i64);
+        let said = json::object([("making", json::object([("take", Value::Int(take))])), ("of", of)]);
+        self.write(EDIT, edit("Core", said));
+        let whole = self.look(preview());
+        HeadlessFrames::after(&self.layer).present(&mut self.shell, &mut self.layer, whole).unwrap();
+        let part = json::object([("first", Value::Int(take)), ("preview", Value::Int(whole as i64))]);
+        self.play(json::object([("draft", json::object([("part", part)]))]));
     }
 
     fn turn_back(&mut self) {
