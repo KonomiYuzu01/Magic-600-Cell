@@ -1760,12 +1760,13 @@ def expect_sweep(dumps: list[dict], source: dict, state: str | None) -> list[str
     flash, sweep = motions[0], motions[1]
     if abs(flash["angle"] - math.pi) > 1e-5 or flash["moving"] <= 0 or flash["phases"]:
         problems.append(f"the flash turns {flash['angle']} with {flash['moving']} moving and phases {flash['phases']}")
-    if flash["duration_ms"] != 320 or flash["ended"] != "done" or not 320 <= flash["shown_ms"] < 900:
+    half_ms = load(DESIGN / "system.json")["motion"]["durations"]["half"]
+    if flash["duration_ms"] != half_ms or flash["ended"] != "done" or not half_ms <= flash["shown_ms"] < 900:
         problems.append(f"the flash lasts {flash['duration_ms']} ms, ended {flash['ended']!r} after {flash['shown_ms']} ms")
     if chart:
-        if (final.get("outlines_shown"), final.get("outlines_ended")) != (1, 1) or not 320 <= final.get("outline_ms", 0) < 900:
+        if (final.get("outlines_shown"), final.get("outlines_ended")) != (1, 1) or not half_ms <= final.get("outline_ms", 0) < 900:
             problems.append(f"under the chart Global outlined {final.get('outlines_shown')} moved sets ({final.get('outlines_ended')} "
-                            f"ended, the last after {final.get('outline_ms')} ms), not K's once for 320 ms")
+                            f"ended, the last after {final.get('outline_ms')} ms), not K's once for {half_ms} ms")
         for static in motions[1:]:
             if static["phases"] or static["shown_ms"] != 0 or static["ended"] != "static":
                 problems.append(f"a twist swept by no view moved: {static}")

@@ -182,7 +182,7 @@ internal static partial class Program
         }
         // The draft that could not be cleared is said, before the commit and after it, and the button of a mixed solve mixes nothing.
         (K2MixHost held, SessionLifecycle holds, SolveMix half, _) = K2MixBegin(); held.Refuses[K2MixPreview] = "no"; held.Refuses[K2MixClear] = "the log is full"; held.Run(half);
-        Sequence(holds.Mixing!.Lines, new[] { "no", "The scramble still stands in the draft: the log is full" }, "a failure hides the draft");
+        Sequence(holds.Mixing!.Lines, new[] { "no", "The scramble still stands in the steps: the log is full" }, "a failure hides the draft");
         held.Refuses.Clear(); half.Again(K2P2Press); held.Run(half); Equal(half.At, MixAt.Mixed); Equal(held.Calls.Skip(3).First(), K2MixClear, "the draft is not cleared first");
         (held, holds, half, _) = K2MixBegin(); held.Refuses[K2MixClear] = "the log is full"; held.Run(half);
         Equal((half.At, holds.Mixing!.Title), (MixAt.Mixed, "The solve is mixed")); Sequence(holds.Mixing!.Answers, new[] { SessionLifecycle.ClearWord, SessionLifecycle.CloseWord }, "the answers of a mixed solve");

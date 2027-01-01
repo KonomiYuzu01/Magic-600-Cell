@@ -1426,9 +1426,9 @@ class Estimate(CycleSandbox):
         self.assertEqual(solve_test.SETTLE_S, 0.4)
         self.assertLess(solve_test.SETTLE_S, solve_test.KLM["M"])
         durations = load(solve_test.MOTION)["motion"]["durations"]
-        self.assertEqual((durations["twist"], durations["twist.queued"]), (220, 110))
+        self.assertEqual((durations["twist"], durations["twist.queued"]), (200, 110))
         self.assertEqual(solve_test.machine_seconds(56, solve_test.AT_ONCE, durations), 0.0)
-        self.assertEqual(solve_test.machine_seconds(56, solve_test.EVERY_TWIST, durations), (220 + 110 * 55) / 1000)
+        self.assertEqual(solve_test.machine_seconds(56, solve_test.EVERY_TWIST, durations), (200 + 110 * 55) / 1000)
 
     def test_with_no_completed_cycle_the_report_gives_the_budget_and_the_counts_only(self):
         # A run with a unit of another fixture, and a star cycle that stopped before its commit.
@@ -1493,7 +1493,7 @@ class Estimate(CycleSandbox):
         high = next(row for row in grid if (row["policy"], row["transfers"], row["machine"]) ==
                     ("id", True, solve_test.EVERY_TWIST))
         total = sum((row["id"]["stars"] + 2 * row["id"]["wrong_frames"] + row["id"]["buffer_stars"]) *
-                    (human["seconds"] + (220 + 110 * (row["id"]["longest"] - 1)) / 1000) for row in table["orbits"])
+                    (human["seconds"] + (200 + 110 * (row["id"]["longest"] - 1)) / 1000) for row in table["orbits"])
         self.assertEqual(high["hours"], round((total + 35 * 60) / 3600, 1))
         self.assertEqual(high["hours"], doc["hours"]["high"])
         # Stratified by orbit: a row for each of the 35, in the table's order, with both ends.

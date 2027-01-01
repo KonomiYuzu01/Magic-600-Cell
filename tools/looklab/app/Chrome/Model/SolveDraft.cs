@@ -118,7 +118,7 @@ public sealed class SolveDraft : IDraftSource
     public const string DraftRecord = "{\"draft\":{\"record\":\"solving/draft\"}}", LockRefusal = "KN2:protection.orbit_would_move";
     public const string NotRead = "not read yet", EarlierState = "earlier state", JumbleOff = "off while Jumble is on", Moved = "the solve changed meanwhile; press again", TooLong = "too long to list here",
         NoWord = "type a word, such as word[+1, -12]", NoneCommitted = "no steps were just committed", Same = "nothing new is typed", NoRow = "it needs a phase", NoPolicy = "it needs net or strict", NoRoute = "it needs live or draft", RouteUnread = "the session does not say where turns go",
-        NothingLeft = "nothing is left", NotEntered = "the typed word is not entered yet", Building = "a preview is being worked out", Checking = "a check of the draft is being worked out";
+        NothingLeft = "nothing is left", NotEntered = "the typed word is not entered yet", Building = "a preview is being worked out", Checking = "a check of the steps is being worked out";
     // The longest text that stands in the field as it is, and how much of a longer one does; how many letters and parts of a phase are listed.
     public const int FieldLimit = 2000, FieldHead = 40, LettersShown = 12, PartsShown = 6;
     // How many steps a wish to save waits for the library to be read; how many turns a check takes between two reports of its progress.
@@ -241,7 +241,7 @@ public sealed class SolveDraft : IDraftSource
     private string Holds(int first)
     {
         long? all = phases.Shown is { } now ? now.Prepare.Turns + now.Core.Turns + now.Cleanup.Turns : null;
-        return $"Committed the first {(first == 1 ? "turn" : SolveHistory.Counted(first, "turn"))}. The draft still holds all {(all is { } steps ? SolveHistory.Counted(steps, "step") : "its steps")}.";
+        return $"Committed the first {(first == 1 ? "turn" : SolveHistory.Counted(first, "turn"))}. The row still holds all {(all is { } steps ? SolveHistory.Counted(steps, "step") : "its steps")}.";
     }
 
     private static string Words(string? why) => RowWords.Plain(why) ?? SolveAction.NotNow;

@@ -32,6 +32,15 @@ internal static partial class Program
         yield return ("P1 a half turn goes the way that its grip was led", P1HalfTurn);
         yield return ("P1 what the row says has none of the words that the window gave up", P1Words);
         yield return ("P1 Enter in a text, a list or a menu makes nothing", P1Keys);
+        yield return ("P1 each of the eleven turns is on one grip, and its stop lies the way that it goes round", P1Grips);
+        yield return ("P1 a cap that cannot be read as corners has no grips", P1NoGrips);
+        yield return ("P1 a grip that is led gives the turn that it was led to", P1LedGrip);
+        yield return ("P1 a press on a grip takes its turn, and the same press the same again", P1PressedGrip);
+        yield return ("P1 each step of the row has what can be done with it", P1Lines);
+        yield return ("P1 a step that is dragged goes to where it is let go", P1Dragged);
+        yield return ("P1 a picture that an Esc took down comes back when it is asked for", P1Look);
+        yield return ("P1 the keys of the steps in the key maps of the program", P1KeyMaps);
+        yield return ("P1 no input of the window has another way to a turn", P1OneWay);
     }
 
     private static readonly UserEvent P1Press = UserEvent.Key("KeyL");
@@ -65,6 +74,8 @@ internal static partial class Program
         private (string Word, int State)? drawn;
         private int waited; private ulong waiting;
 
+        // Of each commit, whether it was told as one of the first turns alone.
+        public readonly List<bool> Parts = new();
         public P1Bench(string mode = SolveCrossing.JumbleOff) { Mode = mode; Model = new(this); Model.Changed += () => Raised++; Model.Take(Receipt()); Frames(2); }
 
         private bool On => Mode == SolveCrossing.JumbleOn;
@@ -124,7 +135,7 @@ internal static partial class Program
             if (row == PreviewWords.BuildRow) foreach (var job in jobs.Where(job => job.Row == row).ToArray()) { jobs.Remove(job); Model.Take(Receipt(row, CommandOutcome.Cancelled, "a newer request took its place") with { Job = job.Job, Source = "job" }); }
             int late = row == PreviewWords.BuildRow ? LatePreview() : Late();
             if (late > 0) { jobs.Add((Tick + late, ++Jobs, row, args)); return new(SentState.Running, Jobs); }
-            CommandReceipt receipt = End(row, args); Model.Take(receipt);
+            CommandReceipt receipt = End(row, args); if (row == PreviewWords.CommitRow) Parts.Add(Model.MakesPart); Model.Take(receipt);
             return new(SentState.Ended) { Receipt = receipt };
         }
 
@@ -146,6 +157,11 @@ internal static partial class Program
                 case StepsModel.EditRow when of["word"]!["record"] != null:
                     if (Committed == null) return Receipt(row, CommandOutcome.Refused, "no steps were just made");
                     Written(() => Phases = Committed!); return Receipt(row);
+                case StepsModel.EditRow when of["word"]!["making"] is { } said:
+                    int take = (int)said["take"]!; if ((int)of["word"]!["of"]! != Workspace) return Receipt(row, CommandOutcome.Refused, "the steps changed after this row was read");
+                    if (take < 1 || take >= Word(Phases.SelectMany(phase => phase)).Length) return Receipt(row, CommandOutcome.Refused, "the draft has no such beginning");
+                    // It stands in no history and takes nothing from the one of the desk.
+                    (begins, Workspace) = ((take, State), Workspace + 1); return Receipt(row);
                 case StepsModel.EditRow:
                     JsonNode word = of["word"]!["row"]!; Equal((int)of["word"]!["of"]!, Workspace, "an edit of another record");
                     JsonNode[] stands = Phases.SelectMany(phase => phase).ToArray();
@@ -159,9 +175,25 @@ internal static partial class Program
                     Check(shown.Presented, "a row that no frame showed");
                     if (On) Sequence(of["letters"]!.AsArray().Select(Item).ToArray(), shown.Word.ToArray());
                     pending = null; if (shown.Record) { Committed = Copy(); Phases = new List<JsonNode>[] { new(), new(), new() }; }
+                    else if (begins is var (turns, state) && state == State && Word(Phases.SelectMany(phase => phase)).Take(turns).Select(letter => letter.ToString(CultureInfo.InvariantCulture)).SequenceEqual(shown.Word)) Begun(turns);
                     Turned(shown.Word); return Receipt(row);
                 default: throw new InvalidOperationException("the row sent " + row);
             }
+        }
+
+        // What the engine leaves of the row when its first turns are made (solving.rs, `beginning`): the parts behind them, and the single turns
+        // of one that they end inside.
+        private (int Take, int State)? begins;
+        private void Begun(int turns)
+        {
+            var rest = new List<JsonNode>();
+            foreach (JsonNode part in Phases.SelectMany(phase => phase))
+            {
+                if (turns == 0) { rest.Add(part); continue; }
+                int[] letters = Word(new[] { part }); int gone = Math.Min(turns, letters.Length); turns -= gone;
+                rest.AddRange(letters.Skip(gone).Select(letter => Part(new[] { letter })));
+            }
+            (Committed, Phases) = (null, new[] { new(), rest, new List<JsonNode>() });
         }
 
         private static string Turn(JsonNode of) => $"{(int)of["cap"]!} {(int)(of["rotation"] ?? of["letter"])!}";
@@ -377,6 +409,7 @@ internal static partial class Program
         Equal((host.Model.State, host.Model.Refusal, host.Row), (ShadowState.Held, "Layer 2 holds orbit 5", " + 3 5"), "the layer's name and the step stand at the row");
         Equal(host.Put(3, 5), "Layer 2 holds orbit 5"); Equal(host.Model.Make(P1Press), "Layer 2 holds orbit 5"); Equal(host.State, 0, "a layer refused it and it was made");
         Equal(host.Model.Keep(P1Press), null); host.Rest(); Equal(host.Row, "3 5"); Equal(host.Model.Refusal, null);
+        Equal((StepsModel.LockedBy([]), StepsModel.LockedBy(["Pieces"]), StepsModel.LockedBy(["Pieces", "Places"])), ("a lock holds what it moves", "Pieces is closed and holds what it moves", "a closed layer holds what it moves: Pieces or Places"));
     }
 
     // Test 5, the row's own part: the order around it is EscOrder's.
@@ -426,7 +459,7 @@ internal static partial class Program
         // A row too long to list: its loose step is not shown, and + keeps it.
         var many = new P1Bench(); many.Phases[1].Add(P1Bench.Part(Enumerable.Repeat(9, 4001))); many.Workspace++; many.Model.Take(many.Receipt("operation.phase.edit")); many.Frames(3); Equal(many.Put(3, 5), null); many.Frames(3); Equal((many.Model.State, many.Model.Refusal), (ShadowState.Held, StepsModel.TooLong)); Equal(many.Model.Keep(P1Press), null); many.Rest(); Equal(many.Phases[1].Count, 2);
         // It is one step that says how long it is, and none of it is changed by a place that nobody was told.
-        Equal(many.Row, "4,002 turns"); Equal(many.Model.TakeOut(many.Id(0), P1Press), StepsModel.Unlisted); Equal(many.Model.There(many.Id(0), P1Press), StepsModel.Unlisted); many.Rest(); Equal(many.Model.Make(P1Press, 5), StepsModel.Unlisted); Equal(many.Phases[1].Count, 2); Equal(many.Model.Empty(P1Press), null); many.Rest(); Equal(many.Row, "");
+        Equal(many.Row, "4,002 turns"); Equal(many.Model.TakeOut(many.Id(0), P1Press), StepsModel.Unlisted); Equal(many.Model.There(many.Id(0), P1Press), StepsModel.Unlisted); many.Rest(); Equal(many.Phases[1].Count, 2); Equal(many.Model.Empty(P1Press), null); many.Rest(); Equal(many.Row, "");
     }
 
     // Test 6. The rest of it, the kill between two writes, is the engine's: rust/c600-command/tests/solving.rs.
@@ -500,12 +533,25 @@ internal static partial class Program
             var refused = new P1Bench(mode); refused.Keeps(5, 7); refused.Refuses = row => row is PreviewWords.CommitRow or "jumble.word.commit" ? "the disk is full" : null; refused.Model.Make(P1Press, 1); refused.Rest(); Equal((refused.State, refused.Row), (0, "3 5, 3 7"));
             refused.Refuses = _ => null; Equal(refused.Model.Make(P1Press), null); refused.Rest(); Equal((refused.State, refused.Row), (1, "")); Equal(refused.Made.Count, mode == SolveCrossing.JumbleOn ? 2 : P1Bench.Letters("3 5").Length + P1Bench.Letters("3 7").Length, "only the beginning that was refused before");
         }
-        // Somebody writes the row while its beginning waits, and while it is made: what they wrote is not written over.
-        foreach (bool made in new[] { false, true })
+        // The record says what is made before it is, and nothing of the row is written after it.
+        var told = new P1Bench(); told.Keeps(5, 7); told.Sent.Clear(); Equal(told.Model.Make(P1Press, 1), null); told.Rest();
+        Sequence(told.Sent.Where(row => !row.StartsWith(PreviewWords.BuildRow, StringComparison.Ordinal) && !row.StartsWith(SolveMix.CancelRow, StringComparison.Ordinal)).Select(row => row.Split(' ')[0]).ToArray(), new[] { StepsModel.EditRow, PreviewWords.CommitRow });
+        Equal(told.Model.MakesPart, false); Equal(told.Model.Make(P1Press), null); told.Rest(); Sequence(told.Parts, new[] { true, false }, "whether only the first turns were made");
+        // It cannot be said: nothing is made, and the row stands.
+        foreach (string not in new[] { "the steps changed after this row was read", "?" })
         {
-            var host = new P1Bench(); host.Keeps(5, 7); if (made) host.Late = () => 6; else host.Unseen = 4;
-            Equal(host.Model.Make(P1Press, 1), null); host.Frames(3); host.Phases[1].Add(P1Bench.Part(new[] { 9 })); host.Workspace++; host.Model.Take(host.Receipt("operation.phase.edit")); host.Rest(); host.Frames(8);
-            Equal((host.State, host.Row), (made ? 1 : 0, "3 5, 3 7, 4 1"), "made " + made); Check(host.Said.Any(words => words.EndsWith(made ? StepsModel.Meanwhile : StepsModel.Other, StringComparison.Ordinal)), "it does not say so: " + string.Join("; ", host.Said));
+            var unsaid = new P1Bench(); unsaid.Keeps(5, 7); unsaid.Refuses = row => row == StepsModel.EditRow ? not : null; unsaid.Model.Make(P1Press, 1); unsaid.Rest(); Equal((unsaid.State, unsaid.Row, unsaid.Model.Busy), (0, "3 5, 3 7", false), not);
+            unsaid.Refuses = _ => null; unsaid.Frames(4); Equal(unsaid.Model.Make(P1Press), null, not); unsaid.Rest(); Equal((unsaid.State, unsaid.Row), (1, ""), not);
+        }
+        // A row whose steps the host does not list has a beginning, too.
+        var wide = new P1Bench(); for (int n = 0; n < 3; n++) { wide.Model.Add(new("", RowStepKind.Macro, """{"record":"macro/long","version":1}""", "long", 2000) { Macro = "macro/long" }, P1Press); wide.Rest(); }
+        Equal(wide.Model.Make(P1Press, 4500), null); wide.Rest(); Equal((wide.State, wide.Made.Count, wide.Model.Row.Steps.Sum(step => step.Turns)), (1, 4500, 1500));
+        // Somebody writes the row while its beginning waits, and while it is made: what they wrote is not written over.
+        foreach (var (when, frames, state, row, says) in new[] { ("its picture is due", 3, 0, "3 5, 3 7, 4 1", StepsModel.Other), ("it is being said", 2, 0, "3 5, 3 7, 4 1", "the steps changed after this row was read"), ("it is being made", 8, 1, "3 7, 4 1", null) })
+        {
+            var host = new P1Bench(); host.Keeps(5, 7); if (says == StepsModel.Other) host.Unseen = 4; else host.Late = () => 6;
+            Equal(host.Model.Make(P1Press, 1), null); host.Frames(frames); host.Phases[1].Add(P1Bench.Part(new[] { 9 })); host.Workspace++; host.Model.Take(host.Receipt("operation.phase.edit")); host.Rest(); host.Frames(8);
+            Equal((host.State, host.Row), (state, row), when); if (says != null) Check(host.Said.Any(words => words.EndsWith(says, StringComparison.Ordinal)), $"{when}: it does not say so: " + string.Join("; ", host.Said));
         }
         // The same at every frame up to the one that shows the beginning, also where the row cannot be read just then.
         int early = 0;
@@ -590,5 +636,198 @@ internal static partial class Program
                 // While a seat key is held its turns stand on other keys, and one of them types a plus on some layouts.
                 Equal(StepKeys.Of(place, echo, true, true, true, false), takes ? StepAct.Turn : StepAct.None); Equal(StepKeys.Of(place, echo, false, true, true, false), StepAct.None);
             }
+    }
+
+    // ----- the seven grips -----
+
+    private static double[] P1Plus(double[] a, double[] b, double of = 1) => a.Zip(b, (x, y) => x + of * y).ToArray();
+    private static double P1Dot(double[] a, double[] b) => a.Zip(b, (x, y) => x * y).Sum();
+    private static double[] P1Unit(double[] a) { double length = Math.Sqrt(P1Dot(a, a)); return a.Select(x => x / length).ToArray(); }
+
+    // The eleven turns of a cell from its corners alone: a third turn goes round the three that it does not leave, a half turn turns two
+    // edges that face each other over. To: where each corner goes.
+    private static (TurnShape Shape, int[] To)[] P1Turns(IReadOnlyList<double[]> corners)
+    {
+        var turns = new List<(TurnShape, int[])>();
+        for (int still = 0; still < 4; still++)
+            for (int way = 0; way < 2; way++)
+            {
+                int[] round = Enumerable.Range(0, 4).Where(i => i != still).ToArray(); if (way == 1) Array.Reverse(round);
+                double[] middle = round.Select(i => corners[i]).Aggregate((a, b) => P1Plus(a, b)).Select(x => x / 3).ToArray();
+                double[] u = P1Unit(P1Plus(corners[round[0]], middle, -1)), v = P1Plus(corners[round[1]], middle, -1); v = P1Unit(P1Plus(v, u, -P1Dot(u, v)));
+                int[] to = { 0, 1, 2, 3 }; for (int i = 0; i < 3; i++) to[round[i]] = round[(i + 1) % 3];
+                turns.Add((new(0, u, v, Math.PI * 2 / 3), to));
+            }
+        foreach (int[] pair in new[] { new[] { 0, 1, 2, 3 }, new[] { 0, 2, 1, 3 }, new[] { 0, 3, 1, 2 } })
+        {
+            int[] to = { 0, 1, 2, 3 }; (to[pair[0]], to[pair[1]], to[pair[2]], to[pair[3]]) = (pair[1], pair[0], pair[3], pair[2]);
+            turns.Add((new(0, P1Unit(P1Plus(corners[pair[0]], corners[pair[1]], -1)), P1Unit(P1Plus(corners[pair[2]], corners[pair[3]], -1)), Math.PI), to));
+        }
+        return turns.Select((turn, i) => (turn.Item1 with { Item = i + 1 }, turn.Item2)).ToArray();
+    }
+
+    // A view straight on from a direction of its own: two axes of the screen in the cell's own space, in pixels.
+    private static Func<double[], (double X, double Y)> P1Look(Random random, IReadOnlyList<double[]> corners)
+    {
+        double[] normal = P1Unit(corners.Aggregate((a, b) => P1Plus(a, b)));
+        double[] Any(params double[][] off) { var at = Enumerable.Range(0, 4).Select(_ => random.NextDouble() - .5).ToArray(); foreach (double[] one in off) at = P1Plus(at, one, -P1Dot(at, one)); return P1Unit(at); }
+        double[] x = Any(normal), y = Any(normal, x); double size = Math.Sqrt(P1Dot(P1Plus(corners[0], corners[1], -1), P1Plus(corners[0], corners[1], -1)));
+        return point => (500 + 200 * P1Dot(point, x) / size, 400 + 200 * P1Dot(point, y) / size);
+    }
+
+    private static IReadOnlyList<double[]> P1Corners(int cell) => CapGripPlaces.CornersOf(CoreModel, cell).Select(slot => CoreModel.Home(slot, 1)).ToArray();
+
+    private static void P1Grips()
+    {
+        var random = new Random(11); int thirds = 0, halves = 0;
+        foreach (int cell in new[] { 0, 57, 311, 599 })
+        {
+            IReadOnlyList<double[]> corners = P1Corners(cell); var turns = P1Turns(corners);
+            foreach (var (shape, to) in turns) Sequence(CapGripPlaces.Goes(corners, shape)!, to, $"cell {cell}: where turn {shape.Item} takes the corners");
+            for (int view = 0; view < 40; view++)
+            {
+                var look = P1Look(random, corners); var drawn = corners.Select(look).ToArray();
+                IReadOnlyList<GripPlace> grips = CapGripPlaces.Of(corners, drawn.Select(at => ((double, double)?)at).ToArray(), turns.Select(turn => turn.Shape).ToArray());
+                Sequence(grips.Select(grip => grip.Grip), Enumerable.Range(0, CapDrag.Grips), "the grips"); Sequence(grips.SelectMany(grip => grip.Stops).Select(stop => stop.Item).Order(), Enumerable.Range(1, 11), "a turn has no stop, or two");
+                foreach (GripPlace grip in grips)
+                    foreach (GripStop stop in grip.Stops)
+                    {
+                        var (shape, to) = turns[stop.Item - 1]; int from = Enumerable.Range(0, 4).First(i => to[i] != i);
+                        if (grip.Grip < CapDrag.Corners) { thirds++; Equal(to[grip.Grip], grip.Grip, "the corner of a third turn moves"); Equal((grip.X, grip.Y), (drawn[grip.Grip].X, drawn[grip.Grip].Y)); Equal(Math.Round(stop.Degrees, 6), 120.0 * stop.Sense); }
+                        else { halves++; Equal(Math.Round(Math.Abs(stop.Degrees), 6), 180.0); }
+                        // The turn a little on: what moves goes round the middle of its round the way that the stop says.
+                        int[] round = to[to[from]] == from ? new[] { from, to[from] } : new[] { from, to[from], to[to[from]] };
+                        double[] middle = round.Select(i => corners[i]).Aggregate((a, b) => P1Plus(a, b)).Select(x => x / round.Length).ToArray();
+                        var (mx, my) = look(middle); var (ax, ay) = drawn[from]; var (bx, by) = look(CapGripPlaces.Turned(corners[from], shape, .05)); double cross = (ax - mx) * (by - my) - (ay - my) * (bx - mx);
+                        if (Math.Abs(cross) > 1) Equal(Math.Sign(cross), stop.Sense, $"cell {cell}, view {view}: turn {stop.Item} goes round the other way");
+                    }
+            }
+        }
+        Equal((thirds, halves), (4 * 40 * 8, 4 * 40 * 3));
+    }
+
+    private static void P1NoGrips()
+    {
+        IReadOnlyList<double[]> corners = P1Corners(57); var turns = P1Turns(corners).Select(turn => turn.Shape).ToArray(); var drawn = corners.Select(P1Look(new Random(3), corners)).Select(at => ((double X, double Y)?)at).ToArray();
+        Equal(CapGripPlaces.Of(corners, drawn.Select((at, i) => i == 2 ? null : at).ToArray(), turns).Count, 0, "a corner that no view shows");
+        Equal(CapGripPlaces.Of(corners, drawn.Select(at => ((double, double)?)(at!.Value.X / 10, at.Value.Y / 10)).ToArray(), turns).Count, 0, "a cap as small as a finger");
+        // With Jumble on a cap has 59 turns. The ones that take no corner to a corner are on no grip, and nor is one that the host refuses.
+        Equal(CapGripPlaces.Goes(corners, turns[0] with { Angle = 1.1 }), null); Equal(CapGripPlaces.Of(corners, drawn, turns.Select(turn => turn with { Angle = turn.Angle / 2 }).ToArray()).Count, 0);
+        IReadOnlyList<GripPlace> some = CapGripPlaces.Of(corners, drawn, turns.Skip(1).ToArray()); Equal(some.SelectMany(grip => grip.Stops).Count(), 10); Check(some.All(grip => grip.Stops.All(stop => stop.Item != 1)), "a turn that a lock refuses has a stop");
+    }
+
+    private static void P1LedGrip()
+    {
+        IReadOnlyList<double[]> corners = P1Corners(57); var turns = P1Turns(corners); var random = new Random(5);
+        for (int view = 0; view < 12; view++)
+            foreach (GripPlace grip in CapGripPlaces.Of(corners, corners.Select(P1Look(random, corners)).Select(at => ((double, double)?)at).ToArray(), turns.Select(turn => turn.Shape).ToArray()))
+                foreach (GripStop stop in grip.Stops)
+                    foreach (double hand in grip.Stops.Count == 1 ? new[] { 176.0, -176 } : new[] { stop.Degrees + 4 })
+                    {
+                        var drag = new CapDrag(new P1Now(grip.Stops)); drag.Press(57, grip.Grip, 4, 33); for (int i = 1; i <= 10; i++) drag.Move(33 + hand * i / 10, 4);
+                        // Under the hand stands the turn that it goes to, in the turn's own sense, and that is the one that comes of it.
+                        var led = CapGripPlaces.Led(grip, drag.Turned)!.Value; Equal(led.Item, stop.Item, "another turn stands under the hand"); Check(led.Done is > .95 and <= 1, "how much of it is done: " + led.Done);
+                        Equal(Math.Round(led.Degrees, 6), stop.Degrees is > 179 or < -179 ? 180.0 * Math.Sign(hand) * stop.Sense : 120, "the hand's way in the turn's own sense");
+                        CapDrop drop = drag.Release(4)!; Equal(((int)drop.Stop.Item, Math.Round(drop.Stop.Degrees * stop.Sense, 6)), (stop.Item, Math.Round(led.Degrees, 6)), "another turn arrives than the one that was led");
+                    }
+        Equal(CapGripPlaces.Led(new GripPlace(0, 0, 0, new GripStop[] { new(5, 120, 1) }), -60), null, "a way that no turn goes"); Equal(CapGripPlaces.Led(new GripPlace(0, 0, 0, new GripStop[] { new(5, 120, 1) }), 0), null);
+        Equal(CapGripPlaces.Led(new GripPlace(0, 0, 0, new GripStop[] { new(5, 120, 1) }), 60)!.Value.Done, .5);
+    }
+
+    private sealed class P1Now(IReadOnlyList<GripStop> stops) : ICapStops { public IReadOnlyList<CapStop>? Stops(int cap, int grip, ulong revision) => stops.Select(stop => new CapStop((ulong)stop.Item, stop.Degrees)).ToArray(); }
+
+    private static void P1PressedGrip()
+    {
+        var corner = new GripPlace(1, 0, 0, new GripStop[] { new(9, 120, 1), new(3, -120, -1) }); var edge = new GripPlace(4, 0, 0, new GripStop[] { new(1, 180, 1) });
+        Equal((CapGripPlaces.Pressed(corner, null, false), CapGripPlaces.Pressed(corner, null, true)), (9, 3)); Equal((CapGripPlaces.Pressed(edge, null, false), CapGripPlaces.Pressed(edge, null, true)), (1, 1));
+        // The loose step once more is the yes to it, whichever way it goes round; another grip's step is not.
+        Equal((CapGripPlaces.Pressed(corner, 3, false), CapGripPlaces.Pressed(corner, 9, true), CapGripPlaces.Pressed(corner, 1, false)), (3, 3, 9));
+    }
+
+    // ----- the part -----
+
+    private static PartLine P1Line(P1Bench host, string key, string? menu = null) => StepLines.Of(host.Model.Row, host.Model.State, menu).First(line => line.Key == key);
+
+    private static void P1Lines()
+    {
+        var host = new P1Bench(); Equal(StepLines.Of(host.Model.Row, host.Model.State, null).Single().Key, "none");
+        host.Keeps(1, 2, 4); string[] ids = host.Model.Row.Steps.Select(step => step.Id).ToArray(); string[] words = host.Model.Row.Steps.Select(step => step.Word).ToArray();
+        string[] Keys(string? menu = null) => StepLines.Of(host.Model.Row, host.Model.State, menu).Select(line => line.Key).ToArray();
+        Sequence(Keys(), ids); Sequence(Keys(ids[0]), new[] { ids[0], ids[0] + "/there", ids[0] + "/down", ids[0] + "/out", ids[1], ids[2] }); Sequence(Keys(ids[2]), new[] { ids[0], ids[1], ids[2], ids[2] + "/there", ids[2] + "/up", ids[2] + "/out" });
+        foreach (var (key, act) in new[] { ("Alt+Up", "up"), ("Alt+Down", "down"), ("Delete", "out"), ("Plus", "keep"), ("Enter", null), ("Left", null) }) Equal(StepLines.Act(key), act, key);
+        void Do(string key, string act, string? menu = null) { Equal(StepLines.Do(host.Model, P1Line(host, key, menu), act, P1Press), null, act); host.Rest(); }
+        string[] Now() => host.Model.Row.Steps.Select(step => step.Word).ToArray();
+        Do(ids[0], "down"); Sequence(Now(), new[] { words[1], words[0], words[2] }); ids = host.Model.Row.Steps.Select(step => step.Id).ToArray();
+        Do(ids[2], "up"); Sequence(Now(), new[] { words[1], words[2], words[0] }); ids = host.Model.Row.Steps.Select(step => step.Id).ToArray();
+        Do(ids[1], "out"); Sequence(Now(), new[] { words[1], words[0] });
+        // The loose step has its two signs, and a step takes its place by the menu.
+        host.Put(9, 4); host.Frames(3); ids = host.Model.Row.Steps.Select(step => step.Id).ToArray(); Check(Keys(ids[0]).Contains(ids[0] + "/replace"), "nothing puts the loose step in a step's place");
+        Do(ids[0], "replace", ids[0]); Sequence(Now(), new[] { "9 4", words[0] }); Equal(host.Model.Row.Loose, null);
+        host.Put(8, 4); host.Frames(3); Do("loose", "keep"); Equal(Now().Length, 3); host.Put(7, 4); host.Frames(3); Do("loose", "drop"); Equal((Now().Length, host.Model.Row.Loose), (3, null)); Equal(StepLines.Do(host.Model, P1Line(host, host.Model.Row.Steps[0].Id), "drop", P1Press), StepsModel.NoLoose);
+        // The bracket: its two lists, and "back", which has nothing to press.
+        ids = host.Model.Row.Steps.Select(step => step.Id).ToArray(); Do(ids[0], "there", ids[0]); var lines = StepLines.Of(host.Model.Row, host.Model.State, null);
+        Equal((lines[0].Key, lines[2].Key, lines[^1].Key, lines[^1].Stop), ("there", "act", "back", false)); Equal(StepLines.Do(host.Model, lines[^1], "out", P1Press), null); host.Rest(); Equal(StepLines.Of(host.Model.Row, host.Model.State, null).Count, lines.Count, "back was taken out alone");
+        Do("there", "open"); Check(!host.Model.Row.Steps.Any(step => step.Kind == RowStepKind.Bracket), "the bracket is still there"); Equal(host.State, 0, "an edit of the row turned the puzzle");
+    }
+
+    private static void P1Dragged()
+    {
+        var host = new P1Bench(); host.Keeps(1, 2, 3, 4, 5); string[] ids = host.Model.Row.Steps.Select(step => step.Id).ToArray(); var lines = StepLines.Of(host.Model.Row, host.Model.State, null);
+        Equal((StepLines.Dragged(lines, ids[0], ids[3]), StepLines.Dragged(lines, ids[4], ids[1]), StepLines.Dragged(lines, ids[2], ids[2]), StepLines.Dragged(lines, ids[2], null), StepLines.Dragged(lines, "none", ids[2])), (3, -3, null, null, null));
+        // Three and three: what is dragged out of "there" goes nowhere in "act", which has as many.
+        host.Keeps(6); string third = host.Model.Row.Steps[2].Id; host.Model.There(third, P1Press); host.Rest(); lines = StepLines.Of(host.Model.Row, host.Model.State, null);
+        string[] steps = lines.Where(line => line.Of is StepOf).Select(line => line.Key).ToArray(); int there = lines.ToList().FindIndex(line => line.Key == "act") - 1; Equal(there, 3);
+        Equal((StepLines.Dragged(lines, steps[0], steps[2]), StepLines.Dragged(lines, steps[0], steps[^1])), (2, null));
+    }
+
+    private static void P1Look()
+    {
+        var host = new P1Bench(); Equal(host.Model.Look(P1Press), StepsModel.Nothing); host.Keeps(1, 2); host.Frames(4); Check(host.Model.Preview != null, "the row has no picture");
+        int sent = host.Sent.Count; Equal(host.Model.Look(P1Press), null); Equal(host.Sent.Count, sent, "a picture that stands is asked for again");
+        host.Other(() => host.State++, "session.undo"); host.Rest(); host.Frames(4); host.Model.Look(P1Press); host.Frames(4); Check(host.Model.Preview != null, "the picture does not come back"); Equal(host.Model.Row.Steps.Count, 2);
+    }
+
+    private static void P1KeyMaps()
+    {
+        CommandRegistry registry = K2KeysRegistry(); Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, Keymap.Parse(Read("data/design/keymap.json"), registry));
+        foreach (string view in new[] { "global-view", "local-view" })
+            Equal((keys.Resolve("Enter", new[] { view })?.Command, keys.Resolve("Plus", new[] { view })?.Command, keys.Resolve("F4", new[] { view })?.Command, keys.Resolve("J", new[] { view, Keymap.Global })?.Command), (PreviewWords.CommitRow, StepsModel.KeepRow, "script.bar", StepsModel.TurnRow), view);
+        foreach (string row in new[] { "input.destination.set", "operation.phase.select" }) Check(keys.Bindings.All(key => key.Command != row), row + " has a key still"); Equal(keys.Bindings.Count(key => key.Command == StepsModel.KeepRow), 2);
+        Equal((keys.Resolve("Ctrl+Enter", new[] { Keymap.Global })?.Command, keys.Resolve("Plus", new[] { Keymap.Global })), (PreviewWords.CommitRow, null));
+        // What the solver reads of the rows has none of the words that the window gave up.
+        registry.Relabel(Read("data/design/command-labels.json"));
+        foreach (string row in new[] { StepsModel.TurnRow, StepsModel.KeepRow, StepsModel.EditRow, StepsModel.MacroRow, "input.destination.set", "operation.phase.select", "operation.check", JumbleTurnRow.Row })
+            foreach (string words in new[] { registry.Commands[row].Label, registry.Commands[row].Help ?? "", Instead.Of(row) ?? "" }) Check(!System.Text.RegularExpressions.Regex.IsMatch(words, @"\b(draft|direct|prepare|core|cleanup|phase)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase), $"{row}: {words}");
+    }
+
+    // Named loss 1: a turn that was not seen first. The ways of the window to a turn are read in its source, where each goes to the steps.
+    private static void P1OneWay()
+    {
+        K2P4InOrder(Repo(K2P4Shell + "Shell.cs"), "a turning key", "private void SendTurn(", "if (!key.Second && ShellAdapters.Steps.Takes && D02.ShellTurn.ItemOf(chord) is { } item)", "if (!key.Echo) AsPress(qpc, () => ShellAdapters.Steps.Key(chord, (int)item));", "return;", "library.KeyPost(");
+        K2P4InOrder(Repo(K2P4Shell + "ShellChrome.cs"), "a held seat's key", "own.Turn is { Revision: null } first && ShellAdapters.Steps.Takes) ShellAdapters.Steps.Turn(", "ShellAdapters.CrossingTurn.CommitMenuTurn(");
+        K2P4InOrder(Repo(K2P4Shell + "ShellChrome.cs"), "Enter and the plus", "StepKeys.Of(Routes.Place(), echo, false, _liveSeats.Active,", "if (StepKey(name, key.Echo) is { } ofSteps)", "_ownKey?.Invoke(key, name, ofSteps);");
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Crossing.cs"), "the radial of a held cap, and the record's Again", "if (ShellAdapters.Steps.Takes) ShellAdapters.Steps.Put(cap, item, asked); else CommitMenuTurn(", "ShellAdapters.Steps.Put(done.Letters[0].Cap, done.Letters[0].Item, asked);");
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Turns.cs"), "the ring", "ShellAdapters.Steps.Put(turn.Cell, turn.Item, asked);"); Check(!Repo(K2P4Shell + "ShellAdapters.Turns.cs").Contains(".Send(", StringComparison.Ordinal), "the ring sends a turn itself");
+        // Enter is asked for Local's own turn first, wherever a row of the key map or a waiting preview could take it.
+        string chrome = Repo(K2P4Shell + "ShellChrome.cs"); K2P4InOrder(chrome[chrome.IndexOf("internal bool TakePreviewKey(", StringComparison.Ordinal)..], "Enter of Local's turn", "if (LocalHas(name)) return false;", "if (StepKey(name, key.Echo) is { } ofSteps)", "Frame.PreviewKey(name, PreviewRow)");
+        K2P4InOrder(chrome[chrome.IndexOf("private bool TakesPress(", StringComparison.Ordinal)..], "Enter of Local's turn and the key map", "if (LocalHas(name)) return false;", "return Frame.Claims(name,");
+        foreach (var (state, make) in SilentStates.Where(state => state.Name != "Jumble off"))
+        {
+            SilentWindow w = make(); bool busy = state is "Down held" or "check running" or "turn refused" or "the record stands" || state.StartsWith("turn clear", StringComparison.Ordinal);
+            Equal(SliceKeys.HasEnter(w.Slice, w.Now, true), busy, "a row stands: " + state); Equal(SliceKeys.HasEnter(w.Slice, w.Now, false), busy || state != "a preview waits", "no row: " + state);
+            Equal(SliceKeys.HasEnter(w.Slice, w.Now with { Local = false }, false), busy, "Global, no row: " + state); Equal(SliceKeys.HasEnter(w.Slice, w.Now with { Here = false }, false) || SliceKeys.HasEnter(w.Slice, w.Now with { Jumble = false }, false), false, state);
+        }
+        // Local's turn that is checked and clear still waits for Enter. A turn of the steps put after it is the one that Enter means: every way to the
+        // steps takes Local's down first, whatever it has come to (found by the read of da13eac90: Enter made the older turn).
+        foreach (var (state, make) in SilentStates.Where(state => state.Name.StartsWith("turn clear", StringComparison.Ordinal) || state.Name == "check running"))
+        {
+            SilentWindow w = make(); Check(SliceKeys.HasEnter(w.Slice, w.Now, true), "Enter is Local's: " + state); w.Slice.Drop(null); Check(!SliceKeys.HasEnter(w.Slice, w.Now, true), "Enter is the row's again: " + state);
+        }
+        string steps = Repo(K2P4Shell + "ShellAdapters.Steps.cs"); K2P4InOrder(steps[steps.IndexOf("public void Put(", StringComparison.Ordinal)..], "the steps take Local's turn down", "\n        D02.ShellSlice.Escape();", "model.Put(turn, asked)");
+        // Esc takes what is not kept before the preview, and a close of the window names the steps that only it has.
+        K2P4InOrder(Repo(K2P4Shell + "ShellChrome.cs"), "Esc", "else if (ShellSlice.Escape()) { }", "else if (ShellAdapters.Steps.Escape()) { }", "_preview is { Pending: true }"); K2P4InOrder(Repo(K2P4Shell + "Shell.Input.cs"), "Esc before the preview", "EscOrder.BeforePreview(", "ShellAdapters.Steps.Loose)");
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Draft.cs"), "a close", "Unentered => ShellAdapters.Steps.Unkept;");
+        // The first turns leave the row with their commit: the line that says that the row still holds them stands for the others alone.
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Steps.cs"), "a part that is made", "TookPart = _model?.MakesPart == true", "_model?.Take(receipt);"); K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Draft.cs"), "what is said of a part", "if (!ShellAdapters.Steps.TookPart)");
     }
 }

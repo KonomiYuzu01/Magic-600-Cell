@@ -88,6 +88,12 @@
  },
  "follows": {
   "+ P1": "",
+  "CapGrips": "cap held loose revision seen sign under",
+  "CapGrips.Now": "Here",
+  "PolicyLine": "offer",
+  "StepsAdapter": "Pointed PointedAtNone TookPart _adopted _again _byHand _cap _corners _desk _drew _handRow _moment _none _otherWay _phase _shapes _shapesOf _shown _unread",
+  "StepsModel": "Refusal Row after answered before block due edition flight going gone ids kept last late led live loose made making orphans picture places present revision sending shadow waiting words",
+  "StepsRowView": "dragged due from menu on rows told",
   "+ P2": "",
   "+ P3": "",
   "+ P4": "",
@@ -261,6 +267,8 @@
  },
  "window": {
   "+ P1": "",
+  "CapGrips": "hand",
+  "StepsAdapter": "_model _presses _seat",
   "+ P2": "",
   "+ P3": "",
   "+ P4": "",

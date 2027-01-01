@@ -2000,11 +2000,10 @@ class SampleMode(unittest.TestCase):
         self.assertIn("inspect = LabInspect.Create(app, frame, demo);", text(ROOT / "tools" / "looklab" / "app" / "Live" / "LabFrame.cs"))
 
     def test_a_twist_key_reaches_a_live_session_in_sample_mode(self):
-        # The owner's list: J did not twist in sample mode. The keymap binds J to the twist row, which sample mode's
-        # draft phase carries out, so the chrome took J. With a live session a twist key is not taken; the frame's own
+        # The owner's list: J did not twist in sample mode. The keymap binds J to the twist row, so the chrome took J. With a live session a twist key is not taken; the frame's own
         # keys are still asked first (Claims), and the twist scripts run in sample mode.
         keymap = json.loads(text(ROOT / "tools" / "looklab" / "data" / "design" / "keymap.json"))
-        twists = [b for b in keymap["bindings"] if b["command"] == "operation.phase.append_twist"]
+        twists = [b for b in keymap["bindings"] if b["command"] == "twist.apply"]
         self.assertEqual([(b["key"], b["context"]) for b in twists], [("J", "global")])
         chrome = text(PROJECT / "ShellChrome.cs")
         takes = chrome[chrome.index("    public bool Takes(InputEventKey key)"):chrome.index("    private readonly TypedRun _typed")]
@@ -3080,7 +3079,7 @@ class D02Repair(unittest.TestCase):
         # C2-1's nit: a UserEvent is made only by an input handler, in the list control.
         app = ROOT / "tools" / "looklab" / "app"
         makers = sorted(path.name for path in app.rglob("*.cs") if "UserEvent.Key(" in text(path) or "UserEvent.Click(" in text(path))
-        self.assertEqual(makers, ["JumbleHost.cs", "JumbleLists.cs", "PieceFilterUi.cs"])
+        self.assertEqual(makers, ["JumbleHost.cs", "JumbleLists.cs", "PieceFilterUi.cs", "StepsRowView.cs"])
         # The host makes them only for the palette's Enter: on filter.apply, and (B32 findings) on the repair list's
         # focus and stage rows, where the solver names the row; the focus layer editor makes its Apply click.
         host_text = text(app / "Chrome" / "Ui" / "JumbleHost.cs")

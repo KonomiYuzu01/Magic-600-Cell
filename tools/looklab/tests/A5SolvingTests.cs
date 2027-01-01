@@ -53,7 +53,7 @@ internal static partial class Program
         // The lab shows the owner's words without editing the command table.
         CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
         registry.Relabel(Read("data/design/command-labels.json"));
-        Check(registry.Commands["target.current.set"].Label == "Set Target" && registry.Commands["input.destination.set"].Label == "Draft or Direct" && registry.Commands["operation.phase.select"].Label == "Select phase Prepare / Core / Cleanup", "the owner's words for the solving commands");
+        Check(registry.Commands["target.current.set"].Label == "Set Target" && registry.Commands["operation.phase.append_twist"].Label == "Keep the turn as a step" && registry.Commands["operation.phase.edit"].Label == "Edit the steps", "the words for the solving commands");
         Refuse(() => registry.Relabel("{\"labels\":{\"no.such\":\"x\"}}"), "unknown command");
     }
 
@@ -225,9 +225,9 @@ internal static partial class Program
             }
             Check(actions >= 2, file + ": the scan found too few actions");
         }
-        // The solving surface from the keyboard alone: eleven commands have a key, and the orbit jump is a held key.
-        string[] keyed = { "target.current.set", "target.next.set", "target.next.activate", "target.next.clear", "buffer.assign", "target.frame.set", "input.destination.set", "intent.set",
-            "operation.phase.select", "operation.phase.edit", "operation.phase.append_twist" };
+        // The solving surface from the keyboard alone: nine commands have a key, and the orbit jump is a held key.
+        string[] keyed = { "target.current.set", "target.next.set", "target.next.activate", "target.next.clear", "buffer.assign", "target.frame.set", "intent.set",
+            "operation.phase.edit", "twist.apply" };
         foreach (string id in keyed) Check(keys.Bindings.Any(b => b.Command == id), id + " has no key");
         Check(File.ReadAllText(Path.Combine(Lab, "app/Chrome/Ui/OrbitRail.cs")).Contains("Key.O ", StringComparison.Ordinal), "the orbit jump lost its key");
         // Each workspace has a word limit, and the running sweep holds each screen to it.

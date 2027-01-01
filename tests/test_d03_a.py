@@ -511,6 +511,7 @@ class A2SiblingRows(unittest.TestCase):
 # them. The list may only shrink, and it matches the sites exactly (C2): track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
 # bar's scrub slider in SessionPanels.cs is no button), D4 cleared ScriptWidgets.cs's, and C6 clears its own.
 FOCUS_ALLOWLIST = {
+    "CapGrips.cs": 1,  # the grips lie in the views; the turning keys and the ring make the same turns
     "ChromeFrame.cs": 1,
     "DraftLine.cs": 4,
     "FrameParts.cs": 1,  # the band's buttons while the pointer presses, so that they take no keys from the view; the next key makes Tab reach them
@@ -589,7 +590,7 @@ class FixEscapeDoesOneThing(unittest.TestCase):
         """Reduced run, defect 3: one Escape unpinned the key map and also cancelled the latest task, because the unpin sat
         outside the else-if chain; after Enter ran a palette row that pinned the key map, the next Escape did both. One
         Escape does one thing: an open overlay, then the window of the record, then the pinned key map, then a side panel's drawer (Q2.1), then the tuning panel's live change, then the
-        slice that was let go and is being checked (K2 P7), then the preview
+        slice that was let go and is being checked (K2 P7), then the loose step of the row (ADR round, P1), then the preview
         (K2 P2, the owner's pick B1.3: a preview goes before a job's stop is made ready), then an orbit's page that has the keyboard, then the wait of a script for a
         click (K2), then cancel
         (ADR-D01.26, "Esc cancels", when nothing is open), then focus mode, then the maximised pair."""
@@ -601,7 +602,7 @@ class FixEscapeDoesOneThing(unittest.TestCase):
         # K2 gap 11w: the window of the solve's record lies under every overlay and over all the rest.
         self.assertEqual(steps[1], "else if (ShellAdapters.Record.Escape()) { }")
         self.assertEqual(steps[2], "else if (keyMap is { Shown.Pinned: true }) keyMap.Shown.Pin(false);")
-        order = ["frame.OpenOverlay", "Record.Escape()", "Shown.Pinned", "frame.CloseDrawer()", "Tuning.Escape()", "ShellSlice.Escape()", "_preview is { Pending: true }", "Rail.Escape()", "Views.Escape()", "CancelLatest()",
+        order = ["frame.OpenOverlay", "Record.Escape()", "Shown.Pinned", "frame.CloseDrawer()", "Tuning.Escape()", "ShellSlice.Escape()", "Steps.Escape()", "_preview is { Pending: true }", "Rail.Escape()", "Views.Escape()", "CancelLatest()",
                  "frame.Model.FocusMode", "frame.Model.PairMaximised"]
         self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(12)))
 

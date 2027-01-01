@@ -27,7 +27,7 @@ internal static partial class Program
     {
         Equal((PieceButtons.All[0].Id, PieceButtons.All[0].Row, PieceButtons.Argument(PieceButton.Turn, 7)), (PieceButton.Turn, "twist.radial", null));
         Check(K2KeysRegistry().Commands.ContainsKey(TurnRing.Row) && !SampleRows.Has(TurnRing.Row), "only a sample opens the ring");
-        RadialMenu ring = TurnRing.Menu(57, null); Equal(ring.Label, "Turn C58"); Check(ring.InSectors, "the sectors do not hold the turns"); Equal(TurnRing.Menu(57, "Core").Label, "Turn C58, into Core");
+        RadialMenu ring = TurnRing.Menu(57); Equal(ring.Label, "Turn C58"); Check(ring.InSectors, "the sectors do not hold the turns"); Equal(TurnRing.At(1), 10);
         Sequence(ring.Entries.Select(entry => TurnRing.Read(entry.Argument)!.Value).OrderBy(turn => turn.Item), Enumerable.Range(1, 11).Select(item => (57, item)), "the ring's turns");
         // Each pair of a sector is a turn and its way back, and the half-turns stand apart.
         for (int pair = 0; pair < 8; pair += 2) { string one = TurnRing.Turns[pair].Cycle; Equal(TurnRing.Turns[pair + 1].Cycle, $"({one[1]}{one[3]}{one[2]})"); }
@@ -101,7 +101,7 @@ internal static partial class Program
         var (left, top) = TurnRing.Centre(220, 150, new PieceBox(0, 0, 500, 320), new PieceBox(300, 100, 200, 200)); Equal(left, 220.0); Check(top is >= 150 and <= 170, "outside the pane");
         // By keyboard: the ring's keys point and Enter makes; a path of two digits only points. The view is not dimmed.
         K2P4InOrder(Read("app/Chrome/Ui/ShortcutSheet.cs"), "the ring by keyboard", "ground.SelfModulate with { A = beside == null ? 1 : 0 };", "if (shows != null && key is \"Enter\"", "return Choose(Pointed);", "First = 0; Point(Pointed < 0", "if (shows == null || named < 0) return Choose(named);", "First = 0; Point(named);");
-        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Turns.cs"), "a frame without a ring", "if (!open && _made is null && _ghost.Of is null) return;", "TurnRing.Read(_ring.Menu!.Entries[at].Argument) : _made;", "library.TurnTransform(");
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Turns.cs"), "an entry is a turn as a key is one, and the ring points", "ShellAdapters.Steps.Put(turn.Cell, turn.Item, asked);", "TurnRing.Read(_ring.Menu!.Entries[at].Argument) : null;", "_ring!.Say(TurnRing.NoPicture)");
     }
 
     // Q4.2: each role takes the chosen piece or place and a typed name in its own line, on a solved puzzle too; the buffers change

@@ -24,9 +24,9 @@ internal static partial class Program
         string adapters = Repo(K2P4Shell + "ShellAdapters.cs"), chrome = Repo(K2P4Shell + "ShellChrome.cs");
         // The three are asked for a control only once they are built, and before nothing of a place is made without one.
         K2P4InOrder(adapters, "the places", "public static void Place(ChromeFrame frame, CommandRegistry registry)", "of.Missing == null ? of.Part(frame, registry) : null;",
-            "if (part(Rail) is { } rail) frame.SetPairHead(rail);", "{ part(Strip), part(Draft) }", "if (parts.Length == 0) return;", "new VBoxContainer", "frame.AddPane(", "new SolvingSteps(", "frame.Model.Changed +=");
+            "if (part(Rail) is { } rail) frame.SetPairHead(rail);", "if (part(Strip) is not { } target) return;", "Steps.Above = target;", "new SolvingSteps(", "frame.Model.Changed +=");
         Check(adapters.Contains("Control? Part(ChromeFrame frame, CommandRegistry registry) => null;", StringComparison.Ordinal), "a part hands over a control without saying so");
-        foreach (string part in new[] { "Rail", "Strip", "Draft" })
+        foreach (string part in new[] { "Rail", "Strip" })
         {
             string own = Repo(K2P4Shell + "ShellAdapters." + part + ".cs");
             // A part that is not built says so by the default, and draws and answers nothing.
@@ -57,7 +57,7 @@ internal static partial class Program
         model.Close("steps"); Equal(Tree(model.Centre), "(preview | pair)");
         steps.Show(); Equal(Tree(model.Centre), "(pair | (preview | steps))");
         // The parts stand in the column in the order of the solve.
-        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.cs"), "the column", "{ part(Strip), part(Draft) }", "foreach (Control step in parts) column.AddChild(step);");
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Steps.cs"), "the column", "return _view = new StepsRowView(", "Above", "ShellAdapters.Draft.Below("); K2P4InOrder(Read("app/Chrome/Ui/StepsRowView.cs"), "the column", "above", "below");
     }
 
     // Never: the sample mode loses a row or takes its answers from an empty adapter.

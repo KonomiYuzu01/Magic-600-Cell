@@ -22,7 +22,7 @@ internal static partial class Program
         K2LeftEachOpeningIsLookedAtOnce, K2LeftAnUnknownEndIsLookedUp, K2LeftASolveThatIsShutHasAWayOut, K2LeftATypedWordGoesAlongWithAnUndo,
     }.Select(run => (run.Method.Name, run));
 
-    private const string K2LeftSolved = "The solve is there and still solved", K2LeftStands = "The scramble still stands in the draft.";
+    private const string K2LeftSolved = "The solve is there and still solved", K2LeftStands = "The scramble still stands in the steps.";
     private static readonly SolveOrigin K2LeftWorkspace = new("workspace", null, null, null, null, null, null, null), K2LeftScramble = new("scramble", null, null, null, null, null, null, null) { Length = 1000, Seed = 7 };
 
     // The newest step of a solve's history, as the host's page reads: its row, where it came from, and the state after it.

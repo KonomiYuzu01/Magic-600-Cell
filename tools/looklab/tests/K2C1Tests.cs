@@ -1281,7 +1281,7 @@ internal static partial class Program
 
         // From the file: a layout of its own and one of the program's, keys, one of them let go, one of a tool; a tool that this
         // build does not have, and a key that the host keeps, by their numbers in the file.
-        var host = new K2C1Host(K2C1Studio with { Keys = new() { ["F8"] = "display.frame.toggle", ["F9"] = "tool.mine.see", ["Q"] = "" , ["Enter"] = "layout.undo" }, Tools = new[] { "residuals" }, Layouts = new() { ["reference"] = ("Learn", K2C1Stacked), ["mine"] = ("Mine", K2C1Stacked) } })
+        var host = new K2C1Host(K2C1Studio with { Keys = new() { ["F8"] = "display.frame.toggle", ["F9"] = "tool.mine.see", ["U"] = "" , ["Enter"] = "layout.undo" }, Tools = new[] { "residuals" }, Layouts = new() { ["reference"] = ("Learn", K2C1Stacked), ["mine"] = ("Mine", K2C1Stacked) } })
             { Dropped = "[{\"place\":\"keymap[3]\",\"code\":\"kept-key\",\"message\":\"Enter stays with twist.commit\"},{\"place\":\"tools[0]\",\"code\":\"not-built\",\"message\":\"tool replacements are not in this build\"}]" };
         host.File.Keys.Remove("Enter"); window = new K2C1Window(host); host.File.Keys["Enter"] = "layout.undo"; window.Overlay.SessionChanged();
         string[] own = window.Own; Sequence(own.Where(line => line.Contains("Not kept")), Array.Empty<string>(), "what the file has is not kept: " + string.Join("; ", own));

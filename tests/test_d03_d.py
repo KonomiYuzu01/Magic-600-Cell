@@ -439,7 +439,7 @@ class D6CommandBar(unittest.TestCase):
     """Part 2, D6 (ADR-D03.36, .37; T4-Q1 (1), T4-Q7 (1)): the command bar opens in the routed view's status line
     without dimming, echoes its call there with its result, and Enter opens it from a view context while F4 stays."""
 
-    def test_the_bar_has_a_row_and_enter_in_the_two_view_contexts(self):
+    def test_the_bar_has_a_row_and_f4_in_the_two_view_contexts(self):
         import json
         design = LAB / "data" / "design"
         rows = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
@@ -450,7 +450,9 @@ class D6CommandBar(unittest.TestCase):
         self.assertIn("if (!registry.Commands.ContainsKey(id)) registry.Add(", scripts)
         over = json.loads(text(design / "keymap-d03.json"))["bindings"]
         self.assertEqual(sorted((b["key"], b["context"]) for b in over if b["command"] == "script.bar"),
-                         [("Enter", "global-view"), ("Enter", "local-view")])
+                         [("F4", "global-view"), ("F4", "local-view")])
+        # ADR round, P1: Enter in a view makes the row of steps.
+        self.assertEqual(sorted(b["context"] for b in over if (b["key"], b["command"]) == ("Enter", "operation.execute")), ["global-view", "local-view"])
         base = json.loads(text(design / "keymap.json"))["bindings"]
         self.assertEqual([b for b in base if b["key"] == "Enter"], [])
         self.assertNotIn('"script.bar"', text(design / "keymap.json"))

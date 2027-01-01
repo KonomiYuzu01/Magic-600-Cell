@@ -128,7 +128,7 @@ const CANCEL_STEP: Duration = Duration::from_millis(10);
 /// How long a run waits for the unsaved texts to be written first: no disk keeps the solver from running a script.
 const TEXTS_FIRST: Duration = Duration::from_secs(1);
 /// The row a program's proposal names (KN5.9).
-const PREVIEW_ROW: &str = "operation.preview";
+pub(crate) const PREVIEW_ROW: &str = "operation.preview";
 /// The rows served only for 600-cell-Full with Jumble off; reading one on a jumbled solve stops with
 /// `KN5:input.retained_tool_needs_jumble_off`.
 const FULL_ONLY_ROWS: [&str; 9] = [

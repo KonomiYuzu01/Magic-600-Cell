@@ -88,8 +88,7 @@ internal sealed partial class PieceAdapter : IPieceAdapter
         _pages.Detach();
         _locks.Detach();
         _buttons.Clear();
-        _ghost.Clear();
-        (_seat, _strip, _ring, _made, _adopted) = (null, null, null, null, 0);
+        (_seat, _strip, _ring, _adopted) = (null, null, null, 0);
     }
 
     public (int Piece, int? Slot)? Picked => D02.ShellPick.NowAt(_adopted) is { } now ? ((int)now.Piece, (int?)now.Slot) : null;
@@ -99,7 +98,7 @@ internal sealed partial class PieceAdapter : IPieceAdapter
         _pages.Forget();
         _locks.Forget();
         _buttons.Clear();
-        (_made, _opened) = (null, 0);
+        _opened = 0;
         if (_strip is { } strip && GodotObject.IsInstanceValid(strip)) strip.Show(null);
     }
 

@@ -77,9 +77,9 @@ internal static partial class Program
         string First(int turns, int of) => $"{{\"draft\":{{\"part\":{{\"first\":{turns},\"preview\":{of}}}}}}}";
         // The host works the part out beside the frames, and holds no preview meanwhile.
         Built(7, SolveDraft.DraftRecord); host.Settle(); Built(8, First(2, 7)); Commits(8);
-        Sequence(host.Told, new[] { "Committed the first 2 turns. The draft still holds all 5 steps." }, "after a part: " + string.Join(" | ", host.Told)); Equal((K2UndoCounts(host), host.View.Offer), ("1 turn | 3 turns | 1 turn", null));
+        Sequence(host.Told, new[] { "Committed the first 2 turns. The row still holds all 5 steps." }, "after a part: " + string.Join(" | ", host.Told)); Equal((K2UndoCounts(host), host.View.Offer), ("1 turn | 3 turns | 1 turn", null));
         // A part of a part is one of the draft too, and one turn is one.
-        host.Told.Clear(); Built(9, SolveDraft.DraftRecord); Built(10, First(4, 9)); Built(11, First(1, 10)); Commits(11); Sequence(host.Told, new[] { "Committed the first turn. The draft still holds all 5 steps." }, "after a part of a part: " + string.Join(" | ", host.Told));
+        host.Told.Clear(); Built(9, SolveDraft.DraftRecord); Built(10, First(4, 9)); Built(11, First(1, 10)); Commits(11); Sequence(host.Told, new[] { "Committed the first turn. The row still holds all 5 steps." }, "after a part of a part: " + string.Join(" | ", host.Told));
         // The part of another word, and the whole draft, leave nothing to say here.
         host.Told.Clear(); Built(12, "{\"draft\":\"word[1, 2, 3]\"}"); Built(13, First(2, 12)); Commits(13); Built(14, SolveDraft.DraftRecord); host.Commits(); host.Settle(); Equal(host.Told.Count, 0, "said of another word: " + string.Join(" | ", host.Told));
     }

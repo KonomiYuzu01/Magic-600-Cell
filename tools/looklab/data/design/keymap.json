@@ -295,19 +295,9 @@
       "command": "target.next.clear"
     },
     {
-      "key": "Q",
-      "context": "global",
-      "command": "input.destination.set"
-    },
-    {
-      "key": "P",
-      "context": "global",
-      "command": "operation.phase.select"
-    },
-    {
       "key": "J",
       "context": "global",
-      "command": "operation.phase.append_twist"
+      "command": "twist.apply"
     },
     {
       "key": "U",

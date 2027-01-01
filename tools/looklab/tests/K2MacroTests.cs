@@ -466,6 +466,6 @@ internal static partial class Program
         Equal(Regex.Matches(adapter, @"_macros\.(Step|Press)\(").Count, 2, "another place reads or presses"); Equal(Regex.Matches(adapter, @"seat\.Send\(").Count, 1, "another place sends"); Check(adapter.Contains("_seat?.Run(row, argument, UserEvent.Click(\"library\"))", StringComparison.Ordinal), "the dock has a way of its own");
         Check(adapter.IndexOf("seat.Prepare()", StringComparison.Ordinal) is > 0 and var prepared && prepared < adapter.IndexOf("_macros.Press(", StringComparison.Ordinal), "a press goes before the keys on their way");
         Check(Regex.IsMatch(adapter, @"library\.SolveRead\(seat\.Host, request, present\);\s*return seat\.Follow\(\) \? request\.Failed\(SessionRows\.OtherSession\) : answer;"), "the window uses an answer before it follows the host");
-        Check(adapters.Contains("new IShellAdapter[] { History, Draft, Macros, ", StringComparison.Ordinal), "the library's rows go to another package"); Check(chrome.Contains("panel.Id == \"library\" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)", StringComparison.Ordinal), "the program's Library is not the solve's");
+        Check(adapters.Contains("new IShellAdapter[] { History, Steps, Draft, Macros, ", StringComparison.Ordinal), "the library's rows go to another package"); Check(chrome.Contains("panel.Id == \"library\" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)", StringComparison.Ordinal), "the program's Library is not the solve's");
     }
 }

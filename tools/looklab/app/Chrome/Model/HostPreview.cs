@@ -34,7 +34,7 @@ public sealed record HostPreview(ulong? Id, bool Presented, double Remaining, Pr
     public const string NotShown = "the whole preview has not been on the screen yet, so nothing was committed; press again once it stands there";
     public const string Unread = "the session does not say which preview it holds, so nothing can be committed";
     public const string KeysFirst = "a key on its way goes first";
-    public const string OutOfDate = "the puzzle, the protection or the draft changed after this preview was built; stage it again";
+    public const string OutOfDate = "the puzzle, the protection or the row of steps changed after this preview was built; stage it again";
     public const string Committed = "this preview is committed already";
     public const string WorkEnded = "the word that you saw being worked out is done or ended already, so nothing was dropped";
 

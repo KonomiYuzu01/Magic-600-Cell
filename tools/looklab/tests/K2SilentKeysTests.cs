@@ -87,6 +87,9 @@ internal static partial class Program
                 case SeatAct.PlainRelease: return LiveSeatHold.RunsAlone(row?.Command) ? "its row" : Say(NoTurn ?? LiveSeatHold.Alone(Entries, seat.PlainKey!));
                 case SeatAct.Consume: return "";
             }
+            // ADR round, P1: Enter is the row of steps' where Local has no turn on its way (ShellChrome.StepKey), and so is the plus. Nothing is in the row here.
+            if (row?.Command == PreviewWords.CommitRow && name == "Enter") { if (SliceKeys.HasEnter(Slice, Now, false)) row = null; else return !pressed || echo || !Now.Here ? "" : Now.Preview ? "its row" : Say(StepsModel.Nothing); }
+            if (row?.Command == StepsModel.KeepRow) return !pressed || echo ? "" : Say(StepsModel.NoLoose);
             string chord = (name.Contains("Ctrl+", StringComparison.Ordinal) ? "Ctrl+" : "") + (shift ? "Shift+" : "") + (name.Contains("Alt+", StringComparison.Ordinal) ? "Alt+" : "") + code;
             if (row != null && !KeyMapModel.IsTwist(row.Command) && SessionRows.ChromeTakes(row.Command, Why, true, false, chord)) return pressed ? "its row" : "";
             var (act, words) = SliceKeys.Of(Slice, Now, code, pressed, echo, shift, other);
@@ -164,7 +167,7 @@ internal static partial class Program
         Sequence(refused.OrderBy(k => k, StringComparer.Ordinal), SilentRefusedRows, "a refused row's key without words: " + string.Join(" ", refused));
     }
 
-    private static readonly string[] SilentRefusedRows = "1 2 3 4 5 A Alt+N B Ctrl+K F F1 F2 F3 F6 G H M N P Shift+C Shift+Enter Shift+N Shift+Slash Shift+V Shift+X Space U V Y".Split(' ');
+    private static readonly string[] SilentRefusedRows = "1 2 3 4 5 A Alt+N B Ctrl+K F F1 F2 F3 F6 G H M N Shift+C Shift+Enter Shift+N Shift+Slash Shift+V Shift+X Space U V Y".Split(' ');
 
     private static void K2SilentEnterSaysWhatIsInTheWay()
     {
@@ -175,13 +178,13 @@ internal static partial class Program
         Equal(Of("turn clear"), "a turn");
         Equal(Of("turn clear, not in the line yet"), "C58(0adcb) 72° is clear now: press Enter again.");
         Equal(Of("nothing asked"), "No turn is ready: hold Down to see C58(ad)(bc), and let go to have it checked.");
-        Equal(Of("item 0"), SliceKeys.ItemZero); Equal(Of("no cap named"), SliceKeys.NotNamed); Equal(Of("Jumble off"), SliceKeys.JumbleOff);
-        Equal(Of("raw view"), SliceKeys.RawView); Equal(Of("no cap drawn"), SliceKeys.NoCap); Equal(Of("a preview waits"), SliceKeys.PreviewWaits); Equal(Of("the record stands"), SliceKeys.RecordStands);
+        Equal(Of("item 0"), SliceKeys.ItemZero); Equal(Of("no cap named"), SliceKeys.NotNamed); Equal(Of("Jumble off"), StepsModel.Nothing);
+        Equal(Of("raw view"), SliceKeys.RawView); Equal(Of("no cap drawn"), SliceKeys.NoCap); Equal(Of("a preview waits"), "its row", "the preview that waits is made"); Equal(Of("the record stands"), SliceKeys.RecordStands);
         Equal(Of("cap blocked"), "Cap C58: blocked, so no turn preview · press Down to see which pieces cross the cut");
         // A refusal of another state or another cap is no answer any more.
         var w = SilentStates.First(s => s.Name == "turn refused").Make(); w.Now = w.Now with { Revision = SilentAt + 1 }; Check(w.Press("Enter").StartsWith("No turn is ready", StringComparison.Ordinal), "an old refusal is told");
         // With Global chosen Enter is Local's only while a turn is on its way there, and a control of a panel keeps it.
-        w = new SilentWindow(); w.Now = w.Now with { Local = false }; Equal(w.Press("Enter"), "");
+        w = new SilentWindow(); w.Now = w.Now with { Local = false }; Equal(w.Press("Enter"), StepsModel.Nothing);
         foreach (string busy in new[] { "Down held", "check running", "turn refused" }) { w = SilentStates.First(s => s.Name == busy).Make(); w.Now = w.Now with { Local = false }; Check(w.Press("Enter").Length > 0, busy); }
         // A button of Local's footer that has the focus is pressed by Enter, unless a turn is clear.
         foreach (var (state, make) in SilentStates.Where(s => s.Name != "a field has the keyboard")) { w = make(); w.Now = w.Now with { Button = true }; Equal(SliceKeys.Of(w.Slice, w.Now, "Enter", true, false, false, false).Act, state == "turn clear" ? SliceAct.Commit : SliceAct.Pass, state); }

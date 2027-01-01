@@ -66,7 +66,8 @@
   ],
   "renderer/shell/project/D02/ShellSlice.cs": [
    {"at": "Model.Press(cap, null, ShellJumble.Solving", "verdict": "live", "what": "why a cap has no turn preview, and the question which pieces cross its cut"},
-   {"at": "ShellJumble.Solving ? Model.Bar(", "verdict": "live", "what": "the same reason on Local's line"}
+   {"at": "ShellJumble.Solving ? Model.Bar(", "verdict": "live", "what": "the same reason on Local's line"},
+   {"at": "ShellJumble.On && SliceKeys.HasEnter(", "verdict": "live", "what": "Enter in a view is Local's while a turn is on its way there, and else the row of steps'"}
   ],
   "renderer/shell/project/D02/ShellStart.cs": [
    {"at": "record ShellStart(", "verdict": "rule", "what": "the two halves"},
@@ -131,9 +132,6 @@
   "renderer/shell/project/ShellAdapters.Filters.cs": [
    {"at": "D02.ShellJumble.Solving &&", "verdict": "live", "what": "the Focus layer's button on Global, which opens the solve's own filter"}
   ],
-  "renderer/shell/project/ShellAdapters.Draft.cs": [
-   {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the draft of the open solve in the column of the steps"}
-  ],
   "renderer/shell/project/ShellAdapters.Lifecycle.cs": [
    {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run cannot switch its solve"},
    {"at": "\"M600_CHROME\"", "verdict": "rule", "what": "a solve is opened with the frame only"}
@@ -149,6 +147,9 @@
   ],
   "renderer/shell/project/ShellAdapters.Repairs.cs": [
    {"at": "if (!D02.ShellJumble.Solving) return;", "verdict": "live", "what": "the live repair list of the open jumbled solve at the cap the solver names"}
+  ],
+  "renderer/shell/project/ShellAdapters.Steps.cs": [
+   {"at": "if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the row of steps of the open solve in the column of the steps"}
   ],
   "renderer/shell/project/ShellAdapters.Strip.cs": [
    {"at": "if (!D02.ShellJumble.Solving) return null;", "verdict": "live", "what": "the relation strip of the open solve in the steps, and its marks in the views"}
