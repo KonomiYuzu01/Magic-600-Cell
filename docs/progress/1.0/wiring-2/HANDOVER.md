@@ -1,6 +1,6 @@
 # Wiring round 2: where the joined state stands
 
-This page says, for each state that was pushed, what is in it, what ran and what did not. All of it is Linux and headless. The branch is `claude/k2-wiring-2-joins`; it starts at `99dc8a96` of `claude/k2-wiring-2` and can be taken over there with a fast-forward. The draft of the final page is [joined-draft.md](joined-draft.md); its fields in angle brackets wait for the green line of R0.
+This page says, for each state that was pushed, what is in it, what ran and what did not. All of it is Linux and headless. The branch is `claude/k2-wiring-2-joins`; it starts at `99dc8a96` of `claude/k2-wiring-2` and can be taken over there with a fast-forward. The final page is [joined.md](joined.md); this one keeps the way there.
 
 ## What is in
 
