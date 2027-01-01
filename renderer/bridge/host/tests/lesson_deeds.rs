@@ -285,6 +285,14 @@ impl Try {
         self.done("protection.orbit.set", args);
     }
 
+    /// Closes the layer `name` over whole orbits and single places.
+    fn layer(&self, name: &str, orbits: &[i64], places: &[i64]) {
+        let none = || Value::Array(Vec::new());
+        let holds = [("places", ints(places)), ("pieces", none()), ("groups", none()), ("orbits", ints(orbits))];
+        let args = [("name", text(name)), ("holds", json::object(holds)), ("on", Value::Bool(true))];
+        self.done("protection.layer.save", json::object(args));
+    }
+
     fn head(&self) -> String {
         word(&self.stand.status(), "revision/digest")
     }
@@ -378,6 +386,23 @@ fn lv4_meets_the_lock_on_the_solved_orbit() {
     run.stand.press("KeyJ");
     assert_eq!(run.undone(), NOTHING);
     run.lock(&[]);
+    assert_eq!(run.undone(), ["lock"]);
+}
+
+/// A layer that holds the orbit is a lock as good as the orbit's own.
+#[test]
+fn lv4_takes_a_layer_for_the_lock() {
+    let run = Try::new("LV4");
+    run.layer("Other", &[11], &[]);
+    run.stand.press("KeyJ");
+    assert_eq!(run.undone(), ["lock", "deed"]);
+    run.layer("Solved", &[12], &[]);
+    assert_eq!(run.undone(), ["deed"], "the turn met another lock");
+    run.stand.press("KeyJ");
+    assert_eq!(run.undone(), NOTHING);
+    let solved = json::object([("record", text("lock/2")), ("version", Value::Int(1))]);
+    let open = json::object([("layer", solved), ("on", Value::Bool(false)), ("confirm", Value::Bool(true))]);
+    run.done("protection.layer.switch", open);
     assert_eq!(run.undone(), ["lock"]);
 }
 
@@ -687,6 +712,21 @@ fn lv10_grows_a_home_block_sets_it_right_and_protects_it() {
     protect(places[0]);
     assert_eq!(run.undone(), ["lock"], "one place alone is protected");
     protect(places[1]);
+    assert_eq!(run.undone(), NOTHING);
+}
+
+/// The block is protected when each of its places is, whatever lock holds which.
+#[test]
+fn lv10_takes_every_lock_that_holds_a_place_of_the_block() {
+    let run = Try::new("LV10");
+    let places = off("LV10", 2);
+    for place in &places {
+        run.done("block.add_home", json::object([("positions", ints(&[*place])), ("mode", text("position"))]));
+    }
+    run.turn(&back(&turns_of("LV10")));
+    run.layer("One", &[], &places[..1]);
+    assert_eq!(run.undone(), ["lock"]);
+    run.layer("Two", &[], &places[1..]);
     assert_eq!(run.undone(), NOTHING);
 }
 

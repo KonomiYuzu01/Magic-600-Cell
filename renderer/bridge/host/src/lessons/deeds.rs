@@ -8,7 +8,7 @@
 //! The journal counts as a whole behind the start of the copy, so an undo takes no deed back (R3). What a level asks of the
 //! state, such as a block that stands right, counts as it stands at the check.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use c600_command::kept::{Block, BlockMode, Kept, Lock};
 use c600_command::layer::CERTIFICATE;
@@ -335,11 +335,11 @@ impl Copy<'_> {
     /// Every single turn moves pieces of every orbit, so a turn that was refused while the orbit was locked met that lock.
     fn refused_by_lock(&self, orbit: usize) -> Result<Vec<Point>, Error> {
         let acts = self.acts()?;
-        let locked = self.layer.locked_orbits().contains(&orbit);
+        let now = self.layer.held_places();
+        let places = (0u32..).zip(self.kernel().position_orbits()).filter(|&(_, &of)| of as usize == orbit);
+        let locked = places.map(|(place, _)| place).all(|place| now.binary_search(&place).is_ok());
         let held = |refused: &&Refused| {
-            refused.row == "twist.apply"
-                && by_lock(refused)
-                && stood(&acts, refused.after).is_some_and(|act| act.orbits.contains(&orbit))
+            refused.row == "twist.apply" && by_lock(refused) && locked_then(&acts, refused.after, orbit)
         };
         let tried = self.refused.iter().any(|refused| held(&refused));
         let solved = self.exact_orbits_now()?.contains(&orbit);
@@ -612,19 +612,8 @@ impl Copy<'_> {
                 found.position == Some(member.place as usize) && (member.mode == BlockMode::Position || found.solved())
             })
         };
-        let orbits = self.kernel().position_orbits();
-        let holds = |lock: &Lock| {
-            let held = |place: &u64| {
-                lock.holds.places.contains(place) || lock.holds.orbits.contains(&(orbits[*place as usize] as u64))
-            };
-            lock.on
-                && (lock.holds.groups.iter().any(|group| group == HOME_BLOCK)
-                    || block.members.iter().all(|member| held(&member.place)))
-        };
-        let names = self.layer.records().keys().filter(|name| name.starts_with(LOCK_PREFIX));
-        let by_layer = names.filter_map(|name| self.kept::<Lock>(name)).any(|lock| holds(&lock));
-        let by_orbit = |place: u64| self.layer.locked_orbits().contains(&(orbits[place as usize] as usize));
-        let locked = by_layer || block.members.iter().all(|member| by_orbit(member.place));
+        let held = self.layer.held_places();
+        let locked = block.members.iter().all(|member| held.binary_search(&(member.place as u32)).is_ok());
         Ok(vec![
             point("block", grew, "The Home block was extended.", "No Home block was declared and then extended yet."),
             point(
@@ -701,6 +690,21 @@ fn by_lock(refused: &Refused) -> bool {
 /// The newest action up to the entry `order`: its protection is the one that stood then.
 fn stood(acts: &[Act], order: u64) -> Option<&Act> {
     acts.iter().rev().find(|act| act.order <= order)
+}
+
+/// Whether a lock held the whole orbit at the entry `order`: the orbit's own, or a closed layer of locks. What is held now
+/// the program's one judge says ([`CommandLayer::held_places`]); what was held then stands in the actions alone.
+fn locked_then(acts: &[Act], order: u64, orbit: usize) -> bool {
+    let mut layers = BTreeMap::new();
+    for act in acts.iter().take_while(|act| act.order <= order) {
+        let written = act.writes.iter().filter(|(name, _)| name.starts_with(LOCK_PREFIX));
+        layers.extend(written.map(|(name, value)| (name, value)));
+    }
+    let closed = |(name, value): (&String, &Option<RecordValue>)| {
+        let lock = value.as_ref().and_then(|value| Lock::read(name, &value.payload).ok());
+        lock.is_some_and(|lock| lock.on && lock.holds.orbits.contains(&(orbit as u64)))
+    };
+    stood(acts, order).is_some_and(|act| act.orbits.contains(&orbit)) || layers.into_iter().any(closed)
 }
 
 /// The piece and the place of the Target that was named last before the action `order`.
