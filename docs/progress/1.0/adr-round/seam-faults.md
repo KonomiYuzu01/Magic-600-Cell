@@ -34,7 +34,7 @@ A test of a fault that stands is `#[ignore = "red: seam fault <n>"]`, so that th
 - **Repaired** here in `Host::research` (`rust/c600-research/src/panel/host.rs`): claims count once there is one. The stored
   answer stays as it was.
 
-### 4. An import does not say that further lines stay in the file (the logs, R0, with the lines, P3-H; stands)
+### 4. An import does not say that further lines stay in the file (the logs, R0, with the lines, P3-H; repaired on P3-H's branch)
 
 - **What happens:** the solve of these tests has three lines, each with a name of the solver's, and one of them is hidden. An
   import takes the line over on which the solver stood. The check before it answers `"lines": 0` and its sentence has no
@@ -43,23 +43,25 @@ A test of a fault that stands is `#[ignore = "red: seam fault <n>"]`, so that th
   `session.branch.open` began has no entry of its own, so `Entries::hidden` (`rust/c600-session/src/documents/parts.rs`)
   finds none and says nothing, also of a hidden one. The form of the log has places for it (`opened` of a line, and
   `stands`), and nothing fills them yet, so a log does not say either which line the solver chose to keep.
-- **Test:** `an_import_names_the_lines_that_stay_in_the_file` (red, ignored).
+- **Test:** `an_import_names_the_lines_that_stay_in_the_file` (red here, ignored).
+- **Repaired** on `claude/k2-adr-p3h` (`f043764f3`): on a local join with it the test is green. Whoever joins it takes the mark
+  away.
 
-### 5. An export does not say that a recording stays in the solve (the logs, R0; stands, and is older than the round)
+### 5. An export does not say that a recording stays in the solve (the logs; older than the round; repaired on P3-H's branch)
 
 - **What happens:** a recording that was stopped and not made into a draft or a script is no record of an action. It stands
   in the journal beside them, so no log and no file of 0.4 has it, and `left_out` in the answer of the export does not count
   it. It stays in the solve, in its backup and in the copy before a reset.
-- **Test:** `an_export_counts_a_recording_that_it_leaves_out` (red, ignored).
-- **What would repair it:** `Passing::left_out` (`rust/c600-session/src/documents/passing.rs`) also counts the recordings of
-  the store.
+- **Test:** `an_export_counts_a_recording_that_it_leaves_out` (red here, ignored).
+- **Repaired** on `claude/k2-adr-p3h` (`f043764f3`), where a recording is a marked stretch and so a record of the solve: on a
+  local join with it the test is green. Whoever joins it takes the mark away. A recording that an earlier build captured has
+  not been tried.
 
 ## Open points, no faults
 
-- **Stretches are not in the solve of these tests.** `recording.stretch.set` is not built on the line that this
-  branch stands on. Once it is, `the_solve_holds_everything` turns red and names the row: then the solve has to get a
-  stretch, and every way is walked with it.
-
+- **Stretches come with P3-H.** The line that this branch stands on answers `recording.stretch.set` with "not built". The tests
+  ask for it: where a build marks stretches the solve has two, and each way is walked with them; where it does not, the solve
+  has none.
 - **A practice copy does not say what it leaves out.** It has the locks, the plan, Next, the roles and the drafts of its
   solve, and not the macros, sockets, blocks, goals, marks, recordings, words, box and hand layout. The solve keeps all of
   it, and a tool of the plan is told as missing in the copy. The list is fixed in `a_practice_copy_and_back`, so a new kind
@@ -83,6 +85,14 @@ with a closed layer ("an unknown required extension") and read the log without o
 
 ## Joins that were tried here, and pushed nowhere
 
+- **This branch, which has `claude/k2-adr-r0` (`9a41d58ac`), with `claude/k2-adr-p3h` (`f043764f3`):** five files conflict.
+  `layer.rs` (both places): P3-H's side, which has the stretch beside the rest. `layer/solve_record.rs`: both blocks, with the
+  closing brace of `probe` between them; `commits_in` is used no more. `replay.rs` (both places): R0's side. `documents.rs` of
+  c600-session: R0's `(solve, unread)` with P3-H's `tree: &lines.tree` among the entries. `documents/parts.rs`: R0's text on
+  the closed layers with P3-H's on the lines, and `SolveTree` and `RecordValue` in the imports, without `Error`. Joined like
+  this, all 20 tests here passed, also the two that are ignored, and of c600-command `branches`, `stretches`, `goals`, `plan`,
+  `solve_record`, `recording`, `round_rows`, `lock_rows` and `locks`, of c600-session `documents`, `log_parts`, `log_solve` and
+  `solve_record`.
 - **P4-H (`41a724330`) with `claude/k2-rescue` (`1767d6101`):** three places conflict, since both lines repaired the same two
   things by themselves (the lock on a tile of the plan, the sample of `solving/next`). In
   `rust/c600-command/src/layer/plan.rs` and `rust/c600-session/tests/solve_record.rs` take P4-H's side, and remove the line
@@ -97,7 +107,7 @@ with a closed layer ("an unknown required extension") and read the log without o
 
 | Way | Test | State |
 | --- | --- | --- |
-| The solve holds every kind of record, and a recording, and further lines | `the_solve_holds_everything` | green; stretches wait |
+| The solve holds every kind of record, and a recording, and further lines | `the_solve_holds_everything` | green; stretches on the join with P3-H |
 | Closed and opened again | `closed_and_opened_again` | green |
 | A backup, and bringing it back | `a_backup_brought_back` | green |
 | Undo and redo of the turns and of the desk | `undone_and_done_again` | green |
@@ -105,8 +115,8 @@ with a closed layer ("an unknown required extension") and read the log without o
 | Reset, its copy and its undo | `a_reset_and_its_undo` | green |
 | Jumble on and off | `jumble_on_and_off` | green |
 | Ways round a closed layer | `no_way_round_a_closed_layer`, `a_jumble_scramble_stops_at_a_closed_layer` | green |
-| The log out and in again | `a_log_out_and_in_again`, `an_import_names_what_stays_in_the_file`, `an_import_names_the_lines_that_stay_in_the_file` | green, green, red (fault 4) |
-| An export for an older reader | `an_export_for_an_older_reader`, `an_export_counts_a_recording_that_it_leaves_out` | green, red (fault 5) |
+| The log out and in again | `a_log_out_and_in_again`, `an_import_names_what_stays_in_the_file`, `an_import_names_the_lines_that_stay_in_the_file` | green, green, red (fault 4; green on the join with P3-H) |
+| An export for an older reader | `an_export_for_an_older_reader`, `an_export_counts_a_recording_that_it_leaves_out` | green, red (fault 5; green on the join with P3-H) |
 | A close in the middle of a commit | `a_close_in_the_middle_of_a_commit` | green |
 | An older file opens, a newer one is refused | `an_older_solve_opens_and_takes_the_round`, `a_newer_solve_is_refused` | green |
 | Claims with evidence beside the solve | `a_claim_stays_through_the_ways_of_its_solve` | green |

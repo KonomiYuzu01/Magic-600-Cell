@@ -52,13 +52,13 @@ fn the_solve_holds_everything() {
     let words = stand.keys().filter(|name| name.starts_with("branch/")).count();
     let lines = at(&seen(&host)[TREE], "lines").as_array().unwrap().len();
     assert_eq!((lines, words, dropped(&host).len()), (3, 3, 1));
-    let recordings = &seen(&host)["the recordings"];
-    assert_eq!(recordings.as_array().unwrap().len(), 1, "{}", recordings.canonical());
-    for (row, args) in NOT_BUILT {
-        let receipt = host.invoke(row, &parsed(args)).unwrap();
-        let code = at(&receipt, "status/error/code");
-        assert_eq!(code, &text(NO_ROW), "{row} is built now: the solve has to hold what it keeps");
-    }
+    // A build that marks stretches has two, and the recording is the one in the solve before. Without them it stands by itself.
+    let seen = seen(&host);
+    let stretches = at(&seen[TREE], "stretches").as_array().unwrap().len();
+    let recordings = seen["the recordings"].as_array().unwrap().len();
+    let receipt = host.invoke("recording.stretch.set", &parsed(r#"{"first": 1, "last": 2, "line": 1, "name": "x"}"#));
+    let built = at(&receipt.unwrap(), "status/error/code") != &text(NO_ROW);
+    assert_eq!((stretches, recordings), if built { (1, 2) } else { (0, 1) });
 }
 
 /// Closed and opened again, all of it stands as the host had it that wrote it, and the opening writes nothing that the
@@ -181,7 +181,7 @@ fn undone_and_done_again() {
 
 /// What a practice copy does not take along: what the solver keeps, and what tells of the solve. It stays in the solve,
 /// which nobody touches, and a tool that the plan names is told as missing in the copy.
-const NOT_IN_A_COPY: [&str; 12] = [
+const NOT_IN_A_COPY: [&str; 13] = [
     "block/",
     "box/",
     "branch/",
@@ -194,6 +194,7 @@ const NOT_IN_A_COPY: [&str; 12] = [
     "overlay/hand1",
     "solve-note/",
     "solving/draft/",
+    "stretch/",
 ];
 
 /// A practice copy closes what the solve closes and names what it names, and the way back leads to a solve in which
@@ -391,6 +392,11 @@ fn jumble_on_and_off() {
     let whole = |mut seen: BTreeMap<String, Value>| {
         seen.remove(AGAINST);
         seen.entry(TREE.to_owned()).and_modify(|tree| *tree = lines(tree));
+        // The record of a solve names the line that it tells of, and counts what was tried beside it: the turn that was taken
+        // back can be taken again no more once a crossing was made, so it is one of these.
+        if let Some(Value::Object(solve)) = seen.get_mut("the solve") {
+            solve.retain(|name, _| !["line", "tried"].contains(&name.as_str()));
+        }
         but_the_turns(seen)
     };
     // What is told otherwise is the way itself: no return leads over it to a mark, and the solve says that it was jumbled.
@@ -498,6 +504,9 @@ fn an_import_names_what_stays_in_the_file() {
         assert!(mine.keys().any(|name| name.starts_with(kind)), "{kind}");
         assert!(said.contains(word), "nobody says that the {word} stays in the file: {said}");
     }
+    if mine.keys().any(|name| name.starts_with("stretch/")) {
+        assert!(said.contains("stretch"), "nobody says that the stretch stays in the file: {said}");
+    }
 }
 
 /// An import takes the line over on which the solver stood. That others stay in the file, with their turns and the names
@@ -597,7 +606,9 @@ fn no_way_round_a_closed_layer() {
     }
     // Ways back.
     let back = r#"{"checkpoint": {"record": "checkpoint/mixed", "version": 1}, "confirm": true}"#;
-    for (row, args) in [("session.checkpoint.restore", back), ("session.undo.partial", r#"{"entry": 29, "move": 1}"#)] {
+    let step = at(&desk.layer.solve_tree(&json::object([])).unwrap(), "current/step").canonical();
+    let inside = format!(r#"{{"entry": {step}, "move": 1}}"#);
+    for (row, args) in [("session.checkpoint.restore", back), ("session.undo.partial", &inside)] {
         let receipt = desk.press(row, &parsed(args));
         holds(&desk, row, &receipt, &moves);
     }

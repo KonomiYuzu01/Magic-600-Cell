@@ -154,11 +154,6 @@ pub fn star(orbit: i64) -> Vec<i64> {
     kernel.letters(&recipe).unwrap().into_iter().map(i64::from).collect()
 }
 
-/// The rows of the round that the host's build has not, with arguments of their forms. Once one is built, the test
-/// below says so, and the solve has to hold what the row keeps.
-pub const NOT_BUILT: [(&str, &str); 1] =
-    [("recording.stretch.set", r#"{"first": 1, "last": 2, "line": 1, "name": "the way in"}"#)];
-
 /// What a press of a row is answered that the build has not.
 pub const NO_ROW: &str = "KN5:input.row_not_built";
 
@@ -319,7 +314,8 @@ pub fn full(root: &Path) -> PathBuf {
     ];
     for (row, args) in rows {
         let plan = at(&desk.layer.solve_plan(&json::object([])).unwrap(), "plan").canonical();
-        let args = args.replace("REVISION", &revision(&desk)).replace("PLAN", &plan).replace("SOLVE", "6");
+        let solve = at(&desk.layer.solve_tree(&json::object([])).unwrap(), "lines/0/line").canonical();
+        let args = args.replace("REVISION", &revision(&desk)).replace("PLAN", &plan).replace("SOLVE", &solve);
         desk.done(row, &parsed(&args));
     }
     desk.turn(&star(4));
@@ -343,8 +339,17 @@ fn lines(desk: &mut Desk, mixed: u64) {
     desk.turn(&star(20));
     desk.done("session.branch.select", &parsed(&format!(r#"{{"confirm": true, "head": {stood}}}"#)));
     desk.done("session.branch.drop", &parsed(&format!(r#"{{"line": {hidden}, "on": true}}"#)));
-    let first = at(&desk.layer.solve_tree(&json::object([])).unwrap(), "lines/0/line").canonical();
+    let tree = desk.layer.solve_tree(&json::object([])).unwrap();
+    let [first, step] = ["lines/0/line", "current/step"].map(|of| at(&tree, of).canonical());
     desk.done("session.branch.name", &parsed(&format!(r#"{{"line": {first}, "name": "the short way"}}"#)));
+    // Its steps from the mixed one on are a stretch, once the build has the row that marks one.
+    let marked = format!(r#"{{"first": {mixed}, "last": {step}, "line": {first}, "name": "the way in"}}"#);
+    let marked = desk.press("recording.stretch.set", &parsed(&marked));
+    assert!(
+        matches!(marked.status, Status::Committed(_) | Status::Completed(_)) || marked.status.code() == Some(NO_ROW),
+        "{:?}",
+        marked.status
+    );
 }
 
 /// A day's further work in the host that has the solve open: every kind of record that the host writes is written again.
@@ -374,14 +379,15 @@ pub fn another_day(host: &Host) {
         ("solve.plan.set", r#"{"plan": [{"set": "order", "to": [7, 4, 9]}, {"orbit": 7, "set": "note", "to": "last"}]}"#.into()),
         ("target.next.set", format!(r#"{{"destination": {}, "piece": {}}}"#, far[12], far[13])),
         ("operation.phase.edit", r#"{"phase": "Cleanup", "word": {"recipe": [{"kind": "word", "moves": [-9, -5]}]}}"#.into()),
-        ("solve.record.note", r#"{"record": {"entry": null, "solve": 6}, "text": "went on"}"#.into()),
+        ("solve.record.note", r#"{"record": {"entry": null, "solve": SOLVE}, "text": "went on"}"#.into()),
         ("work.layout.set", r#"{"layout": {"hand1": "AAAAZGVm"}}"#.into()),
         ("file.box.set", r#"{"document": "docs/book.6nb", "pinned": false, "shelf": "notes"}"#.into()),
         ("session.checkpoint.save", r#"{"name": "day two", "revision": REVISION}"#.into()),
     ];
+    let solve = at(&host.reading_with(&parsed(TREE)).unwrap(), "lines/0/line").canonical();
     for (row, args) in rows {
         let revision = at(&host.status().unwrap(), "revision").canonical();
-        ended(host, row, &parsed(&args.replace("REVISION", &revision)));
+        ended(host, row, &parsed(&args.replace("REVISION", &revision).replace("SOLVE", &solve)));
     }
 }
 
