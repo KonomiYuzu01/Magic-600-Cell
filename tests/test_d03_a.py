@@ -206,7 +206,7 @@ class A3(unittest.TestCase):
         has(self, 'public const string ContrastRow = "appearance.high_contrast.set";', a)
         has(self, "ContrastRow => GodotObject.IsInstanceValid(Look),", a)
         chrome = text(PROJECT / "ShellChrome.cs")
-        has(self, 'else if (what == "contrast" && ShellRows.Handles(RowsA.ContrastRow, null)) Execute(RowsA.ContrastRow, null);', chrome)
+        has(self, 'else if (what == "contrast" && ShellRows.Handles(RowsA.ContrastRow, null)) ExecuteAt(RowsA.ContrastRow, null, null, UserEvent.Click("gallery"));', chrome)
         has(self, "RowsA.Look = appearance;", chrome)
         has(self, '("D03A3EveryRowListedByItsLabel", D03A3EveryRowListedByItsLabel)', text(LAB / "tests" / "D03ATests.cs"))
 
@@ -512,13 +512,14 @@ class A2SiblingRows(unittest.TestCase):
 FOCUS_ALLOWLIST = {
     "ChromeFrame.cs": 1,
     "DraftLine.cs": 4,
+    "FrameParts.cs": 1,  # the band's buttons while the pointer presses, so that they take no keys from the view; the next key makes Tab reach them
     "NuBand.cs": 1,
     "PanelStateBox.cs": 1,
     "ResearchPane.cs": 1,  # the line of the box that is typed in, kept while it is scrolled out of sight: Tab goes past what nobody sees
     "RunLine.cs": 1,  # a line that holds no result; one that holds a result is reached by Tab
     "SessionPanels.cs": 1,
     "ShortcutSheet.cs": 1,
-    "SolvingSurface.cs": 1,
+    "SolvingSurface.cs": 2,  # a role of the open solve is reached by Tab; only under the pointer it takes no keyboard, so a click leaves that where it is
 }
 
 
@@ -569,11 +570,12 @@ class FixRadialTip(unittest.TestCase):
     def test_the_shortcut_sheet_itself_is_unchanged(self):
         """Part 1 was granted ShortcutSheet.cs's tooltip line only. Part 2 assigns the file to track A (framework
         section 12.1), and A15 changes its radial overlay for menus in sectors. W1 puts the shortcut sheet above
-        that overlay under ChromeOverlay.Sheet so its contents can scroll. Pin that revision of the sheet."""
+        that overlay under ChromeOverlay.Sheet so its contents can scroll. The owner's Q2.2 changes its sentence on which
+        view the keys act on. Pin that revision of the sheet."""
         sheet = (LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs").read_bytes().decode("utf-8")
         head = sheet[:sheet.index("public sealed partial class RadialOverlay")]
         self.assertEqual(hashlib.sha256(head.encode("utf-8")).hexdigest(),
-                         "02e6302025b1434f6c08223929b90f81d5aab84a2d564e7375abd71f9f1ea213")
+                         "bd480f03663f980556a42629b18e66da4f999de35d3aaa655655f7e9c1e84a98")
         framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
         self.assertRegex(framework, r"to A: `Chrome/Model/RadialHold\.cs`, `GripFrame\.cs`, `ContextMenus\.cs`; `Chrome/Ui/ShortcutSheet\.cs`")
 
@@ -582,7 +584,7 @@ class FixEscapeDoesOneThing(unittest.TestCase):
     def test_one_escape_closes_the_topmost_transient_or_cancels(self):
         """Reduced run, defect 3: one Escape unpinned the key map and also cancelled the latest task, because the unpin sat
         outside the else-if chain; after Enter ran a palette row that pinned the key map, the next Escape did both. One
-        Escape does one thing: an open overlay, then the window of the record, then the pinned key map, then the tuning panel's live change, then the
+        Escape does one thing: an open overlay, then the window of the record, then the pinned key map, then a side panel's drawer (Q2.1), then the tuning panel's live change, then the
         slice that was let go and is being checked (K2 P7), then the preview
         (K2 P2, the owner's pick B1.3: a preview goes before a job's stop is made ready), then the wait of a script for a
         click (K2), then cancel
@@ -595,9 +597,9 @@ class FixEscapeDoesOneThing(unittest.TestCase):
         # K2 gap 11w: the window of the solve's record lies under every overlay and over all the rest.
         self.assertEqual(steps[1], "else if (ShellAdapters.Record.Escape()) { }")
         self.assertEqual(steps[2], "else if (keyMap is { Shown.Pinned: true }) keyMap.Shown.Pin(false);")
-        order = ["frame.OpenOverlay", "Record.Escape()", "Shown.Pinned", "Tuning.Escape()", "ShellSlice.Escape()", "_preview is { Pending: true }", "Views.Escape()", "CancelLatest()",
+        order = ["frame.OpenOverlay", "Record.Escape()", "Shown.Pinned", "frame.CloseDrawer()", "Tuning.Escape()", "ShellSlice.Escape()", "_preview is { Pending: true }", "Views.Escape()", "CancelLatest()",
                  "frame.Model.FocusMode", "frame.Model.PairMaximised"]
-        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(10)))
+        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(11)))
 
 
 class FixTypedHint(unittest.TestCase):
@@ -687,8 +689,8 @@ class A10(unittest.TestCase):
     def test_the_notice_is_also_the_routed_views_status_line(self):
         frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
         has(self, "public void SayKey(string line, bool warning = false)", frame)
-        # K2 P2 (the owner's pick B1.7): where a view is chosen, the keys are routed to it and not to the hovered one.
-        has(self, "public void SayKey(string line, bool warning = false) => SayIn(Made == null ? HoveredView : RoutedView, line, warning);", frame)
+        # The owner's Q2.2: the keys go to the view that was chosen, wherever the pointer is.
+        has(self, "public void SayKey(string line, bool warning = false) => SayIn(RoutedView, line, warning);", frame)
         has(self, "if (view != null && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }", frame)
         # A21: a key's notice still comes first; a shortened label's full text is next (FullText.Line).
         has(self, "Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, named, status.Values));", frame)
@@ -796,7 +798,7 @@ class A13(unittest.TestCase):
         self.assertNotIn(("T", "global"), taken)
         self.assertNotIn(("D", "global"), taken)
         self.assertEqual([b for b in bindings if b["command"] == "density.preset.set"], [])
-        self.assertEqual([b["key"] for b in bindings if b["command"] == "command.find"], ["Space"])
+        self.assertEqual([b["key"] for b in bindings if b["command"] == "command.find"], ["Space", "Ctrl+K"])
         # Every other default binding stands.
         for b in base["bindings"]:
             if b["command"] != "workspace.set" and (b["key"], b["context"]) not in (("T", "global"), ("D", "global")):
@@ -962,7 +964,7 @@ class A14RailLockAndCommitKeys(unittest.TestCase):
         self.assertIn("if (Frame.PreviewKey(name, PreviewRow) is not { } binding) return false;", shell)
         frame = (LAB / "app/Chrome/Ui/ChromeFrame.cs").read_text(encoding="utf-8")
         self.assertIn("public Binding? PreviewKey(string key, Func<string, bool> previewRow) =>\n"
-                      "        KeyCapture == null && OpenOverlay == null && GetViewport()?.GuiGetFocusOwner() is not (LineEdit or TextEdit)\n"
+                      "        KeyCapture == null && OpenOverlay == null && GetViewport()?.GuiGetFocusOwner() is not (LineEdit or TextEdit) && !ControlKeeps(key)\n"
                       "        && Keys?.Resolve(key, KeyContexts()) is { } binding && previewRow(binding.Command) ? binding : null;", frame)
         ui = (LAB / "app/Live/D03UiA.cs").read_text(encoding="utf-8")
         self.assertEqual(ui.count("CommitKeysOnTheFramesKeyPath(host, frame, fault);"), 1)
@@ -990,21 +992,15 @@ class A14RailLockAndCommitKeys(unittest.TestCase):
         # ADR-D03.36 (the read of block 3): the chain gains Global's context only while the host says so, and the shell
         # says so only while the pointer is on a rail cell, so a run driven by keys alone keeps its keys.
         model = (LAB / "app/Chrome/Model/Commands.cs").read_text(encoding="utf-8")
-        self.assertIn("public static IReadOnlyList<string> Chain(IEnumerable<string>? host, string? hovered, string? focused, string? routed = null)", model)
-        self.assertIn("if (hovered == null && focused == null && routed != null && !chain.Contains(routed)) chain.Add(routed);", model)
+        self.assertIn("public static IReadOnlyList<string> Chain(IEnumerable<string>? host, string? chosen)", model)
         frame = (LAB / "app/Chrome/Ui/ChromeFrame.cs").read_text(encoding="utf-8")
-        self.assertIn('ViewKeysWithoutHover?.Invoke() == true ? "global-view" : null);', frame)
-        self.assertIn("public Func<bool>? ViewKeysWithoutHover { get; set; }", frame)
-        shell = (PROJECT / "ShellChrome.cs").read_text(encoding="utf-8")
-        self.assertEqual(shell.count("ViewKeysWithoutHover"), 1)
-        on = shell[shell.index("frame.TextFocusKeepsKeys = true;"):]
-        self.assertIn("frame.ViewKeysWithoutHover = () => sample?.Solve.Rail.Hovered != null;", on[:600])
-        # Look Lab's own host never turns it on; its d03-ui check does, for the check alone, and puts it back.
-        lab = "".join((LAB / "app/Live" / name).read_text(encoding="utf-8") for name in ("LabFrame.cs", "SampleMount.cs", "LabSolve.cs"))
-        self.assertNotIn("ViewKeysWithoutHover", lab)
+        self.assertIn("Contexts() : null, ViewChoice.Context(choice.Chosen));", frame)
+        # The owner's Q2.2: no source routes a key by the view under the pointer.
+        for path in [*(LAB / "app").rglob("*.cs"), *PROJECT.rglob("*.cs")]:
+            for word in ("ViewKeysWithoutHover", "HoveredView", "PointedView"):
+                self.assertNotIn(word, path.read_text(encoding="utf-8"), path.name)
         ui = (LAB / "app/Live/D03UiA.cs").read_text(encoding="utf-8")
         self.assertEqual(ui.count("XOnARailCellIsTheOrbitsLock(host, frame, fault);"), 1)
-        self.assertIn("frame.ViewKeysWithoutHover = keptRoute;", ui)
         self.assertIn('Require(frame.Press("X") && ran.SequenceEqual(new[] { BlockKeys.OrbitSetRow + " " + name }), fault,', ui)
         tests = (LAB / "tests/D03ATests.cs").read_text(encoding="utf-8")
         self.assertEqual(tests.count("D03A14AViewKeyOnARailCellBeforeAnyHover"), 3)
@@ -1143,13 +1139,13 @@ class A15GripFrameRadial(unittest.TestCase):
                       "RadialLayout? layout = sectors ? RadialHold.Layout(menu.Sectors!, size.X, size.Y, dead) : null;",
                       # The first Godot run of the d03-ui check found two entries of a stack 0.2 px into each other: an
                       # entry is as tall as its theme makes it, so the layout takes the size an entry really has.
-                      "ring.AddChild(probe); size = size.Max(probe.GetCombinedMinimumSize()); ring.RemoveChild(probe); probe.QueueFree();",
+                      "ring.AddChild(probe);", "size = size.Max(probe.GetCombinedMinimumSize()); ring.RemoveChild(probe); probe.QueueFree();",
                       "RadialHold.Digits(i, sectors ? menu.Sectors : null)",
                       "if (!sectors || Menu is not { } menu) return Choose(digit - 1);",
-                      "return Choose(RadialHold.Entry(First, digit, menu.Sectors!));",
+                      "int named = RadialHold.Entry(First, digit, menu.Sectors!);", "if (shows == null || named < 0) return Choose(named);",
                       "sectors ? RadialHold.Nearest(at.X, at.Y, places, dead) : RadialHold.Pointed(at.X, at.Y, directions, dead)",
                       "RadialHold.PathHint(First, Menu.Sectors!)",
-                      "Closed += () => { heldKey = null; Pointed = -1; First = 0; };"):
+                      "Closed += () => { heldKey = null; Pointed = -1; First = 0; shows = null; };"):
             self.assertIn(needs, overlay)
 
     def test_the_shell_opens_the_radial_and_a_path_runs_the_tables_row(self):
@@ -1397,7 +1393,7 @@ class A19SettingsSearch(unittest.TestCase):
 
     def test_one_list_holds_every_setting(self):
         model = text(LAB / "app" / "Chrome" / "Model" / "Settings.cs")
-        self.assertIn("public sealed record Setting(string Id, string Area, string Label, string Panel, string Control, string Value, string Default)", model)
+        self.assertIn("public sealed record Setting(string Id, string Area, string Label, string Panel, string Control, string Value, string Default, bool ThisRun = false)", model)
         self.assertIn("public bool Differs => !string.Equals(Value, Default, StringComparison.Ordinal);", model)
         self.assertIn('public const string Group = "Settings", Row = "settings.show", Mark = "*", None = "none";', model)
         for area in ('AppearanceArea = "Appearance"', 'MotionArea = "Motion"', 'KeysArea = "Keys"', 'TuningArea = "Tuning"'):
@@ -1564,8 +1560,8 @@ class A22PaletteSelection(unittest.TestCase):
         self.assertIn('    public static string OverLine(PaletteSelection selection) => "For " + selection.Name;\n', palette)
         self.assertIn("        column.AddChild(Query); column.AddChild(over); column.AddChild(list);", palette)
         self.assertIn("        showAll.Pressed += () => { if (Command != null) Safe.Raise(Command, PaletteSelection.ShowAllRow, null); else SetShowAll(!Model.ShowAll); };\n", palette)
-        # The selection is read at an opening and goes when the palette closes; a second press keeps it.
-        self.assertIn("    public override void Open() { if (!IsOpen) Model.Over(Over?.Invoke()); Opened(); }\n", palette)
+        # The selection is read at an opening and goes when the palette closes; a second press keeps it, and the query and a form too.
+        self.assertIn("        if (IsOpen) { if (ActiveForm != null) FocusActiveField(); else Query.GrabFocus(); return; }\n        Model.Over(Over?.Invoke()); Opened(byKeyboard);\n", palette)
         self.assertIn("        Closed += () => Model.Over(null);\n", palette)
         self.assertIn("    public void OpenOver(PaletteSelection? selection) { Model.Over(selection); Opened(); }\n", palette)
 
@@ -1783,22 +1779,17 @@ class A20ThemeAndLayoutFile(unittest.TestCase):
         self.script = json.loads(text(SHELL / "d02_scripts" / "d03-a-files.json"))
 
     def good(self, opened: str = "graphite") -> list[dict]:
-        dumps, count = [], 1
+        dumps, count = [], 1   # "Opened"
         for step, (do, theme, (in_use, saved, writes)) in enumerate(zip(self.a.FILES_STEPS, self.a.FILES_THEME, self.a.FILES_KEPT)):
             theme = theme or opened
-            if step == 1 and opened != "paper":
-                count += 1
-            if step == 2:
-                count += 1
-            more, name = self.a.FILES_HISTORY.get(step, (0, "Appearance: theme paper" if step == 1 and opened != "paper" else "Opened"))
+            more, name = self.a.FILES_HISTORY.get(step, (0, "Opened"))
             lines = [["frame", "Ready"]]
             if step in self.a.FILES_SAID:
                 lines.append(["frame", "A row: " + self.a.FILES_SAID[step]])
-            base = count if step >= 2 else None
             dumps.append({"step": step, "do": do, "sample": True, "lines": lines, "errors": {"lamp": True, "count": 0, "failures": 0},
                           "d03": {"a": {"theme": theme, "density": "standard", "high_contrast": False},
                                   "c_views": {"layouts": {"in_use": in_use, "rearranged": False, "saved": list(saved), "writes": writes, "session": True},
-                                              "layout_steps": [count + more if base is not None else count, name]}}})
+                                              "layout_steps": [count + more, name]}}})
         return dumps
 
     def test_the_theme_row_takes_a_familys_id(self):
@@ -1905,8 +1896,8 @@ class A20ThemeAndLayoutFile(unittest.TestCase):
         self.assertTrue(any("step 8: the error lamp" in problem for problem in expect(lit, {}, None)))
         outside = self.good(); outside[0]["sample"] = False
         self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
-        untold = self.good(); untold[2]["d03"]["c_views"]["layout_steps"] = [base, "Opened"]
-        self.assertTrue(any("the layout history is" in problem and "after graphite" in problem for problem in expect(untold, {}, None)))
+        stepped = self.good(); stepped[2]["d03"]["c_views"]["layout_steps"] = [base + 1, "Appearance: theme graphite"]
+        self.assertTrue(any("the layout history is" in problem and "after graphite" in problem for problem in expect(stepped, {}, None)))
 
     def test_the_checks_and_the_framework_record_the_step(self):
         self.assertIn("(nameof(D03A20AThemeByItsFamilyAndALayoutFile), D03A20AThemeByItsFamilyAndALayoutFile),", text(LAB / "tests" / "D03ATests.cs"))
@@ -1963,15 +1954,14 @@ class A21FullText(unittest.TestCase):
         self.assertIn("            default:\n                return null;\n", measure)
         show = frame[frame.index("    public void ShowFullText(Control? under)"):]
         show = show[:show.index("\n    }\n") + 7]
-        # Only a control of this frame that is on screen; the view of the pointer (K2 P2: the routed view is now the one that
-        # was chosen, and this text is the pointer's); and the view that showed it lets go.
+        # Only a control of this frame that is on screen; the view that was chosen; and the view that showed it lets go.
         self.assertIn("under != null && IsInstanceValid(under) && IsAncestorOf(under) && under.IsVisibleInTree() ? ChromeWidgets.Shortened(under) : null;", show)
-        self.assertIn("        ViewFrame? view = full == null ? null : PointedView;\n", show)
+        self.assertIn("        ViewFrame? view = full == null ? null : RoutedView;\n", show)
         self.assertIn("        if (fullIn != null && IsInstanceValid(fullIn)) fullIn.FullLabel = null;\n", show)
-        # The frame asks at each process step, right after it reads the hovered view, with the control under the pointer.
+        # The frame asks at each process step, once it is laid out, with the control under the pointer.
         process = frame[frame.index("    public override void _Process(double delta)"):]
         process = process[:process.index("\n    }\n")]
-        self.assertLess(process.index("        Hover(pointer is not { } mouse ? null"), process.index("        ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());\n"))
+        self.assertLess(process.index("        Flush();"), process.index("        ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());\n"))
         self.assertEqual(frame.count("ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());"), 1)
         # The view's line: a key's notice, then the full text, then its own line; the tooltip follows.
         self.assertEqual(frame.count("FullText.Line(keyNote, fullText, StatusLine.Compose("), 2)

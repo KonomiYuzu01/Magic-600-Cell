@@ -103,7 +103,7 @@ internal static partial class Program
         string all = Repo("renderer/shell/project/ShellAdapters.cs"); K2P4InOrder(all[all.IndexOf("new IShellAdapter[]", StringComparison.Ordinal)..], "the steps", "Views", "Filters");
         // The keys are free ones, and each has its row.
         string keys = Read("data/design/keymap-d03.json") + Read("data/design/keymap.json");
-        foreach ((string key, string row) in new[] { ("F5", "program.again"), ("Ctrl+I", "orbit.unfinished.next") }) { Equal(Regex.Matches(keys, "\"key\": \"" + Regex.Escape(key) + "\"").Count, 1, key); Check(keys.Contains($"\"command\": \"{row}\"", StringComparison.Ordinal), row); }
+        foreach ((string key, string row) in new[] { ("F5", "program.again"), ("Ctrl+I", "orbit.unfinished.next"), ("Ctrl+M", EdgeSigns.Row) }) { Equal(Regex.Matches(keys, "\"key\": \"" + Regex.Escape(key) + "\"").Count, 1, key); Check(keys.Contains($"\"command\": \"{row}\"", StringComparison.Ordinal), row); }
     }
 
     private static SolveFind K2ClickFind(K2OrbitHost host) { var find = new SolveFind(); find.Take(host.Receipt()); return find; }
@@ -119,6 +119,8 @@ internal static partial class Program
         // The only one left is found again. None left is said, and what is not known is no finished orbit.
         host.Away.Clear(); host.Away[7] = 7; Equal(Press(7), ("O33: piece 7, 1 unfinished", false)); host.Away.Clear(); selected = null; Equal(Press(7), ("O33: nothing is unfinished", false)); Equal(selected, null);
         host.Uncounted = true; Equal(Press(7), ("O33: " + SolveRail.NotKnown, true));
+        // A place that was found by its name before is left, or its ring stands beside the new piece.
+        string finder = Repo("tools/looklab/app/Chrome/Model/SolveFind.cs"); Check(finder.Contains("show(line!.Position): (next, Place) = (null, null); return", StringComparison.Ordinal), "the next piece leaves the place that was found before");
     }
 
     // Never: a piece that was unfinished before a turn is selected after it, or a press of one solve selects in the next.

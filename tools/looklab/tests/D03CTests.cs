@@ -63,9 +63,9 @@ internal static partial class Program
         ("D03C20APreparedLayoutAppliesOnlyByApply", D03C20APreparedLayoutAppliesOnlyByApply),
         ("D03C20TheSchematicNamesItsBoxesAndWhatCloses", D03C20TheSchematicNamesItsBoxesAndWhatCloses),
         ("D03C21AChangeThePointerDidNotMakeIsNamed", D03C21AChangeThePointerDidNotMakeIsNamed),
-        ("D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest", D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest),
+        ("D03C21ABurstIsOneLineAndNamesNoUndo", D03C21ABurstIsOneLineAndNamesNoUndo),
         (nameof(D03ReviewA7ALayoutFileTakesANameOnce), D03ReviewA7ALayoutFileTakesANameOnce),
-        (nameof(D03ReviewA8MaximiseIsAStepOfTheLayoutHistory), D03ReviewA8MaximiseIsAStepOfTheLayoutHistory),
+        (nameof(D03ReviewA8TheMaximisedPairIsAPartOfAStep), D03ReviewA8TheMaximisedPairIsAPartOfAStep),
         (nameof(D03ReviewA9ADropIsCheckedAsTheLayoutItWouldGive), D03ReviewA9ADropIsCheckedAsTheLayoutItWouldGive),
     };
 
@@ -118,48 +118,32 @@ internal static partial class Program
             && read.Refusal == "the stored arrangement leaves out the Global and Local views", "a stored arrangement without the pair: " + read.Refusal);
     }
 
-    // The outside review of 8 December 2026, A-8 (ADR-D03.7, CR-D03-5): maximise made no step of the layout history,
-    // because no stored arrangement holds the maximised pair. So after a layout switch and a maximise, layout.undo
-    // took back the switch. The maximised pair is a part of the history's state: maximising and restoring are each a
-    // step, and an undone or redone step puts the pair back as that step had it.
-    private static void D03ReviewA8MaximiseIsAStepOfTheLayoutHistory()
+    // The outside review of 8 December 2026, A-8 (ADR-D03.7, CR-D03-5), after the owner's Q2.3 of 31 December 2026: the maximised
+    // pair, a layout switch and a moved pane are the hand's and no step, so layout.undo has nothing of them to take back. A run
+    // of a script that maximises the pair is one step, and its undo restores the pair and leaves what the hand arranged.
+    private static void D03ReviewA8TheMaximisedPairIsAPartOfAStep()
     {
         var model = new FrameModel(); string workspace = "solve";
-        var layout = new LayoutHistory(); var tracker = new LayoutTracker(id => id, () => { }, layout);
+        var layout = new LayoutHistory(); var tracker = new LayoutTracker(() => { }, layout);
         tracker.Track(() => new[] { "look", workspace, model.Store(), "off", "keys", LayoutTracker.MaximisedPart(model) },
             parts => { workspace = parts[1]; LayoutTracker.ApplyPanes(model, parts); });
         model.Changed += tracker.Record;
-        string[] Names() => layout.Steps.Select(step => step.Name).ToArray();
-        // The review's example: switch the layout, maximise, undo.
-        workspace = "analyse"; model.SetPairArrangement("stacked", .5);
-        Sequence(Names(), new[] { "Opened", "Workspace: analyse" }, "the steps after a layout switch");
-        string switched = model.Store();
-        Check(model.SetPairMaximised(true), "the pair was not maximised");
-        Sequence(Names(), new[] { "Opened", "Workspace: analyse", LayoutTracker.MaximiseStep }, "the steps after maximise");
-        Equal(tracker.Execute("layout.undo", null), null, "layout.undo after maximise");
-        Check(!model.PairMaximised && workspace == "analyse" && model.Store() == switched && layout.Cursor == 1, "layout.undo after maximise took back the layout switch, or left the pair maximised");
-        Equal(tracker.Execute("layout.redo", null), null, "layout.redo");
-        Check(model.PairMaximised && workspace == "analyse" && model.Store() == switched && layout.Steps.Count == 3, "layout.redo did not maximise the pair again");
-        // Restoring the other panes is a step too, and each undo takes one back.
-        Check(model.SetPairMaximised(false), "the panes were not restored");
-        Sequence(Names(), new[] { "Opened", "Workspace: analyse", LayoutTracker.MaximiseStep, LayoutTracker.RestoreStep }, "the steps after the panes are restored");
-        Check(tracker.Execute("layout.undo", null) == null && model.PairMaximised && tracker.Execute("layout.undo", null) == null && !model.PairMaximised && workspace == "analyse", "two undos did not take back the restore and then the maximise");
-        Check(tracker.Execute("layout.undo", null) == null && workspace == "solve" && !model.PairMaximised, "the third undo did not take back the layout switch");
-        // A pane change made while the pair is maximised is named as a pane change, and its step keeps the pair maximised.
-        Check(tracker.Execute("layout.roll", "2") == null && model.PairMaximised, "rolling to the maximise step did not maximise the pair");
-        model.SetPairArrangement("side", .4);
-        Check(layout.Steps[^1].Name == "Arrange panes" && model.PairMaximised, "a pane change under a maximised pair is not named as one");
-        Check(tracker.Execute("layout.undo", null) == null && model.PairMaximised && model.Store() == switched, "undoing the pane change ended the maximise");
+        workspace = "analyse"; model.SetPairArrangement("stacked", .5); string switched = model.Store();
+        Check(model.SetPairMaximised(true) && model.SetPairMaximised(false), "the pair was not maximised and restored");
+        Check(layout.Steps.Count == 1 && tracker.Execute("layout.undo", null) != null && workspace == "analyse" && model.Store() == switched, "what the hand arranged is a step");
+        tracker.Run("Script: maximise", () => model.SetPairMaximised(true));
+        Sequence(layout.Steps.Select(step => step.Name), new[] { "Opened", "Script: maximise" }, "the steps after a script's run");
+        model.SetPairArrangement("side", .4); string moved = model.Store();
+        Check(layout.Steps.Count == 2 && model.PairMaximised, "a pane change under a maximised pair is a step, or ended the maximise");
+        Check(tracker.Execute("layout.undo", null) == null && !model.PairMaximised && workspace == "analyse" && model.Store() == moved, "the undo took back the layout switch or the pane change, or left the pair maximised");
+        Check(tracker.Execute("layout.redo", null) == null && model.PairMaximised && model.Store() == moved && layout.Steps.Count == 2, "layout.redo did not maximise the pair again");
         // A stored arrangement still never holds the maximised pair: applying one ends it.
         Check(model.Apply(switched) && !model.PairMaximised, "a stored arrangement kept the pair maximised");
-        // The History panel lists each step by name and A5's sweep counts the words: both names are two words, as "Arrange panes" is.
-        Check(new[] { LayoutTracker.MaximiseStep, LayoutTracker.RestoreStep }.All(name => name.Split(' ').Length == 2), "a maximise step's name is longer than a pane change's (it took the Script screen over A5's word limit)");
-        // A host that keeps the five older parts records and restores as before, with no maximise step.
-        var plain = new FrameModel(); var older = new LayoutHistory(); var five = new LayoutTracker(id => id, () => { }, older);
+        // A host that keeps the five older parts records and restores as before.
+        var plain = new FrameModel(); var older = new LayoutHistory(); var five = new LayoutTracker(() => { }, older);
         five.Track(() => new[] { "look", "solve", plain.Store(), "off", "keys" }, parts => LayoutTracker.ApplyPanes(plain, parts));
-        plain.Changed += five.Record;
-        plain.SetPairMaximised(true); plain.SetPairArrangement("stacked", .5);
-        Check(older.Steps.Count == 2 && older.Steps[1].Name == "Arrange panes" && five.Execute("layout.undo", null) == null && !plain.PairMaximised, "a five-part host's history changed");
+        plain.Changed += five.Record; plain.SetPairMaximised(true); five.Run("Script: stacked", () => plain.SetPairArrangement("stacked", .5));
+        Check(older.Steps.Count == 2 && five.Execute("layout.undo", null) == null && plain.PairArrangement == "side", "a five-part host's history changed");
     }
 
     // The outside review of 8 December 2026, A-7: a layout file's names were validated trimmed and compared untrimmed,
@@ -208,7 +192,7 @@ internal static partial class Program
     private static void D03C20APreparedLayoutAppliesOnlyByApply()
     {
         FrameModel model = PreviewDesk();
-        var layout = new LayoutHistory(); var tracker = new LayoutTracker(id => id, () => { }, layout);
+        var layout = new LayoutHistory(); var tracker = new LayoutTracker(() => { }, layout);
         tracker.Track(() => new[] { "look", "solve", model.Store(), "off", "keys" }, parts => model.Apply(parts[2]));
         var previews = new LayoutPreviews(model);
         string before = model.Store(); int steps = layout.Steps.Count, changes = 0; previews.Changed += () => changes++;
@@ -319,7 +303,7 @@ internal static partial class Program
         public readonly WorkspaceSet Presets = WorkspaceSet.Parse(Read("data/design/workspaces.json"));
         public string Layout = "solve", Density = "compact"; public bool Labels, Held; public int Raised;
         public ChangeDesk() { Changes.Itself = () => Model.ByItself; Model.Changed += () => Changes.Note(Held); Changes.Changed += () => Raised++; Changes.See(Facts()); }
-        public LayoutFacts Facts() => new(Layout, Presets.Names[Layout], Model.Store(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Density, Labels, Model.Arranged());
+        public LayoutFacts Facts() => new(Layout, Presets.Names[Layout], Model.Store(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Density, Labels);
         // One step and the frame laid out again: by a key, by the pointer, or by neither (a script, a palette row).
         public bool Step(Action change, string? key = null, bool pointer = false)
         {
@@ -334,25 +318,23 @@ internal static partial class Program
     // C21 (ADR-D03.8): every layout, focus, maximise, density or labels step that the pointer did not make is named:
     // the kind of change, what changed and the key that made it; each cell whose place changed carries the mark, once.
     // The solver's own pointer step is not named and clears the line and the marks. Density and labels change every
-    // cell alike and mark none. Maximise is a step of the layout history as the others are (the outside review's A-8),
-    // so its line shows the undo key too.
+    // cell alike and mark none.
     private static void D03C21AChangeThePointerDidNotMakeIsNamed()
     {
-        const string Undo = "Ctrl+Alt+Z";
         var desk = new ChangeDesk(); LayoutChanges changes = desk.Changes; FrameModel model = desk.Model;
-        Check(changes.Line == null && changes.Marked.Count == 0 && changes.Text(Undo, true) == null, "a line stands before any change");
+        Check(changes.Line == null && changes.Marked.Count == 0 && changes.Text == null, "a line stands before any change");
         // A key's step names the key; the pair's two views are the cells that changed.
         Check(desk.Step(() => model.SetPairArrangement("stacked", .5), "S") && desk.Raised == 1, "a key's change was not seen");
-        Equal(changes.Text(Undo, true), "Layout: views stacked by S; undo Ctrl+Alt+Z", "a key's change of the pair");
+        Equal(changes.Text, "Layout: views stacked by S", "a key's change of the pair");
         Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "the cells a stacked pair changes");
         // A step with no key and no pointer (a script, a palette row) is named without a key. A closed pane is named by
         // its title, and the pane that takes its room is the changed cell.
         desk.Pause();
         Check(desk.Step(() => model.Close("canvas")), "a script's change was not seen");
-        Equal(changes.Text(Undo, true), "Layout: closed Canvas; undo Ctrl+Alt+Z", "a change with no key"); Sequence(changes.Marked, new[] { "pane:editor" }, "the cell that grew");
+        Equal(changes.Text, "Layout: closed Canvas", "a change with no key"); Sequence(changes.Marked, new[] { "pane:editor" }, "the cell that grew");
         desk.Pause();
         Check(desk.Step(() => model.ShowDock(DockSide.Bottom, "problems"), "P"), "an opened panel was not seen");
-        Equal(changes.Text(Undo, true), "Layout: opened Problems by P; undo Ctrl+Alt+Z", "an opened panel");
+        Equal(changes.Text, "Layout: opened Problems by P", "an opened panel");
         Sequence(changes.Marked, new[] { "dock:problems", "view:Global", "view:Local", "pane:editor" }, "the new cell and the cells it moved");
         // The pointer's own step is not named: the line and the marks clear. A button held down counts as the pointer.
         int raised = desk.Raised;
@@ -363,30 +345,28 @@ internal static partial class Program
         desk.Held = false;
         // A key that runs a row while the pointer acts is the key's step.
         Check(desk.Step(() => model.SetFocusMode(true), "F", pointer: true), "a key's step under the pointer was not named");
-        Equal(changes.Text(Undo, true), "Focus: on by F; undo Ctrl+Alt+Z", "focus mode by its key"); Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "focus mode's cells");
+        Equal(changes.Text, "Focus: on by F", "focus mode by its key"); Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "focus mode's cells");
         desk.Pause();
         Check(desk.Step(() => model.SetFocusMode(false), "F"), "leaving focus mode was not seen");
         Equal(changes.Line!.What, "off", "leaving focus mode");
         Sequence(changes.Marked, new[] { "dock:library", "dock:history", "dock:problems", "view:Global", "view:Local", "pane:editor" }, "the cells that come back");
-        // Maximise is a step of the layout history (ADR-D03.7): its line carries the undo key while it is the newest.
         desk.Pause();
         Check(desk.Step(() => model.SetPairMaximised(true), "M"), "maximise was not seen");
-        Equal(changes.Text(Undo, true), "Maximise: on by M; undo Ctrl+Alt+Z", "maximise by its key"); Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "maximise's cells");
-        Equal(changes.Text(Undo, false), "Maximise: on by M", "maximise once its step is not the newest");
+        Equal(changes.Text, "Maximise: on by M", "maximise by its key"); Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "maximise's cells");
         desk.Pause();
-        Check(desk.Step(() => model.SetPairMaximised(false), "M") && changes.Line!.What == "off" && changes.Line.Undoable, "restoring the panes was not named");
+        Check(desk.Step(() => model.SetPairMaximised(false), "M") && changes.Line!.What == "off", "restoring the panes was not named");
         // Density and labels: the line, and no cell marked.
         desk.Pause();
         Check(desk.Step(() => { desk.Density = "comfortable"; changes.Note(); }), "a density step was not seen");
-        Equal(changes.Text(Undo, true), "Density: comfortable; undo Ctrl+Alt+Z", "a density step"); Check(changes.Marked.Count == 0, "a density step marked a cell");
+        Equal(changes.Text, "Density: comfortable", "a density step"); Check(changes.Marked.Count == 0, "a density step marked a cell");
         desk.Pause();
         Check(desk.Step(() => { desk.Labels = true; changes.Note(); }, "L"), "a labels step was not seen");
-        Equal(changes.Text(Undo, true), "Labels: on by L; undo Ctrl+Alt+Z", "a labels step"); Check(changes.Marked.Count == 0, "a labels step marked a cell");
+        Equal(changes.Text, "Labels: on by L", "a labels step"); Check(changes.Marked.Count == 0, "a labels step marked a cell");
         // The pointer's own density and labels steps are not named either.
         Check(desk.Step(() => { desk.Labels = false; changes.Note(); }, pointer: true) && changes.Line == null, "the pointer's labels step was named");
         // Another layout is named by its name; every cell that is new or lies elsewhere is marked.
         Check(desk.Step(() => { desk.Layout = "analyse"; Check(model.Apply(desk.Presets.Stored["analyse"]), "the Analyse preset was refused"); }, "3"), "a layout switch was not seen");
-        Equal(changes.Text(Undo, true), "Layout: Analyse by 3; undo Ctrl+Alt+Z", "a layout switch");
+        Equal(changes.Text, "Layout: Analyse by 3", "a layout switch");
         Sequence(changes.Marked, LayoutPreviews.Boxes(model).Select(LayoutChanges.CellId).Where(cell => cell != "dock:library").ToArray(), "the cells of another layout");
         // A change the model refuses changes nothing and names nothing.
         LayoutChange stands = changes.Line!;
@@ -405,36 +385,29 @@ internal static partial class Program
     }
 
     // C21 (ADR-D03.8): a burst of typing gives one line of about eight words: the kind of change, the last change, a
-    // count of the others, the key that caused it and the key of layout.undo. The undo key shows only while the
-    // line's step is the newest of the layout history. A pause or the pointer's own step ends the burst.
-    private static void D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest()
+    // count of the others and the key that caused it, and no undo (owner, 31 December 2026, Q2.3). A pause or the pointer's own
+    // step ends the burst.
+    private static void D03C21ABurstIsOneLineAndNamesNoUndo()
     {
-        const string Undo = "Ctrl+Alt+Z";
         var desk = new ChangeDesk(); LayoutChanges changes = desk.Changes; FrameModel model = desk.Model;
         void Switch(string layout, string key) => Check(desk.Step(() => { desk.Layout = layout; Check(model.Apply(desk.Presets.Stored[layout]), layout + " was refused"); }, key), "the switch to " + layout + " was not seen");
         Switch("script", "2"); changes.Tick(.5);
         Check(desk.Step(() => model.SetFocusMode(true), "F"), "focus was not seen"); changes.Tick(.5);
         Check(desk.Step(() => model.SetFocusMode(false), "F"), "focus off was not seen"); changes.Tick(LayoutChanges.BurstSeconds);
         Switch("analyse", "3");
-        string line = changes.Text(Undo, true)!;
-        Equal(line, "Layout: Analyse (+3 more) by 3; undo Ctrl+Alt+Z", "a burst's line"); Equal(line.Split(' ').Length, 8, "the words of a burst's line");
-        Check(changes.Line is { Kind: LayoutChanges.LayoutKind, What: "Analyse", Others: 3, Key: "3", Undoable: true }, "the parts of a burst's line");
-        // The undo key shows only while the step is the newest, and only where the keymap binds layout.undo.
-        Equal(changes.Text(Undo, false), "Layout: Analyse (+3 more) by 3", "the line when its step is not the newest");
-        Equal(changes.Text(null, true), "Layout: Analyse (+3 more) by 3", "the line where layout.undo has no key"); Equal(changes.Text("", true), "Layout: Analyse (+3 more) by 3", "the line where layout.undo's keys are empty");
+        string line = changes.Text!;
+        Equal(line, "Layout: Analyse (+3 more) by 3", "a burst's line"); Equal(line.Split(' ').Length, 6, "the words of a burst's line");
+        Check(changes.Line is { Kind: LayoutChanges.LayoutKind, What: "Analyse", Others: 3, Key: "3" }, "the parts of a burst's line");
         // A pause ends the burst: the next change counts no others.
         desk.Pause();
         Switch("solve", "1");
-        Equal(changes.Text(Undo, true), "Layout: Solve by 1; undo Ctrl+Alt+Z", "the first change after a pause");
+        Equal(changes.Text, "Layout: Solve by 1", "the first change after a pause");
         // The pointer's own step ends it too.
         changes.Tick(.5); Switch("script", "2");
         Check(changes.Line!.Others == 1, "two changes in a burst do not count one other");
         Check(desk.Step(() => model.SetPairArrangement("stacked", .5), pointer: true) && changes.Line == null, "the pointer's step did not clear the line");
         Switch("analyse", "3");
         Check(changes.Line is { Others: 0, Key: "3" }, "a burst went on over the pointer's step");
-        // The words, part by part.
-        Equal(LayoutChanges.Words(new LayoutChange(LayoutChanges.DensityKind, "compact", 0, null, true), null), "Density: compact", "the least line");
-        Equal(LayoutChanges.Words(new LayoutChange(LayoutChanges.LabelsKind, "off", 2, "L", true), Undo), "Labels: off (+2 more) by L; undo Ctrl+Alt+Z", "the fullest line");
     }
 
     // C19: the frame's part of the layout rules (ChromeFrame.SelectWorkspace, ResetWorkspace, SaveWorkspace), on a
@@ -1417,17 +1390,17 @@ internal static partial class Program
         Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, defaults);
         foreach (string view in new[] { "global-view", "local-view" })
         {
-            Equal(keys.Resolve("Shift+V", Keymap.Chain(null, view, null))?.Command, ViewPresets.RadialRow, "Shift+V on " + view);
-            Equal(keys.Resolve("V", Keymap.Chain(null, view, null))?.Command, "radial.view", "V on " + view);
-            Equal(keys.Resolve("K", Keymap.Chain(new[] { "preview" }, view, null))?.Command, PreviewFlips.Row, "K on " + view + " while a preview waits");
-            Check(keys.Resolve("K", Keymap.Chain(null, view, null)) == null, "K runs a row on " + view + " with no preview waiting");
+            Equal(keys.Resolve("Shift+V", Keymap.Chain(null, view))?.Command, ViewPresets.RadialRow, "Shift+V on " + view);
+            Equal(keys.Resolve("V", Keymap.Chain(null, view))?.Command, "radial.view", "V on " + view);
+            Equal(keys.Resolve("K", Keymap.Chain(new[] { "preview" }, view))?.Command, PreviewFlips.Row, "K on " + view + " while a preview waits");
+            Check(keys.Resolve("K", Keymap.Chain(null, view)) == null, "K runs a row on " + view + " with no preview waiting");
         }
-        Check(keys.Resolve("Shift+V", Keymap.Chain(null, null, null)) == null, "Shift+V runs a row outside the views");
-        Equal(keys.Resolve("K", Keymap.Chain(new[] { "preview" }, null, null))?.Command, PreviewFlips.Row, "K while a preview waits, outside the views");
+        Check(keys.Resolve("Shift+V", Keymap.Chain(null, null)) == null, "Shift+V runs a row outside the views");
+        Equal(keys.Resolve("K", Keymap.Chain(new[] { "preview" }, null))?.Command, PreviewFlips.Row, "K while a preview waits, outside the views");
         Equal(keys.Bindings.Count(binding => binding.Command == PreviewFlips.Row), 1, "the flip's keys");
-        // Free among the defaults: no binding on the chord, and none on the same key with other modifiers for K.
-        Check(defaults.Bindings.All(binding => binding.Key != "Shift+V" && PreviewFlips.HeldBy(binding.Key) != "K"), "a default binding has one of the two keys");
-        Check(keys.Bindings.Count(binding => PreviewFlips.HeldBy(binding.Key) == "K") == 1 && keys.Bindings.Count(binding => binding.Key == "Shift+V") == 2, "the overlay binds one of the two keys twice");
+        // Free among the defaults: no binding on Shift+V or bare K (Q3.2 binds Ctrl+K to command.find in global).
+        Check(defaults.Bindings.All(binding => binding.Key != "Shift+V" && (PreviewFlips.HeldBy(binding.Key) != "K" || binding is { Key: "Ctrl+K", Command: "command.find" })), "a default binding has one of the two keys");
+        Check(keys.Bindings.Count(binding => PreviewFlips.HeldBy(binding.Key) == "K" && binding is not { Key: "Ctrl+K", Command: "command.find" }) == 1 && keys.Bindings.Count(binding => binding.Key == "Shift+V") == 2, "the overlay binds one of the two keys twice");
         foreach (string file in Directory.GetFiles(Path.Combine(Root, "tools/looklab/data/design/keymaps"), "*.json"))
         {
             Keymap set = Keymap.Parse(File.ReadAllText(file), registry, defaults);

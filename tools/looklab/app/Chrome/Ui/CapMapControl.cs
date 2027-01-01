@@ -252,7 +252,7 @@ public sealed partial class CapMapControl : Control, IOwnKeys
         };
         string marks = (Threshold.Member(Map, cap) == true ? " · threshold member" : "") + (meeting.Contains(cap) ? " · meets the named cap" : "")
             + (Named == cap ? " · named" : "");
-        return $"cap {CapNaming.Cell(cap)} · ring {row + 1}, place {column + 1} · {CapMapModel.Word(k)} · {nc}{marks}";
+        return $"cap {CapNaming.Cell(cap)} · ring {row + 1}, place {column + 1} · {CapMapModel.Word(k)} · {nc}{marks}{CapNotes.InScript(cap)}";
     }
 }
 

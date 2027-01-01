@@ -187,6 +187,12 @@ chapter 01's vocabulary. Types below name concepts, not final identifiers or con
   their state actions remain partial. Forming a conjugate does not assert that it is admissible at the caller's
   revision. Admissibility is a fresh whole-word, prefix-by-prefix kernel verdict (KN2.8). Search reductions are not
   additional word identities.
+
+  (owner, 31 December 2026) `turn(cap, item)` constructs a `MenuWord` of length one from two exact `Nat`
+  expressions. Its letter, alphabet, cost unit and equality keys are those of `menu[cap:item]` with the evaluated
+  indices (LG2.6, LG2.16 to LG2.18, LB1.8). It reads no state and requests no resolution, preview or action.
+  The name is unreserved. An unqualified call uses this constructor only when no local, function, declared
+  constructor or import alias binds `turn`. Qualified calls retain their module's meaning.
 - **LG2.16 [D]** A word's exact length is an unbounded nonnegative integer that names its alphabet. A compressed word
   is a value, such as a straight-line program, with that exact expanded length known before any expansion (KN2.10).
   Length and cost computation never overflows a host integer or expands the word merely to count it. Kernel admission
@@ -242,6 +248,10 @@ chapter 01's vocabulary. Types below name concepts, not final identifiers or con
   workspace/file write, preview or evidence construction. Exact snapshot facts can be read before entering it.
   Approximate data cannot bound iteration or recursion. LG4/DET meter the conditional and the branch actually taken
   as H6 requires; this clause sets no tariff.
+
+  (owner, 31 December 2026) Both arguments of `turn` are exact uses under LG2.4 and LG2.22. The result carries
+  the combined qualifiers of the operands and the expression retains both operands' effects, capabilities and
+  state reads. Computing a letter from two numbers does not make it a word the solver named (chapter 07).
 
   Display evaluation is a terminal consumer of already computed exact inputs. Its grant is fixed from exact inputs
   before evaluation. Its used budget, stop, exception and publication outcome are display/host observations, with no
@@ -407,7 +417,8 @@ workspace, and live bindings are derived values.
   records the unselected alternative and binds nothing (owner, 14 November 2026, LQ21; RTE.24).
 - **LG3.13 [B]** The owner selected capability separation (owner, 14 November 2026, LQ21; RTE.24): a program in the
   solving profile either reads state-derived data or prepares previews, never both apart from chapter 07's enabled
-  declassifiers (BM2; DT-L1 R2-E3). A previewing
+  declassifiers (BM2; DT-L1 R2-E3). On 600-cell-Full one command of the solver's own tool (`own`) may do both, and its
+  preview says that it read the state (owner, 31 December 2026). A previewing
   program cannot read its previews' outcomes, including the end state, N and protection verdict. Call requirements and
   imported or stored provenance keep that separation across helpers, modules, workspace records and files. This form
   works in every route. It refuses a harmless own tool that both reads state and previews, and records coarser
@@ -437,6 +448,12 @@ workspace, and live bindings are derived values.
   associations and the meaning of resource charges. An IR change that changes saved meaning or budget stopping points
   requires a recorded version change. An unsupported version is refused, with migration owned by chapter 05. Sharing
   the contract does not route every key through the interpreter (LG4.13).
+
+  (owner, 31 December 2026) In `6cs-1` the ordinary call syntax for `turn` lowers to the `c600-ir-1` construction
+  node with type `MenuWord`, constructor `turn` and operands in cap, item order. This combination was previously
+  invalid. An older reader refuses an unbound call in source and rejects the IR construction because `MenuWord`
+  is no sum type. Existing modules retain their canonical bytes, digests and charges. After evaluating both
+  operands in order, construction costs the single `value` step of a one-letter literal with the same payload.
 - **LG4.2 [D]** Lowering produces only operations whose operands, results, effects and required capabilities check
   against the following families (partition LG4 and section 9). DET.54 to DET.64 give their draft semantic operations
   and continuations; they select no opcode encoding or serialized IR form. No family
@@ -594,7 +611,8 @@ workspace, and live bindings are derived values.
   the version named by an existing run is refused. Source syntax, IR and module formats remain later freezes under
   the data-core-only freeze (owner, 6 November 2026, LQ10), rather than being fixed by this chapter's conceptual tables.
 - **LG5.12 [D]** `stage` is a module kind under LG2.24, with the separate checker and rules of RPI.68 to RPI.76.
-  It uses the same syntax family selected after LX-8 and the `.6cs` source extension of LG5.1.
+  It uses the same syntax family selected after LX-8 and the `.6cs` source extension of LG5.1. Behind a header that
+  ends with `glsl;` the body is GLSL, which lowers to the same definition (RPI.68; owner, 31 December 2026).
 
 ## 6. Error codes added by this chapter
 

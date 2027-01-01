@@ -113,7 +113,7 @@
     "puzzle",
     "keyboard"
    ],
-   "note": "Opens the gripped cap's twist menu while twists join a phase: eight third-turns in inverse pairs, three half-turns apart. An entry appends its twist to the active phase. Argument: none.",
+   "note": "Opens a ring at the selected piece with the 11 turns of its cell. Each shows itself while pointed at. Argument: none, or a cell and a turn to make.",
    "request": "CR-D03-15"
   },
   {
@@ -283,7 +283,7 @@
    "contexts": [
     "any"
    ],
-   "note": "Shows or hides the four buttons beside the selected piece: target, follow, pin and protect. Argument: on or off; none toggles.",
+   "note": "Shows or hides the buttons beside the selected piece: turn, target, follow, pin and protect. Argument: on or off; none toggles.",
    "request": "K2"
   },
   {
@@ -313,7 +313,7 @@
    "contexts": [
     "any"
    ],
-   "note": "Sets how both views draw the pieces outside the focus layer. A faded or hidden one takes no click. Argument: shown, faded or hidden; none takes the next.",
+   "note": "Sets how both views draw the pieces outside the focus layer. A faint or hidden one takes no click. Argument: full, faint or hidden; none takes the next.",
    "request": "K2"
   },
   {
@@ -324,6 +324,16 @@
     "puzzle"
    ],
    "note": "Shows the Bruhat-Tits pose tree of a piece in Script panel 1. Argument: a written piece name and left or right; none uses the selected piece and left.",
+   "request": "K2"
+  },
+  {
+   "id": "view.mark.next",
+   "label": "Next mark out of sight",
+   "kind": "view",
+   "contexts": [
+    "any"
+   ],
+   "note": "Turns the chosen view to the next marked piece that it does not show, in the order of the marks. Argument: global or local; none takes the view chosen last.",
    "request": "K2"
   }
  ]

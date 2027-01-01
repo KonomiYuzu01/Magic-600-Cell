@@ -134,6 +134,7 @@ mod keys;
 pub mod lifecycle;
 pub mod observation;
 pub mod overlay;
+pub mod own_stage;
 pub mod own_views;
 pub mod panels;
 pub mod past;
@@ -279,6 +280,8 @@ fn in_text(pressed: &Pressed) -> bool {
 pub const VIEW: ViewId = ViewId(1);
 /// Local, the second view (ADR-D02 B18b; [`m6h_open_local`]).
 pub const LOCAL: ViewId = ViewId(2);
+/// The solver's own view of the live state ([`own_stage`]): the only one that a stage of the solver can be put into.
+pub const OWN: ViewId = ViewId(3);
 /// The panes of a composite frame ([`m6h_set_pane`]; the core's `SA2_PANES_MAX`).
 pub const M6H_PANES_MAX: u32 = 4;
 /// The engine revision of the adopted state.
@@ -527,11 +530,8 @@ pub struct ShellHost {
     runtime: Option<(Runtime, PathBuf, overlay::Gate)>,
     /// The command of the newest reference publication ([`ShellHost::publish`]).
     reference: Option<CommandId>,
-    /// ADR-D02 B18b: whether Local is open (it is never closed) and drawn, and the command of its newest reference
-    /// publication.
-    local_open: bool,
-    local_visible: bool,
-    local_reference: Option<CommandId>,
+    /// ADR-D02 B18b: the open views beside Global. Local is never closed; the own view is.
+    beside: BTreeMap<ViewId, Beside>,
     /// ADR-D02 B18b: the pane table, by pane index ([`m6h_set_pane`]); empty for one-view frames.
     panes: [Option<Pane>; M6H_PANES_MAX as usize],
     /// The style slots that leave pieces out, by a slice or by hiding some ([`m6h_set_view_style`]).
@@ -559,6 +559,7 @@ pub struct ShellHost {
     trees: own_views::PoseTrees,
     /// K2 past pane: reference slots, off-thread bundle worker and record pane bindings ([`past`]).
     past: past::Past,
+    own: own_stage::OwnStage,
     /// The view runs that the record of the run has no end of yet, by ticket.
     viewed: Vec<(u64, evidence::Work)>,
     /// Drops last: the last host's end is the end of the record.
@@ -686,9 +687,16 @@ pub fn publication(geometry: &GeometryInput, primitive: Primitive, base: &Revisi
     }
 }
 
-/// `publication` for Local: the same plans and maps, targeted at [`LOCAL`] (ADR-D02 B18b).
-pub fn local_publication(publication: &Publication) -> Publication {
-    Publication { target: LOCAL, ..publication.clone() }
+/// `publication` for another view: the same plans and maps, targeted at it (ADR-D02 B18b).
+pub fn publication_for(view: ViewId, publication: &Publication) -> Publication {
+    Publication { target: view, ..publication.clone() }
+}
+
+/// An open view beside Global: whether it is drawn, and the command of its newest reference publication.
+#[derive(Clone, Copy, Debug, Default)]
+struct Beside {
+    visible: bool,
+    reference: Option<CommandId>,
 }
 
 impl ShellHost {
@@ -749,9 +757,7 @@ impl ShellHost {
             check: String::new(),
             runtime: None,
             reference: None,
-            local_open: false,
-            local_visible: false,
-            local_reference: None,
+            beside: BTreeMap::new(),
             panes: [None; M6H_PANES_MAX as usize],
             leaving_out: [false; STYLE_SLOTS as usize],
             cropped: BTreeSet::new(),
@@ -768,6 +774,7 @@ impl ShellHost {
             bench,
             trees: own_views::PoseTrees::default(),
             past: past::Past::default(),
+            own: own_stage::OwnStage::default(),
             viewed: Vec::new(),
             _recorded: evidence::Host::new()?,
         };
@@ -782,7 +789,7 @@ impl ShellHost {
             revision,
             head: head.clone(),
             ctx: self.host.ctx.clone(),
-            local: self.local_open,
+            beside: self.beside.keys().copied().collect(),
             charts: self.charts.clone(),
         };
         let built = deferred::build(&self.geometry, job)?;
@@ -797,7 +804,7 @@ impl ShellHost {
     /// `KN7:cancelled.revision_replaced` ([`ShellHost::replace_runs`]). While the device is lost the publication waits
     /// for [`m6h_recover`], which publishes it. A host or core that refuses the bundle changes nothing.
     fn install(&mut self, built: deferred::Built) -> Result<u64, Failure> {
-        let deferred::Built { revision, digest, ctx, bundle, publication, checked, checked_local, charts } = built;
+        let deferred::Built { revision, digest, ctx, bundle, publication, checked, checked_beside, charts } = built;
         if revision <= self.revision {
             return Err((M6H_E_HOST, format!("engine revision {revision} does not follow {}", self.revision)));
         }
@@ -853,9 +860,13 @@ impl ShellHost {
             Some(checked) => self.publish_checked(checked),
             None => self.publish(),
         };
-        // ADR-D02 B18b: Local is published from the same adoption, so both views reach the revision together.
-        let local = if self.local_open { self.publish_local(checked_local) } else { Ok(()) };
-        for result in [published, local] {
+        // ADR-D02 B18b: the other open views are published from the same adoption, so all reach the revision together.
+        let mut results = vec![published];
+        let mut checked: BTreeMap<_, _> = checked_beside.into_iter().collect();
+        for view in self.beside.keys().copied().collect::<Vec<_>>() {
+            results.push(self.publish_beside(view, checked.remove(&view)));
+        }
+        for result in results {
             match result {
                 Ok(()) => {}
                 Err((M6H_E_UNAVAILABLE, _)) if self.device_lost() => {}
@@ -889,7 +900,7 @@ impl ShellHost {
             revision,
             head,
             ctx: self.host.ctx.clone(),
-            local: self.local_open,
+            beside: self.beside.keys().copied().collect(),
             charts: self.charts.clone(),
         };
         if self.adoptions.is_none() {
@@ -967,6 +978,7 @@ impl ShellHost {
         self.unpresent();
         let device = self.host.recover().map_err(host_error);
         if device.is_ok() {
+            self.own_recovered();
             if !was_lost {
                 self.past.on_device_lost();
                 self.end_film();
@@ -976,10 +988,12 @@ impl ShellHost {
             } else {
                 self.publish()?;
             }
-            // ADR-D02 B18b: Local likewise.
-            let local = self.host.installed(LOCAL).map(|installed| installed.command);
-            if self.local_open && (local.is_none() || local != self.local_reference) {
-                self.publish_local(None)?;
+            // ADR-D02 B18b: the other open views likewise.
+            for (view, beside) in self.beside.clone() {
+                let installed = self.host.installed(view).map(|installed| installed.command);
+                if installed.is_none() || installed != beside.reference {
+                    self.publish_beside(view, None)?;
+                }
             }
         }
         if self.awaiting.is_none() || device.is_err() && self.device_lost() {
@@ -1044,6 +1058,7 @@ impl ShellHost {
     fn finish_retirement(&mut self) {
         self.trees.close();
         self.past.on_session_end(&mut self.host.backend);
+        self.close_own();
         let mut turns = self.turns.take().expect("an open session");
         let steps = turns.end();
         self.retired = Some(turns.position().clone());
@@ -1391,15 +1406,30 @@ impl ShellHost {
         self.publish_by(VIEW, |host, command| host.publish(command, publication))
     }
 
-    /// ADR-D02 B18b: publishes Local's publication of the adopted revision under a new command, checked off the frame
-    /// thread when `checked` holds its check ([`deferred::build`]).
-    fn publish_local(&mut self, checked: Option<CheckedPublication>) -> Result<(), Failure> {
+    /// ADR-D02 B18b: publishes another open view's publication of the adopted revision under a new command, checked off
+    /// the frame thread when `checked` holds its check ([`deferred::build`]).
+    fn publish_beside(&mut self, view: ViewId, checked: Option<CheckedPublication>) -> Result<(), Failure> {
         match checked {
-            Some(checked) => self.publish_by(LOCAL, |host, command| host.publish_checked(command, checked)),
+            Some(checked) => self.publish_by(view, |host, command| host.publish_checked(command, checked)),
             None => {
-                let publication = local_publication(&self.publication);
-                self.publish_by(LOCAL, |host, command| host.publish(command, publication))
+                let publication = publication_for(view, &self.publication);
+                self.publish_by(view, |host, command| host.publish(command, publication))
             }
+        }
+    }
+
+    /// Opens a view beside Global at the viewport of Global, shown, and publishes the adopted revision to it. While the
+    /// device is lost the publication waits for [`m6h_recover`].
+    fn show_beside(&mut self, view: ViewId) -> Result<(), Failure> {
+        self.host.open_view(view).map_err(host_error)?;
+        let viewport = self.host.view(VIEW).map_or((800, 600), |v| v.viewport);
+        self.host.set_viewport(view, viewport);
+        let version = self.host.view(view).map_or(0, |v| v.camera);
+        self.host.backend.set_camera_matrix(view, version, IDENTITY);
+        self.beside.insert(view, Beside { visible: true, reference: None });
+        match self.publish_beside(view, None) {
+            Err((M6H_E_UNAVAILABLE, _)) | Ok(()) => Ok(()),
+            Err(failure) => Err(failure),
         }
     }
 
@@ -1415,10 +1445,9 @@ impl ShellHost {
     ) -> Result<(), Failure> {
         let command = CommandId(self.next_command);
         self.next_command += 1;
-        if view == LOCAL {
-            self.local_reference = Some(command);
-        } else {
-            self.reference = Some(command);
+        match self.beside.get_mut(&view) {
+            Some(beside) => beside.reference = Some(command),
+            None => self.reference = Some(command),
         }
         let receipt = publish(&mut self.host, command);
         match receipt.status {
@@ -1439,6 +1468,7 @@ impl ShellHost {
         self.poll_pose_trees();
         self.collect_views();
         self.host.pump();
+        self.poll_own();
         self.settle_views();
         self.end_viewed();
         Refusal::optional(research::pump(&mut self.research)).map(|_| ()).map_err(refused)
@@ -1598,18 +1628,18 @@ impl ShellHost {
         self.past.record_submitted(frame.sequence, 0, &[], &[]);
         self.results.submitted(&frame);
         self.preview.submitted(frame.sequence, frame.engine_revision, &[], false);
-        self._recorded.drawn(&stamp, &self.preview, &[], None);
+        self._recorded.drawn(&stamp, &self.preview, &[], None, 0);
         Ok(frame)
     }
 
     /// The single pane classification for frames, `m6h_views`, evidence `frame` rows and picking:
-    /// visibility first (a hidden Local has no pane, record or not), then record/reference binding.
+    /// visibility first (a hidden view has no pane, record or not), then record/reference binding.
     pub(crate) fn classify_panes(&self) -> (Vec<Pane>, Vec<Pane>) {
         let preview = self.preview.current(self.revision, self.assigned);
         let (mut live, mut references) = (Vec::with_capacity(M6H_PANES_MAX as usize), Vec::new());
         for (idx, slot) in self.panes.iter().enumerate() {
             let Some(mut pane) = *slot else { continue };
-            if pane.view != VIEW && !self.local_visible {
+            if pane.view != VIEW && !self.beside.get(&pane.view).is_some_and(|b| b.visible) {
                 continue;
             }
             if let Some(view) = self.past.panes[idx].as_deref() {
@@ -1680,6 +1710,7 @@ impl ShellHost {
         if live.is_empty() || specs.len() < drawn.len() {
             return Ok(M6hFrame { held: 1, ..self.last_frame });
         }
+        self.before_own_frame(live);
         let first = specs[0].view;
         if references.is_empty() {
             self.host.backend.set_panes(specs);
@@ -1690,6 +1721,7 @@ impl ShellHost {
         let stamp = self.host.frame(first);
         self.host.backend.set_panes(Vec::new());
         let stamp = stamp.map_err(host_error)?;
+        self.after_own_frame(live);
         let _ = self.host.backend.read_frame_reports();
         // The view jobs' notes are about the view: only a frame that drew it is noted.
         if live.iter().any(|pane| pane.view == VIEW) {
@@ -1714,7 +1746,8 @@ impl ShellHost {
         self.results.submitted(&frame);
         self.preview.submitted(frame.sequence, frame.engine_revision, live, self.shows_preview());
         // The record of a unit counts what shows the present state: a pane of an earlier one is none of it.
-        self._recorded.drawn(&stamp, &self.preview, live, self.past.submitted_state());
+        let stages = self.host.backend.core.stage_changes(OWN.0);
+        self._recorded.drawn(&stamp, &self.preview, live, self.past.submitted_state(), stages);
         Ok(frame)
     }
 
@@ -1755,9 +1788,9 @@ impl ShellHost {
         }
     }
 
-    /// Whether `view` is a view of this host that a call may name: the view, or Local once it is open.
+    /// Whether `view` is a view of this host that a call may name: the view, or another one once it is open.
     fn names_open_view(&self, view: ViewId) -> bool {
-        view == VIEW || (view == LOCAL && self.local_open)
+        view == VIEW || self.beside.contains_key(&view)
     }
 
     /// The command layer's report of a confirmed frame (RM.26): its stamp, and the pending preview when the frame drew
@@ -2111,8 +2144,8 @@ pub unsafe extern "C" fn m6h_set_viewport(handle: *mut ShellHost, width: u32, he
     unsafe {
         with_host(handle, |shell| {
             shell.host.set_viewport(VIEW, (width, height));
-            if shell.local_open {
-                shell.host.set_viewport(LOCAL, (width, height));
+            for &view in shell.beside.keys() {
+                shell.host.set_viewport(view, (width, height));
             }
             Ok(())
         })
@@ -2550,31 +2583,64 @@ pub unsafe extern "C" fn m6h_twist_transform(
     out_status: *mut u32,
     out_revision: *mut u64,
 ) -> i32 {
+    let out = (out_plane, out_angle, out_moving, out_status, out_revision);
     // SAFETY: the contract.
-    unsafe {
-        with_host(handle, |shell| {
-            let outputs = [out_plane.is_null(), out_angle.is_null(), out_moving.is_null(), out_status.is_null()];
-            if outputs.contains(&true) || out_revision.is_null() {
-                return Err((M6H_E_INVALID_ARGUMENT, "an output is null".to_owned()));
-            }
-            let row = shell.turns_read()?.twist_transform(cap, item).map_err(|e| (M6H_E_SESSION, e))?;
-            out_revision.write(shell.assigned);
-            let Some((row, plane)) = row.and_then(|row| row.plane.as_ref().map(|p| p.as_f32()).map(|p| (row, p)))
-            else {
-                out_status.write(0);
-                return Ok(());
-            };
-            let mut moving = vec![0u8; PIECES];
-            for piece in row.moving.as_u32() {
-                moving[piece as usize] = 1;
-            }
-            std::ptr::copy_nonoverlapping(plane.as_ptr(), out_plane, 8);
-            std::ptr::copy_nonoverlapping(moving.as_ptr(), out_moving, PIECES);
-            out_angle.write(row.angle);
-            out_status.write(1);
-            Ok(())
-        })
+    unsafe { with_host(handle, |shell| transform_row(shell, out, |turns| turns.twist_transform(cap, item))) }
+}
+
+/// K2: [`m6h_twist_transform`] without Jumble too, for a turn that the solver only points at.
+///
+/// # Safety
+///
+/// As [`m6h_twist_transform`].
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn m6h_turn_transform(
+    handle: *mut ShellHost,
+    cap: u32,
+    item: u64,
+    out_plane: *mut f32,
+    out_angle: *mut f32,
+    out_moving: *mut u8,
+    out_status: *mut u32,
+    out_revision: *mut u64,
+) -> i32 {
+    let out = (out_plane, out_angle, out_moving, out_status, out_revision);
+    // SAFETY: the contract.
+    unsafe { with_host(handle, |shell| transform_row(shell, out, |turns| turns.turn_transform(cap, item))) }
+}
+
+type RowOut = (*mut f32, *mut f32, *mut u8, *mut u32, *mut u64);
+
+/// Writes the row that `read` gives to the outputs of [`m6h_twist_transform`], whose contract they keep.
+unsafe fn transform_row(
+    shell: &mut ShellHost,
+    (out_plane, out_angle, out_moving, out_status, out_revision): RowOut,
+    read: impl FnOnce(&mut turns::Turns) -> Result<Option<c600_display::plan::TransformInput>, String>,
+) -> Result<(), (i32, String)> {
+    let outputs = [out_plane.is_null(), out_angle.is_null(), out_moving.is_null(), out_status.is_null()];
+    if outputs.contains(&true) || out_revision.is_null() {
+        return Err((M6H_E_INVALID_ARGUMENT, "an output is null".to_owned()));
     }
+    let row = read(shell.turns_read()?).map_err(|e| (M6H_E_SESSION, e))?;
+    let row = row.and_then(|row| row.plane.as_ref().map(|p| p.as_f32()).map(|p| (row, p)));
+    // SAFETY: the caller's contract.
+    unsafe {
+        out_revision.write(shell.assigned);
+        let Some((row, plane)) = row else {
+            out_status.write(0);
+            return Ok(());
+        };
+        let mut moving = vec![0u8; PIECES];
+        for piece in row.moving.as_u32() {
+            moving[piece as usize] = 1;
+        }
+        std::ptr::copy_nonoverlapping(plane.as_ptr(), out_plane, 8);
+        std::ptr::copy_nonoverlapping(moving.as_ptr(), out_moving, PIECES);
+        out_angle.write(row.angle);
+        out_status.write(1);
+    }
+    Ok(())
 }
 
 /// The exact release check of menu item `item` at cap `cap`, at the adopted head `revision` only. It waits for nothing: a
@@ -2649,20 +2715,10 @@ pub unsafe extern "C" fn m6h_open_local(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            if shell.local_open {
+            if shell.beside.contains_key(&LOCAL) {
                 return Err((M6H_E_INVALID_ARGUMENT, "Local is open; it is hidden, never closed".to_owned()));
             }
-            shell.host.open_view(LOCAL).map_err(host_error)?;
-            let viewport = shell.host.view(VIEW).map_or((800, 600), |v| v.viewport);
-            shell.host.set_viewport(LOCAL, viewport);
-            let version = shell.host.view(LOCAL).map_or(0, |v| v.camera);
-            shell.host.backend.set_camera_matrix(LOCAL, version, IDENTITY);
-            shell.local_open = true;
-            shell.local_visible = true;
-            match shell.publish_local(None) {
-                Err((M6H_E_UNAVAILABLE, _)) | Ok(()) => Ok(()),
-                Err(failure) => Err(failure),
-            }
+            shell.show_beside(LOCAL)
         })
     }
 }
@@ -2710,10 +2766,10 @@ pub unsafe extern "C" fn m6h_set_view_visible(handle: *mut ShellHost, view: u64,
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            if ViewId(view) != LOCAL || !shell.local_open || visible > 1 {
-                return Err((M6H_E_INVALID_ARGUMENT, "only an open Local is hidden or shown, with 0 or 1".to_owned()));
+            match shell.beside.get_mut(&ViewId(view)).filter(|_| ViewId(view) == LOCAL && visible <= 1) {
+                Some(local) => local.visible = visible == 1,
+                None => return Err((M6H_E_INVALID_ARGUMENT, "only an open Local is hidden or shown, with 0 or 1".to_owned())),
             }
-            shell.local_visible = visible == 1;
             Ok(())
         })
     }
@@ -2748,7 +2804,10 @@ pub unsafe extern "C" fn m6h_set_pane(
             }
             let id = ViewId(view);
             if !shell.names_open_view(id) {
-                return invalid("a pane names the view or an open Local");
+                return invalid("a pane names the view or another open one");
+            }
+            if id == OWN && shell.panes.iter().enumerate().any(|(i, p)| i != pane as usize && p.is_some_and(|p| p.view == OWN)) {
+                return invalid("your own view has one pane");
             }
             if style > STYLE_SLOTS {
                 return invalid("a pane's style is 0 or a style slot 1..4");
@@ -3658,6 +3717,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             Refusal::optional(lifecycle::closing(&mut shell.lifecycle)).map_err(refused)?;
             shell.trees.close();
             shell.past.on_session_end(&mut shell.host.backend);
+            shell.close_own();
             let mut turns = shell.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
             let steps = turns.end();
             let shown = (shown_revision != 0).then(|| turns::Shown {
@@ -3797,6 +3857,8 @@ pub unsafe extern "C" fn m6h_set_pane_flags(handle: *mut ShellHost, pane: u32, f
                 Some(set) if (set.reference != 0 || is_record) && flags & PANE_PREVIEW != 0 => {
                     invalid("a reference takes no preview")
                 }
+                // RPI.74: a picture through a stage of the solver never counts as the shown preview.
+                Some(set) if set.view == OWN && flags & PANE_PREVIEW != 0 => invalid("your own view takes no preview"),
                 Some(set) => {
                     set.flags = flags;
                     Ok(())

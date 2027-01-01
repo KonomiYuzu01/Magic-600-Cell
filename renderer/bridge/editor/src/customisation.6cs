@@ -22,6 +22,36 @@ fn density(preset: Text) -> Unit effects [view] {
     return publish_view(record { op = "density", preset = preset, version = 1 });
 }
 
+# A filter: one of these three alone in its run. The Focus layer panel then shows the filter and its count, as after a
+# press on its own button, and you apply it there.
+# preset: "orbit", "unsolved-in-orbit" or "orientation-wrong-in-orbit". orbit: 33 for O33.
+fn filter_preset(preset: Text, orbit: Nat) -> Unit effects [view] {
+    return publish_view(record { op = "filter_preset", orbit = orbit, preset = preset, version = 1 });
+}
+
+# The same for the working orbit.
+fn filter_preset_here(preset: Text) -> Unit effects [view] {
+    return publish_view(record { op = "filter_preset", preset = preset, version = 1 });
+}
+
+# name: a filter that you saved.
+fn filter_load(name: Text) -> Unit effects [view] {
+    return publish_view(record { name = name, op = "filter_load", version = 1 });
+}
+
+# A key of your own for each of the three.
+fn bind_preset(context: Text, chord: Text, preset: Text, orbit: Nat) -> Unit effects [view] {
+    return publish_view(record { chord = chord, context = context, op = "bind_preset", orbit = orbit, preset = preset, version = 1 });
+}
+
+fn bind_preset_here(context: Text, chord: Text, preset: Text) -> Unit effects [view] {
+    return publish_view(record { chord = chord, context = context, op = "bind_preset", preset = preset, version = 1 });
+}
+
+fn bind_load(context: Text, chord: Text, name: Text) -> Unit effects [view] {
+    return publish_view(record { chord = chord, context = context, name = name, op = "bind_load", version = 1 });
+}
+
 # row: a command's row name, such as "filter.open", or an activated entry, such as "tool.customise.studio".
 # An entry is there once it is checked and activated itself: a key to another one is refused with the whole preview.
 fn bind(context: Text, chord: Text, row: Text) -> Unit effects [view] {

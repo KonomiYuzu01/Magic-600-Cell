@@ -94,8 +94,9 @@ internal static partial class Program
         Equal(prompt.Rows[57].Refusal, "cap C58 is already named; F1 › Un-name the cap takes the name away", "prompt already-named refusal");
         prompt.Type("C58");
         Check(prompt.Rows.Select(r => r.Cap).SequenceEqual(new[] { 57 }.Concat(Enumerable.Range(579, 10))), "prompt C58 narrowing");
-        prompt.Type("58");
-        Check(prompt.Rows.Count == 0 && prompt.Accept() == null && prompt.Said!.Contains("caps are C1 to C600", StringComparison.Ordinal), "prompt refuses bare 58");
+        // The owner's answer of 31 December 2026 (Q4.4): the finder takes a script's number too, and says which cap it read.
+        prompt.Type("56");
+        Check(prompt.Accept() == 56 && prompt.Reads == "56 in a script is C57, not C56", "the prompt does not take a script's 56");
         // Local default hint readout.
         var local = new LocalCap();
         local.Follow(null, true);
@@ -112,7 +113,7 @@ internal static partial class Program
         Equal(tier2.Single(f => f.Label == "cap").Fact, "C58", "Tier 2 cap");
         Equal(CapNaming.Parse(tier2.Single(f => f.Label == "cap").Fact).Cap, (int?)57, "copied Tier 2 cell reads back");
         var readout = new CapReadout(57, Numeral.Of(1), Numeral.Of(2), Numeral.Of(3), Numeral.Of(4), Numeral.Of(5), Numeral.Of(0));
-        Equal(readout.Slots("seams")[0].Words, "cap C58", "border readout cap slot");
+        Equal(readout.Slots("seams")[0].Words, "cap C58 57", "border readout cap slot");
         Equal(CapNaming.Parse(readout.Slots("seams")[0].Shown).Cap, (int?)57, "copied readout cell reads back");
         // Palette argument form and reader.
         ArgumentForm form = SampleArguments.Form("jumble.cap.name")!;
@@ -142,7 +143,7 @@ internal static partial class Program
         var inspect = new CoversInspect(); inspect.Hover(8);
         Check(inspect.Line(map).StartsWith("cap C9 · ", StringComparison.Ordinal), "covers inspect line");
         // Kept twist checks, key map grip header, pinned cards, piece filter.
-        Equal(KeptChecks.Glyph(57, 12), "C58·12", "kept checks glyph");
+        Equal(KeptChecks.Glyph(57, 12), "C58(0abdc) 72°", "kept checks glyph");
         var grip = new GripFrame();
         grip.Set(57, 0, new[] { new GripOrder(0, Array.Empty<GripMark>(), Array.Empty<GripKey>()) });
         Check(KeyMapModel.Header("default", new[] { Keymap.Global }, false, false, false, grip).EndsWith("grip: cap C58, frame 0", StringComparison.Ordinal), "keymap grip header");
@@ -253,10 +254,10 @@ internal static partial class Program
     private static void K2P7ALetterIsReadAsACell()
     {
         var letter = new Letter(57, 12);
-        Equal(letter.ToString(), "C58·12", "the letter on the screen");
+        Equal(letter.ToString(), "C58(0abdc) 72°", "the letter on the screen");
         Equal(letter.ToString(), KeptChecks.Glyph(57, 12), "the letter and the kept checks");
         Equal(letter.Json(), "57·12", "the letter in a dump");
-        Equal(new Letter(0, 1).ToString() + " " + new Letter(599, 1), "C1·1 C600·1", "the first and the last cap");
+        Equal(new Letter(0, 1).ToString() + " " + new Letter(599, 1), "C1(ad)(bc) C600(ad)(bc)", "the first and the last cap");
     }
 
     // Finding 1: the staged line, the preview's statement and its moves read in cells; the dump's word and the host's
@@ -269,13 +270,13 @@ internal static partial class Program
         var model = new PreviewModel { Head = () => 300 };
         var preview = new RepairPreview(stage, ledger, model, () => 0, word => PreviewFacts(1, word.Count));
         stage.Stage(list, list.Rows[0], steps, UserEvent.Key("1"), Origin.Solver);
-        Equal(stage.Word.Text(), "[C151·1 C92·50 C151·1]", "the staged line");
+        Equal(stage.Word.Text(), "[C151(ad)(bc) C92(0ca) 120° C151(ad)(bc)]", "the staged line");
         Equal(stage.Word.Json(), "[150·1 91·50 150·1]", "the dump's word");
-        Equal(model.Pending!.Statement, "[C151·1 C92·50 C151·1]", "the preview's statement");
-        Sequence(model.Pending.Moves, new[] { "C151·1", "C92·50", "C151·1" }, "the preview's moves");
+        Equal(model.Pending!.Statement, "[C151(ad)(bc) C92(0ca) 120° C151(ad)(bc)]", "the preview's statement");
+        Sequence(model.Pending.Moves, new[] { "C151(ad)(bc)", "C92(0ca) 120°", "C151(ad)(bc)" }, "the preview's moves");
         Sequence(preview.Letters.Select(l => l.Cap), new[] { 150, 91, 150 }, "the letters the host gets");
         stage.Type(new Letter(91, 4), Origin.Solver);
-        Equal(stage.Word.Text() + " | " + stage.Word.Json(), "[C151·1 C92·50 C151·1] C92·4 | [150·1 91·50 150·1] 91·4", "a typed letter after the row");
+        Equal(stage.Word.Text() + " | " + stage.Word.Json(), "[C151(ad)(bc) C92(0ca) 120° C151(ad)(bc)] C92(abd) | [150·1 91·50 150·1] 91·4", "a typed letter after the row");
         string dump = File.ReadAllText(Path.Combine(Root, "renderer/shell/project/D02/ShellJumble.cs"));
         Check(dump.Contains("json.WriteString(\"word\", shown.Stage.Word.Json());", StringComparison.Ordinal), "the shell's dump does not write the word's IDs");
     }
@@ -289,7 +290,7 @@ internal static partial class Program
         node["repair_steps"]![0]!["letters"] = JsonNode.Parse("[[150, 1], [91, 49], [150, 1]]");
         var stage = new RepairStage(new BoundaryLedger(), () => true);
         Check(stage.Stage(list, list.Rows[0], RepairSteps.From(node.ToJsonString()), UserEvent.Key("1"), Origin.Solver) == null, "the row was staged");
-        Equal(stage.Refusal, "Refused: the step record of row 1 spells C151·1 C92·49 C151·1, not the picked C151·1 C92·50 C151·1.", "the refusal");
+        Equal(stage.Refusal, "Refused: the step record of row 1 spells C151(ad)(bc) C92(0dcba) 144° C151(ad)(bc), not the picked C151(ad)(bc) C92(0ca) 120° C151(ad)(bc).", "the refusal");
     }
 
     // Finding 1: History and the console are read, so they name cells; the receipt they come from keeps the IDs.
@@ -299,10 +300,10 @@ internal static partial class Program
         CommandReceipt twist = feed.Take(session.Twist(57, 12)).Single();
         feed.Take(session.Did("jumble.word.commit", "step", letters: new[] { (150, 1), (91, 50), (150, 1) }));
         CommandReceipt grip = feed.Take(session.Did("grip.select", null, outcome: "no_effect", args: new { cap = 57, frame = 3 })).Single();
-        Sequence(feed.Moves!.Entries.Select(e => e.Name), new[] { "Twist C58·12", "Repair C151·1 C92·50 C151·1" }, "the entries' names");
-        Equal(feed.Moves!.Entries[0].Statement, "Twist C58·12 at revision 2", "the entry's statement");
-        Sequence(feed.Moves!.Entries[1].Moves, new[] { "C151·1", "C92·50", "C151·1" }, "the entry's moves");
-        Sequence(feed.Console.Console, new[] { "jumble.twist.menu(\"C58·12\");", "jumble.word.commit(\"C151·1 C92·50 C151·1\");", "grip.select(\"C58:3\");" }, "the console");
+        Sequence(feed.Moves!.Entries.Select(e => e.Name), new[] { "Twist C58(0abdc) 72°", "Repair C151(ad)(bc) C92(0ca) 120° C151(ad)(bc)" }, "the entries' names");
+        Equal(feed.Moves!.Entries[0].Statement, "Twist C58(0abdc) 72° at revision 2", "the entry's statement");
+        Sequence(feed.Moves!.Entries[1].Moves, new[] { "C151(ad)(bc)", "C92(0ca) 120°", "C151(ad)(bc)" }, "the entry's moves");
+        Sequence(feed.Console.Console, new[] { "jumble.twist.menu(\"C58:12\");", "jumble.word.commit(\"C151:1 C92:50 C151:1\");", "grip.select(\"C58:3\");" }, "the console");
         Equal(twist.Letters.Single(), new Letter(57, 12), "the receipt's letter");
         Check(twist.Args!.Contains("\"cap\":57", StringComparison.Ordinal) && grip.Args!.Contains("\"cap\":57", StringComparison.Ordinal), "a receipt's arguments: " + twist.Args + " " + grip.Args);
     }

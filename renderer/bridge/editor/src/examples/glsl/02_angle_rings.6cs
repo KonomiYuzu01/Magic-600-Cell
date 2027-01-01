@@ -1,0 +1,21 @@
+edition "6cs-1";
+# A ruler for 01_angle_ball: the colour runs once through the palette from the pole to the rim, and a dark line
+# stands at every STEP degrees. Keep BALL the same in both files. The light on the stickers stays.
+stage fragment angle_rings ops 80 overdraw 108 glsl;
+
+const float BALL = 3.125;
+const float STEP = 36.0;
+const float LINE = 1.5;
+
+vec3 palette(float s) {
+    vec3 phase = vec3(0.0, 0.33, 0.67);
+    return 0.55 + 0.4 * cos(6.2831853 * (s + phase));
+}
+
+vec3 main(vec3 p, float shade) {
+    float degrees = 180.0 * length(p) / BALL;
+    float nearest = STEP * floor(degrees / STEP + 0.5);
+    float line = 1.0 - smoothstep(0.5 * LINE, LINE, abs(degrees - nearest));
+    vec3 colour = palette(degrees / 180.0);
+    return mix(colour, vec3(0.06), line) * shade;
+}

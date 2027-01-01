@@ -5,8 +5,8 @@ using System.Linq;
 
 namespace Magic600.Chrome;
 
-// K2 (the owner's pick on selecting): the four small buttons beside the selected piece.
-public enum PieceButton { Target, Follow, Pin, Protect }
+// K2 (the owner's picks on selecting): the buttons beside the selected piece, "Turn" and the four small ones.
+public enum PieceButton { Turn, Target, Follow, Pin, Protect }
 
 // A rectangle of the window in pixels, y down.
 public readonly record struct PieceBox(double X, double Y, double Width, double Height)
@@ -15,6 +15,14 @@ public readonly record struct PieceBox(double X, double Y, double Width, double 
     public double Bottom => Y + Height;
     public bool Meets(PieceBox other) => X < other.Right && other.X < Right && Y < other.Bottom && other.Y < Bottom;
     public bool Holds(PieceBox other) => other.X >= X && other.Y >= Y && other.Right <= Right && other.Bottom <= Bottom;
+
+    // The box round some points, or null of none.
+    public static PieceBox? Of(IReadOnlyCollection<(double X, double Y)> points)
+    {
+        if (points.Count == 0) return null;
+        double x = points.Min(at => at.X), y = points.Min(at => at.Y);
+        return new PieceBox(x, y, points.Max(at => at.X) - x, points.Max(at => at.Y) - y);
+    }
 
     // The part of the piece that a pane shows: the box around the points that the view draws of it, or null where none is inside.
     public static PieceBox? Around(IEnumerable<SeenPoint> points, PieceBox pane)
@@ -44,6 +52,7 @@ public sealed class PieceButtons
     // the argument that Argument gives it.
     public static readonly IReadOnlyList<(PieceButton Id, string Row, string Icon, string Words)> All = Array.AsReadOnly(new (PieceButton, string, string, string)[]
     {
+        (PieceButton.Turn, TurnRing.Row, "", "Turn the cell under the piece: a ring shows each turn before it is made"),
         (PieceButton.Target, "target.current.set", "ref.pick", "Set Target: with Jumble off the piece's home, with Jumble on its cell"),
         (PieceButton.Follow, "card.track", "follow.goto", "Follow the piece on a card"),
         (PieceButton.Pin, "card.pin", "palette.pin", "Pin the card of the piece's cell"),
@@ -56,20 +65,29 @@ public sealed class PieceButtons
 
     // The rectangle of the buttons beside the piece whose stickers the pane shows at `stickers`, the picked one first: to the right
     // of the whole piece, else left, below, above. Where no side has the room, beside the picked sticker in the same order. Null
-    // where that has none either: they never lie on a sticker of the piece and never leave the pane.
-    public static PieceBox? Beside(IReadOnlyList<PieceBox> stickers, double width, double height, PieceBox pane)
+    // where that has none either: they never lie on a sticker of the piece and never leave the pane. `near` are the middles of the
+    // stickers round the piece, which a person needs to see: of the places with room, also beside all of them and in the pane's
+    // corners, the first that lies on the fewest.
+    public static PieceBox? Beside(IReadOnlyList<PieceBox> stickers, double width, double height, PieceBox pane, IReadOnlyList<(double X, double Y)>? near = null)
     {
         if (stickers.Count == 0) return null;
         double left = stickers.Min(one => one.X), top = stickers.Min(one => one.Y);
         var whole = new PieceBox(left, top, stickers.Max(one => one.Right) - left, stickers.Max(one => one.Bottom) - top);
         double Within(double at, double size, double from, double room) => Math.Clamp(at - size / 2, from, Math.Max(from, from + room - size));
-        foreach (PieceBox by in new[] { whole, stickers[0] })
+        var places = new List<PieceBox>();
+        var beside = new List<PieceBox> { whole, stickers[0] };
+        if (near is not null && PieceBox.Of(near) is { } round) beside.Add(round);
+        foreach (PieceBox by in beside)
         {
             double x = Within(by.X + by.Width / 2, width, pane.X, pane.Width), y = Within(by.Y + by.Height / 2, height, pane.Y, pane.Height);
             var sides = new PieceBox[] { new(by.Right + Gap, y, width, height), new(by.X - Gap - width, y, width, height), new(x, by.Bottom + Gap, width, height), new(x, by.Y - Gap - height, width, height) };
-            foreach (PieceBox side in sides) if (pane.Holds(side) && !stickers.Any(side.Meets)) return side;
+            places.AddRange(sides);
         }
-        return null;
+        places.RemoveAll(place => !pane.Holds(place) || stickers.Any(place.Meets));
+        if (near is null || places.Count == 0) return places.Count == 0 ? null : places[0];
+        foreach (double x in new[] { pane.Right - width, pane.X })
+            foreach (double y in new[] { pane.Y, pane.Bottom - height }) if (new PieceBox(x, y, width, height) is var corner && !stickers.Any(corner.Meets)) places.Add(corner);
+        return places.MinBy(place => near.Count(at => at.X >= place.X && at.X <= place.Right && at.Y >= place.Y && at.Y <= place.Bottom));
     }
 
     private (int Piece, ulong Revision)? of, pressed;
@@ -77,6 +95,7 @@ public sealed class PieceButtons
     private long seen;
     private double moved = double.MinValue;
     private PieceBox? at;
+    private bool sought;
 
     // The piece and the revision that the buttons stand for, or null while they do not show.
     public (int Piece, ulong Revision)? For => Box == null ? null : of;
@@ -94,10 +113,13 @@ public sealed class PieceButtons
         {
             // Another piece is chosen in a view that stands: the buttons come at once. A view that moved has to come to rest.
             if (of != null && seen != view) moved = now;
-            (of, seen, at) = (piece, view, beside());
+            (of, seen, sought) = (piece, view, false);
         }
         if (held) moved = now;
-        Box = held || now - moved < Rest ? null : at;
+        bool rests = !held && now - moved >= Rest;
+        // The place is sought once, when the view stands: a view that turns asks for none.
+        if (rests && !sought) (at, sought) = (beside(), true);
+        Box = rests ? at : null;
         // A press whose button went away is no press any more, also where the button comes back under the pointer.
         if (Box == null) LetGo();
         return before != Box || stood != of;
@@ -120,5 +142,5 @@ public sealed class PieceButtons
 
     // The press ended elsewhere, or another solve is open.
     public void LetGo() => (down, pressed) = (null, null);
-    public void Clear() { LetGo(); (of, at, Box, moved) = (null, null, null, double.MinValue); }
+    public void Clear() { LetGo(); (of, at, Box, moved, sought) = (null, null, null, double.MinValue, false); }
 }

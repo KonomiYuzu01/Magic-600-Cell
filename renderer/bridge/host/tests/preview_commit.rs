@@ -543,6 +543,39 @@ fn a_hidden_preview_pane_lets_nothing_commit() {
     }
 }
 
+/// RPI.74: the solver's own view, whose picture a stage of the solver may make, never shows the preview that a commit
+/// needs, and a frame with it lets nothing commit.
+#[test]
+fn the_own_view_takes_no_preview_and_lets_nothing_commit() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    let before = run.head();
+    // SAFETY: a live handle.
+    unsafe {
+        run.ok(c600_shell_host::own_stage::m6h_open_own_view(run.host));
+        run.install();
+        let half = SIZE.0 / 2;
+        let preview = run.preview(letters(&[1]));
+        run.ok(m6h_set_pane(run.host, 0, VIEW.0, 0, 0, half, SIZE.1, 0));
+        run.ok(m6h_set_pane(run.host, 1, OWN.0, half as i32, 0, half, SIZE.1, 0));
+        for flags in [AFTER, BEFORE] {
+            assert_eq!(m6h_set_pane_flags(run.host, 1, flags), M6H_E_INVALID_ARGUMENT);
+        }
+        assert_eq!(run.frame().panes, 2);
+        run.confirm();
+        refused(run.execute(preview), code::NO_FRESH_PREVIEW);
+        assert_eq!(run.head(), before);
+        run.ok(m6h_set_pane_flags(run.host, 0, AFTER));
+        run.frame();
+        run.confirm();
+        committed(run.execute(preview));
+        // The own view goes on with the solve: the next picture shows the state after the turn in both panes.
+        run.ok(m6h_set_pane_flags(run.host, 0, 0));
+        run.install();
+        let next = run.frame();
+        assert_eq!((next.held, next.panes), (0, 2));
+    }
+}
+
 /// The frame that drew the effect counts from its confirmation, not from its submission; then one press commits, once.
 #[test]
 fn a_drawn_preview_commits_once_after_its_confirmation() {

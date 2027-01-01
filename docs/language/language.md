@@ -60,15 +60,31 @@ A program never builds evidence. Verdicts `yes` and `no`, certificates, derivati
 and the loader refuse a program that constructs one. A program builds `unknown`, and the `open` or `promised` claim
 that `import` takes, which the host then checks (freeze packet, section 3; Astra IR-07, FREEZE-05).
 
+## Making a menu letter
+
+Use `menu[2:5]` when you know the indices in advance. Use `turn(cap, item)` when your script computes them.
+For example, `turn(exact_add(1, 1), exact_add(3, 2))` makes the same one-letter `MenuWord` as `menu[2:5]`.
+Both arguments must be exact natural numbers. Counting starts at zero.
+
+The run stops at the call if either number is 600 or greater and shows which number failed.
+Even a pair below 600 must belong to the run's pinned jumbling menu. You can combine letters with `concat`
+or pass the word to a [word check](reference/jumble_word_checks.md). Making the word turns nothing.
+Whether every turn is possible from a particular state takes a separate check. A standard puzzle `Word`
+uses a different alphabet.
+
 ## What a program may do
 
-- **Read state or prepare previews, not both.** Under capability separation (LQ21, RTE.24), a program that reads
-  state-derived data cannot also prepare a solving preview. The boundary policy that decides what a solver's own tool
-  may call in a solving session is chapter 07's, with overlay OV-5.
+- **Read state or prepare previews.** Under capability separation (LQ21, RTE.24), a program that reads state-derived
+  data cannot also prepare a solving preview, with one exception: on 600-cell-Full one command of the solver's own tool
+  may do both, unless it uses a module that is neither its own nor shipped, and its preview says that it read the state
+  (owner, 31 December 2026). The boundary policy that decides what a solver's own tool may call in a solving session is
+  chapter 07's, with overlays OV-5 and OV-9. A long answer is read in portions, for observation only (OV-10).
 - **Never commit.** A program cannot change the puzzle itself. It proposes, and the solver's explicit action commits
   (LG3.4).
 - **Run within a budget.** Every run is metered, and a job that runs out stops with a typed outcome, never with an
-  empty or negative answer it did not finish (KN7).
+  empty or negative answer it did not finish (KN7). At the limit of its steps or its time a script's run first stands with
+  what it has: one press of the solver ("Run on" in Script panel 1) gives it as much again, and the solver's stop ends it
+  (OV-11).
 - **Run on route RT1.** The language's own interpreter runs over the typed IR, in a runtime process of its own, with
   the engine and the interpreter's host in Rust (LQ8, LQ9; RTE.17, RTE.21).
 

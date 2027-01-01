@@ -69,6 +69,16 @@ public sealed class CoreLibrary : IDisposable
         "sa2_reference_stop",
     };
 
+    // ABI 12's stage calls in c600-render-ffi's STAGE_SYMBOLS order: a table of its own, handed over once.
+    public static readonly IReadOnlyList<string> StageSymbols = new[]
+    {
+        "sa2_stage_compile_begin",
+        "sa2_stage_compile_poll",
+        "sa2_stage_release",
+        "sa2_view_stages_set",
+        "sa2_view_stage_report",
+    };
+
     /// <summary>
     /// The calls the shell makes itself on route B, accepted for now by the owner on 18 Nov 2026, pending three owner-machine checks: it reads Godot's adapter LUID
     /// (sa2_adapter_luid, added to ABI 5 without a version change), creates the context on the core's own device, loads the scene, attaches, moves and resizes the surface beneath its window, drains, and

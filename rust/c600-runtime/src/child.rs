@@ -5,7 +5,7 @@
 //! `answer`. A reader thread drains standard input: it records each run's number as it reads the `run`, before the
 //! main loop takes the run, hands `run` and `answer` messages to the main loop and applies `cancel` at once. So a
 //! cancel that follows its run is never lost, and an interruption reaches the interpreter before the answer that
-//! follows it.
+//! follows it. It applies a `hold` at once too: the interpreter then waits before its next operation (OV-11).
 //! The child exits when its input ends (the parent is gone) and exits with a message on standard error when the
 //! parent breaks the protocol. Standard output carries frames only.
 //!
@@ -18,8 +18,9 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::Thread;
 
-use c600_run::interp::{self, Cancel, Host, Request, RowTariff, Sink};
+use c600_run::interp::{self, Cancel, Host, Limit, Request, RowTariff, Sink};
 use c600_run::meter::Interruption;
 use c600_run::value::Value;
 
@@ -31,26 +32,62 @@ use crate::wire::{self, Enc, FrameError};
 /// Exit status when the parent breaks the protocol or a reply cannot be written.
 const PROTOCOL_EXIT: i32 = 2;
 
-/// The interruption of the current run: the run number in the high bits, the pending interruption in the low two.
-/// A `cancel` for another run does not touch it.
-struct Interrupt(AtomicU64);
+/// The interruption of the current run: the run number in the high bits, the pending interruption in the low two, or
+/// [`HELD`]. A `cancel` or a `hold` for another run does not touch it.
+struct Interrupt {
+    state: AtomicU64,
+    /// The interpreter's thread, which waits in [`Cancel::pending`] while the run is held.
+    interpreter: Thread,
+}
+
+/// The low bits of a run that stands still (OV-11). No interruption has this code.
+const HELD: u64 = 3;
 
 impl Interrupt {
+    /// Of the runs of this thread.
+    fn here() -> Interrupt {
+        Interrupt { state: AtomicU64::new(0), interpreter: std::thread::current() }
+    }
+
     /// Called by the input thread as it reads a `run`, before the main loop can take it, so a `cancel` read after
     /// the `run` always finds the run's number here.
     fn start(&self, run: u64) {
-        self.0.store(run << 2, Ordering::SeqCst);
+        self.state.store(run << 2, Ordering::SeqCst);
     }
 
+    /// A held run is cancelled too: it goes on to its end.
     fn cancel(&self, run: u64, why: Interruption) {
-        let set = (run << 2) | u64::from(codec::interruption_code(why));
-        let _ = self.0.compare_exchange(run << 2, set, Ordering::SeqCst, Ordering::SeqCst);
+        let set = u64::from(codec::interruption_code(why));
+        if !self.change(run, 0, set) {
+            self.change(run, HELD, set);
+        }
+    }
+
+    /// The run stands still before its next operation, with all that it has, or goes on from there. A cancelled run has
+    /// nothing to wait for.
+    fn hold(&self, run: u64, still: bool) {
+        let (from, to) = if still { (0, HELD) } else { (HELD, 0) };
+        self.change(run, from, to);
+    }
+
+    fn change(&self, run: u64, from: u64, to: u64) -> bool {
+        let of = |low: u64| (run << 2) | low;
+        let changed = self.state.compare_exchange(of(from), of(to), Ordering::SeqCst, Ordering::SeqCst).is_ok();
+        self.interpreter.unpark();
+        changed
     }
 }
 
 impl Cancel for Interrupt {
     fn pending(&self) -> Option<Interruption> {
-        codec::interruption_from((self.0.load(Ordering::SeqCst) & 3) as u8).ok()
+        loop {
+            let low = self.state.load(Ordering::SeqCst) & 3;
+            if low != HELD {
+                return codec::interruption_from(low as u8).ok();
+            }
+            // The input thread wakes it with each change, and ends the process when the parent is gone.
+            std::thread::park();
+        }
     }
 }
 
@@ -158,7 +195,7 @@ impl Proxy<'_> {
             ToChild::Answer { run, call, answer } if run == self.run && call == id => answer,
             ToChild::Answer { .. } => die("an answer to a call that is not waiting"),
             ToChild::Run { .. } => die("a run while a call waits for its answer"),
-            ToChild::Cancel { .. } => die("a cancel reached the main loop"),
+            ToChild::Cancel { .. } | ToChild::Hold { .. } => die("a cancel or a hold reached the main loop"),
         }
     }
 }
@@ -191,6 +228,16 @@ impl Host for Proxy<'_> {
             Answer::Delivered => Ok(()),
             other => Err(refused(other)),
         }
+    }
+
+    fn more(&mut self, limit: Limit, given: u64) -> bool {
+        // The parent has the clock, and asks about it itself.
+        limit == Limit::Steps
+            && match self.call(Call::More(given)) {
+                Ok(Answer::More(more)) => more,
+                Ok(_) => die("an answer of another kind than the call"),
+                Err(_) => false,
+            }
     }
 }
 
@@ -225,7 +272,7 @@ pub fn main() {
         return;
     }
 
-    let interrupt = Arc::new(Interrupt(AtomicU64::new(0)));
+    let interrupt = Arc::new(Interrupt::here());
     let (tx, rx) = mpsc::channel();
     let reader_interrupt = Arc::clone(&interrupt);
     let reader = std::thread::Builder::new().name("c600-runtime-input".into()).spawn(move || {
@@ -240,6 +287,7 @@ pub fn main() {
             };
             match message::decode_to_child(&frame) {
                 Ok(ToChild::Cancel { run, why }) => reader_interrupt.cancel(run, why),
+                Ok(ToChild::Hold { run, still }) => reader_interrupt.hold(run, still),
                 Ok(message) => {
                     if let ToChild::Run { run, .. } = &message {
                         reader_interrupt.start(*run);
@@ -286,6 +334,54 @@ pub fn main() {
         #[cfg(feature = "lx2-faults")]
         fault_point(link.answers);
         link.send(&e.bytes);
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+    use std::time::Duration;
+
+    /// A held run stands before its next operation until it is released or cancelled, and a hold or a release of another
+    /// run, or of a cancelled one, changes nothing.
+    #[test]
+    fn a_held_run_stands_until_it_is_released_or_cancelled() {
+        let steps = Arc::new(AtomicU32::new(0));
+        let (tell, told) = mpsc::channel();
+        let run = {
+            let steps = steps.clone();
+            std::thread::spawn(move || {
+                let interrupt = Arc::new(Interrupt::here());
+                interrupt.start(7);
+                tell.send(interrupt.clone()).unwrap();
+                while interrupt.pending().is_none() {
+                    steps.fetch_add(1, Ordering::SeqCst);
+                    std::thread::yield_now();
+                }
+                interrupt.pending()
+            })
+        };
+        let interrupt = told.recv().unwrap();
+        let moves = || {
+            let before = steps.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(60));
+            steps.load(Ordering::SeqCst) - before
+        };
+        interrupt.hold(6, true);
+        assert!(moves() > 0, "another run's hold");
+        interrupt.hold(7, true);
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(moves(), 0, "it stands");
+        interrupt.hold(6, false);
+        interrupt.cancel(6, Interruption::ByUser);
+        assert_eq!(moves(), 0, "and nothing of another run lets it go on");
+        interrupt.hold(7, false);
+        assert!(moves() > 0, "released");
+        interrupt.hold(7, true);
+        interrupt.cancel(7, Interruption::ByUser);
+        interrupt.hold(7, true);
+        assert_eq!(run.join().unwrap(), Some(Interruption::ByUser), "a cancel ends the wait and stays");
     }
 }
 

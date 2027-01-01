@@ -96,6 +96,23 @@ internal sealed class ScriptField
 
     private string Words => _refused == null ? _services.Unsent.Why! : $"the session does not have what was typed in {_refused!.Name}: {_refused.Why}" + (_refused.Copied ? " · copied · take the session's text" : " · copy it or take the session's text");
 
+    // Whether the solver changed the text since the field last told of it. Something may read the field before it tells.
+    private bool _typed;
+
+    /// <summary>The solver changed the text, whether the session has it yet or not. A text that goes to it later is no other change.</summary>
+    public event Action? Edited;
+
+    /// <summary>The field tells that its text changed.</summary>
+    public void Typed()
+    {
+        Read();
+        if (_typed)
+        {
+            _typed = false;
+            Safe.Raise(Edited);
+        }
+    }
+
     /// <summary>Gives the session what the solver typed.</summary>
     public void Read()
     {
@@ -103,7 +120,7 @@ internal sealed class ScriptField
         {
             return;
         }
-        _read = typed;
+        (_read, _typed) = (typed, true);
         var text = _crlf ? typed.Replace("\n", "\r\n", StringComparison.Ordinal) : typed;
         // The text is kept from the start, and goes only once the session has said that it has it.
         var name = _services.Set.Documents.FirstOrDefault(document => shown.Is(document.Held))?.Name ?? shown.Id;
@@ -209,6 +226,7 @@ internal sealed class ScriptField
 
     private void Give(bool other)
     {
+        _typed = false;
         if (_code is { } code)
         {
             var text = _refused?.Text ?? Waits?.Words ?? (_shown == null ? code.Empty : _shown.Text ?? "");

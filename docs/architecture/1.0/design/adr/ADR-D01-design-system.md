@@ -2,10 +2,12 @@
 
 Status: **Accepted** (owner, 23 November 2026, at A7: UI/UX freeze round 1; [freeze record](../../../../wiki/decisions/owner-decisions-2026-11-23-a7-freeze.md)). Its
 framework items and slot names are frozen; defaults, tuned values and open items are not (freeze rounds 2 to 4).
-This file is revision 3a. Revisions 4, 5 and 6 beside it amend it, and a later revision wins where they differ
+This file is revision 3a. Revisions 4 to 7 beside it amend it, and a later revision wins where they differ
 ([README](README.md)). The owner approved the content and the dependency list on 22 November 2026 and decided that
 this record follows the owner's picks where they conflict with frozen clauses, without a versioned-change review
 ([overrules](../../../../wiki/decisions/owner-decisions-2026-11-22-adr-d01-overrules.md)). A5 built it in Look Lab, A6 reviewed it, and the owner froze it at A7.
+
+**Read with [revision 7](ADR-D01-rev7-owner-picks.md)** (owner, 31 December 2026). It changes ADR-D01.2, .4 (items 1, 3 and 7), .8 to .10, .12 to .16, .24, .31, .32, .36 to .40, .42 to .44, .47, .49, .50, .53, .55, .56 and .57 to .59.
 
 Revision 3a (22 November 2026, owner's approval of the design/art path): the two-cue sound cap in ADR-D01.27 and
 ADR-D01.56 is lifted (owner: "do not cut"); the full sound table comes in the third freeze round. A5's chrome is built as a
@@ -136,6 +138,11 @@ designs no surface for them.
   provenance is the statement; Esc discards; Promote saves it as a macro. Commit is disabled with a stated reason when
   the preview is impossible, stale or refused. The move strip opens on demand from the bar. (framework for commit and
   recheck; bar layout default)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): the bar can open a check list:
+  target, both buffers, the piece with its place before and after, and the counts of every orbit with the locked ones
+  first. It opens by itself only for a long macro, and the solver can switch that off. After a commit the draft is
+  empty, and one line brings the last one back.
 - **ADR-D01.12** The solver may commit a prefix of the preview, up to the scrub point, in one action; the prefix is
   prepared and rechecked as its own preview before it commits. A one-key preview-and-commit binding is allowed only
   for the solver's own macros and twists: one key-down prepares, rechecks and commits, and any failed recheck leaves
@@ -144,6 +151,10 @@ designs no surface for them.
   a modifier is held. A click, or the release of a drag on a grip, commits one direct twist; release-to-commit never
   applies to macros or program output. Nothing commits as a side effect of focus loss, deselection, another command,
   a script re-run or a recording. (framework for commit rules; modifier ghosting default)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): a chosen piece has one more
+  button that opens the ring of turns at the piece. It is the same direct twist by the same ring; nothing turns before
+  the solver presses in the ring.
 
 ### 2. History
 
@@ -158,6 +169,10 @@ designs no surface for them.
   never recorded. (framework; keys default)
   Amended by the owner on 23 December 2026 ([decision](../../../../wiki/decisions/owner-decisions-2026-12-23-k2-candidates.md)):
   in 1.0 camera and view-filter steps stay outside both histories, as the command table's CM.20 has it.
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): the layout has no history any
+  more. It is stored under a name and brought back, and one row brings back the stored one. Ctrl+Z and Ctrl+Y belong
+  to the puzzle alone. The undo button says the next step, and afterwards what was undone and what is left.
 - **ADR-D01.15** The History dock shows the move history as .6cs: one header row per transaction (origin, name, short
   id, time) that expands to its move lines, collapsed to headers by default. A rollback cursor moves by the undo and
   redo keys, by dragging, or by "Roll to here", each as one solver action that may take several steps. A committed
@@ -182,16 +197,30 @@ designs no surface for them.
   words) and the full reason it is unavailable. Right-click binds, pins or aliases a row. Its typed mode accepts
   command calls and full 600 Cell Script, with history; a run ends in a read result or a preview only. Opened over a
   selection, it filters to commands valid for it, with a one-key "show all". (default; ranking rule framework)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): one field finds pieces, places,
+  caps, commands, scripts and help, and each row says its kind. Ctrl+K opens it everywhere, while writing too. A row
+  that lacks something opens in place into a small form with one field for each input; for what must be done elsewhere
+  first the form names the reason and leads only to rows that change nothing in the solve.
 - **ADR-D01.19** Commands use single keys by default, scoped by context (global, Global view, Local view, script
   editor, preview active) so that twist keys and command keys do not collide. Keys route to the hovered view first and
   fall back to the focused view, with a visible focus indicator. Held keys act as quasi-modes. Keys open by soft
   disclosure, and the palette always offers every command (owner, 2 October 2026). (default)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): keys go to the chosen view,
+  never to the one under the pointer. A click or a key chooses a view, and the chosen one has a thick frame. One row
+  of at most six key caps at the lower edge of the window says what the keys do there, and it follows held keys.
 - **ADR-D01.20** Hotkey-held radial menus serve frequent families (twist directions on a grip, view and filter
   toggles). Each radial menu is itself a command, user-editable, and may hold .6cs entries; an entry behaves exactly
   like its palette row. (default)
 - **ADR-D01.21** A typed command line is the palette's typed mode, not a permanent prompt. User overrides are stored
   apart from the defaults and exported as a versioned keymap file (`file.keymap.export`). The default keymap is drafted
   after reading Hyperspeedcube's keybind notes. (default)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): the Console is a record in
+  plain words: what was done, whether it worked, and why not; the newest stands below. A row can be done again or
+  undone by its button, if the same opening still stands. The field at its foot takes commands that read, show or
+  prepare; a row that commits is refused there and names its own button.
 
 ### 4. Inspector
 
@@ -211,6 +240,11 @@ designs no surface for them.
 - **ADR-D01.24** The solver may pin a capped number of cards and one reference state whose values appear beside the
   current ones. In-place controls next to a selection (floating band, hover readouts, swatch popovers) are building
   blocks a script may enable; they are not in the default set. (default)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): target and the two buffers are
+  set in Steps, by "use the chosen one" or by typing with completion; swap and clear stand there too. A chosen or
+  wanted piece that is out of sight has a sign at the edge of the view with its name and distance, and a key goes
+  there; the signs are on by default and can be switched off.
 
 ### 5. Feedback
 
@@ -275,6 +309,11 @@ designs no surface for them.
   as one locked container, plus free views and the .6cs editor as peer panes. The pair cannot be closed, neither view
   can be tabbed behind the other, and a drop that would hide one is refused with a visible reason. Maximising either
   view maximises the pair. Focus mode keeps only the pair. (framework for the locked pair; frame default)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): one band above the views names
+  each special state (safe mode, filter, recording, practice copy, the past, Jumble, Explore, a script's drawing),
+  each with the button that ends it. Without a special state there is no band, and its coming or going moves no
+  picture. An ordinary preview is no special state.
 - **ADR-D01.37** Scripts may change the layout freely within the locked-pair rule: different Global and Local
   arrangements, free tiling of any pane, new split tabs and new workspaces. Floating tool windows and detaching a pane
   to a second monitor are not in 1.0. (framework for the rule; arrangements default)
@@ -310,6 +349,10 @@ designs no surface for them.
   mostly unlabelled controls on a strict grid, borders before shadows, no nested cards, and enough visual body to be a
   canvas for the design and art session. Labels are off by default with a labels toggle; search always covers every
   setting; an advanced switch never hides a value that differs from its default. (default; values tuned)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): an icon button has a short name
+  below it, which goes away after the button was used five times. A setting keeps all names on or off, and names never
+  go away under the pointer.
 - **ADR-D01.45** One density token table derived from one unit times the display scale, with compact, default and
   comfortable presets; compact ships. Each main view has its own status line (Hyperspeedcube style) that names the
   hovered element, shows its gestures as icons and shows set and effective values, under a capped length.
@@ -320,6 +363,11 @@ designs no surface for them.
   effects break through every focus layer (ADR-D01.4 item 8). In the editor: folding, collapsible inline outputs,
   stale outputs dimmed after undo, "select unused definitions" and first-line error underlines. All are view aids
   that never run or commit. (default; the breakthrough framework)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): which pieces are shown is said
+  in one sentence whose words can be changed in place and which is kept under a name. The filter presets stay beside
+  it. A script may ask for a preset or a saved filter, and the solver's press applies it
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-scripts-glsl-frame-rate.md)).
 
 ### 11. Type
 
@@ -375,6 +423,9 @@ designs no surface for them.
   pair, built on Godot CodeEdit, with language services from the Rust host (semantic tokens, completion, hovers, span
   diagnostics, the backslash input method). Below it one tabbed panel holds the console (a REPL plus a read-only log
   that echoes every command-layer action as a .6cs line) and diagnostics. (default placement; editor framework)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): the Console shows the record in
+  plain words (see ADR-D01.21); the `.6cs` form of a row stands in the row's details.
 - **ADR-D01.58** Ctrl+Enter in the editor runs a selection or region: a read program shows its result inline; a
   preview program opens the preview view under ADR-D01.8. A run key and the commit key never share a key in one
   context: in the editor the commit key is Ctrl+Shift+Enter by default, and outside it Ctrl+Enter. Enter in the
@@ -382,6 +433,10 @@ designs no surface for them.
   Rerun action. Runs sit in a visible queue with an Abort key that restarts the runtime process without touching
   puzzle state. Dragging a cell, sticker, orbit or macro into the editor inserts a typed reference. (framework for key
   separation and no commit from a run; keys default)
+  Amended by the owner on 31 December 2026
+  ([decision](../../../../wiki/decisions/owner-decisions-2026-12-31-second-picks.md)): what a script declares as its
+  inputs becomes controls beside it. A script that stood checked when the solve was closed is checked again at the
+  next opening and can then be used; nothing runs by itself.
 - **ADR-D01.59** Lighter entry points to the same language: the palette's typed mode, a one-line command bar over the
   selection, and `=` expressions in inspector fields (ADR-D01.23). A notebook-style cell column is a building block a
   script may arrange; it is not the default editor. (default)

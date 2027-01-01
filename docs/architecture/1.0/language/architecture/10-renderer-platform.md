@@ -376,6 +376,10 @@ LI.7, LI.16 and LI.25 to LI.30; [jumbling interfaces](../../../../progress/1.0/j
   position or a coverage code, as in LX-7's subset. A `fragment` stage returns an opaque RGB value. There is no
   compute stage, because scatter writes need memory rules this contract does not give. A stage reaches the adapter as
   a checked definition by digest, compiled by the host, never as a callable or as shader text from a program.
+  A stage's body may also be written in GLSL (owner, 31 December 2026): the header then ends with `glsl;`, and the
+  rest of the file is GLSL. The project's own front end parses that text and lowers it to the same definition as
+  every other stage. No compiler sees the text, so it is no upload of raw shader code; what the front end cannot
+  lower is refused with its place, and RPI.69 to RPI.80 hold unchanged.
 - **RPI.69 [D]** The stage checker refuses anything outside these limits with `LG2:type.stage_rule_violation`, before
   anything reaches a device. A stage computes in binary32 only. It has no recursion (calls are inlined), no loop
   without a static bound, no allocation, big integers, pointers, writes, atomics, barriers or readback, and no
@@ -385,6 +389,14 @@ LI.7, LI.16 and LI.25 to LI.30; [jumbling interfaces](../../../../progress/1.0/j
   reference evaluation and generated HLSL use the same checked definition, parameters and binary32 meaning.
 - **RPI.70 [D]** The operation table has tiers: `+ - * /`, unary minus and `abs`, then `sqrt`, then `sin`, `cos`,
   `exp2` and `log2`. A tier is enabled only when its error rule is stated. Those values stay under RPI.36 [O].
+  For a solver's own view the rules are stated here and all three tiers are enabled (owner, 31 December 2026). One
+  operation on a device differs from the exact result for its binary32 arguments by at most what Direct3D 11.3's
+  functional specification allows: 0.5 ulp for `+`, `-` and `*`; 1 ulp for `sqrt`; 0.0008 for `sin` and `cos` of an
+  argument within 100 pi; 2^-21 of the result for `exp2`; and for `log2` 2^-21 for an argument from 0.5 to 2 and
+  2^-21 of the result elsewhere. `/` may be computed as a product with a rounded reciprocal and has no rule of its
+  own, `sin` and `cos` have none outside that range, and subnormal numbers may count as zero. The rules hold for one
+  operation, not for a whole stage, and establish nothing that a stage draws. Global, Local and the renderer gate
+  keep tier 1.
 - **RPI.71 [D]** Every stage declares static costs, and admission charges them against RM.38's fields. `stage_ops` is
   the maximum weighted checked scalar operations for one vertex evaluation of the expanded chain. `fragment_ops` is
   the same for one fragment invocation. A bounded loop counts at its bound, and weights come from RM.38's measured
@@ -706,7 +718,7 @@ RTE.21, RTE.24). LQ13 waits for its evidence, and LQ2's option set waits for the
 | LQ2 (LQ21 answered) | The joint boundary policy and checked display sinks, owned by chapter 07; the form is capability separation (RTE.24). No new permission follows from display or picking (RPI.14, RPI.26, RPI.45; DT-L1 R2-E3). |
 | LQ8, LQ9 (answered) | Rust and a runtime process of its own (RTE.17, RTE.21) do not change this boundary. The chosen placement must preserve the independent adoption and fault rules (RPI.1, RPI.2, RPI.46 to RPI.54). |
 | LQ13 | The surface syntax of stage modules follows the choice made after LX-8 (RPI.68). |
-| Stage numerics and weights | Error rules, the tiers they enable and RM.38's weight table (RPI.36 [O], RPI.70, RPI.71). |
+| Stage numerics and weights | RM.38's measured weight table, and error rules for a stage outside a solver's own view (RPI.36 [O], RPI.70, RPI.71). An own view weighs each function of tiers 2 and 3 as four operations, which is set and not measured. |
 | Stage and view ceilings | Unset until a passing gate run exists (RPI.79, RPI.82). |
 | Run-time compiler | DXC is not on the toolchain allowlist, so shipping one is an "Ask the owner" item (RPI.80). |
 | EN3 and geometry additions | RM.34 crosswalks JI.41 into J01 to J13, including release checks, nu/correction observations and picks. EN2 and the renderer line still owe certified exposed-face geometry, concrete layout bindings, measured sizes and backend evidence (RPI.18 [O], RM.4). Geometry changes still need the immutable-model process. |

@@ -80,7 +80,8 @@ pub(crate) fn lex(source: &str) -> Vec<Token> {
 }
 
 /// The tokens of pinned source text, ending with an end-of-file token, and the trivia between them: each run of
-/// spaces, tabs and newlines and each `#` comment, in source order.
+/// spaces, tabs and newlines and each `#` comment, in source order. After a stage header's `glsl;` they are those of
+/// GLSL (RPI.68).
 pub(crate) fn lex_trivia(source: &str) -> (Vec<Token>, Vec<Trivia>) {
     let b = source.as_bytes();
     let mut tokens = Vec::new();
@@ -116,11 +117,23 @@ pub(crate) fn lex_trivia(source: &str) -> (Vec<Token>, Vec<Trivia>) {
                 tokens.push(Token { kind, text: text.to_string(), span: Span { start: i, end, line, column } });
                 column += text.chars().count();
                 i = end;
+                if opens_glsl(&tokens) {
+                    crate::glsl::lex(source, Span { start: i, end: i, line, column }, &mut tokens, &mut trivia);
+                    return (tokens, trivia);
+                }
             }
         }
     }
     tokens.push(Token { kind: Kind::Eof, text: String::new(), span: Span { start: i, end: i, line, column } });
     (tokens, trivia)
+}
+
+/// Whether the last token is the `;` after the `glsl` of a stage header: `edition "..."; stage ... glsl;`.
+fn opens_glsl(tokens: &[Token]) -> bool {
+    let word = |i: usize, text: &str| tokens.get(i).is_some_and(|t| t.kind == Kind::Id && t.text == text);
+    let ends = |t: &&Token| t.kind == Kind::Punct && t.text == ";";
+    let n = tokens.len();
+    n > 5 && word(3, "stage") && word(n - 2, "glsl") && ends(&&tokens[n - 1]) && tokens.iter().filter(ends).count() == 2
 }
 
 /// The kind and end of the token at `i`, trying the alternatives in LX-8's order. A quote before `unclosed` cannot

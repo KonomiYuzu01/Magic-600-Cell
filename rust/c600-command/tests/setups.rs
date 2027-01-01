@@ -215,7 +215,10 @@ impl Solve {
     /// Works on `orbit` with these buffers, by the solver's rows. Where `layer/roles.rs` has not built them, the records
     /// that they write stand in.
     fn hold(&mut self, orbit: usize, held: [Option<i64>; 2]) {
-        self.call("orbit.switch", json::object([("orbit", Value::Int(orbit as i64))]));
+        // A switch to the orbit that is worked on lets the Target go too.
+        if self.layer.roles().unwrap().orbit != Some(orbit as i64) {
+            self.call("orbit.switch", json::object([("orbit", Value::Int(orbit as i64))]));
+        }
         for (at, (role, name)) in [("A", "solving/buffer/a"), ("B", "solving/buffer/b")].into_iter().enumerate() {
             let Some(position) = held[at].filter(|_| roles::buffers(&self.layer)[at] != held[at]) else { continue };
             let args = json::object([("role", text(role)), ("position", Value::Int(position))]);
@@ -259,6 +262,12 @@ impl Solve {
     fn commit(&mut self) -> Value {
         self.play(from_prepare());
         self.noted()
+    }
+
+    /// Takes the committed steps into the draft again.
+    fn take_back(&mut self) {
+        let draft = json::object([("record", text("solving/draft"))]);
+        self.done(EDIT, json::object([("phase", text("Prepare")), ("word", draft)]));
     }
 
     /// The origin in the last action's note.
@@ -946,21 +955,25 @@ fn an_operation_around_a_way_is_not_noted_as_typed() {
     s.done("session.undo.partial", json::object([("entry", Value::Int(entry)), ("move", Value::Int(4))]));
     let part = [("first", Value::Int(4)), ("from", origin.clone()), ("kind", text("part")), ("of", Value::Int(7))];
     assert_eq!(s.noted(), json::object(part));
+    s.take_back();
     let open = reopen(s.layer.store().clone());
     assert!(open.recovery().is_none());
     s.layer = open;
     s.layer.set_provenance(Box::new(Reader));
-    // The draft still stands, and it says the same.
+    // The steps that were taken back stand in the draft, and it says the same.
     assert_eq!(s.commit(), origin);
     // Only the solver's own turns around, and nothing around.
+    s.take_back();
     s.done(EDIT, edit("Core", &[3, -4]));
     assert_eq!(s.commit(), around(&[way.clone()], Some(kind("typed"))));
+    s.take_back();
     s.done(EDIT, edit("Core", &[]));
     assert_eq!(s.commit(), around(&[way.clone()], None));
     // A run's word in Core stays the script's, and a word that was handed out by nobody known is not called typed.
     let handed = |s: &mut Solve, letters: &[i64], block: &str| {
         let word = c600_command::macros::literal_digest(c600_command::macros::Alphabet::Full, letters);
         s.layer.run_handed_out(vec![word], block, Some("a.6cs".into()));
+        s.take_back();
         s.done(EDIT, edit("Core", letters));
     };
     handed(&mut s, &[9, 11], "{\"producer\":{\"kind\":\"program\"}}\n");
@@ -968,6 +981,7 @@ fn an_operation_around_a_way_is_not_noted_as_typed() {
     assert_eq!(s.commit(), around(&[way.clone()], Some(json::object(script))));
     handed(&mut s, &[13, 15], &Reader.assemble("draft", None, &[]).unwrap());
     assert_eq!(s.commit(), around(&[way.clone()], Some(Value::Null)));
+    s.take_back();
     s.done(EDIT, edit("Prepare", &[]));
     s.done(EDIT, edit("Cleanup", &[]));
     s.done(EDIT, edit("Core", &[3, -4]));
@@ -1053,8 +1067,10 @@ fn a_macro_of_a_way_still_names_the_table() {
     s.add("macro/there", "Core");
     assert_eq!(s.commit(), around(&[way.clone()], Some(macro_origin("macro/there"))));
     assert_eq!(s.layer.store().log.last().unwrap().block, None);
+    s.take_back();
     s.done("operation.phase.edit", edit("Prepare", &[5, 7]));
     assert_eq!(s.commit(), around(&[way.clone()], Some(kind("typed"))));
+    s.take_back();
     s.add("macro/m", "Core");
     s.save("again", CORE);
     assert_eq!(ways(&s, "macro/again"), Some(Value::Array(vec![way.clone()])));

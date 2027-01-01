@@ -56,7 +56,7 @@ internal static class K2NumbersUi
             }
         }
         tree.Root.Size = Sizes[0]; await Frames(3);
-        if (fault.Length == 0) { await K2TipUi.Run(frame, fault); await K2DockUi.Run(frame); await K2WordsUi.Run(frame); await Kept(frame, Frames); }
+        if (fault.Length == 0) { await K2TipUi.Run(frame, fault); await K2HistoryUi.Run(frame, root); await K2DockUi.Run(frame); await K2FrameUi.Run(frame); await K2WordsUi.Run(frame); await K2EdgeUi.Run(frame); await K2SmallUi.Run(frame, root); await Kept(frame, Frames); }
         else foreach (Node keeper in frame.GetChildren(true).OfType<NumberKeeper>()) keeper.Free();
         foreach (Vector2I size in Sizes)
         {
@@ -124,6 +124,15 @@ internal static class K2NumbersUi
         await frames(3); Check(label.Atr(label.Text) != label.Text && label.CustomMinimumSize.X > 50, "a label that an edge cuts says " + label.Atr(label.Text));
         label.Text = "in"; await frames(3); Check(label.CustomMinimumSize.X == 0, $"a label with a short text is still {label.CustomMinimumSize.X} px wide");
         edge.Free();
+        // Wholly beyond the edge when it is drawn, and wholly within it after one step: no edge ever goes through these.
+        var yard = new ScrollContainer { Position = new Vector2(400, 300), Size = new Vector2(120, 60), ZIndex = 100 }; var walk = new HBoxContainer(); walk.AddThemeConstantOverride("separation", 0); yard.AddChild(walk);
+        var late = new LineEdit { Text = "15", CustomMinimumSize = new Vector2(50, 0) }; var lines = new Label { Text = "of 15", AutowrapMode = TextServer.AutowrapMode.WordSmart, CustomMinimumSize = new Vector2(50, 0) };
+        foreach (Control part in new Control[] { new() { CustomMinimumSize = new Vector2(130, 0) }, late, lines, new() { CustomMinimumSize = new Vector2(200, 0) } }) walk.AddChild(part);
+        frame.AddChild(yard); yard.Size = new Vector2(120, 60); await frames(3); Check(NumberKeeper.Window(late).Right < 0, "the field is not beyond the edge");
+        yard.ScrollHorizontal = 125; await frames(3); Check(NumberKeeper.Window(late) is { Left: < 0, Right: > 50 } && NumberKeeper.Window(lines) is { Left: < 0, Right: >= 50 }, $"one step does not bring both into view: {NumberKeeper.Window(late)}, {NumberKeeper.Window(lines)}");
+        Check(Inks[late.GetInstanceId()].Last == 1 && NumberKeeper.Line(late) == null, $"a field that one step brings into view: the engine's ink {Inks[late.GetInstanceId()].Last}");
+        Check(lines.Atr(lines.Text) == lines.Text, "a label that one step brings into view says " + lines.Atr(lines.Text));
+        yard.Free();
         foreach (string what in wrong) GD.Print("LOOKLAB_K2_NUMBER_KEPT " + what);
         if (wrong.Count > 0) throw new Exception($"{Mode}: {wrong.Count} are not kept right; the first: {wrong[0]}");
     }

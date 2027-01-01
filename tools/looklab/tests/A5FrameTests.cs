@@ -46,8 +46,6 @@ internal static partial class Program
         Check(icons.Font.EndsWith("lucide.woff2", StringComparison.Ordinal) && icons.Icons.Count >= 20, "icon set");
         Equal(icons.Icons["panel.history"], new IconEntry("history", "H"));
         Check(icons.Icons.Values.Select(i => i.Glyph).Distinct().Count() == icons.Icons.Count, "two meanings share a glyph");
-        // A mark on a view without an icon would show its id as text.
-        Check(PracticeMark.BorderMarks(true, "Global").All(mark => icons.Icons.ContainsKey(mark.Glyph)), "the practice mark has no icon");
         Refuse(() => IconSet.Parse(text.Replace("\"fallback\": \"H\"", "\"fallback\": \"History\"")), "panel.history");
         Refuse(() => IconSet.Parse(text.Replace("\"font\": \"lucide-static", "\"font\": \"../lucide-static")), "icons");
         Refuse(() => IconSet.Parse(text.Replace("lucide.woff2", "lucide.ttf")), "icons");
@@ -65,17 +63,17 @@ internal static partial class Program
         string text = Read("data/design/keymap.json");
         Keymap keys = Keymap.Parse(text, registry);
         Check(registry.Commands.ContainsKey("radial.view") && keys.Radials["radial.view"].Entries.Count == 6, "a radial menu is not a command");
-        // The hovered view's context wins, then the focused one, then global; an unbound key resolves to nothing.
+        // The first context wins, then the next one, then global; an unbound key resolves to nothing.
         Equal(keys.Resolve("R", new[] { "global-view", "global" })!.Command, "view.reset");
-        Equal(keys.Resolve("R", new[] { "local-view", "global-view", "global" })!.Command, "view.local.configure");
+        Equal(keys.Resolve("R", new[] { "local-view", "global-view", "global" })!.Command, "view.reset");
         Check(keys.Resolve("R", new[] { "global" }) == null && keys.Resolve("F1", new[] { "local-view", "global" }) is { Command: "help.open", Argument: null }, "context fallback");
         Check(keys.Resolve("Shift+Slash", new[] { "global" }) is { Command: "help.open", Argument: HelpCatalog.Keys }, "shortcut sheet binding");
-        Equal(keys.KeysFor("command.find", null), "Space"); Equal(keys.KeysFor("workspace.set", "layout:script"), "2"); Equal(Keymap.KeyName(true, true, false, "Z"), "Ctrl+Alt+Z");
+        Equal(keys.KeysFor("command.find", null), "Space, Ctrl+K"); Equal(keys.KeysFor("workspace.set", "layout:script"), "2"); Equal(Keymap.KeyName(true, true, false, "Z"), "Ctrl+Alt+Z");
         // User overrides are a second file: rebind, add and remove without touching the defaults.
         string overrides = "{\"format\":\"magic600-design-keymap\",\"version\":1,\"radials\":{},\"bindings\":[{\"key\":\"F1\",\"context\":\"global\",\"command\":\"command.find\"}," +
             "{\"key\":\"Space\",\"context\":\"global\",\"command\":\"\"},{\"key\":\"Ctrl+K\",\"context\":\"global\",\"command\":\"command.find\"}]}";
         Keymap mine = Keymap.Parse(overrides, registry, keys);
-        Equal(mine.KeysFor("command.find", null), "F1, Ctrl+K"); Equal(mine.KeysFor("help.open", HelpCatalog.Keys), "Shift+Slash"); Equal(keys.KeysFor("command.find", null), "Space");
+        Equal(mine.KeysFor("command.find", null), "F1, Ctrl+K"); Equal(mine.KeysFor("help.open", HelpCatalog.Keys), "Shift+Slash"); Equal(keys.KeysFor("command.find", null), "Space, Ctrl+K");
         Check(mine.Resolve("Space", new[] { "global" }) == null && mine.Radials.Count == keys.Radials.Count, "override");
         foreach ((string from, string to, string name) in new[] {
             ("\"key\": \"Ctrl+Alt+Z\"", "\"key\": \"Alt+Ctrl+Z\"", "Alt+Ctrl+Z"), ("\"key\": \"Space\"", "\"key\": \"F1\"", "F1"),
@@ -216,11 +214,11 @@ internal static partial class Program
         Equal(moves.Actions.Count, 3 + 3 + 3 + 1 + 2);
 
         var layout = new LayoutHistory();
-        Check(layout.Undo() == null && layout.Record("Opened", "a") && !layout.Record("Same", "a") && layout.Record("Theme", "b") && layout.Record("Panes", "c"), "record");
-        Check(layout.Undo()!.State == "b" && layout.Undo()!.State == "a" && layout.Undo() == null && layout.Redo()!.State == "b" && layout.Cursor == 1, "layout undo and redo");
-        Check(layout.Record("Density", "d") && layout.Steps.Count == 3 && layout.Redo() == null && layout.RollTo(0)!.State == "a" && layout.RollTo(0) == null, "a new step drops the redo");
-        layout.RollTo(2); layout.Record("Knob 1", "k1", "knob"); layout.Record("Knob 2", "k2", "knob"); layout.Record("Knob 3", "k3", "knob");
-        Check(layout.Steps.Count == 4 && layout.Steps[^1].State == "k3" && layout.Undo()!.State == "d", "a dragged knob is one step");
+        Check(layout.Undo() == null && layout.Record("Opened", "v=a") && !layout.Record("Same", "v=a") && layout.Record("Theme", "v=b") && layout.Record("Panes", "v=c"), "record");
+        Check(layout.Undo()!.State == "v=b" && layout.Undo()!.State == "v=a" && layout.Undo() == null && layout.Redo()!.State == "v=b" && layout.Cursor == 1, "layout undo and redo");
+        Check(layout.Record("Density", "v=d") && layout.Steps.Count == 3 && layout.Redo() == null && layout.RollTo(0)!.State == "v=a" && layout.RollTo(0) == null, "a new step drops the redo");
+        layout.RollTo(2); layout.Arrange("v=k1"); layout.Arrange("v=k2");
+        Check(layout.Steps.Count == 3 && layout.Steps[^1].State == "v=k2" && layout.Undo()!.State == "v=b", "a dragged knob is a step");
         for (int i = 0; i < LayoutHistory.Kept + 20; i++) layout.Record("step", "s" + i);
         Check(layout.Steps.Count == LayoutHistory.Kept && layout.Cursor == LayoutHistory.Kept - 1, "the layout history is bounded");
     }

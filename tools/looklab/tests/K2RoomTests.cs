@@ -101,7 +101,7 @@ internal static partial class Program
     private static void K2RoomTheSliceLineKeepsWhatATaskNeeds()
     {
         var slice = new CutSlice(); string all = slice.Line(57, false), brief = slice.Line(57, false, brief: true);
-        Equal(brief, "Cap C58 · Item 1 (Shift+↑/↓) · hold Down to preview"); Check(all.Contains("Menu item 1 (Shift+↑/↓) · hold Down to preview", StringComparison.Ordinal) && all.Contains("shell ", StringComparison.Ordinal), all);
+        Equal(brief, "Cap C58 · Item 1 (Shift+↑/↓) · hold Down to preview"); Check(all.Contains("Menu item 1, C58(ad)(bc) (Shift+↑/↓) · hold Down to preview", StringComparison.Ordinal) && all.Contains("shell ", StringComparison.Ordinal), all);
         // Both come of one cap: the frame asks for the line before the turn has that cap.
         K2P4InOrder(Read("../../renderer/shell/project/D02/ShellSlice.cs"), "the short line is of another cap", "_said = (cap, named);", "return Words(false);", "public static string? Brief => Words(true);"); Check(Read("../../renderer/shell/project/ShellChrome.cs").Contains("words != null ? ShellSlice.Brief : null);", StringComparison.Ordinal), "the line has no short form");
         // A cap that is blocked still leads to the pieces in the way, and a refusal stands in both.
@@ -142,9 +142,9 @@ internal static partial class Program
     private static void K2RoomTheNarrowLibraryIsWhole()
     {
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), panel = Read("app/Chrome/Ui/SolveMacrosPanel.cs");
-        K2P4InOrder(frame, "the dock tells the panel", "FrameFit.SideDockContentLeast(Tokens.Px(\"dock.width\"))", "if (open.Content.Content is INarrow fits) { fits.Narrow(folds && width < FrameFit.SideDockContentLeast(");
+        K2P4InOrder(frame, "the dock tells the panel", "if (open.Content.Content is INarrow fits) fits.Narrow(width < FrameFit.SideDockContentLeast(");
         // The part that any line of it may take is less than the least dock by hand has at the reference window.
-        int dock = 230, least = FrameFit.SideDockWidth(dock, 1280, 720, .16, true); Check(.38 * dock <= least, $"a line of {.38 * dock} in a dock of {least}");
+        int dock = 230, least = FrameFit.SideDockWidth(dock, 1280, 720, .16); Check(.38 * dock <= least, $"a line of {.38 * dock} in a dock of {least}");
         K2P4InOrder(panel, "a name that is cut has no tooltip", "TooltipText = name + \"\\n\" + detail", "holder.TooltipText += \"\\n\" + SolveMacroWords.Effect(macro);", "(name.TooltipText, name.MouseFilter) = ");
         K2P4InOrder(panel, "a saved recording pushes the phases out of sight", "\"MicroLabel\", narrow); recLine.AddChild(told);", "if (narrow) told.CustomMinimumSize = new Vector2(Most, 0);", "place: narrow ? null : \"draft\", textSize: !narrow);");
         K2P4InOrder(panel, "the narrow list has one row", "scroll.CustomMinimumSize = new Vector2(0, tall);", "if (narrow) scroll.CustomMinimumSize = new Vector2(0, 2 * tall);"); Equal(Regex.Matches(panel, @"Fit\((naming, below|recTools, recLine|copy)\);").Count, 3, "a part does not fit the narrow dock");

@@ -26,6 +26,8 @@ public sealed class PuzzleMarks
     public bool Hidden { get; private set; }
     public bool Active { get; private set; }
     public string? Line { get; private set; }
+    // The marks that stand on the puzzle now, in the script's own order.
+    public IReadOnlyList<PuzzleMark> Shown => Active && !Hidden && drawing != null ? drawing.PuzzleMarks : Array.Empty<PuzzleMark>();
     public IReadOnlyList<PlacedPuzzleMark> Marks { get; private set; } = Array.Empty<PlacedPuzzleMark>();
     public IReadOnlyList<PlacedPuzzleEdge> Edges { get; private set; } = Array.Empty<PlacedPuzzleEdge>();
     public int OutOfSight { get; private set; }

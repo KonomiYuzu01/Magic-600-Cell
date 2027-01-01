@@ -7,7 +7,7 @@
     {"wait_ms": 2500},
     {"chord": "F1"},
     {"chord": "Escape"},
-    {"hover_control": "LocalFrame"},
+    {"chord": "F3"},
     {"chord": "Shift+Slash"},
     {"command": "keymap.preset.set", "argument": "left-hand"},
     {"chord": "Escape"},

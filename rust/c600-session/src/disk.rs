@@ -142,6 +142,7 @@ impl FsDisk {
 
     /// [`FsDisk::existing`] with the host's own look at the names of a file.
     pub(crate) fn existing_with(root: &Path, single: fn(&fs::File) -> io::Result<()>) -> FsDisk {
+        let _ = place::started();
         FsDisk { root: root.to_path_buf(), lock: None, missing: Missing::Refused, single }
     }
 
@@ -151,6 +152,7 @@ impl FsDisk {
     }
 
     fn with(root: &Path, missing: Missing) -> io::Result<FsDisk> {
+        let _ = place::started();
         let objects = root.join("objects");
         // The folders this call creates, outermost first, so that each new entry is made durable in its parent: a
         // fresh destination's first publication then names its objects in folders that themselves survive (LP6-05).

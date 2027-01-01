@@ -291,7 +291,9 @@ pub(crate) struct Record {
 pub(crate) type Earlier = (u64, u64, u64, Digest);
 
 /// What a frame shows, as far as the record tells of it: its device, surface and generation, the numbers and the digest of
-/// its row, and the earlier state in a pane.
+/// its row, the earlier state in a pane, and which of the solver's own stages draw the own view, by the number of their
+/// changes ([`crate::DllCore::stage_changes`]); 0 without a pane of it. No row names the last two: a picture that is
+/// another one by them has a frame and a delivery of its own.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Picture {
     surface: [u64; 3],
@@ -299,6 +301,7 @@ struct Picture {
     counts: [u64; 3],
     camera: Digest,
     past: Option<Earlier>,
+    stages: u64,
 }
 
 impl Picture {
@@ -425,6 +428,10 @@ struct State {
     sought: u64,
     /// The input that changed the layout which the window is about to store, 0 for none.
     laid: u64,
+    /// The input of each posted ticket, and of each command that ran a script of the solver's: that input, or the ticket
+    /// that the window has not named yet ([`behind`]).
+    posted: VecDeque<(u64, u64)>,
+    asked: VecDeque<(Digest, Result<u64, u64>)>,
     /// The states that pictures came to show, by their revision.
     states: VecDeque<(u64, Digest)>,
     shown: Shown,
@@ -588,7 +595,7 @@ impl Record {
         let state = State {
             out, seq: 0, at: 0, lost: 0, openings: 0, begun: [0; 2], works, open,
             research_openings: 0, research_open: Vec::new(), research_begun: 0, research_jobs: BTreeMap::new(),
-            press: 0, sought: 0, laid: 0, states: VecDeque::new(), shown: Shown::default(),
+            press: 0, sought: 0, laid: 0, posted: VecDeque::new(), asked: VecDeque::new(), states: VecDeque::new(), shown: Shown::default(),
         };
         Some(Record { launch, hosts: AtomicUsize::new(0), state: Mutex::new(state) })
     }
@@ -795,7 +802,11 @@ pub extern "C" fn m6h_evidence(kind: u32, value: u64, other: u64) {
             None => return,
         },
         15 => Row::Density { press: state.press, was: value, now: other },
-        2 => Row::Posted(other, value),
+        2 => {
+            keep(&mut state.posted, (other, value));
+            state.asked.iter_mut().filter(|(_, by)| *by == Err(other)).for_each(|(_, by)| *by = Ok(value));
+            Row::Posted(other, value)
+        }
         3 => Row::Seen(value),
         9 => Row::Named(state.press, value),
         10 => Row::Displayed(value, other),
@@ -815,6 +826,15 @@ pub extern "C" fn m6h_evidence(kind: u32, value: u64, other: u64) {
 /// The input of the solver's that the window is at now, or 0 ([`Work::route`]).
 pub(crate) fn pressed() -> u64 {
     record().map_or(0, |record| record.state().press)
+}
+
+/// The solver's input behind `command`, the run of a script of theirs, or 0 where none is known. What such a run asks the
+/// window for is still the act of that input, however many frames later the window does it.
+pub(crate) fn behind(command: &str) -> u64 {
+    let Some(record) = record() else { return 0 };
+    let (state, command) = (record.state(), sha256(command.as_bytes()));
+    let by = state.asked.iter().rev().find(|(of, _)| *of == command).and_then(|(_, by)| by.ok());
+    by.unwrap_or(0)
 }
 
 /// As [`m6h_evidence`], of something that has a name, which goes in as its digest: 1 a help card that opened, by its topic, and 2 the
@@ -864,22 +884,26 @@ impl Host {
         state.tell(Row::Adopted(revision, hash));
     }
 
-    /// `past` is the earlier state that a pane of the frame shows.
+    /// `past` is the earlier state that a pane of the frame shows, and `stages` is how often the stages of the own view
+    /// changed.
     pub(crate) fn drawn(
         &self,
         s: &c600_display::pick::FrameStamp,
         preview: &crate::preview::PreviewDrawing,
         panes: &[crate::Pane],
         past: Option<Earlier>,
+        stages: u64,
     ) {
         let Some((r, view)) = self.0.zip(self.1.as_ref()) else { return };
         let live = |p: &crate::Pane| p.flags & c600_render::abi::PANE_PREVIEW == 0;
         let camera = sha256(view.map(u32::to_le_bytes).as_flattened());
         let global = panes.is_empty() || panes.iter().any(|p| live(p) && p.view == crate::VIEW);
+        let own = panes.iter().any(|p| live(p) && p.view == crate::OWN);
         let panes = if s.publication_generation == 0 { 0 } else { (global || panes.iter().any(live)) as u64 + 2 * global as u64 };
         let preview = preview.whole(s.sequence).unwrap_or(0);
         let (key, revision) = (key(s), s.engine_revision);
-        let picture = Picture { surface: [key[0], key[1], key[2]], counts: [revision, preview, panes], camera, past };
+        let stages = if own { stages } else { 0 };
+        let picture = Picture { surface: [key[0], key[1], key[2]], counts: [revision, preview, panes], camera, past, stages };
         let mut state = r.state();
         if state.shown.frame(key, picture) {
             state.tell(picture.row(key));
@@ -909,8 +933,16 @@ impl Host {
 }
 
 impl Work {
-    /// `pressed`: the input that began a row that the window handed over, where that was not just now.
-    pub(crate) fn route(&self, input: Option<&crate::results::KeyInput>, pressed: Option<u64>, row: &str, args: &Value) {
+    /// `pressed`: the input that began a row that the window handed over, where that was not just now. `command` is what the
+    /// session took the row as.
+    pub(crate) fn route(
+        &self,
+        input: Option<&crate::results::KeyInput>,
+        pressed: Option<u64>,
+        row: &str,
+        args: &Value,
+        command: Option<&str>,
+    ) {
         let Some((r, (_, id))) = self.0 else { return };
         let number = |k| args.get(k).and_then(Value::as_i64).unwrap_or(0).max(0) as u64;
         let (cap, item) = if row == "jumble.repair.list" {
@@ -924,10 +956,17 @@ impl Work {
             (number("cap"), item.max(0) as u64)
         } else { (0, 0) };
         let stores = row == "work.layout.set";
+        let script = command.filter(|_| row.starts_with("tool."));
         let (preview, row) = (number("preview"), sha256(row.as_bytes()));
         let ticket = input.and_then(|key| key.ticket).unwrap_or(0);
         let mut state = r.state();
-        let press = if ticket != 0 || input.is_some_and(|key| key.repeat) { 0 } else { pressed.unwrap_or(state.press) };
+        let repeat = input.is_some_and(|key| key.repeat);
+        let press = if ticket != 0 || repeat { 0 } else { pressed.unwrap_or(state.press) };
+        if let Some(command) = script {
+            let named = state.posted.iter().rev().find(|(id, _)| *id == ticket).map(|(_, press)| *press);
+            let by = if ticket == 0 || repeat { Ok(press) } else { named.ok_or(ticket) };
+            keep(&mut state.asked, (sha256(command.as_bytes()), by));
+        }
         let laid = if stores { std::mem::take(&mut state.laid) } else { 0 };
         state.tell(Row::Route { id, press, ticket, row, preview, cap, item, laid });
     }
@@ -1440,7 +1479,7 @@ mod shown {
 
     fn picture(revision: u64, past: Option<u64>) -> Picture {
         let past = past.map(|entry| (1, entry, entry, [4; 32]));
-        Picture { surface: [1, 1, 1], counts: [revision, 0, 3], camera: [0; 32], past }
+        Picture { surface: [1, 1, 1], counts: [revision, 0, 3], camera: [0; 32], past, stages: 0 }
     }
 
     fn key(frame: u64) -> [u64; 4] {

@@ -37,12 +37,24 @@ pub enum Tail {
 /// The whole frames of a journal, the end of the last one, and what follows it.
 pub struct Scan {
     pub payloads: Vec<Vec<u8>>,
+    /// The SHA-256 of each payload, which its frame carries and the scan has checked.
+    pub sums: Vec<[u8; TAIL]>,
     pub end: u64,
     pub tail: Tail,
 }
 
+impl Scan {
+    /// The offset of a damaged frame.
+    pub(crate) fn damaged(&self) -> Option<u64> {
+        match self.tail {
+            Tail::Damaged(at) => Some(at),
+            _ => None,
+        }
+    }
+}
+
 pub fn scan(bytes: &[u8]) -> Scan {
-    let mut payloads = Vec::new();
+    let (mut payloads, mut sums) = (Vec::new(), Vec::new());
     let mut at = 0usize;
     let tail = loop {
         let rest = &bytes[at..];
@@ -53,12 +65,13 @@ pub fn scan(bytes: &[u8]) -> Scan {
             Some(payload) => {
                 payloads.push(payload.to_vec());
                 at += HEAD + payload.len() + TAIL;
+                sums.push(bytes[at - TAIL..at].try_into().expect("a frame ends with its checksum"));
             }
             None if torn(rest) => break Tail::Torn,
             None => break Tail::Damaged(at as u64),
         }
     };
-    Scan { payloads, end: at as u64, tail }
+    Scan { payloads, sums, end: at as u64, tail }
 }
 
 fn field(bytes: &[u8], at: usize) -> u32 {

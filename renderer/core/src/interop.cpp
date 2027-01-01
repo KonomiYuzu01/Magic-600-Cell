@@ -313,7 +313,9 @@ struct sa2_context {
     // C9 U5: the device's compiled user stages, made by the first sa2_stage_compile; a recovery drops them. Handles
     // count up from 1 and are never reused, not even after a recovery.
     std::unique_ptr<sa2::stages::Registry> stages;
+    std::unique_ptr<sa2::stages::Job> stage_job; // the compile that sa2_stage_compile_begin started
     uint64_t stage_handles = 0;
+    sa2::Quarantine stopped;
     ~sa2_context() { if (completion) CloseHandle(completion); }
     ID3D12CommandQueue* producer() const { return own_queue ? own_queue.Get() : godot_queue.Get(); }
 };
@@ -634,10 +636,32 @@ void harvest(sa2_context* ctx, sa2::Scene& scene) {
     for (uint32_t ring = 0; ring < SA2_RING_SLOTS; ++ring) {
         const auto frame = scene.product.unharvested(ring);
         if (!frame || frame > done) continue;
+        if (frame == scene.product.stage_pending) scene.view_completed(ctx->stopped, ring);
         const auto [gpu_ns, evals] = scene.product_results(ring);
         scene.product.produced(frame, gpu_ns, evals);
         if (const auto panes = scene.product_pane_evals(ring); !panes.empty()) scene.product.pane_evals(frame, panes); // ABI 8
         sa2::newest_frame_statistics().frame = frame; // ADR-D02 B20
+    }
+}
+// Settle the one outstanding staged decision before admitting another staged draw. Replacements
+// and ordinary frames need no such wait. Even a caller that never asks for reports gets quarantine.
+void prepare_view(sa2_context* ctx, sa2::Scene& scene, sa2::FrameTarget& target,
+                  const sa2_frame_input& input, sa2::FramePlan& plan, uint64_t frame) {
+    if (!scene.product.stage_visible(input, plan)) return;
+    if (scene.product.stage_pending) {
+        target.wait(scene.product.stage_pending);
+        harvest(ctx, scene);
+    }
+    scene.product.stage_plan(input, plan, frame, ctx->stopped);
+    try {
+        scene.view_prepare(plan, target.width(), target.height());
+    } catch (const Failure& error) {
+        // Only optional resources (including retained ID pixels) are allocated here.
+        // Nothing has been recorded yet. A removed device still goes through recovery.
+        if (error.status != SA2_E_D3D12) throw;
+        live(ctx);
+        plan.stage->report.status = SA2_VIEW_STAGE_UNAVAILABLE;
+        plan.stage->report.draw.stopped = 1;
     }
 }
 // Releases the GPU resources of finished tickets and the staging of completed
@@ -936,9 +960,13 @@ int32_t recover(sa2_context* ctx, char* buffer, uint32_t buffer_size, uint32_t* 
     if (buffer_size < success.size() + 1) write_json(success, buffer, buffer_size, out_size); // SA2_E_INVALID_ARGUMENT before any change
     if (ctx->scene) require(ctx->scene->product.removed() && ctx->scene->product.device_epoch() == ctx->device_epoch,
         "the scene's device epoch differs from the context's", SA2_E_WRONG_STATE);
-    auto fresh = std::make_unique<sa2_context>();
+    if (ctx->scene) ctx->scene->product.stage_lost(ctx->stopped);
+    ctx->stage_job.reset(); // waits for a running compile: it works for the lost device
+    // Keep the retired stage resources and render targets alive through
+    // release of the retired command lists and queues (owned by fresh).
     std::unique_ptr<Chain> chain;
     std::unique_ptr<sa2::Scene> scene;
+    auto fresh = std::make_unique<sa2_context>();
     try {
         auto* surface = ctx->surface.get();
         if (surface && surface->visual && surface->dcomp) {
@@ -995,13 +1023,13 @@ int32_t recover(sa2_context* ctx, char* buffer, uint32_t buffer_size, uint32_t* 
     ctx->drained = false;
     std::swap(ctx->stages, fresh->stages); // C9 U5: the old device's stages leave with it; the new scene has no chain
     if (ctx->surface) {
-        ctx->surface->chain = std::move(chain);
+        ctx->surface->chain.swap(chain);
         ctx->surface->generation = ++ctx->surface_generation;
     }
     if (ctx->scene) {
         scene->product = std::move(ctx->scene->product);
         scene->product.recovered(epoch);
-        ctx->scene = std::move(scene);
+        ctx->scene.swap(scene);
     }
     ctx->device_epoch = epoch;
     write_json(success, buffer, buffer_size, out_size);
@@ -1067,6 +1095,19 @@ void scene_surface(sa2_context* ctx, uint64_t frame) {
     if (scene.record.trace.size() > traced && target.present_count())
         scene.surface_trace.presented(traced, target.generation(), *target.present_count());
     surface_statistics(ctx, scene);
+}
+}
+
+namespace {
+// The end of a compile: its record for the caller, and the handle if it made one.
+int32_t stage_told(sa2_context* ctx, int32_t status, uint64_t handle, Json result, uint64_t* out_handle, char* record,
+                   uint32_t record_size, uint32_t* out_record_size) {
+    const std::string error = result.at("error").string();
+    write_json(sa2::stages::fit_record(std::move(result), record_size - 1), record, record_size, out_record_size);
+    if (status != SA2_OK) throw Failure(status, std::string(sa2::stages::CompileFailed) + ": " + error);
+    ctx->stage_handles = handle;
+    *out_handle = handle;
+    return SA2_OK;
 }
 }
 
@@ -1552,6 +1593,7 @@ int32_t sa2_detach(sa2_context* ctx) {
         for (const auto& slot : ctx->slots) require(!slot.resource, "slots remain registered", SA2_E_WRONG_STATE);
         require(ctx->textures.empty(), "created textures remain unreleased", SA2_E_WRONG_STATE);
         require_drained(ctx);
+        ctx->stage_job.reset(); // waits for a running compile, which uses the device
         if (ctx->callback_registered) {
             const auto hr = ctx->info_queue->UnregisterMessageCallback(ctx->callback_cookie);
             if (FAILED(hr) && !removed(ctx)) check_hr(ctx->device.Get(), hr, "UnregisterMessageCallback");
@@ -1733,6 +1775,8 @@ int32_t sa2_scene_unload(sa2_context* ctx) {
         context(ctx);
         require(ctx->scene != nullptr, "no loaded scene", SA2_E_WRONG_STATE);
         require_drained(ctx);
+        if (removed(ctx)) ctx->scene->product.stage_lost(ctx->stopped);
+        else if (ctx->scene->product.stage_pending) harvest(ctx, *ctx->scene);
         ctx->scene.reset();
         return SA2_OK;
     });
@@ -1919,11 +1963,12 @@ int32_t sa2_frame_submit(sa2_context* ctx, const sa2_frame_input* input, uint64_
             "the frame target is not at the scene's size", SA2_E_WRONG_STATE);
         require(ctx->last_frame < UINT64_MAX - 1, "frame IDs are exhausted", SA2_E_WRONG_STATE);
         const uint64_t frame = ctx->last_frame + 1;
-        const auto plan = scene.product.plan(*input, target.width(), target.height());
+        auto plan = scene.product.plan(*input, target.width(), target.height());
         scene.require_healthy();
         live(ctx);
         scene.wait_geometry(ctx->config.wait_timeout_ms);
         scene.product_ready(ctx->producer(), target.format(), plan.styled || plan.status || plan.roles);
+        prepare_view(ctx, scene, target, *input, plan, frame);
         if (plan.upload) target.wait(plan.upload_wait); // the copy's staging was last read by that frame
         auto* list = target.open();
         try {
@@ -1933,7 +1978,7 @@ int32_t sa2_frame_submit(sa2_context* ctx, const sa2_frame_input* input, uint64_
         } catch (...) { scene.poison(); throw; }
         scene.product.commit(*input, plan, frame, target.ring());
         if (surface && surface->present_count())
-            scene.product.presents().presented(*input, frame, surface->generation(), *surface->present_count());
+            scene.product.presents().presented(plan.stage ? plan.stage->display : *input, frame, surface->generation(), *surface->present_count());
         *out_frame_id = frame;
         release(ctx, scene);
         return SA2_OK;
@@ -1965,12 +2010,13 @@ static int32_t submit_panes(sa2_context* ctx, const sa2_frame_input* input, cons
             "the frame target is not at the scene's size", SA2_E_WRONG_STATE);
         require(ctx->last_frame < UINT64_MAX - 1, "frame IDs are exhausted", SA2_E_WRONG_STATE);
         const uint64_t frame = ctx->last_frame + 1;
-        const auto plan = scene.product.plan_panes(*input, panes, count, target.width(), target.height(), slots);
+        auto plan = scene.product.plan_panes(*input, panes, count, target.width(), target.height(), slots);
         const bool styled = plan.status || plan.roles || std::any_of(plan.panes.begin(), plan.panes.end(), [](const sa2::PanePlan& pane) { return pane.styled; });
         scene.require_healthy();
         live(ctx);
         scene.wait_geometry(ctx->config.wait_timeout_ms);
         scene.product_ready(ctx->producer(), target.format(), styled, true);
+        prepare_view(ctx, scene, target, *input, plan, frame);
         if (plan.upload) target.wait(plan.upload_wait); // the copy's staging was last read by that frame
         auto* list = target.open();
         try {
@@ -1980,7 +2026,7 @@ static int32_t submit_panes(sa2_context* ctx, const sa2_frame_input* input, cons
         } catch (...) { scene.poison(); throw; }
         scene.product.commit(*input, plan, frame, target.ring());
         if (surface && surface->present_count())
-            scene.product.presents().presented(*input, frame, surface->generation(), *surface->present_count());
+            scene.product.presents().presented(plan.stage ? plan.stage->display : *input, frame, surface->generation(), *surface->present_count());
         *out_frame_id = frame;
         release(ctx, scene);
         return SA2_OK;
@@ -2181,16 +2227,45 @@ int32_t sa2_stage_compile(sa2_context* ctx, uint32_t kind, const char* hlsl_utf8
         const auto refusal = sa2::stages::text_refusal(hlsl_utf8, hlsl_size);
         require(refusal.empty(), refusal.c_str());
         live(ctx);
+        require(!ctx->stage_job, "a compile that was begun is not taken yet", SA2_E_WRONG_STATE);
         if (!ctx->stages) ctx->stages = std::make_unique<sa2::stages::Registry>(ctx->device.Get());
         const uint64_t handle = ctx->stage_handles + 1;
         Json result;
         const int32_t status = ctx->stages->compile(kind, std::string_view(hlsl_utf8, hlsl_size), handle, result);
-        const std::string error = result.at("error").string();
-        write_json(sa2::stages::fit_record(std::move(result), record_size - 1), record, record_size, out_record_size);
-        if (status != SA2_OK) throw Failure(status, std::string(sa2::stages::CompileFailed) + ": " + error);
-        ctx->stage_handles = handle;
-        *out_handle = handle;
+        return stage_told(ctx, status, handle, std::move(result), out_handle, record, record_size, out_record_size);
+    });
+}
+
+int32_t sa2_stage_compile_begin(sa2_context* ctx, uint32_t kind, const char* hlsl_utf8, uint32_t hlsl_size) {
+    return invoke(ctx, "sa2_stage_compile_begin", [&] {
+        context(ctx);
+        require(kind == SA2_STAGE_VERTEX || kind == SA2_STAGE_FRAGMENT, "kind must be SA2_STAGE_VERTEX or SA2_STAGE_FRAGMENT");
+        const auto refusal = sa2::stages::text_refusal(hlsl_utf8, hlsl_size);
+        require(refusal.empty(), refusal.c_str());
+        live(ctx);
+        require(!ctx->stage_job, "one compile runs at a time", SA2_E_WRONG_STATE);
+        if (!ctx->stages) ctx->stages = std::make_unique<sa2::stages::Registry>(ctx->device.Get());
+        ctx->stage_job = std::make_unique<sa2::stages::Job>(ctx->device.Get(), kind, std::string(hlsl_utf8, hlsl_size), ctx->stages->common());
         return SA2_OK;
+    });
+}
+
+int32_t sa2_stage_compile_poll(sa2_context* ctx, uint64_t* out_handle, char* record, uint32_t record_size, uint32_t* out_record_size) {
+    if (out_handle) *out_handle = 0;
+    if (out_record_size) *out_record_size = 0;
+    return invoke(ctx, "sa2_stage_compile_poll", [&]() -> int32_t {
+        context(ctx);
+        require(out_handle && record && out_record_size, "null handle output, record buffer or record size output");
+        require(record_size >= SA2_STAGE_RECORD_BYTES, "record_size must be at least SA2_STAGE_RECORD_BYTES");
+        require(ctx->stage_job != nullptr, "no compile was begun", SA2_E_WRONG_STATE);
+        live(ctx);
+        if (!ctx->stage_job->ended()) return SA2_OK;
+        const auto job = std::move(ctx->stage_job);
+        const auto built = job->take();
+        const uint64_t handle = ctx->stage_handles + 1;
+        Json result;
+        const int32_t status = ctx->stages->adopt(*built, handle, result);
+        return stage_told(ctx, status, handle, std::move(result), out_handle, record, record_size, out_record_size);
     });
 }
 
@@ -2217,7 +2292,52 @@ int32_t sa2_scene_stages(sa2_context* ctx, uint64_t vertex_stage, uint64_t fragm
         if (vertex_count) vertex_values.assign(vertex_arrays, vertex_arrays + vertex_count);
         if (fragment_count) fragment_values.assign(fragment_arrays, fragment_arrays + fragment_count);
         auto chain = ctx->stages->chain(vertex_stage, fragment_stage, overdraw, std::move(vertex_values), std::move(fragment_values));
+        if (scene.product.stage_pending) harvest(ctx, scene);
+        for (const auto& digest : chain->digests)
+            require(!ctx->stopped.contains(digest), "EV3:input.stage_quarantined", SA2_E_WRONG_STATE);
         scene.stages_attach(std::move(chain), sa2::scene_qpc());
+        return SA2_OK;
+    });
+}
+
+int32_t sa2_view_stages_set(sa2_context* ctx, uint64_t view, uint64_t vertex, uint64_t fragment, uint32_t overdraw,
+                           const uint32_t* va, uint32_t vc, const uint32_t* fa, uint32_t fc) {
+    return invoke(ctx, "sa2_view_stages_set", [&] {
+        auto& scene = product_scene(ctx);
+        scene.require_healthy();
+        live(ctx);
+        require(vc <= SA2_STAGE_ARRAY_MAX && fc <= SA2_STAGE_ARRAY_MAX && (!vc || va) && (!fc || fa),
+            "invalid stage array pointer or length");
+        auto& binding = scene.product.stage_binding;
+        require(!binding || binding->view == view, "another view already has stages, clear it first", SA2_E_WRONG_STATE);
+        if (!vertex && !fragment) {
+            require(!vc && !fc, "detaching takes no arrays");
+            scene.view_attach(nullptr);
+            binding.reset();
+            return SA2_OK;
+        }
+        if (vertex) sa2::Product::stage_shape(scene.product.shape(view));
+        require(ctx->stages != nullptr, "no compiled stages");
+        std::vector<uint32_t> v, f;
+        if (vc) v.assign(va, va + vc);
+        if (fc) f.assign(fa, fa + fc);
+        const auto chain = ctx->stages->view_chain(vertex, fragment, overdraw, std::move(v), std::move(f));
+        if (scene.product.stage_pending) harvest(ctx, scene);
+        for (const auto& digest : chain->digests)
+            require(!ctx->stopped.contains(digest), "EV3:input.stage_quarantined", SA2_E_WRONG_STATE);
+        sa2::ViewBinding next{view, vertex, fragment, overdraw, chain->digests};
+        scene.view_attach(chain);
+        binding = std::move(next);
+        return SA2_OK;
+    });
+}
+
+int32_t sa2_view_stage_report(sa2_context* ctx, uint64_t id, sa2_view_stage_frame* out) {
+    return invoke(ctx, "sa2_view_stage_report", [&] {
+        require(out && out->struct_size == sizeof(*out), "invalid view stage report size");
+        auto& scene = product_scene(ctx);
+        harvest(ctx, scene);
+        *out = scene.product.stage_report(id);
         return SA2_OK;
     });
 }
@@ -2241,6 +2361,10 @@ int32_t sa2_stage_release(sa2_context* ctx, uint64_t handle) {
         context(ctx);
         require(ctx->stages && ctx->stages->holds(handle, 0), "handle is not a compiled stage of this device");
         require(!(ctx->scene && ctx->scene->stages_use(handle)), "the stage is attached to the scene; detach it first", SA2_E_WRONG_STATE);
+        if (ctx->scene && ctx->scene->product.stage_binding) {
+            const auto& b = *ctx->scene->product.stage_binding;
+            require(handle != b.vertex && handle != b.fragment, "the stage is attached to a view", SA2_E_WRONG_STATE);
+        }
         ctx->stages->release(handle);
         return SA2_OK;
     });
@@ -2375,6 +2499,26 @@ int32_t sa2_preview_transform_set(sa2_context* ctx, uint64_t revision, const flo
 }
 }
 
+// For the self-test, as sa2_test_frame_statistics below: the staged view's reusable buffers and a frame's preview.
+extern "C" __declspec(dllexport) int32_t sa2_test_view_buffers(sa2_context* ctx, uint64_t frame, uint64_t* out) {
+    return invoke(ctx, "sa2_test_view_buffers", [&] {
+        require(out != nullptr, "missing stage test output");
+        auto& scene = product_scene(ctx);
+        live(ctx);
+        scene.test_view_buffers(frame, out);
+        return SA2_OK;
+    });
+}
+// The producing queue, with a reference for the caller: the self-test holds a submitted frame on it and follows its end.
+extern "C" __declspec(dllexport) int32_t sa2_test_queue(sa2_context* ctx, ID3D12CommandQueue** out) {
+    return invoke(ctx, "sa2_test_queue", [&] {
+        require(out != nullptr, "missing queue output");
+        live(ctx);
+        *out = ctx->producer();
+        (*out)->AddRef();
+        return SA2_OK;
+    });
+}
 // ADR-D02 B20: the self-test's reading of the newest harvested product frame's pipeline statistics: its frame, vertex
 // evaluations, clipped triangles and pixel-shader invocations. Not declared in sa2_interop.h and not part of the ABI;
 // the self-test finds it with GetProcAddress, and nothing on the product path calls it.

@@ -2,6 +2,8 @@
 
 Status: **Accepted** with revision 3a (owner, 23 November 2026, at A7; [freeze record](../../../../wiki/decisions/owner-decisions-2026-11-23-a7-freeze.md), [README](README.md)). It was not part of A5: Fable did not build it.
 
+**Read with [revision 7](ADR-D01-rev7-owner-picks.md)** (owner, 31 December 2026). It changes ADR-D01.79 (a third kind of document, the box), .80 (what a log holds) and .82 (where a log opens).
+
 ## The owner's words (22 November 2026, about 22:30 UTC, translated from Chinese)
 
 > The log file compiler belongs in LP4. Here is the ADR's form, said ahead of time: a log file records the whole program's state, including everything at exit and the embedded scripts (a script can of course also be saved and compiled on its own). The program should be able to create, compile and save documents at any time, perhaps as tabs (or in a more artistically sophisticated form; you decide).

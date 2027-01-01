@@ -189,7 +189,7 @@ fn begun_on(mut turns: Turns, runtime: &str) -> (Turns, Bench) {
     drop(held);
     turns
         .programs
-        .install(&bundle, runtime, None, &Identity::full(), Profile::Solving)
+        .install(&bundle, runtime, None, None, &Identity::full(), Profile::Solving)
         .expect("the program is installed");
     (turns, bench)
 }
@@ -394,6 +394,8 @@ fn the_ends_that_are_kept_have_bounds() {
         reference: String::new(),
         document: None,
         draws: false,
+        reads: true,
+        publishes: false,
         reads_choices: false,
         reads_setups: false,
         returns: None,
@@ -406,7 +408,17 @@ fn the_ends_that_are_kept_have_bounds() {
     let mut ends = Ends::default();
     let push = |ends: &mut Ends, output: &str| {
         let (program, left) = (program.clone(), Left::of(output));
-        ends.push(RunEnd { job: 7, program, script: None, filled: Vec::new(), status: "completed", left, why: None });
+        ends.push(RunEnd {
+            job: 7,
+            program,
+            script: None,
+            filled: Vec::new(),
+            control: false,
+            shares: [0; 2],
+            status: "completed",
+            left,
+            why: None,
+        });
     };
     let kept = |ends: &Ends, after: u64| -> Vec<(i64, String, i64)> {
         let Json::Array(ends) = ends.after(after) else { panic!("no list") };
@@ -781,7 +793,7 @@ fn jumbled_copy_is_not_retained_after_run() {
     let (document, texts) = held.texts();
     document.tell(Some(&sha256_hex(source.as_bytes())), "typed", Vec::new(), texts);
     drop(held);
-    turns.programs.install(&bundle, "sort", None, &session_id, Profile::Solving).expect("install");
+    turns.programs.install(&bundle, "sort", None, None, &session_id, Profile::Solving).expect("install");
     turns.register_row("jcopy", "peek", "Peek", None).expect("row");
 
     let (exact_handle, _) = turns.jumbled_snapshot().expect("jumbled snapshot");

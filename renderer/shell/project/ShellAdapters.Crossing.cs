@@ -94,7 +94,14 @@ internal sealed class CrossingAdapter : IShellAdapter
 
     /// <summary>One shared commit path for typed jumble.twist.menu, Local's slice offer, and held seat chords. still: the turn waited
     /// and is sent at once now, so it has no sweep.</summary>
-    internal void CommitMenuTurn(int cap, int item, string? pinnedRevision, UserEvent? asked, bool still = false)
+    internal void CommitMenuTurn(int cap, int item, string? pinnedRevision, UserEvent? asked, bool still = false) =>
+        Turn(JumbleTurnRow.Row, cap, item, pinnedRevision, null, asked, still);
+
+    /// <summary>The Console's Again on a turn of the full puzzle: the same turn once more, at the state that it meets, with the rotation
+    /// that its receipt has.</summary>
+    internal void TurnAgain(CommandReceipt done, UserEvent asked) => Turn(FullTurn.Row, done.Letters[0].Cap, done.Letters[0].Item, null, done.Args, asked, false);
+
+    private void Turn(string row, int cap, int item, string? pinnedRevision, string? rotation, UserEvent? asked, bool still)
     {
         if (_seat is not { } seat)
         {
@@ -102,29 +109,29 @@ internal sealed class CrossingAdapter : IShellAdapter
         }
         if (asked == null)
         {
-            Say(seat, JumbleTurnRow.Row, SessionGate.SolverOnly);
+            Say(seat, row, SessionGate.SolverOnly);
             return;
         }
-        if (seat.Registry.Commands.TryGetValue(JumbleTurnRow.Row, out var cmd) && D02.ShellExplore.State.Gate(cmd) is { } paused)
+        if (seat.Registry.Commands.TryGetValue(row, out var cmd) && D02.ShellExplore.State.Gate(cmd) is { } paused)
         {
-            Say(seat, JumbleTurnRow.Row, paused);
+            Say(seat, row, paused);
             return;
         }
         if (seat.Prepare() is { } busy)
         {
-            Say(seat, JumbleTurnRow.Row, busy);
+            Say(seat, row, busy);
             return;
         }
         var moment = _crossing.Present;
-        if (JumbleTurnRow.CanCommit(moment, cap, item, seat.Waits()) is { } why)
+        if ((rotation == null ? JumbleTurnRow.CanCommit(moment, cap, item, seat.Waits()) : FullTurn.Why(moment, seat.Waits())) is { } why)
         {
-            Say(seat, JumbleTurnRow.Row, why);
+            Say(seat, row, why);
             return;
         }
         string rev = moment!.Revision();
         if (pinnedRevision != null && pinnedRevision != rev)
         {
-            Say(seat, JumbleTurnRow.Row, SolveCrossing.Stale);
+            Say(seat, row, SolveCrossing.Stale);
             return;
         }
         if (seat.Library != null && seat.Host != IntPtr.Zero)
@@ -132,7 +139,7 @@ internal sealed class CrossingAdapter : IShellAdapter
             D02.ShellTurn.ArmCap(seat.Library, seat.Host, cap, item);
         }
         int saidBefore = seat.Frame.Said;
-        var sent = seat.Send(JumbleTurnRow.Row, JumbleTurnRow.Args(cap, item, pinnedRevision ?? rev), asked);
+        var sent = seat.Send(row, rotation ?? JumbleTurnRow.Args(cap, item, pinnedRevision ?? rev), asked);
         seat.Follow();
         if (sent.Receipt is { Outcome: CommandOutcome.Committed } committed)
         {
@@ -143,7 +150,7 @@ internal sealed class CrossingAdapter : IShellAdapter
         D02.ShellTurn.Refused();
         if (JumbleTurnRow.AnswerNotice(sent, seat.Frame.Said != saidBefore) is { } words)
         {
-            Say(seat, JumbleTurnRow.Row, words);
+            Say(seat, row, words);
         }
     }
 
