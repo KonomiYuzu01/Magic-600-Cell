@@ -22,6 +22,9 @@ use crate::tree::{self, Act};
 pub(super) const ROWS: [&str; 2] = [RECORDING_STOP_ROW, STRETCH_ROW];
 const PROVENANCE: &str = "recording.stretch";
 
+/// How many turns the kernel reads in one word; a longer commit is several words of one recipe.
+const WORD: usize = 100_000;
+
 /// What `recording.start` keeps until `recording.stop`: where the solver stood, after which action, and what the stretch
 /// will be. It is no part of the solve: a mark that the program's end took away is set again in the history.
 pub(super) struct Mark {
@@ -220,12 +223,14 @@ impl<S: Store> CommandLayer<S> {
         let revision = || ("revision", before.clone());
         let (row, arguments, word) = if let Some(recipe) = &node.recipe {
             let letters = self.kernel.letters(recipe)?;
-            let moves = letters.iter().take(kept.unwrap_or(letters.len())).map(|&letter| Value::Int(letter.into()));
-            let recipe =
-                json::object([("kind", Value::String("word".to_owned())), ("moves", Value::Array(moves.collect()))]);
+            let word = |letters: &[i32]| {
+                let moves = letters.iter().map(|&letter| Value::Int(letter.into()));
+                json::object([("kind", Value::String("word".to_owned())), ("moves", Value::Array(moves.collect()))])
+            };
+            let recipe = letters[..kept.unwrap_or(letters.len()).min(letters.len())].chunks(WORD).map(word).collect();
             let word = json::object([
                 ("provenance", self.ledger.block(made).map_or(Value::Null, |block| Value::String(block.to_owned()))),
-                ("recipe", Value::Array(vec![recipe])),
+                ("recipe", Value::Array(recipe)),
                 ("source", Value::Null),
             ]);
             ("operation.execute", json::object([]), Some(word))

@@ -254,10 +254,7 @@ impl SolveTree {
         };
         sums.steps += u64::from(turns > 0);
         sums.turns += turns;
-        sums.commits += u64::from(match act {
-            Act::Kept { of, .. } => own(self.steps[&of].act),
-            act => own(act),
-        });
+        sums.commits += u64::from(self.is_commit(act));
         let moved = goes || opens || begins || base != from;
         let step = Step { act, after, line, out, solve, from, to, moved, aside: goes, sums };
         self.steps.insert(order, step);
@@ -635,10 +632,11 @@ impl SolveTree {
         Some(self.between(Some(self.steps[&first].after).filter(|after| *after != first), last))
     }
 
-    /// The commits of a stretch: its steps, without the places at which the solver opened a line.
+    /// The commits of a stretch: its steps, without the places at which the solver opened a line and without the turns that
+    /// the solver took back whole.
     pub fn commits_of(&self, first: u64, last: u64) -> Option<Vec<u64>> {
         let mut steps = self.steps_of(first, last)?;
-        steps.retain(|step| self.of_a_goal(*step));
+        steps.retain(|step| self.is_commit(self.steps[step].act));
         Some(steps)
     }
 
@@ -649,7 +647,7 @@ impl SolveTree {
 
     /// Why the steps from `first` to `last` are no stretch of `line`, if they are none.
     pub fn no_stretch(&self, line: u64, first: u64, last: u64) -> Option<&'static str> {
-        let commit = |end| self.steps.contains_key(&end) && self.of_a_goal(end);
+        let commit = |end| self.steps.get(&end).is_some_and(|step| self.is_commit(step.act));
         if !commit(first) || !commit(last) {
             return Some("A stretch begins and ends with a step that the solver made.");
         }
@@ -666,9 +664,9 @@ impl SolveTree {
         let (begins, mut at) = (self.leads(self.at.step, from), self.at.step);
         let mut ends = None;
         while at != from && (begins || self.made(at) > order) {
-            if self.of_a_goal(at) {
+            if self.is_commit(self.steps[&at].act) {
                 ends = Some((at, ends.map_or(at, |(_, last)| last)));
-            } else if !matches!(self.steps[&at].act, Act::Open { .. }) {
+            } else if !matches!(self.steps[&at].act, Act::Open { .. } | Act::Kept { turns: 0, .. }) {
                 break;
             }
             at = self.steps[&at].after;
@@ -707,6 +705,16 @@ impl SolveTree {
     /// Whether an act of a way is one that a goal and a stretch are made of.
     fn of_a_goal(&self, order: u64) -> bool {
         own(self.steps[&self.made(order)].act)
+    }
+
+    /// Whether an act is a commit that a stretch holds, which a playback can make again. A turn of which nothing is left is
+    /// none.
+    fn is_commit(&self, act: Act) -> bool {
+        match act {
+            Act::Kept { turns: 0, .. } => false,
+            Act::Kept { of, .. } => own(self.steps[&of].act),
+            act => own(act),
+        }
     }
 
     /// Whether an act is a step of a way that is more than a line's beginning.

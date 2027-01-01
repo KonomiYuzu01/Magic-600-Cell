@@ -497,6 +497,57 @@ fn a_played_stretch_makes_its_steps_again() {
     f.reopened();
 }
 
+/// Never: a playback stops for good at a step that is none. A turn that the solver took back whole leaves no turns, so it is
+/// no step of a recording, alone as well as between others.
+#[test]
+fn a_turn_that_was_taken_back_whole_is_no_step_of_a_recording() {
+    let mut f = Game::new();
+    recorder(&mut f);
+    let base = f.turn(&star(20));
+    transient(&mut f, RECORDING_START_ROW, start("one less"));
+    let first = f.turn(&star(33));
+    let second = f.turn(&star(5));
+    f.part(second, 0);
+    assert_eq!(f.layer.captured(), 1);
+    let third = f.turn(&star(7));
+    let there = f.digest();
+    f.done(RECORDING_STOP_ROW, stop("one less"));
+    assert_eq!(steps(&f, "one less"), [first, third]);
+    f.go(base);
+    play(&mut f, "one less");
+    assert_eq!(f.digest(), there);
+
+    // Alone it is nothing to mark.
+    transient(&mut f, RECORDING_START_ROW, start("nothing"));
+    let only = f.turn(&star(5));
+    f.part(only, 0);
+    assert_eq!(f.layer.captured(), 0);
+    transient(&mut f, RECORDING_STOP_ROW, stop("nothing"));
+    assert!(!f.layer.recordings().contains_key("nothing"));
+    f.reopened();
+}
+
+/// Never: a playback stops for good at a long step. The kernel reads a word of at most 100,000 turns, and one commit may be
+/// thirty times as long.
+#[test]
+fn a_step_that_is_longer_than_a_word_is_played() {
+    let mut f = Game::new();
+    recorder(&mut f);
+    let base = f.turn(&star(20));
+    let word = |turns: usize| {
+        let moves = (0..turns).map(|at| Value::Int([1, 200][at % 2])).collect();
+        json::object([("kind", text("word")), ("moves", Value::Array(moves))])
+    };
+    transient(&mut f, RECORDING_START_ROW, start("long"));
+    let id = f.preview(c600_command::draft_args(&Value::Array(vec![word(100_000), word(3)])));
+    f.done("operation.execute", json::object([("preview", number(id))]));
+    let there = f.digest();
+    f.done(RECORDING_STOP_ROW, stop("long"));
+    f.go(base);
+    play(&mut f, "long");
+    assert_eq!(f.digest(), there);
+}
+
 /// Never: a playback goes on in other steps than those that it was asked to play. Another name leaves it, moved ends and a
 /// mark that goes away end it, and the cursor of the old ends is none of the new ones.
 #[test]
@@ -629,7 +680,7 @@ fn the_steps_since_a_mark_are_those_of_a_plain_walk() {
             let act = match dice(12) {
                 0..=4 => Act::Turns(1 + dice(5)),
                 5 if undo.last().is_some_and(|&last| last == at && own[&last] == Some(last)) => {
-                    Act::Kept { of: at, turns: 1 }
+                    Act::Kept { of: at, turns: dice(2) }
                 }
                 6 if order > 2 => match tree.going(1 + dice(order - 1)) {
                     Ok(place) if place.step != at => Act::Go { to: place.step },
@@ -654,11 +705,12 @@ fn the_steps_since_a_mark_are_those_of_a_plain_walk() {
                     continue;
                 }
             };
-            // The commit that a step is, or none.
+            // The commit that a step is, or none. What was taken back whole is none.
             own.insert(
                 order,
                 match act {
                     Act::Turns(_) => Some(order),
+                    Act::Kept { turns: 0, .. } => None,
                     Act::Kept { of, .. } => Some(of),
                     _ => None,
                 },
@@ -675,7 +727,11 @@ fn the_steps_since_a_mark_are_those_of_a_plain_walk() {
             let after = way.iter().position(|&step| step == mark.0);
             let mut since: Vec<u64> = Vec::new();
             for (n, step) in way.iter().enumerate() {
-                let new = own[step].unwrap_or(*step) > mark.1;
+                let made = match tree.act(*step) {
+                    Some(Act::Kept { of, .. }) => of,
+                    _ => *step,
+                };
+                let new = made > mark.1;
                 if after.map_or(!new, |after| n >= after) || matches!(tree.act(*step), None | Some(Act::Given(_))) {
                     break;
                 }
