@@ -91,6 +91,10 @@ fn the_starts_are_made_again_byte_for_byte_and_hold_a_state_alone() {
         assert_eq!(fields, ["digest", "format", "level", "model", "name", "session"]);
         let disk = c600_session::command_store::SessionDisk::read_only(&one.join(&lesson.start).join("session"));
         let history = disk.unwrap().inspect().unwrap();
+        // `build_shell.py` holds a start to these files.
+        let state = format!("session/objects/{}", lesson.digest);
+        let held: Vec<_> = files(&one.join(&lesson.start)).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(held, ["fixture.json", "session/journal", "session/lock", &state].map(PathBuf::from));
         assert_eq!((history.transactions.len(), history.genesis.orbits.len()), (0, 0), "{}", lesson.level);
         assert_eq!(history.genesis.digest, lesson.digest);
         let start = start::read(kernel(), &record(&one, &lesson.level)).unwrap();
@@ -108,7 +112,7 @@ fn a_try_begins_at_its_state_with_nothing_before_it_and_leaves_the_solve_alone()
     let run = Run::new();
     run.create(&solve);
     run.key();
-    let (before, kept) = (run.status(), files(&solve));
+    let (before, kept, shipped) = (run.status(), files(&solve), files(&starts));
     for lesson in &lessons().lessons {
         let folder = tmp.0.join(&lesson.start);
         let copy = run.row("session.practice", practice(&folder, &record(&starts, &lesson.level)));
@@ -134,6 +138,7 @@ fn a_try_begins_at_its_state_with_nothing_before_it_and_leaves_the_solve_alone()
     run.close();
     same(&before, &run.resume(&solve));
     run.close();
+    assert!(files(&starts) == shipped, "a try changes a start of the build");
 }
 
 /// Never 2. Each start is made by the maker and changed in one thing; none makes a copy, and the solve stays open.

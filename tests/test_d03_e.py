@@ -62,8 +62,97 @@ class LearnStaging(unittest.TestCase):
                 (build_shell.LEARN / "levels.json").write_text("{}", encoding="utf-8")
                 build_shell.stage(Path(folder) / "with")
                 self.assertEqual((Path(folder) / "with" / "learn" / "levels.json").read_text(encoding="utf-8"), "{}")
+                # The starts are made for each build: a folder of them beside the sources goes into none.
+                (build_shell.LEARN / "practice" / "old").mkdir(parents=True)
+                build_shell.stage(Path(folder) / "again")
+                self.assertFalse((Path(folder) / "again" / "learn" / "practice").exists())
         finally:
             build_shell.LEARN = kept
+
+
+class LessonStarts(unittest.TestCase):
+    """W9 (docs/progress/1.0/wiring-2/W9.md): a product build holds the start of each level as the host's maker writes it,
+    and nothing else of them."""
+
+    def setUp(self):
+        import hashlib
+        import tempfile
+        sys.path.insert(0, str(SHELL))
+        try:
+            import build_shell
+        finally:
+            sys.path.remove(str(SHELL))
+        self.build_shell = build_shell
+        self.model = load(ROOT / "assets" / "manifest.json")["model_id"]
+        self.learn = Path(self.enterContext(tempfile.TemporaryDirectory())) / "learn"
+        rows = []
+        for level, name, state in (("LV1", "lv1-locate", b"one"), ("LV2", "lv2-return", b"two")):
+            digest = hashlib.sha256(state).hexdigest()
+            rows.append({"level": level, "start": name, "digest": digest})
+            session = self.learn / "practice" / name / "session"
+            (session / "objects").mkdir(parents=True)
+            (session / "objects" / digest).write_bytes(state)
+            (session / "lock").write_bytes(b"")
+            (session / "journal").write_bytes(b"a beginning")
+            self.record(name, level=level, digest=digest)
+        self.write("lessons.json", {"model_id": self.model, "lessons": rows})
+        self.first = self.learn / "practice" / "lv1-locate"
+
+    def write(self, name, value):
+        import json
+        (self.learn / name).write_text(json.dumps(value), encoding="utf-8")
+
+    def record(self, name, **fields):
+        identity = {"puzzle": "full", "model_id": self.model, "contract_rev": None, "menu_id": None, "menu_order": None}
+        self.write(f"practice/{name}/fixture.json", {"format": "magic600-lesson-start/1", "name": name, "session": "session",
+                                                     "model": identity, **fields})
+
+    def refused(self, words):
+        with self.assertRaisesRegex(RuntimeError, words):
+            self.build_shell.check_starts(self.learn)
+
+    def test_the_starts_of_the_levels_pass(self):
+        self.assertEqual(self.build_shell.check_starts(self.learn), 2)
+
+    def test_a_start_too_many_or_too_few_is_refused(self):
+        other = self.learn / "practice" / "other"
+        other.mkdir()
+        self.refused("other")
+        other.rmdir()
+        self.first.rename(self.learn / "moved")
+        self.refused("lv1-locate")
+        import shutil
+        shutil.rmtree(self.learn / "practice")
+        self.refused("lv1-locate, lv2-return")
+
+    def test_a_start_with_anything_more_in_it_is_refused(self):
+        (self.first / "turns.json").write_bytes(b"[1, 2]")
+        self.refused("turns.json")
+        (self.first / "turns.json").unlink()
+        (self.first / "session" / "lock").unlink()
+        self.refused("session/lock")
+
+    def test_a_start_of_another_state_level_or_model_is_refused(self):
+        state = next((self.first / "session" / "objects").iterdir())
+        state.write_bytes(b"two")
+        self.refused("another state")
+        state.write_bytes(b"one")
+        self.record("lv1-locate", level="LV2", digest=state.name)
+        self.refused("not that of LV1")
+        self.record("lv1-locate", level="LV1", digest=state.name, model={"puzzle": "full", "model_id": "0" * 64})
+        self.refused("not that of LV1")
+        self.record("lv1-locate", level="LV1", digest=state.name, turns=[1, 2])
+        self.refused("not that of LV1")
+        self.write("lessons.json", {"model_id": "0" * 64, "lessons": []})
+        self.refused("another model")
+
+    def test_the_levels_that_have_a_try_name_these_starts(self):
+        """SessionLifecycle.LevelFixture looks for practice/<fixture>/fixture.json by the name in levels.json."""
+        starts = {row["level"]: row["start"] for row in load(LEARN / "lessons.json")["lessons"]}
+        named = {row["id"]: row["fixture"] for row in load(LEARN / "levels.json")["levels"]
+                 if row["id"] in starts and row["fixture"] is not None}
+        self.assertEqual(len(named), 11)
+        self.assertEqual(named, {level: starts[level] for level in named})
 
 
 LEARN = LAB / "data" / "learn"

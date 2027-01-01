@@ -690,6 +690,24 @@ impl Results {
         self.entries.get(usize::try_from(sequence.checked_sub(first)?).ok()?)
     }
 
+    /// What was refused since the session `opening` was opened, as far as the receipts go back: each row with its code and
+    /// the newest entry that the journal had then, oldest first.
+    pub(crate) fn refusals<'a>(&'a self, opening: &'a str) -> impl Iterator<Item = (&'a str, &'a str, u64)> {
+        let here = self.entries.iter().filter(move |entry| entry.opening == opening);
+        let refused = here.map(|entry| &entry.step).filter(|step| step.outcome == Outcome::Refused);
+        refused.filter_map(|step| Some((step.row.as_deref()?, step.code.as_deref()?, step.after.order)))
+    }
+
+    /// The previews of the session `opening` that touch a closed lock, as far as the receipts go back: each one's word by
+    /// its literal digest and the newest entry that the journal had then, oldest first.
+    pub(crate) fn stopped<'a>(&'a self, opening: &'a str) -> impl Iterator<Item = (&'a str, u64)> {
+        self.entries.iter().filter(move |entry| entry.opening == opening).filter_map(|entry| {
+            let effect = entry.step.result.as_ref()?.effect.as_ref()?;
+            effect.get("touched")?.as_array().filter(|touched| !touched.is_empty())?;
+            Some((effect.get("literal")?.as_str()?, entry.step.after.order))
+        })
+    }
+
     /// The document that `command` was about, once it has its receipt.
     pub(crate) fn document(&self, command: &str) -> Option<&Value> {
         let entry = self.entries.iter().rev().find(|entry| entry.step.command.as_deref() == Some(command));

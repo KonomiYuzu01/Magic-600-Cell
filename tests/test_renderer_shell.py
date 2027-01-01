@@ -973,6 +973,15 @@ class ProductBuild(unittest.TestCase):
                 self.assertIn(str(fake_fixture_target), cmd)
                 (fake_fixture_target / "release").mkdir(parents=True, exist_ok=True)
                 (fake_fixture_target / "release" / "c600-shell-session-fixture.exe").write_bytes(b"dev-fixture")
+                self.assertIn("c600-k2-lessons", cmd)
+            elif name == "lessons":
+                self.assertEqual(cmd[0], str(fake_fixture_target / "release" / "c600-k2-lessons.exe"))
+                flags = dict(zip(cmd[1::2], cmd[2::2]))
+                self.assertEqual(Path(flags.pop("--assets")).name, "assets")
+                starts = Path(flags.pop("--out"))
+                self.assertEqual((flags, starts.parts[-4:]), ({}, ("shell", "project", "learn", "practice")))
+                (starts / "lv1").mkdir(parents=True)
+                (starts / "lv1" / "fixture.json").write_bytes(b"{}")
             elif name in ("fixture", "fixture-jumble-on"):
                 self.assertEqual(Path(cmd[0]), fake_fixture_target / "release" / "c600-shell-session-fixture.exe")
                 out_dir = Path(cmd[cmd.index("--out") + 1])
@@ -1006,6 +1015,11 @@ class ProductBuild(unittest.TestCase):
             (target / "icons.woff2").write_bytes(b"icons")
             return 1
 
+        def fake_check_starts(learn):
+            steps.append(("check_starts", None))
+            self.assertTrue((learn / "practice" / "lv1" / "fixture.json").is_file())
+            return 1
+
         real_write_new = self.build_product.prepare_host.write_new
 
         def fake_write_new(path, data):
@@ -1023,6 +1037,7 @@ class ProductBuild(unittest.TestCase):
              unittest.mock.patch.object(self.build_product.prepare_host, "run_logged", side_effect=fake_run_logged), \
              unittest.mock.patch.object(self.build_product.prepare_host, "write_new", side_effect=fake_write_new), \
              unittest.mock.patch.object(self.build_product.build_shell, "build", side_effect=fake_build_shell), \
+             unittest.mock.patch.object(self.build_product.build_shell, "check_starts", side_effect=fake_check_starts), \
              unittest.mock.patch.object(self.build_product, "copy_assets", side_effect=fake_copy_assets), \
              unittest.mock.patch.object(self.build_product, "copy_menu", side_effect=fake_copy_menu), \
              unittest.mock.patch.object(self.build_product, "copy_fonts", side_effect=fake_copy_fonts), \
@@ -1042,14 +1057,19 @@ class ProductBuild(unittest.TestCase):
                 ("assets", None),
                 ("menu", None),
                 ("fixture-builder", None),
+                ("lessons", None),
+                ("check_starts", None),
                 ("fixture", None),
                 ("fixture-jumble-on", None),
                 ("kernel.json", None),
                 ("product.json", None),
             ],
         )
-        # Fixture executable must NOT be part of the product or kernel list.
+        # Neither the fixture executable nor the maker of the lessons' starts is part of the product or the kernel list,
+        # and a start that is changed or added after the build is refused like any other part.
         product = self.build_product.verify(out)
+        self.assertIn("shell:learn/practice/lv1/fixture.json", product["parts"])
+        self.assertFalse(any("k2-lessons" in p["path"] for p in product["parts"].values()))
         self.assertFalse(any("fixture.exe" in p["path"] for p in product["parts"].values()))
         listed = json.loads((out / self.build_product.KERNEL_LIST).read_text(encoding="utf-8"))
         self.assertFalse(any("fixture.exe" in e["path"] for e in listed["files"]))

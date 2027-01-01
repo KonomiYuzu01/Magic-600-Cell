@@ -2,6 +2,7 @@
 //! host, so that a changed file beside the program neither passes a level nor opens another start. The file holds no turn
 //! and no answer: what a level asks for is worked out from the open copy.
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use c600_kernel::json::{self, Value};
@@ -31,7 +32,8 @@ pub enum Deed {
     OwnMacro,
     /// `placement`: the Target's Wanted piece home by a commit with an own macro in Core.
     Placement { target: usize },
-    /// `reuse`: a work sheet loaded for a second Target, refused by a lock, and committed with another Prepare.
+    /// `reuse`: a work sheet loaded for a second Target, refused for something protected, and committed with another
+    /// Prepare.
     Reuse,
     /// `home_block`: a Home block that grew, stands right and is protected.
     HomeBlock,
@@ -80,6 +82,8 @@ pub struct Lessons {
     pub model_id: String,
     pub parts: Vec<Part>,
     pub lessons: Vec<Lesson>,
+    /// What each name in braces of the tasks reads as.
+    pub names: BTreeMap<String, String>,
 }
 
 impl Lessons {
@@ -96,7 +100,10 @@ impl Lessons {
         // The parts hold every level once, in the order of the lessons.
         let held = parts.iter().flat_map(|part| &part.levels);
         held.eq(lessons.iter().map(|lesson| &lesson.level)).then_some(())?;
-        Some(Lessons { model_id: words(&file, "model_id")?, parts, lessons })
+        let names = file.get("names")?.as_object()?.iter();
+        let names =
+            names.map(|(token, name)| Some((token.clone(), name.as_str()?.to_owned()))).collect::<Option<_>>()?;
+        Some(Lessons { model_id: words(&file, "model_id")?, parts, lessons, names })
     }
 }
 

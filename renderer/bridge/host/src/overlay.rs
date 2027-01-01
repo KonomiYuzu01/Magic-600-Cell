@@ -950,11 +950,21 @@ fn write(
     let tools = live_tools(shell);
     let laid = held(shell)?.over(prepared.overlay(), &tools)?;
     let bindings = bindings(shell, &laid)?;
+    let live = shell.turns.as_ref().map(|turns| turns.bindings().to_vec()).unwrap_or_default();
+    // A binding of the solver's that is new in the file and that the session's keys did not have. One that only gives a
+    // shipped key back is neither.
+    let taken = bindings.iter().flatten().any(|spec| !live.contains(spec));
     let at = if journalled { place(shell) } else { None };
     let store = held(shell)?.store.as_mut().ok_or_else(|| refuse("the overlay is not open"))?;
+    let had = &store.overlay().keymap;
+    let own = prepared.overlay().keymap.iter().filter(|own| !own.command.is_empty());
+    let gave_key = taken && own.into_iter().any(|own| !had.contains(own));
     let written = store.commit_with_hook(prepared, hook);
     if written.as_ref().map_or_else(|error| error.published, |()| true) {
         install(shell, bindings)?;
+        if gave_key {
+            shell.gave_key = Some(shell.opening.clone());
+        }
         let overlay = held(shell)?;
         overlay.enforce(laid, true);
         overlay.unseen = Some(at.or_else(|| overlay.unseen.take().flatten()));
@@ -1279,7 +1289,8 @@ fn carry_out(
 /// handle's life. A file that cannot be used is set aside in that folder, and the call still succeeds. With `safe_mode`
 /// not 0 no customisation is read or written there, and every later write of one is refused. The record of whose text each
 /// script is lies in the same folder, also in safe mode, since it changes nothing of the program ([`c600_overlay::record`];
-/// [`crate::programs::m6h_program_text`] tells of its damage). Answers as [`m6h_overlay_state`], delivering any damage
+/// [`crate::programs::m6h_program_text`] tells of its damage), and so are the levels that the solver passed
+/// ([`crate::lessons`]). Answers as [`m6h_overlay_state`], delivering any damage
 /// notice of the overlay once.
 ///
 /// # Safety
@@ -1305,6 +1316,7 @@ pub unsafe extern "C" fn m6h_overlay_open(
             overlay.store = Some(store);
             overlay.tell(None, true);
             shell.bench.account_in(folder);
+            shell.marks.keep_in(folder);
             let view = refresh(shell, None)?;
             shell.answer = held(shell)?.state(&view, Value::Null, None).canonical();
             Ok(())
