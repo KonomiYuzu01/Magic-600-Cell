@@ -105,6 +105,7 @@
    {"at": "if (D02.ShellJumble.On) D02.D02Window.Settle();", "verdict": "watched", "what": "D02Window asks for the watched start itself"},
    {"at": "_chrome.Sample is { } sample && D02.ShellJumble.On", "verdict": "sample", "what": "sample mode's hooks into the shell"},
    {"at": "\"M600_CHROME\"", "verdict": "rule", "what": "the frame's folder, in every start with the frame"},
+   {"at": "\"M600_UNIT\"))) Magic600.Chrome.ControlWatch.Begin(", "verdict": "rule", "what": "the list of the controls for a scripted walk (M600_PLACES), never in a unit of a solver run"},
    {"at": "D02.ShellHopf.Kind(D02.ShellShape.OpeningPath())", "verdict": "look", "what": "the chart that Global opens on"},
    {"at": "D02.ShellMotion.TryQueue(input, SendTurn)", "verdict": "live", "what": "a turn's key waits for the motion before it"},
    {"at": "if (D02.ShellJumble.On && !key.Echo)", "verdict": "live", "what": "a turn's key lets a held grip go"},

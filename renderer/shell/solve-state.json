@@ -87,6 +87,12 @@
   "Shell.Switched > FiltersAdapter.Forget > FiltersAdapter.Redraw > ShellFilter.Refresh": "ShellFilter: _drawn"
  },
  "follows": {
+  "+ places": "",
+  "ControlFile": "written",
+  "ControlSight": "all boxes canvas parts screen waiting window windows",
+  "ControlSight.Found": "Box Is",
+  "ControlSight.Reader": "Text",
+  "ScreenBoxes": "all",
   "+ P1": "",
   "CapGrips": "cap held loose revision seen sign under",
   "CapGrips.Now": "Here",
@@ -276,6 +282,10 @@
   "ViewsAdapter": "_line _picked _wish"
  },
  "window": {
+  "+ places": "",
+  "ControlFile": "Count looked",
+  "ControlSight": "own",
+  "ScreenBoxes": "Shares",
   "+ P1": "",
   "CapGrips": "hand",
   "StepsAdapter": "_model _presses _seat",
