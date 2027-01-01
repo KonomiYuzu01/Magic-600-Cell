@@ -89,6 +89,10 @@ public sealed class ResearchDesk : IClaimHost
     private readonly Dictionary<string, string?> palette = new(StringComparer.Ordinal);
     private readonly Dictionary<ulong, TaskState> ends = new();
     private Sent? running;
+    // At a close: the claims that had a row on its way, and that row.
+    private (ClaimPages Of, Sent At, Action<ClaimTold> Told)? parting;
+    // Where the pictures lie that claims were given, by their digest: no path leaves the window.
+    private readonly Dictionary<string, string> shots = new(StringComparer.Ordinal);
     private string folder = "", root = "";
     private ulong opening;
     private double now, next, again;
@@ -106,6 +110,16 @@ public sealed class ResearchDesk : IClaimHost
     public bool UnitMode { get; set; }
     public string? UnitRoot { get; set; }
     public LiveResearch? Model { get; private set; }
+    /// <summary>The claims that are typed in and not saved, by their folder: of the session that is open, and of each one that this
+    /// window closed. They are in the window alone, so it asks before it ends while there is any.</summary>
+    public IReadOnlyList<(string Folder, IReadOnlyList<string> Claims)> Unsaved =>
+        Typed.Select(one => (one.Folder, (IReadOnlyList<string>)one.Texts.Keys.ToArray())).ToArray();
+    /// <summary>The same for the question at the window's end: a line for each folder by its own name, and exactly what is lost, so that
+    /// a yes is for these texts and for no later one.</summary>
+    public IReadOnlyList<(string Words, string Of)> Losing => Typed.Select(one => ($"{(one.Texts.Count == 1 ? "1 claim" : one.Texts.Count + " claims")} not saved in {Own(one.Folder)}",
+        JsonSerializer.Serialize(one.Texts.Select(text => new { id = text.Key, text = text.Value.Text.Against(ClaimText.Of("")), origin = text.Value.Origin?.Words })))).ToArray();
+    private IEnumerable<(string Folder, IReadOnlyDictionary<string, ClaimTyping> Texts)> Typed =>
+        kept.Select(one => (one.Key, one.Value)).Concat(Claims is { } open ? [(folder, open.NotSavedYet)] : []).Where(one => one.Item2.Count > 0);
     /// <summary>The solver's own claims of the open session, or null.</summary>
     public ClaimPages? Claims { get; private set; }
     // What the solver typed in the claims of a folder and did not save: it is there again when that folder is.
@@ -244,7 +258,9 @@ public sealed class ResearchDesk : IClaimHost
     public void Close()
     {
         if (Phase is DeskPhase.Closed or DeskPhase.Closing) return;
+        var (of, at) = (Claims, running);
         Halt(); Forget(); Phase = DeskPhase.Closing; next = 0;
+        if (of != null && at?.Ask.Told is { } told) parting = (of, at, told);
         Raise();
     }
 
@@ -269,7 +285,25 @@ public sealed class ResearchDesk : IClaimHost
 
     private void Forget() { if (Claims is { } claims) kept[folder] = claims.Unsaved(); Claims = null; Model = null; running = null; more = taught = false; busy = 0; again = 0; queue.Clear(); digests.Clear(); Files = Array.Empty<ResearchFile>(); FolderFiles = Array.Empty<FolderFile>(); known.Clear(); renamed.Clear(); palette.Clear(); root = ""; }
 
-    private void End(string? why) { Why = why; Forget(); folder = ""; Phase = DeskPhase.Closed; paths.Clear(); }
+    // What a claim had on its way at the close came to its end, or the stop was in time. It is read before the session goes, as
+    // nobody can ask later: a claim that was written would be made a second time. An end that does not read leaves the text in doubt.
+    private void Part()
+    {
+        if (parting is not { } left) return;
+        parting = null;
+        if (host.Read(left.At.Command, left.At.Request).Answer is not { } answer) return;
+        using JsonDocument document = J.Parse(answer);
+        JsonElement reading = document.RootElement; string state = J.Text(reading, "state"); string? code = Optional(reading, "code");
+        try
+        {
+            if (state is "current" or "stale") Told(left.Told, left.At.Ask.Row, reading, state == "stale");
+            else if (state != "loading") left.Told(new ClaimTold(null, state == "busy" || code == ByUser ? Stopped : Told(reading, "detail") ?? "no reason given", state == "busy" || code == ByUser));
+        }
+        catch (Exception e) when (e is FormatException or JsonException or InvalidOperationException or KeyNotFoundException) { }
+        kept[folder] = left.Of.Unsaved();
+    }
+
+    private void End(string? why) { Why = why; Forget(); parting = null; folder = ""; Phase = DeskPhase.Closed; paths.Clear(); }
 
     /// <summary>One look at the host, at most every <see cref="Every"/> seconds, and none while nothing is on its way.</summary>
     public void Step(double seconds)
@@ -286,7 +320,7 @@ public sealed class ResearchDesk : IClaimHost
         if (Phase == DeskPhase.Closing)
         {
             if (state == "loading" || status.GetProperty("live_jobs").GetInt64() > 0) return;
-            if (state == "open") host.Close();
+            if (state == "open") { Part(); host.Close(); }
             End(null); Raise(); return;
         }
         if (Phase == DeskPhase.Opening)
@@ -296,6 +330,8 @@ public sealed class ResearchDesk : IClaimHost
             if (state != "open") { End(Told(status, "message") ?? Stopped); Raise(); return; }
             Phase = DeskPhase.Open; LastFolder = folder; Model = new LiveResearch(this, copy);
             Claims = new ClaimPages(this, kept.Remove(folder, out var texts) ? texts : null);
+            // A picture is given to one opening, so those of the unsaved texts are given to this one too.
+            foreach (string digest in Claims.UnsavedPictures) if (shots.TryGetValue(digest, out string? shot)) Grant(PictureName + digest, shot, false);
             FolderFiles = FileChoice.ListFiles(BrowseRoot);
             Safe.Raise(Opened, folder);
             Read(ResearchRows.RowOf(Model.Tab));
@@ -506,9 +542,11 @@ public sealed class ResearchDesk : IClaimHost
     string? IClaimHost.Show(string digest, string file)
     {
         if (Phase != DeskPhase.Open) return NotOpen;
-        bool granted = Grant(PictureName + digest, file, false); Raise();
+        bool granted = Grant(PictureName + digest, file, false); if (granted) shots[digest] = file; Raise();
         return granted ? null : Why;
     }
+
+    bool IClaimHost.Has(string digest) => Files.Any(f => f.Name == PictureName + digest && f.State is "ready" or "loading");
 
     void IClaimHost.Look() { more = true; }
 

@@ -2,6 +2,7 @@ edition "6cs-1";
 module example_trend requires [];
 
 # N after each step since Jumble went on. Research wrote the numbers here; the N of a step stays what it is.
+# Change step here to have another step of the list stand out. steps and all_n go together, place by place.
 export view draw() -> Unit effects [view] {
     let step = 0;
     let steps = list<Nat>();
