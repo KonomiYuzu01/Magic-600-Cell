@@ -90,7 +90,10 @@ impl Place {
             self.lose(stand, turn.as_str().ok_or("a row is a text")?, &args)?;
         } else if let Some(name) = step.get("solve").and_then(Value::as_str) {
             // Another solve: the context's own, copied once more.
-            copy(&self.from.join("solve"), &self.folder.join(name)).map_err(|why| format!("the other solve: {why}"))?;
+            let other = self.folder.join(name);
+            copy(&self.from.join("solve"), &other)
+                .and_then(|()| at_home(&other, &self.from, &self.folder))
+                .map_err(|why| format!("the other solve: {why}"))?;
         } else if let Some(name) = step.get("fixture").and_then(Value::as_str) {
             practice(&self.folder.join(name))?;
         } else {
@@ -125,6 +128,21 @@ fn practice(out: &Path) -> Result<(), String> {
     let assets = checkout().join("assets");
     let kernel = Arc::new(c600_kernel::Kernel::load(&assets).map_err(|why| format!("{why:?}"))?);
     fixture::write(kernel, &assets, &menu(), out, &["KeyJ"]).map(|_| ())
+}
+
+/// Lets the copy `solve` find its documents beside it in `to` and not in `from`, where the solve that it is a copy of has
+/// them: a solve keeps the whole paths of their folders, and a name means the same folder at every sitting.
+pub fn at_home(solve: &Path, from: &Path, to: &Path) -> std::io::Result<()> {
+    let places = solve.join("saves").join("places.json");
+    if !places.exists() {
+        return Ok(());
+    }
+    let inner = |path: &Path| crate::stand::path(path).canonical().trim_matches('"').to_owned();
+    let mut kept = std::fs::read_to_string(&places)?;
+    for from in [std::fs::canonicalize(from)?, from.to_owned()] {
+        kept = kept.replace(&inner(&from), &inner(to));
+    }
+    std::fs::write(places, kept)
 }
 
 pub fn copy(from: &Path, to: &Path) -> std::io::Result<()> {

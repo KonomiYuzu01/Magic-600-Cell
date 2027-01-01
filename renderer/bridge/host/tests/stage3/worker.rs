@@ -10,7 +10,7 @@ use c600_kernel::json::{self, Value};
 
 use crate::bench::{Bench, Model};
 use crate::judge::{Look, Sent, Verdict, MADE};
-use crate::play::{copy, Place};
+use crate::play::{at_home, copy, Place};
 use crate::research::{beside, is_research, RESEARCH};
 use crate::samples::Samples;
 use crate::stand::{at, find, text, word, Broken, Stand};
@@ -227,7 +227,9 @@ impl Worker {
             let what = what.to_owned();
             move |Broken(code, why): Broken| format!("{what}: {code}, {why}")
         };
-        copy(&from, &folder).map_err(|why| format!("the copy of the context's solve: {why}"))?;
+        copy(&from, &folder)
+            .and_then(|()| at_home(&folder.join("solve"), &from, &folder))
+            .map_err(|why| format!("the copy of the context's solve: {why}"))?;
         let made = file(&folder.join("made.json"));
         let settings = of.get("safe_mode").and_then(Value::as_str);
         // A handle is in safe mode until it ends, so it serves that context alone.

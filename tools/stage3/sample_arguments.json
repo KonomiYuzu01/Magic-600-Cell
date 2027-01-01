@@ -134,7 +134,7 @@
       {"row": "file.macro.export", "args": {"destination": "docs/macros.c600macros", "macros": [{"record": "macro/first", "version": 1}]}},
       {"row": "macro.save", "args": {"name": "other", "word": {"recipe": [{"kind": "word", "moves": [3, 4]}]}, "confirm": true}},
       {"row": "file.macro.export", "args": {"destination": "docs/other.c600macros", "macros": [{"record": "macro/other", "version": 1}]}},
-      {"row": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "confirm": true}}
+      {"row": "desk.undo", "args": {"hint": {"@": "status/desk/undo"}}}
     ],
     "turns": [
       {
@@ -216,7 +216,7 @@
       {"row": "file.macro.export", "args": {"destination": "docs/macros.c600macros", "macros": [{"record": "macro/first", "version": 1}]}},
       {"row": "macro.save", "args": {"name": "other", "word": {"menu": [[5, 1]]}, "confirm": true}},
       {"row": "file.macro.export", "args": {"destination": "docs/other.c600macros", "macros": [{"record": "macro/other", "version": 1}]}},
-      {"row": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "confirm": true}},
+      {"row": "desk.undo", "args": {"hint": {"@": "status/desk/undo"}}},
       {"file": "docs/a.6cs", "text": "// a script\n"},
       {"row": "jumble.twist.menu", "args": {"cap": 3, "letter": 1, "revision": {"@": "status/revision"}}},
       {"row": "jumble.twist.menu", "args": {"cap": 5, "letter": 1, "revision": {"@": "status/revision"}}},

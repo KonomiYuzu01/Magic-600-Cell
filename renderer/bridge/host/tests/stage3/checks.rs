@@ -133,8 +133,11 @@ fn differ(before: &Value, after: &Value) -> Vec<String> {
     names.filter(|name| plain(&at(before, name)) != plain(&at(after, name))).cloned().collect()
 }
 
-fn undo_targets(sent: &Sent) -> [(Value, Value); 2] {
-    ["mechanical", "workspace"].map(|history| {
+/// The histories as the status names them, each with the row that goes a step back in it.
+const HISTORIES: [(&str, &str); 3] = [("mechanical", "session"), ("workspace", "layout"), ("desk", "desk")];
+
+fn undo_targets(sent: &Sent) -> [(Value, Value); 3] {
+    HISTORIES.map(|(history, _)| {
         let of = |status: &Value| at(status, &format!("{history}/undo/target"));
         (of(&sent.before.status), of(&sent.after.status))
     })
@@ -341,9 +344,8 @@ impl Worker {
                 if let Some(other) = unfinished(&sent) {
                     return Ok((other, false));
                 }
-                let [moves, layouts] = undo_targets(&sent);
-                let kept = moves.0 == moves.1 && layouts.0 == layouts.1;
-                let told = if kept { "both undo targets are the same" } else { "an undo target moved" };
+                let kept = undo_targets(&sent).iter().all(|(before, after)| before == after);
+                let told = if kept { "every undo target is the same" } else { "an undo target moved" };
                 Ok((Verdict::when(kept, format!("{told}; {}", sent.told())), false))
             }
             "slot-map-kept" => {
@@ -362,13 +364,13 @@ impl Worker {
                 }
                 let probe = list("the slot map's probe");
                 let stays = slot_map_kept(stand, place, &probe)?;
-                let undo = json::object([("hint", open_place("status/mechanical/undo"))]);
-                does(place, "session.undo", undo)?;
+                let undo = json::object([("hint", open_place("status/desk/undo"))]);
+                does(place, "desk.undo", undo)?;
                 let back = slot_map_kept(stand, place, &probe)?;
                 let told = match (stays, back) {
-                    (false, true) => "the map is new, and one session.undo brings the old one back",
+                    (false, true) => "the map is new, and one desk.undo brings the old one back",
                     (true, _) => "the old map still stands after it",
-                    (false, false) => "one session.undo does not bring the old map back",
+                    (false, false) => "one desk.undo does not bring the old map back",
                 };
                 Ok((Verdict::when(!stays && back, format!("{told}; {}", sent.told())), false))
             }
@@ -446,15 +448,16 @@ impl Worker {
             return Ok(other);
         }
         let after = contents(stand);
-        let [moves, layouts] = undo_targets(&sent);
-        let layout = check == "undo-layout";
-        let (own, other) = if layout { (&layouts, &moves) } else { (&moves, &layouts) };
+        let own = ["undo-journal", "undo-layout", "undo-workspace"].iter().position(|name| *name == check);
+        let (history, rows) = HISTORIES[own.expect("a check of an undo")];
         let mut wrong = Vec::new();
-        if own.0 == own.1 {
-            wrong.push("it adds no step to its history".to_owned());
-        }
-        if other.0 != other.1 {
-            wrong.push("it adds a step to the other history".to_owned());
+        for ((name, _), (before, after)) in HISTORIES.iter().zip(undo_targets(&sent)) {
+            if *name == history && before == after {
+                wrong.push("it adds no step to its history".to_owned());
+            }
+            if *name != history && before != after {
+                wrong.push(format!("it adds a step to the history `{name}` too"));
+            }
         }
         let puzzle =
             |status: &Value| ["head", "state", "digest", "mode"].map(|part| word(status, &format!("revision/{part}")));
@@ -465,12 +468,9 @@ impl Worker {
             return Ok(Verdict::when(false, format!("{}; {}", wrong.join("; "), sent.told())));
         }
         let mut go = |way: &str| {
-            let (row, history) = match layout {
-                true => (format!("layout.{way}"), "workspace"),
-                false => (format!("session.{way}"), "mechanical"),
-            };
+            let row = format!("{rows}.{way}");
             let hint = json::object([("hint", open_place(&format!("status/{history}/{way}")))]);
-            let args = if layout { hint } else { with(&hint, "confirm", Some(Value::Bool(true))) };
+            let args = if rows == "session" { with(&hint, "confirm", Some(Value::Bool(true))) } else { hint };
             place.step(stand, &step(&row, args)).map(|()| (row, stand.status(), contents(stand)))
         };
         let (row, back, held) = match go("undo") {

@@ -8,6 +8,8 @@ cd renderer/bridge && C600_STAGE3_ROUND=<round> C600_STAGE3_ENTRIES=, cargo test
 
 Without the two variables it plays five entries. `C600_STAGE3_FRESH=1` gives each entry a program of its own.
 
+**On the round of the ADR changes.** The counts below are from before that round. On 1 January 2027 the whole catalogue (3,378 entries) was also played on the join with the round at `61f3c37b`, after the player had learned the history of the desk and that a solve keeps the folders of its documents. Of the 1,525 entries that had gone as stated none goes against it now; 33 no longer show it. The run is red all the same: 264 entries are not as the findings know them. They are rows that the round has not built, rows that it has built and for which the player has no sample, and findings that are repaired. The samples and `tools/stage3/player_findings.json` have to follow once the round is whole.
+
 ## Counts
 
 | Part | as stated | not as stated | seen | not shown | not played | all |
