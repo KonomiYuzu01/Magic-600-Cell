@@ -9,6 +9,9 @@ CHECKS = (
     # Q3.1: the short names below the icon buttons, driven by a pointer (app/Live/K2NamesUi.cs).
     ("k2-names", r"LOOKLAB_K2_NAMES_PASS names=[1-9]\d{2,}"),
 )
+# What depends on how wide a text is runs a second time in the system's faces where the checkout has the packaged ones. GitHub's has
+# none, and its other widths found a field that stayed empty (31 December 2026).
+FACES = ("k2-numbers", "k2-names")
 # ADR-D03.16 (C14): the Look Lab check of the history outline runs inside the d03-ui mode (track C) and prints its
 # result once: the History entries it saw and the pieces the selected entry's outline marked, which is at least one.
 ALSO = {
@@ -32,13 +35,20 @@ FAULTS = (
 
 
 def run(godot, stage, temporary, env, common, godot_run, failure):
+    packaged = False
     for mode, pattern in CHECKS:
         result = godot_run(godot, stage, temporary, env, ["--headless", *common, mode])
+        packaged = packaged or "LOOKLAB_K2_FACES packaged=1" in result.stdout.splitlines()
         if sum(re.fullmatch(pattern, line) is not None for line in result.stdout.splitlines()) != 1:
             raise failure("D03 result missing, repeated or wrong counts: " + mode)
         for also in ALSO.get(mode, ()):
             if sum(re.fullmatch(also, line) is not None for line in result.stdout.splitlines()) != 1:
                 raise failure("D03 result missing, repeated or wrong counts: " + mode + " " + also.split(" ")[0])
+    for mode, pattern in CHECKS if packaged else ():
+        if mode in FACES:
+            result = godot_run(godot, stage, temporary, {**env, "LOOKLAB_PACKAGED_FACES": "0"}, ["--headless", *common, mode])
+            if sum(re.fullmatch(pattern, line) is not None for line in result.stdout.splitlines()) != 1:
+                raise failure("D03 result missing, repeated or wrong counts in the system's faces: " + mode)
     for mode, fault in FAULTS:
         godot_run(godot, stage, temporary, env, ["--headless", *common, mode, fault], expected_failure=fault)
         print("looklab D03: injected fault rejected: " + fault, flush=True)
