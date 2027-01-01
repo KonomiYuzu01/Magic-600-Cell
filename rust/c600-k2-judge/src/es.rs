@@ -199,33 +199,36 @@ impl<'a> Unit<'a> {
         }).collect()
     }
 
+    /// Each entry names the head after it: itself where it made a step, and else the step to which an undo, a redo or a move to a
+    /// line led. So the steps that stand are those below the last head, on whatever line that is, and all others were taken back.
     fn history(&self) -> Check<History<'a>> {
-        let (mut path, mut played): (Vec<&Value>, Vec<(u64, &Value)>) = (Vec::new(), Vec::new());
-        let mut tops = BTreeMap::new();
-        let moves = |e: &&Value| list(e, "steps").is_ok_and(|steps| !steps.is_empty());
-        let top = |path: &[&Value]| path.iter().rfind(|e| moves(e)).map_or(Ok(0), |e| n(e, "number"));
-        for entry in self.entries().filter(|e| s(e, "history") == Ok("moves")) {
-            let back = entry.get("rollback").and_then(|r| r.get("direction")).and_then(Value::as_str).unwrap_or(s(entry, "kind")?);
-            match back {
-                "undo" => {
-                    let gone = path.pop().ok_or(Unprovable)?;
-                    if n(gone, "number")? != n(entry, "target")? { return Err(Unprovable) }
-                }
-                "redo" => path.push(one(self.entries().filter(|e| e.get("number") == entry.get("target")))?),
-                _ => {
-                    played.push((top(&path)?, entry));
-                    path.push(entry);
-                }
+        let (mut tops, mut below) = (BTreeMap::new(), BTreeMap::new());
+        // For each head the last entry with letters at it or below it.
+        let (mut top, mut at) = (BTreeMap::from([(0, 0)]), 0);
+        for entry in self.entries() {
+            let (number, head) = (n(entry, "number")?, n(entry, "head")?);
+            if head == number {
+                let last = if list(entry, "steps").is_ok_and(|steps| !steps.is_empty()) {
+                    below.insert(number, (at, entry));
+                    number
+                } else {
+                    at
+                };
+                top.insert(number, last);
             }
-            tops.insert(n(entry, "number")?, top(&path)?);
+            at = *top.get(&head).ok_or(Unprovable)?;
+            if s(entry, "history") == Ok("moves") { tops.insert(number, at); }
         }
-        path.retain(moves);
+        let mut path = Vec::new();
+        while let Some(&(before, entry)) = below.get(&at) {
+            path.push(entry);
+            at = before;
+        }
+        path.reverse();
         let stands: BTreeSet<u64> = path.iter().map(|e| n(e, "number")).collect::<Check<_>>()?;
-        let (mut undone, mut below): (BTreeMap<u64, Vec<&Value>>, _) = (BTreeMap::new(), BTreeMap::new());
-        for (before, entry) in played.into_iter().filter(|(_, e)| moves(e)) {
-            let number = n(entry, "number")?;
-            below.insert(number, (before, entry));
-            if !stands.contains(&number) { undone.entry(before).or_default().push(entry); }
+        let mut undone: BTreeMap<u64, Vec<&Value>> = BTreeMap::new();
+        for (_, &(before, entry)) in below.iter().filter(|(number, _)| !stands.contains(number)) {
+            undone.entry(before).or_default().push(entry);
         }
         Ok(History { path, stands, undone, below, tops })
     }
@@ -243,7 +246,8 @@ struct History<'a> {
     /// Those that stand at the end, in their order, and their numbers.
     path: Vec<&'a Value>,
     stands: BTreeSet<u64>,
-    /// Those that were taken back, by the number of the entry on which each was played, or 0 for the solved puzzle.
+    /// Those that were taken back or stand on a line that the solver left, by the number of the entry on which each was played, or 0 for
+    /// the solved puzzle.
     undone: BTreeMap<u64, Vec<&'a Value>>,
     /// Each of them all by its number, with the number of the one on which it was played.
     below: BTreeMap<u64, (u64, &'a Value)>,
@@ -255,6 +259,7 @@ struct History<'a> {
 fn boundary(unit: &Unit, model: &Model, commits: &[Commit], history: &Check<History>, told: &mut Findings, facts: &mut Vec<(&'static str, Value)>) {
     let scramble = unit.entries().take_while(|e| n(e, "number").is_ok_and(|number| number <= unit.prepared))
         .find(|e| e.get("origin").is_some_and(|o| is(o, "scramble")));
+    let astray = unit::astray(unit.entries(), unit.prepared);
     for entry in unit.played() {
         let number = n(entry, "number").unwrap_or(0);
         if s(entry, "caller") != Ok("shell") { told.add(2, Failed, format!("action {number} has a caller other than the window")); }
@@ -267,7 +272,8 @@ fn boundary(unit: &Unit, model: &Model, commits: &[Commit], history: &Check<Hist
         let commit = commits.iter().any(|c| c.number == number);
         // An undo of the solver's own entry can end at the solved puzzle, where the scramble began.
         let own = n(entry, "target").is_ok_and(|to| to > unit.prepared);
-        let away = !commit && !own && scramble.is_some_and(|s| s.get("before") == entry.get("after")) && entry.get("before") != entry.get("after");
+        // And a line of the solver's own can end there. Whether a move to a line leaves the start, the steps say.
+        let away = !commit && !own && !is(entry, "branch") && scramble.is_some_and(|s| s.get("before") == entry.get("after")) && entry.get("before") != entry.get("after");
         // So can the return to a checkpoint. Where the solver saved it, they had been there already, and it took back only what they did since.
         let saved = |start: bool| unit.entries().any(|e| s(e, "row") == Ok("session.checkpoint.save") && e.get("after") == entry.get("after")
             && n(e, "number").is_ok_and(|kept| kept < number && (kept <= unit.prepared) == start));
@@ -275,7 +281,7 @@ fn boundary(unit: &Unit, model: &Model, commits: &[Commit], history: &Check<Hist
         if is(entry, "return") && saved(true) && saved(false) {
             told.add(2, Unprovable, format!("nobody knows whether action {number} went back to a checkpoint of the start or to the solver's own"));
         }
-        if at(Some(entry), "target") || at(entry.get("partial"), "entry") || is(entry, "reset") || away {
+        if at(Some(entry), "target") || at(entry.get("partial"), "entry") || is(entry, "reset") || away || astray.contains(&number) {
             told.add(2, Failed, format!("action {number} took back what the start had"));
         }
     }

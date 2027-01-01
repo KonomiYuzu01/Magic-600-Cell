@@ -140,7 +140,7 @@ impl Versions {
         }
         let has_writes = history::writes(tx).next().is_some();
         if !has_writes {
-            if let Some(t) = tx.get("target").and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok()) {
+            if let Target::Action(t) = Target::of(tx)? {
                 pin_mark |= self.imported_actions.contains(&t);
             }
             if let Some(e) = row.get("partial").and_then(|p| p.get("entry")).and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok()) {
@@ -292,7 +292,7 @@ impl Versions {
             ensure(fits, "a recording of an action that the journal holds otherwise")?;
             match string(&tx, "kind")? {
                 kind @ ("undo" | "redo") => {
-                    if let Some(word) = words.get_mut(&nat(&tx, "target")?) {
+                    if let Some(word) = words.get_mut(&Target::action(&tx)?) {
                         word.1 = kind == "redo";
                     }
                 }

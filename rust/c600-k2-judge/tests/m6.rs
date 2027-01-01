@@ -2,7 +2,7 @@
 //! written here, as the program and the driver write it.
 mod support;
 mod attack;
-use c600_command::{CheckedFile, DocumentKind, Documents, Error, ImportPlan, LogFormat, Reserved, Table, WHOLE_SESSION};
+use c600_command::{CheckedFile, LogFormat, Table, WHOLE_SESSION};
 use c600_digest::sha256_hex;
 use c600_k2_judge::m1::{Outcome::{self, *}, Picture};
 use c600_k2_judge::m6::{kept, m10, m6, Kept, Place};
@@ -662,24 +662,6 @@ fn the_original_keeps_its_state_and_its_moves() {
 
 // ----- M10 -----
 
-/// A document service that has checked one log.
-struct Checked(ImportPlan);
-
-impl Documents for Checked {
-    fn create(&mut self, _: DocumentKind) -> Result<Value, Error> { unreachable!() }
-    fn open(&mut self, _: &str) -> Result<Value, Error> { unreachable!() }
-    fn save(&mut self, _: &str) -> Result<Value, Error> { unreachable!() }
-    fn save_as(&mut self, _: &str, _: &str) -> Result<Value, Error> { unreachable!() }
-    fn compile(&mut self, _: &str) -> Result<Value, Error> { unreachable!() }
-    fn close(&mut self, _: &str, _: bool) -> Result<Value, Error> { unreachable!() }
-    fn check(&mut self, _: &str) -> Result<Value, Error> { unreachable!() }
-    fn reserve(&mut self, _: LogFormat, _: &str) -> Result<Reserved, Error> { unreachable!() }
-    fn export_reserved(&mut self, _: &Reserved) -> Result<Value, Error> { unreachable!() }
-    fn import_plan(&mut self, _: &CheckedFile) -> Result<ImportPlan, Error> { Ok(self.0.clone()) }
-    fn checkpoint(&mut self) -> Result<String, Error> { Ok("session.checkpoint-1".into()) }
-    fn exit(&mut self) -> Result<Value, Error> { unreachable!() }
-}
-
 /// The log of the first `count` moves of a journal, which says that it reaches `state`.
 fn log(folder: &Path, count: usize, state: &Value) -> Vec<u8> {
     let journal = frames(folder);
@@ -726,10 +708,7 @@ fn build_takeover() -> Unit {
     let mut solve = solve.reopen();
     solve.resume();
     let checked = CheckedFile { file: "files/log-2.c600log".into(), sha256: sha256_hex(&valid) };
-    let model = v(v(&frames(&folder)[0], "identity"), "model_id").as_str().unwrap().to_owned();
-    let plan = ImportPlan { checked: checked.clone(), model, start: solved, line, state: state.as_str().unwrap().into(), preferences: None, left_out: Default::default() };
-    solve.layer.set_documents(Box::new(Checked(plan)));
-    solve.send("file.log.import", object([("checked", checked.to_json()), ("confirm", Value::Bool(true))]));
+    solve.import(checked, solved, line, state.as_str().unwrap());
     let mut solve = solve.reopen();
     solve.resume();
     solve.step("session.undo");
@@ -937,6 +916,31 @@ fn a_cancelled_takeover_changes_nothing() {
     assert_eq!(ended("cancelled", vec![template("action", 0)]).m10(), only(6, Failed));
     assert_eq!(ended("refused", vec![template("refused", 1)]).m10().1[5], Failed);
     assert_eq!(ended("refused", vec![]).m10().1[5], Unprovable);
+}
+
+/// In each launch the solver had another solve open before this one and made a turn in it. Each solve has an order of its own, so the
+/// same number stands twice in the rows of the launch.
+#[test]
+fn another_solve_in_the_same_launch_has_its_own_order() {
+    let mut unit = takeover();
+    for (launch, order) in [(1, 2), (2, 3)] {
+        let own = |r: &Value| v(r, "launch") == &int(launch);
+        let place = unit.rows.iter().position(|r| is(r, "opening") && own(r)).unwrap();
+        let from = num(&unit.rows[place], "at");
+        for r in unit.rows.iter_mut().chain(&mut unit.driver) {
+            if num(r, "at") >= from { *change(r, "at") = int(num(r, "at") + 20) }
+            if own(r) && v(r, "from") == &text("host") { *change(r, "seq") = int(num(r, "seq") + 20) }
+        }
+        let mut w = Window { launch, at: from, count: 900, ..Window::default() };
+        w.host("opening", [("opening", int(9)), ("epoch", hash("another")), ("genesis", hash("another solve"))]);
+        w.step(&object([("row", text("twist.apply")), ("number", int(order)), ("after", hash("another state"))]));
+        for r in w.rows.iter_mut().filter(|r| r.get("opening") == Some(&int(1))) { *change(r, "opening") = int(9) }
+        w.host("closing", [("opening", int(9))]);
+        unit.rows.splice(place..place, w.rows);
+        let place = unit.driver.iter().position(own).unwrap();
+        unit.driver.splice(place..place, w.driver);
+    }
+    assert_eq!(unit.m10(), (Passed, [Passed; 6]));
 }
 
 /// A unit in which nothing was exported, checked or taken over is no proof of the five things to do, and nothing was cancelled.

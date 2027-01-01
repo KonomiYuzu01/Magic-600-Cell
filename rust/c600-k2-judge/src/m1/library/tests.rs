@@ -178,7 +178,7 @@ fn two() -> Two {
     let standing = |mut e:Value, head:u64, redo:u64, layout:&str| {
         let known = |number:u64| if number==0 { Value::Null } else { int(number) };
         for (key,to) in [("head",int(head)),("moves",object([("undo",known(head)),("redo",known(redo))])),
-            ("layout",object([("undo",Value::Null),("redo",Value::Null)])),("layout_digest",hash(layout)),("revision",int(head))] { *change(&mut e,key) = to; }
+            ("layout",object([("undo",Value::Null),("redo",Value::Null)])),("layout_digest",hash("steps")),("arranged",hash(layout)),("revision",int(head))] { *change(&mut e,key) = to; }
         e
     };
     let opened = |epoch:u64, frame:u64, state:&str| object([("kind",text("epoch")),("epoch",int(epoch)),("frame",int(frame)),
@@ -242,7 +242,7 @@ impl Two {
         let state = get(&e,"after").unwrap().clone();
         *change(&mut e,"before") = state;
         self.all.insert(to,e);
-        for e in &mut self.all[to..] { if n(e,"frame")!=Ok(60) { *change(e,"layout_digest") = hash(&format!("more at {number}")); } }
+        for e in &mut self.all[to..] { if n(e,"frame")!=Ok(60) { *change(e,"arranged") = hash(&format!("more at {number}")); } }
         self.proof.checks.insert(number,Passed);
         if let Some(parts) = parts { self.proof.parts.insert(number,parts); }
     }
@@ -250,7 +250,7 @@ impl Two {
     fn turn(&mut self,number:u64,target:Option<u64>,head:u64,to:&str) {
         let at = self.all.iter().position(|e|n(e,"frame").unwrap()>number).unwrap_or(self.all.len());
         let (mut e,state) = (self.at(20).clone(),get(&self.all[at-1],"after").unwrap().clone());
-        for key in ["layout","layout_digest","orbits","protection","epoch"] { *change(&mut e,key) = self.all[at-1].get(key).unwrap().clone(); }
+        for key in ["layout","layout_digest","arranged","orbits","protection","epoch"] { *change(&mut e,key) = self.all[at-1].get(key).unwrap().clone(); }
         if let Some(target) = target {
             for (key,to) in [("kind",text("undo")),("row",text("session.undo")),("target",int(target))] { *change(&mut e,key) = to; }
         }
@@ -280,14 +280,14 @@ fn m2_of_run_2_needs_every_part_of_its_wording() {
         ("the arrangement took a lock away",1,Failed,&|u| u.from(30,"orbits",ints(&[3]))),
         ("the arrangement changed the policy",1,Failed,&|u| u.from(30,"protection",int(2))),
         ("the same arrangement was stored again",1,Failed,&|u| {
-            for e in u.all.iter_mut().filter(|e|n(e,"frame").unwrap()<30) { *change(e,"layout_digest") = hash("by hand"); }
+            for e in u.all.iter_mut().filter(|e|n(e,"frame").unwrap()<30) { *change(e,"arranged") = hash("by hand"); }
         }),
         ("nobody knows whose arrangement it is",1,Unprovable,&|u| { u.proof.checks.insert(30,Unprovable); }),
         ("the window does not say what changed",1,Unprovable,&|u| { u.proof.parts.remove(&30); }),
         ("only a colour changed",1,Failed,&|u| { u.proof.parts.insert(30,1); }),
         ("a colour changed with the panels",1,Unprovable,&|u| { u.proof.parts.insert(30,5); }),
         ("the sum has a part that nobody knows",1,Unprovable,&|u| { u.proof.parts.insert(30,68); }),
-        ("the sum is empty",1,Unprovable,&|u| { u.proof.parts.insert(30,0); }),
+        ("the window's record alone was written, and no panel moved",1,Failed,&|u| { u.proof.parts.insert(30,0); }),
         ("another layout was taken by its name",1,Failed,&|u| { u.proof.parts.insert(30,6); }),
         ("the window told no view",2,Unprovable,&|u| u.proof.views.clear()),
         ("the view shows another state",2,Failed,&|u| *change(&mut u.proof.views[0].0,"state") = hash("solved")),
@@ -296,7 +296,8 @@ fn m2_of_run_2_needs_every_part_of_its_wording() {
         ("another command took the turn back",3,Failed,&|u| *change(u.at(40),"row") = text("session.rollback")),
         ("nobody knows the press of the undo",3,Unprovable,&|u| { u.proof.checks.remove(&40); }),
         ("the first turn did not stand at the restart",4,Failed,&|u| for at in [4,5] { *change(&mut u.all[at],"after") = hash("elsewhere"); }),
-        ("another arrangement stood after the restart",4,Failed,&|u| *change(&mut u.all[5],"layout_digest") = hash("another")),
+        ("another arrangement stood after the restart",4,Failed,&|u| *change(&mut u.all[5],"arranged") = hash("another")),
+        ("another layout stood after the restart",4,Failed,&|u| *change(&mut u.all[5],"layout_digest") = hash("another")),
         ("another lock stood after the restart",4,Failed,&|u| *change(&mut u.all[5],"orbits") = ints(&[3])),
         ("another unsaved text stood after the restart",4,Failed,&|u| u.rows[7] = { let mut r = u.rows[7].clone(); *change(&mut r,"state") = hash("lost"); r }),
         ("there was no unsaved text",4,Failed,&|u| for at in [2,7] { *change(&mut u.rows[at],"state") = hash(""); }),
@@ -307,7 +308,8 @@ fn m2_of_run_2_needs_every_part_of_its_wording() {
         ("nobody knows what changed before the restart",4,Unprovable,&|u| u.more(35,None)),
         ("a script changed the layout before the restart",4,Unprovable,&|u| { u.more(35,Some(4)); *change(u.at(35),"row") = text("theme.select"); }),
         ("another command put the turn back",5,Failed,&|u| *change(u.at(50),"row") = text("session.rollback")),
-        ("the redo changed the arrangement",5,Failed,&|u| *change(u.at(50),"layout_digest") = hash("another")),
+        ("the redo changed the arrangement",5,Failed,&|u| *change(u.at(50),"arranged") = hash("another")),
+        ("the redo changed the layout",5,Failed,&|u| *change(u.at(50),"layout_digest") = hash("another")),
         ("nobody knows the press of the redo",5,Unprovable,&|u| { u.proof.checks.remove(&50); }),
         ("no way back",5,Failed,&|u| { u.all.pop(); }),
         ("another command in its place",5,Failed,&|u| *change(u.at(60),"stored_layout") = Value::Bool(false)),
@@ -315,6 +317,7 @@ fn m2_of_run_2_needs_every_part_of_its_wording() {
         ("the window does not say that it was the way back",5,Unprovable,&|u| { u.proof.parts.remove(&60); }),
         ("nobody knows whose way back it was",5,Unprovable,&|u| { u.proof.checks.insert(60,Unprovable); }),
         ("the way back made a step",5,Failed,&|u| u.from(60,"layout",step(60))),
+        ("the last record is the window's own",5,Failed,&|u| { u.proof.parts.insert(60,0); }),
         ("the way back says nothing of the panels",5,Unprovable,&|u| { u.proof.parts.insert(60,32); }),
         ("the way back took another layout by its name",5,Unprovable,&|u| { u.proof.parts.insert(60,38); }),
         ("the way back has a part that nobody knows",5,Unprovable,&|u| { u.proof.parts.insert(60,100); }),
@@ -339,6 +342,8 @@ fn m2_of_run_2_needs_every_part_of_its_wording() {
         ("a third turn was taken back",0,Passed,&|u| { u.turn(70,None,70,"three"); u.turn(80,Some(70),20,"two"); }),
         ("the panels were moved twice",0,Passed,&|u| u.more(35,Some(4))),
         ("a colour changed as well",0,Passed,&|u| u.more(35,Some(1))),
+        ("the window wrote its record once more by itself",0,Passed,&|u| { u.more(35,Some(0)); u.proof.checks.insert(35,Unprovable); }),
+        ("it did so after the way back",0,Passed,&|u| { u.more(70,Some(0)); u.proof.checks.insert(70,Unprovable); }),
         ("a panel was opened after the restart",0,Passed,&|u| u.more(47,Some(4))),
         ("a panel was opened after the redo",0,Passed,&|u| u.more(55,Some(4))),
     ];

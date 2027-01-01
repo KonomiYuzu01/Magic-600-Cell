@@ -123,7 +123,7 @@ fn judge_unit(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture]
         }
         if let Task::Home(named) = task {
             if actions.iter().any(|e| n(e,"target").is_ok_and(|v| v<=5)
-                || e.get("partial").is_some_and(|p| n(p,"entry").is_ok_and(|v|v<=5))) { return Err(Failed) }
+                || e.get("partial").is_some_and(|p| n(p,"entry").is_ok_and(|v|v<=5))) || !unit::astray(entries.iter(),5).is_empty() { return Err(Failed) }
             home(&mut lines,entries,&actions,&proof,named)?;
         } else {
             recording(&mut lines,entries,&actions,&proof)?;
