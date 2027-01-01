@@ -157,6 +157,5 @@ fn of_orbit(plan: OrbitPlan) -> solve::OrbitPlan {
         PlanTool::Macro { record, version } => solve::Tool::Macro { record, version },
         PlanTool::Module { module } => solve::Tool::Module(module),
     });
-    let sides = [0, 1].map(|side| plan.buffers.get(side).copied());
-    solve::OrbitPlan { note: None, tool, buffers: sides[0].map(|_| sides), aside: plan.aside }
+    solve::OrbitPlan { note: None, tool, buffers: plan.buffers, aside: plan.aside }
 }

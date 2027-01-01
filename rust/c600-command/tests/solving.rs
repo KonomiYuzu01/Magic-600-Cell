@@ -942,3 +942,429 @@ fn an_older_solve_that_went_on_from_a_committed_draft_still_opens() {
     assert!(restored.recovery().is_none());
     assert_eq!(restored.current_draft().unwrap()[1], [retained(2), retained(5)].concat());
 }
+
+/// ADR round, P1: the window previews a row of kept turns and the loose one by letters, and knows a turn by its item of the
+/// menu. The letters of the eleven are the same at every cap, but for the cap's own two generators, and so is the item that
+/// undoes another one: StepsHost.cs holds both tables.
+#[test]
+fn the_letters_and_the_undoing_of_a_turn_are_the_same_at_every_cap() {
+    let (_, context, menu) = model();
+    let menu = Menu::from_record(context, menu).unwrap();
+    let source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/looklab/app/Chrome/Model/StepsHost.cs"),
+    )
+    .unwrap();
+    let mut words: Vec<String> = Vec::new();
+    for cap in 0..600_u32 {
+        let turns: Vec<String> = (1..12)
+            .map(|index| {
+                let at = Binding { cap, ..item(index) };
+                let resolved = rotation::resolve(context, Some(&menu), &at).unwrap();
+                let word = rotation::retained_word(context, &resolved).unwrap();
+                let own = |l: &i64| (l.signum() * (l.abs() - 2 * i64::from(cap))).to_string();
+                format!("({index}, new[] {{ {} }})", word.iter().map(own).collect::<Vec<_>>().join(", "))
+            })
+            .collect();
+        if words.is_empty() {
+            words = turns.clone();
+        }
+        assert_eq!(turns, words, "cap {cap}");
+    }
+    let mut undoes: Vec<usize> = Vec::new();
+    for cap in [0, 58, 91, 150, 599] {
+        let twists = menu.for_cap(context, cap).unwrap();
+        let of = |item: usize| {
+            let back = c600_jumble::q5::transpose(&twists[item].matrix);
+            twists.iter().position(|twist| *twist.matrix == back).unwrap()
+        };
+        let here: Vec<usize> = (1..60).map(of).collect();
+        if undoes.is_empty() {
+            undoes = here.clone();
+        }
+        assert_eq!(here, undoes, "cap {cap}");
+    }
+    let undoes = undoes.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+    println!("{}\n{undoes}", words.join(", "));
+    for word in &words {
+        assert!(source.contains(word.as_str()), "{word} is not in the window's table");
+    }
+    assert!(source.contains(&format!("{{ {undoes} }}")), "the window's table of the undoing items is another one");
+}
+
+// ----- ADR round, P1: back follows there, and the whole row at once -----
+
+const CLEANUP: &str = "solving/draft/cleanup";
+const FROM_PREPARE: &str = "operation.cleanup.from_prepare";
+
+fn into(phase: &str, mut args: Value) -> Value {
+    if let Value::Object(fields) = &mut args {
+        fields.insert("phase".into(), text(phase));
+    }
+    args
+}
+
+fn back() -> Value {
+    json::object([("draft", c600_command::solving::draft_ref())])
+}
+
+fn undoes(letters: &[i64]) -> Vec<i64> {
+    letters.iter().rev().map(|letter| -letter).collect()
+}
+
+/// The word of `operation.phase.edit` that is the whole row, read at the workspace count that stands now.
+fn row(f: &Fixture, there: &str, act: &str) -> Value {
+    let word = format!(r#"{{"row": {{"there": {there}, "act": {act}}}, "of": {}}}"#, f.layer.revision().workspace);
+    edit("Core", json::parse(word.as_bytes()).unwrap())
+}
+
+impl Fixture {
+    /// One act of the second history that may write several phases: one action, one step, and the same draft at a reopen.
+    fn act(&mut self, name: &str, args: Value) {
+        let (log, before, digest) = (self.layer.store().log.len(), draft(self), self.layer.revision().digest.clone());
+        let answer = self.call(name, args);
+        assert!(matches!(answer.status, Status::Completed(_)), "{name}: {:?}", answer.status);
+        assert_eq!(self.layer.store().log.len(), log + 1, "{name} is one action");
+        let after = draft(self);
+        self.step(Direction::Undo);
+        assert_eq!(draft(self), before, "{name}: one step back");
+        self.step(Direction::Redo);
+        assert_eq!(draft(self), after, "{name}: one step forward");
+        assert_eq!(self.layer.revision().digest, digest);
+        let restored = reopen(self.layer.store().clone()).unwrap();
+        assert_eq!(restored.recovery(), None, "{name}");
+        assert_eq!(restored.records(), self.layer.records());
+    }
+
+    fn with_macros() -> Fixture {
+        let mut f = fixture();
+        f.layer.set_provenance(Box::new(Keeper));
+        for (name, word) in [("cycle", "[1, -4, 3]"), ("other", "[9, 5]")] {
+            let args = format!(
+                r#"{{"confirm": true, "name": "{name}", "word": {{"recipe": [{{"kind": "word", "moves": {word}}}]}}}}"#
+            );
+            f.write("macro.save", json::parse(args.as_bytes()).unwrap());
+        }
+        f
+    }
+}
+
+/// The reader of a host that keeps what the solver writes: a macro and a step that names one get their block from it.
+struct Keeper;
+
+impl Provenance for Keeper {
+    fn check(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn admit(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// The block of a word that the solver wrote, over the blocks `parts`, in FP.17's nine fields.
+    fn assemble(&self, _: &str, _: Option<&str>, parts: &[String]) -> Result<String, Error> {
+        let part = |part: &String| {
+            let digest = c600_digest::sha256_hex(part.as_bytes());
+            json::object([("role", text("content")), ("sha256", text(&digest))])
+        };
+        let block = json::object([
+            ("author", text("own")),
+            ("block", Value::Int(1)),
+            ("declassified", Value::Array(vec![])),
+            ("depends", json::object([("read_state", text("no"))])),
+            ("legacy", Value::Null),
+            ("parts", Value::Array(parts.iter().map(part).collect())),
+            ("pick", Value::Null),
+            ("producer", json::object([("kind", text("manual"))])),
+            ("profile", text("none")),
+        ]);
+        Ok(block.canonical() + "\n")
+    }
+}
+
+const CYCLE: &str = r#"{"macro": {"record": "macro/cycle", "version": 1}}"#;
+
+fn cycle(phase: &str) -> Value {
+    into(phase, json::parse(CYCLE.as_bytes()).unwrap())
+}
+
+/// Never: "back" is anything but what undoes "there", not for one action, whichever row changes "there" and whatever stands
+/// in it. A kill after any action of the journal leaves a draft of which that is true, too.
+#[test]
+fn back_follows_there_under_every_row_that_writes_it() {
+    let mut f = Fixture::with_macros();
+    f.write(APPEND, into("Prepare", turn(2)));
+    f.write(APPEND, into("Prepare", turn(10)));
+    f.write(APPEND, turn(5));
+    f.write(FROM_PREPARE, back());
+    let start = f.layer.store().log.len();
+    let follows = |f: &Fixture| {
+        let [there, act, back] = draft(f);
+        assert_eq!((back, act), (undoes(&there), retained(5)));
+        there
+    };
+    assert_eq!(follows(&f), [retained(2), retained(10)].concat());
+    f.act(APPEND, into("Prepare", turn(7)));
+    assert_eq!(follows(&f), [retained(2), retained(10), retained(7)].concat());
+    f.act("macro.add", cycle("Prepare"));
+    assert_eq!(follows(&f), [retained(2), retained(10), retained(7), vec![1, -4, 3]].concat());
+    // The macro is named in "back" by the same pin, played backwards.
+    let first = f.layer.record(CLEANUP).unwrap().payload.get("parts").unwrap().as_array().unwrap()[0].clone();
+    assert_eq!((first.get("record"), first.get("inverse")), (Some(&text("macro/cycle")), Some(&Value::Bool(true))));
+    // Written twice it is the same word, and the solve opens with it.
+    for _ in 0..2 {
+        f.act(EDIT, edit("Prepare", typed("word[8, -2]")));
+        assert_eq!(follows(&f), vec![8, -2]);
+    }
+    f.act("macro.replace", cycle("Prepare"));
+    assert_eq!(follows(&f), vec![1, -4, 3]);
+    f.act(EDIT, edit("Prepare", typed("word[]")));
+    assert_eq!(follows(&f), vec![]);
+    // Nothing undoes nothing, so an empty bracket is none, and a new "there" has no "back" of its own.
+    f.write(APPEND, into("Prepare", turn(2)));
+    assert_eq!(draft(&f), [retained(2), retained(5), vec![]]);
+    let store = f.layer.store().clone();
+    for kept in start..store.log.len() {
+        let mut killed = store.clone();
+        killed.log.truncate(kept);
+        let mut restored = reopen(killed).unwrap();
+        assert_eq!(restored.recovery(), None, "{kept} actions");
+        restored.set_provenance(Box::new(Keeper));
+        follows(&Fixture { layer: restored, shell: Shell::new(Secret::fixed(SECRET), "shell") });
+    }
+}
+
+/// An older draft, or one whose "back" the solver wrote: it is theirs, and no row changes it beside another phase.
+#[test]
+fn a_back_that_does_not_undo_there_stays_as_it_is() {
+    for cleanup in ["word[]", "word[9]", "word[-10, 2]"] {
+        let mut f = fixture();
+        f.write(EDIT, edit("Prepare", typed("word[2, 10]")));
+        if cleanup != "word[]" {
+            f.write(EDIT, edit("Cleanup", typed(cleanup)));
+        }
+        let was = draft(&f)[2].clone();
+        f.write(APPEND, into("Prepare", turn(7)));
+        f.write(EDIT, edit("Prepare", typed("word[4]")));
+        assert_eq!(draft(&f), [vec![4], vec![], was], "{cleanup}");
+    }
+    // Neither a row of another phase nor the row that made it writes "back" twice.
+    let mut f = fixture();
+    f.write(APPEND, into("Prepare", turn(2)));
+    f.write(FROM_PREPARE, back());
+    f.write(APPEND, turn(5));
+    f.write(APPEND, into("Cleanup", turn(5)));
+    f.write(APPEND, into("Prepare", turn(7)));
+    assert_eq!(draft(&f)[2], [undoes(&retained(2)), retained(5)].concat());
+}
+
+/// The bracket with the mouse: each step of "there" is moved, changed and taken out at every place, and "back" is right each
+/// time. What stands keeps its pin and its direction, and both histories stay apart.
+#[test]
+fn the_whole_row_is_written_in_one_act() {
+    let mut f = Fixture::with_macros();
+    f.write(APPEND, turn(2));
+    f.write("macro.add", cycle("Core"));
+    f.write(APPEND, turn(10));
+    f.write(APPEND, turn(5));
+    let steps = [retained(2), vec![1, -4, 3], retained(10), retained(5)];
+    let bracket = |there: &[&Vec<i64>], act: &[&Vec<i64>]| {
+        let word = |steps: &[&Vec<i64>]| steps.iter().flat_map(|step| step.iter().copied()).collect::<Vec<i64>>();
+        [word(there), word(act), undoes(&word(there))]
+    };
+    let args = row(&f, "[0, 1, 2]", "[3]");
+    f.act(EDIT, args);
+    assert_eq!(draft(&f), bracket(&[&steps[0], &steps[1], &steps[2]], &[&steps[3]]));
+    // The places go on through "act", which has one step here, and "back".
+    for (there, act, want) in [
+        ("[1, 0, 2]", "[3]", bracket(&[&steps[1], &steps[0], &steps[2]], &[&steps[3]])),
+        ("[0, 2, 1]", "[3]", bracket(&[&steps[1], &steps[2], &steps[0]], &[&steps[3]])),
+        (r#"[0, {"letters": [4]}, 2]"#, "[3]", bracket(&[&steps[1], &vec![4], &steps[0]], &[&steps[3]])),
+        ("[0, 2]", "[3]", bracket(&[&steps[1], &steps[0]], &[&steps[3]])),
+        ("[1]", "[2, 0]", bracket(&[&steps[0]], &[&steps[3], &steps[1]])),
+        (
+            r#"[0, {"macro": {"record": "macro/other", "version": 1}}]"#,
+            "[1]",
+            bracket(&[&steps[0], &vec![9, 5]], &[&steps[3]]),
+        ),
+        // The bracket is opened: what stood in "back" stands on, played backwards.
+        (
+            "[]",
+            "[0, 1, 2, 3, 4]",
+            [vec![], [retained(2), vec![9, 5], retained(5), vec![-5, -9], undoes(&retained(2))].concat(), vec![]],
+        ),
+        // A step played backwards comes into "there", and "back" plays it forwards again.
+        ("[3]", "[0]", [vec![-5, -9], retained(2), vec![9, 5]]),
+        ("[]", "[]", [vec![], vec![], vec![]]),
+    ] {
+        let args = row(&f, there, act);
+        f.act(EDIT, args);
+        assert_eq!(draft(&f), want, "{there} {act}");
+    }
+    // It is made as the one word that it is.
+    let args = row(&f, r#"[{"letters": [2]}]"#, r#"[{"letters": [7, 9]}, {"letters": [-7]}]"#);
+    f.act(EDIT, args);
+    let mut frames = c600_command::HeadlessFrames::new();
+    commit(&mut f, &mut frames);
+    assert_eq!(draft(&f), NONE);
+    assert_eq!(f.layer.just_committed(), Some(5));
+    let whole = reopen(f.layer.store().clone()).unwrap();
+    assert_eq!((whole.recovery(), whole.just_committed()), (None, None));
+    f.act(EDIT, take_back());
+    assert_eq!(draft(&f), [vec![2], vec![7, 9, -7], vec![-2]]);
+    // Since the commit nothing of it stands, so no place names a step of before.
+    commit(&mut f, &mut frames);
+    let args = row(&f, "[0]", "[]");
+    f.refused(EDIT, args, code::ARGUMENT_FORM);
+}
+
+/// Never: half a row, a row on steps that the window did not see, or a step that is not the solver's.
+#[test]
+fn a_row_that_does_not_read_changes_nothing() {
+    let mut f = Fixture::with_macros();
+    f.write(APPEND, turn(2));
+    let old = row(&f, "[]", "[]");
+    f.write(APPEND, turn(5));
+    f.refused(EDIT, old, code::REVISION_CHANGED);
+    let gone = r#"[{"macro": {"record": "macro/none", "version": 1}}]"#;
+    for (there, act) in [
+        ("[2]", "[]"),
+        ("[-1]", "[]"),
+        ("[0]", r#"[{"letters": []}]"#),
+        ("[0]", r#"["word"]"#),
+        ("0", "[]"),
+        ("[0]", "null"),
+        ("[0]", r#"[{"letters": [2], "scramble": {}}]"#),
+        ("[0]", r#"[{"letters": [2], "way": {}}]"#),
+        ("[0]", r#"[{"record": "macro/cycle", "version": 1, "digest": "x", "inverse": true}]"#),
+        ("[0]", r#"[{"macro": {"record": "macro/cycle", "version": 1}, "inverse": true}]"#),
+    ] {
+        let args = row(&f, there, act);
+        f.refused(EDIT, args, code::ARGUMENT_FORM);
+    }
+    let args = row(&f, "[0]", gone);
+    let answer = f.call(EDIT, args);
+    assert!(answer.status.code().is_some(), "a macro that is not there");
+    // A turn that the kernel does not have, and a row that stands like that already.
+    for (there, act) in [("[0]", r#"[{"letters": [1201]}]"#), ("[]", "[0, 1]")] {
+        let (args, log) = (row(&f, there, act), f.layer.store().log.len());
+        assert!(f.call(EDIT, args).status.code().is_some(), "{there} {act}");
+        assert_eq!(f.layer.store().log.len(), log);
+    }
+    assert_eq!(draft(&f), [vec![], [retained(2), retained(5)].concat(), vec![]]);
+    // A scramble stays apart: it is thrown away as a whole, and no step of it is taken.
+    let mut f = fixture();
+    let args = json::parse(br#"{"length": 4, "phase": "Core", "seed": 7}"#).unwrap();
+    f.act("session.scramble", args);
+    for (there, act) in [("[0]", "[]"), ("[]", r#"[0, {"letters": [2]}]"#), ("[]", r#"[{"letters": [2]}]"#)] {
+        let args = row(&f, there, act);
+        f.refused(EDIT, args, code::NAMED_OBJECT_INVALID);
+    }
+    let args = row(&f, "[]", "[]");
+    f.act(EDIT, args);
+    assert_eq!(draft(&f), NONE);
+}
+
+/// Two macros that were saved anew since: each can be taken out alone, and the solve opens again with the other.
+#[test]
+fn a_step_whose_macro_changed_can_be_taken_out() {
+    let mut f = Fixture::with_macros();
+    f.write("macro.add", cycle("Core"));
+    f.write("macro.add", into("Core", json::parse(br#"{"macro": {"record": "macro/other", "version": 1}}"#).unwrap()));
+    f.write(APPEND, turn(2));
+    for name in ["cycle", "other"] {
+        let args = format!(
+            r#"{{"confirm": true, "name": "{name}", "word": {{"recipe": [{{"kind": "word", "moves": [6]}}]}}}}"#
+        );
+        f.write("macro.save", json::parse(args.as_bytes()).unwrap());
+    }
+    f.refused("operation.preview", preview(), code::REVISION_CHANGED);
+    for (act, left) in [("[1, 2]", 2), ("[1]", 1)] {
+        let args = row(&f, "[]", act);
+        let answer = f.call(EDIT, args);
+        assert_eq!(answer.status.code(), None, "{:?}", answer.status);
+        assert_eq!(f.layer.record(CORE).unwrap().payload.get("parts").unwrap().as_array().unwrap().len(), left);
+        assert_eq!(reopen(f.layer.store().clone()).unwrap().recovery(), None);
+    }
+    assert_eq!(draft(&f)[1], retained(2));
+}
+
+/// A journal of a build before "back" followed: there Prepare was written alone, and it opens with what that build left.
+#[test]
+fn an_older_solve_that_wrote_there_alone_still_opens() {
+    let mut f = fixture();
+    f.write(APPEND, into("Prepare", turn(2)));
+    f.write(FROM_PREPARE, back());
+    f.act(APPEND, into("Prepare", turn(7)));
+    let mut old = f.layer.store().clone();
+    old.log.truncate(3);
+    let last = old.log.last_mut().unwrap();
+    last.record = last.records.pop();
+    last.records.clear();
+    (last.kind, last.job, last.result) = (TransactionKind::Record, None, None);
+    let restored = reopen(old).unwrap();
+    assert_eq!(restored.recovery(), None);
+    assert_eq!(restored.current_draft().unwrap(), [[retained(2), retained(7)].concat(), vec![], undoes(&retained(2))]);
+}
+
+/// Never: a journal gives the draft what no press writes.
+#[test]
+fn a_damaged_act_of_several_phases_is_not_admitted() {
+    let mut f = Fixture::with_macros();
+    f.write(APPEND, into("Prepare", turn(2)));
+    f.write("macro.add", cycle("Core"));
+    f.write(FROM_PREPARE, back());
+    f.act(APPEND, into("Prepare", turn(7)));
+    let follow = f.layer.store().log.len() - 3;
+    let args = row(&f, "[1, 0]", "[2]");
+    f.act(EDIT, args);
+    let store = f.layer.store().clone();
+    let whole = store.log.len() - 3;
+    assert_eq!((store.log[follow].records.len(), store.log[whole].records.len()), (2, 2));
+    let sealed = |tx: &mut c600_command::Transaction| {
+        for write in &mut tx.records {
+            let value = write.value.as_mut().unwrap();
+            value.provenance = format!("{}/{}/{}", tx.row, write.name, c600_command::digest(&value.payload));
+        }
+        let payload = |write: &c600_command::RecordWrite| write.value.as_ref().unwrap().payload.clone();
+        tx.result = Some(c600_command::digest(&Value::Array(tx.records.iter().map(payload).collect())));
+    };
+    let parts = |list: &str| json::parse(format!(r#"{{"parts": {list}}}"#).as_bytes()).unwrap();
+    let mut undamaged = store.clone();
+    [follow, whole].into_iter().for_each(|at| sealed(&mut undamaged.log[at]));
+    assert_eq!(reopen(undamaged).unwrap().recovery(), None, "the damage itself is what is refused");
+    for at in [follow, whole] {
+        for change in 0..9 {
+            let mut bad = store.clone();
+            bad.log.truncate(at + 1);
+            let tx = &mut bad.log[at];
+            let mut set = |n: usize, list: &str| tx.records[n].value.as_mut().unwrap().payload = parts(list);
+            match change {
+                // "Back" is another word, or missing; "there" has a scramble, or a macro played backwards that stood nowhere.
+                0 => set(0, r#"[{"letters": [9]}]"#),
+                1 => set(0, "[]"),
+                2 => set(1, r#"[{"letters": [9], "scramble": {"length": 1, "seed": 1, "version": 1}}]"#),
+                3 => {
+                    let pin =
+                        c600_command::RecordRead::of("macro/cycle", f.layer.records().get("macro/cycle")).to_json();
+                    let Value::Object(mut there) = pin.clone() else { unreachable!() };
+                    there.insert("inverse".into(), Value::Bool(true));
+                    tx.records[1].value.as_mut().unwrap().payload =
+                        json::object([("parts", Value::Array(vec![Value::Object(there)]))]);
+                    tx.records[0].value.as_mut().unwrap().payload = json::object([("parts", Value::Array(vec![pin]))]);
+                }
+                4 => tx.records[0].name = CORE.into(),
+                5 => tx.records.swap(0, 1),
+                6 => tx.row = "macro.replace".into(),
+                7 => tx.caller = Caller::Runtime { run: "run".into() },
+                _ => tx.records[1].name = "ordinary".into(),
+            }
+            sealed(tx);
+            let opened = reopen(bad).unwrap();
+            assert_eq!(
+                opened.recovery().map(|error| error.code),
+                Some(code::UNADMITTED_JOURNAL_ACTION),
+                "{at} {change}"
+            );
+        }
+    }
+}

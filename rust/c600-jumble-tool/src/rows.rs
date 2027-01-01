@@ -268,7 +268,7 @@ impl<'a> Rows<'a> {
     /// off every read refuses with `KN5:input.menu_word_needs_jumble_on`; under another engine than the head's
     /// identity, with `KN1:input.identity_mismatch`. Derivations use the layer's protection (T2 draft, Astra IR-04).
     pub fn at_head<S: Store>(ctx: &'a Context, layer: &'a CommandLayer<S>) -> Rows<'a> {
-        Rows::layer_head(ctx, layer.jumbled(), layer.revision(), layer.policy(), layer.tower_protected_pieces())
+        Rows::layer_head(ctx, layer.jumbled(), layer.revision(), layer.locks())
     }
 
     /// The rows on a witnessed base: a snapshot or a derived value.

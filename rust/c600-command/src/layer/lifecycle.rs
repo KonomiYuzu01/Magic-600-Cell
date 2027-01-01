@@ -286,7 +286,7 @@ impl<S: Store> CommandLayer<S> {
         let reset = meta.row == "session.reset";
         if !matches!(meta.caller, Caller::Shell)
             || self.profile != Profile::Solving
-            || (!reset && (self.order != 0 || !self.protected.orbits().is_empty()))
+            || (!reset && (self.order != 0 || !self.locked_orbits().is_empty()))
         {
             return Err(Error::new(code::NOT_GRANTED, "invalid session start or caller"));
         }
