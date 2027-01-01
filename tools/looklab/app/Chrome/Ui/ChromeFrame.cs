@@ -155,8 +155,12 @@ public sealed partial class ViewFrame : PanelContainer
         Readouts.ChildEnteredTree += part => { if (part is IFolds) { parts++; Fold(); } };
         Readouts.ChildExitingTree += part => { if (part is IFolds) { parts--; Fold(); } };
         Resized += Fold;
-        Marks.Position = new Vector2(tokens.Px("space.3"), tokens.Px("space.3")); Marks.AddThemeConstantOverride("separation", tokens.Px("space.2"));
+        Covered = 0; Marks.AddThemeConstantOverride("separation", tokens.Px("space.2"));
     }
+
+    // How much of the slot's top edge the band of special states covers now: the marks, of which some take a press, stand below it.
+    private int covered;
+    public int Covered { get => covered; set { covered = value; Marks.Position = new Vector2(tokens.Px("space.3"), tokens.Px("space.3") + value); } }
 
     // K2: in a low view the lines of numbers are one line, and the picture and an open list have the rest. A press among the
     // view's tools, which wrap with it, shows every line until the next press; the views that a solver unfolded stay so when the frame is built anew.
@@ -1351,7 +1355,17 @@ public sealed partial class ChromeFrame : Control
         }
         AddBand(window, centre, line);
         if (window.GetNodeOrNull("Drawers") is { } drawers) window.MoveChild(drawers, -1);
-        if (Of(Parts.Keys, KeyCaps) is { } caps) { column.AddChild(caps); (caps as KeyRowBar)?.Dress(); }
+        if (Of(Parts.Keys, KeyCaps) is { } caps)
+        {
+            column.AddChild(caps); (caps as KeyRowBar)?.Dress();
+            // Where the window is too low for the least height of every part the row of key hints goes, so that no control is pushed out of it.
+            void Room()
+            {
+                float high = caps.GetCombinedMinimumSize().Y, rest = window.GetCombinedMinimumSize().Y - (caps.Visible ? high : 0);
+                if (Window.Y > 0 && caps.Visible != rest + high <= Window.Y + .5f) caps.Visible = !caps.Visible;
+            }
+            window.MinimumSizeChanged += Room; window.Resized += Room;
+        }
     }
 
     // What the frame hears of the two main views, which it has just made, and what it says of them.
@@ -1394,9 +1408,10 @@ public sealed partial class ChromeFrame : Control
     {
         var bar = new PanelContainer { Name = "TopBar", ThemeTypeVariation = "BarTop", CustomMinimumSize = new Vector2(0, Tokens.Px("bar.height")) };
         topBar = bar;
-        // Give up the empty notice slot first, then scroll layouts, then the readouts and tools.
-        // Both tracks remain reachable even with many saved layouts or a long history count.
-        var tracks = (HBoxContainer)Tight(new HBoxContainer()); bar.AddChild(tracks);
+        // One line while it holds the whole bar, else two: the layouts, and below them the readouts and tools (BarFit). Only what is
+        // too long for a line of its own scrolls in it, so that both tracks remain reachable with many saved layouts or a long history count.
+        var tracks = (HFlowContainer)Tight(new HFlowContainer { Alignment = FlowContainer.AlignmentMode.End }); bar.AddChild(tracks);
+        tracks.AddThemeConstantOverride("h_separation", 0); tracks.AddThemeConstantOverride("v_separation", 0);
         var clip = new ScrollContainer { Name = "TopBarClip", FollowFocus = true, SizeFlagsHorizontal = SizeFlags.ExpandFill, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
         tracks.AddChild(clip);
         var row = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; clip.AddChild(row);
@@ -1499,8 +1514,9 @@ public sealed partial class ChromeFrame : Control
         tracks.AddChild(right); right.AddChild(tools);
         tools.AddChild(BarTools); if (Health.Text.Length > 0) { tools.AddChild(new VSeparator()); tools.AddChild(Health); }
         tools.AddChild(new Control { CustomMinimumSize = new Vector2(Tokens.Px("space.3"), 0) });
-        void FitTools() => right.CustomMinimumSize = new Vector2(Math.Min(tools.GetCombinedMinimumSize().X, tracks.Size.X * .8f), 0);
-        tracks.Resized += FitTools; tools.MinimumSizeChanged += FitTools;
+        void FitTools() => BarFit.Fit(this, bar, tracks, (clip, row), (right, tools));
+        tracks.Resized += FitTools; tools.MinimumSizeChanged += FitTools; row.MinimumSizeChanged += FitTools;
+        bar.TreeEntered += () => Resized += FitTools; bar.TreeExiting += () => Resized -= FitTools;
         NameGroup.On(tracks, null, null, row, tools);
         return bar;
     }
@@ -1538,7 +1554,10 @@ public sealed partial class ChromeFrame : Control
     }
 
     private int paneLeast = FrameFit.FreePaneMinWidth;
-    private int CentreLeast(int pane) => Model.OnlyPairShown ? Model.PairLeast : Model.Centre.Least(pane, Model.PairLeast, FrameFit.Divider);
+    private int CentreLeast(int pane) => Model.OnlyPairShown ? PairLeast : Model.Centre.Least(pane, PairLeast, FrameFit.Divider);
+    // The pair's two views and, where they stand side by side, the strip between them with the bar that it scrolls by.
+    private int PairLeast => Model.PairLeast + (seam == null || Model.PairArrangement != "side" ? 0
+        : (int)Math.Ceiling(seam.GetCombinedMinimumSize().X + GetThemeStylebox("scroll", "VScrollBar").GetMinimumSize().X));
 
     // The sides whose open panel found no room in the frame as it was last built.
     private readonly HashSet<DockSide> away = new();
@@ -1604,7 +1623,7 @@ public sealed partial class ChromeFrame : Control
         var scroll = new ScrollContainer { Name = "DockScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto, SizeFlagsVertical = SizeFlags.ExpandFill };
         Upright(scroll);
         Control panelBody = PanelBody(open, head == null); panelBody.SizeFlagsHorizontal = SizeFlags.ExpandFill; scroll.AddChild(panelBody);
-        if (open.Content.Content is INarrow fits) fits.Narrow(width < FrameFit.SideDockContentLeast(Tokens.Px("dock.width")));
+        if (open.Content.Content is INarrow fits) fits.Narrow(width - 2 * FrameFit.RingWidth(Tokens.Px("focus.width")) < FrameFit.SideDockContentLeast(Tokens.Px("dock.width")));
         if (head != null) { var column = Tight(new VBoxContainer()); column.AddChild(head); column.AddChild(scroll); holder.AddChild(column); }
         else holder.AddChild(scroll);
         layoutCells[LayoutPreviews.DockKind + ":" + open.Id] = holder;
@@ -1721,8 +1740,15 @@ public sealed partial class ChromeFrame : Control
                 var seamScroll = new ScrollContainer { Name = "SeamScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
                 seam.SizeFlagsVertical = SizeFlags.ExpandFill; seamScroll.AddChild(seam); edge.AddChild(seamScroll);
             }
-            else edge.AddChild(seam);
-            edge.AddChild(Local); split.AddChild(edge);
+            // Stacked, it gives way to Local's picture: it is as long as the pair is wide, or a column, and would push the window's edge out.
+            else
+            {
+                var column = new FitColumn { Name = "SeamColumn", SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill }; edge.AddChild(column);
+                var seamScroll = new FitScroll(seam, "SeamScroll", Tokens.Px("status.height")); column.Add(seamScroll, seamScroll.NaturalHeight);
+                column.Add(Local, () => (int)Math.Floor(column.Size.Y * (1 - FrameFit.PairShare)), main: true);
+            }
+            if (side) edge.AddChild(Local);
+            split.AddChild(edge);
         }
         else split.AddChild(Local);
         split.DragEnded += () => { if (!Model.SetPairArrangement(Model.PairArrangement, Math.Clamp(Ratio(split), .2, .8))) dirty = true; };
@@ -1985,7 +2011,9 @@ internal sealed partial class LocalOpeningLayout : Container
         int need = content != null && IsInstanceValid(content) && content.Visible ? (int)Math.Ceiling(content.GetCombinedMinimumSize().Y) : 0;
         int wanted = ViewPanes.OpeningHeight((int)Size.X, (int)Size.Y, frame.LocalOpen, need), height = steady.Next(wanted, (int)Size.Y, Held);
         FitChildInRect(GetChild<Control>(0), new Rect2(0, 0, Size.X, height));
-        FitChildInRect(GetChild<Control>(1), new Rect2(0, height, Size.X, Math.Max(0, Size.Y - height)));
+        // Where nothing is drawn, the panel begins below the band of special states.
+        int below = Math.Max(height, frame.Local.Covered);
+        FitChildInRect(GetChild<Control>(1), new Rect2(0, below, Size.X, Math.Max(0, Size.Y - below)));
     }
 
     private readonly ViewPanes.SteadyHeight steady = new();

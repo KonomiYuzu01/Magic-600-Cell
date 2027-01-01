@@ -31,6 +31,8 @@
 //! - An exit writes the session's own log, with the unsaved documents, beside the log that the solver chose. The next
 //!   opening of the session brings these drafts back as unsaved documents ([`SharedDocuments::restore`]). Nothing is written
 //!   over that log before, and a log or a draft that does not read is kept in a file beside it.
+//! - The unsaved documents do not wait for an exit: where the solve has its own folder, [`keeper`] writes what an exit keeps of
+//!   them while the program runs, by the same one rename ([`generation`]). The log itself is still the exit's.
 //! - What is told as saved has its name in a folder that was synced after that, and its place is free by then
 //!   ([`Files::write_at`]). An export is told as done at that moment ([`JobEnd`]), and not when its thread has ended. That
 //!   its folder was moved meanwhile is a second statement, which can come later ([`DocumentStore::moved`]).
@@ -48,6 +50,7 @@
 
 pub mod backup;
 pub(crate) mod generation;
+pub mod keeper;
 mod lines;
 mod links;
 mod parts;
@@ -60,7 +63,7 @@ mod travel;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -202,6 +205,8 @@ const PATIENCE: Duration = c600_command::documents::TURN_LIMIT;
 struct Queue<T> {
     taken: Mutex<(u64, Vec<(u64, T)>)>,
     left: Condvar,
+    /// How many wait now.
+    awaited: AtomicUsize,
 }
 
 /// The turn that an operation has in a [`Queue`], until it is dropped.
@@ -212,7 +217,12 @@ struct Turn<'a, T> {
 
 impl<T> Queue<T> {
     const fn new() -> Queue<T> {
-        Queue { taken: Mutex::new((0, Vec::new())), left: Condvar::new() }
+        Queue { taken: Mutex::new((0, Vec::new())), left: Condvar::new(), awaited: AtomicUsize::new(0) }
+    }
+
+    /// Whether an operation waits here. Work that can be done later gives its turn up then ([`keeper`]).
+    fn is_awaited(&self) -> bool {
+        self.awaited.load(Ordering::SeqCst) > 0
     }
 
     fn taken(&self) -> MutexGuard<'_, (u64, Vec<(u64, T)>)> {
@@ -221,6 +231,13 @@ impl<T> Queue<T> {
 
     /// Takes `item` once nothing is taken that is, or may be, the `same`; `None` when that lasts longer than `patience`.
     fn enter(&self, item: T, same: impl Fn(&T, &T) -> bool, patience: Duration) -> Option<Turn<'_, T>> {
+        struct Waits<'a>(&'a AtomicUsize);
+        impl Drop for Waits<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let mut waits = None;
         let end = Instant::now() + patience;
         let mut taken = self.taken();
         while taken.1.iter().any(|(_, one)| same(one, &item)) {
@@ -228,6 +245,10 @@ impl<T> Queue<T> {
             if patience.is_zero() {
                 return None;
             }
+            waits.get_or_insert_with(|| {
+                self.awaited.fetch_add(1, Ordering::SeqCst);
+                Waits(&self.awaited)
+            });
             let test = pass(Point::Waits);
             let again = match test {
                 Some(again) => again,
@@ -1799,6 +1820,7 @@ pub struct DocumentStore {
     folders: BTreeMap<String, String>,
     /// What the last look at the files in the box found ([`shelves`]).
     looks: Arc<shelves::Looks>,
+    /// How often the open documents changed.
     inventory: u64,
 }
 

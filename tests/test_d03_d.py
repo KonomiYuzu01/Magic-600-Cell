@@ -747,7 +747,7 @@ class D10ImportGate(unittest.TestCase):
 
     def test_the_bar_is_the_bodys_first_row_in_the_branch_gates_form(self):
         bar = text(LAB / "app" / "Chrome" / "Ui" / "ImportGateBar.cs")
-        self.assertIn("public sealed partial class ImportGateBar : HBoxContainer", bar)
+        self.assertIn("public sealed partial class ImportGateBar : BarRow", bar)
         self.assertIn('public const string BarName = "ImportGate", ConfirmName = "ImportConfirm", CancelName = "ImportCancel";', bar)
         self.assertIn('Label ask = ChromeWidgets.Text(LogImport.Question, "AccentLabel");', bar)
         self.assertIn('Button yes = ChromeWidgets.Tool("Confirm", LogImport.ConfirmTip); yes.Name = ConfirmName;', bar)

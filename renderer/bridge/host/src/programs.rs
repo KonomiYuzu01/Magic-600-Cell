@@ -124,6 +124,8 @@ pub const RUN_DEADLINE: Duration = Duration::from_secs(60);
 pub const CANCEL_GRACE: Duration = Duration::from_millis(500);
 /// How often a cancel is repeated until the run takes it.
 const CANCEL_STEP: Duration = Duration::from_millis(10);
+/// How long a run waits for the unsaved texts to be written first: no disk keeps the solver from running a script.
+const TEXTS_FIRST: Duration = Duration::from_secs(1);
 /// The row a program's proposal names (KN5.9).
 const PREVIEW_ROW: &str = "operation.preview";
 /// The rows served only for 600-cell-Full with Jumble off; reading one on a jumbled solve stops with
@@ -1992,7 +1994,12 @@ fn launch(
     // The solver agreed to a script, and not to what its file may have by now.
     let file = program.document.clone().filter(|_| consents.script(&leans).is_some());
     let mut file = file.zip(turns.services().beside());
+    // The run begins once the unsaved texts stand in the solve's folder, and waits for that on its own thread.
+    let texts = turns.services().texts().map(|texts| (texts.ask(), texts));
     let work = move || {
+        if let Some((asked, texts)) = texts {
+            texts.wait(asked, TEXTS_FIRST);
+        }
         let mut runtime = runtime;
         let ran = catch_unwind(AssertUnwindSafe(|| {
             // Where the file has another text, the next frame ends the consent.

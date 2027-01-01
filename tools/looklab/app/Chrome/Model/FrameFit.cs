@@ -13,6 +13,11 @@ public static class FrameFit
     public const int MinViewWidth = 200;
     // A free pane's least width beside the pair (a peer pane, a preview); its contents scroll inside it.
     public const int FreePaneMinWidth = 200;
+
+    // Whether the top bar's parts that have a short form take it (BarFit): room is the bar's, left the layouts' width, words the readouts'
+    // with every word, saved what the short forms save. Where the bar has two lines anyway the words stay if the second line holds them.
+    public static bool Brief(float room, float left, float words, float saved) =>
+        saved > 0 && left + words > room && (left + words - saved <= room || words > room);
     // A main view's least opening height: the drawing the views reserve (ViewPanes.MainSlotMinHeight).
     public const int MinSlotHeight = ViewPanes.MainSlotMinHeight;
     // K2: under this height a main view gives its room to the picture and to an open list first, and its lines of numbers fold to
@@ -138,6 +143,16 @@ public static class FrameFit
     // beside it, as wide as a view's least, for the click that closes it.
     public static int Drawer(int windowWidth, int rails, int tokenWidth, int dragged) =>
         Math.Max(1, Math.Min(Math.Max(Readable(tokenWidth), dragged), windowWidth - rails - MinViewWidth));
+
+    // The thick frame of the pane that has the keyboard (Q2.2), and the room that a pane leaves free for it at each side beyond what its own style
+    // leaves: the frame is drawn over the pane's edge, and no line of the pane may begin or end beneath it.
+    public static int RingWidth(int focusWidth) => 2 * focusWidth;
+    public static int RingRoom(int focusWidth, float own) => Math.Max(0, RingWidth(focusWidth) - (int)Math.Floor(own));
+
+    // How much of a view's top edge the band of special states covers: what takes a press there stands that much lower. Nothing where the band
+    // ends beside the view or above it.
+    public static int Covered((float Left, float Right, float Top) view, (float Left, float Right, float End) band) =>
+        band.Right <= view.Left || band.Left >= view.Right ? 0 : Math.Max(0, (int)Math.Ceiling(band.End - view.Top));
 
     // The least width a side panel's contents keep; in a narrower panel they scroll sideways (DockScroll).
     public static int SideDockContentLeast(int tokenWidth) => (int)Math.Ceiling(tokenWidth * SideDockLeast);

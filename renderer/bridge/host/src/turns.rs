@@ -90,6 +90,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin};
 use c600_kernel::{Derivation, IdentityBlock, Kernel, ProtectedSet, Snapshot};
 use c600_session::disk::Disk;
+use c600_session::documents::keeper::Pace;
 use c600_session::{Fresh, JournalStore, NotOpen};
 
 use crate::computing::{Computing, Scrambling};
@@ -1337,6 +1338,15 @@ impl Turns {
         self.follow();
         self.programs.begin(bench, (!account).then_some(&*self.folder));
         bench.came_back(&self.services.scripts());
+        self.services.keep_texts(Pace::default());
+    }
+
+    /// Tells the host of the unsaved scripts that were written since while the session goes on.
+    fn note_written(&self) {
+        let written = self.services.written();
+        if !written.is_empty() {
+            self.programs.bench().written(&written);
+        }
     }
 
     /// The host has this session from now on: its services are whole ([`services::accept`]), and its steps are kept for the
@@ -1387,6 +1397,7 @@ impl Turns {
         }
         self.solve.drafts(&self.services, true);
         self.services.end();
+        self.note_written();
         self.reconcile(None);
         for mut step in self.take_steps() {
             if step.status == Some("cancelled") {
@@ -2005,6 +2016,7 @@ impl Turns {
     /// the preview of a long word, the solver's or a run's, and a repair list go to their workers and land in a later call
     /// ([`crate::computing`], [`crate::reads`]); before that, as for a headless caller, they are built here.
     pub fn run_jobs(&mut self) -> Result<(), String> {
+        self.note_written();
         let Some(layer) = self.layer.as_deref_mut() else { return Ok(()) };
         let finished = Refusal::optional(services::run_jobs(&mut self.services, layer)).map_err(|e| e.to_string())?;
         for (job, result) in finished.unwrap_or_default() {

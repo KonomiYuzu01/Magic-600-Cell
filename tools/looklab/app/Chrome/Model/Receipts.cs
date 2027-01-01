@@ -414,7 +414,7 @@ public sealed class SessionFeed
             return CallLine.Echo(row, PreviewDraft(draft));
         var given = new List<string>();
         foreach (CommandArgument argument in command.Arguments)
-            if (argument.Kind is not ("ActionHint" or "Revision" or "RevisionRef") && args.RootElement.TryGetProperty(argument.Name, out JsonElement value) && value.ValueKind != JsonValueKind.Null && !Packed(value))
+            if (CallLine.Written(argument) && args.RootElement.TryGetProperty(argument.Name, out JsonElement value) && value.ValueKind != JsonValueKind.Null && !Packed(value))
                 given.Add(argument.Kind.TrimEnd('?') == "CapId" && value.TryGetInt32(out int cap) && cap is >= 0 and < CapLayout.Caps ? CapNaming.Cell(cap)
                     : value.ValueKind == JsonValueKind.String ? value.GetString()! : value.ValueKind == JsonValueKind.Array && value.EnumerateArray().All(v => v.ValueKind == JsonValueKind.Number)
                     ? string.Join(",", value.EnumerateArray().Select(v => v.GetRawText())) : value.GetRawText());

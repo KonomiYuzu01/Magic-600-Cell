@@ -75,7 +75,7 @@ internal sealed class PastAdapter : IPastHost
 
 public partial class Shell
 {
-    private readonly PastDrag _pastDrag = new();
+    private readonly D02.ShellFurther _further = new();
 
     // The view of an earlier state takes a pane of Global's camera, or says why it cannot. Its picture may come later than its pane.
     private void SeatPast()
@@ -87,14 +87,11 @@ public partial class Shell
 
     private bool InPast(Vector2 point) => _seats.Shows("History") && ShellAdapters.Past.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;
 
-    private bool TurnPast(InputEvent input, bool blocked) => TurnPane(_pastDrag, input, blocked, InPast);
+    private bool InPreview(Vector2 point) => _seats.Shows("Preview", (int)point.X, (int)point.Y);
 
-    // A drag that starts in a further 3D pane turns the camera that the pane shares with Global.
-    private bool TurnPane(PastDrag drag, InputEvent input, bool blocked, Func<Vector2, bool> within)
-    {
-        bool isPress = input is InputEventMouseButton { Pressed: true }, isRel = input is InputEventMouseButton { Pressed: false }, isMot = input is InputEventMouseMotion;
-        int btn = input is InputEventMouseButton b ? (b.ButtonIndex == MouseButton.Left ? 1 : b.ButtonIndex == MouseButton.Right ? 2 : 0) : 0;
-        bool ctrl = input is InputEventMouseButton bc && bc.CtrlPressed, starts = input is InputEventMouseButton bp && _camera.Armed == D02.ShellCamera.DragKind.None && within(bp.Position);
-        return drag.Follow(blocked, isPress, isRel, isMot, btn, ctrl, starts, () => _camera.Follow(input, within), _camera.LetGo);
-    }
+    // A further pane is drawn there and nothing of the window lies over it. Each has Global's camera, zoom and pan (ShellFurther).
+    private bool InFurther(Vector2 point) => (InPast(point) || InOwn(point) || InPreview(point)) && _chrome?.Routes.Free(point) != false;
+
+    private bool FollowFurther(InputEvent input, bool blocked) => _further.Follow(input, blocked, InFurther, HostLibrary.View, _camera,
+        D02.ShellJumble.Pan, PaneSize, D02.ShellJumble.Zoom.Factor, D02.ShellJumble.Zoom.Follow);
 }

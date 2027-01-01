@@ -548,6 +548,7 @@ fn a_copy_beside_the_solve_waits_for_no_unsaved_text() {
         run.create(&solve);
         run.key();
         let id = run.draft();
+        run.kept(&solve);
         let (before, bytes) = (run.status(), contents(&solve));
         assert_eq!(run.send(copy(&tmp.0.join("copy"), false)), M6H_E_SESSION);
         assert!(run.error().contains("unsaved documents"), "{}", run.error());
@@ -556,6 +557,8 @@ fn a_copy_beside_the_solve_waits_for_no_unsaved_text() {
         same(&before, &answer);
         run.drafted(&id);
         assert!(contents(&solve) == bytes);
+        // The text is the solve's and not the copy's.
+        assert!(!tmp.0.join("copy").join(SAVES).join("recovery.json").exists());
         run.key();
         assert_ne!(at(&run.status(), "revision/digest"), at(&before, "revision/digest"));
         // The other program has it while this one goes on.

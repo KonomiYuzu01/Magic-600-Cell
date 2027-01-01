@@ -659,6 +659,7 @@ public sealed class ShellChrome
                     else if (ShellSlice.Escape()) { }
                     // K2 P2 (the owner's pick B1.3): then the preview goes, before any job's stop is made ready (EscOrder).
                     else if (_preview is { Pending: true }) ExecuteAt(ShellPreview.CancelRow, null, null, asked);
+                    else if (ShellAdapters.Rail.Escape()) { }
                     // Then the script that waits for a click waits no more.
                     else if (ShellAdapters.Views.Escape()) { }
                     // ADR-D03 A11 (ADR-D03.53): with D02 on the first Esc arms the job's stop and the second stops it.

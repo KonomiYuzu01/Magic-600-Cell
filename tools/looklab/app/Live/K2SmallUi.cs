@@ -13,23 +13,25 @@ namespace LookLab.App.Live;
 // the same questions before a key or a press goes to the session. It runs within the mode k2-numbers.
 internal static class K2SmallUi
 {
-    private const string Revision = """{"session":"solve","epoch":1,"identity":"full","mode":"jumble_off","head":"e0","state":0,"workspace":0,"protection":0,"digest":"d0"}""";
+    internal const string Revision = """{"session":"solve","epoch":1,"identity":"full","mode":"jumble_off","head":"e0","state":0,"workspace":0,"protection":0,"digest":"d0"}""";
 
     // The host of one orbit with five places that are not finished.
     private sealed class Places : IRailHost
     {
         public readonly List<string> Said = new();
+        // Nothing is left to do in the orbit.
+        public bool Done;
         public string? Prepare() => null;
         public SentCall Send(string row, string args, bool confirms) => new(SentState.NotSent);
         public void Say(string row, string why) => Said.Add(why);
         public SolveAnswer<T> Read<T>(SolveRequest<T> request, SolveMoment present) where T : class
         {
-            string rows = string.Join(",", new[] { (115, 77), (237, 237), (431, 512), (512, 431), (600, 115) }.Select(one => $"{{\"position\":{one.Item1},\"occupant\":{one.Item2},\"issue\":\"{(one.Item1 == one.Item2 ? "turned" : "moved")}\"}}"));
-            return request.Read($"{{\"version\":1,\"read\":\"solve.unfinished\",\"request\":{request.Json},\"opening\":\"o1\",\"revision\":{Revision},\"reading\":{{\"state\":0,\"workspace\":0}},\"refused\":null,\"value\":{{\"positions\":[{rows}],\"left\":5,\"next\":null}}}}", present);
+            string rows = Done ? "" : string.Join(",", new[] { (115, 77), (237, 237), (431, 512), (512, 431), (600, 115) }.Select(one => $"{{\"position\":{one.Item1},\"occupant\":{one.Item2},\"issue\":\"{(one.Item1 == one.Item2 ? "turned" : "moved")}\"}}"));
+            return request.Read($"{{\"version\":1,\"read\":\"solve.unfinished\",\"request\":{request.Json},\"opening\":\"o1\",\"revision\":{Revision},\"reading\":{{\"state\":0,\"workspace\":0}},\"refused\":null,\"value\":{{\"positions\":[{rows}],\"left\":{(Done ? 0 : 5)},\"next\":null}}}}", present);
         }
     }
 
-    private static CommandReceipt Receipt(string opening = "o1", string revision = Revision)
+    internal static CommandReceipt Receipt(string opening = "o1", string revision = Revision)
     {
         var none = new HistoryPlace(null, null, 0, 0, null, null);
         return new CommandReceipt(1, "invoke", null, null, null, Array.Empty<Letter>(), CommandOutcome.Committed, null, null, "solve", true, HistoryChange.None, null, 0, none, none, null, null, PictureState.Current, 1, false)
@@ -71,6 +73,28 @@ internal static class K2SmallUi
         await Push(Key.Tab, shift: true); Check(before.HasFocus(), "Shift+Tab does not leave the list, but goes to " + Where());
         port.GuiReleaseFocus(); await Frames(1); foreach (string key in new[] { "Up", "Enter", "Tab" }) Check(!frame.Claims(key, None), key + " is a control's, and none has the keyboard");
         column.QueueFree(); await Frames(1);
+
+        // The page of an orbit has the keyboard from its opening on, also with nothing unfinished: its keys do nothing there, and no key of
+        // it goes to the camera. Escape is the page's while the keyboard is in it or nowhere. A view that was chosen keeps its keys.
+        ViewChoice kept = frame.Choice; frame.Choice = new ViewChoice();
+        foreach (bool done in new[] { true, false })
+        {
+            string of = done ? "the finished orbit" : "the unfinished orbit";
+            page = new SolveOrbit(SeedTable.Load(Path.Combine(root, "assets", "seed_atlas.json")), new Places { Done = done }, (_, _, _) => { }); page.Take(Receipt()); page.Open(33); for (int i = 0; i < 4; i++) page.Step(seen: true, waits: false);
+            var opened = new OrbitPageView(page, () => frame.Tokens, _ => { }) { Size = new Vector2(700, 400) }; page.Changed += opened.Refresh; frame.AddChild(opened); await Frames(3);
+            Check(page.Lines?.Count == (done ? 0 : 5), "the fixture: " + page.Count); var list = (Control)opened.FindChild(OrbitPageView.LinesName, true, false);
+            port.GuiReleaseFocus(); await Frames(1); Check(opened.HasEscape(frame), of + ": Escape leaves the page while nobody has the keyboard");
+            opened.TakeKeyboard(frame); await Frames(1); Check(list.HasFocus() && opened.HasEscape(frame), $"{of}: its page has not the keyboard, but {Where()}");
+            foreach (string key in new[] { "Left", "Right", "Up", "Down", "Home", "End", "Enter" }) Check(frame.Claims(key, None), $"{of}: {key} goes to the camera");
+            foreach (Key key in new[] { Key.Right, Key.Right, Key.End, Key.Home, Key.Enter, Key.Right }) await Push(key); Check(list.HasFocus() && (done ? page.Chosen == null : page.Chosen?.Position == 237), $"{of}: its keys leave {page.Chosen?.Position.ToString() ?? "nothing"} chosen and the keyboard at {Where()}");
+            // A press anywhere on the list's place gives the page the keyboard.
+            port.GuiReleaseFocus(); var low = (Control)opened.FindChild("OrbitScroll", true, false); Vector2 blank = low.GetGlobalRect().End - new Vector2(30, 6);
+            port.PushInput(new InputEventMouseMotion { Position = blank, GlobalPosition = blank }); foreach (bool down in new[] { true, false }) port.PushInput(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = down, Position = blank, GlobalPosition = blank }); await Frames(1);
+            Check(list.HasFocus(), $"{of}: a press on its list leaves the keyboard at {Where()}");
+            port.GuiReleaseFocus(); frame.Choice.Take(ViewChoice.Local); opened.TakeKeyboard(frame); await Frames(1); Check(!list.HasFocus() && !opened.HasEscape(frame), of + ": its page takes the keys of a view that was chosen"); frame.Choice.End();
+            var typing = new LineEdit(); frame.AddChild(typing); typing.GrabFocus(); opened.TakeKeyboard(frame); await Frames(1); Check(typing.HasFocus() && !opened.HasEscape(frame), of + ": its page takes the keys of a text"); typing.QueueFree(); opened.QueueFree(); await Frames(1);
+        }
+        frame.Choice = kept;
 
         // A role is pressed by Enter and by Space, so the session has neither from it.
         var role = new StripCellView(new StripCell("target", "Target", "364", "", "set"), () => frame.Tokens, true); frame.AddChild(role); role.Reached(); await Frames(2); role.GrabFocus(); await Frames(1);
