@@ -563,11 +563,7 @@ fn no_other_file_judges_what_is_locked() {
             "rust/c600-command/src/layer/preview.rs",
             // The readings of the orbits' own switches, and the counts that are kept until one of them changes.
             "rust/c600-command/src/layer/filter_preview.rs",
-            "rust/c600-command/src/layer/filters.rs",
-            "rust/c600-command/src/layer/piece.rs",
             "rust/c600-command/src/layer/roles.rs",
-            "rust/c600-tools/src/kernel_rows.rs",
-            "renderer/bridge/host/src/filters.rs",
             "renderer/bridge/host/src/lifecycle.rs",
             "renderer/bridge/host/src/lifecycle/import.rs",
             "renderer/bridge/host/src/roles.rs",

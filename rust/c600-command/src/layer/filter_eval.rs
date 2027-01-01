@@ -94,7 +94,7 @@ pub(super) struct FilterInputs {
     pub selected_piece: Option<usize>,
     /// What is closed, and the positions of it once an evaluation asked for them.
     pub locks: Locks,
-    pub protected: OnceLock<Vec<usize>>,
+    pub held_places: OnceLock<Vec<usize>>,
     pub preview_positions: Vec<usize>,
     /// The named sets, each after every set it uses.
     pub sets: Arc<Vec<(String, ResolvedSetInput)>>,
@@ -109,7 +109,7 @@ impl FilterInputs {
             state: &self.snapshot,
             working: self.working_orbit,
             selected: self.selected_piece,
-            protected: self.protected.get_or_init(protected),
+            protected: self.held_places.get_or_init(protected),
             preview: &self.preview_positions,
             sets,
         }

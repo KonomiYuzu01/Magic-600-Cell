@@ -369,7 +369,7 @@ impl<S: Store> CommandLayer<S> {
             working_orbit: self.working_orbit(),
             selected_piece: self.filter_state.selected_piece,
             locks: self.locks(),
-            protected: Default::default(),
+            held_places: Default::default(),
             preview_positions: if reads_preview { self.open_preview_positions()? } else { Vec::new() },
             sets,
             show_reference_buffers: self.filter_state.display_policy.show_reference_buffers,

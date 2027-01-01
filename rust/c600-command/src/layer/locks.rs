@@ -693,16 +693,20 @@ impl Locks {
     /// The one question: whether `motion` would move something that a closed lock holds. Every way that changes the
     /// puzzle asks it before the change is made. An error is a fault of an engine and no answer.
     pub fn judge(&self, motion: Motion<'_>) -> Result<Judged, Error> {
-        if self.is_empty() {
-            return Ok(Judged::Free);
-        }
-        if let Some(unjudged) = self.unjudged() {
-            return Ok(unjudged);
+        if let Some(judged) = self.known() {
+            return Ok(judged);
         }
         match motion {
-            Motion::Word { kernel, base, recipe, effect } => self.judge_word(kernel, base, recipe, effect),
+            Motion::Word { kernel, base, recipe, effect } => {
+                Ok(self.judge_word(kernel, base, recipe, effect, &mut || true)?.expect("nothing stops it"))
+            }
             Motion::Turns { context, base, word, end } => self.judge_turns(context, base, word, end),
         }
+    }
+
+    /// The answer where it is the same for every change: nothing is closed, or a closed layer cannot be judged.
+    fn known(&self) -> Option<Judged> {
+        self.is_empty().then_some(Judged::Free).or_else(|| self.unjudged())
     }
 
     /// The same question of a way whose turns nobody has made yet, for a list of many: `stays` says whether all pieces of
@@ -729,8 +733,16 @@ impl Locks {
     }
 
     /// On the labels. A lock's stickers stand where they stood at the start until the first turn that touches one of them,
-    /// so under Strict each turn is asked for the slots of the start; and a turn that was free once is free again.
-    fn judge_word(&self, kernel: &Kernel, base: &Snapshot, recipe: &Recipe, effect: &Effect) -> Result<Judged, Error> {
+    /// so under Strict each turn is asked for the slots of the start; and a turn that was free once is free again. `None`
+    /// when `go_on`, which is asked before every turn that is judged by itself, says no.
+    fn judge_word(
+        &self,
+        kernel: &Kernel,
+        base: &Snapshot,
+        recipe: &Recipe,
+        effect: &Effect,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Judged>, Error> {
         let (labels, positions, orbits) = (base.labels(), kernel.slot_positions(), kernel.position_orbits());
         let (whole, members) = (self.of_whole_orbits(), self.layers.members());
         let orbit_of = |position: usize| usize::try_from(orbits[position]).ok();
@@ -752,6 +764,9 @@ impl Locks {
             ProtectionMode::Strict => {
                 let mut asked = vec![false; c600_kernel::GENERATORS + 1];
                 for (at, letter) in kernel.letters(recipe)?.into_iter().enumerate() {
+                    if !go_on() {
+                        return Ok(None);
+                    }
                     if std::mem::replace(&mut asked[letter.unsigned_abs() as usize], true) {
                         continue;
                     }
@@ -763,7 +778,7 @@ impl Locks {
                 }
             }
         }
-        Ok(tally.judged())
+        Ok(Some(tally.judged()))
     }
 
     /// On the poses (KN1.11: a verdict keeps its level). A piece that a lock holds may not stand in another pose.
@@ -867,12 +882,30 @@ impl Locks {
         recipe: &Recipe,
         turned: Derivation,
     ) -> Result<Turned, Error> {
+        Ok(self.turned_while(kernel, base, recipe, turned, &mut || true)?.expect("nothing stops it"))
+    }
+
+    /// [`Locks::turned`], or `None` when `go_on`, which is asked before every turn that is judged by itself, says no.
+    pub(crate) fn turned_while(
+        &self,
+        kernel: &Kernel,
+        base: &Snapshot,
+        recipe: &Recipe,
+        turned: Derivation,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Turned>, Error> {
         let c600_kernel::Derived { state, word, effect, .. } = match turned {
             Derivation::Derived(derived) => derived,
             Derivation::Refused(refused) => return Err(refused.refusal.into()),
         };
-        let judged = self.judge(Motion::Word { kernel, base, recipe, effect: &effect })?;
-        Ok(Turned { state, word, effect, judged })
+        let judged = match self.known() {
+            Some(judged) => judged,
+            None => match self.judge_word(kernel, base, recipe, &effect, go_on)? {
+                Some(judged) => judged,
+                None => return Ok(None),
+            },
+        };
+        Ok(Some(Turned { state, word, effect, judged }))
     }
 
     /// The state that `recipe` reaches from `base`, for a row of a program that derives one, or why the locks bar it.

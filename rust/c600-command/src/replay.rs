@@ -528,7 +528,13 @@ fn turned(
     };
     let end = kernel.derive_while(ProtectionMode::Net, base, recipe, &ProtectedSet::none(), &mut on);
     let end = end.map_err(kernel_error)?.ok_or_else(stopped)?;
-    let end = locks.turned(kernel, base, recipe, end)?.free()?;
+    // Strict asks the locks about every turn after all of them are made.
+    let mut judged = 0;
+    let mut on = || {
+        judged += 1;
+        !(judged % STOP_TURN_LIMIT == 0 && stop())
+    };
+    let end = locks.turned_while(kernel, base, recipe, end, &mut on)?.ok_or_else(stopped)?.free()?;
     Ok((end.state, end.word))
 }
 
