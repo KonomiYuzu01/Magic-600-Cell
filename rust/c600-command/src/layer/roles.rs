@@ -355,7 +355,7 @@ impl<S: Store> CommandLayer<S> {
     /// The protected orbits without the one in `args`, which must be among them.
     fn unlocked(&self, args: &Value) -> Result<ProtectedSet, Error> {
         let orbit = orbit_in(args)?;
-        let locked = self.protected.orbits();
+        let locked = self.locked_orbits();
         if !locked.contains(&orbit) {
             return Err(invalid(format!("O{orbit:02} is not locked")));
         }
@@ -415,7 +415,7 @@ impl<S: Store> CommandLayer<S> {
             }
             (ASSIGN_ROW, TransactionKind::Record) => !tx.confirm,
             (UNLOCK_ROW, TransactionKind::Protection) => {
-                let locked = self.protected.orbits();
+                let locked = self.locked_orbits();
                 let gone = locked.iter().filter(|orbit| !tx.orbits.contains(orbit)).count();
                 tx.confirm && gone == 1 && tx.orbits.len() + 1 == locked.len()
             }

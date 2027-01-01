@@ -1160,23 +1160,33 @@ fn a_place_that_cannot_join_or_leave_is_refused() {
     refuses(&mut f, PROTECT, at_place(empty.into(), "exact"), named, "Places");
 }
 
-/// The layer is the solver's own: one that they named `Places` takes the place, and stays open when it is open, since only
-/// their switch closes one.
+/// The press that locks a place is never done while the place stays free: where the solver's layer `Places` is open, it says
+/// so and changes nothing, since only their switch closes a layer. One of that name that is closed takes the place.
 #[test]
-fn a_place_joins_an_open_layer_and_does_not_close_it() {
+fn a_place_is_never_said_to_be_locked_by_an_open_layer() {
     let mut f = Solve::new();
     let place = moved_places(1)[0];
     f.keep("Cross", nothing(), true);
-    let mine = f.keep("Places", holds(&[], &[3], &[], &[]), false);
-    f.keep("Places", nothing(), true);
+    let open = f.keep("Places", holds(&[], &[3], &[], &[]), false);
+    let before = f.stands();
+    let refused = f.press(PROTECT, at_place(place, "exact"));
+    let error = refusal(&refused);
+    assert_eq!(error.code, code::NAMED_OBJECT_INVALID);
+    assert!(error.detail.contains("The layer Places is open"), "{error:?}");
+    assert_eq!(f.stands(), before);
+
+    let closed = f.keep("Places", nothing(), true);
     f.done(PROTECT, at_place(place, "exact"));
-    let layer = f.locks(object([("layer", f.at(&mine))]));
-    assert_eq!(layer.get("holds"), Some(&holds(&[place], &[3], &[], &[])));
-    assert_eq!(f.layers()[1].get("on"), Some(&Value::Bool(false)));
+    let held = |f: &Solve, layer: &str| f.locks(object([("layer", f.at(layer))])).get("holds").unwrap().clone();
+    assert_eq!(held(&f, &open), holds(&[], &[3], &[], &[]));
+    assert_eq!(held(&f, &closed), holds(&[place], &[], &[], &[]));
+    assert_eq!(touched(&f.try_turn(&[1])).len(), 1, "the place is held");
+
+    // An open layer holds nothing, so nothing is asked when the place leaves it.
+    f.switch(&closed, false);
     f.turn(&[1]);
-    // An open layer holds nothing, so nothing is asked.
     f.done(RELEASE, at_place(place, "both"));
-    assert_eq!(f.locks(object([("layer", f.at(&mine))])).get("holds"), Some(&holds(&[], &[3], &[], &[])));
+    assert_eq!(held(&f, &closed), nothing());
 }
 
 // ----- the two blocks -----

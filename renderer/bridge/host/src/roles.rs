@@ -43,7 +43,7 @@ pub(crate) fn roles<S: Store>(layer: &CommandLayer<S>) -> Result<Value, Error> {
     });
     let [a, b] = roles.buffers.map(|buffer| buffer.map_or(Value::Null, |buffer| json::object(place(&buffer))));
     let certified = roles.certified.map_or(Value::Null, |at| Value::Array(at.map(Value::Int).to_vec()));
-    let locked = layer.protected().orbits().iter().map(|&orbit| Value::Int(orbit as i64)).collect();
+    let locked = layer.locked_orbits().iter().map(|&orbit| Value::Int(orbit as i64)).collect();
     let policy = match layer.policy() {
         ProtectionMode::Strict => "strict",
         ProtectionMode::Net => "net",

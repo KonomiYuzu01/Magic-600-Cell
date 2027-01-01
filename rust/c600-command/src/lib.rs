@@ -288,9 +288,9 @@
 //!     engine's `Digest<literal word>` of the twist, and its `pre` and `post` are pose digests. The move is a node of
 //!     the move tree that holds the twist; the state revision advances and the mode stays.
 //!   - Pose protection (finding B5, the owner's reading of 18 November 2026). A pose move is derived under the policy
-//!     in force with the jumbling engine's pieces that carry the protected orbits as pose-protected pieces
-//!     (`jumble::protected_pieces`: both models read `slot_piece` and `orbit_id` from `assets/model.npz`, so the pieces
-//!     of orbit o are those whose `orbit_id` is o). One that would move such a piece is the engine's
+//!     in force with the pieces that the closed locks hold as pose-protected pieces (`layer/locks.rs`: for a locked orbit
+//!     the pieces that carry it; both models read `slot_piece` and `orbit_id` from `assets/model.npz`, so the pieces of
+//!     orbit o are those whose `orbit_id` is o). One that would move such a piece is the engine's
 //!     `KN2:protection.piece_would_move` and changes nothing. The engine judges the pieces at the pose level
 //!     (`m_A(w) = 1`, KN1.11), which is stricter than the label verdict, so no label verdict crosses into Jumble
 //!     (chapter 03: no label-to-pose transport) and a round trip through Jumble moves no protected orbit. From solved,

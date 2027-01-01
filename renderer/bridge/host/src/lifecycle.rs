@@ -749,7 +749,7 @@ fn practice(
         };
         press(&ground.held, shell, layer, row, Value::Object(args))?;
     }
-    if head_digest(layer) != fixture.digest || !layer.protected().orbits().is_empty() {
+    if head_digest(layer) != fixture.digest || !layer.locked_orbits().is_empty() {
         return Err(fail("the practice head or protection differs from its fixture"));
     }
     Ok(())
@@ -782,7 +782,7 @@ fn present(shell: &mut ShellHost, args: &Value) -> Result<Option<Present>, Failu
     }
     let layer = shell.turns()?.layer().map_err(fail)?;
     let way = layer.way_here().map_err(store_error)?;
-    let (digest, orbits) = (head_digest(layer), layer.protected().orbits().to_vec());
+    let (digest, orbits) = (head_digest(layer), layer.locked_orbits().to_vec());
     let mut roles = layer.roles().map_err(store_error)?;
     // Without a turn there is no earlier state that the copy could name an old Target at, and a fresh one it is not.
     roles.target = roles.target.filter(|target| target.current || !way.letters.is_empty());
@@ -897,7 +897,7 @@ fn repeat(
         }
     }
     ground.part(steps, 2 * steps + 1);
-    let protection = (layer.protected().orbits(), layer.policy());
+    let protection = (layer.locked_orbits(), layer.policy());
     let named = layer.roles().map_err(store_error)? == present.roles;
     let drafted = layer.current_draft().map_err(store_error)? == present.draft.words;
     if head_digest(layer) != present.digest || protection != (&present.orbits, present.policy) || !named || !drafted {
@@ -1752,7 +1752,7 @@ fn report(shell: &mut ShellHost, files: Option<&Value>) -> Result<Value, Failure
         ]));
     };
     let turns = shell.turns.as_mut().ok_or_else(|| fail("no session is open"))?;
-    let orbits = turns.preview_basis().map_err(fail)?.1;
+    let orbits = turns.layer().map_err(fail)?.locked_orbits().to_vec();
     let position = turns.position();
     let inventory = place.workspace.get("inventory").ok_or_else(|| fail("missing session inventory"))?;
     let tabs = inventory.get("tabs").and_then(Value::as_array).ok_or_else(|| fail("invalid session inventory"))?;

@@ -2,9 +2,10 @@
 //! and take away a layer, the two older rows of a single place, and what the window reads of them. What a closed layer
 //! holds is judged in [`super::locks`].
 //!
-//! `protection.position.protect` gives a place to the layer named [`PLACES`], which it makes when there is none, and
-//! `protection.position.release` takes it out of there. A layer holds a place with the piece on it as it is turned, so the
-//! first takes `exact` alone: the weaker `position` is refused and never taken for that. The layer keeps its switch.
+//! `protection.position.protect` gives a place to the closed layer named [`PLACES`], which it makes when there is none of
+//! that name, and `protection.position.release` takes it out of there. A layer holds a place with the piece on it as it is
+//! turned, so the first takes `exact` alone: the weaker `position` is refused and never taken for that. It is refused too
+//! while the layer is open, since the place would stay free. Neither row turns a layer's switch.
 //!
 //! Only the solver's own press changes a layer, and it stands in no history, so no step back or forward opens or closes
 //! one. Letting go of something that a closed layer holds asks once. An orbit that is locked by itself is no layer here:
@@ -151,10 +152,28 @@ impl Change {
     }
 }
 
+impl CommandLayer {
+    /// A layer of its own on a copy of a session's head, under the locks that were closed there: for a run that reads the
+    /// copy and writes nothing to it. No record of the copy holds its layers, so a row of the locks would end them.
+    pub fn of_copy(kernel: Arc<Kernel>, table: Table, session: &str, head: Snapshot, locks: Locks) -> CommandLayer {
+        let (secret, store, Locks { policy, orbits, layers }) = (Secret::fixed([0; 32]), MemoryStore::default(), locks);
+        let mut layer = CommandLayer::new(kernel, table, secret, store, session, head, orbits);
+        layer.policy = policy;
+        layer.layers.closed = layers;
+        layer
+    }
+}
+
 impl<S: Store> CommandLayer<S> {
     /// The locks that are closed now, with the policy in force.
     pub fn locks(&self) -> Locks {
         Locks::with(self.policy, self.protected.clone(), self.layers.closed.clone())
+    }
+
+    /// The orbits that are locked by themselves, ascending, as an action of the journal and an answer name them. They say
+    /// nothing of the layers, so nobody judges by them: [`CommandLayer::locks`] does.
+    pub fn locked_orbits(&self) -> &[usize] {
+        self.protected.orbits()
     }
 
     /// The layers that the solver kept, by their numbers, each with its record and its version.
@@ -249,6 +268,14 @@ impl<S: Store> CommandLayer<S> {
         Ok(turned.judged.is_free())
     }
 
+    /// The places whose pieces the closed locks hold now with Jumble off, ascending: for a host that shows on the solved
+    /// puzzle, where the piece of a place has its number, what a turn would move. While a closed layer cannot be judged it
+    /// is every place that a turn can move something from.
+    pub fn held_places(&self) -> Vec<u32> {
+        let (labels, positions) = (self.current.labels(), self.kernel.slot_positions());
+        self.locks().places(&self.kernel, |slot| Some(positions[labels[slot] as usize] as u32))
+    }
+
     /// The piece that stands whole on every place with Jumble on, [`NOBODY`] where none does.
     fn standing_now(&self, jumbled: &Jumbled) -> Result<Arc<Vec<u32>>, Error> {
         let twists = self.twists.as_ref().expect("Jumble is on under a menu");
@@ -332,9 +359,15 @@ impl<S: Store> CommandLayer<S> {
                        with the mode `exact` and not with `position`.";
             return Err(invalid(why));
         }
-        let (record, before) = match layers.next() {
+        let (closed, open): (Vec<_>, Vec<_>) = layers.partition(|(_, lock)| lock.on);
+        let (record, before) = match closed.into_iter().next() {
             Some((record, before)) => (record, Some(before)),
-            None => (self.next_layer()?, None),
+            None if open.is_empty() => (self.next_layer()?, None),
+            // Done would say that the place is locked, and only the solver's switch closes a layer.
+            None => {
+                let why = "is open, and an open layer holds nothing. Close it first, and it takes the place";
+                return Err(invalid(format!("The layer {PLACES} {why} {place}.")));
+            }
         };
         if before.as_ref().is_some_and(has) {
             return Err(invalid(format!("The layer {PLACES} holds the place {place} already.")));

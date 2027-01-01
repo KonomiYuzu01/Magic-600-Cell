@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use c600_check::{admit_built_in, Grant, Policy, Row, TYPE_MISMATCH};
-use c600_command::{code, CommandLayer, Secret, Table};
+use c600_command::{code, CommandLayer, Secret, Shell, Status, Table};
 use c600_digest::{sha256, sha256_hex};
+use c600_kernel::json::{self, Value as Json};
 use c600_kernel::{codes, Derivation, Kernel, ProtectedSet, Snapshot, ORBITS, SLOTS};
 use c600_run::boundary::{Boundary, Context, Store};
 use c600_run::encode::encode;
@@ -222,6 +223,62 @@ fn a_library_entry_replays_a_recipe_under_the_sessions_protected_orbits() {
             }
             let after = (layer.revision().clone(), layer.store().log.len(), layer.snapshot().digest().to_owned());
             assert_eq!(after, before, "a read changes nothing");
+        }
+    }
+}
+
+/// A closed layer counts as a locked orbit does (ADR-D01.65): `refused_prefix` is the first turn that would move what it
+/// holds, `conflicts` are the orbits of what that turn moves of it, and `protected` are the orbits that are locked whole,
+/// each by itself or by a layer.
+#[test]
+fn a_closed_layer_counts_in_the_replay() {
+    let kernel = kernel();
+    let moved = |letter: i32| {
+        let effect = kernel.effect(&kernel.word(&[i64::from(letter)]).unwrap()).unwrap();
+        let pairs = effect.source().iter().zip(effect.destination()).filter(|(from, to)| from != to);
+        pairs.map(|(&from, _)| kernel.slot_positions()[from as usize] as i64).collect::<BTreeSet<_>>()
+    };
+    let orbit = |place: i64| i64::from(kernel.position_orbits()[place as usize]);
+    let (first, second) = (moved(SCRAMBLE[0]), moved(SCRAMBLE[1]));
+    let later = second.iter().copied().find(|place| !first.contains(place) && orbit(*place) >= 0).unwrap();
+    let still = (0..).find(|place| orbit(*place) >= 0 && SCRAMBLE.iter().all(|&m| !moved(m).contains(place))).unwrap();
+    // The places and the orbits that the layer holds and an orbit that is locked by itself: the orbits locked whole, the
+    // first refused turn and the orbits in conflict there.
+    type Case<'a> = (&'a [i64], &'a [i64], &'a [i64], &'a [i64], i64, Vec<i64>);
+    let cases: [Case<'_>; 4] = [
+        (&[later], &[], &[], &[], 2, vec![orbit(later)]),
+        (&[still], &[], &[], &[], -1, vec![]),
+        (&[still], &[7], &[], &[7], 1, vec![7]),
+        (&[still], &[7], &[3], &[3, 7], 1, vec![3, 7]),
+    ];
+    for (places, orbits, single, whole, prefix, conflicts) in cases {
+        for on in [true, false] {
+            let mut layer = layer_at(kernel.solved(), single);
+            let list = |members: &[i64]| Json::Array(members.iter().copied().map(Json::Int).collect());
+            let (none, name) = (list(&[]), Json::String("Ring".into()));
+            let holds = json::object([
+                ("places", list(places)),
+                ("pieces", none.clone()),
+                ("groups", none),
+                ("orbits", list(orbits)),
+            ]);
+            let args = [("confirm", Json::Bool(true)), ("holds", holds), ("name", name), ("on", Json::Bool(on))];
+            let mut shell = Shell::new(Secret::fixed([5; 32]), "replay-press");
+            let receipt = shell.invoke(&mut layer, "protection.layer.save", json::object(args)).unwrap();
+            assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+            let Value::Record(owed) = owed(&SCRAMBLE, single) else { panic!("a record") };
+            let Value::Record(read) = completed(&run(&mut layer, "replay_of", Value::word(&SCRAMBLE))).clone() else {
+                panic!("a record")
+            };
+            for (field, closed) in [
+                ("protected", ints(whole)),
+                ("refused_prefix", Value::int(prefix)),
+                ("conflicts", ints(&conflicts)),
+                ("net_sha256", owed.get("net_sha256").unwrap().clone()),
+            ] {
+                let owed = if on { &closed } else { owed.get(field).unwrap() };
+                assert!(equal(read.get(field).unwrap(), owed), "{field}, closed: {on}: {read:?}");
+            }
         }
     }
 }

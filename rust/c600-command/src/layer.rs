@@ -1278,9 +1278,8 @@ pub struct TowerAtHead<'a> {
     /// The head's jumbling value with Jumble on; `None` with Jumble off.
     pub head: Option<&'a Derived>,
     pub revision: &'a Revision,
-    pub policy: ProtectionMode,
-    /// The pieces that carry the protected orbits under the pinned menu, in increasing order.
-    pub protect: Vec<u32>,
+    /// The locks that are closed.
+    pub locks: Locks,
     pub values: &'a mut ValueStore,
 }
 
@@ -1848,7 +1847,7 @@ impl<S: Store> CommandLayer<S> {
                 }
                 let turned = self.turned(&self.current, &recipe, &self.locks())?;
                 if !turned.judged.is_free() {
-                    return Err(unadmitted("a commit that moves a protected orbit"));
+                    return Err(unadmitted("a commit that moves what is locked"));
                 }
                 self.commit_adoption(meta, recipe, turned.state, turned.word, None)
             }
@@ -2195,26 +2194,15 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// What the jumbling kernel rows read at the head (T2 draft): the head's jumbling value with Jumble on, the
-    /// revision, the protection policy, the pieces that the closed locks hold (as a pose move judges them,
-    /// [`CommandLayer::tower_protected_pieces`]; none without a pin), and the epoch's value store, borrowed together.
+    /// revision, the locks that are closed and the epoch's value store, borrowed together.
     pub fn tower_at_head(&mut self) -> TowerAtHead<'_> {
-        let protect = self.tower_protected_pieces();
+        let locks = self.locks();
         TowerAtHead {
             head: self.jumbled.as_ref().map(|jumbled| &jumbled.derived),
             revision: &self.revision,
-            policy: self.policy,
-            protect,
+            locks,
             values: &mut self.values,
         }
-    }
-
-    /// The pieces that the closed locks hold under the layer's pinned menu (T2 draft, Astra IR-04; ADR-D01.65): with Jumble
-    /// off those of the orbits that are locked by themselves.
-    pub fn tower_protected_pieces(&self) -> Vec<u32> {
-        if let (Some(twists), Some(jumbled)) = (&self.twists, &self.jumbled) {
-            return self.locks().held(&twists.context, jumbled.derived.state());
-        }
-        self.twists.as_ref().map_or_else(Vec::new, |twists| jumble::protected_pieces(twists, self.protected.orbits()))
     }
 
     /// KN2.4's `positions` row at the head (draft; CT-LB2-04): where each named piece's stickers are, as
@@ -4562,7 +4550,7 @@ impl<S: Store> CommandLayer<S> {
             recipe,
             effect,
             protection,
-            protected: self.protected.orbits().to_vec(),
+            protected: self.locked_orbits().to_vec(),
             judged,
             block: None,
         };
@@ -4627,7 +4615,7 @@ impl<S: Store> CommandLayer<S> {
             post,
             revision,
             recipe: Value::Array(steps_json(&recipe, false)),
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: meta.confirm,
             job: None,
             result: None,
@@ -5199,7 +5187,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether going from the protected set in force to `to` releases an orbit.
     fn releases(&self, to: &[usize]) -> bool {
-        self.protected.orbits().iter().any(|orbit| !to.contains(orbit))
+        self.locked_orbits().iter().any(|orbit| !to.contains(orbit))
     }
 
     /// An undo or redo of the action on top of its stack, through the original permission path: a head change derives
@@ -5239,7 +5227,7 @@ impl<S: Store> CommandLayer<S> {
             post: digest,
             revision: self.revision.clone(),
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: meta.confirm,
             job: None,
             result: None,
@@ -5692,7 +5680,7 @@ impl<S: Store> CommandLayer<S> {
             history,
         };
         let tree = Self::push(transaction.stands_in(&self.table), || Change::Protection {
-            before: self.protected.orbits().to_vec(),
+            before: self.locked_orbits().to_vec(),
             after: to,
         });
         let (protected, side) = (Some(set), Side::Stay);
@@ -5744,7 +5732,7 @@ impl<S: Store> CommandLayer<S> {
             post: digest,
             revision,
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: meta.confirm,
             job: None,
             result: None,
@@ -5823,7 +5811,7 @@ impl<S: Store> CommandLayer<S> {
             post: digest,
             revision,
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: false,
             job: Some(job),
             result: Some(result),
@@ -6098,7 +6086,7 @@ impl<S: Store> CommandLayer<S> {
             post: digest,
             revision,
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: meta.confirm,
             job: None,
             result: None,
@@ -6699,7 +6687,7 @@ impl<S: Store> CommandLayer<S> {
             post: entry.digest.clone(),
             revision,
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: false,
             job: None,
             result: None,
@@ -6869,7 +6857,7 @@ impl<S: Store> CommandLayer<S> {
             post,
             revision,
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: false,
             job: None,
             result: None,
@@ -7074,7 +7062,7 @@ impl<S: Store> CommandLayer<S> {
         if token.revision != Some((self.revision.state, self.revision.protection)) {
             return refused(code::REVISION_CHANGED, "the token's state or protection revision changed");
         }
-        if orbits != self.protected.orbits().iter().copied().collect::<BTreeSet<_>>() {
+        if orbits != self.locked_orbits().iter().copied().collect::<BTreeSet<_>>() {
             return refused(code::REVISION_CHANGED, "the protected orbits are not the ones the word was judged under");
         }
         if self.state_digest() != self.nodes[&self.head].digest {
@@ -7188,7 +7176,7 @@ impl<S: Store> CommandLayer<S> {
             post: jumbled.digest.clone(),
             revision,
             recipe: Value::Null,
-            orbits: self.protected.orbits().to_vec(),
+            orbits: self.locked_orbits().to_vec(),
             confirm: false,
             job: None,
             result: None,
@@ -7211,8 +7199,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// The jumbling engine's value after `word` from the head's value with Jumble on (draft). `word`, items of the
     /// pinned menu, is derived from the head's value in one derivation under the policy in force, with the pieces that
-    /// carry the protected orbits as pose-protected pieces ([`jumble::protected_pieces`]; finding B5, the owner's
-    /// reading of 18 November 2026): Strict judges every letter, Net the word's end. The verdict is the engine's own at
+    /// the closed locks hold there as pose-protected pieces ([`Locks::watch`]; finding B5, the owner's reading of
+    /// 18 November 2026, and ADR-D01.65): Strict judges every letter, Net the word's end. The verdict is the engine's own at
     /// the pose level, so no label verdict crosses into Jumble (chapter 03, KN1.11). A word that would move such a
     /// piece is refused with `KN2:protection.piece_would_move`, and a blocked letter with the engine's code
     /// (`KN2:input.word_blocked_prefix`). The derivation keeps the head's flat claim flat (`levels::derive_flat`): its
