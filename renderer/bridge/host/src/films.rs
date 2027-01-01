@@ -14,7 +14,7 @@
 //! longer than their time, but it goes on from a position only when that one's picture was in a frame.
 use crate::past::Key;
 use crate::{services::text, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE};
-use c600_command::film::{film_source, FilmInputs, FilmPlace, FilmSource, Tape};
+use c600_command::film::{film_source, FilmInputs, FilmPlace, FilmPlan, FilmSource, Tape};
 use c600_command::replay::{self, PositionState};
 use c600_command::CommandLayer;
 use c600_jumble::state::Pose;
@@ -165,8 +165,9 @@ struct Reel {
     /// The actions of the whole solve that moved something, also when the film is only a stretch of it.
     steps: Vec<u64>,
     every_turn: bool,
-    /// With Jumble off all along.
+    /// With Jumble off all along, and its bytes.
     tape: Option<Arc<Tape>>,
+    tape_bytes: usize,
 }
 
 type Kept = (usize, Arc<[i32]>);
@@ -208,8 +209,9 @@ impl Job {
         let places = plan.places.clone();
         if let Some(last) = places.last() {
             let tape = inputs.tape(last.entry, stop).map(Arc::new);
-            let reel = Reel { places: plan.places, steps: plan.steps, every_turn: plan.every_turn, tape: tape.clone() };
-            let _ = send.send(Update::Reel(reel));
+            let tape_bytes = tape.as_ref().map_or(0, |tape| tape.bytes());
+            let FilmPlan { places: all, steps, every_turn } = plan;
+            let _ = send.send(Update::Reel(Reel { places: all, steps, every_turn, tape: tape.clone(), tape_bytes }));
             match tape {
                 Some(tape) => self.turned(&places, &tape, send, stop)?,
                 None => self.replayed(&inputs, &places, send, stop)?,
@@ -545,8 +547,7 @@ impl Film {
         let (at, reel) = (self.selected, self.reel.as_ref());
         let step = at.map(|at| self.step_of(at.place));
         let states = self.kept.iter().map(|(_, labels)| size_of_val(&**labels)).sum::<usize>();
-        let tape = reel.and_then(|reel| reel.tape.as_ref()).map_or(0, |tape| tape.bytes());
-        let bytes = states + tape + self.frames.last().map_or(0, |f| f.bytes);
+        let bytes = states + reel.map_or(0, |reel| reel.tape_bytes) + self.frames.last().map_or(0, |f| f.bytes);
         json::object([
             ("version", num(1)),
             ("view", text(&self.view)),
