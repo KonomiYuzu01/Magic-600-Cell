@@ -753,6 +753,7 @@ pub use layer::library::{
     LibraryMacro, LibraryWord, MacroRevisionRef, MACRO_ADD_ROW, MACRO_REPLACE_ROW, MACRO_SELECT_ROW,
 };
 pub use layer::listing::{BuiltRepairList, RepairListJob};
+pub use layer::lock_rows::{CarriedGroup, CarriedLayer};
 pub use layer::macro_notes::{MacroNote, Tile, MACRO_METADATA_ROW};
 pub use layer::marks::{MARK_PREFIX, RESTORE_ROW as CHECKPOINT_RESTORE_ROW, SAVE_ROW as CHECKPOINT_SAVE_ROW};
 pub use layer::notes::{Note, Origin, NOTE_BYTES};

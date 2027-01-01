@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use c600_command::layer::roles::Roles;
 use c600_command::solving::{self, CarriedDraft};
 use c600_command::{
-    CommandLayer, Error, Fate, FrameChain, FrameStamp, History, PresentedFrame, Profile, Receipt, Revision, Secret,
-    Shell, ShownPreview, Status, Table, WayHere,
+    saved_set_record, CarriedLayer, CommandLayer, Error, Fate, FrameChain, FrameStamp, PresentedFrame, Profile,
+    Receipt, Revision, Secret, Shell, ShownPreview, Status, Table, WayHere, SET_SAVE_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_jumble::Context as Exact;
@@ -762,6 +762,7 @@ struct Present {
     digest: String,
     orbits: Vec<usize>,
     policy: ProtectionMode,
+    layers: Vec<CarriedLayer>,
     /// The working orbit, the Target with its wanted piece and the buffers.
     roles: Roles,
     draft: CarriedDraft,
@@ -786,7 +787,8 @@ fn present(shell: &mut ShellHost, args: &Value) -> Result<Option<Present>, Failu
     let mut roles = layer.roles().map_err(store_error)?;
     // Without a turn there is no earlier state that the copy could name an old Target at, and a fresh one it is not.
     roles.target = roles.target.filter(|target| target.current || !way.letters.is_empty());
-    Ok(Some(Present { way, digest, orbits, policy: layer.policy(), roles, draft: layer.carried_draft() }))
+    let (policy, layers) = (layer.policy(), layer.carried_layers().map_err(store_error)?);
+    Ok(Some(Present { way, digest, orbits, policy, layers, roles, draft: layer.carried_draft() }))
 }
 
 /// One step of the making of a copy.
@@ -821,6 +823,52 @@ fn naming(roles: &Roles) -> Vec<Making> {
         rows.push(Making::Row(solving::TARGET_ROW, json::object(args)));
     }
     rows
+}
+
+/// The rows that keep the layers of locks `layers` again, each with its switch. The copy has none of the sets and blocks of
+/// the solve, so what a layer holds of them comes first, as sets of the copy's own: a set under its name, and a block as
+/// the set of its places and that of its pieces.
+fn locking(layers: &[CarriedLayer]) -> Vec<Making> {
+    let list = |members: &[u64]| Value::Array(members.iter().map(|&n| Value::Int(n as i64)).collect());
+    let mut sets: Vec<(String, &str, &[u64])> = Vec::new();
+    let mut rows = Vec::new();
+    for layer in layers {
+        let mut groups = Vec::new();
+        for group in &layer.groups {
+            let block = !group.places.is_empty() && !group.pieces.is_empty();
+            for (kind, part, members) in [("position", "places", &group.places), ("identity", "pieces", &group.pieces)]
+            {
+                if members.is_empty() {
+                    continue;
+                }
+                let name = match sets.iter().find(|set| (set.1, set.2) == (kind, &members[..])) {
+                    Some((name, ..)) => name.clone(),
+                    None => {
+                        let own = if block { format!("{} {part}", group.name) } else { group.name.clone() };
+                        let others = (2..).map(|n| format!("{own} {n}"));
+                        let free = |name: &String| sets.iter().all(|(taken, ..)| taken != name);
+                        let name = [own.clone()].into_iter().chain(others).find(free).expect("a free name");
+                        sets.push((name.clone(), kind, members));
+                        name
+                    }
+                };
+                groups.push(text(&saved_set_record(&name)));
+            }
+        }
+        let holds = [
+            ("places", list(&layer.places)),
+            ("pieces", list(&layer.pieces)),
+            ("groups", Value::Array(groups)),
+            ("orbits", list(&layer.orbits)),
+        ];
+        let args = [("name", text(&layer.name)), ("holds", json::object(holds)), ("on", Value::Bool(layer.on))];
+        rows.push(Making::Row("protection.layer.save", json::object(args)));
+    }
+    let set = |(name, kind, members): (String, &str, &[u64])| {
+        let args = [("name", text(&name)), ("kind", text(kind)), ("members", list(members))];
+        Making::Row(SET_SAVE_ROW, json::object(args))
+    };
+    sets.into_iter().map(set).chain(rows).collect()
 }
 
 /// Writes the draft of the solve in its copy: a scramble by the row that drew it, and any other draft by its letters, with
@@ -874,6 +922,7 @@ fn repeat(
         let orbits = present.orbits.iter().map(|orbit| Value::Int(*orbit as i64)).collect();
         presses.push(Making::Row("protection.orbit.set", json::object([("orbits", Value::Array(orbits))])));
     }
+    presses.extend(locking(&present.layers));
     if !old {
         presses.extend(naming(&present.roles));
     }
@@ -900,7 +949,10 @@ fn repeat(
     let protection = (layer.locked_orbits(), layer.policy());
     let named = layer.roles().map_err(store_error)? == present.roles;
     let drafted = layer.current_draft().map_err(store_error)? == present.draft.words;
-    if head_digest(layer) != present.digest || protection != (&present.orbits, present.policy) || !named || !drafted {
+    let held = |layers: &[CarriedLayer]| layers.iter().map(CarriedLayer::read_in).collect::<Vec<_>>();
+    let locked = protection == (&present.orbits, present.policy)
+        && held(&layer.carried_layers().map_err(store_error)?) == held(&present.layers);
+    if head_digest(layer) != present.digest || !locked || !named || !drafted {
         return Err(fail("the practice copy differs from the solve"));
     }
     Ok(())

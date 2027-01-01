@@ -202,7 +202,7 @@ pub mod kept;
 pub mod library;
 mod lifecycle;
 pub mod listing;
-mod lock_rows;
+pub(crate) mod lock_rows;
 pub mod locks;
 pub mod look;
 pub mod macro_notes;

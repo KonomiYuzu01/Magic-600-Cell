@@ -68,6 +68,41 @@ impl Group {
     }
 }
 
+/// A layer as a practice copy takes it over ([`CommandLayer::carried_layers`]). The copy has neither the sets nor the
+/// blocks of the solve, so the members of its groups come along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CarriedLayer {
+    pub name: String,
+    pub on: bool,
+    pub places: Vec<u64>,
+    pub pieces: Vec<u64>,
+    pub orbits: Vec<u64>,
+    pub groups: Vec<CarriedGroup>,
+}
+
+/// A group of a [`CarriedLayer`] by the name that the solver knows it by. A set has places or pieces, a block has both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CarriedGroup {
+    pub name: String,
+    pub places: Vec<u64>,
+    pub pieces: Vec<u64>,
+}
+
+impl CarriedLayer {
+    /// The same layer with its groups' members among its own: two layers that are equal so hold the same.
+    pub fn read_in(&self) -> CarriedLayer {
+        let whole = |own: &Vec<u64>, of: fn(&CarriedGroup) -> &Vec<u64>| {
+            sorted(own.iter().chain(self.groups.iter().flat_map(of)).copied().collect())
+        };
+        CarriedLayer {
+            places: whole(&self.places, |group| &group.places),
+            pieces: whole(&self.pieces, |group| &group.pieces),
+            groups: Vec::new(),
+            ..self.clone()
+        }
+    }
+}
+
 /// What one press makes of a layer.
 struct Change {
     record: String,
@@ -186,6 +221,27 @@ impl<S: Store> CommandLayer<S> {
         let mut layers: Vec<_> = self.layers.own.iter().filter_map(kept).collect();
         layers.sort_by_key(|(name, ..)| number_of(name));
         layers
+    }
+
+    /// The layers of the solve for a copy of it, in the order of their numbers. A closed layer that nobody can read is an
+    /// error, since the copy could not hold what it holds; an open one comes without a group that is none now.
+    pub fn carried_layers(&self) -> Result<Vec<CarriedLayer>, Error> {
+        let carried = |(_, _, lock): (&str, u64, Result<Lock, Error>)| {
+            let Lock { name, on, holds: Holds { places, pieces, groups, orbits } } = lock?;
+            let read = |group: &String| match self.group(group) {
+                Ok(Group { kind, places, pieces }) => {
+                    let short = group.split_once('/').map_or(group.as_str(), |(_, short)| short);
+                    let name = if kind == "block" { format!("block {short}") } else { short.to_owned() };
+                    // A program may have given a set a name that no press can give.
+                    let name = if marks::nameable(&name) { name } else { "group".to_owned() };
+                    Some(Ok(CarriedGroup { name, places: sorted(places), pieces: sorted(pieces) }))
+                }
+                Err(why) => on.then(|| Err(invalid(format!("The layer {name} cannot go into a copy: {why}.")))),
+            };
+            let groups = groups.iter().filter_map(read).collect::<Result<_, _>>()?;
+            Ok(CarriedLayer { name, on, places, pieces, orbits, groups })
+        };
+        self.kept_layers().into_iter().map(carried).collect()
     }
 
     /// The layer that `reference` names, as it stands now.
