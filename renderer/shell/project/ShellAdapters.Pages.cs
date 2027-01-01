@@ -39,8 +39,9 @@ internal abstract class PieceHost : IRailHost
     protected void Reaches(IPartControl part) { if (part.Filled && Seat is { } seat && seat.Frame.Needs is { } needs && needs.Waits(part.Id)) needs.Reach(part.Id); }
 }
 
-/// <summary>The pages of the chosen piece and of the pinned ones (<see cref="PiecePages"/>).</summary>
-internal sealed class PagesAdapter : PieceHost
+/// <summary>The pages of the chosen piece and of the pinned ones (<see cref="PiecePages"/>). <c>drawn</c> is the selected piece where
+/// the frame draws it.</summary>
+internal sealed class PagesAdapter(Func<D02.ShellPick.Picked?> drawn) : PieceHost
 {
     private PiecePages? _model;
     private PiecePageView? _view;
@@ -96,19 +97,31 @@ internal sealed class PagesAdapter : PieceHost
     public void Step()
     {
         if (Seat is null || _model is not { } model || _view is not { } view || !GodotObject.IsInstanceValid(view)) return;
-        var place = ShellAdapters.Rail is { Listed: true, Chosen: { } listed } ? listed : null;
-        var now = (place, place is null && D02.ShellPick.Selection is { } picked ? (int?)picked.Piece : null, D02.ShellPick.Clicks);
-        if (now != _chose)
-        {
-            // The same piece chosen again brings its page to the front, and the same place does not.
-            var (was, had, _) = _chose;
-            _chose = now;
-            if (place is null || !ReferenceEquals(was, place) || had != now.Item2) model.Choose(now.Item2, place?.Position);
-        }
+        Choose(model);
         // The facts of a cap are a jumbled state's, and so are its cards.
         view.Caps(D02.ShellCards.Hand, D02.ShellJumble.Feed.State.Mode);
         Reaches(view);
         model.Step(view.On && view.IsVisibleInTree(), Waits);
+    }
+
+    /// <summary>Which place and which piece a row or a button without a name means (<see cref="PiecePages.Meant"/>). A key can come
+    /// before the step that takes the last click, so the choice is taken first.</summary>
+    public PieceMeant Meant()
+    {
+        if (Seat is null || _model is not { } model) return default;
+        Choose(model);
+        return model.Meant(drawn() is { Slot: { } slot } seen && ShellAdapters.Strip.Places()?.Position((int)slot) is { } place ? ((int)seen.Piece, place, seen.Revision) : null);
+    }
+
+    private void Choose(PiecePages model)
+    {
+        var place = ShellAdapters.Rail is { Listed: true, Chosen: { } listed } ? listed : null;
+        var now = (place, place is null && D02.ShellPick.Selection is { } picked ? (int?)picked.Piece : null, D02.ShellPick.Clicks);
+        if (now == _chose) return;
+        // The same piece chosen again brings its page to the front, and the same place does not.
+        var (was, had, _) = _chose;
+        _chose = now;
+        if (place is null || !ReferenceEquals(was, place) || had != now.Item2) model.Choose(now.Item2, place?.Position);
     }
 
     private const string Show = ObjectRows.InspectRow, Clear = "card.reference.clear";

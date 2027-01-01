@@ -70,7 +70,7 @@ internal static partial class P5LocksUi
         tree.Root.Size = new Vector2I(1920, 1080); Safe.Reset();
 
         var solve = new Solve(); LockLayers locks = solve.Locks = new LockLayers(solve); PiecePages pages = solve.Pages = new PiecePages(solve, new PieceSight(_ => null, _ => false, slot => slot)); var said = new List<string>();
-        var panel = new LocksPanel(locks, () => frame.Tokens, () => pages.What, () => pages.Group); var page = new PiecePageView(pages, () => frame.Tokens, (row, argument) => said.Add(row), (row, why) => said.Add(why));
+        var panel = new LocksPanel(locks, () => frame.Tokens, () => pages.Meant().What, () => pages.Group); var page = new PiecePageView(pages, () => frame.Tokens, (row, argument) => said.Add(row), (row, why) => said.Add(why));
         (string? Key, Vector2 At)? dropped = null; panel.Dropped += (key, at) => dropped = (key, at);
         var step = new Each(() => { if (fault == UnaskedFault && locks.Question is { Answers: ["Open"] }) locks.Answer(0); panel.Step(); locks.Step(panel.On && panel.IsVisibleInTree(), false); pages.Step(page.On && page.IsVisibleInTree(), false); }); host.AddChild(step);
         solve.Tell(); frame.Put(page); frame.Put(panel); await Rest();

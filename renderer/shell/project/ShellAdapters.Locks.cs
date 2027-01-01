@@ -7,7 +7,7 @@ using Magic600.Chrome;
 namespace Magic600.Shell;
 
 /// <summary>The locks (<see cref="LockLayers"/>).</summary>
-internal sealed class LocksAdapter(Func<PiecePages?> pages) : PieceHost
+internal sealed class LocksAdapter(PagesAdapter pages) : PieceHost
 {
     private LockLayers? _model;
     private LocksPanel? _view;
@@ -31,7 +31,7 @@ internal sealed class LocksAdapter(Func<PiecePages?> pages) : PieceHost
     {
         if (ShellChrome.SampleOn || !D02.ShellJumble.Solving) return null;
         _model = new LockLayers(this);
-        _view = new LocksPanel(_model, () => frame.Tokens, () => pages()?.What ?? LockHolds.None, () => pages()?.Group ?? (false, []));
+        _view = new LocksPanel(_model, () => frame.Tokens, () => pages.Meant().What, () => pages.Model?.Group ?? (false, []));
         _view.Dropped += Drop;
         return _view;
     }
@@ -131,12 +131,8 @@ internal sealed class LocksAdapter(Func<PiecePages?> pages) : PieceHost
         }, view);
     }
 
-    /// <summary>The button at a piece: the piece goes into a layer, and never its place.</summary>
+    /// <summary>The button at a piece names that piece: it goes into a layer, and never its place.</summary>
     public void Lock(int piece) => _model?.ProtectPiece(piece);
-
-    // The place that the page of the chosen piece is about: where it stays, or where its piece is now.
-    private int? Place => ShellAdapters.Rail is { Listed: true, Chosen: { } listed } ? listed.Position
-        : ShellAdapters.Piece.Picked is { Slot: { } slot } ? ShellAdapters.Strip.Places()?.Position(slot) : null;
 
     public bool Handles(string command, string? argument) => Seat != null && _model != null && command is LockLayers.PlaceRow or LockLayers.FreeRow or LockLayers.BlockRow or LockLayers.HomeBlockRow or LockLayers.UnblockRow
         or LockLayers.SaveRow or LockLayers.SwitchRow or LockLayers.RemoveRow or LockLayers.GroupRow;
@@ -147,7 +143,7 @@ internal sealed class LocksAdapter(Func<PiecePages?> pages) : PieceHost
     public void Execute(string command, string? argument)
     {
         if (Seat is not { } seat || _model is not { } model || _view is not { } view) return;
-        if (command is LockLayers.PlaceRow or LockLayers.FreeRow or LockLayers.BlockRow or LockLayers.HomeBlockRow or LockLayers.UnblockRow) { model.AtPlace(command, argument, Place); return; }
+        if (command is LockLayers.PlaceRow or LockLayers.FreeRow or LockLayers.BlockRow or LockLayers.HomeBlockRow or LockLayers.UnblockRow) { model.AtPlace(command, argument, pages.Meant().Place); return; }
         // The rows of a layer are acts on the one that is chosen in the part, which comes into sight for them.
         seat.Frame.ShowPart(Parts.Locks);
         _brings = Steps;

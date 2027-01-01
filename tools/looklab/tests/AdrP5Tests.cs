@@ -55,6 +55,7 @@ internal static partial class Program
         (nameof(AdrP5TheRowsOfTheLocks), AdrP5TheRowsOfTheLocks),
         (nameof(AdrP5APlaceIsNamedWithItsSign), AdrP5APlaceIsNamedWithItsSign),
         (nameof(AdrP5WhatIsChosenForALayer), AdrP5WhatIsChosenForALayer),
+        (nameof(AdrP5ARowMeansThePlaceOfItsPage), AdrP5ARowMeansThePlaceOfItsPage),
         (nameof(AdrP5WhatWasTypedStaysWhereNothingWent), AdrP5WhatWasTypedStaysWhereNothingWent),
     };
 
@@ -789,11 +790,41 @@ internal static partial class Program
 
     private static void AdrP5WhatIsChosenForALayer() => P5With(() =>
     {
-        P5Host host = P5Pages(); PiecePages pages = host.Pages!; Equal(pages.What.Count, 0); Equal(pages.Group.Members.Count, 0);
-        pages.Choose(7, 7); host.Frames(2); Sequence(pages.What.Pieces, [7]); Equal(pages.What.Count, 1); Equal(pages.Pin(9), null); Equal(pages.Pin(9), PiecePage.SamePage); Check(pages.Chosen!.Piece == 7 && pages.Front == pages.Chosen, "the page of another piece took the choice");
+        P5Host host = P5Pages(); PiecePages pages = host.Pages!; Equal(pages.Meant().What.Count, 0); Equal(pages.Group.Members.Count, 0);
+        pages.Choose(7, 7); host.Frames(2); Sequence(pages.Meant().What.Pieces, [7]); Equal(pages.Meant().What.Count, 1); Equal(pages.Pin(9), null); Equal(pages.Pin(9), PiecePage.SamePage); Check(pages.Chosen!.Piece == 7 && pages.Front == pages.Chosen, "the page of another piece took the choice");
         host.Frames(2); Equal(pages.Group.Places, false); Sequence(pages.Group.Members, [7, 9]);
         // A page that stays is about its place, in a layer and in a group.
-        Equal(pages.Turn(pages.Chosen!), null); Sequence(pages.What.Places, [7]); Equal(pages.What.Pieces.Count, 0, "a place went in as the piece of its number"); Equal(pages.Group.Places, true); Sequence(pages.Group.Members, [7]); pages.Show(pages.Pinned[0]); Equal(pages.Group.Places, false); Sequence(pages.Group.Members, [9]);
+        Equal(pages.Turn(pages.Chosen!), null); Sequence(pages.Meant().What.Places, [7]); Equal(pages.Meant().What.Pieces.Count, 0, "a place went in as the piece of its number"); Equal(pages.Group.Places, true); Sequence(pages.Group.Members, [7]); pages.Show(pages.Pinned[0]); Equal(pages.Group.Places, false); Sequence(pages.Group.Members, [9]);
+    });
+
+    // A row without a name, a button that adds what is chosen and the page itself speak of one place and of one piece.
+    private static void AdrP5ARowMeansThePlaceOfItsPage() => P5With(() =>
+    {
+        int other = P5Other(); P5Host host = P5Pages(one => { one.Stands[812] = 40; one.Stands[40] = 812; }); host.Locks = new LockLayers(host); host.Tell(); PiecePages pages = host.Pages!; LockLayers locks = host.Locks;
+        // Where the frame draws the selected piece, as the shell gives it.
+        PieceMeant Meant() => pages.Meant((40, host.Of(40), host.Engine));
+        void Row(string row) => locks.AtPlace(row, null, Meant().Place);
+        Equal(Meant(), default(PieceMeant)); Row(LockLayers.PlaceRow); Equal(host.Said.Last(), "protection.position.protect: choose a place first"); Equal(host.Sent.Count, 0);
+        pages.Choose(40, 812); host.Frames(3); Equal(Meant(), new PieceMeant(812, 40, false)); Sequence(Meant().What.Pieces, [40]);
+        // The page stays at 812, and a turn takes the piece away. The rows lock, free and take in 812, and not the place where the piece is.
+        Equal(pages.Turn(pages.Chosen!), null); host.Turn((40, other), (other, 812)); Equal(pages.Chosen!.Head, "Stays at " + PlaceNames.Place(812));
+        PieceMeant untold = Meant(); host.Frames(3); PieceMeant told = Meant();
+        // What each row does, all in one line: each of them has to name 812.
+        var acts = new List<string>();
+        Row(LockLayers.PlaceRow); acts.Add(host.Sent.Last()); Row(LockLayers.FreeRow); acts.Add(locks.Question?.Words ?? host.Said.Last()); locks.Answer(0); acts.Add(host.Sent.Last());
+        foreach (string row in new[] { LockLayers.BlockRow, LockLayers.HomeBlockRow }) { Row(row); acts.Add(host.Sent.Last().Split(",\"revision\"")[0]); }
+        locks.AtPlace(LockLayers.UnblockRow, "home", Meant().Place); acts.Add(host.Sent.Last());
+        Equal(string.Join(" | ", acts), string.Join(" | ", """protection.position.protect {"position":812,"mode":"exact"}""", $"Take out of Places? Let go: {PlaceNames.Place(812)}.", """protection.position.release {"position":812,"mode":"both","confirm":true}""",
+            "block.add_current {\"positions\":[812],\"mode\":\"exact\"", """block.add_home {"positions":[812],"mode":"exact"}""", """block.remove {"requirement":{"position":812,"block":"home"}}"""), "a row acts on another place than its page stays at");
+        // What "Add" and "New layer" take is that place too, also while nobody is known to stand there.
+        Equal((untold, told), (new PieceMeant(812, null, true), new PieceMeant(812, other, true))); foreach (PieceMeant one in new[] { untold, told }) { Sequence(one.What.Places, [812]); Equal(one.What.Pieces.Count, 0); }
+        // A page that follows is about where its piece is now. Right after a click only the frame knows that, and what it drew before the last turn is no place.
+        pages.Choose(40, other); host.Frames(3); Equal(Meant(), new PieceMeant(other, 40, false)); host.Turn((40, 812), (other, other)); Equal(Meant(), new PieceMeant(812, 40, false));
+        host.Drawn = host.Engine - 1; Equal(pages.Meant((40, other, host.Engine - 1)).Place, null, "a place of the state before"); Equal(pages.Meant((40, 812, host.Engine)).Place, 812); Equal(pages.Meant((other, other, host.Engine)).Place, null, "the place of another piece"); host.Drawn = null;
+        // A place that was chosen alone is meant also before anybody has said who stands there.
+        pages.Choose(null, 7); Equal(Meant(), new PieceMeant(7, null, false)); Equal(Meant().What.Count, 0);
+        // The shell has no second answer: neither the rows nor the buttons of the locks look at the selection or the list themselves.
+        string rows = Repo(K2P4Shell + "ShellAdapters.Locks.cs"); Check(rows.Contains("model.AtPlace(command, argument, pages.Meant().Place)", StringComparison.Ordinal) && rows.Contains("() => pages.Meant().What", StringComparison.Ordinal), "a row or a button of the locks asks somebody else"); Check(!rows.Contains("Piece.Picked", StringComparison.Ordinal) && !rows.Contains("ShellAdapters.Rail", StringComparison.Ordinal), "the locks have a place of their own");
     });
 
     private static void AdrP5WhatWasTypedStaysWhereNothingWent() => P5With(() =>

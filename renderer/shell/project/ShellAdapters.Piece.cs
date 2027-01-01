@@ -46,10 +46,14 @@ internal sealed partial class PieceAdapter : IPieceAdapter
     // The model's geometry, which is read once, on a thread of its own, when a piece is first selected.
     private Task<CorePlaces>? _model;
     private ulong _adopted;
-    private readonly PagesAdapter _pages = new();
+    private readonly PagesAdapter _pages;
     private readonly LocksAdapter _locks;
 
-    public PieceAdapter() => _locks = new LocksAdapter(() => _pages.Model);
+    public PieceAdapter()
+    {
+        _pages = new PagesAdapter(() => D02.ShellPick.NowAt(_adopted));
+        _locks = new LocksAdapter(_pages);
+    }
 
     public IPartControl? Pages(ChromeFrame frame) => _pages.Part(frame);
     public IPartControl? Locks(ChromeFrame frame) => _locks.Part(frame);

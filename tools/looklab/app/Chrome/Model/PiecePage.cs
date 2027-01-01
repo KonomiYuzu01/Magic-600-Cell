@@ -85,6 +85,13 @@ public static class PieceRequests
 // the place that a slot is of (StripPlaces.Position), which is null while the model's tables are read.
 public sealed record PieceSight(Func<int, PiecePlace?> At, Func<int, bool> Refused, Func<int, int?> PositionOf);
 
+// What an act without a name means: the place, and the piece, that the page of the choice is about. What a layer takes is the place
+// only where the page stays with it. PiecePages.Meant alone makes it, so a row, a button and the page never speak of two places.
+public readonly record struct PieceMeant(int? Place, int? Piece, bool Stays)
+{
+    public LockHolds What => Stays ? LockHolds.Place(Place!.Value) : Piece is { } piece ? LockHolds.Piece(piece) : LockHolds.None;
+}
+
 // One page. It follows its piece, or stays with a place and shows the piece that stands there. A place and a piece are never taken
 // for one another: who stands at a place is asked, and until the host has said it nobody does.
 public sealed class PiecePage
@@ -132,6 +139,11 @@ public sealed class PiecePage
     // Where the piece is in the picture, or null while that is not known. A place of the picture before the last change is none.
     private PiecePlace? Stands => Piece is { } piece && sight.At(piece) is { } at && at.Revision >= since ? at : null;
     internal int? Position => Stands is { Slots: [var slot, ..] } ? sight.PositionOf(slot) : null;
+    // A page that stays is about its place, wherever the piece has gone that stood there. One that follows is about the place where its
+    // piece is now, and until somebody is known to stand at the place that was chosen alone, about that one. drawn: see PiecePages.Meant.
+    internal PieceMeant Meant((int Piece, int Place, ulong Revision)? drawn) =>
+        new(Place ?? (Piece is not { } piece ? seeks : Position ?? (drawn is { } seen && seen.Piece == piece && seen.Revision >= since ? seen.Place : null)), Piece, Stays);
+
     // What stands for a value that nothing has said: the host knows it not, or its answer is on the way.
     private string Unknown => nobody || Piece is { } asked && sight.Refused(asked) ? SolveRail.NotKnown : NotYet;
 
@@ -274,8 +286,9 @@ public sealed class PiecePages(ISolveReader host, PieceSight sight)
     public PiecePage? Front { get; private set; }
     public IReadOnlyList<PiecePage> Tabs => Chosen is { } chosen ? [chosen, .. pinned] : pinned.ToArray();
     public bool HasReference => reference != null;
-    // What is chosen, as a layer can hold it: the piece, or the place where its page stays with that one.
-    public LockHolds What => Chosen is not { } page ? LockHolds.None : page.Place is { } place ? LockHolds.Place(place) : page.Piece is { } piece ? LockHolds.Piece(piece) : LockHolds.None;
+    // Which place and which piece a row or a button without a name means: those of the page of the choice, and nobody else says it.
+    // drawn: where the frame draws the selected piece, which is known before the host has said where the piece is.
+    public PieceMeant Meant((int Piece, int Place, ulong Revision)? drawn = null) => Chosen?.Meant(drawn) ?? default;
     // What a group is saved from: the pieces of all pages, or their places where the one in front stays with a place.
     public (bool Places, IReadOnlyList<int> Members) Group => Front?.Stays == true ? (true, Tabs.Select(page => page.Place).OfType<int>().Distinct().ToArray()) : (false, Tabs.Where(page => !page.Stays).Select(page => page.Piece).OfType<int>().Distinct().ToArray());
     // The pieces whose places the window asks for (PiecePlaces.Follow).
