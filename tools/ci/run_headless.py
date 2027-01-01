@@ -161,6 +161,7 @@ CHECKS: list[list[str]] = [
     ["tests/test_k2_handoff.py"],
     # The solver's start beside the watched one: a verdict on every place that asks which start this is.
     ["tests/test_k2_start.py"],
+    ["tests/test_walk.py"],
     # The start states of that benchmark, made twice by the shell's host from legal turns (c600-k2-fixtures).
     ["tests/test_k2_fixtures.py"],
     # The hidden states of the Jumbling unit's judge: what one call for a person does and says, on fakes.

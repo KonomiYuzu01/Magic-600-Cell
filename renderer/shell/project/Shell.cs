@@ -158,6 +158,7 @@ public partial class Shell : Control
         }
         GetViewport().TransparentBg = true;
         InitUnit();
+        if (string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("M600_UNIT"))) Magic600.Chrome.ControlWatch.Begin(this, System.Environment.GetEnvironmentVariable);
         WindowIcon.Show();
         // K2 gap package 14: a practice copy's window has its title before its solve opens.
         if (PracticeWindow.Own) GetWindow().Title = PracticeWindow.Titled(GetWindow().Title, true);
