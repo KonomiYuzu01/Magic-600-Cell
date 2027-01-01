@@ -1399,10 +1399,11 @@ class Run:
             for frame in {row["frame"] for row in self.rows.get(part, ()) if row.get("frame")}:
                 if digest_of(found.get(f"unit/{part}/frames/{frame}.png", (None, b""))[1]) != frame:
                     self.damaged.append(f"{part}: the picture {frame} is missing or another one")
-            rows, before_ = self.rows.get(part, ()), next((one for one in reversed(self.state.sittings[:-1]) if part in one.rows), None)
-            if before_ and had < len(rows) and rows[had]["kind"] not in ("began", "found"):  # the row that the sitting before was writing as it died
+            rows = self.rows.get(part, ())
+            while had < len(rows) and rows[had]["at"] < sitting.began - 0.01:  # an earlier driver was writing this row when it broke off, and this one put it back
+                whose = next(one for one in reversed(self.state.sittings[:-1]) if one.began <= rows[had]["at"] + 0.01)  # not always the one before
+                whose.rows[part] = whose.rows[part][0] if part in whose.rows else had, had + 1
                 had += 1
-                before_.rows[part] = before_.rows[part][0], had
             sitting.rows[part] = had, len(rows)
 
     def checked(self) -> list[str]:
@@ -1507,7 +1508,9 @@ def answers(run: Run) -> Iterator[str]:
                     run.carry and answer and answer["class"] == "paused" and answer.get("quota") and sitting.began < run.began + run.state.full):
                 yield f"sitting {number} did not begin: {answer}"
             continue
-        part = max((part for part, (of, to) in sitting.rows.items() if to > of), key=lambda part: (part == "evidence", len(part), part), default=None)
+        # The part that this sitting played last. `found` alone begins nothing: it says what lay there before the entry, and if that fails the task does not begin.
+        part = max((part for part, (of, to) in sitting.rows.items() if any(row["kind"] != "found" for row in run.rows[part][of:to])),
+                   key=lambda part: (part == "evidence", len(part), part), default=None)
         if part is None:
             if answer["head"] is not None:
                 yield f"sitting {number} was told as {answer['reason']!r}, and nothing says so"
@@ -1626,13 +1629,8 @@ def actions(run: Run) -> Iterator[str]:
 def minutes(run: Run) -> Iterator[str]:
     """The time of the unit runs from the first picture of a conversation to its end, a break costs nothing, and a death one minute. Time in which the
     machine slept or a look got no answer is none, and a row says how much it was."""
-    base, parts = 0.0, []
-    for number, sitting, rows, cut in run.slices("evidence"):
-        back = sum(row["at"] < sitting.began - 0.01 for row in rows)  # rows of the sitting before: its driver had marked them, and this one put them back
-        if back and parts:
-            parts[-1][1].extend(rows[:back])
-        parts.append((number, rows[back:], cut))
-    for number, rows, cut in parts:
+    base = 0.0
+    for number, _, rows, cut in run.slices("evidence"):
         first = next((at_ for at_, row in enumerate(rows) if row["kind"] == "told"), None)
         end, lost = next((row["at"] for row in rows if row["kind"] in ("end", "closed")), math.inf), 0.0
         for at_, row in enumerate(rows):
@@ -2223,6 +2221,13 @@ NAMED: dict[str, Callable[[Drill], Run]] = {
     "a-program-that-is-dead-at-the-next-start-too": lambda drill: but(expects(run := drill.run(Fault("crash", where=when("task", 1, "draw", phase="became press U")), Fault(
         "crash", where=when("entry", 2, "draw", nth=1))), sittings=5), "a crash at the second start alone", (told(run, 1), told(run, 2)) == (
             ("paused", "no answer from the program", False), ("paused", "crash", True))),
+    # after a start that broke off comes another one that breaks off: a row of the first is put back by the third, the log of the task holds `found` alone
+    # of a sitting whose entry failed, and the end that a dead driver had not written down gets its row later
+    "a-death-and-then-an-entry-that-breaks-off": lambda drill: expects(drill.run(DEATH(), Fault("os_error", where=when("entry", 2, "sync", "choices"))), sittings=4),
+    "a-row-that-the-third-start-puts-back": lambda drill: expects(drill.run(Fault("os_error", where=when("task", 1, "sync", "log", "became press R")), Fault(
+        "os_error", where=when("start", 2, "read", "ledger"))), sittings=4),
+    "an-end-that-is-written-down-late": lambda drill: expects(drill.run(Fault("die_after", where=when("task", 3, "write", "log", "seen", nth=5)), Fault(
+        "disk_busy", where=when("start", 4, "sync", "mark (new)"))), sittings=4),
     # a program that closes in the middle of a unit: by itself, or at a press of the solver
     "a-program-that-closes-by-itself": lambda drill: reopened(drill.run(turns=turned(0, calls=[act(press("X"))]))),
     "a-program-that-closes-by-itself-over-a-text": lambda drill: reopened(drill.run(turns=turned(0, calls=[act(press("Y"))]))),

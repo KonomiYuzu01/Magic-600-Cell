@@ -450,6 +450,15 @@ class Red(Case):
         run.state.sittings[0].answer = {"class": "not begun", "reason": "PermissionError", "stops_run": True}
         self.red(run, drill.answers, "did not begin")
 
+    def test_an_entry_that_broke_off_after_a_death_and_does_not_say_how(self) -> None:
+        """The log of the task has a row of that sitting too, and it is none of the end."""
+        name = "a-death-and-then-an-entry-that-breaks-off"
+        run = drill.NAMED[name](self.drill)
+        self.assertEqual(run.found, [])
+        self.assertEqual([[row["kind"] for row in rows] for number, _, rows, _ in run.slices("evidence") if number == 2], [["found"]])
+        self.lose(run, self.rows(run, "result", "entry-2")[-1], "entry-2")
+        self.red(run, drill.answers, "entry-2 has no result of it")
+
     def test_an_end_that_no_row_of_the_table_allows(self) -> None:
         run = self.planted()
         run.state.sittings[2].answer["reason"] = "damaged evidence"
