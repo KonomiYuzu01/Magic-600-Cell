@@ -11,6 +11,7 @@ claims:
   - {id: styles-picked, evidence_kind: decision, checked_at: 2026-12-31}
   - {id: styles-last-drawing, evidence_kind: decision, checked_at: 2026-12-31}
   - {id: styles-last-word, evidence_kind: decision, checked_at: 2026-12-31}
+  - {id: styles-final, evidence_kind: decision, checked_at: 2026-12-31}
 ---
 
 # Owner decisions: the six window styles (31 December 2026)
@@ -87,3 +88,13 @@ What is mended first:
 - The bold Paper style still lacks its Research and its Review.
 
 Then more scenes are added to the moving pictures, and the sounds.
+
+## The six styles are final to look at, and the sounds are made again (styles-final)
+
+Late on the same day the owner looked at the complete page with all six moving styles and its sounds.
+
+- **The pictures are final.** "Visually there is no problem left; all six can be built directly in the direction of the page." The drawings are not changed again before the art round builds them.
+- **The program has to move as smoothly as the page.** "If only the program's UI is as smooth as the moving pictures, it is perfect." For the art round this is a point of acceptance: the movements of each style are compared with its page, on a real build.
+- **The sounds are made again, for all six.** The direction of each style is right, but the timbres are too uniform, have too little character and are not pleasant enough. Real sounds of each style are collected as references: for the living water the sounds of the Frutiger Aero years, for the star ring a particle cannon, for the chip process precise and complex laser tones; the other three are improved as well. This round changes the sounds only.
+
+The new sounds are calculated, not cut from recordings; the references serve to measure their character. The page and the program use the same files.
