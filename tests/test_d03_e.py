@@ -210,6 +210,15 @@ class LessonTasks(unittest.TestCase):
         self.assertEqual(sorted(held), sorted(rows))
         self.assertEqual(len(set(held)), len(held))
 
+    def test_a_part_says_what_the_next_one_adds(self):
+        """In one short sentence on its review page; the last part and the side branches have none after them."""
+        lessons = load(LEARN / "lessons.json")
+        *before, last = lessons["parts"]
+        for part in before:
+            self.assertRegex(part["next"], r"^The (next|last) part [^.!?]+\.$")
+            self.assertLessEqual(len(part["next"].split()), 25, part["part"])
+        self.assertFalse([part["part"] for part in [last, *lessons["branches"]] if "next" in part])
+
 
 class LanguagePath(unittest.TestCase):
     """The language path's lessons (W9) read the files of learning-path.json at its digests, and show no more of them than

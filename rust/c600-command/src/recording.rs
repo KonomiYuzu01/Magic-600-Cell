@@ -75,6 +75,11 @@ pub const SOURCE_PREFIX: &str = "source/recording/";
 /// The source edition a conversion to source writes (chapter 02's draft edition).
 pub const SOURCE_EDITION: &str = "6cs-1";
 
+/// Whether `command` was sent by a playback and not by a hand: the ID of its child says so (see above).
+pub fn is_played(command: &str) -> bool {
+    command.contains("/play/")
+}
+
 /// Whether `row` is one of the five `recording.*` rows, which capture never stores (EV4.11).
 pub fn recording_row(row: &str) -> bool {
     matches!(row, RECORDING_START_ROW | RECORDING_STOP_ROW | RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW | STRETCH_ROW)

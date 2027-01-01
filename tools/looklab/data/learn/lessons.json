@@ -1,11 +1,12 @@
 {
   "format": "magic600-lessons/1",
-  "note": "The lessons as the program checks them (K2, wiring round 2, W9). levels.json stays the ladder; here stand each level's task in the practice copy, what its check asks for, and the SHA-256 of the start state that renderer/bridge/host/src/bin/c600-k2-lessons makes. A level of the jumbled puzzle names it, and levels that begin at one state have one start together. No turn and no answer stands here: the host works every answer out from the open copy. A reading has no practice copy: its start is the recorded files at their digests, of which the program shows only the named parts, and the host works its answers out from those files.",
+  "note": "The lessons as the program checks them (K2, wiring round 2, W9). levels.json stays the ladder; here stand each level's task in the practice copy, what its check asks for, and the SHA-256 of the start state that renderer/bridge/host/src/bin/c600-k2-lessons makes. A level of the jumbled puzzle names it, and levels that begin at one state have one start together. A part's next says on its review page what the next part adds. No turn and no answer stands here: the host works every answer out from the open copy. A reading has no practice copy: its start is the recorded files at their digests, of which the program shows only the named parts, and the host works its answers out from those files.",
   "model_id": "58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9",
   "parts": [
     {
       "part": "L1",
       "name": "Turning the puzzle",
+      "next": "The next part adds the 35 orbits, and the lock that keeps an orbit as you solved it.",
       "levels": [
         "LV0",
         "LV1",
@@ -15,6 +16,7 @@
     {
       "part": "L2",
       "name": "Orbits and protection",
+      "next": "The next part adds the Target with its buffers, the draft in three phases, and macros of your own.",
       "levels": [
         "LV3",
         "LV4"
@@ -23,6 +25,7 @@
     {
       "part": "L3",
       "name": "Buffers and stars",
+      "next": "The next part adds placing a piece with your macro, and work sheets, blocks, sets and keys of your own.",
       "levels": [
         "LV5",
         "LV6",
@@ -32,6 +35,7 @@
     {
       "part": "L4",
       "name": "Placement, blocks and frames",
+      "next": "The next part adds pieces that stand at home but are turned, and finishing an orbit.",
       "levels": [
         "LV8",
         "LV9",
@@ -43,6 +47,7 @@
     {
       "part": "L5",
       "name": "Orientation and the endgame",
+      "next": "The last part is a small puzzle that you solve to its end.",
       "levels": [
         "LV13",
         "LV14"
