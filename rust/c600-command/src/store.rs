@@ -515,6 +515,17 @@ impl Transaction {
         value
     }
 
+    /// Whether the reader takes the action as it is written. A store asks this before it writes one: an action that does not
+    /// read back ends the history there, and the solver loses every later turn at the next opening.
+    pub fn reads_back(&self) -> bool {
+        self.reads_as(&self.to_json())
+    }
+
+    /// [`Transaction::reads_back`] of `form`, the action's JSON, for who has it already.
+    pub fn reads_as(&self, form: &Value) -> bool {
+        Transaction::from_json(form).as_ref() == Some(self)
+    }
+
     /// Reads the journal form strictly: every field and no other. `record` belongs to a record write, which carries one
     /// with a value, and to the undo or redo of one, whose value is `null` when the inverse leaves the record empty.
     /// `policy` belongs to a policy change and to the undo or redo of one. `records` belongs to a workspace row's
@@ -901,6 +912,11 @@ pub struct MemoryStore {
 
 impl Store for MemoryStore {
     fn transact(&mut self, transaction: &Transaction) -> Fate {
+        // As the journal's store does, so that every test over this one shows an action that no journal would give back.
+        if !transaction.reads_back() {
+            let detail = "the action does not read back as itself";
+            return Fate::RolledBack(Error::new("PS1:input.noncanonical_value", detail));
+        }
         let fate = self.inject.pop_front().unwrap_or(Fate::Durable);
         if fate == Fate::Durable || (fate == Fate::Unknown && self.unknown_writes) {
             self.log.push(transaction.clone());

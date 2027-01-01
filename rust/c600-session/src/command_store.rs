@@ -256,6 +256,9 @@ pub(crate) fn record_values(transaction: &mut Value) -> Vec<&mut Value> {
 /// to FP.9's record rows, checked to read back as itself and replaced by the reference to its object.
 fn action_record(transaction: &Transaction) -> Result<(Value, Objects), Error> {
     let mut form = transaction.to_json();
+    if !transaction.reads_as(&form) {
+        return Err(Error::new(code::NONCANONICAL_VALUE, "the action does not read back as itself"));
+    }
     let mut objects = Vec::new();
     for value in record_values(&mut form) {
         if *value == Value::Null {
