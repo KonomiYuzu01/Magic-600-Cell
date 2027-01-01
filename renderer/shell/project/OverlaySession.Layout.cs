@@ -15,12 +15,18 @@ public sealed partial class OverlaySession
     private Func<string, bool>? _pane;
     private LayoutStep? _home;
     private UserEvent? _input;
-    private readonly List<(LayoutStep Step, UserEvent Press, long By, bool Hand)> _pending = new();
+    // `Was`: the arrangement that stood before it. `Back`: the press `By` was the one back to the stored layout.
+    private readonly List<(LayoutStep Step, UserEvent Press, long By, bool Hand, string Was, bool Back)> _pending = new();
     // How the data of an arrangement by hand begin, which the solve keeps and which is no step of its history (layer.rs, BY_HAND).
     private const string HandMark = "AAAA";
     // Whether the open solve keeps such an arrangement.
     private bool _held;
     private long _by;
+    private bool _back;
+    // The arrangement that was stored, waits to be stored or was laid last, and whether the solver has changed it since without a
+    // store. What is stored next is told against it.
+    private string _stands = "";
+    private bool _loose;
     private bool _warned;
     // The steps that this window has sent to the open solve. They alone bring back the look that they were made in.
     private readonly HashSet<string> _sent = new(StringComparer.Ordinal);
@@ -46,18 +52,23 @@ public sealed partial class OverlaySession
     internal void LayoutInput(UserEvent press) { if (_home != null) _input = press; }
 
     /// <summary>For the private record alone: the number of the input at work, 0 for none, and who hears which input changed the layout
-    /// that is stored next. The frame is laid out again only in the next frame, when that input is over, so its number is kept at the
-    /// change. Where nobody knows the input, 0 is told: the last press before a change need not be the one that made it.</summary>
+    /// that is stored next, and what it changed. The frame is laid out again only in the next frame, when that input is over, so its
+    /// number is kept at the change. Where nobody knows the input, 0 is told: the last press before a change need not be the one that
+    /// made it.</summary>
     internal Func<long>? PressNow { get; set; }
-    internal Action<long>? TellsPress { get; set; }
-    internal void LayoutChangesNow() { if (PressNow?.Invoke() is > 0 and var at) _by = at; }
-    internal void LayoutTaken() => _by = 0;
+    internal Action<long, LayoutParts>? TellsStore { get; set; }
+    internal void LayoutChangesNow() { if (PressNow?.Invoke() is > 0 and var at && at != _by) (_by, _back) = (at, false); }
+    /// <summary>The same of the press that has just brought the layout in use back to its stored arrangement.</summary>
+    internal void LayoutBack() => (_by, _back) = (PressNow?.Invoke() ?? 0, true);
+    internal void LayoutTaken() => (_by, _back) = (0, false);
 
     private void OpenLayout()
     {
         if (_solve?.Invoke() != true || _window?.Tracker is not { Tracking: true } tracker) return;
         _home = new LayoutStep("Opened", tracker.Capture());
+        _stands = tracker.Capture();
         (tracker.Journal, tracker.Arranged) = (Ran, Arranged);
+        tracker.Restored += Lies;
         ReadLayouts();
     }
 
@@ -67,10 +78,12 @@ public sealed partial class OverlaySession
         _sent.Clear();
         _input = null;
         _by = 0;
-        _warned = _held = false;
+        _stands = "";
+        _warned = _held = _back = _loose = false;
         if (_home != null && _window is { } window)
         {
             (window.Tracker.Journal, window.Tracker.Arranged) = (null, null);
+            window.Tracker.Restored -= Lies;
             var home = _home.State.Split(LayoutTracker.Cut);
             home[0] = AsNow(InForce != null ? Over(LaidLook()) : home[0]);
             if (window.Layouts.Stored.TryGetValue(InWindow(home[1]), out string? own)) home[2] = own;
@@ -80,6 +93,9 @@ public sealed partial class OverlaySession
         }
         _home = null;
     }
+
+    // The window has laid an arrangement: an opening, a step of the layout history or a customisation. The next one is told against it.
+    private void Lies() { if (!_loose) _stands = _window!.Tracker.Capture(); }
 
     // A named run is a step of the solve. Changes with a new overlay mark already have their own transaction.
     private bool Ran(LayoutStep step)
@@ -92,7 +108,16 @@ public sealed partial class OverlaySession
     // What is arranged by hand is no step: the solve keeps it for its next opening. A run that waits to be stored has it too.
     private void Arranged(string state)
     {
-        if (_pending.Count > 0 && !_pending[^1].Hand) { _pending[^1].Step.State = state; return; }
+        if (_pending.Count > 0 && !_pending[^1].Hand)
+        {
+            var run = _pending[^1];
+            run.Step.State = _stands = state;
+            // One row has both, so the input is the later one's.
+            if (_by != 0 || _back || !ReferenceEquals(run.Press, _input)) (run.By, run.Back) = (_by, _back);
+            _pending[^1] = run;
+            LayoutTaken();
+            return;
+        }
         _window!.Tracker.Layout.Arrange(state);
         Waits(ByHand(state), true);
     }
@@ -104,17 +129,23 @@ public sealed partial class OverlaySession
 
     private void Waits(LayoutStep step, bool hand)
     {
-        if (_input == null) return;
-        long by = _by;
-        _by = 0;
+        if (_input == null) { _loose = true; return; }
+        var (by, back) = (_by, _back);
+        LayoutTaken();
         if (_pending.Count > 0 && ReferenceEquals(_pending[^1].Press, _input) && _pending[^1].Hand == hand)
         {
-            if (by == 0) by = _pending[^1].By;
+            if (by == 0 && !back) (by, back) = (_pending[^1].By, _pending[^1].Back);
+            _stands = _pending[^1].Was;
             _pending.RemoveAt(_pending.Count - 1);
         }
-        if (hand || step.State != (_pending.Count == 0 ? _window!.Tracker.Current : _pending[^1].Step).State)
-            _pending.Add((step, _input, by, hand));
+        if (hand || step.State != (_pending.Count == 0 ? _window!.Tracker.Current : _pending[^1].Step).State) Pends(step, by, hand, back);
         if (!_busy!() && !_dragging!()) Within(FlushLayout);
+    }
+
+    private void Pends(LayoutStep step, long by, bool hand, bool back)
+    {
+        _pending.Add((step, _input!, by, hand, _stands, back));
+        (_stands, _loose) = (step.State, false);
     }
 
     private void FlushLayout()
@@ -122,16 +153,19 @@ public sealed partial class OverlaySession
         var tracker = _window!.Tracker;
         while (_pending.Count > 0)
         {
-            var (step, press, by, hand) = _pending[0];
+            var (step, press, by, hand, was, back) = _pending[0];
             _pending.RemoveAt(0);
             string? data = !hand ? Pack(tracker.Current, step) : Pack(step, step) is { } kept ? HandMark + kept : null;
-            TellsPress?.Invoke(by);
+            LayoutParts parts = LayoutTracker.Changed(was, step.State);
+            TellsStore?.Invoke(by, parts != 0 && back ? parts | LayoutParts.Back : parts);
             var sent = data == null ? null : Send("work.layout.set", JsonSerializer.Serialize(new { layout = new { hand1 = data } }), press);
             if (sent?.Receipt?.KeptLayout(hand) != true)
             {
                 _pending.Clear();
                 // What stands in the window by the solver's own hand stays there.
                 if (!hand) tracker.Restore(tracker.Current);
+                // And it is told with what the solve keeps next.
+                (_stands, _loose) = (was, LayoutTracker.Changed(was, tracker.Capture()) != 0);
                 _window.Say(sent?.Why ?? sent?.Receipt?.Message ?? "The layout change could not be recorded", true);
                 return;
             }

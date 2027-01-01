@@ -309,9 +309,11 @@ pub(crate) fn own_rows(name: &str, variable: Option<fn(usize) -> String>) -> Vec
     let child = program.stderr(std::process::Stdio::piped()).spawn().unwrap();
     // The command has a copy of the pipe.
     drop(program);
+    // A pipe holds few rows, and the program waits for its reader.
+    let reads = std::thread::spawn(move || rows(reader));
     let ended = child.wait_with_output().unwrap();
     drop(writer);
-    let rows = rows(reader);
+    let rows = reads.join().unwrap();
     assert!(ended.status.success(), "{name}: {}: {}: {rows:?}", ended.status, String::from_utf8_lossy(&ended.stderr));
     rows
 }
@@ -377,6 +379,63 @@ fn presses_behind_runs() {
 fn a_run_keeps_the_press_that_began_it() {
     let rows = own_rows("evidence::tests::presses_behind_runs", None);
     assert_eq!(rows.iter().filter(|row| row.get("kind") == Some(&text("dispatch"))).count(), 6);
+}
+
+/// What the window tells of an arrangement before it stores it: the press that changed it, and the sum of what that changed.
+#[cfg(windows)]
+#[test]
+fn told_arrangements() {
+    own_program("told_arrangements", || {
+        let mut open = Solve { genesis: Some([1; 32]), ..Solve::default() };
+        open.open(1);
+        let sends = |row: &str, args: Value| {
+            let work = open.dispatch(Some("c"));
+            work.route(None, None, row, &args, Some("c"));
+            work.end(Fate::Completed);
+        };
+        let layout = |body: Value| json::object([("layout", body)]);
+        let stores = || sends("work.layout.set", layout(json::object([("hand1", text("AAAAYWJj"))])));
+        let tells = |press: u64, parts: u64| m6h_evidence(17, press, parts);
+        for (press, parts) in [1, 2, 4, 8, 16, 36, 0].into_iter().enumerate() {
+            tells(press as u64 + 11, parts);
+            stores();
+        }
+        // Nobody told of this one.
+        stores();
+        // No press is known of this one, and what it changed is.
+        tells(0, 4);
+        stores();
+        // Another row comes between, and the word before the last one was of an arrangement that never went out.
+        tells(21, 1);
+        tells(22, 36);
+        sends("timer.pause", Value::Null);
+        stores();
+        // A change that was prepared says by itself what it is, and takes nothing that was told of an arrangement.
+        tells(23, 8);
+        sends(
+            "work.layout.set",
+            layout(json::object([("digest", text("d")), ("id", Value::Int(1)), ("revision", Value::Int(1))])),
+        );
+        stores();
+    });
+}
+
+/// Never: a part that the window told and no row has, a press or a part of an earlier arrangement in the row of a later one or in any
+/// other row, and a part of an arrangement of which nobody told.
+#[cfg(windows)]
+#[test]
+fn each_stored_arrangement_has_its_own_parts() {
+    let rows = own_rows("evidence::tests::told_arrangements", None);
+    let has = |row: &Value, name: &str| row.get(name).map(|_| number(row, name));
+    let (parts, press) = ("layout_parts", "layout_press");
+    let routes = rows.iter().filter(|row| row.get("kind") == Some(&text("dispatch")));
+    let told: Vec<_> = routes.map(|row| (has(row, press), has(row, parts))).collect();
+    let each = [1, 2, 4, 8, 16, 36, 0].into_iter().enumerate().map(|(at, parts)| (Some(at as i64 + 11), Some(parts)));
+    let then = [(None, None), (None, Some(4)), (None, None), (Some(22), Some(36)), (None, None), (None, None)];
+    assert_eq!(told, each.chain(then).collect::<Vec<_>>());
+    let others = rows.iter().filter(|row| row.get("kind") != Some(&text("dispatch")));
+    assert!(others.into_iter().all(|row| has(row, parts).is_none() && has(row, press).is_none()));
+    assert_eq!(rows.iter().find_map(|row| row.get("lost")), Some(&Value::Int(0)));
 }
 
 /// Never: a copy that died, was asked to close with the program or never started stands in the record as one that the solver closed.

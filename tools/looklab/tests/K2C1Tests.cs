@@ -527,6 +527,7 @@ internal static partial class Program
             if (row == "work.layout.set")
             {
                 Calls.Add(row);
+                if (StoreFails != null) return (false, 0, StoreFails);
                 string hand = JsonNode.Parse(args)!["layout"]!["hand1"]!.GetValue<string>();
                 // rust/c600-command (layer.rs, BY_HAND): what is arranged by hand is kept and is no step.
                 if (hand.StartsWith("AAAA", StringComparison.Ordinal)) { record = hand; Receipt(row, null); return (true, 0, null); }
@@ -547,6 +548,8 @@ internal static partial class Program
         /// <summary>What becomes of a step that the window asks for: the call fails, the receipt has another outcome, or the step
         /// runs on under this number until <see cref="Ends"/>.</summary>
         public string? StepFails;
+        /// <summary>Why no arrangement is stored now.</summary>
+        public string? StoreFails;
         public string StepEnds = "committed";
         public ulong StepRuns;
         private int running;
@@ -645,8 +648,8 @@ internal static partial class Program
             sets = over(keys);
             Model.Apply(Layouts.Stored[Layout]);
             Previews = previews ? new LayoutPreviews(Model) { Rest = () => Layout + Look.Density } : null;
-            Func<IReadOnlyList<string>> state = () => new[] { Look.Store(), Layout, Model.Store(), "off", Magic600.Chrome.KeySets.LayoutPart(sets, keySteps), "" };
-            Action<IReadOnlyList<string>> put = parts => { string was = Look.Density; Look.Restore(parts[0]); if (Look.Density != was) Densities.Add((Look.Density, Overlay.TakesUp)); if (OwnArrangement(parts[1]) != null) Pick(parts[1]); Model.Apply(parts[2]); if (Magic600.Chrome.KeySets.Restores(sets, keySteps, parts[4])) UseKeySet(parts[4]); };
+            Func<IReadOnlyList<string>> state = () => new[] { Look.Store(), Layout, Model.Store(), Labels ? "on" : "off", Magic600.Chrome.KeySets.LayoutPart(sets, keySteps), LayoutTracker.MaximisedPart(Model) };
+            Action<IReadOnlyList<string>> put = parts => { string was = Look.Density; Look.Restore(parts[0]); if (Look.Density != was) Densities.Add((Look.Density, Overlay.TakesUp)); if (OwnArrangement(parts[1]) != null) Pick(parts[1]); LayoutTracker.ApplyPanes(Model, parts); Labels = parts[3] == "on"; if (Magic600.Chrome.KeySets.Restores(sets, keySteps, parts[4])) UseKeySet(parts[4]); };
             Tracker.Track(state.With(Overlay), put.With(Overlay));
             Feed = host.Feed = new SessionFeed(registry, () => "12:00");
             gate = new SessionGate(registry, Feed, host);
@@ -664,6 +667,8 @@ internal static partial class Program
         public IEnumerable<string> PresetNames => new LayoutKeeps.TakenNames(shipped, Layouts);
         private readonly WorkspaceSet shipped;
         public FrameModel Model { get; } = new();
+        /// <summary>The names in the views.</summary>
+        public bool Labels { get; set; }
         public LayoutKeeps? Keeps { get; } = new();
         public LayoutPreviews? Previews { get; }
         public Appearance Look { get; }
