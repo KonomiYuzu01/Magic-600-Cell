@@ -403,6 +403,9 @@ fn sample(kind: &str) -> (&'static str, Value) {
         "overlay/change" | "overlay/layout" => ("theme.select", overlay()),
         "jumble/scramble" => ("jumble.scramble", object([("literal", text("d")), ("scramble", name())])),
         "solving/target" => ("target.current.set", object([("head", name()), ("piece", zero())])),
+        "solving/next" => {
+            ("target.next.set", object([("destination", zero()), ("piece", zero()), ("remark", text(OWN))]))
+        }
         "solving/orbit" => ("orbit.switch", object([("orbit", zero())])),
         "solving/buffer/a" | "solving/buffer/b" => ("buffer.assign", position()),
         "solving/draft/" => {
@@ -436,7 +439,7 @@ fn sample(kind: &str) -> (&'static str, Value) {
             ("protection.layer.save", Lock { name: own(), on: true, holds }.to_payload())
         }
         "plan/" => {
-            let orbit = OrbitPlan { note: Some(own()), tool: None, buffers: vec![7], aside: false };
+            let orbit = OrbitPlan { note: Some(own()), tool: None, buffers: Some([Some(7), None]), aside: false };
             let orbits = [(2, orbit.clone()), (5, orbit)].into_iter().collect();
             let plan = Plan { order: vec![2], orbits, tomorrow: Some(own()), told: None };
             ("solve.plan.set", plan.to_payload())
@@ -564,6 +567,22 @@ fn the_sockets_of_a_macro_go_with_it() {
         let (bytes, told) =
             log_after(&mut history, 1001, "macro.socket.set", "macro-socket/x", Some(&sample("macro-socket/").1));
         assert_eq!((holds(&bytes, "macro/x"), holds(&bytes, "macro-socket/x"), told), (log, log, left), "{row}");
+    }
+}
+
+/// Never: a log leaves out the Target, the orbit or a buffer because the solver took them over from the plan or from Next.
+#[test]
+fn a_log_has_the_roles_that_the_plan_and_next_set() {
+    let mut f = Solve::new(Box::new(MemDisk::new()));
+    f.turn(&[1]);
+    let before = f.layer.store().history_reader().history().unwrap();
+    for row in ["orbit.switch", "solve.plan.take", "target.next.activate"] {
+        for record in ["solving/target", "solving/orbit", "solving/buffer/a", "solving/buffer/b"] {
+            let (_, payload) = sample(record);
+            let (bytes, told) = log_after(&mut before.clone(), 1000, row, record, Some(&payload));
+            assert!(holds(&bytes, record), "{row} {record}");
+            assert_eq!(told, 0, "{row} {record}");
+        }
     }
 }
 

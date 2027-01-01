@@ -19,10 +19,10 @@ const LAYER: &str = r#"{"holds": {"groups": [], "orbits": [1], "pieces": [], "pl
 
 /// The rows with arguments of their forms. `built` is for the package that builds a row: it then has tests of its own.
 const ROWS: [(&str, &str, bool); 20] = [
-    ("session.branch.open", r#"{"at": 0, "name": "the long way"}"#, false),
-    ("session.branch.name", r#"{"line": 0, "name": "n"}"#, false),
-    ("session.branch.take", r#"{"line": 0}"#, false),
-    ("session.branch.drop", r#"{"line": 0, "on": true}"#, false),
+    ("session.branch.open", r#"{"at": 0, "name": "the long way"}"#, true),
+    ("session.branch.name", r#"{"line": 0, "name": "n"}"#, true),
+    ("session.branch.take", r#"{"line": 0}"#, true),
+    ("session.branch.drop", r#"{"line": 0, "on": true}"#, true),
     ("solve.goal.begin", r#"{"name": "the first ring", "done": "when it is closed"}"#, true),
     ("solve.goal.name", r#"{"goal": {"record": "goal/1", "version": 1}, "name": "n"}"#, true),
     ("solve.goal.end", r#"{"goal": {"record": "goal/1", "version": 1}}"#, true),
@@ -30,11 +30,11 @@ const ROWS: [(&str, &str, bool); 20] = [
     ("protection.layer.save", LAYER, true),
     ("protection.layer.switch", r#"{"layer": {"record": "lock/1", "version": 1}, "on": false}"#, true),
     ("protection.layer.remove", r#"{"layer": {"record": "lock/1", "version": 1}}"#, true),
-    ("solve.plan.set", r#"{"plan": []}"#, false),
+    ("solve.plan.set", r#"{"plan": [{"set": "order", "to": [4]}]}"#, true),
     (
         "solve.plan.take",
         r#"{"buffers": false, "orbit": 4, "plan": {"record": "plan/0", "version": 1}, "tool": true}"#,
-        false,
+        true,
     ),
     ("macro.socket.set", r#"{"macro": {"record": "macro/m", "version": 1}, "sockets": []}"#, true),
     ("file.box.set", r#"{"document": "docs/a.c600log", "pinned": true, "shelf": "results"}"#, true),
@@ -53,7 +53,7 @@ const CHECK: &str = "research.check.run";
 
 /// The rows whose words or numbers no recording keeps: a layer's version means nothing in another solve. The steps of the
 /// desk history are not among them.
-const UNRECORDED: [&str; 13] = [
+const UNRECORDED: [&str; 14] = [
     "session.branch.open",
     "session.branch.name",
     "session.branch.take",
@@ -66,6 +66,7 @@ const UNRECORDED: [&str; 13] = [
     "protection.layer.switch",
     "protection.layer.remove",
     "solve.plan.set",
+    "solve.plan.take",
     "file.box.set",
 ];
 
@@ -78,7 +79,7 @@ const RESERVED: [&str; 9] =
 /// The older rows that go to the handlers of the round's packages, with arguments of their forms; the last member says
 /// whether the row is built.
 const OLDER: [(&str, &str, bool); 6] = [
-    ("session.branch.select", r#"{"head": 0}"#, false),
+    ("session.branch.select", r#"{"head": 0}"#, true),
     ("protection.position.protect", r#"{"mode": "exact", "position": 7}"#, true),
     ("protection.position.release", r#"{"mode": "both", "position": 7}"#, true),
     ("block.add_current", r#"{"mode": "exact", "positions": [7]}"#, true),

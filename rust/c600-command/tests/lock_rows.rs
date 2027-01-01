@@ -17,7 +17,7 @@ use std::time::Duration;
 use c600_command::{
     code, draft_args, Caller, CommandLayer, Direction, Error, HeadlessFrames, JobOutput, MemoryStore, Overlay,
     Provenance, Receipt, RecordValue, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW,
-    ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORD_ROW, ROLLBACK_ROW, SET_SAVE_RECORD, TWIST_ROW,
+    MARK_PREFIX, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORD_ROW, ROLLBACK_ROW, SET_SAVE_RECORD, TWIST_ROW,
 };
 use c600_jumble::{codes::PIECE_WOULD_MOVE, twist::Menu, Context};
 use c600_kernel::json::{self, Value};
@@ -994,6 +994,174 @@ fn the_window_reads_the_layers_and_what_a_preview_touches() {
     assert_eq!(far.unwrap_err().code, code::ARGUMENT_FORM);
 }
 
+/// A mark says which layers were closed where it was made, beside the orbits that were locked by themselves. One that was
+/// made while none was closed says nothing of them, as the marks of before the layers do.
+#[test]
+fn a_mark_keeps_the_names_of_the_closed_layers() {
+    let mut f = Solve::new();
+    f.lock_orbits(&[3]);
+    f.keep("Open", holds(&[7], &[], &[], &[]), false);
+    let then = |f: &Solve, name: &str| {
+        let kept = f.layer.records()[&format!("{MARK_PREFIX}{name}")].value.as_ref().unwrap();
+        kept.payload.get("then").unwrap().clone()
+    };
+    let save = |f: &mut Solve, name: &str| {
+        let args = object([("name", text(name)), ("revision", f.layer.revision().to_json())]);
+        f.done("session.checkpoint.save", args);
+    };
+    save(&mut f, "start");
+    let start = then(&f, "start");
+    assert_eq!((start.get("locked"), start.get("layers")), (Some(&numbers(&[3])), None));
+
+    let shell = f.keep("Shell", holds(&[], &[9], &[], &[5]), true);
+    save(&mut f, "closed");
+    let (after, closed) = (then(&f, "closed"), object([("layer", f.at(&shell)), ("name", text("Shell"))]));
+    assert_eq!(after.get("locked"), Some(&numbers(&[3])), "an orbit of a layer is not locked by itself");
+    assert_eq!(after.get("layers"), Some(&Value::Array(vec![closed])));
+}
+
+/// Counts the bytes that each thread asks for.
+struct Counted;
+
+thread_local! {
+    static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// SAFETY: every call goes on to the system's allocator as it came.
+unsafe impl std::alloc::GlobalAlloc for Counted {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let _ = ASKED.try_with(|asked| asked.set(asked.get() + layout.size()));
+        // SAFETY: the caller's own promise.
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, at: *mut u8, layout: std::alloc::Layout) {
+        // SAFETY: the caller's own promise.
+        unsafe { std::alloc::System.dealloc(at, layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTED: Counted = Counted;
+
+/// A turn that the solver only points at asks what is held, whatever the solver locked. Without a closed lock that costs
+/// nothing in either puzzle, and the answer with orbits alone is the one with a layer of the same orbits.
+#[test]
+fn nothing_is_worked_out_while_nothing_is_closed() {
+    let mut f = Solve::new();
+    f.turn(&[1, 7]);
+    f.keep("Open", holds(&[7], &[], &[], &[3]), false);
+    let held = |f: &Solve| {
+        let before = ASKED.get();
+        let held = match f.layer.jumbled() {
+            Some(jumbled) => f.layer.locks().held(&ctx(), jumbled.state()),
+            None => f.layer.held_places(),
+        };
+        (held, ASKED.get() - before)
+    };
+    assert_eq!(held(&f), (vec![], 0), "Jumble off");
+    f.lock_orbits(&[3, 30]);
+    let alone = held(&f).0;
+    let of_them = (0..c600_kernel::PIECES as u32).filter(|&place| [3, 30].contains(&orbit_of(place.into())));
+    assert!(alone.iter().copied().eq(of_them), "{} places", alone.len());
+    f.lock_orbits(&[]);
+    f.switch("lock/1", true);
+    let layer = held(&f).0;
+    assert!(layer.contains(&7) && layer.iter().all(|&place| place == 7 || alone.contains(&place)));
+    f.switch("lock/1", false);
+    f.jumble_on();
+    assert_eq!(held(&f), (vec![], 0), "Jumble on");
+}
+
+/// In a release build: `cargo test --release -p c600-command --test lock_rows -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, for a release build"]
+fn what_a_pointed_turn_asks_is_told_in_time() {
+    let mut f = Solve::new();
+    f.turn(&[1, 7]);
+    let (ring, orbit) = (moved_places(2), orbit_of(moved_places(2)[0]));
+    let changes: [(&str, &dyn Fn(&mut Solve)); 5] = [
+        ("nothing is closed", &|_| {}),
+        ("one orbit", &|f| f.lock_orbits(&[orbit])),
+        ("every orbit", &|f| f.lock_orbits(&(0..35).collect::<Vec<_>>())),
+        ("one place in a layer", &|f| {
+            f.lock_orbits(&[]);
+            f.keep("One", holds(&ring[..1], &[], &[], &[]), true);
+        }),
+        ("a thousand places and an orbit in a layer", &|f| {
+            f.keep("Many", holds(&ring[..1_000.min(ring.len())], &[], &[], &[orbit]), true);
+        }),
+    ];
+    for (what, change) in changes {
+        change(&mut f);
+        let mut took: Vec<Duration> = (0..9)
+            .map(|_| {
+                let begun = std::time::Instant::now();
+                std::hint::black_box(f.layer.held_places());
+                begun.elapsed()
+            })
+            .collect();
+        took.sort_unstable();
+        println!("{what}: {} places, {:?} (longest {:?})", f.layer.held_places().len(), took[4], took[8]);
+    }
+}
+
+/// The window reads the layers in every picture, and an answer goes through all slots. So none is worked out again until
+/// the puzzle, a lock, a layer or what a layer is made of changes; and after each of these changes the answer is that of a
+/// program that starts there.
+#[test]
+fn the_layers_are_worked_out_once_until_something_changes() {
+    type Changes = (&'static str, fn(&mut Solve));
+    let changes: [Changes; 12] = [
+        ("a turn", |f| {
+            f.turn(&[1]);
+        }),
+        ("an undo", |f| f.step(Direction::Undo)),
+        ("a redo", |f| f.step(Direction::Redo)),
+        ("the policy", |f| f.policy("strict")),
+        ("an orbit", |f| f.lock_orbits(&[3])),
+        ("another orbit", |f| f.lock_orbits(&[4])),
+        ("a set", |f| assert!(landed(&f.try_set("ring", "position", &moved_places(2)[..3], true)))),
+        ("the switch", |f| f.switch("lock/1", true)),
+        ("one layer more", |f| drop(f.keep("Far", holds(&moved_places(3)[..1], &[], &[], &[]), true))),
+        ("one layer less", |f| f.remove("lock/2")),
+        ("no orbit", |f| f.lock_orbits(&[])),
+        ("Jumble on", Solve::jumble_on),
+    ];
+    let mut f = Solve::new();
+    let place = moved_places(1)[0];
+    f.set("ring", "position", &[place]);
+    assert_eq!(f.keep("Cross", holds(&[], &[], &["set/ring"], &[]), false), "lock/1");
+    let asks = |f: &Solve| {
+        let layer = object([("layer", f.at("lock/1")), ("slots", Value::Bool(true))]);
+        [object([]), layer]
+    };
+    let counted = |f: &Solve, asked: &Value| {
+        let before = ASKED.get();
+        let answer = f.locks(asked.clone());
+        (answer, ASKED.get() - before)
+    };
+    // What the solver writes at the desk says nothing of the locks.
+    asks(&f).iter().for_each(|asked| drop(f.locks(asked.clone())));
+    f.done("operation.phase.edit", object([("phase", text("Core")), ("word", object([("recipe", word(&[3]))]))]));
+    let bytes = counted(&f, &object([])).1;
+    assert!(bytes < 20_000, "an edit of the draft: {bytes}");
+    for (what, change) in changes {
+        change(&mut f);
+        let fresh = Solve::opened(f.layer.store().clone());
+        for asked in asks(&f) {
+            let (answer, first) = counted(&f, &asked);
+            assert_eq!(answer, fresh.locks(asked.clone()), "{what}");
+            let (again, second) = counted(&f, &asked);
+            assert_eq!(again, answer, "{what}");
+            assert!(
+                second < 20_000 && second < first,
+                "{what}: {first} bytes, and {second} for the answer that stands"
+            );
+        }
+    }
+}
+
 /// What the map asks of an orbit: nothing, some or all of it is held.
 #[test]
 fn an_orbit_is_held_not_at_all_in_part_or_whole() {
@@ -1160,23 +1328,33 @@ fn a_place_that_cannot_join_or_leave_is_refused() {
     refuses(&mut f, PROTECT, at_place(empty.into(), "exact"), named, "Places");
 }
 
-/// The layer is the solver's own: one that they named `Places` takes the place, and stays open when it is open, since only
-/// their switch closes one.
+/// The press that locks a place is never done while the place stays free: where the solver's layer `Places` is open, it says
+/// so and changes nothing, since only their switch closes a layer. One of that name that is closed takes the place.
 #[test]
-fn a_place_joins_an_open_layer_and_does_not_close_it() {
+fn a_place_is_never_said_to_be_locked_by_an_open_layer() {
     let mut f = Solve::new();
     let place = moved_places(1)[0];
     f.keep("Cross", nothing(), true);
-    let mine = f.keep("Places", holds(&[], &[3], &[], &[]), false);
-    f.keep("Places", nothing(), true);
+    let open = f.keep("Places", holds(&[], &[3], &[], &[]), false);
+    let before = f.stands();
+    let refused = f.press(PROTECT, at_place(place, "exact"));
+    let error = refusal(&refused);
+    assert_eq!(error.code, code::NAMED_OBJECT_INVALID);
+    assert!(error.detail.contains("The layer Places is open"), "{error:?}");
+    assert_eq!(f.stands(), before);
+
+    let closed = f.keep("Places", nothing(), true);
     f.done(PROTECT, at_place(place, "exact"));
-    let layer = f.locks(object([("layer", f.at(&mine))]));
-    assert_eq!(layer.get("holds"), Some(&holds(&[place], &[3], &[], &[])));
-    assert_eq!(f.layers()[1].get("on"), Some(&Value::Bool(false)));
+    let held = |f: &Solve, layer: &str| f.locks(object([("layer", f.at(layer))])).get("holds").unwrap().clone();
+    assert_eq!(held(&f, &open), holds(&[], &[3], &[], &[]));
+    assert_eq!(held(&f, &closed), holds(&[place], &[], &[], &[]));
+    assert_eq!(touched(&f.try_turn(&[1])).len(), 1, "the place is held");
+
+    // An open layer holds nothing, so nothing is asked when the place leaves it.
+    f.switch(&closed, false);
     f.turn(&[1]);
-    // An open layer holds nothing, so nothing is asked.
     f.done(RELEASE, at_place(place, "both"));
-    assert_eq!(f.locks(object([("layer", f.at(&mine))])).get("holds"), Some(&holds(&[], &[3], &[], &[])));
+    assert_eq!(held(&f, &closed), nothing());
 }
 
 // ----- the two blocks -----

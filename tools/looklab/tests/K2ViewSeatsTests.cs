@@ -10,23 +10,23 @@ internal static partial class Program
 {
     private static IEnumerable<(string Name, Action Run)> K2ViewSeatsTests() => new Action[]
     {
-        K0T5TheCallsAreThoseOfBefore, K0T5APaneIsAsLargeAsItsSeat, K0T5AFifthViewIsRefused, K0T5ACallThatFailsIsMadeUpFor, K0T5NobodyElseTouchesAPane,
+        K0T5TheCallsAreThoseOfBefore, K0T5APaneIsAsLargeAsItsSeat, K0T5AFifthViewIsRefused, K0T5ACallThatFailsIsMadeUpFor, K0T5BothViewsShowThePreviewOrNeither, K0T5NobodyElseTouchesAPane,
     }.Select(run => (run.Method.Name, run));
 
     // The host: it writes down what it is asked, has a table as the core has it, and refuses what the core refuses.
     private sealed class K0Core : IPaneCalls
     {
         public readonly List<string> Calls = new();
-        public readonly PaneRect?[] Table = new PaneRect?[4];
+        public readonly PaneRect?[] Table = new PaneRect?[4]; public readonly uint[] Has = new uint[4];
         public bool NoPreview, NoRecord; public int? FailsAt;
         private int Answer(string call) { Calls.Add(call); return FailsAt == Calls.Count ? 7 : 0; }
         public int Set(uint pane, ulong view, PaneRect at, uint style)
         {
             int answer = Answer($"set {pane} view {view} at {at.X},{at.Y} {at.Width}x{at.Height} style {style}"); if (answer != 0) return answer;
             for (int i = 0; i < 4; i++) Check(i == pane || Table[i] is not { } other || !other.Overlaps(at), $"pane {pane} over pane {i}: the core refuses the whole frame");
-            Table[pane] = at; return 0;
+            Table[pane] = at; Has[pane] = 0; return 0;
         }
-        public int Flags(uint pane, uint flags) { Check(Table[pane] != null, "flags for an empty pane"); int answer = Answer($"flags {pane} {flags}"); return NoPreview && (flags & 2) != 0 ? 5 : answer; }
+        public int Flags(uint pane, uint flags) { Check(Table[pane] != null, "flags for an empty pane"); int answer = Answer($"flags {pane} {flags}"); if (NoPreview && (flags & 2) != 0) return 5; if (answer == 0) Has[pane] = flags; return answer; }
         public int Record(uint pane, string view) { Check(Table[pane] != null, "a record for an empty pane"); int answer = Answer($"record {pane} {view}"); return NoRecord ? 5 : answer; }
         public int Clear(uint pane) { int answer = Answer("clear " + pane); if (answer == 0) Table[pane] = null; return answer; }
         public string Error() => "the host said no";
@@ -114,10 +114,10 @@ internal static partial class Program
     // The window now: what Shell does at a step (HostPanes.cs), with the same openings.
     private sealed class K0Now
     {
-        public readonly ViewSeats Seats = new(); public readonly List<string> Said = new(); private int ownOpening;
+        public readonly ViewSeats Seats = new(); public readonly List<string> Said = new(); private int ownOpening; public uint Flags;
         public bool Step(K0Shown now, IPaneCalls core)
         {
-            Seats.Begin(K0Screen, now.Global, now.Local.IsEmpty || now.Local.Overlaps(now.Global) ? null : now.Local, new(now.Split, now.Raw, now.Antipode));
+            Seats.Begin(K0Screen, now.Global, now.Local.IsEmpty || now.Local.Overlaps(now.Global) ? null : now.Local, new(now.Split, now.Raw, now.Antipode), Flags);
             if (ownOpening != now.OwnOpening) { ownOpening = now.OwnOpening; Seats.Forget("Own"); }
             if (now.Preview.Length > 0)
             {
@@ -203,6 +203,34 @@ internal static partial class Program
         // The view that a pane showed is another one now: it is set anew, and until then nobody takes it for the new one.
         K0Shown own = K0Alone with { Own = new(10, 760, 500, 300), OwnOpening = 1 }; var core2 = new K0Core(); var now2 = new K0Now(); now2.Step(own, core2); core2.Take(); now2.Seats.Forget("Own"); Check(!now2.Seats.Has("Own"), "the earlier view stands for the new one"); Check(now2.Step(own, core2) && now2.Seats.Has("Own") && core2.Take().Length > 0, "the new view has no pane"); Check(!now2.Step(own, core2) && core2.Take().Length == 0, "a table at rest is set again");
         now2.Seats.Forget("Own"); now2.Step(K0Alone with { OwnOpening = 1 }, core2); Check(core2.Table.All(pane => pane == null), "a view that is gone keeps its pane");
+    }
+
+    // Never: a preview in one of the two views and the state in the other, or a mark over a picture that is the state's.
+    private static void K0T5BothViewsShowThePreviewOrNeither()
+    {
+        K0Shown pair = K0Alone with { Local = K0Local }, raw = pair with { Raw = true, Antipode = true };
+        // Only the flags are another: no pane is cleared or set, and the half that has one of its own keeps it.
+        var core = new K0Core(); var now = new K0Now(); now.Step(raw, core); core.Take(); now.Flags = 2; Check(!now.Step(raw, core), "the table is made anew for a preview"); Sequence(core.Take(), new[] { "flags 0 2", "flags 1 2", "flags 2 3" }, "the preview comes"); Equal(now.Seats.PairFlags, 2u);
+        now.Step(raw, core); Equal(core.Take().Length, 0, "calls at rest"); now.Flags = 6; now.Step(raw, core); Sequence(core.Take(), new[] { "flags 0 6", "flags 1 6", "flags 2 7" }, "its first picture"); now.Flags = 0; now.Step(raw, core); Sequence(core.Take(), new[] { "flags 0 0", "flags 1 0", "flags 2 1" }, "the state again"); Equal(now.Seats.PairFlags, 0u);
+        // The host has no picture for it yet: both views show the state, and they are asked again at each step.
+        core.NoPreview = true; now.Flags = 2; now.Step(raw, core); Sequence(core.Has, new uint[] { 0, 0, 1, 0 }, "a refused preview"); Equal(now.Seats.PairFlags, 0u, "the mark stands over the state"); now.Step(raw, core); Check(core.Calls.Count > 0, "nobody asks again"); core.NoPreview = false; now.Step(raw, core); Sequence(core.Has, new uint[] { 2, 2, 3, 0 }, "the preview that was late"); Equal(now.Seats.PairFlags, 2u);
+        // Global alone has a pane for as long as a preview stands in it.
+        var one = new K0Core(); var alone = new K0Now { Flags = 2 }; alone.Step(K0Alone, one); Check(one.Table[0] != null && one.Has[0] == 2 && alone.Seats.PairFlags == 2, "Global alone shows no preview"); alone.Flags = 0; alone.Step(K0Alone, one); Check(one.Table.All(pane => pane == null), "Global alone keeps a pane");
+        // Whatever opens, fails or is refused, in every order: both or neither, and what the table says is what the host has.
+        var random = new Random(8); int shown = 0, refused = 0; PaneRect past = new(1330, 400, 500, 300);
+        for (int run = 0; run < 300; run++)
+        {
+            var host = new K0Core(); var window = new K0Now(); K0Shown stands = K0Alone;
+            for (int step = 0; step < 40; step++)
+            {
+                stands = random.Next(7) switch { 0 => stands with { Local = stands.Local.IsEmpty ? K0Local : default }, 1 => stands with { Split = !stands.Split }, 2 => stands with { Raw = !stands.Raw }, 3 => stands with { Antipode = !stands.Antipode }, 4 => stands with { Past = stands.Past == null ? past : null }, _ => stands };
+                if (random.Next(3) == 0) window.Flags = new uint[] { 0, 2, 6 }[random.Next(3)]; host.NoPreview = random.Next(4) == 0; host.Calls.Clear(); host.FailsAt = random.Next(6) == 0 ? random.Next(1, 6) : null;
+                try { window.Step(stands, host); } catch (InvalidOperationException) { continue; }
+                uint[] both = Enumerable.Range(0, stands.Local.IsEmpty ? 1 : (stands.Raw ? stands.Antipode : stands.Split) ? 3 : 2).Where(pane => host.Table[pane] != null).Select(pane => host.Has[pane] & 6).Distinct().ToArray();
+                Check(both.Length <= 1 && (both.Length == 0 ? 0 : both[0]) == window.Seats.PairFlags, $"one view has {string.Join(" and the other ", both)}, and the table says {window.Seats.PairFlags}"); if (window.Seats.PairFlags != 0) shown++; else if (window.Flags != 0) refused++;
+            }
+        }
+        Check(shown > 1000 && refused > 200, $"the walk saw too little: {shown} previews, {refused} refused");
     }
 
     private static void K0T5NobodyElseTouchesAPane()

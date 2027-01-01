@@ -346,6 +346,21 @@ impl LiveSolve {
         self.ok("session.reset", object([("session", text("s-replay")), ("confirm", Value::Bool(true))]));
     }
 
+    /// Goes to the step after the action `to`, on whatever line it is, where the program lets the solver.
+    fn go(&mut self, to: u64) -> bool {
+        self.taken("session.branch.select", object([("confirm", Value::Bool(true)), ("head", Value::Int(to as i64))]))
+    }
+
+    /// Opens a line at the step after the action `at`, where the program lets the solver.
+    fn open_line(&mut self, at: u64, name: Option<&str>) -> bool {
+        let at = ("at", Value::Int(at as i64));
+        let args = match name {
+            Some(name) => object([at, ("name", text(name))]),
+            None => object([at]),
+        };
+        self.taken("session.branch.open", args)
+    }
+
     fn mark(&mut self, name: &str) {
         let args = [("name", text(name)), ("revision", self.layer.revision().to_json())];
         self.ok(CHECKPOINT_SAVE_ROW, object(args));
@@ -548,6 +563,11 @@ fn independent_digests(
     let mut exit_poses: BTreeMap<u64, c600_jumble::levels::Derived> = BTreeMap::new();
     let mut before_exit: BTreeMap<u64, Snapshot> = BTreeMap::new();
     let mut head: u64 = 0;
+    // What stood at each head, and the two ends of each way between two steps, for a solve that has such ways.
+    let action_kind = |frame: &Value| frame.get("transaction")?.get("kind")?.as_str().map(str::to_owned);
+    let branches = frames.iter().any(|frame| action_kind(frame).as_deref() == Some("branch"));
+    let mut stood = BTreeMap::from([(0, (cur_full.clone(), None))]);
+    let mut ways: BTreeMap<u64, [u64; 2]> = BTreeMap::new();
 
     let apply_full_letters = |state: &Snapshot, letters: &[i64]| -> Snapshot {
         let mut r = k.replay(state, &ProtectedSet::none()).expect("replay");
@@ -671,6 +691,14 @@ fn independent_digests(
                 parent.insert(order, head);
                 head = order;
             }
+            "branch" => {
+                let to = tx.get("revision").unwrap().get("head").unwrap().as_str().unwrap()[1..].parse().unwrap();
+                ways.insert(order, [std::mem::replace(&mut head, to), to]);
+                (cur_full, cur_jumble) = stood[&to].clone();
+                if wanted.contains(&(order, 0)) {
+                    out.insert((order, 0), tx.get("post").unwrap().as_str().unwrap().to_owned());
+                }
+            }
             "undo" | "redo" => {
                 let target = tx.get("target").unwrap().as_i64().unwrap() as u64;
                 let is_undo = kind == "undo";
@@ -791,10 +819,22 @@ fn independent_digests(
                             head = target;
                         }
                     }
+                    "branch" => {
+                        head = ways[&target][usize::from(!is_undo)];
+                        (cur_full, cur_jumble) = stood[&head].clone();
+                        if wanted.contains(&(order, 0)) {
+                            out.insert((order, 0), tx.get("post").unwrap().as_str().unwrap().to_owned());
+                        }
+                    }
                     _ => {}
                 }
             }
             _ => {}
+        }
+        if branches {
+            let digest = cur_jumble.as_ref().map(|poses| poses.digest(&menu.expect("menu").context));
+            assert_eq!(digest.as_deref().unwrap_or(cur_full.digest()), tx.get("post").unwrap().as_str().unwrap());
+            stood.entry(head).or_insert_with(|| (cur_full.clone(), cur_jumble.clone()));
         }
     }
     out
@@ -1461,6 +1501,29 @@ fn three_episodes_are_undone_to_the_start_and_redone() {
     film_is_the_solve(&solve);
 }
 
+/// Never: an exit that was undone cannot be made again. After a jumbling turn that was taken back, the exit shows by another
+/// way that nothing is left in the jumbling group, and the redo, which goes without the two, by the retained turns.
+#[test]
+fn an_exit_after_an_undone_jumbling_turn_is_redone() {
+    let mut solve = LiveSolve::new("exit-again", true);
+    solve.commit(&[5]);
+    solve.jumble_on();
+    solve.jumble_twist(0, 12);
+    solve.undo();
+    solve.jumble_twist(0, 1);
+    solve.jumble_off();
+    solve.commit(&[6]);
+    let end = solve.layer.revision().digest.clone();
+    (0..5).for_each(|_| solve.undo());
+    assert_eq!(solve.layer.revision().digest, kernel().solved().digest());
+    (0..5).for_each(|_| solve.redo());
+    assert_eq!(solve.layer.revision().digest, end);
+    film_is_the_solve(&solve);
+    let store = solve.layer.store();
+    let (genesis, log) = (store.genesis.clone().expect("a start"), store.log.clone());
+    assert_eq!((program_says(&genesis, &log), film_says(&genesis, &log)), (None, None));
+}
+
 /// A mark moves nothing and has no place in the film. A return to one is its turns, with Jumble off and on, also when it
 /// is undone and redone.
 #[test]
@@ -1482,6 +1545,86 @@ fn a_return_to_a_mark_is_in_the_film() {
     solve.undo();
     solve.redo();
     solve.jumble_off();
+    film_is_the_solve(&solve);
+}
+
+/// Never: a solve with a plan has no film. The reader keeps no facts of the orbits, and judges an edit, a take-over, Next
+/// and the steps back through them as the solve did, also where an orbit is finished, in another solve and after Jumble.
+#[test]
+fn a_plan_that_is_taken_over_and_next_are_judged_in_the_film_as_in_the_solve() {
+    let mut solve = LiveSolve::new("plan", true);
+    let places = |orbit: i32| -> Vec<i64> {
+        let of = &ctx().model.orbit_id;
+        (0..of.len()).filter(|&place| i32::from(of[place]) == orbit).map(|place| place as i64).collect()
+    };
+    let version = |solve: &LiveSolve, name: &str| solve.layer.records()[name].version as i64;
+    let named =
+        |solve: &LiveSolve, name: &str| object([("record", text(name)), ("version", Value::Int(version(solve, name)))]);
+    let edit = |set: &str, orbit: Option<i64>, to: Value| {
+        let mut fields = BTreeMap::from([("set".to_owned(), text(set)), ("to".to_owned(), to)]);
+        fields.extend(orbit.map(|orbit| ("orbit".to_owned(), Value::Int(orbit))));
+        Value::Object(fields)
+    };
+    let numbers = |list: &[i64]| Value::Array(list.iter().copied().map(Value::Int).collect());
+    let plan = |solve: &mut LiveSolve, orbits: &[i64]| {
+        let pair = |orbit: i64| numbers(&places(orbit as i32)[..2]);
+        let buffers = orbits.iter().map(|&orbit| edit("buffers", Some(orbit), pair(orbit)));
+        let edits = [edit("order", None, numbers(orbits))].into_iter().chain(buffers).collect();
+        solve.ok("solve.plan.set", object([("plan", Value::Array(edits))]));
+    };
+    let take = |solve: &mut LiveSolve, orbit: i64, confirm: bool| {
+        let name = format!("plan/{}", solve.layer.completion().solve);
+        let fields = [("buffers", Value::Bool(true)), ("orbit", Value::Int(orbit)), ("tool", Value::Bool(false))];
+        let Value::Object(mut args) = object(fields) else { panic!() };
+        args.insert("plan".to_owned(), named(solve, &name));
+        args.extend(confirm.then(|| ("confirm".to_owned(), Value::Bool(true))));
+        solve.ok("solve.plan.take", Value::Object(args));
+    };
+    let keep = |solve: &mut LiveSolve, orbit: i32| {
+        let own = places(orbit);
+        solve.ok("target.next.set", object([("destination", Value::Int(own[3])), ("piece", Value::Int(own[2]))]));
+    };
+    let bookmark = |solve: &LiveSolve| object([("bookmark", named(solve, "solving/next"))]);
+    solve.commit(&[1]);
+    plan(&mut solve, &[4, 7]);
+    take(&mut solve, 4, false);
+    keep(&mut solve, 7);
+    solve.commit(&[2, 3]);
+    let args = bookmark(&solve);
+    solve.ok("target.next.activate", args);
+    solve.commit(&[5]);
+    solve.desk_step("desk.undo", Direction::Undo);
+    solve.desk_step("desk.redo", Direction::Redo);
+    solve.undo();
+    // Every orbit but the last one named is finished again.
+    for _ in 0..2 {
+        solve.undo();
+    }
+    solve.redo();
+    solve.scramble(5);
+    plan(&mut solve, &[7]);
+    take(&mut solve, 7, false);
+    keep(&mut solve, 4);
+    let args = bookmark(&solve);
+    solve.ok("target.next.clear", args);
+    solve.jumble_on();
+    plan(&mut solve, &[4]);
+    solve.jumble_off();
+    solve.commit(&[9]);
+    take(&mut solve, 4, true);
+    film_is_the_solve(&solve);
+    // The orbit that is next is told by the state at its own place: the first of the order is finished there.
+    let mut solve = LiveSolve::new("plan-finished", false);
+    let star = |orbit: i64| {
+        let fields =
+            [("kind", text("star")), ("node", Value::Int(1)), ("orbit", Value::Int(orbit)), ("sign", Value::Int(1))];
+        Value::Array(vec![object(fields)])
+    };
+    solve.commit_recipe(star(7));
+    plan(&mut solve, &[4, 7]);
+    take(&mut solve, 7, false);
+    solve.commit_recipe(star(4));
+    take(&mut solve, 4, true);
     film_is_the_solve(&solve);
 }
 
@@ -1607,8 +1750,8 @@ fn a_solve_from_another_state_starts_its_film_there() {
     assert_eq!(positions[0].digest, start.digest());
 }
 
-/// A walk of the solver's own: both kinds of turn, Jumble on and off, undo, redo, a partial undo, a jump, a reset and a
-/// record, which is no step of the moves.
+/// A walk of the solver's own: both kinds of turn, Jumble on and off, undo, redo, a partial undo, a jump, a reset, a way to
+/// a step of any line, a line that is opened, and a record, which is no step of the moves.
 struct Wanderer {
     solve: LiveSolve,
     seed: u64,
@@ -1649,7 +1792,7 @@ impl Wanderer {
 
     fn step(&mut self) {
         let jumble = self.solve.layer.jumbled().is_some();
-        match self.below(100) {
+        match self.below(112) {
             0..=29 if !jumble => {
                 let word: Vec<i64> = (0..1 + self.below(3)).map(|_| 1 + self.below(1_200) as i64).collect();
                 self.solve.commit(&word);
@@ -1662,8 +1805,11 @@ impl Wanderer {
             48..=54 if !jumble => {
                 if let Some((entry, applied)) = self.solve.layer.head_entry().filter(|(_, applied)| *applied > 1) {
                     let keep = 1 + self.below(applied as u64 - 1);
-                    self.solve.partial_undo(entry, keep);
-                    self.made();
+                    let part = [("entry", Value::Int(entry as i64)), ("move", Value::Int(keep as i64))];
+                    // A reset, to which a way can lead, is undone as a whole only.
+                    if self.solve.taken(PARTIAL_UNDO_ROW, object(part)) {
+                        self.made();
+                    }
                 }
             }
             0..=37 if jumble => {
@@ -1698,6 +1844,19 @@ impl Wanderer {
                 // A step of the desk, which leaves the moves as they are, with their redo.
                 self.solve.write_record("notes/walk", &format!("{}", self.seed));
             }
+            100..=108 => {
+                let to = self.below(self.solve.layer.position().order + 1);
+                if self.solve.go(to) {
+                    self.made();
+                }
+            }
+            109..=111 => {
+                let at = self.solve.layer.completion().solve.max(self.below(self.solve.layer.position().order + 1));
+                let name = (self.below(2) == 0).then_some("another way");
+                if self.solve.open_line(at, name) {
+                    self.made();
+                }
+            }
             _ => {}
         }
         let moves = self.solve.layer.position().moves;
@@ -1707,20 +1866,22 @@ impl Wanderer {
 
 #[test]
 fn a_random_walk_is_the_live_solve_at_every_entry() {
-    let (mut exits, mut entered, mut jumps, mut resets) = (0, 0, 0, 0);
+    let (mut exits, mut entered, mut jumps, mut resets, mut ways) = (0, 0, 0, 0, 0);
     for seed in [0x9e37_79b9_7f4a_7c15, 0x1234_5678_9abc_def1, 0x0bad_cafe_dead_beef] {
         let solve = LiveSolve::new("walk", true);
         let mut walk = Wanderer { solve, seed, undo: Vec::new(), redo: Vec::new() };
-        (0..160).for_each(|_| walk.step());
+        (0..230).for_each(|_| walk.step());
         film_is_the_solve(&walk.solve);
         let log = &walk.solve.layer.store().log;
         exits += log.iter().filter(|tx| tx.kind == TransactionKind::Exit).count();
         entered += log.iter().filter(|tx| tx.kind == TransactionKind::Crossing).count();
         jumps += log.iter().filter(|tx| tx.row == ROLLBACK_ROW).count();
         resets += log.iter().filter(|tx| tx.row == "session.reset" && tx.kind != TransactionKind::Record).count();
+        ways += log.iter().filter(|tx| tx.kind == TransactionKind::Branch).count();
     }
-    let met = (exits, entered, jumps, resets);
-    assert!(exits >= 10 && entered >= 15 && jumps >= 20 && resets >= 4, "the walks met too little: {met:?}");
+    let met = (exits, entered, jumps, resets, ways);
+    let enough = exits >= 10 && entered >= 15 && jumps >= 20 && resets >= 4 && ways >= 20;
+    assert!(enough, "the walks met too little: {met:?}");
 }
 
 // ---------- The journal between the plan and the reading ----------
@@ -1914,6 +2075,37 @@ fn a_stop_is_heard_inside_one_word_of_100_000_turns() {
     assert!(silence < need, "planning, silent for {silence:?}; a whole solve of 2,000 turns needs {need:?}");
 }
 
+/// Under Strict the locks are asked about every turn of a word, after the word is turned. A stop is heard there as well, and
+/// it is no verdict.
+#[test]
+fn a_stop_is_heard_while_the_locks_judge_a_long_word() {
+    let inside = |piece: usize, letter: i64| ctx().model.in_sig(piece, (letter as usize - 1) / 2);
+    let place = (0..c600_kernel::PIECES).find(|&piece| ctx().model.orbit_id[piece] >= 0).unwrap();
+    let free: Vec<i64> = (1..=1_200).filter(|&letter| !inside(place, letter)).collect();
+    let word: Vec<i64> = free.iter().copied().cycle().take(20_000).collect();
+    let members = |list: &str| (list == "places").then_some(Value::Int(place as i64)).into_iter().collect();
+    let held = object(["groups", "orbits", "pieces", "places"].map(|list| (list, Value::Array(members(list)))));
+    let [closed, open] = [("judged-closed", true), ("judged-open", false)].map(|(name, on)| {
+        let mut solve = LiveSolve::new(name, false);
+        solve.set_policy("strict");
+        let args = [("holds", held.clone()), ("name", text("one")), ("on", Value::Bool(on))];
+        solve.ok("protection.layer.save", object(args));
+        solve.commit(&word);
+        solve
+    });
+    let asked = |solve: &LiveSolve| silences(|stop| plan_with(&solve.root, None, stop)).len() - 1;
+    let (judged, free) = (asked(&closed), asked(&open));
+    assert!(judged >= free + word.len() / STOP_TURN_LIMIT, "asked {judged} times, and {free} with the layer open");
+    for at in 1..=judged {
+        let mut asked = 0;
+        let stopped = replay::plan(&closed.root, None, None, kernel(), None, JumblePolicy::Show, &mut || {
+            asked += 1;
+            asked == at
+        });
+        assert_eq!((stopped.err().map(|error| error.code), asked), (Some(code::BY_USER), at));
+    }
+}
+
 #[test]
 fn a_stop_is_heard_while_a_jumble_witness_is_derived() {
     let turns = |n: i64| (0..n).map(|i| (i * 7) % 1_200 + 1).collect::<Vec<i64>>();
@@ -2071,6 +2263,15 @@ fn altered(tx: &Transaction, log: &[Transaction]) -> Vec<(&'static str, Transact
             }
         }
     });
+    with("a hidden line", &|t| {
+        for value in t.records.iter_mut().filter_map(|write| write.value.as_mut()) {
+            if let Value::Object(fields) = &mut value.payload {
+                fields.entry("dropped".into()).and_modify(|dropped| *dropped = Value::Bool(true));
+            }
+        }
+    });
+    with("a record of another", &|t| t.records.iter_mut().for_each(|write| write.name.push('0')));
+    with("a record twice", &|t| t.records.extend(t.records.clone()));
     with("rotation", &|t| {
         let other = log.iter().filter(|other| other.order != t.order).find_map(|other| other.rotation.clone());
         if t.rotation.is_some() {
@@ -2149,6 +2350,138 @@ fn the_plan_refuses_what_the_program_refuses_of_retained_moves() {
     assert!(with_desk > refused + 60, "only {} more alterations were refused", with_desk - refused);
 }
 
+/// Ways to steps of other lines, with Jumble off: a line that is opened with a name and without one, and one that is left
+/// for another; each is undone and repeated.
+#[test]
+fn the_plan_refuses_what_the_program_refuses_of_a_way_between_lines() {
+    let mut solve = LiveSolve::new("verdicts-lines", false);
+    solve.commit(&[5, 6]);
+    solve.commit(&[7]);
+    assert!(solve.open_line(1, Some("another way")));
+    solve.commit(&[8]);
+    assert!(solve.go(2));
+    solve.undo();
+    solve.redo();
+    assert!(solve.open_line(4, None));
+    solve.undo();
+    solve.ok("session.branch.take", object([("line", Value::Int(3))]));
+    solve.ok("session.branch.name", object([("line", Value::Int(0)), ("name", text("the first one"))]));
+    solve.commit(&[9]);
+    film_is_the_solve(&solve);
+    let refused = refusals_agree(solve.layer.store());
+    assert!(refused > 200, "only {refused} alterations were refused");
+}
+
+/// The same with an episode of Jumble on the way, and with orbits that are locked where the way does not move them.
+#[test]
+fn the_plan_refuses_what_the_program_refuses_of_a_way_over_crossings() {
+    let mut solve = LiveSolve::new("verdicts-crossings", true);
+    solve.commit(&[4]);
+    solve.jumble_on();
+    solve.jumble_twist(0, 1);
+    solve.jumble_off();
+    assert!(solve.go(1));
+    solve.commit(&[9]);
+    assert!(solve.go(3), "into Jumble");
+    solve.undo();
+    solve.redo();
+    assert!(solve.go(4));
+    solve.jumble_on();
+    film_is_the_solve(&solve);
+    let refused = refusals_agree(solve.layer.store());
+    assert!(refused > 200, "only {refused} alterations were refused");
+}
+
+/// Never: a journal in which a way moves what a closed lock holds, though each of its two ends agrees with its record.
+#[test]
+fn the_plan_refuses_a_way_that_a_lock_holds_as_the_program_does() {
+    for policy in ["net", "strict"] {
+        let mut free = LiveSolve::new("held-way", false);
+        free.set_policy("strict");
+        free.set_policy(policy);
+        free.commit(&[1]);
+        free.set_orbits(&[], false);
+        assert!(free.go(0));
+        free.undo();
+        let store = free.layer.store();
+        let genesis = store.genesis.clone().expect("a start");
+        for last in [5, 6] {
+            // The orbit is locked from the action 4 on, so the way and its undo would move its pieces.
+            let mut log = store.log[..last].to_vec();
+            log[3..].iter_mut().for_each(|tx| tx.orbits = vec![20]);
+            let (program, film) = (program_says(&genesis, &log), film_says(&genesis, &log));
+            assert_eq!(program, film, "{policy}, {last}");
+            assert!(program.is_some(), "{policy}, {last}: a lock is passed over");
+        }
+        assert_eq!((program_says(&genesis, &store.log), film_says(&genesis, &store.log)), (None, None), "{policy}");
+    }
+}
+
+/// The same for a closed layer of locks, which the record of the action does not name: a way and the undo of a way that
+/// would move what it holds.
+#[test]
+fn the_plan_refuses_a_way_that_a_closed_layer_holds_as_the_program_does() {
+    let effect = kernel().effect(&kernel().word(&[1]).unwrap()).unwrap();
+    let moved = effect.source().iter().zip(effect.destination()).find(|(from, to)| from != to).unwrap().0;
+    let place = i64::from(kernel().slot_positions()[*moved as usize]);
+    for (policy, guard) in
+        ["net", "strict"].into_iter().flat_map(|policy| ["places", "orbits"].map(|guard| (policy, guard)))
+    {
+        let solve = |tag: &str| {
+            let mut solve = LiveSolve::new(tag, false);
+            solve.set_policy("strict");
+            solve.set_policy(policy);
+            solve.commit(&[1]);
+            solve
+        };
+        let close = |solve: &mut LiveSolve| {
+            let held = |list: &str| {
+                let member = if list == "orbits" { 20 } else { place };
+                Value::Array((list == guard).then_some(Value::Int(member)).into_iter().collect())
+            };
+            let holds = object(["places", "pieces", "groups", "orbits"].map(|list| (list, held(list))));
+            let args = [("name", text("Ring")), ("holds", holds), ("on", Value::Bool(true))];
+            solve.ok("protection.layer.save", object(args));
+        };
+        for back in [false, true] {
+            let (mut held, mut free) = (solve("held-by-a-layer"), solve("held-by-none"));
+            if back {
+                assert!(held.go(0) && free.go(0));
+            }
+            close(&mut held);
+            free.write_record("notes/free", "0");
+            match back {
+                true => free.undo(),
+                false => assert!(!held.go(0) && free.go(0), "{policy}, {guard}"),
+            }
+            let store = held.layer.store();
+            let (genesis, mut log) = (store.genesis.clone().expect("a start"), store.log.clone());
+            assert_eq!((program_says(&genesis, &log), film_says(&genesis, &log)), (None, None), "{policy}, {guard}");
+            let (now, mut next) = (log.last().unwrap().revision.clone(), free.layer.store().log[log.len()].clone());
+            (next.revision.workspace, next.revision.protection) = (now.workspace, now.protection);
+            log.push(next);
+            let (program, film) = (program_says(&genesis, &log), film_says(&genesis, &log));
+            assert_eq!(program, film, "{policy}, {guard}, {back}");
+            assert!(program.is_some(), "{policy}, {guard}, {back}: a layer is passed over");
+        }
+    }
+}
+
+/// Never: a solve that the program made and that the film refuses. A way over more commits than one recipe has steps is
+/// judged as one word, here as there.
+#[test]
+fn a_way_over_many_commits_past_a_lock_is_in_the_film() {
+    let mut solve = LiveSolve::new("long-way", false);
+    solve.set_policy("strict");
+    solve.set_policy("net");
+    solve.set_orbits(&[20], false);
+    (0..257).for_each(|_| solve.commit(&[1, -1]));
+    assert!(solve.go(0));
+    solve.undo();
+    solve.redo();
+    film_is_the_solve(&solve);
+}
+
 /// A part of a scramble is never undone, so neither the program nor the film takes a journal in which one is.
 #[test]
 fn the_plan_refuses_a_part_of_a_scramble_undone_as_the_program_does() {
@@ -2196,13 +2529,32 @@ fn the_plan_refuses_what_the_program_refuses_after_an_exit() {
     assert!(refused > 140, "only {refused} alterations were refused");
 }
 
+/// What is locked: an orbit by itself, or a closed layer of a place, of a piece or of a whole orbit.
 #[test]
-fn the_plan_refuses_a_move_of_a_protected_orbit_with_the_program_s_code() {
-    for policy in ["net", "strict"] {
+fn the_plan_refuses_a_move_of_what_is_locked_with_the_program_s_code() {
+    let effect = kernel().effect(&kernel().word(&[1]).unwrap()).unwrap();
+    let moved = effect.source().iter().zip(effect.destination()).find(|(from, to)| from != to).unwrap().0;
+    let place = i64::from(kernel().slot_positions()[*moved as usize]);
+    let guards = ["orbit", "places", "pieces", "orbits"];
+    for (policy, guard) in ["net", "strict"].into_iter().flat_map(|policy| guards.map(|guard| (policy, guard))) {
         let mut guarded = LiveSolve::new("guarded", true);
         guarded.set_policy("strict");
         guarded.set_policy(policy);
-        guarded.set_orbits(&[20], false);
+        let single: &[usize] = if guard == "orbit" { &[20] } else { &[] };
+        if guard == "orbit" {
+            guarded.set_orbits(&[20], false);
+        } else {
+            let held = |list: &str| {
+                let member = if list == "orbits" { 20 } else { place };
+                Value::Array((list == guard).then_some(Value::Int(member)).into_iter().collect())
+            };
+            let holds = object(["places", "pieces", "groups", "orbits"].map(|list| (list, held(list))));
+            guarded.ok(
+                "protection.layer.save",
+                object([("name", text("Ring")), ("holds", holds), ("on", Value::Bool(true))]),
+            );
+        }
+        let policy = format!("{policy}, {guard}");
         // The same actions where nothing is protected, after as many others.
         let mut free = LiveSolve::new("free", true);
         (0..3).for_each(|n| free.write_record("notes/free", &format!("{n}")));
@@ -2215,7 +2567,7 @@ fn the_plan_refuses_a_move_of_a_protected_orbit_with_the_program_s_code() {
         let now = log[2].revision.clone();
         let forged = |tx: &Transaction| {
             let mut tx = tx.clone();
-            tx.orbits = vec![20];
+            tx.orbits = single.to_vec();
             (tx.revision.workspace, tx.revision.protection) = (now.workspace, now.protection);
             tx
         };

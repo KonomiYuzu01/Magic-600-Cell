@@ -17,7 +17,6 @@ pub const PAGE_BYTES: usize = 128 * 1024;
 const NO_SCRAMBLE: &str = "A scramble is not saved as a macro.";
 const NO_WORD: &str = "Only turns that the solver committed with Jumble off become a macro: no start, reset or import.";
 const NO_RUN: &str = "These entries do not follow each other.";
-const NO_BRANCH: &str = "A branch is not continued here: go back to a place that you marked on it.";
 /// What the page says when an action of this opening has no note because the note could not be written.
 const NO_TIME: &str = "Time not recorded.";
 
@@ -433,7 +432,7 @@ impl<S: Store> CommandLayer<S> {
             let saved = self.turns_of(order).and_then(|_| self.availability(MACRO_SAVE_ROW));
             let hint = |()| object([("entry", number(order)), ("row", text(MACRO_SAVE_ROW))]);
             actions.insert("save".into(), saved.map_or_else(|error| unavailable(&error.detail), hint));
-            actions.insert("branch".into(), unavailable(NO_BRANCH));
+            actions.insert("branch".into(), self.branch_action(order));
         }
         let row = object([
             ("entry", number(order)),
@@ -456,8 +455,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// Resolve {history, at, entry, action, move?, from?} against a fresh reading.
     /// "undo" and "redo" are single steps. "rollback" undoes to an earlier
-    /// entry or rolls forward to a redo entry. Zero is only a rollback to
-    /// the start. The host still routes an opening undo through lifecycle
+    /// entry or rolls forward to a redo entry. "branch" goes to an entry of any
+    /// line. Zero is the start, to which only these two go. The host still routes an opening undo through lifecycle
     /// (only it knows whether a previous solve exists). For partial undo, move defaults
     /// to one letter back. "save" gives the row that keeps the entry, or the
     /// entries `from` to it, as a macro; the window adds the name. Copy returns
@@ -491,6 +490,7 @@ impl<S: Store> CommandLayer<S> {
         if order == 0 {
             return match (history, action) {
                 (History::Moves, "rollback") => Ok(self.roll_action(0)),
+                (History::Moves, "branch") => Ok(self.branch_action(0)),
                 _ => Err(gone()),
             };
         }
@@ -520,7 +520,7 @@ impl<S: Store> CommandLayer<S> {
                 Import::mark(word, import.filter(|_| action == "preview"))
             }
             "save" => self.save_action(from.unwrap_or(order), order),
-            "branch" => unavailable(NO_BRANCH),
+            "branch" => self.branch_action(order),
             _ => return Err(form()),
         })
     }
@@ -565,6 +565,15 @@ impl<S: Store> CommandLayer<S> {
             }
         }
         action
+    }
+
+    /// The way to the step that the solver was at after the entry `order`, on whatever line it is. What the closed locks say
+    /// of it is in the reading `solve.tree`, as is how far it is.
+    fn branch_action(&self, order: u64) -> Value {
+        match self.leads_to(order, false) {
+            Ok(_) => self.press_action(branches::SELECT, object([("head", number(order))]), true),
+            Err(error) => unavailable(&error.detail),
+        }
     }
 
     fn press_action(&self, row: &str, args: Value, confirm: bool) -> Value {

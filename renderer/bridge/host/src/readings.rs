@@ -27,9 +27,11 @@
 //! | `{"read": "object.find", "text"}` | `{"object", "places"}` or `{"pending"}`: `find.rs` |
 //! | `{"read": "setup.rows", "for"}` | `{"rows", "position", "count", "table"}` or `{"why"}`: `setups.rs` |
 //! | `{"read": "solve.goals"}` | [`CommandLayer::solve_goals`]: the solver's goals in this solve, each with its steps for each line |
+//! | `{"read": "solve.tree", "from", "limit", "at"}`, `{"read": "solve.tree", "way"}` | [`CommandLayer::solve_tree`]: a page of the lines, the goals and the stretches of this solve, and how far a step is |
 //! | `{"read": "solve.locks"}` | `{"policy", "layers": [layer, ...], "omitted"}`: `readings/locks.rs` |
 //! | `{"read": "solve.locks", "layer", "slots"}` | `{"layer", "holds", "slots"}`: what one layer holds |
-//! | `solve.tree`, `solve.plan`, `solve.day` | the file of the same name in `readings/`; not built yet, and refused with `KN5:input.row_not_built` |
+//! | `{"read": "solve.plan"}` | [`CommandLayer::solve_plan`]: the solver's plan, a tile for each orbit, and the orbit that is next in it |
+//! | `{"read": "solve.day", "since"}` | what was done in the solve since that time ([`CommandLayer::solve_day`]), with `documents` and `unsaved`: how many are open, and how many of those no file holds for certain |
 //!
 //! ## An answer
 //!
@@ -54,9 +56,10 @@
 //!   record that gives no macro, and `refusal` is what `macro.add` answers for this macro now. `next` is the last record of
 //!   the page.
 //!   - `origin` is `{"kind", "phase", "entries", "label"}`, or null with `word`. `kind` is `program`, `imported`, `typed`,
-//!     `phase`, `history`, `recorded` or `kept`; `phase` names the phase and `entries` is `{"first", "last"}` where it was
-//!     saved from one; `label` is OV-5's label when a program had a part in the word. `ways` are the ways of the program's
-//!     table in it. `saved` is the time of this version, or null when no note has it.
+//!     `phase`, `history`, `recorded`, `kept` or `variant`; `phase` names the phase and `entries` is `{"first", "last"}`
+//!     where it was saved from one; `label` is OV-5's label when a program had a part in the word. One that
+//!     `macro.variant.create` made has `variant` too, whatever its kind: `{"record", "version", "transform"}`. `ways` are
+//!     the ways of the program's table in it. `saved` is the time of this version, or null when no note has it.
 //!   - `tile` is null or `{"lit", "colour"}`, and `note` a text, as `macro.metadata.set` keeps them. `sockets` is the list
 //!     that `macro.socket.set` keeps, in the solver's order, empty without one ([`c600_command::layer::sockets`]).
 //!   - `effect` is `[[orbit, pieces, stickers], ...]`: how many of each orbit the word carries elsewhere, with -1 for the
@@ -143,6 +146,8 @@ pub(crate) struct Beside {
     pub laying: places::Laying,
     pub names: crate::find::Names,
     pub pieces: piece::Pieces,
+    /// How many documents are open, and how many of them no file holds for certain.
+    pub documents: [usize; 2],
     /// Where the page of a piece reads; a session without a journal has none.
     pub source: Option<piece::Source>,
     pub route: Route,
@@ -153,7 +158,9 @@ impl Beside {
         let services = turns.services();
         let (setups, effects, names) = (services.setups.clone(), services.effects.clone(), services.names.clone());
         let (pieces, laying) = (services.pieces.clone(), services.laying.clone());
-        Self { setups, effects, laying, names, pieces, source: turns.piece_source(), route: turns.route() }
+        let documents = [services.open(), services.unsaved()];
+        let (source, route) = (turns.piece_source(), turns.route());
+        Self { setups, effects, laying, names, pieces, documents, source, route }
     }
 }
 
@@ -189,7 +196,7 @@ pub(crate) fn answer<S: Store>(layer: &mut CommandLayer<S>, beside: Beside, requ
         "solve.tree" => tree::read(layer, &asked),
         "solve.locks" => locks::read(layer, &asked),
         "solve.plan" => plan::read(layer, &asked),
-        "solve.day" => day::read(layer, &asked),
+        "solve.day" => day::read(layer, beside.documents, &asked),
         "macro.selected" if bare => Ok(selected(layer, &beside.effects)),
         "draft.phases" if bare => Ok(phases(layer)),
         "solve.roles" if bare => crate::roles::roles(layer),

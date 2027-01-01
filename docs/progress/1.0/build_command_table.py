@@ -504,8 +504,8 @@ c("intent.set", "Set work intent", "workspace", ["T-36"], undo="workspace", cont
 c("view.residuals", "Residuals and invariant diagnostics", "query", ["T-37"])
 c("view.findings", "Findings", "view", ["T-38", "T-39"], key04="Shift+F12")
 c("orbit.switch", "Switch work orbit", "workspace", ["T-40"], undo="workspace")
-c("view.recommendations", "Recommendations", "query", ["T-41"], job=True,
-  note="ranking only; never grants permission or executes")
+c("view.recommendations", "Candidate facts", "query", ["T-41"], job=True,
+  note="lists candidate facts in a neutral order without ranking; never grants permission or executes")
 c("view.names", "Names and addresses", "view", ["T-42"])
 # macros
 c("macro.base.open", "Open Macro Base", "view", ["T-43"], key04="F3")

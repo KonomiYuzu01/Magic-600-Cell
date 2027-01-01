@@ -154,11 +154,19 @@ impl Default for SolveTree {
     }
 }
 
-const HIDDEN: &str = "This line is hidden. Show it again first.";
+pub(crate) const HIDDEN: &str = "This line is hidden. Show it again first.";
+pub(crate) const NO_STEP: &str = "There is no such step.";
+pub(crate) const THERE: &str = "You are there already.";
+pub(crate) const HELD: &str = "A closed lock holds what the way there would move.";
 const ELSEWHERE: &str = "This is in another solve.";
 const NO_LINE: &str = "There is no such line.";
 const NOT_HERE: &str = "No step of this goal is on the way to here.";
 const NOT_MADE_LAST: &str = "You went to these steps, so an undo does not reach them. Go to the goal's start.";
+
+/// Why a way of `turns` turns is too long.
+pub(crate) fn too_long(turns: u64) -> String {
+    format!("This step is {turns} turns away. One way has at most {LONGEST}.")
+}
 
 impl SolveTree {
     /// A session at its start.
@@ -334,6 +342,16 @@ impl SolveTree {
         self.stands[&self.solve()]
     }
 
+    /// The name that the solver gave `line`.
+    pub fn name(&self, line: u64) -> Option<&str> {
+        self.said.get(&line)?.name.as_deref()
+    }
+
+    /// The solve in which the solver was after the act `order`, by the action that began it.
+    pub fn solve_of(&self, order: u64) -> Option<u64> {
+        self.steps.get(&order).map(|step| step.solve)
+    }
+
     /// The line that holds the act `order`.
     pub fn holder(&self, order: u64) -> Option<u64> {
         self.steps.get(&order).map(|step| step.line)
@@ -371,7 +389,7 @@ impl SolveTree {
     /// step. A step that only dropped lines have is nowhere to go to.
     pub fn going(&self, to: u64) -> Result<Place, &'static str> {
         let step = self.resolved(to);
-        let held = self.steps.get(&step).ok_or("There is no such step.")?;
+        let held = self.steps.get(&step).ok_or(NO_STEP)?;
         if held.solve != self.solve() {
             return Err(ELSEWHERE);
         }
@@ -449,12 +467,10 @@ impl SolveTree {
         let way = self.way(to)?;
         let why = match self.going(to) {
             Err(why) => Some(why.to_owned()),
-            Ok(place) if place == self.at => Some("You are there already.".to_owned()),
+            Ok(place) if place == self.at => Some(THERE.to_owned()),
             Ok(_) if barred.is_some() => barred.map(str::to_owned),
-            Ok(_) if way.turns > LONGEST => {
-                Some(format!("This step is {} turns away. One way has at most {LONGEST}.", way.turns))
-            }
-            Ok(_) => (!held.is_empty()).then(|| "A closed lock holds what the way there would move.".to_owned()),
+            Ok(_) if way.turns > LONGEST => Some(too_long(way.turns)),
+            Ok(_) => (!held.is_empty()).then(|| HELD.to_owned()),
         };
         Some(json::object([
             ("back", number(way.back)),

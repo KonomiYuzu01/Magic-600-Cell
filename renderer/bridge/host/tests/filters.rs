@@ -579,6 +579,60 @@ fn a_filter_hides_no_protected_or_blocked_piece_unsaid() {
     assert_eq!(mask.iter().filter(|&&byte| byte & MASK_PREVIEW != 0).count(), moved, "every piece that the word moves");
 }
 
+/// What a closed layer holds is protected as an orbit is that is locked by itself: a filter reads it with `protected`, the
+/// mask marks it, and what of it is left out is counted. So is what of it the open preview would move. Once the layer is open
+/// nothing of it is.
+#[test]
+fn a_filter_and_its_marks_see_what_a_closed_layer_holds() {
+    let run = Run::open("layer");
+    let orbits = &exact().model.orbit_id;
+    let effect = kernel().effect(&kernel().word(&[3]).unwrap()).unwrap();
+    let slot_piece = &exact().model.slot_piece;
+    let moved: BTreeSet<usize> = effect.source().iter().map(|&slot| slot_piece[slot as usize] as usize).collect();
+    let of_30 = |piece: &usize| orbits[*piece] == 30;
+    let others: Vec<usize> = moved.iter().copied().filter(|piece| !of_30(piece) && orbits[*piece] >= 0).collect();
+    let still = (0..PIECES).find(|piece| orbits[*piece] >= 0 && !of_30(piece) && !moved.contains(piece)).unwrap();
+    // The puzzle is solved, so every piece has the number of its place.
+    let mut held: BTreeSet<usize> = (0..PIECES).filter(of_30).collect();
+    held.extend([others[0], others[1], still]);
+    let layer = format!(
+        r#"{{"name":"two","holds":{{"places":[{},{still}],"pieces":[{}],"groups":[],"orbits":[30]}},"on":true}}"#,
+        others[0], others[1]
+    );
+    run.done("protection.layer.save", &parsed(&layer));
+
+    run.apply(r#"{"text":"protected"}"#);
+    let marked = |bits: u8| {
+        let mask = run.mask(APPLIED).expect("a mask").0;
+        (0..PIECES).filter(|&piece| mask[piece] & bits != 0).collect::<BTreeSet<_>>()
+    };
+    run.shown();
+    assert_eq!((marked(MASK_WORK), marked(MASK_PROTECTED)), (held.clone(), held.clone()));
+
+    run.apply(r#"{"text":"O30 & cell(C3)"}"#);
+    let hidden = || at(&run.shown(), "shown/hidden_marks");
+    let (quiet, shown) = (hidden(), marked(MASK_WORK));
+    assert_eq!(count(&quiet, "protected/pieces"), held.difference(&shown).count());
+    assert_eq!(list(&quiet, "protected/orbits"), [Value::Int(30)]);
+    let closed = parsed(r#"[{"layer":{"record":"lock/1","version":1},"name":"two"}]"#);
+    assert_eq!(at(&quiet, "protected/layers"), closed);
+
+    run.done("operation.preview", &parsed(r#"{"draft":{"recipe":[{"kind":"word","moves":[3]}]}}"#));
+    let blocked: BTreeSet<usize> = held.intersection(&moved).copied().collect();
+    let told = hidden();
+    assert_eq!(marked(MASK_BLOCKED), blocked);
+    assert!(blocked.contains(&others[0]) && blocked.contains(&others[1]) && !blocked.contains(&still));
+    assert_eq!(count(&told, "blocked/pieces"), blocked.difference(&shown).count());
+
+    run.done(
+        "protection.layer.switch",
+        &parsed(r#"{"layer":{"record":"lock/1","version":1},"on":false,"confirm":true}"#),
+    );
+    let open = hidden();
+    assert_eq!((marked(MASK_PROTECTED), marked(MASK_BLOCKED)), Default::default());
+    assert_eq!((count(&open, "protected/pieces"), list(&open, "protected/layers").len()), (0, 0));
+}
+
 /// Never: a mark is of a preview that can no longer be committed. While a longer word takes the place of the shown one,
 /// neither is open, so nothing is marked or counted for a preview, and the protected and the selected pieces keep
 /// theirs. The new word brings its own marks, and a word that is given up gives the older one's back.

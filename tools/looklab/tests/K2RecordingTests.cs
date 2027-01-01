@@ -138,7 +138,7 @@ internal static partial class Program
                     ["macros"] = new JsonArray(Library.Select(pair => (JsonNode)new JsonObject
                     {
                         ["origin"] = new JsonObject { ["kind"] = pair.Value.Origin, ["phase"] = null, ["entries"] = null, ["label"] = null },
-                        ["saved"] = null, ["ways"] = new JsonArray(), ["tile"] = null, ["note"] = "", ["effect"] = JsonNode.Parse("[[0,1,1]]"), ["pending"] = false,
+                        ["saved"] = null, ["ways"] = new JsonArray(), ["tile"] = null, ["note"] = "", ["sockets"] = new JsonArray(), ["effect"] = JsonNode.Parse("[[0,1,1]]"), ["pending"] = false,
                         ["reference"] = new JsonObject { ["record"] = "macro/" + pair.Key, ["version"] = pair.Value.Version }, ["name"] = pair.Key,
                         ["word"] = new JsonObject { ["alphabet"] = "full", ["length"] = pair.Value.Letters.Length, ["literal"] = pair.Key + pair.Value.Version },
                         ["refusal"] = null,

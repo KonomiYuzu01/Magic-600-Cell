@@ -97,7 +97,7 @@ pub(super) fn none<T>(code: &'static str, why: impl Into<String>) -> Result<T, E
 
 impl<S: Store> CommandLayer<S> {
     /// The node of the head, as the revision names it.
-    fn stands_on(&self) -> u64 {
+    pub(super) fn stands_on(&self) -> u64 {
         self.revision.head[1..].parse().expect("the head names an action")
     }
 
@@ -112,15 +112,20 @@ impl<S: Store> CommandLayer<S> {
         let whole = |facts: CompletionFacts| facts.orbits[1..].iter().filter(|row| row.home == row.pieces).count();
         let finished = or_null(self.completion().facts.map(|facts| number(whole(facts) as u64)));
         let role = |role: Option<i64>| or_null(role.map(Value::Int));
-        let locked = self.protected.orbits().iter().map(|&orbit| number(orbit as u64)).collect();
-        let then = json::object([
+        let locked = self.locked_orbits().iter().map(|&orbit| number(orbit as u64)).collect();
+        let locks = self.locks();
+        // Only where one is closed: a mark of before the layers says nothing of them either.
+        let layers = locks.has_layers().then(|| ("layers", locks.named_layers()));
+        let then = [
             ("buffers", Value::Array(roles::buffers(self).map(role).to_vec())),
             ("locked", Value::Array(locked)),
             ("orbit", role(roles::working_orbit(self))),
             ("policy", text(policy_name(self.policy))),
             ("settings", self.settings()),
             ("target", role(self.current_target().map(|target| target.piece))),
-        ]);
+        ];
+        let then =
+            Value::Object(then.into_iter().chain(layers).map(|(name, value)| (name.to_owned(), value)).collect());
         let [entry, puzzle, state] = self.mark_place();
         let payload = [entry, ("finished", finished), ("name", text(name)), puzzle, state, ("then", then)];
         let value = RecordValue { payload: json::object(payload), provenance: SAVE_ROW.to_owned() };
@@ -187,7 +192,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The steps before a commit: the token, the commit lane, the binding, the token's revisions and the head's digest.
-    fn commits_now(&mut self, invocation: &Invocation) -> Result<(), Error> {
+    pub(super) fn commits_now(&mut self, invocation: &Invocation) -> Result<(), Error> {
         let token = self.authenticate(invocation)?;
         self.commit_lane()?;
         self.bound(&token, invocation)?;
@@ -287,6 +292,11 @@ impl<S: Store> CommandLayer<S> {
             prints: self.prints(),
         };
         self.marks.kept.insert(t.order, mark);
+    }
+
+    /// The actions that saved a mark, each version by itself: the older one of a name stays.
+    pub(super) fn marks_saved(&self) -> impl Iterator<Item = &u64> {
+        self.marks.kept.keys()
     }
 
     /// The newest mark of the present solve in the state `state`. Marks in one state are one place.

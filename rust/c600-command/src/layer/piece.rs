@@ -163,11 +163,13 @@ impl<S: Store> CommandLayer<S> {
             ..FilterAtomDeps::default()
         };
         let reads = holders.map_or(&all, |holders| &holders.deps);
+        // Where a layer holds single places and pieces, what is protected is known for one state.
+        let (locks, same_state) = (self.locks(), || inputs.snapshot.digest() == self.current.digest());
         self.revision.mode == MODE
-            && (!reads.state || inputs.snapshot.digest() == self.current.digest())
+            && (!reads.state || same_state())
             && (!reads.working_orbit || inputs.working_orbit == self.working_orbit())
             && (!reads.selected || inputs.selected_piece == self.selected_piece())
-            && (!reads.protected || inputs.protected_orbits == self.protected.orbits())
+            && (!reads.protected || (inputs.locks.hold_the_same(&locks) && (!locks.has_layers() || same_state())))
             && (!reads.preview || then.preview == self.open_preview_basis())
     }
 }
@@ -321,7 +323,7 @@ mod tests {
         }
         // Each filter alone, since another one's dependencies would hide a missing one of its own.
         type Change = (&'static str, fn(&mut Solve));
-        let changes: [Change; 10] = [
+        let changes: [Change; 12] = [
             ("an orbit", |solve| drop(solve.run("orbit.switch", json::object([("orbit", Value::Int(3))])))),
             ("a piece", |solve| solve.layer.set_selected_piece(Some(70)).unwrap()),
             ("a lock", |solve| {
@@ -331,6 +333,19 @@ mod tests {
             ("no lock", |solve| {
                 let args = [("confirm", Value::Bool(true)), ("orbits", Value::Array(Vec::new()))];
                 drop(solve.run("protection.orbit.set", json::object(args)))
+            }),
+            ("a layer", |solve| {
+                // A piece and the place of another one, which the solver closes without their orbits.
+                let list = |members: &[i64]| Value::Array(members.iter().copied().map(Value::Int).collect());
+                let holds = [("groups", &[][..]), ("orbits", &[]), ("pieces", &[14]), ("places", &[70])];
+                let holds = json::object(holds.map(|(name, members)| (name, list(members))));
+                let args = [("holds", holds), ("name", Value::String("two".to_owned())), ("on", Value::Bool(true))];
+                drop(solve.run("protection.layer.save", json::object(args)))
+            }),
+            ("an open layer", |solve| {
+                let layer = [("record", Value::String("lock/1".to_owned())), ("version", Value::Int(1))];
+                let args = [("confirm", Value::Bool(true)), ("layer", json::object(layer)), ("on", Value::Bool(false))];
+                drop(solve.run("protection.layer.switch", json::object(args)))
             }),
             ("a preview", |solve| assert!(solve.preview(3) > 0)),
             ("another preview", |solve| assert!(solve.preview(9) > 0)),
@@ -381,6 +396,7 @@ mod tests {
         assert_eq!(read("an orbit"), ["active"]);
         assert_eq!(read("a piece"), ["selected"]);
         assert_eq!((read("a lock"), read("no lock")), (&["protected"][..], &["protected"][..]));
+        assert_eq!((read("a layer"), read("an open layer")), (&["protected"][..], &["protected"][..]));
         assert_eq!((read("a preview"), read("another preview")), (&["preview"][..], &["preview"][..]));
         assert!(["state", "preview"].iter().all(|name| read("a turn").contains(name)), "{again:?}");
         assert!(!read("a turn").contains(&"orbit"), "{again:?}");

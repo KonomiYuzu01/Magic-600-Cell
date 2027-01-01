@@ -124,12 +124,16 @@ public interface IViewSeat
 // nothing of it over a change. The window sets it, in its own thread, before it shows its first part.
 public static class PartStyles
 {
-    private static IPartStyle? now;
-    public static IPartStyle Now => now ?? throw new InvalidOperationException("no style stands yet");
-    public static bool Stands => now != null;
+    private static IPartStyle? chosen, safe;
+    public static IPartStyle Now => safe ?? chosen ?? throw new InvalidOperationException("no style stands yet");
+    public static bool Stands => (safe ?? chosen) != null;
+    // The style that is chosen, which is not the one that stands in safe mode.
+    public static IPartStyle? Chosen => chosen;
     // Another style, theme, scale or scene: every form, ink and size may be another one.
     public static event Action? Changed;
-    public static void Put(IPartStyle style) { if (ReferenceEquals(style, now)) return; now = style; Safe.Raise(Changed); }
+    public static void Put(IPartStyle style) { if (ReferenceEquals(style, chosen)) return; chosen = style; if (safe == null) Safe.Raise(Changed); }
+    // Safe mode: every part asks this one, whatever is chosen meanwhile, until it ends with null.
+    public static void Guard(IPartStyle? plain) { if (ReferenceEquals(plain, safe)) return; safe = plain; if (Stands) Safe.Raise(Changed); }
 }
 
 // The look from before the styles, which every style falls back to: the tokens of the theme that is on. It has no plays and no layers.

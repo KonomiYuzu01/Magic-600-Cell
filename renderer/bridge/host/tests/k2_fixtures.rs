@@ -786,6 +786,10 @@ fn the_damaged_log_is_refused_and_the_good_one_taken_over() {
         let compiled = value(&host, "file.document.compile", &document);
         assert_eq!(at(&compiled, "passed"), &Value::Bool(passes), "{}", compiled.canonical());
     }
+    // Each opening put its file into the box of the solve, which is an action and moves no history.
+    let opened = stands();
+    assert_eq!((&opened[..2], &opened[3..]), (&before[..2], &before[3..]));
+    let before = opened;
     let import = |checked: &Value, confirm: bool| {
         let file = json::object(["file", "sha256"].map(|key| (key, at(checked, key).clone())));
         let import =

@@ -46,6 +46,7 @@ internal sealed class ViewSeats
     private PaneRect room;
     private PaneRect? local;
     private Halves halves;
+    private uint wanted;
     // Global, Local while it is drawn, and those of the further views.
     private readonly List<PaneRect> openings = new();
     private readonly List<Wish> wishes = new();
@@ -53,15 +54,19 @@ internal sealed class ViewSeats
     private (PaneRect Global, PaneRect Local, Halves Halves) laid;
     private readonly List<(Wish Wish, uint First)> stands = new();
     private readonly HashSet<string> waits = new(StringComparer.Ordinal);
+    // The flags that each pane of the pair has by itself, in the order of the panes.
+    private readonly List<uint> pair = new();
     // The owners whose view is another one since then; and whether a call failed half way.
     private readonly HashSet<string> forgotten = new(StringComparer.Ordinal);
     private bool broken;
 
     // ----- a step of the window -----
 
-    public void Begin(PaneRect window, PaneRect global, PaneRect? other, Halves how)
+    /// <summary>`flags` is what both views of the pair draw beside the state: 0, or the preview that stands in them (HostLibrary.PanePreview,
+    /// and PanePreviewBefore for its first picture).</summary>
+    public void Begin(PaneRect window, PaneRect global, PaneRect? other, Halves how, uint flags = 0)
     {
-        (room, local, halves) = (window, other, how);
+        (room, local, halves, wanted) = (window, other, how, flags);
         wishes.Clear(); openings.Clear(); openings.Add(global);
         if (other is { } one) openings.Add(one);
     }
@@ -115,18 +120,19 @@ internal sealed class ViewSeats
     /// </summary>
     public bool Lay(IPaneCalls core, ViewSeat main, Func<IReadOnlyList<ViewSeat>> halvesOf)
     {
-        PaneRect surface = Surface; bool panes = local != null || wishes.Count > 0;
+        PaneRect surface = Surface; bool panes = local != null || wishes.Count > 0 || wanted != 0;
         var asked = (panes ? openings[0] : default, local ?? default, halves);
         if (!broken && forgotten.Count == 0 && laid == asked && stands.Count == wishes.Count && stands.Zip(wishes).All(two => two.First.Wish.Same(two.Second)))
         {
             foreach (var (wish, first) in stands.ToArray()) if (waits.Contains(wish.Owner)) Put(core, surface, wish, first);
+            Mark(core);
             return false;
         }
         // The fourth pane is only ever a further view's.
         bool all = wishes.Count > 0 || stands.Count > 0 || broken;
         broken = true;
         for (uint pane = 0; pane < (all ? 4 : 3); pane++) Need(core, "m6h_clear_pane", core.Clear(pane));
-        stands.Clear(); waits.Clear(); forgotten.Clear();
+        stands.Clear(); waits.Clear(); forgotten.Clear(); pair.Clear(); PairFlags = 0;
         uint next = 0;
         if (panes)
         {
@@ -134,7 +140,7 @@ internal sealed class ViewSeats
             {
                 Need(core, "m6h_set_pane", core.Set(next, seat.View, seat.At.Offset(-surface.X, -surface.Y), seat.StyleSlot));
                 if (seat.Flags != 0) Need(core, "m6h_set_pane_flags", core.Flags(next, seat.Flags));
-                next++;
+                pair.Add(seat.Flags); next++;
             }
             foreach (Wish wish in wishes)
             {
@@ -143,7 +149,22 @@ internal sealed class ViewSeats
             }
         }
         (laid, broken) = (asked, false);
+        Mark(core);
         return true;
+    }
+
+    // A preview in the two views takes no pane and moves none: only the flags of their panes are another. Both have it or neither, since a
+    // view that shows the state beside one that shows the preview would be taken for it. Where the host has no picture for it yet, both keep
+    // the state's and are asked again at each step.
+    private void Mark(IPaneCalls core)
+    {
+        if (PairFlags == wanted) return;
+        uint had = PairFlags; PairFlags = 0; broken = true;
+        bool all = true; for (uint pane = 0; all && pane < pair.Count; pane++) all = core.Flags(pane, pair[(int)pane] | wanted) == Ok;
+        if (all) PairFlags = wanted;
+        else if (wanted == 0) throw new InvalidOperationException($"m6h_set_pane_flags answered: {core.Error()}");
+        else for (uint pane = 0; pane < pair.Count; pane++) Need(core, "m6h_set_pane_flags", core.Flags(pane, pair[(int)pane]));
+        broken = false;
     }
 
     // The host has a picture for a further view only when it is ready: not between a commit and the first frame of the new state, and not for
@@ -173,6 +194,10 @@ internal sealed class ViewSeats
     public void Forget(string owner) { if (stands.Any(one => one.Wish.Owner == owner)) forgotten.Add(owner); }
 
     // ----- what the core draws now -----
+
+    /// <summary>What both views of the pair draw beside the state now: what Begin was given, or 0 while the host has no picture for it. The
+    /// mark of a preview stands by this and not by what was wished.</summary>
+    public uint PairFlags { get; private set; }
 
     /// <summary>Global's pane in the window's pixels, or an empty rectangle while the core draws one view.</summary>
     public PaneRect Global => laid.Global;

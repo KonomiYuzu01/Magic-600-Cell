@@ -457,3 +457,54 @@ fn a_turn_that_a_closed_layer_refuses_is_not_shown() {
         let _ = std::fs::remove_dir_all(folder);
     }
 }
+
+/// P5-H: a turn that only the jumbled puzzle has is shown on the solved puzzle while Jumble is off. What is locked says by
+/// its place now whether it can be shown, not by its home, whether a layer holds the piece or its place.
+#[test]
+fn a_turn_without_a_word_is_shown_by_where_the_locked_pieces_stand() {
+    let (mut turns, folder) = open_as("layers-no-word", Puzzle::JumbleOff);
+    let apply = json::object([("cap", Value::Int(58)), ("rotation", Value::Int(2))]);
+    assert!(matches!(turns.invoke("twist.apply", apply).expect("an answer").status, Status::Committed(_)));
+    let exact = turns.exact.clone();
+    let (model, places) = (&exact.model, &exact.model.slot_piece);
+    let labels = turns.state().expect("the state").labels().to_vec();
+    let caps = |inside: u32, outside: u32| {
+        let within = |piece: u32, cap| model.in_sig(piece as usize, cap);
+        (0..600).find(|&cap| within(inside, cap) && !within(outside, cap))
+    };
+    // `over` turns the place where the piece stands and not its home, `off` the other way round.
+    let (piece, place, over, off) = (0..places.len())
+        .filter(|&slot| labels[slot] != slot as i32)
+        .map(|slot| (places[labels[slot] as usize] as u32, places[slot] as u32))
+        .filter(|(piece, place)| piece != place)
+        .find_map(|(piece, place)| Some((piece, place, caps(place, piece)?, caps(piece, place)?)))
+        .expect("the turn carries a piece elsewhere");
+    let menu = turns.pinned_menu().expect("the menu");
+    let item = |cap: usize| {
+        let items = menu.for_cap(&exact, cap).expect("the menu's items");
+        items.iter().position(|item| item.kidx.is_none()).expect("a turn that only the jumbled puzzle has") as u64
+    };
+    let list = |members: &[u32]| Value::Array(members.iter().map(|&n| Value::Int(n.into())).collect());
+    for (places, pieces) in [(&[place][..], &[][..]), (&[], &[piece])] {
+        for cap in [over, off] {
+            assert!(turns.turn_transform(cap as u32, item(cap)).expect("a row").is_some(), "nothing is locked");
+        }
+        let holds = json::object([
+            ("places", list(places)),
+            ("pieces", list(pieces)),
+            ("groups", list(&[])),
+            ("orbits", list(&[])),
+        ]);
+        let args = json::object([("name", text("Cross")), ("holds", holds), ("on", Value::Bool(true))]);
+        let saved = turns.invoke("protection.layer.save", args).expect("an answer");
+        assert!(matches!(saved.status, Status::Completed(_)), "{saved:?}");
+        assert!(turns.turn_transform(over as u32, item(over)).expect("a row").is_none(), "{places:?} {pieces:?}");
+        assert!(turns.turn_transform(off as u32, item(off)).expect("a row").is_some(), "{places:?} {pieces:?}");
+        let layers = turns.layer().expect("the session").solve_locks(&json::object([])).expect("the layers");
+        let layer = layers.get("layers").and_then(Value::as_array).unwrap()[0].get("layer").unwrap().clone();
+        let args = json::object([("layer", layer), ("confirm", Value::Bool(true))]);
+        turns.invoke("protection.layer.remove", args).expect("an answer");
+    }
+    drop(turns);
+    let _ = std::fs::remove_dir_all(folder);
+}

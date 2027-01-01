@@ -32,8 +32,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use c600_command::{
-    code, identity_json, Caller, Error, Note, Profile, RecordValue, Recorded, StepHistory as Side, Table, Transaction,
-    TransactionKind as Action, DESK_REDO_ROW, DESK_UNDO_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, NOTE_BYTES,
+    code, identity_json, unread, Caller, Error, Note, Profile, RecordValue, Recorded, StepHistory as Side, Table,
+    Transaction, TransactionKind as Action, DESK_REDO_ROW, DESK_UNDO_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, NOTE_BYTES,
 };
 use c600_digest::{hex, sha256, sha256_hex};
 use c600_kernel::{
@@ -422,10 +422,12 @@ impl<'a> Backup<'a> {
     }
 }
 
-// The replay budget counts visits, including inverse steps and paths revisited by a crossing.
+// The replay budget counts visits, including inverse steps, paths revisited by a crossing and the ways between two steps.
 struct Event {
     digest: [u8; 32],
     letters: u64,
+    /// The head before the action.
+    before: u64,
     writes: Vec<[u8; 32]>,
     note: Option<(u64, usize)>,
     duplicate: bool,
@@ -680,7 +682,8 @@ impl Scan {
                             *v = RecordValue { payload: Value::Null, provenance: String::new() }.to_json();
                         }
                     }
-                    let mut t = Transaction::from_json(&form).ok_or_else(|| bad("invalid command action"))?;
+                    let why = || bad(unread(&form).unwrap_or_else(|| "invalid command action".into()));
+                    let mut t = Transaction::from_json(&form).ok_or_else(why)?;
                     if let Some(name) = cited.filter(|_| t.keeps_an_arrangement()) {
                         let bytes = value(&name)?;
                         digest(sha256_hex(&bytes) == name, "record object digest")?;
@@ -730,6 +733,8 @@ impl Scan {
         {
             self.practice.insert(order);
         }
+        let named = |head: &str| head.strip_prefix('e').and_then(|n| n.parse::<u64>().ok()).filter(|n| *n <= order);
+        let (before, after) = named(&self.head).zip(named(&t.revision.head)).ok_or_else(|| bad("journal head"))?;
         let letters = match t.kind {
             Action::Undo | Action::Redo => {
                 let target = self.stacks.turn(&t)?;
@@ -748,6 +753,7 @@ impl Scan {
                     Action::Commit => b.kernel.recipe(&t.recipe)?.primitive_count() as u64,
                     Action::JumbleMove => 1,
                     Action::JumbleWord => t.rotations.len() as u64,
+                    Action::Branch => self.way(b, before, after)?,
                     Action::Crossing | Action::Exit => {
                         let v = t.crossing.as_ref().ok_or_else(|| bad("crossing witness"))?;
                         identity(
@@ -767,12 +773,29 @@ impl Scan {
         if !self.measuring {
             b.charge("archive_replay", self.replay)?;
         }
-        self.events.push(Event { digest: hash, letters, writes, note: None, duplicate: false });
+        self.events.push(Event { digest: hash, letters, before, writes, note: None, duplicate: false });
         self.head = t.revision.head;
         self.mode = t.revision.mode.into();
         self.end = t.post;
         self.orbits = t.orbits;
         Ok(())
+    }
+    /// The turns between two steps, by the step in which their lines meet. Each step on the way costs one at least, so the
+    /// budget ends a walk over a crafted journal too.
+    fn way(&self, b: &Backup<'_>, mut one: u64, mut other: u64) -> Result<u64> {
+        let mut letters = 0;
+        while one != other {
+            // A step stands behind the one before it, so the later of the two is not on the other's line.
+            let last = one.max(other);
+            let step = self.events.get(last as usize - 1).filter(|step| step.before < last);
+            let step = step.ok_or_else(|| bad("a way to a step that is not there"))?;
+            letters += step.letters.max(1);
+            if !self.measuring {
+                b.charge("archive_replay", self.replay.saturating_add(letters))?;
+            }
+            *(if one > other { &mut one } else { &mut other }) = step.before;
+        }
+        Ok(letters)
     }
     /// The place in the solve that a manifest names.
     fn place(&self, stacks: &Stacks) -> Json {

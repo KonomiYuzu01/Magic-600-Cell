@@ -3,6 +3,7 @@ module example_orbits requires [];
 
 # The pieces that are not home, by orbit. Research wrote the numbers here as they were at the step that each
 # label names. They do not change with the solve: press "Own view" again for those of another step.
+# Change orbit here to have another bar stand out. left and words go together, one of each for an orbit.
 export view draw() -> Unit effects [view] {
     let orbit = 0;
     let left = list<Nat>();

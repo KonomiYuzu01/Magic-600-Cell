@@ -41,6 +41,8 @@ pub struct Effort {
 }
 
 impl Effort {
+    pub(super) const NONE: Effort = Effort { turns: 0, cost: Duration::ZERO };
+
     pub fn is_long(&self) -> bool {
         self.cost > LONG
     }
@@ -92,7 +94,7 @@ impl<S: Store> CommandLayer<S> {
     /// that is going to be refused, counts as short.
     pub fn effort_of(&self, row: &str, args: &Value) -> Effort {
         let target = || args.get("hint").and_then(ActionHint::from_json).map(|hint| hint.target);
-        let none = Effort { turns: 0, cost: Duration::ZERO };
+        let none = Effort::NONE;
         match row {
             "session.undo" | "session.redo" => target().map_or(none, |order| self.step_effort(order)),
             ROLLBACK_ROW => {
@@ -114,6 +116,7 @@ impl<S: Store> CommandLayer<S> {
                 }
                 None => none,
             },
+            branches::OPEN | branches::SELECT => self.branch_effort(row, args).unwrap_or(none),
             _ => none,
         }
     }
@@ -122,9 +125,18 @@ impl<S: Store> CommandLayer<S> {
     pub(super) fn step_effort(&self, order: u64) -> Effort {
         let node = match self.changes.get(&order) {
             Some(Change::Head { after, .. } | Change::Pose { after, .. }) => self.nodes.get(after),
+            Some(Change::Branch { before, after }) => return self.way_effort(*before, *after),
             _ => None,
         };
         let turns = node.map_or(0, |node| node.recipe.as_ref().map_or(node.twists.len(), Recipe::primitive_count));
         Effort::of(turns, TURN, node.is_some_and(|node| node.recipe.is_none()))
+    }
+
+    /// What it costs to go from one node of the move tree to another, as one action.
+    pub(super) fn way_effort(&self, from: u64, to: u64) -> Effort {
+        let way = self.way(from, to);
+        let on = way.nodes().map(|node| node.twists.len()).sum();
+        let (on, off) = (Effort::of(on, TURN, true), Effort::of(way.letters() - on, TURN, false));
+        Effort { turns: on.turns + off.turns, cost: on.cost + off.cost - ENTRY }
     }
 }

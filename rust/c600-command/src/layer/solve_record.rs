@@ -107,6 +107,27 @@ fn macro_in(origin: &Origin) -> Option<Option<&str>> {
     }
 }
 
+/// Counts how often this thread read the whole line of a session, for the test that the page of a day reads it once. It
+/// exists only in builds with debug assertions or the `test-hooks` feature.
+#[cfg(any(debug_assertions, feature = "test-hooks"))]
+#[doc(hidden)]
+pub mod probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LINES: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn read() {
+        LINES.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The lines that this thread has read.
+    pub fn lines() -> u64 {
+        LINES.with(Cell::get)
+    }
+}
+
 impl<S: Store> CommandLayer<S> {
     /// The words of the record `name`, their version and the text before them.
     pub(super) fn words(&self, name: &str) -> Option<Value> {
@@ -156,6 +177,8 @@ impl<S: Store> CommandLayer<S> {
     /// The steps that lead to the head: neither the state that the session began with, nor what made a practice copy. A return
     /// is no step: its mark's entry follows.
     pub(super) fn line(&self) -> Vec<u64> {
+        #[cfg(any(debug_assertions, feature = "test-hooks"))]
+        probe::read();
         let next = |node: &u64| match self.marks.of(*node) {
             Some(mark) => Some(mark.entry),
             None => (*node != 0).then(|| self.nodes[node].parent),
@@ -171,8 +194,18 @@ impl<S: Store> CommandLayer<S> {
     /// The solver's commits that stand in the solve `solve`, each with how many of its turns stand, and whether Jumble was
     /// on in it.
     pub(super) fn commits_in(&self, solve: u64) -> (BTreeMap<u64, usize>, bool) {
+        let line = self.line();
+        self.commits_of(solve, line.iter().filter(|order| self.lines.tree.solve_of(**order) == Some(solve)))
+    }
+
+    /// [`CommandLayer::commits_in`] of the steps of the line that lie in the solve, for who has read the line already.
+    pub(super) fn commits_of<'a>(
+        &self,
+        solve: u64,
+        steps: impl Iterator<Item = &'a u64>,
+    ) -> (BTreeMap<u64, usize>, bool) {
         let (mut commits, mut jumbled) = (BTreeMap::new(), false);
-        for order in self.line().iter().filter(|order| self.completion.solve_at(**order) == solve) {
+        for order in steps {
             let Some(node) = self.nodes.get(order) else { continue };
             jumbled |= node.recipe.is_none() && node.exit.is_none();
             let turns = node.recipe.as_ref().map_or(node.twists.len(), Recipe::primitive_count);
@@ -187,7 +220,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The macros in the most of these commits and how many others there are, and `None` when the word of one is not known.
-    fn macros_in<'a>(&self, commits: impl Iterator<Item = &'a u64>, named: bool) -> Option<(Value, u64)> {
+    pub(super) fn macros_in<'a>(&self, commits: impl Iterator<Item = &'a u64>, named: bool) -> Option<(Value, u64)> {
         let mut times: BTreeMap<String, u64> = BTreeMap::new();
         for order in commits {
             let names = match self.completion.macros.get(order) {

@@ -202,7 +202,7 @@ mod tests {
             position.order,
             layer.revision().head,
             layer.snapshot().digest(),
-            layer.protected().orbits(),
+            layer.locked_orbits(),
             layer.policy(),
             layer.recovery()
         )
