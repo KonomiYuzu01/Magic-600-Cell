@@ -178,8 +178,19 @@ fn the_check_of_a_caller_refuses_the_rights_as_well() {
     assert_eq!((problem.code, problem.entry.as_deref()), (NOT_GRANTED, Some("also")));
 }
 
+/// Runs `test` on a small stack in a release build. The checker of a shipped module takes more than a test's own thread has in
+/// a build without optimization.
+fn on_a_small_stack(test: fn()) {
+    let stack = if cfg!(debug_assertions) { 16 << 20 } else { 1 << 20 };
+    std::thread::Builder::new().stack_size(stack).spawn(test).unwrap().join().unwrap();
+}
+
 #[test]
 fn a_module_that_the_policy_keeps_is_not_replaced() {
+    on_a_small_stack(replaced);
+}
+
+fn replaced() {
     let mine = [copy("words", "mine", &text("mine", POWER))];
     for target in ["linalg", "research_search", "jumble_checker", "full_600_cell", "absent", "trees"] {
         let misfit = fits(&mine, target).err().unwrap_or_else(|| panic!("mine took the place of {target}"));
