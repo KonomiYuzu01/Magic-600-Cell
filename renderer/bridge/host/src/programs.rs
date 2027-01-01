@@ -529,6 +529,8 @@ struct Flight {
     launch: Option<overlay::Launch>,
     /// Whether the layer ended the job while the run went on: the run is stopped, and its end counts for nothing.
     over: bool,
+    /// Whether the solver ended it, and not a newer run of its row or another state.
+    stopped: bool,
     /// What the ended run left, while a worker computes the preview of its word. The run goes on until the preview is there or
     /// is none, so its end says which.
     waiting: Option<Box<Waiting>>,
@@ -650,6 +652,8 @@ struct Run {
     status: &'static str,
     error: Option<LayerError>,
     part: Part,
+    /// Whether the solver ended it: one that stood at a limit ends as failed all the same, with that limit.
+    stopped: bool,
 }
 
 /// Where a result stands on its way to the puzzle.
@@ -1009,7 +1013,7 @@ impl Programs {
             };
             self.installed.insert(row_id(module, entry), program);
         }
-        self.follow_inputs(true);
+        self.follow_inputs(false);
         // The window has other controls to show.
         self.views.changed();
         let runtime = (!runtime.is_empty()).then(|| PathBuf::from(runtime));
@@ -1030,10 +1034,10 @@ impl Programs {
         Ok((answer, reference))
     }
 
-    /// Ends a wait whose program is no longer the active one, or whose solve has Jumble on (`off` is false).
-    fn follow_inputs(&mut self, off: bool) {
+    /// Ends a wait whose program is no longer the active one, or that asks for a click while the solve is `jumbled`.
+    fn follow_inputs(&mut self, jumbled: bool) {
         let active = |row: &str, closure: &str| self.installed.get(row).is_some_and(|now| now.closure == closure);
-        if self.inputs.hold(|row, closure| off && active(row, closure)) {
+        if self.inputs.hold(jumbled, active) {
             self.views.changed();
         }
     }
@@ -1054,6 +1058,7 @@ impl Programs {
                 ("given", inputs::filled_json(&run.filled)),
                 ("code", code),
                 ("detail", detail),
+                ("stopped", Json::Bool(run.stopped)),
             ])
         })
     }
@@ -1154,7 +1159,7 @@ impl Programs {
             _ => {}
         }
         self.views.changed();
-        self.run = Some(Run { job: flight.job, row, filled: run, status, error, part });
+        self.run = Some(Run { job: flight.job, row, filled: run, status, error, part, stopped: flight.stopped });
     }
 }
 
@@ -1338,8 +1343,8 @@ pub(crate) fn run_jobs(turns: &mut Turns) -> Result<(), String> {
     let named = || live.iter().filter_map(|job| Some((job.job, job.row.as_deref()?)));
     turns.programs.views.bind(named());
     turns.programs.inputs.bind(named());
-    let off = turns.layer()?.jumbled().is_none();
-    turns.programs.follow_inputs(off);
+    let jumbled = turns.layer()?.jumbled().is_some();
+    turns.programs.follow_inputs(jumbled);
     if turns.programs.flight.is_none() {
         start(turns)?;
     }
@@ -1384,6 +1389,7 @@ fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, Strin
         flight.over = true;
         let stood = flight.stands.question.take().is_some();
         let status = turns.layer()?.outcome(&flight.command, &flight.request).map(|receipt| receipt.status);
+        flight.stopped = matches!(status, Some(Status::Cancelled(CancelReason::ByUser)));
         match status {
             Some(Status::Cancelled(CancelReason::ReplacedRevision)) => {
                 flight.stop.ask();
@@ -1783,7 +1789,7 @@ fn start(turns: &mut Turns) -> Result<(), String> {
         }
     };
     turns.programs.views.changed();
-    turns.programs.run = Some(Run { job: job.job, row, filled, status, error, part });
+    turns.programs.run = Some(Run { job: job.job, row, filled, status, error, part, stopped: false });
     Ok(())
 }
 
@@ -1951,6 +1957,7 @@ fn launch(
         path,
         launch,
         over,
+        stopped: false,
         waiting: None,
         stands: Box::default(),
         messages,
@@ -2846,7 +2853,7 @@ pub unsafe extern "C" fn m6h_program_text(
 ///
 /// - `others` says of which inputs the result is, as of a drawing ([`crate::own_views`]), when the controls of its script show
 ///   others now, or is null. It is beside `result`, which does not change by it.
-/// - `run` is `{"job", "row", "status", "shares", "stands", "view", "given", "code", "detail"}`. `shares` is
+/// - `run` is `{"job", "row", "status", "shares", "stands", "view", "given", "code", "detail", "stopped"}`. `shares` is
 ///   `{"steps", "time"}`, how many shares of its limits the solver gave the run; a repeat needs as many of steps. `stands`
 ///   is null, or `{"limit", "share", "detail"}` while the run stands at the limit `steps` or `time`: the number that
 ///   [`m6h_run_share`] takes for one more share, and what one run may take, in words. `status` is `running` (also while the

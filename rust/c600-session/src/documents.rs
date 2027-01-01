@@ -1048,8 +1048,11 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
                 continue;
             }
             TransactionKind::Workspace if table.row(&t.row).is_some_and(|row| row.undo == UndoClass::Layout) => {
-                let records = Value::Array(t.records.iter().filter(goes).map(|r| r.to_json()).collect());
-                c.layout(&mut log, t.order, &t.row, json::object([("records", records)]));
+                // What no undo of the session reaches, as an arrangement by hand, is no step of the log either.
+                if t.stands_in(table).is_some() {
+                    let records = Value::Array(t.records.iter().filter(goes).map(|r| r.to_json()).collect());
+                    c.layout(&mut log, t.order, &t.row, json::object([("records", records)]));
+                }
                 continue;
             }
             TransactionKind::Workspace => {

@@ -763,6 +763,9 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("take_program_job", false),
         ("finish_program_job", false),
         ("finish_program_job_with", false),
+        // OV-11: the host reports that a run stands at a limit. A turn ends it no more, and its word is still refused at
+        // another revision, as `finish_run` refuses it.
+        ("let_stand", false),
     ];
     // K2 P3: the host's document services, and the end of their jobs with a session.
     let documents =

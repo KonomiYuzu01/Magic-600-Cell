@@ -168,6 +168,11 @@ impl Solve {
         let receipt = self.layer.finish_program_job_with(job, Ok(output)).unwrap();
         assert!(matches!(receipt.status, Status::Completed(_)));
     }
+    /// What the window stores of its arrangement: a run that it keeps, or, with [`BY_HAND`] before it, what the solver
+    /// arranged by hand.
+    fn arrange(&mut self, data: &str) {
+        self.act("work.layout.set", object([("layout", object([("hand1", text(data))]))]));
+    }
     fn step(&mut self, row: &str) {
         let direction = if row.ends_with(".undo") { Direction::Undo } else { Direction::Redo };
         let hint =
@@ -282,27 +287,119 @@ fn mixed_branch_both_redo_stacks_marks_and_recorder_strictly_reopen() {
     restored.cycle(&tmp, "third", false);
 }
 
+/// How the data of an arrangement by hand begin.
+const BY_HAND: &str = "AAAA";
+
+/// What the next undo and the next redo of the layout history write back or again.
+fn arrangements(s: &Solve, at: c600_command::HistoryPosition) -> [Option<String>; 2] {
+    let history = s.layer.store().history_reader().history().unwrap();
+    let data = |order: u64| {
+        let [write] = history.transactions[order as usize - 1].records.as_slice() else { panic!("one record") };
+        write.value.as_ref().unwrap().payload.as_str().unwrap().to_owned()
+    };
+    [at.undo_target, at.redo_target].map(|order| order.map(data))
+}
+
+/// The same two, as the session's log says them: the step on which its cursor stands, and the last one that leads on.
+fn logged_arrangements(s: &Solve) -> [Option<String>; 2] {
+    let history = s.layer.store().history_reader().history().unwrap();
+    let log = c600_session::documents::session_log(&common::kernel(), &Table::h08(), &history).unwrap();
+    let log = c600_log::read(&c600_log::write(&log).unwrap()).unwrap();
+    let steps = log.layout_history.iter().filter_map(|entry| match &entry.action {
+        c600_log::LayoutAction::Step(step) => Some((Some(&entry.id), step)),
+        c600_log::LayoutAction::Cursor(_) => None,
+    });
+    let head = log.saved.layout.as_ref();
+    let data = |step: &c600_log::LayoutStep| {
+        let write = &step.value.get("records").unwrap().as_array().unwrap()[0];
+        write.get("value").unwrap().get("payload").unwrap().as_str().unwrap().to_owned()
+    };
+    let undo = steps.clone().find(|(id, _)| head.is_some() && *id == head);
+    let redo = steps.rev().find(|(_, step)| step.parent.as_ref() == head);
+    [undo, redo].map(|one| one.map(|(_, step)| data(step)))
+}
+
+/// Never: what the solver arranged by hand is a step in one place and none in another. The session, the same session
+/// opened again, its backup and its log go to the same step with the next undo and the next redo, and the backup reads
+/// back whole (`cycle`).
+#[test]
+fn an_arrangement_by_hand_is_no_step_anywhere() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    let agree = |s: &mut Solve, id: &str, then: [Option<&str>; 2]| {
+        let then = then.map(|data| data.map(str::to_owned));
+        assert_eq!(arrangements(s, s.layer.position().layout), then, "{id}: the session");
+        assert_eq!(logged_arrangements(s), then, "{id}: the log");
+        let (k, disk) = (common::kernel(), Fs::default());
+        Backup::new(&k, None, &disk).meter(&s.layer.store().history_reader(), &s.path).room().unwrap();
+        *s = s.cycle(&tmp, id, false);
+        assert_eq!(arrangements(s, s.layer.position().layout), then, "{id}: opened again");
+    };
+    s.commit(word(&[1]));
+    s.arrange("YWJj");
+    s.arrange("ZGVm");
+    s.arrange(&format!("{BY_HAND}Z2hp"));
+    agree(&mut s, "arranged", [Some("ZGVm"), None]);
+    s.step("layout.undo");
+    agree(&mut s, "undone", [Some("YWJj"), Some("ZGVm")]);
+    s.arrange(&format!("{BY_HAND}amts"));
+    agree(&mut s, "arranged-again", [Some("YWJj"), Some("ZGVm")]);
+    s.step("layout.redo");
+    s.step("session.undo");
+    agree(&mut s, "redone", [Some("ZGVm"), None]);
+    s.step("layout.undo");
+    s.step("layout.undo");
+    agree(&mut s, "back", [None, Some("YWJj")]);
+    assert_eq!((s.layer.position().moves.undo, s.layer.position().moves.redo), (0, 1));
+}
+
+/// Never: a completion that wrote no record, which no undo reaches, is a step in the backup or in the log.
+#[test]
+fn a_completion_without_a_record_is_no_step_anywhere() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1]));
+    s.layout("theme");
+    let Status::Running(job) = s.act("theme.select", object([("family", text("dawn"))])) else { panic!() };
+    assert_eq!(s.layer.take_program_job().unwrap().job, job);
+    let output = JobOutput { value: Value::Null, views: vec![], records: [].into() };
+    let receipt = s.layer.finish_program_job_with(job, Ok(output)).unwrap();
+    assert!(matches!(receipt.status, Status::Completed(_)));
+    assert_eq!(s.layer.position().layout.undo, 1);
+    assert_eq!(logged_arrangements(&s), [Some("dawn".to_owned()), None]);
+    let mut s = s.cycle(&tmp, "completed", false);
+    s.step("layout.undo");
+    let s = s.cycle(&tmp, "undone", false);
+    assert_eq!((s.layer.position().layout.undo, s.layer.position().layout.redo), (0, 1));
+    assert_eq!(logged_arrangements(&s), [None, Some("dawn".to_owned())]);
+}
+
 /// Never: a backup forgets that a way is the table's, in the draft or in the notes.
 #[test]
 fn a_way_of_the_table_is_the_same_in_a_backup() {
     let tmp = Temp::new();
     let mut s = Solve::new(&tmp);
-    for (row, args) in common::a_way_around_core(s.layer.availability("orbit.switch").is_ok()) {
-        s.act(row, args);
-    }
+    let way = |s: &mut Solve| {
+        for (row, args) in common::a_way_around_core(s.layer.availability("orbit.switch").is_ok()) {
+            s.act(row, args);
+        }
+    };
+    way(&mut s);
     let draft = c600_command::solving::draft_ref();
     s.execute(object([("draft", draft.clone())]));
     let notes = |s: &mut Solve| {
         let notes = s.layer.store_mut().notes();
         notes.into_values().map(|note| note.origin).collect::<Vec<_>>()
     };
-    let before = notes(&mut s);
-    assert!(matches!(before.last(), Some(Some(c600_command::Origin::Way { ways, .. })) if ways.len() == 1));
+    let said = notes(&mut s).pop();
+    assert!(matches!(&said, Some(Some(c600_command::Origin::Way { ways, .. })) if ways.len() == 1));
+    // The commit emptied the draft, so the backup carries the same way once more, not yet committed.
+    way(&mut s);
     let mut restored = s.cycle(&tmp, "second", false);
-    assert_eq!(notes(&mut restored), before);
+    assert_eq!(notes(&mut restored), notes(&mut s));
     assert_eq!(restored.layer.draft_phases()[0].parts, s.layer.draft_phases()[0].parts);
     restored.execute(object([("draft", draft)]));
-    assert_eq!(notes(&mut restored).last(), before.last(), "the draft of the backup still says it");
+    assert_eq!(notes(&mut restored).pop(), said, "the draft of the backup still says it");
 }
 
 #[test]

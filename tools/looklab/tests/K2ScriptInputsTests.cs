@@ -204,6 +204,10 @@ internal static partial class Program
         string views = Repo("renderer/shell/project/ShellAdapters.Views.cs").Replace("\r\n", "\n"), panel = Repo("renderer/shell/project/Editor/ScriptControlsPanel.cs"), editor = Repo("renderer/shell/project/Editor/EditorPanel.cs").Replace("\r\n", "\n");
         K2P4InOrder(K2P4Body(views, "private void Turned(HostLibrary library, AdapterSeat seat)"), "a turn", "Inputs.Next(now,", "seat.Busy() ?? ShellAdapters.Services.Held()", "library.OwnViewHold(seat.Host, wish.Row, wish.Values, wish.Run)", "Inputs.Later(now);", "Inputs.Refused(wish);",
             "Inputs.Took(wish, now);", "Inputs.Drop();", "!Sent(seat, row, UserEvent.Click(\"script input\"))", "library.OwnViewLeave(seat.Host, 0, false);");
+        // A run that stood at a limit ends as failed when the solver stops it. By that word alone the turn that waits behind it would start it again.
+        K2P4InOrder(K2P4Body(views, "private void Turned(HostLibrary library, AdapterSeat seat)"), "a stopped run", "_view.Run is { Stopped: true }"); K2P4InOrder(K2P4Body(views, "private void Stop()"), "the panel's stop", "Inputs.Drop();", "seat.Feed.Jobs.Stop(job);");
+        var ended = new OwnView(); ended.Read("{\"asks\":null,\"again\":null,\"drawing\":null,\"run\":{\"job\":4,\"row\":\"tool.look.at\",\"status\":\"failed\",\"stands\":null,\"stopped\":true,\"view\":\"none\",\"code\":\"KN7:budget.steps\",\"detail\":\"it reached a limit\"}}", _ => null);
+        Check(ended.Run is { Status: "failed", Stopped: true }, "the host's word about the solver's stop is not read");
         K2P4InOrder(K2P4Body(views, "public void Step(ulong adopted)"), "a frame", "Inputs.Read(_view.Inputs, _view.Asks != null);", "return;", "Give(library, seat);", "Again(library, seat);", "Turned(library, seat);");
         K2P4InOrder(K2P4Body(views, "public bool Escape()"), "Escape", "Inputs.Drop();", "_view.Asks is not { } asks", "return false;");
         K2P4InOrder(K2P4Body(editor, "public void Forget()"), "another solve", "if (_registered.In(Open))", "ShellAdapters.Views.Inputs.Forget();", "Placed();");
