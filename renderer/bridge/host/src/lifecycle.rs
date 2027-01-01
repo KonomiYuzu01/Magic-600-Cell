@@ -1429,17 +1429,25 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
     }
 }
 
-/// Why the way back to the solve before the open one is closed: only the program that left it knows its folder.
-const FORGOTTEN: &str = "cannot undo the new session after a restart; reopen the earlier solve directly";
+/// Why the way back to the solve before the open one, which is in `place`, is closed where the host does not know that
+/// solve: only the program that left it knows its folder, and a solve without a copy of one, as each that was rescued, has
+/// no way back at all.
+fn no_way_back(place: &Place) -> Failure {
+    match fresh::there(&place.folder.join(PREVIOUS)) {
+        Ok(true) => fail("cannot undo the new session after a restart; reopen the earlier solve directly"),
+        Ok(false) => fail("cannot undo the start of this solve: it has no recovery point of an earlier solve"),
+        Err(e) => storage(e),
+    }
+}
 
 /// Lock and verify the earlier folder before arming the input. A prepared
 /// epoch writes nothing until the layer actually admits an opening undo.
 fn previous(ground: &mut Ground, place: &Place, origin: Option<&Origin>) -> Result<Box<Ready>, Failure> {
+    let origin = origin.ok_or_else(|| no_way_back(place))?;
     let backup = place.folder.join(PREVIOUS);
     if !fresh::there(&backup.join("journal")).map_err(storage)? || fresh::is_unfinished(&backup).map_err(storage)? {
         return Err(fail("the recovery point for the earlier solve is missing or unfinished"));
     }
-    let origin = origin.ok_or_else(|| fail(FORGOTTEN))?;
     if !origin.folder.is_dir() {
         return Err(fail("the earlier session folder is missing"));
     }
@@ -1506,7 +1514,7 @@ pub(super) fn undo_crosses(shell: &ShellHost) -> bool {
 }
 
 /// The solve that the undo at the head as it is now would leave the open one for. None where the host does not know it any
-/// more, after a restart: that undo is refused ([`previous`]).
+/// more, after a restart, or there is none: that undo is refused ([`no_way_back`]).
 fn leaves_to(shell: &ShellHost) -> Option<&Origin> {
     let place = shell.lifecycle.active.as_ref().filter(|place| place.has_previous && undo_crosses(shell))?;
     shell.lifecycle.origins.get(&place.folder)
@@ -1523,7 +1531,7 @@ fn leaving(shell: &mut ShellHost, place: &Place) -> Failure {
     if let Err(busy) = shell.no_opening() {
         return busy;
     }
-    let Some(origin) = shell.lifecycle.origins.get(&place.folder) else { return fail(FORGOTTEN) };
+    let Some(origin) = shell.lifecycle.origins.get(&place.folder) else { return no_way_back(place) };
     let name = origin.folder.file_name().unwrap_or(origin.folder.as_os_str()).to_string_lossy();
     let code = c600_command::code::CONFIRMATION_REQUIRED;
     fail(format!("{code}: this undo leaves this solve and goes back to the earlier one, `{name}`"))
@@ -2035,14 +2043,17 @@ fn respond(shell: &mut ShellHost, files: Option<&Value>, outcome: Option<RouteOu
 /// 1. After that refusal, `{}`. In its answer `undo_leaves_to` is the folder of the earlier solve and `mechanical.undo` the
 ///    hint. Where `undo_leaves_to` is null there is nothing to ask any more: a key that was pressed behind the undo has turned
 ///    the open solve since.
+///    It is about the undo of the newest step alone. A `session.rollback` to the start that is refused like this leaves the
+///    solve from every later step, too, where it is null: there the refusal's own sentence is the question.
 /// 2. After the solver's yes, `{"row": "session.undo", "args": {"hint": HINT, "confirm": true}}` with that hint, here or by
 ///    [`m6h_lifecycle_start`] and [`m6h_lifecycle_take`]; or the refused row itself, with `confirm` added.
 ///
 /// That call checks the earlier solve and the unsaved documents, and says why it cannot leave. When the hint is no longer
 /// the newest step it is refused with `KN5:stale.undo_superseded` and undoes nothing. Its `confirm` is the yes to the locks
-/// that the undone steps let go, too. After a restart of the program the way back is not known: the key and the rows say
-/// so in place of the question, and `undo_leaves_to` is null. The host says every refusal of the undo key with a sentence
-/// for the solver, and does nothing then: a window that does not show it leaves them with a key that does nothing.
+/// that the undone steps let go, too. After a restart of the program the way back is not known, and a rescued solve has
+/// none: the key and the rows say so in place of the question, and `undo_leaves_to` is null. The host says every refusal of
+/// the undo key with a sentence for the solver, and does nothing then: a window that does not show it leaves them with a
+/// key that does nothing.
 ///
 /// # Safety
 /// The handle is live and exclusive. The request points to len readable bytes.

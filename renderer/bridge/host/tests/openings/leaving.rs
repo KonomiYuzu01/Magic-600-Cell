@@ -219,3 +219,42 @@ fn a_yes_undoes_only_what_was_asked_about() {
     same(&turned, &run.status());
     run.close();
 }
+
+/// Never 1, from a later step: the jump to the start leaves the solve from there, too. `undo_leaves_to` is about the undo of
+/// the newest step alone, so it is null there, and the yes is the refused row itself with `confirm`.
+#[test]
+fn a_jump_to_the_start_from_a_later_step_asks_first() {
+    let tmp = Temp::new("leaving-jump");
+    let run = Run::new();
+    run.create(&tmp.0.join("earlier"));
+    run.key();
+    let before = run.status();
+    run.create(&tmp.0.join("next"));
+    run.key();
+    run.key();
+    let jump = |yes: bool| {
+        let mut hint = at(&run.status(), "mechanical/undo").as_object().unwrap().clone();
+        hint.insert("target".into(), Value::Int(0));
+        let hint = Value::Object(hint);
+        if yes {
+            json::object([("hint", hint), ("confirm", Value::Bool(true))])
+        } else {
+            json::object([("hint", hint)])
+        }
+    };
+    let (open, all) = (run.status(), contents(&tmp.0));
+    assert_eq!(at(&open, "undo_leaves_to"), &Value::Null, "the undo of a turn stays in its solve");
+    asks_to_leave_for("earlier", &run.clicked("session.rollback", &jump(false)).expect_err("the jump"));
+    assert_eq!(run.sends(&request("session.rollback", jump(false))), M6H_E_SESSION);
+    asks_to_leave_for("earlier", &run.error());
+    assert!(contents(&tmp.0) == all, "the question wrote");
+    same(&open, &run.status());
+    // A yes to the steps that were there then is none to the one that came since.
+    let late = jump(true);
+    run.key();
+    assert_eq!(run.sends(&request("session.rollback", late)), M6H_E_SESSION);
+    assert!(run.error().contains("undo_superseded"), "{}", run.error());
+    run.request(request("session.rollback", jump(true)));
+    same(&before, &run.status());
+    run.close();
+}

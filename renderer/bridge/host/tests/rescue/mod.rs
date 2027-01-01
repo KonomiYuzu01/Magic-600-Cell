@@ -394,6 +394,45 @@ pub fn a_rescue_brings_the_texts_that_no_file_holds() {
     }
 }
 
+/// The start of a rescued solve is not undone: it has no copy of a solve before it, whether there was one or not. The reason
+/// says that, and names no restart where there was none.
+#[test]
+fn the_undo_over_the_start_of_a_rescued_solve_says_why_it_cannot() {
+    for earlier in [false, true] {
+        let tmp = Temp::new(&format!("rescue-start-{earlier}"));
+        let run = Run::new();
+        if earlier {
+            run.create(&tmp.0.join("earlier"));
+        }
+        let solve = Solve::new(&run, &tmp.0.join("solve"));
+        let (kept, place) = (solve.posts.len() - 1, tmp.0.join("rescued"));
+        solve.write(&solve.damaged(solve.frame_of(kept as u64 + 1), 30));
+        run.request(rescue(&solve.folder, &place, kept));
+        let key = || (0..=kept).find_map(|_| run.pressed("Ctrl+KeyZ").err()).expect("the undo left the solve");
+        let why = key();
+        let stands = run.status();
+        assert_eq!(at(&stands, "undo_leaves_to"), &Value::Null);
+        for again in [false, true] {
+            if again {
+                run.close();
+                run.resume_plain(&place);
+            }
+            let all = contents(&tmp.0);
+            let why = [why.clone(), key(), {
+                let undo = [("hint", at(&run.status(), "mechanical/undo").clone()), ("confirm", Value::Bool(true))];
+                assert_eq!(run.send(request("session.undo", json::object(undo))), M6H_E_SESSION);
+                run.error()
+            }];
+            assert!(contents(&tmp.0) == all, "the undo that was refused wrote");
+            for why in why {
+                assert!(why.contains("no recovery point of an earlier solve") && !why.contains("restart"), "{why}");
+            }
+        }
+        same(&stands, &run.status());
+        run.close();
+    }
+}
+
 /// Never 1, 6 and 8: whatever happens at a step of the rescue, and wherever the program stops.
 #[test]
 fn every_step_of_a_rescue() {
