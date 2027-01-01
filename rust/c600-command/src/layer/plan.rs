@@ -287,17 +287,28 @@ impl<S: Store> CommandLayer<S> {
             [None, None] => return Err(missing("buffer A and buffer B")),
         };
         let (writes, let_go) = self.to_orbit(orbit as usize, buffers)?;
+        if writes.is_empty() && tool.is_none() {
+            let why = format!("O{orbit:02} is the working orbit already, and no buffer would change.");
+            return none(code::NAMED_OBJECT_INVALID, why);
+        }
         let taken = self.taken(orbit, self.own_plan().0, tool.as_ref());
         Ok(Taking { writes, let_go, result: digest(&taken) })
     }
 
     /// `solve.plan.take {plan, orbit, tool, buffers}`: one action of the desk's history, once all of it is found to hold.
+    /// Where only the tool is taken and no role changes there is nothing to step back to, so the press completes and names
+    /// the tool without an action, and no redo is lost.
     fn take_plan(&mut self, meta: Meta, args: &Value) -> Result<(Option<u64>, Status), Error> {
         let Taking { writes, let_go, result } = self.taking(args, false)?;
         let asked = !let_go.is_empty();
         if asked && !meta.confirm {
             let why = format!("This lets go {}. It needs a confirmation.", let_go.join(", "));
             return none(code::CONFIRMATION_REQUIRED, why);
+        }
+        if writes.is_empty() {
+            let result = Some(ResultRef { job: None, digest: result });
+            let done = Completion { kind: CompletionKind::Workspace, revision: self.revision.clone(), result };
+            return Ok((None, Status::Completed(done)));
         }
         let writes = self.checked_writes(TAKE, &result, Cow::Owned(writes))?;
         let job = self.next_job();
@@ -454,15 +465,6 @@ impl<S: Store> CommandLayer<S> {
         told
     }
 
-    /// How the closed locks hold `orbit`: `none`, `partial` or `whole`.
-    fn lock_of(&self, orbit: usize) -> &'static str {
-        if self.protected.orbits().contains(&orbit) {
-            "whole"
-        } else {
-            "none"
-        }
-    }
-
     /// Follows the action `t`, once the records, the solve and the timer have taken it over.
     pub(super) fn follow_hours(&mut self, t: &Transaction) {
         let now = (self.completion.solve, self.working_orbit());
@@ -532,6 +534,7 @@ impl<S: Store> CommandLayer<S> {
             let of = |name: &str| fields.get(name).cloned().unwrap_or(Value::Null);
             [of("note"), or_null(own.tool.as_ref().map(|tool| self.told_tool(tool))), of("buffers")]
         };
+        let locks = self.shares()?;
         let hours = nat(self.solve_time().get("seconds")).map(|_| self.seconds_on());
         let on = |place: usize| or_null(hours.map(|hours| number(hours[place])));
         let nothing = OrbitPlan::default();
@@ -543,7 +546,7 @@ impl<S: Store> CommandLayer<S> {
                 ("orbit", number(orbit as u64)),
                 ("left", or_null(left(orbit))),
                 ("pieces", number(members[orbit].len() as u64)),
-                ("lock", text(self.lock_of(orbit))),
+                ("lock", text(locks[orbit].name())),
                 ("note", note),
                 ("tool", tool),
                 ("buffers", buffers),
@@ -581,14 +584,14 @@ impl<S: Store> CommandLayer<S> {
             return form("a day takes `since`, a time in the form 2026-12-31T00:00:00Z");
         };
         let noted = |order: &u64| self.ledger.notes.get(order).is_some_and(|note| *note.utc >= *since);
-        let line = self.line();
-        let solves: BTreeSet<u64> = line.iter().map(|order| self.completion.solve_at(*order)).collect();
+        let mut solves: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        self.line().into_iter().for_each(|at| solves.entry(self.completion.solve_at(at)).or_default().push(at));
         let mut commits = BTreeMap::new();
         let mut finished = Some(BTreeSet::new());
-        for solve in solves {
+        for (solve, steps) in solves {
             let today = |order: &u64| self.utc_of(solve, *order).is_some_and(|utc| utc >= since);
             let made: BTreeMap<u64, usize> =
-                self.commits_in(solve).0.into_iter().filter(|(order, _)| today(order)).collect();
+                self.commits_of(solve, steps.iter()).0.into_iter().filter(|(order, _)| today(order)).collect();
             if made.is_empty() {
                 continue;
             }
