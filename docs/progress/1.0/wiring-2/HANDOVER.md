@@ -4,7 +4,7 @@ This page says, for each state that was pushed, what is in it, what ran and what
 
 ## What is in
 
-`git log --first-parent` shows the joins in their order: R0 (`196cc763`), W8 (`8813e51c`), W9 with the stage 3 player (`077e8679`), W13 (`5a36febf`), the rest of W9 (`2c02f055`), W4 (`4a0ce3ff`, the join is `771674c7`). The two repairs of the import from 0.4 are on `claude/k2-import-leads` (`ea57f9f7`), described in `import-leads.md` there, and come after R0. R0 itself is joined up to `722ac9a3` (the join is `7bc376fc`), which its author had pushed without the word that it is green.
+`git log --first-parent` shows the joins in their order: R0 (`196cc763`), W8 (`8813e51c`), W9 with the stage 3 player (`077e8679`), W13 (`5a36febf`), the rest of W9 (`2c02f055`), W4 (`4a0ce3ff`, the join is `771674c7`). Last came the two repairs of the import from 0.4 (`ea57f9f7`, [import-leads.md](import-leads.md)). R0 is joined up to `722ac9a3` (the join is `7bc376fc`), which its author had pushed without the word that it is green.
 
 Faults that only the joined state showed, each repaired with a test that was red:
 
@@ -26,7 +26,7 @@ Faults that only the joined state showed, each repaired with a test that was red
 | `771674c7`, W4 joined | host `lifecycle`: things, slot map, answers (8) | none |
 | The same without the last repair, which is two lines in `plan()` of `lifecycle.rs` | host `lifecycle` whole, in parts (166 tests, 2 ignored), lib 138, `k2_fixtures` 21, `overlay` 114, `backup` 25; shell editor 248; `c600-session` 587; `c600-overlay` 167 (with R0's next state beside it); `c600-k2-judge` 192 and `c600-command` 615, both stopped before their end because R0's line moved | `lifecycle`, two, as root; lib, two; editor, four; session `r2_1`, `r2_3` |
 | `7bc376fc`, R0 joined up to `722ac9a3` | `c600-log` 70, `c600-overlay` 167, `c600-session` 603, `c600-command` 1168 (whole, 15 slow ones ignored). At `2d57906f`, which adds only the inventory: `language_package.py check`, `docs.py --check`, `test_command_table`, `test_d03_e`, `test_language_scans`, `test_ci_headless`. The host whole: 56 programs, 936 passed with the repaired `seams`, 37 ignored; `lifecycle` in parts, 162 passed, 2 ignored. The shell editor whole, 26 programs, with the repaired `research_answers`. `c600-k2-judge` 364. The other 32 crates of `rust/`: 2,527 passed, and all but three of them green. Python: `test_d03_d`, `test_d03_owner_items`, `test_k2_feel`, `test_k2_reference`, `test_k2_rehearse`, `test_shared_chrome`, `test_stage3_player`, `test_stage3_scenarios`, `test_agent_rules_sync` | session `r2_1`, `r2_3`; host, 10 and `lifecycle`, 2, all of them in the next section; `test_renderer_shell`, five as before; from R0's line `c600-module` 2, `c600-syntax` 1, `c600-runtime` 1, `test_d02_drawing` 2, `test_d03_a` 1, `test_d03_c` 1, `test_k2_fixtures` 3 |
-| `ea57f9f7`, the import | `c600-migrate` whole, 180 | none. The host's `import` is not run |
+| The two repairs of the import joined (the commit that says so) | `c600-migrate` whole, 180; the host's `import` whole, 26; `language_package.py check`. Nothing else uses the crate | none. `a_log_that_is_damaged_before_later_turns_gives_no_solve` had never run and was red: it wanted the sentence in the look, where there is none. The program was right, and the test and the page are mended |
 
 Host `lifecycle` needs more than 11 GB in one process, and the system ended it once. In parts of seven tests, each part a process, it takes under 1 GB and a fraction of the time.
 
@@ -59,5 +59,6 @@ Not run: the other suites of the host on `771674c7`, clippy, anything that needs
 - The end of a consent that the disk refused in a copy is forgotten when the copy is left (`overlay/copies.rs`, `memory_of`). It needs a disk that fails. Smallest repair: hand it to the next opening of that copy.
 - A take-back that still waits when a copy is left and opened again at once may be read too late (`overlay/copies.rs`). Suspected from the source. Smallest repair: let the opening wait for the jobs of its archive.
 - A log that cannot be imported because its way leads through Jumble says nothing of the notebooks that it lacks (`c600-session/src/documents.rs`, `check`). Smallest repair: tell what it lacks also there.
+- The look before an import calls a 0.4 solve with a torn log only "damaged"; what the solver can do stands in the refusal of the import itself (`lifecycle/import.rs`, `Unlike::Torn`). Smallest repair: a word of its own, such as "torn", which the window says in its own words.
 - 210 Rust files are not as `cargo fmt` writes them, most of them from before this round. Smallest repair: one run of it over both workspaces.
 - The lists of the packages: `reads/W4.md`, `reads/W8.md`, `reads/W9.md`, `reads/W13.md`, `reads/W16.md`, `reads/W17.md`.

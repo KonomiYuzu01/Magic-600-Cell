@@ -320,6 +320,7 @@ fn convert(order: &Order, folder: &Path, replay: &Counted) -> Result<Ready, No> 
                 let (why, message) = match pipeline::unlike(database, wal) {
                     Unlike::Foreign => ("foreign", "the file is no 0.4 solve"),
                     Unlike::Damaged => ("damaged", "the 0.4 file is damaged"),
+                    Unlike::Torn => ("damaged", pipeline::TORN),
                     Unlike::Model => ("model", "the 0.4 solve is of another model"),
                 };
                 No::new(error.code, why, message)
