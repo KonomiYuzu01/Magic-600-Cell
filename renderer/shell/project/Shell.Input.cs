@@ -102,8 +102,7 @@ internal sealed class WindowInput
     internal bool Press(InputEventMouseButton down, string? drawn)
     {
         var over = _frame.OverlayAt(down.Position);
-        var canvas = _frame.GetCanvasTransform().AffineInverse() * down.Position;
-        var floats = ShellAdapters.Record.Covers(canvas) || _frame.OnDrawer(down.Position) || OnCheckList(down.Position) || KeyMapPinned && _keyMap()!.GetGlobalRect().HasPoint(canvas);
+        var floats = Floats(down.Position);
         // K2: a left press on a button beside the piece is that button's, and the view that was chosen stays chosen.
         var beside = down.ButtonIndex == MouseButton.Left && Besides(down.Position);
         var view = _frame.ViewUnder(down.Position);
@@ -125,6 +124,11 @@ internal sealed class WindowInput
 
     /// <summary>Whether an overlay or the window of the record has the pointer there.</summary>
     internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at) || OnCheckList(at);
+    // A window that floats over the frame has the pointer there.
+    private bool Floats(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at) || _frame.OnDrawer(at) || OnCheckList(at)
+        || KeyMapPinned && _keyMap()!.GetGlobalRect().HasPoint(_frame.GetCanvasTransform().AffineInverse() * at);
+    /// <summary>Whether nothing lies over the frame's own panes there.</summary>
+    internal bool Free(Vector2 at) => !Covered(at) && !Floats(at);
     private bool OnCheckList(Vector2 at) => ShellPreview.Listed(_frame.GetCanvasTransform().AffineInverse() * at);
     // The record's panel, a side panel's drawer or the band of special states: they lie over the views, and what is done there is not the view's.
     private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at) || _frame.OverViews(at);

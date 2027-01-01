@@ -13,6 +13,11 @@ public static class FrameFit
     public const int MinViewWidth = 200;
     // A free pane's least width beside the pair (a peer pane, a preview); its contents scroll inside it.
     public const int FreePaneMinWidth = 200;
+
+    // Whether the top bar's parts that have a short form take it (BarFit): room is the bar's, left the layouts' width, words the readouts'
+    // with every word, saved what the short forms save. Where the bar has two lines anyway the words stay if the second line holds them.
+    public static bool Brief(float room, float left, float words, float saved) =>
+        saved > 0 && left + words > room && (left + words - saved <= room || words > room);
     // A main view's least opening height: the drawing the views reserve (ViewPanes.MainSlotMinHeight).
     public const int MinSlotHeight = ViewPanes.MainSlotMinHeight;
     // K2: under this height a main view gives its room to the picture and to an open list first, and its lines of numbers fold to

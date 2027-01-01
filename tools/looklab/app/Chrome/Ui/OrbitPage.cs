@@ -33,6 +33,22 @@ public sealed partial class OrbitPageView : MarginContainer
         Refresh();
     }
 
+    // The keys of the page are its list's, also of a list with no row. The page takes the keyboard when the solver opens it, unless
+    // they work in a view that was chosen, in a text or under an overlay: there a press on the rail changes nothing (Q2.2).
+    public void TakeKeyboard(ChromeFrame frame)
+    {
+        if (IsVisibleInTree() && frame.Choice.Chosen == null && frame.OpenOverlay == null && GetViewport().GuiGetFocusOwner() is not (LineEdit or TextEdit)) lines.GrabFocus();
+    }
+
+    // Whether Escape is the page's, and closes it: the keyboard is in it, or nowhere.
+    public bool HasEscape(ChromeFrame frame) => IsVisibleInTree() && (GetViewport().GuiGetFocusOwner() is { } owner ? IsAncestorOf(owner) : frame.Choice.Chosen == null);
+
+    // A press beside its list and its buttons is one on the page too.
+    public override void _GuiInput(InputEvent @event)
+    {
+        if (@event is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) lines.GrabFocus();
+    }
+
     // The sizes, which change with the window's text size while the page stays.
     private void Fit(TokenSet t)
     {
@@ -93,6 +109,8 @@ internal sealed partial class OrbitLines : Control, IKeepsKeys
     public OrbitLines(SolveOrbit page, Func<TokenSet> tokens, ScrollContainer scroll)
     {
         this.page = page; this.tokens = tokens; this.scroll = scroll; Name = OrbitPageView.LinesName; SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        // All of the list's place is the list, where no or few positions are unfinished.
+        SizeFlagsVertical = SizeFlags.ExpandFill;
         FocusMode = FocusModeEnum.All;
         TooltipText = Press;
         MouseExited += () => Hover(-1); FocusEntered += QueueRedraw; FocusExited += QueueRedraw; scroll.GetVScrollBar().ValueChanged += _ => QueueRedraw(); scroll.Resized += QueueRedraw;

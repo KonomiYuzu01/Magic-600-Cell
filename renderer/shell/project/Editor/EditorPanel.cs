@@ -65,7 +65,7 @@ public sealed class EditorPanel : IShellModule
     private readonly KeptRows _kept = new();
     private readonly Dictionary<string, Button> _buttons = new(StringComparer.Ordinal);
     /// <summary>What the panel says, in a place that keeps its height, and the press that leads to the first mistake.</summary>
-    private readonly HBoxContainer _line = new();
+    private readonly BarRow _line = new();
     private readonly RunLine _status;
     private readonly Button _first, _keep, _copy, _all;
     private RunLeft? _value;
@@ -316,12 +316,12 @@ public sealed class EditorPanel : IShellModule
         _diagnostics.Visible = !pane;
         _diagnostics.ItemSelected += index => GoTo((int)index);
         upper.AddChild(_diagnostics);
-        var own = new HBoxContainer();
+        var own = new BarRow();
         own.AddChild(Press("Check", Check, "Checks the text and makes it a candidate. It runs nothing."));
         own.AddChild(Press("Activate", Activate, "Checks the text and makes it the active version. It runs nothing."));
-        own.AddChild(_keep = Press("Keep", Keep, "Checks and saves the script and keeps its text beside your other copies. Nothing uses it yet."));
-        // It has the rest of the row, so that the row stays one however narrow the pane is.
-        (_keep.Visible, _keep.SizeFlagsHorizontal, _keep.TextOverrunBehavior) = (false, Control.SizeFlags.ExpandFill, TextServer.OverrunBehavior.TrimEllipsis);
+        own.Grows(_keep = Press("Keep", Keep, "Checks and saves the script and keeps its text beside your other copies. Nothing uses it yet."));
+        // It has the rest of the row, and a further one in a pane that is too narrow for its first letters.
+        (_keep.Visible, _keep.TextOverrunBehavior) = (false, TextServer.OverrunBehavior.TrimEllipsis);
         lower.AddChild(own);
         _scroll = new ScrollContainer { CustomMinimumSize = new Vector2(0, 72), SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         _scroll.AddChild(_rows);
@@ -336,7 +336,7 @@ public sealed class EditorPanel : IShellModule
         (_first.Visible, _first.SizeFlagsVertical) = (false, Control.SizeFlags.ShrinkBegin);
         _first.ThemeChanged += Hold;
         _line.AddChild(_first);
-        _line.AddChild(_status);
+        _line.Grows(_status);
         _copy = Press(RunLeft.Word, () => Copy(_value!), RunLeft.Help);
         (_copy.Visible, _copy.SizeFlagsVertical) = (false, Control.SizeFlags.ShrinkBegin);
         _line.AddChild(_copy);

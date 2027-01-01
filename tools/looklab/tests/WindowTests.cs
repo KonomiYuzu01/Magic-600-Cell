@@ -13,6 +13,7 @@ internal static partial class Program
             Window2TheFrameHidesNoLetter, Window2NoRowShowsRawData, Window2AReceiptIsToldInWords, Window2ALineFollowsItsPreview, Window2TheMistakeComesFirst,
             Window2TheRawViewsKeysNeedAView, Window2TheBandTakesNoControl })
             yield return (test.Method.Name, test);
+        foreach (var test in Window3Tests()) yield return test;
     }
 
     private static string WindowUi(string file) => Repo("tools/looklab/app/Chrome/Ui/" + file + ".cs");

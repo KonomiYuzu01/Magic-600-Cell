@@ -1294,7 +1294,17 @@ public sealed partial class ChromeFrame : Control
         }
         AddBand(window, centre, line);
         if (window.GetNodeOrNull("Drawers") is { } drawers) window.MoveChild(drawers, -1);
-        if (KeyCaps is { } caps) { column.AddChild(caps); caps.Dress(); }
+        if (KeyCaps is { } caps)
+        {
+            column.AddChild(caps); caps.Dress();
+            // Where the window is too low for the least height of every part the row of key hints goes, so that no control is pushed out of it.
+            void Room()
+            {
+                float high = caps.GetCombinedMinimumSize().Y, rest = window.GetCombinedMinimumSize().Y - (caps.Visible ? high : 0);
+                if (Window.Y > 0 && caps.Visible != rest + high <= Window.Y + .5f) caps.Visible = !caps.Visible;
+            }
+            window.MinimumSizeChanged += Room; window.Resized += Room;
+        }
         if (PanelStates.TwoAxes) ShowActivity();
         Safe.Raise(Rebuilt);
         ShowLayoutMarks();
@@ -1327,9 +1337,10 @@ public sealed partial class ChromeFrame : Control
     {
         var bar = new PanelContainer { Name = "TopBar", ThemeTypeVariation = "BarTop", CustomMinimumSize = new Vector2(0, Tokens.Px("bar.height")) };
         topBar = bar;
-        // Give up the empty notice slot first, then scroll layouts, then the readouts and tools.
-        // Both tracks remain reachable even with many saved layouts or a long history count.
-        var tracks = (HBoxContainer)Tight(new HBoxContainer()); bar.AddChild(tracks);
+        // One line while it holds the whole bar, else two: the layouts, and below them the readouts and tools (BarFit). Only what is
+        // too long for a line of its own scrolls in it, so that both tracks remain reachable with many saved layouts or a long history count.
+        var tracks = (HFlowContainer)Tight(new HFlowContainer { Alignment = FlowContainer.AlignmentMode.End }); bar.AddChild(tracks);
+        tracks.AddThemeConstantOverride("h_separation", 0); tracks.AddThemeConstantOverride("v_separation", 0);
         var clip = new ScrollContainer { Name = "TopBarClip", FollowFocus = true, SizeFlagsHorizontal = SizeFlags.ExpandFill, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
         tracks.AddChild(clip);
         var row = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; clip.AddChild(row);
@@ -1430,8 +1441,9 @@ public sealed partial class ChromeFrame : Control
         tracks.AddChild(right); right.AddChild(tools);
         tools.AddChild(BarTools); if (Health.Text.Length > 0) { tools.AddChild(new VSeparator()); tools.AddChild(Health); }
         tools.AddChild(new Control { CustomMinimumSize = new Vector2(Tokens.Px("space.3"), 0) });
-        void FitTools() => right.CustomMinimumSize = new Vector2(Math.Min(tools.GetCombinedMinimumSize().X, tracks.Size.X * .8f), 0);
-        tracks.Resized += FitTools; tools.MinimumSizeChanged += FitTools;
+        void FitTools() => BarFit.Fit(this, bar, tracks, (clip, row), (right, tools));
+        tracks.Resized += FitTools; tools.MinimumSizeChanged += FitTools; row.MinimumSizeChanged += FitTools;
+        bar.TreeEntered += () => Resized += FitTools; bar.TreeExiting += () => Resized -= FitTools;
         NameGroup.On(tracks, null, null, row, tools);
         return bar;
     }
@@ -1469,7 +1481,10 @@ public sealed partial class ChromeFrame : Control
     }
 
     private int paneLeast = FrameFit.FreePaneMinWidth;
-    private int CentreLeast(int pane) => Model.OnlyPairShown ? Model.PairLeast : Model.Centre.Least(pane, Model.PairLeast, FrameFit.Divider);
+    private int CentreLeast(int pane) => Model.OnlyPairShown ? PairLeast : Model.Centre.Least(pane, PairLeast, FrameFit.Divider);
+    // The pair's two views and, where they stand side by side, the strip between them with the bar that it scrolls by.
+    private int PairLeast => Model.PairLeast + (seam == null || Model.PairArrangement != "side" ? 0
+        : (int)Math.Ceiling(seam.GetCombinedMinimumSize().X + GetThemeStylebox("scroll", "VScrollBar").GetMinimumSize().X));
 
     // The sides whose open panel found no room in the frame as it was last built.
     private readonly HashSet<DockSide> away = new();
@@ -1653,8 +1668,15 @@ public sealed partial class ChromeFrame : Control
                 var seamScroll = new ScrollContainer { Name = "SeamScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
                 seam.SizeFlagsVertical = SizeFlags.ExpandFill; seamScroll.AddChild(seam); edge.AddChild(seamScroll);
             }
-            else edge.AddChild(seam);
-            edge.AddChild(Local); split.AddChild(edge);
+            // Stacked, it gives way to Local's picture: it is as long as the pair is wide, or a column, and would push the window's edge out.
+            else
+            {
+                var column = new FitColumn { Name = "SeamColumn", SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill }; edge.AddChild(column);
+                var seamScroll = new FitScroll(seam, "SeamScroll", Tokens.Px("status.height")); column.Add(seamScroll, seamScroll.NaturalHeight);
+                column.Add(Local, () => (int)Math.Floor(column.Size.Y * (1 - FrameFit.PairShare)), main: true);
+            }
+            if (side) edge.AddChild(Local);
+            split.AddChild(edge);
         }
         else split.AddChild(Local);
         split.DragEnded += () => { if (!Model.SetPairArrangement(Model.PairArrangement, Math.Clamp(Ratio(split), .2, .8))) dirty = true; };
