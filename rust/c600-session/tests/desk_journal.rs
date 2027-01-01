@@ -7,6 +7,8 @@ mod common;
 
 use std::collections::BTreeMap;
 
+use c600_command::customisation::{Change, Origin};
+use c600_command::documents::CheckedFile;
 use c600_command::solving::draft_ref;
 use c600_command::{
     draft_args, CommandLayer, Direction, Error, HeadlessFrames, HistoryPosition, JobOutput, Kind, Overlay, Profile,
@@ -223,6 +225,35 @@ impl Solve {
 
     fn policy(&mut self, policy: &str) {
         self.ok("protection.policy.set", object([("confirm", Value::Bool(true)), ("policy", text(policy))]));
+    }
+
+    /// Reads a set of keys in, over the overlay `base`: the host stages the change, and the solver's press confirms it.
+    fn read_keys(&mut self, base: &str, next: &str, row: &str) {
+        let content = |name: &str| c600_digest::sha256_hex(name.as_bytes());
+        let keys = |row: &str| {
+            let one = object([("command", text(row)), ("context", text("global")), ("key", text("F7"))]);
+            [("keymap".to_owned(), Value::Array(vec![one]))].into()
+        };
+        let checked = CheckedFile { file: "keys/mine.c600keys".into(), sha256: content(row) };
+        let change = Change {
+            base: content(base),
+            next: content(next),
+            before: keys("view.reset"),
+            after: keys(row),
+            left_out: Vec::new(),
+            origin: Origin::Keys { name: "Mine".into(), sha256: checked.sha256.clone() },
+        };
+        self.layer.set_overlay(Some(content(base)), false);
+        let staged = self.layer.stage_key_set(&checked, change).unwrap();
+        self.layer.approve_customisation(&staged.reference).unwrap();
+        self.ok(staged.row, staged.args);
+        self.publish(next);
+    }
+
+    /// The host puts the last step of the customisations in force: the overlay is `name` then.
+    fn publish(&mut self, name: &str) {
+        self.layer.take_overlay_step().expect("a step waits");
+        self.layer.set_overlay(Some(c600_digest::sha256_hex(name.as_bytes())), false);
     }
 
     /// Runs the solver's own tool, whose job writes the record `name`.
@@ -598,8 +629,9 @@ struct Step {
     act: fn(&mut Solve),
 }
 
-/// Every action that says where it stands, in the desk's history or in none, and the undo and redo of the desk.
-fn steps() -> [Step; 17] {
+/// Every action that says where it stands, in the desk's history or in none, and the undo and redo of the desk; and a set
+/// of keys that is read in, a step of the layout history with a record of another form.
+fn steps() -> [Step; 20] {
     let nothing: fn(&mut Solve) = |_| {};
     [
         Step { name: "an edit of the draft", setup: nothing, act: |f| f.edit("Core", &[3, 4]) },
@@ -671,6 +703,21 @@ fn steps() -> [Step; 17] {
                 f.step("desk.undo");
             },
             act: |f| f.step("desk.redo"),
+        },
+        Step { name: "a set of keys", setup: nothing, act: |f| f.read_keys("a", "b", "help.open") },
+        Step {
+            name: "the undo of a set of keys",
+            setup: |f| f.read_keys("a", "b", "help.open"),
+            act: |f| f.step("layout.undo"),
+        },
+        Step {
+            name: "the redo of a set of keys",
+            setup: |f| {
+                f.read_keys("a", "b", "help.open");
+                f.step("layout.undo");
+                f.publish("a");
+            },
+            act: |f| f.step("layout.redo"),
         },
     ]
 }

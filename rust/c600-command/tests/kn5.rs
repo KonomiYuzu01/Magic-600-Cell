@@ -767,7 +767,9 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         // no run, row or recording reaches one (`tests/layout_history.rs`).
         ("set_overlay", false),
         ("set_settings", false),
+        ("set_keys", false),
         ("stage_customisation", false),
+        ("stage_key_set", false),
         ("drop_customisation", false),
         ("approve_customisation", false),
         ("take_overlay_step", false),

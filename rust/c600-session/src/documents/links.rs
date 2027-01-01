@@ -39,7 +39,7 @@ const HELD: &str = "held";
 pub(super) const UNKNOWN: &str = "unknown";
 
 /// What the file of places says.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Kept {
     /// The whole path of each document's file, by the id that the document has among the saved texts.
     documents: BTreeMap<String, String>,
@@ -161,24 +161,34 @@ pub(super) fn know(held: &mut impl Held, folder: &Path) {
 }
 
 /// Gives the texts that came back their files again. Nothing here fails the opening: a document whose file is not to be
-/// had says why, and keeps its place for the next time.
+/// had says why, and keeps its place for the next time. When all is then as it is kept, nothing is left to write down.
 pub(super) fn follow(held: &mut impl Held, folder: &Path, stop: &AtomicBool) {
     let Some(root) = saves(folder) else { return };
-    let Kept { documents, mut names, .. } = Kept::read(&root);
-    let _ = held.with(|s| {
-        for (id, link) in &documents {
+    let kept = Kept::read(&root);
+    let written = held.with(|s| {
+        let written = (s.drafts.saved_inventory == s.inventory).then(|| s.active.clone());
+        for (id, link) in &kept.documents {
             let Some(doc) = s.documents.get_mut(id) else { continue };
             let name = Path::new(link).file_name().and_then(|name| name.to_str());
             if doc.file.is_none() && doc.saved.is_some() && name.is_some() && doc.detached.as_deref() == name {
-                (doc.link, doc.was, doc.note) = (Some(link.to_owned()), names.remove(id), Some(FOLDER));
+                (doc.link, doc.was, doc.note) = (Some(link.to_owned()), kept.names.get(id).cloned(), Some(FOLDER));
             }
         }
         s.inventory += 1;
-        Ok(())
+        Ok(written)
     });
-    for id in documents.keys().take_while(|_| !stop.load(Ordering::Acquire)) {
+    for id in kept.documents.keys().take_while(|_| !stop.load(Ordering::Acquire)) {
         let _ = again(held, id);
     }
+    let Ok(Some(active)) = written else { return };
+    let _ = held.with(|s| {
+        let texts =
+            s.drafts.selected_tabs.as_ref().is_some_and(|(_, tabs)| s.snapshot().is_ok_and(|now| now.tabs == *tabs));
+        if texts && s.active == active && s.kept() == kept {
+            s.drafts.saved_inventory = s.inventory;
+        }
+        Ok(())
+    });
 }
 
 fn again(held: &mut impl Held, id: &str) -> Result<(), Error> {

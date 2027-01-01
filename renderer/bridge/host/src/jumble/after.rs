@@ -419,21 +419,14 @@ impl Way {
                     if tx.order > self.newest {
                         return false;
                     }
-                    match tx.kind {
-                        TransactionKind::Commit
-                        | TransactionKind::Crossing
-                        | TransactionKind::JumbleMove
-                        | TransactionKind::JumbleWord
-                        | TransactionKind::Exit => {
-                            let step = Step { order: tx.order, place, post: tx.post.clone() };
-                            changes.insert(tx.order, Change { kind: tx.kind, before: stands, step });
-                            stands = tx.order;
-                        }
-                        TransactionKind::Undo | TransactionKind::Redo => {
-                            stands = event_order(&tx.revision.head).unwrap_or(stands);
-                        }
-                        _ => {}
+                    // An action after which the solve stands at the action itself is a step, of whatever kind. Every other
+                    // one leads to a step or stays.
+                    let after = event_order(&tx.revision.head).unwrap_or(stands);
+                    if after == tx.order {
+                        let step = Step { order: after, place, post: tx.post.clone() };
+                        changes.insert(after, Change { kind: tx.kind, before: stands, step });
                     }
+                    stands = after;
                     place += 1;
                 }
                 place < actions.len()

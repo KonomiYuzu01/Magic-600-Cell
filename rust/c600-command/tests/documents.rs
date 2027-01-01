@@ -16,9 +16,9 @@ use c600_command::{
     DocumentKind, Documents, Error, Fate, HeadlessFrames, ImportPlan, JobEnd, LogFormat, MemoryRecorder, MemoryStore,
     PlayStatus, PlaybackState, Receipt, Recorded, Recorder, Recording, Reserved, Secret, Shell, Status, Stop, Table,
     TransactionKind, BACKUP_ROW, BOX_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
-    DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW,
-    LOG_IMPORT_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
-    WHOLE_SESSION,
+    DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, KEYMAP_CHECK_ROW,
+    KEYMAP_EXPORT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW,
+    MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel, ORBITS};
@@ -270,6 +270,11 @@ fn args_of(row: &str) -> Value {
             ("macros", Value::Array(vec![json::object([("record", text("macro/a")), ("version", Value::Int(1))])])),
         ]),
         MACRO_CHECK_ROW => json::object([("file", text("logs/set.c600macros"))]),
+        KEYMAP_CHECK_ROW => json::object([("file", text("keys/mine.json"))]),
+        KEYMAP_EXPORT_ROW => {
+            let keymap = json::object([("digest", text(SHA)), ("revision", Value::Int(0))]);
+            json::object([("destination", text("keys/mine.json")), ("keymap", keymap)])
+        }
         MACRO_IMPORT_ROW => json::object([
             (
                 "checked",

@@ -13,6 +13,9 @@ use super::*;
 /// sixteen times with Jumble on.
 const EXITS: usize = 16;
 
+/// How many turns are made before a host hears how far a long way is.
+const CHUNK: usize = 4096;
+
 /// States to start a read from.
 #[derive(Default)]
 pub(super) struct States {
@@ -95,7 +98,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether the head at `node` is a value of the jumbling engine: a crossing, or a move of the poses.
-    fn on_poses(&self, node: u64) -> bool {
+    pub(super) fn on_poses(&self, node: u64) -> bool {
         let found = &self.nodes[&node];
         node != 0 && found.recipe.is_none() && found.exit.is_none()
     }
@@ -132,20 +135,47 @@ impl<S: Store> CommandLayer<S> {
         Ok(state)
     }
 
-    /// The way between two nodes. A return leads on from the entry of its mark, so it is on no way itself.
-    pub(super) fn way(&self, mut from: u64, mut to: u64) -> Way<'_> {
-        let mut way = Way::default();
+    /// The state just after `node`, which stands with Jumble off, also behind an exit that is older than the newest
+    /// [`EXITS`]: its poses, which an undo needs, give its labels.
+    pub(super) fn labels_at(&self, node: u64) -> Result<Snapshot, Error> {
+        let refused = match self.replay_to(node) {
+            Err(error) if error.code == code::REVISION_GONE => error,
+            answer => return answer,
+        };
+        let mut exit = node;
+        while self.nodes[&exit].recipe.is_some() {
+            exit = self.nodes[&exit].parent;
+        }
+        let state = self.exit_labels(self.exit_point(exit).ok_or(refused)?)?;
+        let state = self.along(&state, &self.way(exit, node))?;
+        match state.digest() == self.nodes[&node].digest {
+            true => Ok(state),
+            false => Err(Error::new(code::STATE_HASH_MISMATCH, "the exit's poses do not lead to the recorded state")),
+        }
+    }
+
+    /// The nodes between two of them, by their numbers: back over the first ones, then forward over the second ones, last
+    /// first. A return leads on from the entry of its mark, so it is on no way itself.
+    pub(super) fn hops(&self, mut from: u64, mut to: u64) -> (Vec<u64>, Vec<u64>) {
+        let (mut back, mut forward) = (Vec::new(), Vec::new());
         while from != to {
-            let (node, passed) = if from > to { (&mut from, &mut way.back) } else { (&mut to, &mut way.forward) };
+            let (node, passed) = if from > to { (&mut from, &mut back) } else { (&mut to, &mut forward) };
             *node = match self.marks.of(*node) {
                 Some(mark) => mark.entry,
                 None => {
-                    passed.push(&self.nodes[node]);
+                    passed.push(*node);
                     self.nodes[node].parent
                 }
             };
         }
-        way
+        (back, forward)
+    }
+
+    /// The way between two nodes.
+    pub(super) fn way(&self, from: u64, to: u64) -> Way<'_> {
+        let (back, forward) = self.hops(from, to);
+        let nodes = |hops: Vec<u64>| hops.iter().map(|node| &self.nodes[node]).collect();
+        Way { back: nodes(back), forward: nodes(forward) }
     }
 
     /// The turns of a way over retained words.
@@ -171,7 +201,11 @@ impl<S: Store> CommandLayer<S> {
     fn along(&self, state: &Snapshot, way: &Way) -> Result<Snapshot, Error> {
         // A read commits nothing, so no orbit is protected from it.
         let mut replay = self.kernel.replay(state, &ProtectedSet::none())?;
-        replay.push(&self.letters_of(way)?)?;
+        let done = self.told.done();
+        for (at, letters) in self.letters_of(way)?.chunks(CHUNK).enumerate() {
+            self.told.reach(done + (at * CHUNK) as u64);
+            replay.push(letters)?;
+        }
         match replay.finish() {
             Derivation::Derived(derived) => Ok(derived.state),
             Derivation::Refused(refused) => Err(refused.refusal.into()),

@@ -15,15 +15,15 @@ use std::time::{Duration, Instant};
 use c600_command::{
     draft_args, CheckedFile, CommandLayer, Completion, CompletionKind, Direction, DocumentKind, Documents, Error,
     HeadlessFrames, JobEnd, LogFormat, Provenance, Receipt, RecordValue, RecordWrite, Secret, Shell, Stands, Status,
-    Table, Transaction, TransactionKind, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW,
+    Store, Table, Transaction, TransactionKind, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW,
     LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_SAVE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
-use c600_log::{CursorAction, DocumentIdentity, LayoutAction, MoveAction};
+use c600_log::{CursorAction, DocumentIdentity, LayoutAction, Log, MoveAction};
 use c600_session::disk::MemDisk;
 use c600_session::documents::{
-    session_log, DocumentStore, Files, Folders, FsFiles, MemFiles, Place, Places, SharedDocuments,
+    session_log, Agreed, DocumentStore, Files, Folders, FsFiles, MemFiles, Place, Places, SharedDocuments,
 };
 use c600_session::JournalStore;
 
@@ -141,6 +141,106 @@ impl Fixture {
     }
 }
 
+/// A session with a turn and a closed layer of locks.
+fn locked(files: &MemFiles) -> Fixture {
+    let mut f = fixture(files, "{}");
+    f.commit(&[1]);
+    let list = |places: &[i64]| Value::Array(places.iter().copied().map(Value::Int).collect());
+    let holds = [("groups", list(&[])), ("orbits", list(&[])), ("pieces", list(&[])), ("places", list(&[7]))];
+    let layer = [("holds", json::object(holds)), ("name", text("Cross")), ("on", Value::Bool(true))];
+    let kept = f.press("protection.layer.save", json::object(layer));
+    assert!(matches!(kept.status, Status::Completed(_)), "{:?}", kept.status);
+    f
+}
+
+/// Never: a closed lock stays behind in an export and nobody says it. A caller that asks the solver first has the export
+/// refused before anything is written, with the number of the locks, until it has their word for that too. Every other one
+/// reads it in the answer. A log has the locks, and there is nothing to say.
+#[test]
+fn an_export_says_that_it_leaves_closed_locks_behind() {
+    let files = MemFiles::new();
+    let mut f = locked(&files);
+    let export = |file: &str| {
+        let format = if file.ends_with("log") { "c600log" } else { "c600" };
+        let of = [("destination", text(file)), ("format", text(format)), ("history", text(SESSION_DOCUMENT))];
+        json::object(of)
+    };
+    let says = |answer: Value| answer.get("closed_locks").and_then(Value::as_i64);
+    assert_eq!(says(f.job(LOG_EXPORT_ROW, export("a.c600log"))), None);
+    assert_eq!(says(f.job(LOG_EXPORT_ROW, export("a.c600"))), Some(1));
+
+    let docs = f.docs.clone();
+    let mut asked = |file: &str, replace: bool, without_locks: bool| {
+        let receipt = docs.agreed(Agreed { replace, without_locks }, || f.press(LOG_EXPORT_ROW, export(file)));
+        match receipt.status {
+            Status::Refused(error) => {
+                assert_eq!(error.code, c600_command::code::CONFIRMATION_REQUIRED, "{error:?}");
+                Err(docs.with(|store| store.closed_locks()))
+            }
+            _ => {
+                f.layer.run_jobs();
+                let receipt = f.layer.kernel_outcome(&c600_command::Caller::Shell, &receipt.command, &receipt.request);
+                Ok(says(f.answer(&receipt)))
+            }
+        }
+    };
+    assert_eq!(asked("b.c600", false, false), Err(1));
+    assert_eq!(asked("b.c600", true, false), Err(1), "a yes to one question is none to the other");
+    assert!(files.get("b.c600").is_none());
+    assert_eq!(asked("b.c600", false, true), Ok(Some(1)));
+    assert_eq!(asked("b.c600", false, true), Err(0), "the file is there, and that is the question");
+    assert_eq!(asked("b.c600", true, true), Ok(Some(1)));
+    assert_eq!(asked("b.c600log", false, false), Ok(None));
+
+    let off = json::object([
+        ("confirm", Value::Bool(true)),
+        ("layer", json::object([("record", text("lock/1")), ("version", Value::Int(1))])),
+        ("on", Value::Bool(false)),
+    ]);
+    f.press("protection.layer.switch", off);
+    assert_eq!(says(f.job(LOG_EXPORT_ROW, export("c.c600"))), None, "an open one holds nothing");
+}
+
+/// Never: a solver cannot save or leave because a lock of their solve does not read, as one of a later version, or its log
+/// shows the solve as open. The log has the lock as closed, and each answer says how many there are.
+#[test]
+fn a_lock_that_does_not_read_is_closed_in_the_log_and_keeps_nobody_from_leaving() {
+    let files = MemFiles::new();
+    let mut f = locked(&files);
+    let last = f.layer.store().clone_history().transactions.last().unwrap().clone();
+    let later = json::object([("holds", Value::Null), ("name", text("Evening")), ("on", Value::Bool(false))]);
+    let value = RecordValue { payload: later, provenance: "protection.layer.save".into() };
+    let records = vec![RecordWrite { name: "lock/2".into(), value: Some(value) }];
+    let next = Transaction { order: last.order + 1, event: format!("{}-2", last.event), records, ..last };
+    assert!(matches!(f.layer.store_mut().transact(&next), c600_command::Fate::Durable));
+    let says = |answer: &Value, what: &str| answer.get(what).and_then(Value::as_i64);
+    let export = |file: &str, format: &str| {
+        let of = [("destination", text(file)), ("format", text(format)), ("history", text(SESSION_DOCUMENT))];
+        json::object(of)
+    };
+    let answer = f.job(LOG_EXPORT_ROW, export("a.c600log", "c600log"));
+    assert_eq!((says(&answer, "unread_locks"), says(&answer, "closed_locks")), (Some(1), None));
+    let answer = f.job(LOG_EXPORT_ROW, export("a.c600", "c600"));
+    assert_eq!(says(&answer, "closed_locks"), Some(2), "one that does not read holds every turn");
+    let named = json::object([("destination", text("b.c600log")), ("document", text(SESSION_DOCUMENT))]);
+    for (row, args) in [
+        ("file.document.save", json::object([("document", text(SESSION_DOCUMENT))])),
+        ("file.document.save_as", named),
+        (EXIT_ROW, json::object([])),
+    ] {
+        let receipt = f.press(row, args);
+        let answer = f.answer(&receipt);
+        assert_eq!((says(&answer, "unread_locks"), answer.get("no_log")), (Some(1), None), "{row}");
+        let bytes = files.get(answer.get("file").unwrap().as_str().unwrap()).unwrap();
+        let log = c600_log::read(&bytes).unwrap();
+        assert_eq!(log.workspace.get("unread_locks"), Some(&Value::Int(1)), "{row}");
+        let layers: Vec<_> =
+            log.solve.layers.iter().map(|(n, layer)| (*n, layer.on, layer.holds.places.len())).collect();
+        assert_eq!(layers, [(1, true, 1), (2, true, 0)], "{row}");
+        assert!(!String::from_utf8_lossy(&bytes).contains("Evening"), "{row}");
+    }
+}
+
 /// What the journal holds, read through a reader of the same store.
 trait CloneHistory {
     fn clone_history(&self) -> c600_command::History;
@@ -202,6 +302,48 @@ impl Provenance for Unchecked {
     fn admit(&self, _block: &[u8]) -> Result<(), Error> {
         Ok(())
     }
+}
+
+/// The log of a solve with several lines follows the solver to each step (ADR-D01.15, revision 7). Never: its cursor
+/// stands on another step than the solver, so that an import would take over another state, or a way makes a turn there.
+#[test]
+fn a_log_follows_the_solver_between_the_lines() {
+    let mut f = fixture(&MemFiles::new(), "{}");
+    let commits = |log: &Log| log.moves.iter().filter(|entry| matches!(entry.action, MoveAction::Commit(_))).count();
+    let looked = |f: &Fixture, turned: usize| {
+        let log = session_log(&common::kernel(), &Table::h08(), &f.layer.store().clone_history()).unwrap();
+        assert_eq!((log.saved.state.as_str(), commits(&log)), (f.digest().as_str(), turned));
+        let bytes = c600_log::write(&log).unwrap();
+        assert_eq!(compiled_state(&bytes), Some(f.digest()), "the log compiles to the session's state");
+        log.saved.moves
+    };
+    let confirm = ("confirm", Value::Bool(true));
+    let go = |f: &mut Fixture, row: &str, args: [(&str, Value); 2]| {
+        let receipt = f.press(row, json::object(args));
+        assert!(matches!(receipt.status, Status::Committed(_)), "{row}: {:?}", receipt.status);
+    };
+    f.commit(&[1, 2]); // 1
+    let parting = looked(&f, 1);
+    f.commit(&[3]); // 2
+    let left = looked(&f, 2);
+    go(&mut f, "session.branch.open", [("at", Value::Int(1)), ("name", text("another way"))]); // 3
+    assert_eq!(looked(&f, 2), parting);
+    f.commit(&[4]); // 4
+    let other = looked(&f, 3);
+    go(&mut f, "session.branch.select", [confirm.clone(), ("head", Value::Int(2))]); // 5
+    assert_eq!(looked(&f, 3), left);
+    f.step(Direction::Undo);
+    assert_eq!(looked(&f, 3), other, "the undo of a way goes back to where the solver stood");
+    f.step(Direction::Undo);
+    assert_eq!(looked(&f, 3), parting);
+    f.step(Direction::Redo);
+    f.step(Direction::Redo);
+    assert_eq!(looked(&f, 3), left);
+    f.step(Direction::Undo);
+    go(&mut f, "session.branch.select", [confirm, ("head", Value::Int(0))]);
+    assert_eq!(looked(&f, 3), None);
+    f.commit(&[5]);
+    looked(&f, 4);
 }
 
 /// Of the desk's history a log holds the results and not the steps (ADR-D01.14, ADR-D01.80). Never: an edit that was taken

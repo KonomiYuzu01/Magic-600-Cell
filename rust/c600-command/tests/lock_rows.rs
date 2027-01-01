@@ -14,10 +14,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use c600_command::layer::locks::probe;
 use c600_command::{
     code, draft_args, Caller, CommandLayer, Direction, Error, HeadlessFrames, JobOutput, MemoryStore, Overlay,
     Provenance, Receipt, RecordValue, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW,
-    ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORD_ROW, ROLLBACK_ROW, SET_SAVE_RECORD, TWIST_ROW,
+    MARK_PREFIX, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORD_ROW, ROLLBACK_ROW, SET_SAVE_RECORD, TWIST_ROW,
 };
 use c600_jumble::{codes::PIECE_WOULD_MOVE, twist::Menu, Context};
 use c600_kernel::json::{self, Value};
@@ -994,29 +995,94 @@ fn the_window_reads_the_layers_and_what_a_preview_touches() {
     assert_eq!(far.unwrap_err().code, code::ARGUMENT_FORM);
 }
 
-/// Counts the bytes that each thread asks for.
-struct Counted;
+/// A mark says which layers were closed where it was made, beside the orbits that were locked by themselves. One that was
+/// made while none was closed says nothing of them, as the marks of before the layers do.
+#[test]
+fn a_mark_keeps_the_names_of_the_closed_layers() {
+    let mut f = Solve::new();
+    f.lock_orbits(&[3]);
+    f.keep("Open", holds(&[7], &[], &[], &[]), false);
+    let then = |f: &Solve, name: &str| {
+        let kept = f.layer.records()[&format!("{MARK_PREFIX}{name}")].value.as_ref().unwrap();
+        kept.payload.get("then").unwrap().clone()
+    };
+    let save = |f: &mut Solve, name: &str| {
+        let args = object([("name", text(name)), ("revision", f.layer.revision().to_json())]);
+        f.done("session.checkpoint.save", args);
+    };
+    save(&mut f, "start");
+    let start = then(&f, "start");
+    assert_eq!((start.get("locked"), start.get("layers")), (Some(&numbers(&[3])), None));
 
-thread_local! {
-    static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    let shell = f.keep("Shell", holds(&[], &[9], &[], &[5]), true);
+    save(&mut f, "closed");
+    let (after, closed) = (then(&f, "closed"), object([("layer", f.at(&shell)), ("name", text("Shell"))]));
+    assert_eq!(after.get("locked"), Some(&numbers(&[3])), "an orbit of a layer is not locked by itself");
+    assert_eq!(after.get("layers"), Some(&Value::Array(vec![closed])));
 }
 
-// SAFETY: every call goes on to the system's allocator as it came.
-unsafe impl std::alloc::GlobalAlloc for Counted {
-    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        let _ = ASKED.try_with(|asked| asked.set(asked.get() + layout.size()));
-        // SAFETY: the caller's own promise.
-        unsafe { std::alloc::System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, at: *mut u8, layout: std::alloc::Layout) {
-        // SAFETY: the caller's own promise.
-        unsafe { std::alloc::System.dealloc(at, layout) }
-    }
+/// A turn that the solver only points at asks what is held, whatever the solver locked. Without a closed lock that costs
+/// nothing in either puzzle, and the answer with orbits alone is the one with a layer of the same orbits.
+#[test]
+fn nothing_is_worked_out_while_nothing_is_closed() {
+    let mut f = Solve::new();
+    f.turn(&[1, 7]);
+    f.keep("Open", holds(&[7], &[], &[], &[3]), false);
+    let held = |f: &Solve| {
+        let before = probe::walks();
+        let held = match f.layer.jumbled() {
+            Some(jumbled) => f.layer.locks().held(&ctx(), jumbled.state()),
+            None => f.layer.held_places(),
+        };
+        (held, probe::walks() - before)
+    };
+    assert_eq!(held(&f), (vec![], 0), "Jumble off");
+    f.lock_orbits(&[3, 30]);
+    let (alone, walks) = held(&f);
+    assert!(walks > 0, "a closed lock is worked out");
+    let of_them = (0..c600_kernel::PIECES as u32).filter(|&place| [3, 30].contains(&orbit_of(place.into())));
+    assert!(alone.iter().copied().eq(of_them), "{} places", alone.len());
+    f.lock_orbits(&[]);
+    f.switch("lock/1", true);
+    let layer = held(&f).0;
+    assert!(layer.contains(&7) && layer.iter().all(|&place| place == 7 || alone.contains(&place)));
+    f.switch("lock/1", false);
+    f.jumble_on();
+    assert_eq!(held(&f), (vec![], 0), "Jumble on");
 }
 
-#[global_allocator]
-static COUNTED: Counted = Counted;
+/// In a release build: `cargo test --release -p c600-command --test lock_rows -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, for a release build"]
+fn what_a_pointed_turn_asks_is_told_in_time() {
+    let mut f = Solve::new();
+    f.turn(&[1, 7]);
+    let (ring, orbit) = (moved_places(2), orbit_of(moved_places(2)[0]));
+    let changes: [(&str, &dyn Fn(&mut Solve)); 5] = [
+        ("nothing is closed", &|_| {}),
+        ("one orbit", &|f| f.lock_orbits(&[orbit])),
+        ("every orbit", &|f| f.lock_orbits(&(0..35).collect::<Vec<_>>())),
+        ("one place in a layer", &|f| {
+            f.lock_orbits(&[]);
+            f.keep("One", holds(&ring[..1], &[], &[], &[]), true);
+        }),
+        ("a thousand places and an orbit in a layer", &|f| {
+            f.keep("Many", holds(&ring[..1_000.min(ring.len())], &[], &[], &[orbit]), true);
+        }),
+    ];
+    for (what, change) in changes {
+        change(&mut f);
+        let mut took: Vec<Duration> = (0..9)
+            .map(|_| {
+                let begun = std::time::Instant::now();
+                std::hint::black_box(f.layer.held_places());
+                begun.elapsed()
+            })
+            .collect();
+        took.sort_unstable();
+        println!("{what}: {} places, {:?} (longest {:?})", f.layer.held_places().len(), took[4], took[8]);
+    }
+}
 
 /// The window reads the layers in every picture, and an answer goes through all slots. So none is worked out again until
 /// the puzzle, a lock, a layer or what a layer is made of changes; and after each of these changes the answer is that of a
@@ -1025,7 +1091,9 @@ static COUNTED: Counted = Counted;
 fn the_layers_are_worked_out_once_until_something_changes() {
     type Changes = (&'static str, fn(&mut Solve));
     let changes: [Changes; 12] = [
-        ("a turn", |f| drop(f.turn(&[1]))),
+        ("a turn", |f| {
+            f.turn(&[1]);
+        }),
         ("an undo", |f| f.step(Direction::Undo)),
         ("a redo", |f| f.step(Direction::Redo)),
         ("the policy", |f| f.policy("strict")),
@@ -1047,15 +1115,14 @@ fn the_layers_are_worked_out_once_until_something_changes() {
         [object([]), layer]
     };
     let counted = |f: &Solve, asked: &Value| {
-        let before = ASKED.get();
+        let before = probe::walks();
         let answer = f.locks(asked.clone());
-        (answer, ASKED.get() - before)
+        (answer, probe::walks() - before)
     };
     // What the solver writes at the desk says nothing of the locks.
     asks(&f).iter().for_each(|asked| drop(f.locks(asked.clone())));
     f.done("operation.phase.edit", object([("phase", text("Core")), ("word", object([("recipe", word(&[3]))]))]));
-    let bytes = counted(&f, &object([])).1;
-    assert!(bytes < 20_000, "an edit of the draft: {bytes}");
+    assert_eq!(counted(&f, &object([])).1, 0, "an edit of the draft");
     for (what, change) in changes {
         change(&mut f);
         let fresh = Solve::opened(f.layer.store().clone());
@@ -1064,10 +1131,8 @@ fn the_layers_are_worked_out_once_until_something_changes() {
             assert_eq!(answer, fresh.locks(asked.clone()), "{what}");
             let (again, second) = counted(&f, &asked);
             assert_eq!(again, answer, "{what}");
-            assert!(
-                second < 20_000 && second < first,
-                "{what}: {first} bytes, and {second} for the answer that stands"
-            );
+            assert!(first > 0, "{what}: the answer is worked out anew");
+            assert_eq!(second, 0, "{what}: the answer stands");
         }
     }
 }

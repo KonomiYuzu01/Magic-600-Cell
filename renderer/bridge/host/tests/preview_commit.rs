@@ -331,6 +331,27 @@ impl Run {
         }
     }
 
+    /// The window and its surface grow.
+    fn larger(&self) {
+        self.fake().target_size.0 += 64;
+        self.window(SIZE.0 + 64);
+    }
+
+    /// Another solve takes the place of this one, with a preview of its own.
+    fn another_solve(&self) {
+        // SAFETY: a live handle, used on this thread only and between calls.
+        unsafe { &mut *self.host }.retire_session().expect("the solve ends");
+        self.next_session(Puzzle::JumbleOff);
+        // SAFETY: a live handle.
+        unsafe {
+            // The own view ended with its solve.
+            self.ok(c600_shell_host::own_stage::m6h_open_own_view(self.host));
+            self.install();
+            self.ok(m6h_set_pane(self.host, 2, OWN.0, (SIZE.0 / 3 * 2) as i32, 0, SIZE.0 / 3, SIZE.1, 0));
+        }
+        self.preview(letters(&[2]));
+    }
+
     #[allow(clippy::mut_from_ref)]
     fn fake(&self) -> &mut FakeCore {
         // SAFETY: the host uses the shim only inside its calls, never at the same time as the test.
@@ -628,15 +649,21 @@ fn no_view_goes_black_while_the_own_view_goes_on() {
             let preview = run.preview(letters(&[1]));
             laid(&run, pair);
             run.shown();
+            let last = std::cell::Cell::new((0, 0));
             let views = |run: &Run| {
                 let frame = run.frame();
+                // A picture that stays is named as what it is: the earlier frame of the earlier state.
+                let named = (frame.sequence, frame.engine_revision);
+                assert!(frame.held == 0 || named == last.get(), "{how}, {pair:?}: {frame:?} after {last:?}");
+                last.set(named);
                 let drawn = VIEWS.with_borrow(|frames| frames.last().cloned()).expect("a frame");
                 for (view, _) in pair {
                     assert!(drawn.contains(&view), "{how}, {pair:?}: the view {view} is black in {drawn:?}, {frame:?}");
                 }
                 frame
             };
-            assert_eq!((views(&run).held, run.frame().panes), (0, 3), "{how}, {pair:?}");
+            let shown = views(&run);
+            assert_eq!((shown.held, shown.panes), (0, 3), "{how}, {pair:?}");
             end(&run, preview);
             for _ in 0..3 {
                 views(&run);
@@ -653,6 +680,51 @@ fn no_view_goes_black_while_the_own_view_goes_on() {
             let next = views(&run);
             assert_eq!((next.held, next.panes), (0, 3), "{how}, {pair:?}: it goes on");
         }
+    }
+}
+
+/// A picture that stays is of this solve, with every view where it was: when two views change their places, when a pane is
+/// moved or the window has another size, and in another solve, a view without its preview is left out of the frame, and no
+/// other picture stands in its place.
+#[test]
+fn a_picture_that_stays_stands_for_no_other_view() {
+    /// What changes between the last frame that drew the preview and its end, and whether the picture stays.
+    type Ends = (&'static str, fn(&Run), bool);
+    let pair = [(VIEW.0, AFTER), (LOCAL.0, AFTER)];
+    let ends: [Ends; 5] = [
+        ("nothing", |_| (), true),
+        ("the views change their places", |run| laid(run, [(LOCAL.0, AFTER), (VIEW.0, AFTER)]), false),
+        // SAFETY: a live handle.
+        (
+            "a smaller pane",
+            |run| run.ok(unsafe { m6h_set_pane(run.host, 0, VIEW.0, 0, 0, SIZE.0 / 4, SIZE.1, 0) }),
+            false,
+        ),
+        ("a larger window", Run::larger, false),
+        ("another solve", Run::another_solve, false),
+    ];
+    for (what, change, stays) in ends {
+        let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+        // SAFETY: a live handle.
+        unsafe {
+            run.ok(m6h_open_local(run.host));
+            run.ok(c600_shell_host::own_stage::m6h_open_own_view(run.host));
+        }
+        run.local(1);
+        run.install();
+        run.preview(letters(&[1]));
+        laid(&run, pair);
+        run.shown();
+        change(&run);
+        // A pane that is set anew shows no preview until it is told to.
+        run.flags(AFTER);
+        // SAFETY: a live handle.
+        run.ok(unsafe { m6h_preview_clear(run.host) });
+        run.install();
+        let frame = run.frame();
+        let drawn = VIEWS.with_borrow(|frames| frames.last().cloned()).expect("a frame");
+        let expected = if stays { (1, vec![VIEW.0, LOCAL.0, OWN.0]) } else { (0, vec![OWN.0]) };
+        assert_eq!((frame.held, drawn), expected, "{what}");
     }
 }
 

@@ -335,7 +335,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Step 10 for the draft, when the records stand as the action leaves them.
     pub(super) fn follow_draft(&mut self, t: &Transaction) {
-        if let (TransactionKind::Undo | TransactionKind::Redo, Some(order)) = (t.kind, t.target) {
+        if let Some(order) = t.steps_over() {
             if self.drafted.taken.contains_key(&order) || self.drafted.steps.contains_key(&order) {
                 match t.kind {
                     TransactionKind::Undo => self.drafted.undone.insert(order),

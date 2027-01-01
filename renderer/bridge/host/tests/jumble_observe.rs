@@ -1879,6 +1879,37 @@ fn a_state_that_comes_back_has_a_step_of_its_own() {
     assert_eq!(now[4], Step { at: now[4].at, ..before[2].clone() });
 }
 
+/// A way to another step and a new line from there: the trend has the steps that lead to where the solve stands, and none of
+/// those that were left.
+#[test]
+fn the_trend_goes_where_the_solver_goes() {
+    let h = Harness::new("ways");
+    h.open_session(Puzzle::JumbleOn, &menu_ia_path(), &[]);
+    let mut draw = Draw(11);
+    let mut turn = || {
+        h.turn(draw.word(&h.current_state(), 1)[0]);
+        Step::slow(h.head_step(), &h.current_state())
+    };
+    let first: Vec<Step> = (0..3).map(|_| turn()).collect();
+    assert_eq!(whole_trend(&h, 500), first);
+    let go = |row: &str, args: Value| {
+        let receipt = h.host_mut().turns_for_test().invoke(row, args).expect("a way");
+        assert_eq!(receipt.status.name(), "committed", "{row}: {:?}", receipt.status);
+        h.settle();
+    };
+    go("session.branch.select", json::object([("head", Value::Int(first[1].at)), ("confirm", Value::Bool(true))]));
+    assert_eq!(whole_trend(&h, 500), first[..2]);
+    let other = turn();
+    assert_eq!(whole_trend(&h, 500), [&first[..2], &[other]].concat());
+    go("session.branch.open", json::object([("at", Value::Int(first[0].at))]));
+    assert_eq!(whole_trend(&h, 500), first[..1]);
+    let last = turn();
+    assert_eq!(whole_trend(&h, 500), [&first[..1], &[last]].concat());
+    // And back to the line that was left first, with its last step.
+    go("session.branch.select", json::object([("head", Value::Int(first[2].at)), ("confirm", Value::Bool(true))]));
+    assert_eq!(whole_trend(&h, 500), first);
+}
+
 /// A page of the trend gives what is known at once and `null` for the rest, the newest N first; it goes on beside the
 /// frame, and neither side's questions stop the other's.
 #[test]

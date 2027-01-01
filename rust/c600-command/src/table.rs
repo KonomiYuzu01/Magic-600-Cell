@@ -518,6 +518,8 @@ const LAYER_ROWS: &[&str] = &[
     crate::documents::MACRO_EXPORT_ROW,
     crate::documents::MACRO_CHECK_ROW,
     crate::documents::MACRO_IMPORT_ROW,
+    crate::documents::KEYMAP_EXPORT_ROW,
+    crate::documents::KEYMAP_CHECK_ROW,
     // K2: the roles of a solve and its setups (`layer/roles.rs`, `layer/setups.rs`; the host answers the search). No entry
     // takes their place, built or not: what they set is the solver's.
     "orbit.switch",

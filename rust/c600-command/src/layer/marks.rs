@@ -97,7 +97,7 @@ pub(super) fn none<T>(code: &'static str, why: impl Into<String>) -> Result<T, E
 
 impl<S: Store> CommandLayer<S> {
     /// The node of the head, as the revision names it.
-    fn stands_on(&self) -> u64 {
+    pub(super) fn stands_on(&self) -> u64 {
         self.revision.head[1..].parse().expect("the head names an action")
     }
 
@@ -113,14 +113,19 @@ impl<S: Store> CommandLayer<S> {
         let finished = or_null(self.completion().facts.map(|facts| number(whole(facts) as u64)));
         let role = |role: Option<i64>| or_null(role.map(Value::Int));
         let locked = self.locked_orbits().iter().map(|&orbit| number(orbit as u64)).collect();
-        let then = json::object([
+        let locks = self.locks();
+        // Only where one is closed: a mark of before the layers says nothing of them either.
+        let layers = locks.has_layers().then(|| ("layers", locks.named_layers()));
+        let then = [
             ("buffers", Value::Array(roles::buffers(self).map(role).to_vec())),
             ("locked", Value::Array(locked)),
             ("orbit", role(roles::working_orbit(self))),
             ("policy", text(policy_name(self.policy))),
             ("settings", self.settings()),
             ("target", role(self.current_target().map(|target| target.piece))),
-        ]);
+        ];
+        let then =
+            Value::Object(then.into_iter().chain(layers).map(|(name, value)| (name.to_owned(), value)).collect());
         let [entry, puzzle, state] = self.mark_place();
         let payload = [entry, ("finished", finished), ("name", text(name)), puzzle, state, ("then", then)];
         let value = RecordValue { payload: json::object(payload), provenance: SAVE_ROW.to_owned() };
@@ -187,7 +192,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The steps before a commit: the token, the commit lane, the binding, the token's revisions and the head's digest.
-    fn commits_now(&mut self, invocation: &Invocation) -> Result<(), Error> {
+    pub(super) fn commits_now(&mut self, invocation: &Invocation) -> Result<(), Error> {
         let token = self.authenticate(invocation)?;
         self.commit_lane()?;
         self.bound(&token, invocation)?;

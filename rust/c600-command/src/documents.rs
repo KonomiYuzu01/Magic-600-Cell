@@ -32,6 +32,7 @@ use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{IdentityBlock, ProtectionMode};
 
+use crate::customisation::KeysInForce;
 use crate::layer::macro_notes::MacroNote;
 use crate::layer::HistoryPosition;
 use crate::macros::{Alphabet, Macro};
@@ -66,6 +67,12 @@ pub const MACRO_EXPORT_ROW: &str = "file.macro.export";
 pub const MACRO_CHECK_ROW: &str = "file.macro.check";
 pub const MACRO_IMPORT_ROW: &str = "file.macro.import";
 pub const MACRO_SET_SUFFIX: &str = ".c600macros";
+/// `file.keymap.export {keymap, destination}`: the solver's own keys as a file, a file job on the exclusive lane
+/// (ADR-D01.74).
+pub const KEYMAP_EXPORT_ROW: &str = "file.keymap.export";
+/// `file.keymap.check {file}`: what reading a set of keys in would do, a query job on the exclusive lane. It changes
+/// nothing; `file.keymap.apply` is a prepared change of the customisations ([`crate::customisation`]).
+pub const KEYMAP_CHECK_ROW: &str = "file.keymap.check";
 /// H-08's row that keeps on which shelf a document stands and whether it is pinned (the round of the ADR changes).
 pub const BOX_ROW: &str = "file.box.set";
 /// The prefix of the records that say where a file of the solve lies in its box: `box/<the file's name as the list of the
@@ -82,7 +89,7 @@ pub const WHOLE_SESSION: &str = "session";
 pub const DOCUMENT_REF: &str = "DocumentRef";
 
 /// The rows this module's service answers, `app.exit` included.
-pub const DOCUMENT_ROWS: [&str; 17] = [
+pub const DOCUMENT_ROWS: [&str; 19] = [
     DOCUMENT_NEW_ROW,
     DOCUMENT_OPEN_ROW,
     DOCUMENT_SAVE_ROW,
@@ -100,6 +107,8 @@ pub const DOCUMENT_ROWS: [&str; 17] = [
     MACRO_CHECK_ROW,
     MACRO_IMPORT_ROW,
     BOX_ROW,
+    KEYMAP_EXPORT_ROW,
+    KEYMAP_CHECK_ROW,
 ];
 
 /// Whether `row` is one of [`DOCUMENT_ROWS`]: no run invokes one (the documents are the solver's).
@@ -224,8 +233,9 @@ pub struct ImportPlan {
     pub left_out: LeftOut,
 }
 
-/// How much a log has of a solve beside its moves (ADR-D01.65 and .78). An import is one commit (ADR-D01.82), so it takes
-/// the turns over and leaves all of this in the file; the whole of a solve comes back from a backup.
+/// How much a log has of a solve beside its moves (ADR-D01.65 and .78), and of what the solver made at the desk. An import
+/// is one commit (ADR-D01.82), so it takes the turns over and leaves all of this in the file; the whole of a solve comes
+/// back from a backup.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
     pub goals: usize,
@@ -235,16 +245,26 @@ pub struct LeftOut {
     pub plans: usize,
     /// The open layers of locks: an import refuses a log with a closed one.
     pub layers: usize,
+    pub macros: usize,
+    pub sets: usize,
+    pub blocks: usize,
+    pub filters: usize,
+    pub recordings: usize,
 }
 
 impl LeftOut {
-    fn counts(&self) -> [(&'static str, usize, [&'static str; 2]); 5] {
+    fn counts(&self) -> [(&'static str, usize, [&'static str; 2]); 10] {
         [
             ("goals", self.goals, ["goal", "goals"]),
             ("lines", self.lines, ["line", "lines"]),
             ("stretches", self.stretches, ["stretch", "stretches"]),
             ("plans", self.plans, ["plan", "plans"]),
             ("layers", self.layers, ["open lock", "open locks"]),
+            ("macros", self.macros, ["macro", "macros"]),
+            ("sets", self.sets, ["set", "sets"]),
+            ("blocks", self.blocks, ["block", "blocks"]),
+            ("filters", self.filters, ["saved filter", "saved filters"]),
+            ("recordings", self.recordings, ["recording", "recordings"]),
         ]
     }
 
@@ -345,8 +365,8 @@ pub struct Made {
     /// The answer's word for its form.
     pub format: &'static str,
     pub bytes: Vec<u8>,
-    /// How many of the solver's own texts it has, which the answer says.
-    pub texts: usize,
+    /// What the answer counts in it, and how many it has: the solver's own `texts`, or the `bindings` of a set of keys.
+    pub holds: (&'static str, usize),
 }
 
 /// Pinned menu handle carried into a macro-set check job so menu words use the preview's resolver.
@@ -436,6 +456,12 @@ pub trait Documents: Send {
     /// The same for a file that the layer made: nothing of it is read later.
     fn reserve_made(&mut self, _made: Made, _destination: &str) -> Result<Reserved, Error> {
         Err(Error::new(code::ROW_NOT_BUILT, "this document service writes no file of the layer's"))
+    }
+    /// `file.keymap.check`'s job: what reading `file`'s current bytes in would do to `keys`, with the file and the
+    /// SHA-256 of the bytes. Once the job's end is decided, and not before, the host keeps what was checked
+    /// ([`KeysInForce::keep`]).
+    fn check_keys(&mut self, _file: &str, _keys: &dyn KeysInForce) -> Result<Value, Error> {
+        Err(Error::new(code::ROW_NOT_BUILT, "this document service reads no set of keys"))
     }
     fn reserve_macro_export(&mut self, _export: MacroExport, _dest: &str) -> Result<Reserved, Error> {
         Err(Error::new(code::ROW_NOT_BUILT, "no macro sets"))

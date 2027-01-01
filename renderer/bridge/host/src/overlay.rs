@@ -42,7 +42,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use c600_command::customisation::{FilterAsk, Operation, OverlayStep, Run, Staged};
+use c600_command::customisation::{FilterAsk, KeysInForce, Operation, Origin, OverlayStep, Run, Staged};
 use c600_command::keys::keymap::bindable;
 use c600_command::{code, CommandLayer, Direction, Status, Table};
 use c600_input::{BindingSpec, ChordIntent};
@@ -63,6 +63,7 @@ use crate::turns::{self, Puzzle};
 use crate::{evidence, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT};
 
 mod copies;
+mod keys;
 
 /// The version field of every JSON object this module answers.
 pub const OVERLAY_VERSION: i64 = 1;
@@ -155,7 +156,7 @@ struct Shown {
 enum Way {
     /// The overlay file is written, with no entry in a session.
     File,
-    /// A script's change goes through the session's journal first.
+    /// A script's change, or a set of keys that is read in, goes through the session's journal first.
     Script(Box<Staged>),
     /// The solver reviewed a new application of this recorded step.
     Retry(Box<OverlayStep>),
@@ -345,6 +346,8 @@ pub struct Overlay {
     jobs: copies::Jobs,
     /// What the solver must be told once of the archive of the copies ([`copies::mended`]).
     mended: Option<String>,
+    /// The keys in force for the rows of a set of keys, and the sets that were checked ([`keys`]).
+    keys: keys::Keys,
 }
 
 /// Starts the check of the program's files beside `assets`, the folder that the kernel was loaded from, using the
@@ -450,6 +453,13 @@ pub(crate) fn make_way(shell: &mut ShellHost, chord: &str) -> Result<(), Failure
 /// A program has registered a row: the key that the customisations give it goes to the router with it, and the next read
 /// of the state tells the window. The row stands also where the file cannot be read now; that read says why.
 pub(crate) fn came(shell: &mut ShellHost) {
+    let _ = refresh(shell, None);
+}
+
+/// A row that saves or compares the solver's own keys is about to run: it gets the keys that are in force now, also when
+/// the window has not asked for the state since the session opened or since another window wrote the file. Where they
+/// cannot be read now, the row says that there are none.
+pub(crate) fn keys_now(shell: &mut ShellHost) {
     let _ = refresh(shell, None);
 }
 
@@ -797,7 +807,8 @@ impl Overlay {
         Ok(Some(out))
     }
 
-    fn state(&mut self, view: &Observation, pending: Value, applied: Option<Value>) -> Value {
+    /// `keymap` names the solver's own keys as they are now, for `file.keymap.export`; null while there are none to save.
+    fn state(&mut self, view: &Observation, pending: Value, applied: Option<Value>, keymap: Value) -> Value {
         let unreadable = view.unreadable.is_some();
         let recorded = view.recorded.as_ref();
         let no_effect = recorded.map_or(Value::Array(Vec::new()), Recorded::no_effect);
@@ -836,6 +847,7 @@ impl Overlay {
             ("reason", or_null(waits.as_deref())),
             ("no_effect", no_effect),
             ("pending", pending),
+            ("keymap", keymap),
             ("fault", or_null(view.fault.as_ref().map(|f| reason(&f.failure)))),
             ("applied", applied.unwrap_or(Value::Null)),
         ])
@@ -1007,6 +1019,7 @@ fn refresh(shell: &mut ShellHost, product: Option<Product>) -> Result<Observatio
         let overlay = held(shell)?;
         if unreadable.is_none() || overlay.product.is_none() {
             overlay.product = Some(product);
+            overlay.keys.renew();
         }
         overlay.prepared = None;
         overlay.unseen = Some(None);
@@ -1017,7 +1030,12 @@ fn refresh(shell: &mut ShellHost, product: Option<Product>) -> Result<Observatio
 fn inspect(shell: &mut ShellHost, unreadable: Option<String>, tools: &LiveTools) -> Observation {
     let mut view = Observation { unreadable, ..Observation::default() };
     let Some(at) = place(shell) else { return view };
-    let (Some(overlay), Some(turns)) = (&shell.overlay, &mut shell.turns) else { return view };
+    let (Some(overlay), Some(turns)) = (&mut shell.overlay, &mut shell.turns) else { return view };
+    let in_force: Option<Arc<dyn KeysInForce>> = match overlay.is_safe_mode() || view.unreadable.is_some() {
+        true => None,
+        false => overlay.laid.is_some().then(|| overlay.keys_in_force(tools)).flatten(),
+    };
+    let overlay = &*overlay;
     let folder = turns.folder().to_owned();
     let Ok(layer) = turns.layer() else { return view };
     let recovery = layer.recovery().map(|error| if error.code == code::COMMIT_FATE { UNKNOWN } else { UNREAD });
@@ -1033,6 +1051,7 @@ fn inspect(shell: &mut ShellHost, unreadable: Option<String>, tools: &LiveTools)
             view.recorded = Some(Recorded::Unknown(view.unreadable.clone().unwrap_or_else(|| why.into())));
         }
         layer.set_overlay(None, true);
+        layer.set_keys(None);
         return view;
     };
     let file = store.overlay();
@@ -1077,6 +1096,7 @@ fn inspect(shell: &mut ShellHost, unreadable: Option<String>, tools: &LiveTools)
     }
     let protect = matches!(view.recorded, Some(Recorded::Pending(..) | Recorded::Unknown(_)));
     layer.set_settings(settings(&now), protect);
+    layer.set_keys(in_force);
     view
 }
 
@@ -1107,7 +1127,11 @@ fn waiting(shell: &mut ShellHost, one: &OverlayStep) -> Value {
         false if one.order == one.action => "change",
         false => "redo",
     };
-    let (name, source) = (text(&one.change.run.entry), text(&one.change.run.module));
+    let (name, source) = match &one.change.origin {
+        Origin::Run(run) => (text(&run.entry), text(&run.module)),
+        // A set of keys has a name and no module.
+        Origin::Keys { name, .. } => (text(name), Value::Null),
+    };
     let way = if one.back { Direction::Redo } else { Direction::Undo };
     let turns = layer(shell).and_then(|layer| layer.layout_hint(way)).is_some_and(|hint| hint.target == one.action);
     let step = ("step", text(step));
@@ -1306,21 +1330,23 @@ pub unsafe extern "C" fn m6h_overlay_open(
             overlay.tell(None, true);
             shell.bench.account_in(folder);
             let view = refresh(shell, None)?;
-            shell.answer = held(shell)?.state(&view, Value::Null, None).canonical();
+            shell.answer = held(shell)?.state(&view, Value::Null, None, Value::Null).canonical();
             Ok(())
         })
     }
 }
 
 /// What the handle knows now ([`crate::m6h_answer`]): `{"version", "safe_mode", "file", "line", "overlay", "base",
-/// "digest", "kernel", "recorded", "reason", "no_effect", "pending", "applied", "fault"}`.
+/// "digest", "kernel", "recorded", "reason", "no_effect", "pending", "applied", "keymap", "fault"}`.
 /// `file` is `not-open`, `safe-mode`, `none`, `used`, `set-aside` or `unreadable`. Damage is reported once in
 /// `line`. An unreadable file has a null `overlay` and never replaces the applied settings. `base` is the SHA-256 of the
 /// file that `overlay` was read from, or null without one: what a change of `overlay` names in [`m6h_overlay_preview`].
 /// `digest` is the applied result's, null before
-/// [`m6h_overlay_lay`]; `kernel` is `{"state", "part"}` with the state `checking`, `checked`, `unlisted` (a development
-/// checkout) or `changed`, and the changed part. The call does not wait for that check, only for the posted keys that are
-/// being routed, as every call that reads the session does, and for all of them when it has a step to publish.
+/// [`m6h_overlay_lay`]; `keymap` is the solver's own keys as `{"digest", "revision"}`, which `file.keymap.export` takes,
+/// or null without an open session or while they are not in use; `kernel` is `{"state", "part"}` with the state
+/// `checking`, `checked`, `unlisted` (a development checkout) or `changed`, and the changed part. The call does not
+/// wait for that check, only for the posted keys that are being routed, as every call that reads the session does, and
+/// for all of them when it has a step to publish.
 ///
 /// The call also publishes the step that a layout undo or redo made since the last one. `applied` is what the window
 /// takes over, as the answer of [`m6h_overlay_commit`]: what this call, or another one that could not say so, put in
@@ -1342,10 +1368,11 @@ pub unsafe extern "C" fn m6h_overlay_open(
 ///
 /// `pending` tells of the change that waits for as long as it does, and is null otherwise:
 /// `{"name", "source", "step", "turns", "changes", "stored"}`. `name` is the entry that asked for the change and `source`
-/// its module; `step` is `change`, or `undo` or `redo` when that step of it waits. `turns` says whether the layout history
-/// goes the other way over it next: a change of the arrangement alone stands in no history. The two lists, and `layout`
-/// when the step shows one, are the ones that [`m6h_overlay_preview`] answers for a retry; they are there also when the
-/// change cannot be applied again now, and null for a change that this program cannot read. Nothing is prepared by it.
+/// its module, or the name of the set of keys that was read in and null; `step` is `change`, or `undo` or `redo` when
+/// that step of it waits. `turns` says whether the layout history goes the other way over it next: a change of the
+/// arrangement alone stands in no history. The two lists, and `layout` when the step shows one, are the ones that
+/// [`m6h_overlay_preview`] answers for a retry; they are there also when the change cannot be applied again now, and
+/// null for a change that this program cannot read. Nothing is prepared by it.
 ///
 /// # Safety
 ///
@@ -1367,7 +1394,8 @@ fn tell_state(shell: &mut ShellHost, mut view: Observation) -> Result<(), Failur
         _ => Value::Null,
     };
     let applied = held(shell)?.take(&mut view)?;
-    shell.answer = held(shell)?.state(&view, pending, applied).canonical();
+    let keymap = layer(shell).and_then(|layer| layer.keymap_reference()).unwrap_or(Value::Null);
+    shell.answer = held(shell)?.state(&view, pending, applied, keymap).canonical();
     Ok(())
 }
 
@@ -1444,7 +1472,7 @@ pub unsafe extern "C" fn m6h_overlay_lay(handle: *mut ShellHost, product: *const
 /// A window that changed the file that it had read says which one that was: `{"base": <the "base" of that state>, "to": <the
 /// whole overlay file>}`. It is refused when another window has written since, so that nothing of theirs is lost.
 ///
-/// Two other requests take the place of the overlay file (K2's package C2):
+/// Three other requests take the place of the overlay file (K2's packages C2 and P11):
 ///
 /// - `{"run": <the number of a completed run>, "layout": <the id of the layout in use>}` plans what that run staged
 ///   ([`completed`]) as one change of the open session, or refuses it all. A run of another session or of another opening
@@ -1452,6 +1480,9 @@ pub unsafe extern "C" fn m6h_overlay_lay(handle: *mut ShellHost, product: *const
 ///   in; [`m6h_overlay_commit`] is the solver's Apply. A request that says itself what a run asked for, in a field
 ///   `customisation`, is refused.
 /// - `{"retry": true}` prepares the recorded change that [`m6h_overlay_state`] calls `pending` or `incomplete`, or refuses it with the reason why it still cannot be put in force.
+/// - `{"keys": {"file": <the file>, "sha256": <the digest>}}`, both as the answer of `file.keymap.check` has them,
+///   prepares what reads that set of keys in: the solver's own keys as a whole, without what the check refused. It is
+///   refused when the file was not checked, or when the keys changed since ([`keys`]).
 ///
 /// Three more change the overlay file in force in one thing, the copy that stands in for a shipped module (package C3b):
 ///
@@ -1481,6 +1512,7 @@ pub unsafe extern "C" fn m6h_overlay_preview(
                 Some(request) if request.contains_key("customisation") => return Err(refuse(NO_RUN)),
                 Some(request) if request.contains_key("run") => script(shell, request)?,
                 Some(request) if request.contains_key("retry") => retry(shell, request, view.recorded)?,
+                Some(request) if request.contains_key("keys") => keys::read_in(shell, request)?,
                 request => {
                     let file = match request.filter(|request| request.contains_key("base")) {
                         Some(request) => Ok(since(shell, request)?),

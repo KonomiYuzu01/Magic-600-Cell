@@ -2203,7 +2203,7 @@ pub fn choices_type() -> QTy {
     exact(Ty::Record(CHOICE_FIELDS.map(|name| (name.to_owned(), list(Ty::Nat))).into()))
 }
 
-/// Two buffer numbers, every lock, the orbit, target, wanted piece and all picks. Charge one
+/// Two buffer numbers, every orbit that a closed lock holds whole, the orbit, target, wanted piece and all picks. Charge one
 /// pass over that bounded answer. Each integer fits in the space of the largest home position.
 pub fn choices_read_tariff(arg: &[u8], ty: &QTy) -> Result<RowTariff, &'static str> {
     if ty != &choices_type() {
@@ -2254,7 +2254,7 @@ pub fn choices<S: Store>(
     let lists = [
         buffer_a.into_iter().collect(),
         buffer_b.into_iter().collect(),
-        layer.locked_orbits().iter().map(|&n| n as i64).collect(),
+        layer.locks().whole_orbits().iter().map(|&n| n as i64).collect(),
         names.orbit.into_iter().collect(),
         names.picked.iter().map(|&n| n as i64).collect(),
         target.into_iter().collect(),

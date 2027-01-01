@@ -195,7 +195,7 @@ impl<S: Store> CommandLayer<S> {
     /// on in it.
     pub(super) fn commits_in(&self, solve: u64) -> (BTreeMap<u64, usize>, bool) {
         let line = self.line();
-        self.commits_of(solve, line.iter().filter(|order| self.completion.solve_at(**order) == solve))
+        self.commits_of(solve, line.iter().filter(|order| self.lines.tree.solve_of(**order) == Some(solve)))
     }
 
     /// [`CommandLayer::commits_in`] of the steps of the line that lie in the solve, for who has read the line already.

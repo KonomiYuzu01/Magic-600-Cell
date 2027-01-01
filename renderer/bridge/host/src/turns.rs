@@ -1082,6 +1082,11 @@ impl Turns {
         Ok(())
     }
 
+    /// Whether the solver stood after the action `order` before the start of this practice copy.
+    pub(super) fn is_before_the_practice(&self, order: u64) -> bool {
+        self.layer.as_deref().is_some_and(|layer| layer.is_before_the_practice(order))
+    }
+
     pub(super) fn layer(&mut self) -> Result<&mut CommandLayer<JournalStore>, String> {
         self.layer.as_deref_mut().ok_or_else(|| "the session is closed".to_owned())
     }

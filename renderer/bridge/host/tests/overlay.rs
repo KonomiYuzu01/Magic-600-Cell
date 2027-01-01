@@ -26,7 +26,8 @@ use c600_render::FakeCore;
 use c600_session::disk::{Disk, FsDisk};
 use c600_shell_host::overlay::*;
 use c600_shell_host::preload::load_exact;
-use c600_shell_host::results::m6h_receipts;
+use c600_shell_host::results::{m6h_job_result, m6h_receipts};
+use c600_shell_host::services::m6h_open_folder;
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
@@ -3709,7 +3710,7 @@ mod copies {
     use super::*;
     use c600_overlay::{Archive, Came, Record, Tool, IDENTITY, MODULES};
     use c600_shell_host::programs::m6h_program_text;
-    use c600_shell_host::services::{m6h_documents, m6h_edit_document_on, m6h_invoke_on, m6h_open_folder};
+    use c600_shell_host::services::{m6h_documents, m6h_edit_document_on, m6h_invoke_on};
 
     /// A right that `words` has not, beside its own export.
     const PEEK: &str = "export fn peek() -> Int effects [snapshot] { return read_snapshot<Int>(\"probe\"); }\n";
@@ -4802,4 +4803,254 @@ mod never {
         }
         assert_eq!(run.pressed("KeyJ"), M6H_PRESS_REFUSED, "every lock still holds");
     }
+}
+
+// ----- a set of keys as a file (ADR-D01.74) -----
+//
+// What must never happen, with the test that shows it:
+// - a set of keys takes away Esc, the way into safe mode or the exit: `a_set_of_keys_never_takes_the_ways_out`;
+// - a row says "done" and did nothing, or writes over a file unasked: `a_set_of_keys_goes_out_and_in_again`;
+// - other keys land than those that the solver was told of: `only_the_set_that_was_checked_is_read_in`;
+// - a set that is read in is lost by a crash, or cannot be taken back: `a_set_of_keys_that_was_not_written_waits`.
+
+impl Run {
+    /// Sends `row` and waits for its end: the receipt's status, and the answer of its job.
+    fn ended_row(&self, row: &str, args: &Value) -> (String, Value) {
+        let (args, mut job) = (args.canonical(), 0);
+        // SAFETY: a live handle, readable bytes and a writable job.
+        self.ok(unsafe { m6h_invoke(self.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+        let sent = self.answer();
+        let word = |value: &Value, at: &str| match field(value, at) {
+            Value::String(word) => word,
+            other => panic!("{at}: {}", other.canonical()),
+        };
+        if word(&sent, "status/name") == "refused" {
+            return (word(&sent, "status/error/code"), sent);
+        }
+        let command = field(&sent, "command");
+        let end = std::time::Instant::now() + Duration::from_secs(120);
+        let receipt = loop {
+            // SAFETY: a live handle; the number is not asked for.
+            self.ok(unsafe { m6h_receipts(self.host, 0, ptr::null_mut()) });
+            let all = field(&self.answer(), "receipts");
+            let mut ended = all.as_array().unwrap().iter();
+            if let Some(receipt) = ended.find(|receipt| field(receipt, "command") == command) {
+                break receipt.clone();
+            }
+            assert!(std::time::Instant::now() < end, "{row} does not end");
+            std::thread::sleep(Duration::from_millis(2));
+            self.settle();
+        };
+        if field(&receipt, "code") != Value::Null {
+            return (word(&receipt, "code"), receipt);
+        }
+        let (command, digest) = (word(&receipt, "command"), word(&receipt, "result/digest"));
+        let (none, size) = (ptr::null(), digest.len());
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_job_result(self.host, command.as_ptr(), command.len(), none, 0, digest.as_ptr(), size) });
+        (word(&receipt, "outcome"), field(&self.answer(), "value"))
+    }
+
+    /// The path of `file` in the folder that the solver picked for the sets of keys.
+    fn keys_at(&self, file: &str) -> String {
+        let folder = self.folder.join("sets");
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.to_str().unwrap();
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_open_folder(self.host, folder.as_ptr(), folder.len()) });
+        format!("{}/{file}", field(&self.answer(), "folder").as_str().unwrap())
+    }
+
+    fn export_keys(&self, file: &str) -> (String, Value) {
+        let at = string(&self.keys_at(file));
+        let args = json::object([("destination", at), ("keymap", field(&self.state(), "keymap"))]);
+        self.ended_row("file.keymap.export", &args)
+    }
+
+    /// The answer of the check of `file`, which must go through.
+    fn check_keys(&self, file: &str) -> Value {
+        let at = string(&self.keys_at(file));
+        let (outcome, answer) = self.ended_row("file.keymap.check", &json::object([("file", at)]));
+        assert_eq!(outcome, "no_effect", "{}", answer.canonical());
+        answer
+    }
+
+    fn keys_file(&self, file: &str) -> PathBuf {
+        self.folder.join("sets").join(file)
+    }
+
+    fn put_keys(&self, file: &str, name: &str, bindings: &str) {
+        let text = format!(r#"{{"format": "600-cell-keys-1", "name": "{name}", "bindings": [{bindings}]}}"#);
+        std::fs::create_dir_all(self.folder.join("sets")).unwrap();
+        std::fs::write(self.keys_file(file), text).unwrap();
+    }
+}
+
+/// The window's request that reads in what `checked`, the answer of a check, names.
+fn read_keys(checked: &Value) -> String {
+    let keys = json::object(["file", "sha256"].map(|name| (name, field(checked, name))));
+    json::object([("keys", keys)]).canonical()
+}
+
+/// The numbers of a check, and the keys that it refuses.
+fn counted(checked: &Value) -> ([i64; 3], Vec<String>) {
+    let refused = field(checked, "refused");
+    let key = |one: &Value| field(one, "key").as_str().unwrap().to_owned();
+    let refused = refused.as_array().unwrap().iter().map(key).collect();
+    (["new", "changed", "lost"].map(|name| field(checked, name).as_i64().unwrap()), refused)
+}
+
+/// The keys go to a file and come back over other keys as one step of the layout history, and the file that is written
+/// then has the same bytes. The check changes nothing, and neither does the preview.
+#[test]
+fn a_set_of_keys_goes_out_and_in_again() {
+    let (run, _) = scripted("keys-way");
+    let shipped = field(&run.state(), "keymap");
+    run.apply(F8, None).unwrap();
+    let mine = field(&run.state(), "keymap");
+    assert_ne!(field(&mine, "digest"), field(&shipped, "digest"));
+    let old = json::object([("destination", string(&run.keys_at("left hand.c600keys"))), ("keymap", shipped.clone())]);
+    assert_eq!(run.ended_row("file.keymap.export", &old).0, "KN5:stale.revision_changed");
+    assert!(!run.keys_file("left hand.c600keys").exists(), "a refused export writes nothing");
+
+    let (outcome, told) = run.export_keys("left hand.c600keys");
+    let written = std::fs::read(run.keys_file("left hand.c600keys")).unwrap();
+    assert_eq!((outcome.as_str(), field(&told, "bindings")), ("no_effect", Value::Int(1)), "{}", told.canonical());
+    assert_eq!(field(&told, "sha256"), string(&sha256_hex(&written)));
+    let set = json::parse(&written).unwrap();
+    assert_eq!((field(&set, "format"), field(&set, "name")), (string("600-cell-keys-1"), string("left hand")));
+    // A second export onto the file asks first, although the call has no expectation.
+    let (code, asked) = run.export_keys("left hand.c600keys");
+    assert_eq!((code.as_str(), field(&asked, "exists")), ("KN5:input.confirmation_required", Value::Bool(true)));
+
+    assert_eq!(counted(&run.check_keys("left hand.c600keys")), ([0; 3], vec![]), "these are the keys in force");
+    run.apply(r#"{"format": "magic600-overlay", "version": 1}"#, None).unwrap();
+    assert_eq!((field(&run.state(), "keymap/digest"), run.f8()), (field(&shipped, "digest"), false));
+    let (journal, file) = (run.journal("one"), run.file());
+    let checked = run.check_keys("left hand.c600keys");
+    assert_eq!((field(&checked, "name"), counted(&checked)), (string("left hand"), ([1, 0, 0], vec![])));
+    let id = run.prepared(&read_keys(&checked));
+    assert_eq!((run.journal("one"), run.file(), run.f8()), (journal.clone(), file, false), "nothing has changed yet");
+
+    run.ok(run.commit(id));
+    assert!(run.f8() && run.journal("one").len() > journal.len());
+    assert_eq!((run.recorded(), field(&run.state(), "keymap/digest")), (string("in-use"), field(&mine, "digest")));
+    std::fs::create_dir(run.keys_file("again")).unwrap();
+    assert_eq!(run.export_keys("again/left hand.c600keys").0, "no_effect");
+    assert_eq!(std::fs::read(run.keys_file("again/left hand.c600keys")).unwrap(), written);
+    // One step back and forward, also after a restart.
+    run.press(UNDO);
+    assert_eq!((run.recorded(), run.f8()), (string("in-use"), false));
+    run.press(REDO);
+    assert_eq!((run.recorded(), run.f8()), (string("in-use"), true));
+    let folder = run.folder.clone();
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.f8()), (string("in-use"), true));
+    run.press(UNDO);
+    assert_eq!((run.recorded(), run.f8()), (string("in-use"), false));
+}
+
+/// Escape, Shift, which opens safe mode at the start, and Alt+F4 stay what they are. The rest of the set comes in.
+#[test]
+fn a_set_of_keys_never_takes_the_ways_out() {
+    let (run, _) = scripted("keys-out");
+    let one = |key: &str, row: &str| format!(r#"{{"key": "{key}", "context": "global", "command": "{row}"}}"#);
+    let keys = ["Escape", "Shift", "Alt+F4", "Escape"];
+    let mut bindings: Vec<String> = keys.iter().map(|key| one(key, "display.frame.toggle")).collect();
+    bindings.push(one("F8", "display.frame.toggle"));
+    bindings.push(one("Alt+F4", ""));
+    run.put_keys("taking.json", "Taking", &bindings.join(","));
+    let checked = run.check_keys("taking.json");
+    let refused = ["Escape", "Shift", "Alt+F4", "Escape", "Alt+F4"].map(str::to_owned).to_vec();
+    assert_eq!(counted(&checked), ([1, 0, 0], refused));
+    let before = run.palette_keys("display.frame.toggle");
+    run.apply(&read_keys(&checked), None).unwrap();
+    let mut after = run.palette_keys("display.frame.toggle");
+    after.retain(|key| key != "F8");
+    assert_eq!((after, run.f8()), (before, true));
+    let kept = Overlay::parse(&run.file().unwrap()).unwrap();
+    assert_eq!(kept.keymap.iter().map(|one| one.key.as_str()).collect::<Vec<_>>(), ["F8"]);
+}
+
+/// What is read in is the set that was checked, over the keys that it was compared with: not a file that changed since,
+/// not one that was never checked, and not over keys that changed. In safe mode no row of the keys is there.
+#[test]
+fn only_the_set_that_was_checked_is_read_in() {
+    let (run, _) = scripted("keys-checked");
+    let f8 = r#"{"key": "F8", "context": "global", "command": "display.frame.toggle"}"#;
+    run.put_keys("mine.json", "Mine", f8);
+    let digest = sha256_hex(&std::fs::read(run.keys_file("mine.json")).unwrap());
+    let named = |file: &str, digest: &str| {
+        read_keys(&json::object([("file", string(&run.keys_at(file))), ("sha256", string(digest))]))
+    };
+    run.refused(&named("mine.json", &digest), "this file was not checked");
+    let checked = run.check_keys("mine.json");
+    assert_eq!(field(&checked, "sha256"), string(&digest));
+    run.refused(&named("other.json", &digest), "this file was not checked");
+    run.refused(&named("mine.json", &"0".repeat(64)), "this file was not checked");
+    for form in [r#"{"keys": null}"#, r#"{"keys": {"file": "mine.json"}}"#] {
+        assert_eq!(run.preview(form).0, M6H_E_INVALID_ARGUMENT, "{form}");
+    }
+    // The file changes after its check: the set that the solver was told of is what comes in.
+    run.put_keys("mine.json", "Other", "");
+    run.apply(&read_keys(&checked), None).unwrap();
+    assert!(run.f8());
+    // The keys changed, so what the check said is no longer true.
+    run.refused(&read_keys(&checked), "your keys changed since this file was checked");
+    run.put_keys("mine.json", "Mine", f8);
+    let same = run.check_keys("mine.json");
+    run.refused(&read_keys(&same), "your keys are those of Mine already");
+    // A damaged, a foreign and a missing file end the check with a reason and leave nothing to read in.
+    std::fs::write(run.keys_file("damaged.json"), &F8.as_bytes()[..40]).unwrap();
+    std::fs::write(run.keys_file("foreign.json"), F8).unwrap();
+    for (file, code) in [
+        ("damaged.json", "PS1:input.persistence_format"),
+        ("foreign.json", "PS1:input.persistence_format"),
+        ("missing.json", "KN5:input.argument_form"),
+    ] {
+        let at = json::object([("file", string(&run.keys_at(file)))]);
+        let (ended, receipt) = run.ended_row("file.keymap.check", &at);
+        assert_eq!(ended, code, "{file}: {}", receipt.canonical());
+    }
+
+    let folder = run.folder.clone();
+    drop(run);
+    let run = Run::again(&folder, 1);
+    run.enter("one");
+    assert_eq!(field(&run.state(), "keymap"), Value::Null);
+    let export = json::object([
+        ("destination", string(&run.keys_at("safe.json"))),
+        ("keymap", json::object([("digest", string(&digest)), ("revision", Value::Int(0))])),
+    ]);
+    for (row, args) in [
+        ("file.keymap.export", export),
+        ("file.keymap.check", json::object([("file", string(&run.keys_at("mine.json")))])),
+    ] {
+        assert_eq!(run.ended_row(row, &args).0, "KN5:input.row_not_built", "{row}");
+    }
+}
+
+/// A set whose settings file could not be written stands in the journal and waits, under its own name, and comes in force
+/// with the next try or the next start.
+#[test]
+fn a_set_of_keys_that_was_not_written_waits() {
+    let (run, _) = scripted("keys-wait");
+    run.put_keys("mine.json", "Mine", r#"{"key": "F8", "context": "global", "command": "display.frame.toggle"}"#);
+    let checked = run.check_keys("mine.json");
+    run.apply(&read_keys(&checked), Some(WriteStep::CreateDir)).unwrap_err();
+    let waiting = field(&run.state(), "pending");
+    let words = ["name", "source", "step"].map(|name| field(&waiting, name));
+    assert_eq!(words, [string("Mine"), Value::Null, string("change")], "{}", waiting.canonical());
+    assert_eq!((run.recorded(), run.f8()), (string("pending"), false));
+    let folder = run.folder.clone();
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.f8()), (string("pending"), false));
+    run.apply(RETRY, None).unwrap();
+    assert_eq!((run.recorded(), run.f8()), (string("in-use"), true));
+    run.press(UNDO);
+    assert_eq!((run.recorded(), run.f8()), (string("in-use"), false));
 }

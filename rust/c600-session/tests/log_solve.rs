@@ -293,16 +293,19 @@ fn each_row_of_the_locks_leaves_a_solve_that_has_a_log() {
     assert_eq!(seen, expected);
 }
 
-/// Never: a layer that may be closed and that nobody can read is left out in silence. What another row wrote under the
-/// name of one, as an earlier build let it, is none.
+/// Never: a layer that may be closed and that nobody can read is left out in silence. The log has it as closed, without
+/// what it holds, and counts it. What another row wrote under the name of one, as an earlier build let it, is none.
 #[test]
-fn a_layer_that_does_not_read_gives_no_log() {
+fn a_layer_that_does_not_read_is_closed_in_the_log() {
     let (f, _) = lines();
     let mut history = f.history();
     write(&mut history, "workspace.set", "lock/1", Some(closed(&[]).to_payload()));
     assert_eq!(log(&history).0.solve, Parts::default());
-    write(&mut history, "protection.layer.save", "lock/2", Some(object([("on", Value::Bool(true))])));
-    assert!(session_log(&common::kernel(), &Table::h08(), &history).is_err());
+    write(&mut history, "protection.layer.save", "lock/2", Some(object([("on", Value::Bool(false))])));
+    let log = log(&history).0;
+    let layers = [(2, solve::Layer { name: None, on: true, holds: solve::Holds::default() })];
+    assert_eq!(log.solve, Parts { layers: layers.into(), ..Parts::default() });
+    assert_eq!(log.workspace.get("unread_locks"), Some(&Value::Int(1)));
 }
 
 /// A plan says to which solve it belongs: the one that a reset began has the entry of the reset.

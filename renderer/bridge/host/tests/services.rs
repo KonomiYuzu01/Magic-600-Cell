@@ -1999,6 +1999,62 @@ fn a_file_that_is_there_is_replaced_only_when_the_expectation_says_so() {
     assert_eq!(run.observed(), before);
 }
 
+/// Never: an export leaves the solve's closed locks behind without a word. Its result says how many there are. For a window
+/// that asks the solver first it writes nothing until they agreed; a yes to a file that is there is none to this, nor the
+/// other way round. A log keeps the locks, and there is nothing to ask or say. Only an export knows the word.
+#[test]
+fn an_export_says_or_asks_about_the_closed_locks_that_it_leaves_behind() {
+    let run = Run::open("closed_locks");
+    let folder = run.docs();
+    run.press();
+    let list = |places: &[i64]| Value::Array(places.iter().copied().map(Value::Int).collect());
+    let holds = [("groups", list(&[])), ("orbits", list(&[])), ("pieces", list(&[])), ("places", list(&[7]))];
+    let layer = [("holds", json::object(holds)), ("name", string("Cross")), ("on", truth(true))];
+    run.done("protection.layer.save", json::object(layer));
+    let export = |format: &str| {
+        let at = format!("{folder}/solve.{format}");
+        args([("format", format), ("history", "session"), ("destination", &at)])
+    };
+    let row = "file.log.export";
+    let send = |format: &str, says: &[(&'static str, bool)]| {
+        let given = export(format);
+        let says = says.iter().map(|(what, yes)| (*what, truth(*yes)));
+        let expect = says.fold(run.expect(row, &given), |expect, says| with_fields(&expect, [says]));
+        let (code, job) = run.checked(&expect.canonical(), row, &given);
+        run.ok(code);
+        let answer = run.answer();
+        let asks = ["closed_locks", "exists"].map(|what| answer.get(what).cloned());
+        if job == 0 {
+            assert_eq!(word(&answer, "status/error/code"), "KN5:input.confirmation_required", "{}", answer.canonical());
+            return Err(asks);
+        }
+        assert_eq!(asks, [None, None]);
+        let receipt = run.ended(&word(&answer, "command"));
+        assert_eq!(field(&receipt, "code"), Value::Null, "{}", receipt.canonical());
+        assert!(run.docs.join(format!("solve.{format}")).is_file());
+        Ok(run.result(&receipt).get("closed_locks").cloned())
+    };
+    let (ask, agreed, goes) = (("without_locks", false), ("without_locks", true), ("replace", true));
+    let (locks, there) = (Err([Some(Value::Int(1)), None]), Err([None, Some(truth(true))]));
+    let files = image(&run.docs);
+    assert_eq!(send("c600", &[ask]), locks);
+    assert_eq!(send("c600", &[goes, ask]), locks);
+    assert!(image(&run.docs) == files);
+    assert_eq!(send("c600", &[]), Ok(Some(Value::Int(1))));
+    assert_eq!(send("c600", &[ask]), there);
+    assert_eq!(send("c600", &[agreed]), there);
+    assert_eq!(send("c600", &[goes, ask]), locks);
+    assert_eq!(send("c600", &[goes, agreed]), Ok(Some(Value::Int(1))));
+    assert_eq!(send("c600log", &[ask]), Ok(None));
+    for (row, given, yes) in [
+        (row, export("c600"), Value::Null),
+        ("file.log.check", args([("file", &format!("{folder}/solve.c600"))]), truth(true)),
+    ] {
+        let expect = with_fields(&run.expect(row, &given), [("without_locks", yes)]).canonical();
+        assert_eq!(run.checked(&expect, row, &given), (M6H_E_INVALID_ARGUMENT, 0), "{row}: {expect}");
+    }
+}
+
 /// K2 P4: the readings of the solve (`readings.rs`) through the C interface change no file, receipt, job or revision, name
 /// the present opening, and fail with a code where no reading is: a session that is closed has no empty history.
 #[test]
