@@ -544,7 +544,7 @@
   "ViewFrame": "Focused Open ShowLabels added bare fullText keyNote parts pickLayer status",
   "ViewLines": "Pointer WithSession",
   "ViewPanes.SteadyHeight": "Waits kept",
-  "ViewSeats": "broken forgotten halves laid local openings room stands waits wishes",
+  "ViewSeats": "PairFlags broken forgotten halves laid local openings pair room stands waits wanted wishes",
   "ViewsAdapter": "_host _seat",
   "WindowHook": "_modules _original _window"
  },
