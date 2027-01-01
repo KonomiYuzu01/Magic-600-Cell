@@ -7697,11 +7697,11 @@ type Writes = fn(&str) -> bool;
 /// row writes them. Some of these names are free, so another row may have written one too, with any value.
 const OTHERS: [(&str, Writes); 17] = [
     (START_RECORD, lifecycle::commit_row),
-    (solving::TARGET, |row| solving::row(row) || roles::row(row)),
-    (solving::PHASE_PREFIX, |row| solving::row(row) || setups::row(row)),
-    (roles::ORBIT, roles::row),
-    (roles::BUFFERS[0], roles::row),
-    (roles::BUFFERS[1], roles::row),
+    (solving::TARGET, |row| drafts(row) || roles::writes(row, solving::TARGET)),
+    (solving::PHASE_PREFIX, drafts),
+    (roles::ORBIT, |row| roles::writes(row, roles::ORBIT)),
+    (roles::BUFFERS[0], |row| roles::writes(row, roles::BUFFERS[0])),
+    (roles::BUFFERS[1], |row| roles::writes(row, roles::BUFFERS[1])),
     (filter::FILTER_APPLY_RECORD, |row| filter::filter_record_owner_allows(row, filter::FILTER_APPLY_RECORD)),
     (filter::FILTER_DRAFT_RECORD, |row| filter::filter_record_owner_allows(row, filter::FILTER_DRAFT_RECORD)),
     (filter::FILTER_SAVED_PREFIX, |row| row == filter::FILTER_SAVE_ROW),
@@ -7795,6 +7795,11 @@ fn reserved_name(name: &str) -> Result<(), Error> {
     }
 }
 
+/// Whether `row` writes the draft or the Target, apart from the roles' rows ([`roles::writes`]).
+fn drafts(row: &str) -> bool {
+    solving::row(row) || setups::row(row) || compose::row(row)
+}
+
 /// Whether `transaction` is a write of the row that owns the reserved record `name` ([`reserved_name`]).
 fn owns_name(transaction: &Transaction, name: &str) -> bool {
     if name == HAND {
@@ -7811,8 +7816,7 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
         return roles::owns(transaction, name);
     }
     if solving::reserved(name) {
-        let row = &*transaction.row;
-        return solving::row(row) || setups::row(row) || compose::row(row);
+        return drafts(&transaction.row);
     }
     if transaction.row == crate::documents::MACRO_IMPORT_ROW {
         return name.starts_with(MACRO_PREFIX) || name.starts_with(NOTE_PREFIX);
@@ -8023,6 +8027,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Never: a row may write one of the solver's roles, a phase of the draft or a scramble, and the list of what gives a
+    /// record its form does not know it, so that a log would take the record for a free one and leave it out.
+    #[test]
+    fn a_row_that_may_write_a_record_of_the_solving_gives_it_its_form() {
+        let (layer, _) = layer();
+        let value = RecordValue { payload: Value::Int(1), provenance: "block".into() };
+        let meta = |row: &str| Meta {
+            caller: Caller::Shell,
+            command: "c".into(),
+            row: row.to_owned(),
+            request: "r".into(),
+            confirm: true,
+            stored: None,
+        };
+        let names = OTHERS.map(|(kind, _)| if kind.ends_with('/') { format!("{kind}Core") } else { kind.to_owned() });
+        let (mut found, mut apart) = (0, Vec::new());
+        for name in names.iter().filter(|name| reserved_by_row(name)) {
+            for row in layer.table().rows() {
+                let mut adoption = layer.plan_record(meta(&row.id), name.clone(), value.clone());
+                adoption.transaction.kind = TransactionKind::Workspace;
+                let writes = layer.may_write(&adoption).is_ok();
+                found += usize::from(writes);
+                if writes != gives_its_form(&row.id, name) {
+                    apart.push(format!("{} {name}: {writes}", row.id));
+                }
+            }
+        }
+        assert!(found > 20 && apart.is_empty(), "{found} {apart:#?}");
     }
 
     #[test]

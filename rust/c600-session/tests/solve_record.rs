@@ -528,6 +528,22 @@ fn no_kind_of_record_takes_the_solvers_words_into_a_log() {
     }
 }
 
+/// Never: a log leaves out the Target, the orbit or a buffer because the solver took them over from the plan or from Next.
+#[test]
+fn a_log_has_the_roles_that_the_plan_and_next_set() {
+    let mut f = Solve::new(Box::new(MemDisk::new()));
+    f.turn(&[1]);
+    let before = f.layer.store().history_reader().history().unwrap();
+    for row in ["orbit.switch", "solve.plan.take", "target.next.activate"] {
+        for record in ["solving/target", "solving/orbit", "solving/buffer/a", "solving/buffer/b"] {
+            let (_, payload) = sample(record);
+            let (bytes, told) = log_after(&mut before.clone(), 1000, row, record, Some(&payload));
+            assert!(holds(&bytes, record), "{row} {record}");
+            assert_eq!(told, 0, "{row} {record}");
+        }
+    }
+}
+
 /// The records' values, which the journal names and does not hold.
 fn objects(path: &Path) -> Vec<Vec<u8>> {
     let files = fs::read_dir(path.join("objects")).unwrap();
