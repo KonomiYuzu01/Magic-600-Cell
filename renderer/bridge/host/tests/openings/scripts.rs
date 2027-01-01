@@ -159,6 +159,56 @@ fn the_scripts_of_a_copy_are_its_own() {
     }
 }
 
+/// Never 1 and 2 when the program is killed while the solver types in the copy: the text comes back there, unsaved and the
+/// solver's own, and neither the solve, nor the solver's file, nor the account has any of it.
+#[test]
+fn what_is_typed_in_a_copy_outlives_a_kill() {
+    let tmp = Temp::new("scripts-killed");
+    let (run, user) = with_scripts(&tmp);
+    let (folder, killed) = (tmp.0.join("copy"), tmp.0.join("killed"));
+    run.request(copy(&folder, false));
+    let (solve, before) = (tmp.0.join("solve"), contents(&tmp.0.join("solve")));
+    let id = run.open_script("tools/mine.6cs");
+    run.came(MINE, "opened");
+    run.types(&id, LATER);
+    run.kept(&folder);
+    let digest = sha256_hex(LATER.as_bytes());
+    let knows = |place: &Path| String::from_utf8(record(place)).unwrap().contains(&digest);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !knows(&folder) {
+        assert!(std::time::Instant::now() < end, "the copy does not say whose the text is");
+        run.ok(unsafe { m6h_pump(run.0) });
+    }
+    kill(&folder, &killed);
+    assert!(contents(&solve) == before, "the solve has something of the copy");
+    run.discard(&id);
+    run.request(back(&run.status()));
+    run.close();
+    drop(run);
+    fs::remove_dir_all(&folder).unwrap();
+    fs::rename(&killed, &folder).unwrap();
+
+    let had = account(&user);
+    let run = Run::customised(&user, false);
+    run.resume(&folder);
+    run.ok(unsafe { m6h_documents(run.0) });
+    let told = run.answer();
+    let [script] = at(&told, "documents").as_array().unwrap() else { panic!("{}", told.canonical()) };
+    assert_eq!((at(script, "dirty"), at(&told, "keeping")), (&Value::Bool(true), &Value::Null), "{}", told.canonical());
+    let id = at(script, "document").as_str().unwrap();
+    assert_eq!(
+        (run.contents(id).as_str(), run.class(LATER).as_str(), run.class(THEIRS).as_str()),
+        (LATER, "own", "imported")
+    );
+    let of = |place: &Path| fs::read_to_string(place.join("tools/mine.6cs")).unwrap();
+    assert_eq!((of(&tmp.0), of(&folder.join(COPIED))), (MINE.into(), MINE.into()));
+    run.finished("file.document.save", json::object([("document", text(id))]));
+    assert_eq!((of(&tmp.0), of(&folder.join(COPIED))), (MINE.into(), LATER.into()));
+    run.close();
+    drop(run);
+    assert!(account(&user) == had && !knows(&user), "the account has something of the copy");
+}
+
 /// Never 4.
 #[test]
 fn what_stays_of_the_scripts_is_told() {
