@@ -13,7 +13,9 @@ using Magic600.Chrome;
 // renderer/bridge/host/src/readings/places.rs does; P6TheHostSpeaksAsTheEngine holds its sentences and limits against that file.
 internal static partial class Program
 {
-    private static IEnumerable<(string Name, Action Run)> AdrP6Tests() => new (string, Action)[]
+    static partial void AdrP6Tests(List<(string Name, Action Run)> tests) => tests.AddRange(AdrP6All());
+
+    private static IEnumerable<(string Name, Action Run)> AdrP6All() => new (string, Action)[]
     {
         (nameof(P6TheHostSpeaksAsTheEngine), P6TheHostSpeaksAsTheEngine),
         (nameof(P6EveryPlaceIsReachedByKeys), P6EveryPlaceIsReachedByKeys),

@@ -12,7 +12,9 @@ using Magic600.Chrome;
 // Program.cs registers this list once.
 internal static partial class Program
 {
-    private static IEnumerable<(string Name, Action Run)> AdrP2Tests() => new (string, Action)[]
+    static partial void AdrP2Tests(List<(string Name, Action Run)> tests) => tests.AddRange(AdrP2All());
+
+    private static IEnumerable<(string Name, Action Run)> AdrP2All() => new (string, Action)[]
     {
         ("AdrP2BothViewsCarryThePreview", AdrP2BothViewsCarryThePreview),
         ("AdrP2TheMarkStaysAsLongAsThePreview", AdrP2TheMarkStaysAsLongAsThePreview),

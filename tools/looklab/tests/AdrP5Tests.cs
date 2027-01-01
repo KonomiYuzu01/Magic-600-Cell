@@ -12,7 +12,9 @@ using Magic600.Chrome;
 // stands on a form of P5-H.md or P4-H.md that the engine did not have when it was written.
 internal static partial class Program
 {
-    private static IEnumerable<(string Name, Action Run)> AdrP5Tests() => new (string, Action)[]
+    static partial void AdrP5Tests(List<(string Name, Action Run)> tests) => tests.AddRange(AdrP5All());
+
+    private static IEnumerable<(string Name, Action Run)> AdrP5All() => new (string, Action)[]
     {
         (nameof(AdrP5StepsOverTwoPages), AdrP5StepsOverTwoPages),
         (nameof(AdrP5ACommitBetweenTwoPagesStartsAgain), AdrP5ACommitBetweenTwoPagesStartsAgain),
