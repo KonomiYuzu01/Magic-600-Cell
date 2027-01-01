@@ -155,15 +155,17 @@ pub enum Unlike {
     Foreign,
     /// It begins as a SQLite database and does not read.
     Damaged,
-    /// Its log is damaged before turns that it still holds ([`LATER_COMMIT`]).
+    /// Its log is damaged before changes that it still holds ([`LATER_COMMIT`]).
     Torn,
     /// It is a 0.4 session of another model.
     Model,
 }
 
-/// What is said of a file whose turns would be left out without a word, by 0.4 as well.
-pub const TORN: &str = "The log of the 0.4 solve is damaged, and turns stand behind the damage that would be lost. \
-                        Nothing was taken over.";
+/// What is said of a log that is damaged before a commit, which SQLite leaves out without a word. Whether 0.4 had confirmed
+/// that commit cannot be told from the file: a power loss while the last one was written leaves the same.
+pub const TORN: &str =
+    "The log of the 0.4 solve is damaged, and changes behind the damage would be left out, so nothing was \
+                        taken over. 0.4 itself opens the solve without them: copy its folder first.";
 
 fn invalid(error: SqliteError) -> Refusal {
     refusal(FORMAT, if error == LATER_COMMIT { TORN } else { "The staged SQLite database is invalid." })

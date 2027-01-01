@@ -573,6 +573,34 @@ fn c1_bundle_members_are_charged_before_offering_the_crossing_snapshot() {
     assert_eq!((checkpoints[0].item.as_str(), checkpoints[0].status), ("checkpoint:Solved root", "refused"));
 }
 
+/// A 0.4 file that no member can hold is refused before one turn is replayed: of a long solve, the whole package would be
+/// built first, in memory that grows with its commits times its checkpoints.
+#[test]
+fn c1_a_raw_copy_over_the_limit_is_refused_before_the_replay() {
+    struct Never;
+    impl Replay for Never {
+        fn model_id(&self) -> &str {
+            model().model_id()
+        }
+        fn expand_recipe(&self, _: &Json) -> Result<Vec<i32>, Refusal> {
+            panic!("a recipe is read")
+        }
+        fn replay_from(&self, _: Option<&[i32]>, _: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
+            panic!("a path is replayed")
+        }
+    }
+    // SQLite ignores what stands behind the pages that its header counts, and the copy keeps it.
+    let mut database = LINEAR.to_vec();
+    for (row, size) in [("record_decoded", bounds("record_decoded")), ("record_stored", bounds("record_stored"))] {
+        database.resize((size.1 as usize / 4096 + 1) * 4096, 0);
+        let options = Options { raw_copy: true, include_logs: false };
+        let (made, outcomes) =
+            convert_reporting(&database, None, Some(&database), &[], options, producer(), CREATED, &Never);
+        assert_eq!(made.err().and_then(|refusal| refusal.limit).map(|limit| limit.row), Some(row));
+        assert!(outcomes.iter().any(|outcome| outcome.item == "raw_copy" && outcome.status == "refused"));
+    }
+}
+
 fn convert_with_outcomes(database: &[u8], raw_copy: bool) -> (Result<Converted<'_>, Refusal>, Vec<Outcome>) {
     convert_reporting(
         database,
