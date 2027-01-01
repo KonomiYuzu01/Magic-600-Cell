@@ -29,10 +29,13 @@ Branch `claude/k2-round`. All engine halves of the ADR round; the back end of wi
 
 ## Rules for every piece
 
-- **One builder, one piece, one fresh context.** Hand over the package, `../adr-round/WINDOW.md` and this page. Writers of the same file never work at the same time; the table "Meets others" of each package names them.
-- **Tests first** for every case under "Must never happen", each seen red once. Then the code, then the real window.
-- **A piece is done when it was tried in the real window**, by a person's way through it, not when its tests are green. Play only what the piece touches.
-- **Join at once.** A piece waits for nobody. Before the join it gets one read by somebody who did not write it; after the join run the window tests, the shell's compile, the lanes it touches and the quick source suites.
+The owner set a new way of working on 1 January 2027 ([decision](../../../wiki/decisions/owner-decisions-2027-01-01-workflow.md)); it is in this list.
+
+- **One builder, one piece, one fresh context, at most 3 hours.** A piece that is larger is cut again before it starts. At most three builders write at the same time, never in the same file; the table "Meets others" of each package names who meets whom.
+- **Tests first** for the cases under "Must never happen", a few that matter, each seen red once. Then the code. While building, only the tests of what was changed run, in about a minute.
+- **Join on the same day.** A piece waits for nobody. What could lose work, give a wrong result or cross the human-solve boundary is read by somebody else before the join. Everything else of a day is read together once, before the day's pull request.
+- **After each join, a short way through the real window.** A piece is done when it was tried there, not when its tests are green.
+- **The whole suites run on GitHub, once each evening.** What is red is repaired first the next morning.
 - **Only five kinds of faults are repaired before stage 3**: lost work, a wrong result, a crash, a crossed human-solve boundary, and what blocks run 2. Everything else goes to `../stage3-collected-faults.md`. Quality is not lowered by this: a piece that does not do what its numbers say is not done.
 - **The same fault twice**: stop and change the structure.
 - **The human-solve boundary.** No part chooses, ranks or proposes a solving macro, none executes without the solver's press, and a preview of an own tool says so. Lists of possible moves stand in a neutral order.
@@ -46,12 +49,12 @@ Branch `claude/k2-round`. All engine halves of the ADR round; the back end of wi
 
 | What | How |
 | --- | --- |
-| window tests | `python tools/looklab/check.py` |
+| window tests of the piece | `LookLab.Tests <root> <beginnings of test names>`; all of them once after the join |
 | the shell compiles | `python renderer/shell/build_shell.py` with its check, on Windows |
-| lanes | `python tools/looklab/check.py` runs them; a lane can fail while the run goes on, so read each `LOOKLAB_..._PASS` |
-| quick suites | `tests/test_renderer_shell.py`, `test_language_scans.py`, `test_d02_drawing.py`, `test_d03_a.py` to `_e.py`, `test_k2_start.py`, `tools/wiki/lint.py` |
 | engine | `cargo test -p <crate>` of the changed crate; the host library with `--lib --test evidence` whenever a row writes something new |
-| everything | GitHub's full tier on the branch (`workflow_dispatch`, `tier: full`), once after each group of joins |
+| lists and digests | renewed by one command, once it stands; until then by `tools/wiki/lint.py` and the quick source suites |
+| the real window | the short way, with one step more for the new piece |
+| everything else | GitHub's full tier, in the evening |
 
 ## What the registers do not say
 
