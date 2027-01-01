@@ -1,6 +1,6 @@
 {
   "format": "magic600-lessons/1",
-  "note": "The lessons of the main line as the program checks them (K2, wiring round 2, W9). levels.json stays the ladder; here stand each level's task in the practice copy, what its check asks for, and the SHA-256 of the start state that renderer/bridge/host/src/bin/c600-k2-lessons makes. No turn and no answer stands here: the host works every answer out from the open copy.",
+  "note": "The lessons as the program checks them (K2, wiring round 2, W9). levels.json stays the ladder; here stand each level's task in the practice copy, what its check asks for, and the SHA-256 of the start state that renderer/bridge/host/src/bin/c600-k2-lessons makes. No turn and no answer stands here: the host works every answer out from the open copy. A reading has no practice copy: its start is the recorded files at their digests, of which the program shows only the named parts, and the host works its answers out from those files.",
   "model_id": "58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9",
   "parts": [
     {
@@ -53,6 +53,21 @@
       "name": "Beyond the baseline",
       "levels": [
         "LV15"
+      ]
+    }
+  ],
+  "branches": [
+    {
+      "part": "language",
+      "name": "The language path",
+      "levels": [
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "S6",
+        "S7"
       ]
     }
   ],
@@ -285,8 +300,441 @@
       }
     }
   ],
+  "readings": [
+    {
+      "level": "S1",
+      "task": "Family R searched for a word of at most three letters that lowers Φ at the 7302 stop. Read the record. Which evidence word has “such a word exists”, and which one has “no word of two letters does”?",
+      "asks": [
+        {
+          "name": "phi",
+          "form": "number",
+          "words": "Φ at the stop"
+        },
+        {
+          "name": "beam",
+          "form": "number",
+          "words": "The beam of family R"
+        },
+        {
+          "name": "depth",
+          "form": "number",
+          "words": "The depth of its search, in letters"
+        },
+        {
+          "name": "exhausted",
+          "form": "yes_no",
+          "words": "Whether the search was exhausted"
+        },
+        {
+          "name": "through",
+          "form": "number",
+          "words": "Through how many letters it was exhaustive"
+        },
+        {
+          "name": "candidates",
+          "form": "number",
+          "words": "How many candidates it found"
+        },
+        {
+          "name": "word",
+          "form": "choice",
+          "words": "The evidence word for “a word of family R with at most three letters lowers Φ here”",
+          "options": [
+            "proved",
+            "conditional",
+            "finite instance",
+            "refuted",
+            "open",
+            "incomplete",
+            "typed inconsistency",
+            "not found within budget"
+          ]
+        },
+        {
+          "name": "scope",
+          "form": "choice",
+          "words": "What that word speaks of",
+          "options": [
+            "the words of family R that this search looked at, at this stop",
+            "every word of at most three letters, at this stop",
+            "family R at every stop"
+          ]
+        },
+        {
+          "name": "narrower",
+          "form": "choice",
+          "words": "The evidence word for “no word of family R with at most two letters lowers Φ here”",
+          "options": [
+            "proved",
+            "conditional",
+            "finite instance",
+            "refuted",
+            "open",
+            "incomplete",
+            "typed inconsistency",
+            "not found within budget"
+          ]
+        }
+      ],
+      "reads": [
+        {
+          "file": "research/jumbling/restoration/15-lowering-machine/results/runs/s7302-pstar.json",
+          "sha256": "7922313803bde37267a2ff4da5b2078cf3b4118f358ad0c935f006fdaf3be317",
+          "shows": [
+            {
+              "pointer": "/run/phi"
+            },
+            {
+              "pointer": "/run/steps/3/families/R/beam"
+            },
+            {
+              "pointer": "/run/steps/3/families/R/depth"
+            },
+            {
+              "pointer": "/run/steps/3/families/R/exhausted"
+            },
+            {
+              "pointer": "/run/steps/3/families/R/exhaustive_through"
+            },
+            {
+              "pointer": "/run/steps/3/families/R/candidates"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "level": "S2",
+      "task": "A fork of the 600-cell-Full tool marks two functions as editable parameters. Read the fork and the principle record of the built-in tool: what can be edited, and what of the evidence goes along?",
+      "asks": [
+        {
+          "name": "parameter",
+          "form": "choice",
+          "words": "The function that can be edited and read back",
+          "options": [
+            "default_layer",
+            "drawn_size"
+          ]
+        },
+        {
+          "name": "value",
+          "form": "number",
+          "words": "The value that it holds"
+        },
+        {
+          "name": "refused",
+          "form": "choice",
+          "words": "Why an edit of the other one is refused",
+          "options": [
+            "its value is computed",
+            "it has no directive",
+            "its value is not a number"
+          ]
+        },
+        {
+          "name": "cites",
+          "form": "text",
+          "words": "The file that the certificate argument cites"
+        },
+        {
+          "name": "inherits",
+          "form": "choice",
+          "words": "How much of that evidence the fork inherits",
+          "options": [
+            "all of it",
+            "the part that it did not change",
+            "none of it"
+          ]
+        },
+        {
+          "name": "keeps",
+          "form": "choice",
+          "words": "What the fork keeps of the cited statements",
+          "options": [
+            "nothing",
+            "references",
+            "evidence"
+          ]
+        }
+      ],
+      "reads": [
+        {
+          "file": "rust/c600-editor/tests/ct_ev3_05.rs",
+          "sha256": "f495b9953fca350283510441a7409aa7fd00d13219681b7ee0bd1630d5afeac7",
+          "shows": [
+            {
+              "line": "fn default_layer()",
+              "lines": 3
+            },
+            {
+              "line": "fn drawn_size()",
+              "lines": 3
+            }
+          ]
+        },
+        {
+          "file": "docs/progress/1.0/principle-records/full_600_cell.json",
+          "sha256": "eee7f0d155a4c34090e3cfabcd940dd61f4c3f43ff9d1aa959b4f1d577fe1c65",
+          "shows": [
+            {
+              "pointer": "/justification/1/kind"
+            },
+            {
+              "pointer": "/justification/1/statement"
+            },
+            {
+              "pointer": "/justification/1/evidence/path"
+            },
+            {
+              "pointer": "/binding/statements/0"
+            },
+            {
+              "pointer": "/binding/statements/1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "level": "S3",
+      "task": "Read the command table's row for changing a key. Which kind of command is it, which gate does it pass, and which history does its undo use?",
+      "asks": [
+        {
+          "name": "kind",
+          "form": "choice",
+          "words": "The kind of command",
+          "options": [
+            "app",
+            "commit",
+            "file",
+            "query",
+            "view",
+            "workspace"
+          ]
+        },
+        {
+          "name": "gates",
+          "form": "choices",
+          "words": "The gates that it passes",
+          "options": [
+            "confirm",
+            "file_check",
+            "fresh_filter_preview",
+            "fresh_preview",
+            "model_match",
+            "protection"
+          ]
+        },
+        {
+          "name": "undo",
+          "form": "choice",
+          "words": "The history that its undo uses",
+          "options": [
+            "journal",
+            "layout",
+            "none",
+            "workspace"
+          ]
+        }
+      ],
+      "reads": [
+        {
+          "file": "docs/progress/1.0/command-table.json",
+          "sha256": null,
+          "shows": [
+            {
+              "command": "keymap.edit",
+              "field": "label"
+            },
+            {
+              "command": "keymap.edit",
+              "field": "kind"
+            },
+            {
+              "command": "keymap.edit",
+              "field": "gates"
+            },
+            {
+              "command": "keymap.edit",
+              "field": "undo"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "level": "S4",
+      "task": "Read the seed atlas entry for orbit {orbit 26}: the exact length of its seed, the outer form of its formula, and the orbits that its collateral moves.",
+      "asks": [
+        {
+          "name": "length",
+          "form": "number",
+          "words": "The exact length of the seed"
+        },
+        {
+          "name": "form",
+          "form": "choice",
+          "words": "The outer form of its formula",
+          "options": [
+            "word",
+            "conjugate",
+            "commutator",
+            "nested commutator"
+          ]
+        },
+        {
+          "name": "orbits",
+          "form": "orbits",
+          "words": "The orbits that its collateral moves"
+        }
+      ],
+      "reads": [
+        {
+          "file": "assets/seed_atlas.json",
+          "sha256": "de41b58067ac8c0bf5339c11e43b828aa4944b6b40e8b2e7e1287e625e898891",
+          "shows": [
+            {
+              "pointer": "/26/orbit"
+            },
+            {
+              "pointer": "/26/seed_length"
+            },
+            {
+              "form": "/26/formula"
+            },
+            {
+              "pointer": "/26/collateral"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "level": "S5",
+      "task": "After the scramble 7101, cap 30 has 840 faces on its cut inside, 737 outside, and none aligned. Work out N_30 and the floor by hand, and check them against the manual.",
+      "asks": [
+        {
+          "name": "count",
+          "form": "number",
+          "words": "N_30"
+        },
+        {
+          "name": "floor",
+          "form": "number",
+          "words": "The floor"
+        }
+      ],
+      "reads": [
+        {
+          "file": "research/jumbling/manual/02-descent.md",
+          "sha256": "4f5ae89c49c64300053064752446d603e82c906baa3c3b86cd6cd97045fde9fd",
+          "shows": [
+            {
+              "line": "- Cap 30 has",
+              "lines": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "level": "S6",
+      "task": "Read the library module seeds. Which capabilities does its header request, and which effects does its exported entry stage_order declare?",
+      "asks": [
+        {
+          "name": "capabilities",
+          "form": "choices",
+          "words": "The capabilities that the module requests",
+          "options": [
+            "file",
+            "clock",
+            "random",
+            "network",
+            "process",
+            "session_file"
+          ]
+        },
+        {
+          "name": "effects",
+          "form": "choices",
+          "words": "The effects that stage_order declares",
+          "options": [
+            "snapshot",
+            "view",
+            "workspace",
+            "preview",
+            "budget"
+          ]
+        }
+      ],
+      "reads": [
+        {
+          "file": "rust/c600-library/src/seeds.6cs",
+          "sha256": "e75798896b7112ab6d4ee9201e66f2440bf179d6e6c019efbf049cd451483a1a",
+          "shows": [
+            {
+              "line": "module seeds",
+              "lines": 1
+            },
+            {
+              "line": "export fn stage_order(",
+              "lines": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "level": "S7",
+      "task": "The record of the guarded setups cites the certified execution trees by their digest. Compare it with the digest of the trees in this program, and say what a match shows.",
+      "asks": [
+        {
+          "name": "match",
+          "form": "yes_no",
+          "words": "Whether the two digests are the same"
+        },
+        {
+          "name": "shows",
+          "form": "choice",
+          "words": "What a match shows",
+          "options": [
+            "these are the cited bytes",
+            "the certificate holds",
+            "the trees are right"
+          ]
+        }
+      ],
+      "reads": [
+        {
+          "file": "docs/progress/1.0/principle-records/guarded_setups.json",
+          "sha256": "35597120d343a98a0287100c960058bf004e1a56204b340f295fd61e13e1d8e8",
+          "shows": [
+            {
+              "pointer": "/justification/0/statement"
+            },
+            {
+              "pointer": "/justification/0/evidence/path"
+            },
+            {
+              "pointer": "/justification/0/evidence/sha256"
+            }
+          ]
+        },
+        {
+          "file": "assets/execution_trees.json.gz",
+          "sha256": "a820837c948eeff41df6f064d817312dcb9206ba4e2a73d0ced5ccf136ea3d20",
+          "shows": [
+            {
+              "digest": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
   "names": {
     "orbit 12": "O12",
+    "orbit 26": "O26",
     "orbit 33": "O33",
     "piece 1372": "O08.C4.bad",
     "piece 432": "O34.C1.d",
