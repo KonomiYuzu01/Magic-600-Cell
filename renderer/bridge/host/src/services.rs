@@ -108,7 +108,7 @@ use c600_tools::workspace::{self, Reader};
 use crate::filters;
 use crate::further_views::SessionViews;
 use crate::results::Refusal;
-use crate::turns::Puzzle;
+use crate::turns::{Puzzle, Turns};
 use crate::{
     own_stage, utf8, with_host, Failure, ShellHost, LOCAL, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW,
 };
@@ -463,6 +463,17 @@ pub fn run_jobs(services: &mut Services, layer: &mut CommandLayer<JournalStore>)
 
 fn failed(error: Error) -> Failure {
     (M6H_E_HOST, format!("{}: {}", error.code, error.detail))
+}
+
+/// The documents of the open session for a call that waits for nothing, or why there are none.
+pub(crate) fn shared_documents(turns: Option<&mut Turns>) -> Result<SharedDocuments, Error> {
+    let services = turns.map(Turns::services).filter(|services| services.reader.is_some());
+    let services = services.ok_or_else(|| Error::new(c600_command::code::REVISION_CHANGED, "no solve is open now"))?;
+    match (&services.documents, services.absent.get("documents")) {
+        (Some((_, documents)), _) => Ok(documents.clone()),
+        (None, Some(why)) => Err(why.clone()),
+        (None, None) => Err(Error::new(ENGINE_LOST, "the solve has no documents")),
+    }
 }
 
 /// The open session's services; a closed session has none.

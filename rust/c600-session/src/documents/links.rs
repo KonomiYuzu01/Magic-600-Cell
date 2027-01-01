@@ -252,7 +252,7 @@ pub enum Version {
 
 /// The digest and the bytes of the file of the opening `number`, which is read now, or `None` without one. The document
 /// says from here on how that file stands to it. One that is there and does not read is an error, and changes nothing.
-fn present(held: &mut impl Held, document: &str, number: u64) -> Result<Option<(String, Vec<u8>)>, Error> {
+pub(super) fn present(held: &mut impl Held, document: &str, number: u64) -> Result<Option<(String, Vec<u8>)>, Error> {
     let (files, place) = held.with(|s| Ok((s.files.clone(), s.current(document, number)?.file.clone())))?;
     let Some(place) = place else { return Ok(None) };
     let found = match files.read_at(&place.name, &place.at) {

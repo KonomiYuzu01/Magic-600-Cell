@@ -1722,6 +1722,35 @@ fn saves_snapshot(saves: &Path) -> Vec<(String, String)> {
     out
 }
 
+/// The saved texts are read, nothing is made or typed, and the solve is left again, as for a practice copy of it: nothing in
+/// its `saves` is written anew. A text that came since is kept as ever.
+#[test]
+fn a_solve_that_was_only_looked_at_keeps_its_saves_by_a_byte() {
+    let tmp = Temp::new("looked");
+    let mut s = Solve::new(&tmp);
+    s.commit(&[1]);
+    let saves = s.path.join("saves");
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    d.exit().unwrap();
+    for body in [None, Some("kept")] {
+        let before = saves_snapshot(&saves);
+        assert!(before.iter().any(|(name, _)| name == "recovery.json"), "{before:?}");
+        let (mut d, _) = docs(&s.path, s.layer.store());
+        d.restore().unwrap();
+        d.forget().unwrap();
+        assert_eq!(saves_snapshot(&saves), before);
+        if let Some(body) = body {
+            add_doc(&mut d, body);
+        }
+        d.exit().unwrap();
+        assert_ne!(saves_snapshot(&saves), before);
+    }
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    assert_eq!(d.with(|s| s.open_documents().len()), 1);
+}
+
 #[test]
 fn r2_1_recover_refuses_io_or_newer_version_and_renames_damaged_selected_texts() {
     // 1. Newer version in `recovery.json` must refuse with `VERSION` and leave files untouched.
