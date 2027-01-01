@@ -53,7 +53,7 @@ use crate::layer::{
 };
 use crate::receipt::{code, Error, Revision};
 use crate::recording::{PlaybackState, Recording, PLAYBACK_FORMAT, RECORDING_FORMAT};
-use crate::store::{identity_from_json, Fate, Genesis, Profile, Store, Transaction, TransactionKind};
+use crate::store::{identity_from_json, kind_of, unread, Fate, Genesis, Profile, Store, Transaction, TransactionKind};
 use crate::table::Table;
 use crate::token::Secret;
 use crate::twist::Twists;
@@ -444,11 +444,13 @@ fn glance(frame: &Value) -> Result<Option<Glance>, Error> {
         return Ok(None);
     }
     let read = |transaction: &Value| {
-        let kind = TransactionKind::from_name(transaction.get("kind")?.as_str()?)?;
+        let kind = kind_of(transaction)?;
         let order = transaction.get("order").and_then(nat)?;
         Some(Glance { kind, order, target: transaction.get("target").and_then(nat) })
     };
-    frame.get("transaction").and_then(read).ok_or_else(|| recovery("unreadable transaction")).map(Some)
+    let stored = frame.get("transaction");
+    let why = || recovery(stored.and_then(unread).unwrap_or_else(|| "unreadable transaction".into()));
+    stored.and_then(read).ok_or_else(why).map(Some)
 }
 
 fn validate_workspace_frame(folder: &Path, frame: &Value) -> Result<(), Error> {
