@@ -1,5 +1,7 @@
-//! How deep a text may be nested. A text that somebody sent must be refused in words, whatever it holds: the parser, the
-//! lowering and the checker call themselves for each level of it, and a deep enough one would end the program.
+//! How deep a text may be nested, and how large the types are that it makes. A text that somebody sent is read and checked
+//! before the solver says anything to it, so it must be refused in words: the parser, the lowering and the checker call
+//! themselves for each level of it, and the checker writes its types out. What the tests have here is refused. Texts that were
+//! written to get round it still can; they stand in `docs/progress/1.0/adr-round/can-wait.md` with the remedy.
 
 use c600_syntax::ast::Item;
 use c600_syntax::code::UNEXPECTED_TOKEN;
