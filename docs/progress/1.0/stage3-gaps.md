@@ -17,7 +17,7 @@ items lost the only journey that named them, because that journey used things th
 | ADR-D01.34 | An embedded web frame only where Godot's controls are not enough | Reason: a condition for the builders; nothing of the kind is in the tree. A one-line test is still cheap: the package's file list holds no web runtime |
 | ADR-D01.53 | Command icons: one set for each family, told apart by shape alone, a simple form below 20 px (revision 7) | Needs a test after the art round: every command that shows an icon has one in each family, and no two shapes are alike in one ink at 20 px. Reading them is a hand part of S3-17 |
 | ADR-D01.54 | Glyphs for content after a legibility test at 16 px; until then icons with labels | Needs the 16 px test, a hand part of S3-17. Until it passes, a test that content rows carry a label |
-| ADR-D01.63 | Next: a bookmarked piece with keys to set, clear and activate it | To be built in the round of the ADR changes: the three rows `target.next.*` in P4-H, the mark on the strip and the keys in P5, the sign on the rail in P4. Revision 7 says what activating it keeps. "Follow piece" is another function. Then needs a journey: set, switch the orbit, activate, one step back |
+| ADR-D01.63 | Next: a bookmarked piece with keys to set, clear and activate it | The three rows `target.next.*` and the reading are built (P4-H: `rust/c600-command/src/layer/next.rs`, `tests/plan.rs`). To be built in the round of the ADR changes: the mark on the strip and the keys in P5, the sign on the rail in P4. Revision 7 says what activating it keeps. "Follow piece" is another function. Then needs a journey: set, switch the orbit, activate, one step back |
 | D03-S-04 | The same bookmark: its mark, its glyph on the rail, its keys | As ADR-D01.63 |
 | ADR-D02.51, D02-ITEM-51 | The researcher agent works only through the module; provider, model and budget need the owner's yes | Reason: says how a test run is made, not what the program does |
 | ADR-D02.53, D02-ITEM-53 | Time budgets of the runner for each depth | Reason: as .51 |
@@ -146,3 +146,39 @@ program's window follows it on a real solve.
   (J-023), `mode-already-set` (J-025), `retained-turns-with-jumble-on` (J-031), the three of safe mode (J-057), `preview-at-session-switch` and
   `exit-with-a-job` (J-074). Two more steps are open in a brief: whether typed text outlives a kill (J-080, P7-H1), and which act binds a run to the sentence
   of a claim (J-084, P9-H).
+
+## 5. What the player no longer calls "as stated"
+
+The read of the player on 31 December 2026 found that it called two kinds of unproved outcome "as stated". Both have the result `not shown` now, and planted
+faults turn it red (`renderer/bridge/host/tests/stage3/planted.rs`, `tests/test_stage3_player.py`). Against the round before, 35 entries changed their
+result, and no entry became "not as stated".
+
+| Rows | Entries | From | To | Why |
+| --- | --- | --- | --- | --- |
+| `filter.open` | Seven contexts, all but `no_solve` | as stated | not shown | `completed(view_published)` is stated. The job's receipt names no kind, and the job gives nothing that shows one |
+| `operation.phase.select`, `macro.select`, `input.destination.set`, `command.find`, `session.history`, `session.completion`, `view.open`, `view.close`, `explore.set` | `undo-none` and `slot-map-kept`, 18 in all | as stated | not shown | The only receipt is `accepted` (finding F09), so no completed action is there whose undo or slot map could be looked at |
+| `session.resume` | `slot-map-kept` | as stated | not shown | As above |
+| `worksheet.save`, `worksheet.load`, `grip.rebind`, `filter.apply`, `jumble.scramble`, `workspace.set` | `undo-workspace` | as stated | not shown | One undo goes a step back, and nothing that the player reads had changed: it cannot tell whether the right thing came back |
+| `work.layout.set` | `undo-layout` | as stated | not shown | As above, in the history of the layout |
+| `worksheet.compare` | `job` | not played | not shown | The job runs and ends before a stop can reach it |
+| `recording.play` | `job` | not played | as stated | Its sample plays a step now that a stop can interrupt |
+
+The samples of `recording.play` and `research.archive.import` were made anew on the way: the first one's only step waited for the solver, and the second one
+brought in what was there already, so both showed nothing.
+
+**An entry that is not played** can turn red now. A reason that names a code is held against the host's palette, and each other reason must stand in `left_out`
+of `tools/stage3/player_findings.json`, for the entries that it is given for.
+
+**An entry that shows nothing** turns red in the same way, unless it stands in `not_shown` of that file with its reason. So a check that was shown in one round
+and is not in the next one is never only a number in the counts, and an entry of the list that shows something again has to leave it.
+
+**Still open in the player,** to be dealt with together:
+
+| What | What can slip through | What it takes |
+| --- | --- | --- |
+| A stated refusal without a code takes any code (`renderer/bridge/host/tests/stage3/judge.rs`) | A row that is refused for the wrong reason | The catalogue names the code of each refusal; the open questions `refusal-code` and `no-job-code` first |
+| The watch for a hang stands inside an entry only (`worker.rs` there) | A host that hangs while a context is made, or at its end | One watch over the whole worker |
+| A receipt names no completion kind, though the command layer knows it | `filter.open` cannot be judged, and no window can say what a job was | A field `kind` in the host's receipts, a change of the product |
+| Six of the seven `undo-` checks above | An undo that brings back the wrong value | A read for each: the work sheets, the applied filter, the scramble, a value of the workspace, the arrangement. `grip.rebind` needs none: its check `slot-map-new` shows that one undo brings the old map back |
+| No read says at which step a playback waits | A playback that stands at the wrong step | A read of the playback's state |
+| A recording with a step that only reached `accepted` cannot be played on | Follows from F09 | F09's repair |

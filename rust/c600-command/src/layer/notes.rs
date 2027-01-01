@@ -395,7 +395,7 @@ impl<S: Store> CommandLayer<S> {
         };
         let import = if let Some((entry, _)) = partial {
             self.import_at(entry).map(|_| Import::Parts)
-        } else if let Some(target) = adoption.transaction.target {
+        } else if let Some(target) = adoption.transaction.steps_over() {
             self.import_at(target)
         } else {
             self.slot.as_ref().filter(|s| adoption.preview == Some(s.id)).and_then(|s| s.import)
@@ -558,7 +558,7 @@ impl<S: Store> CommandLayer<S> {
     /// where the action that it moves over came from, and a word from where the preview that it commits did.
     fn origin_of(&self, adoption: &Adoption) -> Option<Origin> {
         let t = &adoption.transaction;
-        if let Some(target) = t.target {
+        if let Some(target) = t.steps_over() {
             return self.origin_at(target);
         }
         let node = match &adoption.tree {
@@ -969,11 +969,11 @@ mod tests {
                 keys: Alphabet::Full.contracts(),
             };
             let value = RecordValue { payload: kept.to_payload(), provenance: String::new() };
-            (macro_record(name), WorkspaceRecord { version: 3, value: Some(value) })
+            (macro_record(name), WorkspaceRecord { version: 3, value: Some(value.into()) })
         };
         let mut records = BTreeMap::from([saved("a", &[4, 5, 6]), saved("b", &[7])]);
         let list = RecordValue { payload: Value::Array(vec![Value::Int(8)]), provenance: String::new() };
-        records.insert("words/mine".into(), WorkspaceRecord { version: 1, value: Some(list) });
+        records.insert("words/mine".into(), WorkspaceRecord { version: 1, value: Some(list.into()) });
         let origin = |source: Value, letters: &[i64], names: &[&str]| {
             let reads = names.iter().map(|name| RecordRead::of(name, records.get(*name))).collect();
             saved_origin(&ResolvedDraft { source, letters: letters.to_vec(), reads }, &records)

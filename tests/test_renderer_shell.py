@@ -198,9 +198,10 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(csharp_list("Exports", "HostLibrary.cs"), exports)
         # K2 P1: each package's exports live in its own Rust module and are declared in its own partial class file.
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
-        for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
+        for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Import": "lifecycle/import", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
-                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past"}.items():
+                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past",
+                                     "Backup": "backup", "Pictures": "pictures"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
             partial_file = "HostLibrary.Films.cs" if package == "Past" else f"HostLibrary.{package}.cs"
             partial = text(PROJECT / partial_file)
@@ -209,7 +210,7 @@ class ShellProject(unittest.TestCase):
                              re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6h_[a-z_]+)\(', module), package)
             self.assertIn(f"{package}Exports", csharp, "Load resolves the package's exports")
         rust_owners = dict(re.findall(r"pub const M6H_JOB_([A-Z]+): u32 = (\d+);", results))
-        self.assertEqual(rust_owners, {"SESSION": "0", "VIEW": "1", "RESEARCH": "2", "OPENING": "3"})
+        self.assertEqual(rust_owners, {"SESSION": "0", "VIEW": "1", "RESEARCH": "2", "OPENING": "3", "IMPORT": "4"})
         self.assertEqual({name.upper(): value for name, value in
                           re.findall(r"public const uint Job(\w+) = (\d+);", csharp)}, rust_owners)
         rust_version = re.search(r"pub const M6H_ABI_VERSION: u32 = (\d+);", source)
@@ -972,6 +973,15 @@ class ProductBuild(unittest.TestCase):
                 self.assertIn(str(fake_fixture_target), cmd)
                 (fake_fixture_target / "release").mkdir(parents=True, exist_ok=True)
                 (fake_fixture_target / "release" / "c600-shell-session-fixture.exe").write_bytes(b"dev-fixture")
+                self.assertIn("c600-k2-lessons", cmd)
+            elif name == "lessons":
+                self.assertEqual(cmd[0], str(fake_fixture_target / "release" / "c600-k2-lessons.exe"))
+                flags = dict(zip(cmd[1::2], cmd[2::2]))
+                self.assertEqual(Path(flags.pop("--assets")).name, "assets")
+                starts = Path(flags.pop("--out"))
+                self.assertEqual((flags, starts.parts[-4:]), ({}, ("shell", "project", "learn", "practice")))
+                (starts / "lv1").mkdir(parents=True)
+                (starts / "lv1" / "fixture.json").write_bytes(b"{}")
             elif name in ("fixture", "fixture-jumble-on"):
                 self.assertEqual(Path(cmd[0]), fake_fixture_target / "release" / "c600-shell-session-fixture.exe")
                 out_dir = Path(cmd[cmd.index("--out") + 1])
@@ -1005,6 +1015,11 @@ class ProductBuild(unittest.TestCase):
             (target / "icons.woff2").write_bytes(b"icons")
             return 1
 
+        def fake_check_starts(learn):
+            steps.append(("check_starts", None))
+            self.assertTrue((learn / "practice" / "lv1" / "fixture.json").is_file())
+            return 1
+
         real_write_new = self.build_product.prepare_host.write_new
 
         def fake_write_new(path, data):
@@ -1022,6 +1037,7 @@ class ProductBuild(unittest.TestCase):
              unittest.mock.patch.object(self.build_product.prepare_host, "run_logged", side_effect=fake_run_logged), \
              unittest.mock.patch.object(self.build_product.prepare_host, "write_new", side_effect=fake_write_new), \
              unittest.mock.patch.object(self.build_product.build_shell, "build", side_effect=fake_build_shell), \
+             unittest.mock.patch.object(self.build_product.build_shell, "check_starts", side_effect=fake_check_starts), \
              unittest.mock.patch.object(self.build_product, "copy_assets", side_effect=fake_copy_assets), \
              unittest.mock.patch.object(self.build_product, "copy_menu", side_effect=fake_copy_menu), \
              unittest.mock.patch.object(self.build_product, "copy_fonts", side_effect=fake_copy_fonts), \
@@ -1041,14 +1057,19 @@ class ProductBuild(unittest.TestCase):
                 ("assets", None),
                 ("menu", None),
                 ("fixture-builder", None),
+                ("lessons", None),
+                ("check_starts", None),
                 ("fixture", None),
                 ("fixture-jumble-on", None),
                 ("kernel.json", None),
                 ("product.json", None),
             ],
         )
-        # Fixture executable must NOT be part of the product or kernel list.
+        # Neither the fixture executable nor the maker of the lessons' starts is part of the product or the kernel list,
+        # and a start that is changed or added after the build is refused like any other part.
         product = self.build_product.verify(out)
+        self.assertIn("shell:learn/practice/lv1/fixture.json", product["parts"])
+        self.assertFalse(any("k2-lessons" in p["path"] for p in product["parts"].values()))
         self.assertFalse(any("fixture.exe" in p["path"] for p in product["parts"].values()))
         listed = json.loads((out / self.build_product.KERNEL_LIST).read_text(encoding="utf-8"))
         self.assertFalse(any("fixture.exe" in e["path"] for e in listed["files"]))
@@ -1870,7 +1891,7 @@ class ShellDocks(unittest.TestCase):
     named panel stays shut (Frame.cs), which left both Solve docks shut until B4a."""
 
     def test_every_dock_panel_a_layout_names_is_on_that_side(self):
-        chrome = text(PROJECT / "ShellChrome.cs")
+        chrome = text(PROJECT / "ShellChrome.cs") + text(PROJECT / "ShellParts.cs")
         placed = {}
         for side, panel in re.findall(r"\(DockSide\.(\w+), \"([\w.]+)\"", chrome):
             placed.setdefault(panel, set()).add(side.lower())
@@ -2257,10 +2278,10 @@ class D02Fixtures(unittest.TestCase):
 
     def test_the_host_gives_the_state_digest_and_the_shell_binds_only_by_it(self):
         lib = text(ROOT / "renderer" / "bridge" / "host" / "src" / "lib.rs")
-        self.assertIn("pub const M6H_ABI_VERSION: u32 = 18;", lib)
+        self.assertIn("pub const M6H_ABI_VERSION: u32 = 19;", lib)
         self.assertIn('pub unsafe extern "C" fn m6h_state_digest(handle: *mut ShellHost) -> i32', lib)
-        self.assertIn("public const uint AbiVersion = 18;", text(PROJECT / "HostLibrary.cs"))
-        self.assertIn("refuses another version than its `AbiVersion` (18 since K2's draft route; 17 at K2 P1's receipts and jobs; 16 since the owner's pan over the core's ABI 11; "
+        self.assertIn("public const uint AbiVersion = 19;", text(PROJECT / "HostLibrary.cs"))
+        self.assertIn("refuses another version than its `AbiVersion` (19 since the desk's history of ADR-D01.14; 18 since K2's draft route; 17 at K2 P1's receipts and jobs; 16 since the owner's pan over the core's ABI 11; "
                       "15 at brief SF2's key queue; 14 at ADR-D02 B17's "
                       "picks; 13 at B23's Hopf "
                       "rings; 12 at B18c's view focus; 11 at B18b's two views; 10 at B14's style, 9 at the view shape, 8 at B5)",

@@ -75,6 +75,15 @@ fn reopen(layer: &CommandLayer) -> Fixture {
     Fixture { layer, shell: Shell::new(Secret::fixed(SECRET), "shell"), frames: HeadlessFrames::new() }
 }
 
+/// The session of `layer` as the build before the desk's history left it: no action says where it stands (ADR-D01.14).
+fn older(layer: &CommandLayer) -> Fixture {
+    let mut store = layer.store().clone();
+    store.log.iter_mut().for_each(|action| action.history = None);
+    let layer = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+    assert_eq!(layer.recovery(), None);
+    Fixture { layer, shell: Shell::new(Secret::fixed(SECRET), "shell"), frames: HeadlessFrames::new() }
+}
+
 /// What a reopen must restore: the policy, the head, the state, the digest and the workspace and protection revisions.
 fn restored(layer: &CommandLayer) -> (ProtectionMode, String, u64, String, u64, u64) {
     let r = layer.revision();
@@ -253,12 +262,14 @@ fn a_policy_change_makes_an_open_preview_stale() {
 /// revisions; no direction confirms: the owner's reading of finding LD1 gates the row, and an undo or redo is the
 /// solver's own press (draft)), KN5.18, LI.26. The stacks are last in,
 /// first out, so an undo runs under the policy of its original action: a commit made under Net with an orbit protected
-/// is undone and redone under Net once the policy change above it is undone.
+/// is undone and redone under Net once the policy change above it is undone. The solve is one of an earlier build; a
+/// change of the policy of today stands in no history, and the next test holds for it.
 #[test]
 fn a_policy_change_undoes_and_redoes_as_a_workspace_inverse() {
     let mut f = fixture(&[0]);
     assert!(committed(&f.commit(&word(&[1, -1]))));
     assert!(completed(&f.set_policy("strict")));
+    let mut f = older(&f.layer);
     let steps = [
         (Direction::Undo, ProtectionMode::Net),
         (Direction::Redo, ProtectionMode::Strict),
@@ -281,6 +292,32 @@ fn a_policy_change_undoes_and_redoes_as_a_workspace_inverse() {
         assert!(committed(&receipt), "the commit's {direction:?}: {:?}", receipt.status);
         assert_eq!(f.layer.policy(), ProtectionMode::Net);
         assert_eq!(f.layer.store().log.last().unwrap().policy, None);
+    }
+}
+
+/// ADR-D01.14 (the integrator, 31 December 2026): a change of the policy stands in no history. The undo and the redo take
+/// the commit beneath it and are judged under the policy in force: the word whose turns move the locked orbit on their way
+/// is not walked back under Strict, whose refusal changes nothing, and is under Net, which the solver sets again.
+#[test]
+fn an_undo_is_judged_under_the_policy_in_force() {
+    let mut f = fixture(&[0]);
+    assert!(committed(&f.commit(&word(&[1, -1]))));
+    for (way, back) in [(Direction::Undo, 0), (Direction::Redo, 1)] {
+        assert!(completed(&f.set_policy("strict")));
+        for reopened in [false, true] {
+            if reopened {
+                f = reopen(&f.layer);
+            }
+            assert_eq!(f.layer.undo_hint(way).map(|hint| hint.target), Some(1));
+            assert_eq!((f.layer.desk_hint(Direction::Undo), f.layer.desk_hint(Direction::Redo)), (None, None));
+            let before = f.fixed();
+            assert_eq!(f.step(way).status.code(), Some(code::ORBIT_WOULD_MOVE));
+            assert_eq!(f.fixed(), before);
+        }
+        assert!(completed(&f.set_policy("net")));
+        assert!(committed(&f.step(way)));
+        let place = f.layer.position().moves;
+        assert_eq!((place.undo, place.redo), (back, 1 - back));
     }
 }
 
@@ -358,12 +395,16 @@ fn a_commit_made_under_strict_replays_with_its_undo_and_redo() {
 
 /// The journal form (draft): a policy change's transaction and its undo's and redo's carry `policy` as an 18th key,
 /// each reads back to itself, and a 17-key journal reads as before. A commit with a policy, a policy change without one
-/// or with a record, an undo with both a record and a policy, and a policy that is not `net` or `strict` do not read.
+/// or with a record, an undo with both a record and a policy, and a policy that is not `net` or `strict` do not read. A
+/// policy change of today carries a 19th key, `history`, which says that it stands in none (ADR-D01.14).
 #[test]
 fn a_policy_change_journals_its_policy() {
     let mut f = fixture(&[]);
     assert!(committed(&f.commit(&word(&[1]))));
     assert!(completed(&f.set_policy("strict")));
+    let new = f.layer.store().log[1].to_json();
+    assert_eq!((new.as_object().unwrap().len(), new.get("history")), (19, Some(&text("none"))));
+    let mut f = older(&f.layer);
     assert!(committed(&f.step(Direction::Undo)));
     assert!(committed(&f.step(Direction::Redo)));
     let log = f.layer.store().log.clone();
@@ -423,6 +464,10 @@ fn a_reopened_layer_keeps_the_policy() {
     let mut f = fixture(&[0]);
     assert_eq!(reopen(&f.layer).layer.policy(), ProtectionMode::Net);
     assert!(completed(&f.set_policy("strict")));
+    let g = reopen(&f.layer);
+    assert_eq!((restored(&g.layer), g.layer.policy()), (restored(&f.layer), ProtectionMode::Strict));
+    // The undo of the change is one of a solve of an earlier build.
+    let mut f = older(&f.layer);
     let mut g = reopen(&f.layer);
     assert_eq!(restored(&g.layer), restored(&f.layer));
     assert_eq!(g.layer.policy(), ProtectionMode::Strict);

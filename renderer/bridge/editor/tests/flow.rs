@@ -8,6 +8,8 @@
 //! frame a fake core's; none of this is Windows, input or GPU evidence.
 
 mod driver;
+#[path = "../../tests/older/mod.rs"]
+mod older;
 #[path = "../../../../rust/c600-overlay/tests/common/mod.rs"]
 mod sample;
 
@@ -19,6 +21,7 @@ use c600_shell_editor::*;
 use c600_shell_host::overlay::{
     m6h_overlay_commit, m6h_overlay_lay, m6h_overlay_open, m6h_overlay_preview, m6h_overlay_state,
 };
+use c600_shell_host::results::m6h_receipts;
 use c600_shell_host::services::m6h_documents;
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
@@ -36,7 +39,7 @@ const KEY: &str = "Ctrl+Shift+KeyR";
 #[test]
 fn the_abi_versions() {
     assert_eq!(m6e_abi_version(), 5);
-    assert_eq!(m6h_abi_version(), 18);
+    assert_eq!(m6h_abi_version(), 19);
 }
 
 #[test]
@@ -542,7 +545,18 @@ fn the_shipped_template_goes_the_whole_way() {
     assert_eq!(operations(&again), STUDIO, "the new key runs the approved entry");
     assert_ne!(number(&again), number(&result), "another run is another proposal");
 
-    host.press("Ctrl+Alt+KeyZ");
+    // The layout history has no key: a button sends its row with the hint of the last receipt.
+    // SAFETY: a live handle; the number is not asked for.
+    host.ok(unsafe { m6h_receipts(host.host, 0, std::ptr::null_mut()) }, "receipts");
+    let hint = host
+        .answer()
+        .get("receipts")
+        .and_then(Value::as_array)
+        .and_then(|all| all.last())
+        .and_then(|last| last.get("history")?.get("workspace")?.get("undo"))
+        .expect("a step")
+        .canonical();
+    assert_eq!(status(&host.invoke_with("layout.undo", &format!(r#"{{"hint": {hint}}}"#)).0), "committed");
     let undone = state();
     assert_eq!(field(&undone, "recorded"), "in-use");
     assert_eq!(row(undone.get("applied").expect("the window is told")), None, "the undo takes the key back");
@@ -607,10 +621,11 @@ fn a_mixed_customisation_stages_nothing() {
     }
 }
 
-/// A recording names the version of an own tool that its step ran, which the host knows from the activation itself: the
-/// window says nothing. The recording plays while that version is active, and no longer once another one is.
+/// A recording of a build before OV-6 names the version of an own tool that its step ran, and which one is active the host
+/// knows from the activation itself: the window says nothing. The recording plays while that version is active, and no
+/// longer once another one is.
 #[test]
-fn a_recorded_step_names_the_version_that_the_host_activated() {
+fn an_older_recording_plays_while_the_version_that_its_step_names_is_active() {
     let (host, editor) = (Host::open("recorded"), Editor::new());
     let macro_of = |word: &str| BROKEN.replace("true", word);
     let give = |source: &str| {
@@ -620,12 +635,10 @@ fn a_recorded_step_names_the_version_that_the_host_activated() {
         program
     };
     let program = give(&macro_of(FIX));
+    let step = older::step(ROW, json::object([]), Some(field(&program, "closure")));
+    host.reopen_after(|folder| drop(older::keep(folder, "r", vec![step])));
+    give(&macro_of(FIX));
     assert_eq!(host.register("flow", "shown", "Shown", ""), M6H_OK, "{}", host.error());
-    let sent = |row: &str, args: &str| host.invoke_with(row, args).0;
-    assert_ne!(status(&sent("recording.start", r#"{"name":"r"}"#)), "refused");
-    host.invoke(ROW);
-    assert_eq!(field(&host.ran().0, "status"), "completed");
-    assert_ne!(status(&sent("recording.stop", r#"{"recording":"r"}"#)), "refused");
     let playable = || {
         // SAFETY: a live handle.
         host.ok(unsafe { m6h_documents(host.host) }, "documents");

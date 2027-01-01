@@ -5,10 +5,11 @@
 //!   before LP4-14, or the host's own reason ([`CommandLayer::refuse_documents`]; K2 P3), and writes nothing.
 //! - `file.document.new`, `.open`, `.save`, `.save_as` and `.close` and `app.exit` are answered at once from the
 //!   service: a transient `completed(app)` or `completed(file)` whose result digests the service's answer
-//!   ([`CommandLayer::document_result`]). They take no action number and change no live state.
-//! - `file.document.compile`, `file.log.check` and `file.log.export` queue a job on the exclusive lane, which
-//!   [`CommandLayer::run_jobs`] runs through the service. A commit does not cancel it: it reads documents and files,
-//!   not the state the commit replaced (LI.25's file jobs finish). With a second handle of the service
+//!   ([`CommandLayer::document_result`]). They take no action number and change no live state. Only where `.open` or
+//!   `.save_as` puts a file into the box, that is an action of its own (`layer/shelves.rs`, `file.box.set` too).
+//! - `file.document.compile`, `file.log.check`, `file.log.summary` and `file.log.export` queue a job on the exclusive
+//!   lane, which [`CommandLayer::run_jobs`] runs through the service. A commit does not cancel it: it reads documents and
+//!   files, not the state the commit replaced (LI.25's file jobs finish). With a second handle of the service
 //!   ([`CommandLayer::set_document_worker`]) the job runs on a thread of its own and each `run_jobs` looks after it; until
 //!   it ends it is a live job, which `job.stop` ends (K2 P3). It may take as long as it needs; only a job that waits for
 //!   the thread of an earlier one has a limit ([`crate::documents::TURN_LIMIT`]). An export takes its destination when its
@@ -34,14 +35,16 @@ use std::time::{Duration, Instant};
 use c600_jumble::twist::Menu;
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
-use c600_kernel::{Derivation, Kernel};
+use c600_kernel::Kernel;
 
 use super::macro_notes::{self, MACRO_METADATA_ROW, NOTE_PREFIX};
-use super::{kernel_error, refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
+use super::{refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
+use crate::customisation::KeysInForce;
 use crate::documents::{
-    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, MacroSnap, Reserved,
-    SolveMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
-    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_CHECK_ROW,
+    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat, MacroSnap, Made,
+    Opened, Reserved, SolveMoment, BACKUP_ROW, BOX_ROW, BRANCH_PATH_UNPROVED, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW,
+    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, KEYMAP_CHECK_ROW,
+    KEYMAP_EXPORT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, LOG_SUMMARY_ROW, MACRO_CHECK_ROW,
     MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
 };
 use crate::forms;
@@ -51,11 +54,6 @@ use crate::store::{Reopen, Store, Transaction};
 use crate::table::{Lane, Row, Table};
 use crate::token::Secret;
 use crate::workspace::{RecordValue, RecordWrite};
-
-/// No proved path joins the session's head and the log's saved state (chapter 13: a target branch lacks a proved
-/// journal navigation path): the log does not start at this session's start, or the line from the head back to the start
-/// crosses a node that holds no retained word.
-const BRANCH_PATH_UNPROVED: &str = "KN4:input.branch_path_unproved";
 
 /// The words of a backup's `publication` ([`CommandLayer::backup_result`]).
 const PUBLISHED: &str = "published";
@@ -79,6 +77,8 @@ pub(super) struct Docs {
     backups: BTreeMap<u64, Value>,
     /// The recovery checkpoint the last import wrote before it committed (ADR-D01.82).
     checkpoint: Option<String>,
+    /// What the last import left in its file.
+    left_out: LeftOut,
     /// Check names and result digests, in completion order.
     pub(super) macro_checks: VecDeque<(String, String)>,
 }
@@ -256,7 +256,9 @@ impl Drop for Worker {
 /// What a document job of `row` completes.
 fn kind(row: &str) -> CompletionKind {
     match row {
-        DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | MACRO_CHECK_ROW => CompletionKind::Query,
+        DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_SUMMARY_ROW | MACRO_CHECK_ROW | KEYMAP_CHECK_ROW => {
+            CompletionKind::Query
+        }
         _ => CompletionKind::File,
     }
 }
@@ -267,10 +269,15 @@ fn answer(service: &mut dyn Documents, row: &str, args: &Value, reserved: &Reser
     let answer = match row {
         DOCUMENT_COMPILE_ROW => service.compile(field("document")),
         LOG_CHECK_ROW => service.check(field("file")),
+        LOG_SUMMARY_ROW => service.summary(field("file")),
         MACRO_CHECK_ROW => {
             let snap = reserved.inspect(|s: &MacroSnap| s.clone()).unwrap_or_default();
             service.check_macros(field("file"), &snap)
         }
+        KEYMAP_CHECK_ROW => match reserved.inspect(|keys: &Arc<dyn KeysInForce>| keys.clone()) {
+            Some(keys) => service.check_keys(field("file"), &*keys),
+            None => Err(no_keys()),
+        },
         BACKUP_ROW => backup(service.backup_reserved(reserved, end.stopped(), &mut || end.decide()), args),
         _ => service.export_reserved(reserved),
     };
@@ -300,6 +307,14 @@ fn unknown(answer: &Value) -> bool {
     answer.get("basis").is_some() && answer.get("publication").and_then(Value::as_str) == Some(UNKNOWN)
 }
 
+/// Why there is no set of keys to write or to compare with: no overlay is laid, or safe mode leaves it aside.
+fn no_keys() -> Error {
+    Error::new(
+        code::ROW_NOT_BUILT,
+        "the customisations are not in use, so there are no keys of yours to save or compare",
+    )
+}
+
 fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
     args.get(name).and_then(Value::as_str).unwrap_or_default()
 }
@@ -307,7 +322,7 @@ fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
 /// Whether `row` runs as a job on the exclusive lane.
 pub(super) fn document_job(row: &str) -> bool {
     matches!(row, DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_EXPORT_ROW | BACKUP_ROW | RECORD_FILE_ROW)
-        || matches!(row, MACRO_EXPORT_ROW | MACRO_CHECK_ROW)
+        || matches!(row, LOG_SUMMARY_ROW | MACRO_EXPORT_ROW | MACRO_CHECK_ROW | KEYMAP_EXPORT_ROW | KEYMAP_CHECK_ROW)
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -389,6 +404,11 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
+    /// The open documents with their files, as the host's service knows them.
+    pub(super) fn open_documents(&self) -> Vec<Opened> {
+        self.docs.service.as_ref().map(|service| service.opened()).unwrap_or_default()
+    }
+
     /// The service's answer that a document or log row's result digest names, while this layer runs (draft).
     pub fn document_result(&self, hash: &str) -> Option<&Value> {
         self.docs.results.get(hash).or_else(|| {
@@ -417,7 +437,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// What backup `job` published or may have published, `None` for any other: its `file`, the `basis` that it holds, its
-    /// `publication` (`published`, `uncertain` when it may not outlast a loss of power, or `unknown`), the service's
+    /// `publication` (`published`, `uncertain` when it may be lost all the same, or `unknown`), the service's
     /// `manifest`, and the `problem` of the last two. The receipt of an unknown one is `unknown_outcome` and stays so: it is
     /// for the solver to look at the file, and nothing tries again by itself.
     pub fn backup_result(&self, job: u64) -> Option<&Value> {
@@ -462,6 +482,11 @@ impl<S: Store> CommandLayer<S> {
         self.docs.checkpoint.as_deref()
     }
 
+    /// What the last `file.log.import` left in its file, while this layer runs.
+    pub fn import_left_out(&self) -> LeftOut {
+        self.docs.left_out
+    }
+
     // ----- availability and admission -----
 
     /// The argument-independent gates of a document or log row: the host's service, the exclusive lane for a job, and
@@ -473,6 +498,9 @@ impl<S: Store> CommandLayer<S> {
         }
         if row.id == RECORD_FILE_ROW {
             return self.lifecycle_gate(row);
+        }
+        if matches!(&*row.id, KEYMAP_EXPORT_ROW | KEYMAP_CHECK_ROW) && self.keys.is_none() {
+            return Err(no_keys());
         }
         if document_job(&row.id) {
             return self.exclusive_free();
@@ -508,6 +536,9 @@ impl<S: Store> CommandLayer<S> {
         if row.id == BACKUP_ROW {
             return self.admit_backup(caller, invocation, row, args);
         }
+        if row.id == BOX_ROW {
+            return self.set_box(caller, invocation, request, args);
+        }
         if document_job(&row.id) {
             self.exclusive_free()?;
             let made = (row.id == RECORD_FILE_ROW).then(|| self.record_file(&invocation.args)).transpose()?;
@@ -519,6 +550,13 @@ impl<S: Store> CommandLayer<S> {
             } else if let Some(export) = m_exp {
                 let r = self.docs.service.as_mut().expect("checked above").reserve_macro_export(export, dest)?;
                 (self.next_job(), r)
+            } else if row.id == KEYMAP_EXPORT_ROW {
+                let made = self.key_file(&args["keymap"], dest)?;
+                let r = self.docs.service.as_mut().expect("checked above").reserve_made(made, dest)?;
+                (self.next_job(), r)
+            } else if row.id == KEYMAP_CHECK_ROW {
+                let keys = self.keys.clone().ok_or_else(no_keys)?;
+                (self.next_job(), Reserved::new(keys))
             } else if row.id == MACRO_CHECK_ROW {
                 let id = self.next_job();
                 (id, Reserved::new(self.macro_library_snapshot(id)))
@@ -539,23 +577,42 @@ impl<S: Store> CommandLayer<S> {
         let (kind, answer) = match row.id.as_str() {
             DOCUMENT_NEW_ROW => {
                 let Some(kind) = DocumentKind::named(text(args, "kind")) else {
-                    return refused(code::ARGUMENT_FORM, "`kind` is `log` or `script`");
+                    return refused(code::ARGUMENT_FORM, "`kind` is `log`, `script` or `notebook`");
                 };
                 (CompletionKind::App, service.create(kind)?)
             }
-            DOCUMENT_OPEN_ROW => (CompletionKind::File, service.open(text(args, "file"))?),
+            DOCUMENT_OPEN_ROW => {
+                let answer = service.open(text(args, "file"))?;
+                (CompletionKind::File, self.put_in_box(invocation, None, answer))
+            }
             DOCUMENT_SAVE_ROW => (CompletionKind::File, service.save(text(args, "document"))?),
             DOCUMENT_SAVE_AS_ROW => {
-                (CompletionKind::File, service.save_as(text(args, "document"), text(args, "destination"))?)
+                let document = text(args, "document");
+                let old = service.opened().into_iter().find(|of| of.document == document).and_then(|of| of.file);
+                let answer = service.save_as(document, text(args, "destination"))?;
+                (CompletionKind::File, self.put_in_box(invocation, old.as_deref(), answer))
             }
             DOCUMENT_CLOSE_ROW => {
                 let discard = args.get("discard") == Some(&Value::Bool(true));
                 (CompletionKind::App, service.close(text(args, "document"), discard)?)
             }
-            EXIT_ROW => (CompletionKind::App, service.exit()?),
+            EXIT_ROW => {
+                let answer = service.exit()?;
+                self.timer.exited = true;
+                (CompletionKind::App, answer)
+            }
             other => return refused(code::ROW_NOT_BUILT, format!("`{other}` is not a document row")),
         };
         Ok((None, self.document_answer(kind, None, answer)))
+    }
+
+    /// The file of the solver's own keys as they are now, which `keymap` must still name.
+    fn key_file(&self, keymap: &Value, destination: &str) -> Result<Made, Error> {
+        let keys = self.keys.as_ref().ok_or_else(no_keys)?;
+        if self.keymap_reference().as_ref() != Some(keymap) {
+            return Err(Error::new(code::REVISION_CHANGED, "your keys changed since this was asked for"));
+        }
+        Ok(keys.file(destination))
     }
 
     fn queue_document_job(
@@ -597,7 +654,8 @@ impl<S: Store> CommandLayer<S> {
             order: at.order,
             moves: at.moves,
             layout: at.layout,
-            protected: self.protected.orbits().to_vec(),
+            desk: at.desk,
+            protected: self.locked_orbits().to_vec(),
             policy: self.policy,
             menu: self.twists.as_ref().map(pinned),
         }
@@ -765,10 +823,7 @@ impl<S: Store> CommandLayer<S> {
             _ => return refused(code::ARGUMENT_FORM, "the plan's line is a list of steps"),
         }
         let recipe = self.kernel.recipe(&Value::Array(steps))?;
-        let derived = match self.derive(&self.current, &recipe, &self.protected).map_err(kernel_error)? {
-            Derivation::Derived(derived) => derived,
-            Derivation::Refused(refusal) => return Err(refusal.refusal.into()),
-        };
+        let derived = self.turned(&self.current, &recipe, &self.locks())?.free()?;
         if derived.state.digest() != plan.state {
             return refused(code::STATE_HASH_MISMATCH, "the log's line does not reach its saved state");
         }
@@ -779,6 +834,7 @@ impl<S: Store> CommandLayer<S> {
             Err(error) => return Ok((None, Status::Failed(error))),
         };
         self.docs.checkpoint = Some(checkpoint);
+        self.docs.left_out = plan.left_out;
         if let Err(error) = self.stop_playbacks_for_import() {
             return Ok((None, Status::Failed(error)));
         }

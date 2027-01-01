@@ -7,7 +7,7 @@
 
 use c600_command::{code, Error as LayerError};
 use c600_ir::QTy;
-use c600_jumble::codes::NAMED_OBJECT_INVALID;
+use c600_jumble::codes::{MENU_WORD_NEEDS_JUMBLE_ON, NAMED_OBJECT_INVALID};
 use c600_run::interp::{
     code::{HOST_EXHAUSTED, INCOMPATIBLE_ALPHABET, INVALID_LITERAL},
     Host, Limit, Request, RowTariff, Sink,
@@ -242,6 +242,7 @@ impl End<'_> {
                 | "kernel" | "read",
                 _,
             ) => "this turn or word does not belong to this puzzle's menu",
+            (MENU_WORD_NEEDS_JUMBLE_ON, "kernel" | "read", _) => "this needs a solve with Jumble on",
             _ => return None,
         })
     }
@@ -456,6 +457,7 @@ mod tests {
             code::ARGUMENT_FORM,
             NAMED_OBJECT_INVALID,
             code::RETAINED_TOOL_NEEDS_JUMBLE_OFF,
+            MENU_WORD_NEEDS_JUMBLE_ON,
             RUNTIME_LOST,
         ];
         let doings =

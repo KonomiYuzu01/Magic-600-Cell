@@ -2,6 +2,8 @@
 mod support;
 #[allow(dead_code)]
 mod attack;
+mod broken;
+mod long;
 mod m9;
 use c600_digest::sha256_hex;
 use c600_k2_judge::m1::{self, Outcome::*};
@@ -156,12 +158,18 @@ impl Played {
         } else if mode == "quick" {
             solve.turn(1);
             solve.turn(3);
+        } else if mode == "twice" {
+            solve.turn(1);
+            solve = solve.reopen();
+            solve.turn(3);
         } else if mode == "m5_ok" || mode == "m5_unpressed" || mode == "m5_imported" {
             solve.turn(1);
         } else if mode.ends_with("_stored") {
             if mode == "m5_beside_stored" { solve.turn(1); }
+            if mode == "m2_stored" { [1, 3].into_iter().for_each(|letter| solve.turn(letter)); }
             solve.send("work.layout.set", object([("layout", object([("hand1", text("YWJj"))]))]));
             if mode == "m5_first_stored" { solve.turn(1); }
+            if mode == "m2_stored" { solve.step("session.undo"); }
         } else if mode == "m4_unsaid" {
             solve.record("take", |s| {
                 s.turn(1);
@@ -175,6 +183,7 @@ impl Played {
             solve.turn(1);
             if mode == "es_exit" {
                 solve.layer.enable_journal_exit();
+                solve.layer.leave(true);
                 solve.send("app.exit", object([]));
             }
         }
@@ -696,11 +705,16 @@ impl Played {
         for (i, r) in choices.iter_mut().enumerate() {
             set(r, "seq", int(i + 1));
         }
+        // What the ends lack of a program that broke off, by the mark of its last row (`broken::part`).
+        let silent: Vec<_> = stream.iter_mut().filter(|r| is(r, "exit")).map(|r| {
+            let Value::Object(fields) = r else { panic!() };
+            fields.remove("silent")
+        }).collect();
         let stream_bytes = make_chain(&stream_header, &stream);
         let lines: Vec<_> = stream_bytes.split(|&b| b == b'\n').skip(1).collect();
         let ends_path = self.unit_dir.join("evidence/ends-1.json");
         let mut ends = json::parse(&fs::read(&ends_path).unwrap()).unwrap();
-        let launches = stream.iter().enumerate().filter(|(_, r)| is(r, "exit")).map(|(i, exit)| {
+        let launches = stream.iter().enumerate().filter(|(_, r)| is(r, "exit")).zip(&silent).map(|((i, exit), silent)| {
             let mine = |from: &str| -> Vec<&Value> {
                 stream.iter().filter(|r| r.get("launch") == exit.get("launch") && r.get("from") == Some(&text(from))).collect()
             };
@@ -710,11 +724,15 @@ impl Played {
             };
             let researched = int(host.iter().filter(|r| is(r, "rbegin")).count());
             let works = |work: &str| host.iter().filter(|r| is(r, "begin") && r.get("work") == Some(&text(work))).count();
+            let (mut said, mut counted) = (host.last().map_or(Value::Null, |_| own(&host)),
+                object([("dispatch", int(works("dispatch") + commands)), ("job", int(works("job"))), ("research", researched)]));
+            if silent.is_some() { counted = object([("dispatch", Value::Null), ("job", Value::Null)]) }
+            if *silent == Some(text("whole")) { said = object([("rows", int(0)), ("last", text(""))]) }
             object([
                 ("nonce", v(driver[0], "nonce").clone()), ("exit", v(exit, "code").clone()), ("rows", int(i + 1)),
                 ("last", text(&sha256_hex(lines[i]))),
-                ("producers", object([("driver", own(&driver)), ("host", own(&host))])),
-                ("works", object([("dispatch", int(works("dispatch") + commands)), ("job", int(works("job"))), ("research", researched)])),
+                ("producers", object([("driver", own(&driver)), ("host", said)])),
+                ("works", counted),
             ])
         });
         *change(&mut ends, "launches") = Value::Array(launches.collect());
@@ -722,6 +740,15 @@ impl Played {
         fs::write(&stream_path, &stream_bytes).unwrap();
         fs::write(&choices_path, &choices_bytes).unwrap();
         fs::write(&ends_path, &ends_bytes).unwrap();
+        // A driver that mended the record says how far it goes: here by the number of the rows, in the log by the seal of those.
+        for r in log.iter_mut().filter(|r| r.get("mended").is_some()) {
+            let files = change(change(r, "mended"), "files");
+            for (name, bytes) in [("stream", &stream_bytes), ("choices", &choices_bytes)] {
+                let Some(rows) = v(files, name).as_i64() else { continue };
+                let until: usize = bytes.split_inclusive(|&b| b == b'\n').take(rows as usize + 1).map(<[u8]>::len).sum();
+                *change(files, name) = Value::Array(vec![int(until), text(&sha256_hex(&bytes[..until]))]);
+            }
+        }
         for r in log.iter_mut().filter(|r| r.get("state") == Some(&text("kept")) && r.get("files").is_some()) {
             for (name, bytes) in [("stream", &stream_bytes), ("choices", &choices_bytes), ("ends", &ends_bytes)] {
                 *change(change(r, "files"), name) = Value::Array(vec![int(bytes.len()), text(&sha256_hex(bytes))]);
@@ -967,6 +994,49 @@ fn never_passes_null_or_unsaid_fact() {
     assert_eq!(v(&val_u, "verdict"), &text("Unprovable"));
 }
 
+/// The handoff says which frame of the program each picture of the driver's log is. Every condition of that by itself.
+#[test]
+fn a_matched_picture_is_that_of_the_log_by_every_condition() {
+    let p = Played::new("pictures", "run2/M1/1", "M1", "m1");
+    let whole = json::parse(&fs::read(&p.handoff_file).unwrap()).unwrap();
+    let log = p.log();
+    let judged = |name: &str, change_second: &dyn Fn(&mut Value)| {
+        let mut handoff = whole.clone();
+        let Value::Array(pictures) = change(&mut handoff, "pictures") else { panic!() };
+        change_second(&mut pictures[1]);
+        fs::write(&p.handoff_file, handoff.canonical() + "\n").unwrap();
+        p.verdict(name)
+    };
+    assert_eq!(judged("whole.json", &|_| ()).0, 0);
+    let first = &v(&whole, "pictures").as_array().unwrap()[0];
+    let other = "the handoff has a picture that the evidence log does not have";
+    for (nth, (what, code, says, edit)) in [
+        ("another image of this unit", 4, other, &(|r: &mut Value| set(r, "image", v(first, "image").clone())) as &dyn Fn(&mut Value)),
+        ("another place in the journal", 4, other, &|r: &mut Value| set(r, "journal", Value::Array(vec![int(0), hash("")]))),
+        ("a look that the driver did not have", 4, other, &|r: &mut Value| set(r, "look", int(99))),
+        ("no frame of the program", 4, "no delivered frame", &|r: &mut Value| {
+            set(r, "frame", Value::Null);
+            set(r, "reason", text("no delivered frame before capture"));
+        }),
+    ].into_iter().enumerate() {
+        let (got, said) = judged(&format!("other-{nth}.json"), edit);
+        assert!(got == code && said.contains(says), "{what}: {got} {said}");
+    }
+    // The driver and the handoff agree on a journal that the closed solve never had.
+    let nth = log.iter().enumerate().filter(|(_, r)| is(r, "seen")).nth(1).unwrap().0;
+    let journal = Value::Array(vec![int(1), hash("another journal")]);
+    p.edit(|_, _, log| set(&mut log[nth], "journal", journal.clone()));
+    let (got, said) = judged("journal.json", &|r| set(r, "journal", journal.clone()));
+    assert!(got == 2 && said.contains("picture journal prefix disagrees with solve journal"), "{got} {said}");
+    // The driver's look names a row of the log that is no recorded picture.
+    p.edit(|_, _, rows| {
+        rows[nth] = log[nth].clone();
+        set(&mut rows[nth], "kind", text("annotation"));
+    });
+    let (got, said) = judged("pixels.json", &|_| ());
+    assert!(got == 4 && said.contains("no recorded pixels for the matched picture"), "{got} {said}");
+}
+
 #[test]
 fn never_passes_commit_without_solver_press() {
     let p = Played::new("never-unpressed", "run1/EJ/1", "EJ", "m5_unpressed");
@@ -1068,6 +1138,71 @@ fn m5_and_m11_get_their_operands_filters_and_general_part() {
     });
     let val = answer(&p, "M11", control());
     assert_eq!((v(&val, "general"), &v(&val, "lines").as_array().unwrap()[1]), (&passed, &unprovable), "{}", val.canonical());
+}
+
+/// The first version of M2 asks for a step of the layout, the second one for panels arranged by hand, which are no step. Run 1 was played by
+/// the first one, and no other unit is: a driver cannot choose it. The second one holds where the driver's first row names it with the
+/// digest of the task file that this judge was built with. Of any other unit nobody knows what the solver was asked.
+#[test]
+fn m2_is_held_to_the_text_of_its_version() {
+    #[derive(PartialEq, Clone, Copy)]
+    enum Text { First, Second, Nobody }
+    use Text::*;
+    let file = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../renderer/shell/k2_reference/tasks.json")).unwrap();
+    let (version, own) = (v(&json::parse(&file).unwrap(), "version").clone(), text(&sha256_hex(&file)));
+    // The file has the second text from its version 2 on.
+    let second = if version == int(2) { Second } else { Nobody };
+    let none = Value::Null;
+    let cases = [
+        ("run2", Some(int(1)), &own, Nobody), ("run1", None, &none, First), ("run1b", None, &none, First), ("run1", Some(int(1)), &none, First),
+        ("run1", Some(int(2)), &own, Nobody), ("run2", Some(int(2)), &own, second), ("run10", Some(int(2)), &own, second), ("run2", Some(int(2)), &none, Nobody),
+        ("run2", Some(int(2)), &hash("another file"), Nobody), ("trial", Some(int(1)), &own, Nobody), ("run2", None, &own, Nobody), ("run10", None, &none, Nobody),
+        ("run2", Some(int(3)), &own, Nobody), ("run2", Some(text("2")), &own, Nobody), ("run1", Some(Value::Null), &none, Nobody),
+    ];
+    for (at, (run, version, digest, asked)) in cases.into_iter().enumerate() {
+        let p = Played::new(&format!("m2-of-{at}"), &format!("{run}/M2/1"), "M2", "m2_stored");
+        let dispatch = |stream: &mut Vec<Value>, name: &str, key: &str, to: Value| {
+            set(stream.iter_mut().find(|r| is(r, "dispatch") && v(r, "row") == &hash(name)).unwrap(), key, to);
+        };
+        p.edit(|stream, _, log| {
+            dispatch(stream, "work.layout.set", "layout_parts", int(4));
+            let Value::Object(began) = &mut log[0] else { panic!() };
+            let pins = began.get_mut("pins").unwrap();
+            if let Some(version) = version { set(pins, "tasks", version); }
+            if digest != &Value::Null { set(pins, "tasks_digest", digest.clone()); }
+        });
+        // The program was never closed and opened again. The first text's check leaves that open where the window told no view.
+        let (_, val, _) = p.run_unit("whole.json");
+        let all = val.canonical();
+        assert_eq!((v(&val, "verdict"), v(&val, "general")), (&text(if asked == Second { "Failed" } else { "Unprovable" }), &text("Passed")), "{run}: {all}");
+        assert_eq!(v(&val, "reasons").canonical().contains("line 5 (the turn put back, then the stored layout by its own control, and both turns and that layout at the end)"), asked == Second, "{run}: {all}");
+        let open = "nobody knows which text of M2 the solver had";
+        assert_eq!(v(&val, "missing").canonical().contains(open), asked == Nobody, "{run}: {all}");
+        // A turn that no press made fails the unit by either text.
+        if asked == Nobody {
+            p.edit(|stream, _, _| dispatch(stream, "twist.apply", "press", int(0)));
+            let (_, val, _) = p.run_unit("unpressed.json");
+            assert_eq!(v(&val, "verdict"), &text("Failed"), "{run}: {}", val.canonical());
+        }
+        // What is no number belongs to a program that this judge does not know.
+        p.edit(|stream, _, _| dispatch(stream, "work.layout.set", "layout_parts", text("4")));
+        let (_, val, _) = p.run_unit("word.json");
+        assert!(v(&val, "missing").canonical().contains("rows that this judge does not know: dispatch"), "{run}: {}", val.canonical());
+    }
+    // The driver was started again with another version.
+    let p = Played::new("m2-of-both", "run2/M2/1", "M2", "m2_stored");
+    p.edit(|_, _, log| {
+        let mut again = log[0].clone();
+        for (row, version) in [(&mut log[0], 2), (&mut again, 1)] {
+            let Value::Object(began) = row else { panic!() };
+            let pins = began.get_mut("pins").unwrap();
+            set(pins, "tasks", int(version));
+            set(pins, "tasks_digest", own.clone());
+        }
+        log.insert(log.iter().position(|r| is(r, "end")).unwrap(), again);
+    });
+    let (_, val, _) = p.run_unit("verdict.json");
+    assert!(v(&val, "missing").canonical().contains("nobody knows which text of M2 the solver had"), "{}", val.canonical());
 }
 
 /// The brief calls the moves of the start prepared, and M11's start also has a layout step, which is not the solver's own.
@@ -1195,24 +1330,46 @@ fn rested(name: &str, task: &str, code: usize, told: &[Value]) -> (Value, String
     (v(&val, "general").clone(), val.canonical())
 }
 
-/// The driver closes the program for a rest, and the program says that the solver left unsaved text. Nothing else that ends with an
-/// error is known by it.
+/// The driver closes the program for a rest, and the program says that the solver left unsaved text. A long unit rests over every end of
+/// the program, with the code that the driver's own row tells: what the program did is known up to its last row. Nothing else that ends
+/// with an error is known by it.
 #[test]
 fn a_rest_over_unsaved_text_is_a_known_end() {
     let end = |class: &str| object([("kind", text("end")), ("class", text(class))]);
     let closed = |code: usize, ended: bool| object([("kind", text("closed")), ("code", int(code)), ("ended", Value::Bool(ended))]);
     let left = object([("kind", text("exit")), ("code", int(4))]);
+    let exit = |code: usize, asked: bool| object([("kind", text("exit")), ("code", int(code)), ("asked", Value::Bool(asked))]);
     let (_, said) = rested("rest-m1", "M1", 4, &[end("paused"), closed(4, false)]);
     assert!(said.contains(r#""verdict":"Passed""#), "{said}");
-    let (general, said) = rested("rest-unsaved", "EJ", 4, &[end("paused"), closed(4, false)]);
-    assert_eq!(general, text("Passed"), "{said}");
+    for (tag, code, told) in [
+        ("m1-other-code", 1, vec![end("paused"), closed(1, false)]),
+        ("m1-killed", 4, vec![end("paused"), closed(4, true)]),
+        ("m1-left", 4, vec![exit(4, false), closed(4, false)]),
+        ("m1-broke", 3, vec![exit(3, true), end("paused")]),
+    ] {
+        let (_, said) = rested(&format!("rest-{tag}"), "M1", code, &told);
+        assert!(said.contains(r#""verdict":"Unprovable""#), "{tag}: {said}");
+    }
+    for (tag, code, told) in [
+        ("unsaved", 4, vec![end("paused"), closed(4, false)]),
+        ("other-code", 1, vec![end("paused"), closed(1, false)]),
+        ("killed", 1, vec![end("paused"), closed(1, true)]),
+        ("broke", 3, vec![exit(3, true), end("paused")]),
+        ("not-asked", 4, vec![exit(4, false)]),
+    ] {
+        let (general, said) = rested(&format!("rest-{tag}"), "EJ", code, &told);
+        assert_eq!(general, text("Passed"), "{tag}: {said}");
+    }
     for (tag, code, told) in [
         ("finished", 4, vec![end("finished"), closed(4, false)]),
         ("solver", 4, vec![end("solver"), closed(4, false)]),
-        ("other-code", 1, vec![end("paused"), closed(1, false)]),
         ("other-codes", 1, vec![end("paused"), closed(4, false)]),
-        ("killed", 4, vec![end("paused"), closed(4, true)]),
         ("untold", 4, vec![end("paused")]),
+        ("asked", 4, vec![exit(4, true)]),
+        ("asked-paused", 4, vec![exit(4, true), end("paused")]),
+        ("broke-alone", 3, vec![exit(3, true)]),
+        ("broke-other", 3, vec![exit(1, true), end("paused")]),
+        ("broke-solver", 3, vec![exit(3, true), end("solver")]),
         ("left-before", 4, vec![left, end("paused"), closed(4, false)]),
     ] {
         let (general, said) = rested(&format!("rest-{tag}"), "EJ", code, &told);
@@ -1378,6 +1535,16 @@ fn a_commit_by_the_editors_key_in_a_unit_without_a_judge() {
     unpressed(&p);
     let (code, said) = p.verdict("none.json");
     assert_eq!(code, 2, "no press of the solver: {said}");
+    // The log has the input, and the driver's channel lost the press. So nobody knows that there was none.
+    let p = Played::new("editor-ej-lost", "run1/EJ/1", "EJ", "m5_editor");
+    p.edit(|_, choices, log| {
+        let row = log.iter().position(|r| r.get("action").is_some_and(|a| a.get("key") == Some(&text("Enter")))).unwrap() + 1;
+        let press = v(choices.iter().find(|r| is(r, "press") && v(r, "row") == &int(row)).unwrap(), "press").clone();
+        choices.retain(|r| r.get("press") != Some(&press));
+    });
+    let (code, val, _) = p.run_unit("lost.json");
+    assert_eq!((code, v(&val, "verdict"), v(&val, "general")), (4, &text("Unprovable"), &text("Unprovable")), "{}", val.canonical());
+    assert!(v(&val, "missing").canonical().contains("a driver input without its press"), "{}", val.canonical());
 }
 
 #[test]
@@ -1572,17 +1739,125 @@ fn drill_result_must_precede_the_next_commit() {
     fs::write(&p.start_file, facts.canonical()).unwrap();
     let before = p.run_unit("before.json").1;
     assert_eq!(v(&before,"general"), &text("Passed"), "{}",before.canonical());
-    p.edit(|stream,_,_| {
-        let i = stream.iter().position(|r| is(r,"delivery") && r.get("frame")==Some(&int(2))).unwrap();
-        let mut late = stream.remove(i);
-        let second = stream.iter().rposition(|r| is(r,"action")).unwrap();
-        set(&mut late,"at",v(&stream[second],"at").clone());
-        stream.insert(second+1,late);
-    });
+    unseen(&p);
     let after = p.run_unit("late.json").1;
     // The display can pass a frame over: nobody knows whether that result was seen.
     assert_eq!(v(&after,"general"), &text("Unprovable"), "{}",after.canonical());
     assert!(v(&after,"missing").canonical().contains("the next commit came before the previous result stood on screen"));
+}
+
+/// The first result was confirmed only behind the second commit, so nobody knows whether the solver saw it.
+fn unseen(p: &Played) {
+    p.edit(|stream, _, _| {
+        let i = stream.iter().position(|r| is(r, "delivery") && r.get("frame") == Some(&int(2))).unwrap();
+        let mut late = stream.remove(i);
+        let second = stream.iter().rposition(|r| is(r, "action")).unwrap();
+        set(&mut late, "at", v(&stream[second], "at").clone());
+        stream.insert(second + 1, late);
+    });
+}
+
+/// What is missing at one place ends no reading. A fault that the journals or the rows prove without it is told as one, and with the gap
+/// alone the unit stays open.
+#[test]
+fn a_gap_hides_no_fault_that_is_proven_without_it() {
+    type Edit = fn(&Played);
+    // Behind the last action, with the clock of its neighbour.
+    fn insert(rows: &mut Vec<Value>, mut row: Value) {
+        let at = rows.iter().rposition(|r| is(r, "closing")).unwrap();
+        set(&mut row, "at", v(&rows[at], "at").clone());
+        rows.insert(at, row);
+    }
+    let gaps: [(&str, Edit, &str); 5] = [
+        ("row", |p| p.edit(|stream, _, _| insert(stream, host(1, "unfamiliar", []))), "rows that this judge does not know"),
+        ("choice", |p| p.edit(|_, choices, _| {
+            let at = v(choices.last().unwrap(), "at").as_i64().unwrap() as usize;
+            choices.push(drv(1, "unfamiliar", at, []));
+        }), "unknown driver choice"),
+        ("pixels", |p| {
+            let frames = p.unit_dir.join("evidence/frames");
+            fs::remove_file(fs::read_dir(frames).unwrap().next().unwrap().unwrap().path()).unwrap();
+        }, "recorded picture"),
+        ("unseen", unseen, "the next commit came before the previous result stood on screen"),
+        ("crash", |p| p.edit(|stream, _, _| set(stream.last_mut().unwrap(), "code", int(3))), "a launch without a known end"),
+    ];
+    let faults: [(&str, &str, Edit, &str); 5] = [
+        ("start", "quick", |p| {
+            let mut facts = json::parse(&fs::read(&p.start_file).unwrap()).unwrap();
+            set(&mut facts, "state_digest", hash("another state"));
+            fs::write(&p.start_file, facts.canonical()).unwrap();
+        }, "start state digest disagrees with replay"),
+        ("refused", "quick", |p| p.edit(|stream, _, _| {
+            let press = v(stream.iter().rfind(|r| is(r, "press")).unwrap(), "id").clone();
+            insert(stream, host(1, "refused", [("actions", int(1)), ("command", hash("no")), ("id", int(0)), ("press", press), ("work", text("dispatch"))]));
+        }), "a refused action changed something"),
+        ("twice", "quick", |p| p.edit(|stream, _, _| {
+            let press = v(stream.iter().find(|r| is(r, "dispatch")).unwrap(), "press").clone();
+            set(stream.iter_mut().rfind(|r| is(r, "dispatch")).unwrap(), "press", press);
+        }), "a press that another commit has"),
+        ("nobody", "quick", |p| p.edit(|stream, _, _| {
+            set(stream.iter_mut().rfind(|r| is(r, "dispatch")).unwrap(), "press", int(0));
+        }), "no press of the solver"),
+        ("import", "m5_imported", |_| (), "unit used an imported macro"),
+    ];
+    let judged = |name: &str, mode: &str, edits: &[Edit]| {
+        let p = Played::new(name, "run2/EJ/1", "EJ", mode);
+        edits.iter().for_each(|edit| edit(&p));
+        let (code, val, _) = p.run_unit("verdict.json");
+        (code, v(&val, "general").as_str().unwrap().to_owned(), v(&val, if code == 2 { "reasons" } else { "missing" }).canonical())
+    };
+    let alone = |(gap, open, says): (&str, Edit, &str)| {
+        let (code, general, why) = judged(&format!("gap-{gap}"), "quick", &[open]);
+        assert!(code == 4 && general == "Unprovable" && why.contains(says), "{gap}: {code} {why}");
+    };
+    let both = |(gap, open, _): (&str, Edit, &str), (fault, mode, wrong, says): (&str, &str, Edit, &str)| {
+        let (code, general, why) = judged(&format!("gap-{gap}-{fault}"), mode, &[open, wrong]);
+        assert!(code == 2 && general == "Failed" && why.contains(says), "{gap} {fault}: {code} {why}");
+    };
+    // Every fault behind the first gap, and one fault behind every gap.
+    std::thread::scope(|s| {
+        s.spawn(|| gaps.into_iter().for_each(alone));
+        s.spawn(|| faults.into_iter().for_each(|fault| both(gaps[0], fault)));
+        s.spawn(|| gaps.into_iter().skip(1).for_each(|gap| both(gap, faults[2])));
+    });
+}
+
+/// The record of such a unit is whole. So the task's own judge goes on, and only its `Passed` is barred.
+#[test]
+fn a_result_that_nobody_saw_bars_only_passed() {
+    let p = Played::new("unseen-m5", "run2/M5/1", "M5", "quick");
+    let mut facts = json::parse(&fs::read(&p.start_file).unwrap()).unwrap();
+    set(&mut facts, "operands", object([("Q", int(9426))]));
+    fs::write(&p.start_file, facts.canonical()).unwrap();
+    let before = p.run_unit("before.json").1;
+    assert_eq!((v(&before, "general"), v(&before, "verdict")), (&text("Passed"), &text("Failed")));
+    unseen(&p);
+    let (code, after, _) = p.run_unit("after.json");
+    assert_eq!((code, v(&after, "general"), v(&after, "verdict")), (2, &text("Unprovable"), &text("Failed")), "{}", after.canonical());
+    assert_eq!((v(&after, "lines"), v(&after, "reasons")), (v(&before, "lines"), v(&before, "reasons")));
+    assert!(v(&after, "missing").canonical().contains("previous result stood on screen"), "{}", after.canonical());
+    // A whole unit with another customisation file than the driver saw meets every line and does not pass.
+    let p = Played::new("other-file", "run2/M1/1", "M1", "m1");
+    assert_eq!(p.verdict("whole.json").0, 0);
+    let ends = p.unit_dir.join("evidence/ends-1.json");
+    p.edit(|stream, _, _| {
+        let mut row = host(1, "overlay", [("last", hash("file")), ("look", int(1)), ("rows", int(1)), ("state", hash("settings"))]);
+        set(&mut row, "at", v(&stream[0], "at").clone());
+        stream.insert(1, row);
+    });
+    // `ends` holds what the driver found before the start: no file.
+    let mut kept = json::parse(&fs::read(&ends).unwrap()).unwrap();
+    let Value::Array(launches) = change(&mut kept, "launches") else { panic!() };
+    set(&mut launches[0], "overlay", Value::Null);
+    let bytes = kept.canonical() + "\n";
+    fs::write(&ends, &bytes).unwrap();
+    let mut log = p.log();
+    for r in log.iter_mut().filter(|r| r.get("state") == Some(&text("kept")) && r.get("files").is_some()) {
+        *change(change(r, "files"), "ends") = Value::Array(vec![int(bytes.len()), hash(&bytes)]);
+    }
+    write_log(&p.unit_dir.join("evidence"), &log);
+    let (code, said) = p.verdict("other.json");
+    assert!(code == 4 && said.contains("another customisation file than the driver saw"), "{said}");
 }
 
 #[test]

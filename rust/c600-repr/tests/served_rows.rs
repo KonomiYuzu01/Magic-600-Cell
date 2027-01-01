@@ -367,8 +367,8 @@ fn written(row: &str, output: &JobOutput, revision: &Revision) -> (String, Vec<R
 struct Served {
     row: &'static str,
     /// The revision, the durable log's length and the undo hint before the invocation and after its completion.
-    before: (Revision, usize, Option<ActionHint>),
-    after: (Revision, usize, Option<ActionHint>),
+    before: (Revision, usize, [Option<ActionHint>; 2]),
+    after: (Revision, usize, [Option<ActionHint>; 2]),
     /// The durable log's last action after the completion.
     last: Option<Transaction>,
     job: ProgramJob,
@@ -449,7 +449,7 @@ fn each_served_row_runs_its_entry_and_completes_as_its_kind_says() {
     let rows: BTreeSet<&str> = served.iter().map(|one| one.row).collect();
     assert_eq!(rows, NEEDS.iter().filter(|need| need.served).map(|need| need.row).collect());
 
-    let (preview, mut target) = (preview_parts(&served), commit);
+    let (preview, mut target) = (preview_parts(&served), None);
     for one in &served {
         let (row, job, output) = (one.row, &one.job, &one.output);
         let need = NEEDS.iter().find(|need| need.row == row).expect("a listed row");
@@ -475,9 +475,10 @@ fn each_served_row_runs_its_entry_and_completes_as_its_kind_says() {
             assert_eq!(last.result, Some(digest), "{row}");
             assert_eq!((&one.after.0, one.after.1), (&revision, one.before.1 + 1), "{row}");
             if need.undo == UndoClass::Workspace {
-                target = last.order;
+                target = Some(last.order);
             }
-            assert_eq!(one.after.2.map(|hint| hint.target), Some(target), "{row}: the undo target");
+            let targets = one.after.2.map(|hint| hint.map(|hint| hint.target));
+            assert_eq!(targets, [Some(commit), target], "{row}: the commit, and the desk's newest action");
         } else {
             assert_eq!(one.after, one.before, "{row}: nothing moves or is written");
         }
@@ -499,18 +500,18 @@ fn each_served_row_runs_its_entry_and_completes_as_its_kind_says() {
         })
         .collect();
     assert_eq!(actions.len(), 3);
-    assert_eq!(actions.last().map(|(order, _)| *order), Some(target), "the last workspace action is on top");
+    assert_eq!(actions.last().map(|(order, _)| *order), target, "the last workspace action is on top");
     let committed = session.layer.snapshot().digest().to_owned();
-    let undo = |session: &mut Session, undone: u64, digest: &str| {
-        let hint = session.layer.undo_hint(Direction::Undo).expect("an undo target");
+    let undo = |session: &mut Session, (row, list): (&str, usize), undone: u64, digest: &str| {
+        let hint = session.fixed().2[list].expect("an undo target");
         assert_eq!(hint.target, undone);
-        let undo = session.shell.invoke(&mut session.layer, "session.undo", json::object([("hint", hint.to_json())]));
+        let undo = session.shell.invoke(&mut session.layer, row, json::object([("hint", hint.to_json())]));
         let undo = undo.expect("prepared");
         assert!(matches!(undo.status, Status::Committed(_)), "{:?}", undo.status);
         assert_eq!(session.layer.snapshot().digest(), digest);
     };
     while let Some((order, writes)) = actions.pop() {
-        undo(&mut session, order, &committed);
+        undo(&mut session, ("desk.undo", 1), order, &committed);
         for write in &writes {
             assert_eq!(session.layer.record(&write.name), None, "{} is undone", write.name);
         }
@@ -518,7 +519,7 @@ fn each_served_row_runs_its_entry_and_completes_as_its_kind_says() {
             assert_eq!(session.layer.record(&write.name), write.value.as_ref(), "{} stays", write.name);
         }
     }
-    undo(&mut session, commit, kernel().solved().digest());
+    undo(&mut session, ("session.undo", 0), commit, kernel().solved().digest());
 }
 
 /// The same entry on the source route, this host's own run of it in process through `c600-run`'s boundary (not C5's
@@ -910,8 +911,8 @@ fn the_display_applies_the_applied_filter_while_the_layer_keeps_its_preview() {
     assert_eq!(Applied::read(&reopened), Applied::Members(members_of(7, 3, &now)));
 
     // Undoing the second apply restores the first durable definition `(7, 2)`.
-    let hint = session.layer.undo_hint(Direction::Undo).expect("the second apply");
-    let undo = session.shell.invoke(&mut session.layer, "session.undo", json::object([("hint", hint.to_json())]));
+    let hint = session.layer.desk_hint(Direction::Undo).expect("the second apply");
+    let undo = session.shell.invoke(&mut session.layer, "desk.undo", json::object([("hint", hint.to_json())]));
     assert!(matches!(undo.expect("prepared").status, Status::Committed(_)));
     assert_eq!(Applied::read(&session.layer), Applied::Members(members_of(7, 2, &now)));
 }

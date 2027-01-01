@@ -9,11 +9,13 @@
 //! a source conversion's module takes the module set's checks and grants exactly as the same source typed by hand.
 
 mod common;
+#[path = "../../c600-command/tests/older/mod.rs"]
+mod older;
 
 use c600_check::{check, Grant, Policy};
 use c600_command::{
-    code, Direction, PlayStatus, Receipt, Recorder, Status, RECORDING_CONVERT_ROW, RECORDING_PLAY_ROW,
-    RECORDING_START_ROW, RECORDING_STOP_ROW,
+    code, Direction, Fate, PlayStatus, Receipt, Recorder, Status, RECORDING_CONVERT_ROW, RECORDING_PLAY_ROW,
+    RECORDING_START_ROW, RECORDING_STOP_ROW, RECORD_ROW,
 };
 use c600_digest::sha256;
 use c600_kernel::json::{self, Value};
@@ -22,7 +24,7 @@ use c600_run::provenance::{Author, Profile};
 use c600_session::disk::MemDisk;
 use c600_session::{journal, JournalStore};
 use c600_syntax::{lower, parse};
-use common::layer::{completed, record_draft, Fixture};
+use common::layer::{completed, record_args, record_draft, Fixture};
 use common::{checker, contract, manual, JOURNAL};
 
 fn text(s: &str) -> Value {
@@ -39,13 +41,22 @@ fn press(f: &mut Fixture, row: &str, args: Value) -> Receipt {
     f.shell.invoke(&mut f.layer, row, args).expect("prepared")
 }
 
-/// A session on `disk` that recorded two record writes as `r` and played them to the end.
+/// Puts the recording of `tape` in the session's recorder, as the builds before OV-6 left theirs.
+fn kept(f: Fixture, tape: older::Tape) -> Fixture {
+    let recording = tape.stop(&f.layer, |_| None);
+    assert_eq!(f.layer.store().recorder().save_recording(&recording), Fate::Durable);
+    equip(f)
+}
+
+/// A session on `disk` with a recording of the older form, two record writes as `r`, that it played to the end.
 fn played(disk: &MemDisk) -> Fixture {
     let mut f = equip(Fixture::create(Box::new(disk.clone())));
-    assert!(completed(&press(&mut f, RECORDING_START_ROW, json::object([("name", text("r"))]))));
-    assert!(completed(&f.write("w1", &[1], &manual())));
-    assert!(completed(&f.write("w2", &[2], &manual())));
-    assert!(completed(&press(&mut f, RECORDING_STOP_ROW, json::object([("recording", text("r"))]))));
+    let mut tape = older::Tape::start(&f.layer, "r");
+    for (name, letter) in [("w1", 1), ("w2", 2)] {
+        let args = record_args(name, &[letter], &manual());
+        assert!(completed(&tape.press(&mut f.layer, &mut f.shell, RECORD_ROW, args)));
+    }
+    let mut f = kept(f, tape);
     let play = press(&mut f, RECORDING_PLAY_ROW, json::object([("recording", text("r"))]));
     assert!(matches!(play.status, Status::Running(_)), "{:?}", play.status);
     f.layer.run_jobs();
@@ -64,7 +75,7 @@ fn kinds(disk: &MemDisk) -> Vec<String> {
 
 /// PS1.44, FP.37, PS1.16 (draft carrier): a recording and every playback-state write are `command_workspace` records
 /// of the session's journal, interleaved with its actions and outside their order: the session holds four actions (two
-/// recorded writes and two played ones), and the move history's undo target after the playback is the newest played
+/// recorded writes and two played ones), and the desk's undo target after the playback is the newest played
 /// write, never a cursor. The recovery checkpoint, a reopen after a power loss, reads the recording and the state
 /// back from the same journal.
 #[test]
@@ -78,12 +89,12 @@ fn ps1_44_recordings_and_states_are_workspace_records_of_the_session_journal() {
     let last_action = kinds.iter().rposition(|kind| kind == "command_action").unwrap();
     assert_eq!(kinds.last().map(String::as_str), Some("command_workspace"), "the finished state follows the actions");
     assert!(last_action < kinds.len() - 1);
-    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(4), "the newest played write");
-    let (recording, state) = (f.layer.recording("r").cloned(), f.layer.playback("r").cloned());
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|hint| hint.target), Some(4), "the newest played write");
+    let (recording, state) = (f.layer.recording("r"), f.layer.playback("r").cloned());
     drop(f);
     disk.crash();
     let g = equip(Fixture::open(Box::new(disk.clone())));
-    assert_eq!((g.layer.recording("r").cloned(), g.layer.playback("r").cloned()), (recording, state));
+    assert_eq!((g.layer.recording("r"), g.layer.playback("r").cloned()), (recording, state));
 }
 
 /// Reset, import and checkpoint on the command layer's path (AGENTS.md: reset and import transactional and
@@ -100,7 +111,7 @@ fn reset_import_and_checkpoint_leave_the_recorder_as_it_was() {
     let mut f = played(&disk);
     let journal = disk.durable(JOURNAL);
     let held = f.layer.store().recorder().load().unwrap();
-    let live = (f.layer.recording("r").cloned(), f.layer.playback("r").cloned());
+    let live = (f.layer.recording("r"), f.layer.playback("r").cloned());
     assert!(live.0.is_some() && live.1.is_some());
     let reset = |confirm| {
         let args = [("session", text("s1")), ("confirm", Value::Bool(confirm))];
@@ -119,7 +130,7 @@ fn reset_import_and_checkpoint_leave_the_recorder_as_it_was() {
     let receipt = press(&mut f, "session.reset", reset(true));
     assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
     assert_eq!(f.layer.store().recorder().load().unwrap(), held, "a reset of a turned puzzle keeps them too");
-    assert_eq!((f.layer.recording("r").cloned(), f.layer.playback("r").cloned()), live);
+    assert_eq!((f.layer.recording("r"), f.layer.playback("r").cloned()), live);
     let revision = f.layer.revision().to_json();
     let receipt = press(&mut f, "session.checkpoint.save", json::object([("name", text("m")), ("revision", revision)]));
     assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
@@ -146,7 +157,7 @@ fn reset_import_and_checkpoint_leave_the_recorder_as_it_was() {
     assert_eq!(disk.durable(JOURNAL), journal, "nothing written");
     disk.crash();
     let g = equip(Fixture::open(Box::new(disk.clone())));
-    assert_eq!((g.layer.recording("r").cloned(), g.layer.playback("r").cloned()), live, "a reopen reads them back");
+    assert_eq!((g.layer.recording("r"), g.layer.playback("r").cloned()), live, "a reopen reads them back");
 
     let fresh = MemDisk::new();
     let mut g = equip(Fixture::create(Box::new(fresh.clone())));
@@ -157,17 +168,19 @@ fn reset_import_and_checkpoint_leave_the_recorder_as_it_was() {
 }
 
 /// EV4.13 under LG1.3: a recording whose name holds CR, LF, `#`, NEL, U+2028 and U+2029 converts to a module that the
-/// front end parses with no diagnostic, lowers and checks; its one exported entry is `replay`.
+/// front end parses with no diagnostic, lowers and checks; its one exported entry is `replay`. A stretch has one line for
+/// its name, and a recording of the form before it may have such a one.
 #[test]
 fn a_source_conversion_parses_whatever_the_recordings_name_holds() {
     let name = "r\r\n# x\u{85}\u{2028}\u{2029}end";
     let mut f = equip(Fixture::create(Box::new(MemDisk::new())));
     assert!(completed(&f.write("word", &[1, 2], &manual())));
-    assert!(completed(&press(&mut f, RECORDING_START_ROW, json::object([("name", text(name))]))));
+    let mut tape = older::Tape::start(&f.layer, name);
     let id = f.preview(record_draft("word"));
     let commit = f.press(id);
-    assert!(matches!(f.shell.send(&mut f.layer, commit).status, Status::Committed(_)));
-    assert!(completed(&press(&mut f, RECORDING_STOP_ROW, json::object([("recording", text(name))]))));
+    let receipt = tape.send(&mut f.layer, &mut f.shell, commit, None);
+    assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
+    let mut f = kept(f, tape);
     let args = json::object([("recording", text(name)), ("target", text("source"))]);
     assert!(completed(&press(&mut f, RECORDING_CONVERT_ROW, args)));
     let record = f.layer.record(&format!("source/recording/{name}")).expect("the source record");

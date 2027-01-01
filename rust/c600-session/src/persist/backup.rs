@@ -14,13 +14,15 @@
 
 mod documents;
 mod evidence;
+mod pictures;
 use super::inventory;
 use crate::disk::BackupFiles;
 use crate::place::{self, Input};
 use crate::{command_store::Basis, HANDED};
-pub(crate) use documents::FILE as DOCUMENT_FILE;
 use documents::ROLE as DOCUMENTS;
 pub use documents::{Snapshot, Tab};
+pub(crate) use documents::{FILE as DOCUMENT_FILE, NEWEST as NEWEST_TEXTS};
+use pictures::ROLE as PICTURES;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -30,8 +32,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use c600_command::{
-    code, identity_json, Error, Note, Profile, RecordValue, Recorded, StepHistory, Table, Transaction,
-    TransactionKind as Action, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, NOTE_BYTES,
+    code, identity_json, unread, Caller, Error, Note, Profile, RecordValue, Recorded, StepHistory as Side, Table,
+    Transaction, TransactionKind as Action, DESK_REDO_ROW, DESK_UNDO_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, NOTE_BYTES,
 };
 use c600_digest::{hex, sha256, sha256_hex};
 use c600_kernel::{
@@ -427,9 +429,12 @@ impl<'a> Backup<'a> {
         used
     }
     fn manifest_limit(&self) -> u64 {
+        Self::manifest_room(self.limit("bundle_members"), self.limit("archive_events"))
+    }
+    fn manifest_room(members: u64, actions: u64) -> u64 {
         // One descriptor (including its comma) fits in 512 bytes. One missing
         // order fits in ten. Leave 64 KiB for identities, cursor and exclusions.
-        65_536 + 512 * self.limit("bundle_members") + 10 * self.limit("archive_events")
+        65_536 + 512 * members + 10 * actions
     }
     fn manifest_charge(&self, n: u64) -> Result<()> {
         let max = self.manifest_limit();
@@ -440,10 +445,12 @@ impl<'a> Backup<'a> {
     }
 }
 
-// The replay budget counts visits, including inverse steps and paths revisited by a crossing.
+// The replay budget counts visits, including inverse steps, paths revisited by a crossing and the ways between two steps.
 struct Event {
     digest: [u8; 32],
     letters: u64,
+    /// The head before the action.
+    before: u64,
     writes: Vec<[u8; 32]>,
     note: Option<(u64, usize)>,
     duplicate: bool,
@@ -484,6 +491,87 @@ impl Cursor {
     }
 }
 
+/// Where a solve stands in its histories.
+#[derive(Default)]
+struct Stacks {
+    moves: Cursor,
+    layout: Cursor,
+    /// The history of the desk, once an action stands in it. The place names it only then, so an older solve's copy
+    /// says what it always said.
+    desk: Option<Cursor>,
+}
+impl Stacks {
+    /// Follows an undo or a redo and answers the step that it takes.
+    fn turn(&mut self, t: &Transaction) -> Result<u64> {
+        let cursor = match t.row.as_str() {
+            LAYOUT_UNDO_ROW | LAYOUT_REDO_ROW => &mut self.layout,
+            DESK_UNDO_ROW | DESK_REDO_ROW => self.desk.as_mut().ok_or_else(|| bad("empty history target"))?,
+            _ => &mut self.moves,
+        };
+        let (from, to) = if t.kind == Action::Undo {
+            (&mut cursor.undo, &mut cursor.redo)
+        } else {
+            (&mut cursor.redo, &mut cursor.undo)
+        };
+        let target = from.pop().ok_or_else(|| bad("empty history target"))?;
+        check(t.target == Some(target), "wrong history target")?;
+        to.push(target);
+        Ok(target)
+    }
+    /// Follows the next action, which writes `writes`, is a step of `own` and ends steps of `ends`.
+    fn step(
+        &mut self,
+        own: Option<Side>,
+        ends: &[Side],
+        events: &[Event],
+        practice: &BTreeSet<u64>,
+        writes: &[[u8; 32]],
+    ) {
+        let mut writes = Cow::Borrowed(writes);
+        if own == Some(Side::Desk) {
+            self.take_over(events, practice, writes.to_mut());
+        }
+        for side in ends {
+            let cursor = match side {
+                Side::Moves => Some(&mut self.moves),
+                Side::Layout => Some(&mut self.layout),
+                Side::Desk => self.desk.as_mut(),
+            };
+            cursor.into_iter().for_each(|cursor| cursor.cut(events, &writes));
+        }
+        if let Some(side) = own {
+            let cursor = match side {
+                Side::Moves => &mut self.moves,
+                Side::Layout => &mut self.layout,
+                Side::Desk => self.desk.get_or_insert_default(),
+            };
+            cursor.redo.clear();
+            cursor.undo.push(events.len() as u64 + 1);
+        }
+    }
+    /// What a step of the desk that writes `names` takes over from the moves of an older solve, as the command layer does:
+    /// every action there that wrote one of them, and what these wrote beside it joins the names.
+    fn take_over(&mut self, events: &[Event], practice: &BTreeSet<u64>, names: &mut Vec<[u8; 32]>) {
+        let mut taken = BTreeSet::new();
+        loop {
+            let before = taken.len();
+            for order in self.moves.undo.iter().filter(|order| !practice.contains(order)) {
+                let writes = &events[*order as usize - 1].writes;
+                if writes.iter().any(|name| names.contains(name)) && taken.insert(*order) {
+                    names.extend(writes);
+                }
+            }
+            if taken.len() == before {
+                break;
+            }
+        }
+        self.moves.undo.retain(|order| !taken.contains(order));
+        let undo = &mut self.desk.get_or_insert_default().undo;
+        undo.extend(taken);
+        undo.sort_unstable();
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum Use {
     Labels,
@@ -501,12 +589,18 @@ struct Scan {
     epoch: u64,
     frames: u64,
     replay: u64,
-    moves: Cursor,
-    layout: Cursor,
+    stacks: Stacks,
+    /// The histories as an earlier build counted them ([`Transaction::was_counted_in`]), followed where a backup is read.
+    /// None once the journal goes where that count could not follow: no backup says it from there on.
+    earlier: Option<Stacks>,
+    /// The actions that made a practice copy, which go to no other history.
+    practice: BTreeSet<u64>,
     events: Vec<Event>,
     needs_inventory: bool,
     opening: bool,
     drafts: Option<u64>,
+    /// Whether a notebook is among the drafts.
+    notebooks: bool,
     objects: BTreeMap<String, Use>,
     measuring: bool,
     earliest_note: u64,
@@ -527,12 +621,14 @@ impl Scan {
             epoch: 0,
             frames: 0,
             replay: 0,
-            moves: Cursor::default(),
-            layout: Cursor::default(),
+            stacks: Stacks::default(),
+            earlier: None,
+            practice: BTreeSet::new(),
             events: vec![],
             needs_inventory: false,
             opening: false,
             drafts: None,
+            notebooks: false,
             objects: BTreeMap::new(),
             measuring: false,
             earliest_note: u64::MAX,
@@ -609,7 +705,8 @@ impl Scan {
                             *v = RecordValue { payload: Value::Null, provenance: String::new() }.to_json();
                         }
                     }
-                    let mut t = Transaction::from_json(&form).ok_or_else(|| bad("invalid command action"))?;
+                    let why = || bad(unread(&form).unwrap_or_else(|| "invalid command action".into()));
+                    let mut t = Transaction::from_json(&form).ok_or_else(why)?;
                     if let Some(name) = cited.filter(|_| t.keeps_an_arrangement()) {
                         let bytes = value(&name)?;
                         digest(sha256_hex(&bytes) == name, "record object digest")?;
@@ -652,44 +749,34 @@ impl Scan {
             }
         }
         // Only equality is needed for a cross-history cut. Never retain arbitrary record text.
-        let writes: Vec<_> = t.record.iter().chain(&t.records).map(|w| sha256(w.name.as_bytes())).collect();
+        let writes: Vec<_> = t.writes().iter().map(|name| sha256(name.as_bytes())).collect();
+        if (order == 1 && t.row == "session.practice" || self.practice.contains(&1))
+            && t.caller == Caller::Shell
+            && t.command.starts_with("start/")
+        {
+            self.practice.insert(order);
+        }
+        let named = |head: &str| head.strip_prefix('e').and_then(|n| n.parse::<u64>().ok()).filter(|n| *n <= order);
+        let (before, after) = named(&self.head).zip(named(&t.revision.head)).ok_or_else(|| bad("journal head"))?;
         let letters = match t.kind {
             Action::Undo | Action::Redo => {
-                let cursor = if matches!(t.row.as_str(), LAYOUT_UNDO_ROW | LAYOUT_REDO_ROW) {
-                    &mut self.layout
-                } else {
-                    &mut self.moves
-                };
-                let (from, to) = if t.kind == Action::Undo {
-                    (&mut cursor.undo, &mut cursor.redo)
-                } else {
-                    (&mut cursor.redo, &mut cursor.undo)
-                };
-                let target = from.pop().ok_or_else(|| bad("empty history target"))?;
-                check(t.target == Some(target), "wrong history target")?;
-                to.push(target);
+                let target = self.stacks.turn(&t)?;
+                self.earlier = self.earlier.take().and_then(|mut earlier| earlier.turn(&t).is_ok().then_some(earlier));
                 self.events[target as usize - 1].letters
             }
             _ => {
-                for side in t.ends(&self.table) {
-                    match side {
-                        StepHistory::Moves => self.moves.cut(&self.events, &writes),
-                        StepHistory::Layout => self.layout.cut(&self.events, &writes),
-                    }
-                }
-                let own = match t.stands_in(&self.table) {
-                    Some(StepHistory::Moves) => Some(&mut self.moves),
-                    Some(StepHistory::Layout) => Some(&mut self.layout),
-                    None => None,
-                };
-                if let Some(cursor) = own {
-                    cursor.redo.clear();
-                    cursor.undo.push(order);
+                let own = t.stands_in(&self.table);
+                self.stacks.step(own, t.ends(&self.table), &self.events, &self.practice, &writes);
+                if let Some(earlier) = &mut self.earlier {
+                    let own = t.was_counted_in(&self.table);
+                    let ends = [Side::Moves, Side::Layout, Side::Desk].into_iter().filter(|side| Some(*side) != own);
+                    earlier.step(own, &ends.collect::<Vec<_>>(), &self.events, &self.practice, &writes);
                 }
                 match t.kind {
                     Action::Commit => b.kernel.recipe(&t.recipe)?.primitive_count() as u64,
                     Action::JumbleMove => 1,
                     Action::JumbleWord => t.rotations.len() as u64,
+                    Action::Branch => self.way(b, before, after)?,
                     Action::Crossing | Action::Exit => {
                         let v = t.crossing.as_ref().ok_or_else(|| bad("crossing witness"))?;
                         identity(
@@ -709,12 +796,45 @@ impl Scan {
         if !self.measuring {
             b.charge("archive_replay", self.replay)?;
         }
-        self.events.push(Event { digest: hash, letters, writes, note: None, duplicate: false });
+        self.events.push(Event { digest: hash, letters, before, writes, note: None, duplicate: false });
         self.head = t.revision.head;
         self.mode = t.revision.mode.into();
         self.end = t.post;
         self.orbits = t.orbits;
         Ok(())
+    }
+    /// The turns between two steps, by the step in which their lines meet. Each step on the way costs one at least, so the
+    /// budget ends a walk over a crafted journal too.
+    fn way(&self, b: &Backup<'_>, mut one: u64, mut other: u64) -> Result<u64> {
+        let mut letters = 0;
+        while one != other {
+            // A step stands behind the one before it, so the later of the two is not on the other's line.
+            let last = one.max(other);
+            let step = self.events.get(last as usize - 1).filter(|step| step.before < last);
+            let step = step.ok_or_else(|| bad("a way to a step that is not there"))?;
+            letters += step.letters.max(1);
+            if !self.measuring {
+                b.charge("archive_replay", self.replay.saturating_add(letters))?;
+            }
+            *(if one > other { &mut one } else { &mut other }) = step.before;
+        }
+        Ok(letters)
+    }
+    /// The place in the solve that a manifest names.
+    fn place(&self, stacks: &Stacks) -> Json {
+        let mut place = Json::object([
+            ("order", number(self.events.len() as u64)),
+            ("epoch", number(self.epoch)),
+            ("head", Json::text(&self.head)),
+            ("moves", stacks.moves.saved()),
+            ("layout", stacks.layout.saved()),
+            ("mode", Json::text(&self.mode)),
+            ("protected", Json::List(self.orbits.iter().map(|&n| number(n as u64)).collect())),
+        ]);
+        if let (Json::Object(fields), Some(desk)) = (&mut place, &stacks.desk) {
+            fields.insert("desk".to_owned(), desk.saved());
+        }
+        place
     }
     fn object(&self, b: &Backup<'_>, name: &str, bytes: &[u8]) -> Result<()> {
         digest(sha256_hex(bytes) == name, "record object digest")?;
@@ -892,7 +1012,7 @@ impl Disclosure {
                 "private or invalid exclusion",
             )?;
             check(
-                legacy || matches!(name, DETACHED | LOCAL | UNKNOWN_HANDED | CRASH | OTHER),
+                legacy || matches!(name, DETACHED | LOCAL | UNKNOWN_HANDED | CRASH | OTHER | pictures::LEFT_OUT),
                 "unknown exclusion category",
             )?;
             data.omitted.insert(name.to_owned());
@@ -950,21 +1070,12 @@ impl Plan {
         self.envelope(b, s, (s.events.len() - missing.len()) as u64, Json::List(missing))
     }
     fn envelope(&self, b: &Backup<'_>, s: &Scan, notes: u64, missing: Json) -> Json {
-        let place = Json::object([
-            ("order", number(s.events.len() as u64)),
-            ("epoch", number(s.epoch)),
-            ("head", Json::text(&s.head)),
-            ("moves", s.moves.saved()),
-            ("layout", s.layout.saved()),
-            ("mode", Json::text(&s.mode)),
-            ("protected", Json::List(s.orbits.iter().map(|&n| number(n as u64)).collect())),
-        ]);
         let payload = Json::object([
             ("session", Json::text(&s.session)),
             ("profile", Json::text("solving")),
             ("menu", b.menu()),
             ("limits", Json::text("c600-limits-1")),
-            ("saved", place),
+            ("saved", s.place(&s.stacks)),
             ("end", Json::text(&s.end)),
             ("start", Json::text(&s.start)),
             ("frames", number(s.frames)),
@@ -995,9 +1106,14 @@ impl Plan {
             ),
             ("excluded", self.disclosure.excluded()),
         ]);
+        let version = match self.disclosure.legacy {
+            true => 1,
+            false if s.notebooks => 3,
+            false => 2,
+        };
         Json::object([
             ("format", Json::text(KIND)),
-            ("version", Json::Int(if self.disclosure.legacy { 1 } else { 2 })),
+            ("version", Json::Int(version)),
             ("identity", as_json(&identity_json(&b.kernel.identity()))),
             ("payload", payload),
             ("provenance", Json::Null),
@@ -1018,6 +1134,10 @@ struct Source<'a> {
     root: Option<Box<dyn Folder>>,
     _held: Vec<Box<dyn Folder>>,
     disclosure: Disclosure,
+    /// The pictures that the texts of this backup name.
+    named: BTreeSet<String>,
+    /// A recovery point lies beside the session's pictures and has none of its own.
+    with_pictures: bool,
 }
 pub(crate) fn is_cutoff_texts(b: &[u8]) -> bool {
     if b.len() < 12 {
@@ -1107,12 +1227,14 @@ impl<'a> Source<'a> {
         let mut waiting: Option<(u64, std::time::Instant)> = None;
         loop {
             job.check()?;
-            let before = reader.prefix()?;
-            if let Some((_, basis)) = b.documents {
-                if !basis.matches(reader, &before) {
-                    return Err(Error::new(code::LANE_FULL, "backup admission changed"));
+            // With the documents, the moment is the one of their admission, whatever came after it.
+            let moment = || match b.documents {
+                Some((_, basis)) => {
+                    reader.since(basis).ok_or_else(|| Error::new(code::LANE_FULL, "backup admission changed"))
                 }
-            }
+                None => reader.prefix().map(|now| (now, 0)),
+            };
+            let (before, later) = moment()?;
             if let Some(order) = before.pending_note {
                 // An invalid clock can prevent a Store::note call altogether.
                 // Never silently declare the pending write absent or wait forever.
@@ -1148,7 +1270,7 @@ impl<'a> Source<'a> {
                 Disclosure { given: matches!(b.drafts, Drafts::Given(_)), complete: b.complete, ..Default::default() };
             let mut handed = vec![];
             if let Some(mut file) = optional(HANDED)? {
-                let end = file.seek(SeekFrom::End(0)).map_err(storage)?;
+                let end = file.seek(SeekFrom::End(0)).map_err(storage)?.saturating_sub(later);
                 let start = end.saturating_sub(evidence::LIMIT as u64 + 1);
                 let bytes = slice(&mut *file, start, (end - start) as usize)?;
                 // The extra byte distinguishes a complete first line from a suffix.
@@ -1185,8 +1307,8 @@ impl<'a> Source<'a> {
                 for name in files.names("").map_err(storage)? {
                     job.check()?;
                     match name.as_str() {
-                        JOURNAL | NOTES | HANDED | INVENTORY | "lock" | "objects" | "previous" | "secret" | "private"
-                        | "permissions" | "timer" => (),
+                        JOURNAL | NOTES | HANDED | INVENTORY | "lock" | "objects" | "previous" | "secret"
+                        | "private" | "permissions" | "timer" => (),
                         "saves" | "start" => {
                             if let Some(root) = &root {
                                 let p = root.path().join(&name);
@@ -1274,14 +1396,16 @@ impl<'a> Source<'a> {
                 let in_sel = carried_sel
                     .as_deref()
                     .is_some_and(|s| item == "recovery.json" || item == s || (item == "numbered" && num_ok));
-                if !((item == "session.c600log" && log_ok) || in_sel) {
+                // [`Source::pictures`] looks into the folder of the pictures.
+                if !((item == "session.c600log" && log_ok) || in_sel || item == "pictures") {
                     disclosure.omit(format!("saves/{item}"));
                 }
             }
-            let prefix = reader.prefix()?;
+            let (prefix, since) = moment()?;
             if before.end == prefix.end
                 && before.notes_revision == prefix.notes_revision
                 && prefix.pending_note.is_none()
+                && later == since
             {
                 held.extend(saves);
                 return Ok(Self {
@@ -1298,6 +1422,8 @@ impl<'a> Source<'a> {
                     prefix,
                     drafts,
                     disclosure,
+                    named: BTreeSet::new(),
+                    with_pictures: true,
                 });
             }
         }
@@ -1346,6 +1472,8 @@ impl<'a> Source<'a> {
                 (self.documents, self.drafts) = (log.map(|log| Cow::Owned(Snapshot::known(log).0)), None);
             } else {
                 let log = log.ok_or_else(|| bad("unreadable session drafts"))?;
+                self.named = pictures::named(log.documents.iter().map(|d| (d.kind.as_str(), &d.contents[..])));
+                s.notebooks = pictures::has_notebook(&log);
                 if !s.drafts(&log)? || n > b.limit("record_decoded") {
                     self.documents = Some(Cow::Owned(Snapshot::from_log(log)?));
                     self.drafts = None;
@@ -1360,6 +1488,8 @@ impl<'a> Source<'a> {
             s.drafts = Some(docs.tabs.len() as u64);
             self.disclosure.documents = true;
             self.disclosure.given = true;
+            self.named = pictures::named_in(&docs.tabs);
+            s.notebooks = docs.has_notebook();
             if docs.tabs.iter().any(|d| d.name.is_some()) {
                 self.disclosure.omitted.insert(DETACHED.into());
             }
@@ -1431,6 +1561,16 @@ impl<'a> Source<'a> {
         if let Some(file) = &mut self.notes {
             Self::notes(file.as_mut(), self.notes_end, &mut s, &mut plan, b, job)?;
         }
+        let used = pictures::Used {
+            members: plan.parts.len() as u64,
+            stored: plan.stored + plan.framing,
+            decoded: plan.decoded,
+        };
+        let mut disclosure = std::mem::take(&mut plan.disclosure);
+        self.pictures(b, (used, s.events.len() as u64, true), &mut disclosure, job, &mut |i, _, bytes, job| {
+            plan.capture(b, Part::new(PICTURES, i, 0), bytes, job)
+        })?;
+        plan.disclosure = disclosure;
         let manifest = plan.manifest(b, &s);
         b.digits(&manifest)?;
         let wire = canonical(&manifest);
@@ -1537,6 +1677,7 @@ impl<'a> Source<'a> {
                 DRAFTS => slice(self.drafts.as_mut().unwrap().as_mut(), 0, size)?,
                 INVENTORY => slice(self.inventory.as_mut().unwrap().as_mut(), 0, size)?,
                 NOTES => lines(self.notes.as_mut().unwrap().as_mut(), &p.lines)?,
+                PICTURES => self.planned_picture(b, p.decoded())?,
                 _ => unreachable!(),
             };
             let (reference, stored) = codec::store_blob(&bytes);
@@ -1601,7 +1742,7 @@ impl Plan {
         b.digits(&manifest)?;
         check(manifest.get("format").and_then(Json::as_text) == Some(KIND), "foreign manifest")?;
         let legacy = manifest.get("version") == Some(&Json::Int(1));
-        if !legacy && manifest.get("version") != Some(&Json::Int(2)) {
+        if !legacy && !matches!(manifest.get("version"), Some(Json::Int(2 | 3))) {
             return Err(Error::new(VERSION, "backup version"));
         }
         identity(manifest.get("identity") == Some(&as_json(&identity_json(&b.kernel.identity()))), "manifest model")?;
@@ -1617,7 +1758,7 @@ impl Plan {
             let name = field("name")?;
             let role = field("role")?;
             if !(matches!(role, JOURNAL | OBJECT | INVENTORY | NOTES | DRAFTS)
-                || !legacy && matches!(role, HANDED | DOCUMENTS))
+                || !legacy && matches!(role, HANDED | DOCUMENTS | PICTURES))
             {
                 return Err(bad(format!("foreign member {} ({})", member_name(name), member_name(role))));
             }
@@ -1687,7 +1828,7 @@ impl Plan {
         phase: Phase,
         mut recovery: Option<&mut dyn Input>,
     ) -> Result<(Snapshot, bool)> {
-        let mut s = Scan::new();
+        let mut s = Scan { earlier: Some(Stacks::default()), ..Scan::new() };
         let mut omitted = false;
         let mut parts: Vec<_> = self.parts.values().collect();
         parts.sort_by_key(|p| {
@@ -1696,6 +1837,7 @@ impl Plan {
                     JOURNAL => 0,
                     OBJECT => 1,
                     NOTES => 2,
+                    PICTURES => 4,
                     _ => 3,
                 },
                 p.index,
@@ -1706,6 +1848,7 @@ impl Plan {
         let mut objects = BTreeSet::new();
         let mut note_bytes = 0;
         let mut docs = documents::Decoder::default();
+        let mut named: Option<BTreeSet<String>> = None;
         for (i, p) in parts.into_iter().enumerate() {
             job.check()?;
             let index = next.entry(&p.role).or_default();
@@ -1766,6 +1909,8 @@ impl Plan {
                 DRAFTS => {
                     check(p.index == 0 && !self.disclosure.documents, "duplicate drafts")?;
                     let log = c600_log::read(&bytes).map_err(|_| bad("invalid drafts"))?;
+                    named = Some(pictures::named(log.documents.iter().map(|d| (d.kind.as_str(), &d.contents[..]))));
+                    s.notebooks = pictures::has_notebook(&log);
                     if !s.drafts(&log)? {
                         check(self.disclosure.legacy, "nonportable draft metadata")?;
                         let mut snapshot = Snapshot::from_log(log)?;
@@ -1796,6 +1941,14 @@ impl Plan {
                     bytes = data;
                     INVENTORY.to_owned()
                 }
+                PICTURES => {
+                    let named = named.get_or_insert_with(|| pictures::named_in(&docs.snapshot.tabs));
+                    check(named.remove(p.decoded()), "a picture that no document names")?;
+                    if let Some(dest) = stage.as_mut().filter(|_| p.index == 0) {
+                        dest.directory(pictures::FOLDER)?;
+                    }
+                    format!("{}/{}", pictures::FOLDER, p.decoded())
+                }
                 _ => unreachable!(),
             };
             if let Some(dest) = &mut stage {
@@ -1813,10 +1966,20 @@ impl Plan {
                 "missing document detachment",
             )?;
             s.drafts = Some(docs.snapshot.tabs.len() as u64);
+            s.notebooks = docs.snapshot.has_notebook();
         }
         check(!self.disclosure.given || s.drafts.is_some(), "missing supplied drafts")?;
-        let actual = self.manifest(b, &s);
+        let named = named.unwrap_or_else(|| pictures::named_in(&docs.snapshot.tabs));
+        check(
+            named.is_empty() != self.disclosure.omitted.contains(pictures::LEFT_OUT),
+            "a picture is missing without a word, or is said to be",
+        )?;
         let payload = manifest.get("payload").unwrap();
+        // The copy of an earlier build is whole when it names the place that such a build counted.
+        if let Some(earlier) = s.earlier.take().filter(|earlier| payload.get("saved") == Some(&s.place(earlier))) {
+            s.stacks = earlier;
+        }
+        let actual = self.manifest(b, &s);
         if let Some(Json::Object(fields)) = actual.get("payload") {
             for (key, value) in fields {
                 if payload.get(key) != Some(value) {
@@ -2123,6 +2286,7 @@ impl Backup<'_> {
         let mut job = Job { progress, stop };
         job.report(Phase::Capture, 0)?;
         let mut source = Source::open(self, reader, folder, &job, None)?;
+        source.with_pictures = false;
         let (plan, manifest) = source.plan(self, &mut job)?;
         source.emit(self, &plan, &manifest, out, &mut job)?;
         digest(self.read(out, None, &mut job)? == manifest, "checkpoint readback")?;
@@ -2653,7 +2817,16 @@ impl Index {
                 Ok(())
             })?;
         }
-        let disclosure = std::mem::take(&mut src.disclosure);
+        let mut disclosure = std::mem::take(&mut src.disclosure);
+        let used = pictures::Used {
+            members: sizes.count,
+            stored: sizes.stored + sizes.count * zip::overhead(&"x".repeat(72)),
+            decoded: sizes.decoded,
+        };
+        src.pictures(b, (used, s.events.len() as u64, false), &mut disclosure, job, &mut |i, size, _, _| {
+            sizes.add(PICTURES, i, size);
+            Ok(())
+        })?;
         let plan = Plan { disclosure, stored: sizes.stored, decoded: sizes.decoded, ..Default::default() };
         let envelope = plan.envelope(b, s, self.noted, Json::List(vec![]));
         let header = canonical(&envelope);

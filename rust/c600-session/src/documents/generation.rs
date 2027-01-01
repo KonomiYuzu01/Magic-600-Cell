@@ -6,7 +6,7 @@ use super::backup::{check_stop, stale};
 use super::*;
 use crate::command_store::{io as storage, object_name};
 use crate::persist::{
-    backup::{is_cutoff_texts, Backup, Fs, Snapshot as Tabs, Tab},
+    backup::{is_cutoff_texts, Backup, Fs, Snapshot as Tabs, Tab, NEWEST_TEXTS},
     codes::{DIGEST, FORMAT, IDENTITY, SIZE, VERSION},
 };
 use c600_kernel::IdentityBlock;
@@ -230,7 +230,16 @@ fn read_art((r, b, root): ReadCtx<'_, '_>, name: &str, exp: Exp<'_>, stop: &Stop
         if bytes.len() < 12 || bytes[..8] != [0; 8] || 12usize.saturating_add(n) > bytes.len() {
             return Ok(ReadOutcome::Damaged(bytes));
         }
-        if json::parse(&bytes[12..12 + n]).ok().and_then(|v| v.get("version")?.as_i64()).is_some_and(|v| v > 1) {
+        // What has another digest than the one that the selection names is damaged, whatever it says of its version or of
+        // the kind of a document.
+        if exp.is_some_and(|(digest, _)| sha256_hex(&bytes) != digest) {
+            return Ok(ReadOutcome::Damaged(bytes));
+        }
+        if json::parse(&bytes[12..12 + n])
+            .ok()
+            .and_then(|v| v.get("version")?.as_i64())
+            .is_some_and(|v| v > NEWEST_TEXTS)
+        {
             return Err(Error::new(VERSION, "document catalogue version"));
         }
         Tabs::read_stoppable(&mut io::Cursor::new(&bytes), stop)
@@ -351,6 +360,7 @@ pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: 
         let (dir, history, kernel, places, _, _) = held.with(|s| Ok(store_ctx(s)))?;
         let place = claim(held, make)?;
         let Some(folder) = dir else { return standalone(held, place, stop, make) };
+        links::know(held, &folder);
         let disk = Fs::new(places, crate::fresh::one_name);
         let (head, tabs) = load(&history, &Backup::new(&kernel, eff_menu.as_ref(), &disk), &folder, stop)?;
         let c = head.current.as_ref().zip(tabs.as_ref()).map(|(c, t)| (c.digest.clone(), t.tabs.clone()));
@@ -745,8 +755,8 @@ impl Hashed {
             }
             let (number, sure) = (s.number(), !tab.dirty || tab.saved.as_ref() != Some(&digest));
             let (kind, detached, contents, saved) = (tab.kind, tab.name, tab.contents, tab.saved);
-            let (edit, file, link, note) = (number, None, None, None);
-            let d = Doc { number, edit, kind, file, detached, link, note, contents, saved, digest, sure };
+            let (edit, file, link, was, note) = (number, None, None, None, None);
+            let d = Doc { number, edit, kind, file, detached, link, was, note, contents, saved, digest, sure };
             (s.drafts.back.push(id.clone()), s.documents.insert(id, d));
         }
         s.inventory += 1;
@@ -791,7 +801,8 @@ fn sweep_if_locked(held: &mut impl Held) {
     }) else {
         return;
     };
-    place::sweep_solve_temps(&folder);
+    // The store swept the solve's own files when it was opened or accepted; to list them again takes longer for a long solve.
+    place::sweep_saves(&folder);
     let Some(root) = saves_root(&folder, false).ok().flatten() else { return };
     if Head::read(&root).ok().as_ref() != Some(&head) {
         return;
@@ -830,6 +841,27 @@ fn sweep_if_locked(held: &mut impl Held) {
     }
     if removed {
         let _ = root.sync_confirmed();
+    }
+    pictures::sweep(held, &root, |name| texts_in(&root, name));
+}
+/// The texts that the file `name` in `saves` holds, for the pictures that they name. `None` when it does not say, as one that
+/// does not read, is a later version's or is none that this build knows.
+fn texts_in(root: &Root, name: &str) -> Option<Vec<(DocumentKind, Arc<Vec<u8>>)>> {
+    // The selection names texts by their file. What a stopped write left was never a text of the session.
+    if matches!(name, SELECTED | NUMBERED | links::PLACES | pictures::STORE) || place::temporary_name(name) {
+        return Some(Vec::new());
+    }
+    let (_, bytes) = read_raw(&root.file(name).ok()?, &Stop::new(false)).ok()??;
+    if name.ends_with(LOG_SUFFIX) {
+        let documents = read_log(&bytes).ok()??.documents.into_iter();
+        return documents.map(|doc| Some((DocumentKind::named(&doc.kind)?, Arc::new(doc.contents)))).collect();
+    }
+    match name.strip_prefix("texts-").is_some_and(hex16) || name == STAGED {
+        true if is_cutoff_texts(&bytes) => Some(Vec::new()),
+        true => Some(
+            Tabs::read(&mut io::Cursor::new(&bytes)).ok()?.tabs.into_iter().map(|t| (t.kind, t.contents)).collect(),
+        ),
+        false => None,
     }
 }
 pub(super) struct Pending {
@@ -959,6 +991,10 @@ mod tests {
                 self.1.store(true, Ordering::Release);
             }
             f(self.0)
+        }
+
+        fn opened(&self) -> Vec<Opened> {
+            Held::opened(self.0)
         }
     }
 

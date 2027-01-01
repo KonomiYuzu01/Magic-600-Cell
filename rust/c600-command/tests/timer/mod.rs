@@ -26,10 +26,22 @@ impl c600_command::Clock for Watch {
 }
 
 fn timed() -> Solve {
-    let mut f = Solve::new();
+    watched(Solve::new())
+}
+
+fn watched(mut f: Solve) -> Solve {
     f.layer.set_clock(Box::new(Watch));
     f.layer.set_wall_clock(|| SystemTime::UNIX_EPOCH + Duration::from_secs(86400 * DAY.get()));
     f
+}
+
+/// The solve as an earlier build kept it, where locks stand among the turns.
+fn older(f: &Solve) -> Solve {
+    let mut store = f.layer.store().clone();
+    store.log.iter_mut().for_each(|action| action.history = None);
+    let layer = open(store);
+    assert_eq!(layer.recovery(), None);
+    watched(Solve::over(layer))
 }
 
 fn check(f: &Solve, seconds: Option<u64>, running: bool, interrupted: bool) {
@@ -105,10 +117,10 @@ fn timer_keeps_labels_history_preview_and_target() {
     f.done("target.current.set", json::object([("piece", number(364)), ("destination", number(431))]));
     f.save("here");
     f.done("orbit.switch", json::object([("orbit", number(30))]));
-    f.undo();
+    f.desk_undo();
     let preview = f.preview(draft_args(&word(&star(33))));
     let here = |f: &Solve| {
-        let next = |d| f.layer.undo_hint(d).unwrap().target;
+        let next = |d| [f.layer.undo_hint(d), f.layer.desk_hint(d)].map(|hint| hint.map(|hint| hint.target));
         (f.digest(), next(Direction::Undo), next(Direction::Redo), f.layer.current_target().unwrap().current)
     };
     let before = here(&f);
@@ -187,7 +199,7 @@ fn a_refused_reset_stops_no_time() {
     assert_eq!(whole(&f), before);
     check(&f, Some(9), true, false);
     // The same reset goes through once nothing is locked, and stops the time of the solve that it ends.
-    f.undo();
+    f.lock(&[]);
     SECONDS.set(11);
     let from = f.layer.store().log.len();
     assert!(landed(&reset(&mut f)));
@@ -198,8 +210,10 @@ fn a_refused_reset_stops_no_time() {
     check(&f.reopened(), Some(11), false, false);
 }
 
+/// The lock is a step of no history, so the way back does not let it go: it ends there, with the solver's word too, and
+/// takes no time from the solve. Once the solver has let the lock go it leaves the solve.
 #[test]
-fn a_way_back_that_ends_before_the_solve_does_stops_no_time() {
+fn a_way_back_that_ends_at_a_lock_stops_no_time() {
     let mut f = timed();
     f.done(START, json::object([]));
     SECONDS.set(8);
@@ -208,6 +222,40 @@ fn a_way_back_that_ends_before_the_solve_does_stops_no_time() {
     f.done(START, json::object([]));
     SECONDS.set(13);
     f.lock(&[20]);
+    for confirm in [false, true] {
+        let before = whole(&f);
+        assert_eq!(refusal(&way_back(&mut f, 0, confirm)).code, "KN2:protection.orbit_would_move");
+        assert_eq!(whole(&f), before);
+        // A turn that lands before the refused step is a turn of this solve still.
+        f.turn(&star(33));
+        let from = f.layer.store().log.len();
+        assert!(landed(&way_back(&mut f, 0, confirm)));
+        assert_eq!(f.layer.rollback().map(|gesture| gesture.landed), Some(1));
+        assert_eq!(rows(&f, from), ["session.rollback"]);
+        assert_eq!((f.digest(), f.layer.completion().solve), (begun.clone(), mixed));
+        assert_eq!(f.layer.protected().orbits(), [20]);
+        check(&f, Some(5), true, false);
+    }
+    f.lock(&[]);
+    let (from, of) = (f.layer.store().log.len(), f.layer.position().moves.undo as usize);
+    SECONDS.set(15);
+    assert!(landed(&way_back(&mut f, 0, false)));
+    assert_eq!(rows(&f, from), [vec![PAUSE], vec!["session.rollback"; of]].concat());
+    check(&f.reopened(), Some(8), false, false);
+}
+
+/// In an older journal the lock stands among the turns, and the way back lets it go with the solver's word alone.
+#[test]
+fn a_way_back_that_ends_before_the_solve_does_stops_no_time() {
+    let mut f = timed();
+    f.done(START, json::object([]));
+    SECONDS.set(8);
+    let (mixed, _) = f.scramble(58);
+    let begun = f.digest();
+    f.lock(&[20]);
+    let mut f = older(&f);
+    f.done(START, json::object([]));
+    SECONDS.set(13);
     let before = whole(&f);
     // The first step lets the lock go, and nobody confirmed that.
     assert_eq!(refusal(&way_back(&mut f, 0, false)).code, code::CONFIRMATION_REQUIRED);

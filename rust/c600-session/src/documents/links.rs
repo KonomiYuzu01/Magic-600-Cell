@@ -7,6 +7,11 @@
 //! places that does not read, or that is older or newer than the texts beside it, costs a document its file and never its
 //! text. It is written before the selection of the texts, and a crash between the two is such a case.
 //!
+//! The names of the folders stand there too, with those of the documents' files among them. The box of the solve names its
+//! files so (ADR-D01.79), the closed ones as well, and a name must mean the same file at the next sitting. So a new folder is
+//! added as soon as a document has a file in it ([`remember`]), before the record of the box is written. Nothing opens such
+//! a folder at the opening of the session; it is opened when a file of it is asked for ([`Folders`]).
+//!
 //! A file that has another text than its document read or saved there keeps it, and the document keeps its own: no save
 //! writes over the file ([`changed`]) until the solver was shown its text ([`look`]) and chose between the two ([`choose`]).
 //! The choice writes no file and nothing that the session keeps. It stands where every text's does, in the digest that the
@@ -16,9 +21,11 @@ use super::*;
 use crate::command_store::io as storage;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const PLACES: &str = "places.json";
+pub(super) const PLACES: &str = "places.json";
 /// More than any session has documents for.
 const MOST: u64 = 1 << 20;
+/// What the folders may take of it. The open ones are the first in it.
+const FOLDERS: usize = 1 << 18;
 
 /// Its folder does not open.
 pub(super) const FOLDER: &str = "folder";
@@ -31,73 +38,168 @@ const HELD: &str = "held";
 /// It had a file once, and nothing here says where.
 pub(super) const UNKNOWN: &str = "unknown";
 
-impl DocumentStore {
+/// What the file of places says.
+#[derive(Default, PartialEq)]
+struct Kept {
     /// The whole path of each document's file, by the id that the document has among the saved texts.
-    fn links(&self) -> BTreeMap<String, Value> {
-        let path = |doc: &Doc| match &doc.file {
-            Some(file) => self.files.whole_path(&file.name),
-            None => doc.link.clone(),
+    documents: BTreeMap<String, String>,
+    /// The name of that file among the session's files.
+    names: BTreeMap<String, String>,
+    /// The whole paths of the folders, by the names that files' names begin with.
+    folders: BTreeMap<String, String>,
+}
+
+impl Kept {
+    /// What `root` holds; a part of it that does not read is empty.
+    fn read(root: &Root) -> Kept {
+        let bytes = || {
+            let mut bytes = Vec::new();
+            let file = place::open(&root.file(PLACES).ok()?, crate::fresh::one_name).ok()?;
+            file.take(MOST).read_to_end(&mut bytes).ok()?;
+            Some(bytes)
         };
-        self.keyed().into_iter().filter_map(|(id, _, doc)| Some((id, text(&path(doc)?)))).collect()
+        let read = bytes().and_then(|bytes| json::parse(&bytes).ok()).unwrap_or(Value::Null);
+        let texts = |name: &str| match read.get(name) {
+            Some(Value::Object(all)) => {
+                all.iter().filter_map(|(name, path)| Some((name.clone(), path.as_str()?.to_owned()))).collect()
+            }
+            _ => BTreeMap::new(),
+        };
+        Kept { documents: texts("documents"), names: texts("names"), folders: texts("folders") }
+    }
+
+    /// Writes it whole in `root`, or nothing when that is there already.
+    fn write(&self, root: &Root, places: &Places) -> Result<(), Error> {
+        let path = root.file(PLACES).map_err(storage)?;
+        let texts = |all: &BTreeMap<String, String>| {
+            Value::Object(all.iter().map(|(name, path)| (name.clone(), text(path))).collect())
+        };
+        let (documents, names, folders) = (texts(&self.documents), texts(&self.names), texts(&self.folders));
+        let kept = [("documents", documents), ("folders", folders), ("names", names), ("version", Value::Int(1))];
+        let kept = json::object(kept).canonical().into_bytes();
+        match std::fs::read(&path) {
+            Ok(old) if old == kept => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && self.documents.is_empty() && self.folders.is_empty() => {
+                return Ok(());
+            }
+            _ => {}
+        }
+        let place = places.acquire(&FsFiles::of(root.clone()), PLACES)?.ok_or_else(backup::stale)?;
+        root.whole(&place, &kept, |new, path| std::fs::rename(new, path).and_then(|()| root.sync())).map_err(storage)
+    }
+}
+
+impl DocumentStore {
+    /// The places as they are now.
+    fn kept(&self) -> Kept {
+        let mut kept = Kept { folders: self.named_folders(), ..Kept::default() };
+        for (id, _, doc) in self.keyed() {
+            let path = match &doc.file {
+                Some(file) => self.files.whole_path(&file.name),
+                None => doc.link.clone(),
+            };
+            let Some(path) = path else { continue };
+            kept.names.extend(doc.named().map(|name| (id.clone(), name.to_owned())));
+            kept.documents.insert(id, path);
+        }
+        kept
+    }
+
+    fn named_folders(&self) -> BTreeMap<String, String> {
+        let mut room = FOLDERS;
+        let mut fits = |(name, path): &(String, String)| {
+            // Each character takes at most six bytes in the file.
+            let size = 6 * (name.len() + path.len()) + 8;
+            room = room.saturating_sub(size);
+            room > 0
+        };
+        self.files.folders().into_iter().take_while(|folder| fits(folder)).collect()
     }
 }
 
 /// Writes the places beside the texts that are about to be selected in `root`, the session's `saves`.
 pub(super) fn keep(held: &mut impl Held, root: &Root) -> Result<(), Error> {
-    let (places, links) = held.with(|s| Ok((s.places.clone(), s.links())))?;
-    let path = root.file(PLACES).map_err(storage)?;
-    let none = links.is_empty();
-    let kept = json::object([("documents", Value::Object(links)), ("version", Value::Int(1))]).canonical().into_bytes();
-    match std::fs::read(&path) {
-        Ok(old) if old == kept => return Ok(()),
-        Err(e) if none && e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        _ => {}
-    }
-    let place = places.acquire(&FsFiles::of(root.clone()), PLACES)?.ok_or_else(backup::stale)?;
-    root.whole(&place, &kept, |new, path| std::fs::rename(new, path).and_then(|()| root.sync())).map_err(storage)
+    let (places, kept) = held.with(|s| Ok((s.places.clone(), s.kept())))?;
+    kept.write(root, &places)?;
+    held.with(|s| {
+        s.folders = kept.folders;
+        Ok(())
+    })
 }
 
-fn read(root: &Root) -> Option<BTreeMap<String, Value>> {
-    let mut bytes = Vec::new();
-    let file = place::open(&root.file(PLACES).ok()?, crate::fresh::one_name).ok()?;
-    file.take(MOST).read_to_end(&mut bytes).ok()?;
-    match json::parse(&bytes).ok()? {
-        Value::Object(mut fields) => match fields.remove("documents")? {
-            Value::Object(links) => Some(links),
-            _ => None,
+/// Keeps the name of the folder that `file` is in, when it is new. The places of the documents stay as they are, since they
+/// are of the texts that are selected now. A name that cannot be kept holds nothing back.
+pub(super) fn remember(held: &mut impl Held, file: &str) {
+    let _ = held.with(|s| Ok((s.private.clone(), s.places.clone(), s.named_folders(), s.folders.clone()))).and_then(
+        |(private, places, folders, kept)| {
+            let folder = file.split_once('/').map_or(file, |(folder, _)| folder);
+            let Some(private) = private.filter(|_| folders.get(folder) != kept.get(folder)) else { return Ok(()) };
+            let root = FsFiles::inside(&private, "saves").and_then(|saves| saves.root(true)).map_err(storage)?;
+            let Some(root) = root else { return Ok(()) };
+            Kept { folders: folders.clone(), ..Kept::read(&root) }.write(&root, &places)?;
+            held.with(|s| {
+                s.folders = folders;
+                Ok(())
+            })
         },
-        _ => None,
-    }
+    );
+}
+
+fn saves(folder: &Path) -> Option<Root> {
+    FsFiles::inside(folder, "saves").and_then(|saves| saves.root(false)).ok().flatten()
+}
+
+/// Gives the folders of the earlier sittings their names again.
+pub(super) fn know(held: &mut impl Held, folder: &Path) {
+    let Some(root) = saves(folder) else { return };
+    let folders = Kept::read(&root).folders;
+    let _ = held.with(|s| {
+        s.files.know(&folders);
+        s.folders = folders;
+        Ok(())
+    });
 }
 
 /// Gives the texts that came back their files again. Nothing here fails the opening: a document whose file is not to be
-/// had says why, and keeps its place for the next time.
+/// had says why, and keeps its place for the next time. When all is then as it is kept, nothing is left to write down.
 pub(super) fn follow(held: &mut impl Held, folder: &Path, stop: &AtomicBool) {
-    let root = FsFiles::inside(folder, "saves").and_then(|saves| saves.root(false)).ok().flatten();
-    let Some(links) = root.as_ref().and_then(read) else { return };
-    let _ = held.with(|s| {
-        for (id, link) in &links {
-            let (Some(doc), Some(link)) = (s.documents.get_mut(id), link.as_str()) else { continue };
+    let Some(root) = saves(folder) else { return };
+    let kept = Kept::read(&root);
+    let written = held.with(|s| {
+        let written = (s.drafts.saved_inventory == s.inventory).then(|| s.active.clone());
+        for (id, link) in &kept.documents {
+            let Some(doc) = s.documents.get_mut(id) else { continue };
             let name = Path::new(link).file_name().and_then(|name| name.to_str());
             if doc.file.is_none() && doc.saved.is_some() && name.is_some() && doc.detached.as_deref() == name {
-                (doc.link, doc.note) = (Some(link.to_owned()), Some(FOLDER));
+                (doc.link, doc.was, doc.note) = (Some(link.to_owned()), kept.names.get(id).cloned(), Some(FOLDER));
             }
         }
         s.inventory += 1;
-        Ok(())
+        Ok(written)
     });
-    for id in links.keys().take_while(|_| !stop.load(Ordering::Acquire)) {
+    for id in kept.documents.keys().take_while(|_| !stop.load(Ordering::Acquire)) {
         let _ = again(held, id);
     }
+    let Ok(Some(active)) = written else { return };
+    let _ = held.with(|s| {
+        let texts =
+            s.drafts.selected_tabs.as_ref().is_some_and(|(_, tabs)| s.snapshot().is_ok_and(|now| now.tabs == *tabs));
+        if texts && s.active == active && s.kept() == kept {
+            s.drafts.saved_inventory = s.inventory;
+        }
+        Ok(())
+    });
 }
 
 fn again(held: &mut impl Held, id: &str) -> Result<(), Error> {
     let (files, linked) = held.with(|s| {
-        let linked = s.documents.get(id).and_then(|doc| Some((doc.number, doc.link.clone()?)));
+        let linked = s.documents.get(id).and_then(|doc| Some((doc.number, doc.link.clone()?, doc.was.clone())));
         Ok((s.files.clone(), linked))
     })?;
-    let Some((number, link)) = linked else { return Ok(()) };
-    let file = files.reopen(&link)?;
+    let Some((number, link, was)) = linked else { return Ok(()) };
+    // The name that the file had, when that one leads to it still.
+    let was = was.filter(|was| files.whole_path(was).as_ref() == Some(&link));
+    let file = was.map_or_else(|| files.reopen(&link), Ok)?;
     let at = files.place(&file, false)?;
     let place = held.with(|s| {
         s.take(None, &file, at).inspect_err(|_| {
@@ -120,7 +222,7 @@ pub(super) fn attach(
     held.with(|store| {
         let doc = store.current(document, number)?;
         judge(doc, found);
-        (doc.file, doc.link, doc.detached) = (Some(place), None, None);
+        (doc.file, doc.link, doc.was, doc.detached) = (Some(place), None, None, None);
         store.inventory += 1;
         Ok(())
     })
@@ -150,7 +252,7 @@ pub enum Version {
 
 /// The digest and the bytes of the file of the opening `number`, which is read now, or `None` without one. The document
 /// says from here on how that file stands to it. One that is there and does not read is an error, and changes nothing.
-fn present(held: &mut impl Held, document: &str, number: u64) -> Result<Option<(String, Vec<u8>)>, Error> {
+pub(super) fn present(held: &mut impl Held, document: &str, number: u64) -> Result<Option<(String, Vec<u8>)>, Error> {
     let (files, place) = held.with(|s| Ok((s.files.clone(), s.current(document, number)?.file.clone())))?;
     let Some(place) = place else { return Ok(None) };
     let found = match files.read_at(&place.name, &place.at) {
@@ -184,6 +286,15 @@ pub(super) fn look(held: &mut impl Held, document: &str) -> Result<Value, Error>
             json::object([("contents", contents), ("sha256", text(&sha256))])
         });
         held.with(|s| Ok(filled(s.document(document)?, [("disk", disk)])))
+    })
+}
+
+/// Whether the document's file has another text now ([`super::DocumentWorker::changed`]).
+pub(super) fn other_text(held: &mut impl Held, document: &str) -> Result<bool, Error> {
+    let Ok(number) = held.with(|s| s.opening(document)) else { return Ok(false) };
+    in_turn(held, number, |held| {
+        present(held, document, number)?;
+        held.with(|s| Ok(s.current(document, number)?.note == Some(CHANGED)))
     })
 }
 

@@ -146,30 +146,6 @@ pub(crate) struct Entry {
     pub(crate) record: Value,
 }
 
-/// The jumbling engine's pieces that carry the protected orbits `orbits`, in increasing order (the owner's reading of
-/// 18 November 2026 for finding B5 of the KN5 boundary attack: protection holds inside Jumble, so a round trip through
-/// Jumble cannot move a protected orbit; KN1.11, JI.5). The jumbling model numbers its pieces as 600-cell-Full does:
-/// both read `slot_piece` and `orbit_id` from `assets/model.npz`, so the pieces of orbit o are those whose `orbit_id`
-/// is o, and a centre piece (`orbit_id` -1) is in no orbit. The pinned menu's model is the session's own: `pin_menu`
-/// refuses a menu of another model (`KN1:input.identity_mismatch`). No label verdict crosses into Jumble (chapter 03:
-/// no label-to-pose protection transport; KN1.11: a verdict keeps its level). The engine judges these pieces at pose
-/// level, `m_A(w) = 1` (`KN2:protection.piece_would_move`), which is stricter than the label verdict: a word that keeps
-/// every one of their poses moves no sticker of a protected orbit. From solved, each item at grips 0 and 1 of the
-/// pinned menu moves pieces of all 35 orbits, so while an orbit is protected such a pose move commits only after the
-/// solver releases the orbit, with a confirmation (LI.26).
-pub(crate) fn protected_pieces(twists: &Twists, orbits: &[usize]) -> Vec<u32> {
-    pieces_of(&twists.context.model.orbit_id, orbits)
-}
-
-/// The pieces whose entry in `orbit_id` is one of `orbits`, in increasing order; a negative entry is in no orbit.
-fn pieces_of(orbit_id: &[i16], orbits: &[usize]) -> Vec<u32> {
-    if orbits.is_empty() {
-        return Vec::new();
-    }
-    let protected = |piece: &usize| usize::try_from(orbit_id[*piece]).is_ok_and(|orbit| orbits.contains(&orbit));
-    (0..orbit_id.len()).filter(protected).map(|piece| piece as u32).collect()
-}
-
 /// Replays `letters`, 600-cell-Full's signed primitive letters, from solved in the jumbling engine under the pinned
 /// menu (`levels::derive` with no protected piece: the replay rebuilds poses for labels the session holds already, and
 /// an entry moves no piece), and checks that the replay's labels have the digest `labels`, the current labels' (A5,
@@ -214,6 +190,20 @@ pub(crate) fn replay_from_exit(
     suffix: &[i32],
     labels: &str,
 ) -> Result<Entry, Error> {
+    let (derived, digest) = follow_exit(twists, root, suffix, labels)?;
+    let identity = twists.context.identity(Some(&twists.menu));
+    let record = exit_root_record(&identity, exit, crossing, suffix);
+    Ok(Entry { derived, digest, identity, record })
+}
+
+/// The value that `suffix` leads to from `root`, an exit's poses, with its pose digest: what [`replay_from_exit`] makes its
+/// entry of.
+pub(crate) fn follow_exit(
+    twists: &Twists,
+    root: &Derived,
+    suffix: &[i32],
+    labels: &str,
+) -> Result<(Derived, String), Error> {
     let ctx = &*twists.context;
     let engine = |error: EngineError| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
     let identity = ctx.identity(Some(&twists.menu));
@@ -239,8 +229,7 @@ pub(crate) fn replay_from_exit(
     };
     reaches_labels(twists, &derived, labels, "the exit root's replay")?;
     let digest = derived.digest(ctx);
-    let record = exit_root_record(&identity, exit, crossing, suffix);
-    Ok(Entry { derived, digest, identity, record })
+    Ok((derived, digest))
 }
 
 /// Checks that `derived`'s labels are total and have the digest `labels`, the current labels': otherwise `what` is no
@@ -341,6 +330,21 @@ pub(crate) fn exit_reads(value: &Value) -> bool {
         && text(certificate, "program").is_some_and(hex)
         && named("c5_convention")
         && named("contract_revision")
+}
+
+/// Whether two exit records are of one exit made again: the same in all but how the certificate shows ν. A state that a
+/// jumbling turn and its undo led through shows ν = 0 by the ν row, and the same state without the two by its retained way.
+pub(crate) fn same_exit(one: &Value, other: &Value) -> bool {
+    let but_the_source = |record: &Value| {
+        let mut record = record.clone();
+        if let Value::Object(fields) = &mut record {
+            if let Some(Value::Object(certificate)) = fields.get_mut("certificate") {
+                certificate.remove("nu_source");
+            }
+        }
+        record
+    };
+    but_the_source(one) == but_the_source(other)
 }
 
 /// An exit at A5's label checkpoint: the retained state at the exit's labels, the exit's record and the digest of the
@@ -462,16 +466,6 @@ mod tests {
             ([], _) => panic!("a path"),
         }
         Value::Object(fields)
-    }
-
-    /// B5's mapping: the pieces of the protected orbits, ascending, and no centre (a negative `orbit_id`).
-    #[test]
-    fn the_protected_pieces_are_those_of_the_protected_orbits() {
-        let orbit_id = [-1, 0, 2, 0, -1, 1, 2];
-        assert_eq!(pieces_of(&orbit_id, &[]), Vec::<u32>::new());
-        assert_eq!(pieces_of(&orbit_id, &[0]), [1, 3]);
-        assert_eq!(pieces_of(&orbit_id, &[0, 2]), [1, 2, 3, 6]);
-        assert_eq!(pieces_of(&orbit_id, &[3]), Vec::<u32>::new());
     }
 
     #[test]

@@ -46,6 +46,8 @@ pub struct Samples {
 pub struct Sample {
     pub args: Value,
     pub prepare: Vec<Value>,
+    /// What has to be done after the context's standing steps, such as after its preview is shown.
+    pub late: Vec<Value>,
 }
 
 impl Samples {
@@ -62,10 +64,21 @@ impl Samples {
         commands.iter().find(|command| word(command, "id") == row).cloned().unwrap_or(Value::Null)
     }
 
-    /// Who carries the row out when it is not the host's own invocation.
-    pub fn carried(&self, row: &str) -> Option<String> {
-        let by = self.file.get("carried")?.get(row)?;
+    /// Who carries the row out, everywhere or in `context` alone, when it is not the host's own invocation.
+    pub fn carried(&self, row: &str, context: &str) -> Option<String> {
+        let carried = self.file.get("carried")?;
+        let by = carried.get(row).or_else(|| carried.get(&format!("{context}/{row}")))?;
         Some(word(by, "says"))
+    }
+
+    /// The context in which the row's own checks are made.
+    pub fn checked_in(&self, row: &str) -> String {
+        let named = word(&self.file, &format!("rows/{row}/checked_in"));
+        if named.is_empty() {
+            "standard".to_owned()
+        } else {
+            named
+        }
     }
 
     pub fn context(&self, context: &str) -> Value {
@@ -86,17 +99,38 @@ impl Samples {
 
     /// What the row takes in `context`, or why it cannot be sent: a type without a value.
     pub fn of(&self, row: &str, context: &str) -> Result<Sample, String> {
+        self.sample(row, context, "")
+    }
+
+    /// The draft that the layer previews before it is sent the row with a token, or null.
+    pub fn draft(&self, row: &str) -> Value {
+        at(&self.file, &format!("rows/{row}/checks/token-once/draft"))
+    }
+
+    /// What the row takes for one of its own checks.
+    pub fn for_check(&self, row: &str, check: &str) -> Result<Sample, String> {
+        self.sample(row, &self.checked_in(row), check)
+    }
+
+    fn sample(&self, row: &str, context: &str, check: &str) -> Result<Sample, String> {
         let everywhere = at(&self.file, &format!("rows/{row}"));
-        let here = everywhere.get("in").and_then(|own| own.get(context)).cloned().unwrap_or(Value::Null);
-        // What stands for the context alone goes before what stands for the row.
-        let own = |part: &str| [&here, &everywhere].into_iter().find_map(|own| own.get(part)).cloned();
+        let part =
+            |of: &str, name: &str| everywhere.get(of).and_then(|own| own.get(name)).cloned().unwrap_or(Value::Null);
+        let checks =
+            if check.is_empty() { [Value::Null, Value::Null] } else { [part("checks", check), part("checks", "any")] };
+        let here = part("in", context);
+        // What stands for the check or the context alone goes before what stands for the row.
+        let own = |part: &str| {
+            [&checks[0], &checks[1], &here, &everywhere].into_iter().find_map(|own| own.get(part)).cloned()
+        };
         if let Some(why) = own("none") {
             return Err(why.as_str().expect("a sentence").to_owned());
         }
-        let prepare = own("prepare").map(|steps| self.steps(&steps)).unwrap_or_default();
+        let [prepare, late] =
+            ["prepare", "late"].map(|part| own(part).map(|steps| self.steps(&steps)).unwrap_or_default());
         // A place that gives the arguments all at once.
         if let Some(args) = own("whole") {
-            return Ok(Sample { args, prepare });
+            return Ok(Sample { args, prepare, late });
         }
         let mut args = own("args").and_then(|args| args.as_object().cloned()).unwrap_or_default();
         let left_out = own("leave_out").and_then(|names| names.as_array().map(<[Value]>::to_vec)).unwrap_or_default();
@@ -109,7 +143,7 @@ impl Samples {
                 args.insert(name.clone(), self.value(kind, context)?);
             }
         }
-        Ok(Sample { args: Value::Object(args), prepare })
+        Ok(Sample { args: Value::Object(args), prepare, late })
     }
 
     /// The value of the type `kind` in `context`.

@@ -13,8 +13,8 @@
 //! - **A number and its pieces differ.** Both are read from the one [`Selection`] of the evaluation.
 //! - **Places and pieces are mixed up.** A filter selects places. A mask is by piece, and a member names both.
 //! - **A frame waits for an evaluation.** A worker does it; until it has ended the answer is `counting`.
-//! - **A filter hides unseen what the solver must see.** What it leaves out of a protected orbit, of the open preview and
-//!   of the selection is counted in `hidden_marks` and marked in the mask.
+//! - **A filter hides unseen what the solver must see.** What it leaves out of what the closed locks hold, of the open
+//!   preview and of the selection is counted in `hidden_marks` and marked in the mask.
 //! - **The program picks a target.** A preset waits for an orbit that the solver names; nothing here proposes one, and no
 //!   list has a rank.
 
@@ -48,7 +48,7 @@ pub const MASK_OUT: u8 = 0;
 pub const MASK_WORK: u8 = 1;
 /// Shown for reference only.
 pub const MASK_REFERENCE: u8 = 2;
-/// Its orbit is protected.
+/// A closed lock holds it.
 pub const MASK_PROTECTED: u8 = 4;
 /// The open preview moves it.
 pub const MASK_PREVIEW: u8 = 8;
@@ -277,17 +277,15 @@ struct Picture {
 }
 
 impl Picture {
-    /// `selection` is of the session's present state, and so are the protection, the open preview and the selected piece.
+    /// `selection` is of the session's present state, and so are the locks, the open preview and the selected piece.
     fn of(session: &Session<'_>, selection: &Selection) -> Result<Picture, Error> {
-        let (layer, orbit_of) = (session.layer, &session.exact.model.orbit_id);
+        let layer = session.layer;
         let mut moved = vec![false; PIECES];
         let positions = layer.open_preview_positions()?;
         positions.iter().for_each(|&position| moved[position] = true);
         let open = layer.preview().filter(|_| !positions.is_empty());
-        let orbits = |held: &mut dyn Iterator<Item = usize>| held.fold(0u64, |orbits, orbit| orbits | 1 << orbit);
-        let protected = orbits(&mut layer.protected().orbits().iter().copied());
-        let conflicts = open.into_iter().flat_map(|preview| &preview.protection.conflicts);
-        let refused = orbits(&mut conflicts.filter_map(|row| usize::try_from(row.orbit).ok()));
+        let mut held = vec![false; PIECES];
+        layer.held_places().into_iter().for_each(|place| held[place as usize] = true);
         let selected = layer.selected_piece();
 
         let mut picture = Picture {
@@ -297,11 +295,10 @@ impl Picture {
             preview: open.map(|preview| preview.id),
         };
         for Member { position, piece, slots, .. } in selection.places(|_| true) {
-            let within = |orbits: u64| usize::try_from(orbit_of[piece]).is_ok_and(|orbit| orbits & 1 << orbit != 0);
             let marks = [
-                (MASK_PROTECTED, within(protected)),
+                (MASK_PROTECTED, held[position]),
                 (MASK_PREVIEW, moved[position]),
-                (MASK_BLOCKED, moved[position] && within(refused)),
+                (MASK_BLOCKED, moved[position] && held[position]),
                 (MASK_SELECTED, selected == Some(piece)),
             ];
             let marks = marks.iter().filter(|(_, is)| *is).fold(0, |marks, (mark, _)| marks | mark);
@@ -333,18 +330,19 @@ impl Picture {
 
     fn json(&self, session: &Session<'_>, selection: &Selection) -> Vec<(&'static str, Value)> {
         let count = |set| selection.count(set).unwrap_or_default().to_json();
-        let of = |pair: CountPair, name: &'static str, value: Value| {
+        let of = |pair: CountPair, beside: &[(&str, Value)]| {
             let mut fields = pair.to_json().as_object().cloned().unwrap_or_default();
-            fields.insert(name.to_owned(), value);
+            fields.extend(beside.iter().map(|(name, value)| ((*name).to_owned(), value.clone())));
             Value::Object(fields)
         };
-        let orbits = session.layer.protected().orbits().iter().map(|&orbit| number(orbit)).collect();
+        let locks = session.layer.locks();
+        let orbits = Value::Array(locks.whole_orbits().into_iter().map(number).collect());
         let (id, piece) = (self.preview.map(|id| id as usize), session.layer.selected_piece());
         let hidden = json::object([
-            ("protected", of(self.hidden.protected, "orbits", Value::Array(orbits))),
-            ("preview", of(self.hidden.preview, "preview", id.map_or(Value::Null, number))),
+            ("protected", of(self.hidden.protected, &[("orbits", orbits), ("layers", locks.named_layers())])),
+            ("preview", of(self.hidden.preview, &[("preview", id.map_or(Value::Null, number))])),
             ("blocked", self.hidden.blocked.to_json()),
-            ("selected", of(self.hidden.selected, "piece", piece.map_or(Value::Null, number))),
+            ("selected", of(self.hidden.selected, &[("piece", piece.map_or(Value::Null, number))])),
         ]);
         vec![
             ("work", count(CountedSet::Work)),
@@ -441,8 +439,9 @@ fn invalid(detail: impl Into<String>) -> Failure {
 /// `applied` is `{"state", "code", "message", "filter", "shown"}`: `none`, `active` or `unavailable`, which has a code, and the
 /// filter in the form of a candidate, whose `predicate` is what `filter.save` takes. `shown.state` is `all` without a filter,
 /// `counting` while a worker evaluates it for the session's present state, `ready`, or `unavailable`. Only `ready` has
-/// `revision`, `work`, `reference`, `left_out` and `hidden_marks`: how much the filter leaves out of the `protected` orbits, of
-/// what the open `preview` moves, of what the protection refuses of it (`blocked`) and of the `selected` piece. A pair is
+/// `revision`, `work`, `reference`, `left_out` and `hidden_marks`: how much the filter leaves out of what the
+/// closed locks hold (`protected`, with the `orbits` that are held whole and the closed `layers`, `{"layer", "name"}`), of
+/// what the open `preview` moves, of what the locks hold of that (`blocked`) and of the `selected` piece. A pair is
 /// `{"pieces", "slots"}`.
 ///
 /// # Safety

@@ -26,6 +26,8 @@ c600-jumble = { path = "../../../rust/c600-jumble" }
 c600-jumble-tool = { path = "../../../rust/c600-jumble-tool" }
 c600-ir = { path = "../../../rust/c600-ir" }
 c600-kernel = { path = "../../../rust/c600-kernel" }
+# K2: the copy, the conversion and the publication of a 0.4 solve (src/lifecycle/import.rs).
+c600-migrate = { path = "../../../rust/c600-migrate" }
 c600-module = { path = "../../../rust/c600-module" }
 # The benchmark's start states name their pieces and places as the program does (src/bin/c600-k2-fixtures).
 c600-names = { path = "../../../rust/c600-names" }

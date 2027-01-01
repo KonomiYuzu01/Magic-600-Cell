@@ -192,9 +192,10 @@ impl Run {
         self.answer()
     }
 
+    /// Takes the last role back, which is a step of the desk.
     fn undo(&self) {
-        let hint = at(&self.status(), "mechanical/undo").clone();
-        let undone = self.invoke("session.undo", json::object([("confirm", Value::Bool(true)), ("hint", hint)]));
+        let hint = at(&self.status(), "desk/undo").clone();
+        let undone = self.invoke("desk.undo", json::object([("confirm", Value::Bool(true)), ("hint", hint)]));
         assert_eq!(at(&undone, "status/name"), &text("committed"), "{undone:?}");
     }
 

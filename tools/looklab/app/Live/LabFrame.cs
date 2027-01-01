@@ -206,7 +206,7 @@ internal static class LabFrame
         Glyphs(); frame.Rebuilt += Glyphs;
         // The key map: shown while the help key is held, pinned by a short press or by this button.
         var keys = new KeyMapPanel(frame, registry) { Refuses = Unavailable }; frame.Overlays.AddChild(keys); keys.List += sheet.Open; KeyMaps.Add(frame, keys);
-        foreach ((string key, string label) in new[] { ("O", "Orbit jump: hold, then two digits"), ("F4", "Command bar"), ("F7", "Compare"), ("F8", "Compare"), ("F9", "Tour: next stop"), ("F10", "Inactive cells"),
+        foreach ((string key, string label) in new[] { ("O", "Orbit jump: hold, then two digits"), ("F4", "Command bar"), ("Ctrl+F7", "Compare"), ("Ctrl+F8", "Compare"), ("F9", "Tour: next stop"), ("F10", "Inactive cells"),
             ("F11", "Next demo state"), ("F12", "Panel states (demo)"), ("6", "Pick layer"), ("7", "Pick layer"), ("8", "Pick layer"), ("9", "Pick layer"), ("0", "Pick layer") }) keys.Host[key] = label;
         find.Pressed += palette.Open; help.Pressed += () => keys.Shown.Pin(!keys.Shown.Pinned);
         frame.BarTools.AddChild(find); frame.BarTools.AddChild(help);
@@ -410,8 +410,8 @@ internal static class LabFrame
             frame.Local.SetStatus($"{app.Linked.FocusCells} moving cells", new[] { "drag: turn" }, null);
         }
         // Compare keys of the lab: the other Local, the other Global.
-        frame.HostKeys["F7"] = () => { app.Linked.LocalChoice = (app.Linked.LocalChoice + 1) % Math.Max(1, app.Linked.LocalChoices); Describe(); };
-        frame.HostKeys["F8"] = () => app.State.Set("projection", new EnumValue(app.State.Preset.Params.Choice("projection") == "hopfRings" ? "perspective" : "hopfRings"));
+        frame.HostKeys["Ctrl+F7"] = () => { app.Linked.LocalChoice = (app.Linked.LocalChoice + 1) % Math.Max(1, app.Linked.LocalChoices); Describe(); };
+        frame.HostKeys["Ctrl+F8"] = () => app.State.Set("projection", new EnumValue(app.State.Preset.Params.Choice("projection") == "hopfRings" ? "perspective" : "hopfRings"));
         frame.HostKeys["F4"] = () => Execute("script.bar", null);
         // The tour key steps through the screens this showing changed.
         int tour = 0;

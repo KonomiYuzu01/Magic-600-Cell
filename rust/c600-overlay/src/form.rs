@@ -201,7 +201,7 @@ impl Overlay {
 }
 
 /// `value` with one entry on a line. A list or an object without a list or an object in it stays on its line.
-fn pretty(value: &Value, depth: usize, out: &mut String) {
+pub(crate) fn pretty(value: &Value, depth: usize, out: &mut String) {
     let nested = |value: &Value| matches!(value, Value::Array(_) | Value::Object(_));
     let entries: Vec<(String, &Value)> = match value {
         Value::Array(items) if items.iter().any(nested) => items.iter().map(|item| (String::new(), item)).collect(),
@@ -272,11 +272,18 @@ fn arrangement(at: &At<'_>) -> Result<Value, Fault> {
         _ => Ok((name, Value::String(docks[name].words()?))),
     };
     let docks = json::object([dock("left")?, dock("right")?, dock("bottom")?]);
-    let pair = fields["pair"].object(&["arrangement", "ratio"], &[])?;
-    let pair = json::object([
-        ("arrangement", Value::String(pair["arrangement"].one_of(&["side", "stacked"])?)),
-        ("ratio", number(pair["ratio"].number(0.2, 0.8)?)),
+    let given = fields["pair"].object(&["arrangement", "ratio"], &["place"])?;
+    let mut pair = json::object([
+        ("arrangement", Value::String(given["arrangement"].one_of(&["side", "stacked"])?)),
+        ("ratio", number(given["ratio"].number(0.2, 0.8)?)),
     ]);
+    // Said only where the pair is the live picture in the corner: the frame writes it so too, and older arrangements have no such key.
+    if let Some(place) = given.get("place") {
+        let place = place.one_of(&["main", "corner"])?;
+        if let (Value::Object(fields), "corner") = (&mut pair, place.as_str()) {
+            fields.insert("place".to_owned(), Value::String(place));
+        }
+    }
     let mut panes = BTreeSet::new();
     let centre = pane(&fields["centre"], &mut panes)?;
     if !panes.contains(PAIR) {
@@ -322,7 +329,7 @@ fn pane(at: &At<'_>, panes: &mut BTreeSet<String>) -> Result<Value, Fault> {
     }
 }
 
-fn binding(at: &At<'_>) -> Result<Binding, Fault> {
+pub(crate) fn binding(at: &At<'_>) -> Result<Binding, Fault> {
     let fields = at.object(&BINDING_FIELDS[..3], &BINDING_FIELDS[3..])?;
     let words = |name: &str| fields.get(name).map(At::words).transpose();
     let binding = Binding {

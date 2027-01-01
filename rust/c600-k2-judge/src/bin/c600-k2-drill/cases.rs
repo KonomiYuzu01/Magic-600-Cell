@@ -336,6 +336,16 @@ fn damage(r: &mut Run, files: &Files, name: &Path, data: &[u8], kinds: &mut BTre
     Ok(())
 }
 
+/// What one more help, on another control than the one that M11 names, does to its first line. A record of a program that wrote no row
+/// for a help says nothing about that line, and with one row it does. Where the line is open for another reason it stays open, and where
+/// the record is cut no line is judged.
+fn helped(base: &Value, start: &Value, stream: &[Value]) -> Expect {
+    let told = stream.iter().any(|r| r.get("body").is_some_and(|body| is(body, "help")));
+    let named = start.get("operands").and_then(|o| s(o, "control"));
+    let open = s(base, "task") == Some("M11") && lines(base).first() == Some(&"Unprovable");
+    if open && !told && named.is_some_and(|control| control != "help") { Line(1, "Failed") } else { Same }
+}
+
 pub(super) fn exercise(r: &mut Run, files: &Files, other: Option<[Vec<u8>; 2]>) -> Result<()> {
     let ev =
         if files.contains_key(Path::new("unit/evidence/log-1.jsonl")) { Path::new("unit/evidence") } else { Path::new("unit") };
@@ -412,8 +422,7 @@ pub(super) fn exercise(r: &mut Run, files: &Files, other: Option<[Vec<u8>; 2]>) 
     if incidental > 0 {
         println!("unchanged ancillary files={incidental} outside the evidence read for this verdict");
     }
-    // A record of a program that wrote no row for a help says nothing about M11's first line. With one row it does, and that help is another one.
-    let help = if s(&r.base, "task") == Some("M11") && lines(&r.base).first() == Some(&"Unprovable") { Line(1, "Failed") } else { Same };
+    let help = helped(&r.base, &parse(&files[Path::new("start.json")])?, &rows(&files[stream])?);
     for (case, want) in [
         ("restart", Same),
         ("refusal", Same),
@@ -437,7 +446,7 @@ pub(super) fn exercise(r: &mut Run, files: &Files, other: Option<[Vec<u8>; 2]>) 
             log.private(vec![("stream", stream, other_stream), ("choices", choices, other_choices)])
         })?;
     } else {
-        println!("untouched exchange requires --other OTHER_RECORD_DIR");
+        r.omit("foreign pair", "--other OTHER_RECORD_DIR");
     }
     r.case(files, "unknown log annotation", Same, "", || {
         log.edit(|rows| {
@@ -495,4 +504,26 @@ pub(super) fn exercise(r: &mut Run, files: &Files, other: Option<[Vec<u8>; 2]>) 
     let missed = kinds.difference(&r.touched).count();
     println!("observed kinds untouched by this shard={missed}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_more_help_answers_the_first_line_of_m11_only_where_none_was_told() {
+        let base = |lines: &[&str]| object([("lines", Value::Array(lines.iter().map(|l| text(l)).collect())), ("task", text("M11"))]);
+        let start = |operands: Value| object([("operands", operands)]);
+        let named = start(object([("control", text("work.menu"))]));
+        let row = |kind: &str| object([("body", object([("kind", text(kind))])), ("n", int(1))]);
+        let same = |found: Expect| matches!(found, Same);
+        assert!(matches!(helped(&base(&["Unprovable"]), &named, &[row("press")]), Line(1, "Failed")));
+        // The line is open since nobody knows whose press the help had.
+        assert!(same(helped(&base(&["Unprovable"]), &named, &[row("press"), row("help")])));
+        // It is open since the start facts name no control.
+        assert!(same(helped(&base(&["Unprovable"]), &start(object([])), &[row("press")])));
+        // It has its answer, or no line was judged.
+        assert!(same(helped(&base(&["Passed"]), &named, &[row("press")])));
+        assert!(same(helped(&base(&[]), &named, &[row("press")])));
+    }
 }

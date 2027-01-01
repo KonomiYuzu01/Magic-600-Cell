@@ -334,7 +334,7 @@ internal static partial class Program
                 ["reference"] = new JsonObject { ["record"] = "macro/x", ["version"] = 1 }, ["name"] = "x",
                 ["word"] = new JsonObject { ["alphabet"] = "full", ["length"] = 2, ["literal"] = "l" },
                 ["refusal"] = null, ["origin"] = origin, ["saved"] = "2026-12-28T10:00:00Z", ["ways"] = new JsonArray(),
-                ["tile"] = null, ["note"] = "", ["effect"] = null, ["pending"] = false,
+                ["tile"] = null, ["note"] = "", ["sockets"] = new JsonArray(), ["effect"] = null, ["pending"] = false,
             };
             if (rowImport != null) mac["import"] = rowImport;
             var moment = new SolveMoment("o1", "s", 1, "id", "jumble_off", "e1", 1, 1, 0, "d");

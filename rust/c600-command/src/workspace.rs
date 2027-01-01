@@ -3,10 +3,10 @@
 //! A workspace record is a named value with its provenance block (PS1.16). `workspace.set` ([`RECORD_ROW`]) writes one
 //! as a durable action whose receipt is `completed(workspace)`: the workspace revision and the record's version
 //! advance, and the state, the preview slot and the jobs stay (KN5.18, KN5.23). Its undo and redo are workspace
-//! inverses through `session.undo` and `session.redo` (LI.26). A draft `{"record": name}` is a `ResolvedDraftRef`: the
-//! preview reads the record's letters, or a work sheet's complete operation ([`crate::worksheet`]), at admission and
-//! keeps the record's content digest and version in its read set, so a later write of the record makes the preview
-//! stale (KN0.8).
+//! inverses through `desk.undo` and `desk.redo` (LI.26, ADR-D01.14). A draft `{"record": name}` is a
+//! `ResolvedDraftRef`: the preview reads the record's letters, or a work sheet's complete operation
+//! ([`crate::worksheet`]), at admission and keeps the record's content digest and version in its read set, so a later
+//! write of the record makes the preview stale (KN0.8).
 //!
 //! The layer depends on the kernel only and cannot read a provenance block itself. The host gives it a [`Provenance`]
 //! adapter ([`crate::CommandLayer::set_provenance`]), which reads a block when a record is written (PS1.16) and decides
@@ -22,6 +22,7 @@
 //! reader ([`Provenance::admit_kept`]).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use c600_kernel::json::{self, Value};
 
@@ -98,11 +99,12 @@ impl RecordWrite {
     }
 }
 
-/// A record as the layer holds it: its version, which every write advances (an undo's too), and its value.
+/// A record as the layer holds it: its version, which every write advances (an undo's too), and its value, which a thread
+/// beside the layer can share and read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceRecord {
     pub version: u64,
-    pub value: Option<RecordValue>,
+    pub value: Option<Arc<RecordValue>>,
 }
 
 /// One record a draft read at admission: the record, its content digest (empty when it holds no value) and its version
@@ -119,7 +121,7 @@ impl RecordRead {
     pub fn of(name: &str, record: Option<&WorkspaceRecord>) -> RecordRead {
         RecordRead {
             record: name.to_owned(),
-            digest: record.and_then(|r| r.value.as_ref()).map_or_else(String::new, RecordValue::digest),
+            digest: record.and_then(|r| r.value.as_deref()).map_or_else(String::new, RecordValue::digest),
             version: record.map_or(0, |r| r.version),
         }
     }

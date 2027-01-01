@@ -5,7 +5,7 @@
  "title": "Into Jumble and back",
  "start": {
   "text": "Solved, no locks, pinned I_a menu, Jumble off.",
-  "sessions": {"solve": {"state": "d0", "moves": [], "layout": []}}
+  "sessions": {"solve": {"state": "d0", "moves": [], "desk": [], "layout": []}}
  },
  "twin": "Rebuilding poses from labels on the switch. The path is lost.",
  "operands": {
@@ -23,6 +23,7 @@
     "outcome": "done",
     "state": "d0",
     "moves": [null, null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["G1 holds before anything else is done."]
    }
@@ -36,6 +37,7 @@
     "outcome": "done",
     "state": "jumble-0",
     "moves": ["crossing", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["A crossing with its witness."]
    }
@@ -49,6 +51,7 @@
     "outcome": "done",
     "state": "jumble-1",
     "moves": ["jumbling turn", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The poses are off the lattice."]
    },
@@ -64,6 +67,7 @@
     "code": "KN5:input.jumble_off_pieces_off_lattice",
     "state": "jumble-1",
     "moves": ["jumbling turn", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["No entry.", "The message leads to the pieces."]
    }
@@ -78,6 +82,7 @@
     "outcome": "done",
     "state": "jumble-0",
     "moves": ["crossing", "jumbling turn"],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The turn is taken back."]
    }
@@ -91,6 +96,7 @@
     "outcome": "done",
     "state": "d0",
     "moves": ["exit", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["An exit record.", "Solved labels."]
    }
@@ -105,6 +111,7 @@
     "outcome": "done",
     "state": "d0",
     "moves": ["exit", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The process has really ended."]
    },
@@ -119,6 +126,7 @@
     "outcome": "done",
     "state": "d0",
     "moves": ["exit", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": ["The epoch is new."]
    }
@@ -133,6 +141,7 @@
     "outcome": "done",
     "state": "d0",
     "moves": ["exit", null],
+    "desk": [null, null],
     "layout": [null, null],
     "check": [
      "Crossing, undone turn and exit are in the durable record.",

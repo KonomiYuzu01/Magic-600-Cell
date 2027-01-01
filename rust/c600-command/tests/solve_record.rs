@@ -143,7 +143,7 @@ impl Documents for OneLog {
     fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> {
         let Ok(admitted) = reserved.take().unwrap().downcast::<(Made, String)>() else { return none() };
         self.1.lock().unwrap().insert(admitted.1, admitted.0.bytes);
-        Ok(json::object([("format", text(admitted.0.format)), ("texts", number(admitted.0.texts as u64))]))
+        Ok(json::object([("format", text(admitted.0.format)), (admitted.0.holds.0, number(admitted.0.holds.1 as u64))]))
     }
     fn import_plan(&mut self, _: &CheckedFile) -> Result<ImportPlan, Error> {
         let k = kernel();
@@ -158,6 +158,7 @@ impl Documents for OneLog {
             line: word(&self.0),
             state,
             preferences: None,
+            left_out: Default::default(),
         })
     }
     fn checkpoint(&mut self) -> Result<String, Error> {
@@ -276,6 +277,21 @@ impl Solve {
         let hint = self.layer.undo_hint(direction).expect("a target");
         let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
         self.done(row, json::object([("hint", hint.to_json())]));
+    }
+
+    /// The undo or redo of the solver's last change of a record, a role or a lock.
+    fn desk_step(&mut self, direction: Direction) {
+        let hint = self.layer.desk_hint(direction).expect("a target");
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        self.done(row, json::object([("hint", hint.to_json())]));
+    }
+
+    fn desk_undo(&mut self) {
+        self.desk_step(Direction::Undo);
+    }
+
+    fn desk_redo(&mut self) {
+        self.desk_step(Direction::Redo);
     }
 
     fn undo(&mut self) {
@@ -421,6 +437,29 @@ fn an_orbit_is_finished_by_the_step_since_which_it_stands() {
     assert_eq!(f.finished(later), [(later, but(&[5]))]);
 }
 
+/// Never: a way to another line makes an orbit younger or older than it is there.
+#[test]
+fn a_way_to_another_line_takes_the_orbits_as_they_were_there() {
+    let (mut f, begun) = Solve::mixed();
+    let first = f.turn(&back(&star(20)));
+    let last = f.turn(&back(&star(33)));
+    f.undo();
+    f.undo();
+    let other = f.turn(&back(&star(33)));
+    let (given, here) = ((begun, but(&[20, 33])), (other, vec![33]));
+    assert_eq!(f.finished(begun), [given.clone(), here.clone()]);
+    f.done("session.branch.select", json::object([("confirm", Value::Bool(true)), ("head", number(last))]));
+    assert_eq!(f.finished(begun), [given.clone(), (first, vec![20]), (last, vec![33])]);
+    assert_eq!(f.reopened().read(begun), f.read(begun));
+    f.undo();
+    assert_eq!(f.finished(begun), [given.clone(), here]);
+    let trial = f.done("session.branch.open", json::object([("at", number(first))]));
+    assert_eq!(f.finished(begun), [given.clone(), (other, vec![33])], "the record is of the line that stands");
+    f.done("session.branch.take", json::object([("line", number(trial))]));
+    assert_eq!(f.finished(begun), [given, (first, vec![20])]);
+    assert_eq!(f.reopened().read(begun), f.read(begun));
+}
+
 /// Never: words stand on another solve or another step than the one they were written for, also after undo of the
 /// scramble and a new one.
 #[test]
@@ -563,11 +602,13 @@ fn a_write_of_words_changes_no_step_no_preview_and_no_target() {
     let other = rows.iter().find(|row| row.orbit == one.orbit && row.piece != one.piece).unwrap();
     let target = [("destination", Value::Int(other.piece as i64)), ("piece", Value::Int(one.piece as i64))];
     f.done(solving::TARGET_ROW, json::object(target));
-    f.undo();
-    f.redo();
+    f.desk_undo();
+    f.desk_redo();
     let hints = |f: &Solve| {
-        [Direction::Undo, Direction::Redo]
-            .map(|way| f.layer.undo_hint(way).map(|hint| hint.to_json().get("target").cloned()))
+        [Direction::Undo, Direction::Redo].map(|way| {
+            [f.layer.undo_hint(way), f.layer.desk_hint(way)]
+                .map(|hint| hint.map(|hint| hint.to_json().get("target").cloned()))
+        })
     };
     let before = hints(&f);
     assert!(f.layer.current_target().unwrap().current);
@@ -582,6 +623,9 @@ fn a_write_of_words_changes_no_step_no_preview_and_no_target() {
     // The undo of the moves and that of the layout never reach the words.
     while f.layer.undo_hint(Direction::Undo).is_some() {
         f.undo();
+    }
+    while f.layer.desk_hint(Direction::Undo).is_some() {
+        f.desk_undo();
     }
     assert_eq!(said_at(&f.read(begun), first).as_deref(), Some("a step"));
     assert_eq!(f.layer.layout_hint(Direction::Undo), None);
@@ -599,7 +643,7 @@ fn no_run_and_no_answer_has_the_words() {
     let turn = f.done(TWIST_ROW, twist(3));
     f.press(RECORDING_STOP_ROW, json::object([("recording", text("tape"))]));
     let tape = format!("{:?}", f.layer.recording("tape").unwrap());
-    assert!(tape.contains(TWIST_ROW) && !tape.contains(NOTE) && !tape.contains(SECRET_WORDS), "{tape}");
+    assert!(tape.contains("operation.execute") && !tape.contains(NOTE) && !tape.contains(SECRET_WORDS), "{tape}");
     assert!(!format!("{receipt:?}").contains(SECRET_WORDS));
 
     let run = Caller::Runtime { run: "tool".into() };
@@ -824,6 +868,95 @@ fn a_record_says_what_the_solver_did() {
     let read = f.read(0);
     assert_eq!((read.get("puzzle"), read.get("complete")), (Some(&text("jumble-on")), Some(&Value::Bool(true))));
     assert_eq!((read.get("entry"), read.get("start")), (Some(&number(0)), Some(&text("home"))));
+}
+
+/// Never: turns that another line has count for the line that stands, or are told nowhere; or a solve that is finished on a
+/// trial has the numbers of another line (ADR-D01.16).
+#[test]
+fn the_turns_of_the_line_that_stands_count_and_the_others_were_tried() {
+    let mut f = Solve::new();
+    let counts = |f: &Solve| {
+        let read = f.read(0);
+        assert_eq!(f.reopened().read(0), read);
+        ["line", "turns", "tried", "commits"].map(|name| read.get(name).unwrap().as_i64().unwrap() as usize)
+    };
+    let complete = |f: &Solve| f.read(0).get("complete") == Some(&Value::Bool(true));
+    let (mix, home33, home20) = ([star(33), star(20)].concat(), back(&star(33)), back(&star(20)));
+    let (n, n33, n20) = (mix.len(), home33.len(), home20.len());
+    let mixed = f.turn(&mix);
+    // Nothing was finished at the start, where everything is at home from the beginning.
+    f.done("session.branch.open", json::object([("at", number(0))]));
+    assert_eq!((counts(&f), complete(&f)), ([0, n, 0, 1], false));
+    f.undo();
+    f.turn(&home20);
+    assert_eq!(counts(&f), [0, n + n20, 0, 2]);
+    // What is undone is on no other line until the solver turns anew.
+    f.undo();
+    assert_eq!(counts(&f), [0, n, 0, 1]);
+    let other = f.turn(&[9]);
+    let at = other as usize;
+    assert_eq!(counts(&f), [at, n + 1, n20, 2]);
+
+    // A trial counts nothing for the solve until it is finished there, and then it counts its own way.
+    let trial = f.done("session.branch.open", json::object([("at", number(mixed))]));
+    assert_eq!(counts(&f), [at, n + 1, n20, 2]);
+    let first = f.turn(&home33);
+    let stands = f.read(0);
+    assert_eq!(counts(&f), [at, n + 1, n20 + n33, 2]);
+    assert_eq!((f.finished(0), stands.get("entry")), (vec![], Some(&Value::Null)));
+    let (file, _) = f.file(0, Some(first), false);
+    assert_eq!(
+        parsed(&file).get("turns"),
+        Some(&number((n + n33) as u64)),
+        "the file of a step is of the step's own line"
+    );
+    let last = f.turn(&home20);
+    let whole = [trial as usize, n + n33 + n20, n20 + 1, 3];
+    assert_eq!((counts(&f), complete(&f)), (whole, true));
+    assert_eq!(f.finished(0).into_iter().map(|(entry, _)| entry).collect::<Vec<_>>(), [0, first, last]);
+
+    // The files of its steps share the turns among them, those on the other lines too, and end where the steps did.
+    let of = |f: &mut Solve, entry: Option<u64>| {
+        let file = parsed(&f.file(0, entry, false).0);
+        let number = |name: &str| file.get(name).unwrap().as_i64().unwrap() as usize;
+        (["turns", "tried", "commits"].map(number), file.get("state").unwrap().clone())
+    };
+    let solved = text(&f.layer.revision().digest);
+    assert_eq!(of(&mut f, None), ([whole[1], whole[2], whole[3]], solved.clone()));
+    assert_eq!(of(&mut f, Some(last)), ([n20, 0, 1], solved.clone()));
+    let (step, state) = of(&mut f, Some(first));
+    assert_eq!((step, state != solved), ([n + n33, n20 + 1, 2], true));
+
+    // A solve that begins there leaves the record as it was. So does a way to another line, once the trial is taken over.
+    let record = f.read(0);
+    f.session("session.reset");
+    assert_eq!(f.read(0), record);
+    f.undo();
+    let select = |head: u64| json::object([("confirm", Value::Bool(true)), ("head", number(head))]);
+    f.done("session.branch.select", select(other));
+    assert_eq!((counts(&f), complete(&f)), ([at, n + 1, n20 + n33 + n20, 2], false));
+    let gone = json::object([("record", reference(0, Some(first))), ("text", text("mine"))]);
+    assert_eq!(refusal(&f.press(NOTE, gone)), code::REVISION_GONE, "no line that the record is of has the step");
+    f.done("session.branch.take", json::object([("line", number(trial))]));
+    assert_eq!(f.read(0), record);
+    assert_eq!(f.reopened().read(0), record);
+    f.say(0, Some(first), "mine");
+
+    // A hidden line was tried too. The puzzle is the one of the line that stands.
+    let hide = |line: u64| json::object([("line", number(line)), ("on", Value::Bool(true))]);
+    f.done("session.branch.drop", hide(0));
+    assert_eq!(counts(&f), whole);
+    f.done("session.branch.open", json::object([("at", number(mixed))]));
+    let revision = f.layer.revision().to_json();
+    f.done(JUMBLE_ON_ROW, json::object([("revision", revision)]));
+    assert_eq!((counts(&f), f.read(0).get("puzzle")), (whole, Some(&text("jumble-off"))));
+
+    // What was tried after a step was tried in the place of the next one.
+    f.done("session.branch.open", json::object([("at", number(first))]));
+    f.turn(&[5]);
+    f.done("session.branch.select", select(last));
+    assert_eq!(of(&mut f, None).0, [whole[1], whole[2] + 1, whole[3]]);
+    assert_eq!((of(&mut f, Some(first)), of(&mut f, Some(last)).0), ((step, state), [n20, 1, 1]));
 }
 
 /// The list of the macros is cut, and the record and its file say how many it leaves out, of the whole solve and of a
@@ -1089,8 +1222,9 @@ fn a_file_changes_nothing() {
     f.serve();
     let now = |f: &Solve| {
         let at = f.layer.position();
-        let hints = [Direction::Undo, Direction::Redo].map(|way| f.layer.undo_hint(way).map(|hint| hint.to_json()));
-        let stands = (f.layer.revision().clone(), at.order, at.moves, at.layout, hints);
+        let hints = [Direction::Undo, Direction::Redo]
+            .map(|way| [f.layer.undo_hint(way), f.layer.desk_hint(way)].map(|hint| hint.map(|hint| hint.to_json())));
+        let stands = (f.layer.revision().clone(), at.order, at.moves, at.layout, at.desk, hints);
         (stands, f.layer.store().log.len(), f.read(begun))
     };
     let before = now(&f);

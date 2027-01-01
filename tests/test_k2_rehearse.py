@@ -375,9 +375,9 @@ class ScriptHostWindow:
                 elif cmd:
                     self._dispatch(cmd)
             elif key == "Z" and mods == {"Ctrl", "Alt"}:
-                self._dispatch("layout.undo")
+                self._dispatch("desk.undo")
             elif key == "Y" and mods == {"Ctrl", "Alt"}:
-                self._dispatch("layout.redo")
+                self._dispatch("desk.redo")
             elif key == "Z" and mods == {"Ctrl"}:
                 self._dispatch("session.undo", undo=True)
             elif key == "Y" and mods == {"Ctrl"}:

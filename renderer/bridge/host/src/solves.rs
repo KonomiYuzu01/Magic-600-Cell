@@ -101,8 +101,8 @@ impl Solves {
 
 /// One name in the folder of the solves, before anything in it is read.
 pub(crate) struct Found {
-    folder: PathBuf,
-    link: bool,
+    pub(crate) folder: PathBuf,
+    pub(crate) link: bool,
     pub(crate) copy: bool,
     written: Option<i64>,
     size: u64,
@@ -196,9 +196,10 @@ fn entry(found: &Found, room: &mut u64) -> Value {
 fn damage(folder: &Path) -> (bool, Option<&'static str>, Option<Whole>) {
     // Where it stands is the opening's to refuse.
     let Ok(disk) = SessionDisk::read_only(folder) else { return (false, None, None) };
-    match disk.read_once(true).and_then(|read| read.whole()) {
-        Ok(None) => (true, None, None),
-        Ok(whole) => (true, Some("damaged"), whole),
+    match disk.read_once(true).and_then(|read| Ok((read.newer(), read.whole()?))) {
+        Ok((true, _)) => (true, Some("version"), None),
+        Ok((_, None)) => (true, None, None),
+        Ok((_, whole)) => (true, Some("damaged"), whole),
         Err(e) if e.code == DISK_FULL => (false, Some("unread"), None),
         Err(_) => (true, Some("damaged"), None),
     }
@@ -229,7 +230,20 @@ fn begun(found: &Found) -> Result<(bool, Option<Puzzle>), &'static str> {
         about => about.map_err(|_| "unread")?,
     };
     let mut file = File::open(journal).map_err(|_| "unread")?;
-    let start = record(&mut file)?.ok_or("damaged")?;
+    kind(|| record(&mut file))
+}
+
+/// The session of the solve in `folder`, by the first record of its journal, if that reads.
+pub(crate) fn session(folder: &Path) -> Option<String> {
+    let start = record(&mut File::open(folder.join("journal")).ok()?).ok()??;
+    start.get("session").and_then(Value::as_str).map(str::to_owned)
+}
+
+/// [`begun`] by the first records themselves, which `next` gives one after the other.
+pub(crate) fn kind(
+    mut next: impl FnMut() -> Result<Option<Value>, &'static str>,
+) -> Result<(bool, Option<Puzzle>), &'static str> {
+    let start = next()?.ok_or("damaged")?;
     let of = |record: &Value, name: &str| record.get(name).and_then(Value::as_str).map(str::to_owned);
     if of(&start, "record").as_deref() != Some("command_session") {
         return Err("other");
@@ -247,7 +261,7 @@ fn begun(found: &Found) -> Result<(bool, Option<Puzzle>), &'static str> {
             of(action, "row").as_deref() == Some(row) && of(action, "command").is_some_and(|c| c.starts_with("start/"))
         })
     };
-    let (first, second) = (record(&mut file)?, record(&mut file)?);
+    let (first, second) = (next()?, next()?);
     let practice = made_by(&first, "session.practice");
     let puzzle = if made_by(&second, "jumble.on") { Puzzle::JumbleOn } else { Puzzle::JumbleOff };
     Ok((practice, (practice || made_by(&first, "session.new")).then_some(puzzle)))

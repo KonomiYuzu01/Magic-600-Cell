@@ -242,7 +242,7 @@ fn choices_and_state_survive_changes_to_the_live_layer_together() {
     let live = turns.layer().unwrap();
     live.set_selected_piece(Some(237)).unwrap();
     assert_ne!(copy.revision.digest, live.revision().digest);
-    let mut worker = copy.layer().unwrap();
+    let mut worker = copy.layer();
     assert_eq!(worker.snapshot().digest(), copy.revision.digest);
     let mut bridge = copy.bridge(&mut worker, "copy");
     let picked = bridge
@@ -255,6 +255,82 @@ fn choices_and_state_survive_changes_to_the_live_layer_together() {
     let Value::Record(record) = picked else { panic!("a record") };
     let expected = Value::list(vec![Value::int(115)]);
     assert!(c600_run::value::equal(record.get("picked").unwrap(), &expected));
+    drop(turns);
+    bench.close();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// With Jumble off the read of a row that only a jumbled solve has says so (F15 of the stage 3 player): it was refused as
+/// one that a script may not make at all. What nobody has stays refused as that.
+#[test]
+fn a_jumble_read_with_jumble_off_names_jumble() {
+    let (mut turns, bench, folder) = open("jumble-reads");
+    let copy = Copied::of(turns.layer().unwrap(), None);
+    let mut worker = copy.layer();
+    let (frame, _) = mpsc::channel();
+    let stop = Stop::default();
+    let mut desk = Desk {
+        bridge: copy.bridge(&mut worker, "copy"),
+        changes: Collector::default(),
+        pad: Pad::default(),
+        copied: &copy,
+        frame: &frame,
+        stop: &stop,
+        steps: 1,
+        proposed: false,
+        control: false,
+    };
+    let ty = kernel_rows::choices_type();
+    let alone = ["heights", "height_counts", "nu", "rim_summary", "sticker_test", "label_checkpoint"];
+    let keyed = ["covers", "straddlers", "units", "word_check", "classify", "retained_checkpoint"];
+    let mut reads: Vec<_> = alone.iter().map(|query| Request::Snapshot { query, ty: &ty }).collect();
+    reads.extend(keyed.iter().map(|query| Request::SnapshotWith { query, arg: b"57", ty: &ty }));
+    reads.push(Request::Kernel { op: KernelOp::Snapshot(IrPuzzle::Jumbling), args: &[], ty: &ty });
+    for read in &reads {
+        assert_eq!(desk.tariff(read).err(), Some(MENU_WORD_NEEDS_JUMBLE_ON), "{read:?}");
+        assert_eq!(desk.perform(read).err(), Some(MENU_WORD_NEEDS_JUMBLE_ON), "{read:?}");
+    }
+    let nobodys = Request::Snapshot { query: "no_such_read", ty: &ty };
+    assert_eq!((desk.tariff(&nobodys).err(), desk.perform(&nobodys).err()), (Some(NOT_GRANTED), Some(NOT_GRANTED)));
+    // Both puzzles have a read of this name, and it is served here.
+    let protection = Request::SnapshotWith { query: kernel_rows::PROTECTION, arg: b"57", ty: &ty };
+    assert_ne!(desk.tariff(&protection).err(), Some(MENU_WORD_NEEDS_JUMBLE_ON));
+    drop(turns);
+    bench.close();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// P5-H: a run reads a copy under the locks that were closed when it started, the layers too, whatever the solver opens
+/// or closes while it runs.
+#[test]
+fn a_run_derives_under_the_layers_that_were_closed_when_it_started() {
+    let (mut turns, bench, folder) = open("copied-layers");
+    let layer = turns.layer().unwrap();
+    assert!(layer.lets_turn(&[1]).unwrap());
+    let (kernel, effect) =
+        (layer.kernel().clone(), layer.kernel().effect(&layer.kernel().word(&[1]).unwrap()).unwrap());
+    let slot = effect.source().iter().zip(effect.destination()).find(|(from, to)| from != to).unwrap().0;
+    let list = |members: &[i64]| Json::Array(members.iter().map(|&n| Json::Int(n)).collect());
+    let place = i64::from(kernel.slot_positions()[*slot as usize]);
+    let holds = [("places", list(&[place])), ("pieces", list(&[])), ("groups", list(&[])), ("orbits", list(&[]))];
+    let args = [("name", text("Cross")), ("holds", json::object(holds)), ("on", Json::Bool(true))];
+    turns.invoke("protection.layer.save", json::object(args)).unwrap();
+    let live = turns.layer().unwrap();
+    let copy = Copied::of(live, None);
+    let layers = live.solve_locks(&json::object([])).unwrap();
+    let saved = layers.get("layers").and_then(Json::as_array).unwrap()[0].get("layer").unwrap().clone();
+    turns.invoke("protection.layer.remove", json::object([("layer", saved), ("confirm", Json::Bool(true))])).unwrap();
+    assert!(turns.layer().unwrap().lets_turn(&[1]).unwrap(), "the solver opened it");
+
+    let mut worker = copy.layer();
+    assert!(!worker.lets_turn(&[1]).unwrap(), "the copy has the locks of its start");
+    let mut bridge = copy.bridge(&mut worker, "copy");
+    let mut ask =
+        |op, args: &[Value], ty| bridge.perform(&Request::Kernel { op, args, ty: &c600_ir::build::exact(ty) }).unwrap();
+    let base = ask(KernelOp::Snapshot(IrPuzzle::Full), &[], Ty::State(IrPuzzle::Full));
+    let end = ask(KernelOp::Derive, &[base, Value::word(&[1])], Ty::Derivation(IrPuzzle::Full));
+    let Value::Sum(end) = end else { panic!("a derivation") };
+    assert_eq!(end.ctor(), "refused");
     drop(turns);
     bench.close();
     std::fs::remove_dir_all(folder).unwrap();
@@ -389,6 +465,7 @@ fn the_ends_that_are_kept_have_bounds() {
         entry: "shown".into(),
         text: String::new(),
         came: Came::Own,
+        author: Author::Own,
         closure: String::new(),
         source: String::new(),
         reference: String::new(),
@@ -403,6 +480,7 @@ fn the_ends_that_are_kept_have_bounds() {
         wants: Vec::new(),
         unfilled: None,
         uses: Vec::new(),
+        leans: Vec::new(),
         identity: Identity::full(),
     };
     let mut ends = Ends::default();

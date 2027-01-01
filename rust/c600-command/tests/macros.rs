@@ -23,6 +23,8 @@ use c600_kernel::Kernel;
 use c600_run::boundary::{admit_preview, Pins, Store as Kept};
 use c600_run::provenance::{self, Author, Json, Pin, Producer, Profile};
 
+mod older;
+
 const SELECT: &str = "macro.select";
 const ADD: &str = "macro.add";
 const EDIT: &str = "operation.phase.edit";
@@ -235,9 +237,10 @@ impl Fixture {
         error
     }
 
+    /// A step of the history that macros, their notes and the draft stand in.
     fn step(&mut self, direction: Direction) {
-        let hint = self.layer.undo_hint(direction).unwrap();
-        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        let hint = self.layer.desk_hint(direction).unwrap();
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
         let answer = self.call(row, json::object([("hint", hint.to_json())]));
         assert_eq!(answer.status.code(), None, "{row}: {:?}", answer.status);
     }
@@ -328,14 +331,13 @@ fn the_note_of_a_macros_word_names_its_record_and_version() {
         assert!(matches!(done.status, Status::Committed(_)), "{:?}", done.status);
         origin.to_json()
     };
-    // The step between them took the macro back.
-    let mut said = vec![commit(None, whole()), commit(Some(2), whole().part(2, 3))];
-    said.insert(1, Origin::Workspace.to_json());
+    // What takes the macro back between them is a step of the desk.
+    let said = [commit(None, whole()), commit(Some(2), whole().part(2, 3))];
     for layer in [&f.layer, &open(f.layer.store().clone())] {
         let page = [("history", text("moves")), ("limit", Value::Int(3)), ("before", Value::Null), ("at", Value::Null)];
         let page = layer.history_page(&json::object(page)).unwrap();
         let entries = page.get("entries").and_then(Value::as_array).unwrap();
-        let origins: Vec<_> = entries.iter().rev().map(|entry| entry.get("origin").unwrap().clone()).collect();
+        let origins: Vec<_> = entries.iter().rev().map(|e| e.get("origin").unwrap().clone()).collect();
         assert_eq!(origins, said);
     }
 }
@@ -799,13 +801,13 @@ fn no_program_reaches_the_macros() {
     assert_eq!(f.call(SELECT, select(revision("m", 1))).status, Status::Accepted);
 }
 
-/// The solver's pick of a target belongs to the state it was picked at. A playback stops at it, and the step action
+/// The solver's pick of a target belongs to the state it was picked at. A playback of a recording that an earlier build
+/// made stops at it, and the step action
 /// does not bind the old pick to a head that has moved since; the solver picks again and plays on from the next step.
 #[test]
 fn a_played_target_stops_for_the_solver_and_never_binds_an_old_pick() {
-    use c600_command::{MemoryRecorder, PlayStatus, RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW};
+    use c600_command::{MemoryRecorder, PlayStatus, Recorded, RECORDING_PLAY_ROW};
     let mut f = fixture();
-    f.layer.set_recorder(Box::new(MemoryRecorder::new())).unwrap();
     let kernel = &model().0;
     let rows = kernel.positions(&kernel.solved(), &(0..1200).collect::<Vec<_>>()).unwrap();
     let first = rows.iter().find(|r| r.orbit >= 0).unwrap();
@@ -814,13 +816,14 @@ fn a_played_target_stops_for_the_solver_and_never_binds_an_old_pick() {
     let pick = |piece: i64, home: i64| json::object([("piece", Value::Int(piece)), ("destination", Value::Int(home))]);
 
     f.write(MACRO_SAVE_ROW, save("m", recipe(&[1])));
-    f.call(RECORDING_START_ROW, json::object([("name", text("r"))]));
-    assert_eq!(f.call(SELECT, select(revision("m", 1))).status, Status::Accepted);
-    f.write(solving::TARGET_ROW, pick(first, same));
-    f.write(EDIT, edit("Core", typed("word[3]")));
-    f.call(RECORDING_STOP_ROW, json::object([("recording", text("r"))]));
-    let steps: Vec<_> = f.layer.recording("r").unwrap().steps.iter().map(|step| step.row.clone()).collect();
-    assert_eq!(steps, [solving::TARGET_ROW, EDIT], "a selection is no step of the work");
+    let mut tape = older::Tape::start(&f.layer, "r");
+    for (row, args) in [(solving::TARGET_ROW, pick(first, same)), (EDIT, edit("Core", typed("word[3]")))] {
+        let answer = tape.press(&mut f.layer, &mut f.shell, row, args);
+        assert!(matches!(answer.status, Status::Completed(_)), "{row}: {:?}", answer.status);
+    }
+    let (made, recorder) = (tape.stop(&f.layer, |_| None), MemoryRecorder::new());
+    recorder.put(Recorded { recordings: [("r".to_owned(), made)].into(), ..Recorded::default() });
+    f.layer.set_recorder(Box::new(recorder)).unwrap();
     f.write(solving::TARGET_ROW, pick(same, first));
     let play = |f: &mut Fixture, args: Value| {
         let answer = f.call(RECORDING_PLAY_ROW, args);
@@ -963,6 +966,12 @@ impl Fixture {
 
     fn turn(&mut self, moves: &[i64]) -> u64 {
         self.play(json::object([("draft", recipe(moves))]))
+    }
+
+    fn turn_back(&mut self) {
+        let hint = self.layer.undo_hint(Direction::Undo).unwrap();
+        let answer = self.call("session.undo", json::object([("hint", hint.to_json())]));
+        assert_eq!(answer.status.code(), None, "{:?}", answer.status);
     }
 
     /// What the history answers for `save` at the entry `last`, or for the entries `first` to `last`.
@@ -1199,7 +1208,7 @@ fn a_look_at_a_macro_shows_the_version_that_was_asked_for() {
     f.play(alone("m", 3));
     let origin = f.layer.store().notes.last_key_value().unwrap().1.origin.clone();
     assert_eq!(origin, Some(Origin::Macro { record: macro_record("m"), version: 3 }));
-    f.step(Direction::Undo);
+    f.turn_back();
     assert_eq!(f.layer.head_entry(), None);
     // The draft is another matter: a look does not touch it.
     assert!(f.layer.record(CORE).is_none());
@@ -1337,8 +1346,8 @@ fn entries_of_the_history_are_saved_with_what_they_are() {
     assert_eq!(f.saved("one").letters, [3]);
 
     // An entry that another one replaced still has its word, but none of them follow each other over the fork.
-    for _ in 0..4 {
-        f.step(Direction::Undo);
+    for _ in 0..2 {
+        f.turn_back();
     }
     let other = f.turn(&[11]);
     f.write(MACRO_SAVE_ROW, save("old", entries(second, second)));

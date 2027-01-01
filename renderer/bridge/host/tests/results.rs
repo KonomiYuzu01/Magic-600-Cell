@@ -357,7 +357,12 @@ fn did(receipt: &Value) -> [String; 6] {
 
 /// The arguments of the next undo or redo, from the newest receipt alone.
 fn step_back(receipt: &Value, way: &str) -> Value {
-    json::object([("hint", field(receipt, &format!("history/mechanical/{way}"))), ("confirm", Value::Bool(true))])
+    step_of(receipt, "mechanical", way)
+}
+
+/// The arguments of the next step `way` of the history `side`, as the receipt gives them.
+fn step_of(receipt: &Value, side: &str, way: &str) -> Value {
+    json::object([("hint", field(receipt, &format!("history/{side}/{way}"))), ("confirm", Value::Bool(true))])
 }
 
 /// `args` with the field at `at` replaced.
@@ -506,7 +511,7 @@ fn a_keyed_turn_is_made_once_more_by_the_arguments_of_its_receipt() {
     run.settle();
 }
 
-/// Item 3 and item 1 together: a mixed session with Jumble on. Each receipt alone says what the command did to both
+/// Item 3 and item 1 together: a mixed session with Jumble on. Each receipt alone says what the command did to the
 /// histories and which state shows it, the shell takes the next undo's arguments from it, and only a changed state
 /// reaches the adoption worker.
 #[test]
@@ -542,43 +547,58 @@ fn a_mixed_sequence_gives_each_command_its_receipt_and_only_new_states_a_picture
     let redo = next(["session.redo", "committed", "mechanical", "redo", "2", "2"], 5);
     assert_eq!(field(&redo, "after/digest"), turned);
 
-    // The opening's `jumble.on` is the first step of the history. Protection is a step of the same history and moves no piece.
+    // The opening's `jumble.on` is the first step of the moves. Protection is a step of no history and moves no piece.
     run.invoke("protection.orbit.set", json::object([("orbits", Value::Array(vec![int(0)]))]));
-    let protect = next(["protection.orbit.set", "committed", "mechanical", "step", "3", "3"], 5);
+    let protect = next(["protection.orbit.set", "committed", "none", "-", "2", "2"], 5);
+    assert_eq!(field(&protect, "history/desk/after").canonical(), r#"{"cursor":0,"length":0}"#);
     assert_eq!(field(&protect, "after/digest"), turned);
     assert_eq!(run.press("KeyJ").0, M6H_PRESS_REFUSED);
-    let refused = next([twist_row, "refused", "none", "-", "3", "3"], 5);
+    let refused = next([twist_row, "refused", "none", "-", "2", "2"], 5);
     assert_eq!(field(&refused, "code"), string("KN2:protection.piece_would_move"));
     assert_eq!(field(&refused, "before"), field(&refused, "after"));
+    // The undo takes the turn beneath the lock, and the lock keeps it.
     run.invoke("session.undo", step_back(&refused, "undo"));
-    let free = next(["session.undo", "committed", "mechanical", "undo", "2", "3"], 5);
+    let kept = next(["session.undo", "refused", "none", "-", "2", "2"], 5);
+    assert_eq!(field(&kept, "code"), string("KN2:protection.piece_would_move"));
+    run.invoke("protection.orbit.unlock", json::object([("confirm", Value::Bool(true)), ("orbit", int(0))]));
+    let unlocked = next(["protection.orbit.unlock", "committed", "none", "-", "2", "2"], 5);
+    run.invoke("session.undo", step_back(&unlocked, "undo"));
+    let free = next(["session.undo", "committed", "mechanical", "undo", "1", "2"], 6);
 
     // A refused twist and a twist by the menu's identity leave the redo that is there.
     run.invoke(twist_row, args.clone());
-    let stale = next([twist_row, "refused", "none", "-", "2", "3"], 5);
+    let stale = next([twist_row, "refused", "none", "-", "1", "2"], 6);
     let request = field(&args, "letter/request").as_str().expect("a request").to_owned();
     let request = format!("{}|0\n", request.trim_end().rsplit_once('|').expect("an item").0);
     let identity = with(&args, &["letter", "request"], string(&request));
     run.invoke(twist_row, with(&identity, &["revision"], field(&free, "after")));
-    let nothing = next([twist_row, "no_effect", "none", "-", "2", "3"], 5);
+    let nothing = next([twist_row, "no_effect", "none", "-", "1", "2"], 6);
     assert_eq!(field(&nothing, "code"), string("KN2:input.recipe_shape"));
     for receipt in [&stale, &nothing] {
-        let histories = |at| ["mechanical", "workspace"].map(|side| field(receipt, &format!("history/{side}/{at}")));
+        let sides = ["mechanical", "workspace", "desk"];
+        let histories = |at| sides.map(|side| field(receipt, &format!("history/{side}/{at}")));
         assert_eq!(histories("before"), histories("after"));
+        assert_ne!(field(receipt, "history/mechanical/redo"), Value::Null);
         assert_eq!(field(receipt, "history/mechanical/redo"), field(&free, "history/mechanical/redo"));
     }
 
-    // A workspace record is a step too, and drops the redo as any new step does.
+    // A record is a step of the desk, and leaves the turn its redo.
     run.invoke("grip.rebind", rebind());
-    let record = next(["grip.rebind", "committed", "mechanical", "step", "3", "3"], 5);
-    run.invoke("session.undo", step_back(&record, "undo"));
-    let undone = next(["session.undo", "committed", "mechanical", "undo", "2", "3"], 5);
-    run.invoke("session.undo", step_back(&undone, "undo"));
-    next(["session.undo", "committed", "mechanical", "undo", "1", "3"], 6);
+    let record = next(["grip.rebind", "committed", "desk", "step", "1", "2"], 6);
+    assert_eq!(field(&record, "history/desk/after").canonical(), r#"{"cursor":1,"length":1}"#);
+    assert_eq!(field(&record, "history/desk/redo"), Value::Null);
+    run.invoke("desk.undo", step_of(&record, "desk", "undo"));
+    let undone = next(["desk.undo", "committed", "desk", "undo", "1", "2"], 6);
+    run.invoke("desk.redo", step_of(&undone, "desk", "redo"));
+    let again = next(["desk.redo", "committed", "desk", "redo", "1", "2"], 6);
+    run.invoke("session.redo", step_back(&again, "redo"));
+    let turned_again = next(["session.redo", "committed", "mechanical", "redo", "2", "2"], 7);
+    assert_eq!(field(&turned_again, "after/digest"), turned);
+    assert_eq!(field(&turned_again, "history/desk/after"), field(&record, "history/desk/after"));
 
     // A whole word commits only after a frame showed its preview: `preview_commit.rs` reads its receipt.
     assert_eq!(run.frame().0, M6H_OK);
-    let (pass, control) = run.close(6);
+    let (pass, control) = run.close(7);
     assert!(pass, "{}", control.canonical());
     assert_eq!(field(&control, "form"), string("journal"));
 }

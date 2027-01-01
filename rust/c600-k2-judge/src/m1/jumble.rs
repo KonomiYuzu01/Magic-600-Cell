@@ -1,6 +1,8 @@
 //! Short Jumble tasks. Only the original solve's current opening counts.
 use super::*;
 use c600_jumble::{observe::cuts, q5, state::State, twist::Twist};
+#[cfg(test)]
+mod tests;
 
 pub fn m7(report:&Value, rows:&[Value], driver:&[Value], pictures:&[Picture], start:Result<&Value>) -> (Outcome,[Outcome;3]) {
     let mut lines = [Unprovable;3];

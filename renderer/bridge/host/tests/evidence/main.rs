@@ -7,6 +7,8 @@
 mod common;
 #[path = "../clock/mod.rs"]
 mod clock;
+#[path = "../../../tests/older/mod.rs"]
+mod older;
 mod scenes;
 
 use std::collections::BTreeMap;

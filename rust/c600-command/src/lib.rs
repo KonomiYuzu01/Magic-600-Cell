@@ -288,9 +288,9 @@
 //!     engine's `Digest<literal word>` of the twist, and its `pre` and `post` are pose digests. The move is a node of
 //!     the move tree that holds the twist; the state revision advances and the mode stays.
 //!   - Pose protection (finding B5, the owner's reading of 18 November 2026). A pose move is derived under the policy
-//!     in force with the jumbling engine's pieces that carry the protected orbits as pose-protected pieces
-//!     (`jumble::protected_pieces`: both models read `slot_piece` and `orbit_id` from `assets/model.npz`, so the pieces
-//!     of orbit o are those whose `orbit_id` is o). One that would move such a piece is the engine's
+//!     in force with the pieces that the closed locks hold as pose-protected pieces (`layer/locks.rs`: for a locked orbit
+//!     the pieces that carry it; both models read `slot_piece` and `orbit_id` from `assets/model.npz`, so the pieces of
+//!     orbit o are those whose `orbit_id` is o). One that would move such a piece is the engine's
 //!     `KN2:protection.piece_would_move` and changes nothing. The engine judges the pieces at the pose level
 //!     (`m_A(w) = 1`, KN1.11), which is stricter than the label verdict, so no label verdict crosses into Jumble
 //!     (chapter 03: no label-to-pose transport) and a round trip through Jumble moves no protected orbit. From solved,
@@ -666,7 +666,7 @@
 //!     [`CommandLayer::applied_filter_stands`] says whether the present is still what it captured.
 //!   - A workspace completion of a row whose undo class is `workspace` is one undoable action: a language-defined
 //!     workspace row's (LG3.5, LB7.2; LP2's reading 18), `filter.apply`'s, and since the command table's freeze
-//!     `set.save`'s, `filter.save`'s and `structure.layer`'s too (LB7.2, CM.17). `session.undo` and `session.redo`
+//!     `set.save`'s, `filter.save`'s and `structure.layer`'s too (LB7.2, CM.17). `desk.undo` and `desk.redo`
 //!     write each of its records' values before or after it again as one action, answering `committed` with equal
 //!     puzzle hashes and advancing the workspace revision and the records' versions (LI.26). The journal keeps the
 //!     writes in `records`, where an undo's value is `null` when it leaves the record empty. A replay decides
@@ -684,18 +684,21 @@
 
 #![forbid(unsafe_code)]
 
+pub mod actions;
 pub mod assistance;
 pub mod availability;
 pub mod budget;
 pub mod customisation;
 pub mod disclosure;
 pub mod documents;
+pub mod film;
 pub mod filter;
 mod forms;
 pub mod frame;
 pub mod grip;
 pub mod journal;
 pub mod jumble;
+pub mod jumble_engine;
 pub mod keys;
 pub mod layer;
 pub mod macros;
@@ -709,21 +712,23 @@ pub mod shell;
 pub mod store;
 pub mod table;
 pub mod token;
+pub mod tree;
 pub mod twist;
 pub mod values;
 pub mod view;
 pub mod worksheet;
 pub mod workspace;
 
+pub use actions::{ActionLog, Actions, SharedHistory};
 pub use availability::{Availability, AvailabilityKey};
 pub use budget::Budget;
 pub use disclosure::{key_of, Disclosure, Key, KEYS, STEPS};
 pub use documents::{
-    document_row, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, Made, Reserved,
-    SolveMoment, TextsMoment, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
-    DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW,
-    LOG_IMPORT_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
-    WHOLE_SESSION,
+    document_row, BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, Made,
+    Opened, Reserved, SolveMoment, TextsMoment, BACKUP_ROW, BOX_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW,
+    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW,
+    KEYMAP_CHECK_ROW, KEYMAP_EXPORT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_CHECK_ROW,
+    MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 pub use filter::{
     decode_legacy_apply_ref, decode_legacy_layer_predicate, decode_saved_filter_name, filter_record_owner_allows,
@@ -742,31 +747,37 @@ pub use frame::{FrameChain, FrameStamp, HeadlessFrames, PresentedFrame, ShownPre
 pub use grip::{SlotMap, GRIP_REBIND_ROW, SLOT_MAP_RECORD};
 pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOURNAL_ROW};
 pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
+pub use jumble_engine::JumbleEngine;
 pub use keys::{BindingSpec, KeyMap};
 pub use layer::check::{BuiltCheck, CheckJob, CHECK_ROW};
 pub use layer::completion::{CompletionReading, Moment, MomentKind};
 pub use layer::computing::{BuiltPreview, PreviewJob};
 pub use layer::effort::{Effort, Far, Watch as EffortWatch};
+pub use layer::kept;
 pub use layer::library::{
     LibraryMacro, LibraryWord, MacroRevisionRef, MACRO_ADD_ROW, MACRO_REPLACE_ROW, MACRO_SELECT_ROW,
 };
 pub use layer::listing::{BuiltRepairList, RepairListJob};
+pub use layer::lock_rows::{CarriedGroup, CarriedLayer};
 pub use layer::macro_notes::{MacroNote, Tile, MACRO_METADATA_ROW};
 pub use layer::marks::{MARK_PREFIX, RESTORE_ROW as CHECKPOINT_RESTORE_ROW, SAVE_ROW as CHECKPOINT_SAVE_ROW};
 pub use layer::notes::{Note, Origin, NOTE_BYTES};
+pub use layer::piece::{HeldBy, Holders, Holding, LibraryRecords, LineEnd};
 pub use layer::scramble::{
     jumble_scramble_draft, jumble_scramble_letters, BuiltJumbleScramble, JumbleScrambleJob, Scramble, GENERATOR,
     JUMBLE_GENERATOR, JUMBLE_LATTICE_TURNS, JUMBLE_SCRAMBLE_RECORD, JUMBLE_SCRAMBLE_ROW, SCRAMBLE_ROW,
 };
 pub use layer::setups::TableWay;
 pub use layer::solving;
+/// One of the three histories of ADR-D01.14, by the name of the type inside the layer.
 pub use layer::History as StepHistory;
 pub use layer::{
     object_copy_args, rollback_step, run_is_stale, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm,
     ExpectedKind, FindResult, HistoryPosition, Invocation, JobOutput, LiveJob, MonotonicClock, NameReadError,
     NameReason, NamesBuild, NamesTable, Object, Played, Position, Preview, PreviewHead, PreviewState, ProgramJob,
-    ResolvedObject, Rollback, RunEnd, RunWord, TowerAtHead, WordPreview, EXPLORE_ROW, FIND_LIMIT, LAYOUT_REDO_ROW,
-    LAYOUT_UNDO_ROW, OBJECT_COPY_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
+    ResolvedObject, Rollback, RunEnd, RunWord, TowerAtHead, WayHere, WordPreview, CLAIM_EDIT_ROW, CLAIM_MAKE_ROW,
+    DESK_REDO_ROW, DESK_UNDO_ROW, EXPLORE_ROW, FIND_LIMIT, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, OBJECT_COPY_ROW,
+    ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
 };
 pub use macros::{Alphabet, Macro, MACRO_SAVE_ROW};
 pub use palette::{Palette, PaletteEntry, FIND_ROW};
@@ -786,8 +797,8 @@ pub use shell::{
     draft_args, refresh_display, report, word_draft, DisplayStatus, Refresh, Report, Shell, DISPLAY_OUT_OF_DATE,
 };
 pub use store::{
-    identity_from_json, identity_json, policy_from_name, policy_name, Fate, Genesis, History, MemoryStore, Profile,
-    Reopen, Store, Transaction, TransactionKind,
+    class_before, identity_from_json, identity_json, policy_from_name, policy_name, Fate, Genesis, History,
+    unread, MemoryStore, Profile, Reopen, Stands, Store, Transaction, TransactionKind,
 };
 pub use table::{
     Binding, Dependency, Grant, Kind, Lane, Metadata, Overlay, PreviewRule, Registration, Row, Table, UndoClass,
@@ -807,6 +818,7 @@ pub use workspace::{
 /// The sources of the command layer and its loop runner, with the stored command table, hashed into [`build`].
 pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/Cargo.toml", include_bytes!("../Cargo.toml")),
+    ("c600-command/src/actions.rs", include_bytes!("actions.rs")),
     ("c600-command/src/assistance.rs", include_bytes!("assistance.rs")),
     ("c600-command/src/availability.rs", include_bytes!("availability.rs")),
     ("c600-command/src/bin/c600-jumble-route.rs", include_bytes!("bin/c600-jumble-route.rs")),
@@ -815,12 +827,14 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/customisation.rs", include_bytes!("customisation.rs")),
     ("c600-command/src/disclosure.rs", include_bytes!("disclosure.rs")),
     ("c600-command/src/documents.rs", include_bytes!("documents.rs")),
+    ("c600-command/src/film.rs", include_bytes!("film.rs")),
     ("c600-command/src/filter.rs", include_bytes!("filter.rs")),
     ("c600-command/src/forms.rs", include_bytes!("forms.rs")),
     ("c600-command/src/frame.rs", include_bytes!("frame.rs")),
     ("c600-command/src/grip.rs", include_bytes!("grip.rs")),
     ("c600-command/src/journal.rs", include_bytes!("journal.rs")),
     ("c600-command/src/jumble.rs", include_bytes!("jumble.rs")),
+    ("c600-command/src/jumble_engine.rs", include_bytes!("jumble_engine.rs")),
     ("c600-command/src/keys/binding.rs", include_bytes!("keys/binding.rs")),
     ("c600-command/src/keys/chord.rs", include_bytes!("keys/chord.rs")),
     ("c600-command/src/keys/context.rs", include_bytes!("keys/context.rs")),
@@ -829,8 +843,11 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/keys/mod.rs", include_bytes!("keys/mod.rs")),
     ("c600-command/src/layer.rs", include_bytes!("layer.rs")),
     ("c600-command/src/layer/ahead.rs", include_bytes!("layer/ahead.rs")),
+    ("c600-command/src/layer/blocks.rs", include_bytes!("layer/blocks.rs")),
+    ("c600-command/src/layer/branches.rs", include_bytes!("layer/branches.rs")),
     ("c600-command/src/layer/check.rs", include_bytes!("layer/check.rs")),
     ("c600-command/src/layer/completion.rs", include_bytes!("layer/completion.rs")),
+    ("c600-command/src/layer/compose.rs", include_bytes!("layer/compose.rs")),
     ("c600-command/src/layer/computing.rs", include_bytes!("layer/computing.rs")),
     ("c600-command/src/layer/documents.rs", include_bytes!("layer/documents.rs")),
     ("c600-command/src/layer/earlier.rs", include_bytes!("layer/earlier.rs")),
@@ -840,16 +857,23 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/filter_preview.rs", include_bytes!("layer/filter_preview.rs")),
     ("c600-command/src/layer/filter_writes.rs", include_bytes!("layer/filter_writes.rs")),
     ("c600-command/src/layer/filters.rs", include_bytes!("layer/filters.rs")),
+    ("c600-command/src/layer/goals.rs", include_bytes!("layer/goals.rs")),
     ("c600-command/src/layer/history.rs", include_bytes!("layer/history.rs")),
+    ("c600-command/src/layer/kept.rs", include_bytes!("layer/kept.rs")),
     ("c600-command/src/layer/library.rs", include_bytes!("layer/library.rs")),
     ("c600-command/src/layer/lifecycle.rs", include_bytes!("layer/lifecycle.rs")),
     ("c600-command/src/layer/listing.rs", include_bytes!("layer/listing.rs")),
+    ("c600-command/src/layer/lock_rows.rs", include_bytes!("layer/lock_rows.rs")),
+    ("c600-command/src/layer/locks.rs", include_bytes!("layer/locks.rs")),
     ("c600-command/src/layer/look.rs", include_bytes!("layer/look.rs")),
     ("c600-command/src/layer/macro_notes.rs", include_bytes!("layer/macro_notes.rs")),
     ("c600-command/src/layer/marks.rs", include_bytes!("layer/marks.rs")),
     ("c600-command/src/layer/names.rs", include_bytes!("layer/names.rs")),
+    ("c600-command/src/layer/next.rs", include_bytes!("layer/next.rs")),
     ("c600-command/src/layer/notes.rs", include_bytes!("layer/notes.rs")),
     ("c600-command/src/layer/origins.rs", include_bytes!("layer/origins.rs")),
+    ("c600-command/src/layer/piece.rs", include_bytes!("layer/piece.rs")),
+    ("c600-command/src/layer/plan.rs", include_bytes!("layer/plan.rs")),
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),
     ("c600-command/src/layer/preview.rs", include_bytes!("layer/preview.rs")),
     ("c600-command/src/layer/record_file.rs", include_bytes!("layer/record_file.rs")),
@@ -857,9 +881,13 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/run_preview.rs", include_bytes!("layer/run_preview.rs")),
     ("c600-command/src/layer/scramble.rs", include_bytes!("layer/scramble.rs")),
     ("c600-command/src/layer/setups.rs", include_bytes!("layer/setups.rs")),
+    ("c600-command/src/layer/shelves.rs", include_bytes!("layer/shelves.rs")),
+    ("c600-command/src/layer/sockets.rs", include_bytes!("layer/sockets.rs")),
     ("c600-command/src/layer/solve_record.rs", include_bytes!("layer/solve_record.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
+    ("c600-command/src/layer/stretches.rs", include_bytes!("layer/stretches.rs")),
     ("c600-command/src/layer/timer.rs", include_bytes!("layer/timer.rs")),
+    ("c600-command/src/layer/variants.rs", include_bytes!("layer/variants.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),
     ("c600-command/src/macros.rs", include_bytes!("macros.rs")),
     ("c600-command/src/palette.rs", include_bytes!("palette.rs")),
@@ -872,6 +900,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/store.rs", include_bytes!("store.rs")),
     ("c600-command/src/table.rs", include_bytes!("table.rs")),
     ("c600-command/src/token.rs", include_bytes!("token.rs")),
+    ("c600-command/src/tree.rs", include_bytes!("tree.rs")),
     ("c600-command/src/twist.rs", include_bytes!("twist.rs")),
     ("c600-command/src/values.rs", include_bytes!("values.rs")),
     ("c600-command/src/view.rs", include_bytes!("view.rs")),

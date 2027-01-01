@@ -17,7 +17,6 @@ pub const PAGE_BYTES: usize = 128 * 1024;
 const NO_SCRAMBLE: &str = "A scramble is not saved as a macro.";
 const NO_WORD: &str = "Only turns that the solver committed with Jumble off become a macro: no start, reset or import.";
 const NO_RUN: &str = "These entries do not follow each other.";
-const NO_BRANCH: &str = "A branch is not continued here: go back to a place that you marked on it.";
 /// What the page says when an action of this opening has no note because the note could not be written.
 const NO_TIME: &str = "Time not recorded.";
 
@@ -25,6 +24,7 @@ const NO_TIME: &str = "Time not recorded.";
 pub(super) struct Ledger {
     moves: BTreeMap<u64, Entry>,
     layout: BTreeMap<u64, Entry>,
+    desk: BTreeMap<u64, Entry>,
     rollback: Option<Gesture>,
     // Release edges on the current branch, indexed in durable action order.
     undo_releases: BTreeSet<u64>,
@@ -101,14 +101,30 @@ impl Ledger {
         Ledger { states: earlier::States::at(start), ..Ledger::default() }
     }
 
-    /// Where the head stood after entry `order` of either history; `None` for a number that is no entry.
+    /// Where the head stood after entry `order` of any history; `None` for a number that is no entry.
     pub(super) fn head_after(&self, order: u64) -> Option<u64> {
-        self.moves.get(&order).or_else(|| self.layout.get(&order)).map(|entry| entry.head)
+        [&self.moves, &self.layout, &self.desk].into_iter().find_map(|entries| entries.get(&order)).map(|e| e.head)
+    }
+
+    /// Lists the entry `order` of the moves with the history of the desk from now on ([`CommandLayer::take_over`]).
+    pub(super) fn take_over(&mut self, order: u64) {
+        let entry = self.moves.remove(&order).expect("a stacked push");
+        self.desk.insert(order, entry);
+    }
+
+    /// Whether one of these actions of the move history needs the solver's word to be taken back or repeated.
+    fn releases(&self, edges: &BTreeSet<u64>, orders: impl std::ops::RangeBounds<u64>) -> bool {
+        edges.range(orders).any(|order| self.moves.contains_key(order))
     }
 
     /// The provenance block of move entry `order`.
     pub(super) fn block(&self, order: u64) -> Option<&str> {
         self.moves.get(&order)?.block.as_deref()
+    }
+
+    /// The row that made the entry `order` of the move history.
+    pub(super) fn row(&self, order: u64) -> Option<&str> {
+        self.moves.get(&order).map(|entry| &*entry.row)
     }
 
     /// The literal digests of the words that a program made and an entry of the moves committed, each with its maker, the
@@ -128,6 +144,7 @@ impl Ledger {
         match history {
             History::Moves => &self.moves,
             History::Layout => &self.layout,
+            History::Desk => &self.desk,
         }
     }
 
@@ -135,6 +152,7 @@ impl Ledger {
         match history {
             History::Moves => &mut self.moves,
             History::Layout => &mut self.layout,
+            History::Desk => &mut self.desk,
         }
     }
 
@@ -151,6 +169,7 @@ impl<S: Store> CommandLayer<S> {
         let (history, change, redo) = match tree {
             Tree::Push { change, .. } => (History::Moves, Some(change), self.redo.as_slice()),
             Tree::LayoutPush(change) => (History::Layout, Some(change), self.layout_redo.as_slice()),
+            Tree::DeskPush(change) => (History::Desk, Some(change), self.desk_redo.as_slice()),
             // A durable completion can cut earlier writes, but pushes nothing
             // and does not replace any surviving redo branch.
             Tree::None => (History::Layout, None, &[][..]),
@@ -158,7 +177,7 @@ impl<S: Store> CommandLayer<S> {
                 self.ledger.rollback = self.gesture(t);
                 return;
             }
-            Tree::LayoutUndo | Tree::LayoutRedo => return,
+            Tree::LayoutUndo | Tree::LayoutRedo | Tree::DeskUndo | Tree::DeskRedo => return,
         };
         if history == History::Moves {
             self.ledger.rollback = None;
@@ -252,7 +271,7 @@ impl<S: Store> CommandLayer<S> {
         Ok(())
     }
 
-    /// Read {history: "moves" | "layout", limit, before, at}. Begin with
+    /// Read {history: "moves" | "layout" | "desk", limit, before, at}. Begin with
     /// null before and at. Continue with the previous page's next (exclusive
     /// stable number) and reading. A generation change invalidates the reading.
     /// A session name in both the revision and reading, and the rollback
@@ -418,7 +437,7 @@ impl<S: Store> CommandLayer<S> {
             let saved = self.turns_of(order).and_then(|_| self.availability(MACRO_SAVE_ROW));
             let hint = |()| object([("entry", number(order)), ("row", text(MACRO_SAVE_ROW))]);
             actions.insert("save".into(), saved.map_or_else(|error| unavailable(&error.detail), hint));
-            actions.insert("branch".into(), unavailable(NO_BRANCH));
+            actions.insert("branch".into(), self.branch_action(order));
         }
         let row = object([
             ("entry", number(order)),
@@ -434,6 +453,7 @@ impl<S: Store> CommandLayer<S> {
             ("letters", number(letters as u64)),
             ("witness", witness),
             ("partial", place(node.and_then(|n| n.partial))),
+            ("line", if history == History::Moves { number(self.lines.tree.line_of(order)) } else { Value::Null }),
             ("actions", Value::Object(actions)),
         ]);
         Import::mark(row, self.import_at(order))
@@ -441,8 +461,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// Resolve {history, at, entry, action, move?, from?} against a fresh reading.
     /// "undo" and "redo" are single steps. "rollback" undoes to an earlier
-    /// entry or rolls forward to a redo entry. Zero is only a rollback to
-    /// the start. The host still routes an opening undo through lifecycle
+    /// entry or rolls forward to a redo entry. "branch" goes to an entry of any
+    /// line. Zero is the start, to which only these two go. The host still routes an opening undo through lifecycle
     /// (only it knows whether a previous solve exists). For partial undo, move defaults
     /// to one letter back. "save" gives the row that keeps the entry, or the
     /// entries `from` to it, as a macro; the window adds the name. Copy returns
@@ -476,6 +496,7 @@ impl<S: Store> CommandLayer<S> {
         if order == 0 {
             return match (history, action) {
                 (History::Moves, "rollback") => Ok(self.roll_action(0)),
+                (History::Moves, "branch") => Ok(self.branch_action(0)),
                 _ => Err(gone()),
             };
         }
@@ -485,7 +506,7 @@ impl<S: Store> CommandLayer<S> {
         Ok(match action {
             "undo" => self.step_action(history, Direction::Undo, order),
             "redo" => self.step_action(history, Direction::Redo, order),
-            _ if history == History::Layout => return Err(form()),
+            _ if history != History::Moves => return Err(form()),
             "rollback" => self.roll_action(order),
             "partial" => self.partial_action(order, keep),
             "copy" | "preview" => {
@@ -505,7 +526,7 @@ impl<S: Store> CommandLayer<S> {
                 Import::mark(word, import.filter(|_| action == "preview"))
             }
             "save" => self.save_action(from.unwrap_or(order), order),
-            "branch" => unavailable(NO_BRANCH),
+            "branch" => self.branch_action(order),
             _ => return Err(form()),
         })
     }
@@ -514,11 +535,17 @@ impl<S: Store> CommandLayer<S> {
         let Some(hint) = self.hint(history, direction).filter(|h| h.target == order) else {
             return unavailable(code::UNDO_SUPERSEDED);
         };
-        let (row, confirm) = match (history, direction) {
-            (History::Moves, Direction::Undo) => ("session.undo", self.ledger.undo_releases.contains(&order)),
-            (History::Moves, Direction::Redo) => ("session.redo", self.ledger.redo_releases.contains(&order)),
-            (History::Layout, Direction::Undo) => (LAYOUT_UNDO_ROW, false),
-            (History::Layout, Direction::Redo) => (LAYOUT_REDO_ROW, false),
+        let row = match (history, direction) {
+            (History::Moves, Direction::Undo) => "session.undo",
+            (History::Moves, Direction::Redo) => "session.redo",
+            (History::Layout, Direction::Undo) => LAYOUT_UNDO_ROW,
+            (History::Layout, Direction::Redo) => LAYOUT_REDO_ROW,
+            (History::Desk, Direction::Undo) => DESK_UNDO_ROW,
+            (History::Desk, Direction::Redo) => DESK_REDO_ROW,
+        };
+        let confirm = match direction {
+            Direction::Undo => self.ledger.undo_releases.contains(&order),
+            Direction::Redo => self.ledger.redo_releases.contains(&order),
         };
         self.press_action(row, object([("hint", hint.to_json())]), confirm)
     }
@@ -531,9 +558,9 @@ impl<S: Store> CommandLayer<S> {
         // Undo excludes its destination; redo includes it. A single press
         // confirms all releases, even if a later step restores protection.
         let confirm = if target < head {
-            self.ledger.undo_releases.range(target + 1..=head).next().is_some()
+            self.ledger.releases(&self.ledger.undo_releases, target + 1..=head)
         } else {
-            self.ledger.redo_releases.range(head + 1..=target).next().is_some()
+            self.ledger.releases(&self.ledger.redo_releases, head + 1..=target)
         };
         let hint = ActionHint { order: self.order, target };
         let mut action = self.press_action(ROLLBACK_ROW, object([("hint", hint.to_json())]), confirm);
@@ -544,6 +571,15 @@ impl<S: Store> CommandLayer<S> {
             }
         }
         action
+    }
+
+    /// The way to the step that the solver was at after the entry `order`, on whatever line it is. What the closed locks say
+    /// of it is in the reading `solve.tree`, as is how far it is.
+    fn branch_action(&self, order: u64) -> Value {
+        match self.leads_to(order, false) {
+            Ok(_) => self.press_action(branches::SELECT, object([("head", number(order))]), true),
+            Err(error) => unavailable(&error.detail),
+        }
     }
 
     fn press_action(&self, row: &str, args: Value, confirm: bool) -> Value {
@@ -570,7 +606,7 @@ impl<S: Store> CommandLayer<S> {
         // A later workspace action may have protected an orbit of this
         // word. Only the selected suffix matters, even under Net. The
         // actual press still rechecks the token, revision, hash and policy.
-        if !self.protected.orbits().is_empty() {
+        if !self.locks().is_empty() {
             if let Err(error) = self.partial_allowed(order, applied, keep as usize) {
                 return unavailable(error.code);
             }
@@ -582,17 +618,9 @@ impl<S: Store> CommandLayer<S> {
     fn partial_allowed(&self, entry: u64, applied: usize, keep: usize) -> Result<(), Error> {
         self.availability(PARTIAL_UNDO_ROW)?;
         let recipe = self.partial_recipe(entry, applied, keep)?;
-        let protection = match self.policy {
-            ProtectionMode::Strict => self.kernel.strict_protection(&recipe, &self.protected)?,
-            ProtectionMode::Net => {
-                let effect = self.kernel.effect(&recipe).map_err(kernel_error)?;
-                self.kernel.protection(&effect, &self.protected)
-            }
-        };
-        if protection.verdict == Verdict::Moves {
-            return Err(Error::new(code::ORBIT_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE));
-        }
-        Ok(())
+        let effect = self.kernel.effect(&recipe).map_err(kernel_error)?;
+        let (kernel, base) = (&*self.kernel, &self.current);
+        self.locks().judge(Motion::Word { kernel, base, recipe: &recipe, effect: &effect })?.free()
     }
 
     fn save_action(&self, first: u64, last: u64) -> Value {
@@ -692,6 +720,7 @@ fn list(request: &Value) -> Result<History, Error> {
     match request.get("history").and_then(Value::as_str) {
         Some("moves") => Ok(History::Moves),
         Some("layout") => Ok(History::Layout),
+        Some(crate::store::DESK) => Ok(History::Desk),
         _ => Err(form()),
     }
 }

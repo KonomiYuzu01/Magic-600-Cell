@@ -286,6 +286,24 @@ export command show() -> record {
         check(&mut layer, [&[], &[], &locks, &[], &[], &[], &[]]);
     }
 
+    /// An orbit that a closed layer holds whole is as locked as one that is locked by itself, and each stands there once.
+    #[test]
+    fn a_closed_layer_locks_its_orbits() {
+        let (mut layer, mut shell) = session();
+        press(&mut layer, &mut shell, "protection.orbit.set", r#"{"orbits":[4,1],"confirm":true}"#);
+        let held = r#"{"places":[3],"pieces":[],"groups":[],"orbits":[2,4]}"#;
+        press(
+            &mut layer,
+            &mut shell,
+            "protection.layer.save",
+            &format!(r#"{{"name":"two","holds":{held},"on":true}}"#),
+        );
+        check(&mut layer, [&[], &[], &[1, 2, 4], &[], &[], &[], &[]]);
+        let open = r#"{"layer":{"record":"lock/1","version":1},"on":false,"confirm":true}"#;
+        press(&mut layer, &mut shell, "protection.layer.switch", open);
+        check(&mut layer, [&[], &[], &[1, 4], &[], &[], &[], &[]]);
+    }
+
     #[test]
     fn selection_is_bounded_ordered_and_never_truncated() {
         use c600_tools::kernel_rows::{check_picked, choices_type, CHOICES};

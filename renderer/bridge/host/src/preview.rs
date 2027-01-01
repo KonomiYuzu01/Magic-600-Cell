@@ -11,6 +11,7 @@
 use std::ffi::{c_char, c_void};
 use std::ptr::null;
 
+use c600_command::layer::locks::Locks;
 use c600_display::jumble::{self, SweptPlane};
 use c600_display::plan::PosedInput;
 use c600_jumble::rotation;
@@ -48,7 +49,9 @@ struct Preview {
     id: u64,
     revision: u64,
     before: String,
-    protected: Vec<usize>,
+    // What was locked, and the count of the changes of it that the command layer had seen.
+    locks: Locks,
+    protection: u64,
     // The command layer's revision the preview was built at, as the menu row's arguments carry it (D02-01).
     layer_revision: Value,
     steps: Vec<Step>,
@@ -74,14 +77,11 @@ impl Preview {
         let Head::Jumbled(exact, mut state) = turns.head()? else {
             return Err("A repair preview needs Jumble on.".to_owned());
         };
-        let (before, protected) = turns.preview_basis()?;
+        let (before, protection) = turns.preview_basis()?;
+        let locks = turns.layer()?.locks();
+        // Nothing that a lock holds leaves its place in the turns before one, so what it holds stays the same pieces.
+        let guard = locks.held(&exact, &state);
         let orbit_ids = &exact.model.orbit_id;
-        let guard: Vec<_> = orbit_ids
-            .iter()
-            .enumerate()
-            .filter(|(_, &orbit)| usize::try_from(orbit).is_ok_and(|orbit| protected.contains(&orbit)))
-            .map(|(piece, _)| piece as u32)
-            .collect();
         let original = state.clone();
         let posed = |state: &c600_jumble::state::State| {
             jumble::posed(&exact, state).map_err(|error| format!("Preview poses: {error:?}"))
@@ -154,7 +154,8 @@ impl Preview {
             id: 0,
             revision,
             before,
-            protected,
+            locks,
+            protection,
             layer_revision,
             steps,
             prefixes,
@@ -206,20 +207,25 @@ impl Preview {
             ("moved", Value::Int(self.moved.iter().map(|&byte| i64::from(byte)).sum())),
             ("net", Value::Int(self.net as i64)),
             ("orbits", Value::Array(self.orbits.clone())),
-            // D02-06: this line speaks for the command layer's protected orbits only; the shell's marked pieces are
-            // checked against the moved set beside it, from the one source the views draw.
+            // D02-06: this line speaks for the command layer's locks only; the shell's marked pieces are checked against
+            // the moved set beside it, from the one source the views draw.
             (
                 "protection",
                 Value::String(
-                    if self.protected.is_empty() {
+                    if self.locks.is_empty() {
                         "No orbit protected in the command layer"
+                    } else if self.locks.has_layers() {
+                        "Command-layer locks unchanged"
                     } else {
                         "Command-layer protected orbits unchanged"
                     }
                     .to_owned(),
                 ),
             ),
-            ("protected_orbits", Value::Array(self.protected.iter().map(|&orbit| Value::Int(orbit as i64)).collect())),
+            (
+                "protected_orbits",
+                Value::Array(self.locks.orbits().iter().map(|&orbit| Value::Int(orbit as i64)).collect()),
+            ),
             ("layer_revision", self.layer_revision.clone()),
         ])
     }
@@ -572,7 +578,7 @@ impl ShellHost {
         {
             return false;
         }
-        let ((live, references), viewport) =
+        let ((live, references, _), viewport) =
             (self.classify_panes(), self.host.view(VIEW).map_or((0, 0), |view| view.viewport));
         let shows = |pane: &Pane| {
             pane.flags & (PANE_PREVIEW | PANE_PREVIEW_BEFORE) == PANE_PREVIEW
@@ -766,7 +772,7 @@ pub unsafe extern "C" fn m6h_preview_args(handle: *mut ShellHost, id: u64, step:
             if shell.assigned != preview.revision + u64::from(step) {
                 return Err(invalid("The committed revision changed. Stage again."));
             }
-            let expected = (preview.digest(index).to_owned(), preview.protected.clone());
+            let expected = (preview.digest(index).to_owned(), preview.protection);
             let turns = shell.turns()?;
             let actual = turns.preview_basis().map_err(session)?;
             if actual != expected {

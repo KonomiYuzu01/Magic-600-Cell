@@ -56,7 +56,7 @@ fn b1(twin: &str, expected: &str) {
             epoch, id, generation, number, ("order", int(rev)), ("previews", int(preview)),
             ("state", hash(camera)), ("actions", int(3)),
         ]));
-        if !(frame == 2 && twin == "unconfirmed") {
+        if !(frame == 2 && twin == "unconfirmed" || frame == 3 && twin == "passed_over") {
             rows.push(host("delivery", key));
         }
     };
@@ -77,7 +77,8 @@ fn b1(twin: &str, expected: &str) {
     for (i, entry) in entries.iter().enumerate() {
         let n = i + 1;
         let at = 1000 + rows.len();
-        let look = if i == 1 && twin == "old" { 1 } else { n };
+        // Where the display passed a frame over, the solver still had the picture before it.
+        let look = if i == 1 && twin == "old" { 1 } else if i == 2 && twin == "passed_over" { 2 } else { n };
         choices.push(driver("look", at, [("look", int(n)), ("frame", hash(&look.to_string()))]));
         pictures.push((n as u64, hash(&look.to_string()), [7, 8, 9, look as u64], n as u64));
         choices.push(driver("delivery", at, [("delivery", int(n)), ("look", int(n))]));
@@ -191,6 +192,7 @@ fn b1(twin: &str, expected: &str) {
 #[test] fn J4_missing_refusal() { b1("refusal", "Unprovable"); }
 #[test] fn J4_camera_still_away() { b1("away", "Failed"); }
 #[test] fn J4_success() { b1("success", "Passed"); }
+#[test] fn J4_drawn_and_passed_over() { b1("passed_over", "Unprovable"); }
 #[test] fn J4_superseded_before_adoption() { b1("superseded", "Failed"); }
 #[test] fn J4_unknown_job() { b1("unknown_job", "Unprovable"); }
 #[test] fn J4_camera_record() { b1("camera_record", "Failed"); }

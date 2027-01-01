@@ -84,7 +84,7 @@ fn fixed(f: &Fixture, disk: &dyn Fn() -> Box<dyn Disk>) -> String {
 ///
 /// A save's completion is one durable action (KN5.23): its receipt, the saved set's record and the workspace revision
 /// come back after a power loss and in a new session, and the result reference's digest follows from the record read
-/// back. The save is the next undo's target (H-08's undo class `workspace`, LB7.2, since the command table's freeze),
+/// back. The save is the desk's next undo's target (H-08's undo class `workspace`, LB7.2, ADR-D01.14),
 /// and that too survives: an undo of a replacing save gives back the set it replaced. An identical retry answers the
 /// stored receipt, and a save under the taken name without `replace: true`, a `replace` that is no boolean and a
 /// `workspace.set` of the saved set's record are refused; none of these writes the journal. A save with
@@ -94,7 +94,7 @@ fn durable_leg(disk: &dyn Fn() -> Box<dyn Disk>, power_loss: &dyn Fn()) {
     let mut f = Fixture::create(disk());
     serve(&mut f);
     assert!(completed(&f.write("sheet", &[1, 2], &manual())));
-    let write = f.hint(Direction::Undo);
+    let write = f.desk_hint(Direction::Undo);
     let before = f.layer.revision().clone();
     let pair = entry("identity", &["5", "3", "5"], "pair");
     let (asked, job, done) = save(&mut f, save_args("identity", &[5, 3, 5], "pair"), pair);
@@ -115,7 +115,7 @@ fn durable_leg(disk: &dyn Fn() -> Box<dyn Disk>, power_loss: &dyn Fn()) {
     assert_eq!(f.layer.record(SET_SAVE_RECORD), None, "the entry's record is not written");
 
     // The save took the next action order and is undoable: the undo hint targets it, not the write before it.
-    let hint = f.hint(Direction::Undo);
+    let hint = f.desk_hint(Direction::Undo);
     assert_eq!((hint.order, hint.target), (write.order + 1, write.order + 1));
     assert_ne!(hint.target, write.target);
     let kept = f.kept();
@@ -177,15 +177,15 @@ fn durable_leg(disk: &dyn Fn() -> Box<dyn Disk>, power_loss: &dyn Fn()) {
     assert_eq!(f.kept(), kept);
     assert_eq!(f.layer.records().get("set/pair"), Some(&current));
     let undo = |f: &mut Fixture| {
-        let hint = f.hint(Direction::Undo);
-        let undone = f.step(Direction::Undo, hint);
+        let hint = f.desk_hint(Direction::Undo);
+        let undone = f.desk_step(Direction::Undo, hint);
         assert!(matches!(undone.status, Status::Committed(_)), "{:?}", undone.status);
     };
     undo(&mut f);
     assert_eq!(f.layer.record("set/pair"), Some(&record), "the first set is given back");
     undo(&mut f);
     assert_eq!(f.layer.record("set/pair"), None);
-    assert_eq!(f.hint(Direction::Undo).target, write.target);
+    assert_eq!(f.desk_hint(Direction::Undo).target, write.target);
     undo(&mut f);
     assert_eq!(f.layer.record("sheet"), None);
 }

@@ -83,6 +83,8 @@ pub mod code {
     pub const UNKNOWN_ROW: &str = "KN5:input.unknown_row";
     pub const ARGUMENT_FORM: &str = "KN5:input.argument_form";
     pub const ROW_NOT_BUILT: &str = "KN5:input.row_not_built";
+    /// A `job.stop` with nothing to stop: the job has ended, is about to end, or never was (F05 of the stage 3 player).
+    pub const JOB_NOT_LIVE: &str = "KN5:stale.job_not_live";
     pub const OVERLAY_ROW_CONFLICT: &str = "KN5:input.overlay_row_conflict";
     pub const SESSION_EXISTS: &str = "KN4:input.session_exists";
     /// A journal action that no solver action could have made, met at a reopen's replay: a commit whose caller is not
@@ -119,11 +121,14 @@ pub struct Error {
     /// The typed failed fact of ERR.8 for the refusals that have one, the three rotation-request rows so far
     /// (CT-ERR-16; draft). Tests and callers read the code and the fact, never the detail (ERR.6).
     pub fact: Option<c600_kernel::request::Fact>,
+    /// The closed locks that refuse a change of the puzzle, where a layer is among them
+    /// ([`crate::layer::locks::Judged::touched`]).
+    pub touched: Option<Box<Value>>,
 }
 
 impl Error {
     pub fn new(code: &'static str, detail: impl Into<String>) -> Error {
-        Error { code, detail: detail.into(), fact: None }
+        Error { code, detail: detail.into(), fact: None, touched: None }
     }
 
     /// The error with its typed failed fact (ERR.8; draft).
@@ -132,12 +137,19 @@ impl Error {
         self
     }
 
-    /// `{code, detail}` and, when the error has one, `fact` (the typed failed fact's JSON).
+    /// The error with the closed locks that refuse the change.
+    pub(crate) fn with_touched(mut self, touched: Value) -> Error {
+        self.touched = Some(Box::new(touched));
+        self
+    }
+
+    /// `{code, detail}` and, when the error has them, `fact` (the typed failed fact's JSON) and `touched`.
     pub fn to_json(&self) -> Value {
         let mut error =
             json::object([("code", Value::String(self.code.into())), ("detail", Value::String(self.detail.clone()))]);
-        if let (Some(fact), Value::Object(fields)) = (&self.fact, &mut error) {
-            fields.insert("fact".to_owned(), fact.to_json());
+        if let Value::Object(fields) = &mut error {
+            fields.extend(self.fact.iter().map(|fact| ("fact".to_owned(), fact.to_json())));
+            fields.extend(self.touched.iter().map(|touched| ("touched".to_owned(), Value::clone(touched))));
         }
         error
     }
@@ -145,7 +157,7 @@ impl Error {
 
 impl From<c600_kernel::Refusal> for Error {
     fn from(refusal: c600_kernel::Refusal) -> Error {
-        Error { code: refusal.code, detail: refusal.message, fact: refusal.fact }
+        Error { code: refusal.code, detail: refusal.message, fact: refusal.fact, touched: None }
     }
 }
 

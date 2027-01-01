@@ -6,6 +6,7 @@
 
 #[path = "../../../tests/common/mod.rs"]
 mod common;
+pub mod desk;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -16,18 +17,28 @@ use std::time::{Duration, Instant};
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 use c600_render::FakeCore;
+use c600_render_ffi::StageFunctions;
 use c600_shell_editor::*;
 use c600_shell_host::lifecycle::m6h_lifecycle;
-use c600_shell_host::overlay::m6h_overlay_open;
+use c600_shell_host::overlay::{m6h_overlay_copies, m6h_overlay_lay, m6h_overlay_open};
+use c600_shell_host::own_stage::*;
 use c600_shell_host::preload::load_exact;
 use c600_shell_host::preview::{m6h_preview_bind, m6h_preview_state};
 use c600_shell_host::programs::*;
 use c600_shell_host::results::*;
-use c600_shell_host::services::{m6h_document, m6h_documents, m6h_edit_document_on, m6h_invoke_on, m6h_open_folder};
+use c600_shell_host::services::{
+    m6h_choose_document_on, m6h_document, m6h_document_file, m6h_documents, m6h_edit_document_on, m6h_invoke_on,
+    m6h_open_folder,
+};
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
-use common::{functions, previews, Shim};
+use common::{functions, previews, stages, Shim};
+
+/// What the program ships, for the customisations to lie over.
+pub const PRODUCT: &str = r#"{"format": "magic600-overlay-product", "version": 1, "layouts": [], "keymap": [], "commands": {},
+    "theme": {"families": {"instrument": {"contrast": [0, 1]}}, "densities": ["default"], "scenes": ["solving"], "roles": [],
+    "scale": [0.5, 4]}}"#;
 
 const CAMERA: [f32; 16] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
@@ -36,6 +47,8 @@ const CAMERA: [f32; 16] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.
 pub const COMMIT_KEY: &str = "Ctrl+Enter";
 pub const EDITOR_COMMIT_KEY: &str = "Ctrl+Shift+Enter";
 pub const UNDO_KEY: &str = "Ctrl+KeyZ";
+/// The desk's undo as the keymap gives it, also as a physical chord.
+pub const DESK_UNDO_KEY: &str = "Ctrl+Alt+KeyZ";
 /// The runtime's child, which the host starts for a run.
 pub const RUNTIME: &str = env!("CARGO_BIN_EXE_c600-shell-editor-runtime");
 
@@ -137,10 +150,52 @@ impl Host {
         run
     }
 
-    /// Opens the account's folder, as the window does once: the customisations and the record of texts.
+    /// Opens the account's folder and puts what it has in force, as the window does once: the customisations, the solver's
+    /// library with their consents, and the record of texts.
     pub fn account(&self, folder: &str) {
+        self.account_in(folder, false);
+    }
+
+    pub fn account_in(&self, folder: &str, safe_mode: bool) {
         // SAFETY: a live handle and readable bytes.
-        self.ok(unsafe { m6h_overlay_open(self.host, folder.as_ptr(), folder.len(), 0) }, "the account's folder");
+        unsafe {
+            let code = m6h_overlay_open(self.host, folder.as_ptr(), folder.len(), u32::from(safe_mode));
+            self.ok(code, "the account's folder");
+            self.ok(m6h_overlay_lay(self.host, PRODUCT.as_ptr(), PRODUCT.len()), "lay the overlay");
+        }
+    }
+
+    /// Asks for something of the solver's modules and what they agreed to (`m6h_overlay_copies`): what the call itself says.
+    pub fn copies(&self, request: &Value) -> Value {
+        let request = request.canonical();
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_overlay_copies(self.host, request.as_ptr(), request.len()) }, &request);
+        self.answer()
+    }
+
+    /// The answer with the number `asked`, or its refusal. The answers before it are passed over.
+    pub fn copies_told(&self, asked: i64) -> Result<Value, String> {
+        for _ in 0..20_000 {
+            let taken = self.copies(&json::object([("do", Value::String("take".to_owned()))]));
+            if taken.get("number") == Some(&Value::Int(asked)) {
+                let refused = taken.get("refused").and_then(Value::as_str);
+                return refused.map_or_else(|| Ok(taken.get("answer").unwrap().clone()), |why| Err(why.to_owned()));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("no answer to {asked}");
+    }
+
+    /// The solver looks at what the open script `source` of another author asks for, and agrees.
+    pub fn trust(&self, source: &str) {
+        let digest = c600_digest::sha256_hex(source.as_bytes());
+        let ask = |fields: &[(&str, &str)]| {
+            let request = fields.iter().map(|(name, value)| ((*name).to_owned(), Value::String((*value).to_owned())));
+            let number = self.copies(&Value::Object(request.collect())).get("number").and_then(Value::as_i64);
+            self.copies_told(number.expect("a number")).unwrap_or_else(|why| panic!("{why}"))
+        };
+        let shown = ask(&[("do", "script"), ("digest", &digest)]);
+        ask(&[("do", "agree"), ("digest", &digest), ("sheet", field(&shown, "sheet"))]);
     }
 
     /// Runs a row of the solver's own solves (`m6h_lifecycle`): what the window shows of the solve that is open then.
@@ -151,6 +206,57 @@ impl Host {
         let answer = self.answer();
         self.folder.replace(field(&answer, "session").to_owned());
         answer
+    }
+
+    /// Opens the solver's own view, over the stage calls of the core.
+    pub fn open_stages(&self) {
+        // SAFETY: a live handle and the table of the shim that it has.
+        unsafe {
+            self.ok(m6h_bind_stages(self.host, &stages::table(), size_of::<StageFunctions>()), "the stage calls");
+            self.ok(m6h_open_own_view(self.host), "the own view");
+        }
+    }
+
+    /// Asks for the stage `text`, called `name`, in the own view.
+    pub fn ask_stage(&self, name: &str, text: &str) {
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe { m6h_own_stage_check(self.host, name.as_ptr(), name.len(), text.as_ptr(), text.len()) };
+        self.ok(code, "a stage");
+    }
+
+    /// How the own view stands, after one more pump of the host.
+    pub fn stages(&self) -> Value {
+        // SAFETY: a live handle.
+        unsafe {
+            self.ok(m6h_pump(self.host), "pump");
+            self.ok(m6h_own_stage(self.host), "the own stages");
+        }
+        self.answer()
+    }
+
+    /// The same once the newest request is neither checked nor compiled any more.
+    pub fn staged(&self) -> Value {
+        for _ in 0..20_000 {
+            let now = self.stages();
+            let state = now.get("asked").and_then(|asked| asked.get("state")).and_then(Value::as_str);
+            if !matches!(state, Some("checking" | "compiling")) {
+                return now;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("no answer to the stage")
+    }
+
+    /// How many polls of the core each compile takes from now on.
+    pub fn compiles_slowly(&self, polls: u32) {
+        self.fake().stage_waits = polls;
+    }
+
+    /// The stages that the core holds, and those among them that it draws a view with.
+    pub fn drawn_stages(&self) -> (usize, usize) {
+        let drawn =
+            self.fake().view_stages.map_or(0, |set| [set.vertex, set.fragment].iter().filter(|&&one| one != 0).count());
+        (self.fake().stages.len(), drawn)
     }
 
     /// The open document `id` with its contents.
@@ -183,6 +289,37 @@ impl Host {
         };
         self.ok(code, "edit");
         assert_eq!(self.document(id).get("contents").and_then(Value::as_str), Some(contents));
+    }
+
+    /// The document `id` with what its file has now, which the window asks for.
+    pub fn document_file(&self, id: &str) -> Value {
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe { m6h_document_file(self.host, id.as_ptr(), id.len()) }, "document file");
+        self.answer()
+    }
+
+    /// The solver goes on with one `version` of the document `id`: its own `text`, or that of its `file`, which is `found`.
+    pub fn choose(&self, id: &str, found: &str, version: &str) {
+        let document = self.document(id);
+        let mark =
+            ["document", "number", "edit", "sha256", "file"].map(|key| (key, document.get(key).unwrap().clone()));
+        let opening = document.get("opening").unwrap().clone();
+        let expect = json::object([("opening", opening), ("document", json::object(mark))]).canonical();
+        let sha256 = c600_digest::sha256_hex(found.as_bytes());
+        let [expect, sha256, version] = [&*expect, &*sha256, version].map(str::as_bytes);
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe {
+            m6h_choose_document_on(
+                self.host,
+                expect.as_ptr(),
+                expect.len(),
+                sha256.as_ptr(),
+                sha256.len(),
+                version.as_ptr(),
+                version.len(),
+            )
+        };
+        self.ok(code, "choose");
     }
 
     /// Opens the folder `folder` to the documents: the name by which a file in it is named.
@@ -260,8 +397,16 @@ impl Host {
 
     /// Closes the session and opens it again from its journal.
     pub fn reopen(&self) {
+        self.reopen_after(|_| ());
+    }
+
+    /// Closes the session, does `between` with its folder and opens it again.
+    pub fn reopen_after(&self, between: impl FnOnce(&Path)) {
         let folder = self.folder.borrow().clone();
-        self.begin(folder, |opening| Turns::resume(opening).expect("the reopened session"));
+        self.begin(folder, |opening| {
+            between(opening.folder);
+            Turns::resume(opening).expect("the reopened session")
+        });
     }
 
     fn begin(&self, folder: String, open: impl FnOnce(Opening<'_>) -> Turns) {
@@ -561,6 +706,14 @@ impl Host {
             self.ok(unsafe { m6h_pump(self.host) }, "pump");
         }
         assert_eq!(self.receipt().get("code"), Some(&Value::Null), "{}", self.receipt().canonical());
+    }
+
+    /// Opens a file with `source`, as somebody sent it, for the test `name`.
+    pub fn receives(&self, name: &str, source: &str) {
+        let folder = fresh(&format!("{name}-received"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(Path::new(&folder).join("sent.6cs"), source).unwrap();
+        self.open_script(&folder, "sent.6cs");
     }
 
     /// Sends a row of the documents and expects it to complete; the document that the row's answer names.

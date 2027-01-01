@@ -297,7 +297,8 @@ impl M5<'_> {
     }
 
     fn moves(&self, step: &Step) -> Check<bool> {
-        let at = |key: &str| Ok(self.places()?.get(s(step.entry, key)?));
+        // A state that nobody can place is no other place than one that is known.
+        let at = |key: &str| self.places()?.get(s(step.entry, key)?).ok_or(Unprovable);
         Ok(self.turn(step)? && at("before")? != at("after")?)
     }
 
@@ -481,10 +482,13 @@ fn helped(rows: &[Value], driver: &[Value], named: &Value) -> Check<Outcome> {
     any(told.filter(|r| s(r, "row") == Ok(&control)).map(|r| by_solver(r, rows, driver))).map(verdict)
 }
 
-/// The density at the end against the one at the start. 0 is the densest. Every change of it is stored as a step of the layout.
+/// The density at the end against the one at the start. 0 is the densest. Every change of it is stored as a change of
+/// the layout, which is a step of the layout history in an older journal and stands in none in a new one.
 fn denser(entries: &[Value], rows: &[Value], driver: &[Value], prepared: u64) -> Check<Outcome> {
     let mut own = entries.iter().filter(|e| n(e, "number").is_ok_and(|number| number > prepared));
-    if !own.any(|e| is_text(e, "history", "layout")) { return Ok(Failed) }
+    if !own.any(|e| is_text(e, "history", "layout") || is_text(e, "kind", "layout_change")) {
+        return Ok(Failed);
+    }
     let openings = openings(entries, rows)?;
     let told: Vec<_> = openings.iter().flat_map(|(_, own)| own.iter()).filter(|r| is(r, "density")).collect();
     let (first, last) = (told.first().ok_or(Unprovable)?, told.last().ok_or(Unprovable)?);

@@ -846,6 +846,41 @@ fn chosen_log_and_forget_advance_the_same_generation() {
     assert!(last.with(|s| s.open_documents().is_empty()));
 }
 
+/// A solve that was only opened is as it was kept: its end, and a practice copy of it, write nothing.
+#[test]
+fn an_opening_is_no_change_of_what_is_kept() {
+    for texts in ["none", "a text", "a text with its file"] {
+        let tmp = Temp::new();
+        let layer = tmp.create();
+        let logs = tmp.0.join("logs");
+        fs::create_dir(&logs).unwrap();
+        let (mut d, files) = docs(&tmp.solve(), layer.store());
+        d.restore().unwrap();
+        let id = add(&mut d, "kept");
+        let name = format!("{}/a.6cs", files.grant(&logs).unwrap());
+        d.save_as(&id, &name).unwrap();
+        match texts {
+            "none" => drop(d.close(&id, false).unwrap()),
+            "a text" => drop(fs::remove_file(logs.join("a.6cs")).unwrap()),
+            _ => {}
+        }
+        select(&d);
+        let kept = || {
+            let names = fs::read_dir(tmp.saves()).unwrap().map(|entry| entry.unwrap().path());
+            names.map(|path| (path.clone(), fs::read(path).unwrap())).collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let before = kept();
+        for _ in 0..2 {
+            let (back, _) = docs(&tmp.solve(), layer.store());
+            back.restore().unwrap();
+            let open = back.with(|s| s.open_documents().len());
+            assert_eq!(open, usize::from(texts != "none"), "{texts}");
+            back.forget().unwrap();
+            assert!(kept() == before, "{texts}: the opening was written down as a change");
+        }
+    }
+}
+
 #[test]
 fn uncertain_selection_retains_both_generations() {
     let tmp = Temp::new();
@@ -976,8 +1011,9 @@ fn admission_detects_changes_and_releases_edits() {
     assert_eq!(d.with(|s| s.unsaved()), 1);
 }
 
+/// A backup reads the journal and the open texts, never the session's log, so it is the same with Jumble on and after it.
 #[test]
-fn backup_without_a_native_session_log() {
+fn backup_of_a_session_that_had_jumble_on() {
     let tmp = Temp::new();
     let mut layer = tmp.create();
     let k = common::kernel();
@@ -1003,7 +1039,7 @@ fn backup_without_a_native_session_log() {
     for (i, row) in [JUMBLE_ON_ROW, JUMBLE_OFF_ROW].into_iter().enumerate() {
         let args = object([("revision", layer.revision().to_json())]);
         assert_eq!(shell.invoke(&mut layer, row, args).unwrap().status.code(), None);
-        assert!(d.session().is_err());
+        assert_eq!(d.session().unwrap().solve.jumble.map(|jumble| jumble.steps.len()), Some(i + 1));
         let path = tmp.0.join(format!("backup-{i}"));
         let capture = d.capture(|| None).unwrap();
         let writer = capture.reserve(&path, admission::SOLVE.single).unwrap();
@@ -1427,13 +1463,19 @@ fn the_row_backs_up_the_moment_of_its_admission_to_its_one_place() {
     assert_ne!(fs::read(out.join("a.6cs")).unwrap(), first);
     assert_eq!(fs::read_dir(&out).unwrap().count(), 1, "no part of the stopped one stays");
 
-    // An action before the writer began: the backup would be of another moment than it says, so there is none.
+    // An action before the writer began: the backup is of its admission all the same, and not of the solve as it is now.
     let last = fs::read(out.join("a.6cs")).unwrap();
     let started = press(&mut layer.lock().unwrap(), BACKUP_ROW, args.clone());
+    let Status::Running(job) = started.status else { panic!("{:?}", started.status) };
     act(press(&mut layer.lock().unwrap(), "protection.orbit.set", protect(1)).status);
-    let status = wait(&started);
-    assert!(matches!(&status, Status::Failed(e) if e.code == code::LANE_FULL), "{status:?}");
-    assert_eq!(fs::read(out.join("a.6cs")).unwrap(), last);
+    while said.try_recv().is_err() {
+        layer.lock().unwrap().run_jobs();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    go.send(()).unwrap();
+    act(wait(&started));
+    assert!(!layer.lock().unwrap().backup_is_current(job), "the solver went on");
+    assert_eq!(fs::read(out.join("a.6cs")).unwrap(), last, "nothing was done between the two admissions");
 }
 
 // ----- where the documents' files are, over a restart -----

@@ -18,6 +18,7 @@ use c600_kernel::json::Value;
 use c600_kernel::{IdentityBlock, Puzzle};
 
 use crate::problem::{code, Gate, Problem};
+use crate::solve;
 use crate::wire::{self, digest_ref, labels_value, nat, object, text_or_null, Fields};
 
 /// The record's `format`.
@@ -51,6 +52,8 @@ pub struct Log {
     /// The preferences at save as canonical JSON text, recorded for reference and never applied (ADR-D01.80).
     pub preferences: Option<String>,
     pub origin: Origin,
+    /// What the solver made of the solve beside its moves, each kind an extension of the record ([`solve`]).
+    pub solve: solve::Parts,
     /// Optional extensions this reader does not know, kept as read (FP.10).
     pub extensions: Vec<Extension>,
 }
@@ -73,6 +76,7 @@ impl Log {
             scripts: Vec::new(),
             preferences: None,
             origin: Origin::Live,
+            solve: solve::Parts::default(),
             extensions: Vec::new(),
         }
     }
@@ -621,7 +625,7 @@ fn log_value(log: &Log) -> Value {
 }
 
 /// The record without its seal; the seal is the content digest of these FP.5 bytes.
-fn unsealed(log: &Log) -> Value {
+fn unsealed(log: &Log) -> Result<Value, Problem> {
     let mut fields = vec![
         ("format", Value::String(FORMAT.to_owned())),
         ("version", Value::Int(VERSION)),
@@ -629,21 +633,18 @@ fn unsealed(log: &Log) -> Value {
         ("payload", object(vec![("log", log_value(log))])),
         ("provenance", Value::Null),
     ];
-    if !log.extensions.is_empty() {
-        let extensions = log
-            .extensions
-            .iter()
-            .map(|e| {
-                object(vec![
-                    ("name", Value::String(e.name.clone())),
-                    ("required", Value::Bool(e.required)),
-                    ("value", e.value.clone()),
-                ])
-            })
-            .collect();
-        fields.push(("extensions", Value::Array(extensions)));
+    let mut extensions: Vec<Extension> = solve::write(&log.solve).collect();
+    solve::check(&log.solve, extensions.clone(), &log.moves)?;
+    one_solve(log)?;
+    extensions.extend(log.extensions.iter().cloned());
+    if !extensions.is_empty() {
+        extensions.sort_by(|a, b| a.name.cmp(&b.name));
+        let extension = |e: Extension| {
+            object(vec![("name", Value::String(e.name)), ("required", Value::Bool(e.required)), ("value", e.value)])
+        };
+        fields.push(("extensions", Value::Array(extensions.into_iter().map(extension).collect())));
     }
-    object(fields)
+    Ok(object(fields))
 }
 
 fn seal(unsealed: &Value) -> Result<String, Problem> {
@@ -652,7 +653,7 @@ fn seal(unsealed: &Value) -> Result<String, Problem> {
 
 /// The record of a log as a JSON value, sealed.
 pub fn record(log: &Log) -> Result<Value, Problem> {
-    let mut record = unsealed(log);
+    let mut record = unsealed(log)?;
     let sealed = seal(&record)?;
     if let Value::Object(fields) = &mut record {
         if let Some(Value::Object(payload)) = fields.get_mut("payload") {
@@ -663,7 +664,7 @@ pub fn record(log: &Log) -> Result<Value, Problem> {
 }
 
 /// The stored bytes of a log (FP.5, or FP.7 above 250,000 bytes). Writing checks nothing about the moves: compile is
-/// the check.
+/// the check. Parts of a solve that a reader would refuse ([`solve`]) are a problem here already.
 pub fn write(log: &Log) -> Result<Vec<u8>, Problem> {
     wire::encode(&record(log)?)
 }
@@ -693,7 +694,7 @@ pub fn read(bytes: &[u8]) -> Result<Log, Problem> {
     let mut fields = Fields::of(&record, "")?;
     fields.value("format")?;
     fields.value("version")?;
-    let identity = read_identity(fields.value("identity")?)?;
+    let identity = read_identity(fields.value("identity")?, "identity")?;
     let payload = fields.value("payload")?;
     if fields.value("provenance")? != &Value::Null {
         return Err(Problem::format("provenance", "a log record's provenance is null"));
@@ -722,17 +723,29 @@ pub fn read(bytes: &[u8]) -> Result<Log, Problem> {
             "the record's content differs from its seal",
         ));
     }
-    let log = read_log(log_value, identity, extensions)?;
+    let mut log = read_log(log_value, identity)?;
     check_structure(&log)?;
+    (log.solve, log.extensions) = solve::read(extensions, &log.moves)?;
+    one_solve(&log)?;
     Ok(log)
 }
 
-fn read_identity(value: &Value) -> Result<IdentityBlock, Problem> {
-    let mut f = Fields::of(value, "identity")?;
+/// The steps with Jumble on are those of a solve of the standard puzzle, on the same model.
+fn one_solve(log: &Log) -> Result<(), Problem> {
+    let Some(jumble) = &log.solve.jumble else { return Ok(()) };
+    if log.identity.puzzle != Puzzle::Full || jumble.identity.model_id != log.identity.model_id {
+        let message = "the steps with Jumble on are of another model than the log";
+        return Err(Problem::new(code::IDENTITY_MISMATCH, Gate::Format, "identity", message));
+    }
+    Ok(())
+}
+
+pub(crate) fn read_identity(value: &Value, at: &str) -> Result<IdentityBlock, Problem> {
+    let mut f = Fields::of(value, at)?;
     let puzzle = match f.text("puzzle")?.as_str() {
         "full" => Puzzle::Full,
         "jumbling" => Puzzle::Jumbling,
-        _ => return Err(Problem::format("identity.puzzle", "the puzzle is full or jumbling")),
+        _ => return Err(Problem::format(format!("{at}.puzzle"), "the puzzle is full or jumbling")),
     };
     let identity = IdentityBlock {
         puzzle,
@@ -748,7 +761,7 @@ fn read_identity(value: &Value) -> Result<IdentityBlock, Problem> {
         Puzzle::Jumbling => jumbling.iter().all(|f| f.is_some()),
     };
     if !shape {
-        return Err(Problem::format("identity", "the jumbling-only fields are null for Full and set for jumbling"));
+        return Err(Problem::format(at, "the jumbling-only fields are null for Full and set for jumbling"));
     }
     Ok(identity)
 }
@@ -765,7 +778,7 @@ fn read_extensions(value: &Value) -> Result<Vec<Extension>, Problem> {
         if out.last().is_some_and(|last| last.name >= extension.name) {
             return Err(Problem::new(code::NONCANONICAL, Gate::Format, at, "extension names are unique and sorted"));
         }
-        if extension.required {
+        if extension.required && !solve::known(&extension.name) {
             return Err(Problem::new(code::PERSISTENCE_VERSION, Gate::Format, at, "an unknown required extension"));
         }
         out.push(extension);
@@ -956,7 +969,7 @@ fn read_origin(value: &Value) -> Result<Origin, Problem> {
     Ok(origin)
 }
 
-fn read_log(value: &Value, identity: IdentityBlock, extensions: Vec<Extension>) -> Result<Log, Problem> {
+fn read_log(value: &Value, identity: IdentityBlock) -> Result<Log, Problem> {
     let mut f = Fields::of(value, "payload.log")?;
     let start_at = f.path("start");
     let mut s = Fields::of(f.value("start")?, &start_at)?;
@@ -1065,7 +1078,8 @@ fn read_log(value: &Value, identity: IdentityBlock, extensions: Vec<Extension>) 
         scripts,
         preferences,
         origin,
-        extensions,
+        solve: solve::Parts::default(),
+        extensions: Vec::new(),
     })
 }
 

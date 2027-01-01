@@ -1,5 +1,5 @@
 //! Random access to witnesses, never to old states. The fixed-width index lives
-//! beside the report, with one link per push for the two pairs of stacks and one
+//! beside the report, with one link per push for the three pairs of stacks and one
 //! to the parent for walking the active mechanical branch. In memory stand only the
 //! names that are asked for again: of commands, and of the records that actions wrote.
 use super::*;
@@ -49,17 +49,23 @@ impl Writers {
     }
 }
 
+/// The histories by their names in the report: that of the moves, of the layout and of the desk.
+const HISTORIES: [&str; 3] = ["moves", "layout", "desk"];
+const DESK: usize = 2;
+
 pub(crate) struct Index {
     file: File,
     journal: BufReader<File>,
-    stacks: [[u64; 2]; 2],
-    writers: [[Writers; 2]; 2],
+    stacks: [[u64; 2]; 3],
+    writers: [[Writers; 2]; 3],
     /// Steps that a write cut out of a stack. They keep their place in its links until the top comes to them.
     cut: HashSet<u64>,
     /// The actions that wrote each record, inverses included, in order.
     written: BTreeMap<String, Vec<u64>>,
     /// The IDs of every command and of every rollback gesture.
     used: HashSet<String>,
+    /// The actions that made a practice copy, which no undo reaches. `None` where the journal is no practice copy.
+    start: Option<HashSet<u64>>,
     pub head: u64,
     rollback: Option<(String, u64, u64, String, u64)>,
 }
@@ -69,11 +75,12 @@ impl Index {
         let mut index = Self {
             file,
             journal: BufReader::new(journal),
-            stacks: [[0; 2]; 2],
+            stacks: [[0; 2]; 3],
             writers: Default::default(),
             cut: HashSet::new(),
             written: BTreeMap::new(),
             used: HashSet::new(),
+            start: None,
             head: 0,
             rollback: None,
         };
@@ -169,12 +176,12 @@ impl Index {
         Ok(object([("gesture", text(name)), ("step", int(i)), ("of", int(k)), ("direction", text(dir))]))
     }
 
-    /// Takes out of a stack the steps that a write reaches: from the top down each that wrote one of the records, whose
-    /// own records then reach the steps beneath it. A step above it stays.
-    fn cut(&mut self, history: usize, stack: usize, tx: &Value) -> Result<()> {
-        let mut reached = BTreeSet::new();
+    /// Takes out of a stack the steps that a write of `names` reaches: from the top down each that wrote one of the
+    /// records, whose own records then reach the steps beneath it. A step above it stays.
+    fn cut(&mut self, history: usize, stack: usize, written: &BTreeSet<String>) -> Result<()> {
+        let mut reached = written.clone();
         let mut next = BinaryHeap::new();
-        for name in names(tx).filter(|&name| reached.insert(name.to_owned())) {
+        for name in written {
             next.extend(self.writers[history][stack].beneath(name, i64::MAX).map(|rank| (rank, name.to_owned())));
         }
         while let Some((rank, name)) = next.pop() {
@@ -191,6 +198,62 @@ impl Index {
         self.settle(history, stack)
     }
 
+    /// Gives the desk the undoable steps of the move history that share a record with a new step of the desk, or with one
+    /// that goes over with it: an earlier build wrote them there. They keep their order, beneath the new step, and what
+    /// made a practice copy stays. `written` then has all their records.
+    fn take_over(&mut self, written: &mut BTreeSet<String>) -> Result<()> {
+        let mut taken = BTreeMap::new();
+        let mut next: Vec<_> = written.iter().cloned().collect();
+        while let Some(name) = next.pop() {
+            let ranks: Vec<_> = self.writers[0][0].0.get(&name).into_iter().flatten().copied().collect();
+            for order in ranks.into_iter().map(i64::unsigned_abs) {
+                if taken.contains_key(&order) || self.start.as_ref().is_some_and(|start| start.contains(&order)) {
+                    continue;
+                }
+                let action = self.action(order)?;
+                next.extend(names(&action).filter(|&name| written.insert(name.to_owned())).map(str::to_owned));
+                taken.insert(order, action);
+            }
+        }
+        for (&order, action) in &taken {
+            self.writers[0][0].remove(action, rank(0, order));
+            self.writers[DESK][0].add(action, rank(0, order));
+            self.unlink(0, order)?;
+            let above = self.above(DESK, order)?;
+            let mut node = self.get(order)?;
+            node.below = self.link(DESK, above, order)?;
+            self.put(order, node)?;
+        }
+        self.settle(0, 0)
+    }
+
+    /// The lowest step above the place of `order` on an undo stack, or 0 when that is the top.
+    fn above(&mut self, history: usize, order: u64) -> Result<u64> {
+        let (mut above, mut at) = (0, self.stacks[history][0]);
+        while at > order {
+            above = at;
+            at = self.get(at)?.below;
+        }
+        Ok(above)
+    }
+
+    /// Lets `above`, or the top of the undo stack when it is 0, stand on `below`, and gives what it stood on.
+    fn link(&mut self, history: usize, above: u64, below: u64) -> Result<u64> {
+        if above == 0 {
+            return Ok(std::mem::replace(&mut self.stacks[history][0], below));
+        }
+        let mut node = self.get(above)?;
+        let was = std::mem::replace(&mut node.below, below);
+        self.put(above, node)?;
+        Ok(was)
+    }
+
+    fn unlink(&mut self, history: usize, order: u64) -> Result<()> {
+        let above = self.above(history, order)?;
+        let below = self.get(order)?.below;
+        ensure(self.link(history, above, below)? == order, "a step that its history does not hold")
+    }
+
     /// Moves the top of a stack down over the steps that were cut out of it.
     fn settle(&mut self, history: usize, stack: usize) -> Result<()> {
         while self.cut.remove(&self.stacks[history][stack]) {
@@ -205,7 +268,15 @@ impl Index {
         let order = nat(tx, "order")?;
         let kind = string(tx, "kind")?;
         let gesture = self.gesture(tx, epoch)?;
-        let h = usize::from(history == "layout");
+        let h = HISTORIES.iter().position(|&name| name == history).unwrap_or(0);
+        if order == 1 && string(tx, "row")? == "session.practice" {
+            self.start = Some(HashSet::new());
+        }
+        if let Some(start) = &mut self.start {
+            if string(tx, "command")?.starts_with("start/") && field(tx, "caller")? == &text("shell") {
+                start.insert(order);
+            }
+        }
         let mut node = Node { offset, parent: self.head, ..Node::default() };
         let mut target = None;
         if matches!(kind, "undo" | "redo") {
@@ -224,12 +295,14 @@ impl Index {
             target = Some(action);
         } else {
             ensure(field(tx, "target")? == &Value::Null, "unexpected inverse target")?;
-            if history != "stored" && writes(tx).next().is_some() {
-                for other in 0..2 {
-                    if other != h || history == "none" {
-                        self.cut(other, 0, tx)?;
-                        self.cut(other, 1, tx)?;
-                    }
+            let mut written: BTreeSet<_> = names(tx).map(str::to_owned).collect();
+            if history != "stored" && !written.is_empty() {
+                if history == HISTORIES[DESK] {
+                    self.take_over(&mut written)?;
+                }
+                for other in (0..HISTORIES.len()).filter(|&other| other != h || history == "none") {
+                    self.cut(other, 0, &written)?;
+                    self.cut(other, 1, &written)?;
                 }
             }
             if !matches!(history, "none" | "stored") {
@@ -279,8 +352,15 @@ pub(crate) fn writes(tx: &Value) -> impl Iterator<Item = &Value> {
     tx.get("record").into_iter().chain(tx.get("records").and_then(Value::as_array).into_iter().flatten())
 }
 
+/// What an action writes beside the puzzle: its records, and one name each for the locked orbits and for the policy. No
+/// record's name begins like those.
 fn names(tx: &Value) -> impl Iterator<Item = &str> {
-    writes(tx).filter_map(|write| write.get("name")?.as_str())
+    let beside = match tx.get("kind").and_then(Value::as_str) {
+        Some("protection") => Some("\0locked"),
+        Some("policy") => Some("\0policy"),
+        _ => None,
+    };
+    writes(tx).filter_map(|write| write.get("name")?.as_str()).chain(beside)
 }
 
 #[cfg(test)]
@@ -290,13 +370,26 @@ mod tests {
     /// The stacks as the product's `cut_stack` defines them: whole lists, walked from the top for every write.
     #[derive(Default)]
     struct Plain {
-        stacks: [[Vec<u64>; 2]; 2],
+        stacks: [[Vec<u64>; 2]; 3],
         names: Vec<Vec<String>>,
     }
 
     impl Plain {
-        fn cut(&mut self, history: usize, stack: usize, order: usize) {
-            let (mut reached, names) = (self.names[order].clone(), &self.names);
+        /// The desk's undo stack takes the older steps over, as the product's `take_over` does.
+        fn take_over(&mut self, written: &mut Vec<String>) {
+            loop {
+                let names = &self.names;
+                let shares = |step: &&u64| names[**step as usize].iter().any(|name| written.contains(name));
+                let Some(&step) = self.stacks[0][0].iter().find(shares) else { break };
+                written.extend(self.names[step as usize].iter().cloned());
+                self.stacks[0][0].retain(|&other| other != step);
+                self.stacks[DESK][0].push(step);
+            }
+            self.stacks[DESK][0].sort_unstable();
+        }
+
+        fn cut(&mut self, history: usize, stack: usize, written: &[String]) {
+            let (mut reached, names) = (written.to_vec(), &self.names);
             let mut kept = Vec::new();
             for step in std::mem::take(&mut self.stacks[history][stack]).into_iter().rev() {
                 if names[step as usize].iter().any(|name| reached.contains(name)) {
@@ -316,17 +409,17 @@ mod tests {
         let mut journal = File::create_new(folder.join("journal")).unwrap();
         let file = File::options().read(true).write(true).create_new(true).open(folder.join("index")).unwrap();
         let mut index = Index::new(file, File::open(folder.join("journal")).unwrap()).unwrap();
-        let (mut plain, mut seed, mut offset, mut cuts) = (Plain::default(), 7u64, 0, 0);
+        let (mut plain, mut seed, mut offset, mut cuts, mut went) = (Plain::default(), 7u64, 0, 0, 0);
         plain.names.push(Vec::new());
         let mut draw = |n: u64| {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             (seed >> 33) % n
         };
         for order in 1..=4000u64 {
-            let h = draw(2) as usize;
+            let h = draw(3) as usize;
             let stack = draw(3) as usize;
             let top = plain.stacks[h].get(stack).and_then(|steps| steps.last().copied());
-            let (mut kind, mut history) = ("record", ["moves", "layout"][h]);
+            let (mut kind, mut history) = ("record", HISTORIES[h]);
             let mut names: Vec<_> = (0..draw(4)).map(|_| format!("r{}", draw(12))).collect();
             names.sort_unstable();
             names.dedup();
@@ -343,10 +436,16 @@ mod tests {
                     if draw(5) == 0 {
                         history = "none";
                     }
-                    for other in (0..2).filter(|&other| history == "none" || other != h) {
+                    let mut written = names.clone();
+                    if history == "desk" {
+                        let before = plain.stacks[0][0].len();
+                        plain.take_over(&mut written);
+                        went += before - plain.stacks[0][0].len();
+                    }
+                    for other in (0..3).filter(|&other| history == "none" || other != h) {
                         let before = plain.stacks[other].clone();
-                        plain.cut(other, 0, order as usize);
-                        plain.cut(other, 1, order as usize);
+                        plain.cut(other, 0, &written);
+                        plain.cut(other, 1, &written);
                         cuts += u64::from(before != plain.stacks[other]);
                     }
                     if history != "none" {
@@ -361,6 +460,7 @@ mod tests {
                 ("kind", text(kind)),
                 ("row", text("a.row")),
                 ("command", text(&format!("c/{order}"))),
+                ("caller", text("shell")),
                 ("target", top.map_or(Value::Null, int)),
                 ("records", Value::Array(records)),
             ]);
@@ -377,7 +477,7 @@ mod tests {
             let walked = (1..at).rev().find(|&earlier| plain.names[earlier as usize].contains(&name));
             assert_eq!(index.before(&name, at), walked, "{name} before action {at}");
         }
-        assert!(cuts > 100, "{cuts}");
+        assert!(cuts > 100 && went > 100, "{cuts} {went}");
         drop((index, journal));
         fs::remove_dir_all(folder).unwrap();
     }

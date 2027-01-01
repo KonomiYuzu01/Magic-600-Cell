@@ -11,12 +11,13 @@ use std::time::Duration;
 
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
-use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_session_inventory};
+use c600_shell_host::backup::{m6h_backup_restore, m6h_backup_start};
+use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_take, m6h_session_inventory};
 use c600_shell_host::readings::m6h_solve_read;
 use c600_shell_host::research::{
     m6h_research_grant_read, m6h_research_invoke, m6h_research_open, m6h_research_read, m6h_research_status,
 };
-use c600_shell_host::results::{m6h_job_result, m6h_receipts};
+use c600_shell_host::results::{m6h_job_result, m6h_receipts, m6h_record, m6h_record_lines};
 use c600_shell_host::services::{m6h_document, m6h_documents, m6h_edit_document_on, m6h_invoke_on, m6h_open_folder};
 use c600_shell_host::{
     m6h_answer, m6h_close_session, m6h_create, m6h_destroy, m6h_invoke, m6h_last_error, m6h_pump, m6h_set_camera,
@@ -104,6 +105,7 @@ impl Host {
     }
 
     /// The value of the reading `name`, one that takes no arguments, as the window asks for it.
+    #[allow(dead_code)] // for host/tests/plan.rs
     pub fn reading(&self, name: &str) -> Result<Value, String> {
         self.reading_with(&json::object([("read", Value::String(name.to_owned()))]))
     }
@@ -142,6 +144,23 @@ impl Host {
         // SAFETY: a live handle and a writable flag.
         self.done(unsafe { m6h_close_session(self.handle, 0, &mut pass) })?;
         (pass == 1).then_some(()).ok_or_else(|| "the control at the close did not pass".to_owned())
+    }
+}
+
+/// The checker's record of the solve.
+#[allow(dead_code)] // for host/tests/plan.rs
+impl Host {
+    pub fn record(&self) -> Result<(), String> {
+        // SAFETY: a live handle.
+        self.done(unsafe { m6h_record(self.handle, 1) })
+    }
+
+    /// The lines that nobody has read yet.
+    pub fn record_lines(&self) -> Result<Value, String> {
+        let mut count = 0;
+        // SAFETY: a live handle and a writable number.
+        self.done(unsafe { m6h_record_lines(self.handle, &mut count) })?;
+        self.answer()
     }
 }
 
@@ -238,14 +257,54 @@ impl Host {
     }
 }
 
+/// The backup of a solve, and the way back from one.
+#[allow(dead_code)] // for host/tests/seams.rs
+impl Host {
+    /// Begins to back the open solve up into `folder`; the answer names the command, whose receipt comes with its end.
+    pub fn backup_start(&self, folder: &Path) -> Result<Value, String> {
+        let (request, mut job) = (json::object([("folder", text(folder)?)]).canonical(), 0);
+        // SAFETY: a live handle, readable bytes and a writable job.
+        self.done(unsafe { m6h_backup_start(self.handle, request.as_ptr(), request.len(), &mut job) })?;
+        self.answer()
+    }
+
+    /// Brings the backup in `folder` back into the new folder `place`, and answers where its solve stands, which is the
+    /// open one now.
+    pub fn bring_back(&self, folder: &Path, place: &Path, menu: &Path) -> Result<Value, String> {
+        let request = [("folder", text(folder)?), ("session", text(place)?), ("menu", text(menu)?)];
+        let (request, mut job) = (json::object(request).canonical(), 0);
+        // SAFETY: a live handle, readable bytes and a writable job.
+        self.done(unsafe { m6h_backup_restore(self.handle, request.as_ptr(), request.len(), &mut job) })?;
+        for _ in 0..30_000 {
+            self.pump()?;
+            // SAFETY: a live handle.
+            match self.done(unsafe { m6h_lifecycle_take(self.handle, job) }) {
+                Ok(()) => return self.answer(),
+                Err(busy) if busy.contains("KN7:busy.lane_full") => std::thread::sleep(Duration::from_millis(2)),
+                Err(error) => return Err(error),
+            }
+        }
+        Err("the backup does not come back".to_owned())
+    }
+}
+
 /// The research session beside the solve.
 #[allow(dead_code)] // for host/tests/k2_fixtures.rs
 impl Host {
     /// Makes a new one in `folder`, and answers its status once it is open or came to nothing.
     pub fn research_open(&self, folder: &Path) -> Result<Value, String> {
+        self.research(folder, 0)
+    }
+
+    /// Opens the one that is in `folder`.
+    pub fn research_reopen(&self, folder: &Path) -> Result<Value, String> {
+        self.research(folder, 1)
+    }
+
+    fn research(&self, folder: &Path, reopen: u32) -> Result<Value, String> {
         let folder = folder.to_str().ok_or("the research folder's path is not UTF-8")?;
         // SAFETY: a live handle and readable bytes.
-        self.done(unsafe { m6h_research_open(self.handle, folder.as_ptr(), folder.len(), 0) })?;
+        self.done(unsafe { m6h_research_open(self.handle, folder.as_ptr(), folder.len(), reopen) })?;
         self.loaded(|| self.research_status())
     }
 

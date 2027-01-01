@@ -22,6 +22,14 @@ pub(super) fn commit_row(row: &str) -> bool {
     matches!(row, "session.new" | "session.practice" | "session.reset")
 }
 
+/// The solver's own turns to the present state ([`CommandLayer::way_here`]).
+#[derive(Debug)]
+pub struct WayHere {
+    /// The state from which they turn.
+    pub start: Snapshot,
+    pub letters: Vec<i64>,
+}
+
 type WriteOpening<S> = Box<dyn FnOnce(&mut S, &[Transaction]) -> Fate + Send>;
 
 pub(super) struct OpeningUndo<S> {
@@ -59,7 +67,7 @@ impl<S: Store> CommandLayer<S> {
         if !matches!(caller, Caller::Shell)
             || !matches!(gate.target, 1 | 2)
             || self.undo.first() != Some(&1)
-            || !matches!(self.changes.get(&1), Some(Change::Record { name, .. }) if name == "session/start")
+            || !matches!(self.changes.get(&1), Some(Change::Record { name, .. }) if name == START_RECORD)
             || (gate.target == 2
                 && (self.undo.get(1) != Some(&2) || !matches!(self.changes.get(&2), Some(Change::Crossing { .. }))))
             || (invocation.row == "session.undo" && of != gate.target)
@@ -76,50 +84,15 @@ impl<S: Store> CommandLayer<S> {
         } else {
             (1..=of).map(|i| Self::rollback_invocation(invocation, i, of)).collect::<Vec<_>>()
         };
-        let before = (
-            self.order,
-            self.revision.clone(),
-            self.head,
-            self.current.clone(),
-            self.jumbled.clone(),
-            self.protected.clone(),
-            self.policy,
-            self.undo.clone(),
-        );
-        let planned = steps
-            .iter()
-            .map(|step| {
-                let key = (scope.clone(), step.command.clone());
-                if self.receipts.contains_key(&key) || self.lost.contains_key(&key) {
-                    return Err(Error::new(code::COMMAND_ID_REUSED, "a step of the gesture would reuse a command ID"));
-                }
-                let request = self.request(caller, step, &[]);
-                let plan =
-                    self.plan_step(Meta::of(caller, step, &request), History::Moves, Direction::Undo, &self.protected)?;
-                self.undo.pop();
-                self.order = plan.transaction.order;
-                self.head = plan.head;
-                self.revision = plan.transaction.revision.clone();
-                if let Some(state) = plan.state {
-                    self.current = state;
-                }
-                if let Some(protected) = plan.protected {
-                    self.protected = protected;
-                }
-                if let Some(policy) = plan.transaction.policy {
-                    self.policy = policy;
-                }
-                match plan.side {
-                    Side::Stay => {}
-                    Side::On(poses) => self.jumbled = Some(poses),
-                    Side::Off => self.jumbled = None,
-                }
-                Ok(plan.transaction)
-            })
-            .collect::<Result<Vec<_>, Error>>();
-        (self.order, self.revision, self.head, self.current, self.jumbled, self.protected, self.policy, self.undo) =
-            before;
-        let transactions = planned?;
+        let metas = steps.iter().map(|step| {
+            let key = (scope.clone(), step.command.clone());
+            if self.receipts.contains_key(&key) || self.lost.contains_key(&key) {
+                return Err(Error::new(code::COMMAND_ID_REUSED, "a step of the gesture would reuse a command ID"));
+            }
+            Ok(Meta::of(caller, step, &self.request(caller, step, &[])))
+        });
+        let metas = metas.collect::<Result<Vec<_>, Error>>()?;
+        let transactions = self.rehearse(metas, Direction::Undo)?;
         let prior = self.recovery.replace(Error::new(code::COMMIT_FATE, "the opening undo needs recovery"));
         let status = match (gate.write)(&mut self.store, &transactions) {
             Fate::Durable => {
@@ -155,6 +128,52 @@ impl<S: Store> CommandLayer<S> {
         });
         self.generation += 1;
         Ok((None, status))
+    }
+
+    /// Plans steps of the move history one after the other, each from where the one before it ends, or says what refuses
+    /// one. All stands afterwards as it did: no revision is published and no job cancelled.
+    pub(super) fn rehearse(&mut self, steps: Vec<Meta>, direction: Direction) -> Result<Vec<Transaction>, Error> {
+        let before = (
+            self.order,
+            self.revision.clone(),
+            self.head,
+            self.current.clone(),
+            self.jumbled.clone(),
+            self.protected.clone(),
+            self.policy,
+            (self.undo.clone(), self.redo.clone()),
+        );
+        let step = |meta| {
+            let plan = self.plan_step(meta, History::Moves, direction, &self.locks())?;
+            match direction {
+                Direction::Undo => self.undo.pop(),
+                Direction::Redo => self.redo.pop(),
+            };
+            self.order = plan.transaction.order;
+            self.head = plan.head;
+            self.revision = plan.transaction.revision.clone();
+            if let Some(state) = plan.state {
+                self.current = state;
+            }
+            if let Some(protected) = plan.protected {
+                self.protected = protected;
+            }
+            if let Some(policy) = plan.transaction.policy {
+                self.policy = policy;
+            }
+            match plan.side {
+                Side::Stay => {}
+                Side::On(poses) => self.jumbled = Some(poses),
+                Side::Off => self.jumbled = None,
+            }
+            Ok(plan.transaction)
+        };
+        let planned = steps.into_iter().map(step).collect();
+        let stacks;
+        (self.order, self.revision, self.head, self.current, self.jumbled, self.protected, self.policy, stacks) =
+            before;
+        (self.undo, self.redo) = stacks;
+        planned
     }
 
     /// The host persists its editor inventory independently. An installed
@@ -275,7 +294,7 @@ impl<S: Store> CommandLayer<S> {
         let reset = meta.row == "session.reset";
         if !matches!(meta.caller, Caller::Shell)
             || self.profile != Profile::Solving
-            || (!reset && (self.order != 0 || !self.protected.orbits().is_empty()))
+            || (!reset && (self.order != 0 || !self.locked_orbits().is_empty()))
         {
             return Err(Error::new(code::NOT_GRANTED, "invalid session start or caller"));
         }
@@ -297,7 +316,9 @@ impl<S: Store> CommandLayer<S> {
             return Err(Error::new(code::CONFIRMATION_REQUIRED, "unconfirmed session change"));
         }
         if !reset || self.jumbled.is_some() || self.current.digest() == self.kernel.solved().digest() {
-            if self.jumbled.is_none() && self.current.digest() != self.kernel.solved().digest() {
+            // A practice copy starts where its solve did ([`WayHere`]), and an imported solve did not start solved.
+            let copy = meta.row == "session.practice";
+            if !copy && self.jumbled.is_none() && self.current.digest() != self.kernel.solved().digest() {
                 return Err(Error::new(code::STATE_HASH_MISMATCH, "a solve must start at solved"));
             }
             let value = RecordValue {
@@ -307,33 +328,31 @@ impl<S: Store> CommandLayer<S> {
                 ]),
                 provenance: "session".into(),
             };
-            return Ok(self.plan_record(meta, "session/start".into(), value));
+            return Ok(self.plan_record(meta, START_RECORD.into(), value));
         }
         let recipe = self.reset_recipe()?;
-        let result = self.derive(&self.current, &recipe, &self.protected).map_err(kernel_error)?;
-        let end = match result {
-            Derivation::Derived(end) => end,
-            Derivation::Refused(r) => return Err(r.refusal.into()),
-        };
+        let end = self.turned(&self.current, &recipe, &self.locks())?.free()?;
         if end.state.digest() != self.kernel.solved().digest() {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "no retained witness back to solved"));
         }
         Ok(self.commit_adoption(meta, recipe, end.state, end.word, None))
     }
 
-    /// The way from the most recent solved head to this one, letter for letter as the solver turned it: what a practice
-    /// copy of the present state is made with (K2 gap 13; draft). It is refused where `session.practice` is, with Jumble
-    /// on, and when it is longer than one recipe.
-    pub fn way_here(&self) -> Result<Vec<i64>, Error> {
+    /// The way to this head, letter for letter as the solver turned it, from the most recent solved one, or from the
+    /// session's start when that was not solved and nothing since was: what a practice copy of the present state is made
+    /// with (K2 gap 13; draft). It is refused where `session.practice` is, with Jumble on, and when it is longer than one
+    /// recipe.
+    pub fn way_here(&self) -> Result<WayHere, Error> {
         self.availability("session.practice")?;
         if self.jumbled.is_some() {
             let detail = "a practice copy of the present state needs Jumble off";
             return Err(Error::new(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, detail));
         }
-        let mut way = self.way_back("a practice copy of more than 3,000,000 turns")?;
-        way.reverse();
-        way.iter_mut().for_each(|letter| *letter = -*letter);
-        Ok(way)
+        let (from, mut letters) = self.way_back("a practice copy of more than 3,000,000 turns")?;
+        letters.reverse();
+        letters.iter_mut().for_each(|letter| *letter = -*letter);
+        let start = if from == 0 { self.start.clone() } else { self.kernel.solved() };
+        Ok(WayHere { start, letters })
     }
 
     /// Practice ends where it began: in a practice copy the actions that made it, which the host sent as `start/1` and on,
@@ -341,23 +360,33 @@ impl<S: Store> CommandLayer<S> {
     /// behind the replay, so a journal in which an earlier build undid some of them still opens.
     fn settle_practice_start(&mut self) {
         let start = self.practice_start();
-        for order in self.undo.iter().chain(&self.redo).filter(|order| start.contains(order)) {
-            self.ledger.end(History::Moves, *order, "not_undoable", 1);
+        for (history, stacks) in [
+            (History::Moves, [&mut self.undo, &mut self.redo]),
+            (History::Desk, [&mut self.desk_undo, &mut self.desk_redo]),
+        ] {
+            for stack in stacks {
+                for order in stack.iter().filter(|order| start.contains(order)) {
+                    self.ledger.end(history, *order, "not_undoable", 1);
+                    self.writers.remove(order);
+                }
+                stack.retain(|order| !start.contains(order));
+            }
         }
-        self.undo.retain(|order| !start.contains(order));
-        self.redo.retain(|order| !start.contains(order));
     }
 
     /// The actions that made a practice copy; none in another session.
     pub(super) fn practice_start(&self) -> BTreeSet<u64> {
+        if !self.is_practice() {
+            return BTreeSet::new();
+        }
         let shell = Caller::Shell.scope();
-        let took = self.rec.took.iter().filter(|_| self.is_practice());
+        let took = self.rec.took.iter();
         took.filter(|((scope, id), _)| *scope == shell && id.starts_with("start/")).map(|(_, order)| *order).collect()
     }
 
     /// Whether the session's first action made it a practice copy.
-    fn is_practice(&self) -> bool {
-        matches!(self.changes.get(&1), Some(Change::Record { name, after: Some(value), .. }) if name == "session/start"
+    pub(super) fn is_practice(&self) -> bool {
+        matches!(self.changes.get(&1), Some(Change::Record { name, after: Some(value), .. }) if name == START_RECORD
             && value.payload.get("action").and_then(Value::as_str) == Some("session.practice"))
     }
 
@@ -369,26 +398,17 @@ impl<S: Store> CommandLayer<S> {
 
     // A solve often has more than the kernel's 256 recipe steps, so its way back is packed into word steps.
     fn reset_recipe(&self) -> Result<Recipe, Error> {
-        self.word_steps(&self.way_back("reset")?)
+        self.word_steps(&self.way_back("reset")?.1)
     }
 
     /// `letters` as one recipe of word steps.
     pub(super) fn word_steps(&self, letters: &[i64]) -> Result<Recipe, Error> {
-        let steps = letters
-            .chunks(100_000)
-            .map(|chunk| {
-                json::object([
-                    ("kind", Value::String("word".into())),
-                    ("moves", Value::Array(chunk.iter().copied().map(Value::Int).collect())),
-                ])
-            })
-            .collect();
-        Ok(self.kernel.recipe(&Value::Array(steps))?)
+        word_steps(&self.kernel, letters)
     }
 
-    /// The literal inverse of the way to the head, from the head back to the most recent witnessed solved head. `what`
-    /// is refused when that is longer than one recipe.
-    fn way_back(&self, what: &str) -> Result<Vec<i64>, Error> {
+    /// The literal inverse of the way to the head, from the head back to the most recent witnessed solved head or the
+    /// session's start, and the node where it ends. `what` is refused when that is longer than one recipe.
+    fn way_back(&self, what: &str) -> Result<(u64, Vec<i64>), Error> {
         let solved = self.kernel.solved();
         let poses = self.twists.as_ref().map(|t| jumble::replay_poses(t, &[]).map(|(_, digest)| digest)).transpose()?;
         let mut moves = Vec::new();
@@ -414,7 +434,7 @@ impl<S: Store> CommandLayer<S> {
             }
             key = node.parent;
         }
-        Ok(moves)
+        Ok((key, moves))
     }
 
     /// Whether a reset may take place now, and why not: a locked orbit stands in its way, it is not confirmed, or no entry
@@ -422,11 +442,11 @@ impl<S: Store> CommandLayer<S> {
     /// on only a lock can refuse the turns themselves, so without one they are not derived twice.
     pub fn may_reset(&self, confirm: bool) -> Result<(), Error> {
         let solving = confirm && self.profile == Profile::Solving;
-        if solving && self.jumbled.is_some() && self.protected.orbits().is_empty() {
+        if solving && self.jumbled.is_some() && self.locks().is_empty() {
             return self.way_to_solved_poses().map(drop);
         }
         let (caller, command, row, request) = (Caller::Shell, String::new(), "session.reset".to_owned(), String::new());
-        self.plan_lifecycle(Meta { caller, command, row, request, confirm }).map(drop)
+        self.plan_lifecycle(Meta { caller, command, row, request, confirm, stored: None }).map(drop)
     }
 
     fn prepare_jumble_reset(
@@ -465,7 +485,7 @@ impl<S: Store> CommandLayer<S> {
         // The engine is fast on the lattice only at the head of a word, and the way back from a scramble has its lattice
         // turns behind the others: they are a word of their own. Under a lock the way is judged whole.
         let off = word.iter().rposition(|turn| turn.kidx.is_none()).map_or(0, |last| last + 1);
-        let parts = if self.protected.orbits().is_empty() { word.split_at(off) } else { (&word[..], &word[..0]) };
+        let parts = if self.locks().is_empty() { word.split_at(off) } else { (&word[..], &word[..0]) };
         let mut derived = None;
         for part in [parts.0, parts.1].into_iter().filter(|part| !part.is_empty()) {
             derived = Some(self.pose_word_after(derived.as_ref().or(self.jumbled.as_ref()), part)?);

@@ -5,6 +5,9 @@
 mod answers;
 #[path = "../../tests/common/mod.rs"]
 mod common;
+#[path = "../../tests/older/mod.rs"]
+mod older;
+mod lessons;
 #[macro_use]
 mod openings;
 mod rescue;
@@ -14,7 +17,7 @@ mod walk;
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_session_inventory};
-use c600_shell_host::results::{m6h_job_result, m6h_jobs};
+use c600_shell_host::results::{m6h_job_result, m6h_jobs, m6h_receipts};
 use c600_shell_host::services::{
     m6h_document, m6h_documents, m6h_edit_document_on, m6h_invoke_on, m6h_open_folder, m6h_services, needs, Needs,
     SAVES,
@@ -183,6 +186,12 @@ impl Run {
         json::object([("opening", at(&inventory, "opening").clone()), part]).canonical()
     }
     fn invoke(&self, row: &str, args: Value) -> Value {
+        let answer = self.asked(row, args);
+        assert!(!matches!(at(&answer, "status/name").as_str(), Some("failed" | "refused")), "{answer:?}");
+        answer
+    }
+    /// What `row` answers, also where it is refused.
+    fn asked(&self, row: &str, args: Value) -> Value {
         let expected = matches!(needs(row), Some(Needs::Document | Needs::Unsaved))
             .then(|| self.expected(args.get("document").and_then(Value::as_str)));
         let args = args.canonical();
@@ -202,9 +211,32 @@ impl Run {
                 None => m6h_invoke(self.0, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job),
             }
         });
-        let answer = self.answer();
-        assert!(!matches!(at(&answer, "status/name").as_str(), Some("failed" | "refused")), "{answer:?}");
-        answer
+        self.answer()
+    }
+    /// The receipt of the row that `answer` is of, once it has ended.
+    fn ended(&self, answer: &Value) -> Value {
+        for _ in 0..60_000 {
+            self.ok(unsafe { m6h_receipts(self.0, 0, ptr::null_mut()) });
+            let receipts = self.answer();
+            let mut of = at(&receipts, "receipts").as_array().unwrap().iter();
+            if let Some(one) = of.find(|one| at(one, "command") == at(answer, "command")) {
+                return one.clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            self.ok(unsafe { m6h_pump(self.0) });
+        }
+        panic!("it does not end: {answer:?}")
+    }
+    /// The value that the job of the row that `answer` is of gave.
+    fn result(&self, answer: &Value) -> Value {
+        let receipt = self.ended(answer);
+        assert_eq!(at(&receipt, "code"), &Value::Null, "{receipt:?}");
+        let of = |key| at(&receipt, key).as_str().unwrap();
+        let (command, digest) = (of("command"), of("result/digest"));
+        self.ok(unsafe {
+            m6h_job_result(self.0, command.as_ptr(), command.len(), ptr::null(), 0, digest.as_ptr(), digest.len())
+        });
+        at(&self.answer(), "value").clone()
     }
     fn key(&self) {
         let key = "KeyJ";
@@ -283,11 +315,28 @@ fn new_args(p: &Path) -> Value {
 fn step(status: &Value, how: &str) -> Value {
     json::object([("hint", at(status, &format!("mechanical/{how}")).clone()), ("confirm", Value::Bool(true))])
 }
+/// The arguments of the next step `how` of the desk.
+fn desk(status: &Value, how: &str) -> Value {
+    json::object([("hint", at(status, &format!("desk/{how}")).clone()), ("confirm", Value::Bool(true))])
+}
+/// The working orbit that `orbit.switch` names, and that a reading says.
+fn orbit(orbit: i64) -> Value {
+    json::object([("orbit", Value::Int(orbit))])
+}
+fn working(run: &Run) -> Value {
+    let asked = br#"{"read":"solve.roles"}"#;
+    run.ok(unsafe { readings::m6h_solve_read(run.0, asked.as_ptr(), asked.len()) });
+    at(&run.answer(), "value/orbit").clone()
+}
+fn locks(orbits: &[i64]) -> Value {
+    json::object([("orbits", Value::Array(orbits.iter().copied().map(Value::Int).collect()))])
+}
 fn same_state(a: &Value, b: &Value) {
     for field in [
         "session",
         "mechanical",
         "workspace",
+        "desk",
         "protection",
         "inventory",
         "revision/head",
@@ -386,14 +435,18 @@ fn durable_solve_reset_new_undo_and_conflicting_text() {
     assert!(fs::read_dir(&folder).unwrap().any(|p| p.unwrap().file_name().to_string_lossy().starts_with("recovery-")));
     run.invoke("session.undo", step(&after, "undo"));
     assert_eq!(at(&moved, "revision/digest"), at(&run.status(), "revision/digest"));
-    run.invoke("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(1)]))]));
-    run.invoke("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(1), Value::Int(2)]))]));
-    run.invoke("session.undo", step(&run.status(), "undo"));
+    run.invoke("protection.orbit.set", locks(&[1]));
+    run.invoke("orbit.switch", orbit(33));
+    run.invoke("orbit.switch", orbit(30));
+    run.invoke("desk.undo", desk(&run.status(), "undo"));
     let data = json::parse(br#"{"active":"a","tabs":[{"id":"a","text":"mine","file":"f","dirty":true,"saved":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"id":"b","text":"untitled","file":null,"saved":null,"dirty":true}],"preferences":"dark","start_actions":[1,2]}"#).unwrap();
     let snapshot = json::object([("revision", at(&run.status(), "revision").clone()), ("inventory", data)]).canonical();
     run.ok(unsafe { m6h_session_inventory(run.0, snapshot.as_ptr(), snapshot.len()) });
     let before = run.status();
-    assert_ne!(at(&before, "mechanical/redo"), &Value::Null);
+    // The undone reset and the undone change of the orbit each keep their redo.
+    for side in ["mechanical", "desk"] {
+        assert_ne!(at(&before, &format!("{side}/redo")), &Value::Null, "{side}");
+    }
     run.close();
     drop(run);
     let run = Run::new();
@@ -500,10 +553,10 @@ fn the_timer_stays_with_the_solve_across_practice_and_close() {
     run.close();
 }
 
-/// The solver's window sends only the exit row, and its host is dropped: no close runs after it. An unsaved text is kept
-/// by the exit and stays unsaved.
+/// The solver's window sends only the exit row, and its host goes: no close runs after it. The time is paused then, and not
+/// before, since the solver may still stay. An unsaved text is kept by the exit and stays unsaved.
 #[test]
-fn the_exit_row_pauses_the_time_also_beside_an_unsaved_text() {
+fn a_host_that_goes_after_the_exit_pauses_the_time_also_beside_an_unsaved_text() {
     let tmp = Temp::new("timer-exit");
     let folder = tmp.0.join("solve");
     let mut run = Run::new();
@@ -515,7 +568,7 @@ fn the_exit_row_pauses_the_time_also_beside_an_unsaved_text() {
         run.invoke("session.timer.start", json::object([]));
         assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
         run.invoke("app.exit", json::object([]));
-        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false), "round {round}");
+        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true), "round {round}");
         // The last round ends with the close and its second replay as well.
         if round == 2 {
             run.close();
@@ -528,6 +581,112 @@ fn the_exit_row_pauses_the_time_also_beside_an_unsaved_text() {
         assert!(time.get("notice").is_none(), "round {round}");
         assert_eq!(run.documents().len(), usize::from(draft), "round {round}");
     }
+}
+
+/// The rows of the journal in `folder`, in order.
+fn journal_rows(run: &Run, folder: &Path) -> Vec<String> {
+    let records = at(&run.request(json::object([("inspect", path(folder))])), "records").clone();
+    records.as_array().unwrap().iter().map(|record| at(record, "row").as_str().unwrap().to_owned()).collect()
+}
+
+/// Lead 5 of the stage 3 player. The window sends the exit row before it asks the solver. Never: one who stays has their time
+/// stopped by it, or the exit writes a stop and a start that nobody asked for.
+#[test]
+fn an_exit_that_the_solver_takes_back_leaves_the_time() {
+    let tmp = Temp::new("timer-stay");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    run.create(&folder);
+    run.invoke("session.timer.start", json::object([]));
+    let before = journal_rows(&run, &folder);
+    for _ in 0..2 {
+        run.invoke("app.exit", json::object([]));
+        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
+    }
+    assert_eq!(journal_rows(&run, &folder), before);
+    run.key();
+    run.invoke("app.exit", json::object([]));
+    run.close();
+    let rows = journal_rows(&run, &folder);
+    let of_the_time: Vec<_> = rows.iter().filter(|row| row.starts_with("session.timer.")).collect();
+    assert_eq!(of_the_time, ["session.timer.start", "session.timer.stop"]);
+    assert_eq!(rows.last().map(String::as_str), Some("session.timer.stop"), "the close is what ends the time");
+    run.resume(&folder);
+    assert_eq!(at(&solve_time(&run), "interrupted"), &Value::Bool(false));
+    run.close();
+}
+
+/// Never: a close that is refused, so that the session stays, leaves its time stopped.
+#[test]
+fn a_refused_close_leaves_the_time() {
+    let tmp = Temp::new("timer-refused");
+    let (folder, docs) = (tmp.0.join("solve"), tmp.0.join("docs"));
+    fs::create_dir(&docs).unwrap();
+    let run = Run::new();
+    run.create(&folder);
+    run.open_folder(&docs);
+    run.choose_log("docs/log.c600log");
+    let id = run.draft();
+    // A folder stands where the log goes.
+    fs::remove_file(docs.join("log.c600log")).unwrap();
+    fs::create_dir_all(docs.join("log.c600log").join("held")).unwrap();
+    // A time that does not run is not started by a close that is refused.
+    run.stays();
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false));
+    run.invoke("session.timer.start", json::object([]));
+    for _ in 0..2 {
+        run.stays();
+        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
+    }
+    run.discard(&id);
+    run.close();
+    run.resume(&folder);
+    assert_eq!(at(&solve_time(&run), "interrupted"), &Value::Bool(false));
+    run.close();
+}
+
+/// F19 of the stage 3 player: a row that opens or closes a solve refuses its arguments with the code that every other row
+/// has for that, with a solve open and with none, and another session with the code of a state that is gone.
+#[test]
+fn a_row_of_a_solve_refuses_its_arguments_with_their_code() {
+    let tmp = Temp::new("lifecycle-form");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    let with = |args: Value, name: &str, value: Value| {
+        let Value::Object(mut args) = args else { panic!() };
+        args.insert(name.into(), value);
+        Value::Object(args)
+    };
+    let refused = |row: &str, args: Value, code: &str, words: &str| {
+        let before = contents(&tmp.0);
+        assert_eq!(run.send(request(row, args)), M6H_E_SESSION, "{row}: {words}");
+        assert_eq!(run.error(), format!("{code}: {words}"), "{row}");
+        assert!(contents(&tmp.0) == before, "{row}: {words}");
+    };
+    let form = |row: &str, args: Value, words: &str| refused(row, args, "KN5:input.argument_form", words);
+    let new = || new_args(&tmp.0.join("other"));
+    let resume = || json::object([("session", path(&folder)), ("menu", menu())]);
+    let unknown = "unknown lifecycle argument";
+    for open in [false, true] {
+        if open {
+            run.create(&folder);
+        }
+        for row in ["session.new", "session.practice"] {
+            form(row, with(new(), "colour", text("red")), unknown);
+        }
+        form("session.reset", with(json::object([("confirm", Value::Bool(true))]), "colour", text("red")), unknown);
+        form("session.resume", with(resume(), "colour", text("red")), unknown);
+        form("session.new", with(new(), "puzzle", text("cube")), "puzzle must be `jumble-off` or `jumble-on`");
+        form("session.new", with(new(), "puzzle", Value::Int(1)), "puzzle must be `jumble-off` or `jumble-on`");
+        form("session.new", with(new(), "session", Value::Int(1)), "a new session folder is required");
+        form("session.new", with(new(), "session", text("solve")), "use an absolute session folder");
+        form("session.resume", with(resume(), "session", text("solve")), "use an absolute session folder");
+        form("session.resume", json::object([("menu", menu())]), "a session folder is required");
+        form("session.practice", with(new(), "open", Value::Int(1)), "`open` must be true or false");
+    }
+    let other = with(reset_args(&run.status()), "session", text("another"));
+    refused("session.reset", other, "KN5:stale.revision_changed", "another session is open");
+    run.close();
 }
 
 /// Never: a reset that is refused stops the time of the solve that stays.
@@ -572,7 +731,7 @@ fn the_exit_by_the_journal_alone_pauses_the_time() {
     run.invoke("session.timer.start", json::object([]));
     assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
     run.invoke("app.exit", json::object([]));
-    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false));
+    assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(true));
     drop(run);
     let run = Run::new();
     run.resume(&folder);
@@ -732,6 +891,52 @@ fn jumble_journal_exits_and_reopens_in_its_own_mode() {
     assert_eq!(at(&run.status(), "revision/mode"), &text("jumble_off"));
     run.invoke("app.exit", json::object([]));
     run.close();
+}
+
+/// W13: a solve that had Jumble on goes into a log as any other. Its check turns every step again under the session's own
+/// menu and says the poses that the log ends with, and why an import can not take it over; the exit leaves the solve's own log.
+#[test]
+fn a_solve_that_had_jumble_on_is_exported_checked_and_left_with_its_log() {
+    let tmp = Temp::new("jumble-log");
+    let (folder, docs) = (tmp.0.join("solve"), tmp.0.join("docs"));
+    fs::create_dir(&docs).unwrap();
+    let run = Run::new();
+    run.create(&folder);
+    run.open_folder(&docs);
+    let none = || json::object([]);
+    let now = || at(&run.status(), "revision").clone();
+    let checked = |file: &str| {
+        let args = [("history", text("session")), ("format", text("c600log")), ("destination", text(file))];
+        run.ended(&run.invoke("file.log.export", json::object(args)));
+        run.result(&run.invoke("file.log.check", json::object([("file", text(file))])))
+    };
+    run.key();
+    let labels = at(&now(), "digest").clone();
+    run.invoke("jumble.on", json::object([("revision", now())]));
+    run.key();
+    let poses = at(&now(), "digest").clone();
+    let check = checked("docs/on.c600log");
+    let ends = ["passed", "state", "poses"].map(|key| at(&check, key));
+    assert_eq!(ends, [&Value::Bool(true), &Value::Null, &poses]);
+    let unproved = text("KN4:input.branch_path_unproved");
+    assert_eq!(at(&check, "no_import/code"), &unproved);
+    let file = json::object([("file", text("docs/on.c600log")), ("sha256", at(&check, "sha256").clone())]);
+    let import = run.asked("file.log.import", json::object([("checked", file), ("confirm", Value::Bool(true))]));
+    assert_eq!((at(&import, "status/error/code"), at(&now(), "digest")), (&unproved, &poses));
+
+    run.invoke("session.undo", step(&run.status(), "undo"));
+    run.invoke("jumble.off", json::object([("revision", now())]));
+    let check = checked("docs/off.c600log");
+    assert_eq!((at(&check, "passed"), at(&check, "state")), (&Value::Bool(true), &labels));
+    assert_eq!((check.get("poses"), at(&check, "no_import/code")), (None, &unproved));
+
+    run.invoke("app.exit", none());
+    run.close();
+    let check = json::parse(read(|b, n, s| unsafe { m6h_check(run.0, b, n, s) }).as_bytes()).unwrap();
+    let own = fs::read(folder.join(SAVES).join("session.c600log")).expect("the solve's own log");
+    assert_eq!(at(&check, "log/file"), &text("session.c600log"));
+    assert_eq!(at(&check, "log/sha256"), &text(&c600_digest::sha256_hex(&own)));
+    assert_eq!(at(&check, "log/unwritten"), &Value::Null);
 }
 
 /// The notes of time and origin beside a session's journal, as lines; none without a file.
@@ -1071,6 +1276,50 @@ fn origin_epoch_and_failed_opening_undo_leave_the_new_session_retryable() {
     same(&earlier, &run.status());
     run.close();
     assert_eq!(at(&run.resume(&b), "mechanical/cursor"), &Value::Int(0));
+    run.close();
+}
+
+/// An orbit that the solver works on in a new solve is a step of the desk and a lock is one of no history (ADR-D01.14), so
+/// the undo of the moves takes the opening back. Never: the earlier solve gets the step or the lock, or the new solve
+/// loses one of them or the step's undo.
+#[test]
+fn the_undo_of_an_opening_leaves_the_new_solve_its_desk() {
+    let tmp = Temp::new("opening-desk");
+    let run = Run::new();
+    run.create(&tmp.0.join("a"));
+    run.key();
+    run.invoke("protection.orbit.set", locks(&[1]));
+    let earlier = run.status();
+    let folder = tmp.0.join("b");
+    run.create(&folder);
+    run.invoke("orbit.switch", orbit(33));
+    run.invoke("protection.orbit.set", locks(&[2]));
+    run.invoke("orbit.switch", orbit(30));
+    run.invoke("desk.undo", desk(&run.status(), "undo"));
+    let edited = run.status();
+    assert_eq!(working(&run), Value::Int(33));
+    assert_eq!((at(&edited, "desk/cursor"), at(&edited, "desk/length")), (&Value::Int(1), &Value::Int(2)));
+    let journal = fs::read(folder.join("journal")).unwrap();
+    run.invoke("session.undo", step(&edited, "undo"));
+    same(&earlier, &run.status());
+    let left = fs::read(folder.join("journal")).unwrap();
+    assert!(left.starts_with(&journal), "the undo of its opening comes after all that the new solve has");
+    run.close();
+    let resumed = run.resume(&folder);
+    for field in ["desk/cursor", "desk/length", "desk/undo/target", "desk/redo/target", "protection", "revision/digest"]
+    {
+        assert_eq!(at(&resumed, field), at(&edited, field), "{field}");
+    }
+    // A name counts in the solve that it was given in, so this one waits until the opening stands again.
+    assert_eq!(working(&run), Value::Null);
+    run.invoke("session.redo", step(&resumed, "redo"));
+    assert_eq!(working(&run), Value::Int(33));
+    run.invoke("desk.redo", desk(&run.status(), "redo"));
+    assert_eq!(working(&run), Value::Int(30));
+    for left in [Value::Int(33), Value::Null] {
+        run.invoke("desk.undo", desk(&run.status(), "undo"));
+        assert_eq!((working(&run), at(&run.status(), "protection").canonical().as_str()), (left, "[2]"));
+    }
     run.close();
 }
 
@@ -1958,6 +2207,122 @@ fn new_session_puzzle_option_jumble_on_undo_and_failed_entry() {
     run.close();
 }
 
+/// A press of `grip.rebind`: two slots of the solver's own, in place of the map with the payload `over`.
+fn rebind(cap: i64, over: &Value) -> Value {
+    let slot = |cap: i64| json::object([("cap", Value::Int(cap)), ("frame", text("f0"))]);
+    json::object([
+        ("anchor", Value::Int(17)),
+        ("map", Value::Array(vec![slot(cap), slot(cap + 1)])),
+        ("expected_map", text(&c600_command::digest(over))),
+    ])
+}
+
+/// The command table says `preserve` for the slot map of a new solve and of a practice copy: the solver's last rebind goes
+/// with them, whatever the new solve is made of, and stands in it after a restart too.
+#[test]
+fn a_new_solve_and_a_practice_copy_keep_the_slot_map() {
+    let tmp = Temp::new("slot-map");
+    let fixture = tmp.0.join("fixture");
+    let assets = repo().join("assets");
+    let kernel = Arc::new(c600_kernel::Kernel::load(&assets).unwrap());
+    let model = kernel.identity().model_id;
+    fixture::write(kernel, &assets, Path::new(menu().as_str().unwrap()), &fixture, &["KeyK"]).unwrap();
+    let run = Run::new();
+    // A rebind names the map that it replaces, so that it completes over the very map that it names, and is refused over
+    // every other one.
+    let map = |cap: i64| {
+        let Value::Object(mut map) = rebind(cap, &Value::Null) else { unreachable!() };
+        map.remove("expected_map");
+        map.insert("model".into(), text(&model));
+        Value::Object(map)
+    };
+    let has = |cap: i64| {
+        let over = rebind(cap, &map(cap)).canonical();
+        let row = "grip.rebind";
+        let mut job = 0;
+        run.ok(unsafe { m6h_invoke(run.0, row.as_ptr(), row.len(), over.as_ptr(), over.len(), &mut job) });
+        at(&run.answer(), "status/name") == &text("completed")
+    };
+
+    let source = tmp.0.join("source");
+    run.create(&source);
+    run.key();
+    run.invoke("grip.rebind", rebind(3, &Value::Null));
+    let before = run.status();
+    let with = |folder: &Path, more: &[(&str, Value)]| {
+        let Value::Object(mut args) = new_args(folder) else { unreachable!() };
+        args.extend(more.iter().map(|(name, value)| ((*name).to_owned(), value.clone())));
+        Value::Object(args)
+    };
+    let made = [
+        ("standard", "session.new", vec![]),
+        ("jumbling", "session.new", vec![("puzzle", text("jumble-on"))]),
+        ("present", "session.practice", vec![]),
+        ("letters", "session.practice", vec![("fixture", path(&fixture.join("fixture.json")))]),
+    ];
+    for (name, row, more) in made {
+        let folder = tmp.0.join(name);
+        let start = run.row(row, with(&folder, &more));
+        assert_eq!(at(&solve_time(&run), "running"), &Value::Bool(false), "{name}: its time has not begun");
+        run.close();
+        same(&start, &run.resume(&folder));
+        assert!(has(3), "{name}: the solver's map stands in it");
+        run.close();
+        same(&before, &run.resume(&source));
+    }
+    assert!(has(3), "the solve that was left has its own");
+    run.close();
+
+    // With no solve open before it, a new solve has the default map, as it had.
+    run.create(&tmp.0.join("first"));
+    run.invoke("grip.rebind", rebind(5, &Value::Null));
+    run.close();
+}
+
+/// The map that a new solve took along is a part of its start: one undo goes back over all of it to the solve before, by
+/// the row, by a key and by a rollback, and a map that the solver sets later is an action of their own.
+#[test]
+fn an_undo_goes_back_over_a_start_with_a_slot_map() {
+    let tmp = Temp::new("slot-map-undo");
+    let run = Run::new();
+    let source = tmp.0.join("source");
+    run.create(&source);
+    run.key();
+    run.invoke("grip.rebind", rebind(3, &Value::Null));
+    let before = run.status();
+    let puzzle = |jumble: bool, folder: &Path| if jumble { run.jumble(folder) } else { run.create(folder) };
+    for (jumble, steps) in [(false, 1), (true, 2)] {
+        let folder = |name: &str| tmp.0.join(format!("{name}-{steps}"));
+        let start = puzzle(jumble, &folder("row"));
+        // The slot map stands in the history of the desk.
+        assert_eq!(at(&start, "mechanical/cursor"), &Value::Int(steps));
+        run.invoke("session.undo", step(&start, "undo"));
+        same(&before, &run.status());
+
+        puzzle(jumble, &folder("key"));
+        let undo = "Ctrl+KeyZ";
+        unsafe {
+            run.ok(m6h_key_down(run.0, undo.as_ptr(), undo.len(), 0, ptr::null_mut()));
+            run.ok(m6h_key_up(run.0, undo.as_ptr(), undo.len()));
+        }
+        same(&before, &run.status());
+
+        // The solver's own actions come off one at a time, down to the start.
+        let start = puzzle(jumble, &folder("own"));
+        run.key();
+        let turned = run.status();
+        run.invoke("session.undo", step(&turned, "undo"));
+        assert_eq!(at(&run.status(), "mechanical/cursor"), &Value::Int(steps));
+        assert_eq!(at(&run.status(), "revision/digest"), at(&start, "revision/digest"));
+        run.invoke("session.redo", step(&run.status(), "redo"));
+        let order = at(&run.status(), "mechanical/undo/order").clone();
+        let hint = json::object([("order", order), ("target", Value::Int(0))]);
+        run.invoke("session.rollback", json::object([("hint", hint), ("confirm", Value::Bool(true))]));
+        same(&before, &run.status());
+    }
+    run.close();
+}
+
 #[test]
 fn resume_rejects_wrong_menu_even_without_workspace_json() {
     let tmp = Temp::new("menu-pin");
@@ -2644,7 +3009,8 @@ fn notes_that_have_another_name_are_not_written() {
 #[test]
 fn a_caller_gets_what_it_got_before() {
     type Fields<'a> = std::collections::BTreeMap<&'a str, &'a str>;
-    const OVERLAY: &str = "0f12fac36e50c7011d4356cd12fe02b34607e21f020c45367346a84b9ad6b5a9";
+    const OVERLAY: &str = "101a7cf9ced8fa9020b113fd5aafa9d19148262d08c963949f788051bd2cee9c";
+    const CLAIMS: &str = "\"d77dc5b6f108d75827bf2fe831caf055a571c5b3042877454e8a1804cf5a56b4\"";
     let now = answers::answers();
     let mut before: Fields =
         include_str!("answers/4b3f7f1f.txt").lines().map(|l| l.split_once(" = ").unwrap()).collect();
@@ -2684,7 +3050,8 @@ fn a_caller_gets_what_it_got_before() {
                 "previous/objects/<object> previous/objects/<object> previous/workspace.json workspace.json",
             ),
         ),
-        // The state of the customisations says more than it did (K2 C2), and names the file that a write is made from (K2 C5).
+        // The state of the customisations says more than it did (K2 C2), and names the file that a write is made from (K2 C5)
+        // and the keys that a set is made from (ADR-D01.74).
         ("direct overlay", OVERLAY),
         ("direct jumble overlay", OVERLAY),
         ("new overlay", OVERLAY),
@@ -2694,6 +3061,9 @@ fn a_caller_gets_what_it_got_before() {
         ("practice/mechanical/length", "0"),
         ("practice/mechanical/undo", "null"),
         ("practice/copy", "true"),
+        // The research data, by which a result is found stale, count the solver's own claims too, of which there are none here.
+        ("research/research", CLAIMS),
+        ("research again/research", CLAIMS),
         // The start of a solve that followed another one is undone to that one, after a question (K2).
         ("new after another/undo_leaves_to", "\"<root>/solve\""),
         ("new by a row, then/undo_leaves_to", "\"<root>/solve\""),
@@ -2711,8 +3081,18 @@ fn a_caller_gets_what_it_got_before() {
         let same = before.get(field) == Some(&value);
         // K2 P3: every answer names its opening and the unsaved documents that came back, and a receipt its document.
         // SM-04: a receipt tells the moments of a finished puzzle that its command earned. K2 gap 13: every report says
-        // whether the open solve is a practice copy, and which solve the next undo would leave it for.
+        // whether the open solve is a practice copy, and which solve the next undo would leave it for. ADR-D01.14: the desk
+        // has a history of its own, here without a step.
         let told = [
+            ("/desk/cursor", "0"),
+            ("/desk/length", "0"),
+            ("/desk/redo", "null"),
+            ("/desk/undo", "null"),
+            ("/desk/before", "null"),
+            ("/desk/before/cursor", "0"),
+            ("/desk/before/length", "0"),
+            ("/desk/after/cursor", "0"),
+            ("/desk/after/length", "0"),
             ("/drafts/back", "[]"),
             ("/drafts/kept", "[]"),
             ("/drafts/unread", "null"),
@@ -3053,14 +3433,12 @@ fn an_accepted_resume_recovers_an_interrupted_playback_and_a_refused_one_writes_
     let folder = tmp.0.join("solve");
     let run = Run::new();
     run.create(&folder);
-    run.invoke("recording.start", json::object([("name", text("r"))]));
-    run.key();
-    run.invoke("recording.stop", json::object([("recording", text("r"))]));
     run.close();
+    let layout = json::object([("layout", text("main"))]);
+    let recording = older::keep(&folder, "r", vec![older::step("view.layout.select", layout, None)]).digest();
     let interrupt = || {
         let disk = c600_session::disk::FsDisk::new(&folder).unwrap();
         let mut recorder = c600_session::JournalStore::open(Box::new(disk)).unwrap().recorder();
-        let recording = recorder.load().unwrap().recordings["r"].digest();
         assert_eq!(recorder.save_playback("r", &PlaybackState::new("p", &recording, 0)), Fate::Durable);
     };
     // Every state of the playback that the journal holds, in order.

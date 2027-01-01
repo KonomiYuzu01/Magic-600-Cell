@@ -38,24 +38,35 @@ public sealed record TwistCheck(int Item, int TwistedCap, long? Nc, long? Floor,
 }
 
 // K2 P7: what the host says of a turn that was let go (m6h_slice_check): it is still checked, it is checked, the state that it
-// was let go over is gone, or there is no check.
-public enum SliceState { Pending, Checked, Gone, Failed }
+// was let go over is gone, there is no check, or the exact check stopped at its limit.
+public enum SliceState { Pending, Checked, Gone, Failed, Undecided }
 
-// Only a check that says so allows the turn. The check of a blocked one names every piece that crosses its cut. An answer
-// that is neither is a failure, never a yes.
+// Only a check that says so allows the turn. The check of a blocked one names every piece that crosses its cut. An answer that is
+// neither is a failure, and a check that stopped for another reason than a blocked cut is undecided or failed: never a yes, never a no.
 public sealed record SliceAnswer(SliceState State, TwistCheck? Check = null, bool Allowed = false, IReadOnlyList<int>? Crossing = null)
 {
-    public static readonly SliceAnswer Pending = new(SliceState.Pending), Gone = new(SliceState.Gone), Failed = new(SliceState.Failed);
+    public static readonly SliceAnswer Pending = new(SliceState.Pending), Gone = new(SliceState.Gone), Failed = new(SliceState.Failed), Undecided = new(SliceState.Undecided);
 
     public static SliceAnswer Read(string json, int item)
     {
         try
         {
             using JsonDocument document = JsonDocument.Parse(json);
-            JsonElement row = document.RootElement;
+            return Read(document.RootElement, item);
+        }
+        catch (JsonException) { return Failed; }
+    }
+
+    // One check of a seat's twelve, which come in one answer, has the same form.
+    public static SliceAnswer Read(JsonElement row, int item)
+    {
+        try
+        {
             string? status = row.TryGetProperty("status", out JsonElement s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
             if (status == "pending") return Pending;
             if (status != "ok" || !row.TryGetProperty("admissible", out JsonElement yes) || yes.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return Failed;
+            string? why = row.TryGetProperty("failing_status", out JsonElement f) && f.ValueKind == JsonValueKind.String ? f.GetString() : null;
+            if (!yes.GetBoolean() && why is not (null or "blocked")) return why == "uncertain" ? Undecided : Failed;
             int[] crossing = row.TryGetProperty("blocked_by", out JsonElement by) ? by.EnumerateArray().Select(piece => piece.GetInt32()).ToArray() : Array.Empty<int>();
             return new SliceAnswer(SliceState.Checked, TwistCheck.Read(row, item), yes.GetBoolean(), crossing);
         }

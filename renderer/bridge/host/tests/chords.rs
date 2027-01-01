@@ -849,10 +849,10 @@ fn nothing_typed_and_no_scramble_takes_a_turn() {
     }
 }
 
-/// What an undo takes back in the draft: the turns that were appended, one by one, and beyond them the step before, which
-/// is a turn of the puzzle. The two have one history, in the order in which the solver made them.
+/// What the desk's undo takes back in the draft: the turns that were appended, one by one, and never the turn of the
+/// puzzle before them. That one stands in the move history, which leaves the draft as it is (ADR-D01.14).
 #[test]
-fn undo_in_the_draft_takes_the_last_turn_back_and_then_the_step_before() {
+fn undo_in_the_draft_takes_the_last_turn_back_and_never_the_puzzles() {
     let run = Run::open("undo-route");
     let (start, _) = run.stands();
     run.press("KeyJ");
@@ -862,16 +862,17 @@ fn undo_in_the_draft_takes_the_last_turn_back_and_then_the_step_before() {
     run.phase("Cleanup");
     run.press("KeyL");
     assert_eq!(run.stands(), (turned.clone(), [1, 0, 1]));
-    for left in [[1, 0, 0], [0, 0, 0]] {
-        run.window("Ctrl+KeyZ");
-        assert_eq!(run.stands(), (turned.clone(), left));
-    }
     run.window("Ctrl+KeyZ");
-    assert_eq!(run.stands(), (start.clone(), [0; 3]), "beyond the draft the live turn goes");
+    assert_eq!(run.stands(), (start.clone(), [1, 0, 1]), "the undo of the moves takes the live turn alone");
+    run.window("Ctrl+KeyY");
+    for left in [[1, 0, 0], [0; 3], [0; 3]] {
+        run.window("Ctrl+Alt+KeyZ");
+        assert_eq!(run.stands(), (turned.clone(), left), "beyond the draft the live turn stays");
+    }
     assert_eq!(run.route(), ["draft", "Cleanup"].map(str::to_owned));
-    for back in [(turned.clone(), [0; 3]), (turned.clone(), [1, 0, 0]), (turned, [1, 0, 1])] {
-        run.window("Ctrl+KeyY");
-        assert_eq!(run.stands(), back);
+    for back in [[1, 0, 0], [1, 0, 1]] {
+        run.window("Ctrl+Alt+KeyY");
+        assert_eq!(run.stands(), (turned.clone(), back));
     }
 }
 
@@ -909,6 +910,7 @@ fn every_keys_answer_says_the_route() {
 #[test]
 fn a_typed_word_is_read_back_previewed_committed_and_undone() {
     let run = Run::open("typed-draft");
+    run.press("KeyJ");
     let (start, _) = run.stands();
     let edit = "operation.phase.edit";
     let typed = |word: &str| run.row(edit, &format!(r#"{{"phase":"Core","word":{{"text":"{word}"}}}}"#));

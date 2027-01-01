@@ -1,0 +1,16 @@
+edition "6cs-1";
+module example_ring requires [];
+
+# A ring of 30 cells, each beside the one before, and the last beside the first. Cells are counted from 0 here: 0 is
+# C1.
+# Change nothing here alone: ring is the number of the ring that cells was read from, and the picture is of cells.
+# Choose another ring in Examples and press "Own view" again.
+export view draw() -> Unit effects [view] {
+    let ring = 1;
+    let cells = list<Nat>(0, 1, 3, 20, 53, 63, 132, 194, 248, 351, 417, 471, 540, 565, 590, 596, 595, 597, 584, 559, 523, 448, 390, 320, 221, 170, 106, 45, 38, 10);
+    let rows = repeat(length(cells), list<record { cell: Nat, place: Nat }>(), fn(done: List<record { cell: Nat, place: Nat }>) -> List<record { cell: Nat, place: Nat }> {
+        let at = length(done);
+        return push(done, record { cell = index(cells, at), place = exact_add(at, 1) });
+    });
+    return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), kind = "cap", label = "place", layout = "caps", link = "cell", radii = list<Nat>(), rows = rows, size = "", status = "", v = 1, value = "", x = "", y = "" });
+}

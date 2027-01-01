@@ -465,6 +465,11 @@ impl State {
         self.menu.clone()
     }
 
+    /// The same configuration in free mode, where the exact inverse of a menu twist can be turned too.
+    pub fn without_menu(&self) -> State {
+        State { menu: None, ..self.clone() }
+    }
+
     fn build_table(&self) -> Arc<PoseTable> {
         let mut poses = vec![Pose::K(0)];
         let mut pose_meta: Vec<Option<Arc<PoseMeta>>> = vec![None];

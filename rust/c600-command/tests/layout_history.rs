@@ -3,18 +3,22 @@
 //! A completion of a workspace row whose undo class is `layout` is a step of the layout history, which `layout.undo`
 //! and `layout.redo` step and `session.undo` and `session.redo` never reach; the move history's steps are out of the
 //! layout rows' reach the same way. A step journals as a workspace transaction, and its undo or redo as an undo or redo
-//! transaction whose row names the history, so a reopen rebuilds both histories from the journal. While the explore
-//! state is on, every commit row but the two layout rows is refused before its token is spent.
+//! transaction whose row names the history, so a reopen rebuilds both histories from the journal. A change of the
+//! arrangement alone stands in no history (owner, 31 December 2026), but in the solves of earlier builds. While the
+//! explore state is on, every commit row but the two layout rows is refused before its token is spent.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use c600_command::customisation::{Change, FilterAsk, Operation, Run, Staged, CUSTOMISATION_ROWS, OVERLAY_RECORD};
+use c600_command::customisation::{
+    Change, FilterAsk, Operation, Origin, Run, Staged, CUSTOMISATION_ROWS, LAYOUT_RECORD, OVERLAY_RECORD,
+};
+use c600_command::documents::CheckedFile;
 use c600_command::layer::{EXPLORE_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW};
 use c600_command::{
     code, draft_args, eligibility, Caller, CommandLayer, Completion, CompletionKind, Direction, Error, Fate,
     HeadlessFrames, Invocation, JobOutput, Kind, MemoryRecorder, MemoryStore, Overlay, PlayStatus, Provenance, Receipt,
-    RecordValue, Recorded, RecordedStep, Recording, Secret, Shell, Status, Table, TransactionKind, RECORD_ROW,
+    RecordValue, Recorded, RecordedStep, Recording, Secret, Shell, Stands, Status, Table, TransactionKind, RECORD_ROW,
     ROLLBACK_ROW,
 };
 use c600_kernel::json::{self, Value};
@@ -149,6 +153,11 @@ impl Fixture {
         self.shell.press(&mut self.layer, keys, false).map(|receipt| receipt.expect("a bound key"))
     }
 
+    /// The next step of the layout history. It has no key: a button of the window presses the row (ADR-D01.14).
+    fn layout(&mut self, direction: Direction) -> Result<Receipt, Error> {
+        layout_step(&mut self.layer, &mut self.shell, direction)
+    }
+
     fn payload(&self, name: &str) -> Option<Value> {
         self.layer.record(name).map(|value| value.payload.clone())
     }
@@ -182,16 +191,28 @@ impl Fixture {
         };
         self.layer.invoke(caller, invocation)
     }
+
+    fn desk_step(&mut self, direction: Direction) -> Receipt {
+        let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
+        let hint = self.layer.desk_hint(direction).expect("a step of the desk");
+        self.shell.invoke(&mut self.layer, row, json::object([("hint", hint.to_json())])).unwrap()
+    }
+}
+
+fn layout_step(layer: &mut CommandLayer, shell: &mut Shell, direction: Direction) -> Result<Receipt, Error> {
+    let row = if direction == Direction::Undo { LAYOUT_UNDO_ROW } else { LAYOUT_REDO_ROW };
+    let hint = layer.layout_hint(direction).ok_or_else(|| Error::new(code::UNDO_SUPERSEDED, "no step"))?;
+    shell.invoke(layer, row, json::object([("hint", hint.to_json())]))
 }
 
 fn register_probe(layer: &mut CommandLayer) {
     layer.register_overlay("tool.probe", Kind::Query, &[], Overlay { module: "t".into(), entry: "p".into() }).unwrap();
 }
 
-/// ADR-D01.14: a design-profile step is the layout history's, not the move history's. `Ctrl+Alt+KeyZ` undoes it and
-/// `Ctrl+Alt+KeyY` redoes it, while `Ctrl+KeyZ` passes over it to the commit before it; each history's redo survives a step of
-/// the other. The steps journal as a workspace transaction and as undo and redo transactions whose rows name the
-/// history, and a reopen rebuilds both histories.
+/// ADR-D01.14: a design-profile step is the layout history's, not the move history's. `layout.undo` undoes it and
+/// `layout.redo` redoes it, while `Ctrl+KeyZ` passes over it to the commit before it; each history's redo survives a
+/// step of the other. The steps journal as a workspace transaction and as undo and redo transactions whose rows name
+/// the history, and a reopen rebuilds both histories.
 #[test]
 fn a_layout_step_is_undone_in_its_own_history() {
     let mut f = fixture();
@@ -205,7 +226,7 @@ fn a_layout_step_is_undone_in_its_own_history() {
     assert_eq!(f.layer.availability(LAYOUT_UNDO_ROW), Ok(()));
     assert_eq!(f.layer.availability(LAYOUT_REDO_ROW).unwrap_err().code, code::UNDO_SUPERSEDED);
 
-    let undone = f.press("Ctrl+Alt+KeyZ").unwrap();
+    let undone = f.layout(Direction::Undo).unwrap();
     assert!(committed(&undone), "{:?}", undone.status);
     assert_eq!(f.payload("design/theme"), None);
     assert_eq!(f.layer.layout_hint(Direction::Redo).map(|h| h.target), Some(step));
@@ -216,7 +237,7 @@ fn a_layout_step_is_undone_in_its_own_history() {
     assert_eq!(f.layer.undo_hint(Direction::Redo).map(|h| h.target), Some(commit));
     assert_eq!(f.layer.layout_hint(Direction::Redo).map(|h| h.target), Some(step), "a move undo keeps the layout redo");
 
-    assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()));
+    assert!(committed(&f.layout(Direction::Redo).unwrap()));
     assert_eq!(f.payload("design/theme"), Some(text("dawn")));
     assert_eq!(f.layer.undo_hint(Direction::Redo).map(|h| h.target), Some(commit), "a layout redo keeps the move redo");
 
@@ -263,7 +284,7 @@ fn neither_history_reaches_the_others_steps() {
     assert!(committed(&g.commit(&word(&[1]))));
     let moves = g.layer.undo_hint(Direction::Undo).expect("the commit");
     assert_eq!(g.layer.layout_hint(Direction::Undo), None);
-    assert_eq!(g.press("Ctrl+Alt+KeyZ").unwrap_err().code, code::UNDO_SUPERSEDED);
+    assert_eq!(g.layout(Direction::Undo).unwrap_err().code, code::UNDO_SUPERSEDED);
     let hint = json::object([("hint", moves.to_json())]);
     let forged = g.shell.invoke(&mut g.layer, LAYOUT_UNDO_ROW, hint).unwrap();
     assert_eq!(code_of(&forged), code::UNDO_SUPERSEDED);
@@ -271,8 +292,8 @@ fn neither_history_reaches_the_others_steps() {
 }
 
 /// A step of one history cuts the other history's actions that wrote one of its records, so no undo writes over the
-/// newer step: a move-history write of a record a layout step wrote leaves the layout history without that step, and a
-/// layout step that writes a record a move-history write wrote leaves the move history without that write. A step that
+/// newer step: a write of the desk to a record that a layout step wrote leaves the layout history without that step, and a
+/// layout step that writes a record a write of the desk wrote leaves the desk's history without that write. A step that
 /// writes another record cuts nothing.
 #[test]
 fn a_step_of_one_history_cuts_the_others_writes_of_its_records() {
@@ -280,78 +301,79 @@ fn a_step_of_one_history_cuts_the_others_writes_of_its_records() {
     f.theme("shared", "layout");
     f.theme("design/theme", "dawn");
     let kept = f.last_order().unwrap();
-    assert!(matches!(f.write("shared", "moves").status, Status::Completed(_)));
+    assert!(matches!(f.write("shared", "desk").status, Status::Completed(_)));
     let write = f.last_order().unwrap();
     assert_eq!(f.layer.layout_hint(Direction::Undo).map(|h| h.target), Some(kept), "the older shared step is cut");
-    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|h| h.target), Some(write));
-    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|h| h.target), Some(write));
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
     assert_eq!(f.layer.layout_hint(Direction::Undo), None, "the cut step is not reached beneath the kept one");
-    assert_eq!(f.payload("shared"), Some(text("moves")));
+    assert_eq!(f.payload("shared"), Some(text("desk")));
 
     let mut g = fixture();
-    assert!(matches!(g.write("shared", "moves").status, Status::Completed(_)));
-    assert!(matches!(g.write("other", "moves").status, Status::Completed(_)));
+    assert!(matches!(g.write("shared", "desk").status, Status::Completed(_)));
+    assert!(matches!(g.write("other", "desk").status, Status::Completed(_)));
     let other = g.last_order().unwrap();
     g.step(DENSITY, json::object([("preset", text("compact"))]), "shared", "layout");
-    assert_eq!(g.layer.undo_hint(Direction::Undo).map(|h| h.target), Some(other));
-    assert!(committed(&g.press("Ctrl+KeyZ").unwrap()));
-    assert_eq!(g.layer.undo_hint(Direction::Undo), None, "the shared write left the move history");
+    assert_eq!(g.layer.desk_hint(Direction::Undo).map(|h| h.target), Some(other));
+    assert!(committed(&g.desk_step(Direction::Undo)));
+    assert_eq!(g.layer.desk_hint(Direction::Undo), None, "the shared write left the desk's history");
     assert_eq!(g.payload("shared"), Some(text("layout")));
     assert_eq!(g.payload("other"), None);
 
     let h = reopen(&g.layer);
     for direction in [Direction::Undo, Direction::Redo] {
         assert_eq!(h.layout_hint(direction), g.layer.layout_hint(direction), "{direction:?}");
-        assert_eq!(h.undo_hint(direction), g.layer.undo_hint(direction), "{direction:?}");
+        assert_eq!(h.desk_hint(direction), g.layer.desk_hint(direction), "{direction:?}");
     }
 }
 
-/// The cut reaches the redo stacks too: a move-history write of a record whose layout step was undone leaves the layout
+/// The cut reaches the redo stacks too: a write of the desk to a record whose layout step was undone leaves the layout
 /// redo without that step, so a layout redo never writes over the newer write, and a layout step that writes a record
-/// whose move-history write was undone leaves the move redo without that write. A write of another record keeps the
+/// whose write by the desk was undone leaves the desk's redo without that write. A write of another record keeps the
 /// other history's redo. A reopen rebuilds the same stacks.
 #[test]
 fn a_step_of_one_history_cuts_the_others_redo_of_its_records() {
     let mut f = fixture();
     f.theme("design/theme", "dawn");
-    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
     let undone = f.layer.layout_hint(Direction::Redo).map(|h| h.target).expect("the undone step");
-    assert!(matches!(f.write("other", "moves").status, Status::Completed(_)));
+    assert!(matches!(f.write("other", "desk").status, Status::Completed(_)));
     assert_eq!(f.layer.layout_hint(Direction::Redo).map(|h| h.target), Some(undone), "another record cuts nothing");
-    assert!(matches!(f.write("design/theme", "moves").status, Status::Completed(_)));
+    assert!(matches!(f.write("design/theme", "desk").status, Status::Completed(_)));
     assert_eq!(f.layer.layout_hint(Direction::Redo), None, "the undone step left the layout redo");
-    assert_eq!(f.press("Ctrl+Alt+KeyY").unwrap_err().code, code::UNDO_SUPERSEDED);
-    assert_eq!(f.payload("design/theme"), Some(text("moves")));
+    assert_eq!(f.layout(Direction::Redo).unwrap_err().code, code::UNDO_SUPERSEDED);
+    assert_eq!(f.payload("design/theme"), Some(text("desk")));
     let g = reopen(&f.layer);
     for direction in [Direction::Undo, Direction::Redo] {
         assert_eq!(g.layout_hint(direction), f.layer.layout_hint(direction), "{direction:?}");
-        assert_eq!(g.undo_hint(direction), f.layer.undo_hint(direction), "{direction:?}");
+        assert_eq!(g.desk_hint(direction), f.layer.desk_hint(direction), "{direction:?}");
     }
 
     let mut g = fixture();
-    assert!(matches!(g.write("shared", "moves").status, Status::Completed(_)));
-    assert!(committed(&g.press("Ctrl+KeyZ").unwrap()));
-    let undone = g.layer.undo_hint(Direction::Redo).map(|h| h.target).expect("the undone write");
+    assert!(matches!(g.write("shared", "desk").status, Status::Completed(_)));
+    assert!(committed(&g.desk_step(Direction::Undo)));
+    let undone = g.layer.desk_hint(Direction::Redo).map(|h| h.target).expect("the undone write");
     g.theme("design/theme", "dawn");
-    assert_eq!(g.layer.undo_hint(Direction::Redo).map(|h| h.target), Some(undone), "another record cuts nothing");
+    assert_eq!(g.layer.desk_hint(Direction::Redo).map(|h| h.target), Some(undone), "another record cuts nothing");
     g.step(DENSITY, json::object([("preset", text("compact"))]), "shared", "layout");
-    assert_eq!(g.layer.undo_hint(Direction::Redo), None, "the undone write left the move redo");
-    assert_eq!(g.press("Ctrl+KeyY").unwrap_err().code, code::UNDO_SUPERSEDED);
+    assert_eq!(g.layer.desk_hint(Direction::Redo), None, "the undone write left the desk's redo");
+    assert_eq!(g.layer.availability("desk.redo").unwrap_err().code, code::UNDO_SUPERSEDED);
     assert_eq!(g.payload("shared"), Some(text("layout")));
     let h = reopen(&g.layer);
     for direction in [Direction::Undo, Direction::Redo] {
         assert_eq!(h.layout_hint(direction), g.layer.layout_hint(direction), "{direction:?}");
-        assert_eq!(h.undo_hint(direction), g.layer.undo_hint(direction), "{direction:?}");
+        assert_eq!(h.desk_hint(direction), g.layer.desk_hint(direction), "{direction:?}");
     }
 }
 
-/// A journal of a commit, a layout step, and the four undo and redo keys in turn: commit, `theme.select`,
+/// A journal of a commit, a layout step, and the undo and redo of both in turn: commit, `theme.select`,
 /// `layout.undo`, `session.undo`, `layout.redo`, `session.redo`.
 fn both_histories_stepped() -> Fixture {
     let mut f = fixture();
     assert!(committed(&f.commit(&word(&[1]))));
     f.theme("design/theme", "dawn");
-    for keys in ["Ctrl+Alt+KeyZ", "Ctrl+KeyZ", "Ctrl+Alt+KeyY", "Ctrl+KeyY"] {
+    for (direction, keys) in [(Direction::Undo, "Ctrl+KeyZ"), (Direction::Redo, "Ctrl+KeyY")] {
+        assert!(committed(&f.layout(direction).unwrap()), "{direction:?}");
         assert!(committed(&f.press(keys).unwrap()), "{keys}");
     }
     let rows: Vec<&str> = f.layer.store().log.iter().map(|t| t.row.as_str()).collect();
@@ -423,15 +445,15 @@ fn confirmed_keymap_rows_cannot_be_generically_served() {
     assert_eq!(f.layer.layout_hint(Direction::Undo), None);
 }
 
-/// `workspace.set` is a step of the move history whatever record it names, so it is no way into the layout history.
+/// `workspace.set` is a step of the desk's history whatever record it names, so it is no way into the layout history.
 #[test]
 fn workspace_set_does_not_enter_layout_history() {
     let mut f = fixture();
     let written = f.write("design/density", "compact");
     assert!(matches!(written.status, Status::Completed(_)), "{:?}", written.status);
     assert_eq!(f.layer.layout_hint(Direction::Undo), None);
-    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|h| h.target), f.last_order());
-    assert_eq!(f.press("Ctrl+Alt+KeyZ").unwrap_err().code, code::UNDO_SUPERSEDED);
+    assert_eq!(f.layer.desk_hint(Direction::Undo).map(|h| h.target), f.last_order());
+    assert_eq!(f.layout(Direction::Undo).unwrap_err().code, code::UNDO_SUPERSEDED);
     assert_eq!(f.payload("design/density"), Some(text("compact")));
 }
 
@@ -467,13 +489,13 @@ fn change(base: &str, next: &str, before: Value, after: Value) -> Change {
         before: part(before),
         after: part(after),
         left_out: Vec::new(),
-        run: Run {
+        origin: Origin::Run(Run {
             module: "customise".into(),
             entry: "studio".into(),
             closure: content("program"),
             source: content("text"),
             policy: None,
-        },
+        }),
     }
 }
 
@@ -520,6 +542,20 @@ fn hand(f: &mut Fixture, data: &str) -> Receipt {
     f.shell.invoke(&mut f.layer, SET, args).unwrap()
 }
 
+/// The session of `layer`'s journal as the build before the desk's history wrote it: no action says where it stands, and a
+/// choice of a layout has the name of the settings' changes.
+fn as_before(layer: &CommandLayer) -> CommandLayer {
+    let mut store = layer.store().clone();
+    for t in &mut store.log {
+        t.history = None;
+        t.records.iter_mut().filter(|w| w.name == LAYOUT_RECORD).for_each(|w| w.name = OVERLAY_RECORD.into());
+    }
+    let mut layer = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+    assert_eq!(layer.recovery(), None);
+    layer.set_provenance(Box::new(Reader));
+    layer
+}
+
 #[test]
 fn hand_preserves_turn_redo_and_never_enters_moves() {
     let mut f = fixture();
@@ -539,11 +575,11 @@ fn hand_reopens_at_both_redo_targets() {
     assert!(committed(&f.commit(&word(&[1]))));
     hand(&mut f, "YWJj");
     assert!(committed(&f.press("Ctrl+KeyZ").unwrap()));
-    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()), "missing hand undo");
+    assert!(committed(&f.layout(Direction::Undo).unwrap()), "missing hand undo");
     f.layer = reopen(&f.layer);
     assert_eq!(f.layer.undo_hint(Direction::Redo).unwrap().target, 1);
     assert_eq!(f.layer.layout_hint(Direction::Redo).unwrap().target, 2);
-    assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()));
+    assert!(committed(&f.layout(Direction::Redo).unwrap()));
     assert_eq!(f.payload(HAND), Some(text("YWJj")));
     assert!(committed(&f.press("Ctrl+KeyY").unwrap()));
 }
@@ -562,13 +598,13 @@ fn hand_in_safe_mode_is_reversible_and_stays_apart_from_previews() {
     hand(&mut f, "ZGVm");
     assert_eq!(f.payload(HAND), Some(text("ZGVm")));
     for expected in [Some(text("YWJj")), None] {
-        assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+        assert!(committed(&f.layout(Direction::Undo).unwrap()));
         assert_eq!(f.payload(HAND), expected);
         assert!(f.layer.take_overlay_step().is_none());
     }
-    assert_eq!(code_of(&f.press("Ctrl+Alt+KeyZ").unwrap()), code::ROW_NOT_BUILT);
+    assert_eq!(code_of(&f.layout(Direction::Undo).unwrap()), code::ROW_NOT_BUILT);
     f.layer.set_overlay(Some(content("b")), false);
-    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
 }
 
 #[test]
@@ -612,7 +648,7 @@ fn hand_keeps_old_entries_byte_for_byte() {
     assert_eq!(f.layer.store().log.len(), 2);
     assert_eq!(f.layer.store().log[0].to_json().canonical(), old);
     assert_eq!(f.payload("design/theme"), Some(text("dawn")));
-    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
     assert_eq!(f.layer.layout_hint(Direction::Undo).unwrap().target, 1);
 }
 
@@ -626,7 +662,7 @@ fn an_arrangement_by_hand_is_kept_and_is_no_step() {
     f.theme("design/theme", "dawn");
     hand(&mut f, "YWJj");
     f.theme("design/theme", "dusk");
-    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
     let stands = |f: &Fixture| {
         let layout = [Direction::Undo, Direction::Redo].map(|way| f.layer.layout_hint(way).map(|hint| hint.target));
         (f.layer.position().moves, f.layer.undo_hint(Direction::Redo).map(|hint| hint.target), layout)
@@ -641,15 +677,40 @@ fn an_arrangement_by_hand_is_kept_and_is_no_step() {
         f.layer = reopen(&f.layer);
         assert_eq!((stands(&f), now(&f)), (before.clone(), Some(text(data))));
     }
-    assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()));
+    assert!(committed(&f.layout(Direction::Redo).unwrap()));
     assert_eq!(f.payload("design/theme"), Some(text("dusk")));
     for _ in 0..3 {
-        assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+        assert!(committed(&f.layout(Direction::Undo).unwrap()));
     }
     assert_eq!((f.payload("design/theme"), f.payload(HAND)), (None, None));
     assert_eq!(f.layer.layout_hint(Direction::Undo), None);
     assert!(committed(&f.press("Ctrl+KeyY").unwrap()));
     assert!(reopen(&f.layer).recovery().is_none());
+}
+
+/// ADR-D01.14: an action says itself that it stands in no history, and a run of the window stands where every arrangement
+/// stood before. Never: a journal of the build that kept an arrangement by hand without that word opens with a step more.
+#[test]
+fn an_arrangement_by_hand_says_that_it_is_no_step() {
+    let mut f = fixture();
+    let said = |f: &Fixture| f.layer.store().log.iter().map(|t| t.history).collect::<Vec<_>>();
+    for data in ["YWJj", "AAAAZGVm", "Z2hp", "AAAAamts"] {
+        assert!(completed(&hand(&mut f, data)));
+    }
+    assert_eq!(said(&f), [None, Some(Stands::Nowhere), None, Some(Stands::Nowhere)]);
+    let steps = |layer: &CommandLayer| {
+        let steps = Value::Array(vec![text("YWJj"), text("Z2hp")]);
+        assert_eq!(
+            layer.hand_layouts(),
+            json::object([("at", Value::Int(2)), ("now", text("AAAAamts")), ("steps", steps)])
+        );
+        assert_eq!(layer.layout_hint(Direction::Undo).map(|hint| hint.target), Some(3));
+    };
+    steps(&f.layer);
+    steps(&reopen(&f.layer));
+    let older = as_before(&f.layer);
+    assert_eq!(older.store().log[1].history, None);
+    steps(&older);
 }
 
 /// A change of the layout, the density and a key is one step of the layout history: one transaction with one record,
@@ -687,12 +748,12 @@ fn compound_overlay_is_one_layout_step() {
     assert_eq!(f.layer.take_overlay_step(), None, "a step is published once");
 
     f.layer.set_overlay(Some(content("b")), false);
-    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
     let back = f.layer.take_overlay_step().expect("the undo is a step too");
     assert_eq!((back.from(), back.to(), back.parts()), (content("b").as_str(), content("a").as_str(), &whole.before));
     assert_eq!((f.payload(OVERLAY_RECORD), f.layer.layout_hint(Direction::Undo)), (None, None));
     f.layer.set_overlay(Some(content("a")), false);
-    assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()));
+    assert!(committed(&f.layout(Direction::Redo).unwrap()));
     assert_eq!(f.layer.take_overlay_step().map(|step| step.to().to_owned()), Some(content("b")));
     assert_eq!(f.payload(OVERLAY_RECORD), Some(whole.to_payload()));
     assert_eq!(f.layer.store().log.len(), 4);
@@ -811,7 +872,7 @@ fn runtime_and_playback_cannot_supply_consent() {
     assert_eq!(f.durable(), before);
 }
 
-/// An approval names one staged change and one press. It is spent by any of the nine rows, and it does not hold for a
+/// An approval names one staged change and one press. It is spent by any of the ten rows, and it does not hold for a
 /// change that was replaced or dropped, for other arguments, in another epoch, or once the overlay in force changed.
 #[test]
 fn stale_or_reused_approval_is_refused() {
@@ -881,7 +942,7 @@ fn interleaved_move_layout_undo_reopen() {
         f.publish(next);
         assert!(committed(&f.commit(&word(&[2]))));
     }
-    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
     f.publish("b");
     assert!(committed(&f.press("Ctrl+KeyZ").unwrap()));
     let log = f.layer.store().log.len();
@@ -910,13 +971,155 @@ fn interleaved_move_layout_undo_reopen() {
     }
     assert_eq!(g.store().log.len(), log, "nothing was written");
     g.set_overlay(Some(content("b")), false);
-    assert!(committed(&shell.press(&mut g, "Ctrl+Alt+KeyZ", false).unwrap().unwrap()));
+    assert!(committed(&layout_step(&mut g, &mut shell, Direction::Undo).unwrap()));
     assert_eq!(g.take_overlay_step().map(|step| step.to().to_owned()), Some(content("a")));
     assert_eq!(g.record(OVERLAY_RECORD), None);
 }
 
+/// A choice of a layout alone, and a change of the arrangement alone in the settings, stand in no history (ADR-D01.14).
+/// Both leave the settings' last step its undo. The host carries both out as any other step, and a reopen gives them back.
+#[test]
+fn an_arrangement_that_the_settings_give_is_no_step() {
+    let mut f = customised("a");
+    let made = |f: &mut Fixture, operation: Operation, change: Change| {
+        let next = change.next.clone();
+        let staged = f.layer.stage_customisation(&[operation], change).unwrap();
+        assert!(completed(&f.apply(&staged)));
+        let step = f.layer.take_overlay_step().expect("the host publishes it");
+        assert_eq!((step.to(), step.back), (next.as_str(), false));
+        f.layer.set_overlay(Some(next), false);
+        let store = f.layer.store().clone();
+        let again = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+        for direction in [Direction::Undo, Direction::Redo] {
+            assert_eq!(again.layout_hint(direction), f.layer.layout_hint(direction), "{direction:?}");
+        }
+        assert_eq!((again.recovery(), again.settings_step()), (None, f.layer.settings_step()));
+        f.last_order().unwrap()
+    };
+    let theme_step = made(&mut f, density("compact"), change("a", "b", theme("default"), theme("compact")));
+    hand(&mut f, "AAAAYWJj");
+    let kept = f.payload(OVERLAY_RECORD);
+    let layout = |id: &str| [("layout".to_owned(), text(id))].into_iter().collect();
+    let shown = Change { before: layout("solve"), after: layout("learn"), ..change("b", "b", theme("x"), theme("y")) };
+    made(&mut f, Operation::UseLayout { id: "learn".into() }, shown.clone());
+    assert_eq!((f.payload(OVERLAY_RECORD), f.payload(LAYOUT_RECORD)), (kept.clone(), Some(shown.to_payload())));
+    assert_eq!(f.layer.layout_hint(Direction::Undo).map(|hint| hint.target), Some(theme_step));
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
+    f.publish("a");
+    assert!(committed(&f.layout(Direction::Redo).unwrap()));
+    f.publish("b");
+    assert_eq!(f.payload(LAYOUT_RECORD), Some(shown.to_payload()));
+
+    let panes = |id: &str| [("layouts".to_owned(), Value::Array(vec![json::object([("id", text(id))])]))].into();
+    let arranged = Change { before: panes("one"), after: panes("two"), ..change("b", "c", theme("x"), theme("y")) };
+    let order = made(&mut f, stacked(), arranged);
+    let step = f.layer.store().log.last().unwrap();
+    assert_eq!((step.order, step.history), (order, Some(Stands::Nowhere)));
+    assert_eq!(f.payload(OVERLAY_RECORD), kept, "the change wrote over no step of the settings");
+    assert_eq!(f.layer.layout_hint(Direction::Undo).map(|hint| hint.target), Some(theme_step));
+    // The next change of the settings is a step again, from the file as it is now.
+    let next = made(&mut f, density("default"), change("c", "d", theme("compact"), theme("default")));
+    assert_eq!(f.layer.layout_hint(Direction::Undo).map(|hint| hint.target), Some(next));
+}
+
+/// The solver's settings as their file has them: their own layouts, and the density.
+fn settings(layouts: &[&str], preset: &str) -> Value {
+    let layouts = layouts.iter().map(|id| json::object([("id", text(id))])).collect();
+    json::object([("format", text("overlay")), ("layouts", Value::Array(layouts)), ("theme", theme(preset))])
+}
+
+/// The change from the settings `from` to `to`, of the parts in which they differ.
+fn between(from: &Value, to: &Value) -> Change {
+    let part = |of: &Value, name: &str| (name.to_owned(), of.get(name).unwrap().clone());
+    let differ = |of: &Value| {
+        let names = ["layouts", "theme"].into_iter().filter(|name| from.get(name) != to.get(name));
+        names.map(|name| part(of, name)).collect()
+    };
+    let digest = |of: &Value| c600_digest::sha256_hex(of.canonical().as_bytes());
+    Change {
+        base: digest(from),
+        next: digest(to),
+        before: differ(from),
+        after: differ(to),
+        ..change("a", "b", theme("x"), theme("y"))
+    }
+}
+
+/// Never: a new form of the window that a script gave takes away the undo and the redo of the keys and the look. Each
+/// goes on from the settings that it knows, under the arrangement that stands now, also after a reopen. An arrangement
+/// that the solve does not know, and other keys or another look, are still a change that it does not go over.
+#[test]
+fn a_new_arrangement_keeps_the_steps_of_the_settings() {
+    let mut f = customised("");
+    let mut now = settings(&[], "default");
+    f.layer.set_settings(now.clone(), false);
+    let mut to = |f: &mut Fixture, next: Value, operation: Operation| {
+        let staged = f.layer.stage_customisation(&[operation], between(&now, &next)).unwrap();
+        assert!(completed(&f.apply(&staged)));
+        f.layer.take_overlay_step().expect("the host publishes it");
+        f.layer.set_settings(next.clone(), false);
+        now = next;
+        f.last_order().unwrap()
+    };
+    let first = to(&mut f, settings(&[], "compact"), density("compact"));
+    let second = to(&mut f, settings(&[], "comfortable"), density("comfortable"));
+    to(&mut f, settings(&["stacked"], "comfortable"), stacked());
+    let hints = |layer: &CommandLayer| {
+        [Direction::Undo, Direction::Redo].map(|direction| layer.layout_hint(direction).map(|hint| hint.target))
+    };
+    assert_eq!(hints(&f.layer), [Some(second), None]);
+
+    // Not in force: an arrangement from elsewhere, and another look under an arrangement that the solve knows.
+    let log = f.layer.store().log.len();
+    for other in [settings(&["elsewhere"], "comfortable"), settings(&["stacked"], "default")] {
+        f.layer.set_settings(other, false);
+        assert_eq!(f.layer.availability(LAYOUT_UNDO_ROW).unwrap_err().code, code::REVISION_CHANGED);
+        assert_eq!(code_of(&f.layout(Direction::Undo).unwrap()), code::REVISION_CHANGED);
+    }
+    assert_eq!(f.layer.store().log.len(), log, "nothing was written");
+    f.layer.set_settings(settings(&["stacked"], "comfortable"), false);
+
+    let step = |f: &mut Fixture, direction: Direction, preset: &str, then: [Option<u64>; 2]| {
+        assert!(committed(&f.layout(direction).unwrap()), "{direction:?} to {preset}");
+        let step = f.layer.take_overlay_step().expect("the host publishes it");
+        assert_eq!(step.parts(), &[("theme".to_owned(), theme(preset))].into_iter().collect());
+        f.layer.set_settings(settings(&["stacked"], preset), false);
+        assert_eq!(hints(&f.layer), then);
+        let store = f.layer.store().clone();
+        let mut again = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+        again.set_provenance(Box::new(Reader));
+        again.set_settings(settings(&["stacked"], preset), false);
+        assert_eq!((again.recovery(), hints(&again)), (None, then));
+        *f = Fixture { layer: again, shell: Shell::new(Secret::fixed(SECRET), "again"), frames: HeadlessFrames::new() };
+    };
+    step(&mut f, Direction::Undo, "compact", [Some(first), Some(second)]);
+    step(&mut f, Direction::Undo, "default", [None, Some(first)]);
+    step(&mut f, Direction::Redo, "compact", [Some(first), Some(second)]);
+    step(&mut f, Direction::Redo, "comfortable", [Some(second), None]);
+}
+
+/// The first build in which a change of the arrangement stands in no history wrote it under the name of the settings'
+/// changes. Such a solve opens with the histories that it had, and what it did is still told.
+#[test]
+fn an_arrangement_under_the_settings_name_opens() {
+    let mut f = customised("a");
+    let staged = f.layer.stage_customisation(&[density("compact")], change("a", "b", theme("a"), theme("compact")));
+    assert!(completed(&f.apply(&staged.unwrap())));
+    f.publish("b");
+    let panes = |id: &str| [("layouts".to_owned(), Value::Array(vec![json::object([("id", text(id))])]))].into();
+    let arranged = Change { before: panes("one"), after: panes("two"), ..change("b", "c", theme("x"), theme("y")) };
+    let staged = f.layer.stage_customisation(&[stacked()], arranged.clone()).unwrap();
+    assert!(completed(&f.apply(&staged)));
+    let mut store = f.layer.store().clone();
+    store.log.last_mut().unwrap().records[0].name = OVERLAY_RECORD.into();
+    let again = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+    assert_eq!((again.recovery(), again.layout_hint(Direction::Undo)), (None, None));
+    assert_eq!(again.settings_step().map(|step| step.change.clone()), Some(arranged));
+}
+
 /// A step of the layout history waits until the one before it is with the host, which alone carries out what no file
-/// holds: here the layout in use, which leaves the overlay as it is. The refusal writes nothing.
+/// holds: here the layout in use, which leaves the overlay as it is. The refusal writes nothing. The choice of a layout is
+/// a step in an older solve alone.
 #[test]
 fn a_second_layout_step_waits_for_the_first() {
     let mut f = customised("a");
@@ -932,30 +1135,32 @@ fn a_second_layout_step_waits_for_the_first() {
     let second = f.layer.stage_customisation(&use_layout, shown).unwrap();
     assert!(completed(&f.apply(&second)));
     f.publish("b");
+    f.layer = as_before(&f.layer);
+    f.layer.set_overlay(Some(content("b")), false);
 
-    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
     let before = f.durable();
     assert_eq!(f.layer.availability(LAYOUT_UNDO_ROW).unwrap_err().code, code::COMMIT_IN_FLIGHT);
-    for keys in ["Ctrl+Alt+KeyZ", "Ctrl+Alt+KeyY"] {
-        assert_eq!(code_of(&f.press(keys).unwrap()), code::COMMIT_IN_FLIGHT, "{keys}");
+    for direction in [Direction::Undo, Direction::Redo] {
+        assert_eq!(code_of(&f.layout(direction).unwrap()), code::COMMIT_IN_FLIGHT, "{direction:?}");
     }
     assert_eq!(f.durable(), before);
     let back = f.layer.take_overlay_step().expect("the first undo is still there");
     assert_eq!(back.parts(), &layout("solve"));
 
     // A guarded settings step stays reachable in both directions through a layout-only action.
-    for keys in ["Ctrl+Alt+KeyY", "Ctrl+Alt+KeyZ"] {
+    for direction in [Direction::Redo, Direction::Undo] {
         f.layer.set_overlay(Some(content("b")), true);
-        assert!(committed(&f.press(keys).unwrap()), "{keys}");
+        assert!(committed(&f.layout(direction).unwrap()), "{direction:?}");
         assert!(f.layer.take_overlay_step().unwrap().change.layout_only());
     }
     f.layer.set_overlay(Some(content("b")), true);
-    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
     assert_eq!(f.layer.take_overlay_step().map(|step| step.to().to_owned()), Some(content("a")));
 }
 
 /// One answer for every step of the customisations: while they are not in use, a change of the layout alone is refused
-/// as a change of the settings is, as a new step, an undo and a redo, and nothing is written.
+/// as a change of the settings is, as a new step, and in an older solve as an undo and a redo, and nothing is written.
 #[test]
 fn a_layout_alone_is_refused_where_the_settings_are() {
     let layout = |id: &str| [("layout".to_owned(), text(id))].into_iter().collect();
@@ -967,14 +1172,20 @@ fn a_layout_alone_is_refused_where_the_settings_are() {
         let staged = f.layer.stage_customisation(&[operation], change).unwrap();
         let mut told = Vec::new();
         // The step, its undo and its redo, each refused first and then made.
-        for (keys, row, to) in [
+        for (direction, row, to) in [
             (None, staged.row, next),
-            (Some("Ctrl+Alt+KeyZ"), LAYOUT_UNDO_ROW, "a"),
-            (Some("Ctrl+Alt+KeyY"), LAYOUT_REDO_ROW, next),
+            (Some(Direction::Undo), LAYOUT_UNDO_ROW, "a"),
+            (Some(Direction::Redo), LAYOUT_REDO_ROW, next),
         ] {
-            let mut step = |f: &mut Fixture| match keys {
+            if direction.is_some() && next == "a" {
+                assert_eq!(f.layer.layout_hint(Direction::Undo), None, "a choice of a layout is no step");
+                if row == LAYOUT_UNDO_ROW {
+                    f.layer = as_before(&f.layer);
+                }
+            }
+            let step = |f: &mut Fixture| match direction {
                 None => f.apply(&staged),
-                Some(keys) => f.press(keys).unwrap(),
+                Some(direction) => f.layout(direction).unwrap(),
             };
             let here = f.layer.settings_step().map_or_else(|| content("a"), |step| step.to().to_owned());
             f.layer.set_overlay(None, true);
@@ -1016,11 +1227,11 @@ fn no_other_action_drops_the_way_back_of_a_step_that_is_not_in_force() {
         f.layer.stage_customisation(&[density("compact")], change("a", "b", theme("default"), theme("compact")));
     assert!(completed(&f.apply(&staged.unwrap())));
     f.publish("b");
-    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
 
     let way_back = f.layer.layout_hint(Direction::Redo).expect("the way back");
     let before = f.durable();
-    let mut kept = |f: &mut Fixture, reason: &'static str| {
+    let kept = |f: &mut Fixture, reason: &'static str| {
         assert_eq!(code_of(&other(f)), reason);
         assert_eq!((f.durable(), f.layer.layout_hint(Direction::Redo)), (before.clone(), Some(way_back.clone())));
     };
@@ -1043,7 +1254,7 @@ fn no_other_action_drops_the_way_back_of_a_step_that_is_not_in_force() {
     g.layer.set_overlay(Some(content("b")), true);
     assert_eq!(code_of(&other(&mut g)), code::REVISION_CHANGED);
     for f in [&mut f, &mut g] {
-        assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()), "the way back is open");
+        assert!(committed(&f.layout(Direction::Redo).unwrap()), "the way back is open");
         f.publish("b");
         assert!(completed(&other(f)));
     }
@@ -1064,6 +1275,7 @@ fn an_older_record_under_the_reserved_name_is_plain_data() {
     for write in older.log.iter_mut().flat_map(|t| t.record.iter_mut().chain(&mut t.records)) {
         write.name = write.name.replace("old/", "overlay/");
     }
+    older.log.iter_mut().for_each(|t| t.history = None);
     let mut g = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), older).unwrap();
     assert_eq!(g.recovery(), None);
     assert_eq!(g.revision().digest, f.layer.revision().digest);
@@ -1079,7 +1291,7 @@ fn an_older_record_under_the_reserved_name_is_plain_data() {
         assert!(committed(&shell.press(&mut g, "Ctrl+KeyZ", false).unwrap().unwrap()));
     }
     assert_eq!(g.record(OVERLAY_RECORD), None);
-    assert!(committed(&shell.press(&mut g, "Ctrl+Alt+KeyZ", false).unwrap().unwrap()));
+    assert!(committed(&layout_step(&mut g, &mut shell, Direction::Undo).unwrap()));
     assert_eq!((g.record("overlay/theme").cloned(), g.settings_step().cloned()), (None, None));
     assert_eq!(g.take_overlay_step(), None);
     let args = json::object([("payload", text("x")), ("provenance", text("block")), ("record", text("overlay/notes"))]);
@@ -1142,7 +1354,8 @@ fn only_a_confirmed_change_writes_the_record() {
     };
     let other_layout = json::object([("layout", text("mine")), ("theme", theme("compact"))]);
     assert_eq!(forge(&|t| t.result = Some(content("other"))), unadmitted, "the result");
-    let other_run = Run { source: content("other"), ..change("a", "b", theme("x"), theme("y")).run };
+    let run = change("a", "b", theme("x"), theme("y")).origin.run().unwrap().clone();
+    let other_run = Run { source: content("other"), ..run };
     let source = |f: &mut Payload| drop(f.insert("run".into(), other_run.to_json()));
     assert_eq!(forge(&|t| payload(t, &source)), unadmitted, "the source");
     let before = |f: &mut Payload| drop(f.insert("before".into(), other_layout.clone()));
@@ -1210,7 +1423,7 @@ fn no_run_ends_the_pause_the_solver_set() {
 fn a_new_layout_step_drops_only_the_layout_redo() {
     let mut f = fixture();
     f.theme("design/theme", "dawn");
-    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
     assert!(f.layer.layout_hint(Direction::Redo).is_some());
     assert!(committed(&f.commit(&word(&[1]))));
     assert!(f.layer.layout_hint(Direction::Redo).is_some(), "a commit keeps the layout redo");
@@ -1245,8 +1458,8 @@ fn the_explore_state_pauses_commits_before_their_token_is_spent() {
     let asked = f.shell.invoke(&mut f.layer, "operation.preview", draft_args(&word(&[2]))).unwrap();
     assert!(matches!(asked.status, Status::Running(_)), "a preview is no commit: {:?}", asked.status);
     assert_eq!(f.layer.availability(LAYOUT_UNDO_ROW), Ok(()));
-    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()), "a layout undo is not paused");
-    assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()));
+    assert!(committed(&f.layout(Direction::Undo).unwrap()), "a layout undo is not paused");
+    assert!(committed(&f.layout(Direction::Redo).unwrap()));
 
     let off = f.explore(false);
     assert_eq!(off.status, Status::Accepted);
@@ -1396,4 +1609,112 @@ fn a_filter_is_asked_for_alone_and_in_its_closed_form() {
     let key = r#"{"chord":"Ctrl+F8","context":"global","op":"bind_preset","preset":"orbit","version":1}"#;
     let [Operation::BindFilter { ask, .. }] = &Operation::list(&json::parse(format!("[{key}]").as_bytes()).unwrap()).unwrap()[..] else { panic!() };
     assert_eq!((ask.argument().as_str(), ask.label().as_str()), ("orbit working", "Only the working orbit"));
+}
+
+fn key_set(sha256: &str) -> (CheckedFile, Change) {
+    let one = |row: &str| json::object([("command", text(row)), ("context", text("global")), ("key", text("F7"))]);
+    let part = |keys: Vec<Value>| [("keymap".to_owned(), Value::Array(keys))].into_iter().collect();
+    let change = Change {
+        base: content("a"),
+        next: content("b"),
+        before: part(vec![one("view.reset")]),
+        after: part(vec![one("help.open")]),
+        left_out: Vec::new(),
+        origin: Origin::Keys { name: "Left hand".into(), sha256: sha256.into() },
+    };
+    (CheckedFile { file: "keys/left hand.c600keys".into(), sha256: sha256.into() }, change)
+}
+
+/// ADR-D01.74: a set of keys that is read in is one prepared change as every other: the solver confirms it, one undo of
+/// the layout history takes the whole of it back, and a reopen has it with both. Never: it lands without the solver's
+/// press, or the journal says where the file was.
+#[test]
+fn a_set_of_keys_is_one_confirmed_step() {
+    let mut f = customised("a");
+    assert!(committed(&f.commit(&word(&[1]))));
+    let (checked, change) = key_set(&content("file"));
+    let staged = f.layer.stage_key_set(&checked, change.clone()).unwrap();
+    assert_eq!(staged.row, "file.keymap.apply");
+    assert_eq!(staged.args, json::object([("checked", checked.to_json()), ("confirm", Value::Bool(true))]));
+    let before = f.durable();
+    let direct = f.shell.invoke(&mut f.layer, staged.row, staged.args.clone()).unwrap();
+    assert_eq!((code_of(&direct), f.durable()), (code::CONFIRMATION_REQUIRED, before.clone()));
+    // An approval of this change is none of another file.
+    f.layer.approve_customisation(&staged.reference).unwrap();
+    let other = CheckedFile { file: "keys/other.c600keys".into(), ..checked.clone() };
+    let args = json::object([("checked", other.to_json()), ("confirm", Value::Bool(true))]);
+    let other = f.shell.invoke(&mut f.layer, staged.row, args).unwrap();
+    assert_eq!((code_of(&other), f.durable()), (code::REVISION_CHANGED, before));
+
+    assert!(completed(&f.apply(&staged)));
+    let step = f.layer.store().log.last().unwrap().clone();
+    assert_eq!((step.row.as_str(), step.kind, step.confirm), ("file.keymap.apply", TransactionKind::Workspace, true));
+    assert_eq!((step.history, step.records.len(), &step.pre), (None, 1, &step.post));
+    let written = f.payload(OVERLAY_RECORD).unwrap();
+    assert_eq!((&written, Change::from_payload(&written)), (&change.to_payload(), Some(change.clone())));
+    assert_eq!((written.get("run"), written.get("keys").unwrap().get("name")), (None, Some(&text("Left hand"))));
+    assert!(!step.to_json().canonical().contains("keys/left"), "the journal has no place of the file");
+    f.publish("b");
+    let again = |f: &Fixture| {
+        let store = f.layer.store().clone();
+        let again = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+        assert_eq!((again.recovery(), again.settings_step()), (None, f.layer.settings_step()));
+        assert_eq!(again.records(), f.layer.records());
+        for way in [Direction::Undo, Direction::Redo] {
+            assert_eq!(again.layout_hint(way), f.layer.layout_hint(way), "{way:?}");
+            assert_eq!(again.undo_hint(way), f.layer.undo_hint(way), "{way:?}");
+            assert_eq!(again.desk_hint(way), None, "{way:?}");
+        }
+    };
+    again(&f);
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
+    assert_eq!(f.layer.take_overlay_step().map(|step| step.parts().clone()), Some(change.before.clone()));
+    f.layer.set_overlay(Some(content("a")), false);
+    assert_eq!(f.payload(OVERLAY_RECORD), None);
+    again(&f);
+    assert!(committed(&f.layout(Direction::Redo).unwrap()));
+    assert_eq!(f.layer.take_overlay_step().map(|step| step.parts().clone()), Some(change.after.clone()));
+    again(&f);
+    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(1), "the moves are as they were");
+}
+
+/// A change says truly where it comes from: a set of keys is staged by its own call with the digest that was checked, it
+/// changes nothing but the keys, and only its own row can have written it. Never: a journal opens in which a run's change
+/// says it was a file, or the other way round.
+#[test]
+fn a_set_of_keys_says_where_it_comes_from() {
+    let mut f = customised("a");
+    let (checked, change) = key_set(&content("file"));
+    let form = |f: &mut Fixture, checked: &CheckedFile, change: Change| {
+        f.layer.stage_key_set(checked, change).unwrap_err().code
+    };
+    let elsewhere = CheckedFile { sha256: content("another"), ..checked.clone() };
+    assert_eq!(form(&mut f, &elsewhere, change.clone()), code::ARGUMENT_FORM, "another file's digest");
+    let mut look = change.clone();
+    look.before.insert("theme".into(), theme("default"));
+    look.after.insert("theme".into(), theme("compact"));
+    assert_eq!(form(&mut f, &checked, look), code::ARGUMENT_FORM, "the look as well");
+    let run = self::change("a", "b", theme("default"), theme("compact"));
+    assert_eq!(form(&mut f, &checked, run), code::ARGUMENT_FORM, "a run's change");
+    assert_eq!(f.layer.stage_customisation(&[bind()], change.clone()).unwrap_err().code, code::ARGUMENT_FORM);
+    for name in ["", "  ", "two\nlines", &"n".repeat(201)] {
+        let named =
+            Change { origin: Origin::Keys { name: name.into(), sha256: checked.sha256.clone() }, ..change.clone() };
+        assert_eq!(form(&mut f, &checked, named), code::ARGUMENT_FORM, "{name:?}");
+    }
+    assert!(f.layer.store().log.is_empty());
+
+    let staged = f.layer.stage_key_set(&checked, change.clone()).unwrap();
+    assert!(completed(&f.apply(&staged)));
+    assert_eq!(reopen_forged(f.layer.store().clone()), None);
+    let mut other_row = f.layer.store().clone();
+    other_row.log[0].row = "keymap.edit".into();
+    assert_eq!(reopen_forged(other_row), Some(code::UNADMITTED_JOURNAL_ACTION));
+    // The record as a run's: its result is of the new bytes, so only the origin is wrong.
+    let mut as_run = f.layer.store().clone();
+    let origin = self::change("a", "b", theme("x"), theme("y")).origin;
+    let payload = Change { origin, ..change }.to_payload();
+    as_run.log[0].result = Some(c600_command::digest(&payload));
+    as_run.log[0].records[0].value.as_mut().unwrap().payload = payload;
+    assert_eq!(reopen_forged(as_run), Some(code::UNADMITTED_JOURNAL_ACTION));
 }

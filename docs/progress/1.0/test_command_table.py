@@ -49,11 +49,13 @@ class CommandTableTests(unittest.TestCase):
         cls.own = builder.load(HERE / "command-rows-28a.json")
         # K2's words on the record of a solve (SM-03; owner, 25 December 2026).
         cls.record = builder.load(HERE / "command-rows-28b.json")
-        # K2's record of a solve as a file, the last delta (SM-03, SM-11; owner, 25 December 2026).
+        # K2's record of a solve as a file (SM-03, SM-11; owner, 25 December 2026).
         cls.record_file = builder.load(HERE / "command-rows-28c.json")
+        # The round of the ADR changes, the last delta (owner, 31 December 2026).
+        cls.round = builder.load(HERE / "command-rows-round.json")
         cls.table = builder.build_table(
             delta=[cls.delta, cls.language, cls.design, cls.commit, cls.research, cls.lp4, cls.d02, cls.own, cls.record,
-                   cls.record_file])
+                   cls.record_file, cls.round])
         cls.by_id = {r["id"]: r for r in cls.table["commands"]}
 
     def build(self, **overrides):
@@ -257,6 +259,15 @@ class CommandTableTests(unittest.TestCase):
         delta = deepcopy(self.fixture)
         delta["format"] = "unknown"
         cases.append(("invalid delta format", delta))
+        # A later file may amend a field again when it says which value it changes; with another value it is refused.
+        delta = deepcopy(self.fixture)
+        again = deepcopy(delta["amend"][0])
+        again["expect"] = {key: deepcopy(value) for key, value in delta["amend"][0]["set"].items()}
+        delta["amend"].append(again)
+        self.assertTrue(self.build(delta=delta, draft_without_jumbling=False)["final"])
+        delta = deepcopy(delta)
+        delta["amend"][1]["expect"]["note"] = "another note"
+        cases.append(("incompatible amendment", delta))
         for message, delta in cases:
             with self.subTest(message=message), self.assertRaisesRegex(builder.TableError, message):
                 self.build(delta=delta, draft_without_jumbling=False)
@@ -355,7 +366,8 @@ class CommandTableTests(unittest.TestCase):
             "entry": {"undo": "session.undo", "redo": "session.redo"}, "classes": ["journal", "workspace"],
             "guard": "action_hint", "stale": "KN5:stale.undo_superseded",
             "protection": "original_permission_path_including_release_confirmation",
-            "layout": {"entry": {"undo": "layout.undo", "redo": "layout.redo"}, "classes": ["layout"]}})
+            "layout": {"entry": {"undo": "layout.undo", "redo": "layout.redo"}, "classes": ["layout"]},
+            "desk": {"entry": {"undo": "desk.undo", "redo": "desk.redo"}, "classes": ["workspace"]}})
         for old in ("workspace.undo", "workspace.redo"):
             self.assertNotIn(old, self.by_id)
             row = deepcopy(self.by_id["session.undo"])
@@ -467,7 +479,7 @@ class CommandTableTests(unittest.TestCase):
     def test_each_delta_row_rejects_each_missing_or_optional_required_argument(self):
         required = builder.DELTA_REQUIRED_ARGUMENTS
         deltas = (self.delta, self.language, self.design, self.commit, self.lp4, self.d02, self.own, self.record,
-                  self.record_file)
+                  self.record_file, self.round)
         self.assertEqual(set(required), {r["id"] for part in deltas for group in ("add", "amend") for r in part[group]})
         for position, part in enumerate(deltas):
             for group in ("add", "amend"):
@@ -526,10 +538,11 @@ class CommandTableTests(unittest.TestCase):
         # (ADR-D01.84): two app, three file and one query row; then ADR-D02's commit row, jumble.word.commit, in
         # command-rows-d02.json, and there too the setup slot's query and workspace row (ADR-D01.68); then the two
         # workspace rows of the program's own settings in command-rows-28a.json, the one of the words on a record in
-        # command-rows-28b.json, and the file row of the record in command-rows-28c.json.
-        self.assertEqual(len(self.table["commands"]), 222)
-        self.assertEqual((counts["workspace"], counts["view"], counts["commit"]), (89, 47, 20))
-        self.assertEqual((counts["query"], counts["file"], counts["app"]), (46, 13, 7))
+        # command-rows-28b.json, and the file row of the record in command-rows-28c.json; then the 20 rows of
+        # command-rows-round.json, 16 workspace, three commit and one query row.
+        self.assertEqual(len(self.table["commands"]), 242)
+        self.assertEqual((counts["workspace"], counts["view"], counts["commit"]), (105, 47, 23))
+        self.assertEqual((counts["query"], counts["file"], counts["app"]), (47, 13, 7))
         for name in ("twist.apply", "jumble.twist.menu"):
             row = self.by_id[name]
             self.assertEqual(row["preview"], "none")
@@ -564,11 +577,21 @@ class CommandTableTests(unittest.TestCase):
         # ADR-D01's rows have their own tests below: the layout history, not session.undo, holds them.
         none = {r["id"] for r in self.table["commands"]
                 if r["kind"] == "workspace" and r["undo"] == "none" and r["source"] != ADR_D01_SOURCE}
-        # The last two are LP5's research workspace rows of command-rows-research.json: a run's record is a fact of
-        # what ran, which no undo removes (LB5.7).
+        # Among them LP5's research workspace rows of command-rows-research.json: a run's record is a fact of what ran,
+        # which no undo removes (LB5.7). The last 21 are of command-rows-round.json: the names of lines, goals, marked
+        # stretches, the plan, the box of documents and claims stand in no history of steps, no undo or redo opens or closes
+        # a lock, and a change of the arrangement is taken back by bringing back the stored one.
         self.assertEqual(none, {"session.timer.start", "session.timer.stop", "operation.preview.cancel", "grip.select",
                                 "input.destination.set", "recording.start", "recording.stop", "recording.play",
-                                "research.check.run", "research.run.reproduce", "solve.record.note"})
+                                "research.check.run", "research.run.reproduce", "solve.record.note",
+                                "session.branch.name", "session.branch.take", "session.branch.drop",
+                                "solve.goal.begin", "solve.goal.name", "solve.goal.end", "solve.plan.set",
+                                "recording.stretch.set", "file.box.set", "protection.layer.save",
+                                "protection.layer.switch", "protection.layer.remove",
+                                "research.claim.make", "research.claim.edit",
+                                "protection.orbit.set", "protection.orbit.unlock", "protection.position.protect",
+                                "protection.position.release", "protection.policy.set",
+                                "work.layout.set", "work.layout.reset"})
 
     def test_adr_d01_view_and_workspace_rows_are_data_only(self):
         # Owner, 22 November 2026, item 3: ordinary edits after the LP3 freeze, data only, no gate and no commit row.
@@ -601,20 +624,20 @@ class CommandTableTests(unittest.TestCase):
         for name in ("view.preview.open", "view.pin", "view.compare.wipe"):
             self.assertEqual(self.by_id[name]["lane_target"], {"arg": "view"})
         self.assertEqual(self.by_id["history.dock.mode"]["lane_target"], {"control": "history.dock.mode"})
-        # No duplicate purpose: a stored layout is applied by work.layout.set, and the layout history has its own
-        # two undo entries beside session undo/redo.
+        # No duplicate purpose: a stored layout is applied by work.layout.set, and the layout history and the desk
+        # history have two undo entries of their own each, beside session undo/redo.
         for kept in ("work.layout.set", "view.open", "view.preview.scrub", "keymap.edit"):
             self.assertNotEqual(self.by_id[kept]["source"], ADR_D01_SOURCE)
         self.assertFalse({"arrangement.apply", "view.back", "view.forward"} & self.by_id.keys())
         self.assertEqual({r["id"] for r in self.table["commands"] if r["id"].endswith((".undo", ".redo"))},
-                         builder.UNDO_ROWS | builder.LAYOUT_UNDO_ROWS)
+                         builder.UNDO_ROWS | builder.LAYOUT_UNDO_ROWS | builder.DESK_UNDO_ROWS)
         # The research delta, command-rows-research.json, comes after the commit delta (item 3.1), then LP4's
-        # command-rows-lp4.json, ADR-D02's command-rows-d02.json and K2's command-rows-28a.json, command-rows-28b.json and
-        # command-rows-28c.json.
+        # command-rows-lp4.json, ADR-D02's command-rows-d02.json, K2's command-rows-28a.json, command-rows-28b.json and
+        # command-rows-28c.json, and the round's command-rows-round.json.
         self.assertEqual(builder.DELTA_FILES[2:],
                          ("command-rows-design.json", "command-rows-commit.json", "command-rows-research.json",
                           "command-rows-lp4.json", "command-rows-d02.json", "command-rows-28a.json",
-                          "command-rows-28b.json", "command-rows-28c.json"))
+                          "command-rows-28b.json", "command-rows-28c.json", "command-rows-round.json"))
         mutant = deepcopy(self.design)
         next(r for r in mutant["add"] if r["id"] == "explore.set")["kind"] = "commit"
         with self.assertRaisesRegex(builder.TableError, "commit requires commit lane"):
@@ -622,7 +645,8 @@ class CommandTableTests(unittest.TestCase):
 
     def test_adr_d01_layout_history_rows(self):
         # Owner, 22 November 2026, item 4; ADR-D01.14: the layout history has its own undo and redo rows, and the
-        # design-profile, keymap and layout rows are its steps; session undo/redo never reach them.
+        # design-profile and keymap rows are its steps; session undo/redo never reach them. The two layout rows were steps
+        # of it too until the round of the ADR changes (31 December 2026).
         for name in sorted(builder.LAYOUT_UNDO_ROWS):
             row = self.by_id[name]
             with self.subTest(row=name):
@@ -637,7 +661,9 @@ class CommandTableTests(unittest.TestCase):
         self.assertEqual({a["id"] for a in self.commit["amend"]}, moved)
         design = {r["id"] for r in self.design["add"] if r["kind"] == "workspace"} - {"explore.set"}
         layout = {r["id"] for r in self.table["commands"] if r["undo"] == "layout"}
-        self.assertEqual(layout, builder.LAYOUT_UNDO_ROWS | moved | design | {r["id"] for r in self.own["add"]})
+        arrangement = {"work.layout.set", "work.layout.reset"}
+        self.assertEqual(layout, builder.LAYOUT_UNDO_ROWS | (moved - arrangement) | design
+                         | {r["id"] for r in self.own["add"]})
         for name in sorted(layout - builder.LAYOUT_UNDO_ROWS):
             self.assertEqual(self.by_id[name]["kind"], "workspace", name)
         for name in ("work.layout.set", "work.layout.reset"):
@@ -924,11 +950,12 @@ class CommandTableTests(unittest.TestCase):
     def test_lp4_document_rows_name_adr_d01_84_and_the_log_rows_follow_adr_d01_82(self):
         # LP4-14 (owner decisions of 23 November 2026): the six document rows are ordinary additions in
         # command-rows-lp4.json, each with ADR-D01.84 as its source; the three log rows are amended under ADR-D01.82.
-        # Only ADR-D02's delta and K2's come after it.
-        self.assertEqual(builder.DELTA_FILES[-5:], ("command-rows-lp4.json", "command-rows-d02.json", "command-rows-28a.json",
-                                                    "command-rows-28b.json", "command-rows-28c.json"))
+        # Only ADR-D02's delta, K2's and the round's come after it.
+        self.assertEqual(builder.DELTA_FILES[-6:], ("command-rows-lp4.json", "command-rows-d02.json", "command-rows-28a.json",
+                                                    "command-rows-28b.json", "command-rows-28c.json",
+                                                    "command-rows-round.json"))
         expected = {
-            "file.document.new": ("app", "none", False, {"kind": "log | script"}),
+            "file.document.new": ("app", "none", False, {"kind": "log | script | notebook"}),
             "file.document.open": ("file", "none", False, {"file": "FileRef"}),
             "file.document.save": ("file", "none", False, {"document": "DocumentRef"}),
             "file.document.save_as": ("file", "none", False, {"document": "DocumentRef", "destination": "FileRef"}),
@@ -971,7 +998,7 @@ class CommandTableTests(unittest.TestCase):
     def test_d02_word_commit_row(self):
         # ADR-D02 finding D02-01 and ADR-D01.12 (revision 6): the word the solver picked commits whole, as one journal
         # transaction on the solver's action, with every recheck before any write. It is its delta's only commit.
-        self.assertEqual(builder.DELTA_FILES[-4], "command-rows-d02.json")
+        self.assertEqual(builder.DELTA_FILES[-5], "command-rows-d02.json")
         self.assertEqual(([r["id"] for r in self.d02["add"]], self.d02["amend"]),
                          (["jumble.word.commit", "setup.search", "setup.row.use"], []))
         row, menu = self.by_id["jumble.word.commit"], self.by_id["jumble.twist.menu"]
@@ -990,7 +1017,7 @@ class CommandTableTests(unittest.TestCase):
     def test_rows_of_the_programs_own_settings(self):
         # K2 SM-01 and SM-12 (owner, 25 December 2026): sound and the small marks. They change the window only, so they take
         # no gate, no lane, no preview and no token, and the layout history undoes them as it does motion.preset.set.
-        self.assertEqual(builder.DELTA_FILES[-3], "command-rows-28a.json")
+        self.assertEqual(builder.DELTA_FILES[-4], "command-rows-28a.json")
         self.assertEqual(([r["id"] for r in self.own["add"]], self.own["amend"]), (["sound.set", "reward.set"], []))
         model = self.by_id["motion.preset.set"]
         for name, arguments, optional in (
@@ -1009,7 +1036,7 @@ class CommandTableTests(unittest.TestCase):
     def test_the_row_of_the_words_on_a_record(self):
         # K2 SM-03 (owner, 25 December 2026): the words are the solver's alone, and no undo or redo reaches them. An undoable
         # write would drop the redo of the turns. It names what session.completion reads.
-        self.assertEqual(builder.DELTA_FILES[-2], "command-rows-28b.json")
+        self.assertEqual(builder.DELTA_FILES[-3], "command-rows-28b.json")
         self.assertEqual(([r["id"] for r in self.record["add"]], self.record["amend"]), (["solve.record.note"], []))
         row, read = self.by_id["solve.record.note"], self.by_id["session.completion"]
         self.assertEqual((row["kind"], row["lane"], row["undo"], row["gates"], row["contexts"], row["job"], row["key_0_4"]),
@@ -1021,7 +1048,7 @@ class CommandTableTests(unittest.TestCase):
     def test_the_row_of_the_record_as_a_file(self):
         # K2 SM-03 and SM-11 (owner, 25 December 2026): a file job as file.log.export is, of the record that
         # session.completion reads. Whether the solver's own words go into it has no default: the press says it.
-        self.assertEqual(builder.DELTA_FILES[-1], "command-rows-28c.json")
+        self.assertEqual(builder.DELTA_FILES[-2], "command-rows-28c.json")
         self.assertEqual(([r["id"] for r in self.record_file["add"]], self.record_file["amend"]),
                          (["file.solve.record.export"], []))
         row, log = self.by_id["file.solve.record.export"], self.by_id["file.log.export"]
@@ -1032,6 +1059,97 @@ class CommandTableTests(unittest.TestCase):
                                             "destination": "FileRef", "words": "Bool"})
         self.assertEqual(builder.DELTA_REQUIRED_ARGUMENTS["file.solve.record.export"], set(row["arguments"]))
         self.assertIn("The solver's hand only", row["note"])
+
+    def test_the_rows_of_the_round(self):
+        # The round of the ADR changes (owner, 31 December 2026): the seat of nine packages. No row has a key of 0.4, the
+        # summary of a log alone runs as a job, and confirm is the one gate. The two rows of a claim are called as the other
+        # research rows are; each other row is the solver's hand only.
+        self.assertEqual(builder.DELTA_FILES[-1], "command-rows-round.json")
+        # Seven older rows change their undo class and nothing else that acts: a new change of a lock or of the arrangement
+        # stands in no history. c600-command keeps the classes that an older journal goes by (store.rs, class_before).
+        before = {"protection.orbit.set": "workspace", "protection.orbit.unlock": "workspace",
+                  "protection.position.protect": "workspace", "protection.position.release": "workspace",
+                  "protection.policy.set": "workspace", "work.layout.set": "layout", "work.layout.reset": "layout"}
+        self.assertEqual({a["id"]: a["expect"]["undo"] for a in self.round["amend"]}, before)
+        for amendment in self.round["amend"]:
+            self.assertEqual(set(amendment["set"]), {"undo", "arguments", "note"})
+            self.assertEqual(amendment["set"]["arguments"], amendment["expect"]["arguments"])
+            self.assertEqual(self.by_id[amendment["id"]]["undo"], "none")
+            self.assertIn("ADR-D01.14, revision 7", self.by_id[amendment["id"]]["note"])
+        token = {"token": "UserActionToken"}
+        expected = {
+            "session.branch.open": ("commit", "journal", {"at": "ActionNumber", "name": "Text?", **token}),
+            "session.branch.name": ("workspace", "none", {"line": "ActionNumber", "name": "Text"}),
+            "session.branch.take": ("workspace", "none", {"line": "ActionNumber"}),
+            "session.branch.drop": ("workspace", "none", {"line": "ActionNumber", "on": "Bool"}),
+            "solve.goal.begin": ("workspace", "none", {"name": "Text", "done": "Text?"}),
+            "solve.goal.name": ("workspace", "none", {"goal": "GoalRef", "name": "Text"}),
+            "solve.goal.end": ("workspace", "none", {"goal": "GoalRef"}),
+            "recording.stretch.set": ("workspace", "none", {"stretch": "StretchRef?", "line": "ActionNumber",
+                                                            "name": "Text", "first": "ActionNumber?",
+                                                            "last": "ActionNumber?"}),
+            "protection.layer.save": ("workspace", "none", {"layer": "LayerRef?", "name": "Text",
+                                                            "holds": "LayerMembers", "on": "Bool"}),
+            "protection.layer.switch": ("workspace", "none", {"layer": "LayerRef", "on": "Bool"}),
+            "protection.layer.remove": ("workspace", "none", {"layer": "LayerRef"}),
+            "solve.plan.set": ("workspace", "none", {"plan": "PlanEdits"}),
+            "solve.plan.take": ("workspace", "workspace", {"plan": "PlanRef", "orbit": "OrbitId", "tool": "Bool",
+                                                           "buffers": "Bool"}),
+            "macro.socket.set": ("workspace", "workspace", {"macro": "MacroRevisionRef", "sockets": "SocketList"}),
+            "file.box.set": ("workspace", "none", {"document": "DocumentRef", "shelf": "Text?", "pinned": "Bool?"}),
+            "file.log.summary": ("query", "none", {"file": "FileDigestRef"}),
+            "research.claim.make": ("workspace", "none", {"claim": "ClaimText", "origin": "ClaimOrigin?"}),
+            "research.claim.edit": ("workspace", "none", {"claim": "ClaimRef", "edit": "ClaimText"}),
+            "desk.undo": ("commit", "none", {"hint": "ActionHint", **token}),
+            "desk.redo": ("commit", "none", {"hint": "ActionHint", **token}),
+        }
+        self.assertEqual([r["id"] for r in self.round["add"]], list(expected))
+        confirmed = {"protection.layer.save", "protection.layer.switch", "protection.layer.remove", "solve.plan.take"}
+        for name, (kind, undo, arguments) in expected.items():
+            row = self.by_id[name]
+            with self.subTest(row=name):
+                self.assertEqual((row["kind"], row["undo"], row["arguments"]), (kind, undo, arguments))
+                self.assertEqual(row["lane"], {"commit": "commit", "query": "exclusive"}.get(kind, "none"))
+                self.assertEqual(row["gates"], ["confirm"] if name in confirmed else [])
+                self.assertEqual((row["preview"], row["contexts"], row["job"], row["repeat"], row["key_0_4"],
+                                  row["slot_map"]), ("none", ["any"], kind == "query", False, None, "preserve"))
+                self.assertEqual(builder.DELTA_REQUIRED_ARGUMENTS[name],
+                                 {key for key, form in arguments.items() if not form.endswith("?")})
+                claim = name.startswith("research.claim.")
+                self.assertIn("a run of the solving profile never does" if claim else "The solver's hand only", row["note"])
+                self.assertFalse([t for t in arguments.values() if "table" in t.lower()])
+        # A line of a solve is named by a number that never changes, so no row takes a reference to one; and taking a version
+        # of an own module over is an edit of the importing text, which needs no row.
+        self.assertFalse({"module.own.take"} & self.by_id.keys())
+        self.assertFalse([r["id"] for r in self.table["commands"] if "BranchRef" in r["arguments"].values()])
+        # The rows that nobody has built yet stand already under one name each: no second row for the same purpose.
+        for kept in ("work.surface.show", "work.surface.close", "session.branch.select", "macro.variant.create",
+                     "macro.compose"):
+            self.assertIn(kept, self.by_id)
+            self.assertNotIn(kept, expected)
+
+    def test_the_desk_history_has_two_rows_of_its_own(self):
+        # ADR-D01.14: the changes of the row of steps, macros, roles and records stand in a history of their own.
+        # session.undo and session.redo stay the shared entries of an older journal's workspace actions (CM.5).
+        self.assertEqual(builder.DESK_UNDO_ROWS, {"desk.undo", "desk.redo"})
+        for name in sorted(builder.DESK_UNDO_ROWS):
+            row = self.by_id[name]
+            self.assertEqual(row["action_guard"], "action_hint", name)
+            for words in ("ADR-D01.14", "older journal", "neither the move history nor the layout history"):
+                self.assertIn(words, row["note"], name)
+        for name, changes, message in (
+                ("desk.undo", {"slot_map": "by_target"}, "only session undo/redo"),
+                ("desk.undo", {"undo": "workspace"}, "desk undo/redo"),
+                ("desk.redo", {"undo": "journal"}, "desk undo/redo"),
+                ("desk.redo", {"gates": ["confirm"]}, "desk undo/redo"),
+                ("desk.undo", {"key_0_4": "Ctrl+Z"}, "desk undo/redo"),
+                ("desk.redo", {"action_guard": "none"}, "desk undo/redo"),
+                ("desk.undo", {"arguments": {"hint": "ActionHint?", "token": "UserActionToken"}}, "cannot be optional")):
+            mutant = deepcopy(self.round)
+            next(r for r in mutant["add"] if r["id"] == name).update(changes)
+            with self.subTest(row=name, changes=changes), self.assertRaisesRegex(builder.TableError, message):
+                self.build(delta=[self.delta, self.language, self.design, self.commit, mutant],
+                           draft_without_jumbling=False)
 
     def test_setup_rows(self):
         # ADR-D01.68: a search answers for the place that the solver names, and a row goes into the draft as one change

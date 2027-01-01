@@ -156,8 +156,8 @@ internal static partial class Program
     {
         WorkspaceSet shipped = K2C1Product().Layouts; string id = K2FinishId(shipped); JsonNode arrangement = JsonNode.Parse(shipped.Stored[id])!, docks = arrangement["docks"]!; var model = new FrameModel(); model.AddDockPanel(DockSide.Right, "history"); Check(model.Apply(shipped.Stored[id]), "it is refused");
         Equal(K2EditorTree(model.Centre), "(pair | (orbits / record))"); Equal(((string?)docks["left"], (string?)docks["right"], (string?)docks["bottom"]), (null, "history", null));
-        string shell = Repo("renderer/shell/project/ShellChrome.cs"), lab = Repo("tools/looklab/app/Live/LabFrame.cs");
-        foreach (var (pane, title) in new[] { (OrbitMap.Pane, "Orbits"), ("record", "Record") }) Check(shell.Contains($"(\"{pane}\", \"{title}\")", StringComparison.Ordinal) && lab.Contains($"(\"{pane}\", \"{title}\",", StringComparison.Ordinal), "no window has the pane " + pane);
+        string shell = Repo("renderer/shell/project/ShellChrome.cs"), lab = Repo("tools/looklab/app/Live/LabFrame.cs"), parts = Repo("renderer/shell/project/ShellParts.cs");
+        foreach (var (pane, title) in new[] { (OrbitMap.Pane, "Orbits"), ("record", "Record") }) Check(parts.Contains($"(\"{pane}\", \"{title}\")", StringComparison.Ordinal) && lab.Contains($"(\"{pane}\", \"{title}\",", StringComparison.Ordinal), "no window has the pane " + pane);
         Check(!shell.Contains(id, StringComparison.Ordinal) && !shell.Contains("OrbitMap", StringComparison.Ordinal), "ShellChrome.cs has a case of the fifth layout's own");
         K2P4InOrder(Repo("renderer/shell/project/ShellAdapters.Rail.cs"), "the map of the open solve", "_rail = new OrbitRail(_model", "frame.SetContent(OrbitMap.Pane, _map = new OrbitMapPane(_rail, ", "_model?.Step(_map?.IsVisibleInTree() == true || _rail?.IsVisibleInTree() == true,");
         K2P4InOrder(Repo("tools/looklab/app/Live/LabSolve.cs"), "the map of the sample", "frame.SetPairHead(Rail);", "frame.SetContent(OrbitMap.Pane, new OrbitMapPane(Rail, ");

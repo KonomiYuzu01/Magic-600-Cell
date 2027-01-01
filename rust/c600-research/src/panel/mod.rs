@@ -2,7 +2,8 @@
 //! all through the command layer. The panel's look, layout, text and motion belong to ADR-D02 and K2; nothing here
 //! draws.
 //!
-//! - [`rows`]: the eleven rows of section 6 as LP5's own block of the command table,
+//! - [`rows`]: the panel's rows. Two are of a claim (ADR-D02.44, revision 7), in the delta of the round of the ADR
+//!   changes. The others are the eleven rows of section 6 as LP5's own block of the command table,
 //!   `docs/progress/1.0/command-rows-research.json` (format `c600-command-rows-delta-1`; owner's LP5-1: ordinary
 //!   additions after the LP3 freeze, CM.19 and CM.20, changing no frozen row). H-08 holds the block as its fifth delta
 //!   (owner, 23 November 2026, item 3.1), so [`rows::table`] is H-08 with the command layer's draft rows and adds no
@@ -41,7 +42,7 @@
 //!   imports and shows research archives, which hold the archive's own macros, so a solving session gets none of it.
 //! - Each answer is `{row, revision, research, answer}`: `revision` is the command layer's revision the job read
 //!   (KN0.2), and `research` the SHA-256 of the host's research data when the answer was made (its grant, imports, runs,
-//!   reproductions and exports). An answer is current while the receipt's revision is the head and the research data is
+//!   reproductions and exports, and the versions of the solver's own claims). An answer is current while the receipt's revision is the head and the research data is
 //!   unchanged; otherwise it is stale, so a commit, a workspace write, an import or a check makes the earlier answers
 //!   stale, and a query asked again answers at the head. The answer is the host's, and the receipt's result reference
 //!   carries its digest, which [`Host::read`] checks.
@@ -54,6 +55,15 @@
 //! - Records written, each under R8's provenance block: `research.run/<sha256 of the run record>` holds the run
 //!   record's FP.5 text, its reports' FP.5 text, the claim group it was asked for and its number in the session, and
 //!   `research.reproduction/<same>` DET.7's latest answer for it.
+//! - The solver's own claims (ADR-D02.44, revision 7) are the records `claim/<id>`, whose rules are [`crate::claims`]'s.
+//!   `research.claim.make` and `research.claim.edit` write one, each under a block that names those rules' source, and
+//!   answer `{claim: {record, version}}`, the reference that the next edit takes. `research.claims` reads them: without
+//!   `group` its answer has them all in `own`, and with a `group` that is a claim's record name it is that claim's page.
+//!   The shipped claims' part of the answer stays as it was.
+//! - A claim's picture is granted for reading as `picture/<sha256>` and copied to `pictures/<sha256>.png` in the session's
+//!   folder before the record that names it is written. A picture that the session has already needs no grant. An edit
+//!   that names the pictures puts one back that is gone and granted again; a changed one stays as it is, and the page
+//!   calls it missing. No picture is ever removed.
 //! - A reopen ([`Host::restore`]) reads and validates the listed imports again, and lists the recorded runs. A recorded run
 //!   is no evidence: its reading is open, it has no verdict and no report, and it enters no evidence word, until
 //!   `research.run.reproduce` runs it again from the kept bytes with an equal payload. Nothing runs again by itself. A file
@@ -72,7 +82,8 @@
 //!
 //! - The host keeps its exports in memory, and after a reopen it lists none; the written files stay. It does not read the
 //!   recorded reproductions back either: a recorded run shows one once it is reproduced again.
-//! - `session.branch.select` is the command layer's, which does not build it: it answers `KN5:input.row_not_built`.
+//! - `session.branch.select` is for a solve with more than one line, which a research session never is: it answers
+//!   `KN5:input.row_not_built`, and [`palette`] says so.
 //!
 //! Tests: `tests/panel.rs`, the headless driver, and `tests/obligation_export.rs`, the export row's checks. R10 has no
 //! indexed conformance test of its own (LP5 plan, section 5); their markers name the parts they run of R8's and R9's
@@ -97,6 +108,6 @@ mod wire;
 /// The exact engines a [`Host`] runs its checks on.
 pub use c600_checkers::engines::Loaded;
 pub use files::Grant;
-pub use host::{Computed, Host, Read, ANSWERS, D2};
+pub use host::{empty, Computed, Host, Read, ANSWERS, D2};
 pub use rows::{palette, table, PanelRow, DELTA, H08_ROWS, MODULE, ROWS};
 pub use wire::invoke;

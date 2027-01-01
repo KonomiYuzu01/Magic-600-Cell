@@ -102,6 +102,8 @@ pub struct WordPreview {
     pub(super) revision: Value,
     pub(super) protected: Vec<usize>,
     pub(super) policy: ProtectionMode,
+    /// What the closed locks say of it.
+    pub(super) judged: Judged,
     /// The pieces whose pose the word changes, by orbit, and those of protected orbits that the policy refuses.
     pub(super) support: Vec<Row>,
     pub(super) conflicts: Vec<Row>,
@@ -175,7 +177,7 @@ impl WordPreview {
     /// The preview's typed result, which its result digest covers. `commit_args` is null when the protection in force
     /// refuses the word.
     pub fn summary(&self) -> Value {
-        let clear = self.conflicts.is_empty();
+        let clear = self.judged.is_free();
         let letters = if self.hidden { Value::Null } else { Value::Array(self.letters.clone()) };
         let steps = if self.hidden { self.word.len() as u64 } else { self.letters.len() as u64 };
         let mut summary = json::object([
@@ -205,13 +207,14 @@ impl WordPreview {
 
     /// [`Preview::effect_json`] for a menu word. A moved piece counts with every sticker it carries.
     pub fn effect_json(&self) -> Value {
-        effect_json(&self.head, self.policy, &self.protected, &self.support, &self.conflicts, self.first_refused_prefix)
+        effect_json(&self.head, self.policy, &self.protected, &self.support, &self.conflicts, &self.judged)
     }
 }
 
 impl Preview {
     /// The effect as the host's typed answer gives it (P4's contract): the whole collateral by orbit, `protected`, the
-    /// set in force when it was built, the protected orbits it would move, and the policy that says so.
+    /// set in force when it was built, the protected orbits it would move, the policy that says so, and every closed lock
+    /// that it touches.
     pub fn effect_json(&self) -> Value {
         let rows = |rows: &[SupportRow]| -> Vec<Row> {
             rows.iter().map(|row| (row.orbit as usize, row.stickers as u64, row.pieces as u64)).collect()
@@ -222,7 +225,7 @@ impl Preview {
             &self.protected,
             &rows(&self.effect.support),
             &rows(&self.protection.conflicts),
-            self.protection.first_refused_prefix.map(|n| n as u64),
+            &self.judged,
         )
     }
 }
@@ -233,7 +236,7 @@ fn effect_json(
     protected: &[usize],
     support: &[Row],
     conflicts: &[Row],
-    first_refused_prefix: Option<u64>,
+    judged: &Judged,
 ) -> Value {
     let sum = |of: fn(&Row) -> u64| count(support.iter().map(of).sum());
     let conflicts: Vec<usize> = conflicts.iter().map(|row| row.0).collect();
@@ -248,7 +251,8 @@ fn effect_json(
         ),
         ("protected", orbits(protected)),
         ("conflicts", orbits(&conflicts)),
-        ("first_refused_prefix", optional(first_refused_prefix)),
+        ("first_refused_prefix", optional(judged.first_step())),
+        ("touched", judged.touched()),
         ("source", head.source.clone().unwrap_or(Value::Null)),
         ("origin", origin_json(&head.origin)),
     ]);
@@ -586,7 +590,7 @@ impl<S: Store> CommandLayer<S> {
         let Slot::Word(preview) = slot else { return None };
         let same = preview.base == self.state_digest()
             && preview.policy == self.policy
-            && preview.protected == self.protected.orbits();
+            && preview.protected == self.locked_orbits();
         preview.derived.as_deref().filter(|_| same).cloned()
     }
 
@@ -600,8 +604,8 @@ impl<S: Store> CommandLayer<S> {
             return Err(Error::new(code::REVISION_CHANGED, "the preview is stale"));
         }
         match self.word_preview() {
-            Some(word) if word.conflicts.is_empty() => Ok(()),
-            _ => Err(Error::new(c600_jumble::codes::PIECE_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE)),
+            Some(word) => word.judged.unless_free(locks::pieces_held),
+            None => Err(locks::pieces_held()),
         }
     }
 

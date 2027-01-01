@@ -14,14 +14,16 @@
 //! boundary, while B activates; the service, the refusals and the races are in `c600-module/tests/ct_ev1_08.rs` and
 //! `c600-runtime/tests/ct_ev1_08_process.rs`, which with this part are the whole by union).
 
+#[path = "../../c600-command/tests/older/mod.rs"]
+mod older;
 mod process_support;
 
 use std::sync::{Arc, Mutex};
 
 use c600_check::{Grant, Policy};
 use c600_command::{
-    CommandLayer, Error as LayerError, Kind, MemoryRecorder, Overlay, PlayStatus, ProgramJob, Receipt, Shell, Status,
-    ViewSourceRef, RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, VIEW_OPEN_ROW,
+    CommandLayer, Error as LayerError, Kind, MemoryRecorder, ModuleVersions, Overlay, PlayStatus, ProgramJob, Receipt,
+    Recorded, Shell, Status, ViewSourceRef, RECORDING_PLAY_ROW, VIEW_OPEN_ROW,
 };
 use c600_digest::{sha256, sha256_hex};
 use c600_input::{default_specs, BindingSpec, Context, KeyEvent, KeyMap, Layout, Router, RoutingClass, Slot};
@@ -596,7 +598,7 @@ fn play_step(layer: &mut CommandLayer, shell: &mut Shell, name: &str) -> Program
     layer.take_program_job().expect("the step's job")
 }
 
-/// EV1.7, EV1.11, EV4.10, EV4.14 on the host's recording route (LP4-9): the solver records `m`'s query row while A is
+/// EV1.7, EV1.11, EV4.10, EV4.14 on the host's recording route (LP4-9): the solver recorded `m`'s query row while A is
 /// active, and the step names A's closure digest (the layer reads it through the host's `ActiveVersions`). Played, the
 /// step waits for the solver's step action, a job row, and its job names the recorded digest, so the host binds it
 /// pinned: A's digest runs A on both hosts. On a layer without the versions reader, which checks nothing itself, a
@@ -609,21 +611,24 @@ fn ct_ev1_04_a_recording_runs_only_the_version_it_names() {
     let (a, b) = (version(10), version(20));
     let modules = Arc::new(modules());
     activate(&modules, &check(&modules, &a).unwrap());
-    let (mut layer, mut shell, mut router) = layer();
+    let (mut layer, mut shell, _) = layer();
     let recorder = MemoryRecorder::new();
     layer.set_recorder(Box::new(recorder.clone())).unwrap();
     layer.set_module_versions(Box::new(ActiveVersions(Arc::clone(&modules))));
     let mut process = process_host();
     let mut engine = Probe::default();
 
-    let named = |name: &str| json::object([("name", Json::String(name.into()))]);
-    let stop = |name: &str| json::object([("recording", Json::String(name.into()))]);
-    assert!(matches!(shell.invoke(&mut layer, RECORDING_START_ROW, named("r")).unwrap().status, Status::Completed(_)));
-    let job = invoke(&mut layer, &mut shell, &mut router, GO, false);
+    // A recording of the form before OV-6, which had the runs of a module among its steps.
+    let mut tape = older::Tape::start(&layer, "r");
+    let press = shell.prepare(&layer, GO, json::object([])).unwrap();
+    let pressed = tape.send(&mut layer, &mut shell, press, ActiveVersions(Arc::clone(&modules)).active("m"));
+    let job = layer.take_program_job().expect("a program job");
+    assert_eq!(pressed.status, Status::Running(job.job));
     assert_eq!(job.module, None, "the solver's own press binds the active version");
     serve(&modules, &mut layer, job, IN_PROCESS, &mut process, &mut engine).unwrap();
-    assert!(matches!(shell.invoke(&mut layer, RECORDING_STOP_ROW, stop("r")).unwrap().status, Status::Completed(_)));
-    let recorded = layer.recording("r").unwrap().clone();
+    let recorded = tape.stop(&layer, |_| None);
+    recorder.put(Recorded { recordings: [("r".to_owned(), recorded.clone())].into(), ..Recorded::default() });
+    layer.set_recorder(Box::new(recorder.clone())).unwrap();
     assert_eq!(recorded.steps[0].module, Some(hex(&a.closure())), "the step names A");
 
     for host in HOSTS {
@@ -659,7 +664,8 @@ fn ct_ev1_04_a_recording_runs_only_the_version_it_names() {
     }
 
     activate(&modules, &cb);
-    let refused = shell.invoke(&mut layer, RECORDING_PLAY_ROW, stop("r")).unwrap();
+    let play = json::object([("recording", Json::String("r".into()))]);
+    let refused = shell.invoke(&mut layer, RECORDING_PLAY_ROW, play).unwrap();
     assert_eq!(refused.status.code(), Some(c600_command::code::RECORDING_IDENTITY_MISMATCH), "A after B");
     let mut copy = recorded.clone();
     copy.name = "a".into();

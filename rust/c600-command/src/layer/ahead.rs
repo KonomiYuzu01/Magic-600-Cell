@@ -165,9 +165,10 @@ mod tests {
     use std::sync::{mpsc, Arc, OnceLock};
     use std::time::Duration;
 
-    use c600_kernel::{json, Derivation, ProtectedSet, ProtectionMode};
+    use c600_kernel::{json, ProtectedSet, ProtectionMode};
 
     use super::*;
+    use crate::layer::locks::Locks;
     use crate::{
         draft_args, CommandLayer, Direction, Error, HeadlessFrames, MemoryStore, Secret, Shell, Status, Table,
         POLICY_ROW,
@@ -201,7 +202,7 @@ mod tests {
             position.order,
             layer.revision().head,
             layer.snapshot().digest(),
-            layer.protected().orbits(),
+            layer.locked_orbits(),
             layer.policy(),
             layer.recovery()
         )
@@ -310,9 +311,9 @@ mod tests {
             kernel().recipe(&json::parse(steps.as_bytes()).unwrap()).unwrap()
         };
         let (wanted, other) = (word("[5, 9, -3]"), word("[5, 9, 3]"));
-        let end = |layer: &CommandLayer| match layer.derive(&layer.current, &wanted, &ProtectedSet::none()).unwrap() {
-            Derivation::Derived(derived) => (derived.state.digest().to_owned(), derived.word),
-            refused => panic!("{refused:?}"),
+        let end = |layer: &CommandLayer| {
+            let turned = layer.turned(&layer.current, &wanted, &Locks::none()).unwrap();
+            (turned.state.digest().to_owned(), turned.word)
         };
         let right = end(&layer);
         for played in [&other, &wanted] {

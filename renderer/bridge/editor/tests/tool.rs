@@ -174,6 +174,7 @@ fn unchecked(source: &str, module: &str, entries: &[&str], author: &str) -> Valu
 }
 
 /// The host refuses `program` with `reason`.
+#[track_caller]
 fn refused(host: &Host, program: &Value, reason: &str) {
     assert_eq!(host.set_program(program), M6H_E_HOST, "{reason}");
     assert!(host.error().contains(reason), "{reason}: {}", host.error());
@@ -253,7 +254,7 @@ fn to_the_commit(host: &Host, program: &Value, document: &str) {
     assert_eq!(receipt.get("before"), receipt.get("after"), "{receipt:?}");
     let history = receipt.get("history").expect("the histories");
     assert_eq!(field(history, "changed"), "none");
-    for side in ["mechanical", "workspace"] {
+    for side in ["mechanical", "workspace", "desk"] {
         let side = history.get(side).unwrap();
         assert_eq!(side.get("before"), side.get("after"));
     }
@@ -376,14 +377,24 @@ fn a_runs_word_typed_again_stays_the_scripts() {
     };
     for author in ["own", "imported"] {
         let host = Host::open(&format!("typed-again-{author}"));
+        host.account(&fresh(&format!("typed-again-{author}-user")));
         let route = if author == "own" { "typed" } else { author };
         let theirs = |source: &str| {
             let origin = Some(text(&sha256_hex(source.as_bytes())));
             ("script".to_owned(), origin, ["own", "imported"].map(|class| usize::from(class == author)))
         };
         let own = ("typed".to_owned(), None, [0, 0]);
+        // A script of another author runs once the solver agreed to it.
+        let trusted = |source: &str| {
+            if author == "imported" {
+                host.receives("typed-again", source);
+                host.came(&sha256_hex(source.as_bytes()), "opened", "");
+                host.trust(source);
+            }
+        };
         let run = |source: &str, row: &str| {
             let (document, program) = program(source, author);
+            trusted(source);
             host.came(&document, route, "");
             give(&host, &program);
             start(&host, row);
@@ -406,7 +417,9 @@ fn a_runs_word_typed_again_stays_the_scripts() {
         assert_eq!(typed(&host, &[9, 11, 9]), own, "{author}: a longer word is another word");
 
         // A result that nobody was shown.
-        let (document, spin) = program(&SHOWN.replace("theirs", "late").replace("1, 3", "13, 15"), author);
+        let late = SHOWN.replace("theirs", "late").replace("1, 3", "13, 15");
+        let (document, spin) = program(&late, author);
+        trusted(&late);
         host.came(&document, route, "");
         give(&host, &spin);
         start(&host, "tool.late.shown");
@@ -452,6 +465,7 @@ fn the_journal_keeps_which_tool_gave_an_equal_word() {
 #[test]
 fn the_host_owns_the_class_of_a_document() {
     let (host, editor) = (Host::open("imported"), Editor::new());
+    host.account(&fresh("imported-user"));
     let (own_document, own) = editor.program(TRY);
     let (shown_document, shown) = editor.program(SHOWN);
     let (next_document, next) = editor.program(&TRY.replace("mine", "next"));
@@ -486,6 +500,14 @@ fn the_host_owns_the_class_of_a_document() {
     refused(&host, &own, &class("own", "imported"));
     let proposer = with(&own, "author", Some(text("imported")));
     refused(&host, &proposer, "a tool of class `imported` prepares no preview in a solving session");
+    host.text(&their_document);
+    refused(&host, &imported, "another author wrote it, and you have not agreed to it");
+    host.receives("imported", &theirs);
+    host.came(&their_document, "opened", "");
+    host.trust(&theirs);
+    // What is typed into the opened script is not the solver's either.
+    host.text(&own_document);
+    refused(&host, &own, &class("own", "imported"));
     host.text(&their_document);
     assert_eq!(host.set_program(&imported), M6H_OK, "{}", host.error());
     assert_eq!(host.answer().get("previous"), shown.get("closure"), "{}", host.answer().canonical());

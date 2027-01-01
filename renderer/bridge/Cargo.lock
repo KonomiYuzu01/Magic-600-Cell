@@ -158,6 +158,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "c600-migrate"
+version = "0.0.0"
+dependencies = [
+ "c600-digest",
+ "c600-kernel",
+ "c600-platform",
+ "c600-session",
+]
+
+[[package]]
 name = "c600-module"
 version = "0.0.0"
 dependencies = [
@@ -284,6 +294,7 @@ dependencies = [
  "c600-render-ffi",
  "c600-run",
  "c600-runtime",
+ "c600-session",
  "c600-shell-host",
  "c600-tools",
 ]
@@ -301,6 +312,7 @@ dependencies = [
  "c600-jumble",
  "c600-jumble-tool",
  "c600-kernel",
+ "c600-migrate",
  "c600-module",
  "c600-names",
  "c600-overlay",

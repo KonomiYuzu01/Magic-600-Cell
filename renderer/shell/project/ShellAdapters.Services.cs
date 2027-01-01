@@ -643,6 +643,11 @@ public partial class Shell
     // What goes on after a switch of the solve and ends with the window alone.
     private static IEnumerable<Loss> OfTheWindow()
     {
+        // The claims are of the research, whatever solve is open.
+        foreach (var claim in ShellAdapters.Research.Unsaved)
+        {
+            yield return claim;
+        }
         // Where the settings keep the look, the next start has it again.
         if (D02.ShellJumble.TuningHost is { } tuning && IsInstanceValid(tuning) && tuning.Model.Pending && ShellAdapters.Overlay.Session.Settings?.Brings("theme.knob") != true)
         {
