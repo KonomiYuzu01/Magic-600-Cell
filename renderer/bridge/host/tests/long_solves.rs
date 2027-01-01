@@ -450,9 +450,9 @@ fn asking_for_a_record_reads_and_copies_no_more_of_a_long_solve() {
         run.film(m6h_film_close);
         cost
     });
-    // `solve.record`, which the row asks first, still walks the solve's steps and their notes. A copy of an action has about
-    // ten thousand bytes.
-    alike("asking for a record", short, long, 200);
+    // `solve.record`, which the row asks first, still walks the solve's steps and their notes, and counts on every line of the
+    // solve what was tried there (`SolveTree::counts`): about 370 bytes an action. A copy of an action has about ten thousand.
+    alike("asking for a record", short, long, 500);
 }
 
 /// Never: a record that is still being read keeps the solver in its solve, or goes on in the next one. Its thread stands still
