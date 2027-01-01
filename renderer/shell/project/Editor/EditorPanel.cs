@@ -1379,6 +1379,7 @@ public sealed class EditorPanel : IShellModule
         {
             var (last, ends) = (_ends.Last, host.Answer(Context.HostHandle));
             D03.DocumentProblems.Ran(_ends.Read(ends), _ends.Left);
+            _voided.Seen(_ends.RefusedJobs);
             endedAny = _ends.Last != last;
             // The newest run says more below. One that is not the newest any more ends its line here.
             foreach (var (row, words) in !endedAny ? [] : EditorWords.Ends(ends))

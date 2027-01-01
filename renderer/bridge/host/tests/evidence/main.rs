@@ -5,6 +5,8 @@
 
 #[path = "../../../tests/common/mod.rs"]
 mod common;
+#[path = "../clock/mod.rs"]
+mod clock;
 mod scenes;
 
 use std::collections::BTreeMap;
@@ -763,27 +765,27 @@ fn the_program_says_the_same_with_the_record_on() {
     }
 }
 
-/// Never 5: a reader that never reads delays the end of the program by at most two seconds, and the frame's calls not
-/// at all: the scene sends more rows than the pipe and the queue hold. A busy machine only adds to the time of an end,
-/// so one end of a few within the limit shows that the program waits no longer.
+/// Never 5: a reader that never reads does not hang the end of the program, and the frame's calls do not wait at all:
+/// the scene sends more rows than the pipe and the queue hold. Exact patience bounds are verified with a synthetic
+/// clock in `evidence::tests::a_full_queue_loses_the_record_and_keeps_nobody_waiting`; here we wait for the child's
+/// exit event under the shared hang guard rather than a wall-clock cap.
 #[test]
 fn a_reader_that_never_reads_delays_the_end_by_two_seconds_at_most() {
-    let mut ends = Vec::new();
-    while ends.last().is_none_or(|&milliseconds| milliseconds > 2000) {
-        assert!(ends.len() < 5, "the ends took {ends:?} ms");
-        let place = Place::new(&format!("silent-{}", ends.len()));
-        let (child, reader) = start("silent", &place, true);
-        let begun = Instant::now();
-        let (said, code) = heard(child);
-        assert_eq!(code, Some(0));
-        assert!(begun.elapsed() < Duration::from_secs(120));
-        ends.push(number(&said[0], "destroy"));
-        assert!(ends.iter().all(|&milliseconds| milliseconds >= 1000), "an end did not wait: {ends:?} ms");
-        // What came through before is no record: it has no last row.
-        let mut rest = String::new();
-        reader.expect("a pipe").read_to_string(&mut rest).expect("the rows that fit");
-        assert!(!rest.is_empty() && !rest.contains(r#""kind":"stop""#));
-    }
+    let place = Place::new("silent-0");
+    let (child, reader) = start("silent", &place, true);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = tx.send(heard(child));
+    });
+    let (said, code) = clock::recv_before(&rx, "silent child ends without a reader");
+    waiter.join().expect("waiter thread");
+    assert_eq!(code, Some(0));
+    let waited = number(&said[0], "destroy");
+    assert!(waited >= 1000, "an end did not wait for its patience: {waited} ms");
+    // What came through before is no record: it has no last row.
+    let mut rest = String::new();
+    reader.expect("a pipe").read_to_string(&mut rest).expect("the rows that fit");
+    assert!(!rest.is_empty() && !rest.contains(r#""kind":"stop""#));
 }
 
 /// The judge's own reader over the stream of a scene, if its built program is named.

@@ -1869,6 +1869,9 @@ fn launch(
     let path = turns.programs.runtime.clone().ok_or_else(|| closed("no runtime is loaded".to_owned()))?;
     look(turns, &program);
     let mut basis = Basis::of(turns).map_err(closed)?;
+    if let Some(why) = run_is_stale(&job.revision, &basis.revision) {
+        return Err(why);
+    }
     basis.script.clone_from(&program.document);
     let jumbled_copy = if jumbled_mode {
         let (exact, derived) = turns

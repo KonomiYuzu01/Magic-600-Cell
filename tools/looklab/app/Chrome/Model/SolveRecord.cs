@@ -166,7 +166,7 @@ public sealed class RecordModel
             {
                 // A file changes no state of the solve: the host's word for one that was written is "no effect".
                 bool saved = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect;
-                host.Say(saved ? "Saved " + name : $"{name} was not saved: {RowWords.Plain(receipt.Message) ?? SessionFeed.OutcomeUnknown}", !saved);
+                host.Say(saved ? SavedLine(file, destination) : $"{name} was not saved: {RowWords.Plain(receipt.Message) ?? SessionFeed.OutcomeUnknown}", !saved);
             }
         }
         if (receipt.Moment is { } same && same == present) return;
@@ -268,7 +268,25 @@ public sealed class RecordModel
         if (host.IsThere(call)) host.Ask(file, destination);
         else if (call is { State: SentState.Running, Job: { } job }) writes.Add((job, file, destination, name));
         else if (SolveHistory.NotRun(call) is { } why) host.Say($"{name} was not saved: {RowWords.Plain(why)}", true);
-        else host.Say("Saved " + name, false);
+        else host.Say(SavedLine(file, destination), false);
+    }
+
+    private string SavedLine(RecordFile file, string destination)
+    {
+        string scope = file.Of.Entry is { } entry ? "stretch to step " + RecordText.Plain(entry) : "whole solve";
+        string words = file.Words ? "with your words" : "without your words";
+        var unknown = new List<string>();
+        if (Shown is { } r && r.Solve == file.Of.Solve)
+        {
+            if (r.Complete == null) unknown.Add("completion");
+            if (r.Start == null) unknown.Add("start");
+            if (r.Finished == null) unknown.Add("finished orbits");
+            if (r.Days == null) unknown.Add("days");
+            if (r.Turns == null) unknown.Add("turns");
+            if (r.Macros == null) unknown.Add("macros");
+        }
+        string missing = unknown.Count > 0 ? "; not known: " + string.Join(", ", unknown) : "";
+        return $"Saved {destination} ({scope}, {words}{missing})";
     }
 }
 

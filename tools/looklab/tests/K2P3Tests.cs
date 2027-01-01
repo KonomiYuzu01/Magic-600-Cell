@@ -25,7 +25,7 @@ internal static partial class Program
         K2P3AResultIsWhollyItsJobs, K2P3AnAnswerThatIsNoneIsNotActedOn, K2P3AListThatIsNoneChangesNothing, K2P3AChoiceIsForTheListedTexts,
         K2P3TheWindowLeavesOnTheSolversWord, K2P3ASaveWithoutALogSaysWhereTheTextsAre, K2P3TheWayBackEndsWithItsScript, K2P3ACopiedTextStopsTheRowsOfItsScript, K2P3AFileIsReplacedOnTheSolversYes,
         K2P3ARefusedExitAsksAnew, K2P3TheQuestionsAnswersStayInView, K2P3TheWindowsOwnPartKeepsTheOrder, K2P3TheRowsScriptSaysWhatTheSessionSays, K2P3TheHostIsCalledInOnePlace,
-        K2P3NoSampleOutsideSampleMode, K2P3ASaveThatNothingConfirmsSaysSo, K2P3TextsThatWereNotReadAreTold,
+        K2P3NoSampleOutsideSampleMode, K2P3ASaveThatNothingConfirmsSaysSo, K2P3TextsThatWereNotReadAreTold, K2P3UnconfirmedExitWarnsBeforeClosing,
     }.Select(run => (run.Method.Name, run));
 
     private const string K2P3Unknown = "refused: its outcome is unknown", K2P3Moved = "refused: " + SessionGate.Changed;
@@ -836,5 +836,22 @@ internal static partial class Program
         Check(!rest.Contains("new MemoryDocumentStore", StringComparison.Ordinal) && rest.Contains("demo != null ? SampleSet(frame, demo.States) : ShellAdapters.Services.Set;", StringComparison.Ordinal), "the window's documents are not the session's");
         DocumentSet set = SessionServices.Documents(); Equal(set.Open("census.6cs"), null, "a sample file is there"); set.New(DocumentKind.Log);
         try { set.CompileDocument(set.Active.Id); throw new Exception("a sample compiler answered"); } catch (InvalidOperationException) { }
+    }
+
+    // Must never happen: an app.exit written to a folder that could not confirm durability closes silently without warning.
+    private static void K2P3UnconfirmedExitWarnsBeforeClosing()
+    {
+        const string unconfirmed = "written and read back, but this place can not confirm that it is durable";
+        foreach (bool jumble in new[] { false, true })
+        {
+            var (host, box) = K2P3Script();
+            host.Jumble = jumble;
+            box.Type("typed");
+            host.Change("receipt app.exit", receipt => receipt["document"]!["unconfirmed"] = unconfirmed);
+            string shown = host.Leaves();
+            Check(shown.Contains(ServiceAnswers.Unconfirmed, StringComparison.Ordinal),
+                $"unconfirmed exit (jumble={jumble}) closed silently: '{shown}'");
+            Equal(host.Decides(), "", $"solver decision after unconfirmed exit (jumble={jumble})");
+        }
     }
 }

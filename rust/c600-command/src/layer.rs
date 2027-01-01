@@ -3397,7 +3397,19 @@ impl<S: Store> CommandLayer<S> {
             .count();
         // A live playback holds the program lane too (H-08: `recording.play` is a program-lane job row).
         if queued + running + self.rec.plays.len() >= self.program_capacity {
-            return Err(Error::new(code::LANE_FULL, "the program lane is full"));
+            let standing = self
+                .stood
+                .iter()
+                .filter_map(|id| self.running.get(id))
+                .find(|program| self.table.row(&program.row).is_some_and(|row| row.lane == Lane::Program));
+            let detail = match standing {
+                Some(program) => format!(
+                    "the program lane is full: `{}` is standing at its limit; give it another share or stop it first",
+                    program.row
+                ),
+                None => "the program lane is full".to_owned(),
+            };
+            return Err(Error::new(code::LANE_FULL, detail));
         }
         Ok(())
     }

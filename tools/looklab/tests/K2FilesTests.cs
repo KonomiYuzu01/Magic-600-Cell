@@ -496,7 +496,7 @@ internal static partial class Program
         host.Take();
         host.Solve.Did(SolveRecord.Export, "no_effect", 22);
         host.Take();
-        Sequence(host.Said, new[] { "Saved first.json", "Saved second.json" }, "first export notice was dropped by second export");
+        Sequence(host.Said, new[] { "Saved f/first.json (whole solve, without your words)", "Saved f/second.json (whole solve, without your words)" }, "first export notice was dropped by second export");
 
         // 4) Button rebuild (source check: RecordView requires Godot): loose buttons must not rebuild unconditionally in Refresh.
         string refresh = K2P4Body(Repo("tools/looklab/app/Chrome/Ui/RecordView.cs"), "public void Refresh()");

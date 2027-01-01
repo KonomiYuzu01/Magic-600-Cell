@@ -937,7 +937,13 @@ impl Held {
         let held = Held { holds: Arc::new(AtomicBool::new(true)), done: Arc::default(), drawn: Arc::default() };
         let (holds, done, drawn) = (Arc::clone(&held.holds), Arc::clone(&held.done), Arc::clone(&held.drawn));
         let watch = move |step| {
+            let deadline = std::time::Instant::now() + clock::GATE_GUARD;
             while holds.load(Ordering::SeqCst) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "preview worker hold exceeded {:?}",
+                    clock::GATE_GUARD
+                );
                 std::thread::sleep(Duration::from_millis(1));
             }
             if matches!(step, PreviewStep::Drawing(_)) {
