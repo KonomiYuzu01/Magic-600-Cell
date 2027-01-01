@@ -35,6 +35,11 @@
 //! - **What the solver agreed to** of the packages of other authors is in [`CONSENTS`] ([`Archive::agree`]). The versions of
 //!   such a module do not say it: the host asks for the consent of a text each time ([`Archive::consents`]).
 //!
+//! - **The archive of a practice copy** ([`Archive::of_copy`]) is the account's own archive, written again in the copy's folder
+//!   ([`Archive::copied`]): it has the same name, so an entry, a version and a consent mean the same in both. What is kept,
+//!   saved, removed or agreed to there is not in the account's. A folder that came from somebody else has another name, and
+//!   nothing in it is used or changed, whatever it says ([`Archive::mine`]).
+//!
 //! Safe mode has no archive ([`Store::archive`]).
 //!
 //! [`Store::commit`]: crate::Store::commit
@@ -200,6 +205,8 @@ pub enum Held {
 #[derive(Clone, Debug)]
 pub struct Archive {
     pub(crate) folder: PathBuf,
+    /// The folder of the account's archive, when this one is that of a practice copy.
+    account: Option<PathBuf>,
     /// Set when its caller goes ([`Archive::until`]).
     stop: Arc<AtomicBool>,
 }
@@ -304,6 +311,24 @@ fn all_of(names: &[String]) -> String {
         [one] => one.clone(),
         [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
+}
+
+
+/// What came into the archive of a practice copy of one kind ([`Archive::copied`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Part {
+    /// How many, without the removed versions.
+    pub count: usize,
+    /// The digest or the name of each one that does not read, which stays, and why.
+    pub stay: Vec<(String, String)>,
+}
+
+/// What the archive of a practice copy is made of.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Copied {
+    /// The copies of shipped modules and the versions of the library.
+    pub modules: Part,
+    pub consents: Part,
 }
 
 const MISSING: &str = "missing";
@@ -443,7 +468,12 @@ fn parse_library(file: &[u8]) -> Option<(String, Rows)> {
 
 impl Archive {
     pub(crate) fn of(folder: &Path) -> Archive {
-        Archive { folder: folder.to_owned(), stop: Arc::default() }
+        Archive { folder: folder.to_owned(), account: None, stop: Arc::default() }
+    }
+
+    /// The archive in `folder` of a practice copy, for the account whose archive is in `account`.
+    pub(crate) fn of_copy(folder: &Path, account: &Path) -> Archive {
+        Archive { account: Some(account.to_owned()), ..Archive::of(folder) }
     }
 
     /// The same archive for a thread that must end soon once `stop` is set: it reads no further file then and waits for no
@@ -491,6 +521,26 @@ impl Archive {
         }
         let id = said.get("id").and_then(Value::as_str).filter(|id| is_sha256_hex(id) && identity_bytes(id) == file);
         Ok(id.map_or(Name::Lost(DAMAGED), |id| Name::Known(id.to_owned())))
+    }
+
+    /// The same for whatever uses or changes something: the archive of a practice copy is used only where the account's has
+    /// its name too, so that it is the solver's.
+    fn mine(&self) -> Result<Name, String> {
+        let name = self.identity()?;
+        if let Name::Known(id) = &name {
+            self.is_mine(id)?;
+        }
+        Ok(name)
+    }
+
+    /// Refuses the name `id` for the archive of a practice copy, unless it is the one of the account's.
+    fn is_mine(&self, id: &str) -> Result<(), String> {
+        let Some(account) = &self.account else { return Ok(()) };
+        match Archive::of(account).identity() {
+            Ok(Name::Known(own)) if own == id => Ok(()),
+            Ok(_) => Err(format!("{MODULES} comes with a copy that was not made here, and nothing in it is used")),
+            Err(why) => Err(format!("in the account, {why}, so nothing tells whether {MODULES} of this copy is yours")),
+        }
     }
 
     /// The file of `digest`, whatever archive it says to be of.
@@ -548,7 +598,7 @@ impl Archive {
         let look = self.file_in(place, digest);
         let (Look::Whole(archive, ..) | Look::Made(archive, ..)) = &look else { return look };
         let foreign = || format!("{place}/{} comes from another folder", file_name(digest));
-        match self.identity() {
+        match self.mine() {
             Ok(Name::Known(id)) if id == *archive => look,
             Ok(Name::Known(_)) => Look::Bad(foreign()),
             // Without a list that says otherwise it is a file that anybody may have put there.
@@ -565,6 +615,20 @@ impl Archive {
             )),
             Err(why) => Look::Bad(why),
         }
+    }
+
+    /// The name of the account's archive for a practice copy. It is made when there is none, so that what the copy has of the
+    /// solver's is theirs at the next opening too.
+    fn name_for_a_copy(&self) -> Result<String, String> {
+        if let Name::Known(id) = self.identity()? {
+            return Ok(id);
+        }
+        let failed = |error: io::Error| format!("the folder of your own modules cannot be written ({})", error.kind());
+        fs::create_dir_all(self.modules()).map_err(failed)?;
+        let _guard = self.lock()?;
+        let id = self.named(&mut Vec::new(), &mut |_| Ok(()))?;
+        sync_directory(&self.modules()).map_err(failed)?;
+        Ok(id)
     }
 
     /// The archive that [`LIBRARY`] says to be of, where it is whole.
@@ -631,16 +695,23 @@ impl Archive {
         told: &mut Vec<String>,
         hook: &mut dyn FnMut(KeepStep) -> io::Result<()>,
     ) -> Result<String, String> {
-        let what = match self.identity()? {
+        let what = match self.mine()? {
             Name::Known(id) => return Ok(id),
             Name::Lost(what) => what,
         };
         let agreed = self.agreed(what)?;
+        let again = agreed.is_some();
+        let id = match (agreed, &self.account) {
+            (Some(id), _) => id,
+            (None, Some(account)) => {
+                Archive { stop: Arc::clone(&self.stop), ..Archive::of(account) }.name_for_a_copy()?
+            }
+            (None, None) => fresh(),
+        };
+        self.is_mine(&id)?;
         if what == DAMAGED {
             self.set_aside(IDENTITY, ARCHIVE, told, hook)?;
         }
-        let again = agreed.is_some();
-        let id = agreed.unwrap_or_else(fresh);
         self.put(IDENTITY, &identity_bytes(&id), hook)
             .map_err(|error| format!("{MODULES}/{IDENTITY} was {what} and was not written ({})", error.kind()))?;
         if again {
@@ -761,7 +832,7 @@ impl Archive {
         if json::parse(&file).is_ok_and(|said| later(&said)) {
             return bad("was written by a later version of the program");
         }
-        match (parse_library(&file), self.identity()) {
+        match (parse_library(&file), self.mine()) {
             (None, _) => List::Lost(DAMAGED),
             (Some((archive, _)), Ok(Name::Known(id))) if archive != id => bad("comes from another folder"),
             (Some((_, rows)), _) => List::Known(rows),
@@ -1163,7 +1234,7 @@ impl Archive {
 
     /// The archive's own name, for a change that does not make it.
     fn known(&self) -> Result<String, String> {
-        match self.identity()? {
+        match self.mine()? {
             Name::Known(archive) => Ok(archive),
             Name::Lost(what) => Err(format!("{MODULES}/{IDENTITY} is {what}")),
         }
@@ -1211,6 +1282,89 @@ impl Archive {
         row.removed.remove(&number);
         row.versions.insert(number, digest.to_owned());
         self.list_moved(&survey.list, &archive, &rows, hook).map_err(back)
+    }
+
+    /// Gives `put` what the archive of a practice copy is made of, each file by its name under the overlay's folder and byte
+    /// for byte: the archive's own name, every whole module, the library with its removed versions, and the consents. Those for
+    /// the texts of `ended` ended already, though the disk may not say so yet, each with whether its file `changed`: in the
+    /// copy they have ended. It takes no lock: of a file that is moved or written meanwhile the copy has the state before, the
+    /// one after, or none.
+    pub fn copied<E>(
+        &self,
+        ended: &BTreeMap<String, bool>,
+        put: &mut dyn FnMut(&str, &[u8]) -> Result<(), E>,
+    ) -> Result<Copied, E> {
+        let (mut modules, mut consents) = (Part::default(), Part::default());
+        // Where this is not known, no file is one of this archive, and each says why it stays.
+        let id = match self.mine() {
+            Ok(Name::Known(id)) => id,
+            _ => String::new(),
+        };
+        let mut named = false;
+        let mut put = |name: &str, bytes: &[u8]| {
+            if !std::mem::replace(&mut named, true) {
+                put(&format!("{MODULES}/{IDENTITY}"), &identity_bytes(&id))?;
+            }
+            put(&format!("{MODULES}/{name}"), bytes)
+        };
+        // Before the files: a version that is saved meanwhile is then one that the list does not have yet.
+        let list = self.rows();
+        let listed = |place: &str, there: io::Result<Vec<String>>, stay: &mut Vec<(String, String)>| {
+            let mut there = there.unwrap_or_else(|error| {
+                stay.push((place.to_owned(), format!("it cannot be listed ({})", error.kind())));
+                Vec::new()
+            });
+            there.sort_unstable();
+            there
+        };
+        let digests = files(&self.modules())
+            .map(|there| there.iter().filter_map(|(name, _)| module_of(name).map(str::to_owned)).collect());
+        for digest in listed(MODULES, digests, &mut modules.stay) {
+            match self.look(&digest) {
+                Look::Whole(_, own, parent) => {
+                    put(&file_name(&digest), &bytes(&id, &own, parent.as_deref()))?;
+                    modules.count += 1;
+                }
+                Look::Made(_, number, made) => {
+                    put(&file_name(&digest), &made_bytes(&id, number, &made))?;
+                    modules.count += 1;
+                }
+                Look::Damaged(why) | Look::Bad(why) => modules.stay.push((digest, why)),
+                Look::Missing => {}
+            }
+        }
+        let digests = self.removed_files().map(|there| there.into_iter().collect());
+        for digest in listed(REMOVED_PLACE, digests, &mut modules.stay) {
+            match self.look_in(REMOVED_PLACE, &digest) {
+                Look::Made(_, number, made) => {
+                    put(&format!("{REMOVED}/{}", file_name(&digest)), &made_bytes(&id, number, &made))?;
+                }
+                Look::Damaged(why) | Look::Bad(why) => modules.stay.push((digest, why)),
+                // A copy is no version, whoever put it there.
+                Look::Whole(..) | Look::Missing => {}
+            }
+        }
+        match list {
+            List::Known(rows) if !id.is_empty() => put(LIBRARY, &library_bytes(&id, &rows))?,
+            List::Known(_) | List::Lost(MISSING) => {}
+            List::Lost(what) => modules.stay.push((LIBRARY.to_owned(), format!("{MODULES}/{LIBRARY} is {what}"))),
+            List::Bad(why) => modules.stay.push((LIBRARY.to_owned(), why)),
+        }
+        let all = self.consents().unwrap_or_else(|why| {
+            consents.stay.push((CONSENTS.to_owned(), why));
+            Consents::new()
+        });
+        for (digest, consent) in all {
+            match consent {
+                Ok(consent) => {
+                    let (name, bytes) = consent.file(&id, ended.get(&digest).copied());
+                    put(&name, &bytes)?;
+                    consents.count += 1;
+                }
+                Err(why) => consents.stay.push((digest, why)),
+            }
+        }
+        Ok(Copied { modules, consents })
     }
 
     /// Keeps the first module of `line` with those that it was copied from, nearest first. A module that is there already is
@@ -1422,13 +1576,18 @@ impl Archive {
     }
 }
 
+/// The name of the account whose overlay is in `folder`: that of the solver's own modules, which is made when there is none. A
+/// practice copy says with it whose it is.
+pub fn account_name(folder: &Path) -> Result<String, String> {
+    Archive::of(folder).name_for_a_copy()
+}
+
 /// The entries of `next` that `had` does not have, each with why its line cannot be read, if so.
 fn entering<'a>(
-    folder: &Path,
+    archive: &'a Archive,
     had: &'a Overlay,
     next: &'a Overlay,
 ) -> impl Iterator<Item = (&'a Tool, Option<String>)> {
-    let archive = Archive::of(folder);
     let new = next.tools.iter().filter(|tool| !had.tools.contains(tool));
     new.map(move |tool| (tool, archive.line(&tool.module, &tool.digest).err()))
 }
@@ -1436,19 +1595,19 @@ fn entering<'a>(
 /// Checks that every own module that `next` names and `had` does not is whole on the disk, and syncs their folder after
 /// `hook`; the caller holds the lock.
 pub(crate) fn there(
-    folder: &Path,
+    archive: &Archive,
     had: &Overlay,
     next: &Overlay,
     hook: &mut dyn FnMut() -> io::Result<()>,
 ) -> Result<(), String> {
     let mut any = false;
-    for (_, wrong) in entering(folder, had, next) {
+    for (_, wrong) in entering(archive, had, next) {
         any = true;
         wrong.map_or(Ok(()), |why| Err(format!("{why}; your customisations stay as they are")))?;
     }
     if any {
         hook()
-            .and_then(|()| sync_directory(&folder.join(MODULES)))
+            .and_then(|()| sync_directory(&archive.modules()))
             .map_err(|error| format!("your customisations were not saved: {}", error.kind()))?;
     }
     Ok(())
@@ -1456,9 +1615,9 @@ pub(crate) fn there(
 
 /// `next`, the version that an undo goes back to from `had`, without the entries whose modules cannot be used any more, and
 /// those with the reasons.
-pub(crate) fn usable(folder: &Path, had: &Overlay, next: &Overlay) -> (Overlay, Vec<Dropped>) {
+pub(crate) fn usable(archive: &Archive, had: &Overlay, next: &Overlay) -> (Overlay, Vec<Dropped>) {
     let (mut usable, mut without) = (next.clone(), Vec::new());
-    for (tool, wrong) in entering(folder, had, next) {
+    for (tool, wrong) in entering(archive, had, next) {
         let Some(why) = wrong else { continue };
         let Tool { replaces, .. } = tool;
         let message = format!("{why}; {replaces} is the built-in module after this step");

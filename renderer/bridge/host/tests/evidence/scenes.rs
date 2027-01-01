@@ -1419,7 +1419,8 @@ fn research(root: &Path) {
     say(&json::object([("run", text(&run_sha)), ("missing", missing)]));
 }
 
-/// Two solves by the row that makes one, the second beside the first, and a practice copy after one that fails.
+/// Two solves by the row that makes one, the second beside the first, a practice copy with the macro of that one, and a
+/// practice copy of a fixture after one that fails.
 fn made(root: &Path) {
     let run = Run::new();
     for (folder, puzzle) in [("a", "jumble-on"), ("b", "jumble-off")] {
@@ -1429,6 +1430,12 @@ fn made(root: &Path) {
         run.settle();
         run.key("KeyJ");
     }
+    let word = json::object([("kind", text("word")), ("moves", Value::Array(vec![Value::Int(3)]))]);
+    let word = json::object([("recipe", Value::Array(vec![word]))]);
+    run.invoke("macro.save", json::object([("name", text("m")), ("word", word), ("confirm", Value::Bool(true))]));
+    run.settle();
+    let [session, beside] = [("session", text(&path(&root.join("d")))), ("open", Value::Bool(false))];
+    run.row("session.practice", json::object([session, beside, ("confirm", Value::Bool(true))]));
     let (fixture, menu, assets) = (root.join("fixture"), menu(), checkout().join("assets"));
     let kernel = Arc::new(c600_kernel::Kernel::load(&assets).expect("the model"));
     c600_shell_host::fixture::write_word(kernel, &assets, Path::new(&menu), &fixture, &[[0, 1]]).expect("a fixture");

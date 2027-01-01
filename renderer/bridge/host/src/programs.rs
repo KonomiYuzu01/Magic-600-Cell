@@ -78,7 +78,7 @@ use c600_module::{
     resolve, verify, Binding, CheckReference, Entry, Files, Halt, HostPolicy, Identity, Manifest, ModuleSets, RunContext,
     FULL_MODEL_ID,
 };
-use c600_overlay::Came;
+use c600_overlay::{Came, Record};
 use c600_run::boundary::{Answer, Store as RunStore};
 use c600_run::interp::{Host, Limit, Request, RowTariff, Sink};
 use c600_run::meter::code::{CANCELLED_BY_USER, NOT_GRANTED};
@@ -279,6 +279,17 @@ impl Drop for Worker {
     }
 }
 
+/// Where the texts of a session are looked up and written down.
+pub(crate) enum Whose {
+    /// With the account: a solve of the solver's own.
+    Account,
+    /// In its own folder: a measured run.
+    Run,
+    /// In the record of its own folder, which the worker that replayed it has read: a practice copy. Without a record
+    /// nothing tells whose its texts are, but for what is typed in this run of the program.
+    Copy(Option<Record>),
+}
+
 impl Bench {
     /// The bench of a host whose model is in the folder `assets`.
     pub(crate) fn of(assets: &Path) -> Bench {
@@ -292,9 +303,9 @@ impl Bench {
     }
 
     /// Takes over what the overlay has in the place of shipped modules, at each change.
-    pub(crate) fn stand(&self, stands: Stands, permits: overlay::Permits) {
+    pub(crate) fn stand(&self, stands: impl Into<Arc<Stands>>, permits: overlay::Permits) {
         let mut held = self.lock();
-        (held.stands, held.permits) = (Arc::new(stands), Arc::new(permits));
+        (held.stands, held.permits) = (stands.into(), Arc::new(permits));
         held.end_again();
         held.settle();
     }
@@ -341,9 +352,9 @@ impl Bench {
         }
     }
 
-    /// A session begins; its token. `own` is its folder when it is a measured run or a practice copy, whose texts are apart
+    /// A session begins; its token. `own` are its texts when it is a measured run or a practice copy, where they are apart
     /// from the solver's.
-    fn begin(&self, own: Option<&Path>) -> u64 {
+    fn begin(&self, own: Option<Texts>) -> u64 {
         let mut held = self.lock();
         held.sessions += 1;
         // The scripts of the session before are closed.
@@ -351,7 +362,7 @@ impl Bench {
         held.document.script = None;
         held.lines.begin();
         Arc::make_mut(&mut held.changes).begin();
-        let before = std::mem::replace(&mut held.own, own.map(Texts::of_session));
+        let before = std::mem::replace(&mut held.own, own);
         if let Some(record) = before.and_then(Texts::end) {
             held.workers.push(Worker { stop: None, thread: Some(record) });
         }
@@ -842,8 +853,13 @@ impl Programs {
         self.bench.past()
     }
 
-    /// The session begins in the host that holds `bench`; `own` as [`Bench::begin`] takes it.
-    pub(crate) fn begin(&mut self, bench: &Bench, own: Option<&Path>) {
+    /// The session in `folder` begins in the host that holds `bench`, with its texts as `whose` says.
+    pub(crate) fn begin(&mut self, bench: &Bench, folder: &Path, whose: Whose) {
+        let own = match whose {
+            Whose::Account => None,
+            Whose::Run => Some(Texts::of(Some(Record::new(folder)))),
+            Whose::Copy(record) => Some(Texts::of(record)),
+        };
         (self.bench, self.session) = (bench.clone(), bench.begin(own));
     }
 

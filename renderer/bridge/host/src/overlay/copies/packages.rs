@@ -176,6 +176,11 @@ impl Permits {
         }
     }
 
+    /// The consents are in `archive` now: the same files in another folder.
+    pub(super) fn goes_on_in(&mut self, archive: Option<Archive>) {
+        self.archive = archive;
+    }
+
     /// The permits as the disk alone has them.
     pub(super) fn of_the_disk(self) -> Permits {
         Permits { recalled: BTreeMap::new(), ..self }

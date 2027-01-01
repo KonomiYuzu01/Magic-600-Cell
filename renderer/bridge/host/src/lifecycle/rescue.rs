@@ -29,7 +29,7 @@ use c600_session::{fresh, sessions_root, Fresh, HANDED};
 use super::openings::Ground;
 use super::{
     copied_objects, empty_inventory, fail, field, import, new_place, prepare, resolved, storage, store_error, text,
-    workspace_of, writable_solve, Made, Recorded, Replayed, INVENTORY,
+    workspace_of, writable_solve, At, Made, Recorded, Replayed, INVENTORY,
 };
 use crate::services::SAVES;
 use crate::turns::checked_menu;
@@ -41,7 +41,7 @@ pub(super) const ROW: &str = "session.rescue";
 /// What a rescue was asked for.
 pub(super) struct Rescue {
     from: PathBuf,
-    pub(super) place: PathBuf,
+    place: PathBuf,
     menu: PathBuf,
     /// How many steps the solver agreed to go on with.
     agreed: Option<u64>,
@@ -124,8 +124,19 @@ impl Rescue {
         if let Value::Object(fields) = &mut told {
             fields.insert("from".into(), text(&from.to_string_lossy()));
         }
-        let (digest, held) = (recorded.end, std::mem::take(&mut ground.held));
-        let made = Made { fresh, digest, start: None, held, rescued: Some(told) };
+        let made = Made {
+            unfinished: fresh.beside().to_vec(),
+            at: At::Beside(fresh),
+            folder: self.place.clone(),
+            session: recorded.session,
+            opens: true,
+            digest: recorded.end,
+            start: None,
+            receipt: None,
+            things: None,
+            rescued: Some(told),
+            held: Some(std::mem::take(&mut ground.held)),
+        };
         Ok(Replayed { ready, made: Some(made), back: None })
     }
 

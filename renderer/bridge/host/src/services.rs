@@ -368,7 +368,7 @@ pub fn install(layer: &mut CommandLayer<JournalStore>, place: &SessionPlace<'_>)
     filters::install(layer)?;
     layer.set_module_versions(Box::new(services.versions.clone()));
     if !place.pending {
-        keep_documents(&mut services, layer, place.kernel, place.folder);
+        keep_documents(&mut services, layer, place.kernel, place.folder, false);
     }
     let opened = SessionViews::install(layer);
     let absent = |why| {
@@ -400,14 +400,16 @@ pub fn accept(services: &mut Services, layer: &mut CommandLayer<JournalStore>) {
     }
 }
 
-/// Gives `layer` the document service of the session that is in `folder`, once in its life.
+/// Gives `layer` the document service of the session that is in `folder`, once in its life. A practice copy has files of its
+/// own there (`copy`).
 pub(crate) fn keep_documents(
     services: &mut Services,
     layer: &mut CommandLayer<JournalStore>,
     kernel: &Arc<Kernel>,
     folder: &Path,
+    copy: bool,
 ) {
-    match documents(layer, kernel, folder) {
+    match documents(layer, kernel, folder, copy) {
         Ok((folders, documents)) => {
             let end = Arc::new(JobEnd::default());
             let (service, worker) = crate::backup::keep(&services.backup, layer.store(), &documents, &end);
@@ -422,16 +424,17 @@ pub(crate) fn keep_documents(
     }
 }
 
-/// The document store of the session at `place`, with no folder open yet. Nothing is written: the first save makes
+/// The document store of the session in `folder`, with no folder open yet but those that a practice copy has of its own. Nothing is written: the first save makes
 /// [`SAVES`], which is a plain folder in the session's own.
 fn documents(
     layer: &CommandLayer<JournalStore>,
     kernel: &Arc<Kernel>,
     folder: &Path,
+    copy: bool,
 ) -> Result<(Folders, SharedDocuments), Error> {
     let failed = |error: std::io::Error| Error::new(DISK_FULL, format!("the session's saves do not open: {error}"));
     let saves = FsFiles::inside(folder, SAVES).map_err(failed)?;
-    let folders = Folders::new(folder).map_err(failed)?;
+    let folders = if copy { Folders::of_copy(folder) } else { Folders::new(folder) }.map_err(failed)?;
     let history = layer.store().history_reader();
     let files = Box::new(folders.clone());
     let mut store = DocumentStore::new(kernel.clone(), Table::h08(), history, files, SESSION_LOG);

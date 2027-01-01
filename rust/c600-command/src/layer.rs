@@ -226,6 +226,7 @@ pub mod sockets;
 pub mod solve_record;
 pub mod solving;
 mod stretches;
+pub mod things;
 pub mod timer;
 pub mod variants;
 use timer::{REPORT, START, STOP};
@@ -1426,8 +1427,9 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// one gesture whatever its k.
     gestures: BTreeMap<Key, u64>,
     /// The part blocks the session keeps, each block's text by the SHA-256 hex of its bytes (BND.24, BND.85,
-    /// CT-BND-27; draft). Record writes and workspace completions journal them; a replay keeps them again.
-    blocks: BTreeMap<String, String>,
+    /// CT-BND-27; draft). Record writes and workspace completions journal them; a replay keeps them again. A practice copy
+    /// that is being made may hold them too ([`things::Things`]).
+    blocks: Arc<BTreeMap<String, String>>,
     /// The journal action that each record's value comes from. A `FilterRef` names a stored filter by the job in it
     /// ([`crate::filter`]; draft). A replay rebuilds it.
     origins: BTreeMap<String, origins::RecordOrigin>,
@@ -1588,7 +1590,7 @@ impl<S: Store> CommandLayer<S> {
             #[cfg(any(debug_assertions, feature = "test-hooks"))]
             scramble_retry_bound: None,
             checked: None,
-            blocks: BTreeMap::new(),
+            blocks: Arc::default(),
             provenance: None,
             views: None,
             twists: None,
@@ -1970,17 +1972,21 @@ impl<S: Store> CommandLayer<S> {
                 if [GRIP_REBIND_ROW, MACRO_SAVE_ROW, variants::CREATE].contains(&&*stored.row) {
                     return Err(unadmitted("a job's completion under the grip map's or the macro base's row"));
                 }
+                let things = stored.row == things::ROW;
                 let note = |write: &RecordWrite| macro_notes::read(&write.name, write.value.as_ref()?);
                 if stored.row != crate::documents::MACRO_IMPORT_ROW
+                    && !things
                     && stored.records.iter().any(|write| note(write).is_some())
                 {
                     return Err(unadmitted("a job's completion that writes a macro's note"));
                 }
                 let sockets = |write: &RecordWrite| sockets::read(&write.name, write.value.as_ref()?);
-                if stored.records.iter().any(|write| sockets(write).is_some()) {
+                if !things && stored.records.iter().any(|write| sockets(write).is_some()) {
                     return Err(unadmitted("a job's completion that writes a macro's sockets"));
                 }
-                if stored.row == JUMBLE_SCRAMBLE_ROW {
+                if things {
+                    self.replay_things(stored).map_err(|detail| unadmitted(&detail))?;
+                } else if stored.row == JUMBLE_SCRAMBLE_ROW {
                     self.replay_jumble_scramble(stored)?;
                 } else if stored.row == crate::documents::MACRO_IMPORT_ROW {
                     self.replay_macro_import(stored).map_err(|detail| unadmitted(&detail))?;
@@ -1995,7 +2001,7 @@ impl<S: Store> CommandLayer<S> {
                 {
                     return Err(unadmitted("a job's completion that writes the grip map or the macro base"));
                 }
-                if stored.records.iter().any(|write| write.name == HAND) && !hand_record(stored) {
+                if !things && stored.records.iter().any(|write| write.name == HAND) && !hand_record(stored) {
                     return Err(unadmitted("invalid hand layout"));
                 }
                 if customisation::change_in(stored).is_err() {
@@ -4817,11 +4823,12 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Takes what a durable action writes, also as the undo or redo of a write: each record's version advances and never
-    /// goes back (KN0.8).
+    /// goes back (KN0.8). A thing of another solve keeps the version that it has there.
     pub(crate) fn adopt_records(&mut self, transaction: &Transaction) {
+        let brought = things::Index::of(transaction);
         for RecordWrite { name, value } in transaction.record.iter().chain(&transaction.records) {
             let record = self.records.entry(name.clone()).or_default();
-            record.version += 1;
+            record.version = brought.as_ref().and_then(|index| index.version(name)).unwrap_or(record.version + 1);
             let before = std::mem::replace(&mut record.value, value.clone().map(Arc::new));
             if let Some(value) = record.value.as_ref().filter(|_| name.starts_with(MACRO_PREFIX)) {
                 self.macro_versions.insert((name.clone(), record.version), value.clone());
@@ -4829,7 +4836,7 @@ impl<S: Store> CommandLayer<S> {
             let words = before.and_then(|before| solve_record::read(name, &before));
             self.completion.earlier.extend(words.map(|words| (name.clone(), words)));
         }
-        self.adopt_origins(transaction);
+        self.adopt_origins(transaction, brought.as_ref());
     }
 
     /// Step 10: applies a durable action, stores its durable receipt and returns it. Only an action that moves the
@@ -4868,8 +4875,11 @@ impl<S: Store> CommandLayer<S> {
             }
         }
         // The part blocks it keeps stay for the session, an undo's included (CT-BND-27).
-        for block in &transaction.blocks {
-            self.blocks.entry(sha256_hex(block.as_bytes())).or_insert_with(|| block.clone());
+        if !transaction.blocks.is_empty() {
+            let kept = Arc::make_mut(&mut self.blocks);
+            for block in &transaction.blocks {
+                kept.entry(sha256_hex(block.as_bytes())).or_insert_with(|| block.clone());
+            }
         }
         // No undo reaches a workspace completion of a row whose undo class is `none`, so an undo or redo of an earlier
         // write of one of its records would write over it. The actions that wrote one leave the stacks (draft), and the
@@ -5943,6 +5953,9 @@ impl<S: Store> CommandLayer<S> {
     /// the settings in the layout history (ADR-D01.14), what a commit row writes besides in the move history, and a
     /// completion that no build has undone in none.
     fn says(&self, meta: &Meta) -> Option<Stands> {
+        if meta.row == things::ROW {
+            return Some(Stands::Nowhere);
+        }
         meta.stored.unwrap_or_else(|| match self.table.row(&meta.row) {
             Some(row) if row.kind != Kind::Workspace => None,
             Some(row) if row.undo == UndoClass::Layout => None,
@@ -7793,8 +7806,9 @@ type Writes = fn(&str) -> bool;
 
 /// The other records whose form a row of the table gives: the name, or its beginning where it ends with `/`, and whether a
 /// row writes them. Some of these names are free, so another row may have written one too, with any value.
-const OTHERS: [(&str, Writes); 17] = [
+const OTHERS: [(&str, Writes); 18] = [
     (START_RECORD, lifecycle::commit_row),
+    (things::PREFIX, |row| row == things::ROW),
     (solving::TARGET, |row| drafts(row) || roles::writes(row, solving::TARGET)),
     (solving::PHASE_PREFIX, drafts),
     (roles::ORBIT, |row| roles::writes(row, roles::ORBIT)),
@@ -7829,6 +7843,9 @@ pub fn record_kinds() -> impl Iterator<Item = &'static str> {
 pub fn gives_its_form(row: &str, name: &str) -> bool {
     if row == crate::documents::MACRO_IMPORT_ROW {
         return name.starts_with(MACRO_PREFIX) || name.starts_with(NOTE_PREFIX);
+    }
+    if row == things::ROW {
+        return things::keeps(name);
     }
     let other = || OTHERS.iter().find(|(kind, _)| is_of(name, kind)).is_some_and(|(_, writes)| writes(row));
     owned(name).map_or_else(other, |kind| kind.rows.contains(&row))
@@ -7874,6 +7891,11 @@ fn reserved_name(name: &str) -> Result<(), Error> {
     if roles::reserved(name) {
         return Err(Error::new(code::ARGUMENT_FORM, "only the role rows write the working orbit and the buffers"));
     }
+    if name.starts_with(things::PREFIX) {
+        let detail =
+            format!("a name under `{}` is reserved; only the start of a practice copy writes it", things::PREFIX);
+        return Err(Error::new(code::ARGUMENT_FORM, detail));
+    }
     if name.starts_with(OVERLAY_PREFIX) {
         let detail = format!("a name under `{OVERLAY_PREFIX}` is reserved; only a confirmed customisation writes it");
         return Err(Error::new(code::ARGUMENT_FORM, detail));
@@ -7900,6 +7922,9 @@ fn drafts(row: &str) -> bool {
 
 /// Whether `transaction` is a write of the row that owns the reserved record `name` ([`reserved_name`]).
 fn owns_name(transaction: &Transaction, name: &str) -> bool {
+    if transaction.row == things::ROW {
+        return things::keeps(name);
+    }
     if name == HAND {
         return hand_record(transaction);
     }

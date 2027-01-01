@@ -204,7 +204,7 @@ impl<'a> Fold<'a> {
             ("jumble_move", "jumble.twist.menu") => "turn",
             ("jumble_word", "jumble.word.commit") => "word",
             ("commit" | "jumble_word", "session.checkpoint.restore") => "return",
-            ("workspace", "session.checkpoint.save") => return Ok(("record", "none")),
+            ("workspace", "session.checkpoint.save" | history::THINGS) => return Ok(("record", "none")),
             ("policy", "protection.policy.set")
             | ("protection", "protection.orbit.set" | "protection.orbit.unlock") => "protection",
             // No undo or redo opens or closes a layer.

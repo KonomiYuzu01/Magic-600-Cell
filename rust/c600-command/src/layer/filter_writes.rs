@@ -383,6 +383,9 @@ impl<S: Store> CommandLayer<S> {
         writes: &[RecordWrite],
         result: Option<&str>,
     ) -> Result<(), Error> {
+        if row == super::things::ROW {
+            return self.check_things(writes).map_err(invalid);
+        }
         check_owner(row, writes.iter().map(|write| write.name.as_str()))?;
         if !is_filter_row(row) {
             return Ok(());

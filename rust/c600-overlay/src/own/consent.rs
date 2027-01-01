@@ -40,6 +40,18 @@ pub struct Consent {
     pub changed: bool,
 }
 
+impl Consent {
+    /// Its file in [`MODULES`] and the bytes of that for the archive `archive`. With `ended`, it ended now where it had not yet,
+    /// by a change of its file or by the solver ([`Archive::copied`]).
+    pub(super) fn file(self, archive: &str, ended: Option<bool>) -> (String, Vec<u8>) {
+        let consent = match ended.filter(|_| self.withdrawn.is_none()) {
+            Some(changed) => Consent { withdrawn: Some(seconds()), changed, ..self },
+            None => self,
+        };
+        (format!("{CONSENTS}/{}.json", consent.digest), consent_bytes(archive, &consent))
+    }
+}
+
 /// Each consent of the archive by the digest of its text, or why its file is none.
 pub type Consents = BTreeMap<String, Result<Consent, String>>;
 
@@ -152,7 +164,7 @@ impl Archive {
         let Some((archive, consent)) = parse_consent(&file).filter(|(_, consent)| consent.digest == digest) else {
             return Paper::Damaged(format!("{name} is damaged"));
         };
-        match self.identity() {
+        match self.mine() {
             Ok(Name::Known(id)) if id == archive => Paper::Whole(consent),
             Ok(Name::Known(_)) => Paper::Damaged(format!("{name} comes from another folder")),
             Ok(Name::Lost(what)) => bad(format!("does not count while {MODULES}/{IDENTITY} is {what}")),

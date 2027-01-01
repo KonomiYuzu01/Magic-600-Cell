@@ -79,6 +79,8 @@ pub const KEYMAP_EXPORT_ROW: &str = "file.keymap.export";
 /// `file.keymap.check {file}`: what reading a set of keys in would do, a query job on the exclusive lane. It changes
 /// nothing; `file.keymap.apply` is a prepared change of the customisations ([`crate::customisation`]).
 pub const KEYMAP_CHECK_ROW: &str = "file.keymap.check";
+/// The extension of a script.
+pub const SCRIPT_SUFFIX: &str = ".6cs";
 /// H-08's row that keeps on which shelf a document stands and whether it is pinned (the round of the ADR changes).
 pub const BOX_ROW: &str = "file.box.set";
 /// The prefix of the records that say where a file of the solve lies in its box: `box/<the file's name as the list of the

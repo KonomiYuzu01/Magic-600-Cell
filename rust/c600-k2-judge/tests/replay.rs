@@ -1001,6 +1001,98 @@ fn a_practice_copy(older: bool) {
     println!("{rows:?}");
 }
 
+/// The record of a macro in the report's action `action`, by its name.
+fn macro_pin(action: &Value, name: &str) -> Value {
+    let name = format!("macro/{}", c600_digest::sha256_hex(format!("macro/{name}").as_bytes()));
+    v(v(v(action, "records"), &name), "pin").clone()
+}
+
+/// The solver's things in a practice copy: their write is a record that stands in no history and moves nothing. A macro
+/// keeps the version that it has in the solve, so a turn made with it, and a new version of it, are replayed. One that is
+/// of a file, or of entries of the solve's history with nothing that says whose they were, is no word of the solver's, and the
+/// macros beside it stay the solver's own.
+#[test]
+fn the_things_of_a_practice_copy_are_replayed() {
+    let (from, copy) = (Copy::new("things-solve"), Copy::new("things"));
+    let mut s = Solve::new(&from.folder);
+    let foreign = |s: &mut Solve, name: &str, block: &str| {
+        let record = format!("macro/{name}");
+        let value = c600_command::RecordValue { provenance: block.into(), ..s.layer.record(&record).unwrap().clone() };
+        s.layer.fault_replace_record(&record, value);
+        *s.versions.get_mut(name).unwrap() += 1;
+    };
+    let word = |moves: &[i64]| {
+        object([("recipe", Value::Array(vec![object([("kind", text("word")), ("moves", ints(moves))])]))])
+    };
+    s.save("m", word(&[1, 2]));
+    s.save("m", word(&[3, 4]));
+    s.word(&[5]);
+    s.word(&[6]);
+    let run = s.layer.position().order;
+    let entries = object([("first", Value::Int(run as i64 - 1)), ("last", Value::Int(run as i64))]);
+    s.save("walked", object([("history", entries)]));
+    s.save("theirs", word(&[10]));
+    // As a file brings it, and as an older build kept it.
+    let theirs = s.layer.record("macro/m").unwrap().provenance.replace(r#""manual""#, r#""import""#);
+    foreign(&mut s, "theirs", &theirs);
+    foreign(&mut s, "walked", "macro.save");
+    let hand = |layout: &str| object([("layout", object([("hand1", text(layout))]))]);
+    s.send("work.layout.set", hand("AAAAYWJj"));
+    let mut t = Solve::practice_of(&copy.folder, &s);
+    t.word(&[7]);
+    let mut t = t.reopen();
+    t.resume();
+    t.play_saved("m");
+    let played = t.layer.position().order - 1;
+    t.save("m", word(&[9]));
+    t.play_saved("m");
+    let last = t.layer.position().order - 1;
+    t.play_saved("theirs");
+    t.play_saved("walked");
+    t.send("work.layout.set", hand("AAAAZGVm"));
+    let expect = t.close();
+    let report = copy.judge(&expect, 0);
+    let a = actions(&report);
+    assert_eq!((v(a[1], "kind"), v(a[1], "history")), (&text("record"), &text("none")));
+    for same in ["after", "moves", "layout", "desk"] {
+        assert_eq!(v(a[1], same), v(a[0], if same == "after" { "before" } else { same }), "{same}");
+    }
+    assert_eq!(v(&macro_pin(a[1], "m"), "version"), &Value::Int(2));
+    assert_eq!(v(a[played as usize - 1], "origin_digest"), v(&macro_pin(a[1], "m"), "digest"));
+    assert_eq!(v(a[played as usize - 1], "import"), &Value::Null, "the macro beside it makes no word a stranger's");
+    let again = a.iter().rfind(|action| v(action, "row") == &text("macro.save")).unwrap();
+    assert_eq!(v(&macro_pin(again, "m"), "version"), &Value::Int(3));
+    assert_eq!(v(a[last as usize - 1], "origin_digest"), v(&macro_pin(again, "m"), "digest"));
+    assert_eq!(v(a[last as usize - 1], "import"), &Value::Null);
+    let words: Vec<_> = a.iter().filter(|action| v(action, "row") == &text("operation.execute")).collect();
+    let marks: Vec<_> = words.iter().map(|word| v(word, "import").clone()).collect();
+    let own = || Value::Null;
+    assert_eq!(marks, [own(), own(), own(), text("whole"), text("parts")], "each word has its own mark");
+
+    // At no other place, by no other command, and as no step.
+    let row = |tx: &mut Value| *change(tx, "row") = text("session.practice.things");
+    for (order, forge_it) in [
+        (a.len() as i64, row as fn(&mut Value)),
+        (2, |tx| *change(tx, "command") = text("test/99")),
+        (2, |tx| *change(tx, "history") = text("desk")),
+        (2, |tx| *change(tx, "caller") = object([("runtime", text("r1"))])),
+    ] {
+        let why = forged(&copy, &expect, order, forge_it);
+        let known = ["the solver's things come elsewhere", "whose caller is not the shell"];
+        assert!(known.iter().any(|known| why.contains(known)), "{why}");
+    }
+    let plain = Copy::new("things-nowhere");
+    let mut solve = Solve::new(&plain.folder);
+    solve.send("work.layout.set", hand("AAAAZGVm"));
+    solve.save("theirs", word(&[10]));
+    foreign(&mut solve, "theirs", &theirs);
+    let only = Copy::new("things-theirs");
+    let report = only.judge(&Solve::practice_of(&only.folder, &solve).close(), 0);
+    assert_eq!(v(actions(&report)[1], "import"), &text("whole"));
+    let why = forged(&plain, &solve.close(), 1, row);
+    assert!(why.contains("the solver's things come elsewhere"), "in a solve that is no practice copy: {why}");
+}
+
 #[test]
 fn attack_practice_notes() {
     let copy = Copy::new("bare-practice");
