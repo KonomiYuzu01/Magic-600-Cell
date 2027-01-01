@@ -9,8 +9,8 @@
 mod common;
 
 use c600_command::{
-    code, CommandLayer, Completion, CompletionKind, Direction, Error, Provenance, Receipt, RecordValue, Secret, Shell,
-    Status, Table, RECORD_ROW,
+    code, CommandLayer, Completion, CompletionKind, Direction, Error, Fate, Provenance, Receipt, RecordValue, RecordWrite,
+    Reopen, Secret, Shell, Status, Store, Table, Transaction, TransactionKind, RECORD_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
@@ -246,6 +246,41 @@ fn an_object_whose_sync_failed_is_synced_before_a_retry_cites_it() {
     let g = reopen(&disk);
     assert!(g.layer.recovery().is_none(), "{:?}", g.layer.recovery());
     assert_eq!(g.layer.record("w"), Some(&a));
+}
+
+/// Never: an action is written that the reader does not take. The history would end there at the next opening, and every
+/// later turn would be lost with it. The store refuses it and writes nothing, whatever row made it.
+#[test]
+fn an_action_that_does_not_read_back_is_not_written() {
+    let disk = MemDisk::new();
+    let mut f = create(&disk);
+    assert!(completed(&f.write("one", &small("1"))));
+    drop(f);
+    disk.end_holder();
+    let mut store = JournalStore::open(Box::new(disk.clone())).expect("the journal opens");
+    let last = store.history().expect("a history").transactions.pop().expect("an action");
+    let next = |records: Vec<RecordWrite>| {
+        let (order, event) = (last.order + 1, format!("e{}", last.order + 1));
+        Transaction { kind: TransactionKind::Workspace, order, event, record: None, records, ..last.clone() }
+    };
+    let (gone, kept) = (
+        RecordWrite { name: "one".into(), value: None },
+        RecordWrite { name: "two".into(), value: Some(small("2")) },
+    );
+    let before = disk.durable("journal");
+    // A row that takes a record away in this form, and records out of their order.
+    for wrong in [vec![gone.clone()], vec![kept.clone(), gone]] {
+        let Fate::RolledBack(error) = store.transact(&next(wrong)) else { panic!("it is written") };
+        assert_eq!(error.code, "PS1:input.noncanonical_value", "{}", error.detail);
+        assert_eq!(disk.durable("journal"), before, "nothing is written");
+    }
+    // The next action is written and read as if nothing had been tried.
+    assert_eq!(store.transact(&next(vec![kept])), Fate::Durable);
+    drop(store);
+    disk.end_holder();
+    let history = JournalStore::open(Box::new(disk.clone())).expect("the journal opens").history().expect("a history");
+    assert!(history.damaged.is_none());
+    assert_eq!(history.transactions.len() as u64, last.order + 1);
 }
 
 /// KN5.23 (part: a record object that is missing, altered, or another value's bytes ends the history before the

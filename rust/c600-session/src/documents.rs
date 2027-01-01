@@ -56,6 +56,7 @@ mod passing;
 mod pictures;
 mod shelves;
 mod summary;
+mod travel;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read};
@@ -67,7 +68,7 @@ use std::time::{Duration, Instant};
 use c600_command::assistance::Import;
 use c600_command::customisation::{KeysInForce, OVERLAY_PREFIX};
 use c600_command::documents::{
-    CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, MacroExport, MacroImportPlan,
+    joined, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, MacroExport, MacroImportPlan,
     MacroSnap, Made, Opened, Reserved, BRANCH_PATH_UNPROVED, SCRIPT_SUFFIX, SESSION_DOCUMENT,
 };
 use c600_command::layer::branches::OPEN as LINE_OPEN_ROW;
@@ -78,7 +79,7 @@ use c600_command::{
     class_before, code as layer_code, Error, History, JumbleEngine, Note, Origin, RecordWrite, StepHistory, Table,
     Transaction, TransactionKind, UndoClass, DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
 };
-use c600_digest::sha256_hex;
+use c600_digest::{hex, sha256_hex, Sha256};
 use c600_editor::notebook;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, Snapshot, Step};
@@ -335,19 +336,28 @@ pub trait Files: Send + Sync {
     fn read_most(&self, file: &str, max: usize) -> Result<Vec<u8>, Error> {
         let place = self.place(file, false)?;
         if let Some(folder) = place.folder {
-            return folder.read_bounded(&place.name, max);
+            return folder.read_bounded(file, &place.name, max);
         }
         let bytes = self.read(file)?;
-        let large = || Error::new(crate::persist::codes::SIZE, format!("`{file}` > {max} B"));
-        (bytes.len() <= max).then_some(bytes).ok_or_else(large)
+        (bytes.len() <= max).then_some(bytes).ok_or_else(|| too_large(file, max))
     }
 
-    /// Reads the file at `place`, which [`Files::place`] gave for `file`.
+    /// Reads the file at `place`, which [`Files::place`] gave for `file`, when it is no larger than one of its kind can be
+    /// ([`most`]).
     fn read_at(&self, file: &str, place: &FilePlace) -> Result<Vec<u8>, Error> {
         self.reached(file)?;
         match &place.folder {
-            Some(folder) => folder.read(&place.name).map_err(|e| unread(file, e)),
+            Some(folder) => folder.read_bounded(file, &place.name, most(file)),
             None => self.read(file),
+        }
+    }
+
+    /// The digest of the file at `place`, which is read piece by piece and can have any size.
+    fn digest_at(&self, file: &str, place: &FilePlace) -> Result<String, Error> {
+        self.reached(file)?;
+        match &place.folder {
+            Some(folder) => folder.digest(&place.name).map_err(|e| unread(file, e)),
+            None => self.read(file).map(|bytes| sha256_hex(&bytes)),
         }
     }
 
@@ -453,6 +463,16 @@ fn unread(file: &str, error: io::Error) -> Error {
     Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` does not read: {error}"))
 }
 
+fn too_large(file: &str, max: usize) -> Error {
+    let size = match max {
+        _ if max % (1 << 20) == 0 => format!("{} MB", max >> 20),
+        _ if max % (1 << 10) == 0 => format!("{} KB", max >> 10),
+        _ => format!("{max} bytes"),
+    };
+    let why = format!("`{file}` is too large: such a file can have up to {size}");
+    Error::new(crate::persist::codes::SIZE, why)
+}
+
 fn unwritten(file: &str, error: io::Error) -> Error {
     let code = if error.kind() == io::ErrorKind::WouldBlock { layer_code::LANE_FULL } else { code::DISK_FULL };
     Error::new(code, format!("`{file}` was not written: {error}"))
@@ -539,14 +559,32 @@ impl Root {
         Ok(bytes)
     }
 
-    fn read_bounded(&self, name: &str, max: usize) -> Result<Vec<u8>, Error> {
-        let (u, big) = (|e| unread(name, e), || Error::new(crate::persist::codes::SIZE, format!("`{name}` > {max} B")));
+    /// Reads the file `name`, which the documents call `file`, when it has at most `max` bytes. A larger one is refused before
+    /// any of it is read.
+    fn read_bounded(&self, file: &str, name: &str, max: usize) -> Result<Vec<u8>, Error> {
+        let (u, big) = (|e| unread(file, e), || too_large(file, max));
         let f = std::fs::File::open(self.file(name).map_err(u)?).map_err(u)?;
         (f.metadata().map_err(u)?.len() <= max as u64).then_some(()).ok_or_else(big)?;
         let mut b = Vec::new();
         f.take((max + 1) as u64).read_to_end(&mut b).map_err(u)?;
         self.file(name).map_err(u)?;
         (b.len() <= max).then_some(b).ok_or_else(big)
+    }
+
+    fn digest(&self, name: &str) -> io::Result<String> {
+        let mut file = std::fs::File::open(self.file(name)?)?;
+        let (mut hash, mut piece) = (Sha256::new(), vec![0; 64 << 10]);
+        loop {
+            match file.read(&mut piece) {
+                Ok(0) => break,
+                Ok(n) => hash.update(&piece[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // The folder may have changed while the file was read.
+        self.file(name)?;
+        Ok(hex(&hash.finish()))
     }
 
     /// Sync a fresh temporary file, then publish it under the folder's bounded naming turn.
@@ -1043,7 +1081,8 @@ impl Files for Folders {
 
     fn read_most(&self, file: &str, max: usize) -> Result<Vec<u8>, Error> {
         let (files, rest) = self.named(file, false)?;
-        files.read_most(rest, max)
+        let place = files.place(rest, false)?;
+        place.folder.as_ref().expect("a place on the disk has one").read_bounded(file, &place.name, max)
     }
 
     fn existing(&self, file: &str) -> Result<Option<FilePlace>, Error> {
@@ -1727,16 +1766,20 @@ struct Model {
 }
 
 /// What a log's `workspace` counts, each only where there is any ([`session_log`]).
-const LEAVES: [&str; 2] = ["left_out", UNREAD_LOCKS];
+const LEAVES: [&str; 2] = [LEFT_OUT, UNREAD_LOCKS];
+const LEFT_OUT: &str = "left_out";
 const UNREAD_LOCKS: &str = "unread_locks";
 
-/// The live session's log.
+/// The live session's log, as its own file and its checkpoints have it. What goes to a file of the solver's is
+/// [`travel::pack`]ed.
 struct Written {
     bytes: Vec<u8>,
     /// What its `workspace` says: how many of the solver's texts it leaves out, and how many locks do not read, if any.
     says: Vec<(&'static str, Value)>,
     /// How many of its layers of locks are closed.
     closed: usize,
+    /// The notebooks of the solve, which it has only as far as they are open.
+    books: Vec<travel::Book>,
 }
 
 /// Why there is no log of the live session.
@@ -1770,6 +1813,8 @@ struct Live {
     history: Arc<HistoryReader>,
     preferences: Option<String>,
     documents: Vec<OpenDocument>,
+    /// The notebooks among them.
+    books: Vec<travel::Book>,
 }
 
 /// The document service of one session (LP4-14; draft).
@@ -2194,7 +2239,7 @@ impl DocumentStore {
             })
             .collect();
         let (model, history) = (self.model.clone(), self.history.clone());
-        Live { model, history, preferences: self.preferences.clone(), documents }
+        Live { model, history, preferences: self.preferences.clone(), documents, books: travel::open(self) }
     }
 
     /// The session's own files: beside the documents only when the host set none.
@@ -2347,6 +2392,11 @@ impl Live {
     }
 
     fn log(self) -> Result<Log, NoLog> {
+        self.log_and_books().map(|(log, _)| log)
+    }
+
+    /// The log, and the notebooks of the solve ([`travel`]).
+    fn log_and_books(self) -> Result<(Log, Vec<travel::Book>), NoLog> {
         let (history, notes) = (self.history.history(), self.history.notes());
         // A reader keeps the journal open and its session locked, so it goes as soon as it has read.
         drop(self.history);
@@ -2355,15 +2405,16 @@ impl Live {
         let mut log = noted_log(kernel, table, &history, &notes).map_err(NoLog::Unsaid)?;
         log.preferences = self.preferences;
         log.documents = self.documents;
-        Ok(log)
+        Ok((log, travel::all(self.books, travel::boxed(&history.transactions))))
     }
 
     fn written(self) -> Result<Written, NoLog> {
-        let log = self.log()?;
+        let (log, books) = self.log_and_books()?;
         Ok(Written {
             bytes: c600_log::write(&log).map_err(|problem| NoLog::Unsaid(from_problem(problem)))?,
             says: LEAVES.iter().filter_map(|what| Some((*what, log.workspace.get(what)?.clone()))).collect(),
             closed: log.solve.layers.values().filter(|layer| layer.on).count(),
+            books,
         })
     }
 
@@ -2431,6 +2482,8 @@ impl Model {
     fn check(&self, file: &str, bytes: &[u8]) -> Result<(CheckedFile, Check, Value), Error> {
         let sha256 = sha256_hex(bytes);
         let checked = CheckedFile { file: file.to_owned(), sha256: sha256.clone() };
+        // The notebooks that an import would bring. Where there is no import, none of them comes.
+        let mut books = Vec::new();
         let (format, problems, state, poses, plan) = match self.compile_file(file, bytes) {
             Ok((format, compiled)) => {
                 let plan = match compiled.log().filter(|_| compiled.passed()) {
@@ -2442,7 +2495,9 @@ impl Model {
                         Some(Err(Error::new(BRANCH_PATH_UNPROVED, why)))
                     }
                     Some(log) => {
-                        compiled.state().map(|state| self.plan(checked.clone(), log, state)).transpose()?.map(Ok)
+                        let plan = compiled.state().map(|state| self.plan(checked.clone(), log, state)).transpose()?;
+                        books = plan.as_ref().map(|_| travel::carried(log)).unwrap_or_default();
+                        plan.map(Ok)
                     }
                     None => None,
                 };
@@ -2468,7 +2523,7 @@ impl Model {
         ]);
         let answer = filled(answer, poses.as_deref().map(|poses| ("poses", text(poses))));
         let answer = match &plan {
-            Some(Ok(plan)) => filled(answer, plan.left_out.told()),
+            Some(Ok(plan)) => joined(filled(answer, plan.left_out.told()), books),
             Some(Err(why)) => filled(answer, [("no_import", error_json(why))]),
             None => answer,
         };
@@ -2581,6 +2636,17 @@ fn kind_of(file: &str) -> Option<DocumentKind> {
         let name = file.rsplit('/').next().unwrap_or(file);
         let notebook = name.ends_with(notebook::SUFFIX) && notebook::pictures_folder(name).is_some();
         notebook.then_some(DocumentKind::Notebook)
+    }
+}
+
+/// How many bytes a file of this name can have to be read: what its kind takes, and a log's for every other name.
+fn most(file: &str) -> usize {
+    match (format_of(file), kind_of(file)) {
+        (Some(LogFormat::C600), _) => c600::MAX_LOG_BYTES,
+        (Some(LogFormat::Mpult), _) => mpult::MAX_LOG_BYTES,
+        (_, Some(DocumentKind::Script)) => crate::persist::codec::bounds("source_bytes").1 as usize,
+        (_, Some(DocumentKind::Notebook)) => notebook::MAX_BYTES,
+        _ => c600_log::wire::RECORD_STORED,
     }
 }
 
@@ -2777,7 +2843,9 @@ fn open(held: &mut impl Held, file: &str) -> Result<Value, Error> {
         Ok((place, None)) => place,
         Err((answer, None)) => return Ok(answer),
         Err((_, Some((live, saved)))) => {
-            let sha256 = sha256_hex(&live.bytes()?);
+            let own = held.with(|store| Ok(store.own()))?;
+            let (bytes, _) = travel::pack(files.as_ref(), own.as_ref(), &live.written()?, true)?;
+            let sha256 = sha256_hex(&bytes);
             let dirty = saved.as_ref() != Some(&sha256);
             return held.with(|store| {
                 let fields = [("sha256", text(&sha256)), ("dirty", Value::Bool(dirty))];
@@ -2924,7 +2992,7 @@ fn write_document(
         // Only what the file was known to hold before is certain still. A new text in it may not last: its folder was not
         // synced, or was moved. The document stays unsaved then.
         let file = held.with(|store| Ok(store.current(document, number)?.file.clone())).ok().flatten();
-        let found = file.and_then(|file| files.read_at(&file.name, &file.at).ok()).map(|bytes| sha256_hex(&bytes));
+        let found = file.and_then(|file| files.digest_at(&file.name, &file.at).ok());
         let _ = held.with(|store| {
             let doc = store.current(document, number)?;
             if found.is_some() && found == before {
@@ -2993,7 +3061,7 @@ fn write_log(
         written.push(json::object([("file", text(&place.name)), ("sha256", text(&hash))]));
     });
     // Also after a failure the log can be there, with its drafts.
-    let there = done.is_ok() || files.read_at(&place.name, &place.at).is_ok_and(|found| found == bytes);
+    let there = done.is_ok() || files.digest_at(&place.name, &place.at).is_ok_and(|found| found == hash);
     held.with(|s| {
         match drafts {
             Some(dirty) if there => (s.drafts.held, s.drafts.seen) = (dirty, Some(hash)),
@@ -3023,6 +3091,12 @@ fn save_log(
     Ok(())
 }
 
+/// `written` as the file that the solver saves the live session as has it, and what the answer says of that.
+fn packed(held: &mut impl Held, written: &Written) -> Result<(Vec<u8>, Vec<(&'static str, Value)>), Error> {
+    let (files, own) = held.with(|s| Ok((s.files.clone(), s.own())))?;
+    travel::pack(files.as_ref(), own.as_ref(), written, true)
+}
+
 fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Value, Error> {
     let notice = Notice::default();
     let (chosen, journal) =
@@ -3030,7 +3104,7 @@ fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Valu
     generation::require(held, chosen.is_none())?;
     let (live, snapshot) = held.with(|s| s.save_input())?;
     let unsaved = live.unsaved();
-    let Written { bytes, says, .. } = match live.written() {
+    let written = match live.written() {
         Err(NoLog::Unsaid(error)) if chosen.is_none() && journal => {
             let Some(input) = snapshot else { return Err(error) };
             pass(Point::Taken);
@@ -3039,9 +3113,9 @@ fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Valu
         }
         other => other?,
     };
-    let (place, drafts) = match chosen {
-        Some(place) => (place, None),
-        None => (claim(held, true)?.unwrap(), Some(unsaved > 0)),
+    let (place, drafts, (bytes, says)) = match chosen {
+        Some(place) => (place, None, packed(held, &written)?),
+        None => (claim(held, true)?.unwrap(), Some(unsaved > 0), (written.bytes, written.says)),
     };
     pass(Point::Taken);
     save_log(held, place.clone(), &bytes, drafts, snapshot, (&mut Vec::new(), &notice))?;
@@ -3101,7 +3175,7 @@ fn keep_named(held: &mut impl Held, prefix: &str, suffix: &str, dedup: bool, byt
     for number in 1u64.. {
         let name = format!("{prefix}-{number}{suffix}");
         let Some(place) = places.acquire(files.as_ref(), &name)? else { continue };
-        if files.create(&place, bytes)? || (dedup && files.read_at(&name, &place.at)? == bytes) {
+        if files.create(&place, bytes)? || (dedup && files.digest_at(&name, &place.at)? == sha256_hex(bytes)) {
             return Ok(name);
         }
     }
@@ -3187,7 +3261,7 @@ fn close(held: &mut impl Held, document: &str, discard: bool) -> Result<Value, E
 
 fn check(held: &mut impl Held, file: &str) -> Result<Value, Error> {
     let (files, model) = held.with(|store| Ok((store.files.clone(), store.model.clone())))?;
-    let (checked, check, answer) = model.check(file, &files.read(file)?)?;
+    let (checked, check, answer) = model.check(file, &files.read_most(file, most(file))?)?;
     held.decide()?;
     held.with(|store| {
         store.checks.insert((checked.file, checked.sha256), check);
@@ -3198,8 +3272,8 @@ fn check(held: &mut impl Held, file: &str) -> Result<Value, Error> {
 /// What an export writes, of the moment of its admission.
 #[derive(Clone)]
 enum Input {
-    /// The live session's log, and the form that it is to have.
-    Log(LogFormat, Result<Arc<Written>, Error>),
+    /// The live session's log, the form that it is to have, and whether the notebooks of the solve go with it.
+    Log(LogFormat, Result<Arc<Written>, Error>, bool),
     /// A file that the layer made (K2 SM-11).
     Made(Arc<Made>),
     /// A canonical `c600-macro-set` file (K2).
@@ -3215,7 +3289,7 @@ struct Export {
     input: Input,
 }
 
-fn reserve(held: &mut impl Held, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
+fn reserve(held: &mut impl Held, format: LogFormat, destination: &str, books: bool) -> Result<Reserved, Error> {
     held.with(|store| match format {
         LogFormat::Mpult if store.model.profile.is_none() => Err(no_profile()),
         _ => Ok(()),
@@ -3234,7 +3308,7 @@ fn reserve(held: &mut impl Held, format: LogFormat, destination: &str) -> Result
                 Err(Error::new(layer_code::CONFIRMATION_REQUIRED, detail))
             })?;
         }
-        Ok(Input::Log(format, written.map(Arc::new).map_err(Error::from)))
+        Ok(Input::Log(format, written.map(Arc::new).map_err(Error::from), books))
     })
 }
 
@@ -3255,20 +3329,23 @@ fn reserve_for<H: Held>(
 }
 
 fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
-    let (files, model, issuer) = held.with(|s| Ok((s.files.clone(), s.model.clone(), Arc::downgrade(&s.turns))))?;
+    let (files, own, model, issuer) =
+        held.with(|s| Ok((s.files.clone(), s.own(), s.model.clone(), Arc::downgrade(&s.turns))))?;
     let (destination, new, input) = reserved
         .inspect(|e: &Export| e.issuer.ptr_eq(&issuer).then(|| (e.place.name.clone(), e.new, e.input.clone())))
         .flatten()
         .ok_or_else(cancelled)?;
     let (format, bytes, texts) = match input {
-        Input::Log(format, log) => {
-            let Written { bytes, says, closed } = &*log?;
-            let bytes = model.export(bytes.clone(), format, destination.ends_with(".gz"))?;
-            let mut says = says.clone();
-            if *closed > 0 && format != LogFormat::Log {
-                says.push(("closed_locks", Value::Int(*closed as i64)));
-            }
-            (format.name(), bytes, says)
+        Input::Log(LogFormat::Log, log, with) => {
+            let (bytes, says) = travel::pack(files.as_ref(), own.as_ref(), &*log?, with)?;
+            (LogFormat::Log.name(), bytes, says)
+        }
+        Input::Log(format, log, _) => {
+            let log = log?;
+            let bytes = model.export(log.bytes.clone(), format, destination.ends_with(".gz"))?;
+            let locks = (log.closed > 0).then(|| ("closed_locks", Value::Int(log.closed as i64)));
+            let says = log.says.iter().cloned().chain(locks).chain(travel::no_place(&log));
+            (format.name(), bytes, says.collect())
         }
         Input::Made(made) => (made.format, made.bytes.clone(), vec![(made.holds.0, Value::Int(made.holds.1 as i64))]),
         Input::MacroSet(bytes, count) => {
@@ -3312,7 +3389,7 @@ fn import_plan(held: &mut impl Held, checked: &CheckedFile) -> Result<ImportPlan
         }
         Ok((store.files.clone(), check.plan.clone().expect("a passed check has its plan, or why there is none")?))
     })?;
-    if sha256_hex(&files.read(&checked.file)?) != checked.sha256 {
+    if sha256_hex(&files.read_most(&checked.file, most(&checked.file))?) != checked.sha256 {
         return Err(Error::new(code::DIGEST_MISMATCH, "the file's bytes changed since its check"));
     }
     Ok(plan)
@@ -3404,16 +3481,21 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
                     kept_without(held, &error, chosen.as_deref(), &notice)?
                 }
                 Err(why) => return Err(report(why.into(), &written)),
-                Ok(Written { bytes, says, .. }) => {
+                Ok(log) => {
                     let own = claim(held, true)?.unwrap();
                     let chosen = held.with(|s| Ok(s.saved_as.as_ref().map(|p| p.0.clone())))?;
-                    let mut file = own.name.clone();
-                    save_log(held, own, &bytes, Some(unsaved > 0), snapshot, (&mut written, &notice))
+                    let file = own.name.clone();
+                    save_log(held, own, &log.bytes, Some(unsaved > 0), snapshot, (&mut written, &notice))
                         .map_err(|e| report(e, &written))?;
+                    let mut there = None;
                     if let Some(place) = chosen {
                         let name = place.name.clone();
-                        match write_log(held, place, &bytes, None, (&mut written, &notice)) {
-                            Ok(()) => file = name,
+                        let done = packed(held, &log).and_then(|(bytes, says)| {
+                            write_log(held, place, &bytes, None, (&mut written, &notice))?;
+                            Ok((name.clone(), bytes, says))
+                        });
+                        match done {
+                            Ok(done) => there = Some(done),
                             Err(mut e) => {
                                 if unsaved > 0 || held.with(|s| Ok(s.inventory != generation))? {
                                     e.detail = format!("could not save `{name}`: {}", e.detail);
@@ -3423,9 +3505,11 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
                             }
                         }
                     }
-                    // What a log leaves at home it leaves there every time, and the solve keeps it. A lock that does not read is news.
-                    let unread = says.into_iter().filter(|(what, _)| *what == UNREAD_LOCKS);
-                    filled(logged(held, Some((&file, &bytes)), &notice)?, unread)
+                    let (file, bytes, says) = there.unwrap_or((file, log.bytes, log.says));
+                    // What a log leaves at home it leaves there every time, and the solve keeps it. A lock that does not
+                    // read is news, and so is what came of the notebooks.
+                    let news = says.into_iter().filter(|(what, _)| *what != LEFT_OUT);
+                    filled(logged(held, Some((&file, &bytes)), &notice)?, news)
                 }
             };
             if held.with(|s| Ok(s.inventory == generation))? {
@@ -3457,7 +3541,10 @@ macro_rules! documents {
             fn check(&mut self, file: &str) -> Result<Value, Error> { check(self, file) }
             fn summary(&mut self, file: &str) -> Result<Value, Error> { summary::summary(self, file) }
             fn reserve(&mut self, format: LogFormat, name: &str) -> Result<Reserved, Error> {
-                reserve(self, format, name)
+                reserve(self, format, name, true)
+            }
+            fn reserve_without_notebooks(&mut self, format: LogFormat, name: &str) -> Result<Reserved, Error> {
+                reserve(self, format, name, false)
             }
             fn reserve_made(&mut self, made: Made, name: &str) -> Result<Reserved, Error> {
                 reserve_for(self, name, |_| Ok(Input::Made(Arc::new(made))))
@@ -3473,6 +3560,7 @@ macro_rules! documents {
             fn macro_import_plan(&mut self, checked: &CheckedFile, check: &str) -> Result<MacroImportPlan, Error> { macro_import_plan(self, checked, check) }
             fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> { export(self, reserved) }
             fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> { import_plan(self, checked) }
+            fn take_notebooks(&mut self, checked: &CheckedFile) -> Value { travel::take_in(self, checked) }
             fn checkpoint(&mut self) -> Result<String, Error> { checkpoint(self) }
             fn exit(&mut self) -> Result<Value, Error> { exit(self) }
             fn opened(&self) -> Vec<Opened> { Held::opened(self) }

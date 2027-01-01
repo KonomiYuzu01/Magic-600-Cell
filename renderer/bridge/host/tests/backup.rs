@@ -36,7 +36,7 @@ use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_lifecycle_take, m6h_session_
 use c600_shell_host::results::{
     m6h_job_cancel, m6h_job_result, m6h_jobs, m6h_receipts, M6H_JOB_OPENING, M6H_JOB_SESSION,
 };
-use c600_shell_host::services::{m6h_documents, m6h_edit_document_on, m6h_invoke_on};
+use c600_shell_host::services::{m6h_documents, m6h_edit_document_on, m6h_invoke_on, m6h_open_folder};
 use c600_shell_host::*;
 use common::{functions, support::SIZE, Shim};
 
@@ -61,6 +61,11 @@ fn menu() -> Value {
 
 fn at<'a>(v: &'a Value, keys: &str) -> &'a Value {
     keys.split('/').fold(v, |v, k| v.get(k).unwrap_or_else(|| panic!("missing {k} in {}", v.canonical())))
+}
+
+/// The member of `v` under `keys`, if it has one.
+fn at_all<'a>(v: &'a Value, keys: &str) -> Option<&'a Value> {
+    keys.split('/').try_fold(v, |v, key| v.get(key))
 }
 
 fn word<'a>(v: &'a Value, keys: &str) -> &'a str {
@@ -639,6 +644,37 @@ fn a_backup_holds_the_solve_and_comes_back_as_one_of_its_own() {
         // Nothing of the solve that came back leads to the first one.
         assert_eq!(at(&moved, "mechanical/undo/order"), &Value::Int(step.as_i64().unwrap() + 2));
     }
+}
+
+/// Nobody takes a backup for more than it is: what lies beside a notebook's own file is not in it, and the result says so,
+/// with the count and the folder. One that lacks nothing says nothing.
+#[test]
+fn a_backup_names_the_pictures_that_lie_beside_a_notebook() {
+    let ground = Ground::new();
+    let (usb, docs, run) = (ground.folder("usb"), ground.folder("docs"), Run::new());
+    run.create(&ground.solves.join("first"), "jumble-off");
+    run.turns(1);
+    let told = run.backs_up(&usb);
+    assert_eq!((at_all(&told, "manifest/pictures_left"), at_all(&told, "manifest/message")), (None, None));
+
+    let bytes = b"a picture";
+    fs::create_dir(docs.join("rings.files")).unwrap();
+    fs::write(docs.join("rings.files/red.png"), bytes).unwrap();
+    let (sha256, n) = (c600_digest::sha256_hex(bytes), bytes.len());
+    let cell =
+        format!(r#"{{"id":"a","kind":"picture","name":"red.png","sha256":"{sha256}","bytes":{n},"caption":""}}"#);
+    let book = format!("{{\"format\":\"600-cell-notebook-1\",\"title\":\"\",\"cells\":[\n{cell}\n]}}\n");
+    fs::write(docs.join("rings.6nb"), book).unwrap();
+    let folder = docs.to_str().unwrap();
+    run.ok(unsafe { m6h_open_folder(run.host, folder.as_ptr(), folder.len()) });
+    let folder = word(&run.answer(), "folder").to_owned();
+    run.runs("file.document.open", json::object([("file", text(&format!("{folder}/rings.6nb")))]), None);
+    let told = run.backs_up(&usb);
+    let left = format!(r#"[{{"folder":"{folder}/rings.files","notebook":"{folder}/rings.6nb","pictures":1}}]"#);
+    assert_eq!(at(&told, "manifest/pictures_left").canonical(), left);
+    let message = format!("The backup lacks 1 picture. Copy its folder {folder}/rings.files too.");
+    assert_eq!(word(&told, "manifest/message"), message);
+    assert!(!told.canonical().contains(docs.to_str().unwrap()), "a path of the disk in {}", told.canonical());
 }
 
 /// How a backup stands to the solves of the list, by the steps that only one of the two has, whatever a file's time says.

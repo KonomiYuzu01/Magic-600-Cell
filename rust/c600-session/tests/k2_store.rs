@@ -1190,6 +1190,13 @@ fn d020_unconfirmed_log_no_duplicate_and_returning_doc_keeps_detached_and_dirty(
             }
             self.inner.read_at(file, place)
         }
+        fn digest_at(
+            &self,
+            file: &str,
+            place: &c600_session::documents::FilePlace,
+        ) -> Result<String, c600_command::Error> {
+            self.read_at(file, place).map(|bytes| c600_digest::sha256_hex(&bytes))
+        }
     }
 
     let tmp = Temp::new("d020");
@@ -1215,6 +1222,9 @@ fn d020_unconfirmed_log_no_duplicate_and_returning_doc_keeps_detached_and_dirty(
         }
         fn read_at(&self, f: &str, p: &c600_session::documents::FilePlace) -> Result<Vec<u8>, c600_command::Error> {
             self.0.read_at(f, p)
+        }
+        fn digest_at(&self, f: &str, p: &c600_session::documents::FilePlace) -> Result<String, c600_command::Error> {
+            self.0.digest_at(f, p)
         }
     }
 
@@ -2979,7 +2989,8 @@ fn a_solve_that_no_log_can_say_is_saved_and_left_by_its_journal() {
     assert!(matches!(kept, Status::Completed(_)), "{kept:?}");
     let last = s.layer.store().history_reader().history().unwrap().transactions.last().unwrap().clone();
     let value = Some(RecordValue { payload: layer, provenance: "protection.layer.save".into() });
-    let records = (2..=65).map(|n| RecordWrite { name: format!("lock/{n}"), value: value.clone() }).collect();
+    let names = (2..=65).map(|n| format!("lock/{n}")).collect::<std::collections::BTreeSet<_>>();
+    let records = names.into_iter().map(|name| RecordWrite { name, value: value.clone() }).collect();
     let next = Transaction { order: last.order + 1, event: format!("{}-2", last.event), records, ..last };
     assert!(matches!(s.layer.store_mut().transact(&next), Fate::Durable));
 

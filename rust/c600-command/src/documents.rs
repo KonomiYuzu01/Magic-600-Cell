@@ -290,6 +290,19 @@ impl LeftOut {
     }
 }
 
+/// `answer` with the members of `more`. Each may have a sentence for the solver in `message`, and then both are in it.
+pub fn joined(answer: Value, more: impl IntoIterator<Item = (String, Value)>) -> Value {
+    let Value::Object(mut fields) = answer else { return answer };
+    for (name, value) in more {
+        let value = match (fields.get(&name).and_then(Value::as_str), value.as_str()) {
+            (Some(first), Some(second)) if name == "message" => Value::String(format!("{first} {second}")),
+            _ => value,
+        };
+        fields.insert(name, value);
+    }
+    Value::Object(fields)
+}
+
 /// The solve at the moment when a backup of it was admitted (K2 P9). Every action takes a new `order`, an undo too, so a
 /// solve that came back to an earlier state is not at the earlier moment.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -461,6 +474,11 @@ pub trait Documents: Send {
     }
     /// Admission owns the destination until publication or cancellation.
     fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error>;
+    /// The same for a log without the notebooks of the solve, which [`Documents::reserve`] takes along. A service that
+    /// cannot leave them out refuses it, so that none goes along unasked.
+    fn reserve_without_notebooks(&mut self, _format: LogFormat, _destination: &str) -> Result<Reserved, Error> {
+        Err(Error::new(code::ROW_NOT_BUILT, "this document service writes no log without the notebooks"))
+    }
     /// The same for a file that the layer made: nothing of it is read later.
     fn reserve_made(&mut self, _made: Made, _destination: &str) -> Result<Reserved, Error> {
         Err(Error::new(code::ROW_NOT_BUILT, "this document service writes no file of the layer's"))
@@ -515,6 +533,12 @@ pub trait Documents: Send {
     /// file and digest, when it did not pass (with its first problem's code), or when the file's bytes are no longer
     /// the checked ones (`PS1:input.digest_mismatch`). Reading it changes nothing.
     fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error>;
+    /// Once the import of `checked` is committed: opens the notebooks of that log as new documents, and answers what came of
+    /// it as members of the import's answer, its sentence in `message` among them, or null where there is nothing to say.
+    /// The commit stands whatever this does, so it says in the sentence what went wrong.
+    fn take_notebooks(&mut self, _checked: &CheckedFile) -> Value {
+        Value::Null
+    }
     /// Writes the recovery checkpoint of the live session before an import commits, with the current preferences;
     /// answers its name.
     fn checkpoint(&mut self) -> Result<String, Error>;

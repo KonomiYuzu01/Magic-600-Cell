@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use c600_kernel::json::{self, Value};
 
+use c600_command::layer::{is_of, record_kinds};
 use c600_command::solving::draft_ref;
 use c600_command::{
     draft_args, ActionHint, CommandLayer, Direction, History, MemoryStore, Receipt, Secret, Store, WorkspaceRecord,
@@ -45,8 +46,8 @@ fn the_solve_holds_everything() {
     let tmp = Temp::new("everything");
     let solve = full(&tmp.0);
     let stand = records(&solve);
-    let without: Vec<_> = KINDS.iter().filter(|kind| !stand.keys().any(|name| name.starts_with(**kind))).collect();
-    assert!(without.is_empty(), "the solve holds no {without:?}");
+    let without: Vec<_> = record_kinds().filter(|kind| !stand.keys().any(|name| is_of(name, kind))).collect();
+    assert_eq!(without, NOT_YET, "the kinds of records that the solve does not hold");
     let host = resumed(&solve);
     // The solve has three lines, each with a word of the solver's, and one of them is hidden.
     let words = stand.keys().filter(|name| name.starts_with("branch/")).count();
@@ -95,6 +96,71 @@ fn a_backup_brought_back() {
     });
     assert_eq!(before.lost(&after), NOTHING);
     assert_eq!(before.lost(&Stand::of(&tmp.0.join("solve"))), NOTHING);
+}
+
+/// The open documents of the solve in `folder` with their texts, and the pictures that it keeps for them.
+fn opened(folder: &Path) -> (BTreeMap<String, Value>, BTreeMap<PathBuf, Vec<u8>>) {
+    let host = resumed(folder);
+    let listed = at(&host.documents().unwrap(), "documents").as_array().unwrap().to_vec();
+    let ids = listed.iter().map(|one| at(one, "document").as_str().unwrap().to_owned());
+    // The solve's own log is written anew with each opening.
+    let texts = ids.map(|id| (host.document(&id).unwrap(), id)).filter(|(told, _)| at(told, "kind") != &text("log"));
+    let texts = texts.map(|(told, id)| (id, json::object(["kind", "contents"].map(|of| (of, at(&told, of).clone())))));
+    let texts = texts.collect();
+    host.close().unwrap();
+    let pictures = files(&folder.join("saves/pictures"));
+    (texts, pictures.into_iter().map(|(at, bytes)| (at.strip_prefix(folder).unwrap().to_owned(), bytes)).collect())
+}
+
+/// Never 1: a backup that the program makes and does not bring back. One of a solve that has notebooks open, with pictures
+/// that only the solve has, and everything else beside them, comes back through the host that made it with all of it: the
+/// texts, the pictures, the notes of the plan, the box and every other record.
+#[test]
+fn a_backup_with_notebooks_brought_back() {
+    let mut texts = Vec::new();
+    let (tmp, _, after) = through("notebooks", |root, solve| {
+        let host = resumed(solve);
+        host.open_folder(&root.join("docs")).unwrap();
+        ended(&host, "file.document.open", &parsed(r#"{"file": "docs/book.6nb"}"#));
+        for (caption, bytes) in [("a ring", &b"\x89PNG\r\n\x1a\none picture"[..]), ("two", b"\x89PNG\r\n\x1a\nanother")]
+        {
+            let made = ended(&host, "file.document.new", &parsed(r#"{"kind": "notebook"}"#));
+            let id = at(&made, "document/document").clone();
+            let seen = marked(&host, &id);
+            let request = [
+                ("opening", at(&seen, "opening").clone()),
+                ("document", id),
+                ("number", at(&seen, "document/number").clone()),
+                ("name", text("ring.png")),
+                ("caption", text(caption)),
+                ("after", Value::Null),
+            ];
+            let came = host.add_picture(&json::object(request), bytes).unwrap();
+            assert_eq!(at(&came, "code"), &Value::Null, "{}", came.canonical());
+        }
+        let (kept, back) = (root.join("kept"), root.join("back"));
+        std::fs::create_dir(&kept).unwrap();
+        let receipt = ended_of(&host, &host.backup_start(&kept).unwrap());
+        assert_eq!(at(&receipt, "code"), &Value::Null, "{}", receipt.canonical());
+        host.close().unwrap();
+        texts.push(opened(solve));
+        let host = Host::new(&repo().join("assets")).unwrap();
+        host.bring_back(&kept, &back, &menu()).unwrap();
+        drop(host);
+        texts.push(opened(&back));
+        back
+    });
+    let [(here, kept), (there, came)] = &texts[..] else { unreachable!() };
+    assert_eq!((here.len(), kept.len()), (3, 2), "{here:?}");
+    assert_eq!(lost(here, there), NOTHING);
+    assert!(kept == came, "the pictures are others");
+    // A backup leads to no file outside it: the notebook that was open from one comes back with its text and no file, and the
+    // file keeps its place in the box.
+    let detached = r#"the box: 0/document/"book.6nb" became null"#;
+    assert_eq!(Stand::of(&tmp.0.join("solve")).lost(&after), [detached]);
+    let noted =
+        |(name, plan): (&String, &Value)| name.starts_with("plan/") && plan.canonical().contains("mind the centre");
+    assert!(after.records.iter().any(noted), "the note of the plan");
 }
 
 /// The locks as the window shows them: each layer, what it holds, and the slots that it keeps.

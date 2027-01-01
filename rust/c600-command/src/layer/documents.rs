@@ -41,11 +41,11 @@ use super::macro_notes::{self, MACRO_METADATA_ROW, NOTE_PREFIX};
 use super::{refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
 use crate::customisation::KeysInForce;
 use crate::documents::{
-    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat, MacroSnap, Made,
-    Opened, Reserved, SolveMoment, BACKUP_ROW, BOX_ROW, BRANCH_PATH_UNPROVED, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW,
-    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, KEYMAP_CHECK_ROW,
-    KEYMAP_EXPORT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, LOG_SUMMARY_ROW, MACRO_CHECK_ROW,
-    MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
+    basis, in_a_folder, joined, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat, MacroSnap,
+    Made, Opened, Reserved, SolveMoment, BACKUP_ROW, BOX_ROW, BRANCH_PATH_UNPROVED, DOCUMENT_CLOSE_ROW,
+    DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW,
+    KEYMAP_CHECK_ROW, KEYMAP_EXPORT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, LOG_SUMMARY_ROW,
+    MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
 };
 use crate::forms;
 use crate::macros::{macro_record, Macro, MACRO_PREFIX};
@@ -79,6 +79,8 @@ pub(super) struct Docs {
     checkpoint: Option<String>,
     /// What the last import left in its file.
     left_out: LeftOut,
+    /// What came of the notebooks of the last import's log ([`Documents::take_notebooks`]).
+    notebooks: Option<Value>,
     /// Check names and result digests, in completion order.
     pub(super) macro_checks: VecDeque<(String, String)>,
 }
@@ -487,6 +489,14 @@ impl<S: Store> CommandLayer<S> {
         self.docs.left_out
     }
 
+    /// What the solver is told after the last `file.log.import`, while this layer runs: what it left in its file
+    /// ([`LeftOut::told`]), and what came of the notebooks of its log ([`Documents::take_notebooks`]).
+    pub fn import_told(&self) -> Value {
+        let left = self.docs.left_out.told().into_iter().map(|(name, value)| (name.to_owned(), value));
+        let more = self.docs.notebooks.as_ref().and_then(Value::as_object).cloned();
+        joined(Value::Object(left.collect()), more.unwrap_or_default())
+    }
+
     // ----- availability and admission -----
 
     /// The argument-independent gates of a document or log row: the host's service, the exclusive lane for a job, and
@@ -563,7 +573,11 @@ impl<S: Store> CommandLayer<S> {
             } else if row.id == LOG_EXPORT_ROW {
                 let format = LogFormat::named(text(args, "format"))
                     .ok_or_else(|| Error::new(code::ARGUMENT_FORM, "`format` is a LogFormat"))?;
-                let r = self.docs.service.as_mut().expect("checked above").reserve(format, dest)?;
+                let service = self.docs.service.as_mut().expect("checked above");
+                let r = match args.get("notebooks") {
+                    Some(Value::Bool(false)) => service.reserve_without_notebooks(format, dest)?,
+                    _ => service.reserve(format, dest)?,
+                };
                 (self.next_job(), r)
             } else {
                 (self.next_job(), Reserved::default())
@@ -780,7 +794,9 @@ impl<S: Store> CommandLayer<S> {
     /// that fails answers `failed` and commits nothing; the checkpoint and the stopped states stay, which loses
     /// nothing. The transaction is FP.31's `retained_move` under this row, so the journal and the migration format do
     /// not change, `session.undo` returns to the state before the import, and a reopen replays it as any commit. The
-    /// log's preferences are not applied: the layer holds none, and the service keeps the current ones.
+    /// log's preferences are not applied: the layer holds none, and the service keeps the current ones. Once it is
+    /// committed, the service opens the log's notebooks as new documents ([`Documents::take_notebooks`]): they are none of
+    /// the commit, and an undo of it leaves them open.
     fn import(
         &mut self,
         caller: &Caller,
@@ -834,13 +850,18 @@ impl<S: Store> CommandLayer<S> {
             Err(error) => return Ok((None, Status::Failed(error))),
         };
         self.docs.checkpoint = Some(checkpoint);
-        self.docs.left_out = plan.left_out;
+        (self.docs.left_out, self.docs.notebooks) = (plan.left_out, None);
         if let Err(error) = self.stop_playbacks_for_import() {
             return Ok((None, Status::Failed(error)));
         }
         let meta = Meta::of(caller, invocation, request);
         let adoption = self.commit_adoption(meta, recipe, derived.state, derived.word, None);
-        self.transact(adoption)
+        let ended = self.transact(adoption);
+        if matches!(ended, Ok((_, Status::Committed(_)))) {
+            let service = self.docs.service.as_mut().expect("checked at admission");
+            self.docs.notebooks = Some(service.take_notebooks(&checked));
+        }
+        ended
     }
 
     fn import_macros(&mut self, caller: &Caller, inv: &Invocation, req: &str) -> Result<(Option<u64>, Status), Error> {

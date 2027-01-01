@@ -3,7 +3,8 @@
 use super::*;
 use crate::command_store::{io as storage, Basis};
 use crate::persist::{
-    backup::{Backup, BackupDisk, Folder, Fs, Progress, Publication, Snapshot, Tab},
+    backup::{pictures_in, Backup, BackupDisk, Folder, Fs, Progress, Publication, Snapshot, Tab},
+    codec::Json,
     codes::{DIGEST, FORMAT},
     inventory,
 };
@@ -11,6 +12,13 @@ use c600_kernel::IdentityBlock;
 use std::collections::{hash_map::RandomState, BTreeSet};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// "a, b and c", and of more than four the first three and how many more.
+fn listed(names: &[&str]) -> String {
+    let shown = if names.len() > 4 { 3 } else { names.len() - 1 };
+    let last = if names.len() > 4 { format!("{} more", names.len() - shown) } else { names[shown].to_owned() };
+    [names[..shown].join(", "), last].into_iter().filter(|said| !said.is_empty()).collect::<Vec<_>>().join(" and ")
+}
 
 pub(super) fn stale() -> Error {
     busy("the document or session generation changed")
@@ -37,6 +45,8 @@ pub struct Capture {
     workspace: Option<Arc<Vec<u8>>>,
     current_workspace: Arc<dyn Fn() -> Option<Arc<Vec<u8>>> + Send + Sync>,
     head: generation::Head,
+    /// The open notebooks, with their files.
+    books: Vec<travel::Book>,
 }
 
 impl DocumentStore {
@@ -101,6 +111,7 @@ impl SharedDocuments {
                 head: s.drafts.opening.ready()?.clone(),
                 basis,
                 snapshot: s.snapshot()?,
+                books: travel::all(travel::open(s), BTreeSet::new()),
                 workspace: initial,
                 current_workspace: Arc::new(workspace),
             })
@@ -140,6 +151,48 @@ impl Capture {
     }
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
+    }
+    /// What the solver is told of the pictures that the texts of this moment name and that its backup has not, by the backup's
+    /// `manifest`; nothing where it has them all. `pictures_left` is `[{"notebook", "folder", "pictures"}]`: the notebook by its
+    /// name among the documents, the folder beside its file that has its pictures, which is null for one without a file, and how
+    /// many they are. `message` is the sentence for the solver.
+    pub fn pictures_left(&self, manifest: &Json) -> Vec<(&'static str, Value)> {
+        let had = pictures_in(manifest);
+        let mut left = Vec::new();
+        for book in &self.books {
+            let Some(Ok(all)) = book.text.as_ref().map(|text| pictures::named(text)) else { continue };
+            let n = all.iter().filter(|one| !had.contains(&one.sha256)).count();
+            let folder = book.file.as_deref().and_then(pictures::folder);
+            left.extend((n > 0).then_some((&book.name, folder, n)));
+        }
+        if left.is_empty() {
+            return Vec::new();
+        }
+        let sum = |beside: bool| left.iter().filter(|(_, folder, _)| folder.is_some() == beside).map(|one| one.2).sum();
+        let (beside, own): (usize, usize) = (sum(true), sum(false));
+        let mut said = Vec::new();
+        if beside > 0 {
+            let folders: Vec<&str> = left.iter().filter_map(|(_, folder, _)| folder.as_deref()).collect();
+            let whose = if beside == 1 { "its" } else { "their" };
+            let (s, folders) = (if folders.len() == 1 { "" } else { "s" }, listed(&folders));
+            said.push(format!(
+                "The backup lacks {}. Copy {whose} folder{s} {folders} too.",
+                travel::counted(0, beside)
+            ));
+        }
+        if own > 0 {
+            let who = if said.is_empty() { "The backup" } else { "It" };
+            let (lacks, are) = (travel::counted(0, own), if own == 1 { "is" } else { "are" });
+            said.push(format!("{who} lacks {lacks} that {are} damaged, gone or too large for it."));
+        }
+        let one = |(notebook, folder, n): &(&String, Option<String>, usize)| {
+            json::object([
+                ("notebook", text(notebook)),
+                ("folder", folder.as_deref().map_or(Value::Null, text)),
+                ("pictures", Value::Int(*n as i64)),
+            ])
+        };
+        vec![("pictures_left", Value::Array(left.iter().map(one).collect())), ("message", text(&said.join(" ")))]
     }
     /// Names the journal's settled bytes and the notes and handed-out words beside them ([`c600_command::TextsMoment`]).
     pub fn journal(&self) -> String {

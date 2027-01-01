@@ -486,8 +486,7 @@ fn a_reader_keeps_what_it_may_and_refuses_what_it_must() {
 
     let unknown =
         |name: &str| Extension { name: name.to_owned(), required: false, value: json::object([("a", Value::Int(1))]) };
-    let extended =
-        Log { extensions: vec![unknown("a.first"), unknown("solve.notebooks"), unknown("x.later")], ..full() };
+    let extended = Log { extensions: vec![unknown("a.first"), unknown("solve.later"), unknown("x.later")], ..full() };
     let written = extensions(&extended);
     assert!(written.is_sorted_by(|a, b| a.0 < b.0) && written.len() == 9);
     let bytes = write(&extended).unwrap();

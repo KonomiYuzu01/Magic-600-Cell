@@ -1,62 +1,53 @@
-# Wiring round 2: the rehearsed joins, for the session that goes on
+# Wiring round 2: where the joined state stands
 
-This branch is a rehearsal. It is pushed so that nothing of it is lost; nobody has to take it whole. It starts at `5c18da1a` of `claude/k2-wiring-2`, where only reads came since. The draft of the final page is [joined-draft.md](joined-draft.md); its fields in angle brackets are open.
+This page says, for each state that was pushed, what is in it, what ran and what did not. All of it is Linux and headless. The branch is `claude/k2-wiring-2-joins`; it starts at `99dc8a96` of `claude/k2-wiring-2` and can be taken over there with a fast-forward. The draft of the final page is [joined-draft.md](joined-draft.md); its fields in angle brackets wait for the green line of R0.
 
-## The commits, in the order of the real joins
+## What is in
 
-`git log --first-parent` shows them: R0 (`196cc763`), W8 (`8813e51c` with the host's module renamed to `solve_pictures`), W9 with the stage 3 player (`077e8679`), the locks of LV4 and LV10 (`bc4fdf32`), the stage 3 rule on undo (`fcc64bdc`), W13 (`5a36febf`), and last W4 (`3492f856`), which is not finished. If R0's line has not moved, this history can be taken as it is. If it has, `git checkout <commit> -- <file>` gives each settled file.
+`git log --first-parent` shows the joins in their order: R0 (`196cc763`), W8 (`8813e51c`), W9 with the stage 3 player (`077e8679`), W13 (`5a36febf`), the rest of W9 (`2c02f055`), W4 (`4a0ce3ff`, the join is `771674c7`). The two repairs of the import from 0.4 are on `claude/k2-import-leads` (`ea57f9f7`), described in `import-leads.md` there, and come after R0. R0 itself is joined up to `722ac9a3` (the join is `7bc376fc`), which its author had pushed without the word that it is green.
 
-My own code in it, which nobody else has read: `bc4fdf32`, `fcc64bdc`, and all of the last commit that is not W4's (below).
+Faults that only the joined state showed, each repaired with a test that was red:
 
-## What ran, and where
+- **The slot map in a practice copy** (W9 and W4): written twice, and also after a no to the keys. The things of the copy alone decide now ([W4](reads/W4.md)).
+- **The frame's stack** (W9 and the round): `Turns` had grown over its bound of 10 KiB. The answers of the reads lie in a box now.
+- **The records that say where a copy's things come from** (W4 and R0): R0's walk over every kind of action, which proves that each one reads back from the journal, did not know them. It writes them and reads them back now.
+- **A log that leads through Jumble and carries a notebook** (W13 and R0): the check says why it cannot be imported, so it promises no notebooks of an import. A new test, not red before, since the two were settled so at once.
+- **The language product's inventory** lacked `film.rs` (W8), `jumble_engine.rs` (W13) and `layer/things.rs` (W4). `language_package.py check` was red and is green.
+- **The names of a lesson's start** (W9 and the round): `host/src/lessons/start.rs` read the history as a slice; it asks the history's own reader now.
+
+## What ran
 
 | State | Green | Red |
 | --- | --- | --- |
-| `bc4fdf32`, Rust workspace, each touched crate | command 1151, session 575, overlay 158, jumble-tool 119, render 53, research 142, k2-judge 363, migrate 177, editor 56 and the small ones | session `k2_store` r2_1 and r2_3 (only as root); research `panel_driver_end_to_end` (mended by `b0752871`, which comes with W13) |
-| `bc4fdf32`, host without `lifecycle` | all but the list in the draft | `research` `all_eleven_built_rows_run_live_and_unbuilt_rows_say_so_plainly`: not on any earlier list, perhaps mended by `b0752871` too; look at it |
-| `bc4fdf32`, shell editor | 246 | four, explained below |
-| `bc4fdf32`, host `lifecycle` | 113 of 142; I stopped the run before the last 25 | `a_caller_gets_what_it_got_before` twice and `a_session_in_recovery_keeps_its_unsaved_documents`, all known; `an_undo_goes_back_over_a_start_with_a_slot_map`, new, below |
-| `5a36febf`, log and session | 69 and 584 | r2_1 and r2_3 |
-| The last commit, `c600-overlay --test own` | 43 | none |
-| The last commit, `c600-shell-editor --test packages` | 64, two of them new | none |
+| `b70b39f5`, the rest of W9 joined | host: `lesson_jumble`, `lesson_deeds`, `lesson_branches`, `reads`, `seams`, `turns`, `results`, and `lifecycle` with `lesson`. Python: `test_d03_e`, `test_language_scans`, `test_ci_headless` | `test_renderer_shell`, five, the same as before the join |
+| `771674c7`, W4 joined | host `lifecycle`: things, slot map, answers (8) | none |
+| The same without the last repair, which is two lines in `plan()` of `lifecycle.rs` | host `lifecycle` whole, in parts (166 tests, 2 ignored), lib 138, `k2_fixtures` 21, `overlay` 114, `backup` 25; shell editor 248; `c600-session` 587; `c600-overlay` 167 (with R0's next state beside it); `c600-k2-judge` 192 and `c600-command` 615, both stopped before their end because R0's line moved | `lifecycle` `a_session_in_recovery_keeps_its_unsaved_documents`; lib, two; editor, four; session `r2_1`, `r2_3` |
+| `7bc376fc`, R0 joined up to `722ac9a3` | `c600-log` 70, `c600-overlay` 167, `c600-session` 603. At `2d57906f`, which adds only the inventory: `language_package.py check`, `docs.py --check`, `test_command_table`, `test_d03_e`, `test_language_scans`, `test_ci_headless`. **Still running when this was written: `c600-command`, the host whole** | session `r2_1`, `r2_3` |
+| `ea57f9f7`, the import | `c600-migrate` whole, 180 | none. The host's `import` is not run |
 
-Nothing else ran on the last commit: no other suite of the host, no `c600-command`, no clippy.
+Host `lifecycle` needs more than 11 GB in one process, and the system ended it once. In parts of seven tests, each part a process, it takes under 1 GB and a fraction of the time.
 
-`an_undo_goes_back_over_a_start_with_a_slot_map` is a seam of W9 with the round. It undoes a new solve without the solver's yes, by the row and by the key, and the round refuses both now. So the test is most likely older than the rule. I read only the test; its message was not seen.
+Not run: the other suites of the host on `771674c7`, clippy, anything that needs Windows, PowerShell or .NET.
 
-The four reds of the shell editor are no faults of the program:
+## Red, and why
 
-- `imports`, `a_script_without_an_import_is_checked_as_it_always_was`: `CHECKED` pins the digest of `rust/c600-check/src/lib.rs`, which `1f3f7f32` changed. The new one is `d1dc3bf2f1614d51a9e29ea30840a3e63d61087dd1e7e54b9a61697f502e8d7a`.
-- `filter_answers`, `preview_answers`, `research_answers`: the generated files `tools/looklab/tests/host_*_answers.json` are older than the round. Write them anew on the joined state with `C600_WRITE_ANSWERS=1`; the window's tests have to run with them.
+- As root only: `a_session_in_recovery_keeps_its_unsaved_documents`, `audit_a_failed_opening_changes_nothing` (a file that may not be written is written all the same), session `r2_1` and `r2_3`.
+- Without Windows: `audit_p8_02_bridge_paths_post_grant_session_and_nested_open` (paths that begin with `\\\\?\\`), host lib `program_initial_start_requires_checked_runtime` and `program_restart_requires_checked_runtime`; `test_renderer_shell` `test_a_d02_launch…` and `test_a_solver_s_start_brings_no_session` (PowerShell).
+- Recorded answers of the editor (`imports`, `filter_answers`, `preview_answers`, `research_answers`): R0's line has them anew.
+- For the window's half: `test_the_host_library_calls_match_its_rust_source` misses W8's `m6h_film_seek`, `_play` and `_stop` in the C# list, and two tests of `solve-state.json` miss a verdict for 180 members of the window that came with the round.
 
-## W4: what is settled, what is open
+## Who read what
 
-W4 was built before the library of saved versions and the consents for the texts of other authors came with R0. Both are settled so that a practice copy has its own, as it has its keys and modules: `c600-overlay/src/own.rs` (`Archive::copied`, `mine`), `own/consent.rs`, and in the host `overlay/copies.rs` (`Memory`, one for each archive), `overlay/practice.rs`, `lifecycle/things.rs`. The two new tests at the end of `editor/tests/packages.rs` say what must not happen.
+- W8, W9, W13, W16, W17, W4: [reads/](reads/). The repair of W4's hang: read by the joining session, which did not write it.
+- What the merge of W4 settled by hand (`bf21c369`): a fresh reader, MERGE. The locks of LV4 and LV10 (`bc4fdf32`) and the stage 3 rule on undo (`fcc64bdc`): this session, which did not write them, nothing blocks.
+- The two repairs of the import: a fresh reader, one finding on the wording, repaired, then MERGE.
+- What this session settled by hand in `b70b39f5`, `771674c7` and the join of R0: a fresh reader, MERGE, nothing blocks. Two changes of tests came after that read: the records of a copy's things in R0's walk, and the inventory.
 
-Open, in this order:
+## For stage 3
 
-1. **Merge `claude/bold-ptolemy-6aszia` at `4a0ce3ff`.** It holds three commits after `3492f856`.
-   - `4a0ce3ff` repairs the hang that the read of W4 found: the end of the program waits only while the worker still has an answer to give. I read its whole difference, and nothing blocks. Its author reports the new test red without the repair, and green with it together with the two tests beside it (Linux); I have not run them. With it [reads/W4.md](reads/W4.md) can say MERGE.
-   - `f99ec102`: I read it, and nothing blocks. `f4f82341` changes tests and a page only.
-2. My own test of the hang, `the_end_of_the_program_waits_for_no_copy_that_waits_for_the_window` in `host/tests/openings/practice.rs`, never ran. Take it out at that merge: `the_window_closes_before_it_goes_to_the_copy` tests the same and more.
-3. Name the kind `consent` and the library in `W4-window.md`.
-4. Unused imports in `host/src/lifecycle.rs`: `Revision`, `SET_SAVE_ROW`, `saved_set_record`.
-5. R0's tests that take a rescue once with `run.take(job)` need `run.enters(job)` now, since a copy is taken in two steps.
-6. Run `c600-command`, `c600-session`, `c600-k2-judge`, and the host's lib, `openings`, `lifecycle`, `overlay`, `k2_fixtures`, and the editor's `library` and `record`.
-
-For stage 3: a rescue of a practice copy (`lifecycle/rescue.rs`, `texts()`) leaves the copy's own customisations and script files in the old folder. They are not lost there. Smallest repair: copy `overlay/`, `files/`, the record of the texts and `scripts.json` as well.
-
-## The two leads on the import from 0.4: nothing is changed, nothing ran
-
-What follows comes from reading the source.
-
-1. **A damaged log in the middle** (`c600-migrate/src/sqlite.rs`, `committed_pages`): looks right. The loop ends at the first bad frame and says nothing. The fixture `wal-bad-checksum` and the test `wal_salt_mismatch_discards_frame_and_suffix` expect that today.
-   - A later frame can be checked with the stored checksum of the frame before it as the seed.
-   - Valid frames behind the bad one prove nothing by themselves: a transaction that was spilled and rolled back leaves such frames. They have no commit mark.
-   - One commit mark behind the bad frame is not proof either: when the last commit is torn, its first frames may be bad and its mark good. Two marks behind it prove that a whole commit is missing. What to say at exactly one has to be decided.
-   - The reason does not reach the solver: the host's `import.rs` turns the error into the one word `damaged`.
-2. **A long solve** (`convert.rs`, `store_path`): the limits look right, the numbers are not confirmed, and no fixture was built. The frozen format seems to forbid the full repair, in `docs/architecture/1.0/language/format-packet/README.md`:
-   - line 545: each checkpoint's path record has the same `root` and `events` and selects its own `head`, so a shared path with an end for each checkpoint is no valid package; `package.rs:817` enforces it;
-   - lines 179 to 196: the limits of a member are the limits of a record, and a larger profile needs its own version, "not an automatic split or retry".
-
-   The converter can leave the raw copy out (`Options::raw_copy`), but the host always takes it (`import.rs:359`), and some data that the converter does not know needs it. This is a question of the format, so the owner decides it.
+- A rescue of a practice copy (`lifecycle/rescue.rs`, `texts()`) leaves the copy's own customisations and script files in the old folder. They are not lost there. Smallest repair: copy `overlay/`, `files/`, the record of the texts and `scripts.json` as well.
+- A consent that the solver takes back in the solve while a practice copy is being made is not in `Carried::ended`, which is read when the copy is asked for (`lifecycle.rs`, `present`), so the copy may still run that text. Suspected from the source; whether the window lets one take it back then was not looked at. Smallest repair: read it when the copy takes its place.
+- The end of a consent that the disk refused in a copy is forgotten when the copy is left (`overlay/copies.rs`, `memory_of`). It needs a disk that fails. Smallest repair: hand it to the next opening of that copy.
+- A take-back that still waits when a copy is left and opened again at once may be read too late (`overlay/copies.rs`). Suspected from the source. Smallest repair: let the opening wait for the jobs of its archive.
+- A log that cannot be imported because its way leads through Jumble says nothing of the notebooks that it lacks (`c600-session/src/documents.rs`, `check`). Smallest repair: tell what it lacks also there.
+- The lists of the packages: `reads/W4.md`, `reads/W8.md`, `reads/W9.md`, `reads/W13.md`, `reads/W16.md`, `reads/W17.md`.

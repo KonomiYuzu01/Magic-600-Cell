@@ -570,6 +570,8 @@ fn no_other_file_judges_what_is_locked() {
             "renderer/bridge/host/src/roles.rs",
             // The key under which a turn's drawing is kept.
             "renderer/bridge/host/src/turns.rs",
+            // The review page of a lesson: what the solver locked in its practice copy.
+            "renderer/bridge/host/src/lessons/made.rs",
         ],
     );
     let files = program_files();
