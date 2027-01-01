@@ -527,7 +527,7 @@ internal static partial class Program
         static (string?, string?) Buttons(K2StripHost host) => (((ISetupSource)host.Strip).NoSearch, ((IStripRoles)host.Strip).NoRole); Equal((Buttons(open), Buttons(none), Buttons(jumble)), ((null, null), (SessionRows.NoSession, SessionRows.NoSession), (needs, SolveRail.JumbleOff)));
         // A button that cannot act is off with the reason on it, and the adapters ask the model alone, the piece's key too.
         string view = Read("app/Chrome/Ui/SetupSlotView.cs"), entry = Read("app/Chrome/Ui/RoleEntry.cs"), own = Repo(K2P4Shell + "ShellAdapters.Strip.cs"), piece = Repo(K2P4Shell + "ShellAdapters.Piece.cs");
-        Check(view.Contains("source.NoSearch", StringComparison.Ordinal) && entry.Contains("roles.NoRole", StringComparison.Ordinal), "a button is offered that cannot act"); Check(own.Contains("Unavailable(string command, string? argument) => _model is { } model ? model.Why(command, argument) : SessionRows.NoSession;", StringComparison.Ordinal), "the palette asks somebody else");
+        Check(view.Contains("source.NoSearch", StringComparison.Ordinal) && entry.Contains("roles.NoRole", StringComparison.Ordinal), "a button is offered that cannot act"); Check(own.Contains("Unavailable(string command, string? argument) => _model is not { } model ? SessionRows.NoSession : Next(command) ? null : model.Why(command, argument);", StringComparison.Ordinal), "the palette asks somebody else");
         Check(piece.Contains("command == SolveStrip.TargetRow ? ShellAdapters.Strip.Unavailable(command, argument)", StringComparison.Ordinal), "the key of the Target is offered without a solve");
     }
 }

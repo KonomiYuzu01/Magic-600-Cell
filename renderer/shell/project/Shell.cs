@@ -665,7 +665,7 @@ public partial class Shell : Control
         var code = library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, key.Facts, out var ticket);
         if (code != HostLibrary.Ok)
         {
-            Refused($"m6h_key_post_as {chord}: {code}", library.LastError(_host), key.Echo);
+            Refused($"m6h_key_post_as {chord}: {code}", library.LastError(_host), key.Echo, code == HostLibrary.SessionRefused);
             _evidence?.Evidence(6, qpc);
             _group.Kept(key.Second);
             FollowSolve();
@@ -724,7 +724,7 @@ public partial class Shell : Control
         var handled = EventLog.Now();
         if (answer.Code != HostLibrary.Ok)
         {
-            Refused($"m6h_key_down {chord}: {answer.Code}", library.LastError(_host), false, posted.Row);
+            Refused($"m6h_key_down {chord}: {answer.Code}", library.LastError(_host), false, posted.Row || answer.Code == HostLibrary.SessionRefused);
             return;
         }
         if (answer.Press == HostLibrary.PressCommitted)

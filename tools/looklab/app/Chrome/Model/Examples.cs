@@ -150,7 +150,7 @@ public sealed class Examples
         bool same = present?.Opening == moment?.Opening && moment != null;
         present = moment; counts.Due();
         // Another solve, or none, leaves nothing of the one before.
-        if (!same) { counts.Forget(); countsAt = null; line = null; tiles[Trend].Step = null; }
+        if (!same) { counts.Forget(); countsAt = null; line = null; Follow(null); tiles[Trend].Step = null; }
         foreach (string id in new[] { Orbits, Trend })
         {
             ExampleTile tile = tiles[id]; tile.Due = true; tile.Earlier = true;

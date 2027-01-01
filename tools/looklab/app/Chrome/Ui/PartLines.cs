@@ -189,7 +189,7 @@ public sealed partial class PartLines : Control, IKeepsKeys
     // judged is closed and has a sign in it. The four differ without their colours.
     private void DrawSwitch(SwitchSign at, Rect2 box, Color ink, bool hovered)
     {
-        if (PartStyles.Now.Form(part + ".switch") is IDrawnForm drawn)
+        if (PartStyles.Now.Form("el.switch") is IDrawnForm drawn)
         {
             PartStates states = (at switch { SwitchSign.On => PartStates.Locked, SwitchSign.Wrong => PartStates.Locked | PartStates.Wrong, SwitchSign.NotKnown => PartStates.Waiting, _ => PartStates.Rest }) | (hovered ? PartStates.Hover : PartStates.Rest);
             DrawSetTransform(box.Position); drawn.Draw(this, new PartLook(new PartSize((int)box.Size.X, (int)box.Size.Y), states, [], 0)); DrawSetTransform(Vector2.Zero);

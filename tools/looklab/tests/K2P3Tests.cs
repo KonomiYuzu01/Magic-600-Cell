@@ -94,9 +94,9 @@ internal static partial class Program
         foreach (var (typed, format) in new[] { ("b.c600log", "c600log"), ("b.c600.json", "c600"), ("b.c600.json.gz", "c600"), ("b.log", "mpult"), ("b", "c600log") })
         {
             Equal(host.Run("file.log.export", K2P3Path(typed)), null);
-            Equal(host.Sent[^1], $$"""file.log.export {"history":"session","format":"{{format}}","destination":"solves/{{typed}}"}"""); host.Finish(++jobs); Equal(host.Said[^1], "saved " + typed, "an export's end");
+            Equal(host.Sent[^1], $$"""file.log.export {"history":"session","format":"{{format}}","destination":"solves/{{typed}}","notebooks":false}"""); host.Finish(++jobs); Equal(host.Said[^1], "saved " + typed, "an export's end");
         }
-        host.Run("file.log.export", "session:mpult:solves/c.txt"); Equal(host.Sent[^1], """file.log.export {"history":"session","format":"mpult","destination":"solves/c.txt"}""", "an echoed export"); host.Finish(++jobs);
+        host.Run("file.log.export", "session:mpult:solves/c.txt"); Equal(host.Sent[^1], """file.log.export {"history":"session","format":"mpult","destination":"solves/c.txt","notebooks":false}""", "an echoed export"); host.Finish(++jobs);
         Equal(host.Run("file.log.export", null), null); Equal((host.Said[^1], host.Run("file.log.check", null)), ("refused: give a path", "give a path"));
         host.File("m.c600log", "a good log"); host.Run("file.log.check", "solves/m.c600log"); Equal(host.Sent[^1], """file.log.check {"file":"solves/m.c600log"}"""); host.Finish(++jobs);
     }
@@ -662,6 +662,16 @@ internal static partial class Program
         var (host, box) = Typed(); Equal((host.Leaves(), host.Sent[^1], host.Own), ("", "app.exit {}", own), "an exit"); host.Switch("s1"); Equal(host.Texts, "typed", "the solve's next opening");
         // With Jumble on there is no log: the texts are kept with the solve, so nothing is lost and the window says nothing of a loss.
         (host, box) = Typed(); host.Jumble = true; Equal((host.Leaves(), host.Sent[^1], host.Own, string.Join("|", host.Logged)), ("", "app.exit {}", null, "typed"), "an exit without a log"); host.Switch("s1"); Equal(host.Texts, "typed", "the next opening of a solve without a log");
+        // No log can be made of a solve that is too long for one. A log that was chosen is behind then, and the exit says so; otherwise nothing is behind.
+        foreach (string? chosen in new[] { null, "solves/far.c600log" })
+        {
+            (host, box) = Typed(); host.Jumble = true; host.NoLog = new { code = "KN2:resource_limit.log_size", file = chosen, message = "KN2:resource_limit.log_size: the log would be too large" };
+            string left = host.Leaves(); Equal(left.Contains("The solve itself is saved; `solves/far.c600log` was not written: the log would be too large", StringComparison.Ordinal), chosen != null, left); Equal(left.Length > 0, chosen != null, left);
+        }
+        JsonElement Answer(string json) => JsonDocument.Parse(json).RootElement;
+        Equal(ServiceAnswers.Without(Answer("""{"left_out":2,"closed_locks":1,"unread_locks":3}""")), ", without your words on solves and macros (2), without its closed locks (1), with closed locks that this version cannot read (3)");
+        Equal(ServiceAnswers.Without(Answer("""{"no_log":{"code":"KN2:resource_limit.log_size","file":null,"message":"the log would be too large"}}""")), "; no log was written: the log would be too large");
+        Equal(ServiceAnswers.Without(Answer("""{"left_out":0,"closed_locks":0,"unread_locks":null,"no_log":null}""")), "");
         Equal((new K2P3Host().Leaves(), new K2P3Host(false).Leaves()), ("", ""), "nothing is unsaved, or no solve is open");
         // Why the session did not say that it keeps the text.
         foreach (var (what, make, words) in new (string, Action<K2P3Host>, string)[]

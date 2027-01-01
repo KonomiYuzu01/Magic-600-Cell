@@ -1415,9 +1415,9 @@ class E11FixturesAndDumps(unittest.TestCase):
         runner = self.runner
         self.assertEqual(d03_e.expect_fixtures(good, runner, None), [])
         # A draft row's refusal is a build gap too; any other answer means the row is carried out or refused for another reason.
-        _, draft = self.dumps({"set.save": "Save frozen set: a draft row: this build does not carry it out yet"})
+        _, draft = self.dumps({"set.save": "Save group: a draft row: this build does not carry it out yet"})
         self.assertEqual(d03_e.expect_fixtures(draft, runner, None), [])
-        for words in ("Saved the set", "Save frozen set: it needs a name", "Other label: not in this build yet"):
+        for words in ("Saved the set", "Save group: it needs a name", "Other label: not in this build yet"):
             _, carried = self.dumps({"set.save": words})
             self.assertEqual(d03_e.expect_fixtures(carried, runner, None),
                              ["step 5: set.save is not refused as a build gap: build its fixture, or name the row that blocks it now"])

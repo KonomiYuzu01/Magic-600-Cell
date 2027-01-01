@@ -348,7 +348,7 @@ public sealed class PreviewPair
         // Another opening counts its previews from 1 again.
         if (seen.At.Opening != now.At.Opening)
         {
-            Leave(); waiting = null;
+            Leave(); waiting = null; Why = null;
             if (request?.At.Opening != seen.At.Opening) request = null;
         }
         now = seen;

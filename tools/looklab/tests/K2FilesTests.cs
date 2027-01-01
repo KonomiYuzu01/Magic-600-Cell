@@ -69,7 +69,7 @@ internal static partial class Program
         host.Show("solves/a.6cs"); Equal(host.Picks(K2SaveAs), null); Equal((host.Dialog!.Ask, host.Dialog.Name, host.Dialog.Kinds.Single().Endings.Single()), (FileAsk.Save, "a.6cs", ".6cs"), "what Save as asks");
         host.Picked(K2P3Path("b.6cs")); Equal((host.Disk[K2P3Path("b.6cs")], host.Doc("solves/a.6cs").Path, host.Said[^1]), ("one", "solves/b.6cs", "saved b.6cs"), "Save as");
         Equal(host.Picks(K2Export), null); Equal((host.Dialog!.Ask, host.Dialog.Name, string.Join(" ", host.Dialog.Kinds.Select(kind => kind.Endings.Single()))), (FileAsk.Save, "session.c600log", ".c600log .c600.json"), "what Export asks");
-        host.Picked(K2P3Path("old"), 1); Equal(host.Sent[^1], """file.log.export {"history":"session","format":"c600","destination":"solves/old.c600.json"}""", "the kind chosen gives the ending"); host.Finish(2);
+        host.Picked(K2P3Path("old"), 1); Equal(host.Sent[^1], """file.log.export {"history":"session","format":"c600","destination":"solves/old.c600.json","notebooks":false}""", "the kind chosen gives the ending"); host.Finish(2);
         host.Run("file.document.new", "script"); host.Picks(K2SaveAs); Equal(host.Dialog!.Name, "Untitled script 1.6cs", "the name of a script that has no file"); host.Picked(null);
         host.Show("session"); host.Picks(K2SaveAs); Equal((host.Dialog!.Name, host.Dialog.Kinds.Single().Endings.Single()), ("session.c600log", ".c600log"), "the session's own log"); host.Picked(null);
         // Save as from the question about leaving names its document, whatever is shown.

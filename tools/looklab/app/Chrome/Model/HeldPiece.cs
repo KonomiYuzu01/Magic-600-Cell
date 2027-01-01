@@ -114,6 +114,8 @@ public sealed class HeldPiece
     {
         string? layer = one.TryGetProperty("name", out JsonElement name) && name.ValueKind == JsonValueKind.String ? name.GetString() : null;
         int? orbit = Number(one, "orbit") is { } number ? Orbit(number) : null;
+        // The host names an orbit that is locked by itself too, and says that it is in no layer.
+        if (orbit != null && one.TryGetProperty("layer", out JsonElement of) && of.ValueKind == JsonValueKind.Null) layer = null;
         if (layer == null && orbit == null) throw new FormatException("a lock without a name");
         return Reason(layer, layer == null ? orbit : null, Number(one, "step"), Pieces(one, "pieces"), Number(one, "more") ?? 0);
     }

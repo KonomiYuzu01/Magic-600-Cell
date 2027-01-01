@@ -783,7 +783,7 @@ internal static partial class Program
         desk.Claims.Type(made, desk.Claims.Text(made)! with { Assumes = ["N is even"] }); Check(!desk.Desk.Losing.SequenceEqual(asked), "a yes to the text before"); desk.Claims.New(P9Press, "d"); asked = desk.Desk.Losing;
         desk.Desk.Close(); desk.Step(); Equal(string.Join("; ", desk.Desk.Losing.Select(one => one.Words)), "2 claims not saved in second"); Equal(desk.Desk.Losing[0].Of, asked[0].Of); Check(!asked[0].Of.Contains(ResearchHome, StringComparison.Ordinal), "a place in it");
         // The window's own question has them: the line of the shell is there, and only there, as another solve takes none of them.
-        Equal(Regex.Count(Repo(K2P4Shell + "ShellAdapters.Services.cs"), @"ShellAdapters\.Research\.Unsaved"), 1); Check(Regex.IsMatch(Repo(K2P4Shell + "ShellAdapters.Services.cs").Split("private IReadOnlyList<Loss> Losses()")[1], @"^[^}]*(\{[^{}]*\}[^}]*)*lost\.AddRange\(ShellAdapters\.Research\.Unsaved\);"), "the quit does not ask");
+        Equal(Regex.Count(Repo(K2P4Shell + "ShellAdapters.Services.cs"), @"ShellAdapters\.Research\.Unsaved"), 1); Check(Regex.IsMatch(Repo(K2P4Shell + "ShellAdapters.Services.cs").Split("private static IEnumerable<Loss> OfTheWindow()")[1], @"^\s*\{[^{}]*foreach \(var claim in ShellAdapters\.Research\.Unsaved\)\s*\{\s*yield return claim;"), "the quit does not ask");
     }
 
     private static void AdrP9ASaveOnItsWayAtACloseIsMadeOnce()

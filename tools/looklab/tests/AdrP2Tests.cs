@@ -639,8 +639,11 @@ internal static partial class Program
         // A cap that cannot turn. The host counts caps from 0, and the screen names them from C1.
         HeldPiece blocked = Of(AdrP2Blocked); HeldReason why = blocked.Reasons.Single(); Check(why.Line.Contains("cap C58's cut", StringComparison.Ordinal) && !why.Line.Contains("KN2", StringComparison.Ordinal), why.Line);
         Equal((why.Turn, why.Things[0].Name, why.Things.Count), (2, "C58", 3)); Check(blocked.HoldsCap(57) && !blocked.HoldsCap(58) && blocked.Holds(40) && blocked.Holds(177119), "the outline is another one");
+        // The host's own answer for an orbit that is locked by itself: it has a name there, and no layer.
+        HeldReason alone = Of(older).Reasons.Single(); Equal((alone.Layer, alone.Orbit, alone.Turn, alone.More, alone.Things.Count), (null, 3, null, 31L, 8));
+        Equal(alone.Line, "The locked orbit O03: the whole word would move " + string.Join(", ", alone.Things.Select(piece => piece.Name)) + " and 31 more pieces");
         // The older form names the orbit alone, in a preview's answer, and not even that in a receipt.
-        Equal(Of(older).Reasons.Single().Line, "The locked orbit O03: the whole word would move pieces of it");
+        Equal(Of(AdrP2With(older, "effect", "touched", "[]")).Reasons.Single().Line, "The locked orbit O03: the whole word would move pieces of it");
         foreach (var (code, line) in new[] { ("KN2:protection.orbit_would_move", "It would move a locked orbit"), ("KN2:protection.piece_would_move", "It would move a piece of a locked orbit") }) Equal(Of(AdrP2With(receipt, "", "code", $"\"{code}\"")).Reasons.Single().Line, line);
         // Nothing holds it back, or the answer does not read: no reason is made up.
         foreach (string none in new[] { clear, K2P4Real("menu word", "result"), K2P4Real("cut", "receipt"), "{}", "[]", "no", AdrP2Blocked.Replace("\"cap\":57", "\"cap\":600"), AdrP2Blocked.Replace("177119", "177120"), AdrP2With(clear, "effect", "touched", "[{\"layer\":null,\"orbit\":35,\"pieces\":[]}]"), AdrP2With(clear, "effect", "touched", "[{\"layer\":{},\"pieces\":[7]}]") })

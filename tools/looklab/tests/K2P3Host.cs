@@ -106,6 +106,8 @@ internal static partial class Program
         // which converts to no log.
         public readonly Dictionary<string, string> Unwritable = new();
         public bool Quick, Jumble;
+        /// <summary>What the host says of the log that it cannot make while Jumble stands here for a log that is too large.</summary>
+        public object? NoLog;
         // A session that converts to no log, in a folder that takes nothing: it can keep no text, and refuses the exit that would need it to.
         public void Refuse() => (Jumble, Unwritable["saves"]) = (true, "the disk is full");
         // What happens once after the next job is admitted and before it runs, within the call or later.
@@ -413,7 +415,7 @@ internal static partial class Program
         private Dictionary<string, object?> Keeps()
         {
             if (Docs.Values.Any(doc => doc.Dirty) && Unwritable.TryGetValue("saves", out string? why)) throw new K2P3Refusal("KN5:resource_limit.disk_full", why);
-            Remembers(); Dictionary<string, object?> told = Told("session", made: false); (told["file"], told["sha256"], told["dirty"]) = (null, null, null); return told;
+            Remembers(); Dictionary<string, object?> told = Told("session", made: false); (told["file"], told["sha256"], told["dirty"]) = (null, null, null); if (NoLog != null) told["no_log"] = NoLog; return told;
         }
         private void Remembers()
         {

@@ -714,6 +714,7 @@ internal sealed class SessionServices
                     words.Add($"`{file}` was not written: {told.Why}");
                     unitExitFailed = true;
                 }
+                if (told.NoLog is { } none) words.Add($"The solve itself is saved; {none}");
                 if (told.Unconfirmed) words.Add((told.File is { } kept ? $"`{kept}` was written and read back" : "The open texts were written and read back") + ServiceAnswers.Unconfirmed);
             }
             if (UnitEnd.Closes) return UnitLeaveFallback(unitExitFailed, shown.Documents.Count > 0, others);
@@ -1324,7 +1325,7 @@ internal sealed class SessionServices
     private Did Write(Replacing file, UserEvent? asked, bool replace)
     {
         var did = file.Row == Export
-            ? Await(Export, new { history = SessionId, format = file.Format, destination = file.File }, asked, null, file.File, file.Format, false, Expect.Opening(file.Of.Opening, replace))
+            ? Await(Export, new { history = SessionId, format = file.Format, destination = file.File, notebooks = false }, asked, null, file.File, file.Format, false, Expect.Opening(file.Of.Opening, replace))
             : file.Row == MacroExport
                 ? Await(MacroExport, new { macros = JsonDocument.Parse(file.Payload!).RootElement, destination = file.File }, asked, null, file.File, file.Payload, false, Expect.Opening(file.Of.Opening, replace))
                 : Saved(file.Of, Send(SaveAs, new { document = file.Of.Id, destination = file.File }, asked, Expect.Document(file.Of, replace)), SaveAs, file.File);
@@ -1372,7 +1373,7 @@ internal sealed class SessionServices
     }
 
     // The receipt of a save names the file that has the text now. The session's own log has a name of its own until one is chosen.
-    // A session that converts to no log has no file: its save keeps the open texts with the solve, or is refused.
+    // A session of which no log can be made has no file: its save keeps the open texts with the solve, or is refused.
     private Did Saved(HeldDocument shown, Did did, string row, string? file)
     {
         if (did.Why == null && row == Save && shown.Kind == DocumentKind.Session && Of(did.Told, shown) && did.Told!.Of is { File: null, Digest: "", Dirty: false })

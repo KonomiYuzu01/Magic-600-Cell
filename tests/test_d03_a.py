@@ -515,6 +515,7 @@ FOCUS_ALLOWLIST = {
     "ChromeFrame.cs": 1,
     "DraftLine.cs": 4,
     "FrameParts.cs": 1,  # the band's buttons while the pointer presses, so that they take no keys from the view; the next key makes Tab reach them
+    "LocksPanel.cs": 1,  # no site: it asks whether the control to go back to takes the keys
     "NuBand.cs": 1,
     "PanelStateBox.cs": 1,
     "ResearchPane.cs": 1,  # the line of the box that is typed in, kept while it is scrolled out of sight: Tab goes past what nobody sees
@@ -604,7 +605,7 @@ class FixEscapeDoesOneThing(unittest.TestCase):
         self.assertEqual(steps[2], "else if (keyMap is { Shown.Pinned: true }) keyMap.Shown.Pin(false);")
         order = ["frame.OpenOverlay", "Record.Escape()", "Shown.Pinned", "frame.CloseDrawer()", "Tuning.Escape()", "ShellSlice.Escape()", "Steps.Escape()", "_preview is { Pending: true }", "Rail.Escape()", "Views.Escape()", "CancelLatest()",
                  "frame.Model.FocusMode", "frame.Model.PairMaximised"]
-        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(12)))
+        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(13)))
 
 
 class FixTypedHint(unittest.TestCase):

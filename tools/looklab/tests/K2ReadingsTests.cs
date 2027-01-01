@@ -152,7 +152,7 @@ internal static partial class Program
         Without("selected none", SolveRequests.Selected, root => root["value"]!);
         Without("library first", request, root => root["value"]!["macros"]![1]!);
         Without("history first", SolveRequests.History(false, 4), root => root["value"]!, "history", "reading", "revision", "version");
-        Without("history first", SolveRequests.History(false, 4), root => root["value"]!["entries"]![0]!, "aids", "caller", "event");
+        Without("history first", SolveRequests.History(false, 4), root => root["value"]!["entries"]![0]!, "aids", "caller", "event", "line");
         Without("phases changed", SolveRequests.Phases, root => root["value"]!["phases"]![1]!);
         Without("selected", SolveRequests.Selected, root => root["value"]!);
         (_, SolveMoment there, string full) = K2ReadCase("history first");
