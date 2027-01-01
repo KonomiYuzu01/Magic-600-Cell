@@ -635,6 +635,7 @@ fn unsealed(log: &Log) -> Result<Value, Problem> {
     ];
     let mut extensions: Vec<Extension> = solve::write(&log.solve).collect();
     solve::check(&log.solve, extensions.clone(), &log.moves)?;
+    one_solve(log)?;
     extensions.extend(log.extensions.iter().cloned());
     if !extensions.is_empty() {
         extensions.sort_by(|a, b| a.name.cmp(&b.name));
@@ -693,7 +694,7 @@ pub fn read(bytes: &[u8]) -> Result<Log, Problem> {
     let mut fields = Fields::of(&record, "")?;
     fields.value("format")?;
     fields.value("version")?;
-    let identity = read_identity(fields.value("identity")?)?;
+    let identity = read_identity(fields.value("identity")?, "identity")?;
     let payload = fields.value("payload")?;
     if fields.value("provenance")? != &Value::Null {
         return Err(Problem::format("provenance", "a log record's provenance is null"));
@@ -725,15 +726,26 @@ pub fn read(bytes: &[u8]) -> Result<Log, Problem> {
     let mut log = read_log(log_value, identity)?;
     check_structure(&log)?;
     (log.solve, log.extensions) = solve::read(extensions, &log.moves)?;
+    one_solve(&log)?;
     Ok(log)
 }
 
-fn read_identity(value: &Value) -> Result<IdentityBlock, Problem> {
-    let mut f = Fields::of(value, "identity")?;
+/// The steps with Jumble on are those of a solve of the standard puzzle, on the same model.
+fn one_solve(log: &Log) -> Result<(), Problem> {
+    let Some(jumble) = &log.solve.jumble else { return Ok(()) };
+    if log.identity.puzzle != Puzzle::Full || jumble.identity.model_id != log.identity.model_id {
+        let message = "the steps with Jumble on are of another model than the log";
+        return Err(Problem::new(code::IDENTITY_MISMATCH, Gate::Format, "identity", message));
+    }
+    Ok(())
+}
+
+pub(crate) fn read_identity(value: &Value, at: &str) -> Result<IdentityBlock, Problem> {
+    let mut f = Fields::of(value, at)?;
     let puzzle = match f.text("puzzle")?.as_str() {
         "full" => Puzzle::Full,
         "jumbling" => Puzzle::Jumbling,
-        _ => return Err(Problem::format("identity.puzzle", "the puzzle is full or jumbling")),
+        _ => return Err(Problem::format(format!("{at}.puzzle"), "the puzzle is full or jumbling")),
     };
     let identity = IdentityBlock {
         puzzle,
@@ -749,7 +761,7 @@ fn read_identity(value: &Value) -> Result<IdentityBlock, Problem> {
         Puzzle::Jumbling => jumbling.iter().all(|f| f.is_some()),
     };
     if !shape {
-        return Err(Problem::format("identity", "the jumbling-only fields are null for Full and set for jumbling"));
+        return Err(Problem::format(at, "the jumbling-only fields are null for Full and set for jumbling"));
     }
     Ok(identity)
 }

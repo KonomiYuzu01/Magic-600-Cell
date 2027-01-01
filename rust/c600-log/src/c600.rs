@@ -378,8 +378,14 @@ pub fn import(kernel: &Kernel, bytes: &[u8]) -> Result<Log, Problem> {
     Ok(log)
 }
 
-/// The first problem of a compile that did not bind its state, or the bound log and state.
+/// What an export to an older form reads: the bound log and state, or the first problem of a compile that did not bind it. A
+/// line to the saved step that has a step with Jumble on is refused: no older form has one, and the turns beside it would
+/// lead elsewhere.
 pub(crate) fn bound(compiled: &Compiled) -> Result<(&Log, &Snapshot), Problem> {
+    if compiled.log().is_some_and(|log| crate::jumble::stands_in(log.line(log.saved.moves.as_deref()))) {
+        let why = "the line to the saved step leads through Jumble, and only a log of this program can hold that";
+        return Err(format_problem("payload.log.history.moves", why));
+    }
     match (compiled.log(), compiled.state()) {
         (Some(log), Some(state)) => Ok((log, state)),
         _ => Err(compiled.problems().first().cloned().unwrap_or_else(|| {

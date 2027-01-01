@@ -113,6 +113,7 @@ fn full() -> Log {
             ),
             ("set/lost".to_owned(), Group::Missing),
         ]),
+        jumble: None,
         plans: vec![
             Plan {
                 solve: None,
