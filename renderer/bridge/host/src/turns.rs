@@ -100,7 +100,7 @@ use crate::preload::load_exact;
 use crate::preview::effect::{Session, Whole};
 use crate::programs::{self, Programs};
 use crate::reads::Reads;
-use crate::results::{moved, JobRow, KeyInput, Refusal, Source, Step, Typed, M6H_JOB_SESSION};
+use crate::results::{moved, JobRow, KeyInput, Refusal, Source, Step, Typed, M6H_JOB_SESSION, TAKEN};
 use crate::services::{self, Services, SessionPlace};
 use crate::{lifecycle, overlay, ENGINE_REVISION};
 
@@ -583,6 +583,14 @@ fn typed(
         ("program_value", reported.filter(|(of, _)| *of == job)?.1.clone())
     };
     Some(Typed::of(kind, digest, value, open.made.clone()))
+}
+
+/// What `receipt` says of a take-over of the plan: the tool that was taken over.
+fn taken(layer: &CommandLayer<JournalStore>, receipt: &Receipt) -> Option<Typed> {
+    let Status::Completed(done) = &receipt.status else { return None };
+    let digest = &done.result.as_ref()?.digest;
+    let tool = layer.plan_taken(digest)?.get("tool")?.clone();
+    Some(Typed::of(TAKEN, digest.clone(), tool, done.revision.clone()))
 }
 
 /// The steps of the rollback that `command` started, if it did: how many it planned, how many landed, and the status of
@@ -1234,6 +1242,7 @@ impl Turns {
                     step.document = document;
                     step.input = input;
                     step.rollback = step.command.as_deref().and_then(|command| rollback(layer, command));
+                    step.result = answer.as_ref().ok().and_then(|receipt| taken(layer, receipt));
                     steps.push(step);
                     at = after;
                 }
