@@ -1,5 +1,7 @@
 # W9 for the owner: taste and wording of the lessons
 
+**Answered.** On 31 December 2026 the owner took all twelve points as proposed: `docs/wiki/decisions/owner-decisions-2026-12-31-lessons-and-faults.md`.
+
 The back end of the lessons is built ([W9.md](W9.md)); no window shows it yet. These points are the owner's. Each has a
 proposal, which holds as built until the owner says otherwise. The first three change what a learner meets; the others can be
 answered with "as proposed".
