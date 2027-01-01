@@ -156,12 +156,11 @@ pub fn star(orbit: i64) -> Vec<i64> {
 
 /// The rows of the round that the host's build has not, with arguments of their forms. Once one is built, the test
 /// below says so, and the solve has to hold what the row keeps.
-pub const NOT_BUILT: [(&str, &str); 4] = [
-    ("session.branch.open", r#"{"at": 1, "name": "the long way"}"#),
-    ("session.branch.name", r#"{"line": 1, "name": "the long way"}"#),
-    ("session.branch.drop", r#"{"line": 1, "on": true}"#),
-    ("recording.stretch.set", r#"{"first": 1, "last": 2, "line": 1, "name": "the way in"}"#),
-];
+pub const NOT_BUILT: [(&str, &str); 1] =
+    [("recording.stretch.set", r#"{"first": 1, "last": 2, "line": 1, "name": "the way in"}"#)];
+
+/// What a press of a row is answered that the build has not.
+pub const NO_ROW: &str = "KN5:input.row_not_built";
 
 /// The kinds of records that the solve of [`full`] must have at its end: everything of the round, and what stood before it.
 pub const KINDS: [&str; 19] = [
@@ -252,6 +251,7 @@ pub fn full(root: &Path) -> PathBuf {
     // A turn behind a mark, before anything is closed: a way back that the closed layer stands in.
     desk.done("session.checkpoint.save", &mark(&desk, "mixed"));
     desk.turn(&[12]);
+    let mixed = desk.layer.position().order;
     let own = places(4);
     let [a, b, c, d, e, f] = [0, 1, 2, 3, 4, 5].map(|n| own[n]);
     let far = places(9);
@@ -323,10 +323,33 @@ pub fn full(root: &Path) -> PathBuf {
     }
     desk.turn(&star(4));
     desk.done("session.checkpoint.save", &mark(&desk, "ring one"));
+    lines(&mut desk, mixed);
     // A step of each history that a redo can still reach.
     desk.turn(&star(20));
     assert!(desk.step("session.undo") && desk.step("desk.undo"));
     folder.clone()
+}
+
+/// Two further lines from the step `mixed`, each with a turn and a name of the solver's, one of them hidden; the solver
+/// stands on the first line again, which has a name too. Whether the build has the rows of the lines (P3-H): until it has,
+/// the solve has one line, and nothing is done.
+fn lines(desk: &mut Desk, mixed: u64) -> bool {
+    let stood = desk.layer.position().order;
+    let open = |name: &str| parsed(&format!(r#"{{"at": {mixed}, "name": "{name}"}}"#));
+    let built = desk.press("session.branch.open", &open("the long way"));
+    if matches!(&built.status, Status::Refused(error) if error.code == NO_ROW) {
+        return false;
+    }
+    assert!(matches!(built.status, Status::Committed(_)), "{:?}", built.status);
+    desk.turn(&star(5));
+    desk.done("session.branch.open", &open("a dead end"));
+    let hidden = desk.layer.position().order;
+    desk.turn(&star(20));
+    desk.done("session.branch.select", &parsed(&format!(r#"{{"confirm": true, "head": {stood}}}"#)));
+    desk.done("session.branch.drop", &parsed(&format!(r#"{{"line": {hidden}, "on": true}}"#)));
+    let first = at(&desk.layer.solve_tree(&json::object([])).unwrap(), "lines/0/line").canonical();
+    desk.done("session.branch.name", &parsed(&format!(r#"{{"line": {first}, "name": "the short way"}}"#)));
+    true
 }
 
 /// A day's further work in the host that has the solve open: every kind of record that the host writes is written again.
@@ -421,6 +444,9 @@ pub fn read(host: &Host, asked: &str) -> Value {
     value
 }
 
+/// The reading of the lines of the solve, the first page.
+pub const TREE: &str = r#"{"read":"solve.tree"}"#;
+
 /// What the solver sees of all of it, in the window's own readings, without what every opening has anew.
 pub fn seen(host: &Host) -> BTreeMap<String, Value> {
     let asked = [
@@ -455,6 +481,11 @@ pub fn seen(host: &Host) -> BTreeMap<String, Value> {
         "the solve".to_owned(),
         read(host, &format!(r#"{{"read":"solve.record","solve":{}}}"#, solve.canonical())),
     );
+    // The lines, once the host's build has them (P3-H).
+    let tree = host.reading_with(&parsed(TREE)).unwrap();
+    if tree != Value::Null {
+        seen.insert(TREE.to_owned(), tree);
+    }
     let layers = at(&seen[r#"{"read":"solve.locks"}"#], "layers").as_array().unwrap();
     let layers: Vec<Value> = layers.iter().map(|layer| at(layer, "layer").clone()).collect();
     for layer in layers.iter().filter(|layer| **layer != Value::Null) {

@@ -48,10 +48,14 @@ fn the_solve_holds_everything() {
     let without: Vec<_> = KINDS.iter().filter(|kind| !stand.keys().any(|name| name.starts_with(**kind))).collect();
     assert!(without.is_empty(), "the solve holds no {without:?}");
     let host = resumed(&solve);
+    // With the rows of the lines the solve has three, each with a word of the solver's, and one of them is hidden.
+    let words = stand.keys().filter(|name| name.starts_with("branch/")).count();
+    let lines = seen(&host).get(TREE).map_or(0, |tree| at(tree, "lines").as_array().unwrap().len());
+    assert!([(0, 0, 0), (3, 3, 1)].contains(&(lines, words, dropped(&host).len())), "{lines} lines, {words} words");
     for (row, args) in NOT_BUILT {
         let receipt = host.invoke(row, &parsed(args)).unwrap();
         let code = at(&receipt, "status/error/code");
-        assert_eq!(code, &text("KN5:input.row_not_built"), "{row} is built now: the solve has to hold what it keeps");
+        assert_eq!(code, &text(NO_ROW), "{row} is built now: the solve has to hold what it keeps");
     }
 }
 
@@ -134,9 +138,18 @@ fn unversioned(value: &Value) -> Value {
     }
 }
 
+/// The lines of the solve that the solver has hidden; none while the build has no lines.
+fn dropped(host: &Host) -> Vec<i64> {
+    let Some(tree) = seen(host).remove(TREE) else { return Vec::new() };
+    let lines = at(&tree, "lines").as_array().unwrap().iter();
+    let hidden = lines.filter(|line| at(line, "dropped") == &Value::Bool(true));
+    hidden.map(|line| at(line, "line").as_i64().unwrap()).collect()
+}
+
 /// Every step of the turns and of the desk taken back and taken again, in one order and in the other. No step opens or
 /// closes a lock; a step that would change what a closed layer holds is refused, a turn as well as a change of the block
-/// that the layer names; and at the end all of it stands as it stood.
+/// that the layer names; and at the end all of it stands as it stood. Only a hidden line to which the steps led is shown
+/// again, since the solver stood on it; once it is hidden again, nothing else is left.
 #[test]
 fn undone_and_done_again() {
     let tmp = Temp::new("steps");
@@ -145,7 +158,7 @@ fn undone_and_done_again() {
     let both = ["mechanical", "desk"];
     assert_eq!(both.map(|history| walk(&host, history, "redo")), [(1, None), (1, None)]);
     let all = |host: &Host| seen(host).iter().map(|(asked, value)| (asked.clone(), unversioned(value))).collect();
-    let top = all(&host);
+    let (top, hidden) = (all(&host), dropped(&host));
     for order in [both, ["desk", "mechanical"]] {
         for history in order {
             let (steps, refused) = walk(&host, history, "undo");
@@ -156,15 +169,20 @@ fn undone_and_done_again() {
         for history in order {
             assert_eq!(walk(&host, history, "redo").1, None, "{history}");
         }
+        for line in hidden.iter().filter(|line| !dropped(&host).contains(line)) {
+            let args = json::object([("line", Value::Int(*line)), ("on", Value::Bool(true))]);
+            ended(&host, "session.branch.drop", &args);
+        }
         assert_eq!(lost(&top, &all(&host)), NOTHING);
     }
 }
 
 /// What a practice copy does not take along: what the solver keeps, and what tells of the solve. It stays in the solve,
 /// which nobody touches, and a tool that the plan names is told as missing in the copy.
-const NOT_IN_A_COPY: [&str; 12] = [
+const NOT_IN_A_COPY: [&str; 13] = [
     "block/",
     "box/",
+    "branch/",
     "checkpoint/",
     "draft/recording/",
     "goal/",
@@ -364,8 +382,14 @@ fn jumble_on_and_off() {
     assert_eq!(at(&refused, "code"), &text("KN2:protection.piece_would_move"));
     assert_eq!(digest(&host), stood);
     cross(&host, "jumble.off");
+    // Behind a step taken back the crossing begins a line of its own. Those that were there stand as they stood.
+    let lines = |tree: &Value| {
+        let lines = at(tree, "lines").as_array().unwrap().iter();
+        Value::Array(lines.filter(|line| at(line, "name") != &Value::Null).cloned().collect())
+    };
     let whole = |mut seen: BTreeMap<String, Value>| {
         seen.remove(AGAINST);
+        seen.entry(TREE.to_owned()).and_modify(|tree| *tree = lines(tree));
         but_the_turns(seen)
     };
     // What is told otherwise is the way itself: no return leads over it to a mark, and the solve says that it was jumbled.
@@ -511,6 +535,7 @@ fn no_way_round_a_closed_layer() {
     let slots: Vec<usize> =
         kept_slots(&host)[0].as_array().unwrap().iter().map(|slot| slot.as_i64().unwrap() as usize).collect();
     host.close().unwrap();
+    let mixed = history(&solve).transactions.iter().find(|t| t.row == "session.checkpoint.save").map(|t| t.order);
     let mut desk = Desk::open(&solve);
     let word = r#"{"confirm": true, "name": "bad", "word": {"recipe": [{"kind": "word", "moves": [12]}]}}"#;
     desk.done("macro.save", &parsed(word));
@@ -538,6 +563,15 @@ fn no_way_round_a_closed_layer() {
     for (row, args) in [("session.checkpoint.restore", back), ("session.undo.partial", r#"{"entry": 29, "move": 1}"#)] {
         let receipt = desk.press(row, &parsed(args));
         holds(&desk, row, &receipt, &moves);
+    }
+    // A way to another line over the turn that the layer stands in, once the build has lines.
+    let mixed = mixed.expect("the solve has a mark");
+    for (row, args) in [
+        ("session.branch.open", format!(r#"{{"at": {mixed}}}"#)),
+        ("session.branch.select", format!(r#"{{"confirm": true, "head": {mixed}}}"#)),
+    ] {
+        let receipt = desk.press(row, &parsed(&args));
+        holds(&desk, row, &receipt, &[moves[0], NO_ROW]);
     }
     // Writes into the set and the block that the layer names, and into the layer.
     let (held, reserved) = (["KN2:input.named_object_invalid"], ["KN5:input.argument_form"]);
