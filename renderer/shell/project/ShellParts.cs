@@ -39,6 +39,7 @@ internal static class ShellParts
     internal sealed record Brings(string Part, Func<ShellChrome, IPartControl?> Make, string? Glyph = null);
     private static readonly Brings[] Brought =
     {
+        new(Parts.Piece, chrome => ShellAdapters.Piece.Pages(chrome.Frame), "palette.pin"), new(Parts.Locks, chrome => ShellAdapters.Piece.Locks(chrome.Frame), "lock"),
     };
 
     /// <summary>The parts of the packages go into the frame, after everything that the shell hands over itself.</summary>

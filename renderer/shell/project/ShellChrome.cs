@@ -1659,7 +1659,7 @@ public sealed class ShellChrome
                 return true;
             case SeatAct.PlainRelease:
                 // Its row is the one that the solver's own keyboard names, as for a key that is no seat.
-                if (result.PlainKey != null && SeatsHere() && !Frame.Press(Keymap.KeyName(false, false, false, OS.GetKeycodeString(key.Keycode))))
+                if (result.PlainKey != null && SeatsHere() && !(LiveSeatHold.RunsAlone(RowOf(key)) && Frame.Press(Keymap.KeyName(false, false, false, OS.GetKeycodeString(key.Keycode)))))
                     Frame.SayKey(CanUseSeat() ?? LiveSeatHold.Alone(_seatKeys, result.PlainKey), true);
                 return true;
             case SeatAct.Refuse:

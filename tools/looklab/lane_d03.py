@@ -14,6 +14,8 @@ CHECKS = (
     ("k0-over", r"LOOKLAB_K0_OVER_PASS scenes=[1-9]\d over=[1-9]\d{2,}"),
     # K0: the ends of a part's life in the window that no package has to think of (app/Live/K0LifeUi.cs).
     ("k0-life", r"LOOKLAB_K0_LIFE_PASS looked=[1-9]\d{2}"),
+    # P5: no press and no key opens a lock unasked, in the part as it stands in its seat (app/Live/P5LocksUi.cs).
+    ("p5-locks", r"LOOKLAB_P5_LOCKS_PASS looked=[3-9]\d"),
 )
 # What depends on how wide a text is runs a second time in the system's faces where the checkout has the packaged ones. GitHub's has
 # none, and its other widths found a field that stayed empty (31 December 2026).
@@ -44,6 +46,7 @@ FAULTS = (
     ("k0-seats", "k0-seats-away"),
     ("k0-over", "k0-over-box"),
     ("k0-life", "k0-life-keys"),
+    ("p5-locks", "p5-locks-unasked"),
 )
 
 

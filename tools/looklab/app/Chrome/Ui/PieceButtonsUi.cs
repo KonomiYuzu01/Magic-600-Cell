@@ -54,7 +54,12 @@ public sealed partial class PieceButtonsUi : HBoxContainer
     public void Dress()
     {
         TokenSet t = tokens();
-        foreach (var (id, row, icon, _) in PieceButtons.All) if (icon.Length > 0) ChromeIcons.Apply(buttons[id], row, t, t.Px("icon.small"));
+        foreach (var (id, row, icon, _) in PieceButtons.All)
+        {
+            // A layer's row has no sign of its own in the table.
+            if (id == PieceButton.Lock) ChromeIcons.Named(buttons[id], icon, t, t.Px("icon.small"), row, "Lock");
+            else if (icon.Length > 0) ChromeIcons.Apply(buttons[id], row, t, t.Px("icon.small"));
+        }
         Refresh();
     }
 

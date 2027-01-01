@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Magic600.Chrome;
 
@@ -57,40 +58,44 @@ public sealed record LockHolds(IReadOnlyList<int> Places, IReadOnlyList<int> Pie
 public sealed record LockDetail(LayerRef Layer, LockHolds Holds, IReadOnlyList<int>? Slots);
 
 // A closed layer, or an orbit locked by itself, that a word would touch: at which turn (null where only the end counts), and
-// which pieces. More: how many are not listed.
-public sealed record LockTouch(LayerRef? Layer, int? Orbit, string Name, int? Step, IReadOnlyList<int> Pieces, int More)
+// which pieces. More: how many are not listed. Why: the layer cannot be judged, so it refuses whatever the word is. Group: it holds
+// this set or block, which was to be changed.
+public sealed record LockTouch(LayerRef? Layer, int? Orbit, string Name, int? Step, IReadOnlyList<int> Pieces, int More, string? Why = null, string? Group = null)
 {
     public string Key => LockRequests.KeyOf(Layer, Orbit);
-    public string Words => $"{Name} holds {(Pieces.Count == 0 ? "it" : string.Join(", ", Pieces.Select(PlaceNames.Piece)))}{(More > 0 ? $" and {More.ToString(CultureInfo.InvariantCulture)} more" : "")}{(Step is { } step ? ", at turn " + step.ToString(CultureInfo.InvariantCulture) : "")}";
+    public string Words => Why != null ? $"{Name} cannot be judged: {Why}. Open it to go on" : Group != null ? $"{Name} holds {Group}, which stays as it is until {Name} is open"
+        : $"{Name} holds {(Pieces.Count == 0 ? "it" : string.Join(", ", Pieces.Select(PlaceNames.Piece)))}{(More > 0 ? $" and {More.ToString(CultureInfo.InvariantCulture)} more" : "")}{(Step is { } step ? ", at turn " + step.ToString(CultureInfo.InvariantCulture) : "")}";
 
-    // The list that a preview's answer or a refused receipt carries, in the host's order, or null where it carries none.
-    public static IReadOnlyList<LockTouch>? Of(JsonElement carrier)
+    // What a refusal says behind "The layer <name> is closed and " (rust/c600-command/src/layer/locks.rs and lock_rows.rs).
+    private static readonly Regex Sentence = new(@"\A(?:holds (?:piece (?<piece>\d+), which (?:turn (?<turn>\d+)|this) would move|(?<count>\d+) pieces that (?:turn (?<turn>\d+)|this) would move, the first of them piece (?<piece>\d+)" +
+        @"|orbits that (?:turn (?<turn>\d+)|this) would change|(?<group>the (?:set|block) .+), which cannot change until it is open)|cannot be judged: (?<why>.+)\. Open it first)\.\z", RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+    // The layer that a refusal names, for a receipt without the list: of a turn, of a set or a block, or of a step back of the desk. Null
+    // where it names none of `layers`. A name may hold any words, so it is looked up and not read out of the sentence.
+    public static LockTouch? OfRefusal(string? message, IEnumerable<LockLayer> layers)
     {
-        if (carrier.ValueKind != JsonValueKind.Object) return null;
-        // A refusal carries it in its error (P5-H.md); the receipts of the window have the fields of the error flat.
-        if (carrier.TryGetProperty("error", out JsonElement error) && Of(error) is { } inner) return inner;
-        return !carrier.TryGetProperty("touched", out JsonElement list) || list.ValueKind != JsonValueKind.Array ? null : list.EnumerateArray().Select(one =>
-        {
-            var (layer, orbit) = LockRequests.Holder(one);
-            return new LockTouch(layer, orbit, LockRequests.NameOf(one, orbit), one.TryGetProperty("step", out JsonElement step) && step.ValueKind == JsonValueKind.Number ? step.GetInt32() : null,
-                one.GetProperty("pieces").EnumerateArray().Select(piece => piece.GetInt32()).ToArray(), one.TryGetProperty("more", out JsonElement more) ? more.GetInt32() : 0);
-        }).ToArray();
+        static string Before(LockLayer one) => $"The layer {one.Name} is closed and ";
+        if (message == null || layers.Where(one => one is { On: true, Layer: not null } && message.StartsWith(Before(one), StringComparison.Ordinal)).MaxBy(one => one.Name.Length) is not { } layer) return null;
+        Match said = Sentence.Match(message[Before(layer).Length..]);
+        if (!said.Success) return null;
+        int? Number(string group) => said.Groups[group] is { Success: true, Value: var text } && int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int number) ? number : null;
+        return new LockTouch(layer.Layer, null, layer.Name, Number("turn"), Number("piece") is { } piece ? [piece] : [], (Number("count") ?? 1) - 1, said.Groups["why"] is { Success: true, Value: var why } ? RowWords.Plain(why) : null, said.Groups["group"] is { Success: true, Value: var of } ? of : null);
     }
 
-    // Of a preview's answer as the host gives it. One that is stale says nothing of now.
+    // What the preview that stands would touch, in the host's order (m6h_preview_result: its effect's "touched"), or null where the answer
+    // says nothing of it. One that is stale says nothing of now.
     public static IReadOnlyList<LockTouch>? OfPreview(string answer) => CommandReceipt.Tried(() =>
     {
         using JsonDocument document = J.Parse(answer); JsonElement root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object || root.TryGetProperty("stale", out JsonElement stale) && stale.ValueKind == JsonValueKind.True) return null;
-        return Of(root) ?? (root.TryGetProperty("effect", out JsonElement effect) ? Of(effect) : null) ?? (root.TryGetProperty("value", out JsonElement value) ? Of(value) : null);
+        if (!root.TryGetProperty("effect", out JsonElement effect) || effect.ValueKind != JsonValueKind.Object || !effect.TryGetProperty("touched", out JsonElement list) || list.ValueKind != JsonValueKind.Array) return null;
+        return list.EnumerateArray().Select(one =>
+        {
+            var (layer, orbit) = LockRequests.Holder(one);
+            return new LockTouch(layer, orbit, LockRequests.NameOf(one, orbit), one.GetProperty("step") is { ValueKind: JsonValueKind.Number } step ? step.GetInt32() : null,
+                one.GetProperty("pieces").EnumerateArray().Select(piece => piece.GetInt32()).ToArray(), one.GetProperty("more").GetInt32(), LockRequests.Unjudged(one));
+        }).ToArray();
     });
-
-    // Of an answer of m6h_receipts, by the number of the receipt.
-    public static IReadOnlyDictionary<long, IReadOnlyList<LockTouch>> OfReceipts(string answer) => CommandReceipt.Tried(() =>
-    {
-        using JsonDocument document = J.Parse(answer);
-        return document.RootElement.GetProperty("receipts").EnumerateArray().Select(one => (At: one.GetProperty("sequence").GetInt64(), Touched: Of(one))).Where(one => one.Touched != null).ToDictionary(one => one.At, one => one.Touched!);
-    }) ?? new Dictionary<long, IReadOnlyList<LockTouch>>();
 }
 
 public static class LockRequests
@@ -111,9 +116,9 @@ public static class LockRequests
     private static CheckMode Policy(JsonElement of) => of.GetProperty("policy").GetString() switch { "net" => CheckMode.Net, "strict" => CheckMode.Strict, _ => throw J.Error("policy", "net or strict required") };
     private static int[] Numbers(JsonElement of) => of.EnumerateArray().Select(number => number.GetInt32()).ToArray();
 
-    // Why a layer cannot be judged. Its form is not fixed yet, and whatever stands there, the layer is none that is judged.
-    private static string? Unjudged(JsonElement of) => !of.TryGetProperty("unjudged", out JsonElement why) || why.ValueKind == JsonValueKind.Null ? null
-        : RowWords.Plain(why.ValueKind == JsonValueKind.String ? why.GetString() : why.ValueKind == JsonValueKind.Object ? new[] { "why", "message" }.Select(field => why.TryGetProperty(field, out JsonElement said) && said.ValueKind == JsonValueKind.String ? said.GetString() : null).FirstOrDefault(said => said != null) : null) ?? NoReason;
+    // Why a layer cannot be judged. Whatever stands there, the layer is none that is judged.
+    internal static string? Unjudged(JsonElement of) => !of.TryGetProperty("unjudged", out JsonElement why) || why.ValueKind == JsonValueKind.Null ? null
+        : RowWords.Plain(why.ValueKind == JsonValueKind.String ? why.GetString() : null) ?? NoReason;
 
     public static readonly SolveRequest<LockList> Layers = new("""{"read":"solve.locks"}""", root =>
     {
@@ -161,10 +166,14 @@ public sealed class LockLayers(IRailHost host)
 {
     public const string SaveRow = "protection.layer.save", SwitchRow = "protection.layer.switch", RemoveRow = "protection.layer.remove";
     public const string OrbitRow = BlockKeys.OrbitSetRow, UnlockRow = BlockKeys.OrbitUnlockRow, GroupRow = "set.save";
+    public const string PlaceRow = BlockKeys.ProtectRow, FreeRow = BlockKeys.ReleaseRow, BlockRow = BlockKeys.AddRow, HomeBlockRow = "block.add_home", UnblockRow = BlockKeys.RemoveRow;
     public const string PiecesName = "Pieces", PlacesName = "Places", NewName = "Layer ";
     public const string NeedsName = "a layer needs a name", GroupName = "a group needs a name", GroupEmpty = "choose pieces or places first",
         OrbitsOnly = "only whole orbits can be locked in this build", OrbitIsOne = "an orbit that is locked by itself has no name and no members of its own; make a layer with it",
-        PieceOrPlace = "The piece or its place?", NotAll = "not every lock is listed, so no orbit can be added to them here";
+        PieceOrPlace = "The piece or its place?", NotAll = "not every lock is listed, so no orbit can be added to them here",
+        NeedsPlace = "choose a place first", NeedsLayer = "choose a layer first", NamesPlace = "a place is named as @O05.C12.a", PlaceAlone = "name the place alone", StillNames = "the names are still being read; try again", GroupStands = "KN5:input.saved_set_exists";
+    // A piece or a place by its name, with or without its orbit. Anything else that is typed is a group's name.
+    private static readonly Regex Address = new(@"\A@?(?:O\d{1,2}\.)?C\d{1,3}\.[0a-d]{1,3}\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private readonly SolveOne<LockList> layers = new(LockRequests.Layers), orbits = new(LockRequests.Orbits);
     // What single layers hold, of the present moment: of those that are touched, and of the one that the solver opened.
@@ -179,12 +188,22 @@ public sealed class LockLayers(IRailHost host)
     private HashSet<string>? before;
     private (ulong Preview, IReadOnlyList<LockTouch> Of)? previewed;
     private IReadOnlyList<LockTouch>? refused;
+    // The preview that was told of last: told again, it is no other word. What a refusal said, until the layer that it names is found.
+    private ulong? told;
+    private string? sentence;
+    // What is done once with the locks as they stand after an act.
+    private Action<LockList>? then;
+    // The host's code of the last refused act. What lights up is worked out once after each change, since the views ask for it often.
+    private string? code;
+    private (IReadOnlyList<int>, IReadOnlyList<int>)? lit;
 
     public event Action? Changed;
     private SolveOne<LockList> List => unbuilt ? orbits : layers;
     private bool Due => List.Wants;
     // Whether the host has layers. Without them the part shows the locked orbits and offers no act on a layer.
     public bool Built => !unbuilt;
+    // Whether a new layer can be made here.
+    public bool Offers => present != null && !unbuilt;
     public string Title => "Locks";
     // Whether there is something to show: the part comes with the first lock.
     public bool Filled => List.Shown is { Layers.Count: > 0 };
@@ -210,15 +229,20 @@ public sealed class LockLayers(IRailHost host)
 
     // The layers that the prepared word would touch, or that the last act was refused for, in the host's order.
     public IReadOnlyList<LockTouch> Touched => refused ?? previewed?.Of ?? [];
+    // Whether they refused an act. Otherwise a word that only stands as a preview would touch them.
+    public bool Refuses => refused != null;
     // What lights up in the views: the slots of the touched layers that are in, and the whole orbits that are locked by themselves.
-    public (IReadOnlyList<int> Slots, IReadOnlyList<int> Orbits) Lit => (Touched.SelectMany(one => Detail(one.Key)?.Slots ?? []).Distinct().Order().ToArray(), Touched.Select(one => one.Orbit).OfType<int>().ToArray());
+    public (IReadOnlyList<int> Slots, IReadOnlyList<int> Orbits) Lit => lit ??= (Touched.SelectMany(one => Detail(one.Key)?.Slots ?? []).Distinct().Order().ToArray(), Touched.Select(one => one.Orbit).OfType<int>().ToArray());
     // The members of a layer, or null while they are not read.
     public LockDetail? Detail(string key) => details.TryGetValue(key, out var one) ? one.Shown : null;
     public string? DetailNote(string key) => details.TryGetValue(key, out var one) ? one.Shown != null ? null : one.Untold?.Why ?? PiecePage.NotYet : null;
 
-    // A receipt says where the solve stands, and that of a refused act which layers refused it. What was shown is not of now any more,
+    private void Told() { lit = null; Safe.Raise(Changed); }
+
+    // A receipt says where the solve stands, and the sentence of a refused act which layer refused it: a turn, a change of a set or a
+    // block that a closed layer holds, or a step back of the desk. What was shown is not of now any more,
     // also after a refusal; what only changed the picture leaves it.
-    public void Take(CommandReceipt receipt, IReadOnlyList<LockTouch>? touched = null)
+    public void Take(CommandReceipt receipt)
     {
         SolveMoment? was = present, now = receipt.Moment;
         bool same = now != null && now == was, locks = receipt.Row?.StartsWith("protection.", StringComparison.Ordinal) == true;
@@ -226,31 +250,44 @@ public sealed class LockLayers(IRailHost host)
         news |= locks;
         if (now == null || now.Opening != was?.Opening) Forget();
         layers.Due(); orbits.Due(); details.Clear();
-        (present, refused) = (now, receipt.Outcome == CommandOutcome.Refused ? touched : null);
+        (present, refused, sentence) = (now, null, receipt.Outcome == CommandOutcome.Refused ? receipt.Message : null);
+        FindNamed();
         if (!same) (asked, previewed) = (null, null);
         if (now == null) List.Fail(new SolveRefusal(SolveRequests.Unread, SessionFeed.Unreadable));
-        Safe.Raise(Changed);
+        Told();
     }
 
-    public void Close() { Forget(); Safe.Raise(Changed); }
-    private void Forget() { (present, asked, used, before, previewed, refused, Opened) = (null, null, null, null, null, null, null); layers.Forget(); orbits.Forget(); details.Clear(); }
+    public void Close() { Forget(); Told(); }
+    private void FindNamed()
+    {
+        if (sentence == null || List.Shown is not { } list) return;
+        // The preview whose commit was refused said all the layers that it touches, and the sentence only the first.
+        if (LockTouch.OfRefusal(sentence, list.Layers) is { } one) (refused, sentence) = (previewed is { Of: var all } && all.Any(other => other.Key == one.Key) ? all : [one], null);
+        // The locks as they stand now do not have it either: it was another refusal.
+        else if (!Due) sentence = null;
+    }
 
-    // What the preview that stands touches (LockTouch.OfPreview). Null: none stands.
+    private void Forget() { (present, asked, used, before, previewed, refused, Opened) = (null, null, null, null, null, null, null); (told, sentence, then) = (null, null, null); layers.Forget(); orbits.Forget(); details.Clear(); }
+
+    // What the preview that stands touches (LockTouch.OfPreview). Null: none stands. Told as often as the caller likes: only another
+    // preview is another word, and the one whose commit was refused leaves the refusal where it is.
     public void Preview(ulong? preview, IReadOnlyList<LockTouch>? touched)
     {
         (ulong, IReadOnlyList<LockTouch>)? now = preview is { } id && touched is { Count: > 0 } ? (id, touched) : null;
-        if (previewed?.Preview == now?.Item1 && ReferenceEquals(previewed?.Of, now?.Item2) && (preview == null || refused == null)) return;
-        // Another word is prepared now than the one that was refused. That one's preview goes with it, and its layers stay lit.
+        bool another = preview != null && preview != told, ends = another && (refused != null || sentence != null);
+        if (another) told = preview;
+        if (previewed?.Preview == now?.Item1 && ReferenceEquals(previewed?.Of, now?.Item2) && !ends) return;
+        // Another word stands now than the one that was refused. That one's preview goes with it, and its layers stay lit.
         previewed = now;
-        if (preview != null) refused = null;
-        Safe.Raise(Changed);
+        if (ends) (refused, sentence) = (null, null);
+        Told();
     }
 
     // Shows or hides what a layer holds, member by member.
     public void Look(string key)
     {
         Opened = Opened == key || unbuilt || List.Shown?.Layers.Any(one => one.Key == key && one.Layer != null) != true ? null : key;
-        Safe.Raise(Changed);
+        Told();
     }
 
     // Once a frame, after it was drawn: at most one reading, only after a change, and none while a turn moves or a key is on its way
@@ -258,12 +295,12 @@ public sealed class LockLayers(IRailHost host)
     public void Step(bool seen, bool waits)
     {
         if (waits || present is not { } at || !seen && Touched.Count == 0 && List.Shown != null && !news) return;
-        if (Due) { Reads(at); Safe.Raise(Changed); return; }
+        if (Due) { Reads(at); Told(); return; }
         if (unbuilt || List.Shown is not { } list) return;
         foreach (string key in Touched.Select(one => one.Key).Append(Opened).OfType<string>().Distinct())
         {
             if (list.Layers.FirstOrDefault(one => one.Key == key)?.Layer is not { } layer || !Asks(layer).Wants) continue;
-            if (Asks(layer).Step(host, at)) Safe.Raise(Changed);
+            if (Asks(layer).Step(host, at)) Told();
             return;
         }
     }
@@ -278,6 +315,8 @@ public sealed class LockLayers(IRailHost host)
         if (Due || List.Shown is not { } list) return;
         if (before is { } had) (used, before) = (list.Layers.FirstOrDefault(one => one.Layer != null && !had.Contains(one.Key))?.Key ?? used, null);
         if (Opened != null && list.Layers.All(one => one.Key != Opened)) Opened = null;
+        FindNamed();
+        if (then is { } tells) { then = null; tells(list); }
     }
 
     // The keys on their way come first, and then the locks as they stand: a press is for the solve that the solver saw. Null: why was
@@ -289,7 +328,7 @@ public sealed class LockLayers(IRailHost host)
         {
             for (int tries = 0; tries < 2 && Due && present is { } at; tries++) Reads(at);
             if (Due) why = SolveRail.Moved;
-            Safe.Raise(Changed);
+            Told();
         }
         why = present?.Opening != opening ? SessionRows.OtherSession : present == null ? SessionRows.NoSession : why ?? (List.Shown == null ? List.Untold?.Why ?? SolveRail.NotRead : layered && unbuilt ? OrbitsOnly : null);
         if (why == null) return List.Shown;
@@ -335,7 +374,7 @@ public sealed class LockLayers(IRailHost host)
         string called = name?.Trim() ?? NewName + Enumerable.Range(1, list.Layers.Count + 1).First(n => list.Layers.All(one => one.Name != NewName + n.ToString(CultureInfo.InvariantCulture))).ToString(CultureInfo.InvariantCulture);
         if (called.Length == 0) { host.Say(SaveRow, NeedsName); return; }
         var had = list.Layers.Select(one => one.Key).ToHashSet();
-        if (Send(SaveRow, Saved(null, called, holds, true), false, null)) { before = had; Safe.Raise(Changed); }
+        if (Send(SaveRow, Saved(null, called, holds, true), false, null)) { before = had; Told(); }
     }
 
     private static string Saved(LayerRef? layer, string name, LockHolds holds, bool on, bool confirm = false) =>
@@ -353,23 +392,55 @@ public sealed class LockLayers(IRailHost host)
         return null;
     }
 
-    public void Rename(string key, string name)
+    // The three acts that take a typed text answer whether it is done with: where it is not, the text stays for another try.
+    public bool Rename(string key, string name)
     {
-        if (Settled(SaveRow, true) is not { } list || Standing(list, key, SaveRow) is not var (layer, holds)) return;
-        if (name.Trim() is not { Length: > 0 } called) host.Say(SaveRow, NeedsName);
-        else if (called != layer.Name) Send(SaveRow, Saved(layer.Layer, called, holds, layer.On), false, key);
+        if (Settled(SaveRow, true) is not { } list || Standing(list, key, SaveRow) is not var (layer, holds)) return false;
+        if (name.Trim() is { Length: > 0 } called) return called == layer.Name || Send(SaveRow, Saved(layer.Layer, called, holds, layer.On), false, key);
+        host.Say(SaveRow, NeedsName);
+        return false;
     }
 
-    public void Add(string key, LockHolds more) { if (Settled(SaveRow, true) is { } list) Put(list, key, more); }
+    public bool Add(string key, LockHolds more) => Settled(SaveRow, true) is { } list && Put(list, key, more);
 
-    private void Put(LockList list, string key, LockHolds more)
+    // What the solver types, with commas between: an orbit (O05), a piece, a place with its @, a block, or a group by its name. The host
+    // reads the names, and nothing is sent before each of them is read.
+    public bool AddNamed(string key, string text) => Settled(SaveRow, true) is { } list && Typed(text) is { } holds && Put(list, key, holds);
+
+    private LockHolds? Typed(string text)
     {
-        if (Standing(list, key, SaveRow) is not var (layer, holds)) return;
+        LockHolds all = LockHolds.None;
+        foreach (string name in text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            LockHolds? one = SolveRail.Named(name.ToUpperInvariant()) is { } orbit ? LockHolds.Orbit(orbit) : name.ToLowerInvariant() is "block current" or "block home" ? LockHolds.Group("block/" + name[6..].ToLowerInvariant())
+                : Address.IsMatch(name) ? Sought(SaveRow, name) : LockHolds.Group("set/" + name);
+            if (one == null) return null;
+            all = all.With(one);
+        }
+        return all;
+    }
+
+    private LockHolds? Sought(string row, string name)
+    {
+        SolveMoment at = present!; SolveAnswer<Tuple<Found?>> answer = host.Read(Found.Asked(name), at);
+        Found? found = (answer as SolveTold<Tuple<Found?>>)?.Value.Item1;
+        if (present == at && found is { Kind: "piece" or "position" }) return found.Kind == "piece" ? LockHolds.Piece(found.Id) : LockHolds.Place(found.Id);
+        host.Say(row, present != at ? SolveRail.Moved : answer is SolveUntold<Tuple<Found?>> untold ? untold.Reason.Why : found == null ? StillNames : $"{name} is no piece and no place");
+        return null;
+    }
+
+    private bool Put(LockList list, string key, LockHolds more)
+    {
+        if (Standing(list, key, SaveRow) is not var (layer, holds)) return false;
         LockHolds all = holds.With(more);
-        if (all.Count == holds.Count) { host.Say(SaveRow, more.Count == 0 ? GroupEmpty : $"{layer.Name} holds {more.Words} already"); return; }
+        if (all.Count == holds.Count) { host.Say(SaveRow, more.Count == 0 ? GroupEmpty : $"{layer.Name} holds {more.Words} already"); return false; }
         // What goes into an open layer is held only once the layer is closed.
-        if (Send(SaveRow, Saved(layer.Layer, layer.Name, all, layer.On), false, key) && !layer.On) host.Tell(SaveRow, $"{layer.Name} is open: it holds nothing until you close it");
+        if (!Send(SaveRow, Saved(layer.Layer, layer.Name, all, layer.On), false, key)) return false;
+        if (!layer.On) host.Tell(SaveRow, OpenHolds(layer.Name));
+        return true;
     }
+
+    private static string OpenHolds(string layer) => $"{layer} is open: it holds nothing until you close it";
 
     public void TakeOut(string key, LockHolds less)
     {
@@ -411,40 +482,136 @@ public sealed class LockLayers(IRailHost host)
     }
 
     // A group from what is chosen, which a layer can hold by its name. places: the numbers are places; otherwise pieces.
-    public void SaveGroup(string name, bool places, IReadOnlyList<int> members)
+    public bool SaveGroup(string name, bool places, IReadOnlyList<int> members)
     {
-        if (Settled(GroupRow, true) == null) return;
+        if (Settled(GroupRow, true) == null) return false;
         if (name.Trim() is not { Length: > 0 } called) host.Say(GroupRow, GroupName);
         else if (members.Count == 0) host.Say(GroupRow, GroupEmpty);
-        else Send(GroupRow, $"{{\"members\":{JsonSerializer.Serialize(members.Distinct().Order())},\"kind\":\"{(places ? "position" : "identity")}\",\"name\":{JsonSerializer.Serialize(called)}}}", false, null);
+        else
+        {
+            string args = $"{{\"members\":{JsonSerializer.Serialize(members.Distinct().Order())},\"kind\":\"{(places ? "position" : "identity")}\",\"name\":{JsonSerializer.Serialize(called)}";
+            if (Send(GroupRow, args + "}", false, null)) return true;
+            if (code == GroupStands) Ask(GroupRow, $"A group {called} stands already. Put {SolveHistory.Counted(members.Distinct().Count(), places ? "place" : "piece")} there instead?", "Replace", "Keep it", () => Send(GroupRow, args + ",\"replace\":true}", false, null));
+        }
+        return false;
     }
 
+    // One place by itself, with the piece that stands on it as it is turned now. The host keeps these in the layer "Places", which it
+    // makes closed where there is none. What is said is read from the layer that holds the place then: of an open one, that nothing
+    // holds the place yet.
+    public void LockPlace(int place)
+    {
+        if (Settled(PlaceRow, true) == null) return;
+        then = list =>
+        {
+            SolveMoment at = present!;
+            foreach (LockLayer layer in list.Layers.Where(one => one.Layer != null && one.Name == PlacesName).OrderByDescending(one => one.On))
+            {
+                SolveOne<LockDetail> detail = Asks(layer.Layer!);
+                if (detail.Wants) detail.Step(host, at);
+                if (present != at) return;
+                if (detail.Shown?.Holds.Places.Contains(place) != true) continue;
+                used = layer.Key;
+                host.Tell(PlaceRow, layer.On ? $"{PlacesName} is closed and holds {PlaceNames.Place(place)}" : OpenHolds(PlacesName));
+                return;
+            }
+        };
+        if (!Send(PlaceRow, $"{{\"position\":{Number(place)},\"mode\":\"exact\"}}", false, null)) { then = null; return; }
+        if (Due && present is { } now) { Reads(now); Told(); }
+    }
+
+    public void FreePlace(int place)
+    {
+        if (Settled(FreeRow, true) is not { } list) return;
+        foreach (LockLayer layer in list.Layers.Where(one => one.Layer != null && one.Name == PlacesName))
+        {
+            if (Standing(list, layer.Key, FreeRow) is not var (_, holds)) return;
+            if (!holds.Places.Contains(place)) continue;
+            string args = $"{{\"position\":{Number(place)},\"mode\":\"both\"";
+            if (!layer.On) Send(FreeRow, args + "}", false, null);
+            else Ask(FreeRow, $"Take out of {PlacesName}? Let go: {PlaceNames.Place(place)}.", "Take out", "Leave it in", () => Send(FreeRow, args + ",\"confirm\":true}", true, null));
+            return;
+        }
+        host.Say(FreeRow, $"{PlacesName} does not hold {PlaceNames.Place(place)}");
+    }
+
+    // A row that takes a place (PlaceRow, FreeRow, BlockRow, HomeBlockRow, UnblockRow): the one that is typed by its name, or the chosen
+    // one. A name without its @ is a piece's, and no piece is taken for the place that has its number. Only what takes a place out of a
+    // block takes the block's name too; any other word does nothing, since a lock that was meant otherwise would stand unasked.
+    public void AtPlace(string row, string? typed, int? chosen)
+    {
+        string[] words = typed?.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+        int? place = chosen; string? block = row == UnblockRow && words.LastOrDefault() is "current" or "home" ? words[^1] : null;
+        if (words.Length > (block == null ? 1 : 2)) { host.Say(row, PlaceAlone); return; }
+        if (words.Length > (block == null ? 0 : 1))
+        {
+            if (Settled(row, false) == null) return;
+            if (!Address.IsMatch(words[0]) || words[0][0] != '@') { host.Say(row, NamesPlace); return; }
+            if (Sought(row, words[0]) is not { } found) return;
+            if (found.Places is not [var named]) { host.Say(row, NamesPlace); return; }
+            place = named;
+        }
+        if (place is not { } at) { host.Say(row, NeedsPlace); return; }
+        switch (row)
+        {
+            case PlaceRow: LockPlace(at); break;
+            case FreeRow: FreePlace(at); break;
+            case UnblockRow: TakeFromBlock(at, block); break;
+            default: AddToBlock(row == HomeBlockRow, [at]); break;
+        }
+    }
+
+    // Nothing is chosen that an act could be for.
+    public void NoneChosen() => host.Say(SaveRow, NeedsLayer);
+
+    // The solver's two blocks: places that are put in, each with the piece that stands there (current) or belongs there (home), and as
+    // it is turned. A layer that is closed and holds the block refuses it, and is then shown as for a turn.
+    public void AddToBlock(bool home, IReadOnlyList<int> places)
+    {
+        string row = home ? HomeBlockRow : BlockRow;
+        if (Settled(row, false) == null) return;
+        if (places.Count == 0) host.Say(row, NeedsPlace);
+        else Send(row, $"{{\"positions\":{JsonSerializer.Serialize(places.Distinct().Order())},\"mode\":\"exact\"{(home ? "" : $",\"revision\":{present!.Revision()}")}}}", false, null);
+    }
+
+    // block: "current" or "home", or null where only one of them has the place.
+    public void TakeFromBlock(int place, string? block)
+    {
+        if (Settled(UnblockRow, false) != null) Send(UnblockRow, $"{{\"requirement\":{{\"position\":{Number(place)}{(block == null ? "" : $",\"block\":\"{block}\"")}}}}}", false, null);
+    }
+
+    // A block of the solver came to stand right by a turn.
+    public static string Joined(string? block) => block == null ? "a block is together" : $"the block {block} is together";
+
+    private static string Number(int number) => number.ToString(CultureInfo.InvariantCulture);
+
     private void Ask(string row, string words, string yes, string leave, Action act) => Ask(row, new PressQuestion(words, [yes], leave), [act]);
-    private void Ask(string row, PressQuestion question, IReadOnlyList<Action> acts) { asked = (question, row, acts); Safe.Raise(Changed); }
+    private void Ask(string row, PressQuestion question, IReadOnlyList<Action> acts) { asked = (question, row, acts); Told(); }
 
     // The solver's answer by its place in the question, or null to leave all as it is. It is to what was asked: a solve that changed
     // meanwhile took the question away, and then nothing is sent.
     public void Answer(int? which)
     {
         if (asked is not { } question) return;
-        if (which is not { } at || at < 0 || at >= question.Acts.Count) { asked = null; Safe.Raise(Changed); return; }
-        if (Settled(question.Row, false) == null) { asked = null; Safe.Raise(Changed); return; }
+        if (which is not { } at || at < 0 || at >= question.Acts.Count) { asked = null; Told(); return; }
+        if (Settled(question.Row, false) == null) { asked = null; Told(); return; }
         if (asked?.Question != question.Question) { host.Say(question.Row, SolveRail.Moved); return; }
         asked = null;
         question.Acts[at]();
-        Safe.Raise(Changed);
+        Told();
     }
 
     // Whether the row ran, or runs on. key: the layer that is used by it.
     private bool Send(string row, string args, bool confirms, string? key)
     {
-        string? opening = present?.Opening; asked = null;
+        string? opening = present?.Opening; (asked, code) = (null, null);
         SentCall sent = host.Send(row, args, confirms); string? not = SolveHistory.NotRun(sent);
         // A receipt says its own refusal.
         if (not != null && sent.Receipt is null) host.Say(row, not);
+        if (not != null) code = sent.Receipt?.Code;
         if (present?.Opening != opening) return false;
         if (not == null && key != null) used = key;
-        Safe.Raise(Changed);
+        Told();
         return not == null;
     }
 }

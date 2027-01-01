@@ -8,8 +8,9 @@ using System.Text.RegularExpressions;
 using Magic600.Chrome;
 
 // The round of the ADR changes, P5: the page of a piece, the locks as layers, and Next. solve.piece is answered as
-// renderer/bridge/host/src/readings/piece.rs says, solve.roles as roles.rs does today. A test whose name ends in FormOfTheBrief
-// stands on a form of P5-H.md or P4-H.md that the engine did not have when it was written.
+// renderer/bridge/host/src/readings/piece.rs says, solve.locks and the rows of the locks as readings/locks.rs and lock_rows.rs do,
+// solve.roles as roles.rs does today. A test whose name ends in FormOfTheBrief stands on a form of P4-H.md that the engine did not
+// have when it was written.
 internal static partial class Program
 {
     static partial void AdrP5Tests(List<(string Name, Action Run)> tests) => tests.AddRange(AdrP5All());
@@ -19,6 +20,7 @@ internal static partial class Program
         (nameof(AdrP5StepsOverTwoPages), AdrP5StepsOverTwoPages),
         (nameof(AdrP5ACommitBetweenTwoPagesStartsAgain), AdrP5ACommitBetweenTwoPagesStartsAgain),
         (nameof(AdrP5PendingNullAndNoneOfEachList), AdrP5PendingNullAndNoneOfEachList),
+        (nameof(AdrP5ARecordChangedAndThePuzzleDidNot), AdrP5ARecordChangedAndThePuzzleDidNot),
         (nameof(AdrP5APageThatContradictsItselfIsNotShown), AdrP5APageThatContradictsItselfIsNotShown),
         (nameof(AdrP5APlaceIsNoPiece), AdrP5APlaceIsNoPiece),
         (nameof(AdrP5APageFollowsItsPiece), AdrP5APageFollowsItsPiece),
@@ -28,21 +30,33 @@ internal static partial class Program
         (nameof(AdrP5AReferenceBesideThePresent), AdrP5AReferenceBesideThePresent),
         (nameof(AdrP5AnotherSolveEndsThePages), AdrP5AnotherSolveEndsThePages),
         (nameof(AdrP5ThePageAsksOnceAFrameAndOnlyInSight), AdrP5ThePageAsksOnceAFrameAndOnlyInSight),
-        (nameof(AdrP5ALayersSwitchIsNeverTheOldPictureFormOfTheBrief), AdrP5ALayersSwitchIsNeverTheOldPictureFormOfTheBrief),
-        (nameof(AdrP5OpeningAsksAndClosingDoesNotFormOfTheBrief), AdrP5OpeningAsksAndClosingDoesNotFormOfTheBrief),
-        (nameof(AdrP5ALockStandsOnlyAfterItsReceiptFormOfTheBrief), AdrP5ALockStandsOnlyAfterItsReceiptFormOfTheBrief),
-        (nameof(AdrP5OrbitsByThemselvesFormOfTheBrief), AdrP5OrbitsByThemselvesFormOfTheBrief),
-        (nameof(AdrP5ALayerThatCannotBeJudgedFormOfTheBrief), AdrP5ALayerThatCannotBeJudgedFormOfTheBrief),
-        (nameof(AdrP5TouchedLightsUpTheSameLayersFormOfTheBrief), AdrP5TouchedLightsUpTheSameLayersFormOfTheBrief),
-        (nameof(AdrP5WhatALayerHoldsIsChangedFromItsMembersFormOfTheBrief), AdrP5WhatALayerHoldsIsChangedFromItsMembersFormOfTheBrief),
-        (nameof(AdrP5TheButtonAtAPieceTakesThePieceFormOfTheBrief), AdrP5TheButtonAtAPieceTakesThePieceFormOfTheBrief),
-        (nameof(AdrP5ADraggedLockAsksWhichFormOfTheBrief), AdrP5ADraggedLockAsksWhichFormOfTheBrief),
-        (nameof(AdrP5AGroupFromWhatIsChosenFormOfTheBrief), AdrP5AGroupFromWhatIsChosenFormOfTheBrief),
-        (nameof(AdrP5ThePartComesWithTheFirstLockFormOfTheBrief), AdrP5ThePartComesWithTheFirstLockFormOfTheBrief),
+        (nameof(AdrP5ALayersSwitchIsNeverTheOldPicture), AdrP5ALayersSwitchIsNeverTheOldPicture),
+        (nameof(AdrP5OpeningAsksAndClosingDoesNot), AdrP5OpeningAsksAndClosingDoesNot),
+        (nameof(AdrP5ALockStandsOnlyAfterItsReceipt), AdrP5ALockStandsOnlyAfterItsReceipt),
+        (nameof(AdrP5OrbitsByThemselves), AdrP5OrbitsByThemselves),
+        (nameof(AdrP5ALayerThatCannotBeJudged), AdrP5ALayerThatCannotBeJudged),
+        (nameof(AdrP5TouchedLightsUpTheSameLayers), AdrP5TouchedLightsUpTheSameLayers),
+        (nameof(AdrP5ARefusalNamesItsLayer), AdrP5ARefusalNamesItsLayer),
+        (nameof(AdrP5APlaceByItself), AdrP5APlaceByItself),
+        (nameof(AdrP5ABlockAndItsLayer), AdrP5ABlockAndItsLayer),
+        (nameof(AdrP5NamesThatAreTypedIntoALayer), AdrP5NamesThatAreTypedIntoALayer),
+        (nameof(AdrP5NothingIsLockedOnlyWhereTheListIsEmpty), AdrP5NothingIsLockedOnlyWhereTheListIsEmpty),
+        (nameof(AdrP5WhatALayerHoldsIsChangedFromItsMembers), AdrP5WhatALayerHoldsIsChangedFromItsMembers),
+        (nameof(AdrP5TheButtonAtAPieceTakesThePiece), AdrP5TheButtonAtAPieceTakesThePiece),
+        (nameof(AdrP5ADraggedLockAsksWhich), AdrP5ADraggedLockAsksWhich),
+        (nameof(AdrP5AGroupFromWhatIsChosen), AdrP5AGroupFromWhatIsChosen),
+        (nameof(AdrP5ThePartComesWithTheFirstLock), AdrP5ThePartComesWithTheFirstLock),
         (nameof(AdrP5AHostWithoutLayersLocksOrbits), AdrP5AHostWithoutLayersLocksOrbits),
         (nameof(AdrP5NextIsTheSolversAloneFormOfTheBrief), AdrP5NextIsTheSolversAloneFormOfTheBrief),
         (nameof(AdrP5NextOfAnotherOrbitAsksFirstFormOfTheBrief), AdrP5NextOfAnotherOrbitAsksFirstFormOfTheBrief),
         (nameof(AdrP5AHostWithoutNextOffersNone), AdrP5AHostWithoutNextOffersNone),
+        (nameof(AdrP5NothingMovesUnderThePointer), AdrP5NothingMovesUnderThePointer),
+        (nameof(AdrP5TheRowsOfAPage), AdrP5TheRowsOfAPage),
+        (nameof(AdrP5TheRowsOfTheLocks), AdrP5TheRowsOfTheLocks),
+        (nameof(AdrP5APlaceIsNamedWithItsSign), AdrP5APlaceIsNamedWithItsSign),
+        (nameof(AdrP5WhatIsChosenForALayer), AdrP5WhatIsChosenForALayer),
+        (nameof(AdrP5ARowMeansThePlaceOfItsPage), AdrP5ARowMeansThePlaceOfItsPage),
+        (nameof(AdrP5WhatWasTypedStaysWhereNothingWent), AdrP5WhatWasTypedStaysWhereNothingWent),
     };
 
     private const string P5NotBuilt = "KN5:input.row_not_built";
@@ -75,29 +89,34 @@ internal static partial class Program
         public (string Record, long Version)[] Macros = [("macro/ring", 2)];
         // Whether solve.locks and the rows of the layers are there; whether solve.roles has Next.
         public bool Layered = true, Nexts = true;
+        // An engine from before the last push of P5-H puts a place into an open layer too.
+        public bool Older;
         public readonly List<P5Layer> Layers = new();
         public readonly SortedSet<int> Locked = new();
         public int Omitted;
         public (int Piece, int To)? Next;
         public long NextVersion = 1;
         public int? Orbit = 3, Target, A, B;
-        public string? Refuses, Busy;
-        public JsonArray? RefusedTouched;
+        public string? Refuses, Busy, NoPage;
+        public readonly Dictionary<string, SortedSet<int>> Blocks = new() { ["current"] = [], ["home"] = [] };
+        public readonly HashSet<string> Sets = new();
         public Action? OnPrepare, Meanwhile;
         public readonly List<string> Sent = new(), Said = new(), Asked = new();
         public PiecePages? Pages;
         public LockLayers? Locks;
         public SolveStrip? Strip;
         public CommandReceipt? Last;
+        private string? Code;
         private long sequence;
+        private const string Gone = "This layer is gone, or it was changed since.";
 
         private JsonObject Revision => new() { ["session"] = "solve", ["epoch"] = 1, ["identity"] = "full", ["mode"] = Mode, ["head"] = "e" + State, ["state"] = State, ["workspace"] = Workspace, ["protection"] = Protection, ["digest"] = "d" + State };
         public SolveMoment Moment => SolveMoment.Of(Opening, Revision.ToJsonString())!;
 
-        public CommandReceipt Tell(CommandOutcome outcome = CommandOutcome.Committed, string? row = null, string? message = null, IReadOnlyList<LockTouch>? touched = null, HistoryWay? way = null)
+        public CommandReceipt Tell(CommandOutcome outcome = CommandOutcome.Committed, string? row = null, string? message = null, HistoryWay? way = null, string? code = null, ulong? preview = null)
         {
-            Last = new K2MacHost().Receipt(outcome, message) with { Sequence = ++sequence, Moment = Moment, Row = row, EngineRevision = Engine, Way = way };
-            Pages?.Take(Last); Locks?.Take(Last, touched); Strip?.Take(Last);
+            Last = new K2MacHost().Receipt(outcome, message) with { Sequence = ++sequence, Moment = Moment, Row = row, EngineRevision = Engine, Way = way, Code = code, Preview = preview };
+            Pages?.Take(Last); Locks?.Take(Last); Strip?.Take(Last);
             return Last;
         }
 
@@ -122,6 +141,8 @@ internal static partial class Program
 
         public string? Prepare() { Action? now = OnPrepare; OnPrepare = null; now?.Invoke(); return Busy; }
         public void Say(string row, string why) { P5Plain(why); Said.Add(row + ": " + why); }
+        public readonly List<string> Told = new();
+        void IRailHost.Tell(string row, string words) { P5Plain(words); Told.Add(row + ": " + words); }
 
         private JsonNode? Page(JsonNode asked)
         {
@@ -140,7 +161,7 @@ internal static partial class Program
         private JsonNode Listed(P5Layer one) => new JsonObject
         {
             ["layer"] = one.Ref, ["orbit"] = null, ["name"] = one.Name, ["on"] = one.On, ["places"] = one.Places.Count, ["pieces"] = one.Pieces.Count, ["orbits"] = JsonSerializer.SerializeToNode(one.Orbits),
-            ["groups"] = new JsonArray(one.Groups.Select(group => (JsonNode)new JsonObject { ["name"] = group["set/".Length..], ["kind"] = "position", ["members"] = 40, ["missing"] = one.Unjudged != null }).ToArray()), ["slots"] = 212, ["unjudged"] = one.Unjudged?.DeepClone(),
+            ["groups"] = new JsonArray(one.Groups.Select(group => (JsonNode)new JsonObject { ["name"] = group.Split('/')[1], ["kind"] = "position", ["members"] = 40, ["missing"] = one.Unjudged != null }).ToArray()), ["slots"] = 212, ["unjudged"] = one.Unjudged?.DeepClone(),
         };
 
         private JsonNode? Lock(JsonNode asked)
@@ -176,13 +197,14 @@ internal static partial class Program
             string? code = null, message = null; JsonNode? value = null;
             switch (read)
             {
+                case "solve.piece" when NoPage is { } no: (code, message) = ("KN5:state.unavailable", no); break;
                 case "solve.piece": value = Page(asked); break;
                 case "solve.roles": value = Roles(); break;
                 case "solve.locks" when !Layered: (code, message) = (P5NotBuilt, "`solve.locks` is not in this build yet"); break;
-                case "solve.locks": value = Lock(asked); if (value == null) (code, message) = ("KN5:stale.revision_changed", "that layer has changed"); break;
+                case "solve.locks": value = Lock(asked); if (value == null) (code, message) = ("KN5:stale.revision_changed", Gone); break;
                 case "object.find":
-                    string name = (string)asked["text"]!; int place = Enumerable.Range(0, 2000).First(id => PlaceNames.Place(id) == name);
-                    value = new JsonObject { ["object"] = new JsonObject { ["kind"] = "position", ["id"] = place, ["name"] = name }, ["places"] = Mode == "jumble_off" ? new JsonObject { ["home"] = new JsonArray(0), ["slots"] = null, ["cell"] = null, ["occupant"] = Stands.GetValueOrDefault(place, place) } : null };
+                    string name = (string)asked["text"]!; bool ofPiece = !name.StartsWith('@'); int place = Enumerable.Range(0, 2000).First(id => PlaceNames.Piece(id) == name.TrimStart('@'));
+                    value = new JsonObject { ["object"] = new JsonObject { ["kind"] = ofPiece ? "piece" : "position", ["id"] = place, ["name"] = name }, ["places"] = Mode == "jumble_off" ? new JsonObject { ["home"] = new JsonArray(0), ["slots"] = null, ["cell"] = null, ["occupant"] = Stands.GetValueOrDefault(place, place) } : null };
                     break;
             }
             // The answer is of the state in which the host read it. What happens under the reading comes after that.
@@ -195,20 +217,21 @@ internal static partial class Program
         private string? Row(string row, JsonNode given, bool confirmed)
         {
             P5Layer? Named() => Layers.FirstOrDefault(one => JsonNode.DeepEquals(one.Ref, given["layer"]));
-            const string asks = "letting something go needs confirmation";
+            string Asks(string name) => $"The layer {name} is closed, and this lets go of something that it holds. Confirm it.";
+            string? Holds(string record) => Layers.FirstOrDefault(one => one.On && one.Groups.Contains(record)) is { } by ? $"The layer {by.Name} is closed and holds the {record.Replace('/', ' ')}, which cannot change until it is open." : null;
             switch (row)
             {
                 case "protection.layer.switch":
-                    if (Named() is not { } switched) return "that layer has changed";
-                    if (!(bool)given["on"]! && !confirmed) return asks;
+                    if (Named() is not { } switched) return Gone;
+                    if (!(bool)given["on"]! && !confirmed) return Asks(switched.Name);
                     (switched.On, switched.Version) = ((bool)given["on"]!, switched.Version + 1); return null;
-                case "protection.layer.remove": return Named() is not { } gone ? "that layer has changed" : !confirmed ? asks : Layers.Remove(gone) ? null : "";
+                case "protection.layer.remove": return Named() is not { } gone ? Gone : gone.On && !confirmed ? Asks(gone.Name) : Layers.Remove(gone) ? null : "";
                 case "protection.layer.save":
                     P5Layer? layer = given.AsObject().ContainsKey("layer") ? Named() : new P5Layer(Layers.Select(one => one.Number).DefaultIfEmpty().Max() + 1, "");
-                    if (layer == null) return "that layer has changed";
+                    if (layer == null) return Gone;
                     SortedSet<int> Set(string field) => new(given["holds"]![field]!.AsArray().Select(one => (int)one!));
                     var groups = new SortedSet<string>(given["holds"]!["groups"]!.AsArray().Select(one => (string)one!), StringComparer.Ordinal);
-                    if (layer.On && !confirmed && Layers.Contains(layer) && (layer.Places.Except(Set("places")).Any() || layer.Pieces.Except(Set("pieces")).Any() || layer.Orbits.Except(Set("orbits")).Any() || layer.Groups.Except(groups).Any())) return asks;
+                    if (layer.On && !confirmed && Layers.Contains(layer) && (layer.Places.Except(Set("places")).Any() || layer.Pieces.Except(Set("pieces")).Any() || layer.Orbits.Except(Set("orbits")).Any() || layer.Groups.Except(groups).Any())) return Asks(layer.Name);
                     if (!Layers.Contains(layer)) Layers.Add(layer); else layer.Version++;
                     (layer.Name, layer.On, layer.Places, layer.Pieces, layer.Orbits, layer.Groups) = ((string)given["name"]!, (bool)given["on"]!, Set("places"), Set("pieces"), Set("orbits"), groups);
                     return null;
@@ -222,7 +245,30 @@ internal static partial class Program
                     if (Next is not { } next || (string)given["bookmark"]!["record"]! != "solving/next" || (long)given["bookmark"]!["version"]! != NextVersion) return "that Next has changed";
                     if (row == "target.next.activate") { if (P5Tables.Value.Orbit(next.Piece) != Orbit) (Orbit, A, B) = (P5Tables.Value.Orbit(next.Piece), null, null); Target = next.To; }
                     (Next, NextVersion) = (null, NextVersion + 1); return null;
-                case "set.save": return null;
+                case "protection.position.protect":
+                    Equal((string)given["mode"]!, "exact", "a place is locked with the piece as it is turned"); int place = (int)given["position"]!;
+                    P5Layer[] named = Layers.Where(one => one.Name == "Places").OrderBy(one => one.Number).ToArray();
+                    if (!Older && named.Length > 0 && !named.Any(one => one.On)) return $"The layer Places is open, and an open layer holds nothing. Close it first, and it takes the place {place}.";
+                    if (named.FirstOrDefault(one => Older || one.On) is not { } places) Layers.Add(places = new P5Layer(Layers.Select(one => one.Number).DefaultIfEmpty().Max() + 1, "Places") { Version = 0 });
+                    if (!places.Places.Add(place)) return $"The layer Places holds the place {place} already.";
+                    places.Version++; return null;
+                case "protection.position.release":
+                    Equal((string)given["mode"]!, "both"); if (Layers.FirstOrDefault(one => one.Name == "Places" && one.Places.Contains((int)given["position"]!)) is not { } from) return $"The layer Places does not hold the place {given["position"]}.";
+                    if (from.On && !confirmed) return Asks("Places");
+                    from.Places.Remove((int)given["position"]!); from.Version++; return null;
+                case "set.save":
+                    string set = "set/" + (string)given["name"]!;
+                    if (Holds(set) is { } held) return held;
+                    if (Sets.Contains(set) && (bool?)given["replace"] != true) { Code = LockLayers.GroupStands; return "a saved set has this name"; }
+                    Sets.Add(set); return null;
+                case "block.add_current" or "block.add_home":
+                    string block = row["block.add_".Length..]; if (Holds("block/" + block) is { } kept) return kept;
+                    Equal(given["revision"] != null, block == "current", "the revision of a block"); Equal((string)given["mode"]!, "exact"); Blocks[block].UnionWith(given["positions"]!.AsArray().Select(one => (int)one!)); return null;
+                case "block.remove":
+                    int goes = (int)given["requirement"]!["position"]!; string[] having = Blocks.Where(one => one.Value.Contains(goes) && ((string?)given["requirement"]!["block"] ?? one.Key) == one.Key).Select(one => one.Key).ToArray();
+                    if (having.Length != 1) return having.Length == 0 ? $"No block has the place {goes}." : $"Both blocks have the place {goes}. Say of which one it goes.";
+                    if (Holds("block/" + having[0]) is { } stays) return stays;
+                    Blocks[having[0]].Remove(goes); return null;
                 default: return "no such row";
             }
         }
@@ -231,9 +277,9 @@ internal static partial class Program
         {
             Sent.Add(row + " " + args); JsonNode given = JsonNode.Parse(args)!; bool confirmed = (bool?)given["confirm"] == true;
             Check(confirms == confirmed, "a confirmation goes without the solver's second press: " + row); Check(!args.Contains("null", StringComparison.Ordinal), "an argument that is left out goes as null: " + args);
-            string? refused = Refuses ?? Row(row, given, confirmed); Refuses = null;
+            Code = null; string? refused = Refuses ?? Row(row, given, confirmed); Refuses = null;
             if (refused == null) { Workspace++; if (row.StartsWith("protection.", StringComparison.Ordinal)) Protection++; }
-            return new SentCall(SentState.Ended) { Receipt = Tell(refused == null ? CommandOutcome.Committed : CommandOutcome.Refused, row, refused, refused == null || RefusedTouched == null ? null : LockTouch.OfReceipts(new JsonObject { ["receipts"] = new JsonArray(new JsonObject { ["sequence"] = 1, ["error"] = new JsonObject { ["touched"] = RefusedTouched.DeepClone() } }) }.ToJsonString())[1]) };
+            return new SentCall(SentState.Ended) { Receipt = Tell(refused == null ? CommandOutcome.Committed : CommandOutcome.Refused, row, refused, code: refused == null ? null : Code ?? "KN5:input.named_object_invalid", preview: (ulong?)given["preview"]) };
         }
     }
 
@@ -309,6 +355,18 @@ internal static partial class Program
             host.Null.Clear(); (host.Filters, host.Groups, host.Macros) = ([], [], []); host.Line.Clear(); host.State++; host.Engine++; host.Tell(); Equal(Note(), "not known yet", list + " after \"not given\""); host.Frames(1); Equal(Note(), "none", list);
             host.State++; host.Engine++; host.Tell(); Equal(Note(), "not known yet", list + ": the old \"none\" stands");
         }
+    });
+
+    // A filter, a group or a macro was saved and the puzzle did not change: the page reads their names again, and its steps stand.
+    private static void AdrP5ARecordChangedAndThePuzzleDidNot() => P5With(() =>
+    {
+        int piece = P5Other(), other = P5Other(2); P5Host host = P5Pages(one => { one.Steps(piece).Add((5, 812, 812)); }); PiecePages pages = host.Pages!; pages.Choose(other, null); pages.Pin(pages.Chosen); pages.Choose(piece, null); PiecePage page = pages.Chosen!, kept = pages.Pinned[0]; host.Frames(2); pages.Show(kept); host.Frames(2); pages.Show(page);
+        foreach (string row in new[] { "filter.save", "set.save", "macro.save", "block.add_home", "desk.undo" })
+        {
+            host.Filters = ["ring", row]; host.Tell(CommandOutcome.Committed, row); Equal((page.Filters.Note, kept.Filters.Note, page.Steps.Note), (SolveRail.EarlierState, SolveRail.EarlierState, (string?)null), row);
+            host.Frames(1); Sequence(page.Filters.Items!, ["ring", row]); Equal(page.Filters.Note, null); pages.Show(kept); host.Frames(1); Sequence(kept.Filters.Items!, ["ring", row], "the pinned page"); pages.Show(page);
+        }
+        int reads = host.Reads; host.Tell(CommandOutcome.Committed, "view.focus"); host.Tell(CommandOutcome.Refused, "filter.save", "no"); host.Frames(3); Equal(host.Reads, reads, "a view or a refusal reads the page again"); Equal(page.Filters.Note, null);
     });
 
     private static void AdrP5APageThatContradictsItselfIsNotShown()
@@ -420,7 +478,7 @@ internal static partial class Program
     });
 
     // 4. The switch of a layer.
-    private static void AdrP5ALayersSwitchIsNeverTheOldPictureFormOfTheBrief()
+    private static void AdrP5ALayersSwitchIsNeverTheOldPicture()
     {
         P5Host host = P5Locks(one => { one.Layers.Add(new P5Layer(2, "Cross") { Version = 3, Places = [812], Pieces = [7], Orbits = [3], Groups = ["set/ring"] }); one.Layers.Add(new P5Layer(10, "Ring", false)); one.Locked.Add(5); }); LockLayers locks = host.Locks!;
         string Looks() => string.Join(" ", locks.Rows().Select(row => row.Name + ":" + row.Word));
@@ -445,7 +503,7 @@ internal static partial class Program
         host.Omitted = 1; host.State++; host.Tell(); host.Frames(1); Equal(locks.Note, "1 more layer not listed"); locks.Close(); Equal(locks.Note, SessionRows.NoSession);
     }
 
-    private static void AdrP5OpeningAsksAndClosingDoesNotFormOfTheBrief() => P5With(() =>
+    private static void AdrP5OpeningAsksAndClosingDoesNot() => P5With(() =>
     {
         P5Host host = P5Locks(one => { one.Layers.Add(new P5Layer(2, "Cross") { Version = 3, Places = [812], Orbits = [3, 4] }); one.Layers.Add(new P5Layer(3, "Ring", false) { Orbits = [4] }); one.Layers.Add(new P5Layer(4, "Edge") { Orbits = [4] }); one.Locked.Add(3); }); LockLayers locks = host.Locks!;
         locks.Switch("lock/3"); Equal(locks.Question, null, "closing asks"); Equal(host.Sent.Single(), """protection.layer.switch {"layer":{"record":"lock/3","version":1},"on":true}"""); Equal(locks.Rows()[1].Look, LockLook.NotKnown, "closed before the host said it"); host.Frames(1); Equal(locks.Rows()[1].Look, LockLook.Closed);
@@ -461,7 +519,7 @@ internal static partial class Program
     });
 
     // Never: a lock that looks set before the receipt, or without one.
-    private static void AdrP5ALockStandsOnlyAfterItsReceiptFormOfTheBrief()
+    private static void AdrP5ALockStandsOnlyAfterItsReceipt()
     {
         P5Host host = P5Locks(one => one.Layers.Add(new P5Layer(1, "Cross", false) { Pieces = [7] })); LockLayers locks = host.Locks!; int changes = 0; locks.Changed += () => { changes++; Check(host.Layers[0].On || locks.Rows().All(row => row.Look != LockLook.Closed), "closed before the host closed it"); };
         host.Refuses = "a place has no whole piece on it"; locks.Switch("lock/1"); Equal(locks.Rows()[0].Look, LockLook.NotKnown, "after a refusal"); host.Frames(1); Equal(locks.Rows()[0].Look, LockLook.Open, "a refused lock stands"); Check(changes > 0, "nobody was told");
@@ -472,7 +530,7 @@ internal static partial class Program
     }
 
     // 5. Orbits that are locked by themselves.
-    private static void AdrP5OrbitsByThemselvesFormOfTheBrief()
+    private static void AdrP5OrbitsByThemselves()
     {
         P5Host host = P5Locks(one => { one.Locked.UnionWith([3, 5]); one.Layers.Add(new P5Layer(1, "Cross") { Orbits = [7] }); }); LockLayers locks = host.Locks!; Sequence(locks.Rows().Select(row => (row.Key, row.Layer)), [("lock/1", true), ("orbit/3", false), ("orbit/5", false)]);
         locks.Switch("orbit/5"); Equal(locks.Question!.Words, "Open O05? Let go: the whole orbit."); locks.Answer(0); Equal(host.Sent.Single(), """protection.orbit.unlock {"orbit":5,"confirm":true}"""); host.Frames(1); Sequence(host.Locked, [3], "another orbit's lock went"); Equal(locks.Rows()[1].Look, LockLook.Closed);
@@ -485,9 +543,9 @@ internal static partial class Program
     }
 
     // 6. A layer that cannot be judged.
-    private static void AdrP5ALayerThatCannotBeJudgedFormOfTheBrief()
+    private static void AdrP5ALayerThatCannotBeJudged()
     {
-        foreach (var (form, why) in new (JsonNode, string)[] { (JsonValue.Create("its group ring is missing")!, "its group ring is missing"), (new JsonObject { ["why"] = "its group ring is missing" }, "its group ring is missing"), (new JsonObject { ["layer"] = 1 }, "the host gives no reason"), (JsonValue.Create(true)!, "the host gives no reason") })
+        foreach (var (form, why) in new (JsonNode, string)[] { (JsonValue.Create("its group ring is missing")!, "its group ring is missing"), (JsonValue.Create(true)!, "the host gives no reason") })
         {
             P5Host host = P5Locks(one => { one.Layers.Add(new P5Layer(1, "Cross") { Groups = ["set/ring"], Unjudged = form }); one.Layers.Add(new P5Layer(2, "Ring") { Pieces = [7] }); }); LockLayers locks = host.Locks!; LockRow row = locks.Rows()[0];
             Check(row.Look == LockLook.Unjudged && row.Look != locks.Rows()[1].Look && row.Word != locks.Rows()[1].Word, "it looks like any closed layer"); Equal(row.Why, $"Every change of the puzzle is refused while Cross is closed: {why}. Open it to go on."); P5Plain(row.Why); P5Plain(row.Word); Equal(row.Holds, "ring (missing)"); Equal(locks.Rows()[1].Why, null);
@@ -496,26 +554,100 @@ internal static partial class Program
     }
 
     // 7. What a word would touch.
-    private static void AdrP5TouchedLightsUpTheSameLayersFormOfTheBrief()
+    private static void AdrP5TouchedLightsUpTheSameLayers()
     {
         const string list = """[{"layer":{"record":"lock/2","version":3},"name":"Cross","step":5,"pieces":[7],"more":0},{"layer":{"record":"lock/10","version":1},"name":"Ring","step":1,"pieces":[8,9],"more":70},{"layer":null,"orbit":5,"name":"O05","step":null,"pieces":[],"more":0}]""";
+        static string Answer(string touched, bool stale = false) => $"{{\"type\":\"operation_preview\",\"preview\":9,\"stale\":{(stale ? "true" : "false")},\"value\":{{}},\"effect\":{{\"touched\":{touched}}}}}";
+        const string refusal = "The layer Ring is closed and holds 72 pieces that turn 1 would move, the first of them piece 8.";
         P5Host host = P5Locks(one => { one.Layers.Add(new P5Layer(2, "Cross") { Version = 3, Pieces = [7] }); one.Layers.Add(new P5Layer(4, "Free", false) { Pieces = [7] }); one.Layers.Add(new P5Layer(10, "Ring") { Pieces = [8, 9] }); one.Locked.Add(5); }); LockLayers locks = host.Locks!;
         string Lit() => string.Join(" ", locks.Rows().Where(row => row.Touched).Select(row => row.Key));
-        IReadOnlyList<LockTouch> said = LockTouch.OfPreview($"{{\"id\":9,\"touched\":{list}}}")!; int reads = host.Reads;
-        locks.Preview(9, said); Equal(Lit(), "lock/2 lock/10 orbit/5"); Sequence(locks.Touched.Select(one => one.Name), ["Cross", "Ring", "O05"], "the first is not the first by number"); Sequence(locks.Touched.Select(one => one.Words), ["Cross holds 7, at turn 5", "Ring holds 8, 9 and 70 more, at turn 1", "O05 holds it"]); Equal(locks.Lit.Slots.Count, 0, "slots that nobody told"); Sequence(locks.Lit.Orbits, [5]);
+        IReadOnlyList<LockTouch> said = LockTouch.OfPreview(Answer(list))!; int reads = host.Reads;
+        locks.Preview(9, said); Equal(Lit(), "lock/2 lock/10 orbit/5"); Check(!locks.Refuses, "a preview refuses nothing"); Sequence(locks.Touched.Select(one => one.Name), ["Cross", "Ring", "O05"], "the first is not the first by number"); Sequence(locks.Touched.Select(one => one.Words), ["Cross holds 7, at turn 5", "Ring holds 8, 9 and 70 more, at turn 1", "O05 holds it"]); Equal(locks.Lit.Slots.Count, 0, "slots that nobody told"); Sequence(locks.Lit.Orbits, [5]);
         host.Frames(1); Sequence(locks.Lit.Slots, [20, 21]); host.Frames(1); Sequence(locks.Lit.Slots, [20, 21, 100, 101], "one layer a frame"); host.Frames(5); Equal(host.Reads, reads + 2); Sequence(host.Asked.TakeLast(2), ["""{"read":"solve.locks","layer":{"record":"lock/2","version":3},"slots":true}""", """{"read":"solve.locks","layer":{"record":"lock/10","version":1},"slots":true}"""]);
-        // The refused receipt carries the same list and lights the same layers, also when its preview goes.
-        host.RefusedTouched = JsonNode.Parse(list)!.AsArray(); host.Refuses = "Cross holds it"; host.Send("operation.commit", "{}", false); Sequence(locks.Touched.Select(one => one.Key), said.Select(one => one.Key)); Equal(Lit(), "", "a lit row before the host has said how it stands"); locks.Preview(null, null); host.Frames(1); Equal(Lit(), "lock/2 lock/10 orbit/5"); host.Frames(2); Sequence(locks.Lit.Slots, [20, 21, 100, 101]);
+        Check(ReferenceEquals(locks.Lit.Slots, locks.Lit.Slots), "what lights up is worked out at each asking");
+        // The refused receipt names one layer and lights all that its preview touches, also while that preview stands on and when it goes.
+        host.Refuses = refusal; host.Send("operation.commit", """{"preview":9}""", false); Sequence(locks.Touched.Select(one => one.Key), said.Select(one => one.Key)); Check(locks.Refuses, "a refusal looks like a preview"); Equal(Lit(), "", "a lit row before the host has said how it stands");
+        locks.Preview(9, said); locks.Preview(9, LockTouch.OfPreview(Answer(list))); Check(locks.Refuses, "the preview that was refused stands on, and took the refusal away"); locks.Preview(null, null); host.Frames(1); Equal(Lit(), "lock/2 lock/10 orbit/5"); host.Frames(2); Sequence(locks.Lit.Slots, [20, 21, 100, 101]);
         // The next receipt ends it, and so does another word.
-        host.RefusedTouched = null; host.State++; host.Tell(); host.Frames(1); Equal((Lit(), locks.Touched.Count, locks.Lit.Slots.Count), ("", 0, 0)); locks.Preview(10, said); host.State++; host.Tell(); Equal(locks.Touched.Count, 0, "the preview of an older state");
-        locks.Preview(11, said); locks.Preview(12, LockTouch.OfPreview("{\"id\":12,\"touched\":[]}")); Equal(locks.Touched.Count, 0, "another word's layers");
-        // Both forms of a receipt, a stale preview, and answers without the list.
-        Equal(LockTouch.OfReceipts($"{{\"receipts\":[{{\"sequence\":4,\"code\":\"x\",\"touched\":{list}}},{{\"sequence\":5}}]}}").Single().Key, 4L); Equal(LockTouch.OfPreview($"{{\"stale\":true,\"touched\":{list}}}"), null); Equal(LockTouch.OfPreview("{}"), null); Equal(LockTouch.OfPreview("no"), null); Equal(LockTouch.OfReceipts("no").Count, 0);
+        host.State++; host.Tell(); host.Frames(1); Equal((Lit(), locks.Touched.Count, locks.Lit.Slots.Count, locks.Refuses), ("", 0, 0, false)); locks.Preview(10, said); host.State++; host.Tell(); Equal(locks.Touched.Count, 0, "the preview of an older state");
+        locks.Preview(11, said); locks.Preview(12, LockTouch.OfPreview(Answer("[]"))); Equal(locks.Touched.Count, 0, "another word's layers");
+        host.Refuses = refusal; host.Send("operation.commit", """{"preview":12}""", false); Check(locks.Refuses, "refused without a list"); locks.Preview(12, null); Check(locks.Refuses, "the same preview told again"); locks.Preview(13, null); Check(!locks.Refuses && locks.Touched.Count == 0, "another word stands now");
+        Equal(LockTouch.OfPreview(Answer(list, true)), null); Equal(LockTouch.OfPreview("{}"), null); Equal(LockTouch.OfPreview("no"), null); Equal(LockTouch.OfPreview(Answer("[{\"layer\":{\"record\":\"lock/2\",\"version\":3},\"name\":\"Cross\",\"step\":null,\"pieces\":[],\"more\":0,\"unjudged\":\"set ring is missing\"}]"))!.Single().Words, "Cross cannot be judged: set ring is missing. Open it to go on");
         // Out of sight the slots are read all the same, since the views light up.
-        locks.Preview(13, said); host.State++; host.RefusedTouched = JsonNode.Parse(list)!.AsArray(); host.Refuses = "no"; host.Send("operation.commit", "{}", false); for (int i = 0; i < 3; i++) locks.Step(false, false); Equal(locks.Lit.Slots.Count, 4);
+        locks.Preview(14, said); host.State++; host.Refuses = refusal; host.Send("operation.commit", """{"preview":14}""", false); for (int i = 0; i < 3; i++) locks.Step(false, false); Equal(locks.Lit.Slots.Count, 4);
     }
 
-    private static void AdrP5WhatALayerHoldsIsChangedFromItsMembersFormOfTheBrief() => P5With(() =>
+    // Each sentence of the engine (locks.rs, lock_rows.rs) names its layer: of a turn, of a set or a block, and of a step back of the desk.
+    private static void AdrP5ARefusalNamesItsLayer()
+    {
+        P5Host host = P5Locks(one => { one.Layers.Add(new P5Layer(1, "A") { Pieces = [7] }); one.Layers.Add(new P5Layer(2, "A is closed and B", true) { Groups = ["set/ring", "block/current"] }); one.Layers.Add(new P5Layer(3, "Off", false)); }); LockLayers locks = host.Locks!;
+        foreach (var (row, message, key, words) in new[]
+        {
+            ("twist.execute", "The layer A is closed and holds piece 7, which turn 1 would move.", "lock/1", "A holds 7, at turn 1"), ("jumble.turn", "The layer A is closed and holds piece 7, which this would move.", "lock/1", "A holds 7"),
+            ("operation.commit", "The layer A is closed and B is closed and holds 3 pieces that turn 12 would move, the first of them piece 9.", "lock/2", "A is closed and B holds 9 and 2 more, at turn 12"),
+            ("operation.commit", "The layer A is closed and holds orbits that turn 2 would change.", "lock/1", "A holds it, at turn 2"), ("twist.execute", "The layer A is closed and cannot be judged: no piece stands whole on the place 812. Open it first.", "lock/1", "A cannot be judged: no piece stands whole on the place 812. Open it to go on"),
+            ("set.save", "The layer A is closed and B is closed and holds the set ring, which cannot change until it is open.", "lock/2", "A is closed and B holds the set ring, which stays as it is until A is closed and B is open"),
+            ("block.remove", "The layer A is closed and B is closed and holds the block current, which cannot change until it is open.", "lock/2", "A is closed and B holds the block current, which stays as it is until A is closed and B is open"),
+            ("desk.undo", "The layer A is closed and B is closed and holds the block current, which cannot change until it is open.", "lock/2", "A is closed and B holds the block current, which stays as it is until A is closed and B is open"),
+        })
+        {
+            host.Tell(CommandOutcome.Refused, row, message); Equal(locks.Touched.Single().Key, key, message); Equal(locks.Touched[0].Words, words, message); host.Frames(1); Equal(locks.Rows().Single(one => one.Touched).Key, key, message);
+        }
+        foreach (string other in new[] { "The disk is full.", "The layer Off is closed and holds piece 7, which turn 1 would move.", "The layer A is closed, and this lets go of something that it holds. Confirm it.", "The layer Z is closed and holds piece 7, which turn 1 would move." })
+        { host.Tell(CommandOutcome.Refused, "twist.execute", other); host.Frames(1); Equal(locks.Touched.Count, 0, other); }
+        // A layer that came since the locks were read: the sentence waits for them.
+        host.Layers.Add(new P5Layer(9, "Z")); host.Tell(CommandOutcome.Refused, "twist.execute", "The layer Z is closed and holds piece 7, which turn 1 would move."); Equal(locks.Touched.Count, 0); host.Frames(1); Equal(locks.Touched.Single().Key, "lock/9");
+    }
+
+    // A lock of one place goes into the host's layer "Places", and the window says whether that layer holds it yet.
+    private static void AdrP5APlaceByItself() => P5With(() =>
+    {
+        P5Host host = P5Locks(); LockLayers locks = host.Locks!; string at = PlaceNames.Place(812);
+        locks.LockPlace(812); Equal(host.Sent.Single(), """protection.position.protect {"position":812,"mode":"exact"}"""); Equal(host.Told.Single(), $"protection.position.protect: Places is closed and holds {at}"); Equal((locks.Rows().Single().Name, locks.Rows()[0].Look), ("Places", LockLook.Closed));
+        // An open layer holds nothing, so the host refuses it there, and no sentence says that the place is held.
+        host.Layers[0].On = false; host.Layers[0].Version++; host.Tell(CommandOutcome.Committed, "protection.layer.switch"); locks.LockPlace(40); Equal((host.Last!.Outcome, host.Told.Count), (CommandOutcome.Refused, 1)); host.Frames(3); Equal((host.Told.Count, locks.Rows()[0].Look), (1, LockLook.Open));
+        host.Older = true; locks.LockPlace(40); Equal(host.Told.Last(), "protection.position.protect: Places is open: it holds nothing until you close it"); Equal(host.Told.Count, 2);
+        locks.LockPlace(40); Equal(host.Told.Count, 2, "a refused lock says that it stands"); host.Frames(3); Equal(host.Told.Count, 2);
+        // An open layer lets it go at once, a closed one after a question, and a place that is not in it is said.
+        locks.FreePlace(40); Equal(host.Sent.Last(), """protection.position.release {"position":40,"mode":"both"}"""); Equal(locks.Question, null);
+        host.Layers[0].On = true; host.Tell(CommandOutcome.Committed, "protection.layer.switch"); int sent = host.Sent.Count; locks.FreePlace(812); Equal(host.Sent.Count, sent, "let go without a question"); Equal(locks.Question!.Words, $"Take out of Places? Let go: {at}."); locks.Answer(0); Equal(host.Sent.Last(), """protection.position.release {"position":812,"mode":"both","confirm":true}"""); Equal(host.Layers[0].Places.Count, 0);
+        locks.FreePlace(7); Equal(host.Said.Last(), $"protection.position.release: Places does not hold {PlaceNames.Place(7)}"); Equal(host.Sent.Count, sent + 1);
+        // Of two layers with that name, what is said is of the one that took the place.
+        foreach (bool older in new[] { false, true })
+        {
+            host = P5Locks(one => { one.Older = older; one.Layers.Add(new P5Layer(1, "Places", on: false)); one.Layers.Add(new P5Layer(2, "Places")); }); host.Locks!.LockPlace(812);
+            Equal(host.Told.Single(), "protection.position.protect: " + (older ? "Places is open: it holds nothing until you close it" : $"Places is closed and holds {at}"), "said of the other layer");
+        }
+    });
+
+    // The solver's blocks, and a closed layer that holds one.
+    private static void AdrP5ABlockAndItsLayer() => P5With(() =>
+    {
+        P5Host host = P5Locks(); LockLayers locks = host.Locks!; string now = host.Moment.Revision();
+        locks.AddToBlock(false, [812, 40, 812]); Equal(host.Sent.Last(), $"block.add_current {{\"positions\":[40,812],\"mode\":\"exact\",\"revision\":{now}}}"); locks.AddToBlock(true, [812]); Equal(host.Sent.Last(), """block.add_home {"positions":[812],"mode":"exact"}"""); locks.AddToBlock(true, []); Equal(host.Said.Last(), "block.add_home: choose a place first");
+        locks.TakeFromBlock(812, null); Equal(host.Last!.Message, "Both blocks have the place 812. Say of which one it goes."); locks.TakeFromBlock(812, "home"); Equal(host.Sent.Last(), """block.remove {"requirement":{"position":812,"block":"home"}}"""); Check(host.Blocks["home"].Count == 0 && host.Blocks["current"].Count == 2, "the other block's place went");
+        locks.New(LockHolds.Group("block/current"), "Cross"); int sent = host.Sent.Count; locks.TakeFromBlock(40, null); Equal(host.Last!.Outcome, CommandOutcome.Refused); Equal(host.Sent.Count, sent + 1); host.Frames(1); Equal((locks.Touched.Single().Name, locks.Rows().Single().Touched), ("Cross", true)); Equal(locks.Touched[0].Words, "Cross holds the block current, which stays as it is until Cross is open");
+        P5Plain(LockLayers.Joined("current")); Equal(LockLayers.Joined("home"), "the block home is together");
+    });
+
+    // What is typed beside "Add".
+    private static void AdrP5NamesThatAreTypedIntoALayer() => P5With(() =>
+    {
+        P5Host host = P5Locks(one => one.Layers.Add(new P5Layer(2, "Cross"))); LockLayers locks = host.Locks!; string piece = PlaceNames.Piece(40), place = PlaceNames.Place(812);
+        locks.AddNamed("lock/2", $" o05, {piece}, {place}, ring, Block current "); P5Layer layer = host.Layers[0]; Check(layer.Orbits.SetEquals([5]) && layer.Pieces.SetEquals([40]) && layer.Places.SetEquals([812]) && layer.Groups.SetEquals(["set/ring", "block/current"]), host.Sent.LastOrDefault() ?? "nothing was sent");
+        int sent = host.Sent.Count; locks.AddNamed("lock/2", "  , "); Equal(host.Said.Last(), "protection.layer.save: choose pieces or places first"); Equal(host.Sent.Count, sent);
+        // The solve changed while a name was read: nothing is written from it.
+        host.Meanwhile = () => { host.State++; host.Tell(); }; locks.AddNamed("lock/2", PlaceNames.Piece(41)); Equal(host.Sent.Count, sent); Check(host.Said.Last().StartsWith("protection.layer.save: ", StringComparison.Ordinal), host.Said.Last());
+    });
+
+    // Nothing is locked where the host's list is empty, and only there: a copy for practice brings its layers along.
+    private static void AdrP5NothingIsLockedOnlyWhereTheListIsEmpty()
+    {
+        var host = new P5Host(); var locks = host.Locks = new LockLayers(host); Equal(locks.Note, SessionRows.NoSession); host.Tell(); Equal(locks.Note, PiecePage.NotYet); host.Frames(1); Equal(locks.Note, "nothing is locked");
+        host.Layers.Add(new P5Layer(1, "Cross")); host.State++; host.Tell(); Equal(locks.Note, SolveRail.EarlierState, "an empty list of the state before says that nothing is locked"); host.Frames(1); Equal(locks.Note, null);
+    }
+
+    private static void AdrP5WhatALayerHoldsIsChangedFromItsMembers() => P5With(() =>
     {
         P5Host host = P5Locks(one => one.Layers.Add(new P5Layer(2, "Cross") { Version = 3, Places = [812], Pieces = [7], Groups = ["set/ring"], Orbits = [3] })); LockLayers locks = host.Locks!;
         locks.Add("lock/2", LockHolds.Place(40)); Equal(host.Sent.Last(), """protection.layer.save {"layer":{"record":"lock/2","version":3},"name":"Cross","holds":{"places":[40,812],"pieces":[7],"groups":["set/ring"],"orbits":[3]},"on":true}"""); Equal(locks.Question, null, "putting in asks");
@@ -523,7 +655,7 @@ internal static partial class Program
         locks.Rename("lock/2", "  "); Equal(host.Said.Last(), "protection.layer.save: a layer needs a name"); locks.Rename("lock/2", " Star "); Equal(host.Sent.Last(), """protection.layer.save {"layer":{"record":"lock/2","version":4},"name":"Star","holds":{"places":[40,812],"pieces":[7],"groups":["set/ring"],"orbits":[3]},"on":true}""");
         // A member of a closed layer is let go after a question; one of an open layer holds nothing.
         locks.TakeOut("lock/2", LockHolds.Piece(7)); Equal(host.Sent.Count, 2); Equal(locks.Question!.Words, $"Take out of Star? Let go: {PlaceNames.Piece(7)}."); locks.Answer(0); Equal(host.Sent.Last(), """protection.layer.save {"layer":{"record":"lock/2","version":5},"name":"Star","holds":{"places":[40,812],"pieces":[],"groups":["set/ring"],"orbits":[3]},"on":true,"confirm":true}""");
-        locks.Switch("lock/2"); locks.Answer(0); locks.TakeOut("lock/2", LockHolds.Orbit(3)); Check(host.Sent.Last().EndsWith("\"orbits\":[]},\"on\":false}", StringComparison.Ordinal), host.Sent.Last()); locks.Add("lock/2", LockHolds.Piece(9)); Equal(host.Said.Last(), "protection.layer.save: Star is open: it holds nothing until you close it");
+        locks.Switch("lock/2"); locks.Answer(0); locks.TakeOut("lock/2", LockHolds.Orbit(3)); Check(host.Sent.Last().EndsWith("\"orbits\":[]},\"on\":false}", StringComparison.Ordinal), host.Sent.Last()); locks.Add("lock/2", LockHolds.Piece(9)); Equal(host.Told.Last(), "protection.layer.save: Star is open: it holds nothing until you close it");
         // What the solver opened to look into follows the layer.
         host.Frames(2); locks.Look("lock/2"); Equal(locks.DetailNote("lock/2") ?? "read", "read"); host.Frames(2); Sequence(locks.Detail("lock/2")!.Holds.Pieces, [9]); host.State++; host.Tell(); Equal(locks.Detail("lock/2"), null, "members of the state before"); host.Frames(2); Sequence(locks.Detail("lock/2")!.Holds.Places, [40, 812]); locks.Look("lock/2"); Equal(locks.Opened, null);
         // New layers: a name of their own, closed from the start.
@@ -532,7 +664,7 @@ internal static partial class Program
         int sent = host.Sent.Count; host.Frames(2); host.Meanwhile = () => { host.State++; host.Tell(); }; locks.Rename("lock/2", "Other"); Equal(host.Sent.Count, sent); Equal(host.Said.Last(), "protection.layer.save: " + SolveRail.Moved);
     });
 
-    private static void AdrP5TheButtonAtAPieceTakesThePieceFormOfTheBrief() => P5With(() =>
+    private static void AdrP5TheButtonAtAPieceTakesThePiece() => P5With(() =>
     {
         P5Host host = P5Locks(one => one.Stands[812] = 40); LockLayers locks = host.Locks!;
         locks.ProtectPiece(40); Equal(host.Sent.Last(), """protection.layer.save {"name":"Pieces","holds":{"places":[],"pieces":[40],"groups":[],"orbits":[]},"on":true}""", "the piece and not its place");
@@ -541,7 +673,7 @@ internal static partial class Program
         locks.Switch("lock/2"); locks.Answer(0); locks.Remove("lock/2"); locks.Answer(0); locks.ProtectPiece(44); Check(host.Layers.Single().Pieces.Contains(44), "a layer that went"); host.Layers.Add(new P5Layer(5, "Edge")); locks.Add("lock/5", LockHolds.Piece(1)); host.Opening = "o2"; host.Tell(); locks.ProtectPiece(45); Check(host.Layers[0].Pieces.Contains(45), "a layer of the opening before");
     });
 
-    private static void AdrP5ADraggedLockAsksWhichFormOfTheBrief() => P5With(() =>
+    private static void AdrP5ADraggedLockAsksWhich() => P5With(() =>
     {
         P5Host host = P5Locks(one => one.Layers.Add(new P5Layer(2, "Cross"))); LockLayers locks = host.Locks!; int sent = 0;
         locks.Drop("lock/2", 40, 812); Equal(locks.Question!.Words, "The piece or its place?"); Sequence(locks.Question.Answers, ["Piece", "Place"]); host.Frames(5); Equal(host.Sent.Count, sent, "something was done before the answer"); locks.Answer(null); Equal(host.Sent.Count, sent);
@@ -550,13 +682,15 @@ internal static partial class Program
         host.Opening = "o2"; host.Layers.Clear(); host.Tell(); locks.Drop(null, 41, 812); locks.Answer(1); Equal((host.Layers.Single().Name, host.Layers[0].Places.Single(), host.Layers[0].Pieces.Count), ("Places", 812, 0));
     });
 
-    private static void AdrP5AGroupFromWhatIsChosenFormOfTheBrief()
+    private static void AdrP5AGroupFromWhatIsChosen()
     {
         P5Host host = P5Locks(); LockLayers locks = host.Locks!; locks.SaveGroup("ring", false, [9, 7, 9]); Equal(host.Sent.Last(), """set.save {"members":[7,9],"kind":"identity","name":"ring"}"""); locks.SaveGroup(" ring ", true, [812]); Equal(host.Sent.Last(), """set.save {"members":[812],"kind":"position","name":"ring"}""");
         locks.SaveGroup("", false, [7]); Equal(host.Said.Last(), "set.save: a group needs a name"); locks.SaveGroup("ring", false, []); Equal(host.Said.Last(), "set.save: choose pieces or places first"); Equal(host.Sent.Count, 2);
+        // The name stands already: nothing is replaced without the solver's word.
+        Equal(locks.Question!.Words, "A group ring stands already. Put 1 place there instead?"); locks.Answer(null); Equal(host.Sent.Count, 2); locks.SaveGroup("ring", true, [812, 40]); locks.Answer(0); Equal(host.Sent.Last(), """set.save {"members":[40,812],"kind":"position","name":"ring","replace":true}"""); Equal(locks.Question, null);
     }
 
-    private static void AdrP5ThePartComesWithTheFirstLockFormOfTheBrief()
+    private static void AdrP5ThePartComesWithTheFirstLock()
     {
         var host = new P5Host(); LockLayers locks = host.Locks = new LockLayers(host); host.Tell(); void Out(int frames) { for (int i = 0; i < frames; i++) locks.Step(false, false); }
         Out(5); Equal((locks.Filled, host.Reads), (false, 1), "once, to know whether there is one"); for (int i = 0; i < 4; i++) { host.State++; host.Tell(way: HistoryWay.Step); Out(2); } Equal(host.Reads, 1, "it reads out of sight at each turn");
@@ -573,6 +707,137 @@ internal static partial class Program
     }
 
     // 8. Next.
+    private static void AdrP5NothingMovesUnderThePointer()
+    {
+        PartLine Row(string key, string text, SwitchSign sign = SwitchSign.None) => new(key, [new("", Switch: sign, Act: sign == SwitchSign.None ? null : "switch"), new(text)], Stop: true);
+        double High(PartLine row) => row.Cells[1].Text.Length > 10 ? 40 : 20;
+        PartLine[] shown = [Row("a", "A", SwitchSign.On), Row("b", "B", SwitchSign.On), Row("c", "C")];
+        // Nowhere, or a row that stays at its height: the new rows come at once.
+        Check(HeldLines.Of(shown, [Row("x", "X"), .. shown], null, High) is { Waits: false, Rows.Count: 4 }, "held for nobody");
+        Equal(HeldLines.Of(shown, [.. shown, Row("x", "X")], "b", High).Waits, false); Equal(HeldLines.Of(shown, [Row("a", "A"), Row("b", "B2")], "b", High).Rows[1].Words.Trim(), "B2");
+        // One above it comes, goes or grows: the old ones stand, with their words of now.
+        foreach (PartLine[] wanted in new[] { new[] { Row("x", "X"), Row("a", "A2", SwitchSign.Off), shown[1], shown[2] }, [Row("a", "A is a long name", SwitchSign.Off), shown[1]] })
+        {
+            var (rows, waits) = HeldLines.Of(shown, wanted, "b", High); Check(waits, "a row moved under the pointer"); Sequence(rows.Select(row => row.Key), ["a", "b", "c"]); Equal(rows[0].Cells[0].Switch, SwitchSign.Off, "an old switch");
+        }
+        // One that went stands as gone: nothing of it can be pressed, and its switch says nothing any more.
+        var left = HeldLines.Of(shown, [shown[1]], "b", High); Check(left.Waits, "it moved up"); Equal((left.Rows[0].Gone, left.Rows[0].Acts.Count, left.Rows[0].Cells[0].Switch, left.Rows[0].Cells[0].Act), (true, 0, SwitchSign.NotKnown, null));
+        // The one under the pointer itself went, and a list of another solve has nothing of the one before.
+        Check(HeldLines.Of(shown, [shown[0]], "b", High) is { Waits: true, Rows: [_, { Gone: true }, _] }, "the row under the pointer"); Check(HeldLines.Of(shown, [], "b", High) is { Waits: false, Rows.Count: 0 }, "rows of another solve");
+    }
+
+    private static string P5Row(PartLine row) => row.Key + "|" + row.Words;
+
+    private static void AdrP5TheRowsOfAPage() => P5With(() =>
+    {
+        Equal(PieceRows.Of(new PiecePages(new P5Host(), new P5Host().Sight), null).Single().Words, "choose a piece first");
+        P5Host host = P5Pages(one => { one.Pending.Add("filters"); one.Null.Add("macros"); one.Groups = []; for (int i = 1; i <= 60; i++) one.Steps(7).Insert(0, (i, 7, 7)); }); PiecePages pages = host.Pages!; pages.Choose(7, 7); PiecePage page = pages.Chosen!;
+        string Note(string title) => PieceRows.Of(pages, page).Single(row => row.Key == "head/" + title).Words[(title.Length)..].Trim();
+        Sequence(new[] { "Filters", "Groups", "Macros", "Steps" }.Select(Note), ["not known yet", "not known yet", "not known yet", "not known yet"]); host.Frames(2);
+        Sequence(new[] { "Filters", "Groups", "Macros", "Steps" }.Select(Note), ["not known yet", "none", "not given", ""], "three that look the same");
+        IReadOnlyList<PartLine> rows = PieceRows.Of(pages, page); Equal(rows.DistinctBy(row => row.Key).Count(), rows.Count, "two rows of one key");
+        // The steps come last, each to its own row of the table, and the row after them asks for more.
+        Equal(rows[^1].Key, "more"); PartLine[] steps = rows.Where(row => row.Of is PieceStep).ToArray(); Equal(steps.Length, 50); Check(steps.All(row => row is { Stop: true, Act: PieceRows.OpenAct }), "a step that is no row"); Equal(rows.ToList().IndexOf(steps[0]), rows.Count - 51);
+        Check(rows.Where(row => row.Of is not PieceStep && row.Key != "more").All(row => row.Act == null), "a row that does nothing can be pressed");
+        pages.More(page); host.Frames(8); Check(PieceRows.Of(pages, page) is [.., { Of: PieceStep { Step: 1 } }], "the oldest step is the last row");
+        // After a change the rows of before have their mark, and none of them opens.
+        host.Pending.Clear(); host.Null.Clear(); host.Frames(8); host.Turn((9, 11)); rows = PieceRows.Of(pages, page); Equal(Note("Steps"), "earlier state"); Check(rows.Where(row => row.Of is PieceStep).ToArray() is { Length: > 0 } old && old.All(row => row.Act == null && row.Cells.All(cell => cell.Ink == PartCell.Old)), "a step of before opens");
+        // The stored value stands below the present one, and the one that differs is marked.
+        host.Frames(3); Equal(pages.SetReference(), null); Check(PieceRows.Of(pages, page).Where(row => row.Key.EndsWith("/was", StringComparison.Ordinal)).All(row => row.Cells[1].Ink == PartCell.Dim), "it differs from itself"); host.Turn((7, P5Other())); host.Frames(3);
+        Equal(PieceRows.Of(pages, page).Where(row => row.Key.EndsWith("/was", StringComparison.Ordinal) && row.Cells[1].Ink != PartCell.Dim).Select(row => row.Key).Order().First(), "field/Place/was");
+        // No page: the host's reason stands first and in plain words.
+        host.NoPage = "this solve is being read"; host.Turn((9, 12)); host.Frames(3); Equal(PieceRows.Of(pages, page)[0].Words.Trim(), RowWords.Plain(host.NoPage)); Equal(Note("Steps"), "not given");
+        foreach (PartLine row in PieceRows.Of(pages, page)) { P5Plain(row.Words); P5Plain(row.Tip); }
+    });
+
+    private static void AdrP5TheRowsOfTheLocks() => P5With(() =>
+    {
+        P5Host host = P5Locks(one => { one.Layers.Add(new P5Layer(1, "Cross") { Places = [812], Pieces = [7] }); one.Layers.Add(new P5Layer(2, "Ring", false) { Groups = ["set/ring"] }); one.Layers.Add(new P5Layer(3, "Lost") { Unjudged = "no piece stands at a place" }); one.Locked.Add(5); });
+        LockLayers locks = host.Locks!; PartLine Row(string key) => LockRows.Of(locks).Single(row => row.Key == key); SwitchSign Sign(string key) => Row(key).Cells[0].Switch;
+        // The row that makes one is always the first, and each other has a switch that says how it stands and the word beside it.
+        Equal(LockRows.Of(locks)[0].Act, LockRows.NewAct); string orbit = locks.Rows().Single(row => !row.Layer).Key;
+        Sequence(new[] { "lock/1", "lock/2", "lock/3", orbit }.Select(Sign), [SwitchSign.On, SwitchSign.Off, SwitchSign.Wrong, SwitchSign.On]);
+        Sequence(new[] { "lock/1", "lock/2", "lock/3", orbit }.Select(key => Row(key + "/says").Cells[0].Text), ["closed", "open", "closed, cannot be judged", "closed"]); Check(Row("lock/3/why").Words.Contains("Open it to go on", StringComparison.Ordinal), "no way out");
+        Sequence(new[] { "lock/1", "lock/2", "lock/3" }.Select(key => Row(key).Cells[0].Ink), ["mark.protected", "ink.off", "severity.warning"]); Check(LockRows.Of(locks).Where(row => row.Of is LockOf { Member: null } && row.Stop).All(row => row.Cells[0].Act == LockRows.SwitchAct), "a switch that cannot be pressed");
+        // An orbit by itself has no members and takes none.
+        Equal((Row(orbit).Enter, Row(orbit).Acts.Contains(LockRows.MembersAct)), (null, false));
+        // What a layer holds, each with its own way out.
+        locks.Look("lock/1"); host.Frames(3); PartLine[] members = LockRows.Of(locks).Where(row => row.Of is LockOf { Member: not null }).ToArray(); Sequence(members.Select(row => row.Cells[0].Text), ["place", "piece"], "a place was listed as a piece");
+        Check(members.All(row => row.Acts.Single() == LockRows.OutAct), "a member that cannot be taken out"); Sequence(((LockOf)members[0].Of!).Member!.Places, [812]); Sequence(((LockOf)members[1].Of!).Member!.Pieces, [7]);
+        // After a change no switch says anything until the host has.
+        host.State++; host.Tell(); Check(LockRows.Of(locks).Where(row => row.Of is LockOf && row.Stop).All(row => row.Cells[0].Switch == SwitchSign.NotKnown), "a switch of before the change"); Equal(Row("lock/2/says").Words.Trim(), "not known yet"); host.Frames(2); Equal(Sign("lock/2"), SwitchSign.Off);
+        // A refused turn: its layer is marked by a word too, and the sentence stands below. A word that only stands as a preview has other words.
+        host.Refuses = "The layer Cross is closed and holds piece 7, which turn 1 would move."; host.Send("twist.execute", "{}", false); host.Frames(2); Equal(Row("lock/1/says").Cells[0].Text, "closed, touched"); Equal(Row("lock/1").Cells[0].Ink, "state.invalid"); Equal(LockRows.Below(locks)[0].Text, "Refused");
+        locks.Preview(4, [new LockTouch(new LayerRef("lock/1", 1), null, "Cross", 1, [7], 0)]); Equal(LockRows.Below(locks)[0].Text, "Would touch"); Equal(LockRows.Below(locks)[1].Text, $"Cross holds {PlaceNames.Piece(7)}, at turn 1");
+        foreach (PartLine row in LockRows.Of(locks)) { P5Plain(row.Words); P5Plain(row.Tip); foreach (PartCell cell in row.Cells) P5Plain(cell.Tip); }
+        // No solve: nothing to make one in. A host without layers: none either.
+        locks.Close(); Equal(LockRows.Of(locks).Count, 0); host = P5Locks(one => { one.Layered = false; one.Locked.Add(5); }); Check(LockRows.Of(host.Locks!) is [{ Act: null, Stop: true }, ..], "a layer is offered where there are none");
+    });
+
+    private static void AdrP5APlaceIsNamedWithItsSign() => P5With(() =>
+    {
+        P5Host host = P5Locks(); LockLayers locks = host.Locks!; string place = PlaceNames.Place(812), piece = PlaceNames.Piece(812);
+        locks.AtPlace(LockLayers.PlaceRow, null, null); Equal(host.Said.Last(), "protection.position.protect: choose a place first"); Equal(host.Sent.Count, 0);
+        // The piece of that number has the same name without the sign, and a number names nothing.
+        foreach (string typed in new[] { piece, "812", "@", "@812", "ring" }) { locks.AtPlace(LockLayers.PlaceRow, typed, 40); Equal(host.Said.Last(), "protection.position.protect: a place is named as @O05.C12.a"); } Equal(host.Sent.Count, 0, "a piece was taken for the place of its number");
+        locks.AtPlace(LockLayers.PlaceRow, place, 40); Equal(host.Sent.Last(), """protection.position.protect {"position":812,"mode":"exact"}"""); locks.AtPlace(LockLayers.PlaceRow, null, 40); Equal(host.Sent.Last(), """protection.position.protect {"position":40,"mode":"exact"}""");
+        locks.AtPlace(LockLayers.BlockRow, null, 40); Check(host.Sent.Last().StartsWith("""block.add_current {"positions":[40],"mode":"exact","revision":""", StringComparison.Ordinal), host.Sent.Last()); locks.AtPlace(LockLayers.HomeBlockRow, place, null); Equal(host.Sent.Last(), """block.add_home {"positions":[812],"mode":"exact"}""");
+        locks.AtPlace(LockLayers.UnblockRow, place + " home", null); Equal(host.Sent.Last(), """block.remove {"requirement":{"position":812,"block":"home"}}"""); locks.AtPlace(LockLayers.UnblockRow, "current", 40); Equal(host.Sent.Last(), """block.remove {"requirement":{"position":40,"block":"current"}}""");
+        // A word behind the place, or in its stead, would be a lock that was meant otherwise: nothing is locked by it.
+        int all = host.Sent.Count; foreach (string typed in new[] { place + " position", "home", "current", place + " home" }) { locks.AtPlace(LockLayers.PlaceRow, typed, 40); Check(host.Said.Last() is "protection.position.protect: name the place alone" or "protection.position.protect: a place is named as @O05.C12.a", typed + ": " + host.Said.Last()); } Equal(host.Sent.Count, all, "the chosen place was locked for a word that was typed");
+        locks.AtPlace(LockLayers.FreeRow, place, null); Equal(locks.Question!.Words, $"Take out of Places? Let go: {place}.");
+    });
+
+    private static void AdrP5WhatIsChosenForALayer() => P5With(() =>
+    {
+        P5Host host = P5Pages(); PiecePages pages = host.Pages!; Equal(pages.Meant().What.Count, 0); Equal(pages.Group.Members.Count, 0);
+        pages.Choose(7, 7); host.Frames(2); Sequence(pages.Meant().What.Pieces, [7]); Equal(pages.Meant().What.Count, 1); Equal(pages.Pin(9), null); Equal(pages.Pin(9), PiecePage.SamePage); Check(pages.Chosen!.Piece == 7 && pages.Front == pages.Chosen, "the page of another piece took the choice");
+        host.Frames(2); Equal(pages.Group.Places, false); Sequence(pages.Group.Members, [7, 9]);
+        // A page that stays is about its place, in a layer and in a group.
+        Equal(pages.Turn(pages.Chosen!), null); Sequence(pages.Meant().What.Places, [7]); Equal(pages.Meant().What.Pieces.Count, 0, "a place went in as the piece of its number"); Equal(pages.Group.Places, true); Sequence(pages.Group.Members, [7]); pages.Show(pages.Pinned[0]); Equal(pages.Group.Places, false); Sequence(pages.Group.Members, [9]);
+    });
+
+    // A row without a name, a button that adds what is chosen and the page itself speak of one place and of one piece.
+    private static void AdrP5ARowMeansThePlaceOfItsPage() => P5With(() =>
+    {
+        int other = P5Other(); P5Host host = P5Pages(one => { one.Stands[812] = 40; one.Stands[40] = 812; }); host.Locks = new LockLayers(host); host.Tell(); PiecePages pages = host.Pages!; LockLayers locks = host.Locks;
+        // Where the frame draws the selected piece, as the shell gives it.
+        PieceMeant Meant() => pages.Meant((40, host.Of(40), host.Engine));
+        void Row(string row) => locks.AtPlace(row, null, Meant().Place);
+        Equal(Meant(), default(PieceMeant)); Row(LockLayers.PlaceRow); Equal(host.Said.Last(), "protection.position.protect: choose a place first"); Equal(host.Sent.Count, 0);
+        pages.Choose(40, 812); host.Frames(3); Equal(Meant(), new PieceMeant(812, 40, false)); Sequence(Meant().What.Pieces, [40]);
+        // The page stays at 812, and a turn takes the piece away. The rows lock, free and take in 812, and not the place where the piece is.
+        Equal(pages.Turn(pages.Chosen!), null); host.Turn((40, other), (other, 812)); Equal(pages.Chosen!.Head, "Stays at " + PlaceNames.Place(812));
+        PieceMeant untold = Meant(); host.Frames(3); PieceMeant told = Meant();
+        // What each row does, all in one line: each of them has to name 812.
+        var acts = new List<string>();
+        Row(LockLayers.PlaceRow); acts.Add(host.Sent.Last()); Row(LockLayers.FreeRow); acts.Add(locks.Question?.Words ?? host.Said.Last()); locks.Answer(0); acts.Add(host.Sent.Last());
+        foreach (string row in new[] { LockLayers.BlockRow, LockLayers.HomeBlockRow }) { Row(row); acts.Add(host.Sent.Last().Split(",\"revision\"")[0]); }
+        locks.AtPlace(LockLayers.UnblockRow, "home", Meant().Place); acts.Add(host.Sent.Last());
+        Equal(string.Join(" | ", acts), string.Join(" | ", """protection.position.protect {"position":812,"mode":"exact"}""", $"Take out of Places? Let go: {PlaceNames.Place(812)}.", """protection.position.release {"position":812,"mode":"both","confirm":true}""",
+            "block.add_current {\"positions\":[812],\"mode\":\"exact\"", """block.add_home {"positions":[812],"mode":"exact"}""", """block.remove {"requirement":{"position":812,"block":"home"}}"""), "a row acts on another place than its page stays at");
+        // What "Add" and "New layer" take is that place too, also while nobody is known to stand there.
+        Equal((untold, told), (new PieceMeant(812, null, true), new PieceMeant(812, other, true))); foreach (PieceMeant one in new[] { untold, told }) { Sequence(one.What.Places, [812]); Equal(one.What.Pieces.Count, 0); }
+        // A page that follows is about where its piece is now. Right after a click only the frame knows that, and what it drew before the last turn is no place.
+        pages.Choose(40, other); host.Frames(3); Equal(Meant(), new PieceMeant(other, 40, false)); host.Turn((40, 812), (other, other)); Equal(Meant(), new PieceMeant(812, 40, false));
+        host.Drawn = host.Engine - 1; Equal(pages.Meant((40, other, host.Engine - 1)).Place, null, "a place of the state before"); Equal(pages.Meant((40, 812, host.Engine)).Place, 812); Equal(pages.Meant((other, other, host.Engine)).Place, null, "the place of another piece"); host.Drawn = null;
+        // A place that was chosen alone is meant also before anybody has said who stands there.
+        pages.Choose(null, 7); Equal(Meant(), new PieceMeant(7, null, false)); Equal(Meant().What.Count, 0);
+        // The shell has no second answer: neither the rows nor the buttons of the locks look at the selection or the list themselves.
+        string rows = Repo(K2P4Shell + "ShellAdapters.Locks.cs"); Check(rows.Contains("model.AtPlace(command, argument, pages.Meant().Place)", StringComparison.Ordinal) && rows.Contains("() => pages.Meant().What", StringComparison.Ordinal), "a row or a button of the locks asks somebody else"); Check(!rows.Contains("Piece.Picked", StringComparison.Ordinal) && !rows.Contains("ShellAdapters.Rail", StringComparison.Ordinal), "the locks have a place of their own");
+    });
+
+    private static void AdrP5WhatWasTypedStaysWhereNothingWent() => P5With(() =>
+    {
+        P5Host host = P5Locks(one => one.Layers.Add(new P5Layer(2, "Cross") { Pieces = [7] })); LockLayers locks = host.Locks!;
+        Equal((locks.Rename("lock/2", " "), locks.Rename("lock/9", "Star"), locks.AddNamed("lock/2", " , "), locks.Add("lock/2", LockHolds.Piece(7)), locks.SaveGroup("", false, [7]), locks.SaveGroup("ring", false, [])), (false, false, false, false, false, false));
+        bool Refused(Func<bool> act) { host.Refuses = "no"; return !act() && host.Refuses == null; }
+        Check(Refused(() => locks.Rename("lock/2", "Star")) && Refused(() => locks.AddNamed("lock/2", "O05")) && Refused(() => locks.SaveGroup("ring", false, [7])), "a refused act is done with");
+        Equal((locks.Rename("lock/2", "Star"), locks.Rename("lock/2", "Star"), locks.AddNamed("lock/2", "O05"), locks.SaveGroup("ring", false, [7])), (true, true, true, true));
+        // The group stands already: what was typed waits for the answer.
+        host.Frames(2); Equal(locks.SaveGroup("ring", false, [9]), false); Check(locks.Question != null, "nothing was asked");
+    });
+
     private static P5Host P5Next(Action<P5Host>? as_ = null)
     {
         var host = new P5Host { Orbit = P5Tables.Value.Orbit(812) }; as_?.Invoke(host); host.Strip = new SolveStrip(host, P5Tables.Value.Orbit); host.Tell(); host.Frames(2);

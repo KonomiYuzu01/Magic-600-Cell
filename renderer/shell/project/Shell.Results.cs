@@ -65,6 +65,8 @@ public partial class Shell : ISessionHost
         seat = seat with { Pressed = () => _received, AsPress = AsPress };
         if (_evidence is { } record) seat = seat with { Evidence = record.Evidence };
         _attached = true;
+        // P5: a lock that is dropped on a view asks which piece is there.
+        ShellAdapters.Piece.At = point => SurfacePoint(point) is { } at ? (at.X, at.Y, ViewAt(point)) : null;
         ShellAdapters.Each(adapter => adapter.Attach(seat));
         ListenEvidence();
     }

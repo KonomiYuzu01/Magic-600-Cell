@@ -37,14 +37,12 @@ public static class Instead
         ["view.entry_slots"] = "open the orbit on the rail: it lists what is left",
         ["view.residuals"] = "open the orbit on the rail: it lists what is left",
         ["buffer.analyse"] = "open the orbit on the rail: Buffer A and Buffer B stand there",
-        ["target.next.activate"] = "use \"Set Target\"",
         ["object.actions"] = "use \"Open context menu\"",
-        ["object.copy"] = "\"Follow piece\" names the piece, its cell and its slot",
-        ["view.names"] = "\"Follow piece\" names the piece, its cell and its slot",
+        ["object.copy"] = "\"Follow piece\" names the piece and its place",
+        ["view.names"] = "\"Follow piece\" names the piece and its place",
         ["structure.find"] = "\"Locate named object\" finds a piece or a place by its name",
         ["structure.select"] = "select a sticker: Local shows its cell",
         ["structure.filter.compose"] = "choose the parts with \"Edit focus layer\"",
-        ["set.save"] = "use \"Save focus layer\"",
         ["macro.compose"] = "use \"Add selected macro to the active phase\" for each",
         ["macro.operand.set"] = "use \"Add selected macro to the active phase\" for each",
         ["macro.replace"] = "empty the phase on the draft line, then \"Add selected macro to the active phase\"",
@@ -71,17 +69,10 @@ public static class Instead
     // Nothing does it in this build: what comes nearest.
     private static readonly IReadOnlyDictionary<string, string> Waits = new Dictionary<string, string>(StringComparer.Ordinal)
     {
-        ["target.next.set"] = "keep the piece on a card with \"Follow piece\"",
-        ["target.next.clear"] = "let a followed piece go with \"Unpin card\"",
         ["target.frame.set"] = "\"Set Target\" takes a piece to its home",
         ["intent.set"] = "note it with \"Write the record's words\"",
         ["reference.set"] = "keep a word with \"Save as macro\"",
-        ["block.add_current"] = Lock,
-        ["block.add_home"] = Lock,
-        ["block.reference.set"] = Lock,
-        ["block.remove"] = "\"Unlock orbit\" frees the whole orbit",
-        ["protection.position.protect"] = Lock,
-        ["protection.position.release"] = "\"Unlock orbit\" frees the whole orbit",
+        ["block.reference.set"] = "\"Add to Home block\" puts a place in with the piece that belongs there",
         ["worksheet.save"] = "keep the turns with \"Save as macro\"",
         ["worksheet.load"] = "bring kept turns back with \"Add selected macro to the active phase\"",
         ["worksheet.compare"] = LibraryShows,
@@ -107,7 +98,7 @@ public static class Instead
         ["grip.frames"] = Grip,
         ["grip.rotations"] = Grip,
         ["grip.members"] = "\"Preview\" shows what a turn moves",
-        ["structure.compare"] = "keep a card of each piece with \"Follow piece\"",
+        ["structure.compare"] = "keep a page of each piece with \"Follow piece\"",
         ["structure.adjacency"] = Cell,
         ["structure.vertex"] = Cell,
         ["view.cell_views"] = Cell,
@@ -133,7 +124,6 @@ public static class Instead
         ["solve.goal.begin"] = Place, ["solve.goal.name"] = Place, ["solve.goal.end"] = Place,
         ["solve.plan.set"] = Orbit, ["solve.plan.take"] = Orbit,
         ["session.branch.open"] = Branch, ["session.branch.take"] = Branch, ["session.branch.name"] = Branch, ["session.branch.drop"] = Branch,
-        ["protection.layer.save"] = Lock, ["protection.layer.switch"] = Lock, ["protection.layer.remove"] = Lock,
         ["macro.socket.set"] = "open the macro's blocks in the Library, change them and save under a new name",
         ["recording.stretch.set"] = "\"Save the record as a file\" keeps what the solve recorded",
         ["research.claim.make"] = Run, ["research.claim.edit"] = Run,
@@ -155,7 +145,7 @@ public static class Instead
 
     private const string Place = "mark the place with \"Save checkpoint\"", Orbit = "choose the next orbit with \"Switch working orbit\"", Run = "\"Read research record\" shows what the run recorded",
         Branch = "mark the place with \"Save checkpoint\"; \"Restore checkpoint\" goes back to it from any branch";
-    private const string Layout = "arrange the panes and keep them with \"Write workspace record\"", Lock = "\"Lock orbit\" protects the whole orbit", LibraryShows = "the Library shows the effect of each macro", Alone = "preview the macro alone from the Library",
+    private const string Layout = "arrange the panes and keep them with \"Write workspace record\"", LibraryShows = "the Library shows the effect of each macro", Alone = "preview the macro alone from the Library",
         Script = "take turns out with \"Copy history entries as script\"", Keys = "choose a set with \"Key set\"", Grip = "turn with the keys", Cell = "select a sticker: Local shows its cell",
         Scene = "use \"Set scene look\"", Motion = "use \"Set reduced motion\"", Surface = "each one is a pane of this window", Slot = "a program's panel opens in Script panel 1";
 

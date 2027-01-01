@@ -27,6 +27,20 @@ public interface IStripSource
     string Tip(string slot) => "";
     ISetupSource? Setup => null;
     IStripRoles? Roles => null;
+    IStripNext? Bookmark => null;
+}
+
+// Next at the strip's end: the piece that the solver keeps for afterwards. KeepsNext: whether the host says anything of it.
+public interface IStripNext
+{
+    bool KeepsNext { get; }
+    StripNext? Next { get; }
+    string NextWords { get; }
+    PressQuestion? Question { get; }
+    void KeepNext();
+    void ActivateNext();
+    void AnswerNext(bool yes);
+    void ClearNext();
 }
 
 // What the solver chose last: a piece and the place where it stands, or a place of the opened orbit's page alone. Stands: whether
@@ -164,7 +178,7 @@ public sealed class StripPlaces
 // The strip of the open solve: the Target, the wanted piece and the two buffers as the host tells them (solve.roles), and the
 // ways of the last search that the solver pressed. After a change the places stand as the earlier state's until the next
 // reading. It names what is where and no step that would follow, corrects no role, and asks for nothing without a press.
-public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStripSource, ISetupSource, IStripRoles
+public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStripSource, ISetupSource, IStripRoles, IStripNext
 {
     public const string TargetRow = "target.current.set", BufferRow = "buffer.assign", PreviewRow = "operation.preview", ToTarget = "target", ToWanted = "wanted";
     /// <summary>Where a typed search goes: to the Target without a word or with its own, to the wanted piece's place with
@@ -424,6 +438,7 @@ public sealed class SolveStrip(IRailHost host, Func<int, int?> orbitOf) : IStrip
 
     // Next as the host tells it, or null where the solver keeps none. Whether the strip has a place for it: not with Jumble on, and not
     // where the host says nothing of it.
+    public IStripNext? Bookmark => this;
     public bool KeepsNext => !Off && roles.Shown?.Keeps == true;
     public StripNext? Next => Off ? null : roles.Shown?.Next;
     public PressQuestion? Question => asked?.Question;

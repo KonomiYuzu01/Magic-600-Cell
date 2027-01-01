@@ -16,6 +16,19 @@ internal interface IPieceAdapter : IShellAdapter
 
     /// <summary>The selected piece and the slot of its picked sticker, none off the lattice, in the state that the views draw.</summary>
     (int Piece, int? Slot)? Picked { get; }
+
+    /// <summary>The parts `piece` and `locks` (<see cref="ShellParts.Brought"/>), or null where this window has none.</summary>
+    IPartControl? Pages(ChromeFrame frame);
+    IPartControl? Locks(ChromeFrame frame);
+
+    /// <summary>The pieces of the pages, whose places the window asks for.</summary>
+    IEnumerable<int> Followed { get; }
+
+    /// <summary>What the views light up: the slots that the touched layers hold, and the whole orbits that are locked by themselves.</summary>
+    (IReadOnlyList<int> Slots, IReadOnlyList<int> Orbits) Touched { get; }
+
+    /// <summary>What a point of the window is on the surface of the views, and in which view (<see cref="LocksAdapter.At"/>).</summary>
+    Func<Vector2, (uint X, uint Y, ulong? View)?>? At { set; }
 }
 
 internal static partial class ShellAdapters
@@ -33,6 +46,20 @@ internal sealed partial class PieceAdapter : IPieceAdapter
     // The model's geometry, which is read once, on a thread of its own, when a piece is first selected.
     private Task<CorePlaces>? _model;
     private ulong _adopted;
+    private readonly PagesAdapter _pages;
+    private readonly LocksAdapter _locks;
+
+    public PieceAdapter()
+    {
+        _pages = new PagesAdapter(() => D02.ShellPick.NowAt(_adopted));
+        _locks = new LocksAdapter(_pages);
+    }
+
+    public IPartControl? Pages(ChromeFrame frame) => _pages.Part(frame);
+    public IPartControl? Locks(ChromeFrame frame) => _locks.Part(frame);
+    public IEnumerable<int> Followed => _pages.Model?.Wanted ?? [];
+    public (IReadOnlyList<int> Slots, IReadOnlyList<int> Orbits) Touched => _locks.Model?.Lit ?? ([], []);
+    public Func<Vector2, (uint X, uint Y, ulong? View)?>? At { set => _locks.At = value; }
 
     public string? Missing => null;
 
@@ -47,6 +74,8 @@ internal sealed partial class PieceAdapter : IPieceAdapter
         seat.Frame.OnViews.AddChild(strip); seat.Frame.OnViews.MoveChild(strip, 0);
         seat.Frame.Recoloured += strip.Dress;
         seat.Frame.Rebuilt += strip.Dress;
+        _pages.Attach(seat);
+        _locks.Attach(seat);
     }
 
     public void Detach()
@@ -56,6 +85,8 @@ internal sealed partial class PieceAdapter : IPieceAdapter
             seat.Frame.Recoloured -= strip.Dress;
             seat.Frame.Rebuilt -= strip.Dress;
         }
+        _pages.Detach();
+        _locks.Detach();
         _buttons.Clear();
         _ghost.Clear();
         (_seat, _strip, _ring, _made, _adopted) = (null, null, null, null, 0);
@@ -65,6 +96,8 @@ internal sealed partial class PieceAdapter : IPieceAdapter
 
     public void Forget()
     {
+        _pages.Forget();
+        _locks.Forget();
         _buttons.Clear();
         (_made, _opened) = (null, 0);
         if (_strip is { } strip && GodotObject.IsInstanceValid(strip)) strip.Show(null);
@@ -84,6 +117,8 @@ internal sealed partial class PieceAdapter : IPieceAdapter
             // The question may have ended a key that opened another solve: the answer is not of that one.
             return seat.Follow() ? null : answer;
         });
+        _pages.Step();
+        _locks.Step();
         var on = D03.RowsA.Look is not { } look || !GodotObject.IsInstanceValid(look) || look.Look.PieceButtons;
         var picked = on ? D02.ShellPick.NowAt(adopted) : null;
         var place = picked is null ? null : D02.ShellPick.Places.Of((int)picked.Piece);
@@ -141,8 +176,9 @@ internal sealed partial class PieceAdapter : IPieceAdapter
             return;
         }
         // The button names its own piece, also while the opened orbit's page has a position chosen, which the bare row would take.
-        var (frame, said, own) = (seat.Frame, seat.Frame.Said, button == PieceButton.Target && ShellAdapters.Strip.Ordinary);
+        var (frame, said, own) = (seat.Frame, seat.Frame.Said, button == PieceButton.Lock || button == PieceButton.Target && ShellAdapters.Strip.Ordinary);
         if (button == PieceButton.Target && ShellAdapters.Strip.Ordinary) ShellAdapters.Strip.NamePiece(piece, () => D02.ShellPick.NowAt(_adopted)?.Piece == piece);
+        else if (button == PieceButton.Lock) _locks.Lock(piece);
         else seat.Run(PieceButtons.Row(button), PieceButtons.Argument(button, piece), UserEvent.Click("piece buttons"));
         // Q3.1: a row counts its button's use itself; here none ran.
         if (own && !CallResult.Refused(said, (frame.Said, frame.Message, frame.MessageWarns))) frame.Tokens.ButtonNames.Use(PieceButtons.Row(button));
@@ -153,13 +189,17 @@ internal sealed partial class PieceAdapter : IPieceAdapter
     private static bool Homes(string command, string? argument) =>
         command == SolveStrip.TargetRow && argument == null && ShellAdapters.Strip.Ordinary && !ShellAdapters.Rail.Listed;
 
-    public bool Handles(string command, string? argument) => _seat != null && (Homes(command, argument) || command == TurnRing.Row || command == PieceButtons.SwitchRow && GodotObject.IsInstanceValid(D03.RowsA.Look));
+    public bool Handles(string command, string? argument) => _seat != null && (Homes(command, argument) || command == TurnRing.Row || command == PieceButtons.SwitchRow && GodotObject.IsInstanceValid(D03.RowsA.Look)
+        || _pages.Handles(command, argument) || _locks.Handles(command, argument));
 
-    public string? Unavailable(string command, string? argument) => command == SolveStrip.TargetRow ? ShellAdapters.Strip.Unavailable(command, argument) : command == TurnRing.Row ? WhyNoRing(argument) : argument is null or "on" or "off" ? null : "nothing to do for " + argument;
+    public string? Unavailable(string command, string? argument) => _pages.Handles(command, argument) ? _pages.Unavailable(command, argument)
+        : _locks.Handles(command, argument) ? _locks.Unavailable(command, argument) : command == SolveStrip.TargetRow ? ShellAdapters.Strip.Unavailable(command, argument) : command == TurnRing.Row ? WhyNoRing(argument) : argument is null or "on" or "off" ? null : "nothing to do for " + argument;
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
-        if (command == TurnRing.Row) Ring(argument, asked);
+        if (_pages.Handles(command, argument)) _pages.Execute(command, argument);
+        else if (_locks.Handles(command, argument)) _locks.Execute(command, argument);
+        else if (command == TurnRing.Row) Ring(argument, asked);
         else if (command != SolveStrip.TargetRow) D03.RowsSettings.Edit("piece_buttons", asked, D03.RowsA.Look!, a => a.PieceButtons = argument == null ? !a.PieceButtons : argument == "on", true, false);
         else if (D02.ShellPick.Selection is not { Piece: var piece }) ShellAdapters.Strip.Say(SolveStrip.TargetRow, SolveStrip.PickOne);
         else ShellAdapters.Strip.NamePiece((int)piece, () => D02.ShellPick.Selection?.Piece == piece);

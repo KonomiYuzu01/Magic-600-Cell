@@ -24,7 +24,7 @@ public static class KeyRow
         ("target.current.set", null, "target", false), ("target.block.next", null, "next in the block", false), ("operation.preview", null, "preview", true),
         ("session.undo", null, "undo", true), ("session.redo", null, "redo", false), ("desk.undo", null, "undo the desk change", false), ("desk.redo", null, "redo the desk change", false),
         ("command.find", null, "commands", false), ("radial.view", null, "view menu", false), ("view.reset", null, "reset the view", false), ("view.preset.radial", null, "saved views", false),
-        ("protection.position.protect", null, "protect the piece", false), ("protection.position.release", null, "release the piece", false),
+        ("protection.position.protect", null, "lock the place", false), ("protection.position.release", null, "free the place", false),
         ("block.add_current", null, "add to the block", false), ("block.remove", null, "take from the block", false),
         ("orbit.unfinished.next", null, "next unfinished orbit", false), ("file.document.compile", null, "check the script", false),
         ("layout.focus.toggle", null, "only the puzzle", false), ("view.global", null, "choose Global", false), ("view.local", "choose", "choose Local", false),
