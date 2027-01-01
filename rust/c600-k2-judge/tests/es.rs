@@ -768,7 +768,7 @@ fn attack_long_unit() {
 }
 
 #[test]
-fn line_2_knows_a_launch_that_the_driver_closed_for_a_rest() {
+fn line_2_knows_a_launch_that_the_driver_closed_for_a_rest_or_after_the_end() {
     let closed = |code: usize, class: &str| {
         let mut played = Played::solved();
         set(played.rows.last_mut().unwrap(), "code", int(code));
@@ -779,13 +779,16 @@ fn line_2_knows_a_launch_that_the_driver_closed_for_a_rest() {
         played
     };
     closed(4, "paused").lines([Passed; 4]);
-    closed(4, "finished").only(2, Unprovable);
-    // The unit rests over every end of the program that the driver saw.
+    closed(4, "finished").lines([Passed; 4]);
+    // The unit rests over every end of the program that the driver saw, and a `finish` counts whatever goes wrong behind it.
     closed(3, "paused").lines([Passed; 4]);
-    closed(3, "finished").only(2, Unprovable);
-    let mut other = closed(3, "paused");
-    set(other.log.last_mut().unwrap(), "code", int(4));
-    other.only(2, Unprovable);
+    closed(3, "finished").lines([Passed; 4]);
+    closed(3, "solver").only(2, Unprovable);
+    for class in ["paused", "finished"] {
+        let mut other = closed(3, class);
+        set(other.log.last_mut().unwrap(), "code", int(4));
+        other.only(2, Unprovable);
+    }
 }
 
 #[test]

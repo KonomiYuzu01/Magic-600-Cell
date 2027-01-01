@@ -7,17 +7,18 @@ const SESSION: &str = "research-synthetic";
 const TWIN: &str = "research-twin";
 const NAMED: [&str; 5] = ["MANIFEST.json", "claims/R01.json", "claims/R01-check.json", "runs/s7305-pstar.json", "jams/jams.json"];
 
-/// What the solver found and said, whether the research session was closed and opened again before the reproduction, and the
-/// folders that hold it.
+/// What the solver found and said, whether the research session was closed and opened again before the reproduction, whether the run
+/// has inputs beside its certificate, and the folders that hold it.
 #[derive(Clone, Copy)]
 struct Check {
     verdict: &'static str,
     answer: &'static str,
     said: Option<&'static str>,
     again: bool,
+    inputs: bool,
     folders: &'static [&'static str],
 }
-const GOOD: Check = Check { verdict: "pass", answer: "same", said: Some("said"), again: false, folders: &["files/check"] };
+const GOOD: Check = Check { verdict: "pass", answer: "same", said: Some("said"), again: false, inputs: true, folders: &["files/check"] };
 
 fn sha(name: &str) -> String {
     sha256_hex(name.as_bytes())
@@ -107,7 +108,8 @@ fn session(folder: &Path, check: &Check, captured: &[(&str, String)], before: us
 fn unit(name: &str, mode: &str, check: Check) -> Played {
     let p = Played::new(name, "run1/M9/1", "M9", mode);
     let [manifest, claim, checked, pstar, jams] = NAMED.map(sha);
-    let captured = [("check[0]/certificate", claim.clone()), ("check[0]/input/jams", jams.clone()), ("check[0]/input/menu", sha("menu"))];
+    let mut captured = vec![("check[0]/certificate", claim.clone()), ("check[0]/input/jams", jams.clone()), ("check[0]/input/menu", sha("menu"))];
+    if !check.inputs { captured.truncate(1) }
     let twin = check.folders.get(1).map(|name| p.world_dir.join(name));
     let before = if twin.is_some() { 2 } else { 0 };
     let (run, seal) = session(&p.world_dir.join(check.folders[0]), &check, &captured, before);
@@ -124,7 +126,7 @@ fn unit(name: &str, mode: &str, check: Check) -> Played {
     fs::write(&ends_path, ends.canonical() + "\n").unwrap();
 
     let imported = [manifest.clone(), claim.clone(), checked, pstar, jams];
-    let taken = captured.map(|(_, sha)| sha);
+    let taken: Vec<_> = captured.iter().map(|(_, sha)| sha.clone()).collect();
     let zero = "0".repeat(64);
     let verdict = ["pass", "fail"].iter().position(|name| *name == check.verdict).unwrap() + 1;
     let begun = |first: usize| {
@@ -350,6 +352,10 @@ fn m9_the_run_is_bound_to_the_imported_files() {
         for (id, name) in [(2, "research.claims"), (4, "research.archive.import")] { set(of(stream, "rbegin", id), "row", hash(name)); }
     });
     assert_eq!(found, "FFPPP", "{said}");
+    // The certificate that the run checked is a claim file itself, so it is bound to the import also if it reads no other of them.
+    let p = unit("m9-inputs", "m9", Check { inputs: false, ..GOOD });
+    let (code, said) = p.verdict("out.json");
+    assert_eq!(code, 0, "{said}");
     // A file of the run has no row.
     let p = unit("m9-run-file", "m9", GOOD);
     let (found, said) = lines(&p, "out.json", |stream| stream.retain(|r| !is(r, "rfile") || r.get("state") != Some(&hash("menu"))));
@@ -382,6 +388,47 @@ fn m9_the_reproduction_gave_the_same_answer() {
         .find(|path| fs::read_to_string(path).unwrap().contains("answer")).unwrap();
     fs::remove_file(lost).unwrap();
     assert_eq!(lines(&p, "out.json", |_| ()).0, "PPUPP");
+}
+
+/// The solver's own claims are actions of the session too, a new one and a change of it, and M9 asks for neither. One that the
+/// journal does not hold leaves the record open.
+#[test]
+fn m9_a_claim_of_the_solver_is_an_action_of_the_session() {
+    for (tag, held, wanted) in [("m9-claimed", 2, 0), ("m9-claim-lost", 1, 4)] {
+        let p = unit(tag, "m9", GOOD);
+        let (folder, ends) = (p.world_dir.join("files/check"), p.unit_dir.join("evidence/ends-1.json"));
+        let held_before = journal::scan(&fs::read(folder.join("journal")).unwrap());
+        let mut frames: Vec<_> = held_before.payloads.iter().map(|payload| json::parse(payload).unwrap()).collect();
+        // The two jobs come after the reproduction, and the last of them is the one that the journal may lack.
+        let again = frames.iter().rfind(|f| is_action(f)).unwrap().clone();
+        for at in 0..held {
+            let (mut frame, row) = (again.clone(), ["research.claim.make", "research.claim.edit"][at]);
+            let tx = change(&mut frame, "transaction");
+            for (key, to) in [("command", text(&format!("{SESSION}/7/{}", 6 + at))), ("order", int(3 + at)), ("row", text(row))] { set(tx, key, to); }
+            let Value::Array(records) = change(tx, "records") else { panic!() };
+            set(&mut records[0], "name", text("claim/c1"));
+            frames.push(frame);
+        }
+        let seal = kept(&folder, &frames);
+        let mut closed = json::parse(&fs::read(&ends).unwrap()).unwrap();
+        let Value::Array(solves) = change(&mut closed, "solves") else { panic!() };
+        *solves.last_mut().unwrap() = seal.clone();
+        fs::write(&ends, closed.canonical() + "\n").unwrap();
+        p.edit(|stream, _, log| {
+            let at = stream.iter().position(|r| is(r, "rclose")).unwrap();
+            let clock = v(&stream[at], "at").clone();
+            let none = "0".repeat(64);
+            let mut rows = [(6, "research.claim.make"), (7, "research.claim.edit")].map(|(id, name)| job(id, name, &[], (&none, 0, 0))).concat();
+            for row in &mut rows { set(row, "at", clock.clone()); }
+            stream.splice(at..at, rows);
+            let files = change(log.iter_mut().find(|r| is(r, "sealed")).unwrap(), "files");
+            let size = fs::metadata(folder.join("journal")).unwrap().len() as usize;
+            set(files, "files/check/journal", Value::Array(vec![int(size), v(&seal, "journal").clone()]));
+        });
+        let (code, said) = p.verdict("claimed.json");
+        assert_eq!(code, wanted, "{tag}: {said}");
+        assert!(wanted == 0 || said.contains("a research action that no journal holds"), "{tag}: {said}");
+    }
 }
 
 #[test]

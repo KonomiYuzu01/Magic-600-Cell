@@ -11,6 +11,8 @@ const PANELS: u64 = 4;
 const BACK: u64 = 32;
 /// All parts together, with the look, the names in the views and the keys.
 const ALL: u64 = 63;
+/// What says of the arrangement which one stands: what its steps made, and the window's own record.
+const STANDS: &[&str] = &["layout_digest","arranged"];
 
 /// The solver arranged the panels, by these parts. Where more changed at once, nobody knows whether it was the pull at a panel.
 fn arranged(parts:u64) -> Check<bool> {
@@ -41,7 +43,7 @@ struct Arranged<'a> {
 
 impl Arranged<'_> {
     fn parts(&self, at:usize) -> Check<u64> {
-        self.proof.parts.get(&n(self.actions[at],"number")?).copied().filter(|parts|(1..=ALL).contains(parts)).ok_or(Unprovable)
+        self.proof.parts.get(&n(self.actions[at],"number")?).copied().filter(|&parts|parts<=ALL).ok_or(Unprovable)
     }
 
     /// The solver's own press stored another arrangement, which is no step and leaves the puzzle as it was.
@@ -52,15 +54,16 @@ impl Arranged<'_> {
         both([
             same(was,e,PUZZLE),
             same(was,e,&["layout"]),
-            same(was,e,&["layout_digest"]).map(|same|!same),
+            same(was,e,STANDS).map(|same|!same),
             self.proof.input(e),
             self.parts(at).and_then(meant),
         ].into_iter())
     }
 
-    /// What the action changed of the arrangement, 0 for nothing. What a script does to it nobody can tell here.
+    /// What the action changed of the arrangement, 0 for nothing. The window writes its record also where the same arrangement stands,
+    /// after a step of the layout and after the way back or forth of one, and says 0 then. What a script does nobody can tell here.
     fn changed(&self, at:usize) -> Check<u64> {
-        if same(self.was[at].ok_or(Unprovable)?,self.actions[at],&["layout_digest"])? { return Ok(0) }
+        if same(self.was[at].ok_or(Unprovable)?,self.actions[at],STANDS)? { return Ok(0) }
         if stored(self.actions[at]) { self.parts(at) } else { Err(Unprovable) }
     }
 

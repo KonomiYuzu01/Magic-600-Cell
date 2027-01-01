@@ -27,6 +27,8 @@ pub(crate) struct Fold<'a> {
     layers: Layers,
     lines: Lines,
     layout: std::collections::BTreeMap<String, Value>,
+    /// The window's own record of what stands, which is no step of the layout.
+    arranged: Value,
     strict: bool,
     /// The policy that each action set which set one.
     policies: Vec<(u64, String)>,
@@ -45,17 +47,23 @@ struct Entrance {
     jumble: String,
 }
 
-/// The command layer's own rule (`layer.rs`, `hand_record` and `by_hand`): the row of the layout stores it, and the data of
-/// such an arrangement begin with three zero bytes. The journal names the object that holds them.
+/// The record in which the window keeps its arrangement.
+const ARRANGEMENT: &str = "overlay/hand1";
+
+/// Whether a write of [`ARRANGEMENT`] is the window's own record: what the solver arranged by hand, and from January 2027 on
+/// what stands after any change of the layout. Its data begin with three zero bytes (`layer.rs`, `BY_HAND`), and those of a
+/// step do not. The journal names the object that holds them.
+fn own_record(input: &Input, write: &Value) -> Result<bool> {
+    let Some(name) = field(write, "value")?.get("object").and_then(Value::as_str) else { return Ok(false) };
+    Ok(input.object(name)?.get("payload").and_then(Value::as_str).is_some_and(|data| data.starts_with("AAAA")))
+}
+
+/// The command layer's own rule (`layer.rs`, `hand_record` and `by_hand`): the row of the layout stores it, and nothing else.
 fn by_hand(input: &Input, tx: &Value) -> Result<bool> {
     let written: Vec<_> = writes(tx).collect();
     let [write] = written[..] else { return Ok(false) };
     let layout = string(tx, "kind")? == "workspace" && string(tx, "row")? == "work.layout.set";
-    if !layout || write.get("name") != Some(&text("overlay/hand1")) {
-        return Ok(false);
-    }
-    let Some(name) = field(write, "value")?.get("object").and_then(Value::as_str) else { return Ok(false) };
-    Ok(input.object(name)?.get("payload").and_then(Value::as_str).is_some_and(|data| data.starts_with("AAAA")))
+    Ok(layout && write.get("name") == Some(&text(ARRANGEMENT)) && own_record(input, write)?)
 }
 
 fn orbits(tx: &Value) -> Result<Vec<usize>> {
@@ -120,6 +128,7 @@ impl<'a> Fold<'a> {
             layers: Layers::default(),
             lines: Lines::default(),
             layout: Default::default(),
+            arranged: Value::Null,
             strict: false,
             policies: Vec::new(),
         };
@@ -157,6 +166,8 @@ impl<'a> Fold<'a> {
         Value::Array(self.layers.orbits(&self.locks).iter().map(|&orbit| int(orbit as u64)).collect())
     }
 
+    /// What the steps of the layout made. The window's own record beside them has the steps of an opening in it, so it is
+    /// another one after each of them, and after the undo and the redo of one.
     fn layout_digest(&self) -> Value {
         text(&sha256_hex(Value::Object(self.layout.clone()).canonical().as_bytes()))
     }
@@ -170,6 +181,7 @@ impl<'a> Fold<'a> {
                 ("layout", index.tops(1)),
                 ("desk", index.tops(2)),
                 ("layout_digest", self.layout_digest()),
+                ("arranged", self.arranged.clone()),
                 ("protection", int(self.protection)),
                 ("orbits", self.whole_orbits()),
             ],
@@ -610,8 +622,16 @@ impl<'a> Fold<'a> {
         let head = index.get(index.head)?;
         for write in writes(tx) {
             let name = string(write, "name")?;
+            let own = name == ARRANGEMENT && own_record(input, write)?;
+            if name == ARRANGEMENT {
+                let value = field(write, "value")?;
+                self.arranged = if own { text(&sha256_hex(value.canonical().as_bytes())) } else { Value::Null };
+            }
             if history == "layout" || kind == "layout_change" || self.layout.contains_key(name) {
                 match field(write, "value")? {
+                    _ if own => {
+                        self.layout.remove(name);
+                    }
                     Value::Null => {
                         self.layout.remove(name);
                     }
@@ -635,7 +655,7 @@ impl<'a> Fold<'a> {
                 Value::Bool(
                     string(tx, "row")? == "work.layout.set"
                         && kind == "layout_change"
-                        && writes(tx).map(|w| w.get("name")).eq([Some(&text("overlay/hand1"))]),
+                        && writes(tx).map(|w| w.get("name")).eq([Some(&text(ARRANGEMENT))]),
                 ),
             ),
             ("orbits", self.whole_orbits()),
@@ -663,6 +683,7 @@ impl<'a> Fold<'a> {
             ("layout", index.tops(1)),
             ("desk", index.tops(2)),
             ("layout_digest", self.layout_digest()),
+            ("arranged", self.arranged.clone()),
             ("steps", Value::Array(effect.steps)),
             ("effect_size", int(effect.size as u64)),
             ("effect_unit", text(if matches!(original, "jumble_move" | "jumble_word") { "pieces" } else { "slots" })),

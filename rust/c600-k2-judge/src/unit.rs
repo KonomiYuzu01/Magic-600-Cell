@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 /// The program closed over unsaved text, as `driver.py` names it.
 pub(crate) const UNSAVED_EXIT: u64 = 4;
+const UNSAVED: &str = "closed over unsaved text";
 
 /// The call was wrong and nothing was judged. 0, 2 and 4 are verdicts, and the README reserves 1 and 3.
 pub const USAGE: u8 = 64;
@@ -12,7 +13,7 @@ pub const USAGE: u8 = 64;
 /// What the solver or the product ended, as `driver.py` names it (REASONS). Only `finish` is the end of a whole unit.
 const SHORT: [(&str, &str); 8] = [
     ("decisions used up", "solver"), ("actions used up", "solver"), ("minutes used up", "solver"),
-    ("two replies without a call", "solver"), ("the solver closed the program", "solver"), ("closed over unsaved text", "solver"),
+    ("two replies without a call", "solver"), ("the solver closed the program", "solver"), (UNSAVED, "solver"),
     ("crash", "product"), ("no answer from the program", "product"),
 ];
 
@@ -191,7 +192,8 @@ fn read_log(ev_dir: &Path) -> Result<Vec<Value>> {
 }
 
 /// How the unit ended, by the log's last `end` and `result` (`driver.py`, `became`): the reason, and whether the solver or the product
-/// ended it before its `finish`. Every other end says that nobody can trust the evidence, whatever else came with it.
+/// ended it before its `finish`. Every other end says that nobody can trust the evidence, whatever else came with it. Text that was
+/// unsaved when the driver itself closed the window stands beside the end and takes nothing from it (`AT_END`, `driver.py`).
 fn ended(log: &[Value], unit: &str) -> Result<(String, bool)> {
     let is = |r: &Value, kind: &str| r.get("kind") == Some(&text(kind));
     let last = log.last().filter(|r| is(r, "result")).ok_or_else(|| missing("the evidence log ends without a result"))?;
@@ -202,6 +204,7 @@ fn ended(log: &[Value], unit: &str) -> Result<(String, bool)> {
         ensure(string(row, "unit")? == unit, "the end of another unit")?;
         let mut names = vec![string(row, "reason")?];
         for one in list(row, "also")? {
+            if one.as_array().is_some_and(|a| a.len() == 2 && a[0] == text(UNSAVED) && a[1].as_str().is_some_and(|note| note.starts_with("at the end: "))) { continue }
             names.push(one.as_array().and_then(|a| a.first()).and_then(Value::as_str).ok_or_else(|| missing("unreadable also"))?);
         }
         said.push(names);
@@ -310,19 +313,20 @@ fn check_file(path: &Path, seal: &Value, name: &str) -> Result<()> {
     ensure(size == len && hex(&hasher.finish()) == sha, &format!("the {name} is damaged or altered"))
 }
 
-/// No action used a macro of another solve. An import that a note names is told before what the notes leave open.
-pub(crate) fn check_imported(report: &Value) -> Result<()> {
+/// No action used a macro of another solve, nor the moves of a log but where the task asks for them (`logs`). An import that a note names
+/// is told before what the notes leave open.
+pub(crate) fn check_imported(report: &Value, logs: bool) -> Result<()> {
     let rows: Vec<&Value> = list(report, "entries")?.iter().filter(|e| e.get("row").is_some()).collect();
     let named = |r: &Value| matches!(r.get("import").and_then(Value::as_str), Some("whole" | "parts"));
-    let mut logs = BTreeSet::new();
+    let mut taken = BTreeSet::new();
     for r in &rows {
-        if string(r, "row")? == "file.log.import" { logs.insert(nat(r, "number")?); }
+        if string(r, "row")? == "file.log.import" { taken.insert(nat(r, "number")?); }
     }
     for r in rows.iter().filter(|r| named(r)) {
-        let num = nat(r, "number")?;
         let back = matches!(string(r, "row")?, "session.undo" | "session.redo")
-            && r.get("target").and_then(Value::as_i64).and_then(|t| u64::try_from(t).ok()).is_some_and(|t| logs.contains(&t));
-        ensure(logs.contains(&num) || back, "unit used an imported macro")?;
+            && r.get("target").and_then(Value::as_i64).and_then(|t| u64::try_from(t).ok()).is_some_and(|t| taken.contains(&t));
+        ensure(taken.contains(&nat(r, "number")?) || back, "unit used an imported macro")?;
+        ensure(logs, "unit used an imported log")?;
     }
     known(rows.iter().all(|r| r.get("import") == Some(&Value::Null) || named(r)), "replay report lacks import attribution")?;
     known(rows.len() as u64 == nat(report, "actions")?, "replay report does not cover all actions")?;
@@ -402,8 +406,8 @@ pub(crate) fn parts<'a>(log: &'a [Value], rows: &[Value], choices: &[Value]) -> 
 }
 
 /// The launches that ended with an error of which the driver's log tells the cause, with its code: a program that the driver closed for a
-/// rest of the unit over unsaved text (`UNSAVED_EXIT`, `driver.py`). A `long` unit goes on after more than that: a program that ended in
-/// whatever other way as the driver closed it for a rest; one that broke down, for which the unit rested; and one that somebody else than
+/// rest of the unit, or after its `finish`, over unsaved text (`UNSAVED_EXIT`, `driver.py`). A `long` unit bears more than that: a program
+/// that ended in whatever other way as the driver closed it then; one that broke down, for which the unit rested; and one that somebody else than
 /// the solver closed over unsaved text. What such a program did up to its end is known all the same: its last row and its own counts are
 /// in the ends, or the record names it as one whose end nobody saw (`unseen`).
 pub(crate) fn rested(log: &[Value], rows: &[Value], choices: &[Value], long: bool) -> BTreeSet<(u64, u64)> {
@@ -412,7 +416,7 @@ pub(crate) fn rested(log: &[Value], rows: &[Value], choices: &[Value], long: boo
         let (first, second) = (ends.next()?, ends.next());
         let paused = |r: &Value| is(r, "end") && r.get("class") == Some(&text("paused"));
         let code = |r: &Value| nat(r, "code").ok();
-        if paused(first) {
+        if paused(first) || is(first, "end") && first.get("class") == Some(&text("finished")) {
             let closed = second.filter(|r| is(r, "closed"))?;
             return code(closed).filter(|&code| long || code == UNSAVED_EXIT && closed.get("ended") == Some(&Value::Bool(false)));
         }
@@ -477,7 +481,7 @@ fn passes(task: &str, overall: m1::Outcome, ends: impl FnOnce() -> Result<()>) -
 /// something is missing.
 /// `whole` says that nothing of the record is missing. The code editor's own key is found among the driver's presses alone. Where one of
 /// those can be missing, its absence proves nothing, and the press that is found instead can be that of another commit.
-fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: u64, task: &str, whole: bool) -> Result<()> {
+fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: u64, whole: bool) -> Result<()> {
     let (mut used, mut rollback, mut open) = (BTreeSet::new(), None::<(String, u64)>, None);
     // The rows of each launch: the program's, the driver's and its inputs.
     let mut launches = BTreeMap::new();
@@ -495,10 +499,10 @@ fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: 
         let launch = nat(opened, "launch")?;
         let (own, mine, sent) = launches.get(&launch).ok_or_else(|| gone("launch"))?;
         let find = |test: &dyn Fn(&Value) -> bool| own.iter().copied().find(|r| test(r));
-        // EJ can leave a second solve and resume the first in this same launch. Each has its own order.
+        // The solver can leave another solve and resume this one in the same launch. Each has its own order.
         let began = |act: &Value| find(&|r| is(r, "begin") && r.get("work") == act.get("work") && r.get("id") == act.get("id"));
         let act = find(&|r| is(r, "action") && nat(r, "order").ok() == Some(order)
-            && (task != "EJ" || began(r).is_some_and(|b| b.get("opening") == opened.get("opening"))))
+            && began(r).is_some_and(|b| b.get("opening") == opened.get("opening")))
             .ok_or_else(|| gone("action row"))?;
         ensure(act.get("state") == e.get("after"), "another state than the replay's")?;
         if e.get("before") == e.get("after") && !matches!(string(e, "kind")?, "turn"|"word"|"undo"|"redo"|"partial_undo"|"rollback_step"|"branch"|"jumble_on"|"jumble_off"|"protection"|"layout_change") { return Ok(()); }
@@ -642,6 +646,12 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         if task == "EJ" { v.task_judge = "EJ"; }
         let cfg = unit_folder.join("unit.json").is_file().then(|| read_json(&unit_folder.join("unit.json"), 1 << 20, "unit.json").ok()).flatten();
         channel(v, parts[0], field(began, "pins")?, cfg.as_ref())?;
+        // The driver goes on with a unit only under the pins with which it began.
+        for later in log.iter().filter(|r| is(r, "began")).skip(1) {
+            let same = |key: &str| Ok::<_, Failure>(field(later, "pins")?.get(key) == field(began, "pins")?.get(key));
+            ensure(same("unit")? && same("program")?, "a later start of the driver was of another unit or program")?;
+            known(same("channel")?, "a later start of the driver names another channel")?;
+        }
         let (end, early) = ended(&log, &unit_name)?;
         (v.end, short) = (Some(end), early);
         if log.iter().any(|r| string(r, "kind").ok() == Some("record") && string(r, "state").ok() == Some("lost")) { return Err(missing("private record was lost")); }
@@ -835,7 +845,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
             }
             res?;
             let rep = json::parse(&rb.ok_or_else(|| missing("missing temporary replay output"))?).map_err(|_| bad("unreadable replay output"))?;
-            hold(&mut gap.cut, check_imported(&rep))?;
+            hold(&mut gap.cut, check_imported(&rep, task == "M10"))?;
             if i == main_idx { main_rep = rep; }
             else if task == "EJ" { others.push(rep); }
         }
@@ -888,7 +898,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let general = |into: &mut Option<Failure>| -> Result<()> {
             let ended = ends();
             if ended.as_ref().is_err_and(|f| f.exit == 2) { return ended; }
-            let commits = general_commits(&main_rep, &sbodies, &cbodies, prepared, &task, whole);
+            let commits = general_commits(&main_rep, &sbodies, &cbodies, prepared, whole);
             hold(into, ended)?;
             hold(into, commits)
         };
@@ -1074,7 +1084,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ej_same_order_in_two_solves_after_resume() {
+    fn the_same_order_in_two_solves_of_a_launch() {
         let row = |kind: &str, fields: &[(&str, Value)]| {
             let all = [("kind", text(kind)), ("launch", int(2))].into_iter().chain(fields.iter().cloned());
             Value::Object(all.map(|(k, v)| (k.to_owned(), v)).collect())
@@ -1094,7 +1104,7 @@ mod tests {
         let turn = row("turn", &[("number", int(502)), ("epoch", int(13)), ("caller", text("shell")),
             ("row", text("jumble.twist.menu")), ("after", text("main"))]);
         let report = object([("entries", Value::Array(vec![turn]))]);
-        general_commits(&report, &rows, &choices, 501, "EJ", true).unwrap();
+        general_commits(&report, &rows, &choices, 501, true).unwrap();
     }
 
     /// A report that does not say how many notes it could not place leaves the origin of every macro open.
@@ -1128,9 +1138,9 @@ mod tests {
     #[test]
     fn a_report_says_that_it_placed_every_note() {
         let report = |name: &str, ignored: Value| object([("entries", Value::Array(vec![])), ("actions", int(0)), (name, ignored)]);
-        assert!(check_imported(&report("ignored_notes", int(0))).is_ok());
+        assert!(check_imported(&report("ignored_notes", int(0)), false).is_ok());
         for (name, ignored) in [("another name", int(0)), ("ignored_notes", Value::Null), ("ignored_notes", int(1))] {
-            assert_eq!(check_imported(&report(name, ignored)).unwrap_err().exit, 4);
+            assert_eq!(check_imported(&report(name, ignored), false).unwrap_err().exit, 4);
         }
     }
 
@@ -1153,7 +1163,7 @@ mod tests {
         let report = object([("entries", Value::Array(vec![entry(1), entry(2)]))]);
         let sent = |id: u64, at: u64| vec![row("press", at, &[("press", int(id)), ("keys", int(1))]), row("pressed", at + 1, &[("press", int(id))])];
         let judged = |choices: &[Vec<Value>], whole: bool| {
-            general_commits(&report, &rows, &choices.concat(), 0, "EJ", whole).map_err(|f| (f.exit, f.detail))
+            general_commits(&report, &rows, &choices.concat(), 0, whole).map_err(|f| (f.exit, f.detail))
         };
         let look = |at: u64| vec![row("look", at, &[])];
         judged(&[look(5), sent(1, 10), look(25), sent(2, 30)], true).unwrap();
@@ -1221,7 +1231,7 @@ mod tests {
         let entry = row("layout_change", 0, &[("number", int(1)), ("epoch", int(7)), ("caller", text("shell")), ("row", text(command)),
             ("before", text("same")), ("after", text("same")), ("stored_layout", Value::Bool(true))]);
         let report = object([("entries", Value::Array(vec![entry]))]);
-        let judged = |rows: &[Value], choices: &[Value]| general_commits(&report, rows, choices, 0, "M5", true).map_err(|f| (f.exit, f.detail));
+        let judged = |rows: &[Value], choices: &[Value]| general_commits(&report, rows, choices, 0, true).map_err(|f| (f.exit, f.detail));
         judged(&rows, &choices).unwrap();
         let named = |at: usize, key: &str, to: Value| {
             let mut rows = rows.to_vec();

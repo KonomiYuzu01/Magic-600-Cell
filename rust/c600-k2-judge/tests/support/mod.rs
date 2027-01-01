@@ -3,8 +3,8 @@
 
 use c600_command::customisation::{self, Change, Origin, Run};
 use c600_command::{
-    draft_args, identity_json, CommandLayer, Direction, Error, Fate, HeadlessFrames, JobOutput, Overlay, Provenance,
-    Receipt, RecordValue, Recorder, Secret, Shell, Status, Table,
+    draft_args, identity_json, CheckedFile, CommandLayer, Direction, DocumentKind, Documents, Error, Fate, HeadlessFrames, ImportPlan,
+    JobOutput, LogFormat, Overlay, Provenance, Receipt, RecordValue, Recorder, Reserved, Secret, Shell, Status, Table,
 };
 use c600_digest::sha256_hex;
 use c600_jumble::{
@@ -236,6 +236,24 @@ impl Disk for Folder {
 pub fn known(folder: &Path) -> Vec<i64> {
     let mut store = JournalStore::open(Box::new(SessionDisk::existing(folder).unwrap())).unwrap();
     c600_command::Store::notes(&mut store).into_iter().filter(|(_, n)| n.origin.is_some()).map(|n| n.0 as i64).collect()
+}
+
+/// A document service that has checked one log.
+struct Checked(ImportPlan);
+
+impl Documents for Checked {
+    fn create(&mut self, _: DocumentKind) -> Result<Value, Error> { unreachable!() }
+    fn open(&mut self, _: &str) -> Result<Value, Error> { unreachable!() }
+    fn save(&mut self, _: &str) -> Result<Value, Error> { unreachable!() }
+    fn save_as(&mut self, _: &str, _: &str) -> Result<Value, Error> { unreachable!() }
+    fn compile(&mut self, _: &str) -> Result<Value, Error> { unreachable!() }
+    fn close(&mut self, _: &str, _: bool) -> Result<Value, Error> { unreachable!() }
+    fn check(&mut self, _: &str) -> Result<Value, Error> { unreachable!() }
+    fn reserve(&mut self, _: LogFormat, _: &str) -> Result<Reserved, Error> { unreachable!() }
+    fn export_reserved(&mut self, _: &Reserved) -> Result<Value, Error> { unreachable!() }
+    fn import_plan(&mut self, _: &CheckedFile) -> Result<ImportPlan, Error> { Ok(self.0.clone()) }
+    fn checkpoint(&mut self) -> Result<String, Error> { Ok("session.checkpoint-1".into()) }
+    fn exit(&mut self) -> Result<Value, Error> { unreachable!() }
 }
 
 pub struct Solve {
@@ -476,6 +494,15 @@ impl Solve {
         assert_eq!(self.layer.run_jobs(), 1);
         HeadlessFrames::after(&self.layer).present(&mut self.shell, &mut self.layer, id).unwrap();
         Value::Int(id as i64)
+    }
+
+    /// Takes the moves of a checked log over in one step. They lead from `start` to `state`.
+    pub fn import(&mut self, checked: CheckedFile, start: String, line: Value, state: &str) {
+        let args = object([("checked", checked.to_json()), ("confirm", Value::Bool(true))]);
+        let model = kernel().identity().model_id;
+        let plan = ImportPlan { checked, model, start, line, state: state.into(), preferences: None, left_out: Default::default() };
+        self.layer.set_documents(Box::new(Checked(plan)));
+        self.send("file.log.import", args);
     }
 
     pub fn word(&mut self, moves: &[i64]) {

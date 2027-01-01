@@ -646,7 +646,9 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
             if s(frame,"state")? != s(previous.0,"state")? {
                 moved_view = true;
                 // Camera/view rows never belong in history. A stream-attributed non-camera moves/layout/desk
-                // action between two camera looks is allowed; an unattributed history entry is unprovable.
+                // action between two camera looks is allowed; an unattributed history entry is unprovable. What the
+                // window stores of its arrangement with its own mark (`arranged`) is no step of a history.
+                let mark = |entry: &Value| stored(entry) && s(entry, "arranged").is_ok();
                 for entry in entries {
                     let at = n(entry,"frame")?;
                     if previous.1 < at && at <= prefix {
@@ -654,7 +656,7 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
                         if row.is_some_and(|r| r.starts_with("camera.") || r.starts_with("view.")) {
                             return Err(Failed);
                         }
-                        if matches!(s(entry, "history"), Ok("layout" | "moves" | "desk")) {
+                        if matches!(s(entry, "history"), Ok("layout" | "moves" | "desk")) && !mark(entry) {
                             let attributed = entry.get("number").is_some()
                                 && n(entry, "number").ok().is_some_and(|ord| {
                                     host("action").find(|a| n(a, "order") == Ok(ord)).is_some_and(|act| {

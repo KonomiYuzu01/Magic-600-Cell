@@ -136,6 +136,13 @@ fn route<'a>(rows: &'a [Value], row: &Value) -> Check<&'a Value> {
     one(own("dispatch").filter(|r| r.get("id") == sent.get("id")))
 }
 
+/// The row of a step of the solve that `opened` opened. Another solve that was open in the same launch has an order of its own.
+fn action<'a>(rows: &'a [Value], opened: &Value, number: &Value) -> Check<&'a Value> {
+    let own = |kind: &'static str| rows.iter().filter(move |r| is(r, kind) && r.get("launch") == opened.get("launch"));
+    let begun = |a: &Value| own("begin").find(|b| ["work", "id"].iter().all(|k| b.get(k) == a.get(k)));
+    one(own("action").filter(|a| a.get("order") == Some(number) && begun(a).is_some_and(|b| b.get("opening") == opened.get("opening"))))
+}
+
 /// Whether the solver asked for a step that stands in a history. The window alone stores its own layout, and names no press for it.
 fn called(rows: &[Value], driver: &[Value], proof: &Proof, action: &Value, e: &Value) -> Check<bool> {
     if s(e, "history")? == "none" || m1::stored(e) { return Ok(true) }
@@ -147,8 +154,7 @@ fn called(rows: &[Value], driver: &[Value], proof: &Proof, action: &Value, e: &V
 fn all_called(rows: &[Value], driver: &[Value], report: &Value, proof: &Proof, prepared: u64, from: u64) -> Check<Outcome> {
     for e in steps(report, prepared)? {
         let opened = one(rows.iter().filter(|r| is(r, "opening") && r.get("epoch") == e.get("epoch")))?;
-        let mine = |r: &&Value| r.get("launch") == opened.get("launch") && r.get("order") == e.get("number");
-        let action = one(rows.iter().filter(|r| is(r, "action")).filter(mine))?;
+        let action = action(rows, opened, get(e, "number")?)?;
         if n(action, "at")? >= from && !called(rows, driver, proof, action, e)? { return Ok(Failed) }
     }
     Ok(Passed)
@@ -323,8 +329,8 @@ impl Takeover<'_> {
             if self.requested(tx, name, &sha)? { asked = Some(sha) }
         }
         if asked.ok_or(Unprovable)? != pair.valid { return Ok(Failed) }
-        let action = one(self.rows.iter().filter(|r| is(r, "action") && r.get("order") == import.get("number")
-            && self.launch_of(import) == n(r, "launch")))?;
+        let opened = one(self.rows.iter().filter(|r| is(r, "opening") && r.get("epoch") == import.get("epoch")))?;
+        let action = action(self.rows, opened, get(import, "number")?)?;
         let checked = completed(self.rows, CHECK)?.into_iter()
             .any(|(_, end)| end.get("launch") == action.get("launch") && n(end, "seq").ok() < n(action, "seq").ok());
         if !checked { return Err(Unprovable) }
@@ -774,7 +780,7 @@ pub fn kept(place: &Place) -> Result<Kept> {
     for (i, (name, folder, seal)) in place.solves.iter().enumerate() {
         if i != place.main && is_practice(folder)? {
             let copy = practised(name, folder, seal, &place.scratch.join(format!(".k2-practice-{}-{i}.index", std::process::id())))?;
-            unit::check_imported(&copy.report)?;
+            unit::check_imported(&copy.report, false)?;
             copies.push(copy);
         }
     }
