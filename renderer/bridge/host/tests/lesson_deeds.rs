@@ -51,254 +51,9 @@ use stand::{at, checkout, path, text, word, Broken, Stand};
 mod sample;
 use sample::PRODUCT;
 
-fn kernel() -> &'static Arc<Kernel> {
-    static KERNEL: OnceLock<Arc<Kernel>> = OnceLock::new();
-    KERNEL.get_or_init(|| Arc::new(Kernel::load(&checkout().join("assets")).unwrap()))
-}
-
-fn folder(name: &str) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let name = format!("lesson-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(&folder).unwrap();
-    folder
-}
-
-/// The starts, made once by the maker.
-fn starts() -> &'static Path {
-    static MADE: OnceLock<PathBuf> = OnceLock::new();
-    MADE.get_or_init(|| {
-        let out = folder("starts").join("practice");
-        let maker = Command::new(env!("CARGO_BIN_EXE_c600-k2-lessons"))
-            .args([Path::new("--assets"), &checkout().join("assets"), Path::new("--out"), &out])
-            .output()
-            .unwrap();
-        assert!(maker.status.success(), "{}", String::from_utf8_lossy(&maker.stderr));
-        out
-    })
-}
-
-fn ints(numbers: &[i64]) -> Value {
-    Value::Array(numbers.iter().map(|&n| Value::Int(n)).collect())
-}
-
-fn letters(moves: &[i64]) -> Value {
-    let step = json::object([("kind", text("word")), ("moves", ints(moves))]);
-    json::object([("recipe", Value::Array(if moves.is_empty() { vec![] } else { vec![step] }))])
-}
-
-fn draft() -> Value {
-    json::object([("draft", json::object([("record", text("solving/draft"))]))])
-}
-
-fn back(word: &[i64]) -> Vec<i64> {
-    word.iter().rev().map(|letter| -letter).collect()
-}
-
-fn turned(state: &Snapshot, word: &[i64]) -> Snapshot {
-    match kernel().derive(state, &kernel().word(word).unwrap(), &ProtectedSet::none()).unwrap() {
-        Derivation::Derived(made) => made.state,
-        refused => panic!("{refused:?}"),
-    }
-}
-
-/// The start state of `level`.
-fn start(level: &str) -> Snapshot {
-    let record = starts().join(&lessons().level(level).unwrap().start).join("fixture.json");
-    c600_shell_host::lessons::start::read(kernel(), &record).unwrap().state
-}
-
-/// One program with the settings in `user`, a solve, and the practice copy of a level.
-struct Try {
-    stand: Stand,
-    home: PathBuf,
-    level: &'static str,
-}
-
-impl Try {
-    fn new(level: &'static str) -> Try {
-        let run = Try::settings(level, folder(level));
-        run.stand.create(&run.home.join("solve"), false);
-        run.open(level);
-        run
-    }
-
-    /// Before there is a solve.
-    fn settings(level: &'static str, home: PathBuf) -> Try {
-        let run = Try { stand: Stand::new(), home, level };
-        let user = run.home.join("user");
-        let user = user.to_str().unwrap();
-        // SAFETY: a live handle and readable bytes.
-        run.stand.must(unsafe { m6h_overlay_open(run.stand.host, user.as_ptr(), user.len(), 0) });
-        run
-    }
-
-    fn open(&self, level: &str) {
-        let record = starts().join(&lessons().level(level).unwrap().start).join("fixture.json");
-        let args = [
-            ("session", path(&self.home.join(level))),
-            ("menu", path(&stand::menu())),
-            ("fixture", path(&record)),
-            ("confirm", Value::Bool(true)),
-        ];
-        self.stand.row("session.practice", json::object(args)).unwrap();
-        self.stand.settle();
-    }
-
-    fn ask(&self, request: &Value) -> Result<Value, Broken> {
-        let request = request.canonical();
-        // SAFETY: a live handle and readable bytes.
-        self.stand.ok(unsafe { m6h_lesson(self.stand.host, request.as_ptr(), request.len()) })?;
-        Ok(self.stand.answer())
-    }
-
-    fn list(&self) -> Value {
-        self.ask(&json::object([("read", text("list"))])).unwrap()
-    }
-
-    /// Checks the level with `answer`; the names of the points that are not done. The check changes nothing of the copy,
-    /// and the mark is there when and only when the level is passed, or was before.
-    fn missing(&self, answer: Value) -> Vec<String> {
-        let asked = json::object([("check", text(self.level)), ("answer", answer)]);
-        let (before, marked) = (self.stand.status(), self.marked(self.level));
-        let told = loop {
-            let told = self.ask(&asked).unwrap();
-            if told.get("pending").is_none() {
-                break told;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        };
-        assert_eq!(self.stand.status(), before, "a check changes nothing");
-        let points = at(&told, "points").as_array().unwrap().to_vec();
-        let missing: Vec<String> =
-            points.iter().filter(|p| at(p, "done") != Value::Bool(true)).map(|p| word(p, "name")).collect();
-        let passed = !points.is_empty() && missing.is_empty();
-        assert_eq!(at(&told, "passed"), Value::Bool(passed));
-        assert_eq!(at(&told, "marks/fault"), Value::Null);
-        assert_eq!(self.marked(self.level), marked || passed, "the mark is that of the check");
-        missing
-    }
-
-    /// The same without an answer.
-    fn undone(&self) -> Vec<String> {
-        self.missing(json::object([]))
-    }
-
-    fn marked(&self, level: &str) -> bool {
-        let list = self.list();
-        let parts = at(&list, "parts").as_array().unwrap().to_vec();
-        let levels = parts.iter().flat_map(|part| at(part, "levels").as_array().unwrap().to_vec());
-        levels.into_iter().any(|row| word(&row, "level") == level && at(&row, "passed") == Value::Bool(true))
-    }
-
-    fn done(&self, row: &str, args: Value) -> Value {
-        self.stand.done(row, args).unwrap_or_else(|why| panic!("{why}"))
-    }
-
-    fn refused(&self, row: &str, args: Value, code: &str) {
-        let why = self.stand.done(row, args).expect_err("the lock holds");
-        assert!(why.contains(code), "{why}");
-    }
-
-    fn undo(&self) {
-        let hint = at(&self.stand.status(), "mechanical/undo");
-        self.done("session.undo", json::object([("hint", hint), ("confirm", Value::Bool(true))]));
-    }
-
-    fn phase(&self, phase: &str, moves: &[i64]) {
-        self.done("operation.phase.edit", json::object([("phase", text(phase)), ("word", letters(moves))]));
-    }
-
-    fn preview(&self) {
-        self.done("operation.preview", draft());
-    }
-
-    /// Previews and commits what stands in the draft.
-    fn commit(&self) {
-        self.preview();
-        self.stand.present();
-        let preview = at(&self.stand.preview_state(), "preview");
-        self.done("operation.execute", json::object([("preview", preview)]));
-    }
-
-    /// Commits `moves` as one word.
-    fn turn(&self, moves: &[i64]) {
-        self.phase("Prepare", moves);
-        self.phase("Core", &[]);
-        self.phase("Cleanup", &[]);
-        self.commit();
-    }
-
-    /// Drafts one turn as a twist key does.
-    fn twist(&self, phase: &str, cap: i64, item: u32) {
-        let Value::Object(mut args) = of_cap(cap, item) else { unreachable!() };
-        args.insert("phase".to_owned(), text(phase));
-        self.done("operation.phase.append_twist", Value::Object(args));
-    }
-
-    /// The macro `name` of `moves` as it comes from a file, which the solver wrote from a macro of their own.
-    fn imported(&self, name: &str, moves: &[i64]) -> Value {
-        let docs = self.home.join("docs");
-        std::fs::create_dir_all(&docs).unwrap();
-        self.stand.open_folder(&docs).unwrap();
-        let file = format!("{}/mine.c600macros", word(&self.stand.answer(), "folder"));
-        let mine = self.macro_of("mine", moves);
-        let export = json::object([("destination", text(&file)), ("macros", Value::Array(vec![mine]))]);
-        self.done("file.macro.export", export);
-        let receipt = self.done("file.macro.check", json::object([("file", text(&file))]));
-        let found = at(&receipt, "value");
-        let checked = [("check", at(&found, "check")), ("file", text(&file)), ("sha256", at(&found, "sha256"))];
-        let import = [
-            ("checked", json::object(checked)),
-            ("confirm", Value::Bool(true)),
-            ("rename", json::object([("mine", text(name))])),
-        ];
-        self.done("file.macro.import", json::object(import));
-        json::object([("record", text(&format!("macro/{name}"))), ("version", Value::Int(1))])
-    }
-
-    fn macro_of(&self, name: &str, moves: &[i64]) -> Value {
-        let args = [("name", text(name)), ("word", letters(moves)), ("confirm", Value::Bool(true))];
-        self.done("macro.save", json::object(args));
-        json::object([("record", text(&format!("macro/{name}"))), ("version", Value::Int(1))])
-    }
-
-    fn add(&self, phase: &str, reference: &Value) {
-        self.done("macro.add", json::object([("macro", reference.clone()), ("phase", text(phase))]));
-    }
-
-    fn core(&self, reference: &Value) {
-        self.phase("Core", &[]);
-        self.add("Core", reference);
-    }
-
-    fn target(&self, place: i64) {
-        let orbit = kernel().position_orbits()[place as usize];
-        self.done("orbit.switch", json::object([("orbit", Value::Int(orbit.into()))]));
-        let args = json::object([("piece", Value::Int(place)), ("destination", Value::Int(place))]);
-        self.done("target.current.set", args);
-    }
-
-    fn lock(&self, orbits: &[i64]) {
-        let args = json::object([("orbits", ints(orbits)), ("confirm", Value::Bool(true))]);
-        self.done("protection.orbit.set", args);
-    }
-
-    /// Closes the layer `name` over whole orbits and single places.
-    fn layer(&self, name: &str, orbits: &[i64], places: &[i64]) {
-        let none = || Value::Array(Vec::new());
-        let holds = [("places", ints(places)), ("pieces", none()), ("groups", none()), ("orbits", ints(orbits))];
-        let args = [("name", text(name)), ("holds", json::object(holds)), ("on", Value::Bool(true))];
-        self.done("protection.layer.save", json::object(args));
-    }
-
-    fn head(&self) -> String {
-        word(&self.stand.status(), "revision/digest")
-    }
-}
-
-const NOTHING: [&str; 0] = [];
+#[path = "lessons/copies.rs"]
+mod copies;
+use copies::*;
 
 #[test]
 fn lv1_asks_where_the_piece_stands_now() {
@@ -559,6 +314,31 @@ fn lv8_is_no_other_macro_s_deed() {
     assert_eq!(run.undone(), ["deed"], "Core was empty");
 }
 
+/// A word of a program that the solver kept, saved as a macro, stays the program's.
+#[test]
+fn lv8_is_no_program_s_deed() {
+    use c600_run::provenance::{canonical, program, Author, Producer, Profile};
+    let run = Try::new("LV8");
+    let word = back(&turns_of("LV8"));
+    let producer = Producer {
+        contract: c600_tools::tool::contract(),
+        checker: None,
+        author: Author::Own,
+        module: c600_digest::sha256(b"a module"),
+        entry: "run".into(),
+        profile: Profile::Solving,
+    };
+    let block = String::from_utf8(canonical(&program(&producer, false, &[]))).unwrap();
+    let kept = [("record", text("kept")), ("payload", ints(&word)), ("provenance", text(&block))];
+    run.done("workspace.set", json::object(kept));
+    let word = json::object([("record", text("kept"))]);
+    run.done("macro.save", json::object([("name", text("theirs")), ("word", word), ("confirm", Value::Bool(true))]));
+    run.target(2561);
+    run.core(&json::object([("record", text("macro/theirs")), ("version", Value::Int(1))]));
+    run.commit();
+    assert_eq!(run.undone(), ["macro", "deed"]);
+}
+
 /// The deed is seen when a phase holds a kept word, and after the macro was saved anew.
 #[test]
 fn lv8_sees_the_macro_as_it_was_at_the_commit() {
@@ -588,23 +368,6 @@ fn turns_of(level: &str) -> Vec<i64> {
     let at = source.find(&format!("\"{level}\"")).expect("the maker's turns");
     let list = source[at..].split_once('[').unwrap().1.split_once(']').unwrap().0;
     list.split(',').map(|turn| turn.trim().parse().unwrap()).collect()
-}
-
-/// The arguments of `twist.apply` for the turn `item` of cap 0.
-fn rotation(item: u32) -> Value {
-    of_cap(0, item)
-}
-
-/// The same for the turn `item` of `cap`.
-fn of_cap(cap: i64, item: u32) -> Value {
-    let order = "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c";
-    let set = "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c";
-    let rotation = json::object([
-        ("menu", json::object([("order", text(order)), ("set", text(set))])),
-        ("operation", json::object([("kind", text("menu_direct"))])),
-        ("request", text(&format!("LX9B1|M|{set}|{order}|{item}\n"))),
-    ]);
-    json::object([("cap", Value::Int(cap)), ("rotation", rotation)])
 }
 
 fn sheet(version: i64) -> Value {
@@ -853,12 +616,12 @@ fn only_the_open_copy_of_the_level_is_checked() {
     };
     let check = |level: &str| json::object([("check", text(level)), ("answer", json::object([]))]);
     let list = run.list();
-    assert_eq!((at(&list, "open"), at(&list, "marks/lasting")), (Value::Null, Value::Bool(true)));
+    assert_eq!((at(&list, "open"), at(&list, "marks/lasting")), (Value::Array(vec![]), Value::Bool(true)));
     refused(check("LV1"), M6H_E_SESSION);
     run.stand.create(&home.join("solve"), false);
     refused(check("LV1"), M6H_E_SESSION);
     run.open("LV0");
-    assert_eq!(word(&run.list(), "open"), "LV0");
+    assert_eq!(at(&run.list(), "open"), Value::Array(vec![text("LV0")]));
     let told = run.ask(&check("LV0")).unwrap();
     assert_eq!((at(&told, "passed"), at(&told, "points")), (Value::Bool(false), Value::Array(vec![])));
     refused(check("LV1"), M6H_E_SESSION);
@@ -904,14 +667,17 @@ fn a_mark_lasts_in_the_settings_and_never_in_a_solve() {
     assert!(home.join("user/lesson-marks.json").is_file());
 }
 
-/// The names in the tasks are those of the exact model, and no task has one that the list does not give.
+/// The names in the tasks and in what they ask are those of the exact model, and none has one that the list does not give.
 #[test]
 fn the_tasks_call_everything_by_its_name() {
-    let exact = c600_shell_host::preload::load_exact(&checkout().join("assets")).unwrap();
-    let names = Names::new(kernel().clone(), exact).unwrap();
+    let names = Names::new(kernel().clone(), exact().clone()).unwrap();
     let mut wanted = std::collections::BTreeMap::new();
-    for lesson in &lessons().lessons {
-        for piece in lesson.task.split('{').skip(1) {
+    let table = lessons();
+    let tasks = table.lessons.iter().map(|lesson| (&lesson.task, &lesson.asks));
+    let tasks = tasks.chain(table.readings.iter().map(|reading| (&reading.task, &reading.asks)));
+    let texts = tasks.flat_map(|(task, asks)| std::iter::once(task).chain(asks.iter().map(|ask| &ask.words)));
+    for task in texts.chain(table.research.iter().map(|research| &research.task)) {
+        for piece in task.split('{').skip(1) {
             let token = piece.split_once('}').expect("a closed brace").0;
             let (kind, number) = token.split_once(' ').unwrap();
             let number: usize = number.parse().unwrap();
@@ -919,6 +685,7 @@ fn the_tasks_call_everything_by_its_name() {
                 "piece" => names.typed(Object::Piece(number)).unwrap(),
                 "place" => names.typed(Object::Position(number)).unwrap(),
                 "orbit" => names.short(Object::Orbit(number)).unwrap(),
+                "cap" => names.short(Object::Cell(number)).unwrap(),
                 "turn" => turns(&[number as i32]).unwrap()[0].to_string(),
                 other => panic!("{other}"),
             };

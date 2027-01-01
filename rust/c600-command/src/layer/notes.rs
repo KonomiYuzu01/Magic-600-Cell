@@ -440,7 +440,7 @@ impl<S: Store> CommandLayer<S> {
     /// The origin of entry `order`: what its note says. Where the note is missing or knows none, that it is a script's
     /// when the block of the entry's journal record, which is the authority on who made the word, names a program, and
     /// that it is a scramble when the journal says so ([`super::completion`]).
-    pub(super) fn origin_at(&self, order: u64) -> Option<Origin> {
+    pub fn origin_at(&self, order: u64) -> Option<Origin> {
         let noted = self.ledger.notes.get(&order).and_then(|note| note.origin.clone());
         noted
             .or_else(|| self.block_origin(self.ledger.block(order)?).filter(|o| matches!(o, Origin::Script { .. })))

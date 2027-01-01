@@ -978,6 +978,7 @@ class ProductBuild(unittest.TestCase):
                 self.assertEqual(cmd[0], str(fake_fixture_target / "release" / "c600-k2-lessons.exe"))
                 flags = dict(zip(cmd[1::2], cmd[2::2]))
                 self.assertEqual(Path(flags.pop("--assets")).name, "assets")
+                self.assertTrue(Path(flags.pop("--menu")).is_file(), "the menu is staged before the starts are made")
                 starts = Path(flags.pop("--out"))
                 self.assertEqual((flags, starts.parts[-4:]), ({}, ("shell", "project", "learn", "practice")))
                 (starts / "lv1").mkdir(parents=True)

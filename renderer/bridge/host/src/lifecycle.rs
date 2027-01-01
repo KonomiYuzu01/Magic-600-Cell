@@ -19,13 +19,13 @@ use c600_command::{
 use c600_digest::sha256_hex;
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
-use c600_kernel::{ProtectedSet, ProtectionMode};
+use c600_kernel::{ProtectedSet, ProtectionMode, Snapshot};
 use c600_session::command_store::{PendingOpen, Reading, SessionDisk};
 use c600_session::fresh::{self, barrier, step, Own};
 use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen, HANDED, NOTES};
 
 use crate::evidence::Held;
-use crate::lessons::start;
+use crate::lessons::start::{self, Begin};
 use crate::results::{JobRow, Refusal, Step};
 use crate::turns::{checked_menu, head_digest, Head, Opening, Puzzle, Turns};
 use crate::{fixture, research, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
@@ -793,22 +793,17 @@ fn practice(
         if !ground.goes_on(done, fixture.committed.len()) {
             return Err(fail("the opening was stopped"));
         }
+        if committed.get("letters").is_some() {
+            commit_word(&ground.held, shell, layer, committed.clone())?;
+            continue;
+        }
         let Value::Object(mut args) = committed.clone() else {
             return Err(fail("invalid fixture press"));
         };
         if args.contains_key("revision") {
             args.insert("revision".into(), layer.revision().to_json());
         }
-        let row = if let Some(letters) = args.get("letters").cloned() {
-            // The word commits only as the preview it names (K2 P4, rule 2).
-            let draft = json::object([("draft", json::object([("letters", letters)]))]);
-            let preview = rebuild_word(&ground.held, shell, layer, draft)?;
-            args.insert("preview".into(), Value::Int(preview as i64));
-            "jumble.word.commit"
-        } else {
-            fixture.puzzle.twist_row()
-        };
-        press(&ground.held, shell, layer, row, Value::Object(args))?;
+        press(&ground.held, shell, layer, fixture.puzzle.twist_row(), Value::Object(args))?;
     }
     if head_digest(layer) != fixture.digest || !layer.locked_orbits().is_empty() {
         return Err(fail("the practice head or protection differs from its fixture"));
@@ -1035,13 +1030,33 @@ fn repeat(
     Ok(())
 }
 
+/// Commits a word with Jumble on. `args` are those of `jumble.word.commit` but for the preview, and their revision is that of
+/// the moment: the word commits only as the preview it names (K2 P4, rule 2).
+pub(crate) fn commit_word(
+    held: &Held,
+    shell: &mut Shell,
+    layer: &mut CommandLayer<JournalStore>,
+    args: Value,
+) -> Result<Receipt, Failure> {
+    let Value::Object(mut args) = args else { return Err(fail("invalid fixture press")) };
+    let letters = args.get("letters").cloned().unwrap_or(Value::Null);
+    let draft = json::object([("draft", json::object([("letters", letters)]))]);
+    let preview = rebuild_word(held, shell, layer, draft)?;
+    if args.contains_key("revision") {
+        args.insert("revision".into(), layer.revision().to_json());
+    }
+    args.insert("preview".into(), Value::Int(preview as i64));
+    press(held, shell, layer, "jumble.word.commit", Value::Object(args))
+}
+
 /// Prepares a word commit of a session that is rebuilt from what it copies, before any display shows it: the preview of
 /// `draft`, and the frame of the rebuild, which comes before every frame of a device. The preview's number.
 ///
 /// This is the one place in the program where no real frame stands behind a commit. It may be so because no solver
 /// decides here: `session.practice` replays the letters of a fixture file, in the file's order, or the turns that the
 /// solver made in the open solve, in theirs, into a new practice session that no window shows yet, and the session opens
-/// only if it reaches the digest that the file or the solve names. The words of a solve never come this way.
+/// only if it reaches the digest that the file or the solve names; and the build makes the start of a level of the jumbled
+/// puzzle this way ([`start`]). The words of a solve never come this way.
 fn rebuild_word(
     held: &Held,
     shell: &mut Shell,
@@ -1266,20 +1281,38 @@ fn fill(
     } else {
         None
     };
-    // The start of a level is a state and no turns: the copy begins there, and its history says nothing of a way.
+    // Checked before the journal is made, so that a first `jumble.on` is made with the very menu that was checked.
+    let exact = ground.exact()?;
+    let first_menu = checked_menu(exact.clone(), menu, &ground.gate()?).map_err(fail)?;
+    let pins = (first_menu.identity.clone(), first_menu.order.clone());
+    // The start of a level. The copy begins at its state, or behind its one word, and tells nothing of a way there.
     let lesson = named.filter(|path| start::is(path));
-    let lesson = lesson.map(|path| start::read(&ground.kernel, path)).transpose().map_err(fail)?;
-    let fixture = if let (Some(path), None) = (named, &lesson) {
+    let lesson = lesson.map(|path| start::read(&ground.kernel, &exact, &first_menu, path)).transpose().map_err(fail)?;
+    let (at, behind) = match lesson.map(|start| start.begin) {
+        Some(Begin::State(state)) => (Some(state), None),
+        Some(Begin::Word(word)) => (None, Some(word)),
+        None => (None, None),
+    };
+    // The parts of the opening: the replay of a fixture, its presses done again, and the replay of the copy.
+    let told = at.is_none() && behind.is_none();
+    let mut parts = (0, 1);
+    let fixture = if let Some(word) = behind {
+        puzzle = word.puzzle;
+        let steps = word.committed.len() + 1;
+        parts = (steps, 2 * steps + 1);
+        ground.part(0, parts.1);
+        Some(word)
+    } else if let (Some(path), true) = (named, told) {
         let fixture = fixture::read(path).map_err(fail)?;
         let parent = path.parent().ok_or_else(|| fail("a practice fixture needs a parent folder"))?;
         let directory = parent.join(fixture::SESSION);
         // Read immutable fixtures without opening or requiring a lock file and without any write.
         let disk = SessionDisk::read_only(&directory).map_err(store_error)?;
-        // The fixture is replayed, its presses are done again, and the copy, which has a start of its own, is replayed.
         let steps = fixture.committed.len() + usize::from(fixture.puzzle == Puzzle::JumbleOn);
-        ground.part(0, 3 * steps + 1);
+        parts = (2 * steps, 3 * steps + 1);
+        ground.part(0, parts.1);
         let checked_fixture = prepare(ground, &directory, menu, disk, false)?;
-        ground.part(steps, 3 * steps + 1);
+        ground.part(steps, parts.1);
         let history = intact(&checked_fixture.place.disk, false)?;
         if checked_fixture.turns.puzzle() != fixture.puzzle
             || checked_fixture.head.digest() != fixture.digest
@@ -1295,13 +1328,8 @@ fn fill(
     } else {
         None
     };
-    // Checked before the journal is made, so that a first `jumble.on` is made with the very menu that was checked.
-    let exact = ground.exact()?;
-    let first_menu = checked_menu(exact.clone(), menu, &ground.gate()?).map_err(fail)?;
-    let pins = (first_menu.identity.clone(), first_menu.order.clone());
-    let copied = present.as_ref().map(|p| &p.digest).or(fixture.as_ref().map(|f| &f.digest));
-    let copied = copied.or(lesson.as_ref().map(|start| &start.lesson.digest));
-    let start = action(session, copied.map(String::as_str));
+    let copied = present.as_ref().map(|p| &*p.digest).or(fixture.as_ref().map(|f| &*f.digest));
+    let start = action(session, copied.or(at.as_ref().map(Snapshot::digest)));
     if source.is_some() {
         begin(start.clone())?;
     }
@@ -1315,9 +1343,9 @@ fn fill(
         store,
         session,
         // An imported solve did not begin solved, and its copy has no way there either. Nor did a level's start.
-        match (present, lesson) {
+        match (present, at) {
             (Some(present), _) => present.way.start.clone(),
-            (None, Some(start)) => start.state,
+            (None, Some(state)) => state,
             (None, None) => ground.kernel.solved(),
         },
         ProtectedSet::none(),
@@ -1340,8 +1368,7 @@ fn fill(
     layer.pin_menu(exact, first_menu).map_err(store_error)?;
     if let Some(fixture) = &fixture {
         practice(ground, &mut trusted, &mut layer, fixture)?;
-        let steps = fixture.committed.len() + usize::from(fixture.puzzle == Puzzle::JumbleOn);
-        ground.part(2 * steps, 3 * steps + 1);
+        ground.part(parts.0, parts.1);
     } else if let Some(present) = present {
         repeat(ground, &mut trusted, &mut layer, present)?;
     } else if puzzle == Puzzle::JumbleOn {
@@ -1359,7 +1386,8 @@ fn fill(
         if let Some(pref) = source.as_ref().and_then(preferences) {
             fields.insert("preferences".into(), pref.clone());
         }
-        if let Some(f) = &fixture {
+        // What the turns of a level's start were is nobody's to read.
+        if let Some(f) = fixture.as_ref().filter(|_| told) {
             fields.insert("start_actions".into(), Value::Array(f.committed.clone()));
         }
     }

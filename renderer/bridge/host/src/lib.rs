@@ -530,6 +530,8 @@ pub struct ShellHost {
     marks: c600_overlay::Marks,
     /// The opening in which the solver gave a command a key of their own last ([`overlay`]), for a level that asks for it.
     gave_key: Option<String>,
+    /// What is computed of a jumbled state for the check of a level.
+    facts: lessons::facts::Facts,
     pub jumble: jumble::Jumble,
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
@@ -776,6 +778,7 @@ impl ShellHost {
             solves: solves::Solves::default(),
             marks: c600_overlay::Marks::default(),
             gave_key: None,
+            facts: lessons::facts::Facts::default(),
             looks: backup::Looks::default(),
             pictures: pictures::Pictures::default(),
             jumble: jumble::Jumble::default(),

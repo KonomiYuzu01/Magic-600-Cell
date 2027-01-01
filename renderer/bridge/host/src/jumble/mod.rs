@@ -26,6 +26,8 @@ use crate::{utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT};
 mod after;
 mod compute;
 
+pub(crate) use compute::one_seat;
+
 /// Maximum rows returned in one page of a paged observation.
 pub const MAX_PAGE_ROWS: usize = 1000;
 /// Maximum canonical JSON bytes for one page of rows (512 KiB).
@@ -165,6 +167,8 @@ pub struct Jumble {
     active: Option<QueryKey>,
     run: Option<Run>,
     kept: VecDeque<(WorkKey, Outcome)>,
+    /// How many of the ν values were not 0 at a head, and how many after the newest set whose check was handed out there.
+    after_set: Option<(HeadKey, usize, usize)>,
     counter: u64,
     gauges: Gauges,
 }
@@ -198,6 +202,13 @@ impl Jumble {
         while self.kept.len() > KEPT { self.kept.pop_front(); }
     }
 
+    /// The ν values that are not 0 at the present head, and after the newest set whose check was handed out there, be it
+    /// computed then or kept from before: how many of each.
+    pub(crate) fn nonzero_after_set(&self) -> Option<(usize, usize)> {
+        let (_, now, then) = self.after_set.as_ref().filter(|(of, ..)| Some(of) == self.present.as_ref().map(|p| &p.key))?;
+        Some((*now, *then))
+    }
+
     fn land(&mut self) {
         self.gauges.land(self.present.as_ref());
         let want = self.want_key();
@@ -211,6 +222,13 @@ impl Jumble {
             if let Some(outcome) = outcome { self.keep(of, outcome); }
         }
     }
+}
+
+/// How many of the ν values are not 0 at the head, and after the set that was checked, where both are defined.
+fn nonzero(payload: &Payload) -> Option<(usize, usize)> {
+    let Payload::Nu { value } = payload else { return None };
+    let count = |part: &str| Some(value.get(part)?.get("nonzero")?.as_array()?.len());
+    count("nu").zip(count("check"))
 }
 
 fn invalid(msg: &str) -> Failure { (M6H_E_INVALID_ARGUMENT, format!("the observation request {msg}")) }
@@ -434,6 +452,10 @@ impl ShellHost {
             None => format_envelope(counter, kind, "pending", Some((&head, req.query.cap)), revision, protection, Value::Null, Value::Null, Value::Null, "null"),
             Some(Outcome::Complete(payload)) => {
                 let res = format_payload(payload, req.page);
+                let some = req.query.corrections.iter().any(|(_, times)| *times != 0);
+                if let Some((now, then)) = nonzero(payload).filter(|_| some) {
+                    self.jumble.after_set = Some((head.clone(), now, then));
+                }
                 format_envelope(counter, kind, "complete", Some((&head, req.query.cap)), revision, protection, Value::Null, Value::Null, Value::Null, &res)
             }
             Some(Outcome::CutOff(cut)) => format_envelope(counter, kind, "cut_off", Some((&head, req.query.cap)), revision, protection, cut.clone(), Value::Null, Value::Null, "null"),

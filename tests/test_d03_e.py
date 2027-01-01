@@ -75,6 +75,7 @@ class LessonStarts(unittest.TestCase):
     and nothing else of them."""
 
     def setUp(self):
+        import array
         import hashlib
         import tempfile
         sys.path.insert(0, str(SHELL))
@@ -95,6 +96,20 @@ class LessonStarts(unittest.TestCase):
             (session / "lock").write_bytes(b"")
             (session / "journal").write_bytes(b"a beginning")
             self.record(name, level=level, digest=digest)
+        # Two levels of the jumbled puzzle with one start, which holds the solved state and the word in its journal.
+        digest = hashlib.sha256(b"jumbled").hexdigest()
+        rows += [{"level": level, "puzzle": "jumble-on", "start": "lj1-cap", "digest": digest}
+                 for level in ("LJ1", "LJ2")]
+        session = self.learn / "practice" / "lj1-cap" / "session"
+        (session / "objects").mkdir(parents=True)
+        solved = array.array("i", range(259800))
+        self.assertEqual(solved.itemsize, 4)
+        (session / "objects" / build_shell.SOLVED).write_bytes(solved.tobytes())
+        (session / "lock").write_bytes(b"")
+        (session / "journal").write_bytes(b"a beginning and a word")
+        self.jumbled = {"level": "LJ1", "digest": digest, "model": {
+            "puzzle": "jumbling", "model_id": self.model, "contract_rev": "a", "menu_id": "b", "menu_order": "c"}}
+        self.record("lj1-cap", **self.jumbled)
         self.write("lessons.json", {"model_id": self.model, "lessons": rows})
         self.first = self.learn / "practice" / "lv1-locate"
 
@@ -112,7 +127,7 @@ class LessonStarts(unittest.TestCase):
             self.build_shell.check_starts(self.learn)
 
     def test_the_starts_of_the_levels_pass(self):
-        self.assertEqual(self.build_shell.check_starts(self.learn), 2)
+        self.assertEqual(self.build_shell.check_starts(self.learn), 3)
 
     def test_a_start_too_many_or_too_few_is_refused(self):
         other = self.learn / "practice" / "other"
@@ -123,14 +138,37 @@ class LessonStarts(unittest.TestCase):
         self.refused("lv1-locate")
         import shutil
         shutil.rmtree(self.learn / "practice")
-        self.refused("lv1-locate, lv2-return")
+        self.refused("lj1-cap, lv1-locate, lv2-return")
 
     def test_a_start_with_anything_more_in_it_is_refused(self):
         (self.first / "turns.json").write_bytes(b"[1, 2]")
         self.refused("turns.json")
         (self.first / "turns.json").unlink()
+        (self.first / "turns").mkdir()
+        self.refused("turns")
+        (self.first / "turns").rmdir()
+        try:
+            (self.first / "other").symlink_to(self.learn, target_is_directory=True)
+        except OSError:
+            pass  # Windows makes links for some accounts alone.
+        else:
+            self.refused(r"other \(a link\)")
+            (self.first / "other").unlink()
         (self.first / "session" / "lock").unlink()
         self.refused("session/lock")
+
+    def test_a_start_of_the_jumbled_puzzle_holds_the_solved_state_and_says_which_puzzle_it_is(self):
+        full = {"puzzle": "full", "model_id": self.model, "contract_rev": None, "menu_id": None, "menu_order": None}
+        for other in ({"model": full}, {"level": "LJ2"}, {"digest": "0" * 64}, {"letters": [1, 2]},
+                      {"model": {**self.jumbled["model"], "model_id": "0" * 64}}):
+            self.record("lj1-cap", **{**self.jumbled, **other})
+            self.refused("not that of LJ1")
+        self.record("lj1-cap", **self.jumbled)
+        objects = self.learn / "practice" / "lj1-cap" / "session" / "objects"
+        (objects / self.build_shell.SOLVED).write_bytes(b"jumbled")
+        self.refused("another state")
+        (objects / self.build_shell.SOLVED).rename(objects / self.jumbled["digest"])
+        self.refused("lj1-cap holds other files")
 
     def test_a_start_of_another_state_level_or_model_is_refused(self):
         state = next((self.first / "session" / "objects").iterdir())
@@ -151,8 +189,88 @@ class LessonStarts(unittest.TestCase):
         starts = {row["level"]: row["start"] for row in load(LEARN / "lessons.json")["lessons"]}
         named = {row["id"]: row["fixture"] for row in load(LEARN / "levels.json")["levels"]
                  if row["id"] in starts and row["fixture"] is not None}
-        self.assertEqual(len(named), 11)
+        self.assertEqual(len(named), 12)
         self.assertEqual(named, {level: starts[level] for level in named})
+
+
+class LessonTasks(unittest.TestCase):
+    """The tasks of lessons.json. The names in them are held by the host's tests (lesson_deeds.rs)."""
+
+    def test_no_task_is_longer_than_forty_words(self):
+        lessons = load(LEARN / "lessons.json")
+        rows = [row for kind in ("lessons", "readings", "research") for row in lessons[kind]]
+        self.assertEqual(len(rows), 29)
+        long = {row["level"]: len(row["task"].split()) for row in rows if len(row["task"].split()) > 40}
+        self.assertEqual(long, {})
+
+    def test_every_level_stands_once_in_a_part_or_a_branch(self):
+        lessons = load(LEARN / "lessons.json")
+        rows = [row["level"] for kind in ("lessons", "readings", "research") for row in lessons[kind]]
+        held = [level for part in lessons["parts"] + lessons["branches"] for level in part["levels"]]
+        self.assertEqual(sorted(held), sorted(rows))
+        self.assertEqual(len(set(held)), len(held))
+
+
+class LanguagePath(unittest.TestCase):
+    """The language path's lessons (W9) read the files of learning-path.json at its digests, and show no more of them than
+    it expects."""
+
+    def setUp(self):
+        self.lessons = load(LEARN / "lessons.json")
+        steps = load(ROOT / "docs" / "progress" / "1.0" / "glossary" / "learning-path.json")["steps"]
+        self.steps = {step["id"]: step for step in steps}
+
+    def test_each_step_has_its_lesson_in_order(self):
+        readings = [reading["level"] for reading in self.lessons["readings"]]
+        self.assertEqual(readings, sorted(self.steps))
+        language = next(part for part in self.lessons["branches"] if part["part"] == "language")
+        self.assertEqual(language["levels"], readings)
+
+    def test_the_files_are_the_recorded_ones(self):
+        import hashlib
+        for reading in self.lessons["readings"]:
+            reads = self.steps[reading["level"]]["fixture"]["reads"]
+            self.assertEqual([(page["file"], page["sha256"]) for page in reading["reads"]],
+                             [(read["path"], read.get("sha256")) for read in reads], reading["level"])
+            for page in reading["reads"]:
+                if page["sha256"] is not None:
+                    self.assertEqual(hashlib.sha256((ROOT / page["file"]).read_bytes()).hexdigest(), page["sha256"])
+
+    def test_no_part_is_shown_that_holds_a_word(self):
+        """A record may hold words of turns beside the value that a step reads: only the parts below are shown."""
+        beside = {("S2", "/justification/1/kind"), ("S2", "/justification/1/statement"), ("S3", "keymap.edit/label"),
+                  ("S7", "/justification/0/statement"), ("S7", "/justification/0/evidence/path"), ("S7", "digest")}
+        for reading in self.lessons["readings"]:
+            level = reading["level"]
+            expected, texts = set(), []
+            for read in self.steps[level]["fixture"]["reads"]:
+                for part in read["expect"]:
+                    if "text" in part:
+                        texts.append(part["text"])
+                    elif "where" in part:
+                        expected.add((level, f"{part['where']['id']}/{part['field']}"))
+                    elif isinstance(part["value"], list) and isinstance(part["value"][0], str):
+                        expected |= {(level, f"{part['pointer']}/{at}") for at in range(len(part["value"]))}
+                    else:
+                        expected.add((level, part["pointer"]))
+            for page in reading["reads"]:
+                for shown in page["shows"]:
+                    if "line" in shown:
+                        self.assertTrue(any(shown["line"].removeprefix("- ") in text for text in texts), shown)
+                        continue
+                    command = "command" in shown and f"{shown['command']}/{shown['field']}"
+                    name = command or shown.get("pointer") or shown.get("form") or "digest"
+                    self.assertIn((level, name), expected | beside)
+        # The formula is a word of turns: its form alone is shown.
+        fourth = next(reading for reading in self.lessons["readings"] if reading["level"] == "S4")
+        self.assertIn({"form": "/26/formula"}, fourth["reads"][0]["shows"])
+        self.assertNotIn({"pointer": "/26/formula"}, fourth["reads"][0]["shows"])
+
+    def test_no_answer_stands_in_the_table(self):
+        for reading in self.lessons["readings"]:
+            self.assertEqual(set(reading), {"level", "task", "asks", "reads"})
+            for ask in reading["asks"]:
+                self.assertLessEqual(set(ask), {"name", "form", "words", "options"})
 
 
 LEARN = LAB / "data" / "learn"

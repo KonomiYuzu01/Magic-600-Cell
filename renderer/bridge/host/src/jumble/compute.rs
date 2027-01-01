@@ -180,6 +180,12 @@ fn seat_items(exact: &Exact, menu: &Menu, seat: u8) -> Result<Vec<usize>, (Strin
     Ok(items)
 }
 
+/// Whether one of the four held seats has both of these items of `menu`.
+pub(crate) fn one_seat(exact: &Exact, menu: &Menu, items: [u64; 2]) -> bool {
+    let holds = |seat: Vec<usize>| items.iter().all(|&item| usize::try_from(item).is_ok_and(|item| seat.contains(&item)));
+    (1..=4).any(|seat| seat_items(exact, menu, seat).is_ok_and(holds))
+}
+
 fn compute_seat_checks(exact: &Exact, derived: &Derived, cap: u32, seat: u8, budget: Option<u64>, cancel: Cancel) -> Result<Outcome, Halt> {
     let state = derived.state();
     let Some(menu) = state.menu() else {
