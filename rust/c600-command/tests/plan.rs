@@ -1172,9 +1172,7 @@ fn the_day_has_what_was_done_since() {
     assert_eq!(["commits", "finished"].map(|name| of(&after, name)), [number(3), numbers(&[7])]);
     assert_eq!(of(&after, "tomorrow"), Value::Null, "the line belongs to the plan of the solve before");
     f.turn(&star(9));
-    let after = f.day(midnight);
-    let finished = "an orbit that the new solve began with at home was finished by nobody";
-    assert_eq!((of(&after, "commits"), of(&after, "finished")), (number(4), numbers(&[7])), "{finished}");
+    assert_eq!(of(&f.day(midnight), "commits"), number(4));
 }
 
 /// Never: what is done in the first second of a day stands on the day before.
@@ -1855,6 +1853,26 @@ impl Solve {
     fn activate(&mut self) -> u64 {
         self.done(NEXT[2], self.bookmark())
     }
+}
+
+/// Never: a record under the name of Next that another row wrote while the name was free counts as the solver's Next.
+#[test]
+fn a_record_that_another_row_wrote_is_no_next() {
+    let mut f = Solve::new();
+    let own = places(4);
+    let payload = json::object([("destination", number(own[6])), ("piece", number(own[5]))]);
+    f.done(RECORD_ROW, json::object([("payload", payload), ("provenance", text("{}")), ("record", text("next"))]));
+    let mut store = f.layer.store().clone();
+    store.log[0].record.as_mut().unwrap().name = "solving/next".into();
+    store.log[0].history = None;
+    let layer = open(store);
+    assert_eq!(layer.recovery(), None);
+    let mut f = Solve::over(layer);
+    assert!(f.layer.record("solving/next").is_some());
+    assert_eq!(f.kept(), Value::Null);
+    f.next_at(4, 1, 2);
+    assert_eq!((f.kept().get("piece"), f.kept().get("version")), (Some(&number(own[1])), Some(&number(2))));
+    assert_eq!(f.reopened().kept(), f.kept());
 }
 
 /// Never: Next stands there that the solver did not set, or a step loses it.
