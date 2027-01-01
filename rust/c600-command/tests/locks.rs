@@ -557,6 +557,7 @@ fn no_other_file_judges_what_is_locked() {
         vec![
             // The `orbits` of an action in the journal, of a preview and of a mark, which a reader checks against them.
             "rust/c600-command/src/layer.rs",
+            "rust/c600-command/src/layer/branches.rs",
             "rust/c600-command/src/layer/documents.rs",
             "rust/c600-command/src/layer/lifecycle.rs",
             "rust/c600-command/src/layer/marks.rs",

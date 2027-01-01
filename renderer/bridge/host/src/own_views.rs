@@ -1336,17 +1336,12 @@ fn newest_turns(
             if tx.order > order {
                 return Ok(true);
             }
-            match tx.kind {
-                TransactionKind::Commit | TransactionKind::Crossing | TransactionKind::JumbleMove
-                | TransactionKind::JumbleWord | TransactionKind::Exit => {
-                    places.insert(tx.order, (at, cur));
-                    cur = tx.order;
-                }
-                TransactionKind::Undo | TransactionKind::Redo | TransactionKind::Branch => {
-                    cur = event_order(&tx.revision.head).unwrap_or(cur);
-                }
-                _ => {}
+            // An action after which the solve stands at the action itself is a step. Every other one leads to one or stays.
+            let after = event_order(&tx.revision.head).unwrap_or(cur);
+            if after == tx.order {
+                places.insert(after, (at, cur));
             }
+            cur = after;
             at += 1;
         }
         Ok(at >= actions.len())

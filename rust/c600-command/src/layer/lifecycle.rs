@@ -395,16 +395,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// `letters` as one recipe of word steps.
     pub(super) fn word_steps(&self, letters: &[i64]) -> Result<Recipe, Error> {
-        let steps = letters
-            .chunks(100_000)
-            .map(|chunk| {
-                json::object([
-                    ("kind", Value::String("word".into())),
-                    ("moves", Value::Array(chunk.iter().copied().map(Value::Int).collect())),
-                ])
-            })
-            .collect();
-        Ok(self.kernel.recipe(&Value::Array(steps))?)
+        word_steps(&self.kernel, letters)
     }
 
     /// The literal inverse of the way to the head, from the head back to the most recent witnessed solved head or the

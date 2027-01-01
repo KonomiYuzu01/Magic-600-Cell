@@ -1080,6 +1080,17 @@ pub(crate) fn steps_json(recipe: &Recipe, inverse: bool) -> Vec<Value> {
     }
 }
 
+/// `letters` as one recipe of word steps, of which it has far fewer than the words that they come from.
+pub(crate) fn word_steps(kernel: &Kernel, letters: &[i64]) -> Result<Recipe, Error> {
+    let steps = letters.chunks(100_000).map(|chunk| {
+        json::object([
+            ("kind", Value::String("word".into())),
+            ("moves", Value::Array(chunk.iter().copied().map(Value::Int).collect())),
+        ])
+    });
+    Ok(kernel.recipe(&Value::Array(steps.collect()))?)
+}
+
 /// Whether a stored transaction agrees with its replay: every field the replay recomputes, the epoch aside. A replay
 /// recomputes no block: the host's reader checked it before the write (PS1.16).
 fn agrees(planned: &Transaction, stored: &Transaction) -> bool {

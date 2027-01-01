@@ -48,8 +48,8 @@ use crate::layer::locks::{self, End, Locks};
 use crate::layer::marks::RESTORE_ROW;
 use crate::layer::notes::{Note, NOTE_BYTES};
 use crate::layer::{
-    kernel_error, steps_json, Caller, CommandLayer, Jumbled, JUMBLE_ON_MODE, MODE, ONE_KEY_ROW, PARTIAL_UNDO_ROW,
-    POLICY_ROW,
+    kernel_error, steps_json, word_steps, Caller, CommandLayer, Jumbled, JUMBLE_ON_MODE, MODE, ONE_KEY_ROW,
+    PARTIAL_UNDO_ROW, POLICY_ROW,
 };
 use crate::receipt::{code, Error, Revision};
 use crate::recording::{PlaybackState, Recording, PLAYBACK_FORMAT, RECORDING_FORMAT};
@@ -1017,11 +1017,16 @@ impl Walk {
     ) -> Result<(), Error> {
         let judged = match at {
             PositionState::Labels(base) => {
-                let mut steps = Vec::new();
+                let mut letters = Vec::new();
                 for (place, back) in part {
-                    steps.extend(steps_json(&self.recipe(place.order, stop)?, *back));
+                    let recipe = self.recipe(place.order, stop)?;
+                    let own = self.kernel.letters(&recipe)?.into_iter().map(i64::from);
+                    match back {
+                        true => letters.extend(own.rev().map(|letter| -letter)),
+                        false => letters.extend(own),
+                    }
                 }
-                let recipe = self.kernel.recipe(&Value::Array(steps))?;
+                let recipe = word_steps(&self.kernel, &letters)?;
                 turned(&self.kernel, base, &recipe, locks, stop).map(|_| ())
             }
             PositionState::Poses(base) => {
@@ -1033,6 +1038,8 @@ impl Walk {
             }
         };
         judged.map_err(|error| match error.code {
+            // A closed layer says its own, as it does to the program.
+            _ if error.touched.is_some() => error,
             code::ORBIT_WOULD_MOVE | c600_jumble::codes::PIECE_WOULD_MOVE => Error::new(code::ORBIT_WOULD_MOVE, HELD),
             _ => error,
         })

@@ -2417,6 +2417,71 @@ fn the_plan_refuses_a_way_that_a_lock_holds_as_the_program_does() {
     }
 }
 
+/// The same for a closed layer of locks, which the record of the action does not name: a way and the undo of a way that
+/// would move what it holds.
+#[test]
+fn the_plan_refuses_a_way_that_a_closed_layer_holds_as_the_program_does() {
+    let effect = kernel().effect(&kernel().word(&[1]).unwrap()).unwrap();
+    let moved = effect.source().iter().zip(effect.destination()).find(|(from, to)| from != to).unwrap().0;
+    let place = i64::from(kernel().slot_positions()[*moved as usize]);
+    for (policy, guard) in
+        ["net", "strict"].into_iter().flat_map(|policy| ["places", "orbits"].map(|guard| (policy, guard)))
+    {
+        let solve = |tag: &str| {
+            let mut solve = LiveSolve::new(tag, false);
+            solve.set_policy("strict");
+            solve.set_policy(policy);
+            solve.commit(&[1]);
+            solve
+        };
+        let close = |solve: &mut LiveSolve| {
+            let held = |list: &str| {
+                let member = if list == "orbits" { 20 } else { place };
+                Value::Array((list == guard).then_some(Value::Int(member)).into_iter().collect())
+            };
+            let holds = object(["places", "pieces", "groups", "orbits"].map(|list| (list, held(list))));
+            let args = [("name", text("Ring")), ("holds", holds), ("on", Value::Bool(true))];
+            solve.ok("protection.layer.save", object(args));
+        };
+        for back in [false, true] {
+            let (mut held, mut free) = (solve("held-by-a-layer"), solve("held-by-none"));
+            if back {
+                assert!(held.go(0) && free.go(0));
+            }
+            close(&mut held);
+            free.write_record("notes/free", "0");
+            match back {
+                true => free.undo(),
+                false => assert!(!held.go(0) && free.go(0), "{policy}, {guard}"),
+            }
+            let store = held.layer.store();
+            let (genesis, mut log) = (store.genesis.clone().expect("a start"), store.log.clone());
+            assert_eq!((program_says(&genesis, &log), film_says(&genesis, &log)), (None, None), "{policy}, {guard}");
+            let (now, mut next) = (log.last().unwrap().revision.clone(), free.layer.store().log[log.len()].clone());
+            (next.revision.workspace, next.revision.protection) = (now.workspace, now.protection);
+            log.push(next);
+            let (program, film) = (program_says(&genesis, &log), film_says(&genesis, &log));
+            assert_eq!(program, film, "{policy}, {guard}, {back}");
+            assert!(program.is_some(), "{policy}, {guard}, {back}: a layer is passed over");
+        }
+    }
+}
+
+/// Never: a solve that the program made and that the film refuses. A way over more commits than one recipe has steps is
+/// judged as one word, here as there.
+#[test]
+fn a_way_over_many_commits_past_a_lock_is_in_the_film() {
+    let mut solve = LiveSolve::new("long-way", false);
+    solve.set_policy("strict");
+    solve.set_policy("net");
+    solve.set_orbits(&[20], false);
+    (0..257).for_each(|_| solve.commit(&[1, -1]));
+    assert!(solve.go(0));
+    solve.undo();
+    solve.redo();
+    film_is_the_solve(&solve);
+}
+
 /// A part of a scramble is never undone, so neither the program nor the film takes a journal in which one is.
 #[test]
 fn the_plan_refuses_a_part_of_a_scramble_undone_as_the_program_does() {
