@@ -72,11 +72,15 @@ impl Kept {
 
     /// One answer, where the thread reads in `source`.
     fn page(&mut self, source: &Source) -> Value {
+        self.page_of(piece(), source)
+    }
+
+    fn page_of(&mut self, piece: u64, source: &Source) -> Value {
         let (effects, names) = Default::default();
         let beside = Beside { pieces: self.pieces.clone(), source: Some(source.clone()), ..beside(&effects, &names) };
         let request = json::object([
             ("read", text("solve.piece")),
-            ("piece", number(piece())),
+            ("piece", number(piece)),
             ("before", Value::Null),
             ("limit", number(50)),
         ]);
@@ -141,6 +145,83 @@ fn an_answer_does_not_wait_for_the_journal() {
     let steps: Vec<_> = rows(&page, "steps").iter().map(|step| get(step, "step").clone()).collect();
     assert_eq!(steps, [number(2), number(1)]);
     solve.end();
+}
+
+/// Never: the piece that is asked for now waits behind pieces that nobody asks for any more. What the thread has not begun
+/// is in the order of the questions, the newest first and its steps before all, and a piece that several questions for
+/// another one passed over is given up; pieces that are asked for in turn all stay.
+#[test]
+fn the_piece_asked_for_now_goes_first() {
+    let mut solve = Kept::new("first");
+    solve.commit(&[1]);
+    let source = solve.source();
+    let ((holds, held), (go_on, waits)) = (channel(), channel::<()>());
+    let journal = source.journal.clone();
+    let holder = std::thread::spawn(move || {
+        let hold = |_: &c600_command::Actions| {
+            holds.send(()).unwrap();
+            waits.recv_timeout(NEVER).is_ok()
+        };
+        journal.read_transactions(hold).unwrap()
+    });
+    held.recv_timeout(NEVER).unwrap();
+    solve.page_of(0, &source);
+    // The thread is at the steps of the piece 0, which need the journal.
+    let start = Instant::now();
+    while solve.pieces.waiting().contains(&(0, "steps")) {
+        assert!(start.elapsed() < NEVER, "the thread does not begin");
+        std::thread::yield_now();
+    }
+    for piece in [1, 2, 3, 0, 1, 2, 3] {
+        solve.page_of(piece, &source);
+    }
+    let steps = |pieces: &Pieces| -> Vec<u32> {
+        pieces.waiting().iter().filter(|(_, what)| *what == "steps").map(|(piece, _)| *piece).collect()
+    };
+    assert_eq!(steps(&solve.pieces), [3, 2, 1], "in the order of the questions");
+    assert_eq!(solve.pieces.waiting()[0], (3, "steps"));
+    solve.page_of(1, &source);
+    assert_eq!(steps(&solve.pieces), [1, 3, 2]);
+    assert_eq!(solve.pieces.waiting()[0], (1, "steps"));
+    for _ in 0..2 {
+        solve.page_of(1, &source);
+    }
+    assert!(solve.pieces.waiting().iter().all(|(piece, what)| *piece == 1 || *what == "holders"), "given up");
+    // One that was given up is worked out when it is asked for again.
+    solve.page_of(2, &source);
+    assert_eq!(steps(&solve.pieces), [2, 1]);
+    go_on.send(()).unwrap();
+    assert!(holder.join().unwrap());
+    let start = Instant::now();
+    while !rows(&solve.page_of(0, &source), "pending").is_empty() {
+        assert!(start.elapsed() < NEVER, "no page comes");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    solve.end();
+}
+
+/// Never: a list that could not be worked out once, for a reason that passed, stays null until the next step. The other
+/// journal lacks the step at first and has it when the page is asked for again. One that never has it is given up.
+#[test]
+fn a_list_that_failed_is_tried_again() {
+    let (mut solve, mut other) = (Kept::new("again"), Kept::new("late"));
+    let late = other.source();
+    solve.commit(&[1]);
+    let page = solve.page(&late);
+    assert!(rows(&page, "pending").contains(&text("steps")));
+    let start = Instant::now();
+    while !solve.pieces.rests() {
+        assert!(start.elapsed() < NEVER, "the thread does not end");
+        std::thread::yield_now();
+    }
+    other.commit(&[1]);
+    let page = solve.whole(&late);
+    assert_eq!(rows(&page, "steps").len(), 1);
+    for list in ["filters", "groups", "macros"] {
+        assert_eq!(rows(&page, list), [], "{list}");
+    }
+    solve.end();
+    other.end();
 }
 
 /// Never: what could not be worked out looks like nothing, or like what another journal says. The other one lacks a step in

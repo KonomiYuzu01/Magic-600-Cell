@@ -109,7 +109,7 @@ public sealed record MacroNaming(string Key, string Word, string What, SolvePhas
     // The question for the name that stands in the field: another name than the macro's replaces nothing.
     public MacroNaming For(string typed) => Stands == null || Stands.Name == typed.Trim() ? this : this with { Stands = null };
     public string Text => Stands == null ? $"Save {What}, as a macro"
-        : $"This makes version {SolveMacroWords.Number(Stands.Version + 1)} of {Stands.Name}. Save {What}?";
+        : $"This makes version {SolveMacroWords.Number(Stands.Version + 1)} of {Stands.Name}{(SocketForm.Of(Stands).Count is > 0 and var sockets ? $", which keeps its {SolveHistory.Counted(sockets, "socket")}" : "")}. Save {What}?";
     public string Yes => Stands == null ? "Save" : "Save next version";
     // The argument of the press names what is saved, the version that the solver agreed to replace, and the name that is typed.
     public string Argument(string typed) => $"{Key}:{(For(typed).Stands is { } stands ? SolveMacroWords.Number(stands.Version) : "0")}:{typed.Trim()}";

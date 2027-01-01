@@ -492,13 +492,16 @@ impl Eligibility {
 
 /// The rows whose change the layer confirms itself (LI.26, finding LD1): a recording stores no confirmation, so they
 /// wait for the solver's own press. So do the rows that change the customisations while the layer runs them itself
-/// ([`crate::customisation`]), and the solver's target (P4-03) and way around Core (ADR-D01.68), picks at the state the
-/// solver saw, which a playback would otherwise bind to the state it reached.
+/// ([`crate::customisation`]), and the solver's target (P4-03), Next (ADR-D01.63), their way around Core (ADR-D01.68) and the pieces that they
+/// list in a block as those stand, picks at the state the solver saw, which a playback would otherwise bind to the state it
+/// reached. The lock of a place closes without a question, so nothing else would keep a playback from it.
 fn confirmed_by_layer(row: &Row) -> bool {
     matches!(&*row.id, crate::layer::timer::START | crate::layer::timer::STOP)
         || row.id == crate::layer::POLICY_ROW
         || row.id == "protection.orbit.set"
+        || matches!(&*row.id, crate::layer::locks::PROTECT | crate::layer::locks::ADD_CURRENT)
         || row.id == crate::layer::solving::TARGET_ROW
+        || crate::layer::next::row(&row.id)
         || row.id == crate::layer::setups::USE
         || row.action_guard.is_some()
         || crate::customisation::native(row)
@@ -1016,4 +1019,10 @@ impl Recorder for MemoryRecorder {
 /// again (`c600_tools::modules::bind_job`).
 pub trait ModuleVersions: Send + Sync {
     fn active(&self, module: &str) -> Option<String>;
+
+    /// Whether the module `name` can be used now: a shipped one by its name, or one of the solver's own with its version,
+    /// `cycles@3`. `None` while the host cannot say. The solver's plan asks it ([`crate::layer::plan`]).
+    fn there(&self, _name: &str) -> Option<bool> {
+        None
+    }
 }

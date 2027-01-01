@@ -39,13 +39,12 @@
 
 use std::sync::Arc;
 
-use c600_command::values::{
-    protection_key, BaseKey, Letters, Level as LevelKey, Lookup, Named, Recipe, Source, Stored, ValueKey,
-};
+use c600_command::layer::locks::Locks;
+use c600_command::values::{BaseKey, Letters, Level as LevelKey, Lookup, Named, Recipe, Source, Stored, ValueKey};
 use c600_command::{code, Store};
 use c600_ir::{Goal, KernelOp, Level, Puzzle};
 use c600_kernel::json::{self, Value as Json};
-use c600_kernel::{Derivation, ProtectedSet, ProtectionMode, Snapshot, PIECES, SLOTS};
+use c600_kernel::{Snapshot, PIECES, SLOTS};
 use c600_run::interp::RowTariff;
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::tower::{Digest, Handle, HandleTy, Holds, SumTy};
@@ -319,7 +318,10 @@ pub fn recompute<S: Store>(bridge: &mut Bridge<'_, S>, recipe: &Recipe) -> Resul
     };
     let stored = base(bridge, source)?;
     let (start, witnessed) = full(&stored)?;
-    match derived(bridge, start, letters, *policy, protect)? {
+    // No state is kept for a word that a lock refused, so one that was kept went through the layers of its time.
+    let orbits: Vec<i64> = protect.iter().map(|&orbit| orbit as i64).collect();
+    let orbits = bridge.layer.kernel().protected_set(&orbits).map_err(|refusal| refusal.code)?;
+    match derived(bridge, start, letters, &Locks::of_orbits(*policy, orbits))? {
         Ok(state) => {
             let digest = state.digest().to_owned();
             Ok((Arc::new(Stored::Full { state, witnessed }), digest))
@@ -328,49 +330,41 @@ pub fn recompute<S: Store>(bridge: &mut Bridge<'_, S>, recipe: &Recipe) -> Resul
     }
 }
 
-/// The kernel's derivation of `letters` from `start` under `policy` and the orbits `protect`: the derived state, or
-/// the refusal's first refused prefix (the word's length under Net), code and the evidence for that prefix (IR-14).
+/// The derivation of `letters` from `start` under `locks`: the derived state, or the refusal's first refused prefix (the
+/// word's length under Net), code and the evidence for that prefix (IR-14). Where a closed layer is among the locks that
+/// refuse it, the evidence also names all that the word would touch.
 #[allow(clippy::type_complexity)]
 fn derived<S: Store>(
     bridge: &Bridge<'_, S>,
     start: &Snapshot,
     letters: &[i32],
-    policy: ProtectionMode,
-    protect: &[usize],
+    locks: &Locks,
 ) -> Result<Result<Snapshot, (u64, &'static str, Json)>, &'static str> {
     let kernel = bridge.layer.kernel();
     let word: Vec<i64> = letters.iter().map(|&l| i64::from(l)).collect();
     let recipe = kernel.word(&word).map_err(|refusal| refusal.code)?;
-    let orbits: Vec<i64> = protect.iter().map(|&o| o as i64).collect();
-    let set: ProtectedSet = kernel.protected_set(&orbits).map_err(|refusal| refusal.code)?;
-    let derivation = match policy {
-        ProtectionMode::Net => kernel.derive(start, &recipe, &set),
-        ProtectionMode::Strict => kernel.derive_strict(start, &recipe, &set),
+    let barred = match locks.derive(kernel, start, &recipe).map_err(|error| error.code)? {
+        Ok(state) => return Ok(Ok(state)),
+        Err(barred) => barred,
     };
-    let error = |error: c600_kernel::Error| match error {
-        c600_kernel::Error::Refusal(refusal) => refusal.code,
-        c600_kernel::Error::Certificate(_) => code::STATE_HASH_MISMATCH,
-    };
-    Ok(match derivation.map_err(error)? {
-        Derivation::Derived(d) => Ok(d.state),
-        Derivation::Refused(r) => {
-            let prefix = r.first_refused_prefix.unwrap_or(letters.len() as u64);
-            let certificates = r.certificates.into_iter().map(|c| {
-                json::object([
-                    ("orbit", Json::Int(c.orbit as i64)),
-                    ("source", Json::Int(i64::from(c.source))),
-                    ("destination", Json::Int(i64::from(c.destination))),
-                ])
-            });
-            let evidence = json::object([
-                ("base", Json::String(r.base)),
-                ("word", Json::String(r.word)),
-                ("prefix", Json::Int(prefix as i64)),
-                ("certificates", Json::Array(certificates.collect())),
-            ]);
-            Err((prefix, r.refusal.code, evidence))
-        }
-    })
+    let prefix = barred.step.unwrap_or(letters.len() as u64);
+    let certificates = barred.certificates.into_iter().map(|c| {
+        json::object([
+            ("orbit", Json::Int(c.orbit as i64)),
+            ("source", Json::Int(i64::from(c.source))),
+            ("destination", Json::Int(i64::from(c.destination))),
+        ])
+    });
+    let mut evidence = json::object([
+        ("base", Json::String(start.digest().to_owned())),
+        ("word", Json::String(barred.word)),
+        ("prefix", Json::Int(prefix as i64)),
+        ("certificates", Json::Array(certificates.collect())),
+    ]);
+    if let (Json::Object(fields), Some(touched)) = (&mut evidence, barred.error.touched) {
+        fields.insert("touched".to_owned(), *touched);
+    }
+    Ok(Err((prefix, barred.error.code, evidence)))
 }
 
 /// `derive(s, w)`: a hit, a miss or a recomputation of the stored value, or a refusal as a result.
@@ -385,10 +379,9 @@ fn derive<S: Store>(bridge: &mut Bridge<'_, S>, s: &Value, word: &Arc<[i32]>) ->
         }
         _ => return Err(code::ARGUMENT_FORM),
     };
-    let policy = bridge.layer.policy();
-    let protect: Vec<usize> = bridge.layer.protected().orbits().to_vec();
-    let key =
-        ValueKey::Derived { base: base_key, word: word_digest(word), protection: protection_key(policy, &protect) };
+    let locks = bridge.layer.locks();
+    let (policy, protect) = (locks.policy(), locks.orbits().to_vec());
+    let key = ValueKey::Derived { base: base_key, word: word_digest(word), protection: locks.key() };
     let recipe = Recipe::Derive { base: source.clone(), letters: Letters::Full(word.clone()), policy, protect };
     let ty = SumTy::Derivation(Puzzle::Full);
     let held = match bridge.layer.values_mut().lookup(&key) {
@@ -399,8 +392,7 @@ fn derive<S: Store>(bridge: &mut Bridge<'_, S>, s: &Value, word: &Arc<[i32]>) ->
     if held.is_none() {
         let stored = base(bridge, &source)?;
         let (start, witnessed) = full(&stored)?;
-        let Recipe::Derive { letters: Letters::Full(letters), policy, protect, .. } = &recipe else { unreachable!() };
-        match derived(bridge, start, letters, *policy, protect)? {
+        match derived(bridge, start, word, &locks)? {
             Ok(state) => {
                 let digest = state.digest().to_owned();
                 let value = Arc::new(Stored::Full { state, witnessed });

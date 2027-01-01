@@ -766,6 +766,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         // session state; the change itself is an ordinary `invoke`, which a stage without an approval does not pass, and
         // no run, row or recording reaches one (`tests/layout_history.rs`).
         ("set_overlay", false),
+        ("set_settings", false),
         ("stage_customisation", false),
         ("drop_customisation", false),
         ("approve_customisation", false),
@@ -841,9 +842,11 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("ahead.rs", &[]),
+        ("blocks.rs", &[]),
         ("branches.rs", &[]),
         ("check.rs", &check),
         ("completion.rs", &[]),
+        ("compose.rs", &[]),
         ("computing.rs", &computing),
         ("documents.rs", &documents),
         ("earlier.rs", &earlier),
@@ -859,11 +862,13 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("library.rs", &library),
         ("lifecycle.rs", &lifecycle),
         ("listing.rs", &listing),
+        ("lock_rows.rs", &[]),
         ("locks.rs", &[]),
         ("look.rs", &[]),
         ("macro_notes.rs", &[]),
         ("marks.rs", &[]),
         ("names.rs", &names),
+        ("next.rs", &[]),
         ("notes.rs", &notes),
         ("origins.rs", &[]),
         ("piece.rs", &[]),
@@ -880,6 +885,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("solve_record.rs", &[]),
         ("solving.rs", &solving),
         ("timer.rs", &[("take_interruption", false)]),
+        ("variants.rs", &[]),
     ];
     let sources = layer_sources();
     assert_eq!(sources.iter().map(|(file, _)| file.as_str()).collect::<Vec<_>>(), expected.map(|(file, _)| file));

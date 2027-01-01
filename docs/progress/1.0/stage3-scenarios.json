@@ -1,7 +1,7 @@
 {
  "format": "magic600-stage3-scenarios/1",
  "built_by": "tools/stage3/build_scenarios.py",
- "command_table": {"path": "docs/progress/1.0/command-table.json", "sha256": "06457a0985c69c4d4d950a94ecb274f30da0b98ea042b6948a1f78ed19981d24"},
+ "command_table": {"path": "docs/progress/1.0/command-table.json", "sha256": "99f202fdf91a18e15776d7c54dd8608aed70ee2b24bbf3330b1ddce9c7a6f848"},
  "always": {"says": "Whatever the outcome: the invocation gets exactly one typed terminal receipt, a refusal carries a typed reason and changes nothing, the control's availability on the screen agrees with the answer, and the full-state hash changes only with a committed receipt.", "sources": ["KN5.6", "KN5.21", "LI.7", "LI.10", "KN0.2"]},
  "contexts": [
   {"id": "standard", "title": "Standard puzzle", "setup": "A saved solve of 600-cell-Full that never had Jumble on. No preview is pending, no job and no recording runs, no customisation overlay is loaded. The move history, the desk's history and the layout history each hold a step to undo and a step to redo."},

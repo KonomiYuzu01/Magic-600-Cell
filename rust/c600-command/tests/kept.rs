@@ -107,16 +107,17 @@ fn a_lock_and_a_block_read_back() {
         r#"{"name": "empty", "on": false, "holds": {"places": [], "pieces": [], "groups": [], "orbits": []}}"#,
     );
     let members = vec![
-        BlockMember { place: 5, piece: 9, mode: BlockMode::Exact },
-        BlockMember { place: 6, piece: 6, mode: BlockMode::Position },
+        BlockMember { place: 5, piece: 9, mode: BlockMode::Exact, slots: Some(vec![31, 30]) },
+        BlockMember { place: 6, piece: 6, mode: BlockMode::Position, slots: None },
     ];
     reads(
         Block { members },
-        r#"{"members": [{"place": 5, "piece": 9, "mode": "exact"}, {"place": 6, "piece": 6, "mode": "position"}]}"#,
+        r#"{"members": [{"place": 5, "piece": 9, "mode": "exact", "slots": [31, 30]},
+                        {"place": 6, "piece": 6, "mode": "position", "slots": null}]}"#,
     );
     reads(Block::default(), r#"{"members": []}"#);
     // The rows' two modes and no other word.
-    let other = parse(r#"{"members": [{"place": 5, "piece": 9, "mode": "both"}]}"#);
+    let other = parse(r#"{"members": [{"place": 5, "piece": 9, "mode": "both", "slots": null}]}"#);
     assert!(Block::read("block/home", &other).is_err());
 }
 
@@ -125,7 +126,8 @@ fn a_plan_reads_back() {
     // Nothing was ordered or said, and nobody fills it in.
     reads(Plan::default(), r#"{"order": [], "orbits": {}, "tomorrow": null, "told": null}"#);
     let plan = |tool| {
-        let orbit = OrbitPlan { note: some("with the long cycle"), tool, buffers: vec![812, 40], aside: false };
+        let orbit =
+            OrbitPlan { note: some("with the long cycle"), tool, buffers: Some([Some(812), Some(40)]), aside: false };
         let orbits = [(4, orbit), (12, OrbitPlan { aside: true, ..OrbitPlan::default() })].into();
         Plan { order: vec![4, 1, 7], orbits, tomorrow: some("finish the third ring"), told: Some(true) }
     };
@@ -133,7 +135,7 @@ fn a_plan_reads_back() {
         format!(
             r#"{{"order": [4, 1, 7],
                 "orbits": {{"4": {{"note": "with the long cycle", "tool": {tool}, "buffers": [812, 40], "aside": false}},
-                            "12": {{"note": null, "tool": null, "buffers": [], "aside": true}}}},
+                            "12": {{"note": null, "tool": null, "buffers": null, "aside": true}}}},
                 "tomorrow": "finish the third ring", "told": true}}"#
         )
     };
@@ -161,10 +163,22 @@ fn a_plan_reads_back() {
     }
     // An orbit has one name: its number, as it is written.
     for name in ["04", "+4", "-4", "four", ""] {
-        let orbit = r#"{"note": null, "tool": null, "buffers": [], "aside": true}"#;
+        let orbit = r#"{"note": null, "tool": null, "buffers": null, "aside": true}"#;
         let named =
             parse(&format!(r#"{{"order": [], "orbits": {{"{name}": {orbit}}}, "tomorrow": null, "told": null}}"#));
         assert!(Plan::read("plan/0", &named).is_err(), "{name}");
+    }
+    // The buffers are a pair of which one side may be missing. Without both nothing stands there, as in a log.
+    let planned = |pair: &str| {
+        let orbit = format!(r#"{{"note": null, "tool": null, "buffers": {pair}, "aside": true}}"#);
+        format!(r#"{{"order": [], "orbits": {{"4": {orbit}}}, "tomorrow": null, "told": null}}"#)
+    };
+    for (pair, buffers) in [("[812, null]", [Some(812), None]), ("[null, 40]", [None, Some(40)])] {
+        let orbit = OrbitPlan { buffers: Some(buffers), aside: true, ..OrbitPlan::default() };
+        reads(Plan { orbits: [(4, orbit)].into(), ..Plan::default() }, &planned(pair));
+    }
+    for pair in ["[]", "[812]", "[812, 40, 7]", "[812, 812]", "[null, null]", "[-1, 40]", "812"] {
+        assert!(Plan::read("plan/0", &parse(&planned(pair))).is_err(), "{pair}");
     }
 }
 

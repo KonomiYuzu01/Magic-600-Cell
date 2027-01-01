@@ -16,7 +16,7 @@ use c600_shell_host::readings::m6h_solve_read;
 use c600_shell_host::research::{
     m6h_research_grant_read, m6h_research_invoke, m6h_research_open, m6h_research_read, m6h_research_status,
 };
-use c600_shell_host::results::{m6h_job_result, m6h_receipts};
+use c600_shell_host::results::{m6h_job_result, m6h_receipts, m6h_record, m6h_record_lines};
 use c600_shell_host::services::{m6h_document, m6h_documents, m6h_edit_document_on, m6h_invoke_on, m6h_open_folder};
 use c600_shell_host::{
     m6h_answer, m6h_close_session, m6h_create, m6h_destroy, m6h_invoke, m6h_last_error, m6h_pump, m6h_set_camera,
@@ -142,6 +142,23 @@ impl Host {
         // SAFETY: a live handle and a writable flag.
         self.done(unsafe { m6h_close_session(self.handle, 0, &mut pass) })?;
         (pass == 1).then_some(()).ok_or_else(|| "the control at the close did not pass".to_owned())
+    }
+}
+
+/// The checker's record of the solve.
+#[allow(dead_code)] // for host/tests/plan.rs
+impl Host {
+    pub fn record(&self) -> Result<(), String> {
+        // SAFETY: a live handle.
+        self.done(unsafe { m6h_record(self.handle, 1) })
+    }
+
+    /// The lines that nobody has read yet.
+    pub fn record_lines(&self) -> Result<Value, String> {
+        let mut count = 0;
+        // SAFETY: a live handle and a writable number.
+        self.done(unsafe { m6h_record_lines(self.handle, &mut count) })?;
+        self.answer()
     }
 }
 

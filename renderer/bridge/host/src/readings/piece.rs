@@ -1,5 +1,5 @@
-//! The page of a piece, `solve.piece` (ADR-D01.24, revision 7; K2 P5-H): each step that moved it, the filters and the sets
-//! of the solver that hold it, and the solver's macros that move it from where it stands.
+//! The page of a piece, `solve.piece` (ADR-D01.24, revision 7; K2 P5-H): each step that moved it, the filters, the sets
+//! and the blocks of the solver that hold it, and the solver's macros that move it from where it stands.
 //!
 //! `{"read": "solve.piece", "piece", "before", "limit"}` → `{"piece", "steps": [{"step", "from", "to"}, ...], "next",
 //! "filters", "groups", "macros": [{"record", "version"}, ...], "pending"}`.
@@ -10,15 +10,17 @@
 //!   is no step but goes on at the mark, and what made a practice copy is none. `next` is the last step of the page when
 //!   more follow, for `before`. `from` and `to` are places, null for a piece that stands on none (off the lattice).
 //! - `filters` are the names of the saved filters that select the piece's place now, as work or for reference, and `groups`
-//!   the records of the saved sets that hold the piece or its place. A filter or a set that cannot be used now is not among
-//!   them.
+//!   the records of the blocks and the saved sets that hold the piece or its place: a block holds both the pieces and the
+//!   places of its members. A filter, a set or a block that cannot be used now is not among them.
 //! - `macros` are those whose word changes how the piece stands when it is started now, in the order of `macro.library`. No
 //!   count, no mark and no other order goes with them, for nothing here says which one fits. That a macro may not start for
 //!   another reason, as a lock, is its `refusal` in the library.
 //! - A turn and a macro may take far longer than a frame, so a thread of its own works beside it, and the answer waits for
 //!   nothing. `pending` names the lists that are not ready: those are empty here and say nothing yet, and the window asks
 //!   again. No list is one of an earlier state. A list that is null and not pending is not given: `macros` and `filters`
-//!   with Jumble on, and a list that could not be worked out, which is never an empty one.
+//!   with Jumble on, and a list that could not be worked out in [`TRIES`] questions, which is never an empty one.
+//! - The piece that was asked for last goes first. The window may ask for several pieces in turn; one that it passed over
+//!   while it asked [`OFTEN`] times for another is given up, and starts again when it is asked for again.
 //!
 //! The thread reads the session's journal in short parts, since the frame may wait for the journal when it writes a step.
 //! It carries the piece from the solved state along the line and keeps where it stood after each step, so that another turn
@@ -56,6 +58,10 @@ const LETTERS: usize = 50_000;
 /// The most letters of steps that the thread keeps, at 4 bytes each. A twist of the menu counts as [`TWIST`] letters.
 const KEPT_LETTERS: usize = 8_000_000;
 const TWIST: usize = 500;
+/// How often the thread tries a list that it could not work out, once for each question.
+const TRIES: u32 = 3;
+/// After how many questions for another piece, whose lists were not ready, nobody asks for a piece any more.
+const OFTEN: usize = 3;
 /// After how many letters the thread looks whether the page is still wanted.
 const LOOK: usize = 4_096;
 
@@ -80,9 +86,15 @@ struct Held {
     pages: Vec<Page>,
     holders: Option<Part<Holding, Holders>>,
     library: Option<Arc<LibraryRecords>>,
-    worker: Option<Worker<Job, Done>>,
+    worker: Option<Worker<(), Option<Done>>>,
+    waiting: Waiting,
+    /// The pieces of the last questions whose lists were not ready, the newest last.
+    asked: Vec<u32>,
     tickets: u64,
 }
+
+/// What the thread has not begun. It takes the last one next.
+type Waiting = Arc<Mutex<Vec<Job>>>;
 
 /// A head by its action, and the library there.
 type Shelf = (u64, Arc<LibraryRecords>);
@@ -101,12 +113,24 @@ struct Part<K, V> {
     /// With this part goes the thread's work on it ([`Job::wanted`]).
     _wanted: Arc<()>,
     made: Option<Option<V>>,
+    tries: u32,
 }
 
 impl<K, V> Part<K, V> {
     /// Whether the answer names this part as pending.
     fn pending(part: &Option<Part<K, V>>) -> bool {
         part.as_ref().is_some_and(|part| part.made.is_none())
+    }
+
+    /// Whether the part failed and is to be tried again.
+    fn again(&self) -> bool {
+        matches!(self.made, Some(None)) && self.tries < TRIES
+    }
+
+    /// The part, which tries again what `before` failed to work out.
+    fn after(mut self, before: Option<&Part<K, V>>) -> Part<K, V> {
+        self.tries += before.filter(|before| before.again()).map_or(0, |before| before.tries);
+        self
     }
 
     fn made(part: &Option<Part<K, V>>) -> Option<&V> {
@@ -217,7 +241,7 @@ pub(super) fn page<S: Store>(
     let held_by = held_by.map(|(walked, holders)| holders.of(piece as usize, walked.place.map(|place| place as usize)));
     let waits = held_by.is_none() && (Part::pending(&page.walked) || Part::pending(&held.holders));
     let names = |names: Vec<String>| names.into_iter().map(Value::String).collect();
-    let (filters, groups) = held_by.map_or((None, None), |by| (by.filters.map(names), Some(names(by.sets))));
+    let (filters, groups) = held_by.map_or((None, None), |by| (by.filters.map(names), Some(names(by.groups))));
     let fields = [
         ("piece", Value::Int(piece.into())),
         ("steps", steps),
@@ -232,6 +256,29 @@ pub(super) fn page<S: Store>(
     Ok(Value::Object(value))
 }
 
+#[cfg(test)]
+impl Pieces {
+    /// What the thread has not begun, in the order in which it takes it.
+    pub(super) fn waiting(&self) -> Vec<(u32, &'static str)> {
+        let held = self.0.lock().unwrap();
+        let of = |job: &Job| match &job.work {
+            Work::Walk(piece, _) => (*piece, "steps"),
+            Work::Macros(piece, ..) => (*piece, "macros"),
+            Work::Holders(_) => (0, "holders"),
+        };
+        let waiting = held.waiting.lock().unwrap();
+        waiting.iter().rev().filter(|job| job.wanted.strong_count() > 0).map(of).collect()
+    }
+
+    /// Whether the thread has finished everything that it was given.
+    pub(super) fn rests(&self) -> bool {
+        let mut held = self.0.lock().unwrap();
+        held.land();
+        let pending = |page: &Page| Part::pending(&page.walked) || Part::pending(&page.macros);
+        !Part::pending(&held.holders) && !held.pages.iter().any(pending)
+    }
+}
+
 impl Step {
     fn to_json(&self) -> Value {
         let place = |place: Option<u32>| place.map_or(Value::Null, |place| Value::Int(place.into()));
@@ -244,17 +291,19 @@ impl Held {
     fn land(&mut self) {
         while let Some(worker) = &self.worker {
             match worker.done.try_recv() {
-                Ok(Done { ticket, made: Made::Holders(made) }) => Part::land(&mut self.holders, ticket, made),
-                Ok(Done { ticket, made: Made::Walk(made) }) => {
+                Ok(Some(Done { ticket, made: Made::Holders(made) })) => Part::land(&mut self.holders, ticket, made),
+                Ok(Some(Done { ticket, made: Made::Walk(made) })) => {
                     let mut made = Some(made);
                     let page = self.pages.iter_mut().find(|p| p.walked.as_ref().is_some_and(|p| p.ticket == ticket));
                     page.into_iter().for_each(|page| Part::land(&mut page.walked, ticket, made.take().flatten()));
                 }
-                Ok(Done { ticket, made: Made::Macros(made) }) => {
+                Ok(Some(Done { ticket, made: Made::Macros(made) })) => {
                     let mut made = Some(made);
                     let page = self.pages.iter_mut().find(|p| p.macros.as_ref().is_some_and(|p| p.ticket == ticket));
                     page.into_iter().for_each(|page| Part::land(&mut page.macros, ticket, made.take().flatten()));
                 }
+                // It was given up before the thread came to it.
+                Ok(None) => {}
                 Err(TryRecvError::Empty) => return,
                 // The next reading starts another one.
                 Err(TryRecvError::Disconnected) => *self = Held { tickets: self.tickets, ..Held::default() },
@@ -266,8 +315,10 @@ impl Held {
     fn follow<S: Store>(&mut self, source: Option<&Source>, layer: &CommandLayer<S>, piece: u32) -> Result<(), Error> {
         let lost = || Error::new(ENGINE_LOST, "the thread that works out the page of a piece did not start");
         if self.worker.is_none() {
-            let mut thread = Reader::new(source.ok_or_else(lost)?.clone());
-            self.worker = Some(Worker::start("c600-shell-piece", move |job| thread.run(job)).ok_or_else(lost)?);
+            let (mut thread, waiting) = (Reader::new(source.ok_or_else(lost)?.clone()), self.waiting.clone());
+            let next = move || waiting.lock().unwrap_or_else(PoisonError::into_inner).pop();
+            let work = move |()| next().map(|job| thread.run(job));
+            self.worker = Some(Worker::start("c600-shell-piece", work).ok_or_else(lost)?);
         }
         let page = match self.pages.iter().position(|page| page.piece == piece) {
             Some(at) => self.pages.remove(at),
@@ -284,35 +335,68 @@ impl Held {
         if !jumble && !self.library.as_ref().is_some_and(|library| layer.library_stands(library)) {
             self.library = Some(Arc::new(layer.library_records()));
         }
-        let holding = self.holders.as_ref().map(|part| (&part.of, part.made.as_ref().and_then(Option::as_ref)));
-        if !holding.is_some_and(|(captured, holders)| layer.holding_stands(captured, holders)) {
+        let stands = |part: &&Part<Holding, Holders>| {
+            layer.holding_stands(&part.of, part.made.as_ref().and_then(Option::as_ref))
+        };
+        let before = self.holders.take_if(|part| !stands(&&*part) || part.again());
+        if self.holders.is_none() {
             let captured = layer.holding()?;
-            self.holders = Some(self.hand(captured.clone(), Work::Holders(captured)));
+            let part = self.hand(captured.clone(), Work::Holders(captured));
+            self.holders = Some(part.after(before.as_ref().filter(stands)));
         }
 
         let page = self.pages.last().expect("just pushed");
-        let walks = page.walked.as_ref().is_none_or(|part| part.of != head);
+        let walks = page.walked.as_ref().is_none_or(|part| part.of != head || part.again());
         let library = self.library.clone().filter(|_| !jumble);
         let is = |part: &Part<Shelf, _>| {
             part.of.0 == head && library.as_ref().is_some_and(|library| Arc::ptr_eq(library, &part.of.1))
         };
-        let macros = library.as_ref().is_some_and(|_| !page.macros.as_ref().is_some_and(is));
+        let macros = library.is_some() && !page.macros.as_ref().is_some_and(|part| is(part) && !part.again());
         if walks || macros {
             let stands = pose.map_or_else(|| Stands::Labels(layer.snapshot().clone()), Stands::Pose);
             let now = Arc::new(Now { end: layer.line_end(), stands });
             if walks {
                 let walked = self.hand(head, Work::Walk(piece, now.clone()));
-                self.pages.last_mut().expect("just pushed").walked = Some(walked);
+                let page = self.pages.last_mut().expect("just pushed");
+                page.walked = Some(walked.after(page.walked.as_ref().filter(|part| part.of == head)));
             }
             if let Some(library) = library.clone().filter(|_| macros) {
                 let made = self.hand((head, library.clone()), Work::Macros(piece, now, library));
-                self.pages.last_mut().expect("just pushed").macros = Some(made);
+                let page = self.pages.last_mut().expect("just pushed");
+                page.macros = Some(made.after(page.macros.as_ref().filter(|part| is(part))));
             }
         }
         if jumble {
             self.pages.last_mut().expect("just pushed").macros = None;
         }
+        self.order();
         Ok(())
+    }
+
+    /// Puts what the piece that was just asked for needs before everything else, its steps first, and gives up what nobody
+    /// asks for any more. Pieces that are asked for in turn are none of those, and nor is one that waits while the window
+    /// reads a page again that is ready.
+    fn order(&mut self) {
+        let page = self.pages.last().expect("just asked for");
+        let first = [
+            page.macros.as_ref().map(|part| part.ticket),
+            self.holders.as_ref().map(|part| part.ticket),
+            page.walked.as_ref().map(|part| part.ticket),
+        ];
+        if Part::pending(&page.walked) || Part::pending(&page.macros) || Part::pending(&self.holders) {
+            self.asked.push(page.piece);
+            let often = |piece: &u32, since: &[u32]| since.iter().filter(|other| *other == piece).count() >= OFTEN;
+            let last = (0..self.asked.len()).rev().find(|&at| often(&self.asked[at], &self.asked[at..]));
+            let last = last.unwrap_or(self.asked.len().saturating_sub(OFTEN * PAGES));
+            self.asked.drain(..last);
+            for page in self.pages.iter_mut().filter(|page| !self.asked.contains(&page.piece)) {
+                page.walked.take_if(|part| part.made.is_none());
+                page.macros.take_if(|part| part.made.is_none());
+            }
+        }
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.retain(|job| job.wanted.strong_count() > 0);
+        waiting.sort_by_key(|job| first.iter().position(|ticket| *ticket == Some(job.ticket)));
     }
 
     /// Hands `work` to the thread. A thread that has ended says so in [`Held::land`].
@@ -320,8 +404,9 @@ impl Held {
         self.tickets += 1;
         let (ticket, wanted) = (self.tickets, Arc::new(()));
         let job = Job { ticket, wanted: Arc::downgrade(&wanted), work };
-        let _ = self.worker.as_ref().map(|worker| worker.submit(job));
-        Part { of, ticket, _wanted: wanted, made: None }
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner).push(job);
+        let _ = self.worker.as_ref().map(|worker| worker.submit(()));
+        Part { of, ticket, _wanted: wanted, made: None, tries: 1 }
     }
 }
 

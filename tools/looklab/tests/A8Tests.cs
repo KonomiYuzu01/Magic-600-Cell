@@ -112,7 +112,7 @@ internal static partial class Program
         foreach (bool draws in new[] { false, true })
             Check(K2PanelsRow(layout, width, A8Panel(width, draws, 0, height), null).Left > 0 && K2PanelsRow(layout, width, null, A8Panel(width, draws, 0, height)).Right > 0,
                 $"{name} {width}x{height}: no room for a panel alone (draws: {draws})");
-        K2P4InOrder(K2P4Body(A8Frame, "private void Build()"), "a panel that was asked for and has no room is not shown", "away.Clear(); if (left != null && leftWidth == 0) away.Add(DockSide.Left)", "Model.Asked is { } asked && away.Remove(asked)", "overLeft = true; else overRight = true;");
+        K2P4InOrder(K2P4Body(A8Frame, "private void Arranged()"), "a panel that was asked for and has no room is not shown", "away.Clear(); if (left != null && leftWidth == 0) away.Add(DockSide.Left)", "Model.Asked is { } asked && away.Remove(asked)", "overLeft = true; else overRight = true;");
         K2P4InOrder(A8Frame, "the frame does not tell the press that a panel has no room", "Model.PressRail(side, panel.Id, Folds(side) && !Sizes.Pinned(Workspace, panel.Id), away.Contains(side))");
     }
 

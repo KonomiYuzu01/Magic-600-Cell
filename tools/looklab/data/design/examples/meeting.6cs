@@ -1,0 +1,16 @@
+edition "6cs-1";
+module example_meeting requires [];
+
+# The caps that meet a cap. Caps are counted from 0 here: 0 is C1.
+# Change nothing here alone: meets is the list of this cap, and another cap has another list. Choose the cap in
+# Examples and press "Own view" again.
+export view draw() -> Unit effects [view] {
+    let cap = 0;
+    let meets = list<Nat>(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 45, 46, 48, 49, 50, 51, 53, 54, 56, 57, 58, 60, 61, 65, 67, 69, 71, 72, 74, 75, 78, 79, 81, 84, 86, 88, 91, 92, 97, 99, 102, 104, 106, 108, 122, 124, 133, 137);
+    let all = push(meets, cap);
+    let rows = repeat(length(all), list<record { cap: Nat }>(), fn(done: List<record { cap: Nat }>) -> List<record { cap: Nat }> {
+        let at = length(done);
+        return push(done, record { cap = index(all, at) });
+    });
+    return publish_view(record { cuts = list<Nat>(cap, exact_add(cap, 1)), edges = list<List<Nat>>(), ink = list<Text>("accent.base", "accent.strong", "accent.base"), kind = "cap", label = "cap", layout = "caps", link = "cap", radii = list<Nat>(), rows = rows, size = "", status = "", v = 1, value = "cap", x = "", y = "" });
+}

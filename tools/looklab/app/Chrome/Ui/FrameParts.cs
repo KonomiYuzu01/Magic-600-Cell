@@ -18,14 +18,14 @@ public sealed partial class ChromeFrame
     private FitScroll? bandPart;
 
     // It lies over the top edge of the views' pictures, below the heads of their panes, so no view moves or shrinks when it comes or goes.
-    private void AddBand(Container window, FitColumn centre, int line)
+    private void AddBand(Container window, Control centre, int line)
     {
         ChromeWidgets.Detach(band);
         var ground = new PanelContainer { ThemeTypeVariation = "BarTop" }; ground.AddChild(band);
         bandPart = new FitScroll(ground, "StateBandScroll", line);
         var over = new Container { Name = "BandPlace", MouseFilter = MouseFilterEnum.Ignore }; window.AddChild(over); over.AddChild(bandPart);
         over.SortChildren += PlaceBand; ground.MinimumSizeChanged += PlaceBandAgain;
-        foreach (Control part in new Control[] { centre, Global, Local, Global.Slot, Local.Slot }) part.ItemRectChanged += () => PlaceBandAgain();
+        foreach (Control part in new Control[] { centre, Global, Local, Global.Slot, Local.Slot }.Distinct()) part.ItemRectChanged += () => PlaceBandAgain();
         band.AddThemeConstantOverride("h_separation", Tokens.Px("space.3")); band.AddThemeConstantOverride("v_separation", 0);
         ShowStates();
     }
@@ -180,12 +180,13 @@ public sealed partial class ChromeFrame
     public bool OnDrawer(Vector2 window) => drawer is { } open && IsInstanceValid(open.Box) && open.Box.Visible && open.Box.GetGlobalRect().Grow(FrameFit.Divider / 2f).HasPoint(Inside(window));
     public bool DrawerOpen => drawer != null;
     /// <summary>Whether what lies over the views, the drawer or the band, has the pointer there: it is not the view's.</summary>
-    public bool OverViews(Vector2 window) => OnDrawer(window) || OnBand(window);
+    public bool OverViews(Vector2 window) => OnDrawer(window) || OnBand(window) || OnSeatDrawer(window);
 
     /// <summary>The drawer goes. It lay over the views, so nothing else is laid out again and nothing moves, unless a pinned panel comes
     /// back beside them. toPuzzle: a click in a view closed it, and that view is chosen.</summary>
     public bool CloseDrawer(bool toPuzzle = false)
     {
+        if (plans != null) { if (!Seating.CloseDrawer()) return false; dirty = true; return true; }
         if (drawer is not { } open) return false;
         drawer = null; stands = null;
         if (!toPuzzle) ChooseBack(open.Box);

@@ -6,8 +6,8 @@
 //! | `goal/<n>` | `{"name", "done", "from", "to"}` |
 //! | `branch/<line>` | `{"name", "dropped"}` |
 //! | `stretch/<n>` | `{"name", "line", "first", "last"}` |
-//! | `lock/<n>` | `{"name", "on", "holds": {"places", "pieces", "groups", "orbits"}}` |
-//! | `block/current`, `block/home` | `{"members": [{"place", "piece", "mode"}]}` |
+//! | `lock/<n>` | `{"name", "on", "holds": {"places", "pieces", "groups", "orbits"}}`, null once it is taken away |
+//! | `block/current`, `block/home` | `{"members": [{"place", "piece", "mode", "slots"}]}` |
 //! | `plan/<solve>` | `{"order", "orbits": {"<orbit>": {"note", "tool", "buffers", "aside"}}, "tomorrow", "told"}` |
 //! | `box/<file>` | `{"shelf", "pinned"}` |
 //!
@@ -87,11 +87,14 @@ pub struct Block {
     pub members: Vec<BlockMember>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockMember {
     pub place: u64,
     pub piece: u64,
     pub mode: BlockMode,
+    /// Where the stickers of the piece stand when it is turned right, in the order of its home slots, for a piece that was
+    /// listed as it stood. `None` when that is at home, or when the mode does not ask.
+    pub slots: Option<Vec<u64>>,
 }
 
 /// The rows' `mode`: the piece stands at the place, or stands there turned as it belongs.
@@ -117,7 +120,8 @@ pub struct Plan {
 pub struct OrbitPlan {
     pub note: Option<String>,
     pub tool: Option<PlanTool>,
-    pub buffers: Vec<u64>,
+    /// The places of buffer A and buffer B, as far as the solver planned them; none where neither is.
+    pub buffers: Option<[Option<u64>; 2]>,
     pub aside: bool,
 }
 
@@ -350,17 +354,25 @@ impl Kept for Block {
 
     fn to_payload(&self) -> Value {
         let member = |member: &BlockMember| {
-            let mode = words(member.mode.name());
-            json::object([("place", number(member.place)), ("piece", number(member.piece)), ("mode", mode)])
+            json::object([
+                ("place", number(member.place)),
+                ("piece", number(member.piece)),
+                ("mode", words(member.mode.name())),
+                ("slots", or_null(&member.slots, |slots| numbers(slots))),
+            ])
         };
         json::object([("members", Value::Array(self.members.iter().map(member).collect()))])
     }
 
     fn from_payload(payload: &Value) -> Option<Block> {
-        let member = |value| {
-            let of = Members::of(value, &["place", "piece", "mode"])?;
-            let mode = of.read("mode", |mode| BlockMode::from_name(mode.as_str()?))?;
-            Some(BlockMember { place: of.read("place", as_number)?, piece: of.read("piece", as_number)?, mode })
+        let member = |value: &Value| {
+            let of = Members::of(value, &["place", "piece", "mode", "slots"])?;
+            Some(BlockMember {
+                place: of.read("place", as_number)?,
+                piece: of.read("piece", as_number)?,
+                mode: of.read("mode", |mode| BlockMode::from_name(mode.as_str()?))?,
+                slots: of.maybe("slots", |slots| slots.as_array()?.iter().map(as_number).collect())?,
+            })
         };
         Some(Block { members: Members::of(payload, &["members"])?.list("members", member)? })
     }
@@ -396,11 +408,14 @@ impl Kept for Plan {
 }
 
 impl OrbitPlan {
-    fn write(&self) -> Value {
+    pub(super) fn write(&self) -> Value {
         json::object([
             ("note", or_null(&self.note, |note| words(note))),
             ("tool", or_null(&self.tool, PlanTool::write)),
-            ("buffers", numbers(&self.buffers)),
+            (
+                "buffers",
+                or_null(&self.buffers, |pair| Value::Array(pair.map(|side| or_null(&side, |&n| number(n))).into())),
+            ),
             ("aside", Value::Bool(self.aside)),
         ])
     }
@@ -410,14 +425,26 @@ impl OrbitPlan {
         Some(OrbitPlan {
             note: of.maybe("note", as_text)?,
             tool: of.maybe("tool", PlanTool::read)?,
-            buffers: of.list("buffers", as_number)?,
+            buffers: of.maybe("buffers", planned_pair)?,
             aside: of.read("aside", as_bool)?,
         })
     }
 }
 
+/// The two places of a plan: one side may be null, not both, and they differ. A log has the same form
+/// (`c600_log::solve`).
+pub(super) fn planned_pair(value: &Value) -> Option<[Option<u64>; 2]> {
+    let side = |side: &Value| match side {
+        Value::Null => Some(None),
+        side => as_number(side).map(Some),
+    };
+    let [a, b] = value.as_array()? else { return None };
+    let pair = [side(a)?, side(b)?];
+    (pair[0] != pair[1]).then_some(pair)
+}
+
 impl PlanTool {
-    fn write(&self) -> Value {
+    pub(super) fn write(&self) -> Value {
         match self {
             PlanTool::Macro { record, version } => {
                 json::object([("record", words(record)), ("version", number(*version))])
@@ -426,7 +453,7 @@ impl PlanTool {
         }
     }
 
-    fn read(value: &Value) -> Option<PlanTool> {
+    pub(super) fn read(value: &Value) -> Option<PlanTool> {
         if let Some(of) = Members::of(value, &["module"]) {
             let module = of.read("module", as_text)?;
             // `name` or `name@version`, the version from 1 and without a zero in front.

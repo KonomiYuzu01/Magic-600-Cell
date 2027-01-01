@@ -17,6 +17,7 @@ use c600_tools::workspace;
 use super::*;
 
 mod find;
+mod locks;
 mod piece;
 mod places;
 
@@ -59,7 +60,7 @@ fn named(name: &str, version: u64) -> Value {
 fn beside(effects: &Effects, names: &crate::find::Names) -> Beside {
     let (effects, names) = (effects.clone(), names.clone());
     let (setups, pieces, laying) = Default::default();
-    Beside { setups, effects, laying, names, pieces, source: None, route: Route::START }
+    Beside { setups, effects, laying, names, pieces, documents: [0; 2], source: None, route: Route::START }
 }
 
 /// The value at `at`, field names separated by `.`.

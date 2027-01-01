@@ -5,7 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use c600_command::layer::locks::{Closed, End, Judged, Locks, Motion, Touch, TOLD};
+use c600_command::layer::locks::{Closed, ClosedLayer, End, Judged, Locks, Motion, Touch, TOLD};
+use c600_jumble::levels;
 use c600_jumble::state::{State, Status as TurnStatus};
 use c600_jumble::twist::{Menu, Twist};
 use c600_jumble::Context;
@@ -126,6 +127,56 @@ fn whole_orbits(orbits: &[i64]) -> Holds {
     orbits.into_iter().map(of).collect()
 }
 
+/// The pieces that the layer `layer` holds while the piece `on(place)` stands at each place, ascending. The centre of a
+/// cap has no orbit and never leaves its place, so nothing of it is held.
+fn held_by(layer: &ClosedLayer, on: impl Fn(u32) -> u32) -> (Closed, Vec<u32>) {
+    let mut held: Vec<u32> = layer.pieces.iter().copied().chain(layer.places.iter().map(|&place| on(place))).collect();
+    let whole = layer.orbits.iter().flat_map(|&orbit| whole_orbits(&[orbit as i64]));
+    held.extend(whole.flat_map(|(_, pieces)| pieces));
+    held.retain(|&piece| pieces()[piece as usize].0 >= 0);
+    held.sort_unstable();
+    held.dedup();
+    let ClosedLayer { record, version, name, .. } = layer.clone();
+    (Closed::Layer { record, version, name }, held)
+}
+
+/// The piece that has its stickers at the place `place` in `base`.
+fn standing(base: &Snapshot, place: u32) -> u32 {
+    static OF_SLOT: OnceLock<Vec<u32>> = OnceLock::new();
+    let of_slot = OF_SLOT.get_or_init(|| {
+        let mut of = vec![0; SLOTS];
+        pieces()
+            .iter()
+            .enumerate()
+            .for_each(|(piece, (_, home))| home.iter().for_each(|&s| of[s as usize] = piece as u32));
+        of
+    });
+    of_slot[base.labels()[pieces()[place as usize].1[0] as usize] as usize]
+}
+
+/// Closed layers, most of them with places and pieces that `near` gives.
+fn layers(dice: &mut Dice, most: u64, mut near: impl FnMut(&mut Dice) -> u32) -> Vec<ClosedLayer> {
+    let one = |n: u64| {
+        let mut some = |dice: &mut Dice| -> Vec<u32> {
+            let mut one = |dice: &mut Dice| match dice.below(3) {
+                0 => dice.below(c600_kernel::PIECES as u64) as u32,
+                _ => near(dice),
+            };
+            (0..dice.below(6)).map(|_| one(dice)).collect()
+        };
+        ClosedLayer {
+            record: format!("lock/{}", n + 1),
+            version: 1 + n % 3,
+            name: format!("layer {n}"),
+            places: some(dice),
+            pieces: some(dice),
+            orbits: if dice.below(12) == 0 { vec![dice.below(ORBITS as u64) as usize] } else { Vec::new() },
+            fault: None,
+        }
+    };
+    (0..most).map(one).collect()
+}
+
 /// The answer for the locks `holds`, when `moved` says which of the pieces it is given stand otherwise after turn `n`.
 fn slowly(
     holds: &Holds,
@@ -138,18 +189,22 @@ fn slowly(
         let steps = if policy == ProtectionMode::Net { turns..=turns } else { 1..=turns };
         let first = steps.map(|n| (n, moved(n, pieces))).find(|(_, moved)| !moved.is_empty());
         let Some((step, moved)) = first else { continue };
-        let mut orbits: Vec<usize> =
-            moved.iter().filter_map(|&piece| usize::try_from(self::pieces()[piece as usize].0).ok()).collect();
-        orbits.sort_unstable();
-        orbits.dedup();
-        touches.push(Touch {
-            lock: lock.clone(),
-            step: (policy == ProtectionMode::Strict).then_some(step as u64),
-            pieces: moved.iter().copied().take(TOLD).collect(),
-            more: moved.len().saturating_sub(TOLD) as u64,
-            orbits,
-        });
+        touches.extend(touched(lock, (policy == ProtectionMode::Strict).then_some(step as u64), moved));
     }
+    answer(touches)
+}
+
+/// The lock `lock`, of whose pieces the turn `step` moved `moved`.
+fn touched(lock: &Closed, step: Option<u64>, moved: Vec<u32>) -> Option<Touch> {
+    let mut orbits: Vec<usize> =
+        moved.iter().filter_map(|&piece| usize::try_from(pieces()[piece as usize].0).ok()).collect();
+    orbits.sort_unstable();
+    orbits.dedup();
+    let (more, pieces) = (moved.len().saturating_sub(TOLD) as u64, moved.iter().copied().take(TOLD).collect());
+    (!moved.is_empty()).then(|| Touch { lock: lock.clone(), step, pieces, more, orbits })
+}
+
+fn answer(touches: Vec<Touch>) -> Judged {
     if touches.is_empty() {
         Judged::Free
     } else {
@@ -174,6 +229,48 @@ fn slow_word(holds: &Holds, policy: ProtectionMode, base: &Snapshot, word: &[i32
         };
         held.iter().filter(other).copied().collect()
     })
+}
+
+/// Where a letter takes the stickers that it moves.
+fn pairs_of(letter: i32) -> Arc<Vec<(i32, i32)>> {
+    type Pairs = std::sync::Mutex<std::collections::HashMap<i32, Arc<Vec<(i32, i32)>>>>;
+    static PAIRS: OnceLock<Pairs> = OnceLock::new();
+    let mut pairs = PAIRS.get_or_init(Default::default).lock().unwrap();
+    let moved = || {
+        let effect = kernel().effect(&kernel().word(&[i64::from(letter)]).unwrap()).unwrap();
+        Arc::new(effect.source().iter().copied().zip(effect.destination().iter().copied()).collect())
+    };
+    pairs.entry(letter).or_insert_with(moved).clone()
+}
+
+/// The slow judge on the labels under Net and under Strict, for many words: it turns the stickers turn by turn, and after
+/// every turn it looks at each sticker of each held piece.
+fn plainly(holds: &Holds, base: &Snapshot, word: &[i32]) -> [Judged; 2] {
+    let mut at = base.labels().to_vec();
+    let mut start = vec![0; SLOTS];
+    at.iter().enumerate().for_each(|(slot, &label)| start[label as usize] = slot as i32);
+    let mut stands = start.clone();
+    let moved = |stands: &[i32], held: &[u32]| -> Vec<u32> {
+        let other = |piece: &&u32| {
+            pieces()[**piece as usize].1.iter().any(|&label| stands[label as usize] != start[label as usize])
+        };
+        held.iter().filter(other).copied().collect()
+    };
+    let mut strict: Vec<Option<Touch>> = vec![None; holds.len()];
+    for (n, &letter) in word.iter().enumerate() {
+        let turned: Vec<(i32, i32)> = pairs_of(letter).iter().map(|&(from, to)| (to, at[from as usize])).collect();
+        for (slot, label) in turned {
+            at[slot as usize] = label;
+            stands[label as usize] = slot;
+        }
+        for ((lock, held), touch) in holds.iter().zip(&mut strict) {
+            if touch.is_none() {
+                *touch = touched(lock, Some(n as u64 + 1), moved(&stands, held));
+            }
+        }
+    }
+    let net = holds.iter().filter_map(|(lock, held)| touched(lock, None, moved(&stands, held))).collect();
+    [net, strict.into_iter().flatten().collect()].map(answer)
 }
 
 /// The one question on the labels.
@@ -210,6 +307,66 @@ fn the_judge_says_of_a_word_what_turning_it_letter_by_letter_shows() {
     assert!(free >= 20 && held >= 20, "{free} free, {held} held");
 }
 
+/// 2,000 random words of 1 to 40 turns against random layers and orbits, under Net and under Strict: which locks are
+/// touched, at which turn first, and which of their pieces.
+#[test]
+fn the_judge_says_of_layers_what_turning_letter_by_letter_shows() {
+    let (mut dice, mut free, mut held) = (Dice(3), 0, 0);
+    let mut base = state_after(&[]);
+    for n in 0..2_000 {
+        if n % 100 == 50 {
+            base = state_after(&dice.word(40));
+        }
+        let mut word = dice.word(20);
+        word.truncate(40);
+        let most = dice.below(4);
+        let closed = layers(&mut dice, most, |dice| {
+            let moved = pairs_of(word[dice.below(word.len() as u64) as usize]);
+            let slot = moved[dice.below(moved.len() as u64) as usize].0;
+            standing(&kernel().solved(), kernel().slot_positions()[slot as usize] as u32)
+        });
+        let orbits: Vec<i64> = if n % 8 == 0 { dice.orbits() } else { Vec::new() };
+        let mut holds: Holds = closed.iter().map(|layer| held_by(layer, |place| standing(&base, place))).collect();
+        holds.extend(whole_orbits(&orbits));
+        let right = plainly(&holds, &base, &word);
+        for (policy, right) in POLICIES.into_iter().zip(right) {
+            let locks = Locks::of(policy, kernel().protected_set(&orbits).unwrap(), closed.clone());
+            assert_eq!(judged(&locks, &base, &word), right, "{policy:?}, word {n}: {word:?}, {closed:?} {orbits:?}");
+            if right.is_free() {
+                free += 1
+            } else {
+                held += 1
+            }
+        }
+    }
+    assert!(free >= 500 && held >= 500, "{free} free, {held} held");
+}
+
+/// A closed layer that cannot be judged stops every change, also one that touches nothing of it, by its name and with the
+/// reason, whatever else is closed.
+#[test]
+fn a_layer_that_cannot_be_judged_stops_every_change() {
+    let base = state_after(&[]);
+    let layer = |n: u32, fault: Option<&str>| ClosedLayer {
+        record: format!("lock/{n}"),
+        version: 1,
+        name: format!("layer {n}"),
+        places: vec![standing(&base, 0)],
+        pieces: Vec::new(),
+        orbits: (0..ORBITS).collect(),
+        fault: fault.map(str::to_owned),
+    };
+    for policy in POLICIES {
+        let locks =
+            Locks::of(policy, ProtectedSet::none(), vec![layer(1, None), layer(2, Some("no set")), layer(3, None)]);
+        for word in [vec![5], vec![5, -5]] {
+            let Judged::Unjudged { lock, why } = judged(&locks, &base, &word) else { panic!("judged") };
+            let named = Closed::Layer { record: "lock/2".into(), version: 1, name: "layer 2".into() };
+            assert_eq!((lock, why.as_str()), (named, "no set"));
+        }
+    }
+}
+
 /// Every lock that is touched is named, in one order, with its own first turn.
 #[test]
 fn the_judge_names_every_closed_lock_and_not_only_the_first() {
@@ -226,6 +383,7 @@ fn the_judge_names_every_closed_lock_and_not_only_the_first() {
         assert!(named.len() > 1);
         assert!(named.windows(2).all(|two| match (&two[0].lock, &two[1].lock) {
             (Closed::Orbit(one), Closed::Orbit(next)) => one < next,
+            _ => false,
         }));
     }
     assert!(strict.iter().all(|touch| touch.step.is_some()) && net.iter().all(|touch| touch.step.is_none()));
@@ -269,7 +427,7 @@ fn the_judge_says_with_jumble_on_what_the_poses_show() {
         }
         word
     };
-    let (mut free, mut held) = (0, 0);
+    let (mut free, mut held, mut unjudged) = (0, 0, 0);
     let mut base = State::new(Some(menu.clone()));
     for n in 0..24 {
         if n == 8 {
@@ -286,15 +444,50 @@ fn the_judge_says_with_jumble_on_what_the_poses_show() {
             states = turned(&base, &mut word);
         }
         let orbits = dice.orbits();
+        // The pieces near the word, by the places where they stand, as far as they are whole at one.
+        let tables = levels::tables(&ctx).unwrap();
+        let place_of = |piece: usize| base.pose_of(piece).kidx().map(|k| tables.image(&ctx, piece, k));
+        let mut on = std::collections::HashMap::new();
+        on.extend((0..c600_kernel::PIECES).filter_map(|piece| Some((place_of(piece)?, piece as u32))));
+        let near: Vec<u32> = (0..c600_kernel::PIECES as u32)
+            .filter(|&piece| states.last().unwrap().pose_of(piece as usize) != base.pose_of(piece as usize))
+            .collect();
+        let mut closed = layers(&mut dice, 3, |dice| match near.len() {
+            0 => 0,
+            many => near[dice.below(many as u64) as usize],
+        });
+        let gone: Vec<(String, u32)> = closed
+            .iter()
+            .filter_map(|layer| {
+                let lost = layer.places.iter().filter(|place| !on.contains_key(place));
+                Some((layer.name.clone(), *lost.min()?))
+            })
+            .collect();
+        if let Some((name, place)) = gone.first() {
+            for policy in POLICIES {
+                let locks = Locks::of(policy, kernel().protected_set(&orbits).unwrap(), closed.clone());
+                let motion = Motion::Turns { context: &ctx, base: &base, word: &word[..0], end: End::Unknown };
+                let Judged::Unjudged { lock: Closed::Layer { name: said, .. }, why } = locks.judge(motion).unwrap()
+                else {
+                    panic!("a place without a whole piece is judged, word {n}")
+                };
+                assert_eq!((&said, why.contains(&place.to_string())), (name, true), "{why}");
+            }
+            unjudged += 1;
+        }
+        closed.iter_mut().for_each(|layer| layer.places.retain(|place| on.contains_key(place)));
+        let mut holds: Holds = closed.iter().map(|layer| held_by(layer, |place| on[&place])).collect();
+        holds.extend(whole_orbits(&orbits));
         for policy in POLICIES {
-            let right = slowly(&whole_orbits(&orbits), policy, word.len(), |n, held| {
+            let right = slowly(&holds, policy, word.len(), |n, held| {
                 let other = |piece: &&u32| states[n].pose_of(**piece as usize) != base.pose_of(**piece as usize);
                 held.iter().filter(other).copied().collect()
             });
             let end = states.last().unwrap();
-            let locks = locked(policy, &orbits);
-            let moved: Vec<u32> = whole_orbits(&orbits)
-                .into_iter()
+            let locks = Locks::of(policy, kernel().protected_set(&orbits).unwrap(), closed.clone());
+            let moved: Vec<u32> = holds
+                .iter()
+                .cloned()
                 .flat_map(|(_, pieces)| pieces)
                 .filter(|&piece| end.pose_of(piece as usize) != base.pose_of(piece as usize))
                 .collect();
@@ -309,33 +502,160 @@ fn the_judge_says_with_jumble_on_what_the_poses_show() {
             }
         }
     }
-    assert!(free >= 8 && held >= 8, "{free} free, {held} held");
+    assert!(free >= 8 && held >= 8 && unjudged >= 2, "{free} free, {held} held, {unjudged} not judged");
 }
 
-/// Only the judge asks what is locked: no other file of the layer lets the kernel or the engine decide it. The readers
-/// of a stored file (`replay.rs`, `layer/earlier.rs`) change no puzzle and judge by what the file says.
-#[test]
-fn no_other_file_of_the_layer_judges() {
-    let asks = [
-        "derive_strict(",
-        ".protection(",
-        "checked_protection(",
-        "strict_protection(",
-        "piece_protection(",
-        "jumble::protected_pieces(",
-    ];
-    // What a kernel row of a program with Jumble on may not move; it changes no puzzle.
-    let tool = "self.twists.as_ref().map_or_else(Vec::new, |twists| jumble::protected_pieces(twists";
-    for (name, bytes) in c600_command::SOURCES {
-        let source = std::str::from_utf8(bytes).unwrap();
-        let mine = name.ends_with("layer/locks.rs") || name.ends_with("/store.rs");
-        if !name.starts_with("c600-command/src") || name.contains("/bin/") || name.ends_with("/replay.rs") || mine {
-            continue;
-        }
-        for (at, line) in source.lines().enumerate().filter(|(_, line)| !line.trim_start().starts_with("//")) {
-            if let Some(ask) = asks.iter().find(|ask| line.contains(**ask) && !line.contains(tool)) {
-                panic!("{name}:{} judges by itself (`{ask}`): {line}", at + 1);
+/// Every Rust file of the program, in the engine's crates and in the bridge's, as its path from the repository with its
+/// text before its tests. A crate's files of tests are none of them.
+fn program_files() -> Vec<(String, String)> {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    for crates in ["rust", "renderer/bridge"] {
+        let crates = std::fs::read_dir(repository.join(crates)).unwrap().map(|entry| entry.unwrap().path().join("src"));
+        let mut folders: Vec<_> = crates.filter(|sources| sources.is_dir()).collect();
+        while let Some(folder) = folders.pop() {
+            for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+                let name = path.strip_prefix(&repository).unwrap().to_str().unwrap().replace('\\', "/");
+                if name.ends_with("/tests") || name.ends_with("/tests.rs") {
+                    continue;
+                } else if path.is_dir() {
+                    folders.push(path);
+                } else if name.ends_with(".rs") {
+                    let text = std::fs::read_to_string(path).unwrap();
+                    found.push((name, text.split("#[cfg(test)]\nmod tests {").next().unwrap().to_owned()));
+                }
             }
         }
     }
+    found
+}
+
+/// Only the judge asks what is locked, in the whole program: no other file lets the kernel or the engine decide it, and
+/// none reads the locked orbits to decide it by itself. Whoever wants to know calls [`CommandLayer::locks`] and asks
+/// there, so that the layers are never forgotten. A new file in one of these lists needs its reason beside it.
+#[test]
+fn no_other_file_judges_what_is_locked() {
+    let judges = (
+        vec!["derive_strict(", ".protection(", ".checked_protection(", ".strict_protection(", ".piece_protection("],
+        vec![
+            "rust/c600-command/src/layer/locks.rs",
+            // What the judge asks of the kernel.
+            "rust/c600-kernel/src/lib.rs",
+        ],
+    );
+    let sets = (
+        vec![".protected_pieces(", ".protected()", "self.protected."],
+        vec![
+            // The layer's own state: what `locks()` is made of, and what an import puts in its place.
+            "rust/c600-command/src/layer/lock_rows.rs",
+            "rust/c600-command/src/layer/lifecycle.rs",
+        ],
+    );
+    // The numbers of the orbits that are locked by themselves, written down or shown, never judged by.
+    let numbers = (
+        vec![".locked_orbits("],
+        vec![
+            // The `orbits` of an action in the journal, of a preview and of a mark, which a reader checks against them.
+            "rust/c600-command/src/layer.rs",
+            "rust/c600-command/src/layer/documents.rs",
+            "rust/c600-command/src/layer/lifecycle.rs",
+            "rust/c600-command/src/layer/marks.rs",
+            "rust/c600-command/src/layer/preview.rs",
+            // The readings of the orbits' own switches, and the counts that are kept until one of them changes.
+            "rust/c600-command/src/layer/filter_preview.rs",
+            "rust/c600-command/src/layer/filters.rs",
+            "rust/c600-command/src/layer/piece.rs",
+            "rust/c600-command/src/layer/roles.rs",
+            "rust/c600-tools/src/kernel_rows.rs",
+            "renderer/bridge/host/src/filters.rs",
+            "renderer/bridge/host/src/lifecycle.rs",
+            "renderer/bridge/host/src/lifecycle/import.rs",
+            "renderer/bridge/host/src/roles.rs",
+            // The key under which a turn's drawing is kept.
+            "renderer/bridge/host/src/turns.rs",
+        ],
+    );
+    let files = program_files();
+    for (calls, mine) in [judges, sets, numbers] {
+        for name in &mine {
+            let (_, text) = files.iter().find(|(file, _)| file == name).unwrap_or_else(|| panic!("{name} is gone"));
+            assert!(calls.iter().any(|call| text.contains(call)), "{name} asks no more and leaves the list");
+        }
+        for (name, text) in files.iter().filter(|(name, _)| !mine.contains(&name.as_str())) {
+            for (at, line) in text.lines().enumerate().filter(|(_, line)| !line.trim_start().starts_with("//")) {
+                // Without an argument it is what a value says of itself.
+                let asked = |call: &&&str| {
+                    line.match_indices(**call)
+                        .any(|(from, call)| call != ".protection(" || !line[from + call.len()..].starts_with(')'))
+                };
+                if let Some(call) = calls.iter().find(asked) {
+                    panic!("{name}:{} asks what is locked past the judge (`{call}`): {line}", at + 1);
+                }
+            }
+        }
+    }
+}
+
+/// What the judge takes for a word of 3,000 turns with 64 closed layers, from the first question on, which also lays out
+/// what the layers hold: the longest of five, under each policy. The layers of the first case hold one piece that only the
+/// last turn moves, so every turn is asked; those of the others hold as much as a layer may, one by one and by orbits, and
+/// turns move all of it. In a release build: `cargo test --release -p c600-command --test locks -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, for a release build"]
+fn a_long_word_is_judged_in_time_with_64_layers() {
+    let (base, exact, mut dice) = (state_after(&Dice(8).word(40)), ctx(), Dice(9));
+    let inside = |piece: usize, letter: i32| exact.model.in_sig(piece, (letter.unsigned_abs() as usize - 1) / 2);
+    let far = (0..c600_kernel::PIECES).filter(|&piece| exact.model.orbit_id[piece] >= 0);
+    let caps = |piece: usize| (0..GENERATORS / 2).filter(|&cap| exact.model.in_sig(piece, cap)).count();
+    let far = far.min_by_key(|&piece| caps(piece)).unwrap();
+    // Every turn that leaves the far place, in a random order and again and again, and one that does not.
+    let mut letters: Vec<i32> = (1..=GENERATORS as i32).filter(|&letter| !inside(far, letter)).collect();
+    for at in (1..letters.len()).rev() {
+        letters.swap(at, dice.below(at as u64 + 1) as usize);
+    }
+    let last = (1..=GENERATORS as i32).find(|&letter| inside(far, letter)).unwrap();
+    let word: Vec<i32> = letters.iter().copied().cycle().take(2_999).chain([last]).collect();
+    let layer = |n: usize, places: Vec<u32>, pieces: Vec<u32>, orbits: Vec<usize>| {
+        let (record, name) = (format!("lock/{}", n + 1), format!("layer {n}"));
+        ClosedLayer { record, version: 1, name, places, pieces, orbits, fault: None }
+    };
+    let many = |dice: &mut Dice, count: usize| -> Vec<u32> {
+        let mut some: Vec<u32> = (0..2 * count).map(|_| dice.below(c600_kernel::PIECES as u64) as u32).collect();
+        some.sort_unstable();
+        some.dedup();
+        some.truncate(count);
+        some
+    };
+    let cases: [(&str, Vec<ClosedLayer>); 3] = [
+        (
+            "one piece each, moved by the last turn",
+            (0..64).map(|n| layer(n, vec![far as u32], vec![], vec![])).collect(),
+        ),
+        (
+            "4,096 places and pieces each",
+            (0..64).map(|n| layer(n, many(&mut dice, 2_048), many(&mut dice, 2_048), vec![])).collect(),
+        ),
+        ("every orbit each", (0..64).map(|n| layer(n, vec![], vec![], (0..ORBITS).collect())).collect()),
+    ];
+    let kernel = kernel();
+    let recipe = kernel.word(&word.iter().map(|&letter| letter.into()).collect::<Vec<i64>>()).unwrap();
+    let effect = kernel.effect(&recipe).unwrap();
+    let mut longest = std::time::Duration::ZERO;
+    for (what, layers) in cases {
+        for policy in POLICIES {
+            let mut took = std::time::Duration::ZERO;
+            for _ in 0..5 {
+                let locks = Locks::of(policy, ProtectedSet::none(), layers.clone());
+                let asked = std::time::Instant::now();
+                let judged =
+                    locks.judge(Motion::Word { kernel: &kernel, base: &base, recipe: &recipe, effect: &effect });
+                took = took.max(asked.elapsed());
+                assert_eq!(judged.unwrap().touched().as_array().map(<[_]>::len), Some(64));
+            }
+            println!("{what}, {policy:?}: {took:?}");
+            longest = longest.max(took);
+        }
+    }
+    println!("the longest: {longest:?}");
+    assert!(cfg!(debug_assertions) || longest < std::time::Duration::from_millis(50), "{longest:?}");
 }

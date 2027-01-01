@@ -36,13 +36,17 @@ fn text(text: &str) -> Value {
 
 /// A followed session with Jumble off in a fresh folder beside the test program (never %TEMP%).
 fn open(name: &str) -> (Turns, PathBuf) {
+    open_as(name, Puzzle::JumbleOff)
+}
+
+fn open_as(name: &str, puzzle: Puzzle) -> (Turns, PathBuf) {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let (assets, menu) = (checkout.join("assets"), checkout.join("research/jumbling/fixtures/wj-I_a.json"));
     let program = std::env::current_exe().expect("the test program");
     let folder = program.with_file_name(format!("p1-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let kernel = Arc::new(Kernel::load(&assets).expect("the model"));
-    let mut turns = Turns::open(kernel, &assets, &folder, &menu, Puzzle::JumbleOff).expect("the session opens");
+    let mut turns = Turns::open(kernel, &assets, &folder, &menu, puzzle).expect("the session opens");
     turns.follow();
     (turns, folder)
 }
@@ -279,7 +283,10 @@ fn menu_turn_invoke_commits_c58_item_17_refuses_stale_and_jumble_off() {
     let digest0 = on.layer.as_deref().expect("layer").revision().digest.clone();
     let args = json::object([("cap", Value::Int(57)), ("letter", Value::Int(17)), ("revision", rev0.clone())]);
     let answer = on.send(c600_command::JUMBLE_TWIST_ROW, args).expect("send");
-    assert!(matches!(answer, Ok(ref r) if matches!(r.status, Status::Committed(_))), "expected C58 item 17 commit, got {answer:?}");
+    assert!(
+        matches!(answer, Ok(ref r) if matches!(r.status, Status::Committed(_))),
+        "expected C58 item 17 commit, got {answer:?}"
+    );
     let steps = on.take_steps();
     assert_eq!(steps.len(), 1);
     assert_eq!(steps[0].outcome, Outcome::Committed);
@@ -359,7 +366,12 @@ fn a_turn_is_shown_and_made_by_its_number_without_jumble() {
         let back = ends(&turns, before.labels(), after.labels(), &plane, -angle);
         assert_eq!(back.is_none(), item == 1, "only letter 1, the half-turn, is its own way back");
         // Only the few on the turn's axis keep their labels: they turn in their place.
-        assert!(changed.len() < moving.len() && changed.len() + 8 > moving.len(), "{} of {}", changed.len(), moving.len());
+        assert!(
+            changed.len() < moving.len() && changed.len() + 8 > moving.len(),
+            "{} of {}",
+            changed.len(),
+            moving.len()
+        );
     }
     // The same number goes to the draft.
     let args = json::object([("cap", Value::Int(58)), ("rotation", Value::Int(2)), ("phase", text("Prepare"))]);
@@ -370,6 +382,129 @@ fn a_turn_is_shown_and_made_by_its_number_without_jumble() {
     let args = json::object([("cap", Value::Int(58)), ("rotation", Value::Int(2))]);
     let refused = turns.invoke("twist.apply", args);
     assert!(!matches!(&refused, Ok(receipt) if matches!(receipt.status, Status::Committed(_))), "{refused:?}");
+    drop(turns);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// P5-H: a turn that a closed layer of locks refuses is not shown as one that can be made, with Jumble off and on, whatever
+/// the layer holds. A turn that leaves what is held in its place is shown, and so is every turn once the layer is open.
+#[test]
+fn a_turn_that_a_closed_layer_refuses_is_not_shown() {
+    for puzzle in [Puzzle::JumbleOff, Puzzle::JumbleOn] {
+        let (mut turns, folder) = open_as(&format!("layers-{}", puzzle == Puzzle::JumbleOn), puzzle);
+        let on = puzzle == Puzzle::JumbleOn;
+        let turn = |turns: &mut Turns, cap: i64, item: i64| match on {
+            true => {
+                let args = turns.twist_args(cap as u32, item as u64).expect("the letter");
+                turns.invoke("jumble.twist.menu", args)
+            }
+            false => {
+                turns.invoke("twist.apply", json::object([("cap", Value::Int(cap)), ("rotation", Value::Int(item))]))
+            }
+        };
+        let landed = |receipt: Result<c600_command::Receipt, String>| {
+            matches!(receipt.expect("an answer").status, Status::Committed(_) | Status::Completed(_))
+        };
+        assert!(landed(turn(&mut turns, 58, 2)), "a piece stands elsewhere than at home");
+        let exact = turns.exact.clone();
+        let orbits = exact.model.orbit_id.clone();
+        let row = turns.turn_transform(58, 2).expect("a row").expect("nothing is locked");
+        // A place that the turn takes a piece from, with the piece that stands there.
+        let (place, piece) = if on {
+            let piece = row.moving.as_u32().iter().copied().find(|&piece| orbits[piece as usize] >= 0).unwrap();
+            let layer = turns.layer().expect("the session");
+            let tables = c600_jumble::levels::tables(&exact).expect("the tables");
+            let turned = layer.jumbled().unwrap().state().pose_of(piece as usize).kidx().expect("a retained turn");
+            (tables.image(&exact, piece as usize, turned), piece)
+        } else {
+            let state = turns.state().expect("the state");
+            let places = &exact.model.slot_piece;
+            let slot = (0..places.len())
+                .find(|&slot| {
+                    row.moving.as_u32().contains(&(places[slot] as u32)) && state.labels()[slot] != slot as i32
+                })
+                .expect("a piece that stands elsewhere");
+            (places[slot] as u32, places[state.labels()[slot] as usize] as u32)
+        };
+        let list = |members: &[u32]| Value::Array(members.iter().map(|&n| Value::Int(n.into())).collect());
+        let orbit = orbits[piece as usize] as u32;
+        for (places, pieces, held) in
+            [([place].as_slice(), [].as_slice(), [].as_slice()), (&[], &[piece], &[]), (&[], &[], &[orbit])]
+        {
+            let holds = json::object([
+                ("places", list(places)),
+                ("pieces", list(pieces)),
+                ("groups", list(&[])),
+                ("orbits", list(held)),
+            ]);
+            let args = json::object([("name", text("Cross")), ("holds", holds), ("on", Value::Bool(true))]);
+            assert!(landed(turns.invoke("protection.layer.save", args)));
+            assert!(
+                turns.turn_transform(58, 2).expect("a row").is_none(),
+                "{puzzle:?}: {places:?} {pieces:?} {held:?}"
+            );
+            assert!(!landed(turn(&mut turns, 58, 2)));
+            if held.is_empty() {
+                assert!(turns.turn_transform(500, 2).expect("a row").is_some(), "a turn far from it");
+            }
+            let layers = turns.layer().expect("the session").solve_locks(&json::object([])).expect("the layers");
+            let layer = layers.get("layers").and_then(Value::as_array).unwrap()[0].get("layer").unwrap().clone();
+            let args = json::object([("layer", layer), ("confirm", Value::Bool(true))]);
+            assert!(landed(turns.invoke("protection.layer.remove", args)));
+            assert!(turns.turn_transform(58, 2).expect("a row").is_some());
+        }
+        drop(turns);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+/// P5-H: a turn that only the jumbled puzzle has is shown on the solved puzzle while Jumble is off. What is locked says by
+/// its place now whether it can be shown, not by its home, whether a layer holds the piece or its place.
+#[test]
+fn a_turn_without_a_word_is_shown_by_where_the_locked_pieces_stand() {
+    let (mut turns, folder) = open_as("layers-no-word", Puzzle::JumbleOff);
+    let apply = json::object([("cap", Value::Int(58)), ("rotation", Value::Int(2))]);
+    assert!(matches!(turns.invoke("twist.apply", apply).expect("an answer").status, Status::Committed(_)));
+    let exact = turns.exact.clone();
+    let (model, places) = (&exact.model, &exact.model.slot_piece);
+    let labels = turns.state().expect("the state").labels().to_vec();
+    let caps = |inside: u32, outside: u32| {
+        let within = |piece: u32, cap| model.in_sig(piece as usize, cap);
+        (0..600).find(|&cap| within(inside, cap) && !within(outside, cap))
+    };
+    // `over` turns the place where the piece stands and not its home, `off` the other way round.
+    let (piece, place, over, off) = (0..places.len())
+        .filter(|&slot| labels[slot] != slot as i32)
+        .map(|slot| (places[labels[slot] as usize] as u32, places[slot] as u32))
+        .filter(|(piece, place)| piece != place)
+        .find_map(|(piece, place)| Some((piece, place, caps(place, piece)?, caps(piece, place)?)))
+        .expect("the turn carries a piece elsewhere");
+    let menu = turns.pinned_menu().expect("the menu");
+    let item = |cap: usize| {
+        let items = menu.for_cap(&exact, cap).expect("the menu's items");
+        items.iter().position(|item| item.kidx.is_none()).expect("a turn that only the jumbled puzzle has") as u64
+    };
+    let list = |members: &[u32]| Value::Array(members.iter().map(|&n| Value::Int(n.into())).collect());
+    for (places, pieces) in [(&[place][..], &[][..]), (&[], &[piece])] {
+        for cap in [over, off] {
+            assert!(turns.turn_transform(cap as u32, item(cap)).expect("a row").is_some(), "nothing is locked");
+        }
+        let holds = json::object([
+            ("places", list(places)),
+            ("pieces", list(pieces)),
+            ("groups", list(&[])),
+            ("orbits", list(&[])),
+        ]);
+        let args = json::object([("name", text("Cross")), ("holds", holds), ("on", Value::Bool(true))]);
+        let saved = turns.invoke("protection.layer.save", args).expect("an answer");
+        assert!(matches!(saved.status, Status::Completed(_)), "{saved:?}");
+        assert!(turns.turn_transform(over as u32, item(over)).expect("a row").is_none(), "{places:?} {pieces:?}");
+        assert!(turns.turn_transform(off as u32, item(off)).expect("a row").is_some(), "{places:?} {pieces:?}");
+        let layers = turns.layer().expect("the session").solve_locks(&json::object([])).expect("the layers");
+        let layer = layers.get("layers").and_then(Value::as_array).unwrap()[0].get("layer").unwrap().clone();
+        let args = json::object([("layer", layer), ("confirm", Value::Bool(true))]);
+        turns.invoke("protection.layer.remove", args).expect("an answer");
+    }
     drop(turns);
     let _ = std::fs::remove_dir_all(folder);
 }

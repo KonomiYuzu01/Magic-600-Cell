@@ -62,6 +62,9 @@ public static class PinnedMenu
         ("(0cabd)", 144), ("(0d)(bc)", 180), ("(0bacd)", 72), ("(0d)(ac)", 180), ("(0cbad)", 72), ("(0cd)", 120),
     };
 
+    // An item's cycles and its angle in degrees, at whatever cap.
+    public static (string Cycles, int Angle) Item(int item) => Items[item];
+
     // One turn is written one way in the whole window (owner, 31 December 2026, Q4.4; notation.md 3.3). The window's own turns are of
     // the session's one menu, which is this one (rust/c600-command/src/layer.rs tests both digests).
     public static string Turn(int cap, int item) => Turn(cap, item, Identity, Pin);

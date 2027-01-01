@@ -110,7 +110,14 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
         "LayerRef" => record_ref(value, crate::layer::locks::PREFIX).is_some(),
         "PlanRef" => record_ref(value, crate::layer::plan::PREFIX).is_some(),
         "ClaimRef" => record_ref(value, CLAIM_PREFIX).is_some(),
-        "LayerMembers" | "PlanEdits" | "SocketList" | "ClaimText" | "ClaimOrigin" => open(value),
+        "SocketList" => crate::layer::sockets::list(value).is_some(),
+        "LayerMembers" => crate::layer::kept::Holds::of(value).is_some(),
+        "PositionId" => piece(value),
+        "PositionIds" => crate::layer::blocks::positions(value).is_some(),
+        "BlockRequirementRef" => crate::layer::blocks::requirement_ref(value),
+        "PlanEdits" | "ClaimText" | "ClaimOrigin" => open(value),
+        "WordRefs" => crate::layer::compose::operands(value).is_some(),
+        "ExactTransformRef" => crate::layer::variants::is_transform(value),
         "ActionNumber" | "JournalHeadRef" => nat(value),
         "CheckpointRef" => crate::layer::marks::reference(value).is_some(),
         "CompletionRecordRef" => crate::layer::solve_record::CompletionRecordRef::from_json(value).is_some(),
@@ -160,9 +167,20 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 /// - `MacroRevisionRef` is `{"record": "macro/<name>", "version": Nat}`, a version of at least 1
 ///   ([`crate::layer::library`]; draft). A union with it, `macro.add`'s operand, is read by its row.
 /// - `GoalRef`, `StretchRef`, `LayerRef`, `PlanRef` and `ClaimRef` have the same form with the prefixes `goal/`,
-///   `stretch/`, `lock/`, `plan/` and `claim/` ([`record_ref`]). `LayerMembers`, `PlanEdits`, `SocketList`, `ClaimText`
-///   and `ClaimOrigin` are an object or a list of at most 256 KiB (the round of the ADR changes; draft). The package that
-///   builds a row narrows its open types here.
+///   `stretch/`, `lock/`, `plan/` and `claim/` ([`record_ref`]). `PlanEdits`, `ClaimText` and `ClaimOrigin` are an
+///   object or a list of at most 256 KiB (the round of the ADR changes; draft). The package that builds a row narrows its
+///   open types here.
+/// - `SocketList` is a list of the sockets of a macro ([`crate::layer::sockets::list`]; draft).
+/// - `LayerMembers` is `{"places": [..], "pieces": [..], "groups": [..], "orbits": [..]}`: at most 4,096 places and pieces
+///   from 0 to 177,119, at most 4,096 names of records, and orbits from 0 to 34 ([`crate::layer::kept::Holds`]). What the
+///   names are is checked after the forms.
+/// - `PositionId` is a place, 0 to 177,119, and `PositionIds` a list of at least one. `BlockRequirementRef` is `{"position":
+///   PositionId, "block"?: "current" | "home"}`, a place in one of the solver's blocks, with the block's name when both have
+///   the place ([`crate::layer::blocks`]; draft).
+/// - `WordRefs` is a list of 1 to 64 objects, which `macro.compose` reads as `macro.add` reads its word
+///   ([`crate::layer::compose`]; draft).
+/// - `ExactTransformRef` is `"inverse"`, `{"rotation": n}` with n from 0 to 7199, or `{"reference": {..}}`, whose word is
+///   read as `macro.add` reads one ([`crate::layer::variants`]; draft).
 /// - `ActionNumber` is a `Nat`: an action of the journal, or the line of the solve that it opened. So is
 ///   `JournalHeadRef`, the action that `session.branch.select` goes to.
 /// - `CheckpointRef` is `{"record": "checkpoint/<name>", "version": Nat}` ([`crate::layer::marks`]; draft).

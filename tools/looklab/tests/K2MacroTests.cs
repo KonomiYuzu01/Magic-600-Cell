@@ -66,7 +66,7 @@ internal static partial class Program
             var held = Library[name];
             var macro = new JsonObject
             {
-                ["origin"] = JsonNode.Parse("""{"kind":"typed","phase":null,"entries":null,"label":null}"""), ["saved"] = null, ["ways"] = new JsonArray(), ["tile"] = null, ["note"] = "", ["effect"] = JsonNode.Parse("[[0,1,1]]"), ["pending"] = false,
+                ["origin"] = JsonNode.Parse("""{"kind":"typed","phase":null,"entries":null,"label":null}"""), ["saved"] = null, ["ways"] = new JsonArray(), ["tile"] = null, ["note"] = "", ["sockets"] = new JsonArray(), ["effect"] = JsonNode.Parse("[[0,1,1]]"), ["pending"] = false,
                 ["reference"] = new JsonObject { ["record"] = "macro/" + name, ["version"] = held.Version }, ["name"] = name,
                 ["word"] = new JsonObject { ["alphabet"] = held.Alphabet, ["length"] = held.Length, ["literal"] = name + held.Version },
                 ["refusal"] = held.Refusal == null ? null : new JsonObject { ["code"] = "KN2:input.named_object_invalid", ["message"] = held.Refusal },
@@ -342,7 +342,7 @@ internal static partial class Program
     // Never 6: something about a macro that the host did not give.
     private static void K2MacWhatTheHostDoesNotSayIsNotKnown()
     {
-        Sequence(typeof(SolveMacro).GetProperties().Select(one => one.Name).Where(name => name != "EqualityContract"), new[] { "Record", "Version", "Name", "Reference", "Word", "Refusal", "Origin", "Saved", "Tile", "Note", "Effect", "Pending" }, "the host says more of a macro now: show it");
+        Sequence(typeof(SolveMacro).GetProperties().Select(one => one.Name).Where(name => name != "EqualityContract"), new[] { "Record", "Version", "Name", "Reference", "Word", "Refusal", "Origin", "Saved", "Tile", "Note", "Effect", "Pending", "Sockets" }, "the host says more of a macro now: show it");
         // Nothing of the sample's library, which measures an effect itself, comes to these files.
         foreach (string path in K2MacFiles) Check(!Regex.IsMatch(Repo(path), @"SampleRows|SampleCheck|LibraryRecord|LibraryModel\.Signature"), path + " says something of an effect that the host did not");
         Equal(SolveMacroWords.Detail(new SolveMacro("macro/x", 1, "x", "{}", new("full", 2, "l"), null), null), "2 turns \u00b7 version 1", "a time or an origin that nobody told");

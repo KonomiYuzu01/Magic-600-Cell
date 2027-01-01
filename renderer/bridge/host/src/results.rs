@@ -33,8 +33,8 @@
 //! | `history` | object | `{changed, how, steps, mechanical, workspace, desk}`: see below. |
 //! | `preview` | int or null | The preview the command made or used. |
 //! | `job` | int or null | The job it started. |
-//! | `result` | `{type, digest}` or null | The typed result [`m6h_job_result`] reads. |
-//! | `moments` | `[{moment, entry, left, orbit}]` | What a turn of the solver brought home by the labels, in this order: `piece_placed`, when a piece is home for the first time in the solve; `orbit_finished`, one for each `orbit` that has every piece home for the first time; and at most one of the whole puzzle, `colours_restored` or `complete`. `entry` is the action that earned it, `left` the pieces still away from home, and `orbit` is null but for `orbit_finished`. Each moment stands on one receipt. |
+//! | `result` | `{type, digest}` or null | The typed result [`m6h_job_result`] reads. That of `solve.plan.take` is `{"type": "plan", digest, tool}`: `tool` is the tool that was taken over as the plan names it, with its version, or null. No job stands behind it. |
+//! | `moments` | `[{moment, entry, left, orbit, block}]` | What a turn of the solver brought home by the labels, in this order: `piece_placed`, when a piece is home for the first time in the solve; `block_joined`, when the last member of the solver's own `block`, `current` or `home`, came to stand right, once in the solve for a block with these members; `orbit_finished`, one for each `orbit` that has every piece home for the first time; and at most one of the whole puzzle, `colours_restored` or `complete`. `entry` is the action that earned it, `left` the pieces still away from home, `orbit` is null but for `orbit_finished`, and `block` but for `block_joined`. Each moment stands on one receipt. |
 //! | `rollback` | `{of, landed, stop}` or null | A rollback's steps: how many it planned, how many landed, and `{status, code, message}` of the one that stopped it, or null. |
 //! | `document` | object or null | The document that a row of the documents was about, answered or refused ([`crate::services`]); null for every other row. |
 //! | `display` | `{state, engine_revision}` | `state` is `current`, `pending` or `awaiting_recovery` when it is read; the first frame at `engine_revision` or later shows the state after the command. |
@@ -180,11 +180,14 @@ pub struct KeyInput {
     pub ticket: Option<u64>,
 }
 
+/// The kind of the result of `solve.plan.take`. Its value is the tool that was taken over, or null.
+pub const TAKEN: &str = "plan";
+
 /// A completed job's typed result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Typed {
     /// `program_value`, `preview`, `preview_refused`, `comparison`, `repair_list` or `document`; `view` for a view
-    /// job's; `check` for the check of a draft.
+    /// job's; `check` for the check of a draft; [`TAKEN`] for a take-over of the plan.
     pub kind: &'static str,
     /// The digest its completion names.
     pub digest: String,
@@ -370,6 +373,7 @@ pub(crate) fn moment_json(moment: &Moment) -> Value {
         ("entry", number(moment.entry)),
         ("left", number(moment.left as u64)),
         ("orbit", moment.kind.orbit().map_or(Value::Null, |orbit| Value::Int(orbit.into()))),
+        ("block", text(moment.kind.block())),
     ])
 }
 
@@ -430,7 +434,11 @@ impl Entry {
             Value::Array(word.into_iter().map(letter).collect())
         });
         let result = step.result.as_ref().map_or(Value::Null, |result| {
-            json::object([("type", text(Some(result.kind))), ("digest", text(Some(&result.digest)))])
+            let mut told = json::object([("type", text(Some(result.kind))), ("digest", text(Some(&result.digest)))]);
+            if let (Value::Object(fields), TAKEN) = (&mut told, result.kind) {
+                fields.insert("tool".to_owned(), result.value.clone());
+            }
+            told
         });
         json::object([
             ("version", Value::Int(RESULTS_VERSION)),
@@ -463,14 +471,18 @@ impl Entry {
         ])
     }
 
-    /// The checker's line: the receipt without its message, arguments and document, the input event, the adopted revision
-    /// and the first confirmed frame that showed it, or null when none did. A user module's row reads `tool`.
+    /// The checker's line: the receipt without its message, arguments, document and the solver's tool, the input event, the
+    /// adopted revision and the first confirmed frame that showed it, or null when none did. A user module's row reads
+    /// `tool`.
     fn line(&self, state: &str, shown: Option<(&M6hPresented, u64)>) -> Value {
         let mut receipt = self.json(state);
         if let Value::Object(fields) = &mut receipt {
             fields.remove("message");
             fields.remove("args");
             fields.remove("document");
+            if let Some(Value::Object(result)) = fields.get_mut("result") {
+                result.remove("tool");
+            }
             if self.step.row.as_deref().is_some_and(|row| row.starts_with("tool.")) {
                 fields.insert("row".to_owned(), Value::String("tool".to_owned()));
             }
@@ -682,6 +694,12 @@ impl Results {
     pub(crate) fn document(&self, command: &str) -> Option<&Value> {
         let entry = self.entries.iter().rev().find(|entry| entry.step.command.as_deref() == Some(command));
         entry.and_then(|entry| entry.step.document.as_ref())
+    }
+
+    /// The tool that `command`, a take-over of the plan, took, or null for none.
+    pub(crate) fn taken_tool(&self, command: &str) -> Option<&Value> {
+        let entry = self.entries.iter().rev().find(|entry| entry.step.command.as_deref() == Some(command))?;
+        entry.step.result.as_ref().filter(|result| result.kind == TAKEN).map(|result| &result.value)
     }
 
     fn write(&mut self, line: Value) {
@@ -1162,8 +1180,8 @@ pub unsafe extern "C" fn m6h_record(handle: *mut ShellHost, on: u32) -> i32 {
 
 /// Takes the checker's lines that are ready, in the order of their receipts ([`crate::m6h_answer`]): an array of
 /// `{"version", "receipt", "input", "adopted_revision", "presented"}`. `receipt` is the receipt without its `message` and
-/// `args`; `input` is `{"kind", "chord", "repeat", "ticket"}` of the key behind it, or null; `presented` is the first
-/// confirmed frame that showed the state after the command,
+/// `args` and without the tool that a take-over of the plan names; `input` is `{"kind", "chord", "repeat", "ticket"}` of
+/// the key behind it, or null; `presented` is the first confirmed frame that showed the state after the command,
 /// `{"sequence", "device_epoch", "engine_revision", "publication_revision", "display_qpc"}`. A line is ready once that
 /// frame was read ([`crate::m6h_read_presented`]); at the session's close the rest become ready with `presented` null.
 /// `*out_count`, when not null, gets their number.

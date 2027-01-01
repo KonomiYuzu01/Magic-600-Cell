@@ -306,6 +306,54 @@ fn three_letters_preview_the_same_prefixes_as_the_menu_row() {
     }
 }
 
+/// P5-H: a repair that a closed layer refuses is not built, and one that was built takes no press once a layer was closed.
+#[test]
+fn a_closed_layer_stands_in_the_way_of_a_repair() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let assets = repo.join("assets");
+    let menu = repo.join("research/jumbling/fixtures/wj-I_a.json");
+    let folder = fresh();
+    let (run, _) = Run::new(&assets, &menu, &folder.join("layer"), M6H_PUZZLE_JUMBLE_ON);
+    let kernel = Kernel::load(&assets).expect("the shipped model");
+    let letters = [[0u32, 1], [0, 2]];
+    let close = |name: &str, member: usize| {
+        let list = |members: &[i64]| Value::Array(members.iter().map(|&n| Value::Int(n)).collect());
+        let holds = json::object([
+            ("places", list(&[])),
+            ("pieces", list(&[member as i64])),
+            ("groups", list(&[])),
+            ("orbits", list(&[])),
+        ]);
+        let args = json::object([("name", Value::String(name.into())), ("holds", holds), ("on", Value::Bool(true))]);
+        let (row, args, mut job) = (b"protection.layer.save", args.canonical(), 0);
+        // SAFETY: the live handle is exclusively used by this test, and the texts match their lengths.
+        run.ok(unsafe { m6h_invoke(run.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+        let receipt = run.answer();
+        let status = receipt.get("status").and_then(|status| status.get("name")).and_then(Value::as_str);
+        assert_eq!(status, Some("completed"), "{receipt:?}");
+    };
+    let mut moved = vec![0u8; 177_120];
+    // SAFETY: the live handle is exclusively used by this test, and each array matches its count.
+    unsafe {
+        let build = || m6h_preview_build(run.host, letters.as_ptr(), letters.len() as u32);
+        run.ok(build());
+        let id = run.answer().get("id").and_then(Value::as_i64).unwrap() as u64;
+        run.ok(m6h_preview_prefix_moved(run.host, id, 2, moved.as_mut_ptr(), moved.len() as u32));
+        let piece = |moves: u8| (0..moved.len()).find(|&at| moved[at] == moves && kernel.position_orbits()[at] >= 0);
+        let (still, mover) = (piece(0).unwrap(), piece(1).unwrap());
+        run.ok(m6h_preview_args(run.host, id, 0));
+        close("Far", still);
+        assert_ne!(m6h_preview_args(run.host, id, 0), M6H_OK, "what is locked has changed since it was built");
+        run.ok(build());
+        let preview = run.answer();
+        assert_eq!(preview.get("protection").and_then(Value::as_str), Some("Command-layer locks unchanged"));
+        run.ok(m6h_preview_args(run.host, preview.get("id").and_then(Value::as_i64).unwrap() as u64, 0));
+        close("Near", mover);
+        assert_eq!(build(), M6H_E_SESSION);
+        assert!(read_text(run.host, m6h_last_error).contains("Twist 1 refused"));
+    }
+}
+
 // D02-02: the host builds a repair witness only, c·x, d·y and c·z unless z is the identity.
 #[test]
 fn a_preview_is_a_two_or_three_twist_witness() {

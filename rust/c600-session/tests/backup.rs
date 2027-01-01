@@ -23,12 +23,13 @@
 mod common;
 use c600_command::{
     code, draft_args, CommandLayer, Direction, Error, Fate, HeadlessFrames, JobOutput, Overlay, PlaybackState,
-    Provenance, RecordValue, Recorder, Recording, Secret, Shell, Status, Store, Table, JUMBLE_OFF_ROW, JUMBLE_ON_ROW,
-    MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
+    Provenance, RecordValue, Recorder, Recording, Secret, Shell, Status, Store, Table, TransactionKind, JUMBLE_OFF_ROW,
+    JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
 };
 use c600_jumble::{twist::Menu, Context};
 use c600_kernel::{
     json::{self, object, Value},
+    request::{menu_request, Binding, MenuPin, Operation},
     ProtectedSet,
 };
 use c600_session::{
@@ -255,13 +256,19 @@ impl Solve {
     }
     /// The solve that a journal of an earlier build holds (`old_journals.rs`).
     fn older(tmp: &Temp, name: &str) -> Self {
+        Self::older_at(tmp, name, usize::MAX)
+    }
+    /// The same solve as it was after its first `actions`.
+    fn older_at(tmp: &Temp, name: &str, actions: usize) -> Self {
         let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/old-journals").join(format!("{name}.json"));
         let kept = c600_kernel::json::parse(&fs::read(kept).unwrap()).unwrap();
         let list = |field: &str| kept.get(field).unwrap().as_array().unwrap();
+        // The first frame is the solve's start.
+        let frames = || list("frames").iter().take(actions.saturating_add(1));
         let (path, solved) = (tmp.empty("older"), common::kernel().solved());
         fs::create_dir_all(path.join("objects")).unwrap();
-        let frames = list("frames").iter().flat_map(|frame| c600_session::journal::frame(frame.canonical().as_bytes()));
-        fs::write(path.join("journal"), frames.collect::<Vec<u8>>()).unwrap();
+        let journal = frames().flat_map(|frame| c600_session::journal::frame(frame.canonical().as_bytes()));
+        fs::write(path.join("journal"), journal.collect::<Vec<u8>>()).unwrap();
         fs::write(path.join("lock"), b"").unwrap();
         let labels: Vec<u8> = solved.labels().iter().flat_map(|label| label.to_le_bytes()).collect();
         fs::write(path.join("objects").join(solved.digest()), labels).unwrap();
@@ -271,7 +278,7 @@ impl Solve {
         }
         let store = JournalStore::open(Box::new(FsDisk::new(&path).unwrap())).unwrap();
         let layer = CommandLayer::open(common::kernel(), Table::h08().with_drafts(), secret(), store).unwrap();
-        let unnoted = list("frames").iter().filter(|frame| frame.get("transaction").is_some()).count();
+        let unnoted = frames().filter(|frame| frame.get("transaction").is_some()).count();
         Self { unnoted, ..Self::serve(layer, path, "older") }
     }
 }
@@ -371,23 +378,28 @@ fn arrangements(s: &Solve, at: c600_command::HistoryPosition) -> [Option<String>
     [at.undo_target, at.redo_target].map(|order| order.map(data))
 }
 
-/// The same two, as the session's log says them: the step on which its cursor stands, and the last one that leads on.
+/// The same two, as the session's log says them: the step on which its cursor stands, and the last one that leads on. The log
+/// has none of the window's own data, so a step is found by its place among the session's steps.
 fn logged_arrangements(s: &Solve) -> [Option<String>; 2] {
     let history = s.layer.store().history_reader().history().unwrap();
     let log = c600_session::documents::session_log(&common::kernel(), &Table::h08(), &history).unwrap();
     let log = c600_log::read(&c600_log::write(&log).unwrap()).unwrap();
-    let steps = log.layout_history.iter().filter_map(|entry| match &entry.action {
-        c600_log::LayoutAction::Step(step) => Some((Some(&entry.id), step)),
-        c600_log::LayoutAction::Cursor(_) => None,
-    });
+    let steps: Vec<_> = log
+        .layout_history
+        .iter()
+        .filter_map(|entry| match &entry.action {
+            c600_log::LayoutAction::Step(step) => Some((Some(&entry.id), step)),
+            c600_log::LayoutAction::Cursor(_) => None,
+        })
+        .collect();
+    let kept = history.transactions.iter().filter(|t| t.kind == TransactionKind::Workspace);
+    let kept = kept.flat_map(|t| &t.records).filter_map(|write| write.value.as_ref()?.payload.as_str());
+    let kept: Vec<_> = kept.filter(|data| !data.starts_with(BY_HAND)).collect();
+    assert_eq!(steps.len(), kept.len());
     let head = log.saved.layout.as_ref();
-    let data = |step: &c600_log::LayoutStep| {
-        let write = &step.value.get("records").unwrap().as_array().unwrap()[0];
-        write.get("value").unwrap().get("payload").unwrap().as_str().unwrap().to_owned()
-    };
-    let undo = steps.clone().find(|(id, _)| head.is_some() && *id == head);
-    let redo = steps.rev().find(|(_, step)| step.parent.as_ref() == head);
-    [undo, redo].map(|one| one.map(|(_, step)| data(step)))
+    let undo = steps.iter().position(|(id, _)| head.is_some() && *id == head);
+    let redo = steps.iter().rposition(|(_, step)| step.parent.as_ref() == head);
+    [undo, redo].map(|at| at.map(|at| kept[at].to_owned()))
 }
 
 /// Never: what the solver arranged by hand is a step in one place and none in another. The session, the same session
@@ -447,6 +459,108 @@ fn an_older_arrangement_by_hand_is_no_step_anywhere() {
             }
         }
     }
+}
+
+/// Never: a lock or a block of the solver makes a solve that no backup takes, or stands otherwise in its copy: each row that
+/// writes one, its steps back and forward at the desk, a set that the solver saves, and the turns that join a block, with
+/// Jumble on as well (K2 P5-H). `cycle` compares the records, the histories and the moments.
+#[test]
+fn the_locks_and_the_blocks_are_the_same_in_a_backup() {
+    let k = common::kernel();
+    let (from, to) = k.letter_pairs(3).unwrap();
+    let at = |slot: i32| k.slot_positions()[slot as usize];
+    let mut moved: Vec<i64> =
+        from.iter().zip(to).filter(|(from, to)| at(**from) != at(**to)).map(|(from, _)| at(*from).into()).collect();
+    moved.sort_unstable();
+    moved.dedup();
+    let still = (0..).find(|&place| !from.iter().any(|&slot| i64::from(at(slot)) == place)).unwrap();
+    let list = |numbers: &[i64]| Value::Array(numbers.iter().copied().map(Value::Int).collect());
+
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.layer.pin_menu(ctx(), menu()).unwrap();
+    let layer = |version: i64| ("layer", object([("record", text("lock/1")), ("version", Value::Int(version))]));
+    let yes = || ("confirm", Value::Bool(true));
+    s.act("set.save", object([("kind", text("position")), ("members", list(&[still])), ("name", text("ring"))]));
+    let groups = ("groups", Value::Array(vec![text("set/ring")]));
+    let holds = object([groups, ("orbits", list(&[])), ("pieces", list(&[])), ("places", list(&[still]))]);
+    s.act("protection.layer.save", object([("holds", holds), ("name", text("Cross")), ("on", Value::Bool(true))]));
+    for place in [still, still + 1] {
+        s.act("protection.position.protect", object([("mode", text("exact")), ("position", Value::Int(place))]));
+    }
+    s.act("protection.position.release", object([yes(), ("mode", text("both")), ("position", Value::Int(still + 1))]));
+    s.commit(word(&[3]));
+    let mut s = s.cycle(&tmp, "locked", true);
+    s.act("block.add_home", object([("mode", text("exact")), ("positions", list(&[moved[0], moved[1], still]))]));
+    let now = s.layer.revision().to_json();
+    let turned = [("mode", text("exact")), ("positions", list(&moved[..3])), ("revision", now)];
+    s.act("block.add_current", object(turned));
+    s.act("block.remove", object([("requirement", object([("block", text("home")), ("position", Value::Int(moved[1]))]))]));
+    s.step("desk.undo");
+    s.step("desk.redo");
+    s.commit(word(&[-3]));
+    s.commit(word(&[3]));
+    let joined = |s: &Solve| s.layer.completion().moments.iter().filter_map(|m| m.kind.block()).collect::<Vec<_>>();
+    assert_eq!(joined(&s), ["home", "current"]);
+    let mut s = s.cycle(&tmp, "joined", true);
+    assert_eq!(joined(&s), ["home", "current"]);
+
+    s.act("protection.layer.switch", object([yes(), layer(1), ("on", Value::Bool(false))]));
+    s.act("protection.layer.remove", object([yes(), layer(2)]));
+    s.act(JUMBLE_ON_ROW, object([("revision", s.layer.revision().to_json())]));
+    s.act("block.remove", object([("requirement", object([("position", Value::Int(moved[2]))]))]));
+    // Item 1 is a half turn, so twice leaves everything.
+    for _ in 0..2 {
+        let pin = MenuPin { set: menu().identity.clone(), order: menu().order.clone() };
+        let request = menu_request(&pin.set, &pin.order, 1);
+        let half = Binding { request, cap: 1, operation: Operation::MenuDirect, menu: Some(pin) };
+        let Value::Object(mut letter) = half.to_json() else { panic!("an object") };
+        let cap = ("cap", letter.remove("cap").unwrap());
+        let args = [cap, ("letter", Value::Object(letter)), ("revision", s.layer.revision().to_json())];
+        s.act(JUMBLE_TWIST_ROW, object(args));
+    }
+    assert_eq!(joined(&s), ["home", "current", "current"], "a block with other members");
+    let s = s.cycle(&tmp, "poses", true);
+    assert_eq!(joined(&s), ["home", "current", "current"]);
+}
+
+/// Never: a whole backup of an earlier build is refused because that build counted as a step what the solver arranged by hand
+/// or a completion without a record. No other count is taken, nor that one once an undo went past it.
+#[test]
+fn a_backup_that_counted_an_arrangement_by_hand_is_still_whole() {
+    let tmp = Temp::new();
+    // A turn, a kept run, a turn and a pane that was moved by hand.
+    let mut s = Solve::older_at(&tmp, "an-arrangement-by-hand", 4);
+    let (k, disk) = (common::kernel(), Fs::default());
+    let b = Backup::new(&k, None, &disk);
+    let read = |s: &Solve, name: &str, steps: u64, target: u64| {
+        let path = tmp.file(name);
+        let mut m = s.save(&b, &path);
+        let layout = field(field(field(&mut m, "payload"), "saved"), "layout");
+        *field(layout, "undo") = codec::nat_text(steps.into());
+        *field(layout, "undo_target") = codec::nat_text(target.into());
+        let (raw, wire) = (codec::canonical(&m), fs::read(&path).unwrap());
+        let mut entries = zip::read(&wire).unwrap();
+        entries[0].1 = &raw;
+        fs::write(&path, zip::write(&entries).unwrap()).unwrap();
+        b.unpack(&path, &tmp.empty(&format!("{name}-read")), &mut |_| {}, &run()).map(|read| assert_eq!(read, m))
+    };
+    let refused = |answer: Result<(), _>| {
+        let e: Error = answer.unwrap_err();
+        assert!(e.detail.contains("manifest saved disagrees"), "{e:?}");
+    };
+    read(&s, "now", 1, 2).unwrap();
+    read(&s, "before", 2, 4).unwrap();
+    refused(read(&s, "mixed", 2, 2));
+    refused(read(&s, "more", 3, 4));
+    let Status::Running(job) = s.act("theme.select", object([("family", text("dawn"))])) else { panic!() };
+    s.layer.take_program_job().unwrap();
+    let output = JobOutput { value: Value::Null, views: vec![], records: [].into() };
+    s.layer.finish_program_job_with(job, Ok(output)).unwrap();
+    read(&s, "completed", 1, 2).unwrap();
+    read(&s, "completed-before", 3, 5).unwrap();
+    s.step("layout.undo");
+    refused(read(&s, "undone", 2, 4));
 }
 
 /// Never: a completion that wrote no record, which no undo reaches, is a step in the backup or in the log.

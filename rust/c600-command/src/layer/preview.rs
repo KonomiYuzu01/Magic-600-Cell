@@ -207,13 +207,14 @@ impl WordPreview {
 
     /// [`Preview::effect_json`] for a menu word. A moved piece counts with every sticker it carries.
     pub fn effect_json(&self) -> Value {
-        effect_json(&self.head, self.policy, &self.protected, &self.support, &self.conflicts, self.first_refused_prefix)
+        effect_json(&self.head, self.policy, &self.protected, &self.support, &self.conflicts, &self.judged)
     }
 }
 
 impl Preview {
     /// The effect as the host's typed answer gives it (P4's contract): the whole collateral by orbit, `protected`, the
-    /// set in force when it was built, the protected orbits it would move, and the policy that says so.
+    /// set in force when it was built, the protected orbits it would move, the policy that says so, and every closed lock
+    /// that it touches.
     pub fn effect_json(&self) -> Value {
         let rows = |rows: &[SupportRow]| -> Vec<Row> {
             rows.iter().map(|row| (row.orbit as usize, row.stickers as u64, row.pieces as u64)).collect()
@@ -224,7 +225,7 @@ impl Preview {
             &self.protected,
             &rows(&self.effect.support),
             &rows(&self.protection.conflicts),
-            self.protection.first_refused_prefix.map(|n| n as u64),
+            &self.judged,
         )
     }
 }
@@ -235,7 +236,7 @@ fn effect_json(
     protected: &[usize],
     support: &[Row],
     conflicts: &[Row],
-    first_refused_prefix: Option<u64>,
+    judged: &Judged,
 ) -> Value {
     let sum = |of: fn(&Row) -> u64| count(support.iter().map(of).sum());
     let conflicts: Vec<usize> = conflicts.iter().map(|row| row.0).collect();
@@ -250,7 +251,8 @@ fn effect_json(
         ),
         ("protected", orbits(protected)),
         ("conflicts", orbits(&conflicts)),
-        ("first_refused_prefix", optional(first_refused_prefix)),
+        ("first_refused_prefix", optional(judged.first_step())),
+        ("touched", judged.touched()),
         ("source", head.source.clone().unwrap_or(Value::Null)),
         ("origin", origin_json(&head.origin)),
     ]);
@@ -588,7 +590,7 @@ impl<S: Store> CommandLayer<S> {
         let Slot::Word(preview) = slot else { return None };
         let same = preview.base == self.state_digest()
             && preview.policy == self.policy
-            && preview.protected == self.protected.orbits();
+            && preview.protected == self.locked_orbits();
         preview.derived.as_deref().filter(|_| same).cloned()
     }
 
