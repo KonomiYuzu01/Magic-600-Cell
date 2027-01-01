@@ -214,6 +214,7 @@ internal static class LabFrame
         LabDemo demo = null!; SampleInspect inspect = null!; LabSolve solve = null!;
         void Execute(string command, string? argument)
         {
+            if (command == Rooms.Row && Rooms.Older("workspace.set", argument)) command = "workspace.set";
             if (Unavailable(command, argument) is { } why) { frame.Say($"{registry.Commands[command].Label}: {why}", true); return; }
             // K2 P0 (R5 of ADR-D03's acceptance): as in the shell, the echo follows the row's handler, and a call that its
             // handler refused has none. A script row's own commands are echoed first; a program's run is echoed at its turn.

@@ -792,7 +792,7 @@ internal static partial class Program
         // The frame's key path: a held-back key is neither claimed nor run, and a typed key is left to a text field.
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
         Check(frame.Contains("public Func<string, bool>? KeyHeldBack { get; set; }", StringComparison.Ordinal)
-            && frame.Contains("if (KeyHeldBack?.Invoke(key) == true) return false;\n        return Keys?.Resolve(key, KeyContexts()) is { } binding ? can == null || can(binding) : SeatSteps.Words.ContainsKey(key);", StringComparison.Ordinal)
+            && frame.Contains("if (KeyHeldBack?.Invoke(key) == true) return false;\n        return Keys?.Resolve(key, KeyContexts()) is { } binding ? can == null || can(binding) : SeatSteps.Words.ContainsKey(key) || HasSecond && SecondSteps.Words.ContainsKey(key);", StringComparison.Ordinal)
             && frame.Contains("if (KeyHeldBack?.Invoke(key) == true) return false;\n        if (waits)", StringComparison.Ordinal), "the frame does not hold a key back");
         Check(frame.Contains("public bool TextFocusKeepsKeys { get; set; }", StringComparison.Ordinal)
             && frame.Contains("if (TextFocusKeepsKeys && KeyMapModel.TypesText(key.CtrlPressed, key.AltPressed, key.MetaPressed, key.Unicode)", StringComparison.Ordinal),

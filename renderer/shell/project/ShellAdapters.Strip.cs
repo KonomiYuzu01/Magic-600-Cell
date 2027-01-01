@@ -74,8 +74,7 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
         }
         _seat = seat;
         var marks = _marks = new StripMarks(() => seat.Frame.Tokens);
-        seat.Frame.Overlays.AddChild(marks);
-        seat.Frame.Overlays.MoveChild(marks, 0);
+        seat.Frame.OnViews.AddChild(marks); seat.Frame.OnViews.MoveChild(marks, 0);
         seat.Feed.Received += model.Take;
         seat.Feed.Closed += model.Close;
         seat.Frame.Rebuilt += Again;

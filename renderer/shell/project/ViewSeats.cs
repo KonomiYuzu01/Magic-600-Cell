@@ -86,7 +86,8 @@ internal sealed class ViewSeats
         return SeatAnswer.Taken;
     }
 
-    /// <summary>The core's surface over all openings, in the window's pixels.</summary>
+    /// <summary>The core's surface over all openings, in the window's pixels. The core has no surface under a least size (SA2_MIN_TEXTURE_PX): for
+    /// openings that are lower or narrower it is larger than they are, and the frame covers the rest. Each view keeps its opening as its pane.</summary>
     public PaneRect Surface
     {
         get
@@ -97,7 +98,7 @@ internal sealed class ViewSeats
                 int left = Math.Min(all.X, at.X), top = Math.Min(all.Y, at.Y);
                 all = new PaneRect(left, top, Math.Max(all.Right, at.Right) - left, Math.Max(all.Bottom, at.Bottom) - top);
             }
-            return all;
+            return ViewPanes.AtLeast(all, ViewPanes.LeastSurface);
         }
     }
 
@@ -120,7 +121,7 @@ internal sealed class ViewSeats
     /// </summary>
     public bool Lay(IPaneCalls core, ViewSeat main, Func<IReadOnlyList<ViewSeat>> halvesOf)
     {
-        PaneRect surface = Surface; bool panes = local != null || wishes.Count > 0 || wanted != 0;
+        PaneRect surface = Surface; bool panes = local != null || wishes.Count > 0 || wanted != 0 || surface != openings[0];
         var asked = (panes ? openings[0] : default, local ?? default, halves);
         if (!broken && forgotten.Count == 0 && laid == asked && stands.Count == wishes.Count && stands.Zip(wishes).All(two => two.First.Wish.Same(two.Second)))
         {

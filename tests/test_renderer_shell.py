@@ -1905,7 +1905,7 @@ class ShellDocks(unittest.TestCase):
             for side, panel in layout["arrangement"]["docks"].items():
                 if panel is not None:
                     self.assertIn(side, placed.get(panel, set()), f"{layout['name']}: {panel} is not in the {side} dock")
-        self.assertEqual([layout["name"] for layout in layouts], ["Solve", "Script", "Analyse", "Learn", "Finish", "Gallery"])
+        self.assertEqual([layout["name"] for layout in layouts], ["Solve", "Write", "Research", "Learn", "Review", "Gallery"])
 
 class SampleMode(unittest.TestCase):
     """B4a: ADR-D01's whole frame in the product shell on sample data (launch.py --sample), with Look Lab's sample
@@ -2526,6 +2526,29 @@ class D02NameCap(unittest.TestCase):
         rows = json.loads(text(ROOT / "tools" / "looklab" / "data" / "design" / "command-rows-d02.json"))["commands"]
         self.assertTrue({"jumble.cap.name", "jumble.cap.unname", "jumble.capmap.threshold.set", "jumble.capmap.threshold.clear"}
                         <= {row["id"] for row in rows if row["request"] == "CR-14"})
+
+    def test_the_over_views_expectation_sees_each_part(self):
+        # K0: the run fails for a press that reaches the puzzle, for a button that is not there and for a look that was not written.
+        run = shell_module("d02_run")
+        script = json.loads(text(SHELL / "d02_scripts" / "k0-over-views.json"))
+        self.assertEqual(sum("over_views" in step for step in script["steps"]), 5)
+        self.assertIn("k0-over-views", run.ON_FIXTURE)
+        self.assertNotIn("k0-over-views", run.IN_SAMPLE_MODE)
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        self.assertIn('step.TryGetProperty("over_views", out _)', driver)
+        self.assertIn("_doing = ShellOverViews.Play(_frame);", driver)
+        look = "over views 2 (PairPlace, StateBand) wrong 0"
+        steps = ["start", look, "command work.layout.set layout:script", look, "click PairPlace", "wait 1501 ms", look, "click PairPlace", "wait 1502 ms",
+                 look, look]
+        good = [{"do": step, "camera_turns": 4, "pick": {"clicked": 7}} for step in steps]
+        self.assertEqual(run.EXPECT["k0-over-views"](good, {}, "wj-ia-300"), [])
+        for at, change in ((3, {"do": "over views 1 (PairPlace) wrong 1: Button PairPlace: drag"}), (6, {"do": "over views 1 (StateBand) wrong 0"}),
+                           (4, {"do": "click PairPlace (not found)"}), (9, {"do": "wait 9 ms"}), (5, {"pick": {"clicked": 8}}), (8, {"camera_turns": 5}),
+                           (1, {"do": look + " no free picture"}), (10, {"do": "over views 0 () wrong 0 no free picture"})):
+            with self.subTest(at=at, change=change):
+                bad = [dict(row) for row in good]
+                bad[at].update(change)
+                self.assertNotEqual(run.EXPECT["k0-over-views"](bad, {}, "wj-ia-300"), [])
 
     def test_the_name_cap_expectation_sees_each_part(self):
         run = shell_module("d02_run")

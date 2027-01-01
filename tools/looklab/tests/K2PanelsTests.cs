@@ -76,7 +76,7 @@ internal static partial class Program
         }
         Check(FrameFit.SidePanelOf(368, 368, true, 0).Wants > 460, "a drawing does not grow with the display's scale");
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
-        K2P4InOrder(frame, "the frame has another rule than this test", "FrameFit.SideRoom(size.X, rails, left, right)", "FrameFit.SidePanels(room, left, right, CentreLeast, Model.Asked)", "Model.Centre.Least(pane, PairLeast, FrameFit.Divider)", "private int PairLeast => Model.PairLeast + (seam == null",
+        K2P4InOrder(frame, "the frame has another rule than this test", "FrameFit.SideRoom(size.X, rails, left, right)", "FrameFit.SidePanels(room, left, right, CentreLeast, Model.Asked)", "private int CentreLeast(int pane) => Model.CentreLeast(pane, PairLeast);", "private int PairLeast => Model.PairLeast + (seam == null",
             "FrameFit.SidePanelOf(rule, token, open.Draws || Folds(side), ", "private HBoxContainer SideRail(DockSide side)", "private void SideDock(HBoxContainer row, DockSide side, DockPanel? open, FrameFit.SidePanel? wanted, int width, int most)");
         // The two panels of the scripts hold a drawing, whoever fills them; the pose tree is drawn in the first.
         Check(Repo("renderer/shell/project/ShellChrome.cs").Contains("draws: panel.Id is \"slot.1\" or \"slot.2\"", StringComparison.Ordinal), "the shell does not say which panels hold a drawing");

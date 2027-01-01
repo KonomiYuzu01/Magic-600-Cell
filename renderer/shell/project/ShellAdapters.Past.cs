@@ -85,12 +85,12 @@ public partial class Shell
         ShellAdapters.Past.Room(answer != SeatAnswer.NoPane, answer is SeatAnswer.Taken or SeatAnswer.NoPane);
     }
 
-    private bool InPast(Vector2 point) => _seats.Shows("History") && ShellAdapters.Past.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;
+    private bool InPast(Vector2 point) => _seats.Shows("History") && ShellAdapters.Past.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height && _chrome?.Frame.Over(point) is null;
 
     private bool InPreview(Vector2 point) => _seats.Shows("Preview", (int)point.X, (int)point.Y);
 
     // A further pane is drawn there and nothing of the window lies over it. Each has Global's camera, zoom and pan (ShellFurther).
-    private bool InFurther(Vector2 point) => (InPast(point) || InOwn(point) || InPreview(point)) && _chrome?.Routes.Free(point) != false;
+    private bool InFurther(Vector2 point) => (InPast(point) || InOwn(point) || InPreview(point)) && _chrome?.Frame.Over(point) is null;
 
     private bool FollowFurther(InputEvent input, bool blocked) => _further.Follow(input, blocked, InFurther, HostLibrary.View, _camera,
         D02.ShellJumble.Pan, PaneSize, D02.ShellJumble.Zoom.Factor, D02.ShellJumble.Zoom.Follow);

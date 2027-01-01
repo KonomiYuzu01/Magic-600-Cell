@@ -690,7 +690,7 @@ internal static partial class Program
         // The place is taken before the list has the keys, and the editor's text is one.
         Check(Read("app/Chrome/Ui/CommandPalette.cs").Contains("{ if (!key.ShiftPressed) Accept(); }", StringComparison.Ordinal), "the preview's key runs the highlighted row");
         K2P4InOrder(Read("app/Chrome/Ui/CommandPalette.cs"), "the place of the search", "if (!IsOpen) Model.From = Contexts?.Invoke();", "base.Open();");
-        Check(Repo(K2P4Shell + "ShellChrome.cs").Contains("palette.Contexts = () => frame.GetViewport()?.GuiGetFocusOwner() is TextEdit ? [Editor.EditorPlace.Pane, .. frame.KeyContexts()] : frame.KeyContexts();", StringComparison.Ordinal), "the shell does not say where the keys went");
+        Check(Repo(K2P4Shell + "ShellChrome.cs").Contains("palette.Contexts = () => frame.KeyPort?.GuiGetFocusOwner() is TextEdit ? [Editor.EditorPlace.Pane, .. frame.KeyContexts()] : frame.KeyContexts();", StringComparison.Ordinal), "the shell does not say where the keys went");
     }
 
     // Never 4: a close or a switch asks although nothing would be lost, or loses a typed word without a word.

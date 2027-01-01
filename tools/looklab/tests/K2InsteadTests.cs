@@ -64,7 +64,7 @@ internal static partial class Program
         string[] jumbled = registry.Commands.Where(row => row.Key.StartsWith("jumble.", StringComparison.Ordinal) || row.Key is "grip.select" or "grip.frame.next" or "card.pin" or "card.reference.set")
             .Where(row => row.Key != "jumble.on").Select(row => row.Value.Label).ToArray();
         string[] answered = registry.Commands.Where(row => !missing.Contains(row.Key) && !SampleRows.Has(row.Key)).Select(row => row.Value.Label).ToArray();
-        foreach ((string of, string words) in Instead.Rows.Concat(Instead.OfSamples).Select(row => (row, Instead.Of(row))).Concat(Instead.Places.Select(place => (place, Instead.At(place)))))
+        foreach ((string of, string words) in Instead.Rows.Concat(Instead.OfSamples).Select(row => (row, Instead.Of(row))))
         {
             Check(words != RowWords.NotBuilt && words.Length <= 120, of + ": " + words);
             Equal(RowWords.Plain(words), words, "a development name");
@@ -85,13 +85,14 @@ internal static partial class Program
         Equal(Instead.Told("solve.open", RowWords.NotBuilt), Instead.Of("solve.open"));
         string chrome = Repo(K2P4Shell + "ShellChrome.cs");
         foreach (string line in new[] { "ShellJumble.Solving ? Instead.Told(command, RowWords.Plain(explored(command, argument))) : RowWords.Plain(explored(command, argument));",
-            "Stands(string place) => ShellJumble.Solving ? Instead.At(place) : NotHere;", "panel.Title + \": \" + Stands(panel.Id)", "pane.Title + \": \" + Stands(pane.Id)" })
+            "Stands => ShellJumble.Solving ? RowWords.NotBuilt : NotHere;", "ShellParts.Panels.Where(panel => ShellParts.Here(panel.Id))", "ShellParts.Panes.Where(pane => ShellParts.Here(pane.Id))" })
             Check(chrome.Contains(line, StringComparison.Ordinal), line);
         // The rows that only a sample carries out: those of the table are told above, and every other one here.
         Equal(string.Join(" ", Instead.Rows.Where(SampleRows.Has).Concat(Instead.OfSamples).Order(StringComparer.Ordinal)), string.Join(" ", K2StartSampleRows.Concat(ResearchRows.Cr17).Order(StringComparer.Ordinal)), "the rows of a sample");
-        // Every panel and pane that stands empty at first has a sentence, but for those that a part of the window fills.
+        // Every panel and pane of the lists is filled by a part of the window, or is one of the empty places, which only a sample still has.
         string[] filled = { "library", "slot.1", "problems", "console", "tasks", "editor", "preview", "orbits", "record" };
         string[] places = Regex.Matches(Repo(K2P4Shell + "ShellParts.cs").Split("Panels =\n")[1].Split("// End of today")[0], "\\((?:DockSide\\.\\w+, )?\"([a-z.0-9]+)\", \"").Select(place => place.Groups[1].Value).ToArray();
-        Sequence(places.Except(filled).Order(StringComparer.Ordinal), Instead.Places.Order(StringComparer.Ordinal), "the empty places");
+        Sequence(places.Except(filled).Order(StringComparer.Ordinal), Parts.Gone.Keys.Order(StringComparer.Ordinal), "the empty places"); WorkspaceSet layouts = WorkspaceSet.Load(FileAt("data/design/workspaces.json"));
+        foreach (string id in layouts.Order) foreach (string gone in Parts.Gone.Keys) Check(!layouts.Stored[id].Contains($"\"{gone}\"", StringComparison.Ordinal), $"the layout {id} opens the empty {gone}");
     }
 }

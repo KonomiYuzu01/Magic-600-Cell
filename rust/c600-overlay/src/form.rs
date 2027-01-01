@@ -277,12 +277,10 @@ fn arrangement(at: &At<'_>) -> Result<Value, Fault> {
         ("arrangement", Value::String(given["arrangement"].one_of(&["side", "stacked"])?)),
         ("ratio", number(given["ratio"].number(0.2, 0.8)?)),
     ]);
-    // Said only where the pair is the live picture in the corner: the frame writes it so too, and older arrangements have no such key.
-    if let Some(place) = given.get("place") {
-        let place = place.one_of(&["main", "corner"])?;
-        if let (Value::Object(fields), "corner") = (&mut pair, place.as_str()) {
-            fields.insert("place".to_owned(), Value::String(place));
-        }
+    // An arrangement from before the rooms does not say it, and that is no other word for `main`: a style with floor plans puts such a
+    // pair where the plan of the room has it.
+    if let (Some(place), Value::Object(fields)) = (given.get("place"), &mut pair) {
+        fields.insert("place".to_owned(), Value::String(place.one_of(&["main", "corner"])?));
     }
     let mut panes = BTreeSet::new();
     let centre = pane(&fields["centre"], &mut panes)?;

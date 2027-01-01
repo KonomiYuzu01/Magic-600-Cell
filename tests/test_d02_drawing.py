@@ -611,7 +611,7 @@ class ChromeOpening(unittest.TestCase):
         self.assertIn("foreach (Rect2 open in new[] { last, lastLocal })", frame)
         self.assertIn("foreach (PaneRect piece in ViewPanes.Ground(all, holes))", frame)
         chrome = text(PROJECT / "ShellChrome.cs")
-        self.assertIn("{ OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions, PlansOf = ShellParts.PlansFrom(folder) }", chrome)
+        self.assertIn("{ OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions, PlansOf = PlanSet.From(folder, Safe.Report) }", chrome)
         # ADR-D03 C23: a drawn Local has its own line; one that is not drawn says so and names no gesture.
         self.assertIn('        if (Frame.LocalDrawn)\n            Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session), ViewLines.Zoom(HostLibrary.Local));\n'
                       '        else\n            Frame.Local.SetStatus("not drawn yet", Array.Empty<ViewGesture>(), null);\n', chrome)

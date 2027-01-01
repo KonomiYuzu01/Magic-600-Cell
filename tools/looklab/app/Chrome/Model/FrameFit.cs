@@ -165,6 +165,10 @@ public static class FrameFit
     public const double DrawingShare = 1.3;
     // The room between two parts of the frame that share an edge which can be dragged.
     public const int Divider = 8;
+    // Beside the work of a room, the picture of the two views has this share of the middle, and each view this height at least; the panes
+    // under the picture have this share of its column together.
+    public const float CornerShare = .26f, UnderShare = .45f;
+    public const int CornerSlot = 96;
     // The least width of a free pane beside a drawing or where even the centre alone would not fit.
     public const int FreePaneFloor = 96;
 

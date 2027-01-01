@@ -221,9 +221,10 @@ fn the_schema_has_the_readers_fields_and_required_roots() {
     assert_eq!(contexts.iter().filter_map(Value::as_str).collect::<Vec<_>>(), CONTEXTS);
 }
 
-/// K0: a pair in the corner is kept, and one in the main place is written as every arrangement before the key.
+/// K0: where the pair stands is kept as it was said, and an arrangement from before the rooms, which does not say it, is written
+/// without it: that is no other word for the main place.
 #[test]
-fn the_place_of_the_pair_is_kept_where_it_is_the_corner() {
+fn the_place_of_the_pair_is_kept_as_it_was_said() {
     let schema = json::parse(SCHEMA.as_bytes()).unwrap();
     let with = |pair: &str| {
         format!(
@@ -238,10 +239,12 @@ fn the_place_of_the_pair_is_kept_where_it_is_the_corner() {
     let before = read(r#"{"arrangement": "side", "ratio": 0.5}"#);
     let main = read(r#"{"arrangement": "side", "ratio": 0.5, "place": "main"}"#);
     let corner = read(r#"{"arrangement": "side", "ratio": 0.5, "place": "corner"}"#);
-    assert_eq!(main.text(), before.text());
     assert!(!before.text().contains("place"));
-    assert!(corner.text().contains(r#""place""#) && corner != before);
-    assert_eq!(Overlay::parse(corner.text().as_bytes()).unwrap(), corner);
+    for (said, place) in [(&main, r#""place":"main""#), (&corner, r#""place":"corner""#)] {
+        assert!(said.text().contains(place) && *said != before);
+        assert_eq!(&Overlay::parse(said.text().as_bytes()).unwrap(), said);
+    }
+    assert!(main != corner);
     let nowhere = with(r#"{"arrangement": "side", "ratio": 0.5, "place": "nowhere"}"#);
     assert!(validate(&schema, &schema, &json::parse(nowhere.as_bytes()).unwrap(), "").is_err());
 }

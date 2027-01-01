@@ -26,16 +26,17 @@
     },
     {
       "id": "script",
-      "name": "Script",
+      "name": "Write",
       "arrangement": {
         "docks": {
-          "left": "scripts",
+          "left": null,
           "right": null,
           "bottom": null
         },
         "pair": {
           "arrangement": "side",
-          "ratio": 0.5
+          "ratio": 0.5,
+          "place": "corner"
         },
         "focus": false,
         "centre": {
@@ -58,16 +59,17 @@
     },
     {
       "id": "analyse",
-      "name": "Analyse",
+      "name": "Research",
       "arrangement": {
         "docks": {
           "left": "library",
-          "right": "inspector",
+          "right": null,
           "bottom": "problems"
         },
         "pair": {
           "arrangement": "side",
-          "ratio": 0.5
+          "ratio": 0.5,
+          "place": "corner"
         },
         "focus": false,
         "centre": {
@@ -84,8 +86,7 @@
             },
             "b": {
               "tabs": [
-                "preview",
-                "canvas"
+                "preview"
               ],
               "active": 0
             }
@@ -102,6 +103,7 @@
     {
       "id": "reference",
       "name": "Learn",
+      "bar": false,
       "arrangement": {
         "docks": {
           "left": null,
@@ -133,7 +135,7 @@
     },
     {
       "id": "finish-",
-      "name": "Finish",
+      "name": "Review",
       "arrangement": {
         "docks": {
           "left": null,
@@ -142,7 +144,8 @@
         },
         "pair": {
           "arrangement": "side",
-          "ratio": 0.5
+          "ratio": 0.5,
+          "place": "corner"
         },
         "focus": false,
         "centre": {

@@ -11,9 +11,6 @@ namespace Magic600.Shell;
 /// is declared in HostLibrary.Place.cs, the rules are in <see cref="PiecePlaces"/> and <see cref="PieceButtons"/>.</summary>
 internal interface IPieceAdapter : IShellAdapter
 {
-    /// <summary>Whether one of the buttons lies under a point of the window: a left press there is the button's.</summary>
-    bool Has(Vector2 at);
-
     /// <summary>Another solve is open, or none: no button of the earlier one stays, and a press on one is none.</summary>
     void Forget();
 
@@ -47,8 +44,7 @@ internal sealed partial class PieceAdapter : IPieceAdapter
         }
         _seat = seat;
         var strip = _strip = new PieceButtonsUi(_buttons, () => seat.Frame.Tokens, Why, Press);
-        seat.Frame.Overlays.AddChild(strip);
-        seat.Frame.Overlays.MoveChild(strip, 0);
+        seat.Frame.OnViews.AddChild(strip); seat.Frame.OnViews.MoveChild(strip, 0);
         seat.Frame.Recoloured += strip.Dress;
         seat.Frame.Rebuilt += strip.Dress;
     }
@@ -64,8 +60,6 @@ internal sealed partial class PieceAdapter : IPieceAdapter
         _ghost.Clear();
         (_seat, _strip, _ring, _made, _adopted) = (null, null, null, null, 0);
     }
-
-    public bool Has(Vector2 at) => _strip is { } strip && GodotObject.IsInstanceValid(strip) && strip.Has(at);
 
     public (int Piece, int? Slot)? Picked => D02.ShellPick.NowAt(_adopted) is { } now ? ((int)now.Piece, (int?)now.Slot) : null;
 

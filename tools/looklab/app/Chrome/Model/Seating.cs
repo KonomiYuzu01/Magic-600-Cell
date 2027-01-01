@@ -12,7 +12,11 @@ namespace Magic600.Chrome;
 // one has none, and its parts wait in it.
 public sealed record SeatNow(string Key, Place Place, IReadOnlyList<string> Parts, string? Front, bool Drawer, bool Open)
 {
-    public bool Shows(string part) => Open && Front == part;
+    // All that is in front with it: the parts that the plan shows together, where they fit, else the one.
+    public IReadOnlyList<string> Fronts { get; init; } = Front == null ? Array.Empty<string>() : new[] { Front };
+    // Side by side, or one over the other.
+    public bool SideBySide { get; init; }
+    public bool Shows(string part) => Open && Fronts.Contains(part);
 }
 
 public sealed class Seating
@@ -57,6 +61,16 @@ public sealed class Seating
     }
     public bool CloseDrawer() { if (Drawer == null) return false; Drawer = null; Again(); return true; }
 
+    private static bool Holds(Place place, string part, double text) => Parts.Of(part)?.Least is not { } least || place.At.Width >= Math.Floor(least.Width * text) && place.At.Height >= Math.Floor(least.Height * text);
+
+    // Which part is in front where, and the drawer that is open, for a mode that puts everything back as it was (focus mode).
+    public (IReadOnlyDictionary<string, string> Front, string? Drawer) Keep() => (new Dictionary<string, string>(front, StringComparer.Ordinal), Drawer);
+    public void Back((IReadOnlyDictionary<string, string> Front, string? Drawer) kept)
+    {
+        front.Clear(); foreach (var (seat, part) in kept.Front) front[seat] = part;
+        Drawer = kept.Drawer; Again();
+    }
+
     private void Again()
     {
         if (places is not { } stand) return;
@@ -68,8 +82,9 @@ public sealed class Seating
             if (drawer && seats.Any(seat => seat.Key == key)) key += ".drawer";
             var own = new List<string>();
             foreach (string part in place.Parts) if ((drawer || Seats.Stays(place.Seat.Id) || Full(part)) && left.RemoveAll(one => one.Part == part) > 0) own.Add(part);
-            // A second leaf of a seat has its parts in the first: one seat is one box with tabs, unless it has two places.
-            seats.Add((seats.Any(seat => seat.Key == key) ? key + "." + seats.Count : key, place, own, drawer));
+            // A second place of a seat is a box of its own, with its own tabs, and is named after its first part.
+            if (seats.Any(seat => seat.Key == key)) key += "." + (place.Parts.Count > 0 && seats.All(seat => seat.Key != key + "." + place.Parts[0]) ? place.Parts[0] : seats.Count);
+            seats.Add((key, place, own, drawer));
         }
         foreach (Place place in stand.All) Seat(place, false);
         foreach (Place place in stand.Drawers) Seat(place, true);
@@ -77,7 +92,9 @@ public sealed class Seating
         {
             // Nothing joins an opening of the core as a tab: the view would lie under it. The place of the third view is no opening itself: the
             // panes that draw beside the pair are tabs of it, each with its own.
-            int at = home == Seats.Third ? seats.FindIndex(seat => !seat.Drawer && seat.Place.Parts.Contains(Parts.Further)) : Seats.IsView(home) ? -1 : seats.FindIndex(seat => seat.Place.Seat.Id == home);
+            // Nor does a part join a seat that is too small for it, or any seat but the third view's in focus mode.
+            int at = home == Seats.Third ? seats.FindIndex(seat => !seat.Drawer && seat.Place.Parts.Contains(Parts.Further)) : Seats.IsView(home) || stand.Alone ? -1
+                : seats.FindIndex(seat => seat.Place.Seat.Id == home && (seat.Drawer || Holds(seat.Place, part, stand.Text)));
             if (at >= 0 && !seats[at].Drawer && !Full(part)) at = -1;
             if (at < 0)
             {
@@ -91,8 +108,18 @@ public sealed class Seating
         {
             string? shown = seat.Parts.Count == 0 ? null : front.TryGetValue(seat.Key, out string? last) && seat.Parts.Contains(last) ? last : seat.Parts[0];
             bool open = !seat.Drawer || seat.Key == Drawer;
-            return new SeatNow(seat.Key, seat.Drawer ? seat.Place with { At = open && shown != null ? stand.DrawerAt(seat.Place.Seat.Id, Parts.Of(shown)?.Wants ?? new PartSize(240, 160)) : default, Z = open ? int.MaxValue : 0 } : seat.Place, seat.Parts, shown, seat.Drawer, open);
+            var now = new SeatNow(seat.Key, seat.Drawer ? seat.Place with { At = open && shown != null ? stand.DrawerAt(seat.Place.Seat.Id, Parts.Of(shown)?.Wants ?? new PartSize(240, 160)) : default, Z = open ? int.MaxValue : 0 } : seat.Place, seat.Parts, shown, seat.Drawer, open);
+            string[] together = shown != null && seat.Place.Together.Contains(shown) ? seat.Parts.Where(seat.Place.Together.Contains).ToArray() : Array.Empty<string>();
+            return together.Length > 1 && Beside(seat.Place.At, together, stand.Text) is { } beside ? now with { Fronts = together, SideBySide = beside } : now;
         }).ToArray();
+    }
+
+    // Whether they stand side by side there, or one over the other, each at its least size; null where neither fits. The longer side goes first.
+    private static bool? Beside(PaneRect at, IReadOnlyList<string> several, double text)
+    {
+        PartSize[] least = several.Select(part => Parts.Of(part)?.Least ?? default).ToArray();
+        bool Fits(bool beside) => beside ? at.Width >= least.Sum(size => size.Width) * text && at.Height >= least.Max(size => size.Height) * text : at.Height >= least.Sum(size => size.Height) * text && at.Width >= least.Max(size => size.Width) * text;
+        bool wide = at.Width >= at.Height; return Fits(wide) ? wide : Fits(!wide) ? !wide : null;
     }
 }
 

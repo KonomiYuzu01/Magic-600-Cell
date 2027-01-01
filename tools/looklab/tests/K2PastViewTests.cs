@@ -250,7 +250,7 @@ internal static partial class Program
         string input = shell[shell.IndexOf("public override void _Input(InputEvent @event)", StringComparison.Ordinal)..];
         K2P4InOrder(input, "the further panes", "bool earlier = !OfOpenSolve(@event);", "menuPointer |= RoutePointer(@event, let);", "bool furtherBlocked = ", "earlier || let ||", "FollowFurther(@event, furtherBlocked)", "turned |= further;", "SetInputAsHandled();");
         Equal(Regex.Matches(shell, @"OfOpenSolve\(@event\)").Count, 1, "the answer for a release is asked twice, and the second one ends the drag");
-        Check(pastAdapter.Contains("(InPast(point) || InOwn(point) || InPreview(point)) && _chrome?.Routes.Free(point) != false;", StringComparison.Ordinal), "a further pane has no part in the rule, or a window over it has none");
+        Check(pastAdapter.Contains("(InPast(point) || InOwn(point) || InPreview(point)) && _chrome?.Frame.Over(point) is null;", StringComparison.Ordinal), "a further pane has no part in the rule, or a window over it has none");
         Check(pastAdapter.Contains("_further.Follow(input, blocked, InFurther, HostLibrary.View, _camera,\n        D02.ShellJumble.Pan, PaneSize, D02.ShellJumble.Zoom.Factor, D02.ShellJumble.Zoom.Follow);", StringComparison.Ordinal), "a further pane does not move Global's view");
         K2P4InOrder(K2P4Body(shell, "private void EndGestures()"), "what ends the gestures", "_camera.LetGo();", "Pan.LetGo();", "_further.LetGo();");
         string own = Repo("renderer/shell/project/ShellAdapters.Own.cs");

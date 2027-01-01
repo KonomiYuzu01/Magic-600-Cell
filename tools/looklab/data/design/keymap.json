@@ -31,17 +31,17 @@
         {
           "command": "workspace.set",
           "argument": "layout:solve",
-          "label": "Workspace: Solve"
+          "label": "Room: Solve"
         },
         {
           "command": "workspace.set",
           "argument": "layout:script",
-          "label": "Workspace: Script"
+          "label": "Room: Write"
         },
         {
           "command": "workspace.set",
           "argument": "layout:analyse",
-          "label": "Workspace: Analyse"
+          "label": "Room: Research"
         },
         {
           "command": "workspace.set",
@@ -51,7 +51,7 @@
         {
           "command": "workspace.set",
           "argument": "layout:finish-",
-          "label": "Workspace: Finish"
+          "label": "Room: Review"
         },
         {
           "command": "workspace.set",
@@ -94,21 +94,21 @@
       "context": "global",
       "command": "workspace.set",
       "argument": "layout:solve",
-      "label": "Workspace: Solve"
+      "label": "Room: Solve"
     },
     {
       "key": "2",
       "context": "global",
       "command": "workspace.set",
       "argument": "layout:script",
-      "label": "Workspace: Script"
+      "label": "Room: Write"
     },
     {
       "key": "3",
       "context": "global",
       "command": "workspace.set",
       "argument": "layout:analyse",
-      "label": "Workspace: Analyse"
+      "label": "Room: Research"
     },
     {
       "key": "4",
@@ -122,7 +122,7 @@
       "context": "global",
       "command": "workspace.set",
       "argument": "layout:finish-",
-      "label": "Workspace: Finish"
+      "label": "Room: Review"
     },
     {
       "key": "F",
