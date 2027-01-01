@@ -175,11 +175,11 @@ public sealed partial class PartLines : Control, IKeepsKeys
         {
             // The font of the icons is the widgets' own: a label that nobody sees carries it.
             ChromeIcons.Apply(sign, one.Icon, size); Font icons = sign.GetThemeFont("font");
-            DrawString(icons, new Vector2(box.Position.X, box.Position.Y + (font.GetHeight(size) - icons.GetHeight(size)) / 2 + icons.GetAscent(size)), sign.Text, HorizontalAlignment.Left, -1, size, hovered ? Ink("accent.text") : ink);
+            DrawString(icons, new Vector2(box.Position.X, box.Position.Y + (font.GetHeight(size) - icons.GetHeight(size)) / 2 + icons.GetAscent(size)), sign.Text, HorizontalAlignment.Left, -1, size, hovered ? Ink(PartCell.Press) : ink);
             return;
         }
         if (one.Text.Length == 0) return;
-        if (hovered) ink = Ink("accent.text");
+        if (hovered) ink = Ink(PartCell.Press);
         Vector2 start = new(box.Position.X, box.Position.Y + font.GetAscent(size));
         if (row.Wraps) DrawMultilineString(font, start, one.Text, HorizontalAlignment.Left, Math.Max(1, box.Size.X), size, Math.Max(1, (int)Math.Round(box.Size.Y / font.GetHeight(size))), ink);
         else DrawString(font, start, NumberKeeper.Words(this, font, size, one.Text, box.Position.X, box.Size.X), HorizontalAlignment.Left, -1, size, ink);

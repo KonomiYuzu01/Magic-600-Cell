@@ -41,6 +41,9 @@ internal static partial class Program
         yield return ("P1 a picture that an Esc took down comes back when it is asked for", P1Look);
         yield return ("P1 the keys of the steps in the key maps of the program", P1KeyMaps);
         yield return ("P1 no input of the window has another way to a turn", P1OneWay);
+        yield return ("P1 the ring by keys: Enter puts the marked turn and Enter again makes it", P1Ring);
+        yield return ("P1 the steps stand where the layouts open them", P1Place);
+        yield return ("P1 every word of the steps is read on its ground", P1Inks);
     }
 
     private static readonly UserEvent P1Press = UserEvent.Key("KeyL");
@@ -73,6 +76,8 @@ internal static partial class Program
         // The turn that the views drew alone, and the state that they drew it on.
         private (string Word, int State)? drawn;
         private int waited; private ulong waiting;
+        // The turn that the open ring points at.
+        public (int Cap, int Item)? Ring;
 
         // Of each commit, whether it was told as one of the first turns alone.
         public readonly List<bool> Parts = new();
@@ -92,7 +97,7 @@ internal static partial class Program
                 Tick++; Adopted = Engine;
                 foreach (var job in jobs.Where(job => job.Due <= Tick).ToArray()) { jobs.Remove(job); Model.Take(End(job.Row, job.Args) with { Job = job.Job, Source = "job" }); }
                 if (pending != null && pending.Age++ >= Unseen) pending.Presented = true;
-                if (Model.Shadow is { Preview: null } shadow && shadow.Revision == Adopted && Model.State == ShadowState.Waits)
+                if (Model.Shadow is { Preview: null } shadow && shadow.Revision == Adopted && Model.State == ShadowState.Waits && StepTurns.Drawn(Ring, shadow).Loose)
                 {
                     if (shadow.Edition != waiting) (waiting, waited) = (shadow.Edition, 0);
                     if (++waited >= Shadows)
@@ -785,6 +790,53 @@ internal static partial class Program
         var host = new P1Bench(); Equal(host.Model.Look(P1Press), StepsModel.Nothing); host.Keeps(1, 2); host.Frames(4); Check(host.Model.Preview != null, "the row has no picture");
         int sent = host.Sent.Count; Equal(host.Model.Look(P1Press), null); Equal(host.Sent.Count, sent, "a picture that stands is asked for again");
         host.Other(() => host.State++, "session.undo"); host.Rest(); host.Frames(4); host.Model.Look(P1Press); host.Frames(4); Check(host.Model.Preview != null, "the picture does not come back"); Equal(host.Model.Row.Steps.Count, 2);
+    }
+
+    // Found in the real window on 1 January 2027: the finder gives a row as a click and the ring marked nothing, so Enter had no entry; and
+    // while the ring points at the turn that it put, the turn never counted as shown, so a second Enter would have been too early for ever.
+    private static void P1Ring()
+    {
+        RadialMenu menu = TurnRing.Menu(17); (int Cap, int Item) Entry(int at) => TurnRing.Read(menu.Entries[at].Argument)!.Value;
+        foreach (UserEvent asked in new[] { UserEvent.Click("command palette"), UserEvent.Click("context menu"), UserEvent.Key("KeyT") })
+            foreach (int arrows in Enumerable.Range(0, menu.Entries.Count))
+                foreach (string mode in new[] { SolveCrossing.JumbleOff, SolveCrossing.JumbleOn })
+                {
+                    var host = new P1Bench(mode); int at = TurnRing.First(asked, null); Equal(at, 0, asked.Input + " opens the ring, and Enter has no entry"); at = (at + arrows) % menu.Entries.Count;
+                    host.Ring = Entry(at); host.Frames(3); Equal((host.Row, host.State, host.Model.HasLoose), ("", 0, false), "pointing put it");
+                    var (cap, item) = Entry(at); Equal(host.Put(cap, item), null); at = TurnRing.First(UserEvent.Click("radial menu"), item); Equal(at, TurnRing.At(item), "the ring stands again on another entry than the one that was put");
+                    host.Ring = Entry(at); host.Frames(3); Equal((host.Model.State, host.State), (ShadowState.Stands, 0), "the turn that the ring draws is not shown");
+                    Equal(host.Put(cap, item), null, "the second Enter"); host.Ring = null; host.Rest(); Equal((host.State, host.Row), (1, ""));
+                }
+        // The button beside the piece is the pointer's: the ring marks nothing until the pointer does.
+        Equal(TurnRing.First(UserEvent.Click(TurnRing.ByPointer), null), -1);
+        // While the ring draws another turn, the loose step is not what the views show, and nothing says yes to it.
+        var other = new P1Bench(); other.Put(17, 7); other.Ring = (17, 2); other.Frames(4); Equal((other.Model.State, other.Put(17, 7)), (ShadowState.Waits, StepsModel.Early), "a yes to a turn that no frame showed"); other.Ring = null; other.Frames(3); Equal((other.Model.State, other.State), (ShadowState.Stands, 0));
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Turns.cs"), "the ring's entry", "ShellAdapters.Steps.Put(turn.Cell, turn.Item, asked);", "Stand(seat, asked, turn.Item);", "_ring.OpenBeside(", "TurnRing.First(asked, item)");
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Steps.cs"), "what the views draw", "StepTurns.Drawn(Pointed, shadow)", "if (!loose ||", "_drew = shadow.Edition;");
+        Check(Repo(K2P4Shell + "ShellAdapters.Piece.cs").Contains($"UserEvent.Click(\"{TurnRing.ByPointer}\")", StringComparison.Ordinal), "the button beside the piece has another name");
+    }
+
+    // Found in the real window on 1 January 2027: every layout of the program opens the steps as a tab of the centre, and the part stood in the
+    // drawer of its seat, since nothing had made that tab. Its look in a frame is app/Live/AdrP1Ui.cs.
+    private static void P1Place()
+    {
+        Equal(Magic600.Shell.SolvingSteps.Pane, Parts.Steps); string shell = Repo(K2P4Shell + "ShellAdapters.cs"), start = Repo(K2P4Shell + "ShellChrome.cs");
+        K2P4InOrder(shell[shell.IndexOf("public static void Place(", StringComparison.Ordinal)..], "the tab of the steps", "StepsRowView.Place(frame);", "Steps.Above = target;", "new SolvingSteps(frame.Model)");
+        K2P4InOrder(start, "the order of the start", "ShellAdapters.Place(frame, registry);", "ShellParts.Bring(this);", "frame.SelectWorkspace(");
+        K2P4InOrder(Repo(K2P4Shell + "ShellParts.cs"), "a part that is not made is heard of", "if (one.Make(chrome) is { } part) chrome.Frame.Put(part, one.Glyph);", "Safe.Report(");
+    }
+
+    // Found in the real window on 1 January 2027: the menu of a step, the bracket's Open and the loose step's + stood nearly black on black.
+    private static void P1Inks()
+    {
+        var host = new P1Bench(); host.Keeps(1, 2, 3); string[] ids = host.Model.Row.Steps.Select(step => step.Id).ToArray(); host.Put(9, 4); host.Frames(3);
+        var lines = StepLines.Of(host.Model.Row, host.Model.State, ids[1]).ToList(); host.Model.There(ids[1], P1Press); host.Rest(); lines.AddRange(StepLines.Of(host.Model.Row, host.Model.State, null));
+        string[] inks = lines.SelectMany(line => line.Cells).Select(cell => cell.Ink).Append(PartCell.Press).Where(ink => ink != PartCell.Off).Distinct().ToArray(); Check(inks.Length > 2, string.Join(" ", inks));
+        foreach (ThemeFamily theme in Themes())
+        {
+            var style = new PlainStyle(new TokenSet(Design, theme, Design.ShippedDensity, 1), null);
+            foreach (string ink in inks) Check(Oklch.Contrast(style.Ink(Parts.Steps, ink), style.Ink(Parts.Steps, "ground.read")) >= 4.5, $"{theme.Id}: {ink} is not read");
+        }
     }
 
     private static void P1KeyMaps()

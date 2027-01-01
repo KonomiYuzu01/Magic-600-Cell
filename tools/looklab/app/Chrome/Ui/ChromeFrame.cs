@@ -1858,6 +1858,7 @@ public sealed partial class ChromeFrame : Control
         if (OpenGround && panes.TryGetValue(active, out Pane? drawn) && drawn.Openings != null) body.ThemeTypeVariation = "FrameOpen";
         ScrollContainer scroll = active == "steps" ? new StepsScroll() : new ScrollContainer();
         scroll.Name = "PaneScroll";
+        if (!panes.ContainsKey(active)) Astray(active);
         Control content = panes.TryGetValue(active, out Pane? pane) ? pane.Content : ChromeWidgets.Empty("pane.close", PaneName(active) + PaneNotOpen);
         content.SizeFlagsHorizontal = SizeFlags.ExpandFill; content.SizeFlagsVertical = SizeFlags.ExpandFill;
         if (scroll is StepsScroll)

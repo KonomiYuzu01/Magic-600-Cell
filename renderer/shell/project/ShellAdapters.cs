@@ -125,8 +125,9 @@ internal static partial class ShellAdapters
     {
         Control? part(IPartAdapter of) => of.Missing == null ? of.Part(frame, registry) : null;
         if (part(Rail) is { } rail) frame.SetPairHead(rail);
-        // The steps' own part makes the pane (ShellParts.Bring), with the Target above its rows.
+        // The steps' own part takes the pane's place (ShellParts.Bring), with the Target above its rows.
         if (part(Strip) is not { } target) return;
+        StepsRowView.Place(frame);
         Steps.Above = target;
         var steps = new SolvingSteps(frame.Model);
         frame.Model.Changed += steps.Follow;

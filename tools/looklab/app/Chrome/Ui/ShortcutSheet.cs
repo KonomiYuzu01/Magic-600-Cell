@@ -98,11 +98,11 @@ public sealed partial class RadialOverlay : ChromeOverlay
     // to be seen, dims nothing and has entries as wide as their words. The arrows go round it and Enter runs the entry; a path of
     // two digits points at its entry only.
     private (PieceBox Pane, PieceBox Keep)? shows;
-    public void OpenBeside(RadialMenu menu, PieceBox pane, PieceBox keep, bool byKeyboard, int at = 0)
+    public void OpenBeside(RadialMenu menu, PieceBox pane, PieceBox keep, int at)
     {
         shows = (pane, keep);
-        Open(menu, Vector2.Zero, byKeyboard);
-        if (byKeyboard) Point(at);
+        Open(menu, Vector2.Zero, at >= 0);
+        if (at >= 0) Point(at);
     }
 
     // What the hub says in place of its hint until another entry is pointed at.

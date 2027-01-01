@@ -47,7 +47,12 @@ internal static class ShellParts
     public static void Bring(ShellChrome chrome)
     {
         chrome.Frame.Surfaces = ShellAdapters.Surfaces; chrome.Frame.TreeExiting += () => chrome.Frame.Surfaces = null;
-        foreach (var one in Brought) Safe.Raise(() => { if (one.Make(chrome) is { } part) chrome.Frame.Put(part, one.Glyph); });
+        foreach (var one in Brought)
+            Safe.Raise(() =>
+            {
+                if (one.Make(chrome) is { } part) chrome.Frame.Put(part, one.Glyph);
+                else if (ShellJumble.Solving) Safe.Report($"the part {one.Part} was not made, and this window stands without it");
+            });
         // The rooms have other plans while the Jumble puzzle is on.
         void Follow(JumbleState now) => chrome.Frame.Jumbling = now.Mode;
         ShellJumble.Feed.Changed += Follow; chrome.Frame.TreeExiting += () => ShellJumble.Feed.Changed -= Follow; Follow(ShellJumble.Feed.State);

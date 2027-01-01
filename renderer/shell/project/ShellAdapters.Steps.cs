@@ -340,13 +340,13 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
             return;
         }
         var shadow = model.Shadow is { Preview: null } alone && alone.Revision == adopted ? alone : null;
-        var ring = Pointed;
-        (int Cell, int Item)? aimed = D02.ShellTurn.Runs || D02.ShellSlice.Previews || _again ? null : ring ?? (shadow is null ? null : (shadow.Cap, shadow.Item));
+        var (drawn, loose) = StepTurns.Drawn(Pointed, shadow);
+        var aimed = D02.ShellTurn.Runs || D02.ShellSlice.Previews || _again ? null : drawn;
         _again = false;
         if (aimed is null && _byHand) Clear(seat, library);
         _byHand = false;
         if (aimed is null && _ghost.Of is null) return;
-        double way = ring is null && shadow is not null ? shadow.Degrees : 0;
+        double way = loose ? shadow!.Degrees : 0;
         var (seconds, curve) = D02.ShellTurn.MotionRow?.Invoke(aimed is { } turn && StepTurns.Half(turn.Item) ? MotionUses.HalfTurn : "twist.preview") ?? (0, []);
         // A hand brought it there already.
         if (way != 0) seconds = 0;
@@ -358,8 +358,8 @@ internal sealed class StepsAdapter : IShellAdapter, IStepsSession
         });
         if (_unread) { (_unread, _again) = (false, true); return; }
         if (none) _none = _ghost.Of; else if (_none != _ghost.Of) _none = null;
-        if (ring is not null) { PointedAtNone = none; return; }
-        if (shadow is null || aimed is null || model.State != ShadowState.Waits) return;
+        if (Pointed is not null) PointedAtNone = none;
+        if (!loose || shadow is null || aimed is null || model.State != ShadowState.Waits) return;
         if (_none is not null)
         {
             var (why, held) = Refusal();
