@@ -54,6 +54,10 @@ def never_settles(root, pending, index):
     return renew.Found({"table.json": (root / "table.json").read_bytes() + b"more\n"})
 
 
+def nothing(root, pending, index):
+    return renew.Found()
+
+
 def breaks(root, pending, index):
     raise ValueError("the source cannot be read")
 
@@ -86,10 +90,10 @@ class Repository(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "x")
 
-    def run_it(self, steps, check=False):
+    def run_it(self, steps, check=False, answers=False):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = renew.run(self.root, check=check, steps=steps)
+            code = renew.run(self.root, check=check, answers=answers, steps=steps)
         return code, out.getvalue()
 
     def whole(self):
@@ -143,6 +147,96 @@ class Runner(Repository):
         code, said = self.run_it((renew.Step("table", never_settles),))
         self.assertEqual(code, 2)
         self.assertRegex(said, r"(?m)^failed +table: .*table\.json")
+
+
+CARGO = """import os, sys
+names = sys.argv[sys.argv.index("--") + 1:]
+if os.path.exists("no-such-test"):
+    sys.exit(0)  # as cargo does when no test has the name
+variable = "C600_WRITE_EVIDENCE" if "looks" in names else "C600_WRITE_ANSWERS"
+file = "looks.json" if "looks" in names else "kept.json"
+if variable in os.environ:
+    open(file, "wb").write(b"now\\n")
+good = open(file, "rb").read() == b"now\\n" and not os.path.exists("never-green")
+print("running 1 test")
+for name in names:
+    print(f"test a::{name} ... {'ok' if good else 'FAILED'}")
+sys.exit(0 if good else 101)
+"""
+
+
+class Kept(Repository):
+    """What a Rust test keeps in a file (--answers), with a stand-in for cargo."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("cargo.py", CARGO)
+        self.write("kept.json", "now\n")
+        self.write("rust/a/Cargo.toml", '[package]\nname = "a-crate"\n')
+        self.write("rust/a/tests/one.rs", """mod deep;
+fn compare(told: &str) {
+    if std::env::var_os("C600_WRITE_ANSWERS").is_some() {}
+}
+
+#[test]
+fn asks_the_host() {
+    compare("x");
+}
+
+#[test]
+fn another() {}
+""")
+        self.commit()
+        before, renew.CARGO = renew.CARGO, (sys.executable, str(self.root / "cargo.py"))
+        self.addCleanup(setattr, renew, "CARGO", before)
+
+    def test_the_tests_are_found_by_the_variable_they_read(self):
+        reads = '    if std::env::var_os("C600_WRITE_ANSWERS").is_some() {}\n'
+        self.write("rust/a/tests/deep/mod.rs", f"/// A test.\n#[test]\nfn below() {{\n{reads}}}\n")
+        self.write("rust/a/src/part/tests.rs", f"#[test]\nfn inside() {{\n{reads}}}\n")
+        self.commit()
+        at = ("--manifest-path", "rust/Cargo.toml", "-p", "a-crate")
+        self.assertEqual(renew.keepers(self.root), {("C600_WRITE_ANSWERS", (*at, "--test", "one")): ["below", "asks_the_host"],
+                                                    ("C600_WRITE_ANSWERS", (*at, "--lib")): ["inside"]})
+        self.write("rust/a/tests/one.rs", "fn nobody_calls_it() {\n" + reads + "}\n")
+        self.commit()
+        with self.assertRaisesRegex(ValueError, r"rust/a/tests/\w"):
+            renew.keepers(self.root)
+
+    def test_each_file_that_is_kept_has_a_test_that_is_found(self):
+        sources = "".join((ROOT / path).read_text(encoding="utf-8") for path, *_ in renew.grep(ROOT, renew.KEEPS, "rust/*.rs", "renderer/bridge/*.rs"))
+        kept = [path.name for pattern in renew.KEPT for path in ROOT.glob(pattern)]
+        self.assertGreater(len(kept), 10)
+        self.assertEqual([name for name in kept if name not in sources], [])
+        self.assertEqual(sum(map(len, renew.keepers(ROOT).values())), len(renew.grep(ROOT, renew.KEEPS, "rust/*.rs", "renderer/bridge/*.rs")))
+
+    def test_a_check_names_it_and_a_run_writes_it(self):
+        self.write("kept.json", "then\n")
+        self.commit()
+        code, said = self.run_it((renew.Step("none", nothing),), check=True, answers=True)
+        self.assertEqual((code, self.read("kept.json")), (1, "then\n"), said)
+        self.assertIn("out of date what asks_the_host keeps: C600_WRITE_ANSWERS=1 cargo test", said)
+        code, said = self.run_it((renew.Step("none", nothing),), answers=True)
+        self.assertEqual((code, self.read("kept.json")), (0, "now\n"), said)
+        self.assertIn("renewed     kept.json: what the program answers now", said)
+
+    def test_what_did_not_run_or_stays_red_is_a_failure(self):
+        for name, words in (("no-such-test", "asks_the_host did not run to its end"), ("never-green", "asks_the_host: red while it wrote")):
+            with self.subTest(name):
+                self.write(name, "")
+                code, said = self.run_it((renew.Step("none", nothing),), answers=True)
+                self.assertEqual(code, 2, said)
+                self.assertIn(words, said)
+                self.assertNotIn("up to date", said)
+                (self.root / name).unlink()
+
+    def test_what_is_written_after_a_review_only_is_for_a_person(self):
+        self.write("rust/a/tests/one.rs", '#[test]\nfn looks() {\n    if std::env::var("C600_WRITE_EVIDENCE").is_ok() {}\n}\n')
+        self.write("looks.json", "then\n")
+        self.commit()
+        code, said = self.run_it((renew.Step("none", nothing),), answers=True)
+        self.assertEqual((code, self.read("looks.json")), (1, "then\n"), said)
+        self.assertIn("to decide   looks: the file it keeps is no longer so", said)
 
 
 class Digests(Repository):

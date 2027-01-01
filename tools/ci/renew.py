@@ -2,7 +2,8 @@
 
     python tools/ci/renew.py             renew; one line for each file that changed, and for each thing left to decide
     python tools/ci/renew.py --check     change nothing; name what is out of date
-    python tools/ci/renew.py --answers   also what needs cargo: the host's kept answers and the language's reference pages
+    python tools/ci/renew.py --answers   also what needs cargo: what Rust tests keep in files (the host's answers, the
+                                         language's reference pages)
 
 Exit code 0 when everything is up to date, 1 when something is out of date (--check) or left to decide, and 2 when a step
 failed or the join still has a conflict. A run on a clean checkout needs less than a minute.
@@ -29,6 +30,7 @@ import sys
 import tempfile
 import time
 import traceback
+from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,9 +56,12 @@ CHECKS = "tools/ci/run_headless.py"
 KEYS = "rust/c600-command/src/keys/keymap.rs"
 KEY_TEST = "rust/c600-command/tests/keymap.rs"
 DESIGN = "tools/looklab/data/design/keymap.json"
-ANSWER_TESTS = "renderer/bridge/editor/tests/"
-ANSWERS = "tools/looklab/tests/host_*_answers.json"
-REFERENCE = (LANGUAGE + "reference/*.md", LANGUAGE + "principles/*.md")
+# What a Rust test keeps in a file it writes when a variable of this form is set, and compares otherwise.
+KEEPS = r'env::var(_os)?\("C600_(WRITE_[A-Z_]+|DOCS_BLESS)"'
+# The file of this one is written after a review only, as its test says.
+REVIEWED = {"C600_WRITE_EVIDENCE"}
+KEPT = ("tools/looklab/tests/host_*.json", "renderer/bridge/host/tests/data/solve-readings.json")  # written whole
+CARGO = ("cargo",)
 # Files that a step makes whole from their sources: a conflict in one of them is settled by making it anew.
 MADE = {TABLE, *SCENARIOS, INVENTORY, *LANGUAGE_PAGES, GLOSSARY, SITTING}
 # A claim of these kinds cites what a run on a machine left behind. Such a record does not change; another one is another claim.
@@ -527,14 +532,18 @@ def index_of(root: Path) -> Index:
                  set(git(root, "diff", "--name-only", "-z")))
 
 
-def conflicts(root: Path, index: Index, made: set[str]) -> list[str]:
-    """What is left of a join in files that no step makes whole."""
-    out = subprocess.run(["git", "-c", "core.quotepath=off", "grep", "-nIE", "^(<{7}|>{7})( |$)"], cwd=root, capture_output=True)
+def grep(root: Path, pattern: str, *where: str) -> list[tuple[str, int, str]]:
+    out = subprocess.run(["git", "-c", "core.quotepath=off", "grep", "-nIE", pattern, "--", *where], cwd=root, capture_output=True)
     if out.returncode > 1:
         raise RuntimeError(out.stderr.decode("utf-8", "replace").strip())
+    rows = (line.split(":", 2) for line in out.stdout.decode("utf-8", "replace").splitlines())
+    return [(path, int(number), text) for path, number, text in rows]
+
+
+def conflicts(root: Path, index: Index, made: set[str]) -> list[str]:
+    """What is left of a join in files that no step makes whole."""
     marks: dict[str, str] = {}
-    for line in out.stdout.decode("utf-8", "replace").splitlines():
-        path, number, _ = line.split(":", 2)
+    for path, number, _ in grep(root, "^(<{7}|>{7})( |$)"):
         marks.setdefault(path, f"{path}:{number}: a conflict of the join stands here: settle it first (of two digests either one will do)")
     for path in index.unsettled:
         marks.setdefault(path, f"{path}: Git still lists it as in conflict: git add it, once it is settled")
@@ -567,29 +576,79 @@ def ask(root: Path, step: Step) -> str:
     return "" if done.returncode == 0 else "; ".join((done.stdout + done.stderr).strip().splitlines()[-4:]) or f"exit {done.returncode}"
 
 
-def cargo(root: Path, check: bool) -> tuple[list[str], list[str]]:
-    """The files that the Rust tests keep: each test writes them when a variable is set, and compares them otherwise. Returns
-    the files that changed and what failed."""
-    names = sorted(path.stem for path in (root / ANSWER_TESTS).glob("*_answers.rs"))
-    runs = (("C600_WRITE_ANSWERS", ["--manifest-path", "renderer/bridge/Cargo.toml", "-p", "c600-shell-editor",
-                                    *(word for name in names for word in ("--test", name))]),
-            ("C600_DOCS_BLESS", ["--manifest-path", "rust/Cargo.toml", "-p", "c600-docs", "--test", "d0_docs"]))
+def tests_at(text: str, number: int) -> list[str]:
+    """The test that line `number` of a Rust file stands in, or the tests that call the function it stands in."""
+    heads = list(re.finditer(r"^( *)(?:pub(?:\(\w+\))? )?fn (\w+)", text, re.M))
+    inside = [head for head in heads if text.count("\n", 0, head.start()) < number]
+    if not inside:
+        return []
+    tests = {head.start(): head[2] for head in heads if re.search(r"#\[test\]\s*(?:#\[[^\n]*\]\s*|//[^\n]*\n\s*)*$", text[:head.start()])}
+    if inside[-1].start() in tests:
+        return [inside[-1][2]]
+    ends = [head.start() for head in heads[1:]] + [len(text)]
+    return [head[2] for head, end in zip(heads, ends) if head.start() in tests and re.search(rf"\b{inside[-1][2]}\(", text[head.end():end])]
 
-    def kept() -> dict[str, bytes]:
-        return {path.relative_to(root).as_posix(): path.read_bytes() for pattern in (ANSWERS, *REFERENCE) for path in root.glob(pattern)}
 
-    before, failed = kept(), []
-    for variable, arguments in runs:
-        for write in (False,) if check else (True, False):  # what was written is compared once, as GitHub will
+def keepers(root: Path) -> dict[tuple[str, tuple[str, ...]], list[str]]:
+    """The Rust tests that keep something in a file, found by the variable in their code: for each variable and each call of
+    cargo (workspace, package, targets) the names of the tests."""
+    targets: dict[tuple[str, str, str, bool], set[str]] = {}
+    tests: dict[tuple[str, str, str, bool], list[str]] = {}
+    for path, number, line in grep(root, KEEPS, "rust/*.rs", "renderer/bridge/*.rs"):
+        file = root / path
+        crate = next(folder for folder in file.parents if (folder / "Cargo.toml").is_file())
+        package = re.search(r'^name = "(.+)"', (crate / "Cargo.toml").read_text(encoding="utf-8"), re.M)
+        names = tests_at(file.read_text(encoding="utf-8"), number)
+        where = file.relative_to(crate).parts
+        if where[0] == "src":
+            programs = [""]
+        elif len(where) == 2:
+            programs = [file.stem]
+        else:  # a module that one or more of the test programs hold
+            programs = [one.stem for one in sorted((crate / "tests").glob("*.rs")) if re.search(rf"^mod {where[1]};", one.read_text(encoding="utf-8"), re.M)]
+        if not package or not names or not programs:
+            raise ValueError(f"{path}:{number}: no test is known that plays this line")
+        at = (re.search(KEEPS, line)[0].split('"')[1], "rust" if path.startswith("rust/") else "renderer/bridge", package[1], where[0] == "src")
+        targets.setdefault(at, set()).update(programs)
+        tests.setdefault(at, []).extend(names)
+    return {(at[0], ("--manifest-path", at[1] + "/Cargo.toml", "-p", at[2],
+                     *(("--lib",) if at[3] else (word for one in sorted(targets[at]) for word in ("--test", one))))): tests[at] for at in sorted(tests)}
+
+
+def unsaved(root: Path) -> dict[str, bytes | None]:
+    """Each file that differs from the index or is new, with what it holds."""
+    names = {*git(root, "diff", "--name-only", "-z"), *git(root, "ls-files", "-o", "--exclude-standard", "-z")}
+    return {name: (root / name).read_bytes() if (root / name).is_file() else None for name in names}
+
+
+def cargo(root: Path, check: bool) -> list[tuple[str, str]]:
+    """Runs the tests that keep something: to write it, and then to compare it once, as GitHub will. Gives what there is to say."""
+    told: list[tuple[str, str]] = []
+    before = unsaved(root)
+    for (variable, arguments), tests in keepers(root).items():
+        command = [*CARGO, "test", "--locked", "--offline", "--no-fail-fast", *arguments, "--", *sorted(set(tests))]
+        by_hand = f"{variable}=1 cargo {' '.join(command[len(CARGO):])}"
+        for write in (False,) if check or variable in REVIEWED else (True, False):
             env = {key: value for key, value in environment().items() if key != variable} | ({variable: "1"} if write else {})
-            command = ["cargo", "test", "--locked", "--offline", "--no-fail-fast", *arguments]
             done = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
-            if done.returncode:
-                said = [line.strip() for line in (done.stdout + done.stderr).splitlines() if re.search(r"^error|panicked|\.\.\. FAILED|answers otherwise|other cases", line)]
-                failed.append(f"{' '.join(command)}: {'; '.join(said[:6]) or 'exit ' + str(done.returncode)}")
+            ends = Counter(re.findall(r"^test (?:.*::)?(\w+)(?: - [^\n]*?)? \.\.\. (ok|FAILED)", done.stdout, re.M))
+            red = sorted({name for name in tests if ends[name, "FAILED"]})
+            # Several programs may have a test of one name. A name that cargo did not find is no error to cargo.
+            unseen = sorted({name for name in tests if ends[name, "ok"] + ends[name, "FAILED"] < tests.count(name)})
+            if unseen or (done.returncode and not red):
+                said = [line.strip() for line in done.stderr.splitlines() if re.match(r"error", line)]
+                told.append(("failed", f"{', '.join(unseen or tests)} did not run to its end: {by_hand}: {'; '.join(said[:4]) or f'exit {done.returncode}'}"))
+            elif red and variable in REVIEWED:
+                told.append(("to decide", f"{', '.join(red)}: the file it keeps is no longer so; if that was reviewed and is meant, write it: {by_hand}"))
+            elif red and check:
+                told.append(("out of date", f"what {', '.join(red)} keeps: {by_hand}"))
+            elif red:
+                told.append(("failed", f"{', '.join(red)}: red {'while it wrote' if write else 'right after it was written'}: {by_hand}"))
+            if unseen or red or done.returncode:
                 break
-    after = kept()
-    return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path)), failed
+    after = unsaved(root)
+    changed = sorted(path for path in before.keys() | after.keys() if before.get(path, 0) != after.get(path, 0))
+    return [*(("renewed", path) for path in changed), *told]
 
 
 def run(root: Path, check: bool = False, answers: bool = False, steps: tuple[Step, ...] = (*STEPS, DIGESTS)) -> int:
@@ -601,8 +660,8 @@ def run(root: Path, check: bool = False, answers: bool = False, steps: tuple[Ste
         count[what] = count.get(what, 0) + 1
         print(f"{what:<12}{words}", flush=True)
 
-    answer_files = {path.relative_to(root).as_posix() for path in root.glob(ANSWERS)} if answers else set()
-    if left := conflicts(root, index, MADE | answer_files):
+    kept = {path.relative_to(root).as_posix() for pattern in KEPT for path in root.glob(pattern)} if answers else set()
+    if left := conflicts(root, index, MADE | kept):
         for words in left:
             say("failed", words)
         print("nothing was renewed: the join is not settled")
@@ -645,16 +704,16 @@ def run(root: Path, check: bool = False, answers: bool = False, steps: tuple[Ste
                 if missing := [name for name in step.after if bad.get(name)]:
                     waiting.remove(step)
                     fail(step, f"not done, because {' and '.join(missing)} failed")
-                elif all(name in bad for name in step.after):
+                elif not {one.name for one in (*waiting, *asked.values())} & set(step.after):
                     waiting.remove(step)
                     # What needs cargo is made when the table stands on the disk, and before a digest is taken.
-                    if step is DIGESTS and answers:
-                        files, failures = cargo(root, check)
-                        for path in files:
-                            pending[path] = (root / path).read_bytes() if (root / path).is_file() else b""
-                            say("renewed", path)
-                        for words in failures:
-                            say("failed", words)
+                    if step is steps[-1] and answers:
+                        for what, words in cargo(root, check):
+                            if what == "renewed":
+                                if (root / words).is_file():
+                                    pending[words] = (root / words).read_bytes()
+                                words += ": what the program answers now; read the difference"
+                            say(what, words)
                     asked[pool.submit(make, step, root, dict(pending), index)] = step
             if not asked:
                 continue
