@@ -578,7 +578,7 @@ impl ShellHost {
         {
             return false;
         }
-        let ((live, references), viewport) =
+        let ((live, references, _), viewport) =
             (self.classify_panes(), self.host.view(VIEW).map_or((0, 0), |view| view.viewport));
         let shows = |pane: &Pane| {
             pane.flags & (PANE_PREVIEW | PANE_PREVIEW_BEFORE) == PANE_PREVIEW

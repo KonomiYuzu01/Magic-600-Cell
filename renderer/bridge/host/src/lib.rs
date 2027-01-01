@@ -1646,10 +1646,11 @@ impl ShellHost {
     }
 
     /// The single pane classification for frames, `m6h_views`, evidence `frame` rows and picking:
-    /// visibility first (a hidden view has no pane, record or not), then record/reference binding.
-    pub(crate) fn classify_panes(&self) -> (Vec<Pane>, Vec<Pane>) {
+    /// visibility first (a hidden view has no pane, record or not), then record/reference binding. The live panes, those
+    /// of earlier states, and those that no frame draws now because they show a preview and none stands.
+    pub(crate) fn classify_panes(&self) -> (Vec<Pane>, Vec<Pane>, Vec<Pane>) {
         let preview = self.preview.current(self.revision, self.assigned);
-        let (mut live, mut references) = (Vec::with_capacity(M6H_PANES_MAX as usize), Vec::new());
+        let (mut live, mut references, mut bare) = (Vec::with_capacity(M6H_PANES_MAX as usize), Vec::new(), Vec::new());
         for (idx, slot) in self.panes.iter().enumerate() {
             let Some(mut pane) = *slot else { continue };
             if pane.view != VIEW && !self.beside.get(&pane.view).is_some_and(|b| b.visible) {
@@ -1666,18 +1667,23 @@ impl ShellHost {
                 references.push(pane);
             } else if pane.flags & c600_render::abi::PANE_PREVIEW == 0 || preview {
                 live.push(pane);
+            } else {
+                bare.push(pane);
             }
         }
-        (live, references)
+        (live, references, bare)
     }
 
     /// ADR-D02 B18b: the composite frame of the pane table's drawn panes (a hidden Local's are skipped), in pane order,
     /// when every live pane shows its installed publication of the adopted revision; otherwise nothing is
-    /// submitted and the last frame is named as held. A pane outside the surface (after a resize) answers
-    /// [`M6H_E_INVALID_ARGUMENT`]; a view whose publication has no resources on the device yet, [`M6H_E_UNAVAILABLE`].
+    /// submitted and the last frame is named as held. So it is while a view has no live pane but one of a preview that
+    /// ended or is not there yet: a frame of the other views alone would leave it black. A pane outside the surface
+    /// (after a resize) answers [`M6H_E_INVALID_ARGUMENT`]; a view whose publication has no resources on the device yet,
+    /// [`M6H_E_UNAVAILABLE`].
     fn frame_panes(&mut self) -> Result<M6hFrame, Failure> {
         let viewport = self.host.view(VIEW).map_or((0, 0), |v| v.viewport);
-        let (live, references) = self.classify_panes();
+        let (live, references, bare) = self.classify_panes();
+        let black = bare.iter().any(|pane| live.iter().all(|other| other.view != pane.view));
         let mut drawn = Vec::with_capacity(live.len() + references.len());
         drawn.extend_from_slice(&live);
         drawn.extend_from_slice(&references);
@@ -1720,7 +1726,7 @@ impl ShellHost {
                 flags: pane.flags,
             });
         }
-        if live.is_empty() || specs.len() < drawn.len() {
+        if live.is_empty() || black || specs.len() < drawn.len() {
             return Ok(M6hFrame { held: 1, ..self.last_frame });
         }
         self.before_own_frame(live);
@@ -2895,8 +2901,10 @@ pub unsafe extern "C" fn m6h_pump(handle: *mut ShellHost) -> i32 {
 /// read and dropped here. The frame names the preview the view shows, if any.
 ///
 /// With panes set (version 11, ADR-D02 B18b) the frame is a composite frame of the drawn panes, submitted only when
-/// at least one live pane is drawn and every live pane shows the adopted revision. Otherwise `*out` names the last frame with
-/// `held` 1, and the call answers [`M6H_OK`]. `panes` counts the drawn panes.
+/// at least one live pane is drawn and every live pane shows the adopted revision, and while no view is left with a pane of a
+/// preview alone that ended or is not there yet. Otherwise `*out` names the last frame with `held` 1, and the call answers
+/// [`M6H_OK`]. `panes` counts the drawn panes. So once a preview ended the caller sets that view's panes anew, and the frames
+/// go on.
 ///
 /// # Safety
 ///

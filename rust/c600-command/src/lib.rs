@@ -793,7 +793,7 @@ pub use shell::{
 };
 pub use store::{
     class_before, identity_from_json, identity_json, policy_from_name, policy_name, Fate, Genesis, History,
-    MemoryStore, Profile, Reopen, Stands, Store, Transaction, TransactionKind,
+    unread, MemoryStore, Profile, Reopen, Stands, Store, Transaction, TransactionKind,
 };
 pub use table::{
     Binding, Dependency, Grant, Kind, Lane, Metadata, Overlay, PreviewRule, Registration, Row, Table, UndoClass,
