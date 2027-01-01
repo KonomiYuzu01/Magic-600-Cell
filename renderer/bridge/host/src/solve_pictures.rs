@@ -582,25 +582,25 @@ fn wanted(record: &Value, solve: u64, of: Asked) -> Result<Of, &'static str> {
 impl ShellHost {
     /// Holds the thread of the next job at its steps.
     #[doc(hidden)]
-    pub fn watch_pictures(&mut self, watch: Option<PictureWatch>) {
-        self.pictures.watch = watch;
+    pub fn watch_solve_pictures(&mut self, watch: Option<PictureWatch>) {
+        self.solve_pictures.watch = watch;
     }
 
     /// How many threads of ended jobs still run.
     #[doc(hidden)]
     pub fn pictures_leaving(&self) -> usize {
-        self.pictures.leaving.len()
+        self.solve_pictures.leaving.len()
     }
 
     /// How long a picture waits for room on the graphics card.
     #[doc(hidden)]
     pub fn pictures_wait(&mut self, patience: Duration) {
-        self.pictures.patience = Some(patience);
+        self.solve_pictures.patience = Some(patience);
     }
 
     /// Takes what the job's thread says, and does one step for its picture on the graphics card. It waits for neither.
     pub(crate) fn sync_pictures(&mut self) {
-        self.pictures.sync(&mut self.host.backend);
+        self.solve_pictures.sync(&mut self.host.backend);
     }
 
     fn start_pictures(&mut self, request: &str, camera: [f32; 16]) -> Result<(), Failure> {
@@ -608,7 +608,7 @@ impl ShellHost {
             return Err((M6H_E_UNAVAILABLE, UNBOUND.to_owned()));
         }
         self.sync_pictures();
-        if self.pictures.running.is_some() {
+        if self.solve_pictures.running.is_some() {
             return Err((M6H_E_UNAVAILABLE, "A picture is being made already.".to_owned()));
         }
         let bad = |why: String| (M6H_E_INVALID_ARGUMENT, why);
@@ -628,16 +628,16 @@ impl ShellHost {
         let (words, from_thread) = channel();
         let (to_thread, pixels) = channel();
         let gate = Arc::<Gate>::default();
-        let (watch, kept) = (self.pictures.watch.clone(), (gate.clone(), journal.clone()));
+        let (watch, kept) = (self.solve_pictures.watch.clone(), (gate.clone(), journal.clone()));
         let files = names.iter().map(|name| Out::new(name)).collect();
         let wish = Wish { solve, of, names, agreed, size };
         let work = Work { wish, journal, identity, folders, gate, words, pixels, watch };
         let thread = Builder::new().name("c600-pictures".to_owned()).spawn(move || work.run());
         let thread = thread.map_err(|e| (M6H_E_HOST, format!("no thread for the picture: {e}")))?;
-        let job = self.pictures.report.job + 1;
-        self.pictures.report =
+        let job = self.solve_pictures.report.job + 1;
+        self.solve_pictures.report =
             Report { job, solve, status: "running", step: Some("reads"), files, ..Report::default() };
-        self.pictures.running = Some(Running {
+        self.solve_pictures.running = Some(Running {
             size,
             camera,
             gate: kept.0,
@@ -684,7 +684,7 @@ pub unsafe extern "C" fn m6h_pictures_start(
                 return Err((M6H_E_INVALID_ARGUMENT, "no camera".to_owned()));
             }
             shell.start_pictures(request, camera.cast::<[f32; 16]>().read_unaligned())?;
-            shell.answer = shell.pictures.state().canonical();
+            shell.answer = shell.solve_pictures.state().canonical();
             Ok(())
         })
     }
@@ -709,7 +709,7 @@ pub unsafe extern "C" fn m6h_pictures_state(handle: *mut ShellHost) -> i32 {
     unsafe {
         with_host(handle, |shell| {
             shell.sync_pictures();
-            shell.answer = shell.pictures.state().canonical();
+            shell.answer = shell.solve_pictures.state().canonical();
             Ok(())
         })
     }
@@ -727,8 +727,8 @@ pub unsafe extern "C" fn m6h_pictures_cancel(handle: *mut ShellHost) -> i32 {
     unsafe {
         with_host(handle, |shell| {
             shell.sync_pictures();
-            shell.pictures.stop(Some(&mut shell.host.backend), "cancelled", None);
-            shell.answer = shell.pictures.state().canonical();
+            shell.solve_pictures.stop(Some(&mut shell.host.backend), "cancelled", None);
+            shell.answer = shell.solve_pictures.state().canonical();
             Ok(())
         })
     }

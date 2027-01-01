@@ -1,6 +1,6 @@
 # W8. Replay and pictures of a solve: the host's half, for the window
 
-Picks S4.1 to S4.4 ([k2-picks.md](../k2-picks.md)): after a whole solve its replay in one minute and its picture stay, and a stretch goes out as three pictures. This file says what must never happen, what the window sends, and what it shows. Code: `renderer/bridge/host/src/pictures.rs`, `films.rs` and `past.rs`. No window file is changed here.
+Picks S4.1 to S4.4 ([k2-picks.md](../k2-picks.md)): after a whole solve its replay in one minute and its picture stay, and a stretch goes out as three pictures. This file says what must never happen, what the window sends, and what it shows. Code: `renderer/bridge/host/src/solve_pictures.rs`, `films.rs` and `past.rs`. No window file is changed here.
 
 ## Must never happen
 
@@ -33,7 +33,7 @@ Each has its test, named in the last section.
 
 ## Pictures as files: what the window sends and shows
 
-Three calls of the host (`renderer/bridge/host/src/pictures.rs`). No row of the command table stands for them, so no program can make a picture or write a file with them; the window calls them when the solver asks. Each answers the same object, read with `m6h_answer`.
+Three calls of the host (`renderer/bridge/host/src/solve_pictures.rs`). No row of the command table stands for them, so no program can make a picture or write a file with them; the window calls them when the solver asks. Each answers the same object, read with `m6h_answer`.
 
 | Call | What it does |
 | --- | --- |

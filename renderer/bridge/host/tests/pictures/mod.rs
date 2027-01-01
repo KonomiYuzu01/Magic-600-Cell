@@ -2,7 +2,7 @@
 //! bytes of the SHA-256 of the state that it drew, so the colour of a file tells which state that was.
 use super::*;
 use c600_kernel::archive::inflate;
-use c600_shell_host::pictures::{m6h_pictures_cancel, m6h_pictures_start, m6h_pictures_state, PictureStep};
+use c600_shell_host::solve_pictures::{m6h_pictures_cancel, m6h_pictures_start, m6h_pictures_state, PictureStep};
 use c600_shell_host::services::m6h_open_folder;
 use clock::{wait_until, Gate};
 use std::collections::BTreeMap;
@@ -109,7 +109,7 @@ impl Run {
     fn hold(&self, step: PictureStep) -> Gate {
         let (gate, pass) = Gate::new();
         let watch = Arc::new(move |now| if now == step { pass.block() });
-        unsafe { (*self.host).watch_pictures(Some(watch)) };
+        unsafe { (*self.host).watch_solve_pictures(Some(watch)) };
         gate
     }
 
@@ -227,7 +227,7 @@ fn a_step_shows_its_own_state_and_never_the_present_one() {
     stands(&run.end_pictures(), "done");
     assert_eq!(read(&chosen.files()["late.png"]), colour(&states[3]));
     // A step that the solve does not have.
-    unsafe { (*run.host).watch_pictures(None) };
+    unsafe { (*run.host).watch_solve_pictures(None) };
     run.start_pictures(&chosen.request(step(9), "nine.png", &[]));
     let failed = run.end_pictures();
     stands(&failed, "failed");
@@ -261,7 +261,7 @@ fn a_cancel_leaves_no_file_or_comes_too_late_and_says_so() {
         assert_eq!(chosen.files(), BTreeMap::new(), "{held:?}");
     }
     // While the card draws.
-    unsafe { (*run.host).watch_pictures(None) };
+    unsafe { (*run.host).watch_solve_pictures(None) };
     run.start_pictures(&chosen.request(step(1), "no.png", &[]));
     wait_until("a picture on the card", || {
         run.frame();
@@ -310,7 +310,7 @@ fn a_file_that_is_there_is_replaced_only_after_a_yes_to_its_name() {
     // The yes is for the second. The third comes to be there while the job works.
     let (path, late) = (chosen.path.join(own(3).0), own(3).1);
     let put = Arc::new(move |now| if now == PictureStep::Writes { std::fs::write(&path, &late).unwrap() });
-    unsafe { (*run.host).watch_pictures(Some(put)) };
+    unsafe { (*run.host).watch_solve_pictures(Some(put)) };
     run.start_pictures(&chosen.request(solve(), "mine.png", &["mine-2.png"]));
     let asks = run.end_pictures();
     stands(&asks, "asks");
@@ -318,7 +318,7 @@ fn a_file_that_is_there_is_replaced_only_after_a_yes_to_its_name() {
     assert_eq!(rows(&asks, "written"), all(false, 3));
     assert_eq!(chosen.files(), BTreeMap::from([own(2), own(3)]));
 
-    unsafe { (*run.host).watch_pictures(None) };
+    unsafe { (*run.host).watch_solve_pictures(None) };
     run.start_pictures(&chosen.request(solve(), "mine.png", &["mine-2.png", "mine-3.png"]));
     stands(&run.end_pictures(), "done");
     let files = chosen.files();
@@ -384,7 +384,7 @@ fn a_lost_display_ends_the_picture_and_the_next_one_works() {
 
     run.ok(unsafe { m6h_recover(run.host) });
     run.install();
-    unsafe { (*run.host).watch_pictures(None) };
+    unsafe { (*run.host).watch_solve_pictures(None) };
     run.start_pictures(&chosen.request(solve(), "lost.png", &[]));
     stands(&run.end_pictures(), "done");
     assert_eq!(chosen.files().len(), 3);

@@ -139,7 +139,6 @@ pub mod own_stage;
 pub mod own_views;
 pub mod panels;
 pub mod past;
-pub mod pictures;
 pub mod place;
 pub mod preload;
 pub mod preview;
@@ -152,6 +151,7 @@ mod roles;
 mod route;
 pub mod services;
 mod setups;
+pub mod solve_pictures;
 pub mod solves;
 pub mod turns;
 pub mod view;
@@ -567,7 +567,7 @@ pub struct ShellHost {
     trees: own_views::PoseTrees,
     /// K2 past pane: reference slots, off-thread bundle worker and record pane bindings ([`past`]).
     past: past::Past,
-    pictures: pictures::Pictures,
+    solve_pictures: solve_pictures::Pictures,
     own: own_stage::OwnStage,
     /// The view runs that the record of the run has no end of yet, by ticket.
     viewed: Vec<(u64, evidence::Work)>,
@@ -785,7 +785,7 @@ impl ShellHost {
             bench,
             trees: own_views::PoseTrees::default(),
             past: past::Past::default(),
-            pictures: pictures::Pictures::default(),
+            solve_pictures: solve_pictures::Pictures::default(),
             own: own_stage::OwnStage::default(),
             viewed: Vec::new(),
             _recorded: evidence::Host::new()?,
@@ -982,7 +982,7 @@ impl ShellHost {
     /// The display is lost, and with it every picture of an earlier state.
     fn lose_earlier(&mut self) {
         self.past.on_device_lost();
-        self.pictures.on_device_lost();
+        self.solve_pictures.on_device_lost();
         self.end_film();
     }
 
@@ -1076,7 +1076,7 @@ impl ShellHost {
         self.trees.close();
         self.end_gauges();
         self.past.on_session_end(&mut self.host.backend);
-        self.pictures.on_session_end(Some(&mut self.host.backend));
+        self.solve_pictures.on_session_end(Some(&mut self.host.backend));
         self.close_own();
         let mut turns = self.turns.take().expect("an open session");
         let steps = turns.end();
@@ -1842,10 +1842,10 @@ impl Drop for ShellHost {
         if self.past.bound {
             if self.device_lost() {
                 self.past.on_device_lost();
-                self.pictures.on_session_end(None);
+                self.solve_pictures.on_session_end(None);
             } else {
                 self.past.retire_all(&mut self.host.backend);
-                self.pictures.on_session_end(Some(&mut self.host.backend));
+                self.solve_pictures.on_session_end(Some(&mut self.host.backend));
             }
         }
     }
@@ -3750,7 +3750,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             shell.trees.close();
             shell.end_gauges();
             shell.past.on_session_end(&mut shell.host.backend);
-            shell.pictures.on_session_end(Some(&mut shell.host.backend));
+            shell.solve_pictures.on_session_end(Some(&mut shell.host.backend));
             shell.close_own();
             let mut turns = shell.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
             let steps = turns.end();
