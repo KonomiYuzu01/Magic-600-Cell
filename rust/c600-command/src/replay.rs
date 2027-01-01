@@ -56,6 +56,7 @@ use crate::recording::{PlaybackState, Recording, PLAYBACK_FORMAT, RECORDING_FORM
 use crate::store::{identity_from_json, kind_of, unread, Fate, Genesis, Profile, Store, Transaction, TransactionKind};
 use crate::table::Table;
 use crate::token::Secret;
+use crate::tree::HELD;
 use crate::twist::Twists;
 
 pub const MAX_FILM_SECONDS: u64 = 60;
@@ -582,6 +583,8 @@ struct Place {
     /// The commit whose letters the head is inside after it, and how many of them stay applied (a partial undo).
     inside: (u64, u64),
     kind: TransactionKind,
+    /// The head after it: its own order, or for a move to another step where that one is.
+    at: u64,
     /// Whether it left the puzzle solved, where a reset's way back ends.
     solved: bool,
 }
@@ -601,6 +604,8 @@ enum Root {
     Entry(u64),
     /// The undo of this exit.
     Exit(u64),
+    /// A move of the head to this action, at which Jumble is on.
+    Move(u64),
 }
 
 /// The frames that led to an exit's poses, so that they can be played again: from the first after its root to the
@@ -629,6 +634,8 @@ enum Motion {
     Exit,
     /// The undo of this exit.
     Reopen(u64),
+    /// A move of the head to this action, or its undo or redo, which makes no turn.
+    Move(u64),
 }
 
 impl Motion {
@@ -640,6 +647,9 @@ impl Motion {
         }
     }
 }
+
+/// The entry of the mark at which a return stands, and `None` for any other action.
+type Mark<'a> = &'a dyn Fn(u64) -> Option<u64>;
 
 /// Reads the letters and the twists of a witness as they are played.
 type Seen<'a> = &'a mut dyn FnMut(&[i32], &[Twist]);
@@ -767,7 +777,8 @@ impl Walk {
             | TransactionKind::JumbleMove
             | TransactionKind::JumbleWord
             | TransactionKind::Crossing
-            | TransactionKind::Exit => true,
+            | TransactionKind::Exit
+            | TransactionKind::Branch => true,
             TransactionKind::Protection
             | TransactionKind::Workspace
             | TransactionKind::Record
@@ -813,6 +824,11 @@ impl Walk {
         let source = if steps { Some(self.placed(tx.target.unwrap_or(0))?) } else { None };
         let kind = source.map_or(tx.kind, |place| place.kind);
         Ok(Some(match (kind, source) {
+            (TransactionKind::Branch, None) => {
+                let head = tx.revision.head.strip_prefix('e').and_then(|head| head.parse().ok());
+                Motion::Move(head.ok_or_else(|| recovery(format!("{}: no head", tx.event)))?)
+            }
+            (TransactionKind::Branch, Some(place)) => Motion::Move(if back { place.parent } else { place.at }),
             (TransactionKind::Commit, None) => Motion::Turns(self.kernel.recipe(&tx.recipe)?),
             (TransactionKind::Commit, Some(place)) => {
                 let recipe = self.recipe(place.order, stop)?;
@@ -859,6 +875,167 @@ impl Walk {
             node = place.parent;
         }
         Ok((None, commits))
+    }
+
+    /// Whether Jumble is on at the action `node`.
+    fn on_poses(&self, node: u64) -> Result<bool, Error> {
+        let kinds = [TransactionKind::JumbleMove, TransactionKind::JumbleWord, TransactionKind::Crossing];
+        Ok(node != 0 && kinds.contains(&self.placed(node)?.kind))
+    }
+
+    /// The entry into Jumble before the action `node`, at which it is on, and the turns between them, the last first.
+    fn entry_before(&self, mut node: u64) -> Result<(u64, Vec<Place>), Error> {
+        let mut turns = Vec::new();
+        loop {
+            let place = self.placed(node)?;
+            match place.kind {
+                TransactionKind::Crossing => return Ok((node, turns)),
+                TransactionKind::JumbleMove | TransactionKind::JumbleWord => turns.push(place),
+                _ => return Err(invalid_place(node)),
+            }
+            node = place.parent;
+        }
+    }
+
+    /// The actions between two of them, each with whether the way goes back over it, in the order in which it goes. `mark`
+    /// says of a return to a mark from where the way leads on; without one the way goes over the return's own turns.
+    fn way(&self, mut from: u64, mut to: u64, mark: Mark) -> Result<Vec<(Place, bool)>, Error> {
+        let (mut back, mut forward) = (Vec::new(), Vec::new());
+        while from != to {
+            let (end, passed) = if from > to { (&mut from, &mut back) } else { (&mut to, &mut forward) };
+            let place = self.placed(*end)?;
+            *end = match mark(*end) {
+                Some(marked) => marked,
+                None => {
+                    passed.push((place, false));
+                    place.parent
+                }
+            };
+        }
+        back.iter_mut().for_each(|(_, back)| *back = true);
+        forward.reverse();
+        back.append(&mut forward);
+        Ok(back)
+    }
+
+    /// The retained state at the action `node`, at which Jumble is off: from the last exit before it, or from solved, where
+    /// a session began in which Jumble was ever on.
+    fn labels_at(&mut self, node: u64, stop: Stop) -> Result<Snapshot, Error> {
+        let (exit, commits) = self.suffix(node)?;
+        let mut at = match exit {
+            Some(exit) => {
+                let poses = self.exit_point(exit, stop)?.poses.clone();
+                self.labels(&poses)?
+            }
+            None if self.start_solved => self.kernel.solved().clone(),
+            None => return Err(recovery("the way leads over no start that is solved")),
+        };
+        for order in commits.into_iter().rev() {
+            let recipe = self.recipe(order, stop)?;
+            at = turned(&self.kernel, &at, &recipe, &Locks::none(), stop)?.0;
+        }
+        Ok(at)
+    }
+
+    /// The poses at the action `node`, at which Jumble is on, and the retained state that its entry left: made from the
+    /// entry on, as the program makes them for a move of the head.
+    fn poses_at(&mut self, node: u64, stop: Stop) -> Result<(Derived, Snapshot), Error> {
+        let (entry, turns) = self.entry_before(node)?;
+        let mut poses = self.witness(self.placed(entry)?.parent, &mut |_, _| {}, stop)?;
+        let retained = self.labels(&poses)?;
+        for place in turns.iter().rev() {
+            let word = self.stepped(place, false, stop)?;
+            poses = twisted(&self.menu()?.context, poses, &word, &Locks::none(), stop)?;
+        }
+        Ok((poses, retained))
+    }
+
+    /// Stands at the action `node`.
+    fn move_to(&mut self, node: u64, stop: Stop) -> Result<(), Error> {
+        if self.on_poses(node)? {
+            let (poses, retained) = self.poses_at(node, stop)?;
+            (self.poses, self.full) = (Some(poses), retained);
+            return Ok(());
+        }
+        let way = self.way(self.head, node, &|_| None)?;
+        self.full = match way.iter().all(|(place, _)| place.kind == TransactionKind::Commit) {
+            true => {
+                let mut at = self.full.clone();
+                for (place, back) in way {
+                    let recipe = self.recipe(place.order, stop)?;
+                    let recipe =
+                        if back { self.kernel.recipe(&Value::Array(steps_json(&recipe, true)))? } else { recipe };
+                    at = turned(&self.kernel, &at, &recipe, &Locks::none(), stop)?.0;
+                }
+                at
+            }
+            false => self.labels_at(node, stop)?,
+        };
+        self.poses = None;
+        Ok(())
+    }
+
+    /// Refuses the way from the head to the action `node` when a part of it would move what a closed lock holds, as the
+    /// program does: each part between two crossings is one word in its own puzzle.
+    fn judge_way(&mut self, node: u64, mark: Mark, locks: &Locks, stop: Stop) -> Result<(), Error> {
+        let crosses = |place: &Place| matches!(place.kind, TransactionKind::Crossing | TransactionKind::Exit);
+        let mut at = match &self.poses {
+            Some(poses) => PositionState::Poses(Box::new(poses.clone())),
+            None => PositionState::Labels(self.full.clone()),
+        };
+        let way = self.way(self.head, node, mark)?;
+        for part in way.chunk_by(|(one, _), (other, _)| !crosses(one) && !crosses(other)) {
+            let (first, back) = part[0];
+            at = match (first.kind, back) {
+                (TransactionKind::Crossing, true) => PositionState::Labels(self.labels_at(first.parent, stop)?),
+                (TransactionKind::Crossing, false) => {
+                    PositionState::Poses(Box::new(self.witness(first.parent, &mut |_, _| {}, stop)?))
+                }
+                (TransactionKind::Exit, back) => {
+                    let poses = self.exit_point(first.order, stop)?.poses.clone();
+                    match back {
+                        true => PositionState::Poses(Box::new(poses)),
+                        false => PositionState::Labels(self.labels(&poses)?),
+                    }
+                }
+                _ => {
+                    self.judge_part(&at, part, locks, stop)?;
+                    continue;
+                }
+            };
+        }
+        Ok(())
+    }
+
+    /// The same for the turns of one part, which begins at `at`.
+    fn judge_part(
+        &mut self,
+        at: &PositionState,
+        part: &[(Place, bool)],
+        locks: &Locks,
+        stop: Stop,
+    ) -> Result<(), Error> {
+        let judged = match at {
+            PositionState::Labels(base) => {
+                let mut steps = Vec::new();
+                for (place, back) in part {
+                    steps.extend(steps_json(&self.recipe(place.order, stop)?, *back));
+                }
+                let recipe = self.kernel.recipe(&Value::Array(steps))?;
+                turned(&self.kernel, base, &recipe, locks, stop).map(|_| ())
+            }
+            PositionState::Poses(base) => {
+                let mut word = Vec::new();
+                for (place, back) in part {
+                    word.extend(self.stepped(place, *back, stop)?);
+                }
+                twisted(&self.menu()?.context, (**base).clone(), &word, locks, stop).map(|_| ())
+            }
+        };
+        judged.map_err(|error| match error.code {
+            code::ORBIT_WOULD_MOVE | c600_jumble::codes::PIECE_WOULD_MOVE => Error::new(code::ORBIT_WOULD_MOVE, HELD),
+            _ => error,
+        })
     }
 
     /// The poses that `jumble.on` at `head` enters: the retained letters played from the last exit's own poses, or
@@ -933,6 +1110,7 @@ impl Walk {
             next = match self.exits.get(&exit).ok_or_else(|| invalid_place(exit))?.root {
                 Root::Entry(head) => self.suffix(head)?.0,
                 Root::Exit(earlier) => Some(earlier),
+                Root::Move(node) => self.suffix(self.placed(self.entry_before(node)?.0)?.parent)?.0,
             };
         }
         for exit in missing.into_iter().rev() {
@@ -965,6 +1143,7 @@ impl Walk {
                 let point = point.ok_or_else(|| invalid_place(earlier))?;
                 (point.poses.clone(), point.retained.clone())
             }
+            Root::Move(node) => self.poses_at(node, stop)?,
         };
         let ctx = self.menu()?.context;
         let (mut chain, mut at) = (episode.chain, episode.from);
@@ -1060,13 +1239,17 @@ impl Walk {
                 (self.poses, self.full) = (Some(poses), retained);
                 self.open = begun(self, Root::Exit(*exit));
             }
+            Motion::Move(node) => {
+                self.move_to(*node, stop)?;
+                self.open = self.poses.as_ref().and_then(|_| begun(self, Root::Move(*node)));
+            }
         }
         if self.digest() != tx.post {
             return Err(fault("the entry does not end at the state it recorded"));
         }
         self.head = match (tx.kind, tx.target) {
             (TransactionKind::Undo, Some(target)) => self.placed(target)?.parent,
-            (TransactionKind::Redo, Some(target)) => target,
+            (TransactionKind::Redo, Some(target)) => self.placed(target)?.at,
             _ => {
                 let turns = motion.turns();
                 let inside = match self.place(before) {
@@ -1074,8 +1257,9 @@ impl Walk {
                     _ => (tx.order, turns),
                 };
                 let (order, (offset, sum), kind, solved) = (tx.order, frame, tx.kind, self.solved()?);
-                self.places.push(Place { order, offset, sum, parent: before, inside, kind, solved });
-                order
+                let at = if let Motion::Move(node) = motion { *node } else { order };
+                self.places.push(Place { order, offset, sum, parent: before, inside, kind, at, solved });
+                at
             }
         };
         Ok(literal)
@@ -1130,6 +1314,8 @@ impl Audit {
             return walk.count(tx.order).map(|()| None);
         }
         if reset {
+            let unadmitted = |detail| Error::new(code::UNADMITTED_JOURNAL_ACTION, format!("{}: {detail}", tx.event));
+            self.layer.replay_line(tx).map_err(unadmitted)?;
             self.reset(walk, tx, stop)?;
         }
         let Some(motion) = walk.motion(tx, stop)? else {
@@ -1148,7 +1334,7 @@ impl Audit {
             kind: if steps { tx.kind } else { TransactionKind::Policy },
             event: tx.event.clone(),
             order: tx.order,
-            target: tx.target,
+            target: tx.target.filter(|_| steps),
             caller: tx.caller.clone(),
             command: tx.command.clone(),
             row: if reset || tx.row == RESTORE_ROW { POLICY_ROW.to_owned() } else { tx.row.clone() },
@@ -1169,7 +1355,7 @@ impl Audit {
             result: tx.result.clone(),
             record: tx.record.clone(),
             policy: Some(self.layer.policy()),
-            records: tx.records.clone(),
+            records: if tx.kind == TransactionKind::Branch { Vec::new() } else { tx.records.clone() },
             rotation: None,
             rotations: Vec::new(),
             crossing: None,
@@ -1201,6 +1387,15 @@ impl Audit {
         let steps = matches!(tx.kind, TransactionKind::Undo | TransactionKind::Redo);
         if steps && tx.policy.is_some() {
             return Err(broken("a step of a move names a policy"));
+        }
+        let locks = self.locks(tx, motion);
+        if let Motion::Move(node) = motion {
+            if !steps && self.layer.branch_node(tx)? != *node {
+                return Err(broken("the head is not at the step that the action names"));
+            }
+            if !locks.is_empty() {
+                walk.judge_way(*node, &|node| self.layer.mark_of(node), &locks, stop)?;
+            }
         }
         let (jumble, by_shell) = (walk.poses.is_some(), matches!(tx.caller, Caller::Shell));
         match (tx.kind, motion) {
@@ -1251,7 +1446,6 @@ impl Audit {
             }
             _ => {}
         }
-        let locks = self.locks(tx, motion);
         if matches!(motion, Motion::Exit) {
             self.exit(walk, tx, stop)?;
         }
@@ -1298,6 +1492,7 @@ impl Audit {
             head: format!("e{}", walk.head),
             state: before.state + 1,
             digest: walk.digest(),
+            workspace: before.workspace + u64::from(tx.kind == TransactionKind::Branch && !tx.records.is_empty()),
             ..before
         };
         if tx.literal != literal || tx.revision != revision {
@@ -1311,16 +1506,20 @@ impl Audit {
         self.layer.jumbled =
             walk.poses.as_ref().map(|poses| Jumbled { derived: poses.clone(), digest: revision.digest.clone() });
         self.layer.revision = revision;
+        if tx.kind == TransactionKind::Branch {
+            self.layer.adopt_records(tx);
+        }
         self.layer.follow_move(tx, motion.turns(), inside);
         Ok(())
     }
 
     /// The locks under which the program's own replay derives the move: none for an undo or redo of a retained commit, since
-    /// an older program did not ask them there, and none for an entry and an exit, which turn nothing.
+    /// an older program did not ask them there, and none for an entry and an exit, which turn nothing. A move of the head and
+    /// its undo and redo are judged under what is closed when they are made.
     fn locks(&self, tx: &Transaction, motion: &Motion) -> Locks {
         match motion {
             Motion::Turns(_) if tx.target.is_none() => self.layer.locks(),
-            Motion::Twists(_) => self.layer.locks(),
+            Motion::Twists(_) | Motion::Move(_) => self.layer.locks(),
             _ => Locks::none(),
         }
     }
@@ -1345,7 +1544,9 @@ impl Audit {
             None if tx.crossing.as_ref() != Some(&exit.record) => {
                 return Err(recovery(format!("{}: the exit's record is not its checkpoint's", tx.event)));
             }
-            Some(target) if self.told.get(&target).is_none_or(|told| told.record != exit.record) => {
+            Some(target)
+                if self.told.get(&target).is_none_or(|told| !jumble::same_exit(&told.record, &exit.record)) =>
+            {
                 return Err(mismatch("the checkpoint does not reach the exit's recorded labels and record"));
             }
             Some(_) => {}

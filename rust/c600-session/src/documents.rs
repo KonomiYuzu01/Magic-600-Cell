@@ -1253,6 +1253,10 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
                 c.cursor(&mut log, t.target, undo)?;
                 continue;
             }
+            TransactionKind::Branch => {
+                c.go(&mut log, t)?;
+                continue;
+            }
             TransactionKind::Workspace if stands == Some(StepHistory::Layout) => {
                 let records = Value::Array(t.records.iter().filter_map(|write| passes.part(write)).collect());
                 c.layout(&mut log, t.order, &t.row, json::object([("records", records)]));
@@ -1384,6 +1388,8 @@ struct Conversion {
     /// Each action order's step in the layout history, with the step's parent.
     layouts: BTreeMap<u64, String>,
     layout_parents: BTreeMap<String, Option<String>>,
+    /// Where each move to another step came from and went to, by the order of its action.
+    ways: BTreeMap<u64, [Option<String>; 2]>,
 }
 
 impl Conversion {
@@ -1432,6 +1438,25 @@ impl Conversion {
         self.layout_head = Some(id);
     }
 
+    /// A move of the solver to another step goes to the node of the action that the head names then.
+    fn go(&mut self, log: &mut Log, t: &Transaction) -> Result<(), Error> {
+        let unknown = || Error::new(code::PERSISTENCE_FORMAT, "a move to a step that the history does not hold");
+        let head = t.revision.head.strip_prefix('e').and_then(|n| n.parse::<u64>().ok()).ok_or_else(unknown)?;
+        let to = if head == 0 { None } else { Some(self.nodes.get(&head).cloned().ok_or_else(unknown)?) };
+        self.ways.insert(t.order, [self.head.clone(), to.clone()]);
+        self.select(log, to);
+        Ok(())
+    }
+
+    /// Puts the cursor of the moves on a node of any line, or on the start; where it stands already, that records nothing.
+    fn select(&mut self, log: &mut Log, to: Option<String>) {
+        if to != self.head {
+            let cursor = Cursor { action: CursorAction::Select, to: to.clone() };
+            log.moves.push(MoveEntry { id: self.id(), time: None, action: MoveAction::Cursor(cursor) });
+            self.head = to;
+        }
+    }
+
     /// An undo returns to the parent of the node of the action it inverts; a redo goes to that node. When the cursor
     /// does not stand on that node's line, as after a node that left the session's undo and redo stacks alone (a
     /// workspace completion of undo class `none`), the move is a `select`, which may go anywhere; a move to where the
@@ -1439,6 +1464,11 @@ impl Conversion {
     fn cursor(&mut self, log: &mut Log, target: Option<u64>, undo: bool) -> Result<(), Error> {
         let unknown = || Error::new(code::PERSISTENCE_FORMAT, "an undo or redo of an action the history does not hold");
         let target = target.ok_or_else(unknown)?;
+        if let Some([from, to]) = self.ways.get(&target) {
+            let to = if undo { from } else { to }.clone();
+            self.select(log, to);
+            return Ok(());
+        }
         let (moves, node) = match (self.nodes.get(&target), self.layouts.get(&target)) {
             (Some(node), _) => (true, node.clone()),
             (None, Some(step)) => (false, step.clone()),

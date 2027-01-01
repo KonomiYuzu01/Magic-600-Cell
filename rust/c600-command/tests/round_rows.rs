@@ -19,10 +19,10 @@ const LAYER: &str = r#"{"holds": {"groups": [], "orbits": [1], "pieces": [], "pl
 
 /// The rows with arguments of their forms. `built` is for the package that builds a row: it then has tests of its own.
 const ROWS: [(&str, &str, bool); 20] = [
-    ("session.branch.open", r#"{"at": 0, "name": "the long way"}"#, false),
-    ("session.branch.name", r#"{"line": 0, "name": "n"}"#, false),
-    ("session.branch.take", r#"{"line": 0}"#, false),
-    ("session.branch.drop", r#"{"line": 0, "on": true}"#, false),
+    ("session.branch.open", r#"{"at": 0, "name": "the long way"}"#, true),
+    ("session.branch.name", r#"{"line": 0, "name": "n"}"#, true),
+    ("session.branch.take", r#"{"line": 0}"#, true),
+    ("session.branch.drop", r#"{"line": 0, "on": true}"#, true),
     ("solve.goal.begin", r#"{"name": "the first ring", "done": "when it is closed"}"#, true),
     ("solve.goal.name", r#"{"goal": {"record": "goal/1", "version": 1}, "name": "n"}"#, true),
     ("solve.goal.end", r#"{"goal": {"record": "goal/1", "version": 1}}"#, true),
@@ -79,7 +79,7 @@ const RESERVED: [&str; 9] =
 /// The older rows that go to the handlers of the round's packages, with arguments of their forms; the last member says
 /// whether the row is built.
 const OLDER: [(&str, &str, bool); 6] = [
-    ("session.branch.select", r#"{"head": 0}"#, false),
+    ("session.branch.select", r#"{"head": 0}"#, true),
     ("protection.position.protect", r#"{"mode": "exact", "position": 7}"#, true),
     ("protection.position.release", r#"{"mode": "both", "position": 7}"#, true),
     ("block.add_current", r#"{"mode": "exact", "positions": [7]}"#, true),

@@ -1342,7 +1342,9 @@ fn newest_turns(
                     places.insert(tx.order, (at, cur));
                     cur = tx.order;
                 }
-                TransactionKind::Undo | TransactionKind::Redo => cur = event_order(&tx.revision.head).unwrap_or(cur),
+                TransactionKind::Undo | TransactionKind::Redo | TransactionKind::Branch => {
+                    cur = event_order(&tx.revision.head).unwrap_or(cur);
+                }
                 _ => {}
             }
             at += 1;
@@ -1744,6 +1746,15 @@ mod tests {
             assert_eq!(before(2), (kept >= 1_299).then_some(None), "{max}");
             assert_eq!(before(1), (kept >= 1_300).then(|| Some("before 602".to_owned())), "{max}");
             assert!(held >= actions.len() / READ_AT_ONCE + kept / READ_AT_ONCE, "{max}: {held} parts");
+        }
+        // The solver goes back to the step 603, which an undo left, and turns there: the way there has the turn 99 again.
+        let mut elsewhere = actions.clone();
+        elsewhere.push(Transaction { target: Some(603), ..of(order + 1, TransactionKind::Branch, 603) });
+        elsewhere.push(Transaction { rotation: Some(turn(7)), ..of(order + 2, TransactionKind::JumbleMove, order + 2) });
+        for (order, head, turns) in [(order + 1, 603, &[99, 2, 1][..]), (order + 2, order + 2, &[7, 99, 2, 1])] {
+            let (newest, total) = newest_turns(|part| part(&elsewhere), order, head, 9, &AtomicBool::new(false)).unwrap();
+            assert_eq!(total, turns.len());
+            assert!(newest.iter().map(|(record, _)| record.clone()).eq(turns.iter().copied().map(turn)), "{newest:?}");
         }
         let wrong = newest_turns(|part| part(&actions), order, 602, 9, &AtomicBool::new(false));
         assert!(matches!(wrong, Err(PoseInputRefusal::InvalidTrace(_))));

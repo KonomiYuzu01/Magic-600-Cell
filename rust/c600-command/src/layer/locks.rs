@@ -593,7 +593,7 @@ impl Locks {
     }
 
     /// The closed layers in the order of their numbers, then the orbits that are locked by themselves.
-    fn names(&self) -> Vec<Closed> {
+    pub(super) fn names(&self) -> Vec<Closed> {
         let orbits = self.orbits().iter().map(|&orbit| Closed::Orbit(orbit));
         self.layers.all.iter().map(Closed::of).chain(orbits).collect()
     }

@@ -380,7 +380,7 @@ impl<S: Store> CommandLayer<S> {
             return self.take_plan(meta, &invocation.args);
         }
         let write = self.plan_write(&invocation.args)?;
-        self.write_kept(meta, vec![write])
+        self.write_kept(meta, vec![write], None)
     }
 
     /// Whether a stored action under [`SET`], or one that writes a plan, is one that the solver's press made where the
@@ -585,7 +585,11 @@ impl<S: Store> CommandLayer<S> {
         };
         let noted = |order: &u64| self.ledger.notes.get(order).is_some_and(|note| *note.utc >= *since);
         let mut solves: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        self.line().into_iter().for_each(|at| solves.entry(self.completion.solve_at(at)).or_default().push(at));
+        for at in self.line() {
+            if let Some(solve) = self.lines.tree.solve_of(at) {
+                solves.entry(solve).or_default().push(at);
+            }
+        }
         let mut commits = BTreeMap::new();
         let mut finished = Some(BTreeSet::new());
         for (solve, steps) in solves {

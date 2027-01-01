@@ -395,7 +395,7 @@ impl<S: Store> CommandLayer<S> {
         };
         let import = if let Some((entry, _)) = partial {
             self.import_at(entry).map(|_| Import::Parts)
-        } else if let Some(target) = adoption.transaction.target {
+        } else if let Some(target) = adoption.transaction.steps_over() {
             self.import_at(target)
         } else {
             self.slot.as_ref().filter(|s| adoption.preview == Some(s.id)).and_then(|s| s.import)
@@ -558,7 +558,7 @@ impl<S: Store> CommandLayer<S> {
     /// where the action that it moves over came from, and a word from where the preview that it commits did.
     fn origin_of(&self, adoption: &Adoption) -> Option<Origin> {
         let t = &adoption.transaction;
-        if let Some(target) = t.target {
+        if let Some(target) = t.steps_over() {
             return self.origin_at(target);
         }
         let node = match &adoption.tree {

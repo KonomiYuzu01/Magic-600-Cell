@@ -97,7 +97,7 @@ pub(super) fn none<T>(code: &'static str, why: impl Into<String>) -> Result<T, E
 
 impl<S: Store> CommandLayer<S> {
     /// The node of the head, as the revision names it.
-    fn stands_on(&self) -> u64 {
+    pub(super) fn stands_on(&self) -> u64 {
         self.revision.head[1..].parse().expect("the head names an action")
     }
 
@@ -192,7 +192,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The steps before a commit: the token, the commit lane, the binding, the token's revisions and the head's digest.
-    fn commits_now(&mut self, invocation: &Invocation) -> Result<(), Error> {
+    pub(super) fn commits_now(&mut self, invocation: &Invocation) -> Result<(), Error> {
         let token = self.authenticate(invocation)?;
         self.commit_lane()?;
         self.bound(&token, invocation)?;

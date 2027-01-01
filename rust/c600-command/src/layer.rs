@@ -756,6 +756,11 @@ enum Change {
     /// An action that moved the puzzle, in a layer that only judges a journal and never saw the turns
     /// ([`CommandLayer::replay_unseen`]): it stands on its stack like a commit, and it writes nothing.
     Unseen,
+    /// A move of the head to the node of another step, which made no node ([`branches`]).
+    Branch {
+        before: u64,
+        after: u64,
+    },
     /// An exit to Jumble off (`jumble.off`; draft): the head before it, its own node, and what an undo restores and a
     /// redo checks ([`ExitPoint`]).
     Exit {
@@ -1528,8 +1533,8 @@ impl<S: Store> CommandLayer<S> {
             ledger,
             completion,
             marks: marks::Marks::default(),
-            layers: lock_rows::Followed::default(),
             lines: branches::Lines::default(),
+            layers: lock_rows::Followed::default(),
             timer: Box::default(),
             hours: plan::Hours::default(),
             undo: Vec::new(),
@@ -1815,9 +1820,10 @@ impl<S: Store> CommandLayer<S> {
             return Err(unadmitted("a rollback row whose action is not an undo or redo step"));
         }
         self.replay_solve_note(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_goal(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_line(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_lock(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_block(stored).map_err(|detail| unadmitted(&detail))?;
-        self.replay_goal(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_plan(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_next(stored).map_err(|detail| unadmitted(&detail))?;
         if !self.timer_valid(stored) {
@@ -1989,7 +1995,9 @@ impl<S: Store> CommandLayer<S> {
                 let writes = writes.map_err(|error| unadmitted(&error.detail))?;
                 self.jobs_issued = self.jobs_issued.max(job);
                 // The records' blocks were read when the job finished (PS1.16), so the replay needs no reader.
-                self.workspace_adoption(meta, job, writes, stored.budget)
+                let mut planned = self.workspace_adoption(meta, job, writes, stored.budget);
+                planned.transaction.target = stored.target.filter(|_| stored.row == branches::TAKE);
+                planned
             }
             // The record's block was read when the record was written (PS1.16), so the replay needs no reader. The
             // applied grip map and the macro base are written only by their own rows from the shell, as the live path
@@ -2073,6 +2081,7 @@ impl<S: Store> CommandLayer<S> {
                 }
                 self.plan_exit(meta)?
             }
+            TransactionKind::Branch => self.replay_branch(meta, stored)?,
         };
         if !agrees(&planned.transaction, stored) {
             return Err(broken("the replay does not reach the recorded action"));
@@ -3242,10 +3251,10 @@ impl<S: Store> CommandLayer<S> {
         self.check_role(&row.id, args)?;
         self.check_setup(&row.id, args)?;
         self.check_solve_record(&row.id, args)?;
-        self.check_lock(&row.id, args)?;
         self.check_goal(&row.id, args)?;
         self.check_plan(&row.id, args)?;
         self.check_next(&row.id, args)?;
+        self.check_lock(&row.id, args)?;
         if row.id == MACRO_SELECT_ROW {
             self.macro_pin(&named["macro"])?;
         }
@@ -4729,7 +4738,7 @@ impl<S: Store> CommandLayer<S> {
     fn may_write(&self, adoption: &Adoption) -> Result<(), Error> {
         let transaction = &adoption.transaction;
         let writes = || transaction.record.iter().chain(&transaction.records).map(|write| &write.name);
-        if matches!(transaction.kind, TransactionKind::Record | TransactionKind::Workspace) {
+        if matches!(transaction.kind, TransactionKind::Record | TransactionKind::Workspace | TransactionKind::Branch) {
             for name in writes().filter(|name| !owns_name(transaction, name)) {
                 reserved_name(name)?;
             }
@@ -4773,6 +4782,19 @@ impl<S: Store> CommandLayer<S> {
         new.into_values().collect()
     }
 
+    /// Takes what a durable action writes, also as the undo or redo of a write: each record's version advances and never
+    /// goes back (KN0.8).
+    pub(crate) fn adopt_records(&mut self, transaction: &Transaction) {
+        for RecordWrite { name, value } in transaction.record.iter().chain(&transaction.records) {
+            let record = self.records.entry(name.clone()).or_default();
+            record.version += 1;
+            let before = std::mem::replace(&mut record.value, value.clone().map(Arc::new));
+            let words = before.and_then(|before| solve_record::read(name, &before));
+            self.completion.earlier.extend(words.map(|words| (name.clone(), words)));
+        }
+        self.adopt_origins(transaction);
+    }
+
     /// Step 10: applies a durable action, stores its durable receipt and returns it. Only an action that moves the
     /// puzzle ends the pending preview (committed when it is the one committed, discarded otherwise) and cancels the
     /// jobs on the replaced revision, except file jobs (KN5.18).
@@ -4797,16 +4819,7 @@ impl<S: Store> CommandLayer<S> {
         self.head = head;
         // The action each durable invocation took, for a recording's `action` and a playback's map (LI.9, EV4.18).
         self.rec.took.insert((transaction.caller.scope(), transaction.command.clone()), transaction.order);
-        // A record write, or its undo or redo, or a workspace row's writes: each record's version advances and never
-        // goes back (KN0.8).
-        for RecordWrite { name, value } in transaction.record.iter().chain(&transaction.records) {
-            let record = self.records.entry(name.clone()).or_default();
-            record.version += 1;
-            let before = std::mem::replace(&mut record.value, value.clone().map(Arc::new));
-            let words = before.and_then(|before| solve_record::read(name, &before));
-            self.completion.earlier.extend(words.map(|words| (name.clone(), words)));
-        }
-        self.adopt_origins(&transaction);
+        self.adopt_records(&transaction);
         self.follow_locks(&transaction);
         // The solver's own `workspace.set` keeps its value for the one-key commit (ADR-D01.12): a value a job's
         // completion, a recording or a work sheet load wrote is not the solver's own macro until they keep it.
@@ -4861,7 +4874,8 @@ impl<S: Store> CommandLayer<S> {
         match tree {
             Tree::Push { node, change } => {
                 for order in std::mem::take(&mut self.redo) {
-                    self.changes.remove(&order);
+                    let cut = self.changes.remove(&order);
+                    self.lines.keep(order, cut);
                     self.writers.remove(&order);
                 }
                 if written(&change).next().is_some() {
@@ -5314,6 +5328,11 @@ impl<S: Store> CommandLayer<S> {
                 let protected = Some(set);
                 Ok(Adoption { transaction, state: None, protected, head: self.head, tree, preview: None, side })
             }
+            // The way back to the step before a move to another one, or the way there again, under the locks that are
+            // closed now, also at a replay: no older build wrote such an action.
+            Change::Branch { before, after } => {
+                self.step_branch(transaction, if direction == Direction::Undo { before } else { after }, tree)
+            }
             // A workspace inverse: the record takes its value before or after the write again, and its version and the
             // workspace revision advance (KN5.20, LI.26).
             Change::Record { name, before, after, .. } => {
@@ -5373,7 +5392,7 @@ impl<S: Store> CommandLayer<S> {
                             let detail = "the pinned twist menu is not the one the crossing was made under";
                             return Err(Error::new(c600_kernel::codes::IDENTITY_MISMATCH, detail));
                         }
-                        let entry = self.entry_at_head(twists)?;
+                        let entry = self.entry_at(twists, self.head, self.current.digest())?;
                         if entry.digest != self.nodes[&to].digest || entry.record != record {
                             let detail = "the witness does not reach the crossing's recorded poses and record";
                             return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
@@ -5460,7 +5479,7 @@ impl<S: Store> CommandLayer<S> {
                     }
                     Direction::Redo => {
                         let exit = self.exit_at_head()?;
-                        if exit.state.digest() != self.nodes[&to].digest || exit.record != record {
+                        if exit.state.digest() != self.nodes[&to].digest || !jumble::same_exit(&exit.record, &record) {
                             let detail = "the checkpoint does not reach the exit's recorded labels and record";
                             return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
                         }
@@ -6681,7 +6700,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// A crossing into Jumble on (A5, JI.25 to JI.27; draft): the head hash, then the witness at the head
-    /// ([`CommandLayer::entry_at_head`]): the active exit's root, or with no active exit the solved witness, replayed
+    /// ([`CommandLayer::entry_at`]): the active exit's root, or with no active exit the solved witness, replayed
     /// in the jumbling engine under the pinned menu, which must reach the current labels. The crossing is a new node
     /// under the head that holds no retained recipe and has the pose digest; the revision's mode becomes
     /// [`JUMBLE_ON_MODE`], its state revision advances and its digest is the pose digest. The retained state, the
@@ -6696,7 +6715,7 @@ impl<S: Store> CommandLayer<S> {
         if self.current.digest() != self.nodes[&self.head].digest {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state"));
         }
-        let entry = self.entry_at_head(twists)?;
+        let entry = self.entry_at(twists, self.head, self.current.digest())?;
         let order = self.order + 1;
         let event = format!("e{order}");
         let revision = Revision {
@@ -6753,53 +6772,51 @@ impl<S: Store> CommandLayer<S> {
         Ok(Adoption { transaction, state: None, protected: None, head: order, tree, preview: None, side })
     }
 
-    /// The entry at the head with Jumble off (JI.25 to JI.27; draft): from the active exit's root
-    /// ([`CommandLayer::active_exit`], [`jumble::replay_from_exit`]) when there is one, and otherwise from the solved
-    /// witness ([`jumble::replay_from_solved`]), whose value is replayed from solved. Either value's claim is flat, so
-    /// a suffix derived on the exit's poses keeps it of fixed size however many crossings the session makes.
-    fn entry_at_head(&self, twists: &Twists) -> Result<jumble::Entry, Error> {
-        let labels = self.current.digest();
-        let Some((exit, point, suffix)) = self.active_exit()? else {
-            let letters = self.solved_witness()?;
+    /// The entry at the node `head` with Jumble off, where the labels have the digest `labels` (JI.25 to JI.27; draft):
+    /// from the active exit's root ([`CommandLayer::active_exit`], [`jumble::replay_from_exit`]) when there is one, and
+    /// otherwise from the solved witness ([`jumble::replay_from_solved`]), whose value is replayed from solved. Either
+    /// value's claim is flat, so a suffix derived on the exit's poses keeps it of fixed size however many crossings the
+    /// session makes.
+    fn entry_at(&self, twists: &Twists, head: u64, labels: &str) -> Result<jumble::Entry, Error> {
+        let Some((exit, point, suffix)) = self.active_exit(head)? else {
+            let letters = self.solved_witness(head)?;
             return jumble::replay_from_solved(twists, &letters, labels);
         };
         let (root, crossing) = (&point.poses.derived, format!("e{exit}"));
         jumble::replay_from_exit(twists, root, &point.record, &crossing, &suffix, labels)
     }
 
-    /// The active exit at the head with Jumble off (JI.26; draft): the exit that the path from the head reaches through
+    /// The active exit at the node `head` with Jumble off (JI.26; draft): the exit that the path from there reaches through
     /// retained commits only, with its order, what its undo restores ([`ExitPoint`], whose poses are the exit's own)
     /// and the retained suffix from the exit to the head as 600-cell-Full's signed primitive letters, in chronological
     /// order. `None` when the path reaches the start first, where the solved witness applies. A pose move cannot
     /// supply a suffix: with Jumble on the path climbs to an entry. No void is built, so none names an exit.
-    fn active_exit(&self) -> Result<Option<(u64, &ExitPoint, Vec<i32>)>, Error> {
+    fn active_exit(&self, head: u64) -> Result<Option<(u64, &ExitPoint, Vec<i32>)>, Error> {
         let mut suffix = Vec::new();
-        let mut node = self.head;
+        let mut node = head;
         while let Some(recipe) = &self.nodes[&node].recipe {
             suffix.push(recipe);
             node = self.nodes[&node].parent;
         }
-        let Some(Change::Exit { point, .. }) = self.changes.get(&node) else {
-            return Ok(None);
-        };
+        let Some(point) = self.exit_point(node) else { return Ok(None) };
         let mut letters = Vec::new();
         for recipe in suffix.iter().rev() {
             letters.extend(self.kernel.letters(recipe)?);
         }
-        Ok(Some((node, point.as_ref(), letters)))
+        Ok(Some((node, point, letters)))
     }
 
     /// JI.25's solved witness, when no exit is active (JI.26): the chronological literal retained path from the
-    /// session's start to the head, as 600-cell-Full's signed primitive letters. The start must be solved and every node
-    /// on the path a retained commit; otherwise there is no witness, and labels alone are refused
+    /// session's start to the node `head`, as 600-cell-Full's signed primitive letters. The start must be solved and
+    /// every node on the path a retained commit; otherwise there is no witness, and labels alone are refused
     /// (`KN5:input.jumble_on_labels_only`).
-    fn solved_witness(&self) -> Result<Vec<i32>, Error> {
+    fn solved_witness(&self, head: u64) -> Result<Vec<i32>, Error> {
         let labels_only = |detail: &str| Error::new(code::JUMBLE_ON_LABELS_ONLY, detail);
         if self.nodes[&0].digest != self.kernel.solved().digest() {
             return Err(labels_only("the session did not start at solved, so it holds no retained word from solved"));
         }
         let mut path = Vec::new();
-        let mut node = self.head;
+        let mut node = head;
         while node != 0 {
             path.push(node);
             node = self.nodes[&node].parent;
@@ -6945,13 +6962,10 @@ impl<S: Store> CommandLayer<S> {
         }
         // The journal's digest goes on from the last exit on the head's path, which moved no piece.
         let mut known = entry;
-        while known != 0 && !matches!(self.changes.get(&known), Some(Change::Exit { .. })) {
+        while known != 0 && self.exit_point(known).is_none() {
             known = self.nodes[&known].parent;
         }
-        let mut journal = match self.changes.get(&known) {
-            Some(Change::Exit { point, .. }) => point.journal.clone(),
-            _ => WordDigest::of(&[]),
-        };
+        let mut journal = self.exit_point(known).map_or_else(|| WordDigest::of(&[]), |point| point.journal.clone());
         journal.extend(&self.jumble_journal(known, self.head)?);
         let exit = jumble::exit(twists, &self.kernel, &head.derived, &format!("e{entry}"), journal)?;
         if exit.record.get("poses").and_then(Value::as_str) != Some(head.digest.as_str()) {
