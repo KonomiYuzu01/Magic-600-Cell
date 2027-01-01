@@ -230,6 +230,11 @@ fn read_art((r, b, root): ReadCtx<'_, '_>, name: &str, exp: Exp<'_>, stop: &Stop
         if bytes.len() < 12 || bytes[..8] != [0; 8] || 12usize.saturating_add(n) > bytes.len() {
             return Ok(ReadOutcome::Damaged(bytes));
         }
+        // What has another digest than the one that the selection names is damaged, whatever it says of its version or of
+        // the kind of a document.
+        if exp.is_some_and(|(digest, _)| sha256_hex(&bytes) != digest) {
+            return Ok(ReadOutcome::Damaged(bytes));
+        }
         if json::parse(&bytes[12..12 + n])
             .ok()
             .and_then(|v| v.get("version")?.as_i64())

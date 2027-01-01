@@ -1211,20 +1211,19 @@ fn the_inventory_lists_the_recordings_and_whether_they_play() {
     listed(None);
 }
 
-/// An export whose file is there when its session ends is answered as completed, with its answer, though no pump saw its
-/// thread end; one that had not begun to write is cancelled with its session and writes nothing.
+/// An export whose file is there when its session ends is never answered as one that wrote nothing: as completed, with the
+/// digest of its file, though no pump saw its thread end, or as one whose end is not known where its thread is still at it.
+/// One that had not begun to write is cancelled with its session and writes nothing.
 #[test]
 fn a_session_that_ends_answers_its_export_as_the_export_ended() {
     let run = Run::open("ending");
     let folder = run.docs();
-    let export = |name: &str| {
+    let to = |name: &str| {
         let destination = format!("{folder}/{name}");
-        let args = args([("history", "session"), ("format", "c600log"), ("destination", &destination)]);
-        let (command, job) = run.send("file.log.export", args);
-        assert_ne!(job, 0, "the export is a job");
-        command
+        args([("history", "session"), ("format", "c600log"), ("destination", &destination)])
     };
-    let done = export("done.c600log");
+    let (done, job) = run.send("file.log.export", to("done.c600log"));
+    assert_ne!(job, 0, "the export is a job");
     let file = run.docs.join("done.c600log");
     // Runs the job without a look at its end.
     run.pump();
@@ -1233,16 +1232,23 @@ fn a_session_that_ends_answers_its_export_as_the_export_ended() {
         assert!(Instant::now() < end, "the export does not write");
         std::thread::sleep(Duration::from_millis(1));
     }
-    std::thread::sleep(Duration::from_millis(50));
     run.reopen(|| ());
     let receipt = run.ended(&done);
-    assert_eq!(field(&receipt, "outcome"), string("no_effect"), "{}", receipt.canonical());
-    assert_eq!(word(&run.result(&receipt), "sha256").len(), 64);
+    match word(&receipt, "outcome").as_str() {
+        "no_effect" => {
+            let written = c600_digest::sha256_hex(&std::fs::read(&file).expect("the log"));
+            assert_eq!(word(&run.result(&receipt), "sha256"), written);
+        }
+        outcome => assert_eq!(outcome, "unknown_outcome", "{}", receipt.canonical()),
+    }
 
     assert_eq!(run.docs(), folder);
-    let waits = export("waits.c600log");
+    // Sent past the C interface, which would run the job at once: so its thread has not begun when the session ends.
+    // SAFETY: a live handle, used on this thread only.
+    let waits =
+        unsafe { (*run.host).turns_for_test() }.invoke("file.log.export", to("waits.c600log")).expect("a receipt");
     run.reopen(|| ());
-    let receipt = run.ended(&waits);
+    let receipt = run.ended(&waits.command);
     assert_eq!(field(&receipt, "outcome"), string("cancelled"), "{}", receipt.canonical());
     assert_eq!(word(&receipt, "code"), "m6h:cancelled.session_closed");
     assert!(!run.docs.join("waits.c600log").exists());

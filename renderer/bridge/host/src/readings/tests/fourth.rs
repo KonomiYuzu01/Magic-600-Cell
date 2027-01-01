@@ -481,6 +481,8 @@ fn another_request_is_refused() {
         with("depth", Some(text("0.25"))),
         with("named", Some(letters(&[177_120]))),
         with("named", Some(letters(&[-1]))),
+        // No list is longer than the puzzle has pieces, so that none holds the window up.
+        with("named", Some(letters(&vec![0; NP + 1]))),
         with("named", Some(text("all"))),
         with("more", Some(Value::Null)),
         // Numbers that no answer gave: another way to write one, one that binary32 does not hold, and a text of its own.

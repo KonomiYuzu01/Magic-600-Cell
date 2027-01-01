@@ -1796,6 +1796,35 @@ fn r2_1_recover_refuses_io_or_newer_version_and_renames_damaged_selected_texts()
     assert_eq!(fs::read(kept_damaged.path()).unwrap(), damaged_sel);
 }
 
+/// Never: one flipped byte makes the kept texts look like those of a later version, so that nobody can have them back. Their
+/// digest stands in the selection, so it is asked before anything that they say of their version or of a document's kind.
+#[test]
+fn a_flipped_byte_is_damage_and_no_later_version() {
+    for (case, say, by) in [("version", "\"version\":1", 2), ("kind", "\"kind\":\"script\"", 1)] {
+        let tmp = Temp::new(&format!("flipped-{case}"));
+        let mut s = Solve::new(&tmp);
+        s.commit(&[1]);
+        let (mut d, _) = docs(&s.path, s.layer.store());
+        d.restore().unwrap();
+        let id = add_doc(&mut d, "precious");
+        d.exit().unwrap();
+        drop((d, s));
+        let (solve, saves) = (tmp.file("solve"), tmp.file("solve").join("saves"));
+        let selection = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+        let selected = saves.join(selection.get("file").and_then(Value::as_str).unwrap());
+        let mut bytes = fs::read(&selected).unwrap();
+        let at = bytes.windows(say.len()).position(|part| part == say.as_bytes()).unwrap() + say.len() - 1;
+        bytes[at - usize::from(case == "kind")] ^= by;
+        fs::write(&selected, &bytes).unwrap();
+
+        let store = JournalStore::open(Box::new(FsDisk::new(&solve).unwrap())).unwrap();
+        let (again, _) = docs(&solve, &store);
+        assert_ne!(again.restore().unwrap_err().code, c600_session::persist::codes::VERSION, "{case}");
+        again.recover().unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        assert_eq!(again.with(|st| st.document(&id)).unwrap().get("contents"), Some(&text("precious")), "{case}");
+    }
+}
+
 #[test]
 fn r2_2_stop_during_recover_changes_nothing() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

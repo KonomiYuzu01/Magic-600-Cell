@@ -123,11 +123,14 @@ impl Asked {
         let at = at.ok_or_else(|| form(&format!("needs a stop, 0 to {STOPS}, or a depth that it gave")))?;
         let named = fields.get("named").map(|named| {
             let piece = |one: &Value| one.as_i64().filter(|piece| (0..NP as i64).contains(piece));
-            let named: Option<BTreeSet<i64>> = named.as_array()?.iter().map(piece).collect();
+            let named = named.as_array().filter(|named| named.len() <= NP)?;
+            let named: Option<BTreeSet<i64>> = named.iter().map(piece).collect();
             Some(named?.into_iter().collect())
         });
         let named = match named {
-            Some(None) => return Err(form("names pieces by their numbers, 0 to 177,119")),
+            Some(None) => {
+                return Err(form("names pieces by their numbers, 0 to 177,119, and no more of them than there are"))
+            }
             named => named.flatten(),
         };
         Ok(Asked { eye, at, named })
