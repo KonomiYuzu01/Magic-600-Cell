@@ -395,7 +395,7 @@ internal static class K0SeatsUi
 
         // Safe mode is `plain`, with everything where the solver had it.
         tree.Root.Size = new Vector2I(1920, 1080); await Frames(4); frame.SafeLook = true; await Frames(4);
-        Check(PartStyles.Now is PlainStyle && PartStyles.Chosen is Dress, "safe mode keeps the look of the style");
+        Check(PartStyles.IsPlain(PartStyles.Now) && PartStyles.Chosen is Dress, "safe mode keeps the look of the style");
         Check(frame.Places == null && below.Body.GetParent() == null && above.Body.GetParent() == null && frame.FindChild("Seats", true, false) == null, "safe mode keeps a style's seats or a layer"); Check(frame.Model.Arranged() == arranged, "a style changed what the solver arranged");
         frame.Model.Bring("reference"); frame.Reveal(DockSide.Right, Parts.Steps); await Frames(4); Whole(help, "safe mode", false); Whole(steps, "safe mode", false); Once("safe mode"); Mark(help); for (int i = 0; i < 5; i++) await Again(); Whole(help, "safe mode", true); await Keys(help, "safe mode");
         frame.SafeLook = false; await Frames(4); Check(frame.Places != null, "the style does not come back"); Once("after safe mode");
