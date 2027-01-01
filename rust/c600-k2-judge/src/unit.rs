@@ -329,9 +329,36 @@ pub(crate) fn check_imported(report: &Value) -> Result<()> {
     known(nat(report, "ignored_notes")? == 0, "unmatched origin notes in the closed solve")
 }
 
+/// The moves to a line after the `prepared` actions that led to anything but the end of those and the solver's own steps from there. An
+/// undo and a partial one name the prepared action that they take back, and such a move names only the step to which it goes.
+pub(crate) fn astray<'a>(entries: impl Iterator<Item = &'a Value>, prepared: u64) -> BTreeSet<u64> {
+    // For each step its node, for each node the one before it, and for the return to a checkpoint, which has a node of its own, the one
+    // of the checkpoint: the ways of the lines lead on from there.
+    let (mut nodes, mut below, mut marks) = (BTreeMap::from([(0, 0)]), BTreeMap::new(), BTreeMap::new());
+    let (mut at, mut start, mut found) = (0, 0, BTreeSet::new());
+    for (e, number) in entries.filter_map(|e| Some((e, nat(e, "number").ok()?))) {
+        let told = nat(e, "head").ok();
+        let step = e.get("place").and_then(|place| nat(place, "step").ok());
+        let head = told.unwrap_or(at);
+        if step == Some(number) { nodes.insert(number, head); }
+        if let Some(&node) = step.filter(|_| is(e, "return")).and_then(|step| nodes.get(&step)) { marks.insert(head, node); }
+        if head == number && at < number { below.insert(number, at); }
+        at = marks.get(&head).copied().unwrap_or(head);
+        if number <= prepared {
+            start = at;
+        } else if is(e, "branch") {
+            let mut from = at;
+            while from > prepared { from = below.get(&from).copied().unwrap_or(0); }
+            if from != start || told.is_none() { found.insert(number); }
+        }
+    }
+    found
+}
+
 /// No action after the `prepared` ones takes back one of the first `moves`. The steps of the layout history that were prepared come
 /// after the moves, and nobody told the solver to leave those alone.
 pub(crate) fn check_targets(entries: &[Value], prepared: u64, moves: u64) -> Result<()> {
+    ensure(astray(entries.iter(), prepared).is_empty(), "a move to a line left the prepared entries")?;
     let hit = |x: Option<&Value>| x.and_then(Value::as_i64).is_some_and(|t| t >= 1 && (t as u64) <= moves);
     for e in entries.iter().filter(|e| nat(e, "number").is_ok_and(|num| num > prepared)) {
         ensure(!hit(e.get("target")) && !hit(e.get("partial").and_then(|p| p.get("entry"))), "action targeted a prepared entry")?;
@@ -474,7 +501,7 @@ fn general_commits(report: &Value, rows: &[Value], choices: &[Value], prepared: 
             && (task != "EJ" || began(r).is_some_and(|b| b.get("opening") == opened.get("opening"))))
             .ok_or_else(|| gone("action row"))?;
         ensure(act.get("state") == e.get("after"), "another state than the replay's")?;
-        if e.get("before") == e.get("after") && !matches!(string(e, "kind")?, "turn"|"word"|"undo"|"redo"|"partial_undo"|"rollback_step"|"jumble_on"|"jumble_off"|"protection"|"layout_change") { return Ok(()); }
+        if e.get("before") == e.get("after") && !matches!(string(e, "kind")?, "turn"|"word"|"undo"|"redo"|"partial_undo"|"rollback_step"|"branch"|"jumble_on"|"jumble_off"|"protection"|"layout_change") { return Ok(()); }
         let begun = began(act).ok_or_else(|| gone("begin row"))?;
         let begun = find(&|r| is(r, "begin") && string(r, "work").ok() == Some("dispatch")
             && if string(act, "work").ok() == Some("dispatch") { r.get("id") == act.get("id") } else { r.get("command") == begun.get("command") })
@@ -1071,6 +1098,33 @@ mod tests {
     }
 
     /// A report that does not say how many notes it could not place leaves the origin of every macro open.
+    /// Each row is an action's kind, the head after it and the step at which the solver then is, as the replay report has them.
+    #[test]
+    fn a_move_to_a_line_keeps_the_prepared_steps() {
+        let strays = |rows: &[(&str, u64, u64)], prepared: u64| -> Vec<u64> {
+            let rows: Vec<Value> = (1..).zip(rows).map(|(number, &(kind, head, step))| {
+                object([("number", int(number)), ("kind", text(kind)), ("head", int(head)), ("place", object([("step", int(step))]))])
+            }).collect();
+            astray(rows.iter(), prepared).into_iter().collect()
+        };
+        // Two words are prepared. The solver goes back to their end, which is no stray, and then to the first of them, which is.
+        let own = [("word", 1, 1), ("word", 2, 2), ("word", 3, 3), ("branch", 2, 2), ("word", 5, 5), ("branch", 3, 3), ("branch", 1, 1)];
+        assert_eq!(strays(&own, 2), [7]);
+        // The start can end with the return to a checkpoint. That has a node of its own, and a move to the step leads to the
+        // checkpoint's, also where the solver had opened a line there, which has no node.
+        let back = [("word", 1, 1), ("record", 1, 1), ("word", 3, 3), ("return", 4, 1)];
+        let then = |more: &[(&'static str, u64, u64)]| strays(&[&back, more].concat(), 4);
+        assert_eq!(then(&[("word", 5, 5), ("branch", 1, 1), ("word", 7, 7), ("branch", 5, 5)]), [0; 0]);
+        assert_eq!(then(&[("branch", 1, 5), ("word", 6, 6), ("return", 7, 5), ("word", 8, 8), ("branch", 1, 5)]), [0; 0]);
+        // The word that the start took back is above its end and no step of the solver's all the same.
+        assert_eq!(then(&[("branch", 3, 3)]), [5]);
+        let undone = [("word", 1, 1), ("word", 2, 2), ("undo", 1, 1)];
+        assert_eq!(strays(&[&undone[..], &[("branch", 2, 2), ("word", 5, 5), ("branch", 1, 1)]].concat(), 3), [4]);
+        // What does not say its head proves nothing for the solver.
+        let blank = object([("number", int(2)), ("kind", text("branch"))]);
+        assert_eq!(astray([object([("number", int(1)), ("head", int(1))]), blank].iter(), 1).len(), 1);
+    }
+
     #[test]
     fn a_report_says_that_it_placed_every_note() {
         let report = |name: &str, ignored: Value| object([("entries", Value::Array(vec![])), ("actions", int(0)), (name, ignored)]);

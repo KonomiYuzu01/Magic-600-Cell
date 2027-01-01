@@ -135,6 +135,7 @@ impl Played {
             solve = solve.reopen();
             match mode {
                 "m11_set" => _ = solve.send("work.layout.set", hand("ZGVm")),
+                "m11_line" => _ = solve.send("session.branch.select", object([("head", int(2)), ("confirm", Value::Bool(true))])),
                 "m11_undo" => solve.step("layout.undo"),
                 "m11_redo" => {
                     solve.step("layout.undo");
@@ -154,6 +155,17 @@ impl Played {
             }
             if mode == "m1_stored" {
                 solve.send("work.layout.set", hand("YWJj"));
+            }
+        } else if mode.starts_with("line") {
+            // The solver tries something on a line of their own, beside the one that stands, and may take it over.
+            solve.turn(1);
+            solve.turn(3);
+            solve.send("session.branch.open", object([("at", int(1))]));
+            solve.turn(5);
+            solve.send("session.branch.select", object([("head", int(2)), ("confirm", Value::Bool(true))]));
+            solve.step("session.undo");
+            if mode == "line_taken" {
+                solve.send("session.branch.take", object([("line", int(3))]));
             }
         } else if mode == "quick" {
             solve.turn(1);
@@ -1217,6 +1229,33 @@ fn m11_may_undo_the_layout_of_its_start_and_no_move_of_it() {
     let (code, val, _) = Played::new("m11-move", "run1/M11/1", "M11", "m11_move").run_unit("verdict.json");
     assert_eq!((code, v(&val, "general")), (2, &text("Failed")), "{}", val.canonical());
     assert!(v(&val, "reasons").canonical().contains("action targeted a prepared entry"), "{}", val.canonical());
+    // Nor by going to another step of it, which no number of a prepared action tells.
+    let (code, val, _) = Played::new("m11-line", "run1/M11/1", "M11", "m11_line").run_unit("verdict.json");
+    assert_eq!((code, v(&val, "general")), (2, &text("Failed")), "{}", val.canonical());
+    assert!(v(&val, "reasons").canonical().contains("a move to a line left the prepared entries"), "{}", val.canonical());
+}
+
+/// A move between the lines has a press of the solver as a turn has, although it has no turn of its own, and no answer depends on
+/// whether the line at the end was taken over.
+#[test]
+fn a_unit_over_lines_has_its_presses_and_ends_where_the_solver_is() {
+    let answers = ["line", "line_taken"].map(|mode| {
+        // EJ asks for no state at its end, so its general part is what is seen here.
+        let p = Played::new(&format!("lines-ej-{mode}"), "run1/EJ/1", "EJ", mode);
+        let (code, val, _) = p.run_unit("verdict.json");
+        assert_eq!((code, v(&val, "general")), (4, &text("Passed")), "{mode}: {}", val.canonical());
+        p.edit(|stream, _, _| {
+            let moved = hash("session.branch.open");
+            set(stream.iter_mut().find(|r| is(r, "dispatch") && v(r, "row") == &moved).unwrap(), "press", int(0));
+        });
+        assert_eq!(p.verdict("unpressed.json").0, 2, "{mode}");
+        // Three commits are far from a finished solve, so ES fails in both, and in both for the same reasons.
+        let (code, val, err) = Played::new(&format!("lines-es-{mode}"), "run1/ES/1", "ES", mode).run_unit("verdict.json");
+        assert_eq!((code, v(&val, "verdict")), (2, &text("Failed")), "{mode}: stderr={err} {}", val.canonical());
+        assert_eq!(v(v(&val, "facts"), "commit_count"), &int(3), "{mode}: {}", val.canonical());
+        v(&val, "reasons").clone()
+    });
+    assert_eq!(answers[0], answers[1]);
 }
 
 #[test]

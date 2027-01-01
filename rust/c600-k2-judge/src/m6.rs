@@ -88,7 +88,8 @@ fn general(rows: &[Value], report: &Value, prepared: u64) -> Outcome {
     let behind = |v: Option<&Value>| v.and_then(Value::as_i64).is_some_and(|v| v >= 1 && v as u64 <= prepared);
     let went = |e: &Value| behind(e.get("target")) || behind(e.get("partial").and_then(|p| p.get("entry")));
     let Ok(mut own) = steps(report, prepared) else { return Unprovable };
-    if own.any(went) || rows.iter().any(|r| is(r, "refused") && n(r, "actions").is_ok_and(|v| v != 0)) { return Failed }
+    let astray = || report.get("entries").and_then(Value::as_array).is_some_and(|all| !unit::astray(all.iter(), prepared).is_empty());
+    if own.any(went) || astray() || rows.iter().any(|r| is(r, "refused") && n(r, "actions").is_ok_and(|v| v != 0)) { return Failed }
     let open = |r: &Value| is(r, "exit") && n(r, "code") != Ok(0) || is(r, "stop") && n(r, "lost") != Ok(0) || m1::unended(r);
     if rows.iter().any(open) { Unprovable } else { Passed }
 }

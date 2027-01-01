@@ -328,6 +328,15 @@ impl Solve {
         r
     }
 
+    /// A press that the program may refuse, and whether it did something.
+    pub fn tried(&mut self, row: &str, args: Value) -> bool {
+        match self.shell.invoke(&mut self.layer, row, args).unwrap().status {
+            Status::Completed(_) | Status::Committed(_) => true,
+            Status::Refused(_) => false,
+            other => panic!("{row} {other:?}"),
+        }
+    }
+
     pub fn refused(&mut self, row: &str, args: Value) {
         let r = self.shell.invoke(&mut self.layer, row, args).unwrap();
         assert!(matches!(r.status, Status::Refused(_)), "{row} {:?}", r.status);
@@ -565,9 +574,11 @@ impl Solve {
 
     /// The same turn with Jumble on.
     pub fn pose(&mut self, m: i64) {
+        self.send("jumble.twist.menu", self.pose_args(m));
+    }
+    pub fn pose_args(&self, m: i64) -> Value {
         let (cap, letter) = self.item(m);
-        let revision = self.layer.revision().to_json();
-        self.send("jumble.twist.menu", object([("cap", cap), ("letter", letter), ("revision", revision)]));
+        object([("cap", cap), ("letter", letter), ("revision", self.layer.revision().to_json())])
     }
 
     /// One stretch of a long solve, 17 actions: a macro, a typed word, turns, a note and steps of both histories.
