@@ -11,7 +11,7 @@ Branch `claude/k2-wiring-2`. Everything below was found on <HEAD>, on Linux and 
 | W8, a picture as a file, the replay | `8813e51c`, and `b3dba7b2` (only names) | [W8](reads/W8.md) |
 | W9, the starts and checks of the lessons, with the stage 3 player | `077e8679` | [W9](reads/W9.md) |
 | W13, the log of a solve that had Jumble on | `85e29e56` | [W13](reads/W13.md) |
-| W4, things in a practice copy | `3492f856`; still to come: `f99ec102`, `f4f82341` | [W4](reads/W4.md): one hang, open |
+| W4, things in a practice copy | `3492f856`; still to come: up to `4a0ce3ff` | [W4](reads/W4.md): one hang, repaired in `4a0ce3ff` |
 
 After its read, the line of W9 got one more commit, `077e8679`. It touches the stage 3 player's tests, its sample arguments and its page only; I read the whole difference and nothing blocks. The same holds for W8's last commit, `8813e51c`.
 

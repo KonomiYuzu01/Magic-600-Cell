@@ -35,8 +35,10 @@ W4 was built before the library of saved versions and the consents for the texts
 
 Open, in this order:
 
-1. **The hang (must be repaired).** `lifecycle/openings.rs`, `impl Drop for Openings`: when a copy has its place and the window has not taken it yet, `now.ready` is set and the worker has no job, but `next(late)` waits for one. Smallest repair: `late` only when `now.ready.is_none()`. The test is written and has not run: `the_end_of_the_program_waits_for_no_copy_that_waits_for_the_window` in `host/tests/openings/practice.rs`. It should be red before the repair.
-2. Merge `f99ec102` and `f4f82341` (`claude/bold-ptolemy-6aszia`). I read the first; nothing blocks. The second changes tests and a page only.
+1. **Merge `claude/bold-ptolemy-6aszia` at `4a0ce3ff`.** It holds three commits after `3492f856`.
+   - `4a0ce3ff` repairs the hang that the read of W4 found: the end of the program waits only while the worker still has an answer to give. I read its whole difference, and nothing blocks. Its author reports the new test red without the repair, and green with it together with the two tests beside it (Linux); I have not run them. With it [reads/W4.md](reads/W4.md) can say MERGE.
+   - `f99ec102`: I read it, and nothing blocks. `f4f82341` changes tests and a page only.
+2. My own test of the hang, `the_end_of_the_program_waits_for_no_copy_that_waits_for_the_window` in `host/tests/openings/practice.rs`, never ran. Take it out at that merge: `the_window_closes_before_it_goes_to_the_copy` tests the same and more.
 3. Name the kind `consent` and the library in `W4-window.md`.
 4. Unused imports in `host/src/lifecycle.rs`: `Revision`, `SET_SAVE_ROW`, `saved_set_record`.
 5. R0's tests that take a rescue once with `run.take(job)` need `run.enters(job)` now, since a copy is taken in two steps.
