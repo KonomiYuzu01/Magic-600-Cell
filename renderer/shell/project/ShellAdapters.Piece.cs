@@ -47,8 +47,8 @@ internal sealed partial class PieceAdapter : IPieceAdapter
         }
         _seat = seat;
         var strip = _strip = new PieceButtonsUi(_buttons, () => seat.Frame.Tokens, Why, Press);
-        seat.Frame.Overlays.AddChild(strip);
-        seat.Frame.Overlays.MoveChild(strip, 0);
+        seat.Frame.Signs.AddChild(strip);
+        seat.Frame.Signs.MoveChild(strip, 0);
         seat.Frame.Recoloured += strip.Dress;
         seat.Frame.Rebuilt += strip.Dress;
     }

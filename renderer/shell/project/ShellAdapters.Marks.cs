@@ -34,7 +34,7 @@ internal sealed class PuzzleMarksOverlay
     public void Attach(AdapterSeat seat)
     {
         var layer = _layer = new PuzzleMarksLayer(() => seat.Frame.Tokens);
-        seat.Frame.Overlays.AddChild(layer); seat.Frame.Overlays.MoveChild(layer, 0);
+        seat.Frame.Signs.AddChild(layer); seat.Frame.Signs.MoveChild(layer, 0);
         seat.Feed.Received += _model.Take; seat.Feed.Closed += _model.Close;
         seat.Frame.Rebuilt += Redraw; seat.Frame.Recoloured += Redraw;
         if (seat.Feed.Last is { } last) _model.Take(last);
@@ -63,7 +63,7 @@ internal sealed class PuzzleMarksOverlay
             SyncLine(seat);
             return;
         }
-        if (layer.GetIndex() != 0) seat.Frame.Overlays.MoveChild(layer, 0);
+        if (layer.GetIndex() != 0) seat.Frame.Signs.MoveChild(layer, 0);
         // The views are read in each step while marks stand, as for the strip's squares: what they are decides, no memory of it.
         (long views, _, _stepPanes) = seat.Panes(tables.Core);
         _stepTables = tables;

@@ -82,6 +82,11 @@ internal static class K2FrameUi
         Control drawer = Part<Control>("RightDrawer"); float wide = drawer.Size.X;
         Check(wide >= least && frame.DrawerOpen, $"the drawer is {wide} px wide"); Check(Part<Control>("GlobalFrame").GetGlobalRect().IsEqualApprox(views), "the views moved for a drawer");
         Check(frame.OnDrawer(drawer.GetGlobalRect().GetCenter()), "a press on the drawer would be the view's");
+        // The drawer covers what is drawn over a view: no sign lies over it, and none under it has the pointer. Beside it the sign has both.
+        var mark = new Panel { Name = "mark", MouseFilter = Control.MouseFilterEnum.Stop, Size = new Vector2(wide + 80, 60), Position = drawer.GetGlobalRect().GetCenter() - new Vector2(wide / 2 + 60, 30) }; frame.Signs.AddChild(mark);
+        Vector2 on = drawer.GetGlobalRect().GetCenter(), beside = new(drawer.GetGlobalRect().Position.X - 40, on.Y); Point(on); await Frames(2); Control? has = port.GuiGetHoveredControl();
+        Check(has != null && (has == drawer || drawer.IsAncestorOf(has)), $"a sign under the drawer has the pointer on it: {has?.Name}"); Point(beside); await Frames(2); Check(port.GuiGetHoveredControl() == mark, "a sign over the view beside the drawer has not the pointer");
+        Check(mark.IsGreaterThan(Part<Control>("GlobalFrame")) && drawer.IsGreaterThan(mark) && frame.Overlays.IsGreaterThan(drawer), "the sign is drawn over the drawer, or under the view"); mark.QueueFree(); await Frames(1);
         // The thick frame is drawn over the edge of its pane: what each pane holds begins and ends beside it, in the drawer, the docks and the free panes.
         Control[] rooms = frame.FindChildren("RingRoom", "", true, false).OfType<Control>().Where(room => room.IsVisibleInTree()).ToArray(); int ring = FrameFit.RingWidth(frame.Tokens.Px("focus.width"));
         Check(rooms.Any(drawer.IsAncestorOf) && rooms.Length >= 2, $"{rooms.Length} panes have a room for the frame");

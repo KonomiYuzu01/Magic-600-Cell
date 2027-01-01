@@ -223,7 +223,7 @@ public sealed partial class RadialOverlay : ChromeOverlay
         Point(-1);
     }
 
-    public override void _Input(InputEvent input)
+    protected override void Heard(InputEvent input)
     {
         if (!IsOpen || heldKey == null) return;
         if (input is InputEventMouseMotion motion)

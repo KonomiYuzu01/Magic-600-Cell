@@ -125,7 +125,69 @@ public abstract partial class ChromeOverlay : Control
     protected void SeeAgain() => Safe.Raise(Opening);
     // A key pressed while the overlay is open and no text field holds the focus; true when the overlay used it.
     public virtual bool Key(string key) => false;
-    public void Close() { if (!Visible) return; FinishOpening(); Visible = false; Safe.Raise(Closed); }
+    public void Close()
+    {
+        if (!Visible) return;
+        FinishOpening(); Visible = false;
+        Control? had = behind; behind = null;
+        if (had != null && IsInstanceValid(had) && had.IsVisibleInTree() && GetViewport().GuiGetFocusOwner() == null) had.GrabFocus();
+        Safe.Raise(Closed);
+    }
+
+    // ----- the keyboard while it is open -----
+
+    private static readonly (string Action, Side Side)[] Arrows = { ("ui_left", Side.Left), ("ui_right", Side.Right), ("ui_up", Side.Top), ("ui_down", Side.Bottom) };
+    // What had the keyboard behind this overlay when a key came. It has it again when the overlay closes, unless something else does.
+    private Control? behind;
+    private bool Holds(Control control) => control == this || IsAncestorOf(control);
+
+    // What an overlay itself hears of the window's input, before its keyboard is kept.
+    protected virtual void Heard(InputEvent input) { }
+
+    // K2: the keyboard is the overlay's while it is open. Tab and Shift+Tab go round inside it, no arrow key leaves it, and what has the
+    // keyboard behind it gets no key: the key is then the frame's, which asks the overlay first (ChromeFrame.Press). Sealed, so that no
+    // sheet, question or menu can be without it. Around an overlay that is docked the frame is in use, and keeps its own keys.
+    public sealed override void _Input(InputEvent input)
+    {
+        Heard(input);
+        if (!IsOpen || input is not InputEventKey { Pressed: true } || !IsInsideTree() || GetViewport().IsInputHandled()) return;
+        Control? owner = GetViewport().GuiGetFocusOwner();
+        if (owner != null && !Holds(owner))
+        {
+            if (MouseFilter == MouseFilterEnum.Ignore) return;
+            behind = owner; owner.ReleaseFocus(); owner = null;
+        }
+        bool back = input.IsActionPressed("ui_focus_prev", true, true);
+        if (back || input.IsActionPressed("ui_focus_next", true, true))
+        {
+            if (owner is TextEdit { Editable: true }) return; // it writes a tab
+            Round(owner, back); GetViewport().SetInputAsHandled();
+            return;
+        }
+        if (owner == null) return;
+        foreach ((string action, Side side) in Arrows)
+        {
+            if (!input.IsActionPressed(action, true, true)) continue;
+            // The engine looks for the nearest control of the window. Where that one lies outside, the arrow stays where it is.
+            owner.SetFocusNeighbor(side, new NodePath());
+            if (owner.FindValidFocusNeighbor(side) is { } next && !Holds(next)) owner.SetFocusNeighbor(side, owner.GetPathTo(owner));
+        }
+    }
+
+    private void Round(Control? from, bool back)
+    {
+        Control? next = from == null ? null : back ? from.FindPrevValidFocus() : from.FindNextValidFocus();
+        if (next == null || !IsAncestorOf(next)) next = End(this, back);
+        next?.GrabFocus();
+    }
+
+    // The first or the last control of a part that takes the keyboard, in the engine's own order; null where it has none.
+    private static Control? End(Control of, bool last)
+    {
+        var seen = new List<Control>();
+        for (Control? next = of.FindNextValidFocus(); next != null && of.IsAncestorOf(next) && !seen.Contains(next); next = next.FindNextValidFocus()) seen.Add(next);
+        return last ? seen.LastOrDefault() : seen.FirstOrDefault();
+    }
 }
 
 // The command palette (ADR-D01.18): every command of the registry, filtered by what is typed and ordered only

@@ -380,6 +380,10 @@ public sealed partial class ChromeFrame : Control
     private string? message; private bool messageWarns;
     // In-window overlays (palette, shortcut sheet, radial menus) live above the frame and survive its rebuilds.
     public Control Overlays { get; } = new() { Name = "Overlays", MouseFilter = MouseFilterEnum.Ignore };
+    // K2: what is drawn over a view's picture has this one layer: marks, squares, rings, the grip's directions, the arrows at the edge and the
+    // buttons beside a piece. It lies over the views and their band, and under a side panel's drawer and every overlay, for the eye and for a press.
+    public Control Signs { get; } = new() { Name = "Signs", MouseFilter = MouseFilterEnum.Ignore };
+    private readonly Control drawers = new() { Name = "Drawers", MouseFilter = MouseFilterEnum.Ignore };
     // The state of each dock panel: empty, loading, error, stale or busy (ADR-D01.33).
     public PanelStates PanelStates { get; } = new();
     public MotionTable? Motions { get; set; }
@@ -516,7 +520,7 @@ public sealed partial class ChromeFrame : Control
         // laid out shows it then.
         PanelStates.Changed += () => { if (PanelStates.TwoAxes && !dirty && IsInstanceValid(this)) ShowActivity(); };
         Build();
-        AddChild(Overlays); Overlays.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        foreach (Control layer in new[] { Signs, drawers, Overlays }) { AddChild(layer); layer.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); }
         AddChild(noticeCard); noticeTip.AddChild(noticeWhole); AddChild(noticeTip);
         AddChild(new NumberKeeper(), false, InternalMode.Back);
     }
@@ -1213,7 +1217,7 @@ public sealed partial class ChromeFrame : Control
         foreach (Pane pane in panes.Values) ChromeWidgets.Detach(pane.Content);
         ChromeWidgets.Detach(globalContent); ChromeWidgets.Detach(localContent); ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health); ChromeWidgets.Detach(strip); ChromeWidgets.Detach(topStrip); ChromeWidgets.Detach(seam); ChromeWidgets.Detach(pairHead);
         ChromeWidgets.Detach(documentRow); ChromeWidgets.Detach(KeyCaps); ChromeWidgets.Detach(band);
-        rings.Clear(); drawer = null;
+        rings.Clear(); drawer = null; SessionWidgets.Clear(drawers); drawers.Visible = true;
         if (root != null) { RemoveChild(root); root.QueueFree(); }
         Theme = ChromeTheme.Build(Tokens);
         bool focus = Model.FocusMode;
@@ -1286,14 +1290,9 @@ public sealed partial class ChromeFrame : Control
             var (bottom, natural, lines) = BottomDock(); centre.Add(bottom, natural, lines: lines);
             SideDock(docks[0], DockSide.Left, atLeft, left, leftWidth, room - rightWidth);
             SideDock(docks[1], DockSide.Right, atRight, right, rightWidth, room - leftWidth);
-            if (overLeft || overRight)
-            {
-                var over = new Control { Name = "Drawers", MouseFilter = MouseFilterEnum.Ignore }; window.AddChild(over);
-                Drawer(over, middle, docks[overLeft ? 0 : 1], overLeft ? DockSide.Left : DockSide.Right, (overLeft ? atLeft : atRight)!, rails);
-            }
+            if (overLeft || overRight) Drawer(drawers, middle, docks[overLeft ? 0 : 1], overLeft ? DockSide.Left : DockSide.Right, (overLeft ? atLeft : atRight)!, rails);
         }
         AddBand(window, centre, line);
-        if (window.GetNodeOrNull("Drawers") is { } drawers) window.MoveChild(drawers, -1);
         if (KeyCaps is { } caps) { column.AddChild(caps); caps.Dress(); }
         if (PanelStates.TwoAxes) ShowActivity();
         Safe.Raise(Rebuilt);

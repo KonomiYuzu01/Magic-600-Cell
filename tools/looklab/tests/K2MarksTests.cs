@@ -197,8 +197,8 @@ internal static partial class Program
     private static void K2MarksDistinctFormTokensAndUnderProgramMarks()
     {
         string adapter = Repo(K2MarksAdapterPath);
-        // Placed at Overlays index 0 beneath Target, buffers, Wanted and found place, and ignores pointer.
-        K2P4InOrder(adapter, "overlay z-order", "Overlays.AddChild(", "Overlays.MoveChild(");
+        // Placed at Signs index 0 beneath Target, buffers, Wanted and found place, and ignores pointer.
+        K2P4InOrder(adapter, "overlay z-order", "Signs.AddChild(", "Signs.MoveChild(");
         Check(adapter.Contains("MoveChild(layer, 0)", StringComparison.Ordinal) || adapter.Contains("MoveChild(marks, 0)", StringComparison.Ordinal), "not placed at overlay index 0");
         Check(adapter.Contains("MouseFilterEnum.Ignore", StringComparison.Ordinal), "takes pointer input from puzzle");
         // Distinct forms: ring (DrawArc), brackets (DrawPolyline), small diamond (DrawPolyline), double ring (two DrawArcs), dashed line + arrow.

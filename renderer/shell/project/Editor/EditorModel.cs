@@ -261,6 +261,49 @@ internal sealed class OpenWord
     public static string Said(string line, string now) => line.Replace(Open, now, StringComparison.Ordinal);
 }
 
+/// <summary>The panel's poll of the newest run, without the panel (K2): it takes each answer of the host, and before anything new is told, no
+/// line says any more of an earlier preview that it can be committed.</summary>
+internal sealed class RunPoll
+{
+    private readonly OpenWord _word = new();
+
+    /// <summary>The answer that was taken last.</summary>
+    public string Answer { get; private set; } = string.Empty;
+
+    /// <summary>What that answer told.</summary>
+    public ProgramLeft Newest { get; private set; } = ProgramLeft.None;
+
+    /// <summary>Whether this answer tells something new. lines: what the scripts have that are not shown. line: what the panel's line says; where
+    /// it speaks of a preview that is open no more, says gets its new words.</summary>
+    public bool Takes(string answer, ScriptLines lines, string line, Action<string> says)
+    {
+        Answer = answer;
+        // What a turned control makes of the last result is no other end of a run (EditorPanel.Beside).
+        var told = Newest.Told;
+        Newest = ProgramLeft.Of(answer);
+        if (Newest.Told == told)
+        {
+            return false;
+        }
+        using var newest = JsonDocument.Parse(answer);
+        if (_word.Now(newest.RootElement.GetProperty("result")) is { } over)
+        {
+            lines.Previews(over);
+            if (OpenWord.Said(line, over) is var now && now != line)
+            {
+                says(now);
+            }
+        }
+        return true;
+    }
+
+    /// <summary>The next answer is read anew, whatever it is.</summary>
+    public void Again() => Answer = string.Empty;
+
+    /// <summary>Another solve is open.</summary>
+    public void Leave() => (Answer, Newest) = (string.Empty, ProgramLeft.None);
+}
+
 /// <summary>Whether what the panel's line would say of a run is about the script that the field shows (K2): a line about one script's run never
 /// stands on another. The Console and the views tell of every run. A run is of the script that its version was activated from, and of any
 /// script that has the text of that version, as one that was closed and opened again.</summary>

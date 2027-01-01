@@ -98,7 +98,9 @@ internal static partial class Program
         foreach (string key in new[] { "Escape", "J", "Shift+N", "1", "Space", "Enter", "Shift+Enter", "Ctrl+Enter", "Ctrl+Z", "Ctrl+Y", "Ctrl+Alt+Z", "F1", "F6", "Alt+N", "Tab", "Delete", "Ctrl+S", "Alt+Left" }) Check(!KeyMapModel.ReadKeeps(key), key + " is lost in a text that is only read");
         Check(Read("app/Chrome/Ui/OrbitPage.cs").Contains("new ReadText { Name = ReferenceName,", StringComparison.Ordinal), "the seed is another text");
         string text = Read("app/Chrome/Ui/ReadText.cs"); K2P4InOrder(text, "the text that is only read", "public override void _Input(InputEvent @event)", "if (!HasFocus()) return;", "!KeyMapModel.ReadKeeps(", "HasPoint(press.Position)", "if (goes) ReleaseFocus();");
-        Check(!Regex.IsMatch(text, "SetInputAsHandled|AcceptEvent"), "the text spends the key that it gives back");
+        // Only a text in a box of its own spends a key: the Esc that closes the box. The seed's has none.
+        Check(Regex.Matches(text, "SetInputAsHandled|AcceptEvent").Count == 1 && text.Contains("if (Escaped != null && @event is InputEventKey { Pressed: true, Keycode: Key.Escape }) { GetViewport().SetInputAsHandled(); Escaped(); return; }", StringComparison.Ordinal)
+            && !Read("app/Chrome/Ui/OrbitPage.cs").Contains("Escaped", StringComparison.Ordinal), "the text spends the key that it gives back");
     }
 
     // On a narrow rail a number is wider than its cell: a press on it took the neighbour.

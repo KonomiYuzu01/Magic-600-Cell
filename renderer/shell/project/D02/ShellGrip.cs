@@ -70,9 +70,9 @@ public static partial class ShellGrip
         host.Grip = Model;
         host.GripRow = Request;
         var layer = _layer = new GripLayer(frame) { Name = "GripMarks", MouseFilter = Control.MouseFilterEnum.Ignore };
-        frame.Overlays.AddChild(layer);
+        frame.Signs.AddChild(layer);
         layer.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        frame.Overlays.MoveChild(layer, 0);
+        frame.Signs.MoveChild(layer, 0);
         Model.Changed += CancelGesture;
         ShellPick.SelectionChanged += CancelGesture;
         frame.TreeExiting += () =>

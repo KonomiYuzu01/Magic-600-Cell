@@ -199,7 +199,7 @@ internal static partial class Program
         // The editor's finding is of the text that the field still has, and its own list is only for a window without a frame.
         InOrder(Body(editor, "private void Diagnosed(string diagnosis)"), "a finding", "_ask?.Text == _code.Text", "D03.DocumentProblems.Checked("); Check(editor.Contains("_diagnostics.Visible = !pane", StringComparison.Ordinal), "the editor's own list stays beside Problems");
         // A run goes to the Console once, and a long answer is not asked for in every frame.
-        InOrder(Body(editor, "private void Pump()"), "a run's end", "host.ProgramEnds(Context.HostHandle, _ends.Session, _ends.Last)", "_ends.Read(", "_shown.Length /", "return;", "host.ProgramResult(", "Shown(run, result);"); Check(!Regex.IsMatch(Body(editor, "private void Shown("), @"GetProperty\(""output""\)\.GetString\(\)\?\.Trim\(\)\}"), "the status line has a whole output");
+        InOrder(Body(editor, "private void Pump()"), "a run's end", "host.ProgramEnds(Context.HostHandle, _ends.Session, _ends.Last)", "_ends.Read(", "_poll.Answer.Length /", "return;", "host.ProgramResult(", "Shown(run, result);"); Check(!Regex.IsMatch(Body(editor, "private void Shown("), @"GetProperty\(""output""\)\.GetString\(\)\?\.Trim\(\)\}"), "the status line has a whole output");
         // The Console adds the new lines to those that stand.
         InOrder(Body(panels, "private void Follow()"), "a new line", "Model.Logged - drawn", "TakeLast(", "List.AddChild(", "List.RemoveChild("); Check(!panels.Split("class FeedbackPanel")[1].Contains("model.Changed += Refresh;", StringComparison.Ordinal), "each line draws every other again");
     }

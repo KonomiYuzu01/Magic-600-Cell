@@ -47,8 +47,8 @@ internal sealed class SignsAdapter : ISignsAdapter
         if (ShellChrome.SampleOn || seat.Library is null || seat.Host == IntPtr.Zero) return;
         _seat = seat;
         var ui = _ui = new EdgeSignsUi(() => seat.Frame.Tokens, () => seat.Frame.Keys?.KeysFor(EdgeSigns.Row, null) ?? "", Go);
-        seat.Frame.Overlays.AddChild(ui);
-        seat.Frame.Overlays.MoveChild(ui, 0);
+        seat.Frame.Signs.AddChild(ui);
+        seat.Frame.Signs.MoveChild(ui, 0);
         seat.Frame.Rebuilt += Again;
         seat.Frame.Recoloured += Again;
         D02.ShellPick.PlacesChanged += Again;

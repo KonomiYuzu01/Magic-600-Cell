@@ -98,7 +98,60 @@ internal static class K2SmallUi
             Check(!frame.Keyless(at + Vector2.One), $"a press on a window over {name} is one on {name}"); over.QueueFree(); await Frames(1);
         }
         Vector2 free = frame.Global.Slot.GetGlobalRect().GetCenter(); Point(free); await Frames(1); Check(!frame.Keyless(free), "a press on the picture of a view has no view"); frame.States.Say(Special.Recording, null); await Frames(2);
+        // Esc closes the whole message in Problems, and the row that it came from has the keyboard.
+        var faults = new FeedbackModel(); faults.Report(Severity.Error, "`unit` is not bound", "Untitled script 1", 3);
+        var problems = new FeedbackPanel(faults, FeedbackPanel.Kind.Problems, () => frame.Tokens) { Size = new Vector2(700, 200) }; frame.AddChild(problems); problems.Refresh(); await Frames(2);
+        Button all = problems.FindChildren("*", nameof(Button), true, false).OfType<Button>().First(button => button.Text == "Show all"); var whole = (Control)problems.FindChild("WholeProblem", true, false);
+        all.EmitSignal(BaseButton.SignalName.Pressed); await Frames(1); Check(whole.Visible && whole.HasFocus(), "the fixture: no whole message"); await Push(Key.Escape); Check(!whole.Visible && all.HasFocus(), "Esc leaves the whole message, and the keyboard with " + Where());
+        Check(!problems.CloseWhole(), "a box that is closed is closed again"); all.EmitSignal(BaseButton.SignalName.Pressed); port.GuiReleaseFocus(); Check(problems.CloseWhole() && !whole.Visible && !all.HasFocus(), "closed from elsewhere it takes the keyboard"); problems.QueueFree(); await Frames(1);
+
+        await Sheets(frame, root, Frames, Check);
         if (bad.Count > 0) throw new Exception("the small repairs: " + string.Join("; ", bad));
         GD.Print("LOOKLAB_K2_SMALL_PASS");
+    }
+
+    // Every sheet, question, menu and finder there is: while it is open the keyboard goes round inside it, and no key reaches a control
+    // behind it. They are found as what derives from ChromeOverlay, so a new one is in the walk, or stops it, by itself.
+    private static async Task Sheets(ChromeFrame frame, string root, Func<int, Task> frames, Action<bool, string> check)
+    {
+        Viewport port = frame.GetViewport(); int pressed = 0;
+        void Strike(Key key, bool shift = false, char sign = '\0') { foreach (bool down in new[] { true, false }) port.PushInput(new InputEventKey { Keycode = key, PhysicalKeycode = key, ShiftPressed = shift, Unicode = sign, Pressed = down }); }
+        async Task Push(Key key, bool shift = false, char sign = '\0') { Strike(key, shift, sign); await frames(1); }
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(root, "docs/progress/1.0/command-table.json"))); Keymap keymap = frame.Keys!;
+        Func<string, string?, string?> may = (_, _) => null;
+        object Give(Type type) => type == typeof(Func<TokenSet>) ? () => frame.Tokens : type == typeof(CommandRegistry) ? registry : type == typeof(Keymap) ? keymap : type == typeof(Func<Keymap>) ? () => keymap
+            : type == may.GetType() ? may : type == typeof(Func<int?>) ? () => (int?)null : type == typeof(Func<string?>) ? () => (string?)null : type == typeof(PaletteModel) ? new PaletteModel(registry, keymap, may)
+            : type == typeof(CapPrompt) ? new CapPrompt(CapMapModel.Pending, _ => null) : Activator.CreateInstance(type)!;
+        void Opens(ChromeOverlay sheet) { if (sheet is ContextMenuOverlay menu) menu.Open(new ContextMenu(new RadialMenu("walk", "Walk", new RadialEntry[] { new("command.find", null, null), new("session.undo", null, null) }), null), keymap, new Vector2(600, 200)); else sheet.Open(); }
+        var behind = new Button { Name = "behind", Text = "behind", FocusMode = Control.FocusModeEnum.All, Position = new Vector2(500, 300) }; behind.Pressed += () => pressed++;
+        var box = new LineEdit { Name = "box", Position = new Vector2(560, 340), Size = new Vector2(200, 30) }; frame.AddChild(behind); frame.AddChild(box); frame.MoveChild(behind, 1); frame.MoveChild(box, 2);
+        Type[] kinds = typeof(ChromeOverlay).Assembly.GetTypes().Where(type => type.IsSubclassOf(typeof(ChromeOverlay)) && !type.IsAbstract).ToArray(); check(kinds.Length > 9, "the walk finds too few overlays: " + kinds.Length);
+        foreach (Type kind in kinds)
+        {
+            ChromeOverlay? stood = frame.Overlays.GetChildren().OfType<ChromeOverlay>().FirstOrDefault(one => one.GetType() == kind);
+            ChromeOverlay sheet = stood ?? (ChromeOverlay)kind.GetConstructors()[0].Invoke(kind.GetConstructors()[0].GetParameters().Select(one => Give(one.ParameterType)).ToArray());
+            if (stood == null) frame.Overlays.AddChild(sheet);
+            Button first = new() { Name = "first", Text = "first", FocusMode = Control.FocusModeEnum.All, Position = new Vector2(300, 400) }, last = new() { Name = "last", Text = "last", FocusMode = Control.FocusModeEnum.All, Position = new Vector2(400, 400) };
+            sheet.AddChild(first); sheet.AddChild(last);
+            bool Inside() => port.GuiGetFocusOwner() is { } owner && sheet.IsAncestorOf(owner);
+            string Where() => $"{kind.Name}: {port.GuiGetFocusOwner()?.Name.ToString() ?? "nothing"} has the keyboard";
+            // A control behind it still has the keyboard, or gets it while the sheet is open: no key is its.
+            async Task Behind(Control has, Key key, char sign = '\0') { if (!sheet.IsOpen) Opens(sheet); await frames(1); has.GrabFocus(); await Push(key, sign: sign); check(!has.HasFocus(), $"{key} leaves the keyboard behind the sheet; {Where()}"); }
+            await Behind(behind, Key.Enter); await Behind(behind, Key.Space, ' '); await Behind(behind, Key.Down); await Behind(box, Key.A, 'a');
+            check(pressed == 0 && box.Text.Length == 0, $"{kind.Name}: a key went to what lies behind it ({pressed} presses, \"{box.Text}\")"); pressed = 0; box.Text = "";
+            sheet.Close(); await frames(1); check(box.HasFocus(), "closed, it does not give the keyboard back; " + Where());
+            foreach (bool back in new[] { false, true })
+            {
+                if (!sheet.IsOpen) Opens(sheet); await frames(1); behind.GrabFocus(); await Push(Key.Tab, back); check(Inside(), $"{(back ? "Shift+Tab" : "Tab")} from behind the sheet; {Where()}");
+                first.GrabFocus(); bool round = false, other = false;
+                for (int i = 0; i < 2000 && !round; i++) { Strike(Key.Tab, back); if (!Inside()) break; round = first.HasFocus(); other |= last.HasFocus(); }
+                check(round && other, $"{(back ? "Shift+Tab" : "Tab")} does not go round; {Where()}");
+            }
+            foreach (Control from in new[] { first, last })
+                foreach (Key arrow in new[] { Key.Left, Key.Right, Key.Up, Key.Down }) { from.GrabFocus(); for (int i = 0; i < 4; i++) { Strike(arrow); check(Inside(), $"{arrow} leaves the sheet; {Where()}"); } }
+            sheet.Close(); first.QueueFree(); last.QueueFree(); if (stood == null) sheet.QueueFree(); await frames(1);
+        }
+        behind.QueueFree(); box.QueueFree(); await frames(1);
+        GD.Print($"LOOKLAB_K2_SHEETS walked={kinds.Length}");
     }
 }

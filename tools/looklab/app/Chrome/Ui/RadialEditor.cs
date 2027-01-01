@@ -151,7 +151,7 @@ public sealed partial class RadialEditor : ChromeOverlay
     }
 
     // The end of a drag, wherever the pointer is released.
-    public override void _Input(InputEvent input)
+    protected override void Heard(InputEvent input)
     {
         if (!IsOpen || (dragEntry < 0 && dragRow == null) || input is not InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false }) return;
         Vector2 at = ring.GetLocalMousePosition() - hub;

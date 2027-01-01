@@ -757,14 +757,14 @@ internal static partial class Program
     {
         string panel = Repo(K2P2Source + "Editor/EditorPanel.cs"), pump = panel.Split("private void Pump()")[1].Split("private void Shown(")[0];
         Check(Regex.IsMatch(pump, @"host\.FinishJob\([^;]*;\s*if \(Follow\(\)\)\s*\{\s*return;\s*\}\s*Say\("), "the end of a job is said before the panel follows the host");
-        Check(Regex.IsMatch(pump, @"host\.ProgramResult\([^;]*;[^;{}]*if \(Follow\(\) \|\| answer == _shown\)\s*\{\s*return;\s*\}\s*_shown = answer;"), "a result is shown before the panel follows the host");
+        Check(Regex.IsMatch(pump, @"host\.ProgramResult\([^;]*;[^;{}]*if \(Follow\(\) \|\| answer == _poll\.Answer\)\s*\{\s*return;\s*\}\s*if \(!_poll\.Takes\(answer,"), "a result is shown before the panel follows the host");
         Equal(Regex.Matches(panel, @"\.SetDraftWord\(").Count, 0, "the panel hands a word over by itself");
         foreach (string call in new[] { "SetFocus(", "Palette(Context", "RegisterRow(", "SetProgram(Context", "TakeJob(", "FinishJob(", "ProgramResult(Context" }) Check(Regex.IsMatch(panel, Regex.Escape(call) + @"[^\n]*(?:\n[^\n]*){0,8}?Follow\(\)"), "the panel does not follow the host after " + call);
         // A row of the panel's list goes through the gate, whose own call follows the host, and for the solve that the list is of.
         Check(!panel.Contains(".Invoke(Context", StringComparison.Ordinal) && Regex.IsMatch(panel, @"var asked = Open;\s*if \(Settle\(\) != asked\)\s*\{\s*Say\(\$""\{row\}: \{SessionRows\.OtherSession\}""\);\s*return;\s*\}[^;]*var call = ShellAdapters\.Services\.Invoke\(row\);"), "a row of the panel goes round the gate, or into another solve");
         // The versions and what was said last are the session's that they were told to.
         string forget = panel.Split("public void Forget()")[1].Split("\n    }")[0], left = forget.Split("if (_registered.In(Open))")[1].Split("\n        }")[0];
-        foreach (string call in new[] { "_active.Clear();", "_shown = string.Empty;" }) Check(left.Contains(call, StringComparison.Ordinal), "the panel keeps of the solve that was left what goes with " + call);
+        foreach (string call in new[] { "_active.Clear();", "_poll.Leave();" }) Check(left.Contains(call, StringComparison.Ordinal), "the panel keeps of the solve that was left what goes with " + call);
     }
 
     // Read 2, P2-11: a reset runs in the open session. What the host keeps then, the shell keeps: the rows that are registered
@@ -1142,7 +1142,7 @@ internal static partial class Program
         }
         string overlay = Repo("tools/looklab/app/Chrome/Ui/CommandPalette.cs"), frame = Repo("tools/looklab/app/Chrome/Ui/ChromeFrame.cs"), adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), services = Repo(K2P2Source + "ShellAdapters.Services.cs");
         Check(Regex.IsMatch(overlay, @"public virtual void Open\(\)\s*\{\s*bool opening = !Visible;\s*if \(GetParent\(\) is \{ \} parent\) foreach \(ChromeOverlay other in parent\.GetChildren\(\)\.OfType<ChromeOverlay>\(\)\) if \(other != this\) other\.Close\(\);\s*Visible = true; MoveToFront\(\);"), "two overlays stand on each other");
-        Check(overlay.Contains("public void Close() { if (!Visible) return; FinishOpening(); Visible = false; Safe.Raise(Closed); }", StringComparison.Ordinal), "an overlay that another one closes does not say so");
+        K2P4InOrder(K2P4Body(overlay, "public void Close()"), "an overlay that another one closes says so", "if (!Visible) return;", "FinishOpening(); Visible = false;", "Safe.Raise(Closed);");
         Check(frame.Contains("public ChromeOverlay? OpenOverlay => Overlays.GetChildren().OfType<ChromeOverlay>().LastOrDefault(o => o.IsOpen);", StringComparison.Ordinal), "the keys go to another overlay than the open one");
         // Both sheets are overlays of the frame, open as every overlay does, and take their closing for the answer that changes nothing.
         Check(adapter.Contains("class SolveQuestionSheet : ChromeOverlay", StringComparison.Ordinal) && adapter.Contains("seat.Frame.Overlays.AddChild(_sheet);", StringComparison.Ordinal) && adapter.Contains("Closed += () => Answer(null, null);", StringComparison.Ordinal), "the sheet of a row is another kind");

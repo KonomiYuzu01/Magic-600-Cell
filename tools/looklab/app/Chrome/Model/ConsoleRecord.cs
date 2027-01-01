@@ -62,7 +62,7 @@ public static class ConsoleRecord
     // call that has one is not offered again. The .6cs form keeps them. A name that the solver gave stays, also where it has a number.
     public const string Wordless = "No words were given for this";
     private const char Gone = '\0';
-    private static readonly Regex Own = new(@"(?:\bsha256:)?\b(?:(?=[0-9]*[a-f])[0-9a-f]{16,}|[0-9]{64})\b(?:…|\.\.\.)?|\bpreview:[0-9]+\b|(?<=\bpreview )(?:#[0-9]+|[0-9]{10,})\b|(?<=· )job [0-9]+\b|\bjob #?[0-9]{10,}\b", RegexOptions.CultureInvariant),
+    private static readonly Regex Own = new(@"(?:\bsha256:)?\b(?:(?=[0-9]*[a-f])[0-9a-f]{16,}|[0-9]{64})\b(?:…|\.\.\.)?|\bpreview:[0-9]+\b|(?<=\b[Pp]review )#?[0-9]+\b|(?<=\b[Pp]review #?[0-9]+ was replaced )by #?[0-9]+\b|(?<=· )job [0-9]+\b|\bjob #?[0-9]{10,}\b", RegexOptions.CultureInvariant),
         Gap = new(@"[\s:·,]*\(\0\)|(?:^|(?<=[(""]))(?:\0[\s:·,]*)+|[\s:·,]*\0", RegexOptions.CultureInvariant);
     // The kinds of an argument whose number the program gives.
     private static readonly string[] Numbered = { "PreviewId", "JobId", "FilterPreviewRef", "StateRef", "ResolvedDraftRef", "ResolvedDraftRef|WordRef", "ResultRef", "CheckedFileRef", "CheckedBindingsRef", "FilterRef" };

@@ -97,7 +97,7 @@ public sealed class EditorPanel : IShellModule
     /// <summary>How often the status line was told something, the same words again included.</summary>
     private uint _says;
     private readonly ClickWait _wait = new();
-    private readonly OpenWord _word = new();
+    private readonly RunPoll _poll = new();
     /// <summary>The field had the focus when its place was taken out of the window (<see cref="Return"/>).</summary>
     private bool _left;
     /// <summary>The text that the field shows, as the library is asked about it, or null; whether its diagnosis is here, whether a
@@ -145,9 +145,7 @@ public sealed class EditorPanel : IShellModule
     private (uint Change, string? Script, string Text, (string Row, string Name)? Wants)? _controlled;
     private readonly string _runtime = System.Environment.GetEnvironmentVariable("M600_RUNTIME") ?? string.Empty;
     private string _document => _ask?.Digest ?? string.Empty;
-    private string _shown = string.Empty;
-    /// <summary>What that answer told, and what is said beside the panel's line now (<see cref="Beside"/>).</summary>
-    private ProgramLeft _newest = ProgramLeft.None;
+    /// <summary>What is said beside the panel's line now (<see cref="Beside"/>).</summary>
     private string? _beside;
     private readonly Label _other;
     private readonly List<(int Line, int Column, string Text)> _places = new();
@@ -1343,7 +1341,7 @@ public sealed class EditorPanel : IShellModule
     /// <summary>Says of which inputs the open preview or the last result is, once the controls of its script show others. The line itself stays.</summary>
     private void Beside()
     {
-        var says = _newest.Line == null ? null : _newest.Says(_runs.Here(_newest.Row, _script, _document), ShellAdapters.Views.Inputs.Comes(_newest.Row));
+        var says = _poll.Newest.Line == null ? null : _poll.Newest.Says(_runs.Here(_poll.Newest.Row, _script, _document), ShellAdapters.Views.Inputs.Comes(_poll.Newest.Row));
         if (says != _beside)
         {
             Tell(_other, _beside = says);
@@ -1392,36 +1390,26 @@ public sealed class EditorPanel : IShellModule
         }
         // The host writes its whole answer anew for each question. A long one is asked for less often, so that what one run
         // left holds no later frame back; when a wait or a run just ended, poll at once so "no longer waits" does not stand late.
-        if (!waitEnded && !endedAny && _asks++ % (1 + Math.Min(_shown.Length / 100_000, 60)) != 0)
+        if (!waitEnded && !endedAny && _asks++ % (1 + Math.Min(_poll.Answer.Length / 100_000, 60)) != 0)
         {
             return;
         }
-        var answer = host.ProgramResult(Context.HostHandle) == HostLibrary.Ok ? host.Answer(Context.HostHandle) : _shown;
+        var answer = host.ProgramResult(Context.HostHandle) == HostLibrary.Ok ? host.Answer(Context.HostHandle) : _poll.Answer;
         // The answer of another solve waits for the next frame, when the panel has let go of this one's.
-        if (Follow() || answer == _shown)
+        if (Follow() || answer == _poll.Answer)
         {
             return;
         }
-        _shown = answer;
-        // What a turned control makes of the last result is no other end of a run (Beside).
-        var told = _newest.Told;
-        _newest = ProgramLeft.Of(answer);
-        if (_newest.Told == told)
+        if (!_poll.Takes(answer, _lines, _status.Text, line =>
+        {
+            var value = _value;
+            Say(line);
+            Holds(value);
+        }))
         {
             return;
         }
         using var newest = JsonDocument.Parse(answer);
-        // Before the newest run is told: a line of an earlier one says no longer that its preview can be committed.
-        if (_word.Now(newest.RootElement.GetProperty("result")) is { } over)
-        {
-            _lines.Previews(over);
-            if (OpenWord.Said(_status.Text, over) is var line && line != _status.Text)
-            {
-                var value = _value;
-                Say(line);
-                Holds(value);
-            }
-        }
         var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _says);
         var ran = run.ValueKind == JsonValueKind.Object ? run.GetProperty("row").GetString()! : string.Empty;
         if (ran.Length > 0)
@@ -1514,7 +1502,7 @@ public sealed class EditorPanel : IShellModule
             if (waits)
             {
                 // The next frame reads the result anew: a request that the host has void by then is not pressed.
-                _shown = string.Empty;
+                _poll.Again();
             }
             if (asks is not { } asked)
             {
@@ -1562,8 +1550,7 @@ public sealed class EditorPanel : IShellModule
             _lookup.Close(false);
             _find.Close(false);
             _voided.Reset();
-            _shown = string.Empty;
-            _newest = ProgramLeft.None;
+            _poll.Leave();
             _goes = null;
             _keyDue = false;
             // Before a press here can keep something in the folder of the solve that was left, or a turn that waited there runs in this one.

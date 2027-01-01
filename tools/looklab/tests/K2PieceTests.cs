@@ -234,7 +234,7 @@ internal static partial class Program
         K2P4InOrder(input, "the wheel", "MouseButton.WheelUp or MouseButton.WheelDown", "others = routes.Covered(wheel.Position);", "case InputEventMouseMotion move:", "others = routes.Besides(move.Position);", "if (others) D02.ShellPick.Point(null);"); Check(input.Contains("internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at) || OnCheckList(at);", StringComparison.Ordinal), "the buttons cover the view");
         Check(strip.Contains("(Name, Visible, MouseFilter) = (\"PieceButtons\", false, MouseFilterEnum.Ignore);", StringComparison.Ordinal) && strip.Contains("button.ButtonMask = MouseButtonMask.Left;", StringComparison.Ordinal) && strip.Contains("buttons.Values.Any(button => button.GetGlobalRect().HasPoint(at))", StringComparison.Ordinal), "the strip takes more than a left press on a button");
         Check(!strip.Contains("GrabFocus", StringComparison.Ordinal) && !strip.Contains("OwnedButton", StringComparison.Ordinal), "the strip takes the keyboard");
-        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Piece.cs"), "the strip lies under every overlay", "seat.Frame.Overlays.AddChild(strip);", "seat.Frame.Overlays.MoveChild(strip, 0);");
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Piece.cs"), "the strip lies under every overlay", "seat.Frame.Signs.AddChild(strip);", "seat.Frame.Signs.MoveChild(strip, 0);");
     }
 
     private static void K2PieceTheButtonsCanBeSwitchedOff()

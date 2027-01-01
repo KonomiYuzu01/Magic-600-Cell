@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Magic600.Chrome;
 using Magic600.Shell.Editor;
 
@@ -11,7 +14,7 @@ internal static partial class Program
         foreach (Action test in new Action[] { Window1Answers, Window1Replacement, Window1FirstDraw, Window1NewerLine,
             Window1Activate, Window1TwoTexts, Window1CheckedTab, Window1History, Window1Readouts, Window1Fields, Window1Details,
             Window2TheFrameHidesNoLetter, Window2NoRowShowsRawData, Window2AReceiptIsToldInWords, Window2ALineFollowsItsPreview, Window2TheMistakeComesFirst,
-            Window2TheRawViewsKeysNeedAView, Window2TheBandTakesNoControl })
+            Window2TheRawViewsKeysNeedAView, Window2TheBandTakesNoControl, Window3NoSignLiesOverADrawer, Window3ThePollTakesTheSentenceBack, Window3TheKeyboardStaysInASheet, Window3EscapeClosesTheWholeMessage })
             yield return (test.Method.Name, test);
     }
 
@@ -226,11 +229,11 @@ internal static partial class Program
         // A line that is of no row: a notice, a refusal, an error, a run's first line.
         foreach ((string line, string what) in new[]
         {
-            ("- Filter: " + data + " · 30 pieces", "Filter · 30 pieces"), ("! " + data, ConsoleRecord.Wordless), ("x Repair preview #12: it is gone", "Repair preview: it is gone"), ("- the preview 4294967300 was dropped", "the preview was dropped"),
+            ("- Filter: " + data + " · 30 pieces", "Filter · 30 pieces"), ("! " + data, ConsoleRecord.Wordless), ("x Repair preview #12: it is gone", "Repair preview: it is gone"), ("- the preview 4294967300 was dropped", "the preview was dropped"), ("! preview 3 is not presented", "preview is not presented"), ("- preview 12 was replaced by 13", "preview was replaced"), ("- Preview 7 is not pending", "Preview is not pending"),
             ("run of a.6cs · tool.m.e3 · job 13", "run of a.6cs · tool.m.e3"), ("- the library (" + Window2Digest + ") is read", "the library is read"), ("! it stopped: " + data[..40], "it stopped"),
             ("- members [\"a\",\"b\"]", "members a, b"), (CallLine.Echo("no.such.row", data + ":a"), "no.such.row(\"a\");"),
             // What only looks like it stays: a word of turns, a set, a list of numbers, a seed, steps and a short mark.
-            ("- the macro returned word[+1, -12]", "the macro returned word[+1, -12]"), ("- {A, B} and [1,2]", "{A, B} and [1,2]"), ("- seed 12345678901234, 50 steps, preview 3 steps", "seed 12345678901234, 50 steps, preview 3 steps"), ("- words_1 (cde8bd454fe7)", "words_1 (cde8bd454fe7)"), ("- Macro job 7 is saved", "Macro job 7 is saved"),
+            ("- the macro returned word[+1, -12]", "the macro returned word[+1, -12]"), ("- {A, B} and [1,2]", "{A, B} and [1,2]"), ("- seed 12345678901234, 50 steps", "seed 12345678901234, 50 steps"), ("- words_1 (cde8bd454fe7)", "words_1 (cde8bd454fe7)"), ("- Macro job 7 is saved", "Macro job 7 is saved"),
             // And what a script returned is the solver's.
             ("= " + data, data),
         }) Equal(ConsoleRecord.Of(line, null, rows).What, what, line);
@@ -271,7 +274,44 @@ internal static partial class Program
         Equal(lines.Back("a", "aa"), new SaidLine(line + OpenWord.Over + older, left)); Equal(lines.Back("b", "bb").Text, "activated: tree"); Check(!lines.Back("a", "aa").Text.Contains("Ctrl+", StringComparison.Ordinal), "it names the key");
         Equal(OpenWord.Said("activated: tree", OpenWord.Over), "activated: tree");
         string panel = WindowShell("Editor/EditorPanel"), pump = K2P4Body(panel, "private void Pump()\n    {"); Check(panel.Contains("(process); {OpenWord.Open}", StringComparison.Ordinal) && !panel.Contains("it is the open preview", StringComparison.Ordinal), "the sentence is written in another place too");
-        K2P4InOrder(pump, "before the newest run is told", "if (_newest.Told == told)", "_word.Now(newest.RootElement.GetProperty(\"result\")) is { } over", "_lines.Previews(over);", "OpenWord.Said(_status.Text, over)", "Say(line);", "Holds(value);", "_says);", "Shown(run, result);");
+        K2P4InOrder(pump, "before the newest run is told", "if (!_poll.Takes(answer, _lines, _status.Text, line =>", "Say(line);", "Holds(value);", "_says);", "Shown(run, result);");
+    }
+
+    // The seam's cross was drawn on an open drawer. Whatever is drawn over a view's picture stands in the one layer under the drawers: every
+    // file of the window and of the shell is read, and what goes to the bottom of the overlays is a window, not a sign.
+    private static void Window3NoSignLiesOverADrawer()
+    {
+        string frame = WindowUi("ChromeFrame"); K2P4InOrder(frame, "the layers of the frame", "Build();", "foreach (Control layer in new[] { Signs, drawers, Overlays })");
+        Check(frame.Contains("Drawer(drawers, middle,", StringComparison.Ordinal), "the drawer stands in another layer");
+        var signs = new List<string>();
+        foreach (string file in new[] { "tools/looklab/app/Chrome/Ui", "renderer/shell/project" }.SelectMany(folder => Directory.GetFiles(Path.Combine(Root, folder), "*.cs", SearchOption.AllDirectories)).Where(file => !file.Contains(".godot", StringComparison.Ordinal)))
+        {
+            string text = File.ReadAllText(file), name = Path.GetFileName(file); if (text.Contains("Signs.AddChild(", StringComparison.Ordinal)) signs.Add(name);
+            Check(name == "ShellAdapters.Record.cs" || !text.Contains("Overlays.MoveChild(", StringComparison.Ordinal), name + " puts a sign over the drawers");
+        }
+        signs.Sort(StringComparer.Ordinal); Sequence(signs.ToArray(), new[] { "ShellAdapters.Find.cs", "ShellAdapters.Marks.cs", "ShellAdapters.Piece.cs", "ShellAdapters.Signs.cs", "ShellAdapters.Strip.cs", "ShellGrip.cs" }, "the signs over a view");
+    }
+
+    // The same through the panel's poll, with the host's own answers: the preview of a run opens, and then it is committed, cancelled, replaced by the
+    // next run's or left with its solve. The sentence goes each time, from the line that is shown and from that of a script that is not.
+    private static void Window3ThePollTakesTheSentenceBack()
+    {
+        static string Left(params (string, object?)[] set) => K2P4Real("program with an input", "program", set);
+        const string line = "the macro returned word[+1, +3] (process); ", none = """{"others":null,"result":null,"run":null,"session":2,"version":1}""";
+        ulong other = JsonDocument.Parse(Left()).RootElement.GetProperty("result").GetProperty("preview").GetUInt64() + 5;
+        foreach ((string what, string then, string says) in new[]
+        {
+            ("committed", Left(("result.state", "committed")), OpenWord.Committed), ("cancelled", Left(("result.state", "void")), OpenWord.Over), ("cancelled, and its value is left", Left(("result.state", "value"), ("result.preview", null)), OpenWord.Over),
+            ("replaced", Left(("run.job", 77), ("result.job", 77), ("result.preview", other)), OpenWord.Over), ("another solve", none, OpenWord.Over),
+        })
+        {
+            var poll = new RunPoll(); var lines = new ScriptLines(); string shown = "", before = none.Replace("\"session\":2", "\"session\":1", StringComparison.Ordinal);
+            bool Polls(string answer) => answer != poll.Answer && poll.Takes(answer, lines, shown, now => shown = now);
+            Polls(before); Check(Polls(Left()), "the preview is not told"); Equal(shown, "", "nothing was said of a preview");
+            shown = line + OpenWord.Open; lines.Leaves("b", "bb", new SaidLine(line + OpenWord.Open)); Check(!Polls(Left()), "nothing new"); Equal(shown, line + OpenWord.Open, "it is open still");
+            if (then == none) poll.Leave(); // the panel lets go of the solve that was left
+            Check(Polls(then), what + " is not told"); Equal((shown, lines.Back("b", "bb").Text), (line + says, line + says), what); Check(!Polls(then), what + " is told twice");
+        }
     }
 
     // A text with a mistake in line 3 was told that it exports nothing.
@@ -313,5 +353,29 @@ internal static partial class Program
         K2P4InOrder(place, "the band", "if (bandPart is not { Visible: true } part)", "Cover(view, 0); return;", "part.Size = ", "FrameFit.Covered(");
         K2P4InOrder(frame, "the marks", "public int Covered {", "Marks.Position = new Vector2(tokens.Px(\"space.3\"), tokens.Px(\"space.3\") + value);"); Equal(frame.Split("Marks.Position").Length, 2, "the marks have another place too");
         K2P4InOrder(frame, "a closed opening's panel", "int below = Math.Max(height, frame.Local.Covered);", "new Rect2(0, below, Size.X,"); Check(parts.Contains("localLayout.QueueSort();", StringComparison.Ordinal), "the panel is not laid out again");
+    }
+    // Tab left the finder and the sheet of a new solve, and Enter then pressed what lay behind them. Each sheet, question, menu and finder is
+    // walked in the engine by the mode k2-numbers (K2SmallUi.Sheets); here, that none of the window's own can be without their shared rule.
+    private static void Window3TheKeyboardStaysInASheet()
+    {
+        string shared = WindowUi("CommandPalette"), rule = K2P4Body(shared, "public sealed override void _Input(InputEvent input)\n    {");
+        K2P4InOrder(rule, "the keyboard", "Heard(input);", "if (!IsOpen ||", "if (owner != null && !Holds(owner))", "behind = owner; owner.ReleaseFocus(); owner = null;", "Round(owner, back); GetViewport().SetInputAsHandled();", "owner.SetFocusNeighbor(side, owner.GetPathTo(owner));");
+        K2P4InOrder(K2P4Body(shared, "public void Close()\n    {"), "what had the keyboard", "Visible = false;", "had.GrabFocus();", "Safe.Raise(Closed);");
+        var sheets = new List<string>();
+        foreach (string folder in new[] { "tools/looklab/app/Chrome/Ui", "renderer/shell/project" })
+            foreach (string file in Directory.GetFiles(Path.Combine(Root, folder), "*.cs", SearchOption.AllDirectories).Where(file => !file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
+                foreach (Match sheet in Regex.Matches(File.ReadAllText(file), @"class (\w+) : (\w*(?:Overlay|Sheet|Question|Menu|Prompt|Dialog|PopupPanel))\b"))
+                {
+                    Equal(sheet.Groups[2].Value, "ChromeOverlay", sheet.Groups[1].Value + " is a sheet without the rule that they share"); sheets.Add(sheet.Groups[1].Value);
+                }
+        Check(sheets.Count >= 16 && sheets.Contains("QuestionSheet") && sheets.Contains("SolveQuestionSheet") && sheets.Contains("CommandPalette"), "the walk found only " + string.Join(", ", sheets));
+    }
+
+    // Esc said that it closed the innermost thing, and the whole message in Problems stood.
+    private static void Window3EscapeClosesTheWholeMessage()
+    {
+        string panel = WindowUi("InspectorPanels");
+        K2P4InOrder(panel, "the box", "public bool CloseWhole()", "Escaped = () => CloseWhole(),", "back.Pressed += () => CloseWhole();", "shut = () =>", "detail.Visible = back.Visible = false; scroll.Visible = true; shut = null;", "all.GrabFocus();");
+        K2P4InOrder(WindowUi("ReadText"), "Esc in the text", "if (Escaped != null &&", "GetViewport().SetInputAsHandled(); Escaped(); return;", "bool goes");
     }
 }

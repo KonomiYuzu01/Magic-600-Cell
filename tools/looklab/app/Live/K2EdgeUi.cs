@@ -21,7 +21,7 @@ internal static class K2EdgeUi
         // The signs, drawn with the frame's own font at the smallest window.
         tree.Root.Size = new Vector2I(960, 600); await Frames(3);
         var gone = new List<string>(); var signs = new EdgeSignsUi(() => frame.Tokens, () => "Ctrl+M", (view, of) => gone.Add(view + ": " + string.Join(" ", of)));
-        frame.Overlays.AddChild(signs); frame.Overlays.MoveChild(signs, 0); await Frames(2);
+        frame.Signs.AddChild(signs); frame.Signs.MoveChild(signs, 0); await Frames(2);
         UnseenMark Mark(int at, double x, double y) => new(at, "m" + at, "Buffer A", at * 433, at, at + 2, (x, y));
         Rect2 opening = frame.Global.GetGlobalRect(); var pane = new PieceBox(opening.Position.X, opening.Position.Y, opening.Size.X, opening.Size.Y);
         IReadOnlyList<EdgeSign> put = EdgeSigns.Put(new[] { Mark(0, 1, 0), Mark(1, -1, 0), Mark(2, -1, .01) }, pane, frame.Tokens.Px("space.2"), signs.Room, Array.Empty<PieceBox>());

@@ -327,6 +327,9 @@ public sealed partial class FeedbackPanel : VBoxContainer
         if (string.IsNullOrWhiteSpace(line)) return;
         History.Add(line.Trim()); Input.Text = ""; Safe.Raise(Entered, line.Trim());
     }
+    // K2: closes the box with one whole message, as its Back does; null while none is open. Esc in the box's text asks for it.
+    private Action? shut;
+    public bool CloseWhole() { if (shut == null || !IsVisibleInTree()) return false; shut(); return true; }
     private readonly Func<TokenSet> tokens;
     private readonly HBoxContainer bar = new();
     private readonly ScrollContainer scroll = new() { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
@@ -506,13 +509,13 @@ public sealed partial class FeedbackPanel : VBoxContainer
             var detail = new ReadText
             {
                 Name = "WholeProblem", Editable = false, Visible = false, WrapMode = TextEdit.LineWrappingMode.Boundary,
-                SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill, Escaped = () => CloseWhole(),
             };
             if (GetNodeOrNull<ReadText>("WholeProblem") is { } previous) { RemoveChild(previous); previous.QueueFree(); }
             AddChild(detail);
             var back = ChromeWidgets.Tool("Back", "Back to Problems"); back.FocusMode = FocusModeEnum.All;
-            back.Visible = false; bar.AddChild(back); bar.MoveChild(back, 0); scroll.Visible = true;
-            back.Pressed += () => { detail.Visible = back.Visible = false; scroll.Visible = true; };
+            back.Visible = false; bar.AddChild(back); bar.MoveChild(back, 0); scroll.Visible = true; shut = null;
+            back.Pressed += () => CloseWhole();
             Problem[] shown = Model.Shown.Reverse().ToArray();
             var (first, count, above, below) = Window();
             bool windowed = shown.Length > FeedbackWindow.Built;
@@ -552,6 +555,13 @@ public sealed partial class FeedbackPanel : VBoxContainer
                     detail.Text = TextWords.Place(p) + "\n" + p.Text + (p.At?.Code is { } source ? "\n" + source : "");
                     detail.Visible = back.Visible = true; scroll.Visible = false;
                     detail.GrabFocus();
+                    shut = () =>
+                    {
+                        // The keyboard goes back to the row that it came from.
+                        bool had = detail.HasFocus() || back.HasFocus();
+                        detail.Visible = back.Visible = false; scroll.Visible = true; shut = null;
+                        if (had && IsInstanceValid(all) && all.IsVisibleInTree()) all.GrabFocus();
+                    };
                 };
                 line.AddChild(all);
                 Label place = ChromeWidgets.Text(TextWords.Place(p), "CodeLabel");

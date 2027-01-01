@@ -101,7 +101,7 @@ internal static partial class Program
         // The slot has the same room whether the notice stands in it or not, so the bar never moves; and the card is no part of the laid out frame.
         Check(frame.Contains("noticeSlot = new HBoxContainer { Name = NoticeCard.SlotName, CustomMinimumSize = new Vector2(1, 0), SizeFlagsHorizontal = SizeFlags.ExpandFill };", StringComparison.Ordinal), "the slot closes behind the notice");
         Check(!Regex.IsMatch(place, @"\bdirty\b|Build\(\)|Invalidate"), "a notice lays the frame out again");
-        K2P4InOrder(frame, "over what is there", "AddChild(Overlays); Overlays.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);", "AddChild(noticeCard); noticeTip.AddChild(noticeWhole); AddChild(noticeTip);", "AddChild(new NumberKeeper()");
+        K2P4InOrder(frame, "over what is there", "new[] { Signs, drawers, Overlays }) { AddChild(layer); layer.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); }", "AddChild(noticeCard); noticeTip.AddChild(noticeWhole); AddChild(noticeTip);", "AddChild(new NumberKeeper()");
     }
 
     // Points 2 and 4: one label, so never two; it has one time; and it finds its place again after all that changes the words, the room or the frame.
