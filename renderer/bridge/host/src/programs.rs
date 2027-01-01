@@ -63,6 +63,7 @@ use c600_command::{
 };
 use c600_digest::{hex, sha256_hex};
 use c600_ir::{Effect, Expr, FnKind, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
+use c600_jumble::codes::MENU_WORD_NEEDS_JUMBLE_ON;
 use c600_jumble::levels::Derived as JumbleDerived;
 use c600_jumble::Context as Exact;
 use c600_jumble_tool::rows::Rows as JumbleRows;
@@ -2128,6 +2129,9 @@ struct Desk<'a> {
 
 impl Host for Desk<'_> {
     fn tariff(&mut self, request: &Request) -> Result<RowTariff, &'static str> {
+        if needs_jumble_on(request) {
+            return Err(MENU_WORD_NEEDS_JUMBLE_ON);
+        }
         self.bridge.tariff(request)
     }
 
@@ -2157,6 +2161,7 @@ impl Host for Desk<'_> {
                 let id = values.handle(Named::Root(key))?;
                 Ok(Value::handle(Handle::new(HandleTy::State(IrPuzzle::Full), id, STATE_SIZE)))
             }
+            req if needs_jumble_on(req) => Err(MENU_WORD_NEEDS_JUMBLE_ON),
             _ => self.bridge.perform(request),
         }
     }
@@ -2226,6 +2231,20 @@ struct JumbleDesk<'a> {
     /// The run's step budget.
     steps: u128,
     refused_action: bool,
+}
+
+/// Whether `request` is a read of the jumbled puzzle, which a run with Jumble off has no state for. Its refusal names
+/// Jumble, as the other way round ([`is_full_only`]). The two rows of `Rows` that both puzzles serve are none.
+fn needs_jumble_on(request: &Request) -> bool {
+    let of_jumble = |query: &str| {
+        c600_jumble_tool::rows::ROWS.iter().any(|(row, _)| *row == query)
+            && ![kernel_rows::REPLAY, kernel_rows::PROTECTION].contains(&query)
+    };
+    match request {
+        Request::Snapshot { query, .. } | Request::SnapshotWith { query, .. } => of_jumble(query),
+        Request::Kernel { op: KernelOp::Snapshot(IrPuzzle::Jumbling), .. } => true,
+        _ => false,
+    }
 }
 
 fn is_full_only(request: &Request) -> bool {

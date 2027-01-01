@@ -7,7 +7,7 @@
 
 use c600_command::{code, Error as LayerError};
 use c600_ir::QTy;
-use c600_jumble::codes::NAMED_OBJECT_INVALID;
+use c600_jumble::codes::{MENU_WORD_NEEDS_JUMBLE_ON, NAMED_OBJECT_INVALID};
 use c600_run::interp::{code::HOST_EXHAUSTED, Host, Limit, Request, RowTariff, Sink};
 use c600_run::meter::code::{GENERATOR_EXHAUSTED, KERNEL_COST, MEMORY, NOT_GRANTED, OUTPUT, POINTWISE_FAILED, STEPS};
 use c600_run::meter::{Amounts, Outcome, Position, Summary};
@@ -230,6 +230,7 @@ impl End<'_> {
                 "a script may not do this here"
             }
             (code::RETAINED_TOOL_NEEDS_JUMBLE_OFF, "kernel", _) => "this needs a solve with Jumble off",
+            (MENU_WORD_NEEDS_JUMBLE_ON, "kernel" | "read", _) => "this needs a solve with Jumble on",
             _ => return None,
         })
     }
@@ -417,6 +418,7 @@ mod tests {
             code::ARGUMENT_FORM,
             NAMED_OBJECT_INVALID,
             code::RETAINED_TOOL_NEEDS_JUMBLE_OFF,
+            MENU_WORD_NEEDS_JUMBLE_ON,
             RUNTIME_LOST,
         ];
         let doings =

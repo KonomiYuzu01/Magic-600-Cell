@@ -2978,7 +2978,8 @@ impl<S: Store> CommandLayer<S> {
     /// checks an invocation makes before admission. The arguments are an object, a confirmable row's `confirm` is a
     /// boolean, the names fit the row's arguments, and each argument of a type whose form the layer knows has that
     /// form and, for a `RevisionRef`, names the current revision; `object.copy`'s reference has its form
-    /// ([`CanonicalObjectRef::from_json`]); a `FilterRef` resolves, and a row that takes the gate
+    /// ([`CanonicalObjectRef::from_json`]); a menu twist's item is one that turns in the mode in force
+    /// ([`CommandLayer::menu_item`]); a `FilterRef` resolves, and a row that takes the gate
     /// `fresh_filter_preview` names a fresh filter preview; a preview's draft is one of the mode in force
     /// ([`CommandLayer::draft_mode`]). Like every hint it grants nothing: an invocation checks its actual arguments and
     /// the current inputs again.
@@ -3042,6 +3043,9 @@ impl<S: Store> CommandLayer<S> {
             self.draft_mode(draft)?;
         }
         self.check_filter_refs(row, named)?;
+        if row.id == JUMBLE_TWIST_ROW {
+            self.menu_item(args)?;
+        }
         self.fresh_filter_gate(row, args)?;
         self.admit_filter_row(row, named).map(|_| ())
     }
@@ -6568,22 +6572,10 @@ impl<S: Store> CommandLayer<S> {
         request: &str,
         row: &Row,
     ) -> Result<(Option<u64>, Status), Error> {
-        let Some(twists) = &self.twists else {
-            return refused(code::ROW_NOT_BUILT, format!("`{JUMBLE_TWIST_ROW}` needs the host's pinned twist menu"));
-        };
         let args = invocation.args.as_object().expect("the dispatch checked that the arguments are an object");
         forms::check_forms(row, args)?;
-        let binding = twist::binding_at(&invocation.args, "letter")?;
-        let resolution = rotation::resolve(&twists.context, Some(&*twists.menu), &binding)?;
-        if *resolution.twist.matrix == identity4() {
-            return refused(c600_kernel::codes::RECIPE_SHAPE, "the menu's identity item moves no piece");
-        }
-        // With Jumble off a retained item dispatches to its retained word, and a jumble item needs Jumble on; with
-        // Jumble on every item is a pose move (JI.35).
-        let recipe = match self.jumbled {
-            Some(_) => None,
-            None => Some(self.kernel.word(&rotation::retained_word(&twists.context, &resolution)?)?),
-        };
+        let (resolution, word) = self.menu_item(&invocation.args)?;
+        let recipe = word.map(|word| self.kernel.word(&word)).transpose()?;
         let token = self.authenticate(invocation)?;
         self.commit_lane()?;
         self.bound(&token, invocation)?;
@@ -6608,6 +6600,26 @@ impl<S: Store> CommandLayer<S> {
             None => self.plan_pose(meta, resolution.twist.clone(), resolution.to_json())?,
         };
         self.transact(adoption)
+    }
+
+    /// The item of the pinned menu that `args` of `jumble.twist.menu` name, for the hint as for the press, with its
+    /// retained word while Jumble is off. There a jumble item is refused; with Jumble on every item is a pose move and has
+    /// no word (JI.35).
+    fn menu_item(&self, args: &Value) -> Result<(rotation::Resolution, Option<Vec<i64>>), Error> {
+        let Some(twists) = &self.twists else {
+            let detail = format!("`{JUMBLE_TWIST_ROW}` needs the host's pinned twist menu");
+            return Err(Error::new(code::ROW_NOT_BUILT, detail));
+        };
+        let binding = twist::binding_at(args, "letter")?;
+        let resolution = rotation::resolve(&twists.context, Some(&*twists.menu), &binding)?;
+        if *resolution.twist.matrix == identity4() {
+            return Err(Error::new(c600_kernel::codes::RECIPE_SHAPE, "the menu's identity item moves no piece"));
+        }
+        let word = match self.jumbled {
+            Some(_) => None,
+            None => Some(rotation::retained_word(&twists.context, &resolution)?),
+        };
+        Ok((resolution, word))
     }
 
     // ----- jumble.word.commit -----
