@@ -105,4 +105,53 @@ fn deepest() {
             c600_check::check(&lowered.program).unwrap_or_else(|e| panic!("{case}: {e:?}"));
         }
     }
+    // The other ways into the depth go as far on the same stack, whatever the checker says of them.
+    let (open, close) = (|text: &str| text.repeat(45), |text: &str| text.repeat(45));
+    let named = |text: &str| -> String { (0..45).map(|at| text.replace('N', &at.to_string())).collect() };
+    for (case, text) in [
+        ("records", returns(&format!("{}x{}", open("record { a = "), close(" }")))),
+        ("matches", returns(&format!("{}x{}", open("match x { _ => "), close("; }")))),
+        ("matched values", returns(&format!("{}x{}", "match g(".repeat(23), ") { _ => x; }".repeat(23)))),
+        ("closures", returns(&format!("{}x{}", named("fn(aN: Int) -> Int { return "), close("; }")))),
+        (
+            "bindings in bindings",
+            returns(&format!("{}x{}", named("fn(aN: Int) -> Int { let bN = "), close("; return 1; }"))),
+        ),
+        ("types", format!("fn f(x: {}Int{}) -> Int effects [] {{ return 1; }}", open("List<"), close(">"))),
+        (
+            "record types",
+            format!("fn f(x: {}Int{}) -> Int effects [] {{ return 1; }}", open("record { a: "), close(" }")),
+        ),
+    ] {
+        let file = module(&format!("fn g(x: Int) -> Int effects [] {{ return x; }}\n{text}"));
+        assert!(file.diagnostics.is_empty(), "{case}: {:?}", file.diagnostics.first());
+        let lowered = lower(std::slice::from_ref(&file)).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        let _ = c600_check::check(&lowered.program);
+    }
+}
+
+/// A short text may make a type without measure, since each line can build on the one before it. The checker writes such a type
+/// out, so it refuses one that grows too large, in words.
+#[test]
+fn a_type_that_grows_without_measure_is_refused_in_words() {
+    let record =
+        |levels: usize, inner: &str| format!("{}{inner}{}", "record { a = ".repeat(levels), " }".repeat(levels));
+    let lists = format!("{}T{}", "List<".repeat(20), ">".repeat(20));
+    let lines = |first: &str, line: &dyn Fn(usize) -> String| -> String {
+        let more: String = (1..40).map(|at| format!("let a{at} = {}; ", line(at - 1))).collect();
+        format!("let a0 = {first}; {more}return x;")
+    };
+    for (case, text) in [
+        ("deeper records", lines("x", &|at| record(40, &format!("a{at}")))),
+        ("twice as many fields", lines("x", &|at| format!("record {{ a = a{at}, b = a{at} }}"))),
+        ("deeper lists", lines("w(x)", &|at| format!("w(a{at})"))),
+    ] {
+        let file = module(&format!(
+            "fn w<T>(x: T) -> {lists} effects [] {{ return w(x); }}\nfn g(x: Int) -> Int effects [] {{ {text} }}"
+        ));
+        assert!(file.diagnostics.is_empty(), "{case}: {:?}", file.diagnostics.first());
+        let lowered = lower(std::slice::from_ref(&file)).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        let why = c600_check::check(&lowered.program).err().unwrap_or_else(|| panic!("{case}: passed"));
+        assert!(format!("{why:?}").contains("too large a type"), "{case}: {why:?}");
+    }
 }
