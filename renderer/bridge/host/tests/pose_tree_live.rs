@@ -1440,7 +1440,9 @@ fn repair7_outdated_tree_words_never_say_void_script() {
 #[test]
 fn repair9_failed_durable_close_does_not_strand_tree_running() {
     let run = HostRun::open_durable("rep9");
-    // Create an unsaved script document so durable close fails and keeps the solve open.
+    // An unsaved script, and a file where the solve keeps the texts of an exit: the close cannot keep it, so it fails and
+    // the solve stays open.
+    std::fs::write(std::path::Path::new(&run.folder).join("saves"), b"").unwrap();
     let r = run.turns().invoke("file.document.new", json::object([("kind", Value::String("script".into()))])).expect("new doc");
     assert_eq!(r.status.name(), "completed");
     unsafe { run.ok(m6h_pump(run.host)) };
@@ -1458,7 +1460,7 @@ fn repair9_failed_durable_close_does_not_strand_tree_running() {
     let close_code = gate.did_not_wait("failed durable close waited for pose tree", || unsafe {
         m6h_close_session(run.host, 0, &mut pass_flag)
     });
-    assert_ne!(close_code, M6H_OK, "durable close with unsaved document must fail");
+    assert_ne!(close_code, M6H_OK, "a durable close that cannot keep an unsaved document must fail");
 
     let read = clock::wait_until("panel to leave running after failed durable close", || {
         let _ = run.own_view_status();
