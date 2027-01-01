@@ -522,6 +522,10 @@ pub struct ShellHost {
     solves: solves::Solves,
     /// K2: the look at a backup ([`backup`]).
     looks: backup::Looks,
+    /// K2: the levels that the solver passed ([`lessons`]).
+    marks: c600_overlay::Marks,
+    /// The opening in which the solver gave a command a key of their own last ([`overlay`]), for a level that asks for it.
+    gave_key: Option<String>,
     pub jumble: jumble::Jumble,
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
@@ -758,6 +762,8 @@ impl ShellHost {
             observation: observation::Observation::default(),
             places: place::Places::default(),
             solves: solves::Solves::default(),
+            marks: c600_overlay::Marks::default(),
+            gave_key: None,
             looks: backup::Looks::default(),
             jumble: jumble::Jumble::default(),
             overlay,

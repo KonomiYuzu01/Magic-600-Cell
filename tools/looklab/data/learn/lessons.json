@@ -202,7 +202,7 @@
       "level": "LV9",
       "start": "lv9-reuse",
       "digest": "c8e2ae59a4d22c39a7e2a0667008b6c797aca0317878efd3ba1546fcd068dc22",
-      "task": "Save a work sheet of your own and load it again for a second Target. Lock an orbit that it moves, see it refused, change Prepare, and commit.",
+      "task": "Save a work sheet of your own and load it again for a second Target. Protect a place that it moves, see the conflict in its preview, change Prepare while the place stays protected, and commit.",
       "asks": [],
       "deed": {
         "kind": "reuse"
@@ -284,5 +284,16 @@
         "kind": "whole"
       }
     }
-  ]
+  ],
+  "names": {
+    "orbit 12": "O12",
+    "orbit 33": "O33",
+    "piece 1372": "O08.C4.bad",
+    "piece 432": "O34.C1.d",
+    "piece 73021": "O06.C237.bc",
+    "place 2561": "@O14.C7.cbd",
+    "place 3415": "@O19.C10.acb",
+    "place 66": "@O19.C1.acb",
+    "turn 2": "C1(acb)"
+  }
 }

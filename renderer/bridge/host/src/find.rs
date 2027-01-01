@@ -25,7 +25,7 @@ pub(crate) struct Names(Arc<Mutex<Option<Worker<NamesBuild, NamesTable>>>>);
 
 impl Names {
     /// Whether the layer reads names now. Without a thread, or when it is lost, the layer makes them itself.
-    fn ready<S: Store>(&self, layer: &CommandLayer<S>) -> bool {
+    pub(crate) fn ready<S: Store>(&self, layer: &CommandLayer<S>) -> bool {
         let Some(build) = layer.names_build() else { return true };
         let mut worker = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(busy) = worker.as_ref() else {

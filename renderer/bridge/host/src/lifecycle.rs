@@ -248,6 +248,11 @@ impl Lifecycle {
         self.active.as_ref().is_some_and(|place| place.practice.is_none())
     }
 
+    /// In a practice copy: how many actions it was made with.
+    pub(super) fn practice(&self) -> Option<u64> {
+        self.active.as_ref().and_then(|place| place.practice)
+    }
+
     pub(super) fn describe_opening(&mut self, step: &mut Step) {
         if let Some((row, receipt)) = self.opening.take() {
             step.row = Some(row);
