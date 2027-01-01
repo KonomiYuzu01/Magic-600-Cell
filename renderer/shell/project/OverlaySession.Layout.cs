@@ -99,8 +99,32 @@ public sealed partial class OverlaySession
 
     // What the customisations say of the look: nothing where none are in force.
     private IReadOnlyDictionary<string, string> LaidLook() => InForce == null ? new Dictionary<string, string>() : Here().Look;
-    // An arrangement by hand has it, as it was then, in the place of a step's name.
-    private LayoutStep ByHand(string state) => new(string.Join("\n", LaidLook().Select(value => value.Key + "=" + value.Value)), state);
+    // The panes that they give a layout as its own, as this frame stores them; null where it has the program's.
+    private string? LaidPanes(string layout)
+    {
+        string id = InWindow(layout);
+        if (InForce == null || !_window!.Layouts.Stored.TryGetValue(id, out string? own)) return null;
+        FrameModel probe = LayoutPreviews.CopyOf(_window.Model);
+        string panes = Stored(probe, own);
+        return _shippedLayouts!.Stored.TryGetValue(id, out string? shipped) && Stored(probe, shipped) == panes ? null : panes;
+    }
+    // An arrangement by hand has both, as they were then, in the place of a step's name.
+    private const string PanesThen = "layout";
+    private LayoutStep ByHand(string state)
+    {
+        var said = LaidLook().Select(value => value.Key + "=" + value.Value);
+        return new(string.Join("\n", LaidPanes(state.Split(LayoutTracker.Cut)[1]) is { } panes ? said.Append(PanesThen + "=" + panes) : said), state);
+    }
+
+    // The panes of a layout that were arranged while the customisations gave it `then` as its own. Where they give it others by now,
+    // those came after the hand and stand, as when they came into force (ChromeFrame.TakeWorkspaces). While none are in force, as in
+    // safe mode, what the solver had arranged over theirs stays.
+    private string PanesNow(string layout, string panes, string? then)
+    {
+        if (!_window!.Layouts.Stored.TryGetValue(InWindow(layout), out string? own)) return panes;
+        string? now = LaidPanes(layout);
+        return now == then || InForce == null && panes != then ? panes : now ?? Stored(LayoutPreviews.CopyOf(_window.Model), own);
+    }
 
     private void Waits(LayoutStep step, bool hand)
     {
@@ -214,9 +238,14 @@ public sealed partial class OverlaySession
             states[i + 1] = Known(parts[7..], sent);
         }
         // A prepared step holds no arrangement: the customisation file gives its look and its keys, as it stands now, and the panes
-        // stay as the hand left them before it.
+        // stay as the hand left them before it. Of a layout that stood there as the program ships it, the file gives the panes too.
         for (int i = 1; i < states.Length; i++)
-            if (states[i] == null && states[i - 1] is { } before) states[i] = new[] { live[0], before[1], before[2], before[3], live[4], before[5] };
+            if (states[i] == null && states[i - 1] is { } before)
+            {
+                bool shipped = _shippedLayouts?.Stored.GetValueOrDefault(InWindow(before[1])) is { } own && Stored(LayoutPreviews.CopyOf(_window.Model), own) == before[2];
+                string panes = PanesNow(before[1], before[2], shipped ? null : LaidPanes(before[1]));
+                states[i] = new[] { live[0], before[1], panes, before[3], live[4], panes == before[2] ? before[5] : "" };
+            }
         // A prepared step separates two runs. Only this run has the live mark.
         int segment = steps.Take(at).Count(x => x == null), run = 0;
         var picture = new List<LayoutStep>();
@@ -233,9 +262,12 @@ public sealed partial class OverlaySession
         _held = true;
         if (Parts(now[HandMark.Length..]) is { } newest)
         {
-            // The customisations may say something else of the look by now. That goes over the solver's own, as when it came into force.
+            // The customisations may say something else of the look and of the panes by now. That goes over the solver's own, as when it
+            // came into force.
             var then = Values(string.Join("\n", newest[0].Split('\n').Where(line => line.Contains('='))));
+            then.Remove(PanesThen, out string? gave);
             newest[7] = ForSolve(LookOver(newest[7], _shippedLook, then, LaidLook()));
+            if (PanesNow(newest[8], newest[9], gave) is var panes && panes != newest[9]) (newest[9], newest[12]) = (panes, "");
             tracker.Layout.Arrange(string.Join(LayoutTracker.Cut, Known(newest[7..], _sent.Contains(now)).Append(live[^2]).Append(_mark)));
         }
         tracker.Restore(tracker.Current);

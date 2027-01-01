@@ -47,9 +47,12 @@ public sealed class LayoutPreviews : IDisposable
     public LayoutPreview? Current { get; private set; }
     // What the held preview changes beside the arrangement, and the host's number of a customisation's preview: null for a
     // layout that only this frame holds.
-    private (IReadOnlyList<PreviewChange> Changes, ulong? Overlay) beside = (Array.Empty<PreviewChange>(), null);
+    private (IReadOnlyList<PreviewChange> Changes, ulong? Overlay, string? Layout) beside = (Array.Empty<PreviewChange>(), null, null);
     public IReadOnlyList<PreviewChange> Changes => Current == null ? Array.Empty<PreviewChange>() : beside.Changes;
     public ulong? Overlay => Current == null ? null : beside.Overlay;
+    // The pane that the window stands by itself in a layout at its own arrangement (the steps of a live solve), for the layout's id,
+    // null for the one in use; null where it stands none there. No layout value holds it.
+    public Func<string?, string?>? Stands { get; set; }
     // The layout revision: it moves with every layout change. It is read at each change of the frame model and each
     // time it is asked for, so a change of the host's part is seen whoever asks.
     public int Revision { get { Look(); return revision; } }
@@ -116,7 +119,7 @@ public sealed class LayoutPreviews : IDisposable
         FrameModel probe = Copy();
         if (!probe.Apply(value)) return probe.Refusal;
         if (probe.Plain() == model.Plain() && changes.Count == 0 && layout == null) return Same;
-        (Current, beside) = (new LayoutPreview(id, name, source, value, Revision), (changes.ToArray(), overlay));
+        (Current, beside) = (new LayoutPreview(id, name, source, value, Revision), (changes.ToArray(), overlay, layout));
         Safe.Raise(Changed);
         return null;
     }
@@ -177,12 +180,18 @@ public sealed class LayoutPreviews : IDisposable
 
     // ----- the schematic -----
 
-    // The boxes of the prepared layout, as this frame would show it.
-    public IReadOnlyList<LayoutBox> Boxes(string value)
+    // The frame after Apply, on a model of its own, or null where it refuses the value. A customisation that arranges a layout shows
+    // it at its own arrangement, and the window's pane comes back there.
+    private FrameModel? After(string value)
     {
         FrameModel probe = Copy();
-        return probe.Apply(value) ? Boxes(probe) : Array.Empty<LayoutBox>();
+        if (!probe.Apply(value)) return null;
+        if (Overlay != null && probe.Plain() != model.Plain() && Stands?.Invoke(beside.Layout) is { } pane && !probe.IsOpen(pane)) probe.Drop(pane, FrameModel.Pair, DropZone.Right);
+        return probe;
     }
+
+    // The boxes of the prepared layout, as this frame would show it.
+    public IReadOnlyList<LayoutBox> Boxes(string value) => After(value) is { } probe ? Boxes(probe) : Array.Empty<LayoutBox>();
 
     public static IReadOnlyList<LayoutBox> Boxes(FrameModel shown)
     {
@@ -229,16 +238,8 @@ public sealed class LayoutPreviews : IDisposable
         shown.FocusMode ? Array.Empty<string>() : shown.Docks.Values.Where(dock => dock.Open != null).Select(dock => dock.Open!).Concat(shown.Centre.Panes().Where(pane => pane != FrameModel.Pair));
 
     // The panes the prepared layout would close: shown now, and not by it.
-    public IReadOnlyList<string> Closes(string value)
-    {
-        FrameModel probe = Copy();
-        return probe.Apply(value) ? Shown(model).Except(Shown(probe)).ToArray() : Array.Empty<string>();
-    }
+    public IReadOnlyList<string> Closes(string value) => After(value) is { } probe ? Shown(model).Except(Shown(probe)).ToArray() : Array.Empty<string>();
 
     // The panes it would open: shown by it, and not now.
-    public IReadOnlyList<string> Opens(string value)
-    {
-        FrameModel probe = Copy();
-        return probe.Apply(value) ? Shown(probe).Except(Shown(model)).ToArray() : Array.Empty<string>();
-    }
+    public IReadOnlyList<string> Opens(string value) => After(value) is { } probe ? Shown(probe).Except(Shown(model)).ToArray() : Array.Empty<string>();
 }

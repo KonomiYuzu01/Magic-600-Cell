@@ -52,6 +52,10 @@ internal sealed class SolvingSteps(FrameModel model)
         return true;
     }
 
+    /// <summary>Whether a layout that is shown or reset at its own arrangement gets the steps (<see cref="Stand"/>): what the sheet of
+    /// a prepared layout goes by.</summary>
+    public bool Comes(string layout, bool bare) => !bare && (layout == _in || !_closed.Contains(layout));
+
     /// <summary>Puts the steps beside what the solver has in a layout that they changed, once for each.</summary>
     public void Give(string layout)
     {

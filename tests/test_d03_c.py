@@ -2685,13 +2685,12 @@ class C21LayoutChange(unittest.TestCase):
         frame's glue to it."""
         glue = text(LAB / "app" / "Chrome" / "Ui" / "FrameLayout.cs")
         self.assertIn('() => new[] { appearance(), frame.Workspace, frame.Model.Store(), frame.Labels ? "on" : "off", keys(), '
-                      'LayoutTracker.MaximisedPart(frame.Model) };', glue)
-        self.assertIn("        LayoutTracker.ApplyPanes(frame.Model, parts);\n", glue)
+                      'LayoutTracker.MaximisedPart(frame.Model, frame.Bared) };', glue)
+        self.assertIn("        LayoutTracker.ApplyPanes(frame.Model, parts, frame.Furnish);\n", glue)
         self.assertNotIn("frame.Model.Apply(", glue)
         tracker = text(LAB / "app" / "Chrome" / "Model" / "LayoutTracker.cs")
-        self.assertIn('public static string MaximisedPart(FrameModel model) => model.PairMaximised ? Maximised : "";', tracker)
-        self.assertIn("public static bool ApplyPanes(FrameModel model, IReadOnlyList<string> parts) => "
-                      "model.Apply(parts[2], parts.Count > 5 && parts[5] == Maximised);", tracker)
+        self.assertIn('new[] { model.PairMaximised ? Maximised : "", bared ? Bared : "" }', tracker)
+        self.assertIn("bool put = model.Apply(parts[2], Says(parts, Maximised));", tracker)
         frame = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
         self.assertIn("    public bool Apply(string stored) => Put(stored, false, true);\n", frame)
         self.assertIn("    public bool Apply(string stored, bool maximised) => Put(stored, maximised, false);\n", frame)

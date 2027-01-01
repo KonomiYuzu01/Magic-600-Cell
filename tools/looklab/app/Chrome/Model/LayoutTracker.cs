@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace Magic600.Chrome;
 
@@ -13,12 +14,20 @@ public sealed class LayoutTracker
 {
     // The parts of a step, joined into one stored state.
     public const string Cut = "\n\u001e\n";
-    // The sixth part: the maximised pair (ADR-D03.7). A stored arrangement does not hold it, so it is a part of its
-    // own: a restored step puts the pair back as it was.
-    public const string Maximised = "maximised";
-    public static string MaximisedPart(FrameModel model) => model.PairMaximised ? Maximised : "";
-    // Puts back a step's pane layout and its maximised pair as one change of the frame model.
-    public static bool ApplyPanes(FrameModel model, IReadOnlyList<string> parts) => model.Apply(parts[2], parts.Count > 5 && parts[5] == Maximised);
+    // The sixth part: the maximised pair (ADR-D03.7), and whether the solver closed the pane that the window stands in the
+    // layout by itself, the steps of a live solve. A stored arrangement holds neither, so they are a part of its own: a
+    // restored step puts both back as they were.
+    public const string Maximised = "maximised", Bared = "bared";
+    public static string MaximisedPart(FrameModel model, bool bared = false) => string.Join(" ", new[] { model.PairMaximised ? Maximised : "", bared ? Bared : "" }.Where(word => word != ""));
+    private static bool Says(IReadOnlyList<string> parts, string word) => parts.Count > 5 && parts[5].Split(' ').Contains(word);
+    // Puts back a step's pane layout and its maximised pair as one change of the frame model. stand: puts up the window's pane
+    // again where the solver had not closed it, since the arrangement knows it only where their hand moved it.
+    public static bool ApplyPanes(FrameModel model, IReadOnlyList<string> parts, Action? stand = null)
+    {
+        bool put = model.Apply(parts[2], Says(parts, Maximised));
+        if (!Says(parts, Bared)) stand?.Invoke();
+        return put;
+    }
     public LayoutHistory Layout { get; }
     // A step was put back or a named run recorded: the host draws its History panel again.
     public event Action? Restored;

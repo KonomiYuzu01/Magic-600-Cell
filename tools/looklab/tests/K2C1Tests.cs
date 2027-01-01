@@ -634,7 +634,7 @@ internal static partial class Program
         /// --d02 alone.</summary>
         public K2C1Window(K2C1Host host, bool safeMode = false, bool previews = true, bool keySteps = true)
         {
-            Host = host; Overlay = new OverlaySession(host);
+            Host = host; Overlay = new OverlaySession(host); Tracker = new(Rebuilt);
             Overlay.Open("user", safeMode);
             (Layouts, keys, CommandRegistry registry, Look) = K2C1Product(); shipped = Layouts;
             // The shipped key set, and one whose keys the host gives away.
@@ -645,8 +645,8 @@ internal static partial class Program
             sets = over(keys);
             Model.Apply(Layouts.Stored[Layout]);
             Previews = previews ? new LayoutPreviews(Model) { Rest = () => Layout + Look.Density } : null;
-            Func<IReadOnlyList<string>> state = () => new[] { Look.Store(), Layout, Model.Store(), "off", Magic600.Chrome.KeySets.LayoutPart(sets, keySteps), "" };
-            Action<IReadOnlyList<string>> put = parts => { string was = Look.Density; Look.Restore(parts[0]); if (Look.Density != was) Densities.Add((Look.Density, Overlay.TakesUp)); if (OwnArrangement(parts[1]) != null) Pick(parts[1]); Model.Apply(parts[2]); if (Magic600.Chrome.KeySets.Restores(sets, keySteps, parts[4])) UseKeySet(parts[4]); };
+            Func<IReadOnlyList<string>> state = () => new[] { Look.Store(), Layout, Model.Store(), "off", Magic600.Chrome.KeySets.LayoutPart(sets, keySteps), LayoutTracker.MaximisedPart(Model, Bared) };
+            Action<IReadOnlyList<string>> put = parts => { string was = Look.Density; Look.Restore(parts[0]); if (Look.Density != was) Densities.Add((Look.Density, Overlay.TakesUp)); if (OwnArrangement(parts[1]) != null) Pick(parts[1]); LayoutTracker.ApplyPanes(Model, parts, () => { if (Bared) column!.Show(); }); if (Magic600.Chrome.KeySets.Restores(sets, keySteps, parts[4])) UseKeySet(parts[4]); };
             Tracker.Track(state.With(Overlay), put.With(Overlay));
             Feed = host.Feed = new SessionFeed(registry, () => "12:00");
             gate = new SessionGate(registry, Feed, host);
@@ -667,7 +667,7 @@ internal static partial class Program
         public LayoutKeeps? Keeps { get; } = new();
         public LayoutPreviews? Previews { get; }
         public Appearance Look { get; }
-        public LayoutTracker Tracker { get; } = new(() => { });
+        public LayoutTracker Tracker { get; }
         public SessionFeed Feed { get; }
         public bool Warned => Said.Count > 0 && Said[^1].Warns;
         public string Notice => Said.Count > 0 ? Said[^1].Text : "";
@@ -678,7 +678,7 @@ internal static partial class Program
         private Magic600.Chrome.KeySets sets;
         private readonly Func<Keymap, KeySets> over;
         public void UseKeySet(string name) => keys = sets.Choose(name);
-        public void ResetLayout(string id) => Keeps!.Reset(id == Layout ? Model : null, id, OwnArrangement(id)!);
+        public void ResetLayout(string id) { Keeps!.Reset(id == Layout ? Model : null, id, OwnArrangement(id)!); if (id == Layout) furnished = false; }
         private string? OwnArrangement(string id) => Layouts.Stored.GetValueOrDefault(id) ?? Keeps!.Stored(id);
         private string Framed(string own) => LayoutPreviews.CopyOf(Model) is var probe && probe.Apply(own) ? probe.Store() : own;
         /// <summary>"Save as" (ChromeFrame.SaveWorkspace): the layout in use has a name of its own, and the one that it was keeps
@@ -702,7 +702,7 @@ internal static partial class Program
             (IReadOnlyList<string> changed, string shown) = LayoutPreviews.Taking(Model, Layouts, next, Layout, show);
             Layouts = next;
             foreach (string id in changed) Keeps!.Forget(id);
-            if (shown != Layout) { Pick(shown); foreach (string id in changed) Keeps!.Forget(id); } else if (changed.Contains(shown)) Model.Apply(next.Stored[shown]);
+            if (shown != Layout) { Pick(shown); foreach (string id in changed) Keeps!.Forget(id); } else if (changed.Contains(shown)) { Model.Apply(next.Stored[shown]); furnished = false; }
         }
         // ShellChrome.TakeLaidKeys: the key set in use lies over the laid keys.
         public void TakeKeys(Keymap taken) { string inUse = sets.Name; sets = over(taken); keys = sets.Choose(inUse); }
@@ -731,8 +731,23 @@ internal static partial class Program
         {
             if (layout == Layout) return;
             if (OwnArrangement(Layout) is { } own) Keeps!.Keep(Layout, Model.Store(), Framed(own));
-            Layout = layout; Model.Apply(Keeps!.Working(layout) ?? OwnArrangement(layout)!);
+            Layout = layout; Model.Apply(Keeps!.Working(layout) ?? OwnArrangement(layout)!); furnished = false; Rebuilt();
         }
+        /// <summary>The steps of a live solve in the right column (ShellAdapters.Place), which the window stands there by itself.</summary>
+        public K2C1Window WithSteps()
+        {
+            column = new SolvingSteps(Model); Model.Changed += column.Follow; Rebuilt();
+            Previews!.Stands = layout => column.Comes(layout ??= Layout, WorkspaceSet.Holds(OwnArrangement(layout), OrbitMap.Pane)) ? SolvingSteps.Pane : null;
+            return this;
+        }
+        private SolvingSteps? column;
+        private bool furnished;
+        private void Rebuilt() { if (column == null) return; if (column.Stand(Layout, Rearranged, WorkspaceSet.Holds(OwnArrangement(Layout), OrbitMap.Pane))) furnished = true; if (column.Owed) column.Give(Layout); }
+        /// <summary>ChromeFrame.WorkspaceModified: the layout in use is marked as rearranged.</summary>
+        public bool Rearranged => Model.Arranged() != Framed(OwnArrangement(Layout)!) || Bared;
+        private bool Bared => furnished && !Model.IsOpen(SolvingSteps.Pane);
+        /// <summary>The solver's hand changes the panes, and the frame is built again.</summary>
+        public void Panes(Action<FrameModel> change) { change(Model); Rebuilt(); Tracker.Record(); Frame(); }
         public string? Row(string key) => keys.Resolve(key, new[] { "global" })?.Command;
         public string? LastCommit => Host.Calls.LastOrDefault(call => call.StartsWith("commit "));
         public int Called(string call) => Host.Calls.Count(c => c.Split(' ')[0] == call);

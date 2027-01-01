@@ -647,7 +647,7 @@ public sealed partial class ChromeFrame : Control
     public string WorkspaceName(string id) => Workspaces.Names.TryGetValue(id, out string? name) ? name : keeps?.Name(id) ?? id;
     public IEnumerable<string> PresetNames => new LayoutKeeps.TakenNames(shipped, Workspaces);
     // K2 gap package 8a: whether the layout in use has this pane of its own, wherever the solver has it now.
-    public bool OwnHolds(string pane) => WorkspaceSet.Holds(OwnArrangement(Workspace), pane);
+    public bool OwnHolds(string pane, string? layout = null) => WorkspaceSet.Holds(OwnArrangement(layout ?? Workspace), pane);
     private string? OwnArrangement(string id) => Workspaces.Stored.TryGetValue(id, out string? stored) ? stored : keeps?.Stored(id);
 
     // ADR-D03 C20 (ADR-D03.6): a layout that a program prepared, for a host that holds layout previews (the shell with
@@ -846,14 +846,18 @@ public sealed partial class ChromeFrame : Control
     }
 
     // A workspace the solver has rearranged is marked on its tab, and one press brings it back as it was stored (ADR-D01.38).
-    public bool WorkspaceModified => Model.Arranged() != baseline || furnished != null && !Model.IsOpen(furnished);
+    public bool WorkspaceModified => Model.Arranged() != baseline || Bared;
     // The widths of the side panels stand in no layout, but the way back to the stored one takes them along.
     private bool Rearranged => WorkspaceModified || Sizes.Has(Workspace);
     public void MarkBaseline() { baseline = Model.Arranged(); furnished = null; dirty = true; }
     // A pane that the window stands in every layout (the steps of a live solve): once it was open in the layout in use, that
-    // layout without it is one that the solver rearranged. Reset brings it back.
+    // layout without it is one that the solver rearranged (Bared). Reset brings it back, and `again` puts it up where a step of the
+    // layout history, or a solve that opens, brought an arrangement: that one knows the solver's own panes alone.
     private string? furnished;
-    public void Furnished(string pane) => furnished = pane;
+    private Action? again;
+    public void Furnished(string pane, Action again) => (furnished, this.again) = (pane, again);
+    public bool Bared => furnished != null && !Model.IsOpen(furnished);
+    public void Furnish() { if (Bared) again!(); }
 
     private static double Ratio(SplitContainer split)
     {
