@@ -91,6 +91,7 @@ use crate::types::code;
 
 #[doc(hidden)]
 pub use crate::place::{on_durable_step, on_hard_link, on_sync_directory};
+pub use c600_editor::notebook::MAX_PICTURE_BYTES;
 pub use links::Version;
 pub use pictures::{NewPicture, PictureCell, PictureState};
 

@@ -139,6 +139,7 @@ pub mod own_stage;
 pub mod own_views;
 pub mod panels;
 pub mod past;
+pub mod pictures;
 pub mod place;
 pub mod preload;
 pub mod preview;
@@ -521,6 +522,8 @@ pub struct ShellHost {
     solves: solves::Solves,
     /// K2: the look at a backup ([`backup`]).
     looks: backup::Looks,
+    /// The pictures of notebooks that the window asked for, and those that it puts in ([`pictures`]).
+    pictures: pictures::Pictures,
     pub jumble: jumble::Jumble,
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
@@ -758,6 +761,7 @@ impl ShellHost {
             places: place::Places::default(),
             solves: solves::Solves::default(),
             looks: backup::Looks::default(),
+            pictures: pictures::Pictures::default(),
             jumble: jumble::Jumble::default(),
             overlay,
             keys: keys::Keys::default(),
@@ -1515,6 +1519,12 @@ impl ShellHost {
     #[doc(hidden)]
     pub fn watch_solves(&mut self, watch: Option<WorkerWatch>) {
         self.solves.watch = watch;
+    }
+
+    /// [`ShellHost::watch_pose_trees`] for the worker of the notebooks' pictures, before each of them. A worker that runs has none.
+    #[doc(hidden)]
+    pub fn watch_pictures(&mut self, watch: Option<WorkerWatch>) {
+        self.pictures.watch = watch;
     }
 
     /// [`ShellHost::watch_pose_trees`] for the worker of a research session, before it opens and before each of its
