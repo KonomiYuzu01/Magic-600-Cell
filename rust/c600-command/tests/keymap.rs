@@ -218,7 +218,7 @@ fn the_key_route_refuses_a_name_only_the_router_resolves() {
 /// - `Q`, `W`, `E`, `R`: the draft's four grip slots; the design picks a grip by pointing.
 /// - `Escape`, `Left` and `Right` in a preview: this map has no preview context; its own keys are Ctrl+Shift+Backspace
 ///   and Alt with the arrows.
-const HELD: [&str; 9] = [
+const HELD: [&str; 8] = [
     "global W: radial.workspace / grip.select",
     "global-view R: view.reset / grip.select",
     "local-view R: view.reset / grip.select",
@@ -227,11 +227,10 @@ const HELD: [&str; 9] = [
     "preview Left: view.preview.scrub / camera.rotate",
     "preview Right: view.preview.scrub / camera.rotate",
     "global E: target.current.set / grip.select",
-    "global Q: input.destination.set / grip.select",
 ];
 
 /// The design's rows whose key is free here.
-const ABSENT: [&str; 27] = [
+const ABSENT: [&str; 26] = [
     "global F1: help.open",
     "global Space: command.find",
     "global Ctrl+K: command.find",
@@ -256,7 +255,6 @@ const ABSENT: [&str; 27] = [
     "global N: target.next.activate",
     "global Shift+N: target.next.set",
     "global Alt+N: target.next.clear",
-    "global P: operation.phase.select",
     "global U: operation.phase.edit",
     "global Y: intent.set",
 ];

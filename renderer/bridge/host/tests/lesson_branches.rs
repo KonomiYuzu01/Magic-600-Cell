@@ -101,7 +101,8 @@ fn shown(run: &Try, level: &str) -> Vec<String> {
     rows.map(|row| format!("{}: {}", word(&row, "name"), word(&row, "value"))).collect()
 }
 
-/// Every file under `folder` by its path, with its bytes.
+/// Every file under `folder` by its path, with its bytes. Windows lets nobody read a file that the open solve has
+/// locked (its lock, and the index of the store's log): such a file holds no data, and only its name is held.
 fn held(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     let (mut open, mut found) = (vec![folder.to_owned()], std::collections::BTreeMap::new());
     while let Some(folder) = open.pop() {
@@ -110,7 +111,9 @@ fn held(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
             if at.is_dir() {
                 open.push(at);
             } else {
-                found.insert(at.clone(), std::fs::read(at).unwrap());
+                let locked = |why: &std::io::Error| cfg!(windows) && why.raw_os_error() == Some(33);
+                let bytes = std::fs::read(&at).or_else(|why| if locked(&why) { Ok(Vec::new()) } else { Err(why) });
+                found.insert(at, bytes.unwrap());
             }
         }
     }
