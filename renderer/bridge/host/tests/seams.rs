@@ -48,10 +48,12 @@ fn the_solve_holds_everything() {
     let without: Vec<_> = KINDS.iter().filter(|kind| !stand.keys().any(|name| name.starts_with(**kind))).collect();
     assert!(without.is_empty(), "the solve holds no {without:?}");
     let host = resumed(&solve);
-    // With the rows of the lines the solve has three, each with a word of the solver's, and one of them is hidden.
+    // The solve has three lines, each with a word of the solver's, and one of them is hidden.
     let words = stand.keys().filter(|name| name.starts_with("branch/")).count();
-    let lines = seen(&host).get(TREE).map_or(0, |tree| at(tree, "lines").as_array().unwrap().len());
-    assert!([(0, 0, 0), (3, 3, 1)].contains(&(lines, words, dropped(&host).len())), "{lines} lines, {words} words");
+    let lines = at(&seen(&host)[TREE], "lines").as_array().unwrap().len();
+    assert_eq!((lines, words, dropped(&host).len()), (3, 3, 1));
+    let recordings = &seen(&host)["the recordings"];
+    assert_eq!(recordings.as_array().unwrap().len(), 1, "{}", recordings.canonical());
     for (row, args) in NOT_BUILT {
         let receipt = host.invoke(row, &parsed(args)).unwrap();
         let code = at(&receipt, "status/error/code");
@@ -138,10 +140,10 @@ fn unversioned(value: &Value) -> Value {
     }
 }
 
-/// The lines of the solve that the solver has hidden; none while the build has no lines.
+/// The lines of the solve that the solver has hidden.
 fn dropped(host: &Host) -> Vec<i64> {
-    let Some(tree) = seen(host).remove(TREE) else { return Vec::new() };
-    let lines = at(&tree, "lines").as_array().unwrap().iter();
+    let seen = seen(host);
+    let lines = at(&seen[TREE], "lines").as_array().unwrap().iter();
     let hidden = lines.filter(|line| at(line, "dropped") == &Value::Bool(true));
     hidden.map(|line| at(line, "line").as_i64().unwrap()).collect()
 }
@@ -179,7 +181,7 @@ fn undone_and_done_again() {
 
 /// What a practice copy does not take along: what the solver keeps, and what tells of the solve. It stays in the solve,
 /// which nobody touches, and a tool that the plan names is told as missing in the copy.
-const NOT_IN_A_COPY: [&str; 13] = [
+const NOT_IN_A_COPY: [&str; 12] = [
     "block/",
     "box/",
     "branch/",
@@ -190,7 +192,6 @@ const NOT_IN_A_COPY: [&str; 13] = [
     "macro-socket/",
     "macro/",
     "overlay/hand1",
-    "recording/",
     "solve-note/",
     "solving/draft/",
 ];
@@ -480,9 +481,8 @@ fn a_log_out_and_in_again() {
     host.close().unwrap();
 }
 
-/// Of each record that an import leaves in the file, the check's answer says so, by its kind or as a record.
+/// Of each kind that an import leaves in the file, the check's answer says so.
 #[test]
-#[ignore = "red: seam fault 2"]
 fn an_import_names_what_stays_in_the_file() {
     let tmp = Temp::new("import");
     let solve = full(&tmp.0);
@@ -496,11 +496,46 @@ fn an_import_names_what_stays_in_the_file() {
     let kinds = [("macro/", "macro"), ("set/", "set"), ("block/", "block"), ("plan/", "plan"), ("goal/", "goal")];
     for (kind, word) in kinds {
         assert!(mine.keys().any(|name| name.starts_with(kind)), "{kind}");
-        assert!(
-            said.contains(word) || said.contains("record"),
-            "nobody says that the {word} stays in the file: {said}"
-        );
+        assert!(said.contains(word), "nobody says that the {word} stays in the file: {said}");
     }
+}
+
+/// An import takes the line over on which the solver stood. That others stay in the file, with their turns and the names
+/// that the solver gave them, the check says too.
+#[test]
+#[ignore = "red: seam fault 4"]
+fn an_import_names_the_lines_that_stay_in_the_file() {
+    let tmp = Temp::new("lines");
+    let solve = full(&tmp.0);
+    let host = resumed(&solve);
+    unlock(&host);
+    host.open_folder(&tmp.0.join("docs")).unwrap();
+    export(&host, "c600log", "open.c600log");
+    let passed = checked(&host, "open.c600log");
+    host.close().unwrap();
+    let said = at(&passed, "message").as_str().unwrap();
+    assert!(said.contains("line"), "nobody says that two more lines stay in the file: {said}");
+}
+
+/// A recording is in no log and in no file of 0.4, and the answer of the export counts it among what stays in the solve.
+#[test]
+#[ignore = "red: seam fault 5"]
+fn an_export_counts_a_recording_that_it_leaves_out() {
+    let tmp = Temp::new("take");
+    std::fs::create_dir(tmp.0.join("docs")).unwrap();
+    let host = new_solve(&tmp, "solve");
+    let left = |name: &str, format: &str| {
+        let said = export(&host, format, name);
+        said.get("left_out").and_then(Value::as_i64).unwrap_or(0)
+    };
+    ended(&host, "twist.apply", &parsed(TWIST));
+    let before = (left("a.c600log", "c600log"), left("a.c600.json", "c600"));
+    ended(&host, "recording.start", &parsed(r#"{"name": "take"}"#));
+    ended(&host, "twist.apply", &parsed(TWIST));
+    ended(&host, "recording.stop", &parsed(r#"{"recording": "take"}"#));
+    let after = (left("b.c600log", "c600log"), left("b.c600.json", "c600"));
+    host.close().unwrap();
+    assert_eq!(after, (before.0 + 1, before.1 + 1));
 }
 
 /// The form of 0.4 goes out and comes in with the same puzzle, and the program says what it has no place for.
@@ -514,6 +549,8 @@ fn an_export_for_an_older_reader() {
     host.open_folder(&tmp.0.join("docs")).unwrap();
     let said = export(&host, "c600", "older.c600.json");
     assert!(at(&said, "left_out").as_i64().unwrap() > 0);
+    // One layer and one orbit are closed, and the file holds neither.
+    assert_eq!(at(&said, "closed_locks"), &Value::Int(2));
     host.close().unwrap();
     assert_eq!(before.lost(&Stand::of(&solve)), NOTHING, "an export changes nothing");
     let host = new_solve(&tmp, "next");
@@ -564,14 +601,14 @@ fn no_way_round_a_closed_layer() {
         let receipt = desk.press(row, &parsed(args));
         holds(&desk, row, &receipt, &moves);
     }
-    // A way to another line over the turn that the layer stands in, once the build has lines.
+    // A way to another line over the turn that the layer stands in.
     let mixed = mixed.expect("the solve has a mark");
     for (row, args) in [
         ("session.branch.open", format!(r#"{{"at": {mixed}}}"#)),
         ("session.branch.select", format!(r#"{{"confirm": true, "head": {mixed}}}"#)),
     ] {
         let receipt = desk.press(row, &parsed(&args));
-        holds(&desk, row, &receipt, &[moves[0], NO_ROW]);
+        holds(&desk, row, &receipt, &moves);
     }
     // Writes into the set and the block that the layer names, and into the layer.
     let (held, reserved) = (["KN2:input.named_object_invalid"], ["KN5:input.argument_form"]);

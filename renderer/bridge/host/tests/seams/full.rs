@@ -163,9 +163,10 @@ pub const NOT_BUILT: [(&str, &str); 1] =
 pub const NO_ROW: &str = "KN5:input.row_not_built";
 
 /// The kinds of records that the solve of [`full`] must have at its end: everything of the round, and what stood before it.
-pub const KINDS: [&str; 19] = [
+pub const KINDS: [&str; 20] = [
     "block/",
     "box/",
+    "branch/",
     "checkpoint/",
     "goal/",
     "lock/",
@@ -331,16 +332,11 @@ pub fn full(root: &Path) -> PathBuf {
 }
 
 /// Two further lines from the step `mixed`, each with a turn and a name of the solver's, one of them hidden; the solver
-/// stands on the first line again, which has a name too. Whether the build has the rows of the lines (P3-H): until it has,
-/// the solve has one line, and nothing is done.
-fn lines(desk: &mut Desk, mixed: u64) -> bool {
+/// stands on the first line again, which has a name too.
+fn lines(desk: &mut Desk, mixed: u64) {
     let stood = desk.layer.position().order;
     let open = |name: &str| parsed(&format!(r#"{{"at": {mixed}, "name": "{name}"}}"#));
-    let built = desk.press("session.branch.open", &open("the long way"));
-    if matches!(&built.status, Status::Refused(error) if error.code == NO_ROW) {
-        return false;
-    }
-    assert!(matches!(built.status, Status::Committed(_)), "{:?}", built.status);
+    desk.done("session.branch.open", &open("the long way"));
     desk.turn(&star(5));
     desk.done("session.branch.open", &open("a dead end"));
     let hidden = desk.layer.position().order;
@@ -349,7 +345,6 @@ fn lines(desk: &mut Desk, mixed: u64) -> bool {
     desk.done("session.branch.drop", &parsed(&format!(r#"{{"line": {hidden}, "on": true}}"#)));
     let first = at(&desk.layer.solve_tree(&json::object([])).unwrap(), "lines/0/line").canonical();
     desk.done("session.branch.name", &parsed(&format!(r#"{{"line": {first}, "name": "the short way"}}"#)));
-    true
 }
 
 /// A day's further work in the host that has the solve open: every kind of record that the host writes is written again.
@@ -481,18 +476,17 @@ pub fn seen(host: &Host) -> BTreeMap<String, Value> {
         "the solve".to_owned(),
         read(host, &format!(r#"{{"read":"solve.record","solve":{}}}"#, solve.canonical())),
     );
-    // The lines, once the host's build has them (P3-H).
-    let tree = host.reading_with(&parsed(TREE)).unwrap();
-    if tree != Value::Null {
-        seen.insert(TREE.to_owned(), tree);
-    }
+    seen.insert(TREE.to_owned(), host.reading_with(&parsed(TREE)).unwrap());
     let layers = at(&seen[r#"{"read":"solve.locks"}"#], "layers").as_array().unwrap();
     let layers: Vec<Value> = layers.iter().map(|layer| at(layer, "layer").clone()).collect();
     for layer in layers.iter().filter(|layer| **layer != Value::Null) {
         let asked = format!(r#"{{"read":"solve.locks","layer":{},"slots":true}}"#, layer.canonical());
         seen.insert(asked.clone(), read(host, &asked));
     }
-    seen.insert("the box".to_owned(), at(&host.documents().unwrap(), "box").clone());
+    let documents = host.documents().unwrap();
+    for (name, member) in [("the box", "box"), ("the recordings", "recordings")] {
+        seen.insert(name.to_owned(), at(&documents, member).clone());
+    }
     seen.into_iter().map(|(asked, value)| (asked, steady(value))).collect()
 }
 
