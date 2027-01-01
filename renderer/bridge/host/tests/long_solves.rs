@@ -27,6 +27,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -38,7 +40,7 @@ use c600_render::FakeCore;
 use c600_session::command_store::SessionDisk;
 use c600_session::disk::FsDisk;
 use c600_session::journal;
-use c600_shell_host::films::{m6h_film_close, m6h_film_open};
+use c600_shell_host::films::{m6h_film_close, m6h_film_open, m6h_film_state};
 use c600_shell_host::lifecycle::{m6h_lifecycle_start, m6h_lifecycle_take};
 use c600_shell_host::results::m6h_jobs;
 use c600_shell_host::turns::{Opening, Puzzle, Turns};
@@ -261,7 +263,7 @@ impl Run {
     fn stands(&self, folder: &Path) -> u64 {
         let (request, mut job, start) = (Run::resume(folder), 0, Instant::now());
         self.ok(unsafe { m6h_lifecycle_start(self.0, request.as_ptr(), request.len(), &mut job) });
-        while self.waits() != Some(true) {
+        while !self.waits().expect("the solve does not open") {
             assert!(start.elapsed() < NEVER, "the solve does not open");
             self.ok(unsafe { m6h_pump(self.0) });
             std::thread::sleep(Duration::from_millis(1));
@@ -303,6 +305,10 @@ const VIEW: &str = "past";
 
 // ---------- W17: a record of a solve ----------
 
+fn taken(folder: &Path) -> bool {
+    SessionDisk::existing(folder).err().is_some_and(|error| error.code == "KN4:busy.session_locked")
+}
+
 /// Never: asking for a solve's record costs the frame more, the longer the solve is.
 #[test]
 #[cfg_attr(not(target_os = "linux"), ignore = "only Linux tells what a thread reads")]
@@ -323,6 +329,47 @@ fn asking_for_a_record_reads_and_copies_no_more_of_a_long_solve() {
     // `solve.record`, which the row asks first, still walks the solve's steps and their notes. A copy of an action has about
     // ten thousand bytes.
     alike("asking for a record", short, long, 200);
+}
+
+/// Never: a record that is still being read keeps the solver in its solve, or goes on in the next one. Its thread stands still
+/// here until it is told to stop.
+#[test]
+fn a_solve_is_left_while_its_record_is_read() {
+    let tmp = Temp::new("leave");
+    let [one, other] = ["one", "other"].map(|name| tmp.0.join(name));
+    [(&one, 20), (&other, 5)].into_iter().for_each(|(folder, actions)| solve(folder, actions));
+    let run = Run::new();
+    run.opened(&one);
+    run.ask_record();
+    let (began, begins) = channel();
+    let stands = move |stop: &AtomicBool| {
+        began.send(()).unwrap();
+        while !stop.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+    };
+    // SAFETY: a live handle between two calls.
+    unsafe { (*run.0).watch_film(Some(Arc::new(stands))) };
+    run.film(m6h_film_open);
+    begins.recv_timeout(NEVER).unwrap();
+    run.opened(&other);
+    assert!(!taken(&one), "a record holds the solve that was left");
+    assert_ne!(unsafe { m6h_film_state(run.0, VIEW.as_ptr(), VIEW.len()) }, M6H_OK, "the record went along");
+    for (back, positions) in [(None, 6), (Some(&one), 21)] {
+        back.into_iter().for_each(|folder| run.opened(folder));
+        run.ask_record();
+        run.film(m6h_film_open);
+        let start = Instant::now();
+        let done = loop {
+            let state = run.film(m6h_film_state);
+            if state.get("status") != Some(&text("pending")) {
+                break state;
+            }
+            assert!(start.elapsed() < NEVER, "the record does not end");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!((done.get("why"), done.get("calculated")), (Some(&Value::Null), Some(&Value::Int(positions))));
+    }
 }
 
 // ---------- The times ----------

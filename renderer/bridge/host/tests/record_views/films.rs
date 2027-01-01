@@ -379,6 +379,45 @@ fn a_record_is_of_the_moment_that_it_was_asked_for() {
     run.same(&run.labels());
 }
 
+// Never: what the solver does while a record is read changes it, or waits for it. They take steps back, go back to an
+// earlier step, or turn Jumble on, each before the thread has looked at the journal and behind its back.
+#[test]
+fn a_record_stays_as_it_was_whatever_the_solve_does_meanwhile() {
+    for way in ["takes back", "rolls back", "switches"] {
+        let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+        let revision = || unsafe { (*run.host).turns_for_test().revision_ref().unwrap() };
+        for _ in 0..3 {
+            assert_eq!(run.press("KeyJ"), M6H_PRESS_COMMITTED);
+            run.install();
+        }
+        let (then, before) = (run.labels(), revision());
+        run.record("record/0");
+        let (_, release) = run.held_film();
+        match way {
+            "takes back" => (0..2).for_each(|_| {
+                assert_eq!(run.press("Ctrl+KeyZ"), M6H_PRESS_OTHER);
+                run.install();
+            }),
+            "rolls back" => {
+                let back = [("order", Value::Int(3)), ("target", Value::Int(1))];
+                committed(run.told("session.rollback", &json::object([("hint", json::object(back))])));
+                run.install();
+            }
+            _ => {
+                committed(run.told("jumble.on", &json::object([("revision", revision())])));
+                run.install();
+            }
+        }
+        assert!(revision() != before, "{way}: nothing was done meanwhile");
+        assert_eq!(run.ask(m6h_film_state).get("status"), Some(&text("pending")), "{way}");
+        release.store(true, Ordering::Release);
+        let done = run.finish_film();
+        assert_eq!((done.get("why"), number(&done, &["calculated"])), (Some(&Value::Null), 4), "{way}");
+        assert_eq!(number(&run.step(3), &["entry"]), 3, "{way}");
+        run.same(&then);
+    }
+}
+
 // Never: a record of steps that the solve's folder does not hold.
 #[test]
 fn a_record_of_steps_that_the_folder_lost_says_so() {
