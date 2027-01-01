@@ -405,13 +405,13 @@ fn an_own_module_is_kept_as_a_line_of_one() {
 /// Never: a text that somebody sent ends the program because the parser calls itself for each of its parts.
 #[test]
 fn a_very_deep_text_of_another_author_is_refused_in_words() {
-    for text in [
-        format!("fn f(x: {}", "fn(".repeat(60_000)),
-        format!("fn f(x: {}", "fn() -> ".repeat(30_000)),
-        format!("fn f() -> Int effects [] {{ return {}", "(".repeat(200_000)),
+    for (text, words) in [
+        (format!("fn f(x: {}", "fn(".repeat(60_000)), "this type is nested more than 80 deep"),
+        (format!("fn f(x: {}", "fn() -> ".repeat(30_000)), "this type is nested more than 80 deep"),
+        (format!("fn f() -> Int effects [] {{ return {}", "(".repeat(200_000)), "this is nested more than 48 deep"),
     ] {
         let text = format!("edition \"6cs-1\";\nmodule deep requires [];\n{text}");
         let why = Kept::own(text.as_bytes(), Ingress::Import).unwrap_err().words;
-        assert_eq!(why, "this text was not saved: line 3: this is nested more than 48 deep");
+        assert_eq!(why, format!("this text was not saved: line 3: {words}"));
     }
 }
