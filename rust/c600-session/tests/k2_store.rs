@@ -2933,6 +2933,10 @@ fn k2_2_2_old_unheld_temp_leftovers_removed_and_others_or_links_kept() {
     fs::write(&held_write, b"held write").unwrap();
     backdate(&held_write, 120);
     let write_handle = fs::OpenOptions::new().write(true).open(&held_write).unwrap();
+    // As the store's own writer holds it: the open file is enough on Windows, elsewhere it takes the lock as well.
+    if !cfg!(windows) {
+        write_handle.try_lock().unwrap();
+    }
     // 3. Other filenames: non-hex, uppercase hex, unrelated .tmp, .workspace-*.
     let non_hex = solve.join("c600-mine.tmp");
     let upper_hex = saves.join("c600-0123456789ABCDEF.tmp");

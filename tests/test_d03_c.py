@@ -2307,7 +2307,7 @@ class C19LayoutKeeps(unittest.TestCase):
         self.assertIn("private LayoutKeeps? keeps;", frame)
         self.assertIn("if (entered && id == Workspace) { dirty = true; return true; }", frame)
         self.assertIn("if (!keeps.Enter(Model, entered ? Workspace : null, baseline, id, WorkspaceName(id), stored, out baseline, out string? said)) return false;", frame)
-        self.assertIn("if (keeps == null) return id == Workspace && SelectWorkspace(id) || widths;", frame)
+        self.assertIn("if (keeps == null) return id == Workspace && SelectWorkspace(id) || sized;", frame)
         self.assertIn('public string ResetRow { get; set; } = "workspace.reset";', frame)
         self.assertIn("reset.Pressed += () => { if (RowCommand != null) RowCommand(ResetRow, null); else ResetWorkspace(); };", frame)
         self.assertIn("if (keeps is { } kept)\n", frame)
