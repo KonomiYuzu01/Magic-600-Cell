@@ -141,6 +141,9 @@ fn roles_and_an_unlock(older: bool, [undo, redo]: [&str; 2]) {
     let kinds: Vec<_> = actions(&report).iter().map(|action| v(action, "kind").clone()).collect();
     let told = ["record", "record", "record", "record", "undo", "record", "protection", "protection", "undo", "redo"];
     assert_eq!(kinds, told.map(text));
+    // Only an action that names the work orbit, or takes a name back, says which one it is from there on.
+    let work: Vec<_> = actions(&report).iter().map(|action| action.get("work_orbit").and_then(Value::as_i64)).collect();
+    assert_eq!(work, [Some(33), None, None, Some(30), Some(33), None, None, None, None, None]);
     for orbits in [vec![], vec![2, 5], vec![5, 7]] {
         let orbits = Value::Array(orbits.into_iter().map(Value::Int).collect());
         let said = forged(&copy, &expect, 8, |tx| *change(tx, "orbits") = orbits.clone());
@@ -319,23 +322,6 @@ fn no_output_inside_the_copy_or_over_an_existing_file() {
     assert_eq!(expect.canonical(), fs::read_to_string(path).unwrap());
     let exit = Command::new(env!("CARGO_BIN_EXE_c600-k2-judge")).arg("replay").arg(&copy.folder).output().unwrap();
     assert_eq!(exit.status.code(), Some(4));
-}
-
-/// Rewrites action `order` of a closed copy, with its frame and its note as whole as the product would write them.
-fn forge(copy: &Copy, order: i64, edit: impl Fn(&mut Value)) {
-    let (path, notes) = (copy.folder.join("journal"), copy.folder.join("notes"));
-    let (mut frames, mut lines) = (Vec::new(), fs::read_to_string(&notes).unwrap());
-    for payload in scan(&fs::read(&path).unwrap()).payloads {
-        let mut record = json::parse(&payload).unwrap();
-        if record.get("transaction").is_some_and(|tx| v(tx, "order") == &Value::Int(order)) {
-            edit(change(&mut record, "transaction"));
-            let digest = c600_digest::sha256_hex;
-            lines = lines.replace(&digest(&payload), &digest(record.canonical().as_bytes()));
-        }
-        frames.extend(frame(record.canonical().as_bytes()));
-    }
-    fs::write(path, frames).unwrap();
-    fs::write(notes, lines).unwrap();
 }
 
 /// Judges the copy with action `order` rewritten, puts the copy back, and gives what the judge says is wrong.
@@ -716,6 +702,24 @@ fn an_arrangement_by_hand(older: bool, history: &str) {
     assert_ne!(v(a[3], "moves"), v(a[2], "moves"), "a step of another row counts as an arrangement by hand");
 }
 
+/// The share of a pane and the size of a text are no integers. The solve has such a number as it is, and a log of it as `{"f64": …}`.
+#[test]
+fn a_layout_may_hold_a_number_that_is_no_integer() {
+    let copy = Copy::new("fractions");
+    let mut s = Solve::new(&copy.folder);
+    s.word(&[5]);
+    for payload in [r#"{"ratio":0.6,"sizes":[1.25,-0.5,1e-3,3]}"#, r#"{"ratio":{"f64":"3fe3333333333333"},"sizes":[{"f64":"3ff4000000000000"}]}"#] {
+        s.layout_of(json::parse(payload.as_bytes()).unwrap());
+    }
+    s.step("layout.undo");
+    s.step("layout.redo");
+    let expect = s.reopen().close();
+    let report = copy.judge(&expect, 0);
+    let digests: Vec<_> = actions(&report).iter().map(|e| v(e, "layout_digest")).collect();
+    assert_eq!((digests[1], digests[2]), (digests[3], digests[4]), "an undo and a redo give the numbers back");
+    assert!(digests[1] != digests[2] && digests[0] != digests[1]);
+}
+
 /// A write cuts the steps of the other history that wrote the same record, and an undo gives back the value before. A
 /// solve of an earlier build: every write that is none of the layout is a step among the moves.
 #[test]
@@ -1037,6 +1041,47 @@ fn attack_null_origin() {
     *change(&mut note,"origin") = Value::Null;
     fs::write(&notes, note.canonical()+"\n").unwrap();
     assert_eq!(v(actions(&copy.judge(&expect, 0))[0],"origin"), &Value::Null);
+}
+
+/// The program knows no origin for a draft that names a script's macro beside other turns, or for a word that it gave back and that
+/// somebody then entered. The note tells no import either, and it cannot tell that there is none. The journal before it can.
+#[test]
+fn a_draft_beside_a_scripts_macro_is_proven_free_of_imports_by_the_journal() {
+    use c600_command::macros::{literal_digest, Alphabet};
+    let producer = |kind: &str| object([("kind", text(kind)), ("entry", text("next")), ("module", object([("sha256", text(&c600_digest::sha256_hex(b"a script")))]))]);
+    let block = |kind: &str| object([
+        ("author", text("own")), ("block", text("fp17/1")), ("declassified", Value::Array(vec![])),
+        ("depends", object([("read_state", text("no"))])), ("legacy", Value::Null), ("parts", Value::Array(vec![])), ("pick", Value::Null),
+        ("producer", producer(kind)), ("profile", text("none")),
+    ]).canonical() + "\n";
+    let recipe = |moves: &[i64]| {
+        let moves = Value::Array(moves.iter().copied().map(Value::Int).collect());
+        object([("recipe", Value::Array(vec![object([("kind", text("word")), ("moves", moves)])]))])
+    };
+    let played = |name: &str, kind: &str| {
+        let copy = Copy::new(name);
+        let mut s = Solve::new(&copy.folder);
+        s.layer.run_handed_out(vec![literal_digest(Alphabet::Full, &[1, 3])], &block(kind), None);
+        s.save("tool", recipe(&[1, 3]));
+        // The macro alone is that macro. Two typed turns stand before it in the second draft.
+        s.play_saved("tool");
+        let word = object([("text", text("word[+5, +7]"))]);
+        s.send("operation.phase.edit", object([("phase", text("Prepare")), ("word", word)]));
+        s.play_saved("tool");
+        let expect = s.close();
+        let report = copy.judge(&expect, 0);
+        let words: Vec<Value> = actions(&report).into_iter().filter(|r| v(r, "kind") == &text("word")).cloned().collect();
+        let [alone, beside] = &words[..] else { panic!("{}", report.canonical()) };
+        assert_eq!(v(v(alone, "origin"), "kind"), &text("macro"));
+        (alone.clone(), beside.clone())
+    };
+    let (alone, beside) = played("scripts-macro", "program");
+    assert_eq!([v(&beside, "origin"), v(&beside, "import")], [&Value::Null; 2]);
+    assert_eq!([alone.get("nothing_imported"), beside.get("nothing_imported")], [Some(&Value::Bool(true)); 2]);
+    // The same draft with an imported macro.
+    let (alone, beside) = played("imported-macro", "import");
+    assert_eq!([alone.get("nothing_imported"), beside.get("nothing_imported")], [Some(&Value::Bool(false)); 2]);
+    assert_eq!(v(&beside, "import"), &text("parts"));
 }
 
 #[test]

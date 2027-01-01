@@ -87,14 +87,27 @@ fn saved<'a>(saves: &'a [Save], file: &str) -> impl DoubleEndedIterator<Item = &
 
 impl Documents {
     // Record::saves is chronological. The last text saved before a press can differ from the closing text.
-    fn changed(&self, part: &str, saves: &[Save], before: Time) -> Option<bool> {
-        let file = self.files.get(part)?.as_str()?;
-        let prior = saved(saves, file).rfind(|s| (s.launch, s.at) < before)?;
-        Some(prior.wrote.as_deref()? != self.hashes.get(part)?.as_str()?)
+    fn changed(&self, unit: &Played, part: &str, saves: &[Save], before: Time) -> Result<Option<bool>> {
+        let Some((file, now)) = self.files.get(part).and_then(Value::as_str).zip(self.hashes.get(part).and_then(Value::as_str)) else { return Ok(None) };
+        let prior = saved(saves, file).rfind(|s| (s.launch, s.at) < before);
+        let (from, text) = (prior.map_or(0, |s| s.launch), prior.and_then(|s| s.wrote.as_deref()));
+        for launch in m1::broken(unit.rows).range(from..before.0) {
+            known(unit.left(*launch, file) == Some(text), &format!("a save of {file} can be among the rows that launch {launch} lost"))?;
+        }
+        Ok(text.map(|text| text != now))
     }
 }
 
 impl Played<'_> {
+    /// The digest of a file of the world as the driver found it once a launch was over, and `Some(None)` where there was no such file.
+    fn left(&self, launch: u64, file: &str) -> Option<Option<&str>> {
+        let parts = unit::parts(self.log, self.rows, self.choices);
+        let mut own = parts.iter().filter(|part| part.0 == Some(launch));
+        let (_, part) = own.next().filter(|_| own.next().is_none())?;
+        let files = part.iter().rfind(|r| m1::is(r, "sealed") || m1::is(r, "found"))?.get("files")?.as_object()?;
+        files.get(file).map_or(Some(None), |seal| Some(Some(seal.as_array()?.get(1)?.as_str()?)))
+    }
+
     fn parts(&self) -> Result<BTreeMap<&str, String>> {
         let mut names = BTreeMap::new();
         if self.extra.get("parts").is_some() {
@@ -210,10 +223,15 @@ impl Played<'_> {
                 }
             }
             known(delivered, "view picture was not on screen before capture")?;
+            // A launch that broke off can have lost such a frame, unless a later row of the window came.
+            let launch = choice.get("launch");
+            let later = |r: &Value| r.get("launch") == launch && r.get("from") == Some(&text("host")) && nat(r,"at").is_ok_and(|at| at > after as u64 + 5_000_000);
+            known(!launch.and_then(Value::as_i64).is_some_and(|launch| m1::broken(self.rows).contains(&(launch as u64))) || self.rows.iter().any(later),
+                "the window's rows behind the view picture are lost")?;
         }
         let time =
             record.shown_job(look, command).map_err(|_| missing("no delivered picture following the view's run"))?;
-        docs.changed("views", saves, time).ok_or_else(|| missing("no save of the views file before its run"))
+        docs.changed(self, "views", saves, time)?.ok_or_else(|| missing("no save of the views file before its run"))
     }
 
     fn history(&self, record: &Record) -> Result<History> {
@@ -226,7 +244,7 @@ impl Played<'_> {
         let others = self.others.iter().map(|rep| list(rep, "entries")).collect::<Result<Vec<_>>>()?;
         for (entries, skip) in std::iter::once((self.main, self.prepared)).chain(others.into_iter().map(|e| (e, 0))) {
             let mut creating = skip == 0;
-            let mut previous = "";
+            let mut previous: Option<&Value> = None;
             for e in entries {
                 for key in ["before", "after"] {
                     if let Some(state) = e.get(key).and_then(Value::as_str) {
@@ -239,9 +257,9 @@ impl Played<'_> {
                 // Held::stand publishes the start/ commands in epoch 1. SolveMix runs
                 // after reopening. An epoch boundary alone never starts another mix.
                 let row = string(e, "row")?;
-                let pair = (previous, row);
+                let pair = (previous.map_or(Ok(""), |e| string(e, "row"))?, row);
                 if creating && nat(e, "epoch")? == 1 && string(e, "command")?.starts_with("start/") {
-                    previous = row;
+                    previous = Some(e);
                     continue;
                 }
                 // The draw of the word, and what takes it back when the solver stops the mix and presses its button once more. The
@@ -249,9 +267,10 @@ impl Played<'_> {
                 let staging = !matches!(row, "operation.execute" | "jumble.word.commit") && e.get("before") == e.get("after");
                 let mixing = matches!(pair, ("session.scramble","operation.execute") | ("jumble.scramble","jumble.word.commit"))
                     && e.get("origin").and_then(|o| o.get("kind")) == Some(&text("scramble"));
-                // SolveMix carries the confirmation that opened the new solve through all three commands.
-                let setup = creating && (staging || mixing) && record.creation_mix(e, mixing);
-                if setup && staging { previous = row; continue }
+                // SolveMix carries the confirmation that opened the new solve through all three commands, or the press that has it go on
+                // after a restart of the program through the last two.
+                let setup = creating && (staging || mixing) && record.creation_mix(e, previous.filter(|_| mixing));
+                if setup && staging { previous = Some(e); continue }
                 creating = false;
                 let time = if setup {
                     let (launch, action, _) = record.action(e).map_err(|_| missing("unmatched initial mix"))?;
@@ -370,7 +389,12 @@ fn states(unit: &Played, docs: &Documents, history: &History, said: &mut Finding
         if let Some(time) = counter {
             proofs.retain(|t| *t < time);
             if docs.rule.is_some_and(|rule| rule >= time) {
-                said.add(2, bad("rule written after its counterexample"));
+                // The first save of the rule can be among the rows that a launch lost. The file as that launch left it tells whether it is.
+                let [file, sha] = [&docs.files, &docs.hashes].map(|of| of.get("rule").and_then(Value::as_str));
+                let hides = |launch: &u64| file.and_then(|file| unit.left(*launch, file)).is_none_or(|left| left == sha);
+                let launch = m1::broken(unit.rows).into_iter().take_while(|&launch| launch < time.0).find(hides);
+                said.add(2, launch.map_or_else(|| bad("rule written after its counterexample"),
+                    |launch| missing(format!("a save of the rule can be among the rows that launch {launch} lost"))));
             }
         } else {
             said.add(2, missing("missing verified counterexample"))
@@ -463,14 +487,17 @@ pub(crate) fn judge(unit: Played) -> es::Judged {
             said.add(3, missing("the saved view source changed after the run shown in the picture"));
         }
         if let Some(history) = said.check(1, unit.history(&record)) {
-            plan_changed = docs.changed("plan", &saves, history.first);
-            if docs.hashes.get("plan").is_some() && plan_changed.is_none() {
+            let changed = said.check(1, docs.changed(&unit, "plan", &saves, history.first));
+            plan_changed = changed.flatten();
+            if docs.hashes.get("plan").is_some() && changed == Some(None) {
                 said.add(1, bad("plan saved after the first action on the puzzle"));
             }
             if plan_changed == Some(true) {
                 said.add(1, bad("the handed-in plan differs from the one saved before the first action"));
             }
             needed = states(&unit, &docs, &history, &mut said);
+        } else {
+            said.add(2, missing("nobody knows which states the solver had before the checker's answers"));
         }
     } else {
         said.add(1, missing("missing record of inputs and pictures"))

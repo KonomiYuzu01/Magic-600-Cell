@@ -743,7 +743,7 @@ fn j1_a_bad_form_is_refused_first() {
     let mut rows = run.rows.clone();
     twice(&mut rows);
     refused(run.told(&rows), "begins twice");
-    // The bounds: the work that goes on at once, the solves, and the whole, before a byte of it is read.
+    // The bounds: the work that goes on at once and the solves. The length of the whole is none.
     let mut rows = run.rows.clone();
     let begun = |id| [("command", Value::Null), ("id", int(id)), ("opening", int(0)), ("work", text("job"))];
     rows.splice(1..1, (1..=4097).map(|id| row(1, "begin", begun(id))));
@@ -752,8 +752,9 @@ fn j1_a_bad_form_is_refused_first() {
     *change(&mut many, "solves") = Value::Array(vec![run.seals[0].clone(); 65]);
     refused(run.read(&whole, &many, &vec![run.folders[0].clone(); 65]), "more solves");
     let path = run.copy.root.join("long");
-    fs::File::create(&path).unwrap().set_len((256 << 20) + 1).unwrap();
-    refused(evidence(&path, &run.copy.root.join("ends"), &run.folders), "the whole stream is too long");
+    fs::write(&path, &whole).unwrap();
+    fs::OpenOptions::new().write(true).open(&path).unwrap().set_len((256 << 20) + 1).unwrap();
+    refused(evidence(&path, &run.copy.root.join("ends"), &run.folders), "a row of the stream is too long");
 }
 
 /// Writes a stream and ends that may contain practice-copy rows (`launch = (parent << 32) | copy`).
@@ -907,7 +908,8 @@ fn k2_copy_commit_and_order_stay_apart_from_solve() {
     assert_eq!(v(&solves[0], "actions"), &int(0), "copy commit must not count for the solve");
     assert_eq!(v(&solves[1], "actions"), &int(1), "copy commit belongs to the copy");
     assert_eq!(v(v(v(&facts, "works"), "dispatch"), "began"), &int(0), "copy dispatch must not count for the solve");
-    for (label, early, count) in [("duplicate press", false, 0), ("duplicate posted key",false,0), ("research", false, 1), ("unannounced", true, 0)] {
+    for (label, early, name, count) in [("duplicate press", false, "research", int(0)), ("duplicate posted key", false, "research", int(0)), ("unannounced", true, "research", int(0)),
+        ("research", false, "research", int(1)), ("no count of its commands", false, "dispatch", Value::Null), ("no count of its jobs", false, "job", Value::Null)] {
         let mut changed = complete.clone();
         if label.starts_with("duplicate") {
             let at = changed.iter().position(|r| is(r,if label=="duplicate press" {"press"} else {"pressed"})).unwrap();
@@ -920,7 +922,7 @@ fn k2_copy_commit_and_order_stay_apart_from_solve() {
         let (bytes, mut ends) = written_with_copies(&changed, &seals, &[[int(0), int(0)]], &[(copy_launch, [int(1), int(0)])]);
         let Value::Array(launches) = change(&mut ends,"launches") else { panic!() };
         let Value::Array(copies) = change(&mut launches[0],"copies") else { panic!() };
-        set(change(&mut copies[0],"works"), "research", int(count));
+        set(change(&mut copies[0],"works"), name, count);
         fs::write(&paths[0], bytes).unwrap();
         fs::write(&paths[1], ends.canonical()).unwrap();
         assert!(evidence(&paths[0], &paths[1], &folders).is_err(), "{label}");
@@ -946,6 +948,21 @@ fn k2_copy_commit_and_order_stay_apart_from_solve() {
         assert_eq!(read(&[with(1, copy_launch, fate, code)], false, false).expect(fate), facts, "{fate} {code}");
         assert_eq!(read(&[ended(1, second, "refused"), ended(1, copy_launch, fate)], true, false).expect(fate), facts, "{fate}");
     }
+    // Nobody says how the copy ended that closed its solve and told its last row. That leaves one thing open and takes nothing from the
+    // rows, so what a later row contradicts is found. Of a copy without its last row, or without any, nobody knows what it did.
+    let then = |without: &str, two: bool| {
+        let mut rows: Vec<_> = rows.iter().filter(|r| r.get("launch") != Some(&int(copy_launch as usize)) || !is(r, without)).cloned().collect();
+        if two { rows.insert(rows.iter().position(|r| is(r, "copy")).unwrap(), row(1, "copy", [("id", int(second as usize))])); }
+        rows.extend([row(2, "launch", [("nonce", text(&sha256_hex(&[2])))]), row(2, "closing", [("opening", int(1))]),
+            row(2, "stop", [("lost", int(0))]), row(2, "exit", [("code", int(0))])]);
+        let (bytes, ends) = written_with_copies(&rows, &seals, &[[int(0), int(0)], [int(0), int(0)]], &[(copy_launch, [int(1), int(0)])]);
+        fs::write(&paths[0], bytes).unwrap();
+        fs::write(&paths[1], ends.canonical()).unwrap();
+        evidence(&paths[0], &paths[1], &folders).unwrap_err()
+    };
+    let found = then("nothing", false);
+    assert_eq!((found.exit, found.detail.as_str()), (2, "a closing without its opening"));
+    assert_eq!([then("stop", false).exit, then("nothing", true).exit], [4, 4]);
     let whole = || ended(1, copy_launch, "completed");
     for (name, own, two, early, exit) in [
         ("refused, with rows", vec![ended(1, copy_launch, "refused")], false, false, 4),

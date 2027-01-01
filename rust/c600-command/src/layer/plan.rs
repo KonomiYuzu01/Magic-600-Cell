@@ -538,10 +538,9 @@ impl<S: Store> CommandLayer<S> {
             let of = |name: &str| fields.get(name).cloned().unwrap_or(Value::Null);
             [of("note"), or_null(own.tool.as_ref().map(|tool| self.told_tool(tool))), of("buffers")]
         };
-        let locks = self.shares()?;
         let hours = nat(self.solve_time().get("seconds")).map(|_| self.seconds_on());
         let on = |place: usize| or_null(hours.map(|hours| number(hours[place])));
-        let nothing = OrbitPlan::default();
+        let (nothing, shares) = (OrbitPlan::default(), self.shares()?);
         let of = |orbit: u64| plan.orbits.get(&orbit).unwrap_or(&nothing);
         let tile = |orbit: usize| {
             let own = of(orbit as u64);
@@ -550,7 +549,7 @@ impl<S: Store> CommandLayer<S> {
                 ("orbit", number(orbit as u64)),
                 ("left", or_null(left(orbit))),
                 ("pieces", number(members[orbit].len() as u64)),
-                ("lock", text(locks[orbit].name())),
+                ("lock", text(shares[orbit].name())),
                 ("note", note),
                 ("tool", tool),
                 ("buffers", buffers),

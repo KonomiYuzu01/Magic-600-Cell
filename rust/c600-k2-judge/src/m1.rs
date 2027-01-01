@@ -5,7 +5,7 @@ use Outcome::*;
 
 mod jumble;
 pub(crate) mod library;
-pub use library::{m2,m3,m4};
+pub use library::{m2,m2_arranged,m3,m4};
 pub(crate) use library::Proof;
 pub use jumble::{m7, m8};
 
@@ -154,12 +154,32 @@ pub(crate) fn taken<'a>(presses:impl Iterator<Item=&'a Value>, mut receipts:impl
     }
 }
 
+/// The launches whose end nobody saw, as the record names them (`known_exits`, unit.rs). The last rows of their programs are lost.
+pub(crate) fn broken(rows:&[Value]) -> BTreeSet<u64> {
+    rows.iter().filter(|r| is(r,"exit") && r.get("unseen") == Some(&Value::Bool(true))).filter_map(|r| n(r,"launch").ok()).collect()
+}
+
+/// Whether this is the last input of a launch whose end nobody saw. The driver or the program died in it, and nothing can follow it.
+fn broke_off(press:Option<&Value>, launch:Option<&Value>, driver:&[Value], rows:&[Value]) -> bool {
+    let last = driver.iter().rfind(|p| is(p,"press") && p.get("launch") == launch);
+    last.is_some_and(|p| p.get("press") == press) && launch.and_then(Value::as_i64).is_some_and(|launch| broken(rows).contains(&(launch as u64)))
+}
+
+/// Whether the driver put something in and does not say what became of it, which it does of each input before the next one. A wait puts
+/// nothing in.
+pub(crate) fn unanswered(driver:&[Value], rows:&[Value]) -> bool {
+    let told: BTreeSet<_> = driver.iter().filter(|r| is(r,"pressed")).filter_map(|r| n(r,"press").ok()).collect();
+    driver.iter().filter(|p| is(p,"press") && s(p,"input") != Ok("wait") && n(p,"press").is_ok_and(|press| !told.contains(&press)))
+        .any(|p| !broke_off(p.get("press"), p.get("launch"), driver, rows))
+}
+
 /// Whether nobody knows what became of an input. The last press of a launch can close the program before all of its key events went
 /// in (Alt+F4). The driver calls it unknown then, but the program says that it closed by this press, and nothing can follow it.
 pub(crate) fn unsure<'a>(mut sent:impl Iterator<Item=&'a Value>, driver:&[Value], rows:&[Value]) -> bool {
     let quit = sha256_hex(b"app.exit");
     sent.any(|r| {
         if !matches!(s(r,"outcome"), Ok("unknown" | "unknown_outcome")) && s(r,"fate") != Ok("unknown_outcome") { return false }
+        if broke_off(r.get("press"), r.get("launch"), driver, rows) { return false }
         let mine = |o:&&Value| o.get("launch") == r.get("launch");
         let last = driver.iter().filter(mine).rfind(|p| is(p,"press"));
         let Some(press) = last.filter(|p| p.get("press") == r.get("press")) else { return true };
@@ -504,6 +524,7 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
                         Ok(())
                     };
                     u.checks.insert(order,check().map_or_else(|o|o, |()|Passed));
+                    if let Ok(parts) = n(route,"layout_parts") { u.parts.insert(order,parts); }
                     continue
                 }
                 if n(route,"press")? == 0 && n(route,"events")? == 0 && s(e,"row")? != "operation.execute" {
@@ -599,6 +620,10 @@ pub(crate) fn opening(report: &Value, rows: &[Value], driver: &[Value], pictures
                 let start = n(done,"seq")?;
                 if confirmed.values().any(|(f,_)| live(f) && n(f,"order") == Ok(rev)
                     && n(f,"seq").is_ok_and(|seq| seq > start)) { continue }
+                // The display can pass a frame over. Nobody knows then whether that result was seen.
+                if frames.values().any(|f| live(f) && n(f,"order") == Ok(rev) && n(f,"seq").is_ok_and(|seq| seq > start)) {
+                    return Err(Unprovable)
+                }
             }
             let later = confirmed.values().any(|(f,_)| live(f) && n(f,"order").is_ok_and(|id| id > rev)
                 && host("done").any(|d| d.get("id") == f.get("order") && n(d,"seq").ok() < n(f,"seq").ok()));

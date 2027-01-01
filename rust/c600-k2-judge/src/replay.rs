@@ -22,7 +22,9 @@ pub(crate) struct Fold<'a> {
     state: u64,
     workspace: u64,
     protection: u64,
+    /// The orbits that are locked by themselves.
     locks: Vec<usize>,
+    layers: Layers,
     layout: std::collections::BTreeMap<String, Value>,
     strict: bool,
     /// The policy that each action set which set one.
@@ -105,6 +107,7 @@ impl<'a> Fold<'a> {
             workspace: 0,
             protection: 0,
             locks: orbits(genesis)?,
+            layers: Layers::default(),
             layout: Default::default(),
             strict: false,
             policies: Vec::new(),
@@ -138,6 +141,11 @@ impl<'a> Fold<'a> {
         ])
     }
 
+    /// The orbits that the closed locks hold whole, each by itself or as a part of a layer.
+    fn whole_orbits(&self) -> Value {
+        Value::Array(self.layers.orbits(&self.locks).iter().map(|&orbit| int(orbit as u64)).collect())
+    }
+
     fn layout_digest(&self) -> Value {
         text(&sha256_hex(Value::Object(self.layout.clone()).canonical().as_bytes()))
     }
@@ -152,7 +160,7 @@ impl<'a> Fold<'a> {
                 ("desk", index.tops(2)),
                 ("layout_digest", self.layout_digest()),
                 ("protection", int(self.protection)),
-                ("orbits", Value::Array(self.locks.iter().map(|&o| int(o as u64)).collect())),
+                ("orbits", self.whole_orbits()),
             ],
         )
     }
@@ -199,6 +207,8 @@ impl<'a> Fold<'a> {
             ("workspace", "session.checkpoint.save") => return Ok(("record", "none")),
             ("policy", "protection.policy.set")
             | ("protection", "protection.orbit.set" | "protection.orbit.unlock") => "protection",
+            // No undo or redo opens or closes a layer.
+            _ if locks::changes(kind, row) => return Ok(("protection", "none")),
             ("record", "session.new" | "session.practice" | "session.reset") => "record",
             ("record", _) if known.is_some_and(|c| c.get("kind") == Some(&text("workspace"))) => "record",
             ("workspace", _) if known.is_some_and(|c| c.get("kind") == Some(&text("workspace"))) => {
@@ -230,7 +240,7 @@ impl<'a> Fold<'a> {
         Ok(())
     }
 
-    fn full(&mut self, index: &mut Index, action: &Value, undo: bool, locks: &[usize]) -> Result<Effect> {
+    fn full(&mut self, index: &mut Index, action: &Value, undo: bool) -> Result<Effect> {
         ensure(!self.on, "Full recipe in Jumble")?;
         let mut moves = letters(self.kernel, action)?;
         if let Some(rotation) = action.get("rotation") {
@@ -259,7 +269,8 @@ impl<'a> Fold<'a> {
         if undo {
             moves = moves.into_iter().rev().map(|m| -m).collect();
         }
-        let size = self.full.apply(&mut self.labels, &moves, locks, self.strict)?;
+        let held = self.full.held(&self.labels, &self.layers, &self.locks)?;
+        let size = self.full.apply(&mut self.labels, &moves, &held, self.strict)?;
         if let Some(poses) = &mut self.poses {
             poses.retained(self.exact.as_ref().unwrap(), &moves)?;
         }
@@ -317,7 +328,7 @@ impl<'a> Fold<'a> {
         let order = nat(action, "order")?;
         let kind = string(action, "kind")?;
         self.workspace += 1;
-        if matches!(kind, "policy" | "protection") {
+        if matches!(kind, "policy" | "protection") || locks::changes(kind, string(action, "row")?) {
             self.protection += 1;
         }
         if kind == "policy" {
@@ -408,11 +419,10 @@ impl<'a> Fold<'a> {
         let undo = string(tx, "kind")? == "undo";
         let original = string(action, "kind")?;
         let mechanical = matches!(original, "commit" | "crossing" | "exit" | "jumble_move" | "jumble_word");
-        let locks = self.locks.clone();
         if string(tx, "kind")? != "commit" {
             ensure(field(tx, "recipe")? == &Value::Null, "unexpected recipe")?;
         }
-        if original == "workspace" && target.is_none() {
+        if matches!(original, "workspace" | "lock") && target.is_none() {
             nat(tx, "job")?;
             string(tx, "result")?;
         } else {
@@ -428,20 +438,23 @@ impl<'a> Fold<'a> {
         }
         if mechanical && original != "crossing" { self.entrance = None; }
         let effect = match original {
-            "commit" => self.full(index, action, undo, &locks)?,
+            "commit" => self.full(index, action, undo)?,
             "crossing" | "exit" => {
                 self.cross(index, action, undo, target.is_some())?;
                 Effect::default()
             }
             "jumble_move" | "jumble_word" => {
                 ensure(self.on, "Jumble word outside Jumble")?;
-                self.poses.as_mut().unwrap().apply(self.exact.as_ref().unwrap(), action, undo, &locks, self.strict)?
+                let (exact, poses) = (self.exact.as_ref().unwrap(), self.poses.as_mut().unwrap());
+                let held = poses.held(exact, &self.layers, &self.locks)?;
+                poses.apply(exact, action, undo, &held, self.strict)?
             }
             _ => {
                 self.workspace(index, tx, action, undo)?;
                 Effect::default()
             }
         };
+        self.layers.follow(input, index, tx)?;
         if mechanical {
             self.state += 1;
             index.move_head(tx, effect.entry, effect.applied)?;
@@ -522,7 +535,7 @@ impl<'a> Fold<'a> {
                         && writes(tx).map(|w| w.get("name")).eq([Some(&text("overlay/hand1"))]),
                 ),
             ),
-            ("orbits", field(tx, "orbits")?.clone()),
+            ("orbits", self.whole_orbits()),
             ("frame", int(frame)),
             ("number", field(tx, "order")?.clone()),
             ("off_lattice", int(u64::from(self.on && self.poses.as_ref().is_some_and(Poses::off_lattice)))),
