@@ -49,7 +49,7 @@ class Walk(fake.Case):
         self.setUp()
         cuts = iter(cuts)
         target = next(cuts, None)
-        writes, sent, charged = [], [], 0
+        writes, sent = [], []
         turns = [[], [fake.act(fake.press("U"))], [], []]
         replace = spend.replaced
 
@@ -80,7 +80,7 @@ class Walk(fake.Case):
 
         def mark(path, value):
             nonlocal target
-            if not log.size:  # catching up with the previous file's last whole row
+            if not log.size or "next" in value:  # catching up with the previous file's last whole row, or the row is only announced and not there yet
                 return replace(path, value)
             if not target or len(writes) != target[0]:
                 return replace(path, value)
@@ -101,6 +101,11 @@ class Walk(fake.Case):
             unit = self.unit(long=True, channel="subscription", rest=lambda: bool(self.program.done))
             log, append = unit.evidence, unit.evidence.put
             log.put = put
+            rows = self.rows()  # now that this driver has made the last row whole, or taken it away
+            attempt = [row["kind"] for row in rows]
+            if "began" in attempt:
+                attempt = attempt[len(attempt) - 1 - attempt[::-1].index("began"):]
+            charged = (rows[-1]["active"] if rows else 0) + (60 if "told" in attempt and "end" not in attempt else 0)
             replies = [row["reply"] for row in rows if row["kind"] == "reply"]
             inputs = [row for row in rows if row["kind"] == "input"]
             self.assertEqual(unit.used, {"decisions": len(replies), "actions": len(inputs)})
@@ -113,10 +118,6 @@ class Walk(fake.Case):
                 self.clock.sleep(100000)
             sent += self.program.done
             rows = self.rows()
-            attempt = [row["kind"] for row in rows]
-            if "began" in attempt:
-                attempt = attempt[len(attempt) - 1 - attempt[::-1].index("began"):]
-            charged = (rows[-1]["active"] if rows else 0) + (60 if "told" in attempt and "end" not in attempt else 0)
         self.assertIsNone(target)
         result = rows[-1]
         self.assertEqual(result["class"], "solver")

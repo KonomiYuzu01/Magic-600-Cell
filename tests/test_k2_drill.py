@@ -385,13 +385,13 @@ class Red(Case):
     def test_a_driver_that_mends_badly(self) -> None:
         """It says nothing of the launch whose end nobody saw, or it cuts off more than it has to. (A row of the evidence that it forgets is as if the
         driver had died before it: `Rows` in test_k2_run2.py holds that.)"""
-        real = private_record.Record.mend
+        real = private_record.Record.closed
         tail = private_record.tail
 
         def greedy(data: bytes, since: int) -> tuple:
             bodies, whole = tail(data, since)
             return (bodies[:-1], data[:whole - 1].rfind(b"\n") + 1) if len(bodies) > 1 and bodies[-1]["from"] == "host" else (bodies, whole)
-        for where, name, bad, words in ((private_record.Record, "mend", lambda *given: real(*given) | {"launch": None}, "nobody says that the end of launch"),
+        for where, name, bad, words in ((private_record.Record, "closed", lambda *given: real(*given) | {"unseen": []}, "nobody says that the end of launch"),
                                         (private_record, "tail", greedy, "was kept and is another one now")):
             with self.subTest(name):
                 dies = drill.Fault("die_after", where=lambda place: (place.part, place.sitting, place.op, place.target, place.phase.split(" ")[0]) == (

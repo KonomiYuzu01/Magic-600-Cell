@@ -256,7 +256,7 @@ if a power cut breaks a row off, the next driver completes it, or takes it away 
 | `found` | in a long unit, before anybody plays again: what lies in the program's folder now (`files`), where the last driver sealed nothing or something is not as it was sealed: `since` which row, what is `new`, `other` and `gone`, and what was laid `aside` |
 | `moment`, `question`, `answer`, `no answer` | the pictures of the fixed moments, the neutral questions and the answers |
 | `report` | the report on the feel as the form wants it, or what keeps the answer from being it |
-| `record` | only with a private record: that it began, goes on (with what the driver `mended`, if the one before had died), was kept (sizes and digests of its files), was lost (why) or stayed open |
+| `record` | only with a private record: that it began, goes on (with what the driver `mended`, if the one before had died), was kept (sizes and digests of its files, and in `unseen` the launches whose end nobody saw), was lost (why) or stayed open |
 | `result` | the last row: class, reason, what else went wrong, what was used |
 
 So each delivered picture is tied to the decision after it. That a preview was whole and in sight on that picture, and that the commit

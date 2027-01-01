@@ -20,10 +20,11 @@ A folder whose name begins with `left-` is no segment: its driver ended before t
 The evidence says in rows of the kind `record` what became of each segment, by `state`:
     began, goes on    segment, starts               how many frames each solve's journal had when the segment began; and `mended`, if the last driver
                                                     had left it open: how many bytes of each file were `cut` off, because they were no whole row, how many
-                                                    rows of the driver were `added`, all of which the evidence has, the `launch` whose end nobody saw, or
-                                                    null, and the `files` as they were then
+                                                    rows of the driver were `added`, all of which the evidence has, and the `files` as they were then
     kept              segment, counts, solves, files    counts: {looks, deliveries, decisions, presses} of the attempt up to here; solves: their
-                                                    folders in the world, in the order of the ends; files: {stream, choices, ends: [bytes, SHA-256]}
+                                                    folders in the world, in the order of the ends; files: {stream, choices, ends: [bytes, SHA-256]};
+                                                    `unseen`: the launches up to here whose end nobody saw, or of which the program could not say how it
+                                                    had worked, because it crashed, was killed or never started
     lost              segment, why
     open              segment 0                     another driver was killed, and this one only writes down the unit's end
     open              segment, why                  in a long unit: this driver could not go on with it, and the next one mends it;
@@ -485,9 +486,7 @@ class Record:
             launches[-1] |= self.ended(ended[0])
         self.write()
         size = self.paths["ends"].stat().st_size
-        # What the ends lack of this launch is named, whoever wrote them: a driver may have died in here before its own row said so.
-        bare = number and (launches[-1]["exit"] is None or None in launches[-1]["works"].values())
-        return {"cut": {name: len(data[name]) - whole[name] for name in data}, "added": len(missing), "launch": number if bare else None,
+        return {"cut": {name: len(data[name]) - whole[name] for name in data}, "added": len(missing),
                 "files": {"stream": self.stream.seal(), "choices": self.choices.seal(), "ends": [size, sha(read_whole(self.paths["ends"]))]}}
 
     def write(self) -> list[str]:
@@ -572,7 +571,9 @@ class Record:
         if (self.numbers["decisions"], self.numbers["presses"]) != (used["decisions"], used["actions"]):
             raise Damaged("the unit counted other decisions or actions than the private record")
         solves, ends = self.write(), read_whole(self.paths["ends"])
-        return {"state": "kept", "segment": self.segment, "counts": self.numbers, "solves": solves,
+        # From the ends themselves, and in this one place: it does not matter whether the driver died, the program or both, nor who wrote them.
+        unseen = [number for number, one in enumerate(self.launches, 1) if one["exit"] is None or None in one["works"].values()]
+        return {"state": "kept", "segment": self.segment, "counts": self.numbers, "solves": solves, "unseen": unseen,
                 "files": {"stream": self.stream.seal(), "choices": self.choices.seal(), "ends": [len(ends), sha(ends)]}}
 
     # -- what the window tells --

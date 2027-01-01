@@ -3821,7 +3821,7 @@ class Private(Case):
             self.assertTrue(all(path.read_bytes().startswith(data) for path, data in left.items()))
             self.assertEqual((self.states(), result["record"], len(list(self.root.iterdir()))), (["began", "goes on", "kept"], "kept", 1))
             mended = self.rows("record")[1]["mended"]
-            self.assertEqual((mended["cut"], mended["added"], mended["launch"]), ({"stream": len(torn), "choices": 0}, 0, 1))
+            self.assertEqual((mended["cut"], mended["added"], self.rows("record")[-1]["unseen"]), ({"stream": len(torn), "choices": 0}, 0, [1]))
             ends = json.loads((self.folder / "evidence" / "ends-1.json").read_bytes())
             self.assertEqual([(one["exit"], one["works"]["dispatch"] is None) for one in ends["launches"]], [(None, True), (0, False)])
             self.assertEqual(ends["solves"][0]["start"], 0)  # as when the segment began: the record holds all of the attempt
@@ -3912,6 +3912,16 @@ class Private(Case):
         self.assertEqual((result["reason"], result["record"], result["used"]["decisions"]), ("finish", "kept", 2))
         self.assertEqual([row["decision"] for row in self.choices("decision")], [2])
 
+    def test_the_launch_without_an_end_is_named_after_a_crash_too(self):
+        """The driver outlives the program, closes the segment, and nobody mends anything afterwards: the drill had 23 such cases, and none was named."""
+        self.straight()
+        unit = self.recorded(long=True, faults={"do 1": driver.Exited(3)})
+        self.program.silent_end = True  # a crash: the program says nothing of how it worked
+        self.assertEqual(self.play(unit, act(press("U")))["class"], "paused")
+        result = self.play(self.recorded(long=True), finish())
+        self.assertEqual((result["reason"], result["record"], self.states()), ("finish", "kept", ["began", "kept", "goes on", "kept"]))
+        self.assertEqual([row.get("unseen") for row in self.rows("record")], [None, [1], None, [1]])
+
     def test_the_launch_without_an_end_is_named_whoever_mended_it(self):
         """Also if the program had closed already, and the driver died before the ends said so; and if the next one died as well, right before its row."""
         self.straight()
@@ -3926,7 +3936,7 @@ class Private(Case):
                     with mock.patch.object(private_record.Record, "begin", lambda *given: (real(*given), self.die())):
                         self.assertRaises(Died, self.play, self.recorded(long=True))
                 result = self.play(self.recorded(long=True), finish())
-                self.assertEqual((result["reason"], result["record"], self.rows("record")[1]["mended"]["launch"]), ("finish", "kept", 1))
+                self.assertEqual((result["reason"], result["record"], self.rows("record")[-1]["unseen"]), ("finish", "kept", [1]))
 
     def test_a_segment_that_contradicts_the_evidence_is_not_mended(self):
         """Only what a death or a power cut leaves is mended: a missing end. A row that the evidence does not have, a row that was changed, a folder that is gone, or

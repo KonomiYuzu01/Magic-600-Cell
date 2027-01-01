@@ -1624,19 +1624,19 @@ KEPT = {"seen": "look", "told": "delivery", "decision": "decision", "input": "pr
 
 def proven(run: Run, rows: list[dict]) -> Iterator[str]:
     """What c600-k2-judge asks of the record of a unit that came to its end, before it looks at a single action: one segment that was closed, whose files are
-    those that the last row about it names, whose ends count each launch to the row, and an end of each launch. Only of a launch at a death, or at
-    a fault of the disk, may the end be missing, and then a row says so."""
+    those that the last row about it names, whose ends count each launch to the row, and an end of each launch. Only of a launch at a death, at a
+    crash or at a fault of the disk may the end be missing, and then this last row names it, and no other."""
     if (state := run.state.sittings[-1].answer.get("record")) != "kept":
         yield f"the unit is finished, and its private record is {state!r}"
         return
     files = run.files
     folder = next(path.rpartition("/")[0] for path in files if path.startswith("rec/trial.EJ.1.evidence-1-") and path.endswith("/stream.jsonl"))
-    seal = next(row for row in reversed(rows) if row["kind"] == "record" and row["state"] == "kept")["files"]
+    last = next(row for row in reversed(rows) if row["kind"] == "record" and row["state"] == "kept")
+    seal, unseen = last["files"], last["unseen"]
     ends = json.loads(files["unit/evidence/ends-1.json"])
     for name, path in (("stream", f"{folder}/stream.jsonl"), ("choices", f"{folder}/choices.jsonl"), ("ends", "unit/evidence/ends-1.json")):
         if seal[name] != [len(files[path]), digest_of(files[path])]:
             yield f"{path} is not what the last row of the record names"
-    unseen = {row["mended"]["launch"] for row in rows if "mended" in row}
     said = [json.loads(line).get("body") for line in files[f"{folder}/stream.jsonl"].split(b"\n")[1:-1]]
     numbers = [body["launch"] for body in said if body["kind"] == "launch"]
     if numbers != list(range(1, len(ends["launches"]) + 1)) or len(numbers) != sum(row["kind"] == "opening" for row in rows):
@@ -1645,11 +1645,12 @@ def proven(run: Run, rows: list[dict]) -> Iterator[str]:
         own = [body for body in said if body["launch"] == number]
         if own[-1]["kind"] != "exit" or own[-1]["code"] != launch["exit"] or any(one["at"] > two["at"] for one, two in zip(own, own[1:]) if one["from"] == two["from"]):
             yield f"launch {number} has another end in the stream than in the ends"
-        if number not in unseen and (launch["exit"] is None or None in launch["works"].values()):
-            yield f"nobody says that the end of launch {number} is missing"
+        missing = launch["exit"] is None or None in launch["works"].values()
+        if missing != (number in unseen):
+            yield f"nobody says that the end of launch {number} is missing" if missing else f"launch {number} has its end, and a row says that it is missing"
         for who, count in (("driver", launch["producers"]["driver"]), ("host", launch["producers"]["host"])):
             mine = [body for body in own if body["from"] == who]
-            if (who == "driver" or number not in unseen) and (count["rows"], count["last"]) != (mine[-1]["seq"], digest_of(canon(mine[-1]))):
+            if (who == "driver" or number not in unseen) and (count["rows"], count["last"]) != ((mine[-1]["seq"], digest_of(canon(mine[-1]))) if mine else (0, "")):
                 yield f"the ends count other rows of the {who} in launch {number}"
 
 
