@@ -64,6 +64,8 @@ use crate::{evidence, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMEN
 
 mod copies;
 mod keys;
+pub(crate) mod practice;
+
 pub(crate) use copies::{file_of, leans, write_ends, Ended, Lean, Permits};
 
 /// The version field of every JSON object this module answers.
@@ -329,6 +331,8 @@ pub struct Overlay {
     checked: Arc<OnceLock<Result<Option<Verified>, Changed>>>,
     checking: Arc<Mutex<Option<Background<()>>>>,
     store: Option<Store>,
+    /// The solver's own customisations, while those of a practice copy are in force ([`practice::enter`]).
+    account: Option<Box<practice::Theirs>>,
     product: Option<Product>,
     laid: Option<Laid>,
     prepared: Option<Shown>,
@@ -627,9 +631,20 @@ fn live_tools(shell: &mut ShellHost) -> LiveTools {
     let told = shell.overlay.as_ref().and_then(|overlay| overlay.modules.clone());
     let instance = place(shell).map(|place| place.instance);
     let versions = told.filter(|(at, _)| instance.is_some_and(|instance| Arc::ptr_eq(at, &instance)));
-    let mut modules: BTreeMap<String, Option<Active>> =
+    let modules =
         versions.into_iter().flat_map(|(_, versions)| versions).map(|(module, now)| (module, Some(now))).collect();
     let Some(turns) = shell.turns.as_mut() else { return LiveTools::default() };
+    let keys = registered(turns, shell.overlay.as_ref());
+    tools_of(turns, keys, modules)
+}
+
+/// What the language modules of the session `turns` have registered: their `keys`, and beside the checked versions in
+/// `modules` the others.
+fn tools_of(
+    turns: &mut turns::Turns,
+    keys: Vec<BindingSpec>,
+    mut modules: BTreeMap<String, Option<Active>>,
+) -> LiveTools {
     if let Ok(layer) = turns.layer() {
         let table = layer.table();
         let defined = table.rows().filter(|row| table.language_defined(&row.id));
@@ -645,7 +660,7 @@ fn live_tools(shell: &mut ShellHost) -> LiveTools {
     };
     LiveTools {
         puzzle: Some(turns.puzzle()),
-        keys: registered(turns, shell.overlay.as_ref()),
+        keys,
         rows: turns.layer().map(|layer| shows(layer.table())).unwrap_or_default(),
         modules,
     }
@@ -669,10 +684,12 @@ fn with_tools(product: &Product, tools: &LiveTools) -> Product {
 /// `specs`, the built-in key bindings of `puzzle`, with the overlay's changes. A session that opens has registered no
 /// program yet: the key of one comes with its row ([`refresh`]).
 pub fn specs(overlay: &Overlay, puzzle: Puzzle, specs: &[BindingSpec]) -> Result<Vec<BindingSpec>, Refusal> {
-    let _gate = gate(overlay)?;
-    let built_in =
-        |laid: &Laid| laid.router[puzzle_index(puzzle)].iter().filter(|spec| !is_tool_binding(spec)).cloned().collect();
-    Ok(overlay.laid.as_ref().map_or_else(|| specs.to_vec(), built_in))
+    practice::specs_for(overlay, None, puzzle, specs)
+}
+
+/// The keys of `puzzle` that `laid` gives the program's own rows.
+fn built_in(laid: &Laid, puzzle: Puzzle) -> Vec<BindingSpec> {
+    laid.router[puzzle_index(puzzle)].iter().filter(|spec| !is_tool_binding(spec)).cloned().collect()
 }
 
 impl Overlay {
@@ -835,6 +852,7 @@ impl Overlay {
         json::object([
             ("version", Value::Int(OVERLAY_VERSION)),
             ("safe_mode", Value::Bool(found == Some(&Found::SafeMode))),
+            ("practice", Value::Bool(self.account.is_some())),
             ("file", text(file)),
             ("line", or_null(line.as_deref())),
             (
@@ -1352,8 +1370,10 @@ pub unsafe extern "C" fn m6h_overlay_open(
     }
 }
 
-/// What the handle knows now ([`crate::m6h_answer`]): `{"version", "safe_mode", "file", "line", "overlay", "base",
-/// "digest", "kernel", "recorded", "reason", "no_effect", "pending", "applied", "keymap", "fault"}`.
+/// What the handle knows now ([`crate::m6h_answer`]): `{"version", "safe_mode", "practice", "file", "line", "overlay",
+/// "base", "digest", "kernel", "recorded", "reason", "no_effect", "pending", "applied", "keymap", "fault"}`.
+/// `practice` says that a practice copy is open which has customisations of its own: all of this is of them, and so is each
+/// change until the copy is left ([`practice`]).
 /// `file` is `not-open`, `safe-mode`, `none`, `used`, `set-aside` or `unreadable`. Damage is reported once in
 /// `line`. An unreadable file has a null `overlay` and never replaces the applied settings. `base` is the SHA-256 of the
 /// file that `overlay` was read from, or null without one: what a change of `overlay` names in [`m6h_overlay_preview`].

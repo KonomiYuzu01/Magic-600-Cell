@@ -7,6 +7,8 @@
 //! 4. The path of a folder in a record, in an answer or in a log, and the name of a file of the box in an exported log.
 //! 5. A folder that is opened because a damaged or a strange `places.json` names it: the solve's own, another solve's, or
 //!    one that a link leads to.
+//! 6. A script that a practice copy took along is the solve's file by any name, or the files of a copy are documents of
+//!    another session.
 
 mod common;
 
@@ -20,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use c600_command::{
     code, CommandLayer, Documents, Error, LogFormat, Receipt, Secret, Shell, Status, Table, BOX_ROW,
-    DOCUMENT_CLOSE_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, EXIT_ROW,
+    DOCUMENT_CLOSE_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_editor::notebook::{self, Body, Cell, Edit, Notebook};
@@ -71,8 +73,22 @@ impl Desk {
 
     /// The solve opened as the host opens it, with its files reached through what `over` makes of the folders.
     fn sit_with(&self, over: impl FnOnce(Folders) -> Box<dyn Files>) -> Sitting {
+        self.sit_in("solve", Folders::new, over)
+    }
+
+    /// The practice copy in the folder `name`, as the host opens it.
+    fn sit_in_copy(&self, name: &str) -> Sitting {
+        self.sit_in(name, Folders::of_copy, |folders| Box::new(folders))
+    }
+
+    fn sit_in(
+        &self,
+        name: &str,
+        of: fn(&Path) -> std::io::Result<Folders>,
+        over: impl FnOnce(Folders) -> Box<dyn Files>,
+    ) -> Sitting {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let (solve, secret) = (self.at("solve"), Secret::fixed([7; 32]));
+        let (solve, secret) = (self.at(name), Secret::fixed([7; 32]));
         let k = common::kernel();
         let mut layer = if solve.exists() {
             let store = JournalStore::open(Box::new(FsDisk::new(&solve).unwrap())).unwrap();
@@ -81,7 +97,7 @@ impl Desk {
             let store = JournalStore::create(Box::new(FsDisk::new(&solve).unwrap())).unwrap();
             CommandLayer::new(k.clone(), Table::h08(), secret, store, "s1", k.solved(), ProtectedSet::none())
         };
-        let folders = Folders::new(&solve).unwrap();
+        let folders = of(&solve).unwrap();
         let history = layer.store().history_reader();
         let mut store = DocumentStore::new(k, Table::h08(), history, over(folders.clone()), "session.c600log");
         store.set_session_files(Box::new(FsFiles::inside(&solve, "saves").unwrap()));
@@ -552,4 +568,92 @@ fn a_strange_folder_in_the_places_opens_nothing() {
         let listed = s.docs.with(|store| store.listed("a.6cs")).unwrap();
         assert_eq!(listed.get("file"), Some(&text("home/a.6cs")), "the document has its file by its own path");
     }
+}
+
+// ----- 6 -----
+
+/// Its own files are the copy's under the names that they have in the solve, also when `places.json` has another path for
+/// that name, and after the copy was moved. What is saved there is not in the solve's file.
+#[test]
+fn a_copy_has_its_own_files_under_the_solves_names() {
+    let desk = Desk::new();
+    desk.put("home/a.6cs", b"one");
+    desk.put("home/sub/b.6cs", b"two");
+    let mut solve = desk.sit();
+    solve.folders.grant(&desk.at("home")).unwrap();
+    solve.open("home/a.6cs");
+    solve.exit();
+    desk.sit_in_copy("copy").exit();
+    desk.put("copy/files/home/a.6cs", b"one");
+    desk.put("copy/files/home/sub/b.6cs", b"two");
+    let before = everything(&desk.at("home"));
+    for (folder, sitting) in [("copy", 1), ("moved", 2), ("moved", 3)] {
+        if sitting == 2 {
+            // It knows the solver's folder too, as an earlier sitting could have left it.
+            let places = json::object([("folders", json::object([("home", text(desk.at("home").to_str().unwrap()))]))]);
+            desk.put("copy/saves/places.json", places.canonical().as_bytes());
+            fs::rename(desk.at("copy"), desk.at("moved")).unwrap();
+        }
+        let mut s = desk.sit_in_copy(folder);
+        for (file, name) in [("home/a.6cs", "a"), ("home/sub/b.6cs", "b")] {
+            let id = word(&s.open(file), "document");
+            let now = format!("{name} {sitting}");
+            s.docs.with(|store| store.edit(&id, now.as_bytes())).unwrap();
+            s.done(DOCUMENT_SAVE_ROW, &[("document", &id)]);
+            assert_eq!(fs::read(desk.at(folder).join("files").join(file)).unwrap(), now.as_bytes());
+            s.done(DOCUMENT_CLOSE_ROW, &[("document", &id)]);
+        }
+        // The solver's own folder has another name there, and both keep theirs.
+        let theirs = s.folders.grant(&desk.at("home")).unwrap();
+        assert_ne!(theirs, "home");
+        assert_eq!(s.folders.read(&format!("{theirs}/a.6cs")).unwrap(), b"one");
+        assert_eq!(s.folders.read("home/a.6cs").unwrap(), format!("a {sitting}").as_bytes());
+        s.exit();
+        assert_eq!(everything(&desk.at("home")), before);
+    }
+}
+
+/// The exception holds for the files of the copy alone, and for the copy alone.
+#[test]
+fn the_files_of_a_copy_are_documents_of_no_other_session() {
+    let desk = Desk::new();
+    desk.sit_in_copy("copy").exit();
+    desk.put("copy/files/home/a.6cs", b"one");
+    desk.put("copy/files/loose.6cs", b"loose");
+    let inner = desk.at("copy/files/home/inner");
+    drop(JournalStore::create(Box::new(FsDisk::new(&inner).unwrap())).unwrap());
+    fs::write(inner.join("x.6cs"), "x").unwrap();
+    let at = |name: &str| desk.at(&format!("copy/{name}"));
+    let own = Folders::of_copy(&desk.at("copy")).unwrap();
+    for refused in ["", "files", "saves", "objects", "files/home/inner"] {
+        assert!(own.grant(&at(refused)).is_err(), "`{refused}` of the copy");
+    }
+    assert!(own.read("home/inner/x.6cs").is_err(), "a session's folder among them");
+    assert_eq!(own.grant(&at("files/home")).unwrap(), "home", "the folder has its name already");
+    // Another session, and the copy itself where nobody says that it is one.
+    let solve = desk.sit();
+    for other in [&solve.folders, &Folders::new(&desk.at("copy")).unwrap()] {
+        assert_eq!(other.read("home/a.6cs").unwrap_err().code, code::NOT_GRANTED);
+        assert!(other.grant(&at("files/home")).is_err());
+    }
+}
+
+/// A link among them leads out of the copy, so its name is none.
+#[cfg(unix)]
+#[test]
+fn a_link_is_no_folder_of_the_copy() {
+    let desk = Desk::new();
+    desk.put("home/a.6cs", b"one");
+    desk.sit_in_copy("copy").exit();
+    fs::create_dir(desk.at("copy/files")).unwrap();
+    std::os::unix::fs::symlink(desk.at("home"), desk.at("copy/files/home")).unwrap();
+    let own = Folders::of_copy(&desk.at("copy")).unwrap();
+    assert_eq!(own.read("home/a.6cs").unwrap_err().code, code::NOT_GRANTED);
+    fs::remove_file(desk.at("copy/files/home")).unwrap();
+    fs::remove_dir(desk.at("copy/files")).unwrap();
+    std::os::unix::fs::symlink(desk.at("home"), desk.at("copy/files")).unwrap();
+    fs::create_dir(desk.at("home/home")).unwrap();
+    desk.put("home/home/a.6cs", b"two");
+    let own = Folders::of_copy(&desk.at("copy")).unwrap();
+    assert_eq!(own.read("home/a.6cs").unwrap_err().code, code::NOT_GRANTED);
 }

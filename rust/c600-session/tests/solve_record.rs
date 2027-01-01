@@ -460,6 +460,10 @@ fn sample(kind: &str) -> (&'static str, Value) {
         "session.timer.stop" => ("session.timer.stop", times()),
         "box/" => ("file.box.set", object([("shelf", text(OWN))])),
         "overlay/hand1" => ("work.layout.set", text(OWN)),
+        "session/things/" => {
+            let was = object([("order", Value::Int(3)), ("saved", text(OWN)), ("version", Value::Int(2))]);
+            ("session.practice.things", object([("from", text(OWN)), ("things", object([("macro/x", was)]))]))
+        }
         new => panic!("what may pass of a record under `{new}` into a log?"),
     }
 }
@@ -494,7 +498,7 @@ fn no_kind_of_record_takes_the_solvers_words_into_a_log() {
         let own = payload.canonical().matches(OWN).count();
         let passes = payload.canonical().contains(NAMED);
         let expected = match kind {
-            "session.timer.start" | "session.timer.stop" | "box/" | "overlay/hand1" => 0,
+            "session.timer.start" | "session.timer.stop" | "box/" | "overlay/hand1" | "session/things/" => 0,
             "overlay/change" | "overlay/layout" | "macro/" | "draft/recording/" | "source/recording/" => 1,
             _ => own,
         };

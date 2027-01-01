@@ -136,7 +136,7 @@ pub fn v<'a>(value: &'a Value, key: &str) -> &'a Value {
     value.get(key).unwrap()
 }
 
-fn ints(list: &[i64]) -> Value {
+pub fn ints(list: &[i64]) -> Value {
     Value::Array(list.iter().copied().map(Value::Int).collect())
 }
 
@@ -326,6 +326,18 @@ impl Solve {
             r.status
         );
         r
+    }
+
+    /// A practice copy of `solve` with all the solver's things, as its host makes it: nothing else has happened in it.
+    pub fn practice_of(folder: &Path, solve: &Solve) -> Self {
+        let mut copy = Self::new(folder).starting();
+        let args = [("session", text("proof-a")), ("fixture", text("digest")), ("confirm", Value::Bool(true))];
+        copy.send("session.practice", object(args));
+        let all = c600_command::things::Kinds { macros: true, filters: true, keys: true, layouts: true, scripts: true };
+        let brought = copy.shell.bring(&mut copy.layer, &solve.layer.things(all)).unwrap();
+        assert!(brought.left.is_empty(), "{:?}", brought.left);
+        copy.versions = solve.versions.clone();
+        copy
     }
 
     pub fn refused(&mut self, row: &str, args: Value) {

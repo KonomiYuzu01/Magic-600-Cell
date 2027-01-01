@@ -224,6 +224,8 @@ impl Prepared {
 #[derive(Clone, Debug)]
 pub struct Store {
     folder: PathBuf,
+    /// The folder of the account's overlay, when this one is that of a practice copy ([`Store::of_copy`]).
+    account: Option<PathBuf>,
     found: Found,
     overlay: Overlay,
     /// The digest of [`FILE`]'s bytes as this run last read or published them.
@@ -241,6 +243,23 @@ impl Store {
     /// mode nothing is read, and nothing can be written.
     pub fn open(folder: &Path, safe_mode: bool) -> Store {
         Store::open_with_hooks(folder, safe_mode, &mut |_| {}, &mut |_| Ok(()))
+    }
+
+    /// As [`Store::open`], for the overlay in `folder` of a practice copy. The solver's account, whose overlay is in
+    /// `account`, is never written from here, but for the name of an archive that has none yet: it tells at the next
+    /// opening that the modules of the copy are the solver's ([`Archive`]).
+    pub fn of_copy(folder: &Path, account: &Path, safe_mode: bool) -> Store {
+        Store { account: Some(account.to_owned()), ..Store::open(folder, safe_mode) }
+    }
+
+    /// Goes on in `folder`, where the files of this overlay are now.
+    pub fn goes_on_in(&mut self, folder: &Path) {
+        self.folder = folder.to_owned();
+    }
+
+    /// The folder of this overlay.
+    pub fn folder(&self) -> &Path {
+        &self.folder
     }
 
     /// As [`Store::open`], calling `on_io` before any filesystem access so tests can verify safe mode touches nothing
@@ -267,7 +286,7 @@ impl Store {
         let make = |found: Found, overlay, base, previous| {
             let notice = found.line();
             let keep_all = matches!(found, Found::SetAside { .. });
-            Store { folder: folder.to_owned(), found, overlay, base, previous, keep_all, notice }
+            Store { folder: folder.to_owned(), account: None, found, overlay, base, previous, keep_all, notice }
         };
         if safe_mode {
             return make(Found::SafeMode, Overlay::default(), None, None);
@@ -341,8 +360,13 @@ impl Store {
     pub fn archive(&self) -> Result<Archive, String> {
         match self.found {
             Found::SafeMode => Err("safe mode does not read your own modules".to_owned()),
-            _ => Ok(Archive::of(&self.folder)),
+            _ => Ok(self.modules()),
         }
+    }
+
+    fn modules(&self) -> Archive {
+        let account = self.account.as_deref();
+        account.map_or_else(|| Archive::of(&self.folder), |account| Archive::of_copy(&self.folder, account))
     }
 
     /// Refuses whatever would lead to a write, in safe mode.
@@ -398,7 +422,7 @@ impl Store {
         let (overlay, prev_prev) = Overlay::parse_file(&bytes)
             .map_err(|fault| format!("the earlier version of your customisations cannot be used: {fault}"))?;
         let source = Some(prev_digest.to_owned());
-        let (usable, without) = own::usable(&self.folder, &self.overlay, &overlay);
+        let (usable, without) = own::usable(&self.modules(), &self.overlay, &overlay);
         let prepared = Prepared { overlay, bytes, base: self.base.clone(), previous: prev_prev, source, without };
         Ok(prepared.with(usable))
     }
@@ -499,7 +523,7 @@ impl Store {
         if let Some(twice) = twice(&prepared.overlay) {
             return Err(not_written(twice));
         }
-        own::there(&self.folder, &self.overlay, &prepared.overlay, &mut || hook(WriteStep::SyncModules))
+        own::there(&self.modules(), &self.overlay, &prepared.overlay, &mut || hook(WriteStep::SyncModules))
             .map_err(not_written)?;
         fs::create_dir_all(&versions_dir).map_err(failed)?;
         let new_digest = sha256_hex(&prepared.bytes);

@@ -1062,7 +1062,7 @@ impl ShellHost {
         self.past.exact = turns.jumbled_snapshot().map(|(e, _)| e);
         self.opening = services::fresh_opening();
         turns.services().opening = self.opening.clone();
-        turns.begin(&self.bench, self.lifecycle.of_the_solver());
+        turns.begin(&self.bench, self.lifecycle.whose());
         let mut opening = Step::session(self.retired.take(), turns.position().clone());
         turns.solve.handed(&mut self._recorded, Some(opening.after.order), revision);
         if revision == self.revision { self._recorded.adopted(revision, &opening.after.revision.digest); }
@@ -1102,6 +1102,8 @@ impl ShellHost {
         let steps = turns.end();
         self.retired = Some(turns.position().clone());
         drop(turns);
+        // What a practice copy had of its own goes with it.
+        overlay::practice::enter(self, None);
         self.apply(steps);
         self.opening = services::fresh_opening();
         // Clear the pane preview without clobbering `self.error`. If the core clear fails while
@@ -1233,6 +1235,7 @@ impl ShellHost {
                 // The solve went with the worker. Its folder is let go, or nobody could open it again here.
                 self.end_gauges();
                 let _ = lifecycle::closing(&mut self.lifecycle);
+                overlay::practice::enter(self, None);
                 return Err((M6H_E_SESSION, error));
             }
         };

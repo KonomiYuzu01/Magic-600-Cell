@@ -279,6 +279,24 @@ impl Run {
         assert!(["committed", "completed"].contains(&word(&answer, "status/name")), "{}", answer.canonical());
     }
 
+    fn saves_macro(&self, name: &str, letters: &[i64]) {
+        let moves = Value::Array(letters.iter().map(|&n| Value::Int(n)).collect());
+        let word = json::object([("kind", text("word")), ("moves", moves)]);
+        let recipe = json::object([("recipe", Value::Array(vec![word]))]);
+        let args = [("name", text(name)), ("word", recipe), ("confirm", Value::Bool(true))];
+        self.runs("macro.save", json::object(args), None);
+    }
+
+    /// The version of the macro `name` as the window reads it.
+    fn macro_version(&self, name: &str) -> i64 {
+        let asked = br#"{"read":"macro.library","limit":200,"after":null,"at":null}"#;
+        self.ok(unsafe { c600_shell_host::readings::m6h_solve_read(self.host, asked.as_ptr(), asked.len()) });
+        let library = self.answer();
+        let macros = at(&library, "value/macros").as_array().unwrap();
+        let one = macros.iter().find(|one| word(one, "name") == name).unwrap();
+        at(one, "reference/version").as_i64().unwrap()
+    }
+
     /// The open documents.
     fn documents(&self) -> Vec<Value> {
         self.ok(unsafe { m6h_documents(self.host) });
@@ -1500,9 +1518,12 @@ fn a_practice_copy_can_be_backed_up_and_a_measured_run_can_not() {
     let (folder, run) = (ground.folder("usb"), Run::new());
     run.create(&ground.solves.join("first"), "jumble-off");
     run.turns(2);
+    run.saves_macro("m", &[3, 4]);
     let place = ground.solves.join("first-practice-1");
     let args = json::object([("session", path(&place)), ("confirm", Value::Bool(true))]);
-    run.row("session.practice", args);
+    let copied = run.row("session.practice", args);
+    let came = json::object([("count", Value::Int(1)), ("kind", text("macro"))]);
+    assert_eq!(at(&copied, "things/came"), &Value::Array(vec![came]));
     run.turns(1);
     run.backs_up(&folder);
     let look = run.looks(&folder);
@@ -1511,6 +1532,8 @@ fn a_practice_copy_can_be_backed_up_and_a_measured_run_can_not() {
     drop(run);
     let run = Run::new();
     assert_eq!(at(&run.resume(&back), "copy"), &Value::Bool(true));
+    run.saves_macro("m", &[5]);
+    assert_eq!(run.macro_version("m"), 2, "the macro came back with its version");
     drop(run);
 
     let (measured, menu, run) = (ground.folder("measured"), menu(), Run::new());

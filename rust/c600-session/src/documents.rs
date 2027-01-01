@@ -68,7 +68,7 @@ use c600_command::assistance::Import;
 use c600_command::customisation::{KeysInForce, OVERLAY_PREFIX};
 use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, MacroExport, MacroImportPlan,
-    MacroSnap, Made, Opened, Reserved, BRANCH_PATH_UNPROVED, SESSION_DOCUMENT,
+    MacroSnap, Made, Opened, Reserved, BRANCH_PATH_UNPROVED, SCRIPT_SUFFIX, SESSION_DOCUMENT,
 };
 use c600_command::layer::branches::OPEN as LINE_OPEN_ROW;
 use c600_command::layer::kept::Boxed;
@@ -90,6 +90,7 @@ use c600_log::{
 };
 
 use self::passing::Passing;
+use crate::admission::holds_session;
 use crate::command_store::HistoryReader;
 use crate::place;
 use crate::types::code;
@@ -102,8 +103,6 @@ pub use pictures::{NewPicture, PictureCell, PictureState};
 
 /// The log file's extension with its dot (`c600_log::EXTENSION`).
 const LOG_SUFFIX: &str = ".c600log";
-/// A `.6cs` script.
-const SCRIPT_SUFFIX: &str = ".6cs";
 /// 0.4's proof log, raw or in a gzip member (`c600_log::c600::EXTENSION`).
 const C600_SUFFIXES: [&str; 2] = [".c600.json.gz", ".c600.json"];
 /// An MPUlt log (`c600_log::mpult::EXTENSION`).
@@ -885,12 +884,21 @@ fn respelled(file: &str, real: &str, form: impl Fn(&str) -> String) -> Option<St
 /// A folder keeps its name as long as the solve knows it, also over a restart ([`Files::know`]), so that a name means the
 /// same file at every sitting. One that is known and not open is opened when a document takes a place in it; a look at a
 /// file there holds it only meanwhile. It is opened only where it was, at its real path, and by the rules of a new one.
+///
+/// A practice copy has the scripts of its solve in a folder of its own ([`Folders::of_copy`]). They are the one exception
+/// to the rule that no session's folder holds documents, and they are none for any other session.
 #[derive(Clone)]
 pub struct Folders {
     /// The session's own folder.
     session: PathBuf,
+    /// In a practice copy, its [`COPIED`].
+    copied: Option<PathBuf>,
     named: Arc<Mutex<Named>>,
 }
+
+/// The folder in a practice copy with the scripts that it took from its solve, as `<a folder's name>/<path>`: the same name
+/// that the document has in the solve.
+pub const COPIED: &str = "files";
 
 #[derive(Default)]
 struct Named {
@@ -902,7 +910,30 @@ struct Named {
 impl Folders {
     /// No folder yet, for the session whose folder is `session`.
     pub fn new(session: &Path) -> io::Result<Folders> {
-        Ok(Folders { session: std::fs::canonicalize(session)?, named: Arc::default() })
+        Ok(Folders { session: std::fs::canonicalize(session)?, copied: None, named: Arc::default() })
+    }
+
+    /// The same for the practice copy in `session`. The folders in its [`COPIED`] are known from the start, each by its own
+    /// name, so a name that the copy took from its solve is the copy's file, wherever the copy lies now, and never the
+    /// solve's.
+    pub fn of_copy(session: &Path) -> io::Result<Folders> {
+        let mut folders = Folders::new(session)?;
+        let copied = folders.session.join(COPIED);
+        // A link leads out of the copy, so it is none, here and below.
+        match std::fs::symlink_metadata(&copied) {
+            Ok(there) if there.is_dir() => {}
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => return Ok(folders),
+        }
+        let mut known = BTreeMap::new();
+        for entry in std::fs::read_dir(&copied)? {
+            let entry = entry?;
+            if let (true, Ok(name)) = (entry.file_type()?.is_dir(), entry.file_name().into_string()) {
+                known.insert(name, entry.path());
+            }
+        }
+        (folders.copied, folders.all().known) = (Some(copied), known);
+        Ok(folders)
     }
 
     fn all(&self) -> MutexGuard<'_, Named> {
@@ -977,9 +1008,13 @@ impl Folders {
     }
 
     /// Whether `path` is in this session's folder or in any other session's: a folder that holds a journal is one, with
-    /// a lock or, as a copy or a fixture that is only read, without.
+    /// a lock or, as a copy or a fixture that is only read, without. The [`COPIED`] scripts of this practice copy are in
+    /// none, unless another session's folder was put among them.
     fn of_session(&self, path: &Path) -> bool {
-        place::outside(path, Some(&self.session)).is_err()
+        match self.copied.as_deref().filter(|copied| path != *copied && path.starts_with(copied)) {
+            Some(copied) => path.ancestors().take_while(|at| *at != copied).any(|at| holds_session(at).unwrap_or(true)),
+            None => place::outside(path, Some(&self.session)).is_err(),
+        }
     }
 
     /// The files of the folder that `file` names, and the file's name in it. [`Folders::folder`] says what `stays` is.
@@ -1945,6 +1980,16 @@ impl DocumentStore {
             fields.retain(|key, _| matches!(key.as_str(), "document" | "number" | "edit" | "sha256" | "file"));
         }
         Some(mark)
+    }
+
+    /// The open scripts with a text that no file has for certain: whether it has a file, and that one's name or its own.
+    pub fn unsaved_scripts(&self) -> Vec<(bool, String)> {
+        let unsaved = self.documents.iter().filter(|(_, doc)| doc.kind == DocumentKind::Script && doc.dirty());
+        let name = |(id, doc): (&String, &Doc)| match &doc.file {
+            Some(file) => (true, file.name.clone()),
+            None => (false, id.clone()),
+        };
+        unsaved.map(name).collect()
     }
 
     /// In document-id order, so the comparison also detects a replacement at the same count.

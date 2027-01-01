@@ -55,9 +55,9 @@ pub use keys::{
 pub use lay::{changes, lay, Change, Dropped, Laid, KEPT_ROWS, LAYOUT_ORDER_PLACE};
 pub use marks::{Marks, MARKS, MARKS_LOCK};
 pub use own::{
-    replace, take_back, versioned, Archive, Consent, Consents, Copies, Held, KeepStep, Library, Made, Own, Removed,
-    Saved, Version, CONSENTS, IDENTITY, LIBRARY, MODULES, REMOVED,
+    account_name, replace, take_back, versioned, Archive, Consent, Consents, Copied, Copies, Held, KeepStep, Library,
+    Made, Own, Removed, Saved, Version, CONSENTS, IDENTITY, LIBRARY, MODULES, REMOVED,
 };
 pub use plan::{content, content_for, plan, sets, settings, step, with_parts, without_effect, Plan, LAYOUT_IN_USE};
 pub use read::{Fault, Reason};
-pub use record::{note_now, Came, Finding, Record, RECORD, RECORD_LOCK};
+pub use record::{Came, Finding, Known, Record, RECORD, RECORD_LOCK};

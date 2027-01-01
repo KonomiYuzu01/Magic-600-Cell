@@ -12,7 +12,9 @@
 //! 5. a script of another author that is only opened runs, or goes on by a consent for other bytes, for fewer words than it
 //!    asks for, or for a file that changed since;
 //! 6. more is written down than the solver was shown;
-//! 7. a consent promises what a solve then withholds, or a drawing shows something of the state that its program read.
+//! 7. a consent promises what a solve then withholds, or a drawing shows something of the state that its program read;
+//! 8. a practice copy has another library or other consents than its solve had, or what is saved, agreed to or taken back in the
+//!    one is in force or on the disk in the other.
 
 mod driver;
 
@@ -1833,4 +1835,80 @@ fn the_sheet_of_a_stage_says_what_it_is() {
     desk.receives(&costly);
     let why = desk.sheet(&costly).unwrap_err();
     assert!(why.starts_with("this script was not looked at: your own view does not take it: "), "{why}");
+}
+
+// A practice copy, which has an archive of its own (wiring round 2, W4).
+
+/// Opens a practice copy of the open solve: what leads back.
+fn practises(desk: &Desk) -> Value {
+    let args = [("session", text(&fresh(&format!("{}-copy", desk.name)))), ("confirm", Value::Bool(true))];
+    let copy = desk.host.solve("session.practice", json::object(args));
+    let Some(Value::Object(mut back)) = copy.get("practice").cloned() else { panic!("{}", copy.canonical()) };
+    back.insert("confirm".to_owned(), Value::Bool(true));
+    Value::Object(back)
+}
+
+fn goes_back(desk: &Desk, back: Value) {
+    desk.host.solve("session.practice", back);
+}
+
+/// Never 8, both ways.
+#[test]
+fn a_practice_copy_has_the_library_and_the_consents_and_keeps_its_own_changes() {
+    let desk = Desk::at_home("packages-copy", &fresh("packages-copy-user"));
+    desk.take_in(&rings(2), &["preview"]);
+    desk.save(&cycles(2)).unwrap();
+    let had = desk.files();
+    let back = practises(&desk);
+    desk.install(&caller("cycles@1"));
+    assert_eq!(desk.word(), times(2));
+    desk.open(&rings(2)).unwrap();
+    assert_eq!(desk.letters(), 4);
+    // The copy's own: another version, another consent, and the end of the one that came.
+    desk.save(&cycles(3)).unwrap();
+    desk.install(&caller("cycles@2"));
+    assert_eq!(desk.word(), times(3));
+    desk.take_in(&rings(3), &["preview"]);
+    desk.open(&rings(3)).unwrap();
+    assert_eq!(desk.letters(), 6);
+    desk.withdraw(&rings(2)).unwrap();
+    assert!(desk.open(&rings(2)).unwrap_err().contains(TAKEN_BACK));
+    assert!(desk.files() == had, "the account has a change of the copy");
+
+    goes_back(&desk, back);
+    desk.open(&rings(2)).unwrap();
+    assert_eq!(desk.letters(), 4);
+    assert!(desk.open(&rings(3)).unwrap_err().contains(NOT_AGREED));
+    assert!(desk.check(&caller("cycles@2")).is_err(), "a version of the copy is in the solve");
+    desk.install(&caller("cycles@1"));
+    assert_eq!(desk.word(), times(2));
+    assert!(desk.files() == had, "the account has a change of the copy");
+}
+
+/// Never 8: what was asked for in the one and is answered in the other.
+#[test]
+fn an_answer_that_comes_after_the_change_is_for_the_archive_that_was_asked() {
+    let desk = Desk::at_home("packages-copy-late", &fresh("packages-copy-late-user"));
+    let back = practises(&desk);
+    let sheet = desk.read_package(&package(&rings(2), &["preview"], &[])).unwrap();
+    let asked =
+        desk.call(&request("agree", &[("digest", &digest(&rings(2))), ("sheet", field(&sheet, "sheet"))]));
+    goes_back(&desk, back);
+    assert_eq!(desk.answer_of(number(&asked, "number")).unwrap().get("agreed"), Some(&Value::Bool(true)));
+    assert!(desk.open(&rings(2)).unwrap_err().contains(NOT_AGREED), "a consent of the copy is in force in the solve");
+
+    // The other way: the consent ends in the solve, and the copy is asked for before anybody heard of it.
+    desk.take_in(&rings(3), &["preview"]);
+    desk.take_in(&rings(4), &["preview"]);
+    let asked = desk.call(&request("withdraw", &[("digest", &digest(&rings(3)))]));
+    let back = practises(&desk);
+    assert!(desk.open(&rings(3)).unwrap_err().contains(TAKEN_BACK));
+    desk.open(&rings(4)).unwrap();
+    assert_eq!(desk.letters(), 8);
+    desk.answer_of(number(&asked, "number")).unwrap();
+    assert!(desk.open(&rings(3)).unwrap_err().contains(TAKEN_BACK));
+    desk.open(&rings(4)).unwrap();
+    goes_back(&desk, back);
+    assert!(desk.open(&rings(3)).unwrap_err().contains(TAKEN_BACK));
+    desk.open(&rings(4)).unwrap();
 }

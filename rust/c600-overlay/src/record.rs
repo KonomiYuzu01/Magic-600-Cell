@@ -22,6 +22,11 @@
 //! - **A damaged record**, one that is too large included, says nothing. It is set aside beside a new one, which has only
 //!   what this program knew before, and the solver is told once. One that cannot be read at the moment is tried again, and
 //!   [`Finding::Unreadable`] says so meanwhile (BND.21); it is set aside as well when it still does not read for a write.
+//! - **The record of a practice copy** ([`Record::of_copy`]) begins with what the record of its solve knew when it was made
+//!   ([`Known::copied`]), so each script has the class in the copy that it has in the solve, and nothing that the copy notes
+//!   gets back. It names the account that it is for, by the name of the solver's own modules ([`crate::account_name`]). One
+//!   that names another account or none comes from somebody else, who may have written anything in it: it says nothing, and
+//!   it is set aside as a damaged one is. So a stranger's script stays a stranger's, whatever the folder says that it came in.
 //! - **The bound** is [`MAX_ENTRIES`] and the overlay's largest file. The texts that a later save of the same script
 //!   replaced go first, then those that were not used for the longest time, and never one of a script that is open here
 //!   ([`Record::hold`]). So a script that is only kept is not pushed out by the many saves of another one. What is used stays
@@ -55,6 +60,8 @@ const VERSION: i64 = 1;
 /// The most modules that a fork descends from, and the longest name of one.
 const MAX_LINEAGE: usize = 16;
 const MAX_NAME: usize = 128;
+/// The bytes of the field that names the account, and more.
+const ACCOUNT: u64 = 128;
 /// How long a write waits for the lock, and for a file that does not read.
 const PATIENCE: Duration = Duration::from_secs(2);
 const STEP: Duration = Duration::from_millis(10);
@@ -159,12 +166,12 @@ pub enum Finding {
 
 /// The place of an entry in the order in which entries go: whether its text is one that no later save replaced, and when it
 /// was used last or replaced.
-type Place = (bool, u64);
+type Turn = (bool, u64);
 
 /// The entries, each with its place.
 #[derive(Clone, Debug, Default)]
 struct Entries {
-    came: HashMap<String, (Place, Came)>,
+    came: HashMap<String, (Turn, Came)>,
     next: u64,
 }
 
@@ -174,7 +181,7 @@ impl Entries {
     }
 
     /// Whether the entry is not in the newer half of a full record.
-    fn old(&self, (current, at): Place) -> bool {
+    fn old(&self, (current, at): Turn) -> bool {
         !current || self.next - at > MAX_ENTRIES as u64 / 2
     }
 
@@ -213,8 +220,9 @@ impl Entries {
 
     /// Drops the entries over the bound in their order, those of `held` last; whether any went.
     fn cap(&mut self, held: &[(String, Came)]) -> bool {
-        let mut size = if self.came.len() > 64 { self.text().len() } else { 0 };
-        let over = |entries: &Entries, size: usize| entries.came.len() > MAX_ENTRIES || size as u64 > MAX_BYTES;
+        let mut size = if self.came.len() > 64 { self.text(None).len() } else { 0 };
+        let over =
+            |entries: &Entries, size: usize| entries.came.len() > MAX_ENTRIES || size as u64 > MAX_BYTES - ACCOUNT;
         if !over(self, size) {
             return false;
         }
@@ -232,8 +240,9 @@ impl Entries {
         true
     }
 
-    /// The file: the entries in their order, and how many of them, from the first one on, are of replaced texts.
-    fn text(&self) -> String {
+    /// The file: the entries in their order, and how many of them, from the first one on, are of replaced texts. That of a
+    /// practice copy names the `account` that it is for.
+    fn text(&self, account: Option<&str>) -> String {
         let entries = self.order().into_iter().map(|digest| self.came[digest].1.entry(digest)).collect();
         let replaced = self.came.values().filter(|((current, _), _)| !current).count();
         let fields = [
@@ -242,14 +251,18 @@ impl Entries {
             ("replaced", Value::Int(replaced as i64)),
             ("version", Value::Int(VERSION)),
         ];
-        json::object(fields).canonical() + "\n"
+        let mut fields: BTreeMap<_, _> = fields.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
+        fields.extend(account.map(|account| ("account".to_owned(), Value::String(account.to_owned()))));
+        Value::Object(fields).canonical() + "\n"
     }
 
-    /// The entries of the file's `bytes`, whole or not at all.
-    fn parse(bytes: &[u8]) -> Option<Entries> {
+    /// The entries of the file's `bytes`, whole or not at all, and the account that it names.
+    fn parse(bytes: &[u8]) -> Option<(Entries, Option<String>)> {
         let file = json::parse(bytes).ok()?;
         let replaced = u64::try_from(file.get("replaced").and_then(Value::as_i64)?).ok()?;
-        let named = file.as_object()?.len() == 4
+        let account = file.get("account").map(|account| account.as_str().map(str::to_owned));
+        let account = account.map_or(Some(None), |account| account.map(Some))?;
+        let named = file.as_object()?.len() == 4 + usize::from(account.is_some())
             && file.get("format").and_then(Value::as_str) == Some(FORMAT)
             && file.get("version").and_then(Value::as_i64) == Some(VERSION);
         let mut entries = Entries::default();
@@ -261,7 +274,7 @@ impl Entries {
             }
             entries.next += 1;
         }
-        (replaced <= entries.next).then_some(entries)
+        (replaced <= entries.next).then_some((entries, account))
     }
 }
 
@@ -273,20 +286,33 @@ fn stamp(path: &Path) -> Option<Stamp> {
     Some((file.modified().ok()?, file.len()))
 }
 
+/// Why a file at the record's place is not in use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unused {
+    Damaged,
+    /// It is not for this account.
+    Foreign,
+}
+
 /// What stands at the record's place.
 enum Look {
     None,
     Whole(Entries),
-    Damaged,
+    Not(Unused),
     Unreadable(String),
 }
 
-fn look(path: &Path) -> Look {
+/// Looks at the record at `path`, which in a practice copy must name `account`.
+fn look(path: &Path, account: Option<&str>) -> Look {
     match read(path) {
         Ok(None) => Look::None,
-        Ok(Some(bytes)) => Entries::parse(&bytes).map_or(Look::Damaged, Look::Whole),
+        Ok(Some(bytes)) => match Entries::parse(&bytes) {
+            Some((entries, of)) if of.as_deref() == account => Look::Whole(entries),
+            Some(_) => Look::Not(Unused::Foreign),
+            None => Look::Not(Unused::Damaged),
+        },
         Err(fault) if fault.reason == Reason::Unreadable => Look::Unreadable(fault.message),
-        Err(_) => Look::Damaged,
+        Err(_) => Look::Not(Unused::Damaged),
     }
 }
 
@@ -327,29 +353,30 @@ impl Load {
 struct Written {
     entries: Entries,
     stamp: Option<Stamp>,
-    /// Whether a damaged file was set aside.
-    aside: bool,
+    /// Why the file that stood there was set aside.
+    aside: Option<Unused>,
 }
 
-/// Brings `load` into the record in `folder`, under its lock when that changes it. `known` is what the program knew, for a
-/// new record in the place of a damaged one.
+/// Brings `load` into the record at `place`, under its lock when that changes it. `known` is what the program knew, for a
+/// new record in the place of one that is not used.
 fn write(
-    folder: &Path,
+    place: &Place,
     load: &Load,
     known: &dyn Fn() -> Entries,
     patience: Duration,
     hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
 ) -> Result<Written, String> {
-    let path = folder.join(RECORD);
+    let Place { folder, account } = place;
+    let (path, account) = (folder.join(RECORD), account.as_deref());
     let failed = |error: io::Error| error.kind().to_string();
     let seen = stamp(&path);
-    match look(&path) {
+    match look(&path, account) {
         Look::None if load.told.is_empty() && load.held.is_empty() => {
-            return Ok(Written { entries: Entries::default(), stamp: seen, aside: false });
+            return Ok(Written { entries: Entries::default(), stamp: seen, aside: None });
         }
         Look::Whole(mut entries) => {
             if !load.apply(&mut entries) {
-                return Ok(Written { entries, stamp: seen, aside: false });
+                return Ok(Written { entries, stamp: seen, aside: None });
             }
         }
         _ => {}
@@ -370,7 +397,7 @@ fn write(
         }
     };
     let found = loop {
-        match look(&path) {
+        match look(&path, account) {
             Look::Unreadable(_) if Instant::now() < deadline => {
                 hook(WriteStep::Lock).map_err(failed)?;
                 thread::sleep(STEP);
@@ -379,18 +406,18 @@ fn write(
         }
     };
     let (mut entries, aside) = match found {
-        Look::None => (Entries::default(), false),
-        Look::Whole(entries) => (entries, false),
-        Look::Damaged | Look::Unreadable(_) => {
+        Look::None => (Entries::default(), None),
+        Look::Whole(entries) => (entries, None),
+        unused @ (Look::Not(_) | Look::Unreadable(_)) => {
             hook(WriteStep::SetAside).map_err(failed)?;
             set_aside_locked(folder, RECORD, STEM, &mut |_| Ok(())).ok_or("the damaged one could not be renamed")?;
-            (known(), true)
+            (known(), Some(if let Look::Not(why) = unused { why } else { Unused::Damaged }))
         }
     };
-    if load.apply(&mut entries) || aside {
+    if load.apply(&mut entries) || aside.is_some() {
         let mut temp = create_temp(folder, "record").map_err(failed)?;
         hook(WriteStep::WriteTemp).map_err(failed)?;
-        write_and_sync(&mut temp, entries.text().as_bytes()).map_err(failed)?;
+        write_and_sync(&mut temp, entries.text(account).as_bytes()).map_err(failed)?;
         hook(WriteStep::Publish).and_then(|()| temp.persist_as(&path)).map_err(failed)?;
         // The record is there. That the folder did not sync only means that a power cut may take it back.
         let _ = hook(WriteStep::SyncFolder).and_then(|()| sync_directory(folder));
@@ -460,20 +487,32 @@ impl State {
         );
     }
 
-    fn say_damaged(&mut self) {
-        self.say(
-            0,
-            format!(
+    fn say_unused(&mut self, why: Unused) {
+        let line = match why {
+            Unused::Damaged => format!(
                 "The program's list of the scripts that are yours ({RECORD}) is damaged and not in use. It is kept beside \
                  a new one. A script of yours that you open may read as imported now; copy its text into a new script to \
                  make it yours again."
             ),
-        );
+            Unused::Foreign => format!(
+                "This practice copy has a list of scripts ({RECORD}) that was not made for you, or that an earlier version \
+                 of the program made. It is not in use and is kept beside a new one. A script of yours in this copy may \
+                 read as imported; copy its text into a new script to make it yours again."
+            ),
+        };
+        self.say(0, line);
     }
 }
 
-struct Shared {
+/// Where a record lies, and the account that it must name in a practice copy.
+#[derive(Clone, Debug)]
+struct Place {
     folder: PathBuf,
+    account: Option<String>,
+}
+
+struct Shared {
+    place: Place,
     state: Mutex<State>,
     wake: Condvar,
 }
@@ -485,17 +524,17 @@ impl Shared {
 
     /// Reads the file again if it is another one.
     fn refresh(&self, state: &mut State) {
-        let path = self.folder.join(RECORD);
+        let path = self.place.folder.join(RECORD);
         let now = stamp(&path);
         if now == state.stamp && !state.unreadable {
             return;
         }
         state.unreadable = false;
-        match look(&path) {
+        match look(&path, self.place.account.as_deref()) {
             Look::None => {}
             Look::Whole(entries) => state.take(entries),
-            Look::Damaged => {
-                state.say_damaged();
+            Look::Not(why) => {
+                state.say_unused(why);
                 state.due = true;
             }
             Look::Unreadable(why) => state.say_unreadable(&why),
@@ -523,7 +562,9 @@ impl Shared {
             drop(state);
             // With nothing to say, a record that does not read is left where it is.
             let idle = load.told.is_empty() && load.held.is_empty();
-            if let Some(Look::Unreadable(why)) = idle.then(|| look(&self.folder.join(RECORD))) {
+            if let Some(Look::Unreadable(why)) =
+                idle.then(|| look(&self.place.folder.join(RECORD), self.place.account.as_deref()))
+            {
                 state = self.lock();
                 state.say_unreadable(&why);
                 state.failed = true;
@@ -533,7 +574,7 @@ impl Shared {
                 continue;
             }
             let known = || self.lock().known.clone();
-            let written = write(&self.folder, &load, &known, PATIENCE, &mut |_| Ok(()));
+            let written = write(&self.place, &load, &known, PATIENCE, &mut |_| Ok(()));
             state = self.lock();
             state.failed = written.is_err();
             match written {
@@ -541,8 +582,8 @@ impl Shared {
                     state.waiting.drain(..load.told.len());
                     state.take(entries);
                     state.stamp = stamp;
-                    if aside {
-                        state.say_damaged();
+                    if let Some(why) = aside {
+                        state.say_unused(why);
                     }
                 }
                 Err(why) => state.say(
@@ -560,15 +601,51 @@ impl Shared {
     }
 }
 
-/// Writes down on the caller's thread, which may wait, that the text with `digest` came as `came` says. Once `stopped` says
-/// so, it waits no longer and writes nothing.
-pub fn note_now(folder: &Path, digest: &str, came: &Came, stopped: &dyn Fn() -> bool) -> Result<(), String> {
-    let load = Load { told: vec![(digest.to_owned(), came.fitting())], held: Vec::new(), replaced: Vec::new() };
-    let mut hook = |step| match step {
-        WriteStep::Lock if stopped() => Err(io::Error::from(ErrorKind::Interrupted)),
-        _ => Ok(()),
-    };
-    write(folder, &load, &Entries::default, PATIENCE, &mut hook).map(drop)
+/// A record for a worker, which may wait for the file.
+#[derive(Clone)]
+pub struct Known(Arc<Shared>);
+
+impl Known {
+    /// What the file says now of the text with `digest`.
+    pub fn look(&self, digest: &str) -> Finding {
+        Record::at(self.0.place.clone()).find(digest)
+    }
+
+    /// Writes into the file at once that the text with `digest` came as `came` says. Once `stopped` says so, it waits no
+    /// longer and writes nothing.
+    pub fn note_now(&self, digest: &str, came: &Came, stopped: &dyn Fn() -> bool) -> Result<(), String> {
+        let load = Load { told: vec![(digest.to_owned(), came.fitting())], held: Vec::new(), replaced: Vec::new() };
+        let mut hook = |step| match step {
+            WriteStep::Lock if stopped() => Err(io::Error::from(ErrorKind::Interrupted)),
+            _ => Ok(()),
+        };
+        write(&self.0.place, &load, &Entries::default, PATIENCE, &mut hook).map(drop)
+    }
+
+    /// The record's file for a practice copy of `account` ([`RECORD`]), which says of each text what this record says of it
+    /// now, also what is not written yet. Those of `held`, by their digests, go in as well and go last when there is no room
+    /// for all. It reads and may wait, and writes nothing.
+    pub fn copied(&self, account: &str, held: &[(String, Came)]) -> Result<String, String> {
+        let Shared { place, .. } = &*self.0;
+        let (path, until) = (place.folder.join(RECORD), Instant::now() + PATIENCE);
+        let mut entries = loop {
+            match look(&path, place.account.as_deref()) {
+                Look::Whole(entries) => break entries,
+                Look::None | Look::Not(_) => break Entries::default(),
+                Look::Unreadable(why) if Instant::now() >= until => return Err(why),
+                Look::Unreadable(_) => thread::sleep(STEP),
+            }
+        };
+        let known = self.0.lock().known.clone();
+        for digest in known.order() {
+            entries.put(digest, &known.came[digest].1);
+        }
+        for (digest, came) in held {
+            entries.put(digest, &came.fitting());
+        }
+        entries.cap(held);
+        Ok(entries.text(Some(account)))
+    }
 }
 
 /// The record in one folder, as one host uses it.
@@ -581,8 +658,39 @@ pub struct Record {
 impl Record {
     /// The record in `folder`, which need not exist. Nothing is read or written yet.
     pub fn new(folder: &Path) -> Record {
-        let shared = Shared { folder: folder.to_owned(), state: Mutex::default(), wake: Condvar::new() };
+        Record::at(Place { folder: folder.to_owned(), account: None })
+    }
+
+    /// The record of the practice copy in `folder`, for the solver whose account has the name `account`.
+    pub fn of_copy(folder: &Path, account: &str) -> Record {
+        Record::at(Place { folder: folder.to_owned(), account: Some(account.to_owned()) })
+    }
+
+    fn at(place: Place) -> Record {
+        let shared = Shared { place, state: Mutex::default(), wake: Condvar::new() };
         Record { shared: Arc::new(shared), thread: None, ended: false }
+    }
+
+    /// What it knows, for another thread.
+    pub fn known(&self) -> Known {
+        Known(self.shared.clone())
+    }
+
+    /// Reads the file on the caller's thread, so that the next look finds it read. Nothing is written by this.
+    pub fn read(&self) {
+        self.shared.refresh(&mut self.shared.lock());
+    }
+
+    /// The same record in `folder`, where its file is now. What was read stays read.
+    pub fn goes_on_in(mut self, folder: &Path) -> Record {
+        match Arc::get_mut(&mut self.shared) {
+            Some(shared) => {
+                shared.place.folder = folder.to_owned();
+                self
+            }
+            // Somebody has it in use already, in the folder that it was in.
+            None => Record::at(Place { folder: folder.to_owned(), ..self.shared.place.clone() }),
+        }
     }
 
     /// Has the file read on the record's own thread, and a damaged one set aside there.

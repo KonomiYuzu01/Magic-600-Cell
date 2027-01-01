@@ -843,6 +843,9 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let effort = [("watch_effort", false)];
     // Which `app.exit` is the session's end, and so pauses its time. It writes nothing itself.
     let time = [("take_interruption", false), ("leave", false)];
+    // Wiring round 2, W4: the host's shell writes the solver's own records into a practice copy that it makes. It is refused
+    // in every session but a copy, and there at every moment but directly behind the action that began it (`brings`).
+    let things = [("bring", false)];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("ahead.rs", &[]),
@@ -889,6 +892,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("solve_record.rs", &[]),
         ("solving.rs", &solving),
         ("stretches.rs", &[]),
+        ("things.rs", &things),
         ("timer.rs", &time),
         ("variants.rs", &[]),
     ];

@@ -24,24 +24,24 @@ use std::time::Instant;
 /// What an undo at the start of a copy is answered.
 const START: &str = "the practice starts here";
 
-fn number(n: u64) -> Value {
+pub(super) fn number(n: u64) -> Value {
     Value::Int(n as i64)
 }
 
-fn word(moves: &[i64]) -> Value {
+pub(super) fn word(moves: &[i64]) -> Value {
     let moves = Value::Array(moves.iter().copied().map(Value::Int).collect());
     json::object([("kind", text("word")), ("moves", moves)])
 }
 
 /// The request for a copy of the open solve in `folder`; with `beside` nobody goes there.
-fn copy(folder: &Path, beside: bool) -> Value {
+pub(super) fn copy(folder: &Path, beside: bool) -> Value {
     let mut args = vec![("session", path(folder)), ("confirm", Value::Bool(true))];
     args.extend(beside.then_some(("open", Value::Bool(false))));
     request("session.practice", Value::Object(args.into_iter().map(|(name, value)| (name.to_owned(), value)).collect()))
 }
 
 /// The return from the copy whose report is `copied`.
-fn back(copied: &Value) -> Value {
+pub(super) fn back(copied: &Value) -> Value {
     let Value::Object(mut args) = at(copied, "practice").clone() else { panic!("no return in {copied:?}") };
     args.insert("confirm".into(), Value::Bool(true));
     request("session.practice", Value::Object(args))
@@ -141,7 +141,7 @@ fn refused(run: &Run, row: &str, args: Value) -> String {
 }
 
 /// The rows of the solve in `folder`, and the turns that lead to its head, letter for letter.
-fn written(folder: &Path) -> (Vec<String>, Vec<i64>) {
+pub(super) fn written(folder: &Path) -> (Vec<String>, Vec<i64>) {
     let history = SessionDisk::read_only(folder).unwrap().inspect().unwrap();
     assert!(history.damaged.is_none());
     let mut commits: Vec<Vec<i64>> = Vec::new();
@@ -704,7 +704,7 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
 }
 
 /// Never 1 and 4: whatever happens at a step of the making, the program's end included, the solve's folder stays as it
-/// was, and what stands is a whole copy or a folder that is named and that nobody opens.
+/// was, and what stands is a whole copy, with the solver's things, or a folder that is named and that nobody opens.
 fn walk_a_copy(beside: bool, steps: &str, part: (usize, usize)) {
     let tmp = Temp::new(&format!("copy-walk-{beside}-{}", part.0));
     let (solve, above) = (tmp.0.join("solve"), tmp.0.join("above"));
@@ -713,7 +713,8 @@ fn walk_a_copy(beside: bool, steps: &str, part: (usize, usize)) {
     run.create(&solve);
     presses(&run, 2);
     protect(&run, "strict", &[3]);
-    let before = run.status();
+    run.save_macro("m", &[3, 4]);
+    let (before, library) = (run.status(), run.library());
     let bytes = std::cell::RefCell::new(contents(&solve));
     let other = std::rc::Rc::new(Run::new());
     let rival = other.clone();
@@ -738,8 +739,16 @@ fn walk_a_copy(beside: bool, steps: &str, part: (usize, usize)) {
         },
         rival: std::rc::Rc::new(move |place| rival.shortly("session.new", new_args(place))),
         opens: &|place| {
-            let menu = json::object([("session", path(place)), ("menu", menu())]);
-            other.shortly("session.resume", menu)
+            let asked = json::object([("session", path(place)), ("menu", menu())]);
+            if other.send(request("session.resume", asked)) != M6H_OK {
+                return Err(other.error());
+            }
+            // The rival's are solves of their own.
+            if at(&other.answer(), "copy") == &Value::Bool(true) {
+                assert_eq!(other.library(), library, "a copy without the solver's things opened");
+            }
+            other.close();
+            Ok(())
         },
         still: &|what| {
             same(&before, &run.status());
@@ -763,12 +772,12 @@ fn walk_in_threads(beside: bool, steps: &'static str) {
 
 #[test]
 fn every_step_of_a_copy_of_the_present_state() {
-    walk_in_threads(false, "Barrier 3, Check 4, File 5, Folder 3, Open 1, Publish 1, Sync 10, Write 9");
+    walk_in_threads(false, "Barrier 3, Check 4, File 7, Folder 3, Open 1, Publish 1, Sync 13, Write 12");
 }
 
 #[test]
 fn every_step_of_a_copy_beside_the_solve() {
-    walk_in_threads(true, "Barrier 3, Check 4, File 5, Folder 3, Publish 1, Sync 10, Write 9");
+    walk_in_threads(true, "Barrier 3, Check 4, File 7, Folder 3, Publish 1, Sync 13, Write 12");
 }
 
 /// Never 1 and 4, for a stop by the solver at each step of the worker, and at the end before anybody took the copy.
@@ -806,11 +815,136 @@ fn a_stopped_copy_leaves_nothing() {
         }
         let job = run.opens(&asked);
         run.stands();
-        run.ok(run.take(job));
+        run.ok(run.enters(job));
         assert!(tmp.0.join("copy").exists());
         assert_eq!(run.receipts(job).len(), 1);
         run.close();
     }
+}
+
+/// What the window is told while the worker gives the solve of its opening `job` its place.
+fn is_placed(run: &Run, job: u64) {
+    assert_eq!(run.take(job), M6H_E_SESSION);
+    assert!(run.error().starts_with(LANE_FULL), "{}", run.error());
+}
+
+/// Never 5, at the end too: the window's thread gives a copy its place, where each of its files is read again, or waits for that.
+#[test]
+fn a_copy_gets_its_place_beside_the_frame() {
+    for beside in [false, true] {
+        let tmp = Temp::new("copy-place");
+        let (run, folder) = (Run::new(), tmp.0.join("copy"));
+        run.create(&tmp.0.join("solve"));
+        presses(&run, 2);
+        let (before, hand) = (run.status(), Hand::on(&run));
+        let job = run.opens(&copy(&folder, beside));
+        run.stands();
+        hand.holds(OpeningStep::Standing);
+        is_placed(&run, job);
+        hand.stands();
+        // The solve was asked first, and its answer is told at the end.
+        run.ok(unsafe { m6h_receipts(run.0, 0, ptr::null_mut()) });
+        let word = at(&run.answer(), "receipts").as_array().unwrap().last().unwrap().clone();
+        assert_eq!((at(&word, "row"), at(&word, "job")), (&text("session.practice"), &Value::Null));
+        // The solve goes on while the worker stands still, and nobody asks twice.
+        presses(&run, 1);
+        let turned = run.status();
+        is_placed(&run, job);
+        assert!(!folder.exists());
+        hand.go();
+        run.stands();
+        let here = std::thread::current().id();
+        let steps: Vec<_> =
+            hand.seen().into_iter().filter(|(_, thread)| *thread != here).map(|(step, _)| step).collect();
+        assert_eq!(steps, [OpeningStep::Standing, OpeningStep::Done]);
+        // It stands, the solve is still the open one, and only a copy that the window goes to is held.
+        assert!(folder.join("journal").exists());
+        same(&turned, &run.status());
+        assert_eq!(SessionDisk::existing(&folder).is_ok(), beside);
+        run.ok(run.take(job));
+        let answer = run.answer();
+        assert_eq!(at(&answer, "receipt/command") == at(&word, "command"), beside);
+        let digest = if beside { at(&answer, "made/fixture") } else { at(&answer, "revision/digest") };
+        assert_eq!(digest, at(&before, "revision/digest"));
+        assert_eq!(run.receipts(job).len(), 1);
+        if !beside {
+            run.request(back(&answer));
+        }
+        same(&turned, &run.status());
+        run.close();
+    }
+}
+
+/// Never 4, at the end too: after a stop a copy that has no place yet is left, or the window goes to one that got its place meanwhile. That one
+/// stays there, whole and free, and its opening says so.
+#[test]
+fn a_stop_while_a_copy_gets_its_place() {
+    let tmp = Temp::new("copy-place-stop");
+    let (run, solve) = (Run::new(), tmp.0.join("solve"));
+    run.create(&solve);
+    presses(&run, 2);
+    let (open, hand, all) = (run.status(), Hand::on(&run), contents(&tmp.0));
+    for beside in [false, true] {
+        let job = run.opens(&copy(&tmp.0.join("copy"), beside));
+        run.stands();
+        hand.holds(OpeningStep::Standing);
+        is_placed(&run, job);
+        hand.stands();
+        assert!(run.stop(job));
+        assert_eq!((at(&run.ends(job), "outcome"), run.take(job)), (&text("cancelled"), M6H_E_SESSION), "{beside}");
+        assert!(run.error().contains(BY_USER), "{}", run.error());
+        assert!(contents(&tmp.0) == all, "beside {beside}: something is left");
+        same(&open, &run.status());
+    }
+    // It has its place: once while the worker is not back yet, and once while it waits for the window.
+    for waits in [false, true] {
+        let folder = tmp.0.join(format!("stands {waits}"));
+        let job = run.opens(&copy(&folder, false));
+        run.stands();
+        hand.holds(if waits { OpeningStep::Reading } else { OpeningStep::Done });
+        is_placed(&run, job);
+        if waits {
+            run.stands();
+        } else {
+            hand.stands();
+        }
+        assert!(folder.join("journal").exists());
+        run.stop(job);
+        let receipt = run.ends(job);
+        assert_eq!((at(&receipt, "outcome"), run.take(job)), (&text("cancelled"), M6H_E_SESSION), "{waits}");
+        assert!(run.error().contains("was made, but it is not open"), "{}", run.error());
+        same(&open, &run.status());
+        let other = Run::new();
+        assert_eq!(at(&other.resume(&folder), "revision/digest"), at(&open, "revision/digest"));
+        other.close();
+    }
+    run.close();
+}
+
+/// Never 4: the program ends while a copy that has its place waits for the window, and nobody asks for it any more. The end
+/// comes, and the copy stays there, whole and free.
+#[test]
+fn the_end_of_the_program_waits_for_no_copy_that_waits_for_the_window() {
+    let tmp = Temp::new("copy-place-end");
+    let (run, folder) = (Run::new(), tmp.0.join("copy"));
+    run.create(&tmp.0.join("solve"));
+    presses(&run, 2);
+    let open = run.status();
+    let job = run.opens(&copy(&folder, false));
+    run.stands();
+    is_placed(&run, job);
+    run.stands();
+    let (host, (ended, ends)) = (run.0 as usize, std::sync::mpsc::channel());
+    std::mem::forget(run);
+    std::thread::spawn(move || {
+        // SAFETY: the live handle, which nobody else uses any more.
+        unsafe { m6h_destroy(host as *mut _) };
+        ended.send(()).unwrap();
+    });
+    assert!(ends.recv_timeout(std::time::Duration::from_secs(60)).is_ok(), "the end waits for a worker without a job");
+    let other = Run::new();
+    assert_eq!(at(&other.resume(&folder), "revision/digest"), at(&open, "revision/digest"));
+    other.close();
 }
 
 /// Never 2: what the solver turns while the copy is made stays in the solve and does not come into the copy, which is the
@@ -830,7 +964,7 @@ fn a_turn_that_is_made_meanwhile_is_not_in_the_copy() {
         assert_ne!(at(&turned, "revision/digest"), at(&before, "revision/digest"));
         hand.go();
         run.stands();
-        run.ok(run.take(job));
+        run.ok(run.enters(job));
         let answer = run.answer();
         assert_eq!(written(&tmp.0.join("copy")).1, asked, "beside {beside}");
         if beside {
@@ -862,7 +996,7 @@ fn a_long_way_is_copied_letter_for_letter_beside_the_frame() {
     run.pump();
     hand.go();
     run.stands();
-    run.ok(run.take(job));
+    run.ok(run.enters(job));
     same(&before, &run.answer());
     assert!(contents(&solve) == bytes);
     let (rows, copied) = written(&tmp.0.join("copy"));
@@ -948,7 +1082,7 @@ fn the_time_of_a_copy_by_length() {
             lap(0);
             run.stands();
             lap(1);
-            run.ok(run.take(job));
+            run.ok(run.enters(job));
             lap(2);
         }
         let middle = times.map(|mut all| {

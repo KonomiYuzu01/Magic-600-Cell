@@ -49,6 +49,12 @@ impl Writers {
     }
 }
 
+/// The row under which the host writes the solver's things into a practice copy, before its first epoch. It is no row of the
+/// command table.
+pub(crate) const THINGS: &str = "session.practice.things";
+/// The record of such a write that says what each of its other records was in the solve: `session/things/<n>`, from 1.
+const TAKEN: &str = "session/things/";
+
 /// The histories by their names in the report: that of the moves, of the layout and of the desk.
 const HISTORIES: [&str; 3] = ["moves", "layout", "desk"];
 const DESK: usize = 2;
@@ -62,6 +68,8 @@ pub(crate) struct Index {
     cut: HashSet<u64>,
     /// The actions that wrote each record, inverses included, in order.
     written: BTreeMap<String, Vec<u64>>,
+    /// How many versions a record had behind it when a practice copy took it from its solve.
+    earlier: BTreeMap<String, u64>,
     /// The IDs of every command and of every rollback gesture.
     used: HashSet<String>,
     /// The actions that made a practice copy, which no undo reaches. `None` where the journal is no practice copy.
@@ -79,6 +87,7 @@ impl Index {
             writers: Default::default(),
             cut: HashSet::new(),
             written: BTreeMap::new(),
+            earlier: BTreeMap::new(),
             used: HashSet::new(),
             start: None,
             head: 0,
@@ -123,13 +132,42 @@ impl Index {
     }
 
     pub fn version(&self, name: &str) -> u64 {
-        self.written.get(name).map_or(0, |writes| writes.len() as u64)
+        self.earlier.get(name).copied().unwrap_or(0) + self.written.get(name).map_or(0, |writes| writes.len() as u64)
+    }
+
+    /// Takes the versions of the solver's things that the action `tx` wrote into a practice copy, whose records `object`
+    /// reads. They come from the shell, directly behind the action that began the copy and the writes before this one, and
+    /// the record that says what they were names each of them and nothing else.
+    pub fn take(&mut self, tx: &Value, object: impl Fn(&Value) -> Result<Value>) -> Result<()> {
+        let order = nat(tx, "order")?;
+        ensure(
+            tx.get("history") == Some(&text("none"))
+                && self.start.as_ref().is_some_and(|start| start.len() as u64 == order && start.contains(&order))
+                && self.before(&format!("{TAKEN}{}", order - 1), order) == None
+                && (order == 2 || self.before(&format!("{TAKEN}{}", order - 2), order) == Some(order - 1)),
+            "the solver's things come elsewhere than at the start of a practice copy",
+        )?;
+        let (own, things): (Vec<_>, Vec<_>) =
+            writes(tx).partition(|write| write.get("name") == Some(&text(&format!("{TAKEN}{}", order - 1))));
+        let [own] = own[..] else { return Err(bad("things that do not say what they were")) };
+        let was = object(own)?;
+        let was =
+            field(field(&was, "payload")?, "things")?.as_object().ok_or_else(|| bad("what the things were"))?.clone();
+        let named = things.iter().filter_map(|write| write.get("name")?.as_str());
+        ensure(named.eq(was.keys().map(String::as_str)), "other things than the write names")?;
+        for (name, was) in &was {
+            let version = nat(was, "version")?;
+            ensure(version > 0 && self.version(name) == 1, "a thing that is in the copy already")?;
+            self.earlier.insert(name.clone(), version - 1);
+        }
+        Ok(())
     }
 
     /// The action whose write gave the record `name` its version `version`, which every write advances. An undo gives
     /// back what the write before wrote, so that one is the action.
     pub fn write(&mut self, name: &str, version: u64) -> Result<Option<u64>> {
-        let at = version.checked_sub(1).and_then(|n| self.written.get(name)?.get(n as usize)).copied();
+        let first = 1 + self.earlier.get(name).copied().unwrap_or(0);
+        let at = version.checked_sub(first).and_then(|n| self.written.get(name)?.get(n as usize)).copied();
         at.map_or(Ok(None), |at| self.source(name, at))
     }
 
