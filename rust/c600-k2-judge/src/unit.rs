@@ -329,11 +329,17 @@ pub(crate) fn check_imported(report: &Value) -> Result<()> {
     known(nat(report, "ignored_notes")? == 0, "unmatched origin notes in the closed solve")
 }
 
-/// No action after the `prepared` ones takes back one of the first `moves`. The steps of the layout history that were prepared come
-/// after the moves, and nobody told the solver to leave those alone.
-pub(crate) fn check_targets(entries: &[Value], prepared: u64, moves: u64) -> Result<()> {
-    let hit = |x: Option<&Value>| x.and_then(Value::as_i64).is_some_and(|t| t >= 1 && (t as u64) <= moves);
-    for e in entries.iter().filter(|e| nat(e, "number").is_ok_and(|num| num > prepared)) {
+/// No action after the `prepared` ones takes back one of them: a move, or a step of the desk such as a saved macro. The two
+/// histories number their steps together, so a prepared move may come after the steps of the desk. Only a prepared step of
+/// the layout history is free: nobody told the solver to leave those alone.
+pub(crate) fn check_targets(entries: &[Value], prepared: u64) -> Result<()> {
+    let own = |e: &Value| nat(e, "number").is_ok_and(|number| number > prepared);
+    let free = entries.iter().filter(|e| !own(e) && string(e, "history").ok() == Some("layout"));
+    let free: BTreeSet<i64> = free.filter_map(|e| e.get("number")?.as_i64()).collect();
+    let hit = |x: Option<&Value>| {
+        x.and_then(Value::as_i64).is_some_and(|t| t >= 1 && t as u64 <= prepared && !free.contains(&t))
+    };
+    for e in entries.iter().filter(|e| own(e)) {
         ensure(!hit(e.get("target")) && !hit(e.get("partial").and_then(|p| p.get("entry"))), "action targeted a prepared entry")?;
     }
     Ok(())
@@ -589,9 +595,9 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let start = read_json(start_path, 1 << 20, "start facts")?;
         known(string(&start, "format")? == "m600-k2-fixture/1", "unknown start facts format")?;
         let (start_task, start_digest) = (string(&start, "task")?.to_owned(), field(&start, "state_digest")?.clone());
-        // The solver's own entries follow the `prepared` ones. Of those only the first `history`, the moves, are the actions that the
-        // solver was told to leave alone; the steps of the layout history come after them.
-        let (start_files, history, prepared) = (string(&start, "files_digest")?, nat(&start, "history")?, list(&start, "prepared")?.len() as u64);
+        // The solver's own entries follow the `prepared` ones, which the solver was told to leave alone.
+        known(nat(&start, "history").is_ok(), "the start does not say how many moves it has")?;
+        let (start_files, prepared) = (string(&start, "files_digest")?, list(&start, "prepared")?.len() as u64);
         known(start_digest.as_str().is_some_and(digest) && digest(start_files), "unreadable start digests")?;
         v.task = Some(start_task.clone());
 
@@ -817,7 +823,7 @@ fn evaluate(unit_folder: &Path, start_path: &Path, opts: &UnitOptions<'_>, scrat
         let base_e = if prepared == 0 { entries.first() } else { entries.iter().find(|e| nat(e, "number").ok() == Some(prepared)) }
             .ok_or_else(|| bad("start prepared entry missing in replay"))?;
         ensure(base_e.get("after") == Some(&start_digest), "start state digest disagrees with replay")?;
-        check_targets(entries, prepared, history)?;
+        check_targets(entries, prepared)?;
         // A sealed null origin leaves the replay, input and import checks intact.
         // Only a task requiring a particular source needs more.
 
@@ -1045,6 +1051,28 @@ pub fn unit(unit_folder: &Path, start: &Path, out: &Path, opts: UnitOptions<'_>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Three saved macros, a lock, and then the prepared move, as M3 starts; and three moves with a layout step after them, as
+    /// M11 starts. Must never happen: the move of M3 is taken back and nobody sees it, because it is not among the first ones.
+    #[test]
+    fn what_was_prepared_is_not_taken_back() {
+        let entry = |number: u64, history: &str, target: Value| {
+            let fields = [("number", int(number)), ("history", text(history)), ("target", target)];
+            Value::Object(fields.map(|(k, v)| (k.to_owned(), v)).into())
+        };
+        let m3 = ["desk", "desk", "desk", "none", "moves"];
+        let m11 = ["moves", "moves", "moves", "layout"];
+        for (start, free) in [(&m3[..], None), (&m11[..], Some(4))] {
+            let prepared = start.len() as u64;
+            let made = start.iter().zip(1..).map(|(history, n)| entry(n, history, Value::Null));
+            let made: Vec<Value> = made.chain([entry(prepared + 1, "moves", Value::Null)]).collect();
+            for target in 1..=prepared + 1 {
+                let all: Vec<Value> = made.iter().cloned().chain([entry(prepared + 2, "moves", int(target))]).collect();
+                let allowed = target > prepared || Some(target) == free;
+                assert_eq!(check_targets(&all, prepared).is_ok(), allowed, "{start:?}: {target}");
+            }
+        }
+    }
 
     #[test]
     fn ej_same_order_in_two_solves_after_resume() {

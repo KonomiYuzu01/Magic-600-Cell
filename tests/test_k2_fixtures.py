@@ -144,12 +144,15 @@ class Fixtures(unittest.TestCase):
                 start = BY_TASK[name]["start"]["sessions"]["solve"]
                 self.assertEqual(record["puzzle"], "jumble-on" if start.get("jumble") else "jumble-off")
                 table = json.loads((ROOT / "docs" / "progress" / "1.0" / "command-table.json").read_text(encoding="utf-8"))
-                undo = {row["id"]: row["undo"] for row in table["commands"]}
-                self.assertEqual(record["history"], len(start["moves"]), "every prepared entry has its name in the script")
-                rows = {kind: [row["row"] for row in record["prepared"] if undo[row["row"]] == kind] for kind in ("workspace", "layout")}
+                # An arrangement that no hand made is a step of the layout history, though its row says `none` of one by hand.
+                undo = {row["id"]: row["undo"] for row in table["commands"]} | {"work.layout.set": "layout"}
+                rows = {kind: [row["row"] for row in record["prepared"] if undo[row["row"]] == kind]
+                        for kind in ("journal", "workspace", "layout", "none")}
+                self.assertEqual(record["history"], len(start["moves"]), "every prepared move has its name in the script")
+                self.assertEqual(len(rows["journal"]), record["history"])
                 self.assertEqual(len(rows["workspace"]), len(start["desk"]), "and so has every step of the desk's history")
                 self.assertEqual(rows["layout"], ["work.layout.set"] * len(start["layout"]), "and every step of the layout history")
-                self.assertEqual(len(record["prepared"]), record["history"] + len(start["desk"]) + len(start["layout"]))
+                self.assertEqual(rows["none"], ["protection.orbit.set"] * len(record["locks"]), "a lock stands in no history")
                 self.assertEqual([row["order"] for row in record["prepared"]], [*range(1, len(record["prepared"]) + 1)])
                 if record["prepared"]:
                     self.assertEqual(record["prepared"][-1]["post"], record["state_digest"])
@@ -597,7 +600,7 @@ class LongFixtures(unittest.TestCase):
         self.assertEqual(json.loads((one_dir / "ES.json").read_text(encoding="utf-8")), rec)
         self.assertEqual(rec["puzzle"], "jumble-off")
         self.assertEqual((rec["locks"], rec["library"], rec["documents"], rec["named"], rec["operands"]), ([], [], [], {}, {}))
-        self.assertEqual(rec["history"], len(rec["prepared"]))
+        self.assertEqual(rec["history"], 1, "the scramble and the cleared draft are steps of the desk")
         self.assertEqual([row["row"] for row in rec["prepared"]], ["session.scramble", "operation.execute", "operation.phase.edit"])
         self.assertEqual(rec["prepared"][-1]["post"], rec["state_digest"])
         self.assertEqual(rec["files_digest"], fixtures.digest(one_dir / "ES"))
