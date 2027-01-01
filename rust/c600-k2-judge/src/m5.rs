@@ -229,7 +229,7 @@ pub fn m5(
     report: &Value, rows: &[Value], driver: &[Value], filters: &[Filter], prepared: u64, named: &Value, finished: bool, statement: &Value,
 ) -> Found {
     let read = || -> Check<M5> {
-        let kernel = Kernel::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).map_err(|_| Unprovable)?;
+        let kernel = Kernel::load(&model::root().map_err(|_| Unprovable)?.join("assets")).map_err(|_| Unprovable)?;
         let (entries, piece) = (list(report, "entries")?, n(named, "Q")?);
         let (places, openings) = (places(&kernel, entries, piece), openings(entries, rows)?);
         Ok(M5 { rows, driver, steps: steps(entries, &openings, prepared)?, kernel, entries, openings, filters, piece, places })
@@ -250,7 +250,7 @@ pub fn m5(
 
 /// The name of a place as the program writes it, for the table that the statement is read with. No verdict rests on it.
 pub fn name(place: u64) -> Option<String> {
-    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let assets = model::root().ok()?.join("assets");
     let (kernel, exact) = (Kernel::load(&assets).ok()?, c600_jumble::Context::load(&assets).ok()?);
     let names = c600_names::Names::new(kernel.into(), exact.into()).ok()?;
     names.typed(c600_names::Object::Position(usize::try_from(place).ok()?))
