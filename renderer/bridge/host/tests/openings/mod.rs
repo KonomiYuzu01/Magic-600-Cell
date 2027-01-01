@@ -6,6 +6,7 @@
 //! its solve stands in the checker's lines as a command.
 
 mod practice;
+mod things;
 
 use super::*;
 use c600_command::code::{BY_USER, CONFIRMATION_REQUIRED, LANE_FULL};

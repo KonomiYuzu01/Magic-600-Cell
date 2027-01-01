@@ -44,7 +44,7 @@ const OVERLAY: Goes = Goes::With(
 );
 
 /// The decision for every kind of [`c600_command::layer::record_kinds`].
-const DECIDED: [(&str, Goes); 35] = [
+const DECIDED: [(&str, Goes); 36] = [
     ("session/start", Goes::With("action session")),
     ("set/", Goes::With("kind members model name revision")),
     // A frame is the window's own, and the solver writes nothing into it.
@@ -105,6 +105,8 @@ const DECIDED: [(&str, Goes); 35] = [
     ("stretch/", Goes::Stays),
     ("claim/", Goes::Stays),
     ("research.", Goes::Stays),
+    // It names the solve that a practice copy is of, and when its macros were saved.
+    ("session/things/", Goes::Apart),
     ("session.timer.start", Goes::Apart),
     ("session.timer.stop", Goes::Apart),
     // It says where files of this computer lie.

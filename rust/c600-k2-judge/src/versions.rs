@@ -115,6 +115,7 @@ impl Versions {
             for b in list.iter().filter_map(Value::as_str) { self.keep_block(b); }
         }
         if let Some(b) = tx.get("block").and_then(Value::as_str) { self.keep_block(b); }
+        if string(tx, "row")? == history::THINGS { return self.taken(input, index, tx, row) }
         let mut records = BTreeMap::new();
         let mut written_hashes = Vec::new();
         let mut direct = match note_import {
@@ -231,6 +232,36 @@ impl Versions {
             ("records", Value::Object(records)),
             ("origin_digest", origin_digest),
             ("import", mark.map_or(Value::Null, text)),
+        ]))
+    }
+
+    /// The solver's things that a practice copy took from its solve. Each word has its own mark, so an imported one makes none
+    /// beside it a stranger's. What a word was made of is no record or action of the copy, and where its block does not say
+    /// whose it was, nothing does: it counts as one with imported parts.
+    fn taken(&mut self, input: &Input, index: &mut Index, tx: &Value, row: Value) -> Result<Value> {
+        let hash = |write: &Value| Ok::<_, Failure>(string(field(write, "value")?, "object")?.to_owned());
+        index.take(tx, |write| input.object(&hash(write)?))?;
+        let (mut records, mut all) = (BTreeMap::new(), None);
+        for write in history::writes(tx) {
+            let (name, hash) = (string(write, "name")?, hash(write)?);
+            if !name.starts_with("macro/") { continue }
+            let content = input.object(&hash)?;
+            let (payload, block) = (field(&content, "payload")?, string(&content, "provenance")?);
+            self.keep_block(block);
+            let source = payload.get("source");
+            let of_solve = ["history", "record"].iter().any(|key| source.is_some_and(|source| source.get(key).is_some()));
+            let mark = if block == "macro.save" { of_solve.then_some("parts") } else { self.block_import(block) };
+            if mark.is_some() { self.imports.insert(hash.clone()); }
+            all = merge_mark(all, mark);
+            let pin = object([("record", text(name)), ("version", int(index.version(name))), ("digest", text(&hash))]);
+            let mut item = object([("pin", pin), ("value", payload.get("letters").unwrap_or(&Value::Null).clone())]);
+            hide_names(&mut item);
+            records.insert(private_name(name), item);
+        }
+        Ok(extend(row, [
+            ("records", Value::Object(records)),
+            ("origin_digest", Value::Null),
+            ("import", all.map_or(Value::Null, text)),
         ]))
     }
 

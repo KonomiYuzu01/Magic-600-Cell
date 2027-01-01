@@ -218,7 +218,10 @@ impl<S: Store> CommandLayer<S> {
         let read = read_macro(value);
         let taken = read.as_ref().map_err(Error::clone).and_then(|read| self.takes_macro(read, value, true));
         let import = if value.provenance == MACRO_PROVENANCE { None } else { self.block_import(&value.provenance) };
-        let origin = read.as_ref().map_or(Value::Null, |read| self.library_origin(read, &value.provenance));
+        let by = self.origins.get(record);
+        let was = by.and_then(|by| by.was.as_ref());
+        let origin =
+            read.as_ref().map_or(Value::Null, |read| self.library_origin(read, &value.provenance, was.is_some()));
         Some(LibraryMacro {
             reference: MacroRevisionRef { record: record.to_owned(), version: held.version },
             name: record.strip_prefix(MACRO_PREFIX)?.to_owned(),
@@ -226,11 +229,10 @@ impl<S: Store> CommandLayer<S> {
             refusal: taken.and_then(|()| self.retained_mode()).err(),
             import,
             origin: Import::mark(origin, import),
-            saved: self
-                .origins
-                .get(record)
-                .and_then(|by| self.ledger.notes.get(&by.order))
-                .map(|note| note.utc.clone()),
+            saved: match was {
+                Some(was) => was.saved.clone(),
+                None => by.and_then(|by| self.ledger.notes.get(&by.order)).map(|note| note.utc.clone()),
+            },
             ways: read.as_ref().map(Macro::ways).unwrap_or_default(),
             note: self.macro_note(record),
             sockets: self.macro_sockets(record),
@@ -248,8 +250,9 @@ impl<S: Store> CommandLayer<S> {
     /// that came from a file, whichever way it was saved, and otherwise how it was saved: `typed`, from a `phase` of the
     /// draft, from the `history`, `recorded`, from another `kept` record, or as a `variant` of a macro. `phase` and
     /// `entries` say which. `label` is OV-5's label ([`CommandLayer::block_source`]) when a program had a part in the word.
-    /// A variant has a member more, whatever its kind: `variant`, `{"record", "version", "transform"}`.
-    fn library_origin(&self, read: &Macro, block: &str) -> Value {
+    /// A variant has a member more, whatever its kind: `variant`, `{"record", "version", "transform"}`. In a practice copy the
+    /// entries of a macro that came along (`brought`) are those of its solve, so its kind is `solve_history`.
+    fn library_origin(&self, read: &Macro, block: &str, brought: bool) -> Value {
         let text = |s: &str| Value::String(s.to_owned());
         let stored = read.stored().map(|(record, _)| record);
         let (phase, entries) = (stored.and_then(solving::phase_named), read.source.get("history"));
@@ -258,6 +261,7 @@ impl<S: Store> CommandLayer<S> {
         let kind = match (self.block_origin(block).filter(|_| !own), stored) {
             (Some(notes::Origin::Script { .. }), _) => "program",
             (Some(notes::Origin::Import), _) => "imported",
+            _ if entries.is_some() && brought => "solve_history",
             _ if entries.is_some() => "history",
             _ if phase.is_some() => "phase",
             _ if variant.is_some() => "variant",

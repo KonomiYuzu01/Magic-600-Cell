@@ -1310,6 +1310,16 @@ impl Held {
         answer
     }
 
+    /// The writes of the solver's things into a practice copy ([`c600_command::things`]), which stands at the order `after`
+    /// behind the last of them.
+    pub(crate) fn brought(&self, receipts: &[Receipt], after: u64) {
+        if record().is_some() {
+            let first = after - receipts.len() as u64;
+            let told = (first + 1..).zip(receipts).map(|(order, receipt)| (Some(receipt.clone()), order));
+            self.0.borrow_mut().extend(told);
+        }
+    }
+
     /// The solve stands in `folder` with everything that was sent to it in its first epoch, which is over. It would not
     /// stand if a job there had not completed.
     pub(crate) fn stand(self, folder: &Path) {

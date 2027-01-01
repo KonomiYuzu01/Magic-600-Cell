@@ -24,24 +24,24 @@ use std::time::Instant;
 /// What an undo at the start of a copy is answered.
 const START: &str = "the practice starts here";
 
-fn number(n: u64) -> Value {
+pub(super) fn number(n: u64) -> Value {
     Value::Int(n as i64)
 }
 
-fn word(moves: &[i64]) -> Value {
+pub(super) fn word(moves: &[i64]) -> Value {
     let moves = Value::Array(moves.iter().copied().map(Value::Int).collect());
     json::object([("kind", text("word")), ("moves", moves)])
 }
 
 /// The request for a copy of the open solve in `folder`; with `beside` nobody goes there.
-fn copy(folder: &Path, beside: bool) -> Value {
+pub(super) fn copy(folder: &Path, beside: bool) -> Value {
     let mut args = vec![("session", path(folder)), ("confirm", Value::Bool(true))];
     args.extend(beside.then_some(("open", Value::Bool(false))));
     request("session.practice", Value::Object(args.into_iter().map(|(name, value)| (name.to_owned(), value)).collect()))
 }
 
 /// The return from the copy whose report is `copied`.
-fn back(copied: &Value) -> Value {
+pub(super) fn back(copied: &Value) -> Value {
     let Value::Object(mut args) = at(copied, "practice").clone() else { panic!("no return in {copied:?}") };
     args.insert("confirm".into(), Value::Bool(true));
     request("session.practice", Value::Object(args))
@@ -141,7 +141,7 @@ fn refused(run: &Run, row: &str, args: Value) -> String {
 }
 
 /// The rows of the solve in `folder`, and the turns that lead to its head, letter for letter.
-fn written(folder: &Path) -> (Vec<String>, Vec<i64>) {
+pub(super) fn written(folder: &Path) -> (Vec<String>, Vec<i64>) {
     let history = SessionDisk::read_only(folder).unwrap().inspect().unwrap();
     assert!(history.damaged.is_none());
     let mut commits: Vec<Vec<i64>> = Vec::new();
@@ -679,7 +679,7 @@ fn nothing_goes_back_past_the_start_of_a_copy() {
 }
 
 /// Never 1 and 4: whatever happens at a step of the making, the program's end included, the solve's folder stays as it
-/// was, and what stands is a whole copy or a folder that is named and that nobody opens.
+/// was, and what stands is a whole copy, with the solver's things, or a folder that is named and that nobody opens.
 fn walk_a_copy(beside: bool, steps: &str, part: (usize, usize)) {
     let tmp = Temp::new(&format!("copy-walk-{beside}-{}", part.0));
     let (solve, above) = (tmp.0.join("solve"), tmp.0.join("above"));
@@ -688,7 +688,8 @@ fn walk_a_copy(beside: bool, steps: &str, part: (usize, usize)) {
     run.create(&solve);
     presses(&run, 2);
     protect(&run, "strict", &[3]);
-    let before = run.status();
+    run.save_macro("m", &[3, 4]);
+    let (before, library) = (run.status(), run.library());
     let bytes = std::cell::RefCell::new(contents(&solve));
     let other = std::rc::Rc::new(Run::new());
     let rival = other.clone();
@@ -713,8 +714,16 @@ fn walk_a_copy(beside: bool, steps: &str, part: (usize, usize)) {
         },
         rival: std::rc::Rc::new(move |place| rival.shortly("session.new", new_args(place))),
         opens: &|place| {
-            let menu = json::object([("session", path(place)), ("menu", menu())]);
-            other.shortly("session.resume", menu)
+            let asked = json::object([("session", path(place)), ("menu", menu())]);
+            if other.send(request("session.resume", asked)) != M6H_OK {
+                return Err(other.error());
+            }
+            // The rival's are solves of their own.
+            if at(&other.answer(), "copy") == &Value::Bool(true) {
+                assert_eq!(other.library(), library, "a copy without the solver's things opened");
+            }
+            other.close();
+            Ok(())
         },
         still: &|what| {
             same(&before, &run.status());
@@ -738,12 +747,12 @@ fn walk_in_threads(beside: bool, steps: &'static str) {
 
 #[test]
 fn every_step_of_a_copy_of_the_present_state() {
-    walk_in_threads(false, "Barrier 3, Check 4, File 5, Folder 3, Open 1, Publish 1, Sync 10, Write 9");
+    walk_in_threads(false, "Barrier 3, Check 4, File 7, Folder 3, Open 1, Publish 1, Sync 13, Write 12");
 }
 
 #[test]
 fn every_step_of_a_copy_beside_the_solve() {
-    walk_in_threads(true, "Barrier 3, Check 4, File 5, Folder 3, Publish 1, Sync 10, Write 9");
+    walk_in_threads(true, "Barrier 3, Check 4, File 7, Folder 3, Publish 1, Sync 13, Write 12");
 }
 
 /// Never 1 and 4, for a stop by the solver at each step of the worker, and at the end before anybody took the copy.

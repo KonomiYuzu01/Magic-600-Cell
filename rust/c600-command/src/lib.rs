@@ -766,6 +766,7 @@ pub use layer::scramble::{
 };
 pub use layer::setups::TableWay;
 pub use layer::solving;
+pub use layer::things;
 /// One of the three histories of ADR-D01.14, by the name of the type inside the layer.
 pub use layer::History as StepHistory;
 pub use layer::{
@@ -880,6 +881,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/sockets.rs", include_bytes!("layer/sockets.rs")),
     ("c600-command/src/layer/solve_record.rs", include_bytes!("layer/solve_record.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
+    ("c600-command/src/layer/things.rs", include_bytes!("layer/things.rs")),
     ("c600-command/src/layer/timer.rs", include_bytes!("layer/timer.rs")),
     ("c600-command/src/layer/variants.rs", include_bytes!("layer/variants.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),

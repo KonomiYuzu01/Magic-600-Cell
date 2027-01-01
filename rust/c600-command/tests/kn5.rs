@@ -839,6 +839,9 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     ];
     // K2: who hears how far a long action is. It changes nothing of the action (`src/layer/effort.rs`).
     let effort = [("watch_effort", false)];
+    // Wiring round 2, W4: the host's shell writes the solver's own records into a practice copy that it makes. It is refused
+    // in every session but a copy, and there at every moment but directly behind the action that began it (`brings`).
+    let things = [("bring", false)];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("ahead.rs", &[]),
@@ -884,6 +887,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("sockets.rs", &[]),
         ("solve_record.rs", &[]),
         ("solving.rs", &solving),
+        ("things.rs", &things),
         ("timer.rs", &[("take_interruption", false)]),
         ("variants.rs", &[]),
     ];

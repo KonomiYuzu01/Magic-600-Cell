@@ -84,7 +84,7 @@ fn class(t: &Transaction) -> &'static str {
     match t.row.as_str() {
         TWIST_ROW => "turn",
         PARTIAL_UNDO_ROW => "partial_undo",
-        "session.new" | "session.practice" => "opening",
+        "session.new" | "session.practice" | super::things::ROW => "opening",
         "session.reset" => "reset",
         super::marks::RESTORE_ROW => "return",
         _ => match t.kind {

@@ -420,7 +420,7 @@ fn a_solve_that_a_row_makes_has_every_command_of_its_first_epoch() {
     let told = told("made", &place);
     let works = whole(&told);
     receipts(&told, &works);
-    ["a", "b", "c", "fixture/session"].iter().for_each(|solve| journal(&told, &place.0.join(solve)));
+    ["a", "b", "c", "d", "fixture/session"].iter().for_each(|solve| journal(&told, &place.0.join(solve)));
 }
 
 /// Never: a pause that no row tells, or one that is told twice, when a solve that was left with its time running is opened
