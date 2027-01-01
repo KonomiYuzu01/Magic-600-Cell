@@ -88,7 +88,7 @@ internal static class LabFrame
         double screen = Math.Clamp(Math.Round(DisplayServer.ScreenGetDpi() / 96.0 * 4) / 4, 1, 3);
         look.SetSystemScale(screen);
         // The one reader of the styles, as in the program (ShellChrome): `plain` comes out of its file.
-        var styles = new StyleResolver(folder, design, themes, motions); PartStyles.Plain = (tokens, _) => styles.Look(PlainStyle.Id, tokens);
+        var styles = new StyleResolver(folder, design, themes, motions); Controls.Into(styles); PartStyles.Plain = (tokens, _) => styles.Look(PlainStyle.Id, tokens);
         Baker.Folder = Path.Combine(folder, "styles", "materials");
         var frame = new ChromeFrame(look.Resolve(), WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"))) { Motions = motions };
         app.EnterFrame();

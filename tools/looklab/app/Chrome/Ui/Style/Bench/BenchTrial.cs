@@ -17,7 +17,7 @@ public static class BenchTrial
     public static StyleResolver Styles(string design, DesignSystem system, IReadOnlyList<ThemeFamily> themes, MotionTable motions, BenchParts parts)
     {
         string read = Text(themes, parts); var styles = new StyleResolver(design, system, themes, motions) { Open = path => path == Id + "/style.json" ? read : System.IO.Path.Combine(design, "styles", path) is var at && System.IO.File.Exists(at) ? System.IO.File.ReadAllText(at) : null };
-        styles.Makers[Nine] = (_, _, look) => new Form(look, false); styles.Makers[Whole] = (_, _, look) => new Form(look, true); return styles;
+        Controls.Into(styles); styles.Makers[Nine] = (_, _, look) => new Form(look, false); styles.Makers[Whole] = (_, _, look) => new Form(look, true); return styles;
     }
 
     private static string Text(IReadOnlyList<ThemeFamily> themes, BenchParts parts) => JsonSerializer.Serialize(new Dictionary<string, object>

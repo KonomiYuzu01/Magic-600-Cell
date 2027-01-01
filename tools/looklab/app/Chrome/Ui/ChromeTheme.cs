@@ -5,7 +5,8 @@ using Godot;
 namespace Magic600.Chrome;
 
 // The Godot Theme generated at run time from one resolved token set (ADR-D01.33). Product code and Look Lab
-// name tokens only; no colour, size or face is written anywhere else.
+// name tokens only; no colour, size or face is written anywhere else. In `plain` it is made of the tokens alone. In any other style the same
+// names ask that style (Wear), and the boxes of the shared controls are its forms (Style/Forms/Controls.cs), which also follows a change of the style.
 public static class ChromeTheme
 {
     public static Color C(this TokenSet t, string token, float alpha = 1)
@@ -29,7 +30,31 @@ public static class ChromeTheme
         return new FontVariation { BaseFont = system, OpentypeFeatures = features };
     }
 
-    public static StyleBoxFlat Box(TokenSet t, string background, string? border = null, string radius = "radius.control", int pad = -1, int borderWidth = -1)
+    // What the theme is made of: the tokens, or a style that answers in front of them. The names are the tokens' in both.
+    internal readonly record struct Wear(TokenSet Tokens, StyleLook? Look)
+    {
+        public bool Lines => Look?.Lines ?? Tokens.Lines;
+        public bool HighContrast => Tokens.HighContrast;
+        // "cut" and "square" have no flat box that is cut: a style that draws it has a form.
+        public bool Square => Look != null ? Look.Corner == "square" : Tokens.Lines;
+        public Color C(string token, float alpha = 1)
+        {
+            if (Look == null) return Tokens.C(token, alpha);
+            Rgb c = Look.Ink(token); return new Color((float)c.R, (float)c.G, (float)c.B, alpha);
+        }
+        public int Px(string token) => Look == null ? Tokens.Px(token) : (int)Look.Size(token);
+        public double TypeSize(string role, string step) => Look == null ? Tokens.TypeSize(role, step) : Look.Type($"{role}.{step}").Size;
+    }
+    private static Font Face(Wear t, string role, bool bold = false) => Face(t.Tokens, role, bold);
+    private static Font Face(Wear t, TextRole role)
+    {
+        TextLook look = t.Look!.Type(role); Font font = Face(t.Tokens, look.Face, look.Weight >= 600); int between = (int)Math.Round(t.Look.Spacing(role) * look.Size);
+        return between == 0 ? font : new FontVariation { BaseFont = font, SpacingGlyph = between };
+    }
+
+    public static StyleBoxFlat Box(TokenSet t, string background, string? border = null, string radius = "radius.control", int pad = -1, int borderWidth = -1) => Box(new Wear(t, null), background, border, radius, pad, borderWidth);
+
+    private static StyleBoxFlat Box(Wear t, string background, string? border = null, string radius = "radius.control", int pad = -1, int borderWidth = -1)
     {
         // Lines: every cell has a hairline and square corners. Tone: no border on a plain surface, depth from the tone step, soft corners.
         bool plain = !t.Lines && !t.HighContrast && borderWidth < 0 && border is "control.border" or "panel.border";
@@ -39,13 +64,13 @@ public static class ChromeTheme
         int width = border == null ? 0 : borderWidth >= 0 ? borderWidth : t.Px("border.width");
         box.SetBorderWidthAll(width);
         if (border != null) box.BorderColor = t.C(border);
-        box.SetCornerRadiusAll(t.Lines ? 0 : t.Px(radius) * 2);
+        box.SetCornerRadiusAll(t.Square ? 0 : t.Px(radius) * 2);
         int p = pad >= 0 ? pad : t.Px("space.2");
         box.ContentMarginLeft = p + t.Px("space.1"); box.ContentMarginRight = p + t.Px("space.1"); box.ContentMarginTop = p; box.ContentMarginBottom = p;
         return box;
     }
 
-    private static StyleBoxFlat Edge(TokenSet t, string background, string border, Side side)
+    private static StyleBoxFlat Edge(Wear t, string background, string border, Side side)
     {
         var box = new StyleBoxFlat { BgColor = t.C(background), BorderColor = t.C(border), AntiAliasing = false };
         box.SetBorderWidth(side, t.Lines || t.HighContrast ? t.Px("border.width") : 0);
@@ -53,7 +78,10 @@ public static class ChromeTheme
         return box;
     }
 
-    public static Theme Build(TokenSet t)
+    public static Theme Build(TokenSet t) => ControlWear.Made(t);
+
+    // Every box as it is without a form.
+    internal static Theme Flat(Wear t)
     {
         ChromeIcons.EmptySize = t.Px("icon.large") * 2;
         var theme = new Theme { DefaultFont = Face(t, "ui"), DefaultFontSize = (int)t.TypeSize("ui", "body") };
@@ -141,6 +169,8 @@ public static class ChromeTheme
 
         // An entry of a radial menu: a raised box that takes the accent border under the pointer.
         theme.SetTypeVariation("RadialButton", "Button");
+        // The one button that starts the work of its part: a button like the others, until a style gives it a form.
+        theme.SetTypeVariation(ControlSlots.MainButton, "Button"); theme.SetTypeVariation(ControlSlots.MainTool, "ToolButton");
         theme.SetStylebox("normal", "RadialButton", Box(t, "popup.background", "panel.border", "radius.control", s2));
         theme.SetStylebox("hover", "RadialButton", Box(t, "control.hover", "accent.base", "radius.control", s2));
         theme.SetStylebox("pressed", "RadialButton", Box(t, "control.pressed", "accent.base", "radius.control", s2));
@@ -173,6 +203,15 @@ public static class ChromeTheme
         {
             theme.SetTypeVariation(name, "Label"); theme.SetColor("font_color", name, t.C(colour));
             theme.SetFont("font", name, Face(t, role, bold)); theme.SetFontSize("font_size", name, (int)t.TypeSize(role, step));
+        }
+        // A style may give the eight roles of text another face, weight and spacing, and a title another size.
+        if (t.Look is { } worn)
+        {
+            theme.DefaultFont = Face(t, TextRole.Value);
+            foreach ((string name, TextRole role) in new[] { ("DimLabel", TextRole.Label), ("MicroLabel", TextRole.Hint), ("TitleLabel", TextRole.Title), ("HeadingLabel", TextRole.Heading), ("ContentLabel", TextRole.Body), ("CodeLabel", TextRole.Code), ("TextEdit", TextRole.Code), ("CodeEdit", TextRole.Code) })
+            {
+                theme.SetFont("font", name, Face(t, role)); theme.SetFontSize("font_size", name, (int)worn.Type(role).Size);
+            }
         }
 
         var slider = new StyleBoxFlat { BgColor = t.C("field.background"), BorderColor = t.C("control.border"), AntiAliasing = false };
