@@ -91,7 +91,8 @@
    {"at": "\"M600_CHROME\"", "verdict": "live", "what": "the practice copy's window has the frame, as the solve's has"}
   ],
   "renderer/shell/project/Shell.Input.cs": [
-   {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run keeps its keys"}
+   {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run keeps its keys"},
+   {"at": "ShellJumble.On && ShellRaw.Has(key)", "verdict": "live", "what": "a key of the raw view is a view's key and acts only there"}
   ],
   "renderer/shell/project/Shell.Evidence.cs": [
    {"at": "\"M600_EVIDENCE\"", "verdict": "live", "what": "the private run records window input and confirmed previews in the host pipe"}

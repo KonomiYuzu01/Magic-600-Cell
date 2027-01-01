@@ -19,6 +19,7 @@ public sealed unsafe partial class HostLibrary
         "m6h_document_file",
         "m6h_choose_document_on",
         "m6h_edit_document_on",
+        "m6h_keep_texts",
         "m6h_invoke_on",
         "m6h_bind_document_on",
         "m6h_active_module",
@@ -37,7 +38,7 @@ public sealed unsafe partial class HostLibrary
     public int OpenFolder(IntPtr host, string folder) => Named(host, "m6h_open_folder", folder);
 
     /// <summary>Reads the open documents; <see cref="Answer"/> gives {"version", "opening", "folders", "session_file",
-    /// "documents", "drafts"}.</summary>
+    /// "documents", "drafts", "keeping"}; the last is why the unsaved documents cannot be written now, or null.</summary>
     public int Documents(IntPtr host) => ((delegate* unmanaged[Cdecl]<IntPtr, int>)_exports["m6h_documents"])(host);
 
     /// <summary>Reads the open document <paramref name="document"/>; <see cref="Answer"/> gives {"version", "opening",
@@ -94,6 +95,18 @@ public sealed unsafe partial class HostLibrary
         while (code == InvalidArgument && size > room.Length && (room = new byte[size]).Length > 0);
         answer = code == Ok && size > 0 && size <= room.Length ? Encoding.UTF8.GetString(room, 0, (int)size - 1) : "";
         return code;
+    }
+
+    /// <summary>The host writes the unsaved documents into the solve's folder by itself, shortly after each change. With
+    /// <paramref name="now"/> it does so at once. <paramref name="news"/> is another number each time that <see cref="Documents"/>
+    /// has something new to tell of it. It waits for nothing and changes no <see cref="Answer"/>.</summary>
+    public int KeepTexts(IntPtr host, bool now, out ulong news)
+    {
+        fixed (ulong* told = &news)
+        {
+            *told = 0;
+            return ((delegate* unmanaged[Cdecl]<IntPtr, uint, ulong*, int>)_exports["m6h_keep_texts"])(host, now ? 1u : 0u, told);
+        }
     }
 
     /// <summary>Invokes a row as <see cref="Invoke"/> does, where the session and the document are as

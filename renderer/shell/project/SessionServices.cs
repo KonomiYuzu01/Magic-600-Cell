@@ -32,6 +32,9 @@ internal interface IServiceHost
     SentCall Send(string row, string args, UserEvent? asked, string expect);
     /// <summary>Whether a key or an act is on its way, so that a text that waits would only be refused once more.</summary>
     bool Waits => false;
+    /// <summary>The host writes the unsaved documents by itself; <paramref name="now"/>: at once. Another number than before says that
+    /// <see cref="Documents"/> has something new to tell of it. It waits for nothing.</summary>
+    ulong KeepTexts(bool now) => 0;
 }
 
 /// <summary>One thing that would be lost when the window closes, by its name. SaveAs: the document that can be saved before, by
@@ -167,6 +170,10 @@ internal sealed class SessionServices
     // What of the session is still to be read, and why the last reading of the documents failed. The next one waits for as many
     // steps as _waits says, unless a row needs it.
     private bool _begin, _first, _unread, _viewsUnread, _gap, _changed;
+    // What the host's writing of the unsaved documents last had to tell, why it cannot write them now, and the two lines about them
+    // that wait for their turn (TakeLine).
+    private ulong _news;
+    private string? _keeping, _stuck, _brought;
     private string? _failed;
     private int _pause, _waits;
     // The document that a row opened, which comes into view once the session's documents are read.
@@ -231,9 +238,64 @@ internal sealed class SessionServices
     /// <summary>What the window calls a document.</summary>
     public string Name(HeldDocument of) => Find(of.Id)?.Name ?? of.Id;
 
-    /// <summary>The ids of the documents that came back from the last exit's log, and the files that keep what could not.</summary>
+    /// <summary>The ids of the documents that came back with the solve, and the files that keep what could not.</summary>
     public IReadOnlyList<string> Back { get; private set; } = Array.Empty<string>();
     public IReadOnlyList<string> Kept { get; private set; } = Array.Empty<string>();
+
+    /// <summary>The window loses the front: what was typed is written into the solve's folder now. A text in the middle of an input
+    /// method stays where it is.</summary>
+    public void KeepNow()
+    {
+        if (_opening == null)
+        {
+            return;
+        }
+        if (!_host.Waits)
+        {
+            Field.Read();
+            Unsent.Go();
+        }
+        _host.KeepTexts(true);
+    }
+
+    /// <summary>The next line about the unsaved documents that nobody asked for, or null: that they cannot be written now, once for each
+    /// time that it begins, or that they came back with this opening. The window says it when no other line stands.</summary>
+    public string? TakeLine()
+    {
+        var line = _stuck ?? _brought;
+        if (_stuck != null)
+        {
+            _stuck = null;
+        }
+        else
+        {
+            _brought = null;
+        }
+        return line;
+    }
+
+    private const int NamesShown = 3;
+
+    // The documents that came back and are in no file as they are, by their names.
+    private string? Brought()
+    {
+        var names = Set.Documents.Where(document => document.Dirty && Back.Contains(document.Id)).Select(document => document.Name).ToArray();
+        return names.Length == 0 ? null : "Brought back, still unsaved: " + string.Join(", ", names.Take(NamesShown)) + (names.Length > NamesShown ? $" and {names.Length - NamesShown} more" : "");
+    }
+
+    // Only the beginning is told. Where it ends before its line had a turn, there is nothing to say.
+    private void Keeps(string? why)
+    {
+        if (why == null)
+        {
+            _stuck = null;
+        }
+        else if (_keeping == null)
+        {
+            _stuck = $"Unsaved text is not on the disk yet, and this is tried again: {why}";
+        }
+        _keeping = why;
+    }
 
     /// <summary>Why the window has no documents of a session, or may show them as they were, or null.</summary>
     public string? Unread => Absent(New) ?? _failed;
@@ -669,6 +731,10 @@ internal sealed class SessionServices
         }
         if (_opening != null)
         {
+            if (_host.KeepTexts(false) is var news && news != _news)
+            {
+                (_news, _unread) = (news, true);
+            }
             Refresh(false);
             TakeResults();
             if (!_unread && !_begin && _logs.Count > 0 && _awaited.Count == 0 && _logs.Dequeue() is var log && Set.Documents.Any(document => document.Held == log && document.Lamp == CompileLamp.NotCompiled))
@@ -763,6 +829,7 @@ internal sealed class SessionServices
         _begin = _first = _unread = _viewsUnread = _opening != null;
         (_gap, _failed, _pause, _waits, _wanted, _recordings, Recording) = (false, null, 0, 0, null, null, null);
         Back = Kept = Array.Empty<string>();
+        (_news, _keeping, _stuck, _brought) = (0, null, null, null);
         _absent.Clear();
         _off.Clear();
         _awaited.Clear();
@@ -924,6 +991,11 @@ internal sealed class SessionServices
         {
             Tell(Open, "the last exit's texts were not read: " + unread, true);
         }
+        if (_first)
+        {
+            _brought = Brought();
+        }
+        Keeps(told.Keeping);
         _first = false;
         Comes();
         _changed = true;

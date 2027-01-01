@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Magic600.Chrome;
 using Magic600.Shell;
 
@@ -229,7 +230,7 @@ internal static partial class Program
     }
 
     // Never 2: A click, a drag of a cap, a key or a filter in this pane reaches the live puzzle, its target or its selection.
-    // The drag that turns the view is the only thing it does.
+    // A drag, a pan and the wheel move the view that both pictures share, and that is all that is done there.
     private static void K2PastNever2OnlyCameraDragActs()
     {
         Check(!PastView.AllowsPointerAction(isCameraDrag: false), "non-drag pointer action must be blocked in past pane");
@@ -239,14 +240,23 @@ internal static partial class Program
         string pastAdapter = Repo("renderer/shell/project/ShellAdapters.Past.cs");
         string panel = Repo("tools/looklab/app/Chrome/Ui/HistoryViewPanel.cs");
 
-        // ViewAt must never map the past pane to Global or Local (blocking picks, grip clicks, hover, context menu, pan, zoom).
+        // ViewAt must never map the past pane to Global or Local (blocking picks, grip clicks, hover and the context menu).
         string viewAt = shell[shell.IndexOf("private ulong? ViewAt(", StringComparison.Ordinal)..shell.IndexOf("private void OpenLocal(", StringComparison.Ordinal)];
         Check(!viewAt.Contains("InPast", StringComparison.Ordinal), "ViewAt must not return a live view for the past pane");
         // SetPane for past uses style 0 (no filter, no live style, no preview flags).
         Check(pastAdapter.Contains("HostLibrary.View, r.X, r.Y, (uint)r.Width, (uint)r.Height, 0)", StringComparison.Ordinal), "past pane must use style 0");
         Check(!pastAdapter.Contains("SetPaneFlags", StringComparison.Ordinal), "past pane must not set live preview/filter flags");
-        // Past camera drag turns only _camera (Global's rotation).
-        Check(shell.Contains("TurnPast(", StringComparison.Ordinal), "Shell.cs must route only camera drag from the past pane");
+        // The one way from a further pane leads to Global's camera, pan and zoom and to nothing of the puzzle, and from all of the panes alike.
+        string input = shell[shell.IndexOf("public override void _Input(InputEvent @event)", StringComparison.Ordinal)..];
+        K2P4InOrder(input, "the further panes", "bool earlier = !OfOpenSolve(@event);", "menuPointer |= RoutePointer(@event, let);", "bool furtherBlocked = ", "earlier || let ||", "FollowFurther(@event, furtherBlocked)", "turned |= further;", "SetInputAsHandled();");
+        Equal(Regex.Matches(shell, @"OfOpenSolve\(@event\)").Count, 1, "the answer for a release is asked twice, and the second one ends the drag");
+        Check(pastAdapter.Contains("(InPast(point) || InOwn(point) || InPreview(point)) && _chrome?.Routes.Free(point) != false;", StringComparison.Ordinal), "a further pane has no part in the rule, or a window over it has none");
+        Check(pastAdapter.Contains("_further.Follow(input, blocked, InFurther, HostLibrary.View, _camera,\n        D02.ShellJumble.Pan, PaneSize, D02.ShellJumble.Zoom.Factor, D02.ShellJumble.Zoom.Follow);", StringComparison.Ordinal), "a further pane does not move Global's view");
+        K2P4InOrder(K2P4Body(shell, "private void EndGestures()"), "what ends the gestures", "_camera.LetGo();", "Pan.LetGo();", "_further.LetGo();");
+        string own = Repo("renderer/shell/project/ShellAdapters.Own.cs");
+        K2P4InOrder(own, "the own view follows", "library.SetViewShape(_host, HostLibrary.Own, shape)", "library.SetViewCamera(_host, HostLibrary.Own, camera)", "library.SetViewPan(_host, HostLibrary.Own,");
+        string further = Repo("renderer/shell/project/D02/ShellFurther.cs");
+        foreach (string live in new[] { "ShellPick", "HostLibrary", "ShellTurn", "Execute", "Choose" }) Check(!further.Contains(live, StringComparison.Ordinal), "what is done over a further pane reaches " + live);
         Check(!panel.Contains("MouseEntered", StringComparison.Ordinal) && !panel.Contains("PickRequest", StringComparison.Ordinal), "past panel must not hover-drive or pick");
     }
 
@@ -428,13 +438,19 @@ internal static partial class Program
         File.WriteAllText(shim, @"
 using System;
 namespace Godot {
-    public enum MouseButton { None = 0, Left = 1, Right = 2 }
+    public enum MouseButton { None = 0, Left = 1, Right = 2, WheelUp = 4, WheelDown = 5 }
     [Flags] public enum MouseButtonMask { None = 0, Left = 1, Right = 2 }
     public struct Vector2 {
         public float X, Y;
         public Vector2(float x, float y) { X = x; Y = y; }
         public static readonly Vector2 Zero = new(0, 0);
         public static Vector2 operator +(Vector2 a, Vector2 b) => new(a.X + b.X, a.Y + b.Y);
+        public static Vector2 operator *(Vector2 a, float by) => new(a.X * by, a.Y * by);
+        public static bool operator ==(Vector2 a, Vector2 b) => a.X == b.X && a.Y == b.Y;
+        public static bool operator !=(Vector2 a, Vector2 b) => !(a == b);
+        public override bool Equals(object o) => o is Vector2 b && this == b;
+        public override int GetHashCode() => HashCode.Combine(X, Y);
+        public float Length() => MathF.Sqrt(X * X + Y * Y);
         public float DistanceTo(Vector2 o) => MathF.Sqrt((X - o.X) * (X - o.X) + (Y - o.Y) * (Y - o.Y));
     }
     public class InputEvent {}
@@ -457,22 +473,22 @@ public static class PastCamRunner {
         bool linked = true;
         var globalCam = new ShellCamera();
         var localCam = new ShellCamera();
-        var drag = new PastDrag();
-        int mainSaw = 0;
-        bool Send(InputEvent e, bool menuPointer = false) {
-            bool isPress = e is InputEventMouseButton { Pressed: true };
-            bool isRel = e is InputEventMouseButton { Pressed: false };
-            bool isMot = e is InputEventMouseMotion;
-            int btn = e is InputEventMouseButton b ? (b.ButtonIndex == MouseButton.Left ? 1 : b.ButtonIndex == MouseButton.Right ? 2 : 0) : 0;
-            bool ctrl = e is InputEventMouseButton bc && bc.CtrlPressed;
-            bool inPast = e is InputEventMouseButton bp && InPast(bp.Position);
+        var further = new ShellFurther();
+        var pan = new ShellPan();
+        int mainSaw = 0, wheel = 0;
+        bool Zoom(InputEvent e, Func<Vector2, ulong?> at) {
+            if (e is not InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown } b || at(b.Position) != 1) return false;
+            wheel += b.ButtonIndex == MouseButton.WheelUp ? 1 : -1; return true;
+        }
+        bool Send(InputEvent e, bool menuPointer = false, bool blocked = false) {
+            bool there = further.Follow(e, blocked, InPast, 1, globalCam, pan, _ => new(400, 400), _ => 1, Zoom);
             bool MainTurn() {
-                if (menuPointer || drag.Owned) return false;
+                if (menuPointer || further.Owned) return false;
                 mainSaw++;
                 if (linked) return globalCam.Follow(e, p => InGlobal(p) || InLocal(p));
                 return globalCam.Follow(e, InGlobal) | localCam.Follow(e, InLocal);
             }
-            return drag.DispatchForTest(false, isPress, isRel, isMot, btn, ctrl, inPast, MainTurn, () => globalCam.Follow(e, InPast));
+            return MainTurn() | there;
         }
         // 1. Global drag with past pane closed.
         Send(Btn(MouseButton.Left, true, 100, 100));
@@ -508,6 +524,37 @@ public static class PastCamRunner {
         moved = Send(Mov(MouseButtonMask.Left, 120, 100, 20, 0));
         released = Send(Btn(MouseButton.Left, false, 120, 100));
         if (!moved || !released || globalCam.Turns != 5) return $""Global drag after past release failed: turns={globalCam.Turns}"";
+        // 7. The left drag there turns in 3D and the right one in 4D, as over Global.
+        double[] q = (double[])globalCam.Q.Clone(), spin = (double[])globalCam.Spin.Clone();
+        Send(Btn(MouseButton.Left, true, 900, 100)); Send(Mov(MouseButtonMask.Left, 940, 100, 40, 0)); Send(Btn(MouseButton.Left, false, 940, 100));
+        if (q.AsSpan().SequenceEqual(globalCam.Q) is false || spin.AsSpan().SequenceEqual(globalCam.Spin)) return ""a left drag in the pane does not turn both views in 3D"";
+        spin = (double[])globalCam.Spin.Clone();
+        Send(Btn(MouseButton.Right, true, 900, 100)); Send(Mov(MouseButtonMask.Right, 940, 100, 40, 0)); Send(Btn(MouseButton.Right, false, 940, 100));
+        if (q.AsSpan().SequenceEqual(globalCam.Q) || spin.AsSpan().SequenceEqual(globalCam.Spin) is false) return ""a right drag in the pane does not turn both views in 4D"";
+        // 8. Ctrl and the left button move Global's picture, and turn nothing.
+        int turns = globalCam.Turns; mainBefore = mainSaw;
+        Send(Btn(MouseButton.Left, true, 900, 100, ctrl: true));
+        moved = Send(Mov(MouseButtonMask.Left, 920, 110, 20, 10));
+        released = Send(Btn(MouseButton.Left, false, 920, 110, ctrl: true));
+        if (!moved || !released || pan.Offset(1) != new Vector2(20, 10) || globalCam.Turns != turns || mainSaw != mainBefore) return $""Ctrl+drag in the pane: moved={moved} released={released} pan={pan.Offset(1).X},{pan.Offset(1).Y} turns={globalCam.Turns - turns}"";
+        // 9. The wheel zooms Global's view there, and only there.
+        if (!Send(Btn(MouseButton.WheelUp, true, 900, 100)) || wheel != 1) return ""the wheel over the pane zooms nothing"";
+        if (Send(Btn(MouseButton.WheelDown, true, 900, 100), blocked: true) || Send(Btn(MouseButton.WheelDown, true, 1300, 100)) || wheel != 1) return ""the wheel beside the pane, or under a menu, zooms"";
+        // 10. A click there is none of the view's, and what opens over the pane ends the drag and the pan where they stand.
+        if (Send(Btn(MouseButton.Left, true, 900, 100)) || Send(Btn(MouseButton.Left, false, 900, 100)) || globalCam.Turns != turns) return ""a click in the pane does something"";
+        foreach (bool ctrl in new[] { false, true }) {
+            Send(Btn(MouseButton.Left, true, 900, 100, ctrl)); Send(Mov(MouseButtonMask.Left, 920, 100, 20, 0)); var stood = pan.Offset(1); turns = globalCam.Turns;
+            Send(Mov(MouseButtonMask.Left, 940, 100, 20, 0), blocked: true); Send(Mov(MouseButtonMask.Left, 960, 100, 20, 0));
+            if (pan.Offset(1) != stood || globalCam.Turns != turns) return ""a drag goes on under what opened over it"";
+            Send(Btn(MouseButton.Left, false, 960, 100, ctrl));
+        }
+        // 11. A second button while a drag runs begins nothing there.
+        Send(Btn(MouseButton.Left, true, 100, 100)); Send(Btn(MouseButton.Right, true, 900, 100), menuPointer: true); turns = globalCam.Turns; double[] before = (double[])globalCam.Q.Clone();
+        Send(Mov(MouseButtonMask.Left | MouseButtonMask.Right, 900, 130, 0, 30)); if (!before.AsSpan().SequenceEqual(globalCam.Q)) return ""a second button in the pane takes the drag"";
+        Send(Btn(MouseButton.Left, false, 900, 130));
+        // 12. The window loses the focus during a drag in the pane, so that no release comes: the next drag in Global turns it at once.
+        Send(Btn(MouseButton.Left, true, 900, 100)); Send(Mov(MouseButtonMask.Left, 940, 100, 40, 0)); globalCam.LetGo(); pan.LetGo(); further.LetGo();
+        Send(Btn(MouseButton.Left, true, 100, 100)); if (!Send(Mov(MouseButtonMask.Left, 140, 100, 40, 0))) return ""a drag in the pane that lost its release holds the next one"";
         return null;
     }
 }");
@@ -515,9 +562,9 @@ public static class PastCamRunner {
         string dotnetRoot = Directory.GetParent(Directory.GetParent(Directory.GetParent(runtimeDir)!.FullName)!.FullName)!.FullName;
         string csc = Directory.GetFiles(Path.Combine(dotnetRoot, "sdk"), "csc.dll", SearchOption.AllDirectories).OrderByDescending(p => p).First();
         var args = new List<string> { csc, "-nologo", "-target:library", "-out:" + dll, "-r:" + typeof(PastDrag).Assembly.Location };
-        foreach (string r in new[] { "System.Private.CoreLib.dll", "System.Runtime.dll", "System.Collections.dll", "System.Linq.dll", "netstandard.dll" }.Select(n => Path.Combine(runtimeDir, n)).Where(File.Exists))
+        foreach (string r in new[] { "System.Private.CoreLib.dll", "System.Runtime.dll", "System.Memory.dll", "System.Collections.dll", "System.Linq.dll", "netstandard.dll" }.Select(n => Path.Combine(runtimeDir, n)).Where(File.Exists))
             args.Add("-r:" + r);
-        args.AddRange(new[] { shim, driver, Path.Combine(Root, "renderer/shell/project/D02/ShellCamera.cs") });
+        args.AddRange(new[] { shim, driver }.Concat(new[] { "ShellCamera", "ShellPan", "ShellFurther" }.Select(file => Path.Combine(Root, "renderer/shell/project/D02", file + ".cs"))));
         var (code, stdout, stderr) = Run("dotnet", args, workingDirectory: dir.Path);
         Check(code == 0, "csc failed: " + stdout + stderr);
         var asm = Assembly.Load(File.ReadAllBytes(dll));

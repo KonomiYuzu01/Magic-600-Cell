@@ -41,7 +41,12 @@ public sealed partial class OrbitMapPane : VBoxContainer
         {
             Button press = cells[cell.Orbit]; grid.MoveChild(press, at++);
             press.Text = OrbitMap.Name(cell) + "\n" + OrbitMap.Words(cell, source); press.TooltipText = OrbitMap.Tip(cell, source);
-            press.SetPressedNoSignal(cell.Working); press.CustomMinimumSize = new Vector2(t.Px("control.height") * 4, 0);
+            press.SetPressedNoSignal(cell.Working);
+            // A cell is as wide as its words, and no wider than the narrowest pane shows: there the words break.
+            press.AutowrapMode = TextServer.AutowrapMode.Off; press.CustomMinimumSize = Vector2.Zero;
+            float words = Math.Max(press.GetMinimumSize().X, t.Px("control.height") * 4), most = FrameFit.FreePaneMinWidth - 40;
+            if (words > most) press.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            press.CustomMinimumSize = new Vector2(Math.Min(words, most), 0);
             if (OrbitMap.Stale(source)) press.AddThemeColorOverride("font_color", t.C("state.stale")); else press.RemoveThemeColorOverride("font_color");
         }
     }

@@ -16,6 +16,7 @@ use c600_session::{
     command_store::SessionDisk,
     disk::{Disk, FsDisk},
     documents::{
+        keeper::{Keeping, Kept},
         on_durable_step, on_points, on_sync_directory, DocumentStore, Folders, FsFiles, Places, Point, SharedDocuments,
     },
     fresh::{one_name, watch, Fresh, Rules, Step},
@@ -2359,6 +2360,9 @@ fn contents(d: &SharedDocuments) -> Vec<String> {
         all
     })
 }
+fn strings(of: &[&str]) -> Vec<String> {
+    of.iter().map(|text| (*text).to_owned()).collect()
+}
 fn names_in(d: &SharedDocuments, key: &str) -> Vec<String> {
     let state = d.with(|st| st.drafts());
     state.get(key).unwrap().as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_owned()).collect()
@@ -2669,6 +2673,135 @@ fn r3_7_a_log_that_is_newer_than_the_selection_is_kept_before_it_is_written_over
         d.exit().unwrap();
         assert_eq!(fs::read(dir.join("saves").join(kept)).unwrap(), newer, "opening {opening}");
         assert!(!dir.join("saves/session.unread-2.c600log").exists(), "opening {opening}");
+    }
+}
+
+/// A writing of the open texts while the program runs.
+fn keep_now(keeping: &mut Keeping, d: &SharedDocuments) {
+    assert!(matches!(keeping.keep(d, &|| false), Ok(Kept::Written(_))));
+}
+
+/// D-019 again, with everybody else who selects texts and writes no log having done so last: the writing while the program
+/// runs, a save under a name that the solver chose, and the end of a session without unsaved texts.
+#[test]
+fn r3_7_a_log_that_is_newer_is_kept_whoever_selected_the_texts_before_it() {
+    let edit = |d: &SharedDocuments, id: &str, text: &str| d.with(|st| st.edit(id, text.as_bytes())).unwrap();
+    for way in ["keeper", "exit, keeper", "exit, keeper twice", "exit, save as", "exit, end"] {
+        let tmp = Temp::new("r3_7_keeper");
+        let s = Solve::new(&tmp);
+        let places = Places::default();
+        let (mut d, files) = docs_with_places(&s.path, s.layer.store(), places.clone());
+        d.restore().unwrap();
+        let mut keeping = Keeping::of(&d);
+        let mut id = add_doc(&mut d, "first");
+        if way.starts_with("exit") {
+            d.exit().unwrap();
+        }
+        edit(&d, &id, "selected");
+        match way {
+            "exit, save as" => {
+                let grant = files.grant(&tmp.empty("chosen")).unwrap();
+                d.save_as(SESSION_DOCUMENT, &format!("{grant}/mine.c600log")).unwrap();
+            }
+            "exit, end" => {
+                d.close(&id, true).unwrap();
+                d.forget().unwrap();
+                id = add_doc(&mut d, "");
+            }
+            _ => keep_now(&mut keeping, &d),
+        }
+        if way == "exit, keeper twice" {
+            edit(&d, &id, "selected again");
+            keep_now(&mut keeping, &d);
+            edit(&d, &id, "selected");
+            keep_now(&mut keeping, &d);
+        }
+        let selected: &[&str] = if way == "exit, end" { &[] } else { &["selected"] };
+        // Killed here, the log of the earlier exit is no newer one.
+        copy_tree(&s.path, &tmp.file("killed"));
+        {
+            let (_store, d) = reopen(&tmp.file("killed"));
+            d.restore().unwrap();
+            assert_eq!((contents(&d), names_in(&d, "kept")), (strings(selected), vec![]), "{way}: killed");
+        }
+        edit(&d, &id, "only in the log");
+        let busy = places.acquire(&FsFiles::new(&s.path.join("saves")).unwrap(), "recovery.json").unwrap().unwrap();
+        assert!(d.exit().is_err());
+        drop(busy);
+        let newer = fs::read(s.path.join("saves/session.c600log")).unwrap();
+        copy_tree(&s.path, &tmp.file("exit-failed"));
+        // The program goes on after the exit that failed, and its next writing has what that log has, and more.
+        edit(&d, &id, "typed on");
+        keep_now(&mut keeping, &d);
+        drop((d, s));
+
+        let dir = tmp.file("exit-failed");
+        let kept = "session.unread-1.c600log";
+        for opening in 0..2 {
+            let (_store, mut d) = reopen(&dir);
+            d.restore().unwrap();
+            assert_eq!(contents(&d), selected, "{way}");
+            let told = names_in(&d, "kept");
+            assert_eq!(told, if opening == 0 { vec![kept] } else { vec![] }, "{way}: opening {opening}");
+            d.exit().unwrap();
+            assert_eq!(fs::read(dir.join("saves").join(kept)).unwrap(), newer, "{way}: opening {opening}");
+            assert!(!dir.join("saves/session.unread-2.c600log").exists(), "{way}: opening {opening}");
+        }
+        let (_store, d) = reopen(&tmp.file("solve"));
+        d.restore().unwrap();
+        assert_eq!((contents(&d), names_in(&d, "kept")), (strings(&["typed on"]), vec![]), "{way}: went on");
+    }
+}
+
+/// The log that stands beside a writing of the running program is of an earlier exit: neither a backup nor a recovery takes
+/// its texts for the selected ones, as both do with the log that an exit wrote with its selection.
+#[test]
+fn r3_7_an_older_log_never_stands_for_the_texts_that_were_selected_since() {
+    let edit = |d: &SharedDocuments, id: &str, text: &str| d.with(|st| st.edit(id, text.as_bytes())).unwrap();
+    for (ways, last, before) in [
+        (["exit", "keeper", "keeper"], "3", "2"),
+        (["exit", "keeper", "exit"], "3", "3"),
+        (["exit", "exit", "keeper"], "3", "2"),
+        (["keeper", "exit", "keeper"], "3", "2"),
+    ] {
+        let tmp = Temp::new("r3_7_older");
+        let s = Solve::new(&tmp);
+        let (mut d, _) = docs(&s.path, s.layer.store());
+        d.restore().unwrap();
+        let mut keeping = Keeping::of(&d);
+        let id = add_doc(&mut d, "");
+        for (number, way) in ways.iter().enumerate() {
+            edit(&d, &id, &(number + 1).to_string());
+            match *way {
+                "exit" => drop(d.exit().unwrap()),
+                _ => keep_now(&mut keeping, &d),
+            }
+        }
+        let (k, disk) = (common::kernel(), Fs::default());
+        let b = Backup::new(&k, None, &disk);
+        let (zip, unpacked) = (tmp.file("solve.zip"), tmp.empty("unpacked"));
+        b.write(&s.layer.store().history_reader(), &s.path, &zip, &mut |_| {}, &run()).unwrap();
+        b.unpack(&zip, &unpacked, &mut |_| {}, &run()).unwrap();
+        let (_store, from_backup) = reopen(&unpacked);
+        from_backup.restore().unwrap();
+        assert_eq!(contents(&from_backup), [last], "{ways:?}: the backup");
+        drop((d, s));
+
+        // The selected texts do not read: what is the newest beside them comes back.
+        let saves = tmp.file("solve").join("saves");
+        let selection = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+        let file = saves.join(selection.get("file").unwrap().as_str().unwrap());
+        let mut bytes = fs::read(&file).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&file, bytes).unwrap();
+        let (_store, d) = reopen(&tmp.file("solve"));
+        assert!(d.restore().is_err(), "{ways:?}");
+        d.recover().unwrap_or_else(|e| panic!("{ways:?}: {e:?}"));
+        assert_eq!(contents(&d), [before], "{ways:?}: the recovery");
+        drop((d, _store));
+        let (_store, d) = reopen(&tmp.file("solve"));
+        d.restore().unwrap();
+        assert_eq!((contents(&d), names_in(&d, "kept")), (strings(&[before]), vec![]), "{ways:?}: after the recovery");
     }
 }
 

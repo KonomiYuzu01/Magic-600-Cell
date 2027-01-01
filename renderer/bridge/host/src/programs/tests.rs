@@ -12,6 +12,7 @@ use c600_command::{HeadlessFrames, Overlay, Registration, JOB_STOP_ROW};
 use c600_digest::sha256;
 use c600_module::{resolve, Manifest};
 use c600_overlay::kernel::{LIST, LIST_PART, RECORD};
+use c600_session::documents::keeper::Pace;
 
 use super::*;
 use crate::evidence;
@@ -640,6 +641,94 @@ fn a_run_and_its_preview_end_together_without_a_thread() {
     assert_eq!(turns.programs.result.as_ref().and_then(|result| result.preview), shown);
     drop(turns);
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// An untitled script of the session with `contents`, typed as the window types it; its id.
+fn typed(turns: &mut Turns, bench: &Bench, contents: &str) -> String {
+    let receipt = turns.invoke("file.document.new", json::object([("kind", text("script"))])).expect("the row");
+    assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    let id = "untitled-1".to_owned();
+    let docs = turns.services().documents().expect("the documents").1.clone();
+    docs.with(|store| store.edit(&id, contents.as_bytes())).expect("the edit");
+    let mut held = bench.lock();
+    held.tell(None, "typed", Vec::new(), None);
+    drop(held);
+    bench.typed(&id, contents);
+    id
+}
+
+/// A pace at which nothing is written unless somebody asks.
+fn asked_only() -> Pace {
+    Pace { quiet: 100 * SOON, longest: 100 * SOON, look: Duration::from_millis(20) }
+}
+
+/// A program runs once the unsaved texts stand in the solve's folder, and nothing but the run asks for that here.
+#[test]
+fn a_run_has_the_unsaved_texts_written_first() {
+    let (mut turns, bench, folder) = open("texts-first");
+    turns.register_row("mine", "shown", "Shown", None).expect("the row");
+    turns.services().keep_texts(asked_only());
+    typed(&mut turns, &bench, "// typed a moment ago");
+    let chosen = folder.join("saves/recovery.json");
+    thread::sleep(Duration::from_millis(200));
+    assert!(!chosen.exists(), "written without a reason");
+    let run = invoke(&mut turns).0;
+    until(&mut turns, "the run", |turns| flies(turns, run));
+    until(&mut turns, "the texts", |_| chosen.exists());
+    cancel(&mut turns, run);
+    until(&mut turns, "the stop", |turns| !flies(turns, run));
+    // With nothing new to write, the next run finds the same files.
+    let stands = std::fs::read(&chosen).unwrap();
+    let run = invoke(&mut turns).0;
+    until(&mut turns, "the next run", |turns| flies(turns, run));
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(std::fs::read(&chosen).unwrap(), stands);
+    drop(turns);
+    bench.close();
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A script that comes back after a kill is still the solver's: its class was written down when its text was.
+#[test]
+fn a_script_that_comes_back_after_a_kill_keeps_its_class() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let (from, to) = (entry.as_ref().unwrap().path(), to.join(entry.unwrap().file_name()));
+            match from.is_dir() {
+                true => copy(&from, &to),
+                false => drop(std::fs::copy(&from, &to).unwrap()),
+            }
+        }
+    }
+    let (mut turns, bench, folder) = open("killed");
+    turns.services().keep_texts(asked_only());
+    let (first, second) = ("// the first words", "// the first words, and more");
+    let id = typed(&mut turns, &bench, first);
+    let record = folder.join(c600_overlay::record::RECORD);
+    let known = |digest: &str| std::fs::read_to_string(&record).is_ok_and(|record| record.contains(digest));
+    let texts = turns.services().texts().expect("the keeper");
+    texts.ask();
+    until(&mut turns, "the first class", |_| known(&sha256_hex(first.as_bytes())));
+    let docs = turns.services().documents().unwrap().1.clone();
+    docs.with(|store| store.edit(&id, second.as_bytes())).unwrap();
+    bench.lock().tell(None, "typed", Vec::new(), None);
+    bench.typed(&id, second);
+    texts.ask();
+    until(&mut turns, "the class", |_| known(&sha256_hex(second.as_bytes())));
+    // The kill: nothing of this host runs for the copy.
+    let killed = folder.with_extension("copy");
+    let _ = std::fs::remove_dir_all(&killed);
+    copy(&folder, &killed);
+    let mut again = session(&killed, |opening| Turns::resume(opening).expect("the solve opens again"));
+    let other = Bench::default();
+    again.begin(&other, false);
+    let script = again.services().script(&id).expect("the script came back");
+    assert!(script.unsaved && script.digest == sha256_hex(second.as_bytes()));
+    assert_eq!(other.lock().texts().1.find(&script.digest), Came::Own);
+    drop((again, turns, docs));
+    (other.close(), bench.close());
+    let _ = (std::fs::remove_dir_all(folder), std::fs::remove_dir_all(killed));
 }
 
 /// Neither a frame nor the end of a session waits for a run that is being stopped, however long its process takes to end.

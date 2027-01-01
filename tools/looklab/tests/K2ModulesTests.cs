@@ -294,7 +294,7 @@ internal static partial class Program
         // A refusal of the whole text has no commands, and one that is no JSON stays as it is.
         Equal(EditorWords.Refused("""{"code":"EV1:input.module_not_checked","detail":"the draft does not check yet: no value"}"""), "the draft does not check yet: no value. EV1:input.module_not_checked");
         Equal(EditorWords.Refused("no text"), "no text"); Equal(EditorWords.Refused("{}"), "{}");
-        string panel = Repo(K2ModulesPanel); K2P4InOrder(panel.Split("private void Candidate(TextFound found)")[1], "the place of a refusal", "not checked: {found.Refused}", "_opens = _entries.Length > 0;", "return;");
+        string panel = Repo(K2ModulesPanel); K2P4InOrder(panel.Split("private void Candidate(TextFound found)")[1], "the place of a refusal", "EditorWords.Unchecked(activates, _places, _entries.Length > 0, found.Refused)", "_opens = _entries.Length > 0;", "return;");
         Check(panel.Contains("EditorWords.Refused(_library.LastError(editor), ask.Author)", StringComparison.Ordinal), "whose script was refused");
     }
 
