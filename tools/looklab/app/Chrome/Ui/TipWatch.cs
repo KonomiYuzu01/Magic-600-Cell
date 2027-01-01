@@ -79,11 +79,11 @@ public static class TipWatch
     }
 
     // The tooltip as the engine looks for it: the control's own, or that of the first one around it that has one.
-    private static string Now(Control? control, Vector2 pointer)
+    internal static string Now(Control? control, Vector2 pointer)
     {
         for (; control != null; control = control.GetParentControl())
         {
-            if (control.GetTooltip(control.GetGlobalTransform().AffineInverse() * pointer) is { Length: > 0 } words) return words;
+            if (PointerAt.Inside(control, pointer) is { } at && control.GetTooltip(at) is { Length: > 0 } words) return words;
             if (control.TopLevel || control.MouseFilter == Control.MouseFilterEnum.Stop) break;
         }
         return "";
@@ -179,7 +179,7 @@ public static class TipWatch
         Vector2 pointer = PointerInTipSpace(ownerWin, root, control, at, ownerOffset, rootOffset);
         var ptr = new TipPoint(pointer.X, pointer.Y);
         Vector2 pointerInOwner = pointer - ownerOffset;
-        TipRect? part = owner is ITipPart parts && parts.TipPartAt(owner.GetGlobalTransform().AffineInverse() * pointerInOwner) is { Size.X: > 0, Size.Y: > 0 } local
+        TipRect? part = owner is ITipPart parts && PointerAt.Inside(owner, pointerInOwner) is { } own && parts.TipPartAt(own) is { Size.X: > 0, Size.Y: > 0 } local
             ? ToTipRect(new Rect2(owner.GlobalPosition + local.Position + ownerOffset, local.Size)) : null;
         TipRect window = ToTipRect(winRect);
         if (words != null) { words.MaxLinesVisible = -1; words.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming; }

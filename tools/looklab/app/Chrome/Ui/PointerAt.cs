@@ -30,6 +30,9 @@ public static class PointerAt
     // What a style grows from nothing has no extent yet: it has no point, nor has what is in it, and its transform has no inverse.
     private static bool Flat(Transform2D stands) => stands.Determinant() == 0;
 
+    /// <summary>A point of the canvas in the control's own pixels, or null while the control has no extent.</summary>
+    public static Vector2? Inside(Control control, Vector2 canvas) => control.GetGlobalTransform() is var stands && Flat(stands) ? null : stands.AffineInverse() * canvas;
+
     // at: in the space that `item` stands in. passed: only what stands at the top level is still looked for.
     private static Control? In(CanvasItem item, Vector2 at, List<CanvasItem> tops, bool passed)
     {

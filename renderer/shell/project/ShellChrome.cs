@@ -30,6 +30,8 @@ public sealed class ShellChrome
     private static string Stands => ShellJumble.Solving ? RowWords.NotBuilt : NotHere;
 
     public ChromeFrame Frame { get; }
+    /// <summary>The styles of this window: who draws a form registers its maker here, and the chooser asks it for a look.</summary>
+    public StyleResolver Styles { get; }
     /// <summary>Runs a row as the palette does (unavailable reason, echo, then the row): the D02 script player's command step.</summary>
     public static Action<string, string?>? Run { get; private set; }
     /// <summary>K2 P1: what the session's receipts say. History, the availability of the session's rows, the echo, the line
@@ -162,6 +164,9 @@ public sealed class ShellChrome
         var workspaces = WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"));
         // K2: a solver has no use for the page of the program's own parts: neither the layout, nor its keys, nor the pane below.
         if (ShellJumble.Solving) workspaces = workspaces.Without(WorkspaceSet.Parts);
+        // The one reader of the styles. `plain` comes out of its file from now on, and where that cannot be used the built-in one stands.
+        Styles = new StyleResolver(folder, design, themes, motions); PartStyles.Plain = (tokens, _) => Styles.Look(PlainStyle.Id, tokens);
+        Baker.Folder = Path.Combine(folder, "styles", "materials");
         var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions, PlansOf = PlanSet.From(folder, Safe.Report) };
         frame.Overlays.ChildEnteredTree += child => { if (child is ChromeOverlay overlay) overlay.Motions = motions; };
         frame.Name = "ShellChrome";
