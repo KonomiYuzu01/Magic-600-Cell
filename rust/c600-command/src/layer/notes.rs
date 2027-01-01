@@ -526,7 +526,7 @@ impl<S: Store> CommandLayer<S> {
         self.ledger.proposed.get(word)?.filter(|maker| self.reads_maker(maker))
     }
 
-    fn reads_maker(&self, maker: &Maker) -> bool {
+    pub(super) fn reads_maker(&self, maker: &Maker) -> bool {
         self.provenance.as_ref().is_none_or(|reader| reader.check(maker.block.as_bytes()).is_ok())
     }
 

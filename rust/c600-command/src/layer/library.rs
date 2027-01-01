@@ -501,7 +501,7 @@ impl<S: Store> CommandLayer<S> {
     pub(super) fn phase_macro(&self, name: &str) -> Result<SavedWord, Error> {
         let empty = || Error::new(code::NAMED_OBJECT_INVALID, "the phase holds no turns to save");
         let value = self.phase_as_record(name).ok_or_else(empty)?;
-        let (letters, blocks, single) = self.phase_word(&value, true)?;
+        let (letters, blocks, single) = self.drafted_word(name)?;
         if letters.is_empty() {
             return Err(empty());
         }
@@ -605,7 +605,7 @@ impl<S: Store> CommandLayer<S> {
         if !solving::phase(record) {
             return held.provenance == block && held.operation().as_ref() == Some(&read.letters);
         }
-        let Ok((letters, blocks, single)) = self.phase_word(&held, false) else { return false };
+        let Ok((letters, blocks, single)) = self.phase_word(&held) else { return false };
         as_written(block, &blocks, single, solving::has_letters(&held))
             && !letters.is_empty()
             && letters == read.letters

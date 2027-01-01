@@ -23,6 +23,11 @@
 //! kill at any place between the two leaves the whole draft or the rest of it, and an undo of the commit brings the whole
 //! back. A mark that no such commit follows says nothing.
 //!
+//! Where the beginning ends inside a word, its other turns stand there one by one, and their letters do not say whose they
+//! are. So the draft remembers the word that each was cut from ([`Cut`]), and the rest of a program's word stays the
+//! program's ([`CommandLayer::whose`]). That follows from the journal too: the rows that go on from what stands say which
+//! turns stay, and no record holds the mark.
+//!
 //! While Cleanup is what undoes Prepare it stays so: a row that writes Prepare writes Cleanup with it, as one action and one
 //! step of the desk's history ([`CommandLayer::solving_writes`]). A Cleanup that is anything else, or that is empty, stays
 //! as it is.
@@ -151,6 +156,30 @@ struct Left {
     emptied: [bool; 3],
     /// What stands in Core, whatever its record holds, since a beginning of the draft was committed.
     rest: Option<Arc<[Value]>>,
+    /// The parts of the three phases while one of them is a turn that was cut from a word.
+    cut: Option<Arc<[Vec<Stood>; 3]>>,
+}
+
+/// A part of the draft, and the word that it was cut from when a beginning ended inside that.
+type Stood = (Value, Option<Cut>);
+
+/// A part as it is asked whose it is ([`CommandLayer::whose`]).
+type Asked<'a> = (&'a Value, Option<&'a Cut>);
+
+/// The word that a turn of the draft was cut from, and its place there: none in a word that was played backwards, and none
+/// once the turn is undone, since what undoes a word is another word.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Cut {
+    of: Whole,
+    at: Option<usize>,
+}
+
+/// A word that a beginning ended in: one that was kept, by the block that it had then, or letters that the solver entered,
+/// which may have been handed out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Whole {
+    Kept(Arc<str>),
+    Entered(Arc<[i64]>),
 }
 
 /// A commit of the draft: the step that the draft was at, the phases that held its steps, how many turns they were, the
@@ -162,8 +191,7 @@ struct Taken {
     turns: usize,
     epoch: u64,
     scramble: bool,
-    /// What stood in Core where its record did not say it, since a beginning of the draft had been committed before.
-    rest: Option<Arc<[Value]>>,
+    found: Left,
     left: Left,
 }
 
@@ -332,6 +360,34 @@ fn mark(take: usize, at: u64) -> RecordValue {
     RecordValue { payload, provenance }
 }
 
+/// The marks that `next`, all steps of the row after an edit of the whole of it, have from `stood`, the steps before it. The
+/// journal says what stands then, not which step the solver named by its place, so a step that stood is that step: what is
+/// the same at both ends, and then each that has an equal one between them, in their order. All the others are typed. Where
+/// one of several equal turns beside each other was taken out nobody can say which, and the one that was cut stays.
+fn still_cut(stood: &[Stood], next: &[&Value]) -> Vec<Option<Cut>> {
+    let (head, tail) = ends(stood, next);
+    let (from, to) = (stood.len() - tail, next.len() - tail);
+    let mut free: Vec<&Stood> = stood[head..from].iter().collect();
+    let mut marks: Vec<Option<Cut>> = stood[..head].iter().map(|(_, cut)| cut.clone()).collect();
+    marks.extend(next[head..to].iter().map(|item| {
+        let at = free.iter().position(|(stood, _)| stood == *item)?;
+        free.remove(at).1.clone()
+    }));
+    if let ([(out, cut @ Some(_))], true) = (&stood[head..from], head == to) {
+        let beside = (0..head).rev().take_while(|&at| stood[at].0 == *out).find(|&at| marks[at].is_none());
+        beside.into_iter().for_each(|at| marks[at] = cut.clone());
+    }
+    marks.extend(stood[from..].iter().map(|(_, cut)| cut.clone()));
+    marks
+}
+
+/// How many steps are the same in `stood` and `next` from the first one on, and of the others from the last one back.
+fn ends(stood: &[Stood], next: &[&Value]) -> (usize, usize) {
+    let head = stood.iter().zip(next).take_while(|((stood, _), next)| stood == **next).count();
+    let back = stood[head..].iter().rev().zip(next[head..].iter().rev());
+    (head, back.take_while(|((stood, _), next)| stood == **next).count())
+}
+
 /// Whether `value` is a phase that the solver took back into the draft after its commit.
 fn taken_back(value: &RecordValue) -> bool {
     value
@@ -371,7 +427,7 @@ impl<S: Store> CommandLayer<S> {
     /// `name` as it is, which says so for every phase that held steps. Where a beginning had been committed before, the
     /// records hold its turns too, so there it is Core with what was left.
     fn made_last(&self, name: &'static str) -> (&'static str, &[Value]) {
-        match self.drafted.last.and_then(|last| self.drafted.taken[&last].rest.as_deref()) {
+        match self.drafted.last.and_then(|last| self.drafted.taken[&last].found.rest.as_deref()) {
             Some(rest) => (CORE, rest),
             None => (name, self.record(name).and_then(parts).unwrap_or_default()),
         }
@@ -393,26 +449,132 @@ impl<S: Store> CommandLayer<S> {
     /// What the draft keeps when its first `take` turns are committed, and those turns. A part that they end inside leaves
     /// its other turns one by one: what it was as a whole it is no more. `None` where the draft has no such beginning, or is
     /// a scramble, which is committed as a whole.
-    fn beginning(&self, take: usize) -> Option<(Vec<i64>, Vec<Value>)> {
+    fn beginning(&self, take: usize) -> Option<(Vec<i64>, Vec<Stood>)> {
         let (mut begun, mut rest) = (Vec::new(), Vec::new());
-        for item in PHASES.iter().flat_map(|(_, name)| self.in_draft(name)) {
+        for (item, cut) in PHASES.iter().flat_map(|(_, name)| self.cut_from(name)) {
             if item.get(SCRAMBLED).is_some() {
                 return None;
             }
             if begun.len() == take {
-                rest.push(item.clone());
+                rest.push((item.clone(), cut.cloned()));
                 continue;
             }
             let mut turns = self.read_phase(std::slice::from_ref(item), None).ok()?;
             let over = turns.split_off(turns.len().min(take - begun.len()));
+            let of = if over.is_empty() { None } else { self.cut_word(item) };
+            let forward = item.get(INVERSE).is_none();
+            let cut = |at: usize| of.clone().map(|of| Cut { of, at: forward.then_some(at) });
+            rest.extend(over.into_iter().zip(turns.len()..).map(|(letter, at)| (literal(vec![letter]), cut(at))));
             begun.extend(turns);
-            rest.extend(over.into_iter().map(|letter| literal(vec![letter])));
         }
         (take > 0 && begun.len() == take && !rest.is_empty()).then_some((begun, rest))
     }
 
+    /// The word that the part `item` is, for the turns that are cut from it: `None` where nobody else than the solver has a
+    /// part in it, and for a way of the table, which is no way any more when it is taken apart ([`keeping_ways`]).
+    fn cut_word(&self, item: &Value) -> Option<Whole> {
+        match item.get("record").and_then(Value::as_str) {
+            Some(name) => {
+                let block = self.kept_blocks([name].into_iter()).pop().filter(|block| library::others(block))?;
+                Some(Whole::Kept(block.into()))
+            }
+            None => entered(item).map(|letters| Whole::Entered(letters.into())),
+        }
+    }
+
+    /// The parts that stand in the draft in the phase of the record `name`, each with the word that it was cut from where
+    /// somebody else than the solver made that.
+    fn whose(&self, name: &str) -> Vec<Asked<'_>> {
+        // The turns of one word stand together, and a long word is asked for once.
+        let mut last: Option<(&Whole, bool)> = None;
+        let mut items = self.cut_from(name);
+        for (_, mark) in &mut items {
+            let Some(cut) = *mark else { continue };
+            let made = match last {
+                Some((of, made)) if *of == cut.of => made,
+                _ => self.whole_maker(&cut.of).is_some(),
+            };
+            last = Some((&cut.of, made));
+            *mark = mark.filter(|_| made);
+        }
+        items
+    }
+
+    /// The same, whoever made it: a replay does not know whose the letters are that the solver entered.
+    fn cut_from(&self, name: &str) -> Vec<Asked<'_>> {
+        let at = PHASES.iter().position(|(_, record)| *record == name);
+        let cut = self.drafted.left.cut.as_deref().and_then(|cut| Some(&cut[at?]));
+        let mark = |at: usize, item: &Value| {
+            let stood = cut.and_then(|cut| cut.get(at)).filter(|(stood, _)| stood == item);
+            stood.and_then(|(_, cut)| cut.as_ref())
+        };
+        self.in_draft(name).iter().enumerate().map(|(at, item)| (item, mark(at, item))).collect()
+    }
+
+    /// The draft's parts with their marks when the action `t`, which writes a phase, has written it. `None` where no mark is
+    /// left.
+    fn cut_after(&self, t: &Transaction) -> Option<Arc<[Vec<Stood>; 3]>> {
+        let writes: Vec<_> = t.record.iter().chain(&t.records).collect();
+        let wrote = |name: &str| {
+            let value = writes.iter().find(|write| write.name == name)?.value.as_ref();
+            Some(value.and_then(parts).unwrap_or_default())
+        };
+        if let Some(write) = writes.iter().find(|write| write.value.as_ref().is_some_and(taken_back)) {
+            let found = self.drafted.taken.get(&self.drafted.last?)?.found.cut.clone()?;
+            let at = PHASES.iter().position(|(_, name)| *name == write.name)?;
+            return found[at].iter().map(|(item, _)| item).eq(wrote(&write.name)?).then_some(found);
+        }
+        let stood = self.drafted.left.cut.as_deref()?;
+        let bare = |items: &[Value]| -> Vec<Stood> { items.iter().map(|item| (item.clone(), None)).collect() };
+        let [mut there, mut act, mut back] = stood.clone();
+        let (next, core, undone) = (wrote(PREPARE), wrote(CORE), wrote(CLEANUP));
+        if t.row == EDIT_ROW && t.kind == TransactionKind::Workspace {
+            // Only an edit of the whole row takes steps from one phase to another: with the turns that undid its bracket, or
+            // without them, or without the whole bracket. A phase that it does not write keeps its steps.
+            let steps: Vec<&Value> = [next, core].into_iter().flatten().flatten().collect();
+            let (from, to) = (next.map_or(&[][..], |_| &there), core.map_or(&[][..], |_| &act));
+            let before = [[from, to, &back].concat(), [from, to].concat(), to.to_vec()];
+            let same = |stood: &Vec<Stood>| {
+                let (head, tail) = ends(stood, &steps);
+                head + tail
+            };
+            let most = before.iter().map(same).max()?;
+            let marks = still_cut(before.iter().find(|stood| same(stood) == most)?, &steps);
+            let mut steps = steps.into_iter().cloned().zip(marks);
+            if let Some(items) = next {
+                there = steps.by_ref().take(items.len()).collect();
+            }
+            if core.is_some() {
+                act = steps.collect();
+            }
+        } else {
+            // A turn or a word goes behind what stands, and every other row puts its own in the place of it.
+            let adds = matches!(&*t.row, APPEND_ROW | MACRO_ADD_ROW);
+            for (phase, items) in [(&mut there, next), (&mut act, core)] {
+                let Some(items) = items else { continue };
+                let mut next = bare(items);
+                if adds && phase.iter().map(|(item, _)| item).eq(&items[..items.len().saturating_sub(1)]) {
+                    next.iter_mut().zip(phase.drain(..)).for_each(|(next, stood)| *next = stood);
+                }
+                *phase = next;
+            }
+        }
+        if let Some(items) = undone {
+            back = bare(items);
+            let typed = t.row == EDIT_ROW && t.kind == TransactionKind::Record;
+            if !typed
+                && cleanup_of(&there.iter().map(|(item, _)| item.clone()).collect::<Vec<_>>()).as_deref() == Ok(items)
+            {
+                let of = |cut: &Cut| Cut { of: cut.of.clone(), at: None };
+                back.iter_mut().zip(there.iter().rev()).for_each(|(back, (_, cut))| back.1 = cut.as_ref().map(of));
+            }
+        }
+        let next = [there, act, back];
+        next.iter().flatten().any(|(_, cut)| cut.is_some()).then(|| Arc::new(next))
+    }
+
     /// What the commit `t` leaves of the draft when it is that of the beginning that the solver said before it.
-    fn made_beginning(&self, t: &Transaction) -> Option<(usize, Vec<Value>)> {
+    fn made_beginning(&self, t: &Transaction) -> Option<(usize, Vec<Stood>)> {
         let said = &self.record(MAKING)?.payload;
         let take = usize::try_from(said.get("take")?.as_i64()?).ok()?;
         let at = said.get("at")?.as_i64()?;
@@ -455,19 +617,23 @@ impl<S: Store> CommandLayer<S> {
             let turns = held.iter().filter_map(|items| self.read_phase(items, None).ok()).map(|word| word.len()).sum();
             let scramble = held.concat().iter().any(|item| item.get(SCRAMBLED).is_some());
             let held = held.map(|items| !items.is_empty());
-            let (step, epoch, rest) = (self.drafted.step, t.revision.epoch, self.drafted.left.rest.clone());
-            let left = Left { emptied: [true; 3], rest: None };
-            self.drafted.taken.insert(t.order, Taken { step, held, turns, epoch, scramble, rest, left });
+            let (step, epoch, found) = (self.drafted.step, t.revision.epoch, self.drafted.left.clone());
+            let left = Left { emptied: [true; 3], rest: None, cut: None };
+            self.drafted.taken.insert(t.order, Taken { step, held, turns, epoch, scramble, found, left });
         } else if let Some((turns, rest)) = committed.then(|| self.made_beginning(t)).flatten() {
             let held = PHASES.map(|(_, name)| !self.in_draft(name).is_empty());
-            let (step, epoch, found) = (self.drafted.step, t.revision.epoch, self.drafted.left.rest.clone());
-            let left = Left { emptied: [true, false, true], rest: Some(rest.into()) };
-            self.drafted.taken.insert(t.order, Taken { step, held, turns, epoch, scramble: false, rest: found, left });
+            let (step, epoch, found) = (self.drafted.step, t.revision.epoch, self.drafted.left.clone());
+            let cut = rest.iter().any(|(_, cut)| cut.is_some());
+            let cut = cut.then(|| Arc::new([Vec::new(), rest.clone(), Vec::new()]));
+            let rest = rest.into_iter().map(|(item, _)| item).collect();
+            let left = Left { emptied: [true, false, true], rest: Some(rest), cut };
+            self.drafted.taken.insert(t.order, Taken { step, held, turns, epoch, scramble: false, found, left });
         }
         let mut wrote = t.record.iter().chain(&t.records).filter(|write| phase(&write.name)).peekable();
         if wrote.peek().is_some() {
             let held = self.drafted.last.map_or([false; 3], |last| self.drafted.taken[&last].held);
-            let Left { mut emptied, mut rest } = self.drafted.left.clone();
+            let cut = self.cut_after(t);
+            let Left { mut emptied, mut rest, .. } = self.drafted.left.clone();
             for write in wrote {
                 let back = write.value.as_ref().is_some_and(taken_back);
                 rest = rest.filter(|_| write.name != CORE);
@@ -476,7 +642,7 @@ impl<S: Store> CommandLayer<S> {
                     emptied[at] &= !if back { held[at] } else { *name == write.name };
                 }
             }
-            self.drafted.steps.insert(t.order, Left { emptied, rest });
+            self.drafted.steps.insert(t.order, Left { emptied, rest, cut });
         }
         if self.drafted.taken.contains_key(&t.order) || self.drafted.steps.contains_key(&t.order) {
             self.drafted.settle();
@@ -847,51 +1013,88 @@ impl<S: Store> CommandLayer<S> {
         Ok(letters)
     }
 
-    /// The turns of the phase in `value`, with the blocks of the kept words in it ([`Self::kept_blocks`]) and whether
-    /// the phase is one word. With `admit`, a word that was handed out and that the solver entered counts as a kept one; a
-    /// replay does not know those words.
-    pub(super) fn phase_word(&self, value: &RecordValue, admit: bool) -> Result<(Vec<i64>, Vec<String>, bool), Error> {
-        self.parts_word(parts(value).ok_or_else(|| invalid("invalid phase"))?, admit)
+    /// The turns of the phase in `value` for a replay, with the blocks of the kept words in it ([`Self::kept_blocks`]) and
+    /// whether the phase is one word. A replay does not know the words that were handed out.
+    pub(super) fn phase_word(&self, value: &RecordValue) -> Result<(Vec<i64>, Vec<String>, bool), Error> {
+        self.parts_word(parts(value).ok_or_else(|| invalid("invalid phase"))?, false)
     }
 
-    /// The same of the parts `items`.
+    /// The same of what stands in the draft in the phase of the record `name`, for the solver: a word that was handed out and
+    /// that the solver entered counts as a kept one, and so does a word that turns of the draft were cut from.
+    pub(super) fn drafted_word(&self, name: &str) -> Result<(Vec<i64>, Vec<String>, bool), Error> {
+        self.asked_word(self.read_draft(name)?, &self.whose(name), true)
+    }
+
+    /// The same of the parts `items`, for the solver with `admit`, else for a replay.
     pub(super) fn parts_word(&self, items: &[Value], admit: bool) -> Result<(Vec<i64>, Vec<String>, bool), Error> {
+        self.asked_word(items, &items.iter().map(|item| (item, None)).collect::<Vec<_>>(), admit)
+    }
+
+    fn asked_word(
+        &self,
+        items: &[Value],
+        whose: &[Asked<'_>],
+        admit: bool,
+    ) -> Result<(Vec<i64>, Vec<String>, bool), Error> {
         if items.iter().any(|item| item.get(SCRAMBLED).is_some()) {
             return Err(invalid("a scramble is not saved as a macro"));
         }
         let mut reads = Vec::new();
         let letters = self.read_phase(items, admit.then_some(&mut reads))?;
-        if let Some(whole) = self.entered_again(items).filter(|_| admit) {
-            return Ok((letters, vec![whole.block.clone()], true));
+        if let Some(whole) = self.entered_again(whose).filter(|_| admit) {
+            return Ok((letters, vec![whole.block], true));
         }
         let blocks = match admit {
-            true => self.phase_blocks(items).0,
+            true => self.phase_blocks(whose).0,
             false => self.kept_blocks(items.iter().filter_map(|item| item.get("record")?.as_str())),
         };
         // What undoes a word is another word, so its block does not stand for it alone.
-        Ok((letters, blocks, items.len() == 1 && items[0].get(INVERSE).is_none()))
+        let single = matches!(whose, [(item, None)] if item.get(INVERSE).is_none());
+        Ok((letters, blocks, single))
     }
 
-    /// Who made the word that `items` spell together, when the solver entered all of them and the word was handed out
-    /// ([`Self::handed_out`]).
-    fn entered_again(&self, items: &[Value]) -> Option<&notes::Maker> {
-        let letters: Vec<Vec<i64>> = items.iter().map(entered).collect::<Option<_>>()?;
-        self.handed_out(&letters.concat())
+    /// Who made the word that `items` spell together: the maker of the one word that all of them were cut from, where they
+    /// follow each other as they did in it, or of a word that was handed out when the solver entered all of them
+    /// ([`Self::handed_out`]). A part of a file's word is no word of the file's ([`Self::part_block`]).
+    fn entered_again(&self, items: &[Asked<'_>]) -> Option<notes::Maker> {
+        let of = |cut: &Cut| Some((cut.of.clone(), cut.at?));
+        let row: Option<Vec<(Whole, usize)>> = items.iter().map(|(_, cut)| of((*cut)?)).collect();
+        let row = row.filter(|row| row.windows(2).all(|two| (&two[0].0, two[0].1 + 1) == (&two[1].0, two[1].1)));
+        if let Some(maker) = row.and_then(|row| self.whole_maker(&row.first()?.0)) {
+            return Some(notes::Maker { block: self.part_block(maker.block, Some(Import::Parts)), ..maker });
+        }
+        let letters: Vec<Vec<i64>> = items.iter().map(|(item, _)| entered(item)).collect::<Option<_>>()?;
+        self.handed_out(&letters.concat()).cloned()
+    }
+
+    /// Who made the word that turns were cut from, when that is somebody else than the solver.
+    fn whole_maker(&self, of: &Whole) -> Option<notes::Maker> {
+        match of {
+            Whole::Kept(block) => Some(notes::Maker { block: block.to_string(), document: None, import: None }),
+            Whole::Entered(letters) => self.handed_out(letters).cloned(),
+        }
     }
 
     /// The blocks of the words in the phase `items`, each once and in order, with whether one of them is of letters that the
-    /// solver entered after the word was handed out. One turn among others is the solver's turn, whoever named it before:
-    /// the draft does not say whether it was typed or pressed.
-    fn phase_blocks(&self, items: &[Value]) -> (Vec<String>, bool) {
+    /// solver entered after the word was handed out, or a turn that was cut from a word. Another turn among others is the
+    /// solver's turn, whoever named it before: the draft does not say whether it was typed or pressed.
+    fn phase_blocks(&self, items: &[Asked<'_>]) -> (Vec<String>, bool) {
         let (mut blocks, mut again): (Vec<String>, bool) = (Vec::new(), false);
-        let whole = self.entered_again(items).filter(|_| items.len() > 1);
+        let uncut = items.iter().all(|(_, cut)| cut.is_none());
+        let whole = self.entered_again(items).filter(|_| uncut && items.len() > 1);
         let mut add = |block: &String| {
             if !blocks.contains(block) {
                 blocks.push(block.clone());
             }
         };
-        for item in items {
-            if let Some(name) = item.get("record").and_then(Value::as_str) {
+        let mut last = None;
+        for (item, cut) in items {
+            if let Some(cut) = cut {
+                if last.replace(&cut.of) != Some(&cut.of) {
+                    again = true;
+                    self.whole_maker(&cut.of).iter().for_each(|maker| add(&maker.block));
+                }
+            } else if let Some(name) = item.get("record").and_then(Value::as_str) {
                 self.kept_blocks([name].into_iter()).iter().for_each(&mut add);
             } else if let Some(letters) = entered(item).filter(|letters| letters.len() > 1) {
                 if let Some(maker) = self.handed_out(&letters) {
@@ -908,7 +1111,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether a word of more than one turn that the solver entered into a phase of the draft, or all that one phase holds of
-    /// them, is on the list of the words that were handed out, whoever its line names.
+    /// them, is on the list of the words that were handed out, whoever its line names, or a turn was cut from a word that is
+    /// not the solver's.
     pub(super) fn enters_a_handed_word(&self) -> bool {
         let listed = |letters: &[i64]| {
             let word = || crate::macros::literal_digest(Alphabet::Full, letters);
@@ -916,23 +1120,34 @@ impl<S: Store> CommandLayer<S> {
         };
         PHASES.iter().any(|(_, name)| {
             let words: Vec<Vec<i64>> = self.in_draft(name).iter().filter_map(entered).collect();
-            words.iter().any(|word| listed(word)) || listed(&words.concat())
+            let of = |of: &Whole| match of {
+                Whole::Kept(_) => true,
+                Whole::Entered(letters) => listed(letters),
+            };
+            let cut = || {
+                let mut cut: Vec<&Whole> =
+                    self.cut_from(name).iter().filter_map(|(_, cut)| Some(&(*cut)?.of)).collect();
+                cut.dedup();
+                cut.into_iter().any(of)
+            };
+            words.iter().any(|word| listed(word)) || listed(&words.concat()) || cut()
         })
     }
 
     /// The origin and the block of the draft when the solver entered words into it that were handed out
-    /// ([`Self::handed_out`]): of the one word that the whole draft is, or of a word made of all the draft's words. No
-    /// record says so, and the solver may enter them whoever made them, so nothing is refused here. `None` for another
-    /// draft, of which its records say enough. The ways of the table are none of these words.
+    /// ([`Self::handed_out`]), or when turns of it were cut from a word: of the one word that the whole draft is, or of a word
+    /// made of all the draft's words. No record says so, and the solver may enter them whoever made them, so nothing is
+    /// refused here. `None` for another draft, of which its records say enough. The ways of the table are none of these words.
     pub(super) fn typed_again(&self) -> Option<(Option<notes::Origin>, String)> {
-        let phases = PHASES.map(|(_, name)| self.in_draft(name));
-        let words: Vec<Value> = phases.concat().into_iter().filter(|item| TableWay::of(item).is_none()).collect();
-        if let Some(maker) = self.entered_again(&words) {
-            return Some((self.maker_origin(maker), maker.block.clone()));
+        let phases = PHASES.map(|(_, name)| self.whose(name));
+        let words = phases.concat();
+        let words: Vec<Asked<'_>> = words.into_iter().filter(|(item, _)| TableWay::of(item).is_none()).collect();
+        if let Some(maker) = self.entered_again(&words).filter(|maker| self.reads_maker(maker)) {
+            return Some((self.maker_origin(&maker), maker.block));
         }
         let (mut blocks, mut again): (Vec<String>, bool) = (Vec::new(), false);
         for items in phases {
-            let (found, entered) = self.phase_blocks(items);
+            let (found, entered) = self.phase_blocks(&items);
             again |= entered;
             for block in found {
                 if !blocks.contains(&block) {
@@ -942,7 +1157,11 @@ impl<S: Store> CommandLayer<S> {
         }
         let block = self.joined(&blocks).filter(|_| again)?;
         let made = notes::Maker { block, document: None, import: None };
-        Some((self.maker_origin(&made), made.block))
+        // As of a macro beside other steps nobody is said to have made the whole: the block says who had a part in it.
+        let cut = words.iter().any(|(_, cut)| cut.is_some());
+        // A commit would be refused with a block that the host's reader no longer reads, and nothing keeps the solver from
+        // the letters (BND.13).
+        self.reads_maker(&made).then(|| (self.maker_origin(&made).filter(|_| !cut), made.block))
     }
 
     /// Validate one recipe for the whole draft, with `replacements` in the place of their phases. A replacement
@@ -1007,6 +1226,7 @@ impl<S: Store> CommandLayer<S> {
     pub fn carried_draft(&self) -> CarriedDraft {
         let Ok(words) = self.current_draft() else { return CarriedDraft::default() };
         let held = phases(self);
+        let whose = PHASES.map(|(_, name)| self.whose(name));
         if let Some((phase, part)) = held.iter().find_map(|(phase, items)| Some((phase, items.first()?))) {
             if let Some(made) = Scramble::of_part(part) {
                 let number = |n: u64| Value::Int(n as i64);
@@ -1024,12 +1244,17 @@ impl<S: Store> CommandLayer<S> {
             let place = place.into_iter().chain([("position", Value::Int(way.position))]);
             json::object([("row", Value::Object(place.map(|(key, value)| (key.to_owned(), value)).collect()))])
         });
-        CarriedDraft { handed: self.carried_makers(&held, &words), words, scramble: None, way }
+        CarriedDraft { handed: self.carried_makers(&held, &whose, &words), words, scramble: None, way }
     }
 
-    /// The lines that keep for the letters of `held`, whose turns are `words`, who made them. A copy holds the letters of a
-    /// phase in one part, or in one before and one behind the way of the table, so each of these is named.
-    fn carried_makers(&self, held: &[(&str, &[Value]); 3], words: &[Vec<i64>; 3]) -> Vec<u8> {
+    /// The lines that keep for the letters of `held`, whose turns are `words`, who made them ([`Self::whose`]). A copy holds
+    /// the letters of a phase in one part, or in one before and one behind the way of the table, so each of these is named.
+    fn carried_makers(
+        &self,
+        held: &[(&str, &[Value]); 3],
+        whose: &[Vec<Asked<'_>>; 3],
+        words: &[Vec<i64>; 3],
+    ) -> Vec<u8> {
         let mut lines = String::new();
         let mut hand = |block: String, document: Option<String>, words: &[Vec<i64>]| {
             let words = words.iter().filter(|word| !word.is_empty());
@@ -1038,35 +1263,37 @@ impl<S: Store> CommandLayer<S> {
             lines.extend(maker.line(words.iter().map(String::as_str)));
         };
         // The solver's own block says nothing that the letters do not say.
-        let made = |items: &[Value]| {
+        let made = |items: &[Asked<'_>]| {
             let mut blocks = self.phase_blocks(items).0;
             blocks.retain(|block| !library::own_block(block, &[]));
             let joined = self.joined(&blocks).filter(|block| crate::store::block_reads(block));
             joined.or_else(|| blocks.first().cloned())
         };
         let turns = |items: &[Value]| self.read_phase(items, None).unwrap_or_default();
-        for ((_, items), word) in held.iter().zip(words) {
-            let Some(block) = made(items) else { continue };
+        for (((_, items), whose), word) in held.iter().zip(whose).zip(words) {
+            let Some(block) = made(whose) else { continue };
             let around = items.split(|item| TableWay::of(item).is_some()).map(turns);
             hand(block, None, &around.chain([word.clone()]).collect::<Vec<_>>());
         }
         // Without its mark a way would be the solver's typed word. On this list it is a word that nobody is said to have made:
         // each way, the phase that it stands in, and the whole draft.
-        for ((_, items), word) in held.iter().zip(words) {
+        for (((_, items), whose), word) in held.iter().zip(whose).zip(words) {
             let ways: Vec<Vec<i64>> = items
                 .iter()
                 .filter(|item| TableWay::of(item).is_some())
                 .map(|item| turns(std::slice::from_ref(item)))
                 .collect();
             if !ways.is_empty() {
-                let phase = made(items).is_none().then(|| word.clone());
+                let phase = made(whose).is_none().then(|| word.clone());
                 hand(self.inline_macro_block(), None, &ways.into_iter().chain(phase).collect::<Vec<_>>());
             }
         }
         let all = held.map(|(_, items)| items).concat();
         let rest: Vec<Value> = all.iter().filter(|item| TableWay::of(item).is_none()).cloned().collect();
-        if let Some(maker) = self.entered_again(&rest) {
-            hand(maker.block.clone(), maker.document.clone(), &[turns(&rest)]);
+        let asked: Vec<Asked<'_>> =
+            whose.concat().into_iter().filter(|(item, _)| TableWay::of(item).is_none()).collect();
+        if let Some(maker) = self.entered_again(&asked) {
+            hand(maker.block, maker.document, &[turns(&rest)]);
         }
         if !self.ways_in(&all).is_empty() {
             hand(self.inline_macro_block(), None, &[words.concat()]);
