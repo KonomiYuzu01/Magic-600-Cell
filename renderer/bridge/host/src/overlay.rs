@@ -52,8 +52,9 @@ use c600_kernel::Kernel;
 use c600_overlay::file::Selection;
 use c600_overlay::kernel::{check, Changed, Verified};
 use c600_overlay::{
-    changes, content, lay, one_each, plan, step, stored_changes, with_parts, without_effect, Binding, CommitError,
-    Dropped, Found, Laid, Layout, Overlay as File, Prepared, Product, Store, WriteStep, LAYOUT_IN_USE,
+    changes, content_for, lay, one_each, plan, sets, settings, step, stored_changes, with_parts, without_effect,
+    Binding, CommitError, Dropped, Found, Laid, Layout, Overlay as File, Prepared, Product, Store, WriteStep,
+    LAYOUT_IN_USE,
 };
 use c600_session::JournalStore;
 
@@ -1035,12 +1036,14 @@ fn inspect(shell: &mut ShellHost, unreadable: Option<String>, tools: &LiveTools)
         return view;
     };
     let file = store.overlay();
-    let digest = content(&one_each(file, current));
+    let now = one_each(file, current);
+    let known = layer.arrangements();
     if let Some(why) = recovery {
         view.recorded = Some(Recorded::Unknown(why.into()));
     } else {
         if let Some(step) = layer.settings_step() {
-            view.recorded = Some(if step.to() == digest {
+            let stands = content_for(&now, step, &known);
+            view.recorded = Some(if step.to() == stands {
                 let left = without_effect(current, file, step);
                 if left.is_empty() {
                     Recorded::InUse
@@ -1048,10 +1051,10 @@ fn inspect(shell: &mut ShellHost, unreadable: Option<String>, tools: &LiveTools)
                     let left = left.into_iter().map(|(e, why)| (e.field, why)).collect();
                     Recorded::Incomplete(Box::new(step.clone()), left)
                 }
-            } else if step.from() == digest {
+            } else if step.from() == stands {
                 let step = step.clone();
                 let product = overlay.with(product, tools, file);
-                let why = c600_overlay::step(&product, file, &step)
+                let why = c600_overlay::step(&product, file, &step, &known)
                     .err()
                     .unwrap_or_else(|| "the file holds the starting settings of this step".into());
                 Recorded::Pending(Box::new(step), why)
@@ -1059,7 +1062,7 @@ fn inspect(shell: &mut ShellHost, unreadable: Option<String>, tools: &LiveTools)
                 Recorded::Other
             });
         }
-        if let Some(step) = layer.owed_selection(&digest) {
+        if let Some(step) = layer.owed_selection(|step| content_for(&now, step, &known)) {
             let id = step.parts()[LAYOUT_IN_USE].as_str().unwrap().to_owned();
             view.recorded.get_or_insert(Recorded::InUse);
             if !current.layouts.iter().any(|l| l.id == id) && matches!(view.recorded, Some(Recorded::InUse)) {
@@ -1073,7 +1076,7 @@ fn inspect(shell: &mut ShellHost, unreadable: Option<String>, tools: &LiveTools)
         }
     }
     let protect = matches!(view.recorded, Some(Recorded::Pending(..) | Recorded::Unknown(_)));
-    layer.set_overlay(Some(digest), protect);
+    layer.set_settings(settings(&now), protect);
     view
 }
 
@@ -1095,7 +1098,7 @@ fn waiting(shell: &mut ShellHost, one: &OverlayStep) -> Value {
     let lists = shell.overlay.as_ref().and_then(|overlay| {
         let file = overlay.store().ok()?.overlay();
         let now = one_each(file, &overlay.over(file, &tools).ok()?);
-        let next = with_parts(&now, one.parts()).ok()?;
+        let next = with_parts(&now, &sets(&now, one)).ok()?;
         overlay.lists(&next, &overlay.over(&next, &tools).ok()?).ok()
     });
     let [changes, stored] = lists.unwrap_or([("changes", Value::Null), ("stored", Value::Null)]);
@@ -1135,10 +1138,12 @@ fn settle(shell: &mut ShellHost) -> Result<Observation, Failure> {
 
 fn following(shell: &mut ShellHost, one: &OverlayStep) -> Result<Prepared, Failure> {
     let tools = live_tools(shell);
+    let known = layer(shell).map(|layer| layer.arrangements()).unwrap_or_default();
     let overlay = held(shell)?;
     let product = overlay.product.as_ref().ok_or_else(|| refuse("the overlay is not laid yet"))?;
     let store = overlay.store()?;
-    let (next, _) = step(&overlay.with(product, &tools, store.overlay()), store.overlay(), one).map_err(refuse)?;
+    let over = overlay.with(product, &tools, store.overlay());
+    let (next, _) = step(&over, store.overlay(), one, &known).map_err(refuse)?;
     let prepared = if &next == store.overlay() { store.unchanged() } else { store.prepare(next) };
     prepared.map_err(refuse)
 }

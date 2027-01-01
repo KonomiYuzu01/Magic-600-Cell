@@ -1509,7 +1509,7 @@ class CaptureViews(unittest.TestCase):
         self.assertIn('if (row.FindChild("EntryWords", true, false)?.GetChild(0) is Label named) named.Name = EntryName(index);', selects[:900])
         self.assertIn('button.Name = "DockRail_" + panel.Id.Replace(\'.\', \'_\');', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
         self.assertIn('public const string HistoryPanel = "history.sample";', text(LAB / "app" / "Live" / "SampleMount.cs"))
-        self.assertIn('(DockSide.Right, "inspector", "Inspector", "panel.inspector")', text(PROJECT / "ShellChrome.cs"))
+        self.assertIn('(DockSide.Right, "inspector", "Inspector", "panel.inspector")', text(PROJECT / "ShellParts.cs"))
         self.assertIn('choose.Name = "Scope" + scope;', text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs"))
         self.assertIn('ViewName = name; Name = name + "Frame";', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
         clicks = [step.get("click_control") or step.get("hover_control") for step in self.script["steps"] if "click_control" in step or "hover_control" in step]
@@ -2015,9 +2015,8 @@ class C17PanelStates(unittest.TestCase):
         self.assertIn("public static string CancelName(string id) => \"PanelCancel_\" + id.Replace('.', '_');", box)
         self.assertIn("cancel.Name = CancelName(id); cancel.FocusMode = Control.FocusModeEnum.All;", box)
         self.assertIn('frame.HostKeys["F12"] = () => ShowPanelState(panelState + 1);', text(LAB / "app" / "Live" / "SampleMount.cs"))
-        chrome = text(PROJECT / "ShellChrome.cs")
-        self.assertIn('(DockSide.Left, "scripts", "Scripts", "panel.scripts")', chrome)
-        self.assertIn('(DockSide.Bottom, "tasks", "Tasks", "panel.tasks")', chrome)
+        self.assertIn('(DockSide.Left, "scripts", "Scripts", "panel.scripts")', text(PROJECT / "ShellParts.cs"))
+        self.assertIn('(DockSide.Bottom, "tasks", "Tasks", "panel.tasks")', text(PROJECT / "ShellParts.cs"))
 
     def test_the_shell_turns_the_axes_on_with_d02_and_shows_the_sample_jobs(self):
         chrome = text(PROJECT / "ShellChrome.cs")
@@ -2676,7 +2675,8 @@ class C21LayoutChange(unittest.TestCase):
         self.assertIn("bool burst = Line != null && sinceChange <= BurstSeconds;", model)
         # The maximised pair takes the centre in the cells; a stored layout never holds it.
         boxes = text(LAB / "app" / "Chrome" / "Model" / "LayoutPreviews.cs")
-        self.assertIn("if (shown.PairMaximised) Views(shown, left, 0, 1 - left - right, 1 - bottom, boxes);\n        else Walk(shown, shown.Centre, left, 0, 1 - left - right, 1 - bottom, boxes);", boxes)
+        self.assertIn("if (shown.PairMaximised) Views(shown, left, 0, 1 - left - right, 1 - bottom, boxes);\n        else if (shown.Corner is { } corner)", boxes)
+        self.assertIn("        else Walk(shown, shown.Seen, left, 0, 1 - left - right, 1 - bottom, boxes);", boxes)
 
     def test_review_a8_the_maximised_pair_is_a_part_of_the_layout_history(self):
         """The outside review of 8 December 2026, A-8 (ADR-D03.7, CR-D03-5): the maximised pair was no part of the layout
@@ -2717,7 +2717,7 @@ class C21LayoutChange(unittest.TestCase):
         self.assertIn("private void NoteLayoutChange() { changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0); previews?.Look(); }", frame)
         # The change is seen before the bar that says it is made, and the marks are shown once the cells are.
         build = frame[frame.index("    private void Build()"):frame.index("    private void ShowActivity()")]
-        self.assertLess(build.index("changes?.See(LayoutFacts());"), build.index("column.AddChild(TopBar());"))
+        self.assertLess(build.index("changes?.See(LayoutFacts());"), build.index("Control bar = TopBar(); column.AddChild(Of(Parts.Bar, bar)!);"))
         self.assertLess(build.index("Safe.Raise(Rebuilt);"), build.index("ShowLayoutMarks();"))
         self.assertIn("if (LayoutLine is { } changed)\n", frame)
         self.assertIn('layoutLine = ChromeWidgets.Text(changed, "DimLabel", true); layoutLine.Name = LayoutLineName;', frame)

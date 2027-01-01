@@ -8,6 +8,12 @@ CHECKS = (
     ("k2-numbers", r"LOOKLAB_K2_NUMBERS_PASS sizes=2 numbers=[1-9]\d{3}"),
     # Q3.1: the short names below the icon buttons, driven by a pointer (app/Live/K2NamesUi.cs).
     ("k2-names", r"LOOKLAB_K2_NAMES_PASS names=[1-9]\d{2,}"),
+    # K0: a part keeps its text, its caret and the keys wherever the window puts it (app/Live/K0SeatsUi.cs).
+    ("k0-seats", r"LOOKLAB_K0_SEATS_PASS rooms=[1-9]\d rebuilds=[1-9]\d{2}"),
+    # K0: what lies over the picture of a view has its own presses, and the puzzle has none of them (app/Live/K0OverUi.cs).
+    ("k0-over", r"LOOKLAB_K0_OVER_PASS scenes=[1-9]\d over=[1-9]\d{2,}"),
+    # K0: the ends of a part's life in the window that no package has to think of (app/Live/K0LifeUi.cs).
+    ("k0-life", r"LOOKLAB_K0_LIFE_PASS looked=[1-9]\d{2}"),
 )
 # ADR-D03.16 (C14): the Look Lab check of the history outline runs inside the d03-ui mode (track C) and prints its
 # result once: the History entries it saw and the pieces the selected entry's outline marked, which is at least one.
@@ -23,11 +29,17 @@ ALSO = {
 }
 # A track that is not called must fail the count; a host that lets hover select a History entry must fail the
 # outline's check. Without the keeper of the numbers the frame shows parts of them. A name without its room is cut.
+# A rebuild that lets the keyboard go gives the next key to the puzzle. A part must come home from the
+# second window with its selection, and one that comes home unseen leaves the keyboard somewhere. A press that goes by the box of an opening alone is the puzzle's on every button over a view.
 FAULTS = (
     ("d03-ui", "d03-track-skipped"),
     ("d03-ui", "d03-history-hover"),
     ("k2-numbers", "k2-numbers-raw"),
     ("k2-names", "k2-names-cut"),
+    ("k0-seats", "k0-seats-lost"),
+    ("k0-seats", "k0-seats-away"),
+    ("k0-over", "k0-over-box"),
+    ("k0-life", "k0-life-keys"),
 )
 
 

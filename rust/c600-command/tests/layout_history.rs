@@ -976,8 +976,7 @@ fn interleaved_move_layout_undo_reopen() {
 }
 
 /// A choice of a layout alone, and a change of the arrangement alone in the settings, stand in no history (ADR-D01.14).
-/// The choice leaves the settings' last step its undo. A change of the settings file takes it away, since that undo
-/// would start from a file that is no more. The host carries both out as any other step, and a reopen gives them back.
+/// Both leave the settings' last step its undo. The host carries both out as any other step, and a reopen gives them back.
 #[test]
 fn an_arrangement_that_the_settings_give_is_no_step() {
     let mut f = customised("a");
@@ -1002,7 +1001,7 @@ fn an_arrangement_that_the_settings_give_is_no_step() {
     let layout = |id: &str| [("layout".to_owned(), text(id))].into_iter().collect();
     let shown = Change { before: layout("solve"), after: layout("learn"), ..change("b", "b", theme("x"), theme("y")) };
     made(&mut f, Operation::UseLayout { id: "learn".into() }, shown.clone());
-    assert_eq!((f.payload(OVERLAY_RECORD), f.payload(LAYOUT_RECORD)), (kept, Some(shown.to_payload())));
+    assert_eq!((f.payload(OVERLAY_RECORD), f.payload(LAYOUT_RECORD)), (kept.clone(), Some(shown.to_payload())));
     assert_eq!(f.layer.layout_hint(Direction::Undo).map(|hint| hint.target), Some(theme_step));
     assert!(committed(&f.layout(Direction::Undo).unwrap()));
     f.publish("a");
@@ -1015,11 +1014,106 @@ fn an_arrangement_that_the_settings_give_is_no_step() {
     let order = made(&mut f, stacked(), arranged);
     let step = f.layer.store().log.last().unwrap();
     assert_eq!((step.order, step.history), (order, Some(Stands::Nowhere)));
-    assert_eq!((f.layer.layout_hint(Direction::Undo), f.layer.layout_hint(Direction::Redo)), (None, None));
-    assert_eq!(f.layout(Direction::Undo).unwrap_err().code, code::UNDO_SUPERSEDED);
+    assert_eq!(f.payload(OVERLAY_RECORD), kept, "the change wrote over no step of the settings");
+    assert_eq!(f.layer.layout_hint(Direction::Undo).map(|hint| hint.target), Some(theme_step));
     // The next change of the settings is a step again, from the file as it is now.
     let next = made(&mut f, density("default"), change("c", "d", theme("compact"), theme("default")));
     assert_eq!(f.layer.layout_hint(Direction::Undo).map(|hint| hint.target), Some(next));
+}
+
+/// The solver's settings as their file has them: their own layouts, and the density.
+fn settings(layouts: &[&str], preset: &str) -> Value {
+    let layouts = layouts.iter().map(|id| json::object([("id", text(id))])).collect();
+    json::object([("format", text("overlay")), ("layouts", Value::Array(layouts)), ("theme", theme(preset))])
+}
+
+/// The change from the settings `from` to `to`, of the parts in which they differ.
+fn between(from: &Value, to: &Value) -> Change {
+    let part = |of: &Value, name: &str| (name.to_owned(), of.get(name).unwrap().clone());
+    let differ = |of: &Value| {
+        let names = ["layouts", "theme"].into_iter().filter(|name| from.get(name) != to.get(name));
+        names.map(|name| part(of, name)).collect()
+    };
+    let digest = |of: &Value| c600_digest::sha256_hex(of.canonical().as_bytes());
+    Change {
+        base: digest(from),
+        next: digest(to),
+        before: differ(from),
+        after: differ(to),
+        ..change("a", "b", theme("x"), theme("y"))
+    }
+}
+
+/// Never: a new form of the window that a script gave takes away the undo and the redo of the keys and the look. Each
+/// goes on from the settings that it knows, under the arrangement that stands now, also after a reopen. An arrangement
+/// that the solve does not know, and other keys or another look, are still a change that it does not go over.
+#[test]
+fn a_new_arrangement_keeps_the_steps_of_the_settings() {
+    let mut f = customised("");
+    let mut now = settings(&[], "default");
+    f.layer.set_settings(now.clone(), false);
+    let mut to = |f: &mut Fixture, next: Value, operation: Operation| {
+        let staged = f.layer.stage_customisation(&[operation], between(&now, &next)).unwrap();
+        assert!(completed(&f.apply(&staged)));
+        f.layer.take_overlay_step().expect("the host publishes it");
+        f.layer.set_settings(next.clone(), false);
+        now = next;
+        f.last_order().unwrap()
+    };
+    let first = to(&mut f, settings(&[], "compact"), density("compact"));
+    let second = to(&mut f, settings(&[], "comfortable"), density("comfortable"));
+    to(&mut f, settings(&["stacked"], "comfortable"), stacked());
+    let hints = |layer: &CommandLayer| {
+        [Direction::Undo, Direction::Redo].map(|direction| layer.layout_hint(direction).map(|hint| hint.target))
+    };
+    assert_eq!(hints(&f.layer), [Some(second), None]);
+
+    // Not in force: an arrangement from elsewhere, and another look under an arrangement that the solve knows.
+    let log = f.layer.store().log.len();
+    for other in [settings(&["elsewhere"], "comfortable"), settings(&["stacked"], "default")] {
+        f.layer.set_settings(other, false);
+        assert_eq!(f.layer.availability(LAYOUT_UNDO_ROW).unwrap_err().code, code::REVISION_CHANGED);
+        assert_eq!(code_of(&f.layout(Direction::Undo).unwrap()), code::REVISION_CHANGED);
+    }
+    assert_eq!(f.layer.store().log.len(), log, "nothing was written");
+    f.layer.set_settings(settings(&["stacked"], "comfortable"), false);
+
+    let step = |f: &mut Fixture, direction: Direction, preset: &str, then: [Option<u64>; 2]| {
+        assert!(committed(&f.layout(direction).unwrap()), "{direction:?} to {preset}");
+        let step = f.layer.take_overlay_step().expect("the host publishes it");
+        assert_eq!(step.parts(), &[("theme".to_owned(), theme(preset))].into_iter().collect());
+        f.layer.set_settings(settings(&["stacked"], preset), false);
+        assert_eq!(hints(&f.layer), then);
+        let store = f.layer.store().clone();
+        let mut again = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+        again.set_provenance(Box::new(Reader));
+        again.set_settings(settings(&["stacked"], preset), false);
+        assert_eq!((again.recovery(), hints(&again)), (None, then));
+        *f = Fixture { layer: again, shell: Shell::new(Secret::fixed(SECRET), "again"), frames: HeadlessFrames::new() };
+    };
+    step(&mut f, Direction::Undo, "compact", [Some(first), Some(second)]);
+    step(&mut f, Direction::Undo, "default", [None, Some(first)]);
+    step(&mut f, Direction::Redo, "compact", [Some(first), Some(second)]);
+    step(&mut f, Direction::Redo, "comfortable", [Some(second), None]);
+}
+
+/// The first build in which a change of the arrangement stands in no history wrote it under the name of the settings'
+/// changes. Such a solve opens with the histories that it had, and what it did is still told.
+#[test]
+fn an_arrangement_under_the_settings_name_opens() {
+    let mut f = customised("a");
+    let staged = f.layer.stage_customisation(&[density("compact")], change("a", "b", theme("a"), theme("compact")));
+    assert!(completed(&f.apply(&staged.unwrap())));
+    f.publish("b");
+    let panes = |id: &str| [("layouts".to_owned(), Value::Array(vec![json::object([("id", text(id))])]))].into();
+    let arranged = Change { before: panes("one"), after: panes("two"), ..change("b", "c", theme("x"), theme("y")) };
+    let staged = f.layer.stage_customisation(&[stacked()], arranged.clone()).unwrap();
+    assert!(completed(&f.apply(&staged)));
+    let mut store = f.layer.store().clone();
+    store.log.last_mut().unwrap().records[0].name = OVERLAY_RECORD.into();
+    let again = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+    assert_eq!((again.recovery(), again.layout_hint(Direction::Undo)), (None, None));
+    assert_eq!(again.settings_step().map(|step| step.change.clone()), Some(arranged));
 }
 
 /// A step of the layout history waits until the one before it is with the host, which alone carries out what no file

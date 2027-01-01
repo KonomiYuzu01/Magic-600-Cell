@@ -17,10 +17,10 @@
 //! ## A document in an answer
 //!
 //! Every answer names a document by the same object, `{"document", "number", "kind", "file", "sha256", "edit", "dirty",
-//! "readable"}`: its id; the number of this opening of it, which no other opening in the session has; `script` or `log`; its
-//! file as `file.document.open` takes it, or null while it is untitled; the SHA-256 and the number of its text (`edit`, new
-//! with every change of the text); whether no file holds that text for certain, which is so while a save of it is under
-//! way; and whether the text is UTF-8. What is not known is null.
+//! "readable"}`: its id; the number of this opening of it, which no other opening in the session has; `script`, `log` or
+//! `notebook`; its file as `file.document.open` takes it, or null while it is untitled; the SHA-256 and the number of its
+//! text (`edit`, new with every change of the text); whether no file holds that text for certain, which is so while a save
+//! of it is under way; and whether the text is UTF-8. What is not known is null.
 //! [`m6h_documents`] lists one for each open document, [`m6h_document`] adds the text, and [`m6h_edit_document_on`] answers the
 //! new one.
 //!
@@ -76,10 +76,12 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use c600_command::code::{COMMIT_FATE, ENGINE_LOST};
 use c600_command::documents::{
-    DocumentKind, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
-    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_EXPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
+    DocumentKind, Documents, Opened, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
+    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_EXPORT_ROW,
+    RECORD_FILE_ROW, SESSION_DOCUMENT,
 };
 use c600_command::filter::{FilterRef, SavedFilterRef, FILTER_SAVE_ROW};
+use c600_command::layer::kept::{Boxed, Shelf};
 use c600_command::{
     CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Recording, Status, Table, SCRAMBLE_ROW,
 };
@@ -108,7 +110,7 @@ const NAMES: [&str; 5] = ["documents", "modules", "provenance", "recording", "vi
 
 /// The files that a document, a save, an export or a session's log of this program has. One table for every session of
 /// every host: the thread of an ended session keeps the file that it writes from the next session, until it has ended.
-static PLACES: LazyLock<Places> = LazyLock::new(Places::default);
+pub(crate) static PLACES: LazyLock<Places> = LazyLock::new(Places::default);
 
 /// The active version of each user module, by its closure digest in hex: that of a program which the host installed
 /// ([`crate::programs::m6h_set_program`]), and what the shell says of a module whose rows it runs itself
@@ -138,6 +140,7 @@ pub struct Services {
     versions: Versions,
     documents: Option<(Folders, SharedDocuments)>,
     pub(crate) views: Option<SessionViews>,
+    pub(crate) backup: crate::backup::Desk,
     pub(crate) setups: crate::setups::Setups,
     pub(crate) effects: crate::readings::effects::Effects,
     pub(crate) laying: crate::readings::places::Laying,
@@ -358,8 +361,9 @@ pub(crate) fn keep_documents(
     match documents(layer, kernel, folder) {
         Ok((folders, documents)) => {
             let end = Arc::new(JobEnd::default());
-            layer.set_documents(Box::new(documents.clone()));
-            layer.set_document_worker(Box::new(documents.worker(end.clone())), end);
+            let (service, worker) = crate::backup::keep(&services.backup, layer.store(), &documents, &end);
+            layer.set_documents(service);
+            layer.set_document_worker(worker, end);
             services.documents = Some((folders, documents));
         }
         Err(reason) => {
@@ -490,12 +494,36 @@ pub unsafe extern "C" fn m6h_open_folder(handle: *mut ShellHost, folder: *const 
     }
 }
 
-/// The session's documents: `{"version", "session", "epoch", "folders", "session_file", "active", "documents", "drafts",
-/// "moved", "recordings", "opening"}`. `session` and `epoch` name the opening of the session that the answer is of, as a receipt's revisions do;
-/// `folders` are the names of the open folders; `session_file` is where the live session's log is saved, a document's name
+/// The document `told` with its place in the box (ADR-D01.79): `shelf`, one of `notes`, `tools`, `results`, `trials` and
+/// `pictures`, and `pinned`, whether it stays as a tab. They are those of the record that its file has in `places`, and
+/// without one the shelf of its kind and no pin. A document that came back without its file has the place of that one.
+fn shelved(mut told: Value, open: &[Opened], places: &BTreeMap<String, Boxed>) -> Value {
+    let id = told.get("document").and_then(Value::as_str);
+    let of = open.iter().find(|of| Some(of.document.as_str()) == id);
+    let place = of.and_then(|of| places.get(of.file.as_ref()?)).cloned().unwrap_or_default();
+    let shelf = place.shelf.map(Shelf::name).or_else(|| of.map(|of| of.kind.shelf()));
+    if let Value::Object(fields) = &mut told {
+        fields.insert("shelf".to_owned(), shelf.map_or(Value::Null, text));
+        fields.insert("pinned".to_owned(), Value::Bool(place.pinned == Some(true)));
+    }
+    told
+}
+
+/// The files that have a place in the box of `layer`'s solve.
+fn places(layer: &CommandLayer<JournalStore>) -> BTreeMap<String, Boxed> {
+    layer.in_the_box().map(|(file, place)| (file.to_owned(), place)).collect()
+}
+
+/// The session's documents: `{"version", "session", "epoch", "folders", "session_file", "active", "documents", "box",
+/// "looking", "drafts", "moved", "recordings", "opening"}`. `session` and `epoch` name the opening of the session that the
+/// answer is of, as a receipt's revisions do; `folders` are the names of the open folders; `session_file` is where the live session's log is saved, a document's name
 /// only after a save as; `active` is the document that the last `file.document.new` or `.open` gave, or null when it is
-/// closed; each document is the module's object, with `detached` and `place` while it has no file, or none that has its text,
-/// for a reason that lies outside the program (`DocumentStore::listed`): the path in `place` is for the window alone; `drafts` is [`Services::drafts`]. `moved` lists the files that
+/// closed; each document is the module's object, with `shelf` and `pinned` ([`shelved`]), and with `detached` and `place`
+/// while it has no file, or none that has its text, for a reason that lies outside the program (`DocumentStore::listed`):
+/// the path in `place` is for the window alone; `box` lists the files that have a place in the box, open or closed, each as
+/// `{"file", "kind", "shelf", "pinned", "document", "there"}` and a notebook with `pictures` (`DocumentStore::in_the_box`),
+/// where `there` and `pictures` are of the last [`m6h_look_at_box`], and `looking` says whether one is under way; a document
+/// without a file of its own is in `documents` alone; `drafts` is [`Services::drafts`]. `moved` lists the files that
 /// an export wrote and whose folder was found moved after that (`{"file", "code", "message"}`); the export is completed all
 /// the same, and this can come after its receipt. `recordings` are the session's, by name:
 /// `{"name", "steps", "playable", "why"}`, with the number of steps, whether `recording.play` plays it now, and null or why
@@ -511,13 +539,18 @@ pub unsafe extern "C" fn m6h_documents(handle: *mut ShellHost) -> i32 {
         with_host(handle, |shell| {
             let turns = shell.turns()?;
             let revision = turns.position().revision.clone();
-            let recordings = turns.layer().map(|layer| recordings(layer));
+            let of_layer = |layer: &mut CommandLayer<JournalStore>| (Some(recordings(layer)), places(layer));
+            let (recordings, places) = turns.layer().map(of_layer).unwrap_or_default();
             let services = open(shell)?;
-            let recordings = recordings.ok().filter(|_| !services.absent.contains_key("recording"));
+            let recordings = recordings.filter(|_| !services.absent.contains_key("recording"));
             let (folders, documents) = services.documents()?;
             let names = folders.names().iter().map(|name| text(name)).collect();
+            let looking = documents.looking();
             let fields = documents.with(|store| {
-                let rows = store.open_documents().into_iter().filter_map(|id| store.listed(id).ok()).collect();
+                let open = store.opened();
+                let told = store.open_documents().into_iter().filter_map(|id| store.listed(id).ok());
+                let rows = told.map(|told| shelved(told, &open, &places)).collect();
+                let boxed = store.in_the_box(places.iter().map(|(file, place)| (file.as_str(), place.clone())));
                 json::object([
                     ("session", text(&revision.session)),
                     ("epoch", Value::Int(revision.epoch as i64)),
@@ -525,12 +558,35 @@ pub unsafe extern "C" fn m6h_documents(handle: *mut ShellHost) -> i32 {
                     ("session_file", text(store.session_file())),
                     ("active", store.active().map_or(Value::Null, text)),
                     ("documents", Value::Array(rows)),
+                    ("box", boxed),
+                    ("looking", Value::Bool(looking)),
                     ("drafts", store.drafts()),
                     ("moved", store.moved()),
                     ("recordings", recordings.unwrap_or(Value::Null)),
                 ])
             });
             shell.answer = versioned(stamped(fields, &shell.opening));
+            Ok(())
+        })
+    }
+}
+
+/// Begins a look at the disk for the files in the box: whether each one is there, and which pictures its notebooks have.
+/// The answer, `{"version", "looking"}`, waits for no disk. The look is taken beside the frame, and [`m6h_documents`] has
+/// what it found once its `looking` is false. A call while one is under way has the box of that call looked at after it.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_look_at_box(handle: *mut ShellHost) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let files = shell.turns()?.layer().map(|layer| places(layer).into_keys().collect());
+            let documents = &open(shell)?.documents()?.1;
+            documents.look_at(files.unwrap_or_default());
+            shell.answer = versioned(json::object([("looking", Value::Bool(documents.looking()))]));
             Ok(())
         })
     }
@@ -1064,11 +1120,13 @@ pub(super) unsafe fn invoke(
                     fields.insert("scramble".to_owned(), Value::Object(made));
                 }
             }
-            // The solver is told where the solve from before the import is kept.
+            // The solver is told where the solve from before the import is kept, and what stays in the file.
             if row == LOG_IMPORT_ROW && matches!(receipt.status, Status::Committed(_)) {
-                let kept = shell.turns.as_mut().and_then(|turns| turns.layer().ok()?.import_checkpoint().map(text));
-                if let (Value::Object(fields), Some(kept)) = (&mut answer, kept) {
-                    fields.insert("checkpoint".to_owned(), kept);
+                let layer = shell.turns.as_mut().and_then(|turns| turns.layer().ok());
+                let kept = layer.map(|layer| (layer.import_checkpoint().map(text), layer.import_left_out().told()));
+                if let (Value::Object(fields), Some((kept, left))) = (&mut answer, kept) {
+                    let kept = kept.map(|kept| ("checkpoint", kept));
+                    fields.extend(kept.into_iter().chain(left).map(|(name, value)| (name.to_owned(), value)));
                 }
             }
             // The document's own file is no question of a yes: its text is shown first ([`m6h_document_file`]).

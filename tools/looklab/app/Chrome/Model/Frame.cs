@@ -28,6 +28,12 @@ public sealed class PaneNode
     public int Least(int pane, int pair, int edge) => !IsSplit ? Tabs.Contains(FrameModel.Pair) ? pair : pane
         : Horizontal ? A!.Least(pane, pair, edge) + edge + B!.Least(pane, pair, edge) : Math.Max(A!.Least(pane, pair, edge), B!.Least(pane, pair, edge));
     public IEnumerable<string> Panes() => IsSplit ? A!.Panes().Concat(B!.Panes()) : Tabs;
+    // The part of it that has something to show where some panes are gone: itself, or the one side that is left, or null. What is gone stays stored.
+    public PaneNode? Seen(Func<string, bool> gone)
+    {
+        if (!IsSplit) return Tabs.All(gone) ? null : this;
+        PaneNode? a = A!.Seen(gone), b = B!.Seen(gone); return a != null && b != null ? this : a ?? b;
+    }
     public PaneNode Clone()
     {
         if (IsSplit) return Split(Horizontal, Ratio, A!.Clone(), B!.Clone());
@@ -38,7 +44,11 @@ public sealed class PaneNode
 public sealed class DockState
 {
     public List<string> Panels { get; } = new();
-    public string? Open { get; set; }
+    private string? open;
+    public string? Open { get => open; set { open = value; if (value != null) Missing = null; } }
+    // The panel that a stored arrangement has open here and this window does not hold. It is stored on until another one is opened in its
+    // place, so an arrangement that went through this window still opens as it was where the panel is.
+    public string? Missing { get; set; }
     // B31: the panel an explicit open showed while the dock was folded to its rail; it shows over the fold until the
     // dock's open panel changes. The fold rule itself is the frame's.
     public string? Revealed { get; set; }
@@ -59,8 +69,30 @@ public sealed class FrameModel
     public IReadOnlyDictionary<DockSide, DockState> Docks { get; } = new SortedDictionary<DockSide, DockState>
         { [DockSide.Left] = new(), [DockSide.Right] = new(), [DockSide.Bottom] = new() };
     public PaneNode Centre { get; private set; } = PaneNode.Group(Pair);
+    // Whether a pane is one that the window had and has no more: an arrangement from before opens without it and keeps its name.
+    public Func<string, bool> Gone { get; set; } = _ => false;
+    public PaneNode Seen => Centre.Seen(Gone) ?? Centre;
     public string PairArrangement { get; private set; } = "side";
     public double PairRatio { get; private set; } = .5;
+    // Where the pair stands in a room that is not made for it: `main`, as it is arranged here, or `corner`, as one live picture (ADR-D01.36).
+    public static readonly IReadOnlyList<string> PairPlaces = Array.AsReadOnly(new[] { "main", "corner" });
+    public string PairPlace { get; private set; } = "main";
+    // Whether an act or an arrangement named the place. An arrangement from before the rooms names none.
+    public bool PairPlaced { get; private set; }
+    // What stands in the window while the pair is the picture: the work, and the panes on the pair's own side, which go under the picture.
+    // Null while the pair is large, or stands alone: then there is no work to give its room to.
+    public (PaneNode Work, PaneNode Views, IReadOnlyList<PaneNode> Under)? Corner
+    {
+        get
+        {
+            if (PairPlace != "corner" || OnlyPairShown || Seen is not { IsSplit: true } all) return null;
+            bool first = all.A!.Panes().Contains(Pair); PaneNode side = first ? all.A! : all.B!;
+            return (first ? all.B! : all.A!, Find(side, Pair)!, Groups(side).Where(group => !group.Tabs.Contains(Pair) && group.Seen(Gone) != null).ToArray());
+        }
+    }
+    private static IEnumerable<PaneNode> Groups(PaneNode node) => node.IsSplit ? Groups(node.A!).Concat(Groups(node.B!)) : new[] { node };
+    // The panels that the arrangement names and this window does not hold in any dock.
+    public IReadOnlyList<string> Missing => Docks.Values.Select(dock => dock.Missing).OfType<string>().Where(id => !Docks.Values.Any(dock => dock.Panels.Contains(id))).ToArray();
     public bool FocusMode { get; private set; }
     public bool PairMaximised { get; private set; }
     // The last refusal, for the frame to show; cleared by the next accepted change.
@@ -124,8 +156,8 @@ public sealed class FrameModel
 
     private FrameModel Twin()
     {
-        var twin = new FrameModel { Centre = Centre.Clone(), PairArrangement = PairArrangement, PairRatio = PairRatio, FocusMode = FocusMode, PairMaximised = PairMaximised };
-        foreach (var (side, dock) in Docks) { twin.Docks[side].Panels.AddRange(dock.Panels); twin.Docks[side].Open = dock.Open; }
+        var twin = new FrameModel { Centre = Centre.Clone(), PairArrangement = PairArrangement, PairRatio = PairRatio, PairPlace = PairPlace, PairPlaced = PairPlaced, FocusMode = FocusMode, PairMaximised = PairMaximised };
+        foreach (var (side, dock) in Docks) { twin.Docks[side].Panels.AddRange(dock.Panels); twin.Docks[side].Open = dock.Open; twin.Docks[side].Missing = dock.Missing; }
         return twin;
     }
 
@@ -216,12 +248,23 @@ public sealed class FrameModel
         return Accept(own => own.SetPairArrangement(arrangement, ratio));
     }
 
+    public bool SetPairPlace(string place)
+    {
+        if (!PairPlaces.Contains(place)) return Refuse("the main pair stands in the main place or in the corner");
+        (PairPlace, PairPlaced) = (place, true);
+        return Accept(own => own.SetPairPlace(place));
+    }
+
     // Maximising either main view maximises the pair; focus mode keeps only the pair (ADR-D01.36).
     public bool SetPairMaximised(bool on) { PairMaximised = on; return Accept(own => own.SetPairMaximised(on)); }
     public bool SetFocusMode(bool on) { FocusMode = on; return Accept(own => own.SetFocusMode(on)); }
     public bool OnlyPairShown => FocusMode || PairMaximised;
     // The least width of the two main views together, as they are arranged.
     public int PairLeast => PairArrangement == "side" ? 2 * FrameFit.MinViewWidth + FrameFit.Divider : FrameFit.MinViewWidth;
+    // The least width of what stands between the side panels, where a free pane has at least `pane`.
+    public int CentreLeast(int pane) => OnlyPairShown ? PairLeast
+        : Corner is { } corner ? corner.Work.Least(pane, PairLeast, FrameFit.Divider) + FrameFit.Divider + Math.Max(FrameFit.MinViewWidth, corner.Under.Count > 0 ? pane : 0)
+        : Centre.Least(pane, PairLeast, FrameFit.Divider);
 
     private static PaneNode? Find(PaneNode node, string pane) =>
         node.IsSplit ? Find(node.A!, pane) ?? Find(node.B!, pane) : node.Tabs.Contains(pane) ? node : null;
@@ -291,13 +334,15 @@ public sealed class FrameModel
     // ADR-D03.3: the free pane the solver opened, activated or moved last. "Move pane" moves it where it names none.
     // It is not part of a stored arrangement.
     public string? LastFree { get; private set; }
+    // How often a pane was brought or chosen: the one that is brought again is wanted again.
+    public int Brought { get; private set; }
 
     // Opens a pane, or moves an open one, beside or into the group that holds the target pane.
     public bool Drop(string pane, string target, DropZone zone)
     {
         if (string.IsNullOrWhiteSpace(pane)) throw J.Error("pane", "empty pane id");
         if (DropReason(pane, target, zone) is { } reason) return Refuse(reason);
-        LastFree = pane;
+        LastFree = pane; Brought++;
         Centre = Dropped(pane, target, zone);
         return Accept(own => own.Drop(pane, target, zone), () => new[] { pane, target });
     }
@@ -347,7 +392,7 @@ public sealed class FrameModel
         if (group == null) return Refuse($"{pane} is not open");
         int at = group.Tabs.IndexOf(pane); bool shown = group.Active == at;
         group.Active = at;
-        if (pane != Pair) LastFree = pane;
+        if (pane != Pair) { LastFree = pane; Brought++; }
         return Accept(own => shown || !own.IsOpen(pane) || own.Activate(pane));
     }
 
@@ -393,6 +438,12 @@ public sealed class FrameModel
         using JsonDocument d = J.Parse(stored);
         return d.RootElement.TryGetProperty(ByHand, out JsonElement own) ? own.GetRawText() : stored;
     }
+    // Whether two stored arrangements say the same, however they are written.
+    public static bool Same(string a, string b)
+    {
+        if (a == b) return true;
+        try { using JsonDocument one = J.Parse(a), two = J.Parse(b); return JsonElement.DeepEquals(one.RootElement, two.RootElement); } catch (JsonException) { return false; }
+    }
     // The arrangement that is shown, whoever made it.
     public string Plain() => Text(null);
     // The arrangement as the solver's hand left it: what is told as rearranged, and what is written to a file.
@@ -406,9 +457,12 @@ public sealed class FrameModel
         {
             w.WriteStartObject();
             w.WriteStartObject("docks");
-            foreach (var dock in Docks) { if (dock.Value.Open == null) w.WriteNull(Name(dock.Key)); else w.WriteString(Name(dock.Key), dock.Value.Open); }
+            foreach (var dock in Docks) { if ((dock.Value.Open ?? dock.Value.Missing) is not { } panel) w.WriteNull(Name(dock.Key)); else w.WriteString(Name(dock.Key), panel); }
             w.WriteEndObject();
-            w.WriteStartObject("pair"); w.WriteString("arrangement", PairArrangement); w.WriteNumber("ratio", PairRatio); w.WriteEndObject();
+            w.WriteStartObject("pair"); w.WriteString("arrangement", PairArrangement); w.WriteNumber("ratio", PairRatio);
+            // Only where it is said: every arrangement from before has no such key, and a build that knows none of it still reads the others.
+            if (PairPlaced) w.WriteString("place", PairPlace);
+            w.WriteEndObject();
             w.WriteBoolean("focus", FocusMode);
             w.WritePropertyName("centre"); Write(w, Centre);
             if (beside != null) { w.WritePropertyName(ByHand); w.WriteRawValue(beside.Plain()); }
@@ -446,7 +500,7 @@ public sealed class FrameModel
     private bool Put(string stored, bool maximised, bool lays)
     {
         string? byHand = null;
-        PaneNode centre; string arrangement; double ratio; bool focus;
+        PaneNode centre; string arrangement; string? place = null; double ratio; bool focus;
         var open = new Dictionary<DockSide, string?>();
         try
         {
@@ -464,7 +518,8 @@ public sealed class FrameModel
                 JsonElement value = docks.GetProperty(Name(side));
                 open[side] = value.ValueKind == JsonValueKind.Null ? null : J.String(value, Name(side));
             }
-            JsonElement pair = root.GetProperty("pair"); J.Keys(pair, "pair", "arrangement", "ratio");
+            JsonElement pair = root.GetProperty("pair"); if (pair.ValueKind == JsonValueKind.Object && pair.TryGetProperty("place", out JsonElement stands)) { J.Keys(pair, "pair", "arrangement", "ratio", "place"); place = J.String(stands, "place"); }
+            else J.Keys(pair, "pair", "arrangement", "ratio");
             arrangement = J.Text(pair, "arrangement"); ratio = J.Number(pair.GetProperty("ratio"), "ratio");
             JsonElement f = root.GetProperty("focus");
             if (f.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw J.Error("focus", "expected true or false");
@@ -474,8 +529,13 @@ public sealed class FrameModel
         catch (Exception ex) when (ex is FormatException or JsonException or KeyNotFoundException) { return Refuse("the stored arrangement cannot be read: " + ex.Message); }
         if (CentreReason(centre, StoredGives) is { } broken) return Refuse(broken);
         if (!PairArrangements.Contains(arrangement) || !(ratio >= .2 && ratio <= .8)) return Refuse("the stored arrangement gives a main view less than a fifth of the pair");
-        foreach (DockSide side in Docks.Keys) Docks[side].Open = open[side] is { } id && Docks[side].Panels.Contains(id) ? id : null;
-        Centre = centre; PairArrangement = arrangement; PairRatio = ratio; FocusMode = focus; PairMaximised = maximised;
+        if (place != null && !PairPlaces.Contains(place)) return Refuse("the stored arrangement puts the main pair where it cannot stand");
+        foreach (DockSide side in Docks.Keys)
+        {
+            bool held = open[side] is not { } id || Docks[side].Panels.Contains(id);
+            Docks[side].Open = held ? open[side] : null; Docks[side].Missing = held ? null : open[side];
+        }
+        Centre = centre; PairArrangement = arrangement; PairRatio = ratio; (PairPlace, PairPlaced) = (place ?? PairPlaces[0], place != null); FocusMode = focus; PairMaximised = maximised;
         FrameModel? own = null;
         if (itself == 0 && byHand != null) { own = Twin(); if (!own.Put(byHand, maximised, false)) own = null; }
         if (itself == 0) hand = own;
@@ -564,7 +624,7 @@ public sealed class IconSet
     private IconSet(string font, string codepoints, IReadOnlyDictionary<string, IconEntry> icons) { Font = font; Codepoints = codepoints; Icons = icons; }
 }
 
-// The shipped workspace presets (ADR-D01.38): Solve, Script, Analyse, Reference, and Finish (K2 gap package 8a). The id of Finish ends
+// The shipped workspace presets (ADR-D01.38): the four rooms, Solve, Write, Research and Review, and the lessons. The id of Review ends
 // in a hyphen, which no layout that a solver saved has (LayoutKeeps.FileId): theirs may have its name, and neither hides the other.
 public sealed class WorkspaceSet
 {

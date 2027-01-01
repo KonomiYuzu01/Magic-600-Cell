@@ -45,6 +45,18 @@ fn set_legacy_open_options(options: &mut OpenOptions, share_writes: bool) {
 #[cfg(not(windows))]
 fn set_legacy_open_options(_: &mut OpenOptions, _: bool) {}
 
+/// `FILE_ATTRIBUTE_REPARSE_POINT`.
+const REPARSE_POINT: u32 = 0x400;
+
+/// Whether what has the Windows attributes `attributes` and the reparse tag `tag` is a link: a name that leads to another
+/// place, as a symbolic link and a junction do. Windows marks these tags as name surrogates, and nothing else is one. The
+/// files of a synchronised folder and those of a volume that joins equal data are reparse points too, and are the files that
+/// they seem to be.
+pub fn is_link(attributes: u32, tag: u32) -> bool {
+    const NAME_SURROGATE: u32 = 0x2000_0000;
+    attributes & REPARSE_POINT != 0 && tag & NAME_SURROGATE != 0
+}
+
 /// Directory entry metadata for preservation checks. Times are in nanoseconds from the platform's epoch.
 /// `id`, where available, is the device and inode. Last access time is deliberately excluded.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -61,7 +73,16 @@ pub struct EntryMetadata {
     pub links: Option<u64>,
 }
 
-/// Records metadata for the entry itself. Windows reparse points are marked as links.
+impl EntryMetadata {
+    /// Whether the entry is a Windows reparse point of any kind: a link, or a file that a synchronising program keeps. For
+    /// a caller who may touch neither.
+    pub fn reparse_point(&self) -> bool {
+        cfg!(windows) && self.attributes.is_some_and(|attributes| attributes & REPARSE_POINT != 0)
+    }
+}
+
+/// Records metadata for the entry itself. On Windows `link` is what [`is_link`] says, which is std's own rule for a path and
+/// for a handle: std reads the reparse tag and does not tell it.
 pub fn entry_metadata(path: &Path) -> io::Result<EntryMetadata> {
     Ok(describe_entry(&fs::symlink_metadata(path)?))
 }
@@ -95,11 +116,7 @@ fn describe_entry(metadata: &Metadata) -> EntryMetadata {
 fn set_platform_metadata(metadata: &Metadata, entry: &mut EntryMetadata) {
     use std::os::windows::fs::MetadataExt;
 
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    let attributes = metadata.file_attributes();
-    entry.link |= attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
-    entry.regular &= !entry.link;
-    entry.attributes = Some(attributes);
+    entry.attributes = Some(metadata.file_attributes());
     entry.created = Some(i128::from(metadata.creation_time()) * 100);
     entry.written = Some(i128::from(metadata.last_write_time()) * 100);
 }

@@ -198,9 +198,10 @@ class ShellProject(unittest.TestCase):
         self.assertEqual(csharp_list("Exports", "HostLibrary.cs"), exports)
         # K2 P1: each package's exports live in its own Rust module and are declared in its own partial class file.
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
-        for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Research": "research", "Overlay": "overlay",
+        for package, source_name in {"Services": "services", "Acts": "acts", "Filters": "filters", "Lifecycle": "lifecycle", "Import": "lifecycle/import", "Research": "research", "Overlay": "overlay",
                                      "Observation": "observation", "Views": "own_views", "Readings": "readings", "Place": "place",
-                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past"}.items():
+                                     "Details": "jumble/mod", "Solves": "solves", "Evidence": "evidence", "Films": "films", "Past": "past",
+                                     "Backup": "backup"}.items():
             module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{source_name}.rs")
             partial_file = "HostLibrary.Films.cs" if package == "Past" else f"HostLibrary.{package}.cs"
             partial = text(PROJECT / partial_file)
@@ -209,7 +210,7 @@ class ShellProject(unittest.TestCase):
                              re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6h_[a-z_]+)\(', module), package)
             self.assertIn(f"{package}Exports", csharp, "Load resolves the package's exports")
         rust_owners = dict(re.findall(r"pub const M6H_JOB_([A-Z]+): u32 = (\d+);", results))
-        self.assertEqual(rust_owners, {"SESSION": "0", "VIEW": "1", "RESEARCH": "2", "OPENING": "3"})
+        self.assertEqual(rust_owners, {"SESSION": "0", "VIEW": "1", "RESEARCH": "2", "OPENING": "3", "IMPORT": "4"})
         self.assertEqual({name.upper(): value for name, value in
                           re.findall(r"public const uint Job(\w+) = (\d+);", csharp)}, rust_owners)
         rust_version = re.search(r"pub const M6H_ABI_VERSION: u32 = (\d+);", source)
@@ -1870,7 +1871,7 @@ class ShellDocks(unittest.TestCase):
     named panel stays shut (Frame.cs), which left both Solve docks shut until B4a."""
 
     def test_every_dock_panel_a_layout_names_is_on_that_side(self):
-        chrome = text(PROJECT / "ShellChrome.cs")
+        chrome = text(PROJECT / "ShellChrome.cs") + text(PROJECT / "ShellParts.cs")
         placed = {}
         for side, panel in re.findall(r"\(DockSide\.(\w+), \"([\w.]+)\"", chrome):
             placed.setdefault(panel, set()).add(side.lower())
@@ -1883,7 +1884,7 @@ class ShellDocks(unittest.TestCase):
             for side, panel in layout["arrangement"]["docks"].items():
                 if panel is not None:
                     self.assertIn(side, placed.get(panel, set()), f"{layout['name']}: {panel} is not in the {side} dock")
-        self.assertEqual([layout["name"] for layout in layouts], ["Solve", "Script", "Analyse", "Learn", "Finish", "Gallery"])
+        self.assertEqual([layout["name"] for layout in layouts], ["Solve", "Write", "Research", "Learn", "Review", "Gallery"])
 
 class SampleMode(unittest.TestCase):
     """B4a: ADR-D01's whole frame in the product shell on sample data (launch.py --sample), with Look Lab's sample
@@ -2504,6 +2505,29 @@ class D02NameCap(unittest.TestCase):
         rows = json.loads(text(ROOT / "tools" / "looklab" / "data" / "design" / "command-rows-d02.json"))["commands"]
         self.assertTrue({"jumble.cap.name", "jumble.cap.unname", "jumble.capmap.threshold.set", "jumble.capmap.threshold.clear"}
                         <= {row["id"] for row in rows if row["request"] == "CR-14"})
+
+    def test_the_over_views_expectation_sees_each_part(self):
+        # K0: the run fails for a press that reaches the puzzle, for a button that is not there and for a look that was not written.
+        run = shell_module("d02_run")
+        script = json.loads(text(SHELL / "d02_scripts" / "k0-over-views.json"))
+        self.assertEqual(sum("over_views" in step for step in script["steps"]), 5)
+        self.assertIn("k0-over-views", run.ON_FIXTURE)
+        self.assertNotIn("k0-over-views", run.IN_SAMPLE_MODE)
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        self.assertIn('step.TryGetProperty("over_views", out _)', driver)
+        self.assertIn("_doing = ShellOverViews.Play(_frame);", driver)
+        look = "over views 2 (PairPlace, StateBand) wrong 0"
+        steps = ["start", look, "command work.layout.set layout:script", look, "click PairPlace", "wait 1501 ms", look, "click PairPlace", "wait 1502 ms",
+                 look, look]
+        good = [{"do": step, "camera_turns": 4, "pick": {"clicked": 7}} for step in steps]
+        self.assertEqual(run.EXPECT["k0-over-views"](good, {}, "wj-ia-300"), [])
+        for at, change in ((3, {"do": "over views 1 (PairPlace) wrong 1: Button PairPlace: drag"}), (6, {"do": "over views 1 (StateBand) wrong 0"}),
+                           (4, {"do": "click PairPlace (not found)"}), (9, {"do": "wait 9 ms"}), (5, {"pick": {"clicked": 8}}), (8, {"camera_turns": 5}),
+                           (1, {"do": look + " no free picture"}), (10, {"do": "over views 0 () wrong 0 no free picture"})):
+            with self.subTest(at=at, change=change):
+                bad = [dict(row) for row in good]
+                bad[at].update(change)
+                self.assertNotEqual(run.EXPECT["k0-over-views"](bad, {}, "wj-ia-300"), [])
 
     def test_the_name_cap_expectation_sees_each_part(self):
         run = shell_module("d02_run")
@@ -4926,7 +4950,7 @@ class SolveState(unittest.TestCase):
                          + [("ShellPick.Captured", "given"), ("ShellPick.Captured", "turn"), ("ShellPick.Inner", "Held")])
 
     def test_what_is_cleared_is_cleared_by_the_calls_it_names(self):
-        self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*var typed = [^;]*;\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")
+        self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*var typed = [^;]*;\s*var filter = [^;]*;\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")
         self.assertEqual(solve_state.Reader().wrong(self.ledger), [], "renderer/shell/solve-state.json says of these what the "
                                                                       "code does not do")
 

@@ -1,0 +1,29 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "k0-over-views",
+  "resolution": "1600x1000",
+  "state": "wj-ia-300",
+  "note": "K0: what stands over the picture of a view has its own presses, and the puzzle has none of them. The step over_views rests the pointer all over both openings, asks the engine what is under it, and gives each control that it finds a press, a drag, a press with Ctrl, the right button and the wheel through the window's own input: the camera, the pan, the zoom and the picks stand as they stood. The rooms put the button that moves the two views over Global's picture, once beside the room's work and once in its corner; a click on it there moves the views and picks nothing. Then the Library and the palette lie over the views.",
+  "steps": [
+    {"wait_ms": 4000},
+    {"over_views": true},
+    {"command": "work.layout.set", "argument": "layout:script"},
+    {"wait_ms": 1500},
+    {"over_views": true},
+    {"click_control": "PairPlace"},
+    {"wait_ms": 1501},
+    {"over_views": true},
+    {"click_control": "PairPlace"},
+    {"wait_ms": 1502},
+    {"command": "work.layout.set", "argument": "layout:solve"},
+    {"wait_ms": 1503},
+    {"command": "macro.base.open"},
+    {"wait_ms": 1504},
+    {"over_views": true},
+    {"chord": "Space"},
+    {"wait_ms": 1505},
+    {"over_views": true},
+    {"chord": "Escape"},
+    {"wait_ms": 1506}
+  ]
+}

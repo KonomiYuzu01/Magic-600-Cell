@@ -5,21 +5,21 @@
     "radial.workspace": {
       "label": "Workspaces",
       "entries": [
-        {"command": "work.layout.set", "argument": "layout:solve", "label": "Workspace: Solve"},
-        {"command": "work.layout.set", "argument": "layout:script", "label": "Workspace: Script"},
-        {"command": "work.layout.set", "argument": "layout:analyse", "label": "Workspace: Analyse"},
+        {"command": "work.layout.set", "argument": "layout:solve", "label": "Room: Solve"},
+        {"command": "work.layout.set", "argument": "layout:script", "label": "Room: Write"},
+        {"command": "work.layout.set", "argument": "layout:analyse", "label": "Room: Research"},
         {"command": "work.layout.set", "argument": "layout:reference", "label": "Workspace: Learn"},
-        {"command": "work.layout.set", "argument": "layout:finish-", "label": "Workspace: Finish"},
+        {"command": "work.layout.set", "argument": "layout:finish-", "label": "Room: Review"},
         {"command": "work.layout.set", "argument": "layout:gallery", "label": "Workspace: Gallery"}
       ]
     }
   },
   "bindings": [
-    {"key": "1", "context": "global", "command": "work.layout.set", "argument": "layout:solve", "label": "Workspace: Solve"},
-    {"key": "2", "context": "global", "command": "work.layout.set", "argument": "layout:script", "label": "Workspace: Script"},
-    {"key": "3", "context": "global", "command": "work.layout.set", "argument": "layout:analyse", "label": "Workspace: Analyse"},
+    {"key": "1", "context": "global", "command": "work.layout.set", "argument": "layout:solve", "label": "Room: Solve"},
+    {"key": "2", "context": "global", "command": "work.layout.set", "argument": "layout:script", "label": "Room: Write"},
+    {"key": "3", "context": "global", "command": "work.layout.set", "argument": "layout:analyse", "label": "Room: Research"},
     {"key": "4", "context": "global", "command": "work.layout.set", "argument": "layout:reference", "label": "Workspace: Learn"},
-    {"key": "5", "context": "global", "command": "work.layout.set", "argument": "layout:finish-", "label": "Workspace: Finish"},
+    {"key": "5", "context": "global", "command": "work.layout.set", "argument": "layout:finish-", "label": "Room: Review"},
     {"key": "F", "context": "global", "command": "layout.focus.toggle"},
     {"key": "M", "context": "global", "command": "layout.maximise.toggle"},
     {"key": "Ctrl+B", "context": "global", "command": "file.document.compile"},

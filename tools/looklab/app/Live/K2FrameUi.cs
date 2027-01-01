@@ -37,7 +37,7 @@ internal static class K2FrameUi
         frame.States.Say(Special.Recording, StateBand.Recording(true), () => { left++; frame.States.Say(Special.Recording, null); }); await Frames(3);
         Rect2 band = Part<Control>("StateBandScroll").GetGlobalRect(); Check(Views().SequenceEqual(stood), "a view moved when the band came");
         Check(band.Size.Y > 0 && Math.Abs(band.Position.Y - stood.Max(view => view.Position.Y)) < 1 && band.End.Y < stood.Min(view => view.End.Y) && band.End.X > stood[1].Position.X, $"the band is at {band}, the views at {string.Join(" and ", stood)}");
-        foreach (Rect2 view in stood) Check(frame.OnBand(new Vector2(view.GetCenter().X, band.GetCenter().Y)) && frame.ViewUnder(new Vector2(view.GetCenter().X, band.GetCenter().Y)) == null, "a press on the band is the view's beneath it");
+        foreach (Rect2 view in stood) Check(frame.OwnerAt(new Vector2(view.GetCenter().X, band.GetCenter().Y)) is { Over: not null, View: null, On: PressOn.Keyless }, "a press on the band is the view's beneath it");
         Check(frame.ViewUnder(stood[0].GetCenter()) != null, "the view beside the band has no press");
         frame.Model.SetFocusMode(true); await Frames(4); Check(Seen<Control>("StateBandScroll") is { } still && still.GetGlobalRect().Position.Y >= frame.Global.Slot.GetGlobalRect().Position.Y - 1, "focus mode has no band, or it is off the view");
         frame.Model.SetFocusMode(false); await Frames(4); Check(Views().SequenceEqual(stood), "the views are not as they were before focus mode");
@@ -77,7 +77,7 @@ internal static class K2FrameUi
         frame.Model.RevealDock(DockSide.Right, panels[0], true); await Frames(4);
         Control drawer = Part<Control>("RightDrawer"); float wide = drawer.Size.X;
         Check(wide >= least && frame.DrawerOpen, $"the drawer is {wide} px wide"); Check(Part<Control>("GlobalFrame").GetGlobalRect().IsEqualApprox(views), "the views moved for a drawer");
-        Check(frame.OnDrawer(drawer.GetGlobalRect().GetCenter()), "a press on the drawer would be the view's");
+        Check(frame.OwnerAt(drawer.GetGlobalRect().GetCenter()).View == null, "a press on the drawer would be the view's");
         frame.Reveal(DockSide.Right, panels[1]); await Frames(4); Check(Math.Abs(Part<Control>("RightDrawer").Size.X - wide) < 1, "another panel opened by a row changes the width");
         int pressed = 0; void Heard(InputEvent input) { if (input is InputEventMouseButton { Pressed: true }) pressed++; }
         Vector2 puzzle = views.Position + new Vector2(views.Size.X / 4, views.Size.Y / 2); Point(puzzle); await Frames(2);

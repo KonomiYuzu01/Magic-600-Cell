@@ -960,7 +960,7 @@ internal static partial class Program
         string[] expected =
         {
             "Key F6: Theme: next of the six presets → unbound", "Key F9: unbound → tool.mine.count", "Layout Gallery: views side by side", "Layout Mine: new", "Layout Old: removed", "Layout Learn: views stacked",
-            "Layout Script: panes rearranged", "Layout solve: Solve → Puzzle", "Density: Compact → Comfortable", "Contrast (Graphite): 1.000 → 1.100", "Colour of state.stale (Paper): shipped → 0.5 0.12 80",
+            "Layout Write: panes rearranged", "Layout solve: Solve → Puzzle", "Density: Compact → Comfortable", "Contrast (Graphite): 1.000 → 1.100", "Colour of state.stale (Paper): shipped → 0.5 0.12 80",
             "Key C (with Global chosen): Show or hide 600-cell frame → unbound", "panels.mine: changed",
             // Of the file's entries, those that no line above says: one that stands already, and one that is not in force.
             "Theme: Graphite", "Contrast (Paper): 1.000", "Not in use: tools.residuals: tool replacements are not in this build",
@@ -2022,7 +2022,7 @@ internal static partial class Program
     {
         var host = new K2C1Host(); var window = new K2C1Window(host); FrameModel model = window.Model;
         // A collapsed dock, another panel in a dock, a pane that is closed and one that is moved; the sizes at their limits, and one that a drag gives.
-        window.Pick("analyse"); Check(model.ToggleDock(DockSide.Left, "library") && model.ShowDock(DockSide.Right, "history") && model.Close("canvas") && model.MoveToEdge("research", DropZone.Left), "a panel stays: " + model.Refusal);
+        window.Pick("analyse"); Check(model.ToggleDock(DockSide.Left, "library") && model.ShowDock(DockSide.Right, "history") && model.Drop("reference", "preview", DropZone.Tab) && model.Close("preview") && model.MoveToEdge("research", DropZone.Left), "a panel stays: " + model.Refusal);
         Check(model.Resize(model.Centre, 0) && model.Resize(model.Centre.B!, 1) && model.SetPairArrangement("stacked", .2), "a size stays: " + model.Refusal); window.Tracker.Record();
         window.Pick("gallery"); Check(model.Drop("history", "gallery", DropZone.Tab) && model.SetPairArrangement("side", .8) && model.Resize(model.Centre, 1 / 3.0), "a drag: " + model.Refusal); window.Tracker.Record();
         window.Pick("script"); window.SaveAs("Bl\u00f6cke 4D"); window.UseKeySet("own-keys"); window.Tracker.Record();

@@ -76,8 +76,6 @@ namespace Magic600.Shell.D02
         internal bool Holds => Pending || Model.Working != null || unread != 0;
         // ADR-D03 C11: whether the script's pending overlay is switched on (preview.overlay.script.toggle flips it).
         internal bool ScriptOverlay => preview.Overlay;
-        // Whether the check list lies over a point of the frame.
-        internal static bool Listed(Vector2 at) => active is { bar: { } bar } && GodotObject.IsInstanceValid(bar) && bar.Look.IsVisibleInTree() && bar.Look.GetGlobalRect().HasPoint(at);
         internal static byte[]? Overlay => active?.overlay;
         internal static byte[]? MovingAt(ulong revision) =>
             active is { } current && current.Model.Pending is { Status: PreviewStatus.Ready } pending &&
@@ -390,7 +388,7 @@ namespace Magic600.Shell.D02
                 moved = uncheckedPrefix = null;
                 order.Begin();
                 if (frame.Model.IsOpen(Pane)) frame.Bind(Pane, ViewBinding.PreviewOf(pending.Id));
-                else frame.AddPane(Pane, "Preview", panel, ViewBinding.PreviewOf(pending.Id), () => panel.DrawnOpenings().Select(p => p.Rect));
+                else frame.AddPane(Pane, "Preview", panel, ViewBinding.PreviewOf(pending.Id), () => panel.Fits ? panel.DrawnOpenings().Select(p => p.Rect) : [], () => Model.Pending != null);
                 Open();
                 SetOverlay(); Dress();
                 return;
@@ -674,10 +672,6 @@ namespace Magic600.Shell
         private D02.ShellPreview? repairPreview;
         // The style slot that no filter and no slice uses, so that a preview's pane leaves out nothing.
         private const uint PreviewSlot = 4;
-        private PaneSpec[] previewPanes = Array.Empty<PaneSpec>(), panedPreview = Array.Empty<PaneSpec>();
-        // The host's first pane for the preview, and whether it had no picture for them when they were asked last.
-        private uint previewFirst;
-        private bool previewWaits;
 
         internal D02.ShellPreview? AttachPreview(ChromeFrame frame, JumbleHost jumble, CommitBar bar,
             Func<(double, double[])> motion, Action<string, ulong> committed, Action<string, string?> execute, Func<string, string, UserEvent?, SentCall?> send) =>
@@ -687,51 +681,14 @@ namespace Magic600.Shell
                     () => !_session || KeysWaiting, () => _chrome?.Feed.Last?.Moment)
                 : null;
 
-        private (Rect2I Area, PaneLayout? Layout) PreviewOpenings(Rect2I global, Rect2I area, PaneLayout? main)
+        private void SeatPreview()
         {
-            previewPanes = Array.Empty<PaneSpec>();
-            if (repairPreview is not { Pending: true } preview || global.Size.X <= 0 || global.Size.Y <= 0) return (area, main);
-            var primary = main is { } pair ? pair.Panes.Select(p => p with { Rect = p.Rect.Offset(pair.Surface.X, pair.Surface.Y) }).ToArray()
-                : new[] { new PaneSpec("Global", new PaneRect(global.Position.X, global.Position.Y, global.Size.X, global.Size.Y)) };
-            bool split = main != null && (D02.ShellRaw.On ? D02.ShellRaw.PaneKey.Antipode : D02.ShellSlice.Split);
-            var extras = preview.Openings(primary.Length + (split ? 1 : 0)).ToArray();
-            if (extras.Length == 0) return (area, main);
-            // K2 P4-05: what lies outside the window is on no screen, so a pane that does not fit is not drawn at all.
-            var size = DisplayServer.WindowGetSize();
-            var room = new PaneRect(0, 0, size.X, size.Y);
-            bool fits = extras.All(p => ViewPanes.Inside(room, p.Rect));
-            preview.Room(fits);
-            if (!fits) return (area, main);
-            // Containers can be between layouts while a pane is opening or the window is being resized.
-            if (extras.Any(p => primary.Any(o => p.Rect.Overlaps(o.Rect))) ||
-                (extras.Length == 2 && extras[0].Rect.Overlaps(extras[1].Rect))) return (area, main);
-            var all = ViewPanes.Layout(primary.Concat(extras).ToArray());
-            var s = all.Surface;
-            previewPanes = all.Panes.Skip(primary.Length).ToArray();
-            return (new Rect2I(s.X, s.Y, s.Width, s.Height), main == null ? null : new PaneLayout(s, all.Panes.Take(primary.Length).ToArray()));
-        }
-
-        // The host gives a preview's picture only for the state that it draws: not between a commit and the first frame of the new state,
-        // and not once the preview is stale. Panes that are laid out anew just then stay empty and are asked again at each step. The step
-        // itself goes on: a frame has to be drawn, or the new state never comes.
-        private void SetPreviewPanes(HostLibrary library, uint first)
-        {
-            previewFirst = first; previewWaits = false;
-            foreach (var pane in previewPanes)
-            {
-                var rect = pane.Rect;
-                Require(library, "m6h_set_pane", library.SetPane(_host, first, HostLibrary.View,
-                    rect.X, rect.Y, (uint)rect.Width, (uint)rect.Height, PreviewSlot));
-                uint flags = HostLibrary.PanePreview;
-                if (pane.View == "Preview before") flags |= HostLibrary.PanePreviewBefore;
-                if (library.SetPaneFlags(_host, first, flags) != HostLibrary.Ok)
-                {
-                    Require(library, "m6h_clear_pane", library.ClearPane(_host, first));
-                    previewWaits = true;
-                }
-                first++;
-            }
-            panedPreview = previewPanes;
+            if (repairPreview is not { Pending: true } preview) return;
+            var extras = preview.Openings(_seats.Taken).Select(p => new ViewSeat(p.View, HostLibrary.View, p.Rect, PreviewSlot,
+                HostLibrary.PanePreview | (p.View == "Preview before" ? HostLibrary.PanePreviewBefore : 0))).ToArray();
+            // K2 P4-05: what lies outside the window is on no screen, so a pane that does not fit is not drawn at all. K0: nor is one that got
+            // no opening of the core for any other reason. It says so, and what lies behind it is not shown under the name of the preview.
+            if (extras.Length > 0) preview.Room(AskFor(D02.ShellPreview.Pane, "Preview", extras) == SeatAnswer.Taken);
         }
     }
 }

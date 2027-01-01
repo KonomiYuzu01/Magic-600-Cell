@@ -118,6 +118,7 @@ pub use c600_render_ffi::CoreFunctions;
 use c600_render_ffi::DllCore;
 
 pub mod acts;
+pub mod backup;
 pub mod charts;
 pub mod computing;
 mod deferred;
@@ -510,12 +511,16 @@ pub struct ShellHost {
     pub lifecycle: lifecycle::Lifecycle,
     /// The solve that is being opened beside this one ([`lifecycle::m6h_lifecycle_start`]).
     openings: lifecycle::Openings,
+    /// The 0.4 solve that is looked at or imported ([`lifecycle::import`]).
+    imports: lifecycle::Imports,
     pub research: research::Research,
     pub observation: observation::Observation,
     /// K2: what the read of a piece's place keeps ([`place`]).
     places: place::Places,
     /// K2: the look at the user's solves ([`solves`]).
     solves: solves::Solves,
+    /// K2: the look at a backup ([`backup`]).
+    looks: backup::Looks,
     pub jumble: jumble::Jumble,
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
@@ -747,10 +752,12 @@ impl ShellHost {
             results: results::Results::default(),
             lifecycle: lifecycle::Lifecycle::default(),
             openings: lifecycle::Openings::default(),
+            imports: lifecycle::Imports::default(),
             research: research::Research::default(),
             observation: observation::Observation::default(),
             places: place::Places::default(),
             solves: solves::Solves::default(),
+            looks: backup::Looks::default(),
             jumble: jumble::Jumble::default(),
             overlay,
             keys: keys::Keys::default(),
@@ -1464,9 +1471,10 @@ impl ShellHost {
     }
 
     /// Delivers the view jobs that ended, polls the host, closes the runs it ended, and polls the research session, the
-    /// observation of the jumbled solve and the solve that is being opened.
+    /// observation of the jumbled solve, the solve that is being opened and the 0.4 solve that is being imported.
     fn poll(&mut self) -> Result<(), Failure> {
         self.land_opening();
+        self.land_import();
         self.observe(false);
         self.poll_jumble();
         self.poll_pose_trees();

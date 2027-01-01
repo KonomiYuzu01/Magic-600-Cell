@@ -737,11 +737,11 @@ internal static partial class Program
             else Check(now.Command == "work.layout.set" && now.Argument == was.Argument && now.Label == was.Label, was.Key + " is not work.layout.set with its layout");
         }
         Sequence(keys.Radials["radial.workspace"].Entries.Select(e => e.Argument), defaults.Radials["radial.workspace"].Entries.Select(e => e.Argument), "the layout radial's entries changed");
-        // The undo classes, from the frozen table: the layout history for the one, the session for the other.
+        // The undo classes: a change of room or of a room's arrangement by this row stands in no history (ADR-D03.7), the older row keeps the session's.
         using (JsonDocument table = JsonDocument.Parse(tableText))
         {
             string Undo(string id) => table.RootElement.GetProperty("commands").EnumerateArray().Single(row => row.GetProperty("id").GetString() == id).GetProperty("undo").GetString()!;
-            Equal(Undo("work.layout.set"), "layout", "the undo class of work.layout.set"); Equal(Undo("workspace.set"), "workspace", "the undo class of workspace.set");
+            Equal(Undo("work.layout.set"), "none", "the undo class of work.layout.set"); Equal(Undo("workspace.set"), "workspace", "the undo class of workspace.set");
         }
         // T and D are let go; theme and density have no single key; the finder has exactly one.
         string[] here = { Keymap.Global };
@@ -792,8 +792,8 @@ internal static partial class Program
         // The frame's key path: a held-back key is neither claimed nor run, and a typed key is left to a text field.
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
         Check(frame.Contains("public Func<string, bool>? KeyHeldBack { get; set; }", StringComparison.Ordinal)
-            && frame.Contains("return KeyHeldBack?.Invoke(key) != true && Keys?.Resolve(key, KeyContexts()) is { } binding && (can == null || can(binding));", StringComparison.Ordinal)
-            && frame.Contains("if (KeyHeldBack?.Invoke(key) == true) return false;", StringComparison.Ordinal), "the frame does not hold a key back");
+            && frame.Contains("if (KeyHeldBack?.Invoke(key) == true) return false;\n        return Keys?.Resolve(key, KeyContexts()) is { } binding ? can == null || can(binding) : SeatSteps.Words.ContainsKey(key) || HasSecond && SecondSteps.Words.ContainsKey(key);", StringComparison.Ordinal)
+            && frame.Contains("if (KeyHeldBack?.Invoke(key) == true) return false;\n        if (waits)", StringComparison.Ordinal), "the frame does not hold a key back");
         Check(frame.Contains("public bool TextFocusKeepsKeys { get; set; }", StringComparison.Ordinal)
             && frame.Contains("if (TextFocusKeepsKeys && KeyMapModel.TypesText(key.CtrlPressed, key.AltPressed, key.MetaPressed, key.Unicode)", StringComparison.Ordinal),
             "the frame does not leave a typed key to a text field");

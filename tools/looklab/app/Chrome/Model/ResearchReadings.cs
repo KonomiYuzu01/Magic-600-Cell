@@ -43,7 +43,7 @@ public sealed record ResearchFile(string Name, string Shown, bool Writes, ulong 
     public string Line => Shown + " · " + (State == "error" ? "not added: " + Why : State == "ready" && Writes ? "to write" : State) + (Sha256 is { } sha ? " · sha256 " + sha : "");
 }
 
-public sealed class ResearchDesk
+public sealed class ResearchDesk : IClaimHost
 {
     public const string OpenAction = "open", LastAction = "last", FilesAction = "files", ImportAction = "import", CloseAction = "close", AgainAction = "again", StopAction = "stop", AllAction = "all";
     public const string Word = "evidence.word", Import = "research.archive.import";
@@ -73,7 +73,8 @@ public sealed class ResearchDesk
     };
 
     // Args takes the name of the file that the row Needs, which may change until the row goes out.
-    private sealed record Ask(string Row, Func<string?, string> Args, string Key, string? Needs = null);
+    // Told is of a row that the claims sent (IClaimHost): its end goes there, once, and nowhere into the pane's lists.
+    private sealed record Ask(string Row, Func<string?, string> Args, string Key, string? Needs = null, Action<ClaimTold>? Told = null);
     private sealed record Sent(Ask Ask, string Command, string Request, ulong Job, double Since);
 
     private readonly IResearchHost host;
@@ -105,6 +106,11 @@ public sealed class ResearchDesk
     public bool UnitMode { get; set; }
     public string? UnitRoot { get; set; }
     public LiveResearch? Model { get; private set; }
+    /// <summary>The solver's own claims of the open session, or null.</summary>
+    public ClaimPages? Claims { get; private set; }
+    // What the solver typed in the claims of a folder and did not save: it is there again when that folder is.
+    private readonly Dictionary<string, IReadOnlyDictionary<string, ClaimTyping>> kept = new(StringComparer.OrdinalIgnoreCase);
+    private long sent;
     public IReadOnlyList<ResearchFile> Files { get; private set; } = Array.Empty<ResearchFile>();
     /// <summary>Files in the opened folder (or the unit's `files`), shown by bare name only while the session is open.</summary>
     public IReadOnlyList<FolderFile> FolderFiles { get; private set; } = Array.Empty<FolderFile>();
@@ -141,7 +147,7 @@ public sealed class ResearchDesk
         return controls;
     }
 
-    private static bool Readable(ResearchFile file) => file.State == "ready" && !file.Writes && file.Sha256 != null;
+    private static bool Readable(ResearchFile file) => file.State == "ready" && !file.Writes && file.Sha256 != null && !file.Name.StartsWith(PictureName, StringComparison.Ordinal);
 
     // --- the session ---------------------------------------------------------------------------------------------------
 
@@ -256,10 +262,12 @@ public sealed class ResearchDesk
         if (Phase == DeskPhase.Opening) jobs.Add(opening);
         if (running is { } at) jobs.Add(at.Job);
         foreach (ulong job in jobs) if (host.Cancel(job).Error is { } why) say("Research: " + Clean(why), true);
+        Ask[] left = queue.ToArray();
         Why = null; queue.Clear(); more = true; next = 0; busy = 0; again = 0;
+        foreach (Ask ask in left) ask.Told?.Invoke(new ClaimTold(null, Stopped, true));
     }
 
-    private void Forget() { Model = null; running = null; more = taught = false; busy = 0; again = 0; queue.Clear(); digests.Clear(); Files = Array.Empty<ResearchFile>(); FolderFiles = Array.Empty<FolderFile>(); known.Clear(); renamed.Clear(); palette.Clear(); root = ""; }
+    private void Forget() { if (Claims is { } claims) kept[folder] = claims.Unsaved(); Claims = null; Model = null; running = null; more = taught = false; busy = 0; again = 0; queue.Clear(); digests.Clear(); Files = Array.Empty<ResearchFile>(); FolderFiles = Array.Empty<FolderFile>(); known.Clear(); renamed.Clear(); palette.Clear(); root = ""; }
 
     private void End(string? why) { Why = why; Forget(); folder = ""; Phase = DeskPhase.Closed; paths.Clear(); }
 
@@ -287,6 +295,7 @@ public sealed class ResearchDesk
             ends[opening] = state == "open" ? TaskState.Ok : state == "cancelled" ? TaskState.Cancelled : TaskState.Failed;
             if (state != "open") { End(Told(status, "message") ?? Stopped); Raise(); return; }
             Phase = DeskPhase.Open; LastFolder = folder; Model = new LiveResearch(this, copy);
+            Claims = new ClaimPages(this, kept.Remove(folder, out var texts) ? texts : null);
             FolderFiles = FileChoice.ListFiles(BrowseRoot);
             Safe.Raise(Opened, folder);
             Read(ResearchRows.RowOf(Model.Tab));
@@ -294,6 +303,7 @@ public sealed class ResearchDesk
         more = false;
         TakeFiles(status.GetProperty("grants"));
         Model!.Move(status.GetProperty("revision").GetRawText(), J.Text(status, "research"));
+        Claims!.Moved(status.GetProperty("revision").GetRawText() + J.Text(status, "research"));
         if (running is { } at) Settle(at);
         if (taught && running == null && !Loading) Rename();
         if (running == null && now < again) more = true;
@@ -480,6 +490,45 @@ public sealed class ResearchDesk
         return (true, "Research: " + (Works.TryGetValue(row, out var work) ? work.Doing : "reading"));
     }
 
+    // --- the claims ----------------------------------------------------------------------------------------------------
+
+    private const string PictureName = "picture/";
+
+    string? IClaimHost.Send(string row, Func<object> args, Action<ClaimTold> told)
+    {
+        if (!ClaimRows.All.Contains(row)) throw new ArgumentException("no row of a claim: " + row);
+        if (Unavailable(row) is { } why) return why;
+        queue.Add(new Ask(row, _ => JsonSerializer.Serialize(args()), row + " #" + ++sent, Told: told));
+        more = true; next = 0; Raise();
+        return null;
+    }
+
+    string? IClaimHost.Show(string digest, string file)
+    {
+        if (Phase != DeskPhase.Open) return NotOpen;
+        bool granted = Grant(PictureName + digest, file, false); Raise();
+        return granted ? null : Why;
+    }
+
+    void IClaimHost.Look() { more = true; }
+
+    /// <summary>The digest that a certificate says its check starts from, or nothing where the checker is not known here.</summary>
+    public string StartOf(string checker, string certificate) => LiveResearch.StartField(checker) is { } field ? Digest(FileOf(certificate), field) : "";
+
+    /// <summary>A picture of a claim, from the folder of the session, or null where it is not there as it was put in. It reads a
+    /// file of up to 16 MiB, so the window asks beside its own thread.</summary>
+    public byte[]? Picture(string digest)
+    {
+        if (Phase != DeskPhase.Open || digest.Length != 64 || !digest.All(char.IsAsciiHexDigitLower)) return null;
+        try
+        {
+            var file = new FileInfo(Path.Combine(folder, "research", "pictures", digest + ".png"));
+            byte[]? bytes = file.Exists && file.Length <= ClaimLimits.PictureBytes ? File.ReadAllBytes(file.FullName) : null;
+            return bytes != null && ClaimLimits.Digest(bytes) == digest ? bytes : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
     // False says that the host is busy and is asked later.
     private bool TakePalette()
     {
@@ -498,12 +547,12 @@ public sealed class ResearchDesk
         {
             Ask ask = queue[0];
             ResearchFile? needs = ask.Needs == null ? null : Files.FirstOrDefault(f => f.Name == ask.Needs);
-            // An import and a check go out when every file has the archive's name.
-            if ((ask.Needs != null || ask.Row == ResearchRows.CheckRun) && Loading) return;
+            // An import and a check go out when every file has the archive's name, and a claim when its pictures are given.
+            if ((ask.Needs != null || ask.Row is ResearchRows.CheckRun or ClaimRows.Make or ClaimRows.Edit) && Loading) return;
             ResearchReply told = needs is { State: not "ready" } ? new(null, needs.Why ?? Stopped) : host.Invoke(ask.Row, ask.Args(ask.Needs));
             if (told.Error?.Contains(LaneFull, StringComparison.Ordinal) == true) { Later(); return; }
             queue.RemoveAt(0);
-            if (told.Error is { } error) { busy = 0; Failed(ask, Clean(error)); continue; }
+            if (told.Error is { } error) { busy = 0; Failed(ask, Clean(error), error); continue; }
             using JsonDocument receipt = J.Parse(told.Answer!);
             running = new Sent(ask, J.Text(receipt.RootElement, "command"), J.Text(receipt.RootElement, "request"), Job(receipt.RootElement), now);
             return;
@@ -525,8 +574,8 @@ public sealed class ResearchDesk
         busy = 0;
         bool stopped = document != null && Optional(reading, "code") == ByUser;
         ends[at.Job] = state != "error" ? TaskState.Ok : stopped ? TaskState.Cancelled : TaskState.Failed;
-        if (state == "error") { Failed(at.Ask, stopped ? Stopped : document == null ? Clean(told.Error!) : Told(reading, "detail") ?? "no reason given"); return; }
-        try { Model!.Take(at.Ask.Row, at.Ask.Key, reading, state == "stale"); }
+        if (state == "error") { Failed(at.Ask, stopped ? Stopped : document == null ? Clean(told.Error!) : Told(reading, "detail") ?? "no reason given", Optional(reading, "code")); return; }
+        try { if (at.Ask.Told is { } end) Told(end, at.Ask.Row, reading, state == "stale"); else Model!.Take(at.Ask.Row, at.Ask.Key, reading, state == "stale"); }
         catch (Exception e) when (e is FormatException or JsonException or InvalidOperationException or KeyNotFoundException) { Failed(at.Ask, "the answer does not read"); return; }
         if (!Works.TryGetValue(at.Ask.Row, out var work)) return;
         JsonElement found = reading.GetProperty("answer").GetProperty("answer");
@@ -534,12 +583,20 @@ public sealed class ResearchDesk
         long Total(string of) => found.GetProperty("totals").GetProperty(of).GetInt64();
         if (at.Ask.Row == Import) say($"Research: imported {Total("present")} · missing {Total("missing")} · unlisted {Total("unlisted")}", Total("unlisted") > 0);
         else say($"Research: {work.Doing} ended", false);
-        foreach (string row in new[] { work.Result, ResearchRows.RowOf(Model.Tab) }.Where(r => r.Length > 0).Distinct()) Read(row);
+        foreach (string row in new[] { work.Result, ResearchRows.RowOf(Model!.Tab) }.Where(r => r.Length > 0).Distinct()) Read(row);
     }
 
-    private void Failed(Ask ask, string why)
+    private static void Told(Action<ClaimTold> end, string row, JsonElement reading, bool stale)
     {
-        if (!Works.ContainsKey(ask.Row)) Model!.Fail(ask.Key, why);
+        JsonElement envelope = reading.GetProperty("answer");
+        if (J.Text(envelope, "row") != row) throw J.Error(row, "the answer names another row");
+        end(new ClaimTold(envelope.GetProperty("answer").Clone(), Earlier: stale));
+    }
+
+    private void Failed(Ask ask, string why, string? code = null)
+    {
+        if (ask.Told is { } end) end(new ClaimTold(null, why, why == Stopped, Changed: code?.Contains(ClaimTold.RevisionChanged, StringComparison.Ordinal) == true));
+        else if (!Works.ContainsKey(ask.Row)) Model!.Fail(ask.Key, why);
         say("Research: " + why, !why.Equals(Stopped, StringComparison.Ordinal));
     }
 
@@ -578,7 +635,7 @@ public sealed class ResearchDesk
 public sealed class LiveResearch : ResearchModel
 {
     private sealed record Held(string Revision, string Research, bool Stale, IReadOnlyList<string> Lines);
-    private static readonly IReadOnlyList<(string Field, string Hint)> Fields = Array.AsReadOnly(new[] { ("checker", "checker"), ("certificate", "file"),
+    internal static readonly IReadOnlyList<(string Field, string Hint)> Fields = Array.AsReadOnly(new[] { ("checker", "checker"), ("certificate", "file"),
         ("inputs", "role=file, role=file"), ("digest", "64 hex digits"), ("level", "poses or labels"), ("puzzle", "jumbling or full") });
 
     public const string InputsField = "inputs=";
@@ -587,6 +644,9 @@ public sealed class LiveResearch : ResearchModel
     private static readonly IReadOnlyList<(string Role, string? Of)> Macro = Array.AsReadOnly(new (string, string?)[] { ("table", "start_table"), ("jams", "catalogue"), ("menu", null) });
     private static readonly IReadOnlyDictionary<string, (IReadOnlyList<(string Role, string? Of)> Roles, string Digest)> Takes =
         new[] { "s15.macro", "s16.macro", "s17.macro" }.ToDictionary(id => id, _ => (Macro, "table_digest"), StringComparer.Ordinal);
+
+    // The certificate's own name for the digest that this checker starts from, or null.
+    internal static string? StartField(string checker) => Takes.TryGetValue(checker, out var its) ? its.Digest : null;
 
     private readonly ResearchDesk desk;
     private readonly Dictionary<string, (string Role, string File)[]> takes = new(StringComparer.Ordinal);

@@ -20,7 +20,9 @@
 //! A run is bound to a claim's text by being started from the claim: the host keeps the claim and the digest of its text
 //! at that moment with the run ([`Start`]), and no edit moves it to another text or another claim. A run that was started
 //! elsewhere can be named among what was tried and is never the check. That the certificate says what the sentence says
-//! is the solver's own statement, made by starting the run from the claim.
+//! is the statement of whoever started the run from the claim: the solver, or a script of theirs with a certificate that
+//! may be its own. The host keeps with the start which of the two it was ([`By`]), and `started_by` says it beside every
+//! verdict, whoever attached the run.
 //!
 //! Beside the verdict stands whether its checks read the run's start state (`start`), and the page says what the run was
 //! about: its pinned input, each checker, each certificate and the start state the checker read. A claim that took a
@@ -52,7 +54,7 @@
 use std::collections::BTreeMap;
 
 use c600_checkers::{CheckReport, Verdict};
-use c600_command::{code, Error, RecordValue, WorkspaceRecord};
+use c600_command::{code, Caller, Error, RecordValue, WorkspaceRecord};
 use c600_digest::sha256_hex;
 use c600_evidence::scope_phrase;
 use c600_session::persist::codec::{canonical, nat_text, parse, Json};
@@ -106,39 +108,86 @@ pub enum HeldRun<'a> {
     Damaged,
 }
 
-/// The claim and the text that a run was started for. The host makes it with [`start`] when the run begins, keeps it with
-/// the run's record and never changes it.
+/// Who started a run from a claim. The solver's own hand comes first: a check that it started is the solver's, however
+/// often a script starts the same one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum By {
+    Solver,
+    Script,
+}
+
+impl By {
+    pub fn of(caller: &Caller) -> By {
+        match caller {
+            Caller::Shell => By::Solver,
+            Caller::Runtime { .. } => By::Script,
+        }
+    }
+
+    fn json(self) -> Json {
+        Json::text(match self {
+            By::Solver => "solver",
+            By::Script => "script",
+        })
+    }
+}
+
+/// The claim and the text that a run was started for, and who started it. The host makes it with [`start`] when the run
+/// begins, keeps it with the run's record and never changes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Start {
     /// The claim's record, `claim/<id>`.
     pub record: String,
     /// The digest of its sentence and assumptions, as a check's `claims` and a page's have it.
     pub claims: String,
+    pub by: By,
 }
 
 impl Start {
     pub fn json(&self) -> Json {
-        Json::object([("record", Json::text(&self.record)), ("claims", Json::text(&self.claims))])
+        Json::object([
+            ("record", Json::text(&self.record)),
+            ("claims", Json::text(&self.claims)),
+            ("started_by", self.by.json()),
+        ])
     }
 
-    /// The start that a run's record tells of, or none when it is not one.
+    /// The start that a run's record tells of, or none when it is not one. One that does not say who started the run is
+    /// none: nobody may take it for the solver's.
     pub fn read(value: &Json) -> Option<Start> {
-        exact(value, &["record", "claims"]).and_then(|()| part(value, "claims", digest)).ok()?;
+        exact(value, &["record", "claims", "started_by"]).and_then(|()| part(value, "claims", digest)).ok()?;
         let record = value.get("record")?.as_text()?;
         number(record.strip_prefix(RECORD)?)?;
-        Some(Start { record: record.to_owned(), claims: value.get("claims")?.as_text()?.to_owned() })
+        let by = [By::Solver, By::Script].into_iter().find(|by| value.get("started_by") == Some(&by.json()))?;
+        Some(Start { record: record.to_owned(), claims: value.get("claims")?.as_text()?.to_owned(), by })
     }
 }
 
 /// Whether a run was started for a text of a claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Started {
-    /// For this very text.
-    Here,
+    /// For this very text, and by whom.
+    Here(By),
     /// From this claim, and only while it had another text.
     Before,
     /// Never from this claim, as far as the host's records tell.
     Elsewhere,
+}
+
+impl Started {
+    /// What all the `starts` of one run say of the text with the digest `claims` of the claim `record`.
+    pub fn of<'a>(starts: impl Iterator<Item = &'a Start>, record: &str, claims: &str) -> Started {
+        let mut said = Started::Elsewhere;
+        for start in starts.filter(|start| start.record == record) {
+            said = match said {
+                Started::Here(by) if start.claims == claims => Started::Here(by.min(start.by)),
+                _ if start.claims == claims => Started::Here(start.by),
+                Started::Elsewhere => Started::Before,
+                said => said,
+            };
+        }
+        said
+    }
 }
 
 /// What a claim's links and its page ask the research host.
@@ -146,8 +195,8 @@ pub trait Held {
     /// The run whose record has this SHA-256. The host takes the digest of a run's bytes when it takes the run, so no
     /// answer reads them again.
     fn run(&self, sha: &str) -> Option<HeldRun<'_>>;
-    /// Whether the run with this SHA-256 was started for the text that `text` tells of.
-    fn started(&self, sha: &str, text: &Start) -> Started;
+    /// Whether the run with this SHA-256 was started for the text with the digest `claims` of the claim `record`.
+    fn started(&self, sha: &str, record: &str, claims: &str) -> Started;
     /// Whether a claim group is there for a link to its obligation.
     fn obligation(&self, group: &str) -> bool;
     /// Whether the file of the picture with this SHA-256 is there with those bytes.
@@ -238,8 +287,8 @@ pub fn edit(records: &Records, held: &dyn Held, id: &str, revision: u64, edit: &
             return Err(form(reason.into()));
         }
         let run = check.get("run").and_then(Json::as_text).and_then(|run| run.strip_prefix(RUN)).unwrap_or_default();
-        let reason = match held.started(run, &Start { record: name.clone(), claims: now }) {
-            Started::Here => None,
+        let reason = match held.started(run, &name, &now) {
+            Started::Here(_) => None,
             Started::Before => Some(format!(
                 "check: this run was started for another text of {id}; start it again for the present one"
             )),
@@ -256,13 +305,13 @@ pub fn edit(records: &Records, held: &dyn Held, id: &str, revision: u64, edit: &
     Ok((name, record))
 }
 
-/// What a run that begins now is started for: the claim `id` and the text it has. A claim that is not there, or whose
-/// record is damaged, starts none.
-pub fn start(records: &Records, id: &str) -> Result<Start, Error> {
+/// What a run that `by` begins now is started for: the claim `id` and the text it has. A claim that is not there, or
+/// whose record is damaged, starts none.
+pub fn start(records: &Records, id: &str, by: By) -> Result<Start, Error> {
     let present = stored(records, id)
         .ok_or_else(|| unknown(id))?
         .map_err(|reason| Error::new(code::PERSISTENCE_FORMAT, format!("no run is started from {id}: {reason}")))?;
-    Ok(Start { record: format!("{RECORD}{id}"), claims: claims(&present) })
+    Ok(Start { record: format!("{RECORD}{id}"), claims: claims(&present), by })
 }
 
 /// The members of what the solver sent, each one of `known`.
@@ -384,6 +433,7 @@ fn entry(id: &str, record: Result<&Json, &str>, answer: Answer) -> BTreeMap<Stri
         ("sentence".to_owned(), member("sentence")),
         ("verdict".to_owned(), answer.verdict),
         ("start".to_owned(), answer.start),
+        ("started_by".to_owned(), answer.by),
     ])
 }
 
@@ -462,11 +512,12 @@ fn elsewhere(verdict: &Json) -> Json {
     not_checked([ELSEWHERE.to_owned(), format!("there: {kind}")].into_iter().chain(more).collect())
 }
 
-/// What a claim's check says: the verdict, whether the checks that gave it read the run's start state, and what the run
-/// was about. The last two are null when no run speaks for this very sentence.
+/// What a claim's check says: the verdict, whether the checks that gave it read the run's start state, who started the
+/// run, and what the run was about. The last three are null when no run speaks for this very sentence.
 struct Answer {
     verdict: Json,
     start: Json,
+    by: Json,
     checked: Json,
 }
 
@@ -474,27 +525,30 @@ impl Answer {
     /// No run speaks for the claim; the lines say why.
     fn none(lines: &[&str]) -> Answer {
         let lines = lines.iter().map(|line| (*line).to_owned()).collect();
-        Answer { verdict: not_checked(lines), start: Json::Null, checked: Json::Null }
+        Answer { verdict: not_checked(lines), start: Json::Null, by: Json::Null, checked: Json::Null }
     }
 }
 
 fn answer(held: &dyn Held, id: &str, record: &Json) -> Answer {
     let check = |name: &str| record.get("check").and_then(|check| check.get(name)).and_then(Json::as_text);
     let Some(name) = check("run") else { return Answer::none(&[]) };
-    let text = Start { record: format!("{RECORD}{id}"), claims: claims(record) };
-    if check("claims") != Some(text.claims.as_str()) {
+    let text = claims(record);
+    if check("claims") != Some(text.as_str()) {
         return Answer::none(&[CHANGED]);
     }
     let sha = name.strip_prefix(RUN).unwrap_or_default();
     Answer::none(&[match held.run(sha) {
-        Some(HeldRun::Ran(run)) if held.started(sha, &text) == Started::Here => {
-            let (mut verdict, mut start) = said(run);
-            if taken_at(record).is_some_and(|state| state != run.input().digest) {
-                (verdict, start) = (elsewhere(&verdict), None);
+        Some(HeldRun::Ran(run)) => match held.started(sha, &format!("{RECORD}{id}"), &text) {
+            Started::Here(by) => {
+                let (mut verdict, mut start) = said(run);
+                if taken_at(record).is_some_and(|state| state != run.input().digest) {
+                    (verdict, start) = (elsewhere(&verdict), None);
+                }
+                let (start, checked) = (start.map_or(Json::Null, Json::text), about(name, run, by));
+                return Answer { verdict, start, by: by.json(), checked };
             }
-            return Answer { verdict, start: start.map_or(Json::Null, Json::text), checked: about(name, run) };
-        }
-        Some(HeldRun::Ran(_)) => "The run was not started for this sentence.",
+            Started::Before | Started::Elsewhere => "The run was not started for this sentence.",
+        },
         Some(HeldRun::Recorded) => "The run is only a record of an earlier launch; it has to be reproduced first.",
         Some(HeldRun::Damaged) => "The run's record is there, but the run could not be read from it.",
         None => "The run is not there.",
@@ -546,9 +600,9 @@ fn said(run: &CheckRun) -> (Json, Option<&'static str>) {
     (verdict, Some(if read { "read" } else { "not read" }))
 }
 
-/// What a run was about: its pinned input and, for each check, its checker, its certificate and the start state the
-/// checker read itself.
-fn about(name: &str, run: &CheckRun) -> Json {
+/// What a run was about: who started it, its pinned input and, for each check, its checker, its certificate and the start
+/// state the checker read itself.
+fn about(name: &str, run: &CheckRun, by: By) -> Json {
     let input = run.input();
     let checks = run.children().iter().map(|child| {
         let read = child.report.as_ref().and_then(|report| input.bound_by(report)) == Some(true);
@@ -561,6 +615,7 @@ fn about(name: &str, run: &CheckRun) -> Json {
     });
     Json::object([
         ("run", Json::text(name)),
+        ("started_by", by.json()),
         ("input", Json::object([("level", Json::text(&input.level)), ("digest", Json::text(&input.digest))])),
         ("checks", Json::List(checks.collect())),
     ])
@@ -578,7 +633,8 @@ fn number(id: &str) -> Option<i64> {
 /// What the store has under a name. A record whose writing was undone stays there without a value: it is not there for
 /// anyone who reads, and only its number is taken.
 fn there<'a>(records: &'a Records, name: &str) -> Option<&'a RecordValue> {
-    records.get(name)?.value.as_ref()
+    let value: &RecordValue = records.get(name)?.value.as_ref()?;
+    Some(value)
 }
 
 /// The claim `id` as the store has it: `None` when it is not [`there`], and the reason when the record is damaged.

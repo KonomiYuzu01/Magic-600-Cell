@@ -33,7 +33,7 @@ internal static partial class Program
         Equal(RadialHold.Release(.8, -1), RadialRelease.Nothing, "a hold released in the hub");
         // The hub's words while held, and the status line after a release in the hub.
         Equal(RadialHold.Hint(null, null), "Release here: nothing runs", "the hub's line in the hub");
-        Equal(RadialHold.Hint("Workspace: Analyse", null), "Release runs Workspace: Analyse", "the hub's line over an entry");
+        Equal(RadialHold.Hint("Room: Research", null), "Release runs Room: Research", "the hub's line over an entry");
         Equal(RadialHold.Hint("Reset view", "not here"), "Release runs Reset view (unavailable: not here)", "an unavailable entry says why");
         Equal(RadialHold.Let("Workspaces"), "Workspaces: released in the middle, nothing ran", "a release in the hub");
         // Every radial of the keymap is a command bound to a key, so each one can be held.

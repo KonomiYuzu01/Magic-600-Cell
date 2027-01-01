@@ -581,7 +581,7 @@ mod tests {
             panic!("a recipe refused before expansion was expanded")
         }
 
-        fn replay(&self, _: &[&[i32]]) -> Result<crate::package::ReplayedPath, Refusal> {
+        fn replay_from(&self, _: Option<&[i32]>, _: &[&[i32]]) -> Result<crate::package::ReplayedPath, Refusal> {
             unreachable!()
         }
     }

@@ -198,7 +198,7 @@ internal static partial class Program
     {
         string adapter = Repo(K2MarksAdapterPath);
         // Placed at Overlays index 0 beneath Target, buffers, Wanted and found place, and ignores pointer.
-        K2P4InOrder(adapter, "overlay z-order", "Overlays.AddChild(", "Overlays.MoveChild(");
+        K2P4InOrder(adapter, "overlay z-order", "OnViews.AddChild(", "OnViews.MoveChild(");
         Check(adapter.Contains("MoveChild(layer, 0)", StringComparison.Ordinal) || adapter.Contains("MoveChild(marks, 0)", StringComparison.Ordinal), "not placed at overlay index 0");
         Check(adapter.Contains("MouseFilterEnum.Ignore", StringComparison.Ordinal), "takes pointer input from puzzle");
         // Distinct forms: ring (DrawArc), brackets (DrawPolyline), small diamond (DrawPolyline), double ring (two DrawArcs), dashed line + arrow.
@@ -322,7 +322,7 @@ internal static partial class Program
         Check(!PuzzleMarks.Carries("Local", split: true) && !PuzzleMarks.Carries("Local inside", split: true), "a half of Local carries marks");
         // The window's one answer, which also waits for the split that is still on the screen; and each of the three takes it.
         string body = K2P4Body(Repo("renderer/shell/project/Shell.Piece.cs"), "PiecePanes(CorePlaces places)");
-        Check(body.Contains("var split = (D02.ShellSlice.Split || _panedSplit) && !D02.ShellRaw.On;", StringComparison.Ordinal)
+        Check(body.Contains("var split = (D02.ShellSlice.Split || _seats.Split) && !D02.ShellRaw.On;", StringComparison.Ordinal)
             && body.Contains("PuzzleMarks.Carries(pane.Name, split)", StringComparison.Ordinal), "the window does not ask");
         Check(Repo(K2MarksAdapterPath).Contains("(long views, _, _stepPanes) = seat.Panes(tables.Core);", StringComparison.Ordinal), "the marks take the halves");
         Check(Repo("renderer/shell/project/ShellAdapters.Strip.cs").Contains("var (views, _, panes) = seat.Panes(tables.Core);", StringComparison.Ordinal), "the squares take the halves");
@@ -334,7 +334,7 @@ internal static partial class Program
     {
         var drawnArea = new PaneRect(10, 20, 600, 400);
         var aheadOpening = new PaneRect(10, 20, 900, 500);
-        // With Local hidden (_layout == null, _paned.Global == null), drawn rect stays drawnArea while resizing.
+        // With Local hidden (_layout == null, no pane for Global), drawn rect stays drawnArea while resizing.
         PaneRect got = PuzzleMarks.DrawnGlobalRect(null, null, drawnArea, aheadOpening);
         Equal(got, drawnArea, "global pane ran ahead of drawn surface");
         // A press at a sticker whose normalized centre is (0.5, 0.5) lands at drawnArea's centre (310, 220), not aheadOpening's (460, 270).

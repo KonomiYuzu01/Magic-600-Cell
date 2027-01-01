@@ -73,7 +73,9 @@ public sealed class PastView
     public bool MissingEntry { get; private set; }
     public string? Error { get; private set; }
     public long Generation => _generation;
-    public bool CanBindPane => IsOpen && FilmOpen && Wanted != null && _resolvedFor == Wanted && SeekedPos != null && !MissingEntry && Error == null && HasSlot && Fits && _status == "ready";
+    /// <summary>Whether there is a picture to show, with or without room for it. The window measures the stage by this one, or a lost place never comes back.</summary>
+    public bool WantsPane => IsOpen && FilmOpen && Wanted != null && _resolvedFor == Wanted && SeekedPos != null && !MissingEntry && Error == null && _status == "ready";
+    public bool CanBindPane => WantsPane && HasSlot && Fits;
     public bool ShowsPicture => CanBindPane && Drawn != null;
     public event Action? Changed;
 

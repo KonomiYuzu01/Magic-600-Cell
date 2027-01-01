@@ -23,6 +23,7 @@ internal sealed class WindowInput
         _keyMap = keyMap;
         _tuning = tuning;
         frame.Choice = Views = new ViewChoice(kept);
+        Pointer = new PointerGate(frame, _routes, Views);
         frame.KeyWaits = SayFirst;
     }
 
@@ -32,7 +33,7 @@ internal sealed class WindowInput
     /// <summary>A run that brings a session of its own, or the sample: nobody sits before it who could choose a view.</summary>
     internal static bool Measured => ShellChrome.SampleOn || System.Environment.GetEnvironmentVariable("M600_MEASURED") == "1";
 
-    private static bool IsMenu(ChromeOverlay? overlay) => overlay is RadialOverlay or ContextMenuOverlay;
+    private static bool IsMenu(ChromeOverlay? overlay) => ChromeFrame.IsMenu(overlay);
 
     private bool KeyMapPinned => _keyMap() is { Shown.Pinned: true };
 
@@ -96,38 +97,8 @@ internal sealed class WindowInput
         _frame.Say(ViewChoice.First(Bound(ViewChoice.GlobalRow, null), _frame.LocalDrawn ? Bound(ViewChoice.LocalRow, ViewChoice.Choose) : null), true);
     }
 
-    /// <summary>A button of the pointer goes down: a press in a view chooses it, and one that gives the choice up ends it
-    /// (<see cref="InputRoutes.On"/>, <see cref="InputRoutes.EndsChoice(PressOn)"/>). True when the press, up to its release, is the view's.
-    /// drawn: the view that is drawn under the pointer.</summary>
-    internal bool Press(InputEventMouseButton down, string? drawn)
-    {
-        var over = _frame.OverlayAt(down.Position);
-        var canvas = _frame.GetCanvasTransform().AffineInverse() * down.Position;
-        var floats = ShellAdapters.Record.Covers(canvas) || _frame.OnDrawer(down.Position) || OnCheckList(down.Position) || KeyMapPinned && _keyMap()!.GetGlobalRect().HasPoint(canvas);
-        // K2: a left press on a button beside the piece is that button's, and the view that was chosen stays chosen.
-        var beside = down.ButtonIndex == MouseButton.Left && Besides(down.Position);
-        var view = _frame.ViewUnder(down.Position);
-        var on = InputRoutes.On(over != null && !IsMenu(over), IsMenu(over), floats, beside || _frame.Keyless(down.Position), view != null);
-        if (on == PressOn.View) Choose(view!.ViewName);
-        else if (InputRoutes.EndsChoice(on)) Views.End();
-        var own = (MouseButtonMask)(1 << ((int)down.ButtonIndex - 1));
-        return _routes.Press((long)down.ButtonIndex, on, drawn, (down.ButtonMask & ~own & (MouseButtonMask.Left | MouseButtonMask.Right | MouseButtonMask.Middle)) != 0);
-    }
-
-    /// <summary>The view whose press this release ends, or null.</summary>
-    internal string? Release(MouseButton button) => _routes.Release((long)button);
-
-    /// <summary>Whether the button that is down went down in a view.</summary>
-    internal bool Dragging => _routes.Dragging;
-
-    /// <summary>K2: whether a button beside the selected piece or a sign at a view's edge lies there.</summary>
-    internal bool Besides(Vector2 at) => ShellAdapters.Piece.Has(_frame.GetCanvasTransform().AffineInverse() * at) || ShellAdapters.Signs.Has(_frame.GetCanvasTransform().AffineInverse() * at) || OnRecord(at) || OnCheckList(at);
-
-    /// <summary>Whether an overlay or the window of the record has the pointer there.</summary>
-    internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at) || OnCheckList(at);
-    private bool OnCheckList(Vector2 at) => ShellPreview.Listed(_frame.GetCanvasTransform().AffineInverse() * at);
-    // The record's panel, a side panel's drawer or the band of special states: they lie over the views, and what is done there is not the view's.
-    private bool OnRecord(Vector2 at) => ShellAdapters.Record.Covers(_frame.GetCanvasTransform().AffineInverse() * at) || _frame.OverViews(at);
+    /// <summary>What the views have of the pointer.</summary>
+    internal PointerGate Pointer { get; }
 
     internal void EndDrag() => _routes.EndDrag();
 
@@ -155,37 +126,12 @@ public partial class Shell
     private bool RoutePointer(InputEvent input, bool let)
     {
         if (_chrome is not { } chrome) return false;
-        var routes = chrome.Routes;
-        var others = false;
-        switch (input)
-        {
-            case InputEventMouseButton { ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown or MouseButton.WheelLeft or MouseButton.WheelRight } wheel:
-                others = routes.Covered(wheel.Position);
-                break;
-            case InputEventMouseButton { Pressed: true } down:
-                others = !routes.Press(down, ViewAt(down.Position) switch { null => null, HostLibrary.Local => ViewChoice.Local, _ => ViewChoice.Global });
-                break;
-            case InputEventMouseButton up:
-                var from = routes.Release(up.ButtonIndex);
-                others = from == null || let;
-                if (others) break;
-                if (up.ButtonIndex == MouseButton.Left && _viewDrag.Carrying) DropOnLocal(from!, up.Position);
-                // Something opened over the view while the button was down: the camera and the pan end, and it is no click.
-                else if (routes.Covered(up.Position))
-                {
-                    EndGestures();
-                    others = true;
-                }
-                break;
-            case InputEventMouseMotion { ButtonMask: not 0 }:
-                others = !routes.Dragging;
-                break;
-            case InputEventMouseMotion move:
-                // The piece under such a button is not the one that the pointer is on.
-                others = routes.Besides(move.Position);
-                if (others) D02.ShellPick.Point(null);
-                break;
-        }
+        var gate = chrome.Routes.Pointer;
+        var word = gate.See(input, at => ViewAt(at) switch { null => null, HostLibrary.Local => ViewChoice.Local, _ => ViewChoice.Global }, let, _viewDrag.Carrying);
+        if (word == PointerWord.Drop) DropOnLocal(gate.From!, ((InputEventMouseButton)input).Position);
+        else if (word == PointerWord.Cut) EndGestures();
+        else if (word == PointerWord.Away) ShellPick.Point(null);
+        var others = word is PointerWord.No or PointerWord.Cut or PointerWord.Away;
         _menuPointer |= others;
         return others;
     }
@@ -193,7 +139,7 @@ public partial class Shell
     /// <summary>H2.4: the selected piece, dragged out of Global and let go over Local, is what Local frames.</summary>
     private void DropOnLocal(string from, Vector2 at)
     {
-        if (from == ViewChoice.Local || _chrome is not { } chrome || chrome.Routes.Covered(at) || !ReferenceEquals(chrome.Frame.ViewUnder(at), chrome.Frame.Local)) return;
+        if (from == ViewChoice.Local || _chrome is not { } chrome || !ReferenceEquals(chrome.Frame.ViewUnder(at), chrome.Frame.Local)) return;
         if (ShellLocal.Aim() is int cell) chrome.Frame.Say($"Local frames cell {CapNaming.Cell(cell)}, the selected sticker's cell");
     }
 }

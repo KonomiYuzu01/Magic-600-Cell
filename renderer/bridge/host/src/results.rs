@@ -34,7 +34,7 @@
 //! | `preview` | int or null | The preview the command made or used. |
 //! | `job` | int or null | The job it started. |
 //! | `result` | `{type, digest}` or null | The typed result [`m6h_job_result`] reads. |
-//! | `moments` | `[{moment, entry, left, orbit}]` | What a turn of the solver brought home by the labels, in this order: `piece_placed`, when a piece is home for the first time in the solve; `orbit_finished`, one for each `orbit` that has every piece home for the first time; and at most one of the whole puzzle, `colours_restored` or `complete`. `entry` is the action that earned it, `left` the pieces still away from home, and `orbit` is null but for `orbit_finished`. Each moment stands on one receipt. |
+//! | `moments` | `[{moment, entry, left, orbit, block}]` | What a turn of the solver brought home by the labels, in this order: `piece_placed`, when a piece is home for the first time in the solve; `block_joined`, when the last member of the solver's own `block`, `current` or `home`, came to stand right, once in the solve for a block with these members; `orbit_finished`, one for each `orbit` that has every piece home for the first time; and at most one of the whole puzzle, `colours_restored` or `complete`. `entry` is the action that earned it, `left` the pieces still away from home, `orbit` is null but for `orbit_finished`, and `block` but for `block_joined`. Each moment stands on one receipt. |
 //! | `rollback` | `{of, landed, stop}` or null | A rollback's steps: how many it planned, how many landed, and `{status, code, message}` of the one that stopped it, or null. |
 //! | `document` | object or null | The document that a row of the documents was about, answered or refused ([`crate::services`]); null for every other row. |
 //! | `display` | `{state, engine_revision}` | `state` is `current`, `pending` or `awaiting_recovery` when it is read; the first frame at `engine_revision` or later shows the state after the command. |
@@ -78,8 +78,10 @@ pub const M6H_JOB_VIEW: u32 = 1;
 pub const M6H_JOB_RESEARCH: u32 = 2;
 /// The solve that is being opened beside the open one ([`crate::lifecycle::m6h_lifecycle_start`]).
 pub const M6H_JOB_OPENING: u32 = 3;
+/// The 0.4 solve that is being imported ([`crate::lifecycle::import::m6h_import_start`]).
+pub const M6H_JOB_IMPORT: u32 = 4;
 /// The owners' names, by their code.
-pub const OWNERS: [&str; 4] = ["session", "view", "research", "opening"];
+pub const OWNERS: [&str; 5] = ["session", "view", "research", "opening", "import"];
 
 // ----- the extension modules' refusal
 
@@ -368,6 +370,7 @@ pub(crate) fn moment_json(moment: &Moment) -> Value {
         ("entry", number(moment.entry)),
         ("left", number(moment.left as u64)),
         ("orbit", moment.kind.orbit().map_or(Value::Null, |orbit| Value::Int(orbit.into()))),
+        ("block", text(moment.kind.block())),
     ])
 }
 
@@ -518,7 +521,8 @@ pub struct JobRow {
     pub row: Option<String>,
     /// Whether it runs; otherwise it waits.
     pub running: bool,
-    /// How much of it is done and how much there is, in pairs for a repair list and in transactions for an opening;
+    /// How much of it is done and how much there is, in pairs for a repair list, in transactions for an opening and
+    /// in parts for an import;
     /// `None` where nothing counts it.
     pub progress: Option<(u64, u64)>,
 }
@@ -860,6 +864,8 @@ impl ShellHost {
         jobs.extend(self.trees.jobs());
         self.land_opening();
         jobs.extend(self.openings.job());
+        self.land_import();
+        jobs.extend(self.imports.job());
         Ok(jobs)
     }
 
@@ -949,6 +955,11 @@ impl ShellHost {
                 self.settle_views();
             }
             M6H_JOB_OPENING => self.stop_opening(),
+            M6H_JOB_IMPORT => {
+                if let Some(late) = self.stop_import() {
+                    return Ok((false, Some(late)));
+                }
+            }
             _ => unreachable!("validated job owner"),
         }
         Ok((!live(self.jobs()?), None))

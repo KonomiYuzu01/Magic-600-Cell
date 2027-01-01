@@ -272,11 +272,16 @@ fn arrangement(at: &At<'_>) -> Result<Value, Fault> {
         _ => Ok((name, Value::String(docks[name].words()?))),
     };
     let docks = json::object([dock("left")?, dock("right")?, dock("bottom")?]);
-    let pair = fields["pair"].object(&["arrangement", "ratio"], &[])?;
-    let pair = json::object([
-        ("arrangement", Value::String(pair["arrangement"].one_of(&["side", "stacked"])?)),
-        ("ratio", number(pair["ratio"].number(0.2, 0.8)?)),
+    let given = fields["pair"].object(&["arrangement", "ratio"], &["place"])?;
+    let mut pair = json::object([
+        ("arrangement", Value::String(given["arrangement"].one_of(&["side", "stacked"])?)),
+        ("ratio", number(given["ratio"].number(0.2, 0.8)?)),
     ]);
+    // An arrangement from before the rooms does not say it, and that is no other word for `main`: a style with floor plans puts such a
+    // pair where the plan of the room has it.
+    if let (Some(place), Value::Object(fields)) = (given.get("place"), &mut pair) {
+        fields.insert("place".to_owned(), Value::String(place.one_of(&["main", "corner"])?));
+    }
     let mut panes = BTreeSet::new();
     let centre = pane(&fields["centre"], &mut panes)?;
     if !panes.contains(PAIR) {

@@ -232,7 +232,7 @@ class DocumentTabs(unittest.TestCase):
         # D02-CU-05/06: each strip scrolls in its own part of the fitted centre column.
         row = frame.index('if (documentRow != null && !focus) { var part = new FitScroll(documentRow, "DocumentRowScroll", line);')
         self.assertLess(frame.index('new FitScroll(topStrip, "TopStripScroll", line)'), row)
-        self.assertLess(row, frame.index("Control pair = Model.OnlyPairShown ? PairControl() : Node(Model.Centre);"))
+        self.assertLess(row, frame.index("Control pair = Model.OnlyPairShown ? PairControl() : Model.Corner is { } corner ? Cornered(corner.Work, corner.Views, corner.Under) : Node(Model.Seen);"))
         self.assertIn("ChromeWidgets.Detach(documentRow);", frame[frame.index("public override void _ExitTree()"):])
 
 

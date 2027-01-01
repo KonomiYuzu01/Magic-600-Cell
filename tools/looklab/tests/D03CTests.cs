@@ -275,10 +275,11 @@ internal static partial class Program
             FormattableString.Invariant($"{box.Kind} {string.Join("+", box.Panes)} {box.X:0.###},{box.Y:0.###} {box.W:0.###}x{box.H:0.###}")));
         // The arrangement in force: both side docks, the pair left of the editor over the canvas.
         Equal(Lines(LayoutPreviews.Boxes(model)), "dock library 0,0 0.18x1; dock history 0.82,0 0.18x1; view Global 0.18,0 0.192x1; view Local 0.372,0 0.192x1; pane editor 0.564,0 0.256x0.6; pane canvas 0.564,0.6 0.256x0.4", "the boxes of the layout in force");
-        // The Script preset on this frame: the Scripts dock, no right dock, the pair at six tenths, the editor.
+        // Write on this frame: no side dock, the editor over the work's share and the two views above each other in the corner.
         string script = WorkspaceSet.Parse(Read("data/design/workspaces.json")).Stored["script"];
-        Equal(Lines(previews.Boxes(script)), "dock scripts 0,0 0.18x1; view Global 0.18,0 0.246x1; view Local 0.426,0 0.246x1; pane editor 0.672,0 0.328x1", "the boxes of the prepared layout");
-        Sequence(previews.Closes(script), new[] { "library", "history", "canvas" }, "what the prepared layout would close"); Sequence(previews.Opens(script), new[] { "scripts" }, "what it would open");
+        Equal(Lines(previews.Boxes(script)), "pane editor 0,0 0.74x1; view Global 0.74,0 0.26x0.5; view Local 0.74,0.5 0.26x0.5", "the boxes of the prepared layout");
+        Sequence(previews.Closes(script), new[] { "library", "history", "canvas" }, "what the prepared layout would close"); Check(previews.Opens(script).Count == 0, "Write opens more than the editor");
+        string review = WorkspaceSet.Parse(Read("data/design/workspaces.json")).Stored["finish-"]; Sequence(previews.Closes(review), new[] { "library", "editor", "canvas" }, "what Review would close"); Sequence(previews.Opens(review), new[] { "orbits", "record" }, "what Review would open");
         Equal(LayoutPreviews.ClosesLine(new[] { "Library", "History", "Canvas" }), "Closes: Library, History, Canvas", "the line of what closes"); Equal(LayoutPreviews.ClosesLine(Array.Empty<string>()), "Closes no pane", "the line when nothing closes");
         // A stacked pair, a bottom dock and a group with two tabs.
         var other = new FrameModel(); foreach (var dock in model.Docks) foreach (string panel in dock.Value.Panels) other.AddDockPanel(dock.Key, panel);
@@ -365,8 +366,8 @@ internal static partial class Program
         // The pointer's own density and labels steps are not named either.
         Check(desk.Step(() => { desk.Labels = false; changes.Note(); }, pointer: true) && changes.Line == null, "the pointer's labels step was named");
         // Another layout is named by its name; every cell that is new or lies elsewhere is marked.
-        Check(desk.Step(() => { desk.Layout = "analyse"; Check(model.Apply(desk.Presets.Stored["analyse"]), "the Analyse preset was refused"); }, "3"), "a layout switch was not seen");
-        Equal(changes.Text, "Layout: Analyse by 3", "a layout switch");
+        Check(desk.Step(() => { desk.Layout = "analyse"; Check(model.Apply(desk.Presets.Stored["analyse"]), "the room Research was refused"); }, "3"), "a layout switch was not seen");
+        Equal(changes.Text, "Layout: Research by 3", "a layout switch");
         Sequence(changes.Marked, LayoutPreviews.Boxes(model).Select(LayoutChanges.CellId).Where(cell => cell != "dock:library").ToArray(), "the cells of another layout");
         // A change the model refuses changes nothing and names nothing.
         LayoutChange stands = changes.Line!;
@@ -396,8 +397,8 @@ internal static partial class Program
         Check(desk.Step(() => model.SetFocusMode(false), "F"), "focus off was not seen"); changes.Tick(LayoutChanges.BurstSeconds);
         Switch("analyse", "3");
         string line = changes.Text!;
-        Equal(line, "Layout: Analyse (+3 more) by 3", "a burst's line"); Equal(line.Split(' ').Length, 6, "the words of a burst's line");
-        Check(changes.Line is { Kind: LayoutChanges.LayoutKind, What: "Analyse", Others: 3, Key: "3" }, "the parts of a burst's line");
+        Equal(line, "Layout: Research (+3 more) by 3", "a burst's line"); Equal(line.Split(' ').Length, 6, "the words of a burst's line");
+        Check(changes.Line is { Kind: LayoutChanges.LayoutKind, What: "Research", Others: 3, Key: "3" }, "the parts of a burst's line");
         // A pause ends the burst: the next change counts no others.
         desk.Pause();
         Switch("solve", "1");

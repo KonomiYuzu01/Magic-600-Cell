@@ -618,6 +618,8 @@ internal static partial class Program
         tests.AddRange(K2DaysTests());
         // ADR round, P1: one way to turn, and the row of steps.
         tests.AddRange(AdrP1Tests());
+        // K0 of the ADR round: rooms, seats, parts, floor plans and the plain style.
+        tests.AddRange(K2SkeletonTests()); tests.AddRange(K2ViewSeatsTests()); tests.AddRange(AdrTests());
         tests.AddRange(WindowTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)

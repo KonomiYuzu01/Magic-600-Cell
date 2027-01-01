@@ -3,26 +3,35 @@
 use c600_command::{code, Caller, CommandLayer, Direction, MemoryStore, Profile, Secret, Shell, Status, Table};
 use c600_kernel::{
     json::{self, Value},
-    Kernel, ProtectedSet,
+    Kernel, ProtectedSet, Snapshot,
 };
 use std::{
     path::Path,
     sync::{Arc, OnceLock},
 };
 
-fn fixture(profile: Profile) -> (CommandLayer, Shell) {
+fn model() -> Arc<Kernel> {
     static MODEL: OnceLock<Arc<Kernel>> = OnceLock::new();
-    let model = MODEL
+    MODEL
         .get_or_init(|| Arc::new(Kernel::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).unwrap()))
-        .clone();
-    let secret = Secret::launch();
+        .clone()
+}
+
+fn fixture(profile: Profile) -> (CommandLayer, Shell) {
+    let start = model().solved();
+    fixture_at(profile, start)
+}
+
+/// A solve that begins at `start`, as an imported one does at a head that is not solved.
+fn fixture_at(profile: Profile, start: Snapshot) -> (CommandLayer, Shell) {
+    let (model, secret) = (model(), Secret::launch());
     let layer = CommandLayer::new_with_profile(
         model.clone(),
         Table::h08(),
         secret.clone(),
         MemoryStore::default(),
         "solve",
-        model.solved(),
+        start,
         ProtectedSet::none(),
         profile,
     );
@@ -147,7 +156,7 @@ fn retained_reset_stops_at_the_solved_pose_before_an_exit() {
     assert!(matches!(exit.status, Status::Committed(_)), "{:?}", exit.status);
     assert_ne!(layer.revision().digest, labels);
     // A practice copy of the state behind the exit is made with the same retained turns.
-    let way = layer.way_here().unwrap();
+    let way = layer.way_here().unwrap().letters;
     let (mut copy, mut other) = fixture(Profile::Solving);
     commit(&mut copy, &mut other, vec![word(&way)]);
     assert_eq!(copy.revision().digest, layer.revision().digest);
@@ -345,24 +354,59 @@ fn step(layer: &mut CommandLayer, shell: &mut Shell, row: &str) -> Status {
 #[test]
 fn the_way_here_is_the_solvers_own_letter_for_letter() {
     let (mut layer, mut shell) = fixture(Profile::Solving);
-    assert_eq!(layer.way_here().unwrap(), [0; 0]);
+    assert_eq!(layer.way_here().unwrap().letters, [0; 0]);
     commit(&mut layer, &mut shell, vec![word(&[1, 2]), word(&[-2, 5])]);
     commit(&mut layer, &mut shell, vec![word(&[9, -9, 600, -599])]);
-    assert_eq!(layer.way_here().unwrap(), [1, 2, -2, 5, 9, -9, 600, -599]);
+    assert_eq!(layer.way_here().unwrap().letters, [1, 2, -2, 5, 9, -9, 600, -599]);
     commit(&mut layer, &mut shell, vec![word(&[7])]);
     assert!(matches!(step(&mut layer, &mut shell, "session.undo"), Status::Committed(_)));
     let part = json::object([("entry", Value::Int(2)), ("move", Value::Int(3))]);
     assert!(matches!(shell.invoke(&mut layer, "session.undo.partial", part).unwrap().status, Status::Committed(_)));
-    let way = layer.way_here().unwrap();
+    let way = layer.way_here().unwrap().letters;
     let (mut copy, mut other) = fixture(Profile::Solving);
     commit(&mut copy, &mut other, vec![word(&way)]);
     assert_eq!(copy.revision().digest, layer.revision().digest);
     assert_eq!(way[..8], [1, 2, -2, 5, 9, -9, 600, -599], "the part that was undone stands in the way too");
     let reset = shell.invoke(&mut layer, "session.reset", action("session.reset", true)).unwrap();
     assert!(matches!(reset.status, Status::Committed(_)), "{:?}", reset.status);
-    assert_eq!(layer.way_here().unwrap(), [0; 0]);
+    assert_eq!(layer.way_here().unwrap().letters, [0; 0]);
     commit(&mut layer, &mut shell, vec![word(&[3, 4])]);
-    assert_eq!(layer.way_here().unwrap(), [3, 4]);
+    assert_eq!(layer.way_here().unwrap().letters, [3, 4]);
+}
+
+/// The way of a solve that began unsolved starts where the solve did, until the puzzle is solved once: from then on it
+/// starts there. A copy that begins at the way's start comes to the same state.
+#[test]
+fn the_way_of_a_solve_that_began_unsolved_starts_where_it_began() {
+    let (mut old, mut other) = fixture(Profile::Solving);
+    commit(&mut old, &mut other, vec![word(&[11, 12])]);
+    let start = old.snapshot().clone();
+    let (mut layer, mut shell) = fixture_at(Profile::Solving, start.clone());
+    let copied = |layer: &CommandLayer| {
+        let way = layer.way_here().unwrap();
+        let (mut copy, mut other) = fixture_at(Profile::Solving, way.start.clone());
+        let begun = other.invoke(&mut copy, "session.practice", action("session.practice", true)).unwrap();
+        assert!(matches!(begun.status, Status::Completed(_)), "{:?}", begun.status);
+        if !way.letters.is_empty() {
+            commit(&mut copy, &mut other, vec![word(&way.letters)]);
+        }
+        let again = CommandLayer::open(model(), Table::h08(), Secret::launch(), copy.store().clone()).unwrap();
+        assert!(again.recovery().is_none(), "{:?}", again.recovery());
+        assert_eq!(again.revision().digest, layer.revision().digest);
+        (way.start.digest().to_owned(), way.letters)
+    };
+    // Only a copy begins so: a new solve begins solved.
+    let new = shell.invoke(&mut layer, "session.new", action("session.new", true)).unwrap();
+    assert_eq!(new.status.code(), Some(code::STATE_HASH_MISMATCH));
+    assert_eq!(copied(&layer), (start.digest().to_owned(), vec![]));
+    commit(&mut layer, &mut shell, vec![word(&[5])]);
+    assert_eq!(copied(&layer), (start.digest().to_owned(), vec![5]));
+    commit(&mut layer, &mut shell, vec![word(&[-5, -12, -11])]);
+    let solved = model().solved().digest().to_owned();
+    assert_eq!(layer.revision().digest, solved);
+    assert_eq!(copied(&layer), (solved.clone(), vec![]));
+    commit(&mut layer, &mut shell, vec![word(&[7, 8])]);
+    assert_eq!(copied(&layer), (solved, vec![7, 8]));
 }
 
 /// There is no way to copy while a commit is in flight, with Jumble on, and beyond what one recipe holds. Each says why.
@@ -373,7 +417,7 @@ fn the_way_here_is_refused_with_its_reason() {
     layer.hold_commit_lane(true);
     assert_eq!(layer.way_here().unwrap_err().code, code::COMMIT_IN_FLIGHT);
     layer.hold_commit_lane(false);
-    assert_eq!(layer.way_here().unwrap(), [1]);
+    assert_eq!(layer.way_here().unwrap().letters, [1]);
     let long = word(&(0..100_000).map(|n| 1 + n % 600).collect::<Vec<i64>>());
     commit(&mut layer, &mut shell, vec![long.clone(); 30]);
     let over = layer.way_here().unwrap_err();

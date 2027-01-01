@@ -69,8 +69,8 @@ impl Replay for ModelReplay {
         self.0.expand_recipe(steps)
     }
 
-    fn replay(&self, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
-        self.0.replay(recipe_events)
+    fn replay_from(&self, labels: Option<&[i32]>, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
+        self.0.replay_from(labels, recipe_events)
     }
 
     fn collateral(&self, steps: &Json) -> Result<Option<Collateral>, Refusal> {

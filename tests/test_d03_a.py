@@ -519,6 +519,7 @@ FOCUS_ALLOWLIST = {
     "RunLine.cs": 1,  # a line that holds no result; one that holds a result is reached by Tab
     "SessionPanels.cs": 1,
     "ShortcutSheet.cs": 1,
+    "StyleLayers.cs": 1,  # what a style draws round the parts holds no control of the window
     "SolvingSurface.cs": 2,  # a role of the open solve is reached by Tab; only under the pointer it takes no keyboard, so a click leaves that where it is
 }
 
@@ -538,7 +539,8 @@ class Focus(unittest.TestCase):
 
 class FixWorkspaceLabels(unittest.TestCase):
     def test_every_workspace_label_names_its_workspace(self):
-        """Reduced run, defect 1: a workspace.set label is "Workspace: " and the name workspaces.json gives its layout id
+        """Reduced run, defect 1: a workspace.set label is "Room: " (ADR-D03.7, revision 7), or "Workspace: " for a layout
+        that is no room, and the name workspaces.json gives its layout id
         (key 4 and the workspace radial read "Reference" while the workspace is "Learn"); no key changes."""
         design = LAB / "data" / "design"
         names = {w["id"]: w["name"] for w in json.loads(text(design / "workspaces.json"))["workspaces"]}
@@ -549,7 +551,8 @@ class FixWorkspaceLabels(unittest.TestCase):
         for row in rows:
             layout = row["argument"].removeprefix("layout:")
             if layout in names:
-                self.assertEqual(row["label"], "Workspace: " + names[layout], row["argument"])
+                room = layout in {"solve", "script", "analyse", "finish-"}
+                self.assertEqual(row["label"], ("Room: " if room else "Workspace: ") + names[layout], row["argument"])
                 checked += 1
         self.assertEqual(checked, 11)
         keys = {b["argument"]: b["key"] for b in keymap["bindings"] if b["command"] == "workspace.set"}
@@ -1028,13 +1031,14 @@ class A14SeatKeysAndTextFocus(unittest.TestCase):
     def test_the_frame_holds_a_key_back_and_leaves_a_typed_key_to_a_text_field(self):
         frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
         claims = frame[frame.index("public bool Claims(string key"):frame.index("public bool Press(string key)")]
-        self.assertIn("return KeyHeldBack?.Invoke(key) != true && Keys?.Resolve(key, KeyContexts()) is { } binding", claims)
+        held = claims.index("if (KeyHeldBack?.Invoke(key) == true) return false;")
+        self.assertLess(held, claims.index("return Keys?.Resolve(key, KeyContexts()) is { } binding"))
         press = frame[frame.index("public bool Press(string key)"):frame.index("public override void _UnhandledKeyInput")]
         # A held-back key is asked after the capture, the host keys and an open overlay, and before the keymap.
         self.assertLess(press.index("if (overlay != null && overlay.Key(key)) return true;"),
                         press.index("if (KeyHeldBack?.Invoke(key) == true) return false;"))
         self.assertLess(press.index("if (KeyHeldBack?.Invoke(key) == true) return false;"),
-                        press.index("if (Keys?.Resolve(key, KeyContexts()) is not { } binding) return false;"))
+                        press.index("if (Keys?.Resolve(key, KeyContexts()) is not { } binding) return overlay == null && (SeatKey(key) || SecondKey(key));"))
         unhandled = frame[frame.index("public override void _UnhandledKeyInput"):]
         unhandled = unhandled[:unhandled.index("\n    }") + 6]
         self.assertIn("if (TextFocusKeepsKeys && KeyMapModel.TypesText(key.CtrlPressed, key.AltPressed, key.MetaPressed, key.Unicode)\n"
@@ -1961,7 +1965,7 @@ class A21FullText(unittest.TestCase):
         # The frame asks at each process step, once it is laid out, with the control under the pointer.
         process = frame[frame.index("    public override void _Process(double delta)"):]
         process = process[:process.index("\n    }\n")]
-        self.assertLess(process.index("        Flush();"), process.index("        ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());\n"))
+        self.assertLess(process.index(") Flush();"), process.index("        ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());\n"))
         self.assertEqual(frame.count("ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());"), 1)
         # The view's line: a key's notice, then the full text, then its own line; the tooltip follows.
         self.assertEqual(frame.count("FullText.Line(keyNote, fullText, StatusLine.Compose("), 2)

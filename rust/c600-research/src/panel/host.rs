@@ -28,7 +28,7 @@ use super::wire::{
     arg_map, arg_nat, arg_opt_text, arg_sha, arg_text, arg_texts, int, json_of, list, object, revision_json, sha,
     texts, utf8,
 };
-use crate::claims::{self, HeldRun, Started};
+use crate::claims::{self, By, HeldRun, Started};
 use crate::job::{codes as job_codes, Budget, Cancel, Check, CheckJob, CheckRun, Granted, Pinned};
 use crate::record::{certificate_name, kind_from, provenance, sources};
 use std::sync::{Arc, OnceLock};
@@ -65,7 +65,7 @@ pub(super) struct RunEntry {
     /// The SHA-256 of the run record's bytes, the run's name on the panel.
     pub(super) sha: String,
     pub(super) group: Option<String>,
-    /// The claim of the solver's own that it was started from, with the text that the claim had then.
+    /// The claim of the solver's own that it was started from, with the text that the claim had then and who started it.
     pub(super) claim: Option<claims::Start>,
     /// The claim group it was recorded with, when a reopen could not confirm that claim. `group` is then none, and the
     /// record keeps the name, so a later reopen that has the files again confirms it.
@@ -549,7 +549,7 @@ impl<'a> Host<'a> {
                     // As the layer will have it; what it has in the end is read below.
                     let record = self.own.entry(name.clone()).or_default();
                     record.version += 1;
-                    record.value = Some(value.clone());
+                    record.value = Some(value.clone().into());
                 }
                 records.insert(name, value);
             }
@@ -636,7 +636,7 @@ impl<'a> Host<'a> {
             rows::REPRODUCE => self.reproduce(args),
             rows::BUNDLE => self.bundle(args),
             rows::OBLIGATION => self.obligation(args),
-            rows::CLAIM_MAKE => self.make_claim(args),
+            rows::CLAIM_MAKE => self.make_claim(args, job),
             rows::CLAIM_EDIT => self.edit_claim(args),
             other => Err(Error::new(code::ROW_NOT_BUILT, format!("the research host has no entry for `{other}`"))),
         }
@@ -1041,10 +1041,11 @@ impl<'a> Host<'a> {
         Ok(report)
     }
 
-    /// What a run of `job` is started for when it names the solver's own claim `id`: the text that the claim has. The
-    /// solver saw that text when they asked, or the claim was written since, and then the run does not begin.
+    /// What a run of `job` is started for when it names the solver's own claim `id`: the text that the claim has, with
+    /// who asked, as the command layer says it and never the arguments. The solver saw that text when they asked, or the
+    /// claim was written since, and then the run does not begin.
     fn start(&self, id: &str, job: &ProgramJob) -> Result<claims::Start, Error> {
-        let start = claims::start(&self.own, id)?;
+        let start = claims::start(&self.own, id, By::of(&job.caller))?;
         if self.seen.get(&start.record).is_none_or(|(_, workspace)| *workspace > job.revision.workspace) {
             let detail = format!("{id} was written since this check was asked for; ask once more");
             return Err(Error::new(code::REVISION_CHANGED, detail));
@@ -1175,12 +1176,30 @@ impl<'a> Host<'a> {
         Ok(Done { answer: answer.clone(), records: vec![(format!("research.reproduction/{run}"), answer)] })
     }
 
-    /// `research.claim.make`: a new claim of the solver's own, by the rules of [`claims`]; its record is the row's.
-    fn make_claim(&mut self, args: &Json) -> Result<Done, Error> {
+    /// `research.claim.make`: a new claim of the solver's own, by the rules of [`claims`]; its record is the row's. A
+    /// script of theirs makes one too, and says only of what it had that the claim comes from it.
+    fn make_claim(&mut self, args: &Json, job: &ProgramJob) -> Result<Done, Error> {
         let given = |name: &str| args.get(name).unwrap_or(&Json::Null);
         let (name, record) = claims::make(&self.own, self, given("claim"), given("origin"))?;
+        if By::of(&job.caller) == By::Script {
+            self.had(given("origin"))?;
+        }
         self.pending.parts = self.claim_pictures(&record, &[])?;
         Ok(self.claim_written(name, record))
+    }
+
+    /// Whether a script of a research session had what `origin`, a form that [`claims`] took, says that a claim comes from.
+    /// It has no solve, so it took no value from one, and the files it reads are the granted ones.
+    fn had(&self, origin: &Json) -> Result<(), Error> {
+        let of = |name: &str| origin.get(name).and_then(Json::as_text).unwrap_or_default();
+        let detail = match of("from") {
+            "solve" => "a script of research has no solve: it cannot say that a value comes from one",
+            "file" if !self.grant.has(of("name"), of("digest")) => {
+                "a script says only of a file it was granted that a claim comes from it"
+            }
+            _ => return Ok(()),
+        };
+        Err(Error::new(code::NOT_GRANTED, detail))
     }
 
     /// `research.claim.edit`: the claim at the revision that the solver read, with the members the edit names. The
@@ -1351,14 +1370,9 @@ impl claims::Held for Host<'_> {
         }
     }
 
-    fn started(&self, sha: &str, text: &claims::Start) -> Started {
+    fn started(&self, sha: &str, record: &str, claims: &str) -> Started {
         let starts = self.runs.iter().filter(|entry| entry.sha == sha).filter_map(|entry| entry.claim.as_ref());
-        let from_it: Vec<_> = starts.filter(|start| start.record == text.record).collect();
-        match from_it.contains(&text) {
-            true => Started::Here,
-            false if from_it.is_empty() => Started::Elsewhere,
-            false => Started::Before,
-        }
+        Started::of(starts, record, claims)
     }
 
     fn obligation(&self, group: &str) -> bool {

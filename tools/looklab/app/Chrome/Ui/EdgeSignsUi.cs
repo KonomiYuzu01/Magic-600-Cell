@@ -30,7 +30,6 @@ public sealed partial class EdgeSignsUi : Control
     }
 
     public void Show(IReadOnlyList<(string View, EdgeSign Sign)> now) { signs = now; Visible = now.Count > 0; hovered = Visible ? At(GetLocalMousePosition()) : -1; QueueRedraw(); }
-    public bool Has(Vector2 at) => IsVisibleInTree() && At(at) >= 0;
     public override bool _HasPoint(Vector2 at) => At(at) >= 0;
     public override string _GetTooltip(Vector2 at) => At(at) is >= 0 and var i ? signs[i].Sign.Tip(key()) : "";
 

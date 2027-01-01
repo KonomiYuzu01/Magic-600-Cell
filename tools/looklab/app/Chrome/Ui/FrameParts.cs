@@ -18,14 +18,14 @@ public sealed partial class ChromeFrame
     private FitScroll? bandPart;
 
     // It lies over the top edge of the views' pictures, below the heads of their panes, so no view moves or shrinks when it comes or goes.
-    private void AddBand(Container window, FitColumn centre, int line)
+    private void AddBand(Container window, Control centre, int line)
     {
         ChromeWidgets.Detach(band);
         var ground = new PanelContainer { ThemeTypeVariation = "BarTop" }; ground.AddChild(band);
         bandPart = new FitScroll(ground, "StateBandScroll", line);
         var over = new Container { Name = "BandPlace", MouseFilter = MouseFilterEnum.Ignore }; window.AddChild(over); over.AddChild(bandPart);
         over.SortChildren += PlaceBand; ground.MinimumSizeChanged += PlaceBandAgain;
-        foreach (Control part in new Control[] { centre, Global, Local, Global.Slot, Local.Slot }) part.ItemRectChanged += () => PlaceBandAgain();
+        foreach (Control part in new Control[] { centre, Global, Local, Global.Slot, Local.Slot }.Distinct()) part.ItemRectChanged += () => PlaceBandAgain();
         band.AddThemeConstantOverride("h_separation", Tokens.Px("space.3")); band.AddThemeConstantOverride("v_separation", 0);
         ShowStates();
     }
@@ -38,15 +38,14 @@ public sealed partial class ChromeFrame
         if (bandPart is not { Visible: true } part) return;
         ViewFrame[] views = new[] { Global, Local }.Where(view => view.IsVisibleInTree()).OrderBy(view => view.GetGlobalRect().Position.Y).ToArray();
         if (views.Length == 0) return;
+        // In a plan that gives it a line of its own it has that line, and no view moves for it.
+        if (Places is { } places && places.Of(Parts.Band) is { } line && !places.Views.Any(view => view.At.Overlaps(line.At))) { part.GlobalPosition = GetGlobalRect().Position + new Vector2(line.At.X, line.At.Y); part.Size = new Vector2(line.At.Width, line.At.Height); return; }
         Rect2[] row = views.Where(view => view.GetGlobalRect().Position.Y < views[0].GetGlobalRect().End.Y - 1).Select(view => view.Slot.GetGlobalRect()).ToArray();
         float left = row.Min(slot => slot.Position.X), right = row.Max(slot => slot.End.X), top = row.Max(slot => slot.Position.Y), low = row.Min(slot => slot.End.Y);
         if (drawer is { } open && IsInstanceValid(open.Box)) { Rect2 box = open.Box.GetGlobalRect(); if (open.Side == DockSide.Left) left = Math.Max(left, box.End.X); else right = Math.Min(right, box.Position.X); }
         part.GlobalPosition = new Vector2(left, top);
         part.Size = new Vector2(Math.Max(0, right - left), Math.Min(part.NaturalHeight(), Math.Max(part.CustomMinimumSize.Y, (low - top) / 3)));
     }
-
-    /// <summary>Whether a point of the window is on the band. A press there is the band's, whatever view lies beneath it.</summary>
-    public bool OnBand(Vector2 window) => bandPart is { } part && IsInstanceValid(part) && part.IsVisibleInTree() && part.GetGlobalRect().HasPoint(Inside(window));
 
     // A press of the pointer on one of its buttons leaves the keyboard with the pane that has it; the keys reach the buttons all the same.
     private void BandByKey(bool key) { foreach (Button leave in band.FindChildren("Leave*", nameof(Button), true, false).OfType<Button>()) leave.FocusMode = key ? FocusModeEnum.All : FocusModeEnum.None; }
@@ -176,16 +175,13 @@ public sealed partial class ChromeFrame
         return row;
     }
 
-    /// <summary>Whether a point of the window is on the open drawer, whatever view lies beneath it.</summary>
-    public bool OnDrawer(Vector2 window) => drawer is { } open && IsInstanceValid(open.Box) && open.Box.Visible && open.Box.GetGlobalRect().Grow(FrameFit.Divider / 2f).HasPoint(Inside(window));
     public bool DrawerOpen => drawer != null;
-    /// <summary>Whether what lies over the views, the drawer or the band, has the pointer there: it is not the view's.</summary>
-    public bool OverViews(Vector2 window) => OnDrawer(window) || OnBand(window);
 
     /// <summary>The drawer goes. It lay over the views, so nothing else is laid out again and nothing moves, unless a pinned panel comes
     /// back beside them. toPuzzle: a click in a view closed it, and that view is chosen.</summary>
     public bool CloseDrawer(bool toPuzzle = false)
     {
+        if (plans != null) { if (!Seating.CloseDrawer()) return false; dirty = true; return true; }
         if (drawer is not { } open) return false;
         drawer = null; stands = null;
         if (!toPuzzle) ChooseBack(open.Box);

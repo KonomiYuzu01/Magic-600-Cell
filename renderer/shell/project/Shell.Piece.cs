@@ -25,7 +25,7 @@ public partial class Shell
             seen.Add(rect);
             PuzzleMarks.Count(ref seen, name, view);
         }
-        var split = (D02.ShellSlice.Split || _panedSplit) && !D02.ShellRaw.On;
+        var split = (D02.ShellSlice.Split || _seats.Split) && !D02.ShellRaw.On;
         seen.Add(split);
         return (seen.ToHashCode(), panes, Array.FindAll(panes, pane => PuzzleMarks.Carries(pane.Name, split)));
     }

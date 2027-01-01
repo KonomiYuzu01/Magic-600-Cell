@@ -20,6 +20,8 @@ internal sealed class PuzzleMarksOverlay
     private int _colourVersion = 1, _lineColour;
     private StripPlaces? _stepTables;
     private IReadOnlyList<D02.ShellGrip.GripPane>? _stepPanes;
+    private Vector2 _mouse;
+    private bool _free = true;
 
     public PuzzleMarksOverlay()
     {
@@ -34,7 +36,7 @@ internal sealed class PuzzleMarksOverlay
     public void Attach(AdapterSeat seat)
     {
         var layer = _layer = new PuzzleMarksLayer(() => seat.Frame.Tokens);
-        seat.Frame.Overlays.AddChild(layer); seat.Frame.Overlays.MoveChild(layer, 0);
+        seat.Frame.OnViews.AddChild(layer); seat.Frame.OnViews.MoveChild(layer, 0);
         seat.Feed.Received += _model.Take; seat.Feed.Closed += _model.Close;
         seat.Frame.Rebuilt += Redraw; seat.Frame.Recoloured += Redraw;
         if (seat.Feed.Last is { } last) _model.Take(last);
@@ -63,11 +65,14 @@ internal sealed class PuzzleMarksOverlay
             SyncLine(seat);
             return;
         }
-        if (layer.GetIndex() != 0) seat.Frame.Overlays.MoveChild(layer, 0);
+        if (layer.GetIndex() != 0) seat.Frame.OnViews.MoveChild(layer, 0);
         // The views are read in each step while marks stand, as for the strip's squares: what they are decides, no memory of it.
         (long views, _, _stepPanes) = seat.Panes(tables.Core);
         _stepTables = tables;
-        Vector2 mouse = layer.GetLocalMousePosition();
+        // The pointer is on no mark where something lies over the picture.
+        Vector2 mouse = layer.GetGlobalMousePosition();
+        if (mouse != _mouse) (_mouse, _free) = (mouse, seat.Frame.Over(layer.GetCanvasTransform() * mouse) is null);
+        if (!_free) mouse = new(float.MinValue, float.MinValue);
         if (_model.Step(views, view.Focus, mouse.X, mouse.Y, _colourVersion, _getPanes, CountPanes, _spotPane))
             layer.Put(_model.Marks, _model.Edges, _model.HoveredIndex);
         SyncLine(seat);
