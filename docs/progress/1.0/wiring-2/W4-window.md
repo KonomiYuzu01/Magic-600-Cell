@@ -62,15 +62,15 @@ The answer of the taking over has `things` beside `made`, or beside the report o
 
 `openings::frame` in `renderer/bridge/host/tests/openings/frame.rs`. A test counts the bytes that the window's thread reads at each part of a copy, for few and for many things, and looks at no clock. `measured` writes the times for 600 macros and 200 scripts.
 
-Release build with debug assertions, while other test suites ran on the same machine:
+Release build with debug assertions, each part three times on a machine that did nothing else:
 
 | What the window's thread does | No things | 600 macros and 200 scripts |
 |---|---|---|
-| `session.practice` is asked for | 1.4 to 5.5 ms | 1.7 to 5.8 ms |
-| First taking over: the worker is told to give the copy its place | 0.13 to 0.15 ms | 0.13 to 0.15 ms |
-| Second taking over, `open` false: the copy stands beside the solve | 0.04 to 0.05 ms | 0.04 to 0.05 ms |
-| Second taking over, `open` true: the window goes into the copy | 28 to 35 ms, 480,739 bytes read | 47 to 62 ms, at most 481,697 bytes read |
-| For comparison, the worker in all | 0.27 to 0.29 s | 1.0 to 1.4 s |
+| `session.practice` is asked for | 1.3 to 6.2 ms | 1.7 to 7.0 ms |
+| First taking over: the worker is told to give the copy its place | 0.12 to 0.15 ms | 0.13 to 0.16 ms |
+| Second taking over, `open` false: the copy stands beside the solve | 0.04 ms | 0.04 to 0.05 ms |
+| Second taking over, `open` true: the window goes into the copy | 29 to 37 ms, 480,744 bytes read | 48 to 57 ms, at most 481,701 bytes read |
+| For comparison, the worker in all | 0.23 to 0.33 s | 0.84 to 0.92 s |
 
 Most of what the last way reads is the file of the twist menu, as at every opening. What grows there is no reading: the solve that is left is released on the window's thread, 5 to 13 ms of the difference, as at every change from one solve to another.
 
