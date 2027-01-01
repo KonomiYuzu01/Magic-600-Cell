@@ -56,6 +56,11 @@ impl Gate {
         (Gate { inner: Arc::clone(&inner) }, GatePass { inner })
     }
 
+    /// How often the worker has reached the gate so far.
+    pub fn arrived(&self) -> usize {
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).arrived
+    }
+
     /// Waits up to [`GUARD`] for the worker to reach the gate at least once.
     #[track_caller]
     pub fn wait_arrived(&self, what: &str) {

@@ -28,6 +28,7 @@ use c600_display::validate::{validate_engine_bundle, BoundArray, EngineBundle};
 use c600_display::{array::Array, host::Backend, jumble as display_jumble};
 use c600_jumble::{state::Pose, Context as Exact};
 use c600_kernel::json::{self, Value};
+use c600_kernel::IdentityBlock;
 use c600_render::abi::{Sa2Pane, Sa2PickRow, Sa2ReferenceRow, MAX_POSES, PANE_ANTIPODE, PICK_PENDING, PICK_READY, PIECES, SLOTS};
 use c600_render::{backend::PickTicket, RenderBackend};
 use c600_render_ffi::{DllCore, ReferenceFunctions};
@@ -37,7 +38,7 @@ use crate::further_views::Open;
 use crate::services::text;
 use crate::{host_error, utf8, with_host, Failure, Pane, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE, M6H_PANES_MAX};
 
-const UNBOUND: &str = "This build cannot draw an earlier state.";
+pub(crate) const UNBOUND: &str = "This build cannot draw an earlier state.";
 const SUBMITTED_LIMIT: usize = 1024;
 const PENDING_DRAWN_LIMIT: usize = 16;
 /// The most clicks that wait for their answer. Each keeps its picture's state.
@@ -53,17 +54,17 @@ pub struct PastStats {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Key { film_id: u64, position: u64, entry: u64 }
+pub(crate) struct Key { pub film_id: u64, pub position: u64, pub entry: u64 }
 /// The state of a picture, with which a click in it is answered.
-enum Stood { Labels(Vec<i32>), Poses(Vec<i32>, Arc<[Pose]>, Arc<Exact>) }
+pub(crate) enum Stood { Labels(Vec<i32>), Poses(Vec<i32>, Arc<[Pose]>, Arc<Exact>) }
 /// What the newest submitted frame drew in the record panes: its frame, the slot, and the picture with its state.
 #[derive(Clone)]
 struct Seen { frame: u64, handle: u64, stamp: Stamp, stood: Arc<Stood> }
 struct Click { view: String, seen: Seen, hit: Option<(Sa2PickRow, Sa2ReferenceRow)> }
 #[derive(Clone, Debug)]
-struct Stamp { key: Key, digest: String, raw: [u8; 32] }
-struct Job { key: Key, recipe: Recipe, exact: Option<Arc<Exact>> }
-struct Built { stamp: Stamp, stood: Arc<Stood>, bundle: EngineBundle, bundle_bytes: usize, gpu_bytes: usize, build_ns: u64 }
+pub(crate) struct Stamp { key: Key, digest: String, raw: [u8; 32] }
+pub(crate) struct Job { pub key: Key, pub recipe: Recipe, pub exact: Option<Arc<Exact>> }
+pub(crate) struct Built { stamp: Stamp, stood: Arc<Stood>, pub bundle: EngineBundle, bundle_bytes: usize, gpu_bytes: usize, build_ns: u64 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase { Uploaded, Submitted, Shown }
 struct Slot { handle: u64, stamp: Stamp, stood: Arc<Stood>, phase: Phase, gpu_bytes: usize }
@@ -144,7 +145,7 @@ impl Worker {
     fn start(geometry: &GeometryInput, assets: PathBuf, watch: Arc<Mutex<Option<PastWatch>>>) -> Option<Self> {
         let shared = Arc::new((Mutex::new(Mailbox::default()), Condvar::new()));
         let worker_shared = shared.clone();
-        let (geometry, full) = (geometry.clone(), Array::u8s(vec![SLOTS as u64], &full_set()));
+        let (identity, full) = (geometry.identity.clone(), Array::u8s(vec![SLOTS as u64], &full_set()));
         let thread = std::thread::Builder::new().name("c600-past-bundle".into()).spawn(move || {
             let (lock, wake) = &*worker_shared;
             let mut cached: Option<Arc<Exact>> = None;
@@ -166,7 +167,7 @@ impl Worker {
                     if cached.is_none() { cached = crate::preload::load_exact(&assets).ok(); }
                     job.exact = cached.clone();
                 }
-                let result = build_bundle(&geometry, &full, job);
+                let result = build_bundle(&identity, &full, job);
                 let mut m = lock.lock().unwrap();
                 m.building = None;
                 if let Ok(built) = result {
@@ -333,7 +334,7 @@ fn pose_digest(exact: &Exact, pose_ids: &[i32], poses: &[Pose]) -> Result<(Strin
     Ok((c600_digest::hex(&raw), raw))
 }
 
-fn build_bundle(geometry: &GeometryInput, full: &Array, job: Job) -> Result<Built, String> {
+pub(crate) fn build_bundle(identity: &IdentityBlock, full: &Array, job: Job) -> Result<Built, String> {
     let started = Instant::now();
     let (values, poses) = job.recipe.materialize();
     let rev = |identity, mode, digest| RevisionRef {
@@ -348,7 +349,7 @@ fn build_bundle(geometry: &GeometryInput, full: &Array, job: Job) -> Result<Buil
                 .collect::<Result<_, _>>()?;
             let arr = Array::u32s(vec![SLOTS as u64], &u32s);
             let (digest, raw) = (arr.desc.digest.clone(), hex32(&arr.desc.digest).ok_or("invalid label digest")?);
-            let revision = rev(geometry.identity.clone(), Mode::JumbleOff, digest.clone());
+            let revision = rev(identity.clone(), Mode::JumbleOff, digest.clone());
             let arrays = [("labels", arr), ("visibility", full.clone()), ("interaction", full.clone())]
                 .into_iter().map(|(n, array)| BoundArray { name: n.into(), revision: revision.state, array }).collect();
             (EngineBundle { revision, arrays }, digest, raw, (SLOTS * 4).next_multiple_of(65536), Stood::Labels(values))

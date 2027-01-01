@@ -3,6 +3,7 @@
 //! evidence `past` rows, and slot/memory bounds.
 
 mod clock;
+mod pictures;
 
 use std::collections::BTreeSet;
 use std::ffi::{c_char, c_void};
@@ -46,6 +47,8 @@ struct Shim {
     live_slots: BTreeSet<u64>,
     peak_slots: usize,
     ref_prepares: u64,
+    /// The digests of the states that the references got, in order.
+    prepared: Vec<[u8; 32]>,
     ref_pick_polls: u64,
     /// Raw `(slot, style, flags, resource_set)` submitted by the host BEFORE the fake strips preview flags.
     raw_ref_frames: Vec<Vec<(u64, u32, u32, u64)>>,
@@ -58,6 +61,7 @@ impl Shim {
             live_slots: BTreeSet::new(),
             peak_slots: 0,
             ref_prepares: 0,
+            prepared: Vec::new(),
             ref_pick_polls: 0,
             raw_ref_frames: Vec::new(),
         }
@@ -293,6 +297,7 @@ unsafe extern "C" fn reference_prepare(ctx: *mut c_void, slot: u64, image: *cons
     let res = s.fake.reference_prepare(slot, &image);
     if res.is_ok() {
         s.ref_prepares += 1;
+        s.prepared.push(row.digest);
     }
     res.map_or_else(|st| st.0, |_| 0)
 }

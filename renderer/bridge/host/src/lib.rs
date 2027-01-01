@@ -139,6 +139,7 @@ pub mod own_stage;
 pub mod own_views;
 pub mod panels;
 pub mod past;
+pub mod pictures;
 pub mod place;
 pub mod preload;
 pub mod preview;
@@ -566,6 +567,7 @@ pub struct ShellHost {
     trees: own_views::PoseTrees,
     /// K2 past pane: reference slots, off-thread bundle worker and record pane bindings ([`past`]).
     past: past::Past,
+    pictures: pictures::Pictures,
     own: own_stage::OwnStage,
     /// The view runs that the record of the run has no end of yet, by ticket.
     viewed: Vec<(u64, evidence::Work)>,
@@ -783,6 +785,7 @@ impl ShellHost {
             bench,
             trees: own_views::PoseTrees::default(),
             past: past::Past::default(),
+            pictures: pictures::Pictures::default(),
             own: own_stage::OwnStage::default(),
             viewed: Vec::new(),
             _recorded: evidence::Host::new()?,
@@ -976,21 +979,26 @@ impl ShellHost {
         }
     }
 
+    /// The display is lost, and with it every picture of an earlier state.
+    fn lose_earlier(&mut self) {
+        self.past.on_device_lost();
+        self.pictures.on_device_lost();
+        self.end_film();
+    }
+
     /// [`m6h_recover`]: brings a removed device back with the view's newest publication, then gives a head whose picture
     /// failed a new one at the next engine revision. It reads the session's head and sends no command.
     fn recover(&mut self) -> Result<(), Failure> {
         let was_lost = self.device_lost();
         if was_lost {
-            self.past.on_device_lost();
-            self.end_film();
+            self.lose_earlier();
         }
         self.unpresent();
         let device = self.host.recover().map_err(host_error);
         if device.is_ok() {
             self.own_recovered();
             if !was_lost {
-                self.past.on_device_lost();
-                self.end_film();
+                self.lose_earlier();
             }
             if self.host.installed(VIEW).is_some_and(|installed| Some(installed.command) == self.reference) {
                 self.host.pump();
@@ -1068,6 +1076,7 @@ impl ShellHost {
         self.trees.close();
         self.end_gauges();
         self.past.on_session_end(&mut self.host.backend);
+        self.pictures.on_session_end(Some(&mut self.host.backend));
         self.close_own();
         let mut turns = self.turns.take().expect("an open session");
         let steps = turns.end();
@@ -1833,8 +1842,10 @@ impl Drop for ShellHost {
         if self.past.bound {
             if self.device_lost() {
                 self.past.on_device_lost();
+                self.pictures.on_session_end(None);
             } else {
                 self.past.retire_all(&mut self.host.backend);
+                self.pictures.on_session_end(Some(&mut self.host.backend));
             }
         }
     }
@@ -1934,8 +1945,7 @@ unsafe fn with_host(handle: *mut ShellHost, body: impl FnOnce(&mut ShellHost) ->
     let done = catch_unwind(AssertUnwindSafe(|| {
         let result = body(shell);
         if matches!(result, Err((M6H_E_UNAVAILABLE, _))) && shell.device_lost() {
-            shell.past.on_device_lost();
-            shell.end_film();
+            shell.lose_earlier();
         }
         result
     }));
@@ -2886,6 +2896,7 @@ pub unsafe extern "C" fn m6h_pump(handle: *mut ShellHost) -> i32 {
             shell.poll()?;
             shell.sync_preview()?;
             shell.sync_past();
+            shell.sync_pictures();
             shell.preview.told()?;
             picture
         })
@@ -2918,6 +2929,7 @@ pub unsafe extern "C" fn m6h_frame(handle: *mut ShellHost, out: *mut M6hFrame) -
             shell.poll()?;
             shell.sync_preview()?;
             shell.sync_past();
+            shell.sync_pictures();
             shell.preview.told()?;
             picture?;
             // ADR-D02 B18b: with no pane set, today's one-view frame.
@@ -3738,6 +3750,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             shell.trees.close();
             shell.end_gauges();
             shell.past.on_session_end(&mut shell.host.backend);
+            shell.pictures.on_session_end(Some(&mut shell.host.backend));
             shell.close_own();
             let mut turns = shell.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
             let steps = turns.end();

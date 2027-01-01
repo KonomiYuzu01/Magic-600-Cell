@@ -1548,6 +1548,11 @@ impl Place {
         &self.name
     }
 
+    /// What is to be said of a file that was written here in a folder that could not confirm that it lasts.
+    pub fn unconfirmed(&self) -> Option<&'static str> {
+        self.notice.0.load(Ordering::Acquire).then_some(place::UNCONFIRMED_BARRIER)
+    }
+
     pub(crate) fn naming<T>(&self, publish: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         let root = self.folder().map_err(|e| io::Error::other(e.detail))?;
         let _one = NAMING

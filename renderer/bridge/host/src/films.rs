@@ -64,6 +64,24 @@ enum Update {
 const UNREAD: &str = "The record could not be read.";
 const SHORT: &str = "The record ends before that step.";
 
+/// The labels of a state, or each piece's index in the table of its poses.
+fn values(state: PositionState) -> (Arc<[i32]>, Option<Arc<[Pose]>>) {
+    match state {
+        PositionState::Labels(s) => (s.labels().into(), None),
+        PositionState::Poses(s) => {
+            let s = s.state();
+            (s.pose_ids().iter().map(|&v| v as i32).collect(), Some(s.poses().into()))
+        }
+    }
+}
+
+impl From<PositionState> for Recipe {
+    fn from(state: PositionState) -> Recipe {
+        let (base, poses) = values(state);
+        Recipe { base, deltas: Vec::new(), poses }
+    }
+}
+
 impl Job {
     fn build(&self, send: &Sender<Update>, stop: &mut dyn FnMut() -> bool) -> Result<(), End> {
         let (mut previous, mut index, mut bytes, mut last) = (Arc::<[i32]>::default(), 0, 0, self.solve);
@@ -77,13 +95,7 @@ impl Job {
             if n < self.from {
                 return Ok(false);
             }
-            let (values, poses): (Arc<[i32]>, Option<Arc<[Pose]>>) = match state {
-                PositionState::Labels(s) => (s.labels().into(), None),
-                PositionState::Poses(s) => {
-                    let s = s.state();
-                    (s.pose_ids().iter().map(|&v| v as i32).collect(), Some(s.poses().into()))
-                }
-            };
+            let (values, poses) = values(state);
             // At a crossing the two arrays have different meanings and sizes. Keep both endpoints.
             let crossing = previous.len() != values.len();
             let key = (crossing || (n - self.from) % 30 == 0).then(|| values.clone());

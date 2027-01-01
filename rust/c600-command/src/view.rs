@@ -32,10 +32,29 @@ use std::sync::Arc;
 pub struct FilmInputs(Arc<History>, Arc<Kernel>, Option<crate::twist::Twists>);
 
 pub fn film_inputs<S: crate::Store>(layer: &CommandLayer<S>, history: History) -> FilmInputs {
-    FilmInputs(Arc::new(history), layer.kernel().clone(), layer.twists.clone())
+    film_source(layer).with(history)
+}
+
+/// What a film takes from the layer beside the history, so that another thread can read that.
+#[derive(Clone)]
+pub struct FilmSource(Arc<Kernel>, Option<crate::twist::Twists>);
+
+pub fn film_source<S: crate::Store>(layer: &CommandLayer<S>) -> FilmSource {
+    FilmSource(layer.kernel().clone(), layer.twists.clone())
+}
+
+impl FilmSource {
+    pub fn with(self, history: History) -> FilmInputs {
+        FilmInputs(Arc::new(history), self.0, self.1)
+    }
 }
 
 impl FilmInputs {
+    /// The exact model of the states with Jumble on. Without it none is reached.
+    pub fn exact(&self) -> Option<Arc<c600_jumble::Context>> {
+        self.2.as_ref().map(|twists| twists.context.clone())
+    }
+
     fn start(&self) -> Option<CommandLayer> {
         let (g, k) = (&self.0.genesis, &self.1);
         let start = k.state_from_labels(g.labels.clone()).filter(|s| s.digest() == g.digest)?;
@@ -48,26 +67,27 @@ impl FilmInputs {
         Some(l)
     }
 
-    /// Count only movements inside the solve. A change of solve, including its inverse, gives no turns.
-    pub fn play<E>(
+    /// The entry whose turns `t` makes or takes back.
+    fn source(&self, t: &Transaction) -> &Transaction {
+        &self.0.transactions[t.target.unwrap_or(t.order) as usize - 1]
+    }
+
+    /// The entries that moved something inside `solve`, in order, and how many turns they hold. A change of solve,
+    /// including its inverse, gives no turns.
+    pub fn steps<E>(
         &self,
         solve: u64,
-        finishes: BTreeSet<u64>,
         stop: &mut dyn FnMut() -> bool,
-        mut emit: impl FnMut(u64, State, bool) -> Result<bool, E>,
         unread: impl Fn(u64) -> E,
-    ) -> Result<(), E> {
-        let log = &self.0.transactions;
-        let source = |t: &Transaction| &log[t.target.unwrap_or(t.order) as usize - 1];
-        let start = || self.start().ok_or_else(|| unread(0));
-        let mut layer = start()?;
+    ) -> Result<(Vec<u64>, usize), E> {
+        let mut layer = self.start().ok_or_else(|| unread(0))?;
         let (mut here, mut spans, mut entries) = (solve == 0, 0, Vec::new());
-        for t in log {
+        for t in &self.0.transactions {
             if stop() || layer.replay(t).is_err() {
                 return Err(unread(t.order));
             }
             let before = std::mem::replace(&mut here, layer.completion().solve == solve);
-            let src = source(t);
+            let src = self.source(t);
             spans += match src.kind {
                 _ if !before || !here => continue,
                 Kind::Commit => self.1.recipe(&src.recipe).map_err(|_| unread(t.order))?.primitive_count().max(1),
@@ -77,10 +97,36 @@ impl FilmInputs {
             };
             entries.push(t.order);
         }
-        drop(layer);
-        let keep = shown(solve, finishes, entries).ok_or_else(|| unread(solve))?;
+        Ok((entries, spans))
+    }
 
-        let (whole, mut layer) = (spans < MAX_POSITIONS, start()?);
+    /// The positions of a film of `solve`.
+    pub fn play<E>(
+        &self,
+        solve: u64,
+        finishes: BTreeSet<u64>,
+        stop: &mut dyn FnMut() -> bool,
+        emit: impl FnMut(u64, State, bool) -> Result<bool, E>,
+        unread: impl Fn(u64) -> E,
+    ) -> Result<(), E> {
+        let (entries, spans) = self.steps(solve, stop, &unread)?;
+        let keep = shown(solve, finishes, entries).ok_or_else(|| unread(solve))?;
+        self.at(solve, keep, spans < MAX_POSITIONS, stop, emit, unread)
+    }
+
+    /// The states after the entries `keep`, in their order, and with `whole` after each turn of them too. `emit` gets the
+    /// entry, the state and `whole`, and ends it with true.
+    pub fn at<E>(
+        &self,
+        solve: u64,
+        keep: BTreeSet<u64>,
+        whole: bool,
+        stop: &mut dyn FnMut() -> bool,
+        mut emit: impl FnMut(u64, State, bool) -> Result<bool, E>,
+        unread: impl Fn(u64) -> E,
+    ) -> Result<(), E> {
+        let log = &self.0.transactions;
+        let mut layer = self.start().ok_or_else(|| unread(0))?;
         let state = |l: &CommandLayer| match l.jumbled() {
             Some(p) => State::Poses(Box::new(p.clone())),
             None => State::Labels(l.snapshot().clone()),
@@ -94,7 +140,7 @@ impl FilmInputs {
                     return Err(err());
                 }
                 let Some(ref mut at) = at else { continue };
-                let (src, back, k) = (source(t), t.kind == Kind::Undo, &self.1);
+                let (src, back, k) = (self.source(t), t.kind == Kind::Undo, &self.1);
                 let letters = || k.letters(&k.recipe(&src.recipe)?);
                 let word = if src.kind == Kind::Commit { letters().map_err(|_| err())? } else { vec![] };
                 let count = if src.kind == Kind::JumbleWord { src.rotations.len() } else { word.len() };
