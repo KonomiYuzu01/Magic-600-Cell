@@ -50,7 +50,7 @@ public sealed partial class LocksPanel : VBoxContainer, IPartControl
     public PartNeed Need { get; } = PartNeed.UntilReached("What is locked stands here");
     public bool MayLeave => false;
     public event Action? Changed;
-    public void Settle() { }
+    public string? Settle() => null;
     public void Leave() { }
     public bool Home() => true;
     public bool On => on;
@@ -138,6 +138,9 @@ public sealed partial class LocksPanel : VBoxContainer, IPartControl
         Tell();
         takes = field;
     }
+
+    // Another solve is open: what was being typed was for a layer, or with a piece, of the one before.
+    public void Forget() => End(false);
 
     private void End(bool back)
     {

@@ -84,7 +84,7 @@ internal static partial class Program
             {
                 case SeatAct.Refuse: return Say(seat.Words!);
                 case SeatAct.Commit: Turns.Add(seat.Item); return "a turn";
-                case SeatAct.PlainRelease: return row != null ? "its row" : Say(NoTurn ?? LiveSeatHold.Alone(Entries, seat.PlainKey!));
+                case SeatAct.PlainRelease: return LiveSeatHold.RunsAlone(row?.Command) ? "its row" : Say(NoTurn ?? LiveSeatHold.Alone(Entries, seat.PlainKey!));
                 case SeatAct.Consume: return "";
             }
             string chord = (name.Contains("Ctrl+", StringComparison.Ordinal) ? "Ctrl+" : "") + (shift ? "Shift+" : "") + (name.Contains("Alt+", StringComparison.Ordinal) ? "Alt+" : "") + code;
@@ -157,13 +157,14 @@ internal static partial class Program
             string[] known = key is "PageUp" or "PageDown" ? raw : key is "Home" or "End" ? new[] { "no cap drawn" } : seats.Contains(key) ? new[] { "Jumble off" } : Array.Empty<string>();
             Sequence(states, known, $"{key} does nothing and says nothing: {string.Join(", ", states)}");
         }
-        Sequence(silent.Keys, seats.Concat(new[] { "Home", "End", "PageUp", "PageDown" }).OrderBy(k => k, StringComparer.Ordinal), "the silent keys that belong to others");
+        // C and X have their rows there: the chosen place goes into the block, or is locked (ADR-D03.30).
+        Sequence(silent.Keys, seats.Except(new[] { "C", "X" }).Concat(new[] { "Home", "End", "PageUp", "PageDown" }).OrderBy(k => k, StringComparer.Ordinal), "the silent keys that belong to others");
         // Receipts.cs, SessionRows.ChromeTakes: a key whose row the window refuses goes to the session, which has no such key.
         var refused = SilentWindow.All().Where(key => new SilentWindow { Why = "not now" }.Press(key).Length == 0).Except(new[] { "PageUp", "PageDown" }).ToArray();
         Sequence(refused.OrderBy(k => k, StringComparer.Ordinal), SilentRefusedRows, "a refused row's key without words: " + string.Join(" ", refused));
     }
 
-    private static readonly string[] SilentRefusedRows = "1 2 3 4 5 A Alt+N B Ctrl+K F F1 F2 F3 F6 G H M N P Shift+Enter Shift+N Shift+Slash Shift+V Space U V Y".Split(' ');
+    private static readonly string[] SilentRefusedRows = "1 2 3 4 5 A Alt+N B Ctrl+K F F1 F2 F3 F6 G H M N P Shift+C Shift+Enter Shift+N Shift+Slash Shift+V Shift+X Space U V Y".Split(' ');
 
     private static void K2SilentEnterSaysWhatIsInTheWay()
     {
@@ -216,6 +217,8 @@ internal static partial class Program
         Equal(With("no cap named", "I"), LiveSeatHold.NoCap); Equal(With("a preview waits", "Semicolon"), LiveSeatHold.Preview); Equal(With("the record stands", "Minus"), LiveSeatHold.Record);
         // Alone, before its seat, and after the hold ended under it.
         Equal(new SilentWindow().Press("X"), "X is a seat key: hold it and press a second key, " + seconds);
+        // No lock and no block comes from a seat key that was let go, whatever row it has in a view.
+        Equal((LiveSeatHold.RunsAlone("protection.position.protect"), LiveSeatHold.RunsAlone("block.add_current"), LiveSeatHold.RunsAlone("view.focus"), LiveSeatHold.RunsAlone(null)), (false, false, true, false));
         Equal(new SilentWindow().Press("Semicolon"), "; turns only while a seat key is held: Z, X, C, S.");
         var ended = new SilentWindow(); ended.Key("X", true); ended.Seats.Cancel(); Equal(ended.Key("I", true), "The hold of X has ended: press X again, then I.");
         // Every pair of a seat and a key that types.

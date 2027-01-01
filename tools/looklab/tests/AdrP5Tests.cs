@@ -40,7 +40,7 @@ internal static partial class Program
         (nameof(AdrP5APlaceByItself), AdrP5APlaceByItself),
         (nameof(AdrP5ABlockAndItsLayer), AdrP5ABlockAndItsLayer),
         (nameof(AdrP5NamesThatAreTypedIntoALayer), AdrP5NamesThatAreTypedIntoALayer),
-        (nameof(AdrP5APracticeCopySaysThatItHasNoLayers), AdrP5APracticeCopySaysThatItHasNoLayers),
+        (nameof(AdrP5NothingIsLockedOnlyWhereTheListIsEmpty), AdrP5NothingIsLockedOnlyWhereTheListIsEmpty),
         (nameof(AdrP5WhatALayerHoldsIsChangedFromItsMembers), AdrP5WhatALayerHoldsIsChangedFromItsMembers),
         (nameof(AdrP5TheButtonAtAPieceTakesThePiece), AdrP5TheButtonAtAPieceTakesThePiece),
         (nameof(AdrP5ADraggedLockAsksWhich), AdrP5ADraggedLockAsksWhich),
@@ -88,6 +88,8 @@ internal static partial class Program
         public (string Record, long Version)[] Macros = [("macro/ring", 2)];
         // Whether solve.locks and the rows of the layers are there; whether solve.roles has Next.
         public bool Layered = true, Nexts = true;
+        // An engine from before the last push of P5-H puts a place into an open layer too.
+        public bool Older;
         public readonly List<P5Layer> Layers = new();
         public readonly SortedSet<int> Locked = new();
         public int Omitted;
@@ -244,7 +246,9 @@ internal static partial class Program
                     (Next, NextVersion) = (null, NextVersion + 1); return null;
                 case "protection.position.protect":
                     Equal((string)given["mode"]!, "exact", "a place is locked with the piece as it is turned"); int place = (int)given["position"]!;
-                    if (Layers.FirstOrDefault(one => one.Name == "Places") is not { } places) Layers.Add(places = new P5Layer(Layers.Select(one => one.Number).DefaultIfEmpty().Max() + 1, "Places") { Version = 0 });
+                    P5Layer[] named = Layers.Where(one => one.Name == "Places").OrderBy(one => one.Number).ToArray();
+                    if (!Older && named.Length > 0 && !named.Any(one => one.On)) return $"The layer Places is open, and an open layer holds nothing. Close it first, and it takes the place {place}.";
+                    if (named.FirstOrDefault(one => Older || one.On) is not { } places) Layers.Add(places = new P5Layer(Layers.Select(one => one.Number).DefaultIfEmpty().Max() + 1, "Places") { Version = 0 });
                     if (!places.Places.Add(place)) return $"The layer Places holds the place {place} already.";
                     places.Version++; return null;
                 case "protection.position.release":
@@ -599,12 +603,20 @@ internal static partial class Program
     {
         P5Host host = P5Locks(); LockLayers locks = host.Locks!; string at = PlaceNames.Place(812);
         locks.LockPlace(812); Equal(host.Sent.Single(), """protection.position.protect {"position":812,"mode":"exact"}"""); Equal(host.Told.Single(), $"protection.position.protect: Places is closed and holds {at}"); Equal((locks.Rows().Single().Name, locks.Rows()[0].Look), ("Places", LockLook.Closed));
-        host.Layers[0].On = false; host.Layers[0].Version++; host.Tell(CommandOutcome.Committed, "protection.layer.switch"); locks.LockPlace(40); Equal(host.Told.Last(), "protection.position.protect: Places is open: it holds nothing until you close it"); Equal(host.Told.Count, 2);
+        // An open layer holds nothing, so the host refuses it there, and no sentence says that the place is held.
+        host.Layers[0].On = false; host.Layers[0].Version++; host.Tell(CommandOutcome.Committed, "protection.layer.switch"); locks.LockPlace(40); Equal((host.Last!.Outcome, host.Told.Count), (CommandOutcome.Refused, 1)); host.Frames(3); Equal((host.Told.Count, locks.Rows()[0].Look), (1, LockLook.Open));
+        host.Older = true; locks.LockPlace(40); Equal(host.Told.Last(), "protection.position.protect: Places is open: it holds nothing until you close it"); Equal(host.Told.Count, 2);
         locks.LockPlace(40); Equal(host.Told.Count, 2, "a refused lock says that it stands"); host.Frames(3); Equal(host.Told.Count, 2);
         // An open layer lets it go at once, a closed one after a question, and a place that is not in it is said.
         locks.FreePlace(40); Equal(host.Sent.Last(), """protection.position.release {"position":40,"mode":"both"}"""); Equal(locks.Question, null);
         host.Layers[0].On = true; host.Tell(CommandOutcome.Committed, "protection.layer.switch"); int sent = host.Sent.Count; locks.FreePlace(812); Equal(host.Sent.Count, sent, "let go without a question"); Equal(locks.Question!.Words, $"Take out of Places? Let go: {at}."); locks.Answer(0); Equal(host.Sent.Last(), """protection.position.release {"position":812,"mode":"both","confirm":true}"""); Equal(host.Layers[0].Places.Count, 0);
         locks.FreePlace(7); Equal(host.Said.Last(), $"protection.position.release: Places does not hold {PlaceNames.Place(7)}"); Equal(host.Sent.Count, sent + 1);
+        // Of two layers with that name, what is said is of the one that took the place.
+        foreach (bool older in new[] { false, true })
+        {
+            host = P5Locks(one => { one.Older = older; one.Layers.Add(new P5Layer(1, "Places", on: false)); one.Layers.Add(new P5Layer(2, "Places")); }); host.Locks!.LockPlace(812);
+            Equal(host.Told.Single(), "protection.position.protect: " + (older ? "Places is open: it holds nothing until you close it" : $"Places is closed and holds {at}"), "said of the other layer");
+        }
     });
 
     // The solver's blocks, and a closed layer that holds one.
@@ -627,10 +639,11 @@ internal static partial class Program
         host.Meanwhile = () => { host.State++; host.Tell(); }; locks.AddNamed("lock/2", PlaceNames.Piece(41)); Equal(host.Sent.Count, sent); Check(host.Said.Last().StartsWith("protection.layer.save: ", StringComparison.Ordinal), host.Said.Last());
     });
 
-    private static void AdrP5APracticeCopySaysThatItHasNoLayers()
+    // Nothing is locked where the host's list is empty, and only there: a copy for practice brings its layers along.
+    private static void AdrP5NothingIsLockedOnlyWhereTheListIsEmpty()
     {
-        bool practice = true; var host = new P5Host(); host.Locks = new LockLayers(host, () => practice); host.Tell(); host.Frames(1); Equal(host.Locks.Note, LockLayers.PracticeHasNone); P5Plain(host.Locks.Note); practice = false; Equal(host.Locks.Note, "nothing is locked");
-        practice = true; host.Layers.Add(new P5Layer(1, "Cross")); host.State++; host.Tell(); host.Frames(1); Equal(host.Locks.Note, null, "it has one after all");
+        var host = new P5Host(); var locks = host.Locks = new LockLayers(host); Equal(locks.Note, SessionRows.NoSession); host.Tell(); Equal(locks.Note, PiecePage.NotYet); host.Frames(1); Equal(locks.Note, "nothing is locked");
+        host.Layers.Add(new P5Layer(1, "Cross")); host.State++; host.Tell(); Equal(locks.Note, SolveRail.EarlierState, "an empty list of the state before says that nothing is locked"); host.Frames(1); Equal(locks.Note, null);
     }
 
     private static void AdrP5WhatALayerHoldsIsChangedFromItsMembers() => P5With(() =>
@@ -769,6 +782,8 @@ internal static partial class Program
         locks.AtPlace(LockLayers.PlaceRow, place, 40); Equal(host.Sent.Last(), """protection.position.protect {"position":812,"mode":"exact"}"""); locks.AtPlace(LockLayers.PlaceRow, null, 40); Equal(host.Sent.Last(), """protection.position.protect {"position":40,"mode":"exact"}""");
         locks.AtPlace(LockLayers.BlockRow, null, 40); Check(host.Sent.Last().StartsWith("""block.add_current {"positions":[40],"mode":"exact","revision":""", StringComparison.Ordinal), host.Sent.Last()); locks.AtPlace(LockLayers.HomeBlockRow, place, null); Equal(host.Sent.Last(), """block.add_home {"positions":[812],"mode":"exact"}""");
         locks.AtPlace(LockLayers.UnblockRow, place + " home", null); Equal(host.Sent.Last(), """block.remove {"requirement":{"position":812,"block":"home"}}"""); locks.AtPlace(LockLayers.UnblockRow, "current", 40); Equal(host.Sent.Last(), """block.remove {"requirement":{"position":40,"block":"current"}}""");
+        // A word behind the place, or in its stead, would be a lock that was meant otherwise: nothing is locked by it.
+        int all = host.Sent.Count; foreach (string typed in new[] { place + " position", "home", "current", place + " home" }) { locks.AtPlace(LockLayers.PlaceRow, typed, 40); Check(host.Said.Last() is "protection.position.protect: name the place alone" or "protection.position.protect: a place is named as @O05.C12.a", typed + ": " + host.Said.Last()); } Equal(host.Sent.Count, all, "the chosen place was locked for a word that was typed");
         locks.AtPlace(LockLayers.FreeRow, place, null); Equal(locks.Question!.Words, $"Take out of Places? Let go: {place}.");
     });
 

@@ -16,7 +16,7 @@ public static class SampleRows
         "jumble.corrections.mark", "jumble.corrections.check", "jumble.seat.hold",
         "status.sample.show",
         // The core loop on the sample's blocks and its rail.
-        "script.bar", "target.block.next", "block.add_current", "block.remove", "protection.position.protect", "protection.position.release",
+        "script.bar", "target.block.next",
         ArmedJump.Row, RadialEdits.Row,
         LocalPlans.DefaultRow, FreeViews.ReturnRow,
         // The files that are kept in memory only, and a log's sample documents.

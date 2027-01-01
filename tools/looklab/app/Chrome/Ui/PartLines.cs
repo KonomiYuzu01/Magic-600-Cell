@@ -8,7 +8,7 @@ namespace Magic600.Chrome;
 // What a part takes from the style that stands, for its own drawing. Nothing of it is kept.
 internal static class PartDress
 {
-    public static Color Ink(string part, string role) { Rgb ink = PartStyles.Now.Ink(part, role); return new Color((float)ink.R, (float)ink.G, (float)ink.B); }
+    public static Color Ink(string part, string role) => ChromeBody.Engine(PartStyles.Now.Ink(part, role));
     public static (Font Font, int Size) Face(string part, TextRole role, TokenSet tokens) { TextLook look = PartStyles.Now.Of(part).Type[role]; return (ChromeTheme.Face(tokens, look.Face, look.Weight >= 600), (int)Math.Round(look.Size)); }
 
     // A sentence below a list, in the width that there is.
@@ -86,7 +86,7 @@ public sealed partial class PartLines : Control, IKeepsKeys
     {
         // Out of the window, or with the pointer elsewhere, nothing is held.
         string? held = under != null && IsVisibleInTree() && GetGlobalRect().HasPoint(GetGlobalMousePosition()) ? under : null;
-        (shown, waits) = PartStyles.Stands ? HeldLines.Of(shown, wanted, held, High) : (wanted, false);
+        (shown, waits) = PartStyles.Stands ? HeldLines.Of(shown, wanted, held, row => High(row)) : (wanted, false);
         if (Chosen != null && !shown.Any(row => row.Key == Chosen)) { (Chosen, Act) = (shown.FirstOrDefault(row => row.Stop && Chosen.StartsWith(row.Key + "/", StringComparison.Ordinal))?.Key, -1); if (HasFocus()) Chosen ??= shown.FirstOrDefault(row => row.Stop)?.Key; }
         // The rows that stand on keep their heights too.
         if (!waits) Lay(); else QueueRedraw();
@@ -159,7 +159,7 @@ public sealed partial class PartLines : Control, IKeepsKeys
             int act = 0;
             foreach (var (one, x, wide) in Cells(row, Size.X).OrderBy(cell => cell.X))
             {
-                Draw(row, one, new Rect2(x, top + gap, wide, high - 2 * gap), one.Act != null && !row.Gone && row.Key == under && cell == one.Act);
+                DrawCell(row, one, new Rect2(x, top + gap, wide, high - 2 * gap), one.Act != null && !row.Gone && row.Key == under && cell == one.Act);
                 if (one.Act != null && keys && act++ == Act) DrawRect(new Rect2(x - 2, top + 2, wide + 4, high - 4), Ink("accent.line"), false, 1);
             }
         }
@@ -167,7 +167,7 @@ public sealed partial class PartLines : Control, IKeepsKeys
         if (HasFocus()) DrawRect(new Rect2(0, from, Size.X, Math.Max(1, Math.Min(Size.Y, Scroll.Size.Y))), Ink("accent.line"), false, 1);
     }
 
-    private void Draw(PartLine row, PartCell one, Rect2 box, bool hovered)
+    private void DrawCell(PartLine row, PartCell one, Rect2 box, bool hovered)
     {
         Color ink = Ink(one.Ink); var (font, size) = Face(one.Type);
         if (one.Switch != SwitchSign.None) { DrawSwitch(one.Switch, new Rect2(box.Position.X, box.Position.Y + 1, box.Size.X, Math.Min(box.Size.Y, font.GetHeight(size)) - 2), ink, hovered); return; }

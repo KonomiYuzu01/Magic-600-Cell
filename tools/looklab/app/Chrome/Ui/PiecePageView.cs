@@ -12,7 +12,7 @@ public sealed partial class PiecePageView : VBoxContainer, IPartControl
 {
     public const string FollowRow = "card.track", PinRow = "card.pin", LetGoRow = "card.unpin", ReferenceRow = "card.reference.set";
     private static readonly string[] Keys = { "F", "P", "Delete", "R" };
-    private readonly PiecePages pages; private readonly Func<TokenSet> tokens; private readonly Action<string, string?, UserEvent> run; private readonly Action<string, string> say;
+    private readonly PiecePages pages; private readonly Func<TokenSet> tokens; private readonly Action<string, string?> run; private readonly Action<string, string> say;
     private readonly ScrollContainer along = new() { Name = "PieceTabs", VerticalScrollMode = ScrollContainer.ScrollMode.Disabled, HorizontalScrollMode = ScrollContainer.ScrollMode.ShowNever, FollowFocus = true };
     private readonly HBoxContainer tabs = new(); private readonly HFlowContainer head = new() { Name = "PieceHead" };
     private readonly Label first = new() { Name = "PieceFirst", SizeFlagsHorizontal = SizeFlags.ExpandFill, ClipText = true }, count = new() { Name = "PieceCount" };
@@ -22,7 +22,7 @@ public sealed partial class PiecePageView : VBoxContainer, IPartControl
     private bool on, due = true; private (string Title, bool Filled) told = ("", false);
 
     // run: a row of the table with its argument. say: why a row did nothing.
-    public PiecePageView(PiecePages pages, Func<TokenSet> tokens, Action<string, string?, UserEvent> run, Action<string, string> say)
+    public PiecePageView(PiecePages pages, Func<TokenSet> tokens, Action<string, string?> run, Action<string, string> say)
     {
         (this.pages, this.tokens, this.run, this.say) = (pages, tokens, run, say); Name = "PiecePart"; SizeFlagsVertical = SizeFlags.ExpandFill;
         along.AddChild(tabs); AddChild(along); AddChild(first); AddChild(head);
@@ -41,7 +41,7 @@ public sealed partial class PiecePageView : VBoxContainer, IPartControl
     public PartNeed Need { get; } = PartNeed.UntilReached("The chosen piece has a page");
     public bool MayLeave => false;
     public event Action? Changed;
-    public void Settle() { }
+    public string? Settle() => null;
     public void Leave() { }
     public bool Home() => true;
     public bool On => on;
@@ -58,14 +58,15 @@ public sealed partial class PiecePageView : VBoxContainer, IPartControl
     public void Dress()
     {
         if (!IsInstanceValid(this)) return;
-        TokenSet t = tokens(); SessionWidgets.Clear(head);
+        // The count is the one that stays: what is cleared is freed.
+        TokenSet t = tokens(); ChromeWidgets.Detach(count); SessionWidgets.Clear(head);
         Button Made(string name, string icon, string word, string tip, Action press)
         {
             var button = new OwnedButton(name, "", tip); ChromeIcons.Named(button, icon, t, t.Px("icon.small"), icon, word);
             button.Pressed += () => { t.ButtonNames.Use(icon); press(); }; head.AddChild(button); return button;
         }
         follow = Made("PieceFollow", "follow.goto", "Follow", "", Turn); pin = Made("PiecePin", "palette.pin", "Pin", "", Pin); reference = Made("PieceReference", "library.state", "Reference", "", Reference);
-        fewer = new OwnedButton("PieceFewer", "\u2212", "Allow one page fewer"); fewer.Pressed += () => Cap(-1); ChromeWidgets.Detach(count); head.AddChild(fewer); head.AddChild(count);
+        fewer = new OwnedButton("PieceFewer", "\u2212", "Allow one page fewer"); fewer.Pressed += () => Cap(-1); head.AddChild(fewer); head.AddChild(count);
         more = new OwnedButton("PieceMore", "+", "Allow one page more"); more.Pressed += () => Cap(1); head.AddChild(more);
         if (PartStyles.Stands) foreach (var (label, type, ink) in new[] { (first, TextRole.Title, PartCell.Plain), (count, TextRole.Number, PartCell.Dim) })
         {
@@ -132,7 +133,7 @@ public sealed partial class PiecePageView : VBoxContainer, IPartControl
         if (pages.Front is not { } page) return;
         if (act == PieceRows.MoreAct) { pages.More(page); return; }
         if (row.Of is not PieceStep step) return;
-        if (pages.Open(page, step, out string? why) is var (to, argument)) run(to, argument, UserEvent.Click("piece")); else Why("history.show", why);
+        if (pages.Open(page, step, out string? why) is var (to, argument)) run(to, argument); else Why("history.show", why);
     }
 
     private void Keyed(string key)

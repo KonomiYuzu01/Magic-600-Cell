@@ -87,30 +87,30 @@ internal static partial class Program
         }
 
         // A command that moves no piece: a change of the workspace, or one that did not run.
-        public void Did(string row, string outcome = "committed", ulong? job = null)
+        public void Did(string row, string outcome = "committed", ulong? job = null, object? args = null)
         {
             object before = At(); bool changed = outcome == "committed" && job == null; if (changed) { Order++; workspace++; }
-            Add(row, changed ? "workspace" : "none", changed ? "step" : null, changed ? 1 : 0, outcome, job == null ? "invoke" : "job", job, null, before, Array.Empty<object>());
+            Add(row, changed ? "workspace" : "none", changed ? "step" : null, changed ? 1 : 0, outcome, job == null ? "invoke" : "job", job, null, before, Array.Empty<object>(), args);
         }
 
-        // One moment, or several with a space between them; an orbit's with its number, as orbit_finished:33. The host keeps every
+        // One moment, or several with a space between them; an orbit's with its number, as orbit_finished:33, and a block's with its name, as block_joined:home. The host keeps every
         // one but those of the pieces, of which it keeps the newest.
         private object[] Earn(string? moments, long pieces)
         {
             if (moments == null) return Array.Empty<object>();
-            (string Moment, object Json)[] all = moments.Split(' ').Select(one => one.Split(':')).Select(one => (one[0], (object)new { moment = one[0], entry = Order, left = pieces, orbit = one.Length > 1 ? int.Parse(one[1], CultureInfo.InvariantCulture) : (int?)null })).ToArray();
+            (string Moment, object Json)[] all = moments.Split(' ').Select(one => one.Split(':')).Select(one => (one[0], (object)new { moment = one[0], entry = Order, left = pieces, orbit = one.Length > 1 && int.TryParse(one[1], NumberStyles.None, CultureInfo.InvariantCulture, out int orbit) ? orbit : (int?)null, block = one.Length > 1 && !char.IsDigit(one[1][0]) ? one[1] : null })).ToArray();
             if (all.Any(one => one.Moment == "piece_placed")) earned.RemoveAll(one => one.Moment == "piece_placed");
             earned.AddRange(all); Complete = all.Any(one => one.Moment == "complete");
             return all.Select(one => one.Json).ToArray();
         }
 
-        private void Add(string? row, string changed, string? how, int steps, string outcome, string source, ulong? job, ulong? preview, object? before, object[] moments)
+        private void Add(string? row, string changed, string? how, int steps, string outcome, string source, ulong? job, ulong? preview, object? before, object[] moments, object? args = null)
         {
             object? hint = Order > 0 ? new { order = Order, target = Order } : null;
             object Side(object? undo) => new { before = before == null ? null : new { cursor = 0, length = 0 }, after = new { cursor = 0, length = 0 }, undo, redo = (object?)null };
             receipts.Add((++sequence, JsonSerializer.Serialize(new
             {
-                version = 1, sequence, opening = "o" + Epoch, source, ticket = (int?)null, command = "c" + sequence, request = "r", row, args = new { }, letters = (object?)null, outcome, status = "x",
+                version = 1, sequence, opening = "o" + Epoch, source, ticket = (int?)null, command = "c" + sequence, request = "r", row, args = args ?? new { }, letters = (object?)null, outcome, status = "x",
                 code = (string?)null, message = (string?)null, before, after = At(), history = new { changed, how, steps, mechanical = Side(hint), workspace = Side(null) }, preview, job, result = (object?)null,
                 moments, rollback = (object?)null, document = (object?)null, display = new { state = "pending", engine_revision = Revision },
             })));
@@ -299,7 +299,8 @@ internal static partial class Program
         SolveKind[] waits = SolveEvents.Sources.Where(one => one.From == SolveEvents.NoneYet).Select(one => one.Kind).ToArray(); Check(!window.All.Any(one => waits.Contains(one.Kind)), "a kind without a source is told");
         // Nothing here counts pieces or compares digests.
         string source = Regex.Replace(Repo("tools/looklab/app/Chrome/Model/SolveEvents.cs"), @"//[^\n]*", ""); foreach (string word in new[] { "Digest", "off_lattice", "\"orbits\"", "\"home\"", "\"pieces\"" }) Check(!source.Contains(word, StringComparison.Ordinal), "the window finds out for itself: " + word);
-        Equal(Regex.Matches(source, @"SolveKind\.BlockJoined\b").Count, 1, "a joined block is told without a source");
+        // A block is together by the host's moment alone: its kind stands in the list of the moments' names and in the list of the sources.
+        Equal(Regex.Matches(source, @"SolveKind\.BlockJoined\b").Count, 2, "a joined block is told without the host's moment");
     }
 
     // Never 2 and 4, for a piece and an orbit. The host says which commit brought them home, and says it once.
@@ -317,6 +318,9 @@ internal static partial class Program
         // Their receipts are lost: the reading has the orbits and the newest piece.
         window.Drawn(); host.Turn("piece_placed", 4); host.Turn("piece_placed orbit_finished:2", 3); host.Gone = 8; host.Turn(); window.Frame(); Equal(window.Told(), "Committed@17 PiecePlaced@16 OrbitFinished@16", "what the lost receipts told");
         Equal((window.All[^1].Orbit, window.All[^1].Id, window.All[^1].Of), ((int?)2, "s1:16:orbit.finished:2", null)); Equal(window.All.Select(one => one.Id).Distinct().Count(), window.All.Count, "two events have one name");
+        // One turn may bring both of the solver's blocks together: each is an event of its own, with its name.
+        (host, window) = K2EvOpen(); host.Turn("block_joined:current block_joined:home", 5); window.Frame(); Equal(window.Told(), "Committed@11 BlockJoined@11 BlockJoined@11", "two blocks of one commit");
+        Sequence(window.All.TakeLast(2).Select(one => (one.Id, one.Block, one.Orbit)), new (string, string?, int?)[] { ("s1:11:block.joined:current", "current", null), ("s1:11:block.joined:home", "home", null) });
     }
 
     // Never 4, for the place where the next turn goes: a receipt that moved nothing does not say whether it changed, and the host does.
@@ -400,9 +404,9 @@ internal static partial class Program
     private static void SM02EveryKindNamesItsSource()
     {
         // K0 of the ADR round: seven kinds that parts and styles are built for before anything raises them. They stand at the end, so that no kind from before has another number.
-        string[] later = { "shadow.shown", "shadow.kept", "goal.named", "branch.opened", "branch.taken", "branch.dropped", "layer.touched" }; Equal((int)SolveKind.JobDone, 18); Equal(Enum.GetValues<SolveKind>().Length, 26);
+        string[] later = { "shadow.shown", "shadow.kept", "goal.named", "branch.opened", "branch.taken", "branch.dropped", "layer.touched" }, still = later.Except(new[] { "layer.touched" }).ToArray(); Equal((int)SolveKind.JobDone, 18); Equal(Enum.GetValues<SolveKind>().Length, 26);
         Sequence(SolveEvents.Sources.Select(one => one.Kind), Enum.GetValues<SolveKind>().OrderBy(kind => Array.IndexOf(SolveEvents.Sources.Select(one => one.Kind).ToArray(), kind)), "a kind is in no list, or in it twice"); Check(SolveEvents.Sources.All(one => one.From.Length > 0), "a kind says nothing of its source");
-        Sequence(SolveEvents.Sources.Where(one => one.From == SolveEvents.NoneYet).Select(one => one.Name), new[] { "block.joined" }.Concat(later));
+        Sequence(SolveEvents.Sources.Where(one => one.From == SolveEvents.NoneYet).Select(one => one.Name), still);
         Sequence(SolveEvents.Sources.Where(one => !one.Durable).Select(one => one.Name), new[] { "route.switched", "preview.shown", "preview.dropped", "preview.stale", "command.refused", "job.done" }.Concat(later.Except(new[] { "branch.taken" })));
         // The table of sounds has the same names, with one row for the two ends of a preview, and hears a repeated turn as a turn.
         string[] names = SolveEvents.Sources.Select(one => one.Name).ToArray(), heard = SmTable().Events.Select(one => one.Id).ToArray();
@@ -418,6 +422,12 @@ internal static partial class Program
         host.Turn(preview: 6); window.Frame(); window.Events.Preview(K2EvPreview(8)); Equal(window.Told(), "Committed@24", "a committed preview is dropped");
         // Next becomes the Target by its own row, and by no other: a press on the strip names another one.
         Is("NextActivated@25", () => host.Did("target.next.activate"));
+        // A row of a layer locks or lets go by what was sent with it, and an open layer that is made or named does neither.
+        long at = host.Order; void Layer(string told, string row, object args) { at++; Is(told.Length == 0 ? "" : $"{told}@{at}", () => host.Did("protection.layer." + row, args: args)); }
+        Layer("LockSet", "save", new { name = "Ring", on = true }); Layer("", "save", new { name = "Ring", on = false }); Layer("LockReleased", "save", new { name = "Ring", on = true, confirm = true }); Layer("LockSet", "switch", new { on = true }); Layer("LockReleased", "switch", new { on = false, confirm = true }); Layer("LockReleased", "switch", new { on = false }); Layer("LockReleased", "remove", new { confirm = true });
+        Is("", () => host.Did("protection.layer.switch", "cancelled", args: new { on = true }));
+        // The host's result of a preview that stands says that a closed layer holds what it would move. It is told once, and of no other preview.
+        window.Events.Touched(6); window.Events.Preview(K2EvPreview(9, true)); window.Events.Touched(8); window.Events.Touched(9); window.Events.Touched(9); Equal(window.Told(), $"PreviewShown@{at} LayerTouched@{at}"); Equal(window.All[^1].Preview, (ulong?)9);
     }
 
     private static void SM02APictureComesLaterThanASound()
@@ -448,7 +458,7 @@ internal static partial class Program
         SolveFacts facts = ((SolveTold<SolveFacts>)request.Read(answer, present)).Value; Equal((facts.Entry, facts.Start, facts.Practice, facts.Complete, facts.Colours, facts.Left, facts.Earned.Count), (0L, "home", false, (bool?)false, (bool?)false, (long?)8892, 0));
         // No kept answer has a moment, so the names are held to the host's source.
         string layer = Repo("rust/c600-command/src/layer/completion.rs"), results = Repo("renderer/bridge/host/src/results.rs").Split("pub(crate) fn moment_json(")[1].Split("\n}")[0];
-        Sequence(Regex.Matches(layer, "MomentKind::(\\w+)(?: \\{ \\.\\. \\})? => \"(\\w+)\"").Select(name => name.Groups[1].Value + " " + name.Groups[2].Value), new[] { "PiecePlaced piece_placed", "OrbitFinished orbit_finished", "ColoursRestored colours_restored", "Complete complete" }, "the host names a moment otherwise"); Sequence(Regex.Matches(results, "\\(\"(\\w+)\",").Select(field => field.Groups[1].Value), new[] { "moment", "entry", "left", "orbit" });
+        Sequence(Regex.Matches(layer, "MomentKind::(\\w+)(?: \\{ \\.\\. \\})? => \"(\\w+)\"").Select(name => name.Groups[1].Value + " " + name.Groups[2].Value), new[] { "PiecePlaced piece_placed", "OrbitFinished orbit_finished", "ColoursRestored colours_restored", "Complete complete", "BlockJoined block_joined" }, "the host names a moment otherwise"); Sequence(Regex.Matches(results, "\\(\"(\\w+)\",").Select(field => field.Groups[1].Value), new[] { "moment", "entry", "left", "orbit", "block" });
     }
 
     // One place makes the events and lets go of them, at every switch. The step of the window serves no switch.

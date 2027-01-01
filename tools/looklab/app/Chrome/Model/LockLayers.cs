@@ -162,7 +162,7 @@ public sealed record LockRow(string Key, bool Layer, string Name, LockLook Look,
 
 // The locks of the open solve. An act goes to the host as the solver pressed it: closing at once, letting something go after a
 // question that names it. What stands is read again after every receipt that may have changed it.
-public sealed class LockLayers(IRailHost host, Func<bool>? practice = null)
+public sealed class LockLayers(IRailHost host)
 {
     public const string SaveRow = "protection.layer.save", SwitchRow = "protection.layer.switch", RemoveRow = "protection.layer.remove";
     public const string OrbitRow = BlockKeys.OrbitSetRow, UnlockRow = BlockKeys.OrbitUnlockRow, GroupRow = "set.save";
@@ -171,9 +171,7 @@ public sealed class LockLayers(IRailHost host, Func<bool>? practice = null)
     public const string NeedsName = "a layer needs a name", GroupName = "a group needs a name", GroupEmpty = "choose pieces or places first",
         OrbitsOnly = "only whole orbits can be locked in this build", OrbitIsOne = "an orbit that is locked by itself has no name and no members of its own; make a layer with it",
         PieceOrPlace = "The piece or its place?", NotAll = "not every lock is listed, so no orbit can be added to them here",
-        // The one place that says it: it goes when the engine copies the layers too.
-        PracticeHasNone = "a practice copy has no layers yet",
-        NeedsPlace = "choose a place first", NeedsLayer = "choose a layer first", NamesPlace = "a place is named as @O05.C12.a", StillNames = "the names are still being read; try again", GroupStands = "KN5:input.saved_set_exists";
+        NeedsPlace = "choose a place first", NeedsLayer = "choose a layer first", NamesPlace = "a place is named as @O05.C12.a", PlaceAlone = "name the place alone", StillNames = "the names are still being read; try again", GroupStands = "KN5:input.saved_set_exists";
     // A piece or a place by its name, with or without its orbit. Anything else that is typed is a group's name.
     private static readonly Regex Address = new(@"\A@?(?:O\d{1,2}\.)?C\d{1,3}\.[0a-d]{1,3}\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -214,7 +212,7 @@ public sealed class LockLayers(IRailHost host, Func<bool>? practice = null)
     // The layer whose members the solver looks at.
     public string? Opened { get; private set; }
     public string? Note => present == null ? SessionRows.NoSession : List.Shown is not { } list ? List.Untold?.Why ?? PiecePage.NotYet : Due ? SolveRail.EarlierState
-        : list.Omitted > 0 ? SolveHistory.Counted(list.Omitted, "more layer") + " not listed" : list.Layers.Count == 0 ? practice?.Invoke() == true ? PracticeHasNone : "nothing is locked" : unbuilt ? OrbitsOnly : null;
+        : list.Omitted > 0 ? SolveHistory.Counted(list.Omitted, "more layer") + " not listed" : list.Layers.Count == 0 ? "nothing is locked" : unbuilt ? OrbitsOnly : null;
 
     // In the host's order. After a change the names stay for as long as nobody has said how the layers stand now, and nothing else does.
     public IReadOnlyList<LockRow> Rows()
@@ -499,18 +497,27 @@ public sealed class LockLayers(IRailHost host, Func<bool>? practice = null)
     }
 
     // One place by itself, with the piece that stands on it as it is turned now. The host keeps these in the layer "Places", which it
-    // makes closed where there is none, and leaves open where the solver opened it: then nothing holds the place yet, and that is said.
+    // makes closed where there is none. What is said is read from the layer that holds the place then: of an open one, that nothing
+    // holds the place yet.
     public void LockPlace(int place)
     {
         if (Settled(PlaceRow, true) == null) return;
         then = list =>
         {
-            if (list.Layers.FirstOrDefault(one => one.Layer != null && one.Name == PlacesName) is not { } layer) return;
-            used = layer.Key;
-            host.Tell(PlaceRow, layer.On ? $"{PlacesName} is closed and holds {PlaceNames.Place(place)}" : OpenHolds(PlacesName));
+            SolveMoment at = present!;
+            foreach (LockLayer layer in list.Layers.Where(one => one.Layer != null && one.Name == PlacesName).OrderByDescending(one => one.On))
+            {
+                SolveOne<LockDetail> detail = Asks(layer.Layer!);
+                if (detail.Wants) detail.Step(host, at);
+                if (present != at) return;
+                if (detail.Shown?.Holds.Places.Contains(place) != true) continue;
+                used = layer.Key;
+                host.Tell(PlaceRow, layer.On ? $"{PlacesName} is closed and holds {PlaceNames.Place(place)}" : OpenHolds(PlacesName));
+                return;
+            }
         };
         if (!Send(PlaceRow, $"{{\"position\":{Number(place)},\"mode\":\"exact\"}}", false, null)) { then = null; return; }
-        if (Due && present is { } at) { Reads(at); Told(); }
+        if (Due && present is { } now) { Reads(now); Told(); }
     }
 
     public void FreePlace(int place)
@@ -529,13 +536,14 @@ public sealed class LockLayers(IRailHost host, Func<bool>? practice = null)
     }
 
     // A row that takes a place (PlaceRow, FreeRow, BlockRow, HomeBlockRow, UnblockRow): the one that is typed by its name, or the chosen
-    // one. A name without its @ is a piece's, and no piece is taken for the place that has its number. For a block's row the block may
-    // follow the name.
+    // one. A name without its @ is a piece's, and no piece is taken for the place that has its number. Only what takes a place out of a
+    // block takes the block's name too; any other word does nothing, since a lock that was meant otherwise would stand unasked.
     public void AtPlace(string row, string? typed, int? chosen)
     {
         string[] words = typed?.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
-        int? place = chosen;
-        if (words.Length > 0 && words[0] is not ("current" or "home"))
+        int? place = chosen; string? block = row == UnblockRow && words.LastOrDefault() is "current" or "home" ? words[^1] : null;
+        if (words.Length > (block == null ? 1 : 2)) { host.Say(row, PlaceAlone); return; }
+        if (words.Length > (block == null ? 0 : 1))
         {
             if (Settled(row, false) == null) return;
             if (!Address.IsMatch(words[0]) || words[0][0] != '@') { host.Say(row, NamesPlace); return; }
@@ -548,7 +556,7 @@ public sealed class LockLayers(IRailHost host, Func<bool>? practice = null)
         {
             case PlaceRow: LockPlace(at); break;
             case FreeRow: FreePlace(at); break;
-            case UnblockRow: TakeFromBlock(at, words.LastOrDefault() is "current" or "home" ? words[^1] : null); break;
+            case UnblockRow: TakeFromBlock(at, block); break;
             default: AddToBlock(row == HomeBlockRow, [at]); break;
         }
     }
