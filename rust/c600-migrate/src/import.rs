@@ -19,7 +19,7 @@ use crate::convert::convert_reporting;
 use crate::package::{self, Producer, Replay, SESSION};
 use crate::report::{Report, Stage};
 use crate::source::{remove_staging, Refusal, Staged};
-use crate::sqlite::{Database, SqliteError, Value};
+use crate::sqlite::{Database, SqliteError, Value, LATER_COMMIT};
 
 pub const SOURCE_UNVERIFIED: &str = "PS3:input.source_preservation_unverified";
 /// The first bytes of every SQLite 3 database.
@@ -155,13 +155,23 @@ pub enum Unlike {
     Foreign,
     /// It begins as a SQLite database and does not read.
     Damaged,
+    /// Its log is damaged before turns that it still holds ([`LATER_COMMIT`]).
+    Torn,
     /// It is a 0.4 session of another model.
     Model,
 }
 
+/// What is said of a file whose turns would be left out without a word, by 0.4 as well.
+pub const TORN: &str = "The log of the 0.4 solve is damaged, and turns stand behind the damage that would be lost. \
+                        Nothing was taken over.";
+
+fn invalid(error: SqliteError) -> Refusal {
+    refusal(FORMAT, if error == LATER_COMMIT { TORN } else { "The staged SQLite database is invalid." })
+}
+
 /// The source stage's model check.
 pub fn model_check(database: &[u8], wal: Option<&[u8]>, model_id: &str) -> Result<(), Refusal> {
-    let db = Database::open(database, wal).map_err(|_| refusal(FORMAT, "The staged SQLite database is invalid."))?;
+    let db = Database::open(database, wal).map_err(invalid)?;
     let rows = db.rows("meta").map_err(|_| refusal(FORMAT, "The legacy database has no readable model metadata."))?;
     if rows.iter().any(|row| {
         matches!(row.values.as_slice(), [Value::Text(key), Value::Text(value)] if key == "model" && value == model_id)
@@ -187,6 +197,7 @@ pub fn unlike(database: &[u8], wal: Option<&[u8]>) -> Unlike {
     match read() {
         Ok(true) => Unlike::Model,
         Ok(false) => Unlike::Foreign,
+        Err(LATER_COMMIT) => Unlike::Torn,
         Err::<_, SqliteError>(_) => Unlike::Damaged,
     }
 }
@@ -268,8 +279,7 @@ pub fn build_package(
     let logs: Vec<_> = logs.iter().map(|(name, bytes)| (*name, bytes.as_slice())).collect();
 
     report.stage = Stage::Conversion;
-    let raw_copy =
-        Database::open(database, wal).map_err(|_| refusal(FORMAT, "The staged SQLite database is invalid."))?.image();
+    let raw_copy = Database::open(database, wal).map_err(invalid)?.image();
     let source_sha256 = producer_sha256();
     let producer = Producer { name: "c600-import", version: env!("CARGO_PKG_VERSION"), source_sha256: &source_sha256 };
     let (converted, outcomes) =

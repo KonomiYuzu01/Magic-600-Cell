@@ -1,5 +1,5 @@
 use c600_kernel::json::{self, Value as Json};
-use c600_migrate::sqlite::{Database, SqliteError, Value};
+use c600_migrate::sqlite::{Database, SqliteError, Value, LATER_COMMIT};
 use std::fs;
 use std::path::Path;
 
@@ -196,8 +196,6 @@ fn rejects_btree_cycle() {
     let error = fixture.open().unwrap().rows("samples").unwrap_err();
     assert_eq!(error, SqliteError("Cycle or reused page in SQLite table or overflow chain"));
 }
-
-const LATER_COMMIT: SqliteError = SqliteError("Damaged SQLite WAL frame before a later commit");
 
 /// SQLite ends its reading at a damaged frame and says nothing of the commits behind it, as `expected.json` shows for two of
 /// them. An import that did the same would leave turns out in silence.

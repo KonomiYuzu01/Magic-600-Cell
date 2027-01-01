@@ -25,6 +25,9 @@ impl fmt::Display for SqliteError {
 
 impl std::error::Error for SqliteError {}
 
+/// Commits stand in the WAL behind a frame that does not check. SQLite leaves them out and says nothing.
+pub const LATER_COMMIT: SqliteError = SqliteError("Damaged SQLite WAL frame before a later commit");
+
 /// An entry in `sqlite_schema`, including automatic indexes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
@@ -71,7 +74,8 @@ pub struct Database<'a> {
 
 impl<'a> Database<'a> {
     /// Check the headers and locate the committed WAL pages. Tables are read on demand.
-    /// A missing or empty WAL uses the main file. A partial or invalid frame ends WAL recovery.
+    /// A missing or empty WAL uses the main file. A partial or invalid frame ends WAL recovery, and with a commit behind it
+    /// is refused as [`LATER_COMMIT`].
     pub fn open(main: &'a [u8], wal: Option<&'a [u8]>) -> Result<Self, SqliteError> {
         let (page_size, usable) = layout(main)?;
         if main.len() < page_size || main.len() % page_size != 0 {
@@ -348,6 +352,7 @@ fn committed_pages(wal: &[u8], page_size: usize) -> Result<(Option<u32>, WalPage
 
     let frames = wal[WAL_HEADER..].chunks_exact(FRAME_HEADER + page_size);
     let mut commit = None;
+    let mut read = 0;
     for (index, frame) in frames.clone().enumerate() {
         if frame[8..16] != header[16..24] || be32(frame, 0) == 0 {
             break;
@@ -361,6 +366,13 @@ fn committed_pages(wal: &[u8], page_size: usize) -> Result<(Option<u32>, WalPage
         if size != 0 {
             commit = Some((index + 1, size));
         }
+        read = index + 1;
+    }
+    // What SQLite itself leaves behind the last frame that checks is no damage: the frames of a transaction that was taken
+    // back have no commit mark, and those of the log before have other salts.
+    let later = |frame: &[u8]| frame[8..16] == header[16..24] && be32(frame, 0) != 0 && be32(frame, 4) != 0;
+    if frames.clone().skip(read + 1).any(later) {
+        return Err(LATER_COMMIT);
     }
 
     // Keep only the committed prefix. A page image later in that prefix replaces an earlier image.

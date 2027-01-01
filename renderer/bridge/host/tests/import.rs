@@ -796,6 +796,28 @@ fn what_is_no_sound_solve_of_the_model_gives_none() {
     check(&bare, LOCKED, "unlocked", None);
 }
 
+/// N1, N7: a 0.4 solve whose log is damaged before its last turns is not taken over without them: the look and the import say
+/// that turns would be lost.
+#[test]
+fn a_log_that_is_damaged_before_later_turns_gives_no_solve() {
+    let home = Home::new();
+    let desk = Desk::new();
+    let target = home.work.join("new");
+    let source = home.legacy("torn", legacy!("wal-only"));
+    let mut wal = legacy!("wal-only-wal").to_vec();
+    // In the first frame of the second of two commits.
+    wal[32 + 3 * (24 + 4096) + 24 + 100] ^= 1;
+    fs::write(source.join("session.sqlite3-wal"), wal).unwrap();
+    let before = everything(&source);
+    let seen = desk.one(&source);
+    assert_eq!((word(&seen, "code"), word(&seen, "why")), (Some(FORMAT), Some("damaged")), "{}", seen.canonical());
+    assert!(seen.canonical().contains("turns stand behind the damage"), "{}", seen.canonical());
+    refused(&desk.ends(desk.starts(&source, &target)), FORMAT, &target);
+    assert_eq!(word(&desk.state(), "import/why"), Some("damaged"));
+    assert_eq!(everything(&source), before);
+    home.clean();
+}
+
 /// N1: without a watch over the 0.4 folder there is no import.
 #[test]
 fn a_source_that_nobody_watches_is_refused() {
