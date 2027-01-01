@@ -27,8 +27,8 @@ The evidence says in rows of the kind `record` what became of each segment, by `
                                                     had worked, because it crashed, was killed or never started
     lost              segment, why
     open              segment 0                     another driver was killed, and this one only writes down the unit's end
-    open              segment, why                  in a long unit: this driver could not go on with it, and the next one mends it;
-                                                    segment 0 if it could not even begin its own
+    open              segment, why                  in a long unit: this driver could not go on with it, and the next one mends it, or goes on from
+                                                    its seal if nobody had gone on with it; segment 0 if it could not even begin its own
 Only `files` of the last row `kept` proves that a file is whole. The unit's result is `kept` if one segment holds the whole attempt.
 
 The form of choices.jsonl, `c600-k2-choices-1`. A line is one object in canonical JSON (names in order, no spaces, UTF-8, whole numbers only)

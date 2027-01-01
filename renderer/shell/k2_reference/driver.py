@@ -439,7 +439,9 @@ class Before(Decisions):
                 self.segments[row["segment"]] = (row["mended"]["files"], False)
             elif row["segment"] in self.segments:
                 self.segments[row["segment"]] = (self.segments[row["segment"]][0], False)
-        self.resumes = bool(own) and own[-1]["state"] == "kept" and all(row["kind"] not in OPENS for row in rows[own[-1]["n"]:])
+        # A driver that could not take a sealed segment up wrote `open`, and changed nothing in it: the next one goes on from the same seal.
+        taken = next((row for row in reversed(own) if row["state"] != "open"), None)
+        self.resumes = bool(taken) and taken["state"] == "kept" and all(row["kind"] not in OPENS for row in rows[taken["n"]:])
 
         found = self.count(rows)
         self.ends = (self.stops(here, start, reopens, goes_on) if self.died else []) + (found if self.died and all(row["kind"] != "end" for row in here) else [])

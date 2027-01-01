@@ -3922,6 +3922,19 @@ class Private(Case):
         self.assertEqual((result["reason"], result["record"], self.states()), ("finish", "kept", ["began", "kept", "goes on", "kept"]))
         self.assertEqual([row.get("unseen") for row in self.rows("record")], [None, [1], None, [1]])
 
+    def test_a_sealed_segment_that_a_driver_could_not_take_up_is_still_sealed(self):
+        """The disk, or a scanner that holds a file for five seconds, kept one driver from it. The next one took it for one that was left open, found rows
+        without a program, and ended the unit for good."""
+        self.straight()
+        self.assertEqual(self.play(self.recorded(long=True, rest=lambda: bool(self.program.done)), act(press("U")))["reason"], "paused")
+        for _ in range(2):
+            with mock.patch.object(private_record.Record, "again", side_effect=OSError(5, "busy")):
+                result = self.play(self.recorded(long=True))
+            self.assertEqual((result["class"], result["reason"]), ("paused", "incomplete evidence"))
+        result = self.play(self.recorded(long=True), finish())
+        self.assertEqual((result["reason"], result["record"], self.states()), ("finish", "kept", ["began", "kept", "open", "open", "goes on", "kept"]))
+        self.assertNotIn("mended", self.rows("record")[-2])
+
     def test_the_launch_without_an_end_is_named_whoever_mended_it(self):
         """Also if the program had closed already, and the driver died before the ends said so; and if the next one died as well, right before its row."""
         self.straight()
