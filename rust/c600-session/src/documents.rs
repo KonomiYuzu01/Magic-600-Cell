@@ -1307,6 +1307,7 @@ struct Drafts {
     written_logs: BTreeMap<String, bool>,
     written_heads: Vec<generation::Head>,
     good: Vec<String>,
+    unreadable: Vec<(String, Error)>,
     swept: bool,
     /// Why the last look at that log failed.
     unseen: Option<Error>,
@@ -1606,12 +1607,23 @@ impl DocumentStore {
     /// session's log that keep what could not, and `unread` is null or why the log has not been read so far.
     pub fn drafts(&self) -> Value {
         let names = |names: &[String]| Value::Array(names.iter().map(|name| text(name)).collect());
-        json::object([
+        let out = json::object([
             ("back", names(&self.drafts.back)),
             ("kept", names(&self.drafts.kept)),
             ("good", names(&self.drafts.good)),
             ("unread", self.drafts.opening.error().or(self.drafts.unseen.as_ref()).map_or(Value::Null, error_json)),
-        ])
+        ]);
+        if self.drafts.unreadable.is_empty() {
+            out
+        } else {
+            let unreadable = self
+                .drafts
+                .unreadable
+                .iter()
+                .map(|(file, e)| filled(error_json(e), [("file", text(file))]))
+                .collect();
+            filled(out, [("unreadable", Value::Array(unreadable))])
+        }
     }
 
     /// The files that an export wrote to a folder that was moved meanwhile, `{"file", "code", "message"}` each. The export is
@@ -2341,19 +2353,31 @@ fn save_log(
     Ok(())
 }
 
+const JUMBLE_LOG_NOT_UPDATED: &str =
+    "With Jumble on, this solve is kept in its journal and the chosen log file was not updated.";
+
+fn jumble_unwritten(code: &'static str, place: &Place) -> Value {
+    filled(error_json(&Error::new(code, JUMBLE_LOG_NOT_UPDATED)), [("file", text(&place.name))])
+}
+
 fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Value, Error> {
     let notice = Notice::default();
+    let explicit = destination.is_some();
     let (chosen, journal) =
         held.with(|s| Ok((destination.or_else(|| s.saved_as.as_ref().map(|p| p.0.clone())), s.by_journal)))?;
     generation::require(held, chosen.is_none())?;
     let (live, snapshot) = held.with(|s| s.save_input())?;
     let unsaved = live.unsaved();
     let (bytes, left_out) = match live.written() {
-        Err(error) if chosen.is_none() && journal && error.code == layer_code::ROW_NOT_BUILT => {
+        Err(error) if !explicit && journal && error.code == layer_code::ROW_NOT_BUILT => {
             let Some(input) = snapshot else { return Err(error) };
             pass(Point::Taken);
             input.prepare(None)?.commit(held, Some(&notice))?;
-            return logged(held, None, &notice);
+            let answer = logged(held, None, &notice)?;
+            return Ok(match chosen {
+                Some(place) => filled(answer, [("unwritten", jumble_unwritten(error.code, &place))]),
+                None => answer,
+            });
         }
         other => other?,
     };
@@ -2682,12 +2706,16 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
             let mut unwritten = Value::Null;
             let answer = match bytes {
                 Err(error) if journal && error.code == layer_code::ROW_NOT_BUILT => {
+                    let chosen = held.with(|s| Ok(s.saved_as.as_ref().map(|p| p.0.clone())))?;
                     if let Some(input) = snapshot {
                         if unsaved > 0 || held.with(|s| Ok(s.drafts.saved_inventory != s.inventory))? {
                             input
                                 .prepare(None)
                                 .and_then(|pending| pending.commit(held, Some(&notice)))
                                 .map_err(|e| report(e, &written))?;
+                        }
+                        if let Some(place) = chosen {
+                            unwritten = jumble_unwritten(error.code, &place);
                         }
                         logged(held, None, &notice)?
                     } else {
@@ -2698,6 +2726,9 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
                             return Err(report(Error::new(layer_code::CONFIRMATION_REQUIRED, detail), &written));
                         }
                         forget(held, &mut written, Some(&notice)).map_err(|e| report(e, &written))?;
+                        if let Some(place) = chosen {
+                            unwritten = jumble_unwritten(error.code, &place);
+                        }
                         logged(held, None, &notice)?
                     }
                 }

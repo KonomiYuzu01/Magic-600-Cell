@@ -201,13 +201,13 @@ impl Head {
         if !p.keep {
             return Err(storage(e));
         }
-        let (err, good) = (
+        let (err, (good, unreadable)) = (
             Error::new(layer_code::COMMIT_FATE, "document selection durability is uncertain"),
             find_good(h, menu, stop),
         );
         h.with(|s| {
             menu.inspect(|m| s.drafts.menu = Some((*m).clone()));
-            (s.drafts.opening, s.drafts.good) = (Opening::Refused(err.clone()), good);
+            (s.drafts.opening, s.drafts.good, s.drafts.unreadable) = (Opening::Refused(err.clone()), good, unreadable);
             Err(err)
         })
     }
@@ -246,7 +246,7 @@ fn read_art((r, b, root): ReadCtx<'_, '_>, name: &str, exp: Exp<'_>, stop: &Stop
 enum LogState {
     Seen,
     Own(String, bool),
-    Parsed(String, Vec<u8>, Tabs, bool),
+    Parsed(String, Vec<u8>, Tabs, Option<Error>),
     Damaged(String, Vec<u8>),
 }
 fn inspect_log(held: &mut impl Held, stop: &Stop, make: bool) -> Res<LogState> {
@@ -266,7 +266,7 @@ fn inspect_log(held: &mut impl Held, stop: &Stop, make: bool) -> Res<LogState> {
     Ok(match read_log(&bytes)? {
         Some(log) => {
             let (tabs, unk) = Tabs::known(log);
-            LogState::Parsed(d, bytes, tabs, unk.is_some())
+            LogState::Parsed(d, bytes, tabs, unk)
         }
         None => LogState::Damaged(d, bytes),
     })
@@ -354,7 +354,10 @@ pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: 
         let disk = Fs::new(places, crate::fresh::one_name);
         let (head, tabs) = load(&history, &Backup::new(&kernel, eff_menu.as_ref(), &disk), &folder, stop)?;
         let c = head.current.as_ref().zip(tabs.as_ref()).map(|(c, t)| (c.digest.clone(), t.tabs.clone()));
-        let set = |d: &mut Drafts, c| (d.selected_tabs, d.opening, d.good) = (c, Opening::Ready(head.clone()), vec![]);
+        let set = |d: &mut Drafts, c| {
+            d.unreadable.clear();
+            (d.selected_tabs, d.opening, d.good) = (c, Opening::Ready(head.clone()), vec![]);
+        };
         if held.with(|s| Ok(s.drafts.written_heads.contains(&head)))? {
             return held.with(|s| Ok(set(&mut s.drafts, c)));
         }
@@ -367,8 +370,8 @@ pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: 
     if let Err(e) = &attempt {
         // A stop during the look at the other generations ends that look, and does not take the place of the error.
         let op = if stop.load(Ordering::Acquire) { Opening::Refused(e.clone()) } else { Opening::Unread(e.clone()) };
-        let good = find_good(held, eff_menu.as_ref(), stop);
-        return held.with(|s| Ok((s.drafts.good, s.drafts.opening) = (good, op))).and(attempt);
+        let (good, unreadable) = find_good(held, eff_menu.as_ref(), stop);
+        return held.with(|s| Ok((s.drafts.good, s.drafts.unreadable, s.drafts.opening) = (good, unreadable, op))).and(attempt);
     }
     (sweep_if_locked(held), look(held, stop, make)).1
 }
@@ -412,29 +415,48 @@ fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(
     }
     Ok((whole, unpinned))
 }
-/// The generations and the log that read, for a person to choose from. One that does not read is passed over; a stop ends
-/// the look without any.
-fn find_good(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: &Stop) -> Vec<String> {
+/// The generations and the log that read, for a person to choose from, alongside those that could not be read and why.
+/// A stop ends the look without any.
+fn find_good(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: &Stop) -> (Vec<String>, Vec<(String, Error)>) {
     if stop.load(Ordering::Acquire) {
-        return vec![];
+        return (vec![], vec![]);
     }
-    let Ok((Some(dir), r, k, p, log, m)) = held.with(|s| Ok(store_ctx(s))) else { return vec![] };
-    let Some(root) = saves_root(&dir, false).ok().flatten() else { return vec![] };
+    let Ok((Some(dir), r, k, p, log, m)) = held.with(|s| Ok(store_ctx(s))) else { return (vec![], vec![]) };
+    let Some(root) = saves_root(&dir, false).ok().flatten() else { return (vec![], vec![]) };
     let disk = Fs::new(p, crate::fresh::one_name);
     let b = Backup::new(&k, menu.or(m.as_ref()), &disk);
-    let mut g: Vec<_> = generations(&root, None, stop).unwrap_or_default().into_iter().collect();
-    g.retain(|n| matches!(read_art((&r, &b, &root), n, None, stop), Ok(ReadOutcome::Whole(_))));
+    let names = match generations(&root, None, stop) {
+        Ok(names) => names,
+        Err(_) if stop.load(Ordering::Acquire) => return (vec![], vec![]),
+        Err(e) => return (vec![], vec![("saves".into(), e)]),
+    };
+    let (mut g, mut skipped) = (Vec::new(), Vec::new());
+    for n in names {
+        match read_art((&r, &b, &root), &n, None, stop) {
+            Ok(ReadOutcome::Whole(_)) => g.push(n),
+            Ok(ReadOutcome::Missing) => {}
+            Ok(ReadOutcome::Damaged(_)) => skipped.push((n, bad())),
+            Err(_) if stop.load(Ordering::Acquire) => return (vec![], vec![]),
+            Err(e) => skipped.push((n, e)),
+        }
+    }
     if stop.load(Ordering::Acquire) {
-        return vec![];
+        return (vec![], vec![]);
     }
-    let b_log = root.file(&log).ok().and_then(|p| read_raw(&p, stop).ok().flatten()).map(|(_, b)| b);
-    if stop.load(Ordering::Acquire) {
-        return vec![];
+    match root.file(&log).map_err(storage).and_then(|p| read_raw(&p, stop)) {
+        Ok(None) => {}
+        Ok(Some((_, bytes))) => match read_log(&bytes) {
+            Ok(Some(l)) => match Tabs::known(l).1 {
+                None => g.push(log),
+                Some(e) => skipped.push((log, e)),
+            },
+            Ok(None) => skipped.push((log, Error::new(FORMAT, "unreadable session log"))),
+            Err(e) => skipped.push((log, e)),
+        },
+        Err(_) if stop.load(Ordering::Acquire) => return (vec![], vec![]),
+        Err(e) => skipped.push((log, e)),
     }
-    if b_log.and_then(|x| c600_log::read(&x).ok()).is_some_and(|l| Tabs::known(l).1.is_none()) {
-        g.push(log);
-    }
-    g
+    (g, skipped)
 }
 pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&IdentityBlock>, stop: &Stop) -> Res<()> {
     // It has no answer to tell a notice in. What it writes and goes on with is read back whole all the same.
@@ -489,7 +511,7 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     if !unpinned.is_empty() && bad_pin {
         return Err(id_err());
     }
-    let whole_log = if let LogState::Parsed(d, _, t, false) = &log_out { Some((d.as_str(), t)) } else { None };
+    let whole_log = if let LogState::Parsed(d, _, t, None) = &log_out { Some((d.as_str(), t)) } else { None };
     let mut proven = None;
     if let ReadOutcome::Whole(h) = &head_out {
         let nat = h.current.as_ref().and_then(|c| c.native.as_deref());
@@ -502,6 +524,11 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
         }
     }
     let chosen = if let Some(want) = pick {
+        if want == log_name {
+            if let LogState::Parsed(_, _, _, Some(err)) = &log_out {
+                return Err(err.clone());
+            }
+        }
         let bad_p = || Error::new(layer_code::ARGUMENT_FORM, format!("`{want}` is not a readable recovery candidate"));
         let got = (want == log_name).then(|| whole_log.map(|(_, t)| (log_name.clone(), t.clone()))).flatten();
         Some(got.or_else(|| whole_files.iter().find(|(n, _)| n == want).cloned()).ok_or_else(bad_p)?)
@@ -576,7 +603,7 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
         LogState::Damaged(d, bytes) => (new_seen = Some(d), new_kept.push(keep(held, "unread", &bytes)?)).0,
         LogState::Parsed(d, bytes, lt, unk) => {
             new_seen = Some(d);
-            if unk || (chosen_name.as_deref() != Some(log_name.as_str()) && !tabs_covered(&lt, &final_tabs)) {
+            if unk.is_some() || (chosen_name.as_deref() != Some(log_name.as_str()) && !tabs_covered(&lt, &final_tabs)) {
                 new_kept.push(keep(held, "unread", &bytes)?);
             }
         }
@@ -616,6 +643,7 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
         new_kept.into_iter().for_each(|k| record_kept(s, k));
         s.drafts.selected_tabs = Some((next_digest, final_tabs));
         s.drafts.written_heads.push(next.clone());
+        s.drafts.unreadable.clear();
         Ok((s.drafts.opening, s.drafts.good) = (Opening::Ready(next), vec![]))
     })?;
     (links::follow(held, &locked, &Stop::new(false)), sweep_if_locked(held));
@@ -662,7 +690,7 @@ fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
                 let covered = |s: &DocumentStore| {
                     s.drafts.selected_tabs.as_ref().is_some_and(|(_, texts)| tabs_covered(&tabs, texts))
                 };
-                let lost = !same && unk || other && !held.with(|s| Ok(covered(s)))?;
+                let lost = !same && unk.is_some() || other && !held.with(|s| Ok(covered(s)))?;
                 let kept = lost.then(|| keep(held, "unread", &bytes)).transpose()?;
                 let rec = |s: &mut DocumentStore| {
                     (s.drafts.seen = Some(d), kept.into_iter().for_each(|k| record_kept(s, k))).0
@@ -749,7 +777,11 @@ pub(super) fn require(held: &mut impl Held, own: bool) -> Res<()> {
 }
 fn sweep_if_locked(held: &mut impl Held) {
     let Ok(Some((folder, head, places, cached))) = held.with(|s| {
-        if s.drafts.swept || s.history.recovery_folder().is_err() || s.drafts.opening.ready().is_err() {
+        if s.drafts.swept
+            || s.history.recovery_folder().is_err()
+            || s.history.prefix().is_err()
+            || s.drafts.opening.ready().is_err()
+        {
             return Ok(None);
         }
         s.drafts.swept = true;

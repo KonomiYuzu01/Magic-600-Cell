@@ -1454,25 +1454,31 @@ fn between_commit_and_note() {
     let disk = Fs::default();
     let b = Backup::new(&k, None, &disk);
     let (tx, rx) = std::sync::mpsc::channel();
+    let sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sent_hook = std::sync::Arc::clone(&sent);
+    struct ResetHook;
+    impl Drop for ResetHook {
+        fn drop(&mut self) {
+            c600_session::persist::backup::on_pending_note(None);
+        }
+    }
+    let _reset = ResetHook;
+    c600_session::persist::backup::on_pending_note(Some(Box::new(move |order| {
+        if !sent_hook.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            let _ = tx.send(order);
+        }
+    })));
     let worker = std::thread::spawn(move || {
-        rx.recv().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(75));
+        let order = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("backup did not wait for the pending action note");
+        assert_eq!(order, 1);
         assert!(store.note(&note));
     });
-    let manifest = b
-        .write(
-            &reader,
-            &root,
-            &tmp.file("out"),
-            &mut |p| {
-                if p.phase == Phase::Capture && p.members == 0 {
-                    tx.send(()).unwrap();
-                }
-            },
-            &run(),
-        )
-        .unwrap();
+    let manifest = b.write(&reader, &root, &tmp.file("out"), &mut |_| {}, &run()).unwrap();
+    drop(_reset);
     worker.join().unwrap();
+    assert!(sent.load(std::sync::atomic::Ordering::Acquire), "backup must have observed pending_note");
     assert_eq!(manifest.get("payload").unwrap().get("notes"), Some(&Json::text("1")));
 }
 

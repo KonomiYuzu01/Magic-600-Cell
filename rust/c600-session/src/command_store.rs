@@ -1072,7 +1072,7 @@ impl SessionDisk {
         if !torn && bytes.is_some() {
             held.damaged = Some(torn_tail());
         }
-        Ok(Reading { disk: self.clone(), held, frames, torn: bytes })
+        Ok(Reading { disk: self.clone(), held, frames, torn: torn.then_some(bytes).flatten() })
     }
 
     /// The layer's normal open records a new epoch. Stage exactly that frame until
