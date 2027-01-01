@@ -30,7 +30,7 @@ fn record_of(file: &str) -> String {
 }
 
 /// What the row writes as the record `name`.
-fn value_of(name: &str, boxed: &Boxed) -> RecordValue {
+pub(super) fn value_of(name: &str, boxed: &Boxed) -> RecordValue {
     let payload = boxed.to_payload();
     let provenance = format!("{BOX_ROW}/{name}/{}", digest(&payload));
     RecordValue { payload, provenance }

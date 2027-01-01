@@ -66,6 +66,8 @@ pub const MACRO_EXPORT_ROW: &str = "file.macro.export";
 pub const MACRO_CHECK_ROW: &str = "file.macro.check";
 pub const MACRO_IMPORT_ROW: &str = "file.macro.import";
 pub const MACRO_SET_SUFFIX: &str = ".c600macros";
+/// The extension of a script.
+pub const SCRIPT_SUFFIX: &str = ".6cs";
 /// H-08's row that keeps on which shelf a document stands and whether it is pinned (the round of the ADR changes).
 pub const BOX_ROW: &str = "file.box.set";
 /// The prefix of the records that say where a file of the solve lies in its box: `box/<the file's name as the list of the

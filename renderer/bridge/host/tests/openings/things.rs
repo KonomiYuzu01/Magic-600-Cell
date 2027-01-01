@@ -15,10 +15,10 @@ use c600_command::{saved_set_record, CommandLayer, MacroRevisionRef, Secret, Tab
 use c600_session::JournalStore;
 use c600_shell_host::filters::{m6h_filter_prepare, m6h_filters};
 
-const ALL: Kinds = Kinds { macros: true, filters: true, keys: true, layouts: true };
+const ALL: Kinds = Kinds { macros: true, filters: true, keys: true, layouts: true, scripts: true };
 const HAND: &str = "AAAAcGFuZWxz";
 
-fn taking(folder: &Path, beside: bool, things: Value) -> Value {
+pub(super) fn taking(folder: &Path, beside: bool, things: Value) -> Value {
     let Value::Object(mut request) = copy(folder, beside) else { unreachable!() };
     let Some(Value::Object(args)) = request.get_mut("args") else { unreachable!() };
     args.insert("things".into(), things);
@@ -31,7 +31,7 @@ fn members(pieces: &[u64]) -> Value {
 
 impl Run {
     /// Sends `row` and waits for its job.
-    fn finished(&self, row: &str, args: Value) -> Value {
+    pub(super) fn finished(&self, row: &str, args: Value) -> Value {
         let sent = self.invoke(row, args);
         let command = at(&sent, "command").clone();
         for _ in 0..60_000 {

@@ -768,9 +768,8 @@ fn the_damaged_log_is_refused_and_the_good_one_taken_over() {
         ["revision/digest", "revision/head", "mechanical", "desk", "workspace", "protection"]
             .map(|key| at(&status, key).clone())
     };
-    let before = stands();
     let state = |letters: &[i64]| text(&counted(&kernel, letters));
-    assert_eq!(before[0], state(&[5]));
+    assert_eq!(stands()[0], state(&[5]));
     let granted = host.open_folder(&unit.join("files")).unwrap();
     let named = |name: &str| text(&format!("{}/{name}", at(&granted, "folder").as_str().unwrap()));
     let [damaged, good, backup] = ["log-1.c600log", "log-2.c600log", "backup.c600log"].map(named);
@@ -786,6 +785,9 @@ fn the_damaged_log_is_refused_and_the_good_one_taken_over() {
         let compiled = value(&host, "file.document.compile", &document);
         assert_eq!(at(&compiled, "passed"), &Value::Bool(passes), "{}", compiled.canonical());
     }
+    // Each opened log has its place in the box, which is a record of the solve and no step of a history.
+    let before = stands();
+    assert_eq!(["cursor", "length"].map(|key| at(&before[2], key).as_i64()), [Some(1); 2]);
     let import = |checked: &Value, confirm: bool| {
         let file = json::object(["file", "sha256"].map(|key| (key, at(checked, key).clone())));
         let import =

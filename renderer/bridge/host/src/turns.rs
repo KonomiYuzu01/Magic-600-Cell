@@ -427,10 +427,19 @@ fn own_gate(gate: &overlay::Gate, overlay: Option<&overlay::Overlay>) -> Result<
 
 /// `puzzle`'s key bindings ([`specs`]) with the overlay's changes.
 fn session_specs(overlay: Option<&overlay::Overlay>, puzzle: Puzzle) -> Result<Vec<BindingSpec>, String> {
+    specs_with(overlay, None, puzzle)
+}
+
+/// The same with `theirs`, the customisations that a practice copy has of its own.
+fn specs_with(
+    overlay: Option<&overlay::Overlay>,
+    theirs: Option<&overlay::practice::Theirs>,
+    puzzle: Puzzle,
+) -> Result<Vec<BindingSpec>, String> {
     let built_in = specs(puzzle);
     let Some(overlay) = overlay else { return Ok(built_in) };
-    let changed =
-        Refusal::optional(overlay::specs(overlay, puzzle, &built_in)).map_err(|refusal| refusal.to_string())?;
+    let changed = overlay::practice::specs_for(overlay, theirs, puzzle, &built_in);
+    let changed = Refusal::optional(changed).map_err(|refusal| refusal.to_string())?;
     Ok(changed.unwrap_or(built_in))
 }
 
@@ -1072,12 +1081,19 @@ impl Turns {
     }
 
     /// Gives a session that was opened as pending what belongs to its place and to the moment that it is taken over: its
-    /// documents, in `folder`, and the keys as `overlay` has them now.
-    pub(super) fn settle_in(&mut self, folder: &Path, overlay: &overlay::Overlay) -> Result<(), String> {
+    /// documents, in `folder`, and the keys as `overlay` has them now, or as `theirs` of a practice copy gives them. Such a
+    /// `copy` has files of its own too.
+    pub(super) fn settle_in(
+        &mut self,
+        folder: &Path,
+        overlay: &overlay::Overlay,
+        theirs: Option<&overlay::practice::Theirs>,
+        copy: bool,
+    ) -> Result<(), String> {
         own_gate(&self.gate, Some(overlay))?;
-        self.rebind(session_specs(Some(overlay), self.puzzle)?)?;
+        self.rebind(specs_with(Some(overlay), theirs, self.puzzle)?)?;
         let layer = self.layer.as_deref_mut().ok_or("the session is closed")?;
-        services::keep_documents(&mut self.services, layer, &self.kernel, folder);
+        services::keep_documents(&mut self.services, layer, &self.kernel, folder, copy);
         self.folder = folder.to_path_buf();
         Ok(())
     }
@@ -1320,11 +1336,10 @@ impl Turns {
         }
     }
 
-    /// The session begins in the host that holds `bench`. The texts of the solver's own solves belong to the account
-    /// (`account`); a measured run and a practice copy have theirs in their own folder, apart from the solver's.
-    pub(crate) fn begin(&mut self, bench: &programs::Bench, account: bool) {
+    /// The session begins in the host that holds `bench`, with its texts as `whose` says.
+    pub(crate) fn begin(&mut self, bench: &programs::Bench, whose: programs::Whose) {
         self.follow();
-        self.programs.begin(bench, (!account).then_some(&*self.folder));
+        self.programs.begin(bench, &self.folder, whose);
         bench.came_back(&self.services.scripts());
     }
 

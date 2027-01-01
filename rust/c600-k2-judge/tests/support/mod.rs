@@ -300,7 +300,7 @@ impl Solve {
         let mut copy = Self::new(folder).starting();
         let args = [("session", text("proof-a")), ("fixture", text("digest")), ("confirm", Value::Bool(true))];
         copy.send("session.practice", object(args));
-        let all = c600_command::things::Kinds { macros: true, filters: true, keys: true, layouts: true };
+        let all = c600_command::things::Kinds { macros: true, filters: true, keys: true, layouts: true, scripts: true };
         let brought = copy.shell.bring(&mut copy.layer, &solve.layer.things(all)).unwrap();
         assert!(brought.left.is_empty(), "{:?}", brought.left);
         copy.versions = solve.versions.clone();

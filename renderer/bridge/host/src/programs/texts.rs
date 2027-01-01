@@ -12,8 +12,9 @@
 //!   the text of a program that is activated ([`Bench::activated`]) and of one that runs ([`Bench::ran`]), with the class that the
 //!   text has. No caller names one.
 //! - **The record's place** is the account's folder, which [`crate::overlay::m6h_overlay_open`] names, for the solver's own
-//!   solves. A measured run and a practice copy have one of their own, in their session's folder, and what this run of the
-//!   program met elsewhere is not known there. Without a folder the host knows only what it met in this run.
+//!   solves. A measured run and a practice copy have one of their own, in their session's folder ([`super::Whose`]), and what
+//!   this run of the program met elsewhere is not known there. That of a practice copy begins with what the solve knew
+//!   ([`c600_overlay::Known::copied`]). Without a folder the host knows only what it met in this run.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -25,7 +26,7 @@ use c600_command::documents::{
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::Value;
-use c600_overlay::{Came, Finding, Record};
+use c600_overlay::{Came, Finding, Known, Record};
 use c600_run::provenance::Author;
 
 use super::{Bench, Held};
@@ -228,10 +229,10 @@ pub(super) struct Texts {
 }
 
 impl Texts {
-    /// The texts of a measured run or a practice copy, with the record in its session's `folder`. Nothing is read or
-    /// written there before a script is.
-    pub fn of_session(folder: &Path) -> Texts {
-        Texts { met: HashMap::new(), record: Some(Record::new(folder)) }
+    /// The texts of a session that are apart from the account's, with its own `record`. Nothing is read or written for a
+    /// measured run before a script is.
+    pub fn of(record: Option<Record>) -> Texts {
+        Texts { met: HashMap::new(), record }
     }
 
     /// Takes the account's record, in `folder`, and has it read off this thread.
@@ -339,6 +340,16 @@ impl Held {
 }
 
 impl Bench {
+    /// The record in which the open session has its texts looked up.
+    pub(crate) fn texts(&self) -> Option<Known> {
+        self.lock().texts().1.record.as_ref().map(Record::known)
+    }
+
+    /// How the text with `digest` came, as the open session knows it from this run of the program alone. No file is read.
+    pub(crate) fn met(&self, digest: &str) -> Option<Came> {
+        self.lock().texts().1.met.get(digest).cloned()
+    }
+
     /// The overlay of the account opened in `folder`: the account's record lies there too.
     pub(crate) fn account_in(&self, folder: &Path) {
         self.lock().account.keep_in(folder);

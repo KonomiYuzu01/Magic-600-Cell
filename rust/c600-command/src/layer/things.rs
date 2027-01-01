@@ -1,5 +1,6 @@
 //! The solver's things in a practice copy (wiring round 2, W4): the macros with their notes, tiles and sockets, the saved
-//! sets and filters with the applied filter, the grip map and the arrangement of the window by hand.
+//! sets and filters with the applied filter, the grip map, the arrangement of the window by hand and the places of the
+//! scripts in the box.
 //!
 //! [`CommandLayer::things`] reads them from the solve as they stand, without copying a word, and [`Shell::bring`] writes
 //! them into the copy before the way to the solve's state.
@@ -17,10 +18,15 @@
 //!   behind the action that began it.
 //! - **A step takes it back.** The write stands in no history.
 //!
+//! - **The box of the copy names a script that is not there.** The host copies the files and says which of them stay
+//!   ([`Things::without`]).
+//!
 //! One write holds the records and, beside them, `session/things/<n>`, which says what each one was in the solve.
 //! More than [`ROOM`] of blocks go into several writes.
 
+use super::kept::{Boxed, Kept};
 use super::*;
+use crate::documents::SCRIPT_SUFFIX;
 use crate::filter::FilterRecordView;
 use crate::shell::Shell;
 use crate::workspace::WorkspaceRecord;
@@ -42,6 +48,7 @@ pub struct Kinds {
     pub filters: bool,
     pub keys: bool,
     pub layouts: bool,
+    pub scripts: bool,
 }
 
 /// A kind of things, in the order in which they are written.
@@ -55,6 +62,10 @@ pub enum Kind {
     AppliedFilter,
     GripMap,
     Arrangement,
+    /// The place of a `.6cs` file in the box.
+    Script,
+    /// The place of another file in the box: a log or a notebook.
+    BoxedFile,
     /// The filter in the editor, which no row has applied or saved.
     StagedFilter,
     /// A place that the solver marked (`session.checkpoint.save`).
@@ -75,6 +86,8 @@ impl Kind {
             _ if name.starts_with(SAVED_SET_PREFIX) => Kind::Set,
             _ if name.starts_with(filter::FILTER_SAVED_PREFIX) => Kind::SavedFilter,
             _ if name.starts_with(marks::MARK_PREFIX) => Kind::MarkedPlace,
+            _ if name.starts_with(BOX_PREFIX) && name.ends_with(SCRIPT_SUFFIX) => Kind::Script,
+            _ if name.starts_with(BOX_PREFIX) => Kind::BoxedFile,
             _ => return None,
         })
     }
@@ -86,8 +99,9 @@ impl Kind {
             Kind::Set | Kind::SavedFilter | Kind::AppliedFilter => kinds.filters,
             Kind::GripMap => kinds.keys,
             Kind::Arrangement => kinds.layouts,
+            Kind::Script => kinds.scripts,
             // They stay whatever the solver chooses, and are told ([`reads`]).
-            Kind::StagedFilter | Kind::MarkedPlace => true,
+            Kind::BoxedFile | Kind::StagedFilter | Kind::MarkedPlace => true,
         }
     }
 }
@@ -178,6 +192,8 @@ pub struct Things {
     from: String,
     model: String,
     things: Vec<Thing>,
+    /// What else stays ([`Things::without`]).
+    stay: Vec<Left>,
     /// How many there are of the kinds that the solver leaves out.
     out: BTreeMap<Kind, usize>,
     /// Every part block that the solve keeps.
@@ -226,6 +242,21 @@ impl Things {
         self.things.iter().any(names)
     }
 
+    /// The scripts among them, each by the name of its file.
+    pub fn scripts(&self) -> impl Iterator<Item = &str> {
+        let scripts = self.things.iter().filter(|thing| thing.kind == Kind::Script);
+        scripts.map(|thing| &thing.name[BOX_PREFIX.len()..])
+    }
+
+    /// The same without the scripts that `stay`, each by the name of its file with the reason.
+    pub fn without(&self, stay: &BTreeMap<String, String>) -> Things {
+        let mut less = self.clone();
+        less.things.retain(|thing| thing.kind != Kind::Script || !stay.contains_key(&thing.name[BOX_PREFIX.len()..]));
+        let left = |(name, why): (&String, &String)| Left { kind: Kind::Script, name: name.clone(), why: why.clone() };
+        less.stay.extend(stay.iter().map(left));
+        less
+    }
+
     /// Whether these are the things `others`, each of the same version and value. Where a thing comes from is no matter.
     pub fn same(&self, others: &Things) -> bool {
         let of = |thing: &Thing| (thing.name.clone(), thing.was.version, thing.value.clone());
@@ -234,7 +265,7 @@ impl Things {
 
     /// Those that a copy can take, and the others with the reasons.
     fn sorted(&self) -> (Vec<&Thing>, Vec<Left>) {
-        let (mut come, mut left) = (Vec::new(), Vec::new());
+        let (mut come, mut left) = (Vec::new(), self.stay.clone());
         let mut macros = BTreeSet::new();
         for thing in &self.things {
             let whole = reads(thing.kind, &thing.name, &thing.value, &self.model).and_then(|()| match thing.kind {
@@ -270,6 +301,7 @@ fn shown(kind: Kind, name: &str) -> String {
         Kind::Set => name[SAVED_SET_PREFIX.len()..].to_owned(),
         Kind::SavedFilter => filter::decode_saved_filter_name(name).unwrap_or_else(|| name.to_owned()),
         Kind::MarkedPlace => name[marks::MARK_PREFIX.len()..].to_owned(),
+        Kind::Script | Kind::BoxedFile => name[BOX_PREFIX.len()..].to_owned(),
         Kind::AppliedFilter | Kind::GripMap | Kind::Arrangement | Kind::StagedFilter => String::new(),
     }
 }
@@ -308,6 +340,12 @@ fn reads(kind: Kind, name: &str, value: &RecordValue, model: &str) -> Result<(),
         Kind::Arrangement => {
             well(value.provenance == HAND && hand_data(&value.payload), "it is not an arrangement of the window")
         }
+        Kind::Script => {
+            let well_named = name.len() > BOX_PREFIX.len() + SCRIPT_SUFFIX.len();
+            let placed = Boxed::from_payload(&value.payload).is_some_and(|at| shelves::value_of(name, &at) == *value);
+            well(well_named && placed, "it has no place in the box")
+        }
+        Kind::BoxedFile => Err("a practice copy takes only the scripts of the box".to_owned()),
         Kind::StagedFilter => Err("it stands in the editor of the solve and is not saved".to_owned()),
         Kind::MarkedPlace => Err("it names a turn of the solve, which the copy does not have".to_owned()),
     }
@@ -355,6 +393,7 @@ impl<S: Store> CommandLayer<S> {
             from: self.revision.session.clone(),
             model: self.revision.identity.clone(),
             things,
+            stay: Vec::new(),
             out,
             blocks: self.blocks.clone(),
         }

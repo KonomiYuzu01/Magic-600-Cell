@@ -9,12 +9,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use c600_command::{Error, Receipt, Status};
+use c600_command::Error;
 use c600_kernel::json::{self, Value};
 use c600_session::persist::backup::Staged;
 use c600_session::{sessions_root, Fresh};
 
-use super::{fail, id, menu, prepare, resolved, text, writable_solve, Asked, Ground, Replayed, RouteOutcome};
+use super::{fail, id, menu, prepare, resolved, text, writable_solve, Asked, Ground, Replayed, Stood};
 use crate::backup::{alike, Found, Unfit, Why, RESTORE_ROW};
 use crate::turns::checked_menu;
 use crate::{research, Failure, ShellHost};
@@ -35,12 +35,6 @@ pub(super) struct Back {
     staged: Staged,
     place: PathBuf,
     stood: Stood,
-}
-
-/// A solve that was brought back and has its place, as the window is told of it.
-pub(super) struct Stood {
-    unfinished: Vec<PathBuf>,
-    made: Value,
 }
 
 /// The number of the opening that brings the backup in `from` back, to `place` or to a new folder beside the solves. `args`
@@ -124,29 +118,20 @@ impl Asks {
             ("puzzle", text(ready.turns.puzzle().name())),
             ("step", Value::Int(at.order as i64)),
         ]);
-        let back = Back { staged, place, stood: Stood { unfinished, made } };
+        let stood = Stood { unfinished, made, receipt: None, things: None, held: None };
+        let back = Back { staged, place, stood };
         Ok(Replayed { ready, made: None, back: Some(back) })
     }
 }
 
-impl Replayed {
-    /// Gives a solve that was brought back its place, which must still be free, if `decide` agrees right before.
+impl Back {
+    /// Gives the solve its place, which must still be free, if `decide` agrees right before. Nobody else may have the folder
+    /// open meanwhile.
     pub(super) fn stand(self, decide: &dyn Fn() -> bool) -> Result<Stood, Failure> {
-        let Back { staged, place, stood } = self.back.ok_or_else(|| fail("no solve was brought back"))?;
-        // Nobody else may have the folder open while it gets its place.
-        drop(self.ready);
+        let Back { staged, place, stood } = self;
         // From here on the new solve is there, or the reason says that nobody knows.
         staged.publish(decide).map_err(|e| fail(told(&e.to_string(), &place)))?;
         Ok(stood)
-    }
-}
-
-impl Stood {
-    /// What the taking over of the opening `job` answers.
-    pub(super) fn outcome(&self, job: u64) -> RouteOutcome {
-        let (command, request) = (format!("opening/{job}"), String::new());
-        let receipt = Receipt { command, request, job: Some(job), status: Status::Accepted };
-        RouteOutcome { unfinished: self.unfinished.clone(), made: Some(self.made.clone()), ..RouteOutcome::of(receipt) }
     }
 }
 

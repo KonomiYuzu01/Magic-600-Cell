@@ -7,9 +7,10 @@
 //! - The worker runs the code of the direct call, [`Asked::replay`], over a [`Ground`] that holds nothing of the open
 //!   solve. What it makes has written nothing: the epoch of the new opening, and the cut of a torn journal, are staged
 //!   in it, and a practice copy is still in the folder beside its place, which is taken back when it is dropped.
-//! - A solve that is brought back ([`super::bring_back`]) stands beside the open one, which has no say. Its folder may lie on a
-//!   drive that answers slowly, so the worker also gives it its place, and takes it back after a stop. The first taking
-//!   over begins that, and once the solve has its place every further one tells of it.
+//! - A new solve, which is a practice copy or one that is brought back ([`super::bring_back`]), also gets its place from the
+//!   worker, or is taken back by it after a stop: every file of it is read for that, and its folder may lie on a drive that
+//!   answers slowly. The first taking over begins it ([`Replayed::stand`]). One that stands beside the open solve ends the
+//!   opening then, and every further taking over tells of it. One that the window goes to waits once more, open.
 //! - Whatever the present solve must agree to is asked at the taking over: its unsaved documents, its history, its keys
 //!   and its preferences are the ones that it has then.
 //! - One opening runs at a time, and what would switch the solve is refused meanwhile ([`ShellHost::no_opening`]).
@@ -29,9 +30,8 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::Value;
 use c600_kernel::Kernel;
 
-use super::bring_back::Stood;
 use super::last::Last;
-use super::{fail, invalid, nothing_unsaved, respond, Asked, Replayed};
+use super::{fail, invalid, nothing_unsaved, respond, Asked, At, Made, Replayed, Stood};
 use crate::computing::Worker;
 use crate::evidence::{Fate, Held, Solve, Work};
 use crate::preload::{self, ExactLoad};
@@ -51,7 +51,9 @@ pub enum OpeningStep {
     Reading,
     /// After this many of the opening's transactions.
     Replayed(u64),
-    /// Before a solve that was brought back gets its place.
+    /// Before this one of the scripts that go into a practice copy, which count from 0.
+    Script(usize),
+    /// Before a new solve gets its place.
     Standing,
     /// Before the result goes back; a stopped opening has let go of its folder.
     Done,
@@ -68,7 +70,7 @@ pub type Watch = Arc<dyn Fn(OpeningStep) + Send + Sync>;
 struct Course {
     /// Shared with what a replay waits for ([`Ground::stopping`]).
     stopped: Arc<AtomicBool>,
-    /// Whether a solve that came back has the word for its place. Whoever decides holds it, so a stop comes before that or
+    /// Whether a new solve has the word for its place. Whoever decides holds it, so a stop comes before that or
     /// too late.
     stands: Mutex<bool>,
     done: AtomicU64,
@@ -88,7 +90,7 @@ impl Course {
         }
     }
 
-    /// The last word before a solve that came back gets its place.
+    /// The last word before a new solve gets its place.
     fn may_stand(&self) -> bool {
         let mut stands = self.stands.lock().unwrap_or_else(PoisonError::into_inner);
         *stands = !self.stopped();
@@ -107,6 +109,8 @@ pub(super) struct Ground {
     /// The solves that an undo can still leave for an earlier one (`Lifecycle::origins`).
     pub(super) origins: Vec<PathBuf>,
     check: Option<overlay::Check>,
+    /// Reads the customisations that a practice copy has of its own.
+    pub(super) overlay: Option<overlay::practice::Reader>,
     model: Option<Model>,
     assets: PathBuf,
     course: Arc<Course>,
@@ -124,6 +128,7 @@ impl Ground {
             kernel: shell.kernel.clone(),
             origins: shell.lifecycle.origins.keys().cloned().collect(),
             check: shell.overlay.as_ref().map(overlay::check_of),
+            overlay: overlay::practice::Reader::of(shell.overlay.as_ref()),
             model: model.or_else(|| shell.exact.take().map(Model::Loading)),
             assets: shell.assets.clone(),
             course: Arc::default(),
@@ -140,6 +145,7 @@ impl Ground {
             kernel: shell.kernel.clone(),
             origins: Vec::new(),
             check: shell.overlay.as_ref().map(overlay::check_of),
+            overlay: overlay::practice::Reader::of(shell.overlay.as_ref()),
             model: shell.lifecycle.exact.clone().map(Model::Known),
             assets: shell.assets.clone(),
             course: Arc::default(),
@@ -190,6 +196,12 @@ impl Ground {
         !self.stopped()
     }
 
+    /// The script `n` comes next. Whether the opening goes on.
+    pub(super) fn script(&self, n: usize) -> bool {
+        self.at(OpeningStep::Script(n));
+        !self.stopped()
+    }
+
     fn at(&self, step: OpeningStep) {
         self.watch.iter().for_each(|watch| watch(step));
     }
@@ -206,7 +218,7 @@ impl Ground {
 
 enum Job {
     Replay(Asked, Ground),
-    /// A solve that was brought back gets its place, or goes when its opening was stopped.
+    /// A new solve gets its place, or goes when its opening was stopped.
     Stand(Box<Replayed>, Arc<Course>, Option<Watch>),
 }
 
@@ -217,7 +229,52 @@ enum Done {
         job: Option<(Asked, Ground)>,
         made: Result<Box<Replayed>, Failure>,
     },
-    Stood(Result<Stood, Failure>),
+    Stood(Result<Placed, Failure>),
+}
+
+/// A new solve that has its place.
+enum Placed {
+    /// Beside the open solve, which stays open.
+    Beside(Stood),
+    /// It is open there, and waits to be taken over.
+    Open(Box<Replayed>),
+}
+
+impl Placed {
+    /// [`Made::told`].
+    fn told(&mut self) {
+        match self {
+            Placed::Beside(stood) => stood.told(),
+            Placed::Open(replayed) => replayed.made.iter_mut().for_each(Made::told),
+        }
+    }
+}
+
+impl Replayed {
+    /// Whether it is a new solve that has no place yet.
+    fn placeless(&self) -> bool {
+        self.back.is_some() || self.made.as_ref().is_some_and(|made| matches!(made.at, At::Beside(_)))
+    }
+
+    /// Gives a new solve its place, if `decide` agrees right before. One that the window goes to is opened there, so that
+    /// its taking over reads nothing that is as long as the solve or its things.
+    fn stand(mut self: Box<Self>, decide: &dyn Fn() -> bool) -> Result<Placed, Failure> {
+        if let Some(back) = self.back.take() {
+            drop(self);
+            return back.stand(decide).map(Placed::Beside);
+        }
+        let mut made = self.made.take().ok_or_else(|| fail("no new solve was made"))?;
+        if !made.opens {
+            drop(self);
+            made.publish(decide)?;
+            return Ok(Placed::Beside(made.stands_beside()));
+        }
+        made.publish(decide)?;
+        made.open(&mut self.ready)?;
+        self.ready.look().map_err(|(code, why)| (code, made.not_open(why)))?;
+        self.made = Some(made);
+        Ok(Placed::Open(self))
+    }
 }
 
 fn compute(job: Job) -> Done {
@@ -240,8 +297,8 @@ fn replay(asked: Asked, mut ground: Ground) -> Done {
     ground.at(OpeningStep::Reading);
     let replay = || {
         let mut replayed = Box::new(asked.replay(&mut ground)?);
-        // Here, and not when the solve is taken over, which the window's thread does.
-        if !ground.stopped() {
+        // Here, and not when the solve is taken over, which the window's thread does. A new one is looked at in its place.
+        if !ground.stopped() && !replayed.placeless() {
             replayed.ready.look()?;
         }
         Ok(replayed)
@@ -265,8 +322,19 @@ struct Now {
     files: Option<Value>,
     course: Arc<Course>,
     ready: Option<(Asked, Box<Replayed>)>,
+    /// What was asked for, while its new solve gets its place.
+    asked: Option<Asked>,
+    /// Whether the solver stopped it, also too late to keep its new solve from its place: the window does not go there.
+    left: bool,
     /// The opening, for the record of the run: work of no solve, as it outlives the one that is open.
     work: Work,
+}
+
+impl Now {
+    /// The new solve that waits and has no place yet.
+    fn placeless(&mut self) -> Option<(Asked, Box<Replayed>)> {
+        self.ready.take_if(|(_, ready)| ready.placeless())
+    }
 }
 
 /// The openings of one handle.
@@ -276,8 +344,8 @@ pub(crate) struct Openings {
     /// A job that no thread took, computed where it stood.
     here: Option<Done>,
     now: Option<Now>,
-    /// The newest opening that ended without its solve, and why, or with one that came back: what a late taking over is
-    /// answered.
+    /// The newest opening that ended without its solve, and why, or with one that stands beside the open one: what a late
+    /// taking over is answered.
     ended: Option<(u64, Result<Stood, Failure>)>,
     issued: u64,
     watch: Option<Watch>,
@@ -292,7 +360,13 @@ impl Drop for Openings {
         let Some(now) = &mut self.now else { return };
         let (late, work) = (!now.course.stopped(), std::mem::take(&mut now.work));
         // A solve that has the word for its place gets it.
-        let stood = late && matches!(self.next(true), Some(Done::Stood(Ok(_))));
+        let stood = match self.next(late) {
+            Some(Done::Stood(Ok(mut placed))) if late => {
+                placed.told();
+                matches!(placed, Placed::Beside(_))
+            }
+            _ => false,
+        };
         work.end(if stood { Fate::Completed } else { Fate::Cancelled });
     }
 }
@@ -324,7 +398,8 @@ impl Openings {
         let number = FIRST + self.issued;
         let course = Arc::clone(&ground.course);
         let work = Solve::job(Some(&format!("opening/{number}")));
-        self.now = Some(Now { job: number, row: row.to_owned(), files, course, ready: None, work });
+        self.now =
+            Some(Now { job: number, row: row.to_owned(), files, course, ready: None, asked: None, left: false, work });
         self.hand(Job::Replay(asked, ground));
         number
     }
@@ -340,11 +415,12 @@ impl Openings {
         self.here = left.map(compute);
     }
 
-    /// Hands a solve that was brought back, and that waits, to the worker, which gives it its place, or takes it back after a
-    /// stop. Whether one waited.
+    /// Hands a new solve that waits for its place to the worker, which gives it that, or takes it back after a stop. Whether
+    /// one waited.
     fn stand(&mut self) -> bool {
         let Some(now) = &mut self.now else { return false };
-        let Some((_, ready)) = now.ready.take_if(|(_, ready)| ready.back.is_some()) else { return false };
+        let Some((asked, ready)) = now.placeless() else { return false };
+        now.asked = Some(asked);
         let job = Job::Stand(ready, now.course.clone(), self.watch.clone());
         self.hand(job);
         true
@@ -425,17 +501,32 @@ impl ShellHost {
         }
     }
 
-    /// A solve that came back has its place, so its opening ends, also when nobody asks for it any more.
-    fn stood(&mut self, stood: Result<Stood, Failure>) {
-        let stop = self.openings.now.as_ref().is_some_and(|now| now.course.stopped());
+    /// A new solve has its place. The opening of one that stays beside the open solve ends, also when nobody asks for it any
+    /// more. One that the window goes to waits for that, unless the solver stopped it meanwhile.
+    fn stood(&mut self, mut stood: Result<Placed, Failure>) {
+        stood.iter_mut().for_each(Placed::told);
+        let Some(now) = &mut self.openings.now else { return };
+        let stop = now.course.stopped();
         let stood = match stood {
-            Ok(stood) => stood,
+            Ok(Placed::Beside(stood)) => stood,
+            Ok(Placed::Open(replayed)) if now.left => return self.leave(&replayed),
+            Ok(Placed::Open(replayed)) => return now.ready = now.asked.take().map(|asked| (asked, replayed)),
             Err(failure) => return self.end_opening(failure, stop),
         };
         let Some(Now { job, row, work, .. }) = self.openings.now.take() else { return };
         work.end(Fate::Completed);
         self.opening_receipt(job, row, None);
         self.openings.ended = Some((job, Ok(stood)));
+    }
+
+    /// The solver stopped the opening of `replayed`, which may be a new solve that has its place by now: then it stays there.
+    fn leave(&mut self, replayed: &Replayed) {
+        let (code, why) = stopped();
+        let why = match &replayed.made {
+            Some(made) => made.not_open(why),
+            None => why,
+        };
+        self.end_opening((code, why), true);
     }
 
     /// The opening ends without its solve: its one receipt.
@@ -460,15 +551,17 @@ impl ShellHost {
         self.receive(step, self.assigned);
     }
 
-    /// The solver stops the opening. One that waits to be taken over ends here, and one that runs, or was brought back, once its
-    /// worker let go. A solve that is getting its place by then keeps it.
+    /// The solver stops the opening. One that waits to be taken over ends here, and one that runs, or has a new solve without
+    /// a place, once its worker let go. A new solve that is getting its place by then keeps it, and is not opened.
     pub(crate) fn stop_opening(&mut self) {
         self.openings.stop();
         if self.openings.stand() {
             return;
         }
-        if self.openings.now.as_mut().is_some_and(|now| now.ready.take().is_some()) {
-            self.end_opening(stopped(), true);
+        let Some(now) = &mut self.openings.now else { return };
+        now.left = true;
+        if let Some((_, replayed)) = now.ready.take() {
+            self.leave(&replayed);
         }
     }
 
@@ -493,13 +586,13 @@ impl ShellHost {
         self.land_opening();
         if self.openings.now.as_ref().is_none_or(|now| now.job != job) {
             return match self.openings.ended.as_ref().filter(|(ended, _)| *ended == job) {
-                Some((_, Ok(stood))) => respond(self, None, Some(stood.outcome(job))),
+                Some((_, Ok(stood))) => {
+                    let outcome = stood.outcome(job);
+                    respond(self, None, Some(outcome))
+                }
                 Some((_, Err(why))) => Err(why.clone()),
                 None => Err(invalid(format!("{job} is no opening"))),
             };
-        }
-        if self.openings.stand() {
-            return Err(fail(format!("{LANE_FULL}: the solve is getting its place")));
         }
         if let Some(now) = self.openings.now.as_ref().filter(|now| now.ready.is_none()) {
             let stop = now.course.stopped();
@@ -509,6 +602,18 @@ impl ShellHost {
         if !ready.is_some_and(|(asked, _)| asked.stays()) {
             // The open solve has a say as it is now, and may be asked again: the opening waits.
             nothing_unsaved(self)?;
+        }
+        if let Some((asked, mut replayed)) = self.openings.now.as_mut().and_then(|now| now.placeless()) {
+            let begun = asked.begin(self, &mut replayed);
+            if let Some(now) = &mut self.openings.now {
+                now.ready = Some((asked, replayed));
+            }
+            if let Err(why) = begun {
+                self.end_opening(why.clone(), false);
+                return Err(why);
+            }
+            self.openings.stand();
+            return Err(fail(format!("{LANE_FULL}: the solve is getting its place")));
         }
         let Some(Now { row, files, ready: Some((asked, ready)), work, .. }) = self.openings.now.take() else {
             return Err(fail("the opening has no solve"));

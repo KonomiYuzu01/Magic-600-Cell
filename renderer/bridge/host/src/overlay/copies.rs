@@ -19,7 +19,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -28,9 +27,7 @@ use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_module::fork::{catalogue, exports, Became, Kept, Stand, Stands};
 use c600_overlay::record::Finding;
-use c600_overlay::{
-    lay, note_now, replace, take_back, Archive, Came, Copies, Found, Held, Own, Product, Record, Store, Tool,
-};
+use c600_overlay::{lay, replace, take_back, Archive, Came, Copies, Found, Held, Known, Own, Product, Store, Tool};
 use c600_tools::tool::{checker, contract};
 
 use super::{held, layer, live_tools, refresh, refuse, text, File, Overlay, OVERLAY_VERSION};
@@ -299,9 +296,9 @@ struct Ground {
     /// The copies in use, by their shipped modules.
     tools: BTreeMap<String, Tool>,
     judged: Judged,
-    /// The folder of the workspace record in which the open session has its texts looked up ([`crate::programs`]), where that
-    /// is not the account's: a measured run and a practice copy have one of their own.
-    texts: Option<PathBuf>,
+    /// The workspace record in which the open session has its texts looked up ([`crate::programs`]): the account's, or that
+    /// of a measured run or a practice copy.
+    texts: Result<Known, String>,
     /// The digest of each open script that is saved.
     saved: Vec<String>,
     stop: Arc<AtomicBool>,
@@ -310,20 +307,19 @@ struct Ground {
 
 impl Ground {
     fn of(shell: &mut ShellHost) -> Result<Ground, Failure> {
-        let solver = shell.lifecycle.of_the_solver();
-        let texts = shell.turns.as_ref().filter(|_| !solver).map(|turns| turns.folder().to_owned());
+        let texts = shell.bench.texts().ok_or_else(|| "nothing tells here whose a text is".to_owned());
         let scripts = shell.turns.as_mut().map(|turns| turns.services().scripts()).unwrap_or_default();
         let overlay = held(shell)?;
         let not_laid = || refuse("the overlay is not laid yet");
         let (laid, stop) = (overlay.laid.as_ref().ok_or_else(not_laid)?, Arc::clone(&overlay.jobs.stop));
         let store = overlay.store()?.clone();
         Ok(Ground {
+            texts: store.archive().and(texts),
             archive: store.archive().map(|archive| archive.until(&stop)),
             store,
             product: overlay.product.clone().ok_or_else(not_laid)?,
             tools: laid.tools.clone(),
             judged: overlay.judged.clone(),
-            texts,
             saved: scripts.into_iter().filter(|script| !script.unsaved).map(|script| script.digest).collect(),
             stop,
             watch: overlay.jobs.watch.clone(),
@@ -340,8 +336,8 @@ impl Ground {
         Ok((archive, kept(&archive.line(module, digest)?)?))
     }
 
-    fn texts(&self) -> Result<PathBuf, String> {
-        self.texts.clone().map_or_else(|| Ok(self.archive()?.folder().to_owned()), Ok)
+    fn texts(&self) -> Result<&Known, String> {
+        self.texts.as_ref().map_err(Clone::clone)
     }
 
     fn stopped(&self) -> bool {
@@ -510,11 +506,11 @@ fn keep(on: &Ground, of: (&str, &str), changed: &str) -> Result<Value, String> {
 
 /// Writes down that the text of `kept` is a copy with its lineage.
 fn note(on: &Ground, kept: &Kept) -> Result<(), String> {
-    let folder = on.texts()?;
+    let texts = on.texts()?;
     let origin = sha256_hex(&kept.line()[0].1);
     let came = Came::Forked { origin: origin.clone(), lineage: lineage(kept) };
-    let written = note_now(&folder, &origin, &came, &|| on.stopped());
-    match Record::new(&folder).find(&origin) {
+    let written = texts.note_now(&origin, &came, &|| on.stopped());
+    match texts.look(&origin) {
         Finding::Came(Came::Forked { lineage: of, .. }) if written.is_ok() && of == lineage(kept) => Ok(()),
         _ => Err(format!(
             "the text of {} is not given yet: the program could not write down that it is a copy{}; try again",
@@ -526,10 +522,10 @@ fn note(on: &Ground, kept: &Kept) -> Result<(), String> {
 
 /// Refuses `text` unless the workspace record has it as a copy with the lineage of `kept`.
 fn known(on: &Ground, text: &str, kept: &Kept) -> Result<(), String> {
-    let (folder, digest) = (on.texts()?, sha256_hex(text.as_bytes()));
+    let (texts, digest) = (on.texts()?, sha256_hex(text.as_bytes()));
     let until = Instant::now() + if on.saved.contains(&digest) { WRITTEN } else { Duration::ZERO };
     let found = loop {
-        match Record::new(&folder).find(&digest) {
+        match texts.look(&digest) {
             Finding::Nothing if Instant::now() < until && !on.stopped() => {
                 std::thread::sleep(Duration::from_millis(10));
             }

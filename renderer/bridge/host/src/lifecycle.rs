@@ -20,14 +20,17 @@ use c600_digest::sha256_hex;
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{ProtectedSet, ProtectionMode};
+use c600_overlay::{Overlay as File, Record};
 use c600_session::command_store::{PendingOpen, Reading, SessionDisk};
-use c600_session::fresh::{self, barrier, step, Own};
+use c600_session::fresh::{self, barrier, step, Built, Own};
 use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen, HANDED, NOTES};
 
 use crate::evidence::Held;
+use crate::overlay::practice::{Carried, Theirs};
+use crate::programs::Whose;
 use crate::results::{Refusal, Step};
 use crate::turns::{checked_menu, head_digest, Head, Opening, Puzzle, Turns};
-use crate::{fixture, research, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
+use crate::{fixture, overlay, research, utf8, with_host, Failure, ShellHost, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
 mod bring_back;
 pub mod import;
@@ -116,6 +119,8 @@ pub struct Lifecycle {
     opening: Option<(String, Receipt)>,
     /// The number of the opening whose solve is being taken over, until the new session's receipt has it.
     taking: Option<u64>,
+    /// The texts of the practice copy that is being taken over, until its session begins.
+    texts: Option<Record>,
     notice: Option<(PathBuf, String)>,
 }
 
@@ -162,6 +167,9 @@ struct Ready {
     seen: [Option<String>; 2],
     /// [`untold`], when a worker looked.
     untold: Option<Vec<PathBuf>>,
+    /// The customisations that a practice copy has of its own, and the record of its texts.
+    theirs: Option<Theirs>,
+    texts: Option<Record>,
 }
 
 /// The digests of the files beside the journal that an opening reads and that can change: one in the solve's folder, whose
@@ -173,6 +181,15 @@ fn seen(folder: &Path, menu: &Path) -> [Option<String>; 2] {
 }
 
 impl Ready {
+    /// The solve was replayed beside its place, which it has now: it goes on there, in `folder`, with the lock that `disk`
+    /// holds.
+    fn goes_on_in(&mut self, folder: &Path, disk: SessionDisk) {
+        self.place.disk.goes_on_in(disk);
+        self.place.folder = folder.to_owned();
+        self.theirs.iter_mut().for_each(|theirs| theirs.goes_on_in(folder));
+        self.texts = self.texts.take().map(|texts| texts.goes_on_in(folder));
+    }
+
     /// The last look of the worker that replayed the solve, at everything that is as long as the solve. What it finds, the
     /// taking over need not look for ([`PendingOpen::look`]).
     fn look(&mut self) -> Result<(), Failure> {
@@ -189,7 +206,8 @@ impl Ready {
             return Err(fail("the solve or its twist menu changed while it was being opened"));
         }
         let overlay = shell.overlay.as_ref().ok_or_else(|| fail("the customisation overlay is not installed"))?;
-        self.turns.settle_in(&self.place.folder, overlay).map_err(fail)
+        let copy = self.place.practice.is_some();
+        self.turns.settle_in(&self.place.folder, overlay, self.theirs.as_ref(), copy).map_err(fail)
     }
 }
 
@@ -201,16 +219,122 @@ struct Replayed {
     back: Option<bring_back::Back>,
 }
 
-/// A new solve that stands beside its place, and is taken back when it is dropped.
+/// A new solve, which is taken back when it is dropped beside its place.
 struct Made {
-    fresh: Fresh,
+    at: At,
+    /// Its place.
+    folder: PathBuf,
+    session: String,
+    /// Whether it is opened once it has its place, or stands beside the open solve.
+    opens: bool,
     digest: String,
     /// What the open solve must still be told of it.
     start: Option<Value>,
+    /// The open solve's answer to that.
+    receipt: Option<Receipt>,
     /// What a practice copy took along of the solver's things, for the answer.
     things: Option<Value>,
-    /// What was sent to it so far, for the record of the run.
-    held: Held,
+    unfinished: Vec<PathBuf>,
+    /// What was sent to it so far, for the record of the run, until that is told of its place.
+    held: Option<Held>,
+}
+
+/// How far a new solve is.
+enum At {
+    /// In a folder beside its place.
+    Beside(Fresh),
+    /// In its place.
+    Stands(Built),
+    /// There, and open under its lock.
+    Open(Built),
+    /// A step between two of these failed.
+    Nowhere,
+}
+
+impl Made {
+    /// Gives the solve its place, if it has none yet and `decide` agrees right before. It exists from here on.
+    fn publish(&mut self, decide: &dyn Fn() -> bool) -> Result<(), Failure> {
+        let fresh = match std::mem::replace(&mut self.at, At::Nowhere) {
+            At::Beside(fresh) => fresh,
+            at => {
+                self.at = at;
+                return Ok(());
+            }
+        };
+        let decide = || if decide() { Ok(()) } else { Err(io::Error::from(io::ErrorKind::Interrupted)) };
+        self.at = At::Stands(fresh.publish(decide).map_err(fail)?);
+        Ok(())
+    }
+
+    /// Opens the solve that has its place, under its lock, as `ready`, if it is not open yet. It reads every file of it.
+    fn open(&mut self, ready: &mut Ready) -> Result<(), Failure> {
+        let built = match std::mem::replace(&mut self.at, At::Nowhere) {
+            At::Stands(built) => built,
+            at => {
+                self.at = at;
+                return Ok(());
+            }
+        };
+        ready.goes_on_in(&self.folder, built.open().map_err(fail)?);
+        self.at = At::Open(built);
+        Ok(())
+    }
+
+    /// Why the solve that stands is not open, in the words of `why`.
+    fn not_open(&self, why: String) -> String {
+        match &self.at {
+            At::Stands(built) | At::Open(built) => built.not_open(why).to_string(),
+            At::Beside(_) | At::Nowhere => why,
+        }
+    }
+
+    /// The record of the run is told that the solve stands, on the window's thread.
+    fn told(&mut self) {
+        if let Some(held) = self.held.take() {
+            held.stand(&self.folder);
+        }
+    }
+
+    /// It stands beside the open solve, which stays open: another window may open it.
+    fn stands_beside(self) -> Stood {
+        let fields = [
+            ("folder", text(&self.folder.to_string_lossy())),
+            ("session", text(&self.session)),
+            ("fixture", text(&self.digest)),
+        ];
+        let Made { folder, receipt, things, unfinished, held, .. } = self;
+        Stood { unfinished, made: json::object(fields), receipt, things, held: held.map(|held| (folder, held)) }
+    }
+}
+
+/// A new solve that has its place beside the open one, as the window is told of it.
+struct Stood {
+    unfinished: Vec<PathBuf>,
+    made: Value,
+    /// The answer of the row that made it, if the open solve was told of it.
+    receipt: Option<Receipt>,
+    things: Option<Value>,
+    held: Option<(PathBuf, Held)>,
+}
+
+impl Stood {
+    /// [`Made::told`].
+    fn told(&mut self) {
+        if let Some((folder, held)) = self.held.take() {
+            held.stand(&folder);
+        }
+    }
+
+    /// What the call answers that took it over, as the opening `job` if it was one.
+    fn outcome(&self, job: u64) -> RouteOutcome {
+        let of_the_opening = || {
+            let (command, request) = (format!("opening/{job}"), String::new());
+            Receipt { command, request, job: Some(job), status: Status::Accepted }
+        };
+        let (unfinished, made) = (self.unfinished.clone(), Some(self.made.clone()));
+        let receipt = self.receipt.clone().unwrap_or_else(of_the_opening);
+        RouteOutcome { unfinished, made, things: self.things.clone(), ..RouteOutcome::of(receipt) }
+    }
 }
 
 struct RouteOutcome {
@@ -259,9 +383,13 @@ impl Lifecycle {
         self.active.is_some()
     }
 
-    /// Whether the open session is one of the solver's own solves, and neither a measured run nor a practice copy.
-    pub(super) fn of_the_solver(&self) -> bool {
-        self.active.as_ref().is_some_and(|place| place.practice.is_none())
+    /// Where the session that opens now has its texts.
+    pub(super) fn whose(&mut self) -> Whose {
+        match &self.active {
+            None => Whose::Run,
+            Some(Place { practice: None, .. }) => Whose::Account,
+            Some(_) => Whose::Copy(self.texts.take()),
+        }
     }
 
     pub(super) fn describe_opening(&mut self, step: &mut Step) {
@@ -628,9 +756,12 @@ fn prepare(
             || !folder.join("start").join("journal").is_file());
     let new_undo_target = new.then_some(if recorded.crosses { 2 } else { 1 });
     let practice = (first == Some("session.practice")).then_some(recorded.start);
+    let reader = ground.overlay.as_ref().filter(|_| practice.is_some());
+    let theirs = reader.map_or(Ok(None), |reader| reader.read(folder, &mut turns)).map_err(fail)?;
+    let texts = reader.and_then(|reader| reader.texts(folder));
     let place =
         Place { folder: folder.into(), menu: menu.into(), disk, workspace, has_previous, new_undo_target, practice };
-    Ok(Box::new(Ready { place, turns, head, receipt, pending, torn_journal, seen, untold: None }))
+    Ok(Box::new(Ready { place, turns, head, receipt, pending, torn_journal, seen, untold: None, theirs, texts }))
 }
 
 fn invoke(shell: &mut ShellHost, row: &str, args: Value) -> Result<Receipt, Failure> {
@@ -664,7 +795,8 @@ fn install(shell: &mut ShellHost, row: &str, ready: Box<Ready>) -> Receipt {
         shell.finish_retirement();
         let _ = shell.sync_preview();
     }
-    shell.lifecycle.active = Some(ready.place);
+    overlay::practice::enter(shell, ready.theirs);
+    (shell.lifecycle.active, shell.lifecycle.texts) = (Some(ready.place), ready.texts);
     shell.lifecycle.opening = Some((row.to_owned(), ready.receipt.clone()));
     shell.install_session(ready.turns, ready.head);
     // Only an accepted opening can write its interrupted pause.
@@ -807,6 +939,19 @@ fn next_in(layer: &CommandLayer<JournalStore>) -> Result<Option<Value>, Error> {
     Ok(layer.next_piece()?.map(|next| json::object(["piece", "destination"].map(|name| of(&next, name)))))
 }
 
+/// What a worker needs to copy the scripts of the open solve. Nothing is read here.
+fn scripts(shell: &mut ShellHost) -> Result<things::Scripts, Failure> {
+    let (bench, texts) = (shell.bench.clone(), shell.bench.texts());
+    let account = crate::overlay::practice::account_folder(shell.overlay.as_ref());
+    let turns = shell.turns()?;
+    let solve = turns.folder().to_owned();
+    let (folders, unsaved) = match turns.services().documents() {
+        Ok((folders, documents)) => (Ok(folders.clone()), documents.with(|store| store.unsaved_scripts())),
+        Err((_, why)) => (Err(why), Vec::new()),
+    };
+    Ok(things::Scripts { folders, bench, texts, account, solve, unsaved })
+}
+
 /// What `session.practice` by `args` copies when they name no fixture: the open solve as it is now.
 fn present(shell: &mut ShellHost, args: &Value) -> Result<Option<Present>, Failure> {
     let kinds = things::taken(args)?;
@@ -821,6 +966,7 @@ fn present(shell: &mut ShellHost, args: &Value) -> Result<Option<Present>, Failu
         }
         Some(_) => {}
     }
+    let (carried, scripts) = (Carried::of(shell.overlay.as_ref()), scripts(shell)?);
     let layer = shell.turns()?.layer().map_err(fail)?;
     let way = layer.way_here().map_err(store_error)?;
     let (digest, orbits) = (head_digest(layer), layer.locked_orbits().to_vec());
@@ -829,7 +975,7 @@ fn present(shell: &mut ShellHost, args: &Value) -> Result<Option<Present>, Failu
     roles.target = roles.target.filter(|target| target.current || !way.letters.is_empty());
     let (policy, layers) = (layer.policy(), layer.carried_layers().map_err(store_error)?);
     let (plan, next) = (layer.plan_edits(), next_in(layer).map_err(store_error)?);
-    let (draft, things) = (layer.carried_draft(), things::Present::of(layer, kinds));
+    let (draft, things) = (layer.carried_draft(), things::Present::of(layer, kinds, carried, scripts));
     Ok(Some(Present { way, digest, orbits, policy, layers, roles, draft, plan, next, things }))
 }
 
@@ -1051,6 +1197,17 @@ fn plan(shell: &ShellHost, row: &str, args: &Value, menu: PathBuf, present: Opti
     Ok(Plan { row: row.to_owned(), args: args.clone(), menu, folder, session, puzzle, source, present, open })
 }
 
+impl Plan {
+    /// Tells the open solve of its copy, once.
+    fn tell(&self, shell: &mut ShellHost, made: &mut Made) -> Result<(), Failure> {
+        if made.receipt.is_none() {
+            let start = made.start.take().ok_or_else(|| fail("practice requires an open solve"))?;
+            made.receipt = Some(invoke(shell, &self.row, start)?);
+        }
+        Ok(())
+    }
+}
+
 /// Makes the new solve beside its place and opens it there as every solve is opened. `begin` tells the open solve of it,
 /// once everything is checked and before anything of the new one is written.
 fn stage(
@@ -1069,24 +1226,41 @@ fn stage(
         if !again.same(&filled.kept) {
             return Err(fail("it does not open with the solver's things"));
         }
+        let (theirs, own) = (ready.theirs.as_ref(), filled.own.as_ref());
+        if !theirs.map_or(own.is_none(), |theirs| own.is_some_and(|own| theirs.are(own))) {
+            return Err(fail("it does not open with the solver's keys and layouts"));
+        }
+        if !things::there(&ready.place.folder, &filled.kept) {
+            return Err(fail("it does not open with the solver's scripts"));
+        }
         ready.receipt = filled.receipt;
         Ok((ready, filled.digest, filled.things))
     });
     match opened {
         Ok((ready, digest, things)) => {
-            let held = std::mem::take(&mut ground.held);
-            Ok(Replayed { ready, made: Some(Made { fresh, digest, start: None, things, held }), back: None })
+            let made = Made {
+                unfinished: fresh.beside().to_vec(),
+                at: At::Beside(fresh),
+                folder: plan.folder.clone(),
+                session: plan.session.clone(),
+                opens: plan.open,
+                digest,
+                start: None,
+                receipt: None,
+                things,
+                held: Some(std::mem::take(&mut ground.held)),
+            };
+            Ok(Replayed { ready, made: Some(made), back: None })
         }
         Err((code, why)) => Err((code, fresh.fail(why))),
     }
 }
 
-/// Publishes the new solve, opens it in its place under its lock and switches to it.
-fn raise(shell: &mut ShellHost, plan: Plan, mut ready: Box<Ready>, made: Made) -> Result<RouteOutcome, Failure> {
-    let Made { fresh, digest, held, things, .. } = made;
-    let (unfinished, source) = (fresh.beside().to_vec(), shell.lifecycle.active.clone());
-    let built = fresh.publish(|| Ok(())).map_err(fail)?;
-    held.stand(&plan.folder);
+/// Switches to the new solve, which gets its place here and is opened there, unless a worker did that.
+fn raise(shell: &mut ShellHost, plan: Plan, mut ready: Box<Ready>, mut made: Made) -> Result<RouteOutcome, Failure> {
+    let source = shell.lifecycle.active.clone();
+    made.publish(&|| true)?;
+    made.told();
     // The new solve exists from here on. Until it is open the earlier one stays the active one.
     if plan.row == "session.new" {
         if let Some(from) = &source {
@@ -1096,32 +1270,19 @@ fn raise(shell: &mut ShellHost, plan: Plan, mut ready: Box<Ready>, made: Made) -
             );
         }
     }
-    let disk = built.open().map_err(fail)?;
-    let settle = || {
-        ready.place.disk.goes_on_in(disk);
-        ready.place.folder.clone_from(&plan.folder);
+    made.open(&mut ready)?;
+    let mut settle = || {
         ready.settle(shell)?;
         prefer(&mut ready, source.as_ref())?;
         ready.pending.clone().accept(ready.turns.position().revision.epoch).map_err(store_error)
     };
-    settle().map_err(|(code, why)| (code, built.not_open(why).to_string()))?;
+    settle().map_err(|(code, why)| (code, made.not_open(why)))?;
+    let Made { digest, things, unfinished, .. } = made;
     if let (Some(place), "session.practice") = (source, plan.row.as_str()) {
         shell.lifecycle.suspended = Some((place, digest));
     }
     let receipt = install(shell, &plan.row, ready);
     Ok(RouteOutcome { unfinished, things, ..RouteOutcome::of(receipt) })
-}
-
-/// Publishes the practice copy and leaves the open solve open: another window may open the copy.
-fn stand_beside(receipt: Receipt, plan: &Plan, ready: Box<Ready>, made: Made) -> Result<RouteOutcome, Failure> {
-    drop(ready);
-    let Made { fresh, digest, held, things, .. } = made;
-    let unfinished = fresh.beside().to_vec();
-    fresh.publish(|| Ok(())).map_err(fail)?;
-    held.stand(&plan.folder);
-    let folder = text(&plan.folder.to_string_lossy());
-    let copy = json::object([("folder", folder), ("session", text(&plan.session)), ("fixture", text(&digest))]);
-    Ok(RouteOutcome { unfinished, made: Some(copy), things, ..RouteOutcome::of(receipt) })
 }
 
 fn preferences(place: &Place) -> Option<&Value> {
@@ -1156,6 +1317,8 @@ struct Filled {
     digest: String,
     /// The things that it has, and what its answer says of them.
     kept: Things,
+    /// The customisations that it has of its own.
+    own: Option<File>,
     things: Option<Value>,
 }
 
@@ -1235,8 +1398,10 @@ fn fill(
     let mut trusted = Shell::new(launch, "start");
     let receipt = press(&ground.held, &mut trusted, &mut layer, row, start)?;
     layer.pin_menu(exact, first_menu).map_err(store_error)?;
-    let bring = |present: &Present| present.things.bring(&ground.held, &mut trusted, &mut layer);
-    let things = present.as_ref().map(bring).transpose()?;
+    let bring = |present: &Present| present.things.bring(ground, fresh, &mut trusted, &mut layer);
+    let mut things = present.as_ref().map(bring).transpose()?;
+    let customise = |(present, told): (&Present, &mut things::Told)| present.things.customise(fresh, told);
+    let own = present.as_ref().zip(things.as_mut()).map_or(Ok(None), customise)?;
     if let Some(fixture) = &fixture {
         practice(ground, &mut trusted, &mut layer, fixture)?;
         let steps = fixture.committed.len() + usize::from(fixture.puzzle == Puzzle::JumbleOn);
@@ -1269,7 +1434,7 @@ fn fill(
     let (digest, kept) = (head_digest(&layer), layer.things(things::ALL));
     drop(layer);
     intact(&fresh.view(""), false)?;
-    Ok(Filled { receipt, puzzle, digest, kept, things })
+    Ok(Filled { receipt, puzzle, digest, kept, own, things: things.map(things::Told::answer) })
 }
 
 /// A row that replays a journal before it switches solves, in two halves. [`Asked::replay`] needs nothing of the open
@@ -1373,6 +1538,14 @@ impl Asked {
         Ok(Replayed { ready, made: None, back: None })
     }
 
+    /// Asks the open solve, if it has a say in that, before a new one gets its place.
+    fn begin(&self, shell: &mut ShellHost, replayed: &mut Replayed) -> Result<(), Failure> {
+        match (self, &mut replayed.made) {
+            (Asked::Practice(plan), Some(made)) => plan.tell(shell, made),
+            _ => Ok(()),
+        }
+    }
+
     fn enter(self, shell: &mut ShellHost, replayed: Replayed) -> Result<RouteOutcome, Failure> {
         let Replayed { mut ready, made, .. } = replayed;
         // A new solve settles in its own place, once it is there.
@@ -1392,13 +1565,15 @@ impl Asked {
             Asked::Restore(_) => Err(fail("a solve that was brought back stands beside the open one")),
             Asked::Practice(plan) => {
                 let mut made = made.ok_or_else(|| fail("no practice copy was made"))?;
-                let start = made.start.take().ok_or_else(|| fail("practice requires an open solve"))?;
-                let receipt = invoke(shell, &plan.row, start)?;
+                plan.tell(shell, &mut made)?;
                 if plan.open {
-                    raise(shell, plan, ready, made)
-                } else {
-                    stand_beside(receipt, &plan, ready, made)
+                    return raise(shell, plan, ready, made);
                 }
+                drop(ready);
+                made.publish(&|| true)?;
+                let mut stood = made.stands_beside();
+                stood.told();
+                Ok(stood.outcome(0))
             }
         }
     }
@@ -2001,13 +2176,18 @@ fn respond(shell: &mut ShellHost, files: Option<&Value>, outcome: Option<RouteOu
 /// or `{files?}` for the open solve. Read the response with `m6h_answer`. Its `copy` says whether the open solve is a
 /// practice copy, also one that was opened by itself; `practice` names the solve to go back to while one waits.
 ///
-/// `session.practice` `{session, menu?, fixture?, open?, confirm}` makes a practice copy in the new folder `session`: of
-/// the fixture file `fixture`, or, without one, of the open solve as it is at the call, by the solver's own turns and
-/// with its policy and its locks. That is refused with Jumble on, in a measured run and in a practice copy. With
+/// `session.practice` `{session, menu?, fixture?, open?, things?, confirm}` makes a practice copy in the new folder
+/// `session`: of the fixture file `fixture`, or, without one, of the open solve as it is at the call, by the solver's own
+/// turns and with its policy and its locks. That is refused with Jumble on, in a measured run and in a practice copy. With
 /// `"open": false` the open solve stays open, whatever is unsaved in it, and the answer has the copy as `made`,
 /// `{folder, session, fixture}`; the fixture of a copy of the present state is the digest of that state. Practice ends
 /// where it began: an undo, a rollback and a partial undo past the start of a copy are refused with
 /// `KN5:stale.undo_superseded: the practice starts here`.
+///
+/// A copy of the open solve takes the solver's own things along, so many as `things` allows:
+/// `{macros?, filters?, keys?, layouts?, scripts?}`, each a boolean and true where it is missing. What is changed in the copy
+/// stays there. The answer has `things`, `{"came": [{"count", "kind"}], "stayed": [{"count", "kind", "names", "reason",
+/// "why"}]}`, with the `reason` `left_out`, `of_the_solve`, `unusable` or `safe_mode` ([`things`]).
 ///
 /// # Safety
 /// The handle is live and exclusive. The request points to len readable bytes.
@@ -2108,9 +2288,11 @@ fn begin(shell: &mut ShellHost, row: &str, args: &Value, files: Option<Value>) -
 /// and changes nothing else. An opening that has ended answers why, if it was the newest, and an unknown number
 /// [`M6H_E_INVALID_ARGUMENT`].
 ///
-/// A solve that is brought back ([`crate::backup::m6h_backup_restore`]) needs no switch, and its folder may lie on a slow
-/// drive. The first call begins to give it its place and answers `KN7:busy.lane_full`, and so does each further one until it
-/// has it. Then the opening has its receipt, and a call answers what was made.
+/// A new solve, which is a practice copy or one that is brought back ([`crate::backup::m6h_backup_restore`]), gets its place
+/// beside the frame too. The first call begins that and answers `KN7:busy.lane_full`, and so does each further one until the
+/// solve has it. One that needs no switch ends its opening then, with its receipt, and a call answers what was made. One
+/// that does is open there by then, and its job waits once more for the call that switches. When the opening is stopped after
+/// that, the solve stays at its place, and the receipt names it.
 ///
 /// # Safety
 /// The handle is live and exclusive.

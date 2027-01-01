@@ -145,7 +145,7 @@ fn begun(turns: Turns) -> (Turns, Bench) {
 /// As `begun`, with the runtime's binary at `runtime`.
 fn begun_on(mut turns: Turns, runtime: &str) -> (Turns, Bench) {
     let bench = Bench::default();
-    turns.begin(&bench, false);
+    turns.begin(&bench, Whose::Run);
 
     let manifest = Manifest {
         module: "mine".into(),
@@ -779,7 +779,7 @@ fn jumbled_copy_is_not_retained_after_run() {
     let _ = std::fs::remove_dir_all(&folder);
     let mut turns = session(&folder, |opening| Turns::create(opening, Puzzle::JumbleOn).expect("jumbled session"));
     let bench = Bench::default();
-    turns.begin(&bench, false);
+    turns.begin(&bench, Whose::Run);
     let (session_id, _) = session_context(&turns).expect("jumbled identity");
     let source = "edition \"6cs-1\";\nmodule jcopy requires [];\n\n\
         export command peek() -> Nat effects [snapshot] {\n\

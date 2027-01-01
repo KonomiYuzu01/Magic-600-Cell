@@ -791,3 +791,96 @@ fn n7_windows_that_write_at_the_same_time_lose_no_module() {
     assert!(archive.line("mine", &kept[7].0).is_ok());
     assert!(folder.join(VERSIONS).exists());
 }
+
+/// The archive of `account` written again in `copy`, as a practice copy gets it, and what stayed.
+fn copied(account: &Path, copy: &Path) -> Vec<(String, String)> {
+    let mut put = |name: &str, bytes: &[u8]| {
+        let file = copy.join(name);
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(file, bytes)
+    };
+    Store::open(account, false).archive().unwrap().copied(&mut put).unwrap().1
+}
+
+/// An entry of the copy means the module that it means in the account, and what is kept in the copy stays there.
+#[test]
+fn n8_a_copy_has_the_modules_of_the_account_and_gives_it_none() {
+    let (account, copy) = (folder("own-n8-account"), folder("own-n8-copy"));
+    let archive = Store::open(&account, false).archive().unwrap();
+    let line = archive.keep(&[own("mine", "two"), own("before", "one")]).unwrap().digest;
+    let bad = archive.keep(&[own("bad", "three")]).unwrap().digest;
+    std::fs::write(path(&account, &bad), "cut").unwrap();
+    let before = tree(&account);
+
+    let stays = copied(&account, &copy);
+    assert_eq!(stays.iter().map(|(name, _)| name).collect::<Vec<_>>(), [&bad], "{stays:?}");
+    assert!(stays[0].1.contains("is damaged"), "{stays:?}");
+    let whole = before.iter().filter(|(name, bytes)| name != LOCK && bytes != b"cut");
+    assert_eq!(tree(&copy), whole.cloned().collect::<Vec<_>>(), "byte for byte");
+
+    let theirs = Store::of_copy(&copy, &account, false).archive().unwrap();
+    assert_eq!(theirs.line("mine", &line).unwrap(), archive.line("mine", &line).unwrap());
+    let new = theirs.keep(&[own("new", "four")]).unwrap().digest;
+    // An entry for it is written and read, in the copy alone.
+    let mut store = Store::of_copy(&copy, &account, false);
+    let prepared = store.prepare(with(&[tool("words", "new", &new)])).unwrap();
+    store.commit(prepared).unwrap();
+    let store = Store::of_copy(&copy, &account, false);
+    assert_eq!(laid(&store.archive().unwrap(), store.overlay()).tools.keys().collect::<Vec<_>>(), ["words"]);
+    assert_eq!(tree(&account), before, "the account has nothing of it");
+    assert!(archive.line("new", &new).is_err());
+}
+
+/// The name of the archive tells whose modules those of a copy are, so a copy from somebody else brings none.
+#[test]
+fn n8_no_module_of_a_strangers_copy_is_used() {
+    let (account, stranger, copy) = (folder("own-n8-mine"), folder("own-n8-stranger"), folder("own-n8-strange"));
+    let theirs = Store::open(&stranger, false).archive().unwrap().keep(&[own("theirs", "one")]).unwrap().digest;
+    confirm(&stranger, &[tool("words", "theirs", &theirs)]).unwrap();
+    assert!(copied(&stranger, &copy).is_empty());
+    std::fs::copy(stranger.join(FILE), copy.join(FILE)).unwrap();
+    for has_modules in [false, true] {
+        if has_modules {
+            Store::open(&account, false).archive().unwrap().keep(&[own("mine", "one")]).unwrap();
+        }
+        let before = [tree(&account), tree(&copy)];
+        let store = Store::of_copy(&copy, &account, false);
+        let archive = store.archive().unwrap();
+        let why = archive.line("theirs", &theirs).unwrap_err();
+        assert!(why.contains("comes with a copy that was not made here"), "{why}");
+        let laid = laid(&archive, store.overlay());
+        assert_eq!((dropped(&laid), laid.tools.len()), (vec![("tools[0]", "does-not-fit")], 0));
+        // Nor does a step put it in force, and nothing makes it the solver's.
+        assert_eq!(archive.mend().unwrap(), Vec::<String>::new());
+        let empty = Store::of_copy(&folder("own-n8-empty"), &account, false);
+        assert_eq!(empty.overlay(), &Overlay::default());
+        assert_eq!([tree(&account), tree(&copy)], before);
+    }
+    // The account's name cannot be read: nothing tells whose they are.
+    let name = account.join(MODULES).join(IDENTITY);
+    std::fs::remove_file(&name).unwrap();
+    std::fs::create_dir(&name).unwrap();
+    let why = Store::of_copy(&copy, &account, false).archive().unwrap().line("theirs", &theirs).unwrap_err();
+    assert!(why.contains("nothing tells whether"), "{why}");
+}
+
+/// A module may be the solver's first one and be kept in a copy: the account gets the name alone, so that the module is
+/// still theirs at the next opening, and what the account keeps later has the same name.
+#[test]
+fn n8_the_first_module_of_all_can_be_kept_in_a_copy() {
+    let (account, copy) = (folder("own-n8-none"), folder("own-n8-first"));
+    assert!(copied(&account, &copy).is_empty());
+    assert!(tree(&copy).is_empty(), "without a module there is no archive");
+    let first = Store::of_copy(&copy, &account, false).archive().unwrap().keep(&[own("first", "one")]).unwrap().digest;
+    let got = tree(&account).into_iter().map(|(name, _)| name).filter(|name| name != LOCK);
+    assert_eq!(got.collect::<Vec<_>>(), ["modules/archive.json"]);
+    Store::of_copy(&copy, &account, false).archive().unwrap().line("first", &first).unwrap();
+    let later = Store::open(&account, false).archive().unwrap().keep(&[own("later", "two")]).unwrap().digest;
+    // Another copy has both names alike.
+    let next = folder("own-n8-next");
+    assert!(copied(&account, &next).is_empty());
+    Store::of_copy(&next, &account, false).archive().unwrap().line("later", &later).unwrap();
+    Store::of_copy(&copy, &account, false).archive().unwrap().line("first", &first).unwrap();
+    // Safe mode reads none of them.
+    assert!(Store::of_copy(&copy, &account, true).archive().is_err());
+}

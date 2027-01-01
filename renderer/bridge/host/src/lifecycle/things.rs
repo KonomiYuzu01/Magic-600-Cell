@@ -1,9 +1,10 @@
 //! The solver's things in a practice copy (wiring round 2, W4): which of them the request takes, the sets that the locks of
 //! the copy need beside them, and what the answer says.
 //!
-//! `things` of `session.practice` is an object of `macros`, `filters`, `keys` and `layouts`, each `true` or `false`. A kind
-//! that it does not name comes along, so a request without it takes everything. The layer writes the records
-//! ([`c600_command::things`]).
+//! `things` of `session.practice` is an object of `macros`, `filters`, `keys`, `layouts` and `scripts`, each `true` or `false`.
+//! A kind that it does not name comes along, so a request without it takes everything. The layer writes the records
+//! ([`c600_command::things`]), the keys, the layouts, the appearance and the own modules of the solver's customisations come
+//! as the copy's own ([`crate::overlay::practice`]), and so do the files of the scripts ([`scripts`]).
 //!
 //! What must never happen:
 //! - **A name of the copy means another thing than in the solve.** A lock needs its sets also when the solver leaves the
@@ -14,16 +15,22 @@
 use c600_command::things::{Brought, Kind, Kinds, Things};
 use c600_command::{saved_set_record, CarriedLayer, CommandLayer, SavedSet, SET_SAVE_ROW};
 use c600_kernel::json::{self, Value};
+use c600_overlay::Overlay as File;
+use c600_session::fresh::Fresh;
 use c600_session::JournalStore;
 
-use super::{fail, store_error, text, Making};
-use crate::evidence::Held;
+mod scripts;
+
+pub(super) use scripts::{there, Scripts};
+
+use super::{fail, store_error, text, Ground, Making};
+use crate::overlay::practice::{Carried, Count};
 use crate::Failure;
 
 /// Every kind that the layer keeps.
-pub(super) const ALL: Kinds = Kinds { macros: true, filters: true, keys: true, layouts: true };
+pub(super) const ALL: Kinds = Kinds { macros: true, filters: true, keys: true, layouts: true, scripts: true };
 /// What a name can be taken by.
-const NAMES: Kinds = Kinds { macros: false, filters: true, keys: false, layouts: false };
+const NAMES: Kinds = Kinds { macros: false, filters: true, keys: false, layouts: false, scripts: false };
 
 /// Which things `args` of `session.practice` take along.
 pub(super) fn taken(args: &Value) -> Result<Kinds, Failure> {
@@ -39,6 +46,7 @@ pub(super) fn taken(args: &Value) -> Result<Kinds, Failure> {
             "filters" => &mut kinds.filters,
             "keys" => &mut kinds.keys,
             "layouts" => &mut kinds.layouts,
+            "scripts" => &mut kinds.scripts,
             _ => return Err(fail(format!("`things` has no kind `{name}`"))),
         };
         let Value::Bool(comes) = comes else { return Err(fail(format!("`{name}` must be true or false"))) };
@@ -52,23 +60,65 @@ pub(super) struct Present {
     things: Things,
     /// Its sets and its saved filters, whatever the solver leaves behind.
     names: Things,
+    kinds: Kinds,
+    customisations: Option<Carried>,
+    scripts: Scripts,
 }
 
 impl Present {
-    pub(super) fn of(layer: &CommandLayer<JournalStore>, kinds: Kinds) -> Present {
-        Present { things: layer.things(kinds), names: layer.things(NAMES) }
+    pub(super) fn of(
+        layer: &CommandLayer<JournalStore>,
+        kinds: Kinds,
+        customisations: Option<Carried>,
+        scripts: Scripts,
+    ) -> Present {
+        Present { things: layer.things(kinds), names: layer.things(NAMES), kinds, customisations, scripts }
     }
 
-    /// Writes them into the copy `layer`, which has only begun, and gives what the answer says of them.
+    /// Writes them into the copy `layer`, which has only begun, and the files of the scripts into its folder `fresh`, and
+    /// gives what the answer says of them.
     pub(super) fn bring(
         &self,
-        held: &Held,
+        ground: &Ground,
+        fresh: &Fresh,
         shell: &mut c600_command::Shell,
         layer: &mut CommandLayer<JournalStore>,
-    ) -> Result<Value, Failure> {
-        let brought = shell.bring(layer, &self.things).map_err(store_error)?;
-        held.brought(&brought.receipts, layer.position().order);
-        Ok(told(&brought))
+    ) -> Result<Told, Failure> {
+        let mut more = Told::default();
+        let things = if self.kinds.scripts {
+            self.scripts.write(ground, fresh, &self.things, &mut more)?
+        } else {
+            self.scripts.leave(&mut more);
+            self.things.clone()
+        };
+        let brought = shell.bring(layer, &things).map_err(store_error)?;
+        ground.held.brought(&brought.receipts, layer.position().order);
+        let mut told = told(&brought);
+        told.came.append(&mut more.came);
+        told.stayed.append(&mut more.stayed);
+        Ok(told)
+    }
+
+    /// Writes the customisations of the copy into `fresh`, adds to `told` what the answer says of them, and gives the file
+    /// that the copy must open with.
+    pub(super) fn customise(&self, fresh: &Fresh, told: &mut Told) -> Result<Option<File>, Failure> {
+        let Some(own) = &self.customisations else { return Ok(None) };
+        let Kinds { keys, layouts, scripts, .. } = self.kinds;
+        let file = own.file(keys, layouts, scripts);
+        let modules = own.write(fresh, &file, scripts).map_err(fail)?;
+        told.kind(own.keys(), keys);
+        told.kind(own.layouts(), layouts);
+        told.kind(own.theme(), true);
+        told.kind(own.tools(), scripts);
+        told.kind(("own_module", modules.whole), scripts);
+        for (digest, why) in &modules.stay {
+            told.stays("own_module", 1, vec![text(digest)], "unusable", why);
+        }
+        if own.safe_mode {
+            let why = "safe mode does not read your customisations, so the copy begins with the built-in ones";
+            told.stays("customisations", 0, Vec::new(), "safe_mode", why);
+        }
+        Ok(Some(file))
     }
 
     /// The rows that keep the layers of locks `layers` again in the copy `layer`, each with its switch. What a layer holds of
@@ -139,40 +189,64 @@ fn name_of(kind: Kind) -> &'static str {
         Kind::AppliedFilter => "applied_filter",
         Kind::GripMap => "grip_map",
         Kind::Arrangement => "arrangement",
+        Kind::Script => "script",
+        Kind::BoxedFile => "boxed_file",
         Kind::StagedFilter => "staged_filter",
         Kind::MarkedPlace => "marked_place",
     }
 }
 
 /// What the answer says: `came`, `{"kind", "count"}` each, and `stayed`, `{"kind", "count", "names", "reason", "why"}` each.
-/// `reason` is `left_out` for what the solver did not take, `of_the_solve` for what no copy has, and `unusable` for a record
-/// that does not read as its kind. `names` has the names of those that have one.
-fn told(brought: &Brought) -> Value {
-    let count = |n: usize| Value::Int(n as i64);
-    let came =
-        brought.came.iter().map(|(kind, n)| json::object([("count", count(*n)), ("kind", text(name_of(*kind)))]));
-    let stayed = |kind: Kind, n: usize, names: Vec<Value>, reason: &str, why: &str| {
-        json::object([
-            ("count", count(n)),
-            ("kind", text(name_of(kind))),
+/// `reason` is `left_out` for what the solver did not take, `of_the_solve` for what no copy has, `unusable` for what does not
+/// read as its kind, and `safe_mode` for what safe mode does not read. `names` has the names of those that have one.
+#[derive(Default)]
+pub(super) struct Told {
+    came: Vec<Value>,
+    stayed: Vec<Value>,
+}
+
+impl Told {
+    /// A kind that `comes` along whole or stays whole, where there is any of it.
+    fn kind(&mut self, (kind, count): Count, comes: bool) {
+        match (count, comes) {
+            (0, _) => {}
+            (_, true) => {
+                self.came.push(json::object([("count", Value::Int(count as i64)), ("kind", text(kind))]));
+            }
+            (_, false) => self.stays(kind, count, Vec::new(), "left_out", "it was left out"),
+        }
+    }
+
+    fn stays(&mut self, kind: &str, count: usize, names: Vec<Value>, reason: &str, why: &str) {
+        self.stayed.push(json::object([
+            ("count", Value::Int(count as i64)),
+            ("kind", text(kind)),
             ("names", Value::Array(names)),
             ("reason", text(reason)),
             ("why", text(why)),
-        ])
-    };
-    let out = brought.out.iter();
-    let mut stay: Vec<Value> =
-        out.map(|(kind, n)| stayed(*kind, *n, Vec::new(), "left_out", "it was left out")).collect();
+        ]));
+    }
+
+    pub(super) fn answer(self) -> Value {
+        json::object([("came", Value::Array(self.came)), ("stayed", Value::Array(self.stayed))])
+    }
+}
+
+/// What the answer says of the records.
+fn told(brought: &Brought) -> Told {
+    let mut told = Told::default();
+    brought.came.iter().for_each(|(kind, n)| told.kind((name_of(*kind), *n), true));
+    brought.out.iter().for_each(|(kind, n)| told.kind((name_of(*kind), *n), false));
     let mut left = &brought.left[..];
     while let Some(first) = left.first() {
         // They come by kinds, so those of one reason that follow each other are told together.
         let (alike, rest) =
             left.split_at(left.iter().take_while(|one| (one.kind, &one.why) == (first.kind, &first.why)).count());
         let names = alike.iter().filter(|one| !one.name.is_empty()).map(|one| text(&one.name)).collect();
-        let reason =
-            if matches!(first.kind, Kind::StagedFilter | Kind::MarkedPlace) { "of_the_solve" } else { "unusable" };
-        stay.push(stayed(first.kind, alike.len(), names, reason, &first.why));
+        let solves = matches!(first.kind, Kind::BoxedFile | Kind::StagedFilter | Kind::MarkedPlace);
+        let reason = if solves { "of_the_solve" } else { "unusable" };
+        told.stays(name_of(first.kind), alike.len(), names, reason, &first.why);
         left = rest;
     }
-    json::object([("came", Value::Array(came.collect())), ("stayed", Value::Array(stay))])
+    told
 }

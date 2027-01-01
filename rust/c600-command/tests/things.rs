@@ -13,16 +13,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use c600_command::documents::{Opened, BOX_ROW};
 use c600_command::layer::sockets::SET as SOCKETS;
 use c600_command::layer::variants::CREATE as VARIANT;
 use c600_command::macros::macro_record;
 use c600_command::things::{Brought, Kind, Kinds, PREFIX, ROW};
 use c600_command::{
-    code, saved_set_record, Caller, CommandLayer, Direction, Error, FilterComposition, FilterKind, HeadlessFrames,
-    JobOutput, MemoryStore, Overlay, Provenance, Receipt, RecordValue, RecordWrite, Secret, Shell, Stands, Status,
-    SyncFilterEvaluator, Table, Transaction, FILTER_APPLY_RECORD, FILTER_APPLY_ROW, FILTER_DRAFT_RECORD,
-    FILTER_EDIT_ROW, FILTER_PREVIEW_ROW, FILTER_SAVE_ROW, GRIP_REBIND_ROW, MACRO_METADATA_ROW, MACRO_SAVE_ROW,
-    RECORD_ROW, SET_SAVE_RECORD, SET_SAVE_ROW, SLOT_MAP_RECORD,
+    code, saved_set_record, Caller, CheckedFile, CommandLayer, Direction, DocumentKind, Documents, Error,
+    FilterComposition, FilterKind, HeadlessFrames, ImportPlan, JobOutput, LogFormat, MemoryStore, Overlay, Provenance,
+    Receipt, RecordValue, RecordWrite, Reserved, Secret, Shell, Stands, Status, SyncFilterEvaluator, Table,
+    Transaction, FILTER_APPLY_RECORD, FILTER_APPLY_ROW, FILTER_DRAFT_RECORD, FILTER_EDIT_ROW, FILTER_PREVIEW_ROW,
+    FILTER_SAVE_ROW, GRIP_REBIND_ROW, MACRO_METADATA_ROW, MACRO_SAVE_ROW, RECORD_ROW, SET_SAVE_RECORD, SET_SAVE_ROW,
+    SLOT_MAP_RECORD,
 };
 use c600_digest::sha256;
 use c600_jumble::twist::Menu;
@@ -34,7 +36,7 @@ use c600_run::provenance::{self, Author, Json, Pin, Producer, Profile};
 
 const SECRET: [u8; 32] = [7; 32];
 const HAND: &str = "overlay/hand1";
-const ALL: Kinds = Kinds { macros: true, filters: true, keys: true, layouts: true };
+const ALL: Kinds = Kinds { macros: true, filters: true, keys: true, layouts: true, scripts: true };
 
 fn model() -> &'static (Arc<Kernel>, Arc<Context>, Value) {
     static MODEL: OnceLock<(Arc<Kernel>, Arc<Context>, Value)> = OnceLock::new();
@@ -146,6 +148,61 @@ fn word(moves: &[i64]) -> Value {
 
 fn revision(name: &str, version: i64) -> Value {
     json::object([("record", text(&macro_record(name))), ("version", Value::Int(version))])
+}
+
+// ----- the files -----
+
+/// A document service that only knows which files are open.
+struct Files(&'static [&'static str]);
+
+fn absent<T>() -> Result<T, Error> {
+    Err(Error::new(code::ROW_NOT_BUILT, "not of these tests"))
+}
+
+impl Documents for Files {
+    fn opened(&self) -> Vec<Opened> {
+        let of = |file: &&str| {
+            let kind = if file.ends_with(".6cs") { DocumentKind::Script } else { DocumentKind::Notebook };
+            Opened { document: (*file).to_owned(), kind, file: Some((*file).to_owned()) }
+        };
+        self.0.iter().map(of).collect()
+    }
+    fn create(&mut self, _: DocumentKind) -> Result<Value, Error> {
+        absent()
+    }
+    fn open(&mut self, _: &str) -> Result<Value, Error> {
+        absent()
+    }
+    fn save(&mut self, _: &str) -> Result<Value, Error> {
+        absent()
+    }
+    fn save_as(&mut self, _: &str, _: &str) -> Result<Value, Error> {
+        absent()
+    }
+    fn compile(&mut self, _: &str) -> Result<Value, Error> {
+        absent()
+    }
+    fn close(&mut self, _: &str, _: bool) -> Result<Value, Error> {
+        absent()
+    }
+    fn check(&mut self, _: &str) -> Result<Value, Error> {
+        absent()
+    }
+    fn reserve(&mut self, _: LogFormat, _: &str) -> Result<Reserved, Error> {
+        absent()
+    }
+    fn export_reserved(&mut self, _: &Reserved) -> Result<Value, Error> {
+        absent()
+    }
+    fn import_plan(&mut self, _: &CheckedFile) -> Result<ImportPlan, Error> {
+        absent()
+    }
+    fn checkpoint(&mut self) -> Result<String, Error> {
+        absent()
+    }
+    fn exit(&mut self) -> Result<Value, Error> {
+        absent()
+    }
 }
 
 // ----- the session -----
@@ -272,6 +329,12 @@ impl Fixture {
         self.ok(RECORD_ROW, json::object(args));
     }
 
+    /// Puts the open `file` on a shelf of the box, pinned or not.
+    fn shelve(&mut self, file: &str, shelf: &str, pinned: bool) {
+        let args = [("document", text(file)), ("pinned", Value::Bool(pinned)), ("shelf", text(shelf))];
+        self.ok(BOX_ROW, json::object(args));
+    }
+
     fn desk(&mut self, direction: Direction) {
         let row = if direction == Direction::Undo { "desk.undo" } else { "desk.redo" };
         let hint = self.layer.desk_hint(direction).expect("a step").to_json();
@@ -363,6 +426,10 @@ fn solve() -> Fixture {
         let args = [("anchor", Value::Int(17)), ("expected_map", text(&f.layer.slot_map_digest())), ("map", map)];
         f.ok(GRIP_REBIND_ROW, json::object(args));
         f.ok("work.layout.set", json::object([("layout", json::object([("hand1", text(ARRANGED))]))]));
+        f.layer.set_documents(Box::new(Files(&["scripts/a.6cs", "scripts/old/b.6cs"])));
+        f.shelve("scripts/a.6cs", "trials", true);
+        f.shelve("scripts/old/b.6cs", "tools", false);
+        f.shelve("scripts/old/b.6cs", "notes", false);
         f.layer.store().clone()
     });
     reopened(store.clone())
@@ -377,7 +444,9 @@ fn begun() -> Fixture {
 }
 
 fn is_thing(name: &str) -> bool {
-    ["macro/", "macro-note/", "macro-socket/", "set/", "filter/saved/"].iter().any(|kind| name.starts_with(kind))
+    ["macro/", "macro-note/", "macro-socket/", "set/", "filter/saved/", "box/"]
+        .iter()
+        .any(|kind| name.starts_with(kind))
         || [FILTER_APPLY_RECORD, SLOT_MAP_RECORD, HAND].contains(&name)
 }
 
@@ -402,15 +471,16 @@ fn everything_comes_as_it_stands() {
     let came = |kind| brought.came(kind);
     assert_eq!((came(Kind::Macro), came(Kind::MacroNote), came(Kind::MacroSockets)), (7, 1, 1));
     assert_eq!((came(Kind::Set), came(Kind::SavedFilter), came(Kind::AppliedFilter)), (2, 4, 1));
-    assert_eq!((came(Kind::GripMap), came(Kind::Arrangement)), (1, 1));
+    assert_eq!((came(Kind::GripMap), came(Kind::Arrangement), came(Kind::Script)), (1, 1, 2));
     assert_eq!((f.layer.store().log.len(), f.layer.revision()), (log, &before), "the solve is written");
 
     let solves = things(&f.layer);
-    assert_eq!(solves.len(), 18);
+    assert_eq!(solves.len(), 20);
     let mut again = reopened(copy.layer.store().clone());
     for of in [&mut copy, &mut again] {
         assert_eq!(things(&of.layer), solves);
         assert_eq!(of.layer.slot_map(), f.layer.slot_map());
+        assert!(of.layer.in_the_box().eq(f.layer.in_the_box()));
 
         // The same filters can be used, with the same references, and the same one cannot, for the same reason.
         assert_eq!(of.filters(), f.filters());
@@ -447,11 +517,12 @@ fn a_kind_that_is_left_out_stays() {
         SLOT_MAP_RECORD => 2,
         HAND => 3,
         _ if name.starts_with("macro") => 0,
+        _ if name.starts_with("box/") => 4,
         _ => 1,
     };
-    for taken in 0..16_u32 {
+    for taken in 0..32_u32 {
         let has = |kind: u32| taken & (1 << kind) != 0;
-        let kinds = Kinds { macros: has(0), filters: has(1), keys: has(2), layouts: has(3) };
+        let kinds = Kinds { macros: has(0), filters: has(1), keys: has(2), layouts: has(3), scripts: has(4) };
         let mut copy = begun();
         let brought = copy.bring(&f, kinds).unwrap();
         assert_eq!(brought.left, [], "nothing of a kind that is left out is told by its name");
@@ -459,11 +530,17 @@ fn a_kind_that_is_left_out_stays() {
         expected.retain(|name, _| has(of(name)));
         assert_eq!(things(&copy.layer), expected, "{kinds:?}");
         assert_eq!(brought.came.values().sum::<usize>(), expected.len());
-        let out = [(0, Kind::Macro, 7), (1, Kind::SavedFilter, 4), (2, Kind::GripMap, 1), (3, Kind::Arrangement, 1)];
+        let out = [
+            (0, Kind::Macro, 7),
+            (1, Kind::SavedFilter, 4),
+            (2, Kind::GripMap, 1),
+            (3, Kind::Arrangement, 1),
+            (4, Kind::Script, 2),
+        ];
         for (kind, one, count) in out {
             assert_eq!(brought.out.get(&one), (!has(kind)).then_some(&count), "{kinds:?}");
         }
-        assert_eq!(brought.out.values().sum::<usize>() + expected.len(), 18);
+        assert_eq!(brought.out.values().sum::<usize>() + expected.len(), 20);
         // A copy that takes nothing has no action for it.
         assert_eq!(copy.layer.store().log.len(), 1 + usize::from(taken != 0));
     }
@@ -595,7 +672,7 @@ fn only_a_copy_that_begins_takes_them() {
     // One kind after the other is as good as all at once.
     let mut copy = begun();
     copy.bring(&f, Kinds { filters: false, ..ALL }).unwrap();
-    copy.bring(&f, Kinds { macros: false, keys: false, layouts: false, ..ALL }).unwrap();
+    copy.bring(&f, Kinds { macros: false, keys: false, layouts: false, scripts: false, ..ALL }).unwrap();
     assert_eq!(things(&copy.layer), things(&f.layer));
     assert_eq!(things(&reopened(copy.layer.store().clone()).layer), things(&f.layer));
 }
@@ -625,7 +702,7 @@ fn a_forged_write_is_not_admitted() {
         t.records.iter_mut().find(|write| write.name == "macro/m").unwrap()
     }
     type Forged = (&'static str, fn(&mut Transaction));
-    let forged: [Forged; 9] = [
+    let forged: [Forged; 11] = [
         ("a program's", |t| t.caller = Caller::Runtime { run: "r1".into() }),
         ("the solver's own later press", |t| t.command = "shell/2".into()),
         ("a step of the desk", |t| t.history = Some(Stands::Desk)),
@@ -646,6 +723,25 @@ fn a_forged_write_is_not_admitted() {
             fields.insert("letters".into(), numbers(&[1]));
         }),
         ("a name taken away", |t| a_macro(t).value = None),
+        ("a place that is none", |t| {
+            let write = t.records.iter_mut().find(|write| write.name == "box/scripts/a.6cs").unwrap();
+            let Value::Object(fields) = &mut write.value.as_mut().unwrap().payload else { unreachable!() };
+            fields.insert("shelf".into(), text("attic"));
+        }),
+        ("the place of a file that is no script", |t| {
+            let forged = |name: &str| name.replace("box/scripts/a.6cs", "box/scripts/a.6nb");
+            for write in &mut t.records {
+                let Some(value) = &mut write.value else { continue };
+                value.provenance = forged(&value.provenance);
+                if let (true, Value::Object(fields)) = (write.name.starts_with(PREFIX), &mut value.payload) {
+                    let Some(Value::Object(things)) = fields.get_mut("things") else { unreachable!() };
+                    let was = things.remove("box/scripts/a.6cs").unwrap();
+                    things.insert("box/scripts/a.6nb".into(), was);
+                    value.provenance = format!("{ROW}/{}", c600_command::digest(&value.payload));
+                }
+                write.name = forged(&write.name);
+            }
+        }),
     ];
     for (what, forge) in forged {
         let mut store = store.clone();
@@ -704,17 +800,44 @@ fn what_stays_with_its_solve_is_told() {
     f.ok("session.checkpoint.save", json::object(args));
     let staged = f.staged("O30", FilterKind::Query).to_json();
     f.served(FILTER_EDIT_ROW, json::object([("predicate", staged)]), FILTER_DRAFT_RECORD, Value::Null);
+    f.layer.set_documents(Box::new(Files(&["notes/plan.6nb"])));
+    f.shelve("notes/plan.6nb", "notes", true);
     for of in [true, false] {
         let mut copy = begun();
-        let brought = copy.bring(&f, Kinds { macros: of, filters: of, keys: of, layouts: of }).unwrap();
+        let kinds = Kinds { macros: of, filters: of, keys: of, layouts: of, scripts: of };
+        let brought = copy.bring(&f, kinds).unwrap();
         let told: Vec<_> = brought.left.iter().map(|left| (left.kind, &*left.name, &*left.why)).collect();
-        let [(Kind::StagedFilter, "", editor), (Kind::MarkedPlace, "before the fork", turn)] = told[..] else {
+        let [(Kind::BoxedFile, "notes/plan.6nb", file), (Kind::StagedFilter, "", editor), (Kind::MarkedPlace, "before the fork", turn)] =
+            told[..]
+        else {
             panic!("{told:?}")
         };
         assert!(editor.contains("not saved") && turn.contains("a turn of the solve"));
+        assert!(file.contains("only the scripts of the box"));
         assert_eq!((brought.came.len(), brought.out.len(), brought.receipts.len()), (0, 0, 0));
         assert_eq!(copy.layer.store().log.len(), 1);
     }
+}
+
+/// A script whose file does not come along has no place in the copy's box, and it is told with the reason of the host.
+#[test]
+fn a_script_without_its_file_stays() {
+    let f = solve();
+    let things = f.layer.things(ALL);
+    assert_eq!(things.scripts().collect::<Vec<_>>(), ["scripts/a.6cs", "scripts/old/b.6cs"]);
+    let stay = [("scripts/a.6cs".to_owned(), "its file is not there".to_owned())].into();
+    let mut copy = begun();
+    let brought = copy.shell.bring(&mut copy.layer, &things.without(&stay)).unwrap();
+    let [left] = &brought.left[..] else { panic!("{:?}", brought.left) };
+    assert_eq!((left.kind, &*left.name, &*left.why), (Kind::Script, "scripts/a.6cs", "its file is not there"));
+    assert_eq!(brought.came(Kind::Script), 1);
+    assert_eq!(copy.layer.in_the_box().map(|(file, _)| file.to_owned()).collect::<Vec<_>>(), ["scripts/old/b.6cs"]);
+    // In the copy its own row goes on with it.
+    copy.layer.set_documents(Box::new(Files(&[])));
+    copy.shelve("scripts/old/b.6cs", "results", true);
+    assert_eq!(copy.layer.records()["box/scripts/old/b.6cs"].version, 3);
+    let again = reopened(copy.layer.store().clone());
+    assert!(again.layer.in_the_box().eq(copy.layer.in_the_box()));
 }
 
 // ----- the size of a write -----
