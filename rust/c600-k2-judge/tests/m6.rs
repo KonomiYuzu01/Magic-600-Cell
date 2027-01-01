@@ -819,20 +819,21 @@ fn an_exported_log_has_to_reach_the_start() {
     assert_eq!(gone.m10(), only(1, Unprovable));
 }
 
-/// The program itself writes the log here, of a solve whose layout has shares and sizes that are no integers.
+/// The program itself writes the log here, of a solve whose theme has numbers that are no integers.
 #[test]
 fn a_log_may_hold_numbers_that_are_no_integers() {
     let copy = Copy::new("m10-fractions");
     let mut s = Solve::new(&copy.folder);
     s.word(&[5]);
-    s.layout_of(json::parse(br#"{"ratio":0.6,"sizes":[1.25,3]}"#).unwrap());
+    s.themed(json::parse(br#"{"ratio":0.6,"sizes":[1.25,3]}"#).unwrap());
     let files = FsFiles::new(&copy.root).unwrap();
     let store = DocumentStore::new(kernel(), Table::h08(), s.layer.store().history_reader(), Box::new(files), "session.c600log");
     s.layer.set_documents(Box::new(store));
     s.send("file.log.export", object([("destination", text("own.c600log")), ("format", text(LogFormat::Log.name())), ("history", text(WHOLE_SESSION))]));
     s.layer.run_jobs();
     let own = fs::read(copy.root.join("own.c600log")).unwrap();
-    assert!(String::from_utf8_lossy(&own).contains(r#"{"ratio":{"f64":"3fe3333333333333"},"sizes":[{"f64":"3ff4000000000000"},3]}"#));
+    let theme = r#""theme":{"ratio":{"f64":"3fe3333333333333"},"sizes":[{"f64":"3ff4000000000000"},3]}"#;
+    assert!(String::from_utf8_lossy(&own).contains(theme));
     let mut unit = takeover();
     for name in [BACKUP, CHECKPOINT] { unit.kept.files.insert(name.into(), own.clone()); }
     // The live log beside it has the solver's unsaved script too.

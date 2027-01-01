@@ -410,3 +410,29 @@ fn a_group_that_does_not_read_proves_no_turn() {
         assert!(said.contains("whose group does not read"), "{said}");
     }
 }
+
+/// A practice copy gets the layers of its solve as layers of its own before it is opened. No step back reaches them, they
+/// hold in the copy, and the solver opens them there.
+#[test]
+fn a_practice_copy_with_layers_of_its_own_is_read() {
+    let copy = Copy::new("practice-layers");
+    let (own, others) = (part(0), part(1).union(&part(2)).copied().collect());
+    let moving = |place: &&u64| kernel().position_orbits()[**place as usize] >= 0;
+    let held = *own.difference(&others).find(moving).unwrap();
+    let mut s = Solve::new(&copy.folder).starting();
+    s.send("session.practice", object([("session", text("proof-a")), ("fixture", text("digest")), YES]));
+    s.word(&[3]);
+    save(&mut s, "Ring", holds(&[held], &[], &[], &[]), true);
+    let mut s = s.reopen();
+    s.resume();
+    s.word(&[5]);
+    s.step("session.undo");
+    assert_eq!(s.layer.position().moves.undo, 0, "the start of the practice");
+    s.step("session.redo");
+    switch(&mut s, "lock/1", false);
+    s.word(&[1]);
+    let expect = s.close();
+    copy.judge(&expect, 0);
+    let said = forged(&copy, &expect, order(&copy, SWITCH, 0), 2, closed(&copy));
+    assert!(said.contains("protected net"), "{said}");
+}

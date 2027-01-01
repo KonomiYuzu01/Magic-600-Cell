@@ -1,6 +1,7 @@
 // Each test file takes what it needs.
 #![allow(dead_code)]
 
+use c600_command::customisation::{self, Change, Run};
 use c600_command::{
     draft_args, identity_json, CommandLayer, Direction, Error, HeadlessFrames, JobOutput, Overlay, Provenance, Receipt,
     RecordValue, Secret, Shell, Status, Table,
@@ -334,6 +335,31 @@ impl Solve {
         let output =
             JobOutput { value: Value::Null, views: vec![], records: [("theme".into(), value)].into_iter().collect() };
         assert!(matches!(self.layer.finish_program_job_with(job, Ok(output)).unwrap().status, Status::Completed(_)));
+    }
+
+    /// The solver confirms a change of the theme to `after`. A log has nothing of a record that no row of its kind wrote,
+    /// so this goes the program's own way.
+    pub fn themed(&mut self, after: Value) {
+        let digest = |of: &str| sha256_hex(of.as_bytes());
+        let part = |value: Value| [("theme".to_owned(), value)].into_iter().collect();
+        let run = Run {
+            module: "customise".into(),
+            entry: "studio".into(),
+            closure: digest("program"),
+            source: digest("text"),
+            policy: None,
+        };
+        let (base, next) = (digest("before"), digest("after"));
+        let (before, after) = (part(object([])), part(after));
+        self.layer.set_overlay(Some(base.clone()), false);
+        let change = Change { base, next, before, after, left_out: Vec::new(), run };
+        let staged = self
+            .layer
+            .stage_customisation(&[customisation::Operation::Density { preset: "compact".into() }], change)
+            .unwrap();
+        self.layer.approve_customisation(&staged.reference).unwrap();
+        let receipt = self.shell.invoke(&mut self.layer, staged.row, staged.args.clone()).unwrap();
+        assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
     }
 
     /// The next note's write reports a failure, after `landed` of its bytes, given their number, reached the file.

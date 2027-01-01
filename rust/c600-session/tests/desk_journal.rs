@@ -536,7 +536,8 @@ fn a_change_of_the_locks_stops_a_program_that_does_not_know_it() {
     assert_eq!(open(&disk_with(&f.disk, &first)).stands(), stands, "a journal of the first days");
 
     // What a later version may write in the place of the first change of the locks.
-    let later: [(&str, &dyn Fn(&str) -> String); 3] = [
+    type Writes<'a> = &'a dyn Fn(&str) -> String;
+    let later: [(&str, Writes); 3] = [
         ("`later`", &|one| one.replace(r#""kind":"lock""#, r#""kind":"later""#)),
         ("`protection.layer.later`", &|one| match locks(one) {
             true => one.replace("protection.layer.save", "protection.layer.later"),

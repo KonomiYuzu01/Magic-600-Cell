@@ -475,7 +475,7 @@ fn a_turn_without_a_word_is_shown_by_where_the_locked_pieces_stand() {
     // `over` turns the place where the piece stands and not its home, `off` the other way round.
     let (piece, place, over, off) = (0..places.len())
         .filter(|&slot| labels[slot] != slot as i32)
-        .map(|slot| (places[labels[slot] as usize] as u32, places[slot] as u32))
+        .map(|slot| (places[labels[slot] as usize], places[slot]))
         .filter(|(piece, place)| piece != place)
         .find_map(|(piece, place)| Some((piece, place, caps(place, piece)?, caps(piece, place)?)))
         .expect("the turn carries a piece elsewhere");
