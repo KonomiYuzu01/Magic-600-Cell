@@ -14,7 +14,7 @@
 //!   evaluated away from its frames: [`AppliedFilterRequest`] holds all that it reads.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use c600_jumble::model::NS;
 use c600_jumble::Context;
@@ -23,6 +23,7 @@ use c600_kernel::{Kernel, Snapshot, PIECES};
 use c600_names::{ChoiceRefusal, Members, Names, Object, Situation};
 
 use super::filter_check::NEEDS_NAMES;
+use super::locks::Locks;
 use super::{JobOutput, MODE};
 use crate::filter::{
     decode_layer_counts_view, parse_canonical_layer_text, preview_ref, within_record_limits, DraftFilter,
@@ -91,7 +92,9 @@ pub(super) struct FilterInputs {
     pub snapshot: Snapshot,
     pub working_orbit: Option<usize>,
     pub selected_piece: Option<usize>,
-    pub protected_orbits: Vec<usize>,
+    /// What is closed, and the positions of it once an evaluation asked for them.
+    pub locks: Locks,
+    pub protected: OnceLock<Vec<usize>>,
     pub preview_positions: Vec<usize>,
     /// The named sets, each after every set it uses.
     pub sets: Arc<Vec<(String, ResolvedSetInput)>>,
@@ -99,12 +102,14 @@ pub(super) struct FilterInputs {
 }
 
 impl FilterInputs {
-    fn situation<'a>(&'a self, sets: &'a BTreeMap<String, Members>) -> Situation<'a> {
+    fn situation<'a>(&'a self, kernel: &Kernel, sets: &'a BTreeMap<String, Members>) -> Situation<'a> {
+        let protected =
+            || self.locks.places_in(kernel, &self.snapshot).into_iter().map(|place| place as usize).collect();
         Situation {
             state: &self.snapshot,
             working: self.working_orbit,
             selected: self.selected_piece,
-            protected_orbits: &self.protected_orbits,
+            protected: self.protected.get_or_init(protected),
             preview: &self.preview_positions,
             sets,
         }
@@ -685,7 +690,7 @@ impl SyncFilterEvaluator {
     ) -> Result<impl Iterator<Item = usize>, Error> {
         let tables = self.tables();
         let sets = tables.named_sets(inputs)?;
-        let scopes = tables.scopes(definition, &inputs.situation(&sets))?;
+        let scopes = tables.scopes(definition, &inputs.situation(tables.kernel, &sets))?;
         Ok(scopes.into_iter().enumerate().filter_map(|(place, scope)| scope.map(|_| place)))
     }
 
@@ -805,7 +810,7 @@ impl FilterTables<'_> {
                 ResolvedSetInput::FrozenPieces(pieces) => Members::Pieces(pieces.clone()),
                 ResolvedSetInput::FrozenPositions(positions) => Members::Positions(positions.clone()),
                 ResolvedSetInput::Query { rules } => {
-                    let scopes = self.rule_scopes(rules, &inputs.situation(&sets))?;
+                    let scopes = self.rule_scopes(rules, &inputs.situation(self.kernel, &sets))?;
                     let work = |(position, scope)| (scope == Some(RuleScope::Work)).then_some(position);
                     Members::Positions(scopes.into_iter().enumerate().filter_map(work).collect())
                 }
@@ -914,7 +919,7 @@ impl FilterTables<'_> {
         let AppliedData { definition, inputs, basis, .. } = &*request.0;
         self.check_model(basis, inputs)?;
         let sets = self.named_sets(inputs)?;
-        let scopes = self.scopes(definition, &inputs.situation(&sets))?;
+        let scopes = self.scopes(definition, &inputs.situation(self.kernel, &sets))?;
         self.select(&scopes, &scopes, None, inputs)
     }
 
@@ -1008,7 +1013,7 @@ pub(super) fn evaluate_request(
     let RequestData { id, basis, revision, staged, publish, active, inputs } = &*request.0;
     tables.check_model(basis, inputs)?;
     let sets = tables.named_sets(inputs)?;
-    let situation = inputs.situation(&sets);
+    let situation = inputs.situation(tables.kernel, &sets);
     let staged_scopes = tables.scopes(&staged.definition, &situation)?;
     let active = match active {
         ActiveInput::None => Some(vec![Some(RuleScope::Work); PIECES]),

@@ -598,6 +598,27 @@ impl Locks {
         self.layers.all.iter().map(Closed::of).chain(orbits).collect()
     }
 
+    /// The orbits that a closed lock holds whole, by itself or as a part of a layer, ascending.
+    pub fn whole_orbits(&self) -> Vec<usize> {
+        let held = self.of_whole_orbits();
+        (0..ORBITS).filter(|&orbit| held[orbit] != 0).collect()
+    }
+
+    /// The closed layers by their numbers, `{"layer", "name"}` each with its `LayerRef`, as an answer and a record name them.
+    pub fn named_layers(&self) -> Value {
+        let named = |layer: &ClosedLayer| {
+            let fields = Closed::of(layer).fields().into_iter();
+            Value::Object(fields.map(|(name, value)| (name.to_owned(), value)).collect())
+        };
+        Value::Array(self.layers.all.iter().map(named).collect())
+    }
+
+    /// Whether both hold the same, whatever their policies are.
+    pub(super) fn hold_the_same(&self, other: &Locks) -> bool {
+        let layers = Arc::ptr_eq(&self.layers, &other.layers) || self.layers.digest() == other.layers.digest();
+        layers && self.orbits() == other.orbits()
+    }
+
     /// The locks that hold the whole of each orbit.
     fn of_whole_orbits(&self) -> [Bits; ORBITS] {
         let mut bits = self.singles();
@@ -652,6 +673,12 @@ impl Locks {
             None => self.slots(kernel, piece, |_, slot| held[positions[slot] as usize] = true),
         }
         (0..PIECES as u32).filter(|&place| held[place as usize]).collect()
+    }
+
+    /// [`Locks::places`] with Jumble off, in the state `state`.
+    pub(super) fn places_in(&self, kernel: &Kernel, state: &Snapshot) -> Vec<u32> {
+        let (labels, positions) = (state.labels(), kernel.slot_positions());
+        self.places(kernel, |slot| Some(positions[labels[slot] as usize] as u32))
     }
 
     /// The one question: whether `motion` would move something that a closed lock holds. Every way that changes the
@@ -868,9 +895,7 @@ impl Locks {
             }
             _ => BTreeSet::new(),
         };
-        let held = self.of_whole_orbits();
-        let whole = (0..ORBITS).filter(|&orbit| held[orbit] != 0).collect();
-        Ok(Replayed { effect, whole, step, conflicts: conflicts.into_iter().collect() })
+        Ok(Replayed { effect, whole: self.whole_orbits(), step, conflicts: conflicts.into_iter().collect() })
     }
 
     /// What the key of a derived value says of the locks that it was derived under.

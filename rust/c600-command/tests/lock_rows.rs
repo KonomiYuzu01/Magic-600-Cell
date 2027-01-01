@@ -17,7 +17,7 @@ use std::time::Duration;
 use c600_command::{
     code, draft_args, Caller, CommandLayer, Direction, Error, HeadlessFrames, JobOutput, MemoryStore, Overlay,
     Provenance, Receipt, RecordValue, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW,
-    ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORD_ROW, ROLLBACK_ROW, SET_SAVE_RECORD, TWIST_ROW,
+    MARK_PREFIX, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, RECORD_ROW, ROLLBACK_ROW, SET_SAVE_RECORD, TWIST_ROW,
 };
 use c600_jumble::{codes::PIECE_WOULD_MOVE, twist::Menu, Context};
 use c600_kernel::json::{self, Value};
@@ -994,6 +994,32 @@ fn the_window_reads_the_layers_and_what_a_preview_touches() {
     assert_eq!(far.unwrap_err().code, code::ARGUMENT_FORM);
 }
 
+/// A mark says which layers were closed where it was made, beside the orbits that were locked by themselves. One that was
+/// made while none was closed says nothing of them, as the marks of before the layers do.
+#[test]
+fn a_mark_keeps_the_names_of_the_closed_layers() {
+    let mut f = Solve::new();
+    f.lock_orbits(&[3]);
+    f.keep("Open", holds(&[7], &[], &[], &[]), false);
+    let then = |f: &Solve, name: &str| {
+        let kept = f.layer.records()[&format!("{MARK_PREFIX}{name}")].value.as_ref().unwrap();
+        kept.payload.get("then").unwrap().clone()
+    };
+    let save = |f: &mut Solve, name: &str| {
+        let args = object([("name", text(name)), ("revision", f.layer.revision().to_json())]);
+        f.done("session.checkpoint.save", args);
+    };
+    save(&mut f, "start");
+    let start = then(&f, "start");
+    assert_eq!((start.get("locked"), start.get("layers")), (Some(&numbers(&[3])), None));
+
+    let shell = f.keep("Shell", holds(&[], &[9], &[], &[5]), true);
+    save(&mut f, "closed");
+    let (after, closed) = (then(&f, "closed"), object([("layer", f.at(&shell)), ("name", text("Shell"))]));
+    assert_eq!(after.get("locked"), Some(&numbers(&[3])), "an orbit of a layer is not locked by itself");
+    assert_eq!(after.get("layers"), Some(&Value::Array(vec![closed])));
+}
+
 /// Counts the bytes that each thread asks for.
 struct Counted;
 
@@ -1025,7 +1051,9 @@ static COUNTED: Counted = Counted;
 fn the_layers_are_worked_out_once_until_something_changes() {
     type Changes = (&'static str, fn(&mut Solve));
     let changes: [Changes; 12] = [
-        ("a turn", |f| drop(f.turn(&[1]))),
+        ("a turn", |f| {
+            f.turn(&[1]);
+        }),
         ("an undo", |f| f.step(Direction::Undo)),
         ("a redo", |f| f.step(Direction::Redo)),
         ("the policy", |f| f.policy("strict")),

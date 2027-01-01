@@ -350,8 +350,7 @@ impl<S: Store> CommandLayer<S> {
     /// puzzle, where the piece of a place has its number, what a turn would move. While a closed layer cannot be judged it
     /// is every place that a turn can move something from.
     pub fn held_places(&self) -> Vec<u32> {
-        let (labels, positions) = (self.current.labels(), self.kernel.slot_positions());
-        self.locks().places(&self.kernel, |slot| Some(positions[labels[slot] as usize] as u32))
+        self.locks().places_in(&self.kernel, &self.current)
     }
 
     /// The piece that stands whole on every place with Jumble on, [`NOBODY`] where none does.

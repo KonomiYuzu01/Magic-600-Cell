@@ -12,7 +12,8 @@
 //!   the solver's word, `wanted_at` is where it stands, and `current` says whether it was named at the present head. A
 //!   buffer is `{"position", "occupant"}`. Each is null until the solver names it in this solve; the program fills in none.
 //! - `certified` are the two buffers and the third position of the working orbit's certified star, a fact beside the
-//!   solver's own choice. `locked` are the protected orbits, and `policy` is `net` or `strict`.
+//!   solver's own choice. `locked` are the orbits that are locked by themselves, which `protection.orbit.unlock` takes;
+//!   what the layers hold is in `solve.locks`. `policy` is `net` or `strict`.
 //! - `positions` are up to `limit` (1 to [`LEFT_LIMIT`]) unfinished positions of the orbit in the order of their numbers,
 //!   which says nothing else. `issue` is `moved` or `turned`. `left` counts all of them, so an empty page never says by
 //!   itself that an orbit is finished. `next` is the last position of the page when more follow, for `after`, and the

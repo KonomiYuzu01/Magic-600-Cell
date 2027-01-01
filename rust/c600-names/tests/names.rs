@@ -42,7 +42,13 @@ fn fixture() -> &'static Fixture {
 fn solved_situation<'a>(f: &'a Fixture, working: Option<usize>, sets: &'a BTreeMap<String, Members>) -> Situation<'a> {
     static SOLVED: OnceLock<c600_kernel::Snapshot> = OnceLock::new();
     let state = SOLVED.get_or_init(|| f.kernel.solved());
-    Situation { state, working, selected: None, protected_orbits: &[], preview: &[], sets }
+    Situation { state, working, selected: None, protected: &[], preview: &[], sets }
+}
+
+/// What a lock on O30 holds.
+fn places_of_orbit_30() -> Vec<usize> {
+    let orbits = &fixture().exact.model.orbit_id;
+    (0..NP).filter(|&place| orbits[place] == 30).collect()
 }
 
 fn count_chosen(mask: &[bool]) -> usize {
@@ -221,7 +227,7 @@ fn worked_example_and_turn_rules() {
 
     // Filter checks in the state after C3(acb) (notation.md §3.10)
     let sets = BTreeMap::new();
-    let sit_after = Situation { state: &after, working: None, selected: None, protected_orbits: &[], preview: &[], sets: &sets };
+    let sit_after = Situation { state: &after, working: None, selected: None, protected: &[], preview: &[], sets: &sets };
     let flt_piece = n.read_filter("O30.C3.bad", None).unwrap();
     let chosen_piece = n.choose(&flt_piece, &sit_after).unwrap();
     assert_eq!(count_chosen(&chosen_piece), 1);
@@ -843,11 +849,12 @@ fn filter_evaluation_state_predicates_and_refusals() {
     // O30's real fixed buffers from the retained execution tree (notation.md §3.7: @C3.cba = 1133, @C573.bca = 170094).
     assert_eq!(n.read_position("@O30.C3.cba", None), Ok(1133));
     assert_eq!(n.read_position("@O30.C573.bca", None), Ok(170094));
+    let orbit_30 = places_of_orbit_30();
     let sit = Situation {
         state: &after,
         working: Some(30),
         selected: Some(1000),
-        protected_orbits: &[30],
+        protected: &orbit_30,
         preview: &[894],
         sets: &sets,
     };
@@ -907,7 +914,7 @@ fn filter_evaluation_state_predicates_and_refusals() {
         state: &twisted_state,
         working: None,
         selected: None,
-        protected_orbits: &[],
+        protected: &[],
         preview: &[],
         sets: &sets,
     };
@@ -929,21 +936,21 @@ fn filter_evaluation_state_predicates_and_refusals() {
 
     // Choice refusals
     let empty_sets = BTreeMap::new();
-    let no_work = Situation { state: &solved, working: None, selected: None, protected_orbits: &[], preview: &[], sets: &empty_sets };
+    let no_work = Situation { state: &solved, working: None, selected: None, protected: &[], preview: &[], sets: &empty_sets };
     assert_eq!(n.choose(&n.read_filter("active", None).unwrap(), &no_work), Err(ChoiceRefusal::NoWorkingOrbit));
     assert_eq!(n.choose(&n.read_filter("buffer", None).unwrap(), &no_work), Err(ChoiceRefusal::NoWorkingOrbit));
     assert_eq!(
         n.choose(&n.read_filter("set(\"missing\")", None).unwrap(), &no_work),
         Err(ChoiceRefusal::NoSuchSet("missing".to_owned()))
     );
-    let bad_sel = Situation { state: &solved, working: None, selected: Some(NP), protected_orbits: &[], preview: &[], sets: &empty_sets };
+    let bad_sel = Situation { state: &solved, working: None, selected: Some(NP), protected: &[], preview: &[], sets: &empty_sets };
     assert_eq!(n.choose(&n.read_filter("selected", None).unwrap(), &bad_sel), Err(ChoiceRefusal::OutOfRange));
 
     // Split piece refusal on a tampered Snapshot
     let mut bad_labels = solved.labels().to_vec();
     bad_labels.swap(0, 1); // swaps two stickers of different orbits/pieces
     let split_state = f.kernel.state_from_labels(bad_labels).unwrap();
-    let split_sit = Situation { state: &split_state, working: None, selected: None, protected_orbits: &[], preview: &[], sets: &empty_sets };
+    let split_sit = Situation { state: &split_state, working: None, selected: None, protected: &[], preview: &[], sets: &empty_sets };
     assert_eq!(n.choose(&n.read_filter("all", None).unwrap(), &split_sit), Err(ChoiceRefusal::SplitPiece));
 }
 
@@ -1040,7 +1047,7 @@ fn n1_02_buffer_refuses_out_of_range_orbit() {
         state: &solved,
         working: Some(ORBITS),
         selected: None,
-        protected_orbits: &[],
+        protected: &[],
         preview: &[],
         sets: &sets,
     };
@@ -1498,11 +1505,12 @@ fn bound_name_and_dynamic_atoms_diverge() {
     assert!(protected.uses_protected() && !protected.uses_working_orbit());
     assert!(preview.uses_preview() && !preview.uses_working_orbit());
 
+    let orbit_30 = places_of_orbit_30();
     let sit_30 = Situation {
         state: &solved,
         working: Some(30),
         selected: None,
-        protected_orbits: &[30],
+        protected: &orbit_30,
         preview: &[],
         sets: &empty_sets,
     };
@@ -1510,7 +1518,7 @@ fn bound_name_and_dynamic_atoms_diverge() {
         state: &solved,
         working: Some(5),
         selected: Some(1000),
-        protected_orbits: &[],
+        protected: &[],
         preview: &[],
         sets: &empty_sets,
     };
@@ -1518,7 +1526,7 @@ fn bound_name_and_dynamic_atoms_diverge() {
         state: &solved,
         working: None,
         selected: None,
-        protected_orbits: &[],
+        protected: &[],
         preview: &[],
         sets: &empty_sets,
     };
@@ -1575,7 +1583,7 @@ fn preview_net_support_cancels_inverse() {
         state: &solved,
         working: None,
         selected: None,
-        protected_orbits: &[],
+        protected: &[],
         preview: &moved_single,
         sets: &empty_sets,
     };
@@ -1592,7 +1600,7 @@ fn preview_net_support_cancels_inverse() {
         state: &solved,
         working: None,
         selected: None,
-        protected_orbits: &[],
+        protected: &[],
         preview: &moved_cancelled,
         sets: &empty_sets,
     };
