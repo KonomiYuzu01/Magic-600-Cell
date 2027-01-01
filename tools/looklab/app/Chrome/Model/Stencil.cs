@@ -169,18 +169,20 @@ public sealed class StencilField
     private static double Off(StencilPoint point, double x, double y) => Math.Sqrt((point.X - x) * (point.X - x) + (point.Y - y) * (point.Y - y));
 }
 
-// The macro in the solver's hand. It is empty, or it has a macro, or it has let one go whose turns are still read (Held): then the
-// pointer is free already, and the preview comes from Step.
+// The macro in the solver's hand. It is empty, or it has a macro, or it has let one go whose turns are still read (Held), or whose
+// copy the engine has not told yet (Due): then the pointer is free already, and the preview comes from Step.
 public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit = StencilRequests.PageLimit)
 {
     // How long to wait, in milliseconds, before a question is put again that the engine still works on.
     public const long Pace = 40;
+    // How long a drag that was released before the engine told of the place waits for it, in milliseconds.
+    public const long Patience = 10_000;
     // The engine keeps as many questions too.
     private const int Kept = 8;
     public const string JumbleOn = "A macro is laid on the puzzle with Jumble off.", NoWord = "This macro has no turns to lay.",
         NoStart = "What this macro moves is not known, so the keys have no place to start from. Point at a place or name a cell.",
         NoCopy = "No copy of this macro lies at this place.", NoPlace = "The hand is at no place, so nothing is previewed.", NoPiece = "This macro moves no piece, so there is no place to lay it.",
-        NotTold = "How this macro lies here is not known yet, so nothing is previewed.", NotKnown = "not known yet", NotAll = "not every copy is read yet";
+        NotTold = "How this macro lies here is not known yet, so nothing is previewed.", TooLate = "How this macro lies here was not known in time, so nothing is previewed.", NotKnown = "not known yet", NotAll = "not every copy is read yet";
 
     // What a look for a copy does once it has passed the last one: nothing, on to the place behind, or round the places at this point.
     private enum Past { Stay, On, Round }
@@ -194,6 +196,8 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
     private SolveMoment? present;
     private Hand? hand;
     private Letting? held;
+    // The release that waits for the copy at the hand's place, and until when.
+    private (UserEvent By, long? Until)? due;
     private int? place;
     private IReadOnlyList<int> together = Array.Empty<int>();
     private (int From, int Way, Past Past)? aim;
@@ -205,17 +209,21 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
 
     public event Action? Changed;
 
-    public bool InHand => hand != null;
+    public bool InHand => hand != null && due == null;
     public string? Name => (hand ?? held?.Of)?.Macro.Name;
     // Where the hand is and the copy that is shown there. Null while the hand is nowhere, or while the engine has not answered.
     public int? Place => held?.Position ?? place;
     public StencilCopy? Shown { get; private set; }
     // The copy that was let go, until its preview goes out.
     public StencilCopy? Held => held?.Copy;
+    // Whether a macro was released before its copy here was known. The copy is shown as soon as it is, and then goes out.
+    public bool Due => due != null;
     // Whether the engine is still to say something about the place where the hand is.
     public bool Waits => aim != null || held != null;
     // Why there is nothing to show or to preview, for the solver.
     public string? Why { get; private set; }
+    // What the last Lift took out of the way: a macro that was let go and whose preview had not gone out. Null: nothing.
+    public string? Missed { get; private set; }
 
     // The state of the solve. Another solve, no solve and Jumble on take the macro out of the hand, and nothing goes out. The turns of
     // a copy that was let go depend on the version of the macro alone, so they are read on in the new state.
@@ -224,8 +232,11 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
         SolveMoment? now = receipt.Moment, before = present;
         if (now == before) return;
         present = now; known.Clear(); again = 0;
-        if (hand == null && held == null) return;
-        if (now?.Opening != before?.Opening) Empty(null);
+        bool other = now?.Opening != before?.Opening, said = (Missed ?? Why) != null;
+        // What was said of a macro of another solve goes with it.
+        if (other) (Missed, Why) = (null, null);
+        if (hand == null && held == null) { if (other && said) Safe.Raise(Changed); return; }
+        if (other) Empty(null);
         else if (now!.Mode != SolveCrossing.JumbleOff) Empty(JumbleOn);
         else if (place is { } here)
         {
@@ -249,6 +260,7 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
         string? why = present == null ? SolveMacroWords.NoSolve : present.Mode != SolveCrossing.JumbleOff ? JumbleOn : macro.Refusal?.Why ?? (macro.Word is { Length: > 0 } ? null : NoWord);
         HashSet<int>? moved = Shelf.Orbits(macro)?.Where(of => of >= 0).ToHashSet();
         if (moved?.Count == 0) why ??= NoPiece;
+        Missed = (held?.Of ?? (due != null ? hand : null))?.Macro.Name is { } before ? $"{before} was not previewed: a macro was taken in hand before its turns were read." : null;
         Empty(why); pointer = null;
         if (why == null)
         {
@@ -271,7 +283,7 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
     public bool Point(string view, double x, double y)
     {
         pointer = (view, x, y);
-        if (hand == null || !fields.TryGetValue(view, out StencilField? field)) return false;
+        if (!InHand || !fields.TryGetValue(view, out StencilField? field)) return false;
         if (keyed)
         {
             parked ??= pointer;
@@ -287,7 +299,7 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
     }
 
     // The pointer left the views.
-    public void Leave() { pointer = null; if (!keyed) Away(); }
+    public void Leave() { pointer = null; if (!keyed && due == null) Away(); }
 
     // The wheel: the copies through the place under the pointer, then those of another place that is drawn at the same point, and round again.
     public bool Wheel(int way) => Pass(way, Past.Round, false);
@@ -297,7 +309,7 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
 
     private bool Pass(int way, Past past, bool key)
     {
-        if (hand == null || way == 0) return false;
+        if (!InHand || way == 0) return false;
         way = Math.Sign(way);
         if (place is not { } here) { if (!key) return false; Start(); }
         else
@@ -317,7 +329,7 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
     // An arrow key in a view: the neighbouring place there. A place that the view does not draw has its neighbours in the orbit's order.
     public bool Arrow(string view, int dx, int dy)
     {
-        if (hand == null) return false;
+        if (!InHand) return false;
         if (place is not { } here) Start();
         else
         {
@@ -333,25 +345,26 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
     // A cell by its number or its name: its first place that the macro can take, and the same cell again its following one.
     public bool Cell(string text)
     {
-        if (hand == null) return false;
+        if (hand is not { } of || due != null) return false;
         string name = text.Trim();
         (int? cap, string? error) = CapNaming.Parse(name.Length > 0 && char.IsAsciiDigit(name[0]) ? "C" + name : name);
-        int[] all = cap is { } of ? places.Cell(of).Where(at => hand.Orbit is { } row ? places.Orbit(at) == row : Takes(at)).ToArray() : Array.Empty<int>();
+        int[] all = cap is { } cell ? places.Cell(cell).Where(at => of.Orbit is { } row ? places.Orbit(at) == row : Takes(at)).ToArray() : Array.Empty<int>();
         if (all.Length == 0) Why = error ?? $"This macro moves no piece of {CapNaming.Cell(cap!.Value)}.";
         else { int stands = place is { } here ? Array.IndexOf(all, here) : -1; Keyed(); Go(all[(stands + 1) % all.Length]); }
         Safe.Raise(Changed);
         return all.Length > 0;
     }
 
-    // Lets the macro go: the copy that is shown is held till its turns are read, and the pointer is free. A drag that ends where no
-    // copy is shown puts the macro back. A key or a press there leaves it in hand and says why. It commits nothing.
+    // Lets the macro go: the copy that is shown is held till its turns are read, and the pointer is free. A drag that ends at a place
+    // that the engine has not told of yet waits for it there, shows the copy and lets it go. One that ends at no place, or where no copy
+    // lies, puts the macro back. A key or a press without a copy leaves it in hand and says why. It commits nothing.
     public bool LetGo(UserEvent by)
     {
-        if (hand is not { } of) return false;
+        if (hand is not { } of || due != null) return false;
         bool ends = of.Drag && by.Kind != "key", beside = ends && pointer == null;
-        if (!beside && place is { } here && Shown is { } copy)
+        if (!beside && place is { } here && (Shown != null || ends && aim != null))
         {
-            Empty(null); held = new(of, here, copy, by);
+            if (Shown is { } copy) Hold(of, here, copy, by); else due = (by, null);
             Safe.Raise(Changed);
             return true;
         }
@@ -365,6 +378,8 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
     // the time in milliseconds. What it gives back is what the solver let go, for the window to send.
     public StencilPreview? Step(ISolveReader reader, long now)
     {
+        if (due is { } release && now >= (release.Until ?? now + Patience)) { Empty(TooLate); Safe.Raise(Changed); return null; }
+        if (due is { Until: null } fresh) due = (fresh.By, now + Patience);
         if (present is not { } at || now < again) return null;
         if (held is { } letting) return Read(letting, reader, at, now);
         if (hand is not { } of || ask is not { } question) return null;
@@ -375,12 +390,15 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
         {
             if (page.Pending) { again = now + Pace; return null; }
             Of(question.Position).Take(question.After, page); Look();
+            if (due is { } waited) { if (Shown is { } copy) Hold(of, place!.Value, copy, waited.By); else if (aim == null) Empty(Why); }
         }
-        else if (Refused(((SolveUntold<StencilPage>)answer).Reason, now) is { } why) { if (StencilRequests.Ends(why.Code)) Empty(why.Why); else (aim, ask, Why) = (null, null, why.Why); }
+        else if (Refused(((SolveUntold<StencilPage>)answer).Reason, now) is { } why) { if (StencilRequests.Ends(why.Code) || due != null) Empty(why.Why); else (aim, ask, Why) = (null, null, why.Why); }
         else return null;
         Safe.Raise(Changed);
         return null;
     }
+
+    private void Hold(Hand of, int here, StencilCopy copy, UserEvent by) { Empty(null); held = new(of, here, copy, by); }
 
     private StencilPreview? Read(Letting letting, ISolveReader reader, SolveMoment at, long now)
     {
@@ -452,7 +470,7 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
 
     private void Empty(string? why)
     {
-        (hand, held, place, Shown, aim, ask, again, Why, together, keyed, parked) = (null, null, null, null, null, null, 0, why, Array.Empty<int>(), false, null);
+        (hand, held, due, place, Shown, aim, ask, again, Why, together, keyed, parked) = (null, null, null, null, null, null, null, 0, why, Array.Empty<int>(), false, null);
         chosen.Clear(); known.Clear();
     }
 
@@ -523,7 +541,7 @@ public sealed class Stencil(StencilPlaces places, Func<int?> target, int limit =
             if (held is { } letting) return $"{letting.Of.Macro.Name} at {PlaceNames.Place(letting.Position)}: its turns are read for the preview";
             if (hand is not { } of || place is not { } here) return hand == null ? "" : $"{hand.Macro.Name} is in hand";
             string at = $"{of.Macro.Name} at {PlaceNames.Place(here)}: ";
-            if (Shown is not { } copy) return at + (aim != null ? NotKnown : "no copy");
+            if (Shown is not { } copy) return at + (due != null ? NotKnown + ", and its preview waits for it" : aim != null ? NotKnown : "no copy");
             string holds = copy.Holds.Count == 0 ? "holds no role" : "holds " + string.Join(" and ", copy.Holds.Select(role => Roles[role]));
             string pieces = copy.More ? $"moves more than the {SolveMacroWords.Number(copy.Moves.Count)} pieces that are drawn" : $"moves {SolveHistory.Counted(copy.Moves.Count, "piece")} of this orbit";
             return at + string.Join(" · ", Of(here).Which(copy.Rotation), holds, SolveHistory.Counted(copy.Turns, "turn"), pieces);

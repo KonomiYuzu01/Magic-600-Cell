@@ -3949,7 +3949,10 @@ LG5.6).
   - the other `macro.*` rows (`macro.base.open`, `macro.select`, `macro.add`, `macro.replace`, `macro.compare`,
     `macro.variant.create`, `macro.metadata.set`, `macro.filter`, `macro.library.check`, `macro.compose`,
     `macro.operand.set`, `macro.reference.check`) and `file.macro.*`; a macro's use, where a jumble letter is refused
-    with Jumble off, waits for `macro.add` and `macro.replace`;
+    with Jumble off, waits for `macro.add` and `macro.replace`. `macro.compose`, `macro.variant.create` and the later
+    row `macro.socket.set` are built since 31 December 2026, for 600-cell-Full alone but the last one:
+    `c600-command/src/layer/compose.rs`, `variants.rs` and `sockets.rs` say what each writes, and
+    `c600-command/tests/making.rs` has a test for each case that must never happen;
   - named spans with `same_as` and `inverse_of` relations (JI.21), chunked storage and streaming (JI.20, JI.22) and
     DT-J1 X3's expansion bound. `macro.save` of a `{"record": name}` word is built since 24 November 2026: the
     macro keeps the record's block (BND.32), its source pins the record's content digest, and a reopen admits the

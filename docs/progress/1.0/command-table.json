@@ -2503,7 +2503,7 @@
   },
   {
    "id": "view.recommendations",
-   "label": "Recommendations",
+   "label": "Candidate facts",
    "kind": "query",
    "inventory": [
     "T-41"
@@ -2520,7 +2520,7 @@
    "disposition": [
     "redesign"
    ],
-   "note": "ranking only; never grants permission or executes",
+   "note": "lists candidate facts in a neutral order without ranking; never grants permission or executes",
    "lane": "exclusive",
    "arguments": {
     "orbit": "OrbitId",

@@ -288,9 +288,9 @@
 //!     engine's `Digest<literal word>` of the twist, and its `pre` and `post` are pose digests. The move is a node of
 //!     the move tree that holds the twist; the state revision advances and the mode stays.
 //!   - Pose protection (finding B5, the owner's reading of 18 November 2026). A pose move is derived under the policy
-//!     in force with the jumbling engine's pieces that carry the protected orbits as pose-protected pieces
-//!     (`jumble::protected_pieces`: both models read `slot_piece` and `orbit_id` from `assets/model.npz`, so the pieces
-//!     of orbit o are those whose `orbit_id` is o). One that would move such a piece is the engine's
+//!     in force with the pieces that the closed locks hold as pose-protected pieces (`layer/locks.rs`: for a locked orbit
+//!     the pieces that carry it; both models read `slot_piece` and `orbit_id` from `assets/model.npz`, so the pieces of
+//!     orbit o are those whose `orbit_id` is o). One that would move such a piece is the engine's
 //!     `KN2:protection.piece_would_move` and changes nothing. The engine judges the pieces at the pose level
 //!     (`m_A(w) = 1`, KN1.11), which is stricter than the label verdict, so no label verdict crosses into Jumble
 //!     (chapter 03: no label-to-pose transport) and a round trip through Jumble moves no protected orbit. From solved,
@@ -753,6 +753,7 @@ pub use layer::library::{
     LibraryMacro, LibraryWord, MacroRevisionRef, MACRO_ADD_ROW, MACRO_REPLACE_ROW, MACRO_SELECT_ROW,
 };
 pub use layer::listing::{BuiltRepairList, RepairListJob};
+pub use layer::lock_rows::{CarriedGroup, CarriedLayer};
 pub use layer::macro_notes::{MacroNote, Tile, MACRO_METADATA_ROW};
 pub use layer::marks::{MARK_PREFIX, RESTORE_ROW as CHECKPOINT_RESTORE_ROW, SAVE_ROW as CHECKPOINT_SAVE_ROW};
 pub use layer::notes::{Note, Origin, NOTE_BYTES};
@@ -792,7 +793,7 @@ pub use shell::{
 };
 pub use store::{
     class_before, identity_from_json, identity_json, policy_from_name, policy_name, Fate, Genesis, History,
-    MemoryStore, Profile, Reopen, Stands, Store, Transaction, TransactionKind,
+    unread, MemoryStore, Profile, Reopen, Stands, Store, Transaction, TransactionKind,
 };
 pub use table::{
     Binding, Dependency, Grant, Kind, Lane, Metadata, Overlay, PreviewRule, Registration, Row, Table, UndoClass,
@@ -838,6 +839,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/branches.rs", include_bytes!("layer/branches.rs")),
     ("c600-command/src/layer/check.rs", include_bytes!("layer/check.rs")),
     ("c600-command/src/layer/completion.rs", include_bytes!("layer/completion.rs")),
+    ("c600-command/src/layer/compose.rs", include_bytes!("layer/compose.rs")),
     ("c600-command/src/layer/computing.rs", include_bytes!("layer/computing.rs")),
     ("c600-command/src/layer/documents.rs", include_bytes!("layer/documents.rs")),
     ("c600-command/src/layer/earlier.rs", include_bytes!("layer/earlier.rs")),
@@ -859,6 +861,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/macro_notes.rs", include_bytes!("layer/macro_notes.rs")),
     ("c600-command/src/layer/marks.rs", include_bytes!("layer/marks.rs")),
     ("c600-command/src/layer/names.rs", include_bytes!("layer/names.rs")),
+    ("c600-command/src/layer/next.rs", include_bytes!("layer/next.rs")),
     ("c600-command/src/layer/notes.rs", include_bytes!("layer/notes.rs")),
     ("c600-command/src/layer/origins.rs", include_bytes!("layer/origins.rs")),
     ("c600-command/src/layer/piece.rs", include_bytes!("layer/piece.rs")),
@@ -875,6 +878,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/solve_record.rs", include_bytes!("layer/solve_record.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
     ("c600-command/src/layer/timer.rs", include_bytes!("layer/timer.rs")),
+    ("c600-command/src/layer/variants.rs", include_bytes!("layer/variants.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),
     ("c600-command/src/macros.rs", include_bytes!("macros.rs")),
     ("c600-command/src/palette.rs", include_bytes!("palette.rs")),

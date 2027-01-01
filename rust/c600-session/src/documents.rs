@@ -47,6 +47,8 @@
 pub mod backup;
 pub(crate) mod generation;
 mod links;
+mod parts;
+mod passing;
 mod pictures;
 mod shelves;
 mod summary;
@@ -62,12 +64,11 @@ use c600_command::assistance::Import;
 use c600_command::customisation::OVERLAY_PREFIX;
 use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, MacroExport, MacroImportPlan,
-    MacroSnap, Made, Opened, Reserved, BOX_PREFIX, SESSION_DOCUMENT,
+    MacroSnap, Made, Opened, Reserved, SESSION_DOCUMENT,
 };
 use c600_command::layer::kept::Boxed;
-use c600_command::layer::macro_notes::NOTE_PREFIX;
-use c600_command::layer::marks::{MARK_PREFIX, SAVE_ROW as MARK_ROW};
-use c600_command::layer::solve_record::{SOLVE_NOTE_PREFIX, SOLVE_NOTE_ROW};
+use c600_command::layer::marks::SAVE_ROW as MARK_ROW;
+use c600_command::layer::solve_record::SOLVE_NOTE_ROW;
 use c600_command::{
     class_before, code as layer_code, Error, History, Note, Origin, RecordWrite, StepHistory, Table, Transaction,
     TransactionKind, UndoClass, DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
@@ -83,6 +84,7 @@ use c600_log::{
     LayoutEntry, LayoutStep, Log, MoveAction, MoveEntry, OpenDocument, Problem, Saved, Start, WorkspaceStep,
 };
 
+use self::passing::Passing;
 use crate::command_store::HistoryReader;
 use crate::place;
 use crate::types::code;
@@ -1149,8 +1151,8 @@ fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// steps, undos and redos wrote, in the same forms, as the last nodes of the moves ([`Desk`]). An arrangement of the
 /// window that no undo reaches is none of the solve's, and the log leaves it out ([`of_the_window`]).
 ///
-/// The solver's own words stay at home ([`WORDS`]): the log has none of them, and its `workspace` says how many texts it
-/// left out, `{"left_out": n}`, or stays null.
+/// What may pass of the solve's records is a closed list ([`passing`]): the solver's own words, and whatever nobody decided,
+/// stay at home. The log's `workspace` says how many texts and records it left out, `{"left_out": n}`, or stays null.
 pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<Log, Error> {
     noted_log(kernel, table, history, &BTreeMap::new())
 }
@@ -1172,27 +1174,6 @@ fn in_log(value: Value) -> Value {
         Value::Object(fields) => Value::Object(fields.into_iter().map(|(name, value)| (name, in_log(value))).collect()),
         other => other,
     }
-}
-
-/// The records of the solver's own words: on a solve, on a step of it and on a macro, and the name of a marked place.
-const WORDS: [&str; 3] = [SOLVE_NOTE_PREFIX, NOTE_PREFIX, MARK_PREFIX];
-
-/// How many texts of the solver's own words stand at the end of the history: not those that the solver or an undo took away.
-fn texts(history: &History) -> usize {
-    let mut stand = BTreeSet::new();
-    for write in history.transactions.iter().flat_map(|t| t.record.iter().chain(&t.records)).filter(|w| words(w)) {
-        let said = write
-            .value
-            .as_ref()
-            .and_then(|v| v.payload.get("text").or_else(|| v.payload.get("note")).or_else(|| v.payload.get("name")));
-        stand.remove(&write.name);
-        stand.extend(said.filter(|said| said.as_str() != Some("")).map(|_| &write.name));
-    }
-    stand.len()
-}
-
-fn words(write: &RecordWrite) -> bool {
-    WORDS.iter().any(|words| write.name.starts_with(words))
 }
 
 /// Whether an action kept nothing but the window's arrangement, or completed a row of the window and kept nothing. Where no
@@ -1220,15 +1201,17 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         log.start = Start::Labels(genesis.labels.clone());
     }
     let mut c = Conversion::default();
-    // The box says where files of this computer lie, which no log tells another.
-    let goes = |write: &&RecordWrite| !words(write) && !write.name.starts_with(BOX_PREFIX);
+    let passes = Passing::of(history);
     let blocks = history.transactions.iter().flat_map(|t| {
         let recs = t.record.iter().chain(&t.records).filter_map(|w| Some(&w.value.as_ref()?.provenance));
         t.blocks.iter().chain(&t.block).chain(recs)
     });
     let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
     let mut desk = Desk::default();
+    let mut told = Vec::new();
     for t in &history.transactions {
+        // An action without an entry of its own says as much as the one before it.
+        told.push((t.order, log.moves.len()));
         let stands = t.stands_in(table);
         if (stands.is_none() && of_the_window(t, table)) || desk.took(t) {
             continue;
@@ -1272,12 +1255,12 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
                 continue;
             }
             TransactionKind::Workspace if stands == Some(StepHistory::Layout) => {
-                let records = Value::Array(t.records.iter().filter(goes).map(|r| r.to_json()).collect());
+                let records = Value::Array(t.records.iter().filter_map(|write| passes.part(write)).collect());
                 c.layout(&mut log, t.order, &t.row, json::object([("records", records)]));
                 continue;
             }
             TransactionKind::Workspace => {
-                let records: Vec<_> = t.records.iter().filter(goes).map(|r| r.to_json()).collect();
+                let records = t.records.iter().filter_map(|write| passes.part(write)).collect();
                 // No undo or redo names the row that writes them alone.
                 if [SOLVE_NOTE_ROW, MARK_ROW, "session.timer.start", "session.timer.stop"].contains(&&*t.row) {
                     continue;
@@ -1287,7 +1270,7 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
                 workspace("workspace", json::object([("row", text(&t.row)), ("records", records), ("result", result)]))
             }
             TransactionKind::Record => {
-                let record = t.record.as_ref().filter(goes).map_or(Value::Null, |r| r.to_json());
+                let record = t.record.as_ref().and_then(|write| passes.part(write)).unwrap_or(Value::Null);
                 workspace("record", json::object([("row", text(&t.row)), ("record", record)]))
             }
             TransactionKind::Protection => {
@@ -1313,13 +1296,18 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         let node = WorkspaceStep { parent: c.head.clone(), what, value: in_log(value) };
         c.node(&mut log, t.order, MoveAction::Workspace(node), state);
     }
+    told.push((u64::MAX, log.moves.len()));
+    log.solve = parts::parts(
+        &Passing::formed(history),
+        &parts::Entries { c: &c, moves: &log.moves, told: &told, model: &genesis.identity.model_id },
+    )?;
     let state = c.state(&genesis.digest);
-    for (what, value) in desk.results(goes) {
+    for (what, value) in desk.results(&passes) {
         let node = WorkspaceStep { parent: c.head.clone(), what: what.to_owned(), value: in_log(value) };
         c.node(&mut log, 0, MoveAction::Workspace(node), state.clone());
     }
     log.saved = Saved { moves: c.head.clone(), layout: c.layout_head.clone(), state };
-    let left = texts(history);
+    let left = passes.left_out(history);
     if left > 0 {
         log.workspace = json::object([("left_out", Value::Int(left as i64))]);
     }
@@ -1359,10 +1347,10 @@ impl<'h> Desk<'h> {
     }
 
     /// The nodes that say what stands: the records in one, those that a step took away only where the log has them.
-    fn results(&self, goes: impl Fn(&&RecordWrite) -> bool) -> Vec<(&'static str, Value)> {
+    fn results(&self, passes: &Passing) -> Vec<(&'static str, Value)> {
         let records = self.wrote.iter().filter_map(|name| self.stands.get(name).copied());
-        let records = records.filter(goes).filter(|w| w.value.is_some() || self.said.contains(w.name.as_str()));
-        let records: Vec<_> = records.map(RecordWrite::to_json).collect();
+        let records = records.filter(|w| w.value.is_some() || self.said.contains(w.name.as_str()));
+        let records: Vec<_> = records.filter_map(|write| passes.part(write)).collect();
         let mut nodes = Vec::new();
         if !records.is_empty() {
             let records = Value::Array(records);

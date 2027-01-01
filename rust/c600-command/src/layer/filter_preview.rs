@@ -396,7 +396,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     fn protected_orbits_digest(&self) -> String {
-        digest(&Value::Array(self.protected.orbits().iter().map(|&orbit| Value::Int(orbit as i64)).collect()))
+        digest(&Value::Array(self.locked_orbits().iter().map(|&orbit| Value::Int(orbit as i64)).collect()))
     }
 
     /// Whether a record is as it was read. Every write raises a record's version, one that removes the value too, and

@@ -8,7 +8,7 @@
 //! touches. LB2's Net and Strict protection reads the fourth, with `positions` and `labels` for its captures
 //! (`c600_library`'s `protection`; CT-LB2-02): `protection`, a captured lock judged against a recipe at the head.
 //! LB2's named macro analysis reads the fifth, with `effect` (`c600_library`'s `macros`): `replay`, a recipe replayed
-//! prefix by prefix at the head under the session's protected orbits. LB2's guarded setups read the sixth
+//! prefix by prefix at the head under the session's closed locks. LB2's guarded setups read the sixth
 //! (`c600_library`'s `guarded_setups`; CT-BND-18): `setups`, the certified setups
 //! for a target the solver names, which only the setup-search exception may read (BND.1). The representations tool's
 //! entries read the next two (`c600_repr`'s `compare_cells` and `filter_counts`, the entries of the command rows of the
@@ -19,8 +19,8 @@
 //! command layer nor the kernel has a `labels` row function. It serves `effect` through the kernel's
 //! [`c600_kernel::Kernel::effect`], which reads no state, and `protection` from the head's snapshot and the kernel's
 //! effect and expansion, because the kernel's protection rows judge pieces, not a lock's slot and label pairs. It
-//! serves `replay` through the kernel's [`c600_kernel::Kernel::derive_strict`] at the head's snapshot and the layer's
-//! protected orbits ([`CommandLayer::protected`]), and keeps the head. It serves `setups` from the certified table a host gives it ([`SetupTable`]) and the kernel's star certificate, and
+//! serves `replay` at the head's snapshot through the judge of the session's locks ([`CommandLayer::locks`],
+//! [`c600_command::layer::locks::Locks::replay`]), and keeps the head. It serves `setups` from the certified table a host gives it ([`SetupTable`]) and the kernel's star certificate, and
 //! `structure.compare` and `filter.preview` through LP2's structure rows [`CommandLayer::compare_cells`] and
 //! [`CommandLayer::layer_counts`], which read no state, and `orbits` through the kernel's
 //! [`c600_kernel::Kernel::positions`] at the solved state, which reads no state of the session. It serves `journal`
@@ -146,22 +146,21 @@
 //!
 //! A program reads the row as `read_snapshot<T>("replay", recipe)`. LB2's named macro analysis reads it
 //! (`c600_library`'s `macros`). `recipe` is a recipe in one of the `effect` row's two forms. The kernel normalizes it
-//! as for `effect`, then replays its literal expansion from the head, letter by letter, under the session's protected
-//! orbits: the command layer's protected set, which `protection.orbit.set` changes ([`CommandLayer::protected`]). It
-//! judges every executed prefix, the empty one first, as the kernel's Strict protection judges a word (KN2.7,
-//! [`c600_kernel::Kernel::derive_strict`]): a prefix is refused when its last letter moves a sticker of a protected
-//! orbit. It does so whatever policy the session has in force; under Net a commit judges only the end of the
+//! as for `effect`, then replays its literal expansion from the head, letter by letter, under the session's closed locks
+//! ([`CommandLayer::locks`]): the orbits that are locked by themselves, which `protection.orbit.set` changes, and the
+//! closed layers (ADR-D01.65). It judges every executed prefix, the empty one first, as Strict judges a word (KN2.7):
+//! a prefix is refused when its last letter moves something that a lock holds. It does so whatever policy the session has in force; under Net a commit judges only the end of the
 //! operation, which the `effect` row's support and `protected` decide together. KN2.4 types the row by puzzle: this
 //! row answers 600-cell-Full at labels, and the jumbled puzzle's `replay` is C8's (`c600_jumble_tool`'s rows). `T` is
 //! a record with these seven fields, in any order:
 //!
 //! - `level: Text`, `"labels"`, the level the row judges at.
-//! - `protected: List<Nat>`, the session's protected orbits at the head, in increasing order: what the judgement
-//!   covers. With none, no prefix is refused.
-//! - `refused_prefix: Int`, the shortest executed prefix whose last letter moves a protected orbit, or -1 when none
-//!   does.
-//! - `conflicts: List<Nat>`, the protected orbits that the refused prefix's last letter moves, in increasing order;
-//!   empty when no prefix is refused.
+//! - `protected: List<Nat>`, the orbits that are locked whole at the head, each by itself or by a closed layer, in
+//!   increasing order. A layer may also hold single places and pieces, which this field does not say.
+//! - `refused_prefix: Int`, the shortest executed prefix whose last letter moves something locked, or -1 when none does;
+//!   1 for a word of any letters while a closed layer cannot be judged.
+//! - `conflicts: List<Nat>`, the orbits of the locked pieces that the refused prefix's last letter moves, in increasing
+//!   order; empty when no prefix is refused.
 //! - `net_sha256: Text`, the whole word's net map digest, as `effect` gives it, refused prefix or not.
 //! - `expansion_sha256: Text` and `primitive_count: Nat`, the recipe's input: its expansion's digest and length.
 //!
@@ -335,7 +334,7 @@ use c600_command::layer::CERTIFICATE;
 use c600_command::{code, CommandLayer, JournalEntry, Store, JOURNAL_PAGE_LIMIT, JOURNAL_ROW};
 use c600_ir::{QTy, Ty};
 use c600_kernel::json::{self as kernel_json, Value as KernelJson};
-use c600_kernel::{archive, verify_assets, Derivation, Effect, Kernel, PiecePosition, ORBITS, PIECES, SLOTS};
+use c600_kernel::{archive, verify_assets, Effect, Kernel, PiecePosition, ORBITS, PIECES, SLOTS};
 use c600_run::interp::RowTariff;
 use c600_run::provenance::{self, Json};
 use c600_run::value::Value;
@@ -1287,7 +1286,7 @@ pub fn replay_read_tariff(kernel: &Kernel, arg: &[u8], ty: &QTy) -> Result<RowTa
     Ok(replay_tariff(primitives))
 }
 
-/// The answer of a `replay` read at `layer`'s head under the session's protected orbits, with [`replay_read_tariff`]'s
+/// The answer of a `replay` read at `layer`'s head under the locks that are closed, with [`replay_read_tariff`]'s
 /// refusals, the refusal with Jumble on (LB2.1) and the kernel's refusal of the recipe. A read changes nothing: the
 /// kernel derives from the head's snapshot, and the layer keeps its head.
 pub fn replay<S: Store>(layer: &CommandLayer<S>, arg: &[u8], ty: &QTy) -> Result<Value, &'static str> {
@@ -1298,24 +1297,17 @@ pub fn replay<S: Store>(layer: &CommandLayer<S>, arg: &[u8], ty: &QTy) -> Result
     }
     let kernel = layer.kernel();
     let recipe = kernel.recipe(&recipe).map_err(|refusal| refusal.code)?;
-    let derivation =
-        kernel.derive_strict(layer.snapshot(), &recipe, layer.protected()).map_err(|error| match error {
-            c600_kernel::Error::Refusal(refusal) => refusal.code,
-            c600_kernel::Error::Certificate(_) => CERTIFICATE,
-        })?;
-    let (effect, protection) = match &derivation {
-        Derivation::Derived(derived) => (&derived.effect, &derived.protection),
-        Derivation::Refused(refused) => (&refused.effect, &refused.protection),
-    };
-    let orbits = |orbits: Vec<i64>| Value::list(orbits.into_iter().map(Value::int).collect());
+    let replayed = layer.locks().replay(kernel, layer.snapshot(), &recipe).map_err(|error| error.code)?;
+    let (effect, step) = (&replayed.effect, replayed.step);
+    let orbits = |orbits: &[usize]| Value::list(orbits.iter().map(|&orbit| Value::int(orbit as i64)).collect());
     let value = |field: ReplayField| match field {
-        ReplayField::Conflicts => orbits(protection.conflicts.iter().map(|row| i64::from(row.orbit)).collect()),
+        ReplayField::Conflicts => orbits(&replayed.conflicts),
         ReplayField::ExpansionSha256 => Value::text(&effect.expansion_sha256),
         ReplayField::Level => Value::text(PROTECTION_LEVEL),
         ReplayField::NetSha256 => Value::text(&effect.net_sha256),
         ReplayField::PrimitiveCount => Value::int(effect.primitive_count as u64),
-        ReplayField::Protected => orbits(protection.protected.iter().map(|&orbit| orbit as i64).collect()),
-        ReplayField::RefusedPrefix => Value::int(protection.first_refused_prefix.map_or(-1, |prefix| prefix as i64)),
+        ReplayField::Protected => orbits(&replayed.whole),
+        ReplayField::RefusedPrefix => Value::int(step.map_or(-1, |step| step as i64)),
     };
     let name =
         |field: ReplayField| REPLAY_FIELDS.iter().find(|(_, f)| *f == field).map(|&(name, _)| name).expect("a field");
@@ -2262,7 +2254,7 @@ pub fn choices<S: Store>(
     let lists = [
         buffer_a.into_iter().collect(),
         buffer_b.into_iter().collect(),
-        layer.protected().orbits().iter().map(|&n| n as i64).collect(),
+        layer.locked_orbits().iter().map(|&n| n as i64).collect(),
         names.orbit.into_iter().collect(),
         names.picked.iter().map(|&n| n as i64).collect(),
         target.into_iter().collect(),

@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use c600_command::{
-    identity_from_json, identity_json, Error, Fate, Genesis, History, Note, Profile, Recorded, Reopen, Store,
+    identity_from_json, identity_json, unread, Error, Fate, Genesis, History, Note, Profile, Recorded, Reopen, Store,
     Transaction,
 };
 use c600_digest::sha256_hex;
@@ -350,6 +350,17 @@ fn read_timed(payload: &[u8], elapsed: &mut u64) -> Option<Record> {
     }
 }
 
+/// Why a whole record does not read that only a newer version of the program can have written: its checksum holds, and no
+/// version up to this one wrote a record or a change of its kind.
+fn newer(payload: &[u8]) -> Option<String> {
+    let value = json::parse(payload).ok()?;
+    match value.get("record")?.as_str()? {
+        ACTION => unread(value.get("transaction")?),
+        SESSION | EPOCH | WORKSPACE => None,
+        name => Some(format!("this version does not know `{name}`: a newer version of the program wrote it")),
+    }
+}
+
 /// What names a journal as it was read: its whole frames, by the SHA-256 of their checksums, which are over all that a
 /// frame holds, and a torn end.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -434,7 +445,10 @@ fn load(store: &mut journal::Store, scan: Scan) -> Result<Held, Error> {
             _ => false,
         };
         if !read {
-            let detail = format!("journal record {} does not read", index + 2);
+            let detail = match newer(&payload) {
+                Some(why) => format!("journal record {}: {why}", index + 2),
+                None => format!("journal record {} does not read", index + 2),
+            };
             held.damaged = Some(Error::new(c600_command::code::READ_ONLY_RECOVERY, detail));
             return Ok(held);
         }

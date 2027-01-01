@@ -155,18 +155,23 @@ public sealed class Shelf
     // The tile grows with the number of turns, and every doubling adds the same. It depends on no other macro.
     private static double Share(long turns) => Math.Min(1, Math.Log(1 + turns) / Math.Log(1 + Longest));
 
-    // Who had a part in a macro beside the solver, to be said before its source is opened. Null: nobody. The tile's tip says it too.
+    // Who had a part in a macro beside the solver, to be said before its source is opened. Null: nobody. The tile's tip says it too. An
+    // imported macro without sockets may have had some where it comes from: its file carries none.
     public static string? Maker(SolveMacro macro)
     {
         if (macro.Origin is not { } of) return null;
         string? import = MacroFiles.ImportLabel(of.Import), made = of.Kind == "program" ? "made by a program" : of.Program ? "a program had a part in it" : null;
-        string[] parts = new[] { made, import ?? (of.Kind == "imported" ? "imported" : null), of.ReadState ? "read the state" : null }.OfType<string>().ToArray();
+        string[] parts = new[] { made, import ?? (of.Kind == "imported" ? "imported" : null), of.ReadState ? "read the state" : null, Bare(macro) ? NoSockets : null }.OfType<string>().ToArray();
         return parts.Length == 0 ? null : string.Join(" · ", parts);
     }
+
+    // A macro from a file has no sockets until the solver gives it some: a file carries none.
+    private const string NoSockets = "its file carries no sockets";
+    private static bool Bare(SolveMacro macro) => macro.Origin is { } of && (MacroFiles.ImportLabel(of.Import) ?? of.Kind) is "imported" && macro.Sockets == "[]";
 
     private static string Tip(SolveMacro macro, IReadOnlyList<int> orbits) => string.Join("\n", new[]
     {
         macro.Name, SolveMacroWords.Detail(macro, null), orbits.Count == 0 ? SolveMacroWords.Effect(macro) : "Moves " + string.Join(", ", orbits.Select(OrbitAtlas.Name)),
-        MacroTiles.Words(macro.Tile), macro.Note.Length == 0 ? null : macro.Note,
+        SocketForm.Of(macro) is { Count: > 0 } sockets ? "Sockets: " + string.Join(", ", sockets.Select(one => one.Words)) : Bare(macro) ? NoSockets : null, MacroTiles.Words(macro.Tile), macro.Note.Length == 0 ? null : macro.Note,
     }.OfType<string>());
 }

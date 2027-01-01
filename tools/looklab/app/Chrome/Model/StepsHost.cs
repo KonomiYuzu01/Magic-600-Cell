@@ -85,7 +85,8 @@ public interface IStepsSession : ISolveReader
     SentCall Send(string row, string args, UserEvent? asked);
     // One of the session's own rows (SessionRows), with the arguments that the feed has for it: null, or why it did not run.
     string? Run(string row, UserEvent asked);
-    // The preview that the session holds or works out, and its answer for one.
+    // The preview that the session holds or works out, and its answer for one. The row makes what stands here as presented, and the host says
+    // that of a preview as soon as one view shows it: the adapter asks the pair of the views (PreviewPair.Judged of P2), which knows of both.
     HostPreview? Preview();
     string? Result(ulong preview);
     // The name of a kept macro or word and how many turns it has, as far as the window has read them.
@@ -114,7 +115,7 @@ public sealed class StepsModel : IStepsHost
         NoBack = "there is no change to take back", NoForward = "there is no change to bring again", NoLast = "no row was just made", RowStands = "steps stand in the row already",
         TooLong = "the row is too long to show one more turn; + keeps it", NotShown = "the row does not stand in the views yet", Other = "the row is not the one that you saw, so nothing was made",
         Stopped = "nothing was made", LooseFirst = "a loose step stands at the end; + keeps it and Esc drops it", Replaced = "another preview stands now, so the loose step is gone", AllOfIt = "the row has no such beginning",
-        Unlisted = "the row is too long to change here; make it, or empty it";
+        Unlisted = "the row is too long to change here; make it, or empty it", Meanwhile = "the row changed meanwhile, so the steps that were made stand in it still";
     // The turns of one step of a recipe (WORD_CHUNK in layer.rs); how many frames a row waits for its picture before nothing is made.
     private const int Chunk = 100_000, Patience = 600;
 
@@ -138,8 +139,9 @@ public sealed class StepsModel : IStepsHost
             && (Turn is not { } turn || receipt.Letters.Count != 1 || (receipt.Letters[0].Cap, receipt.Letters[0].Item) == turn);
     }
 
-    // The session's preview of the row, with the loose step or without it. Stood: a frame showed the whole of it.
-    private sealed record Picture(bool Loose)
+    // The session's preview of the row, with the loose step or without it. Stood: a frame showed the whole of it. Part: it is a beginning of
+    // the row, and who asked for that; it stands for the row only as long as its yes waits for it (Go).
+    private sealed record Picture(bool Loose, UserEvent? Part = null)
     {
         public ulong? Id { get; init; }
         public ulong? Job { get; init; }
@@ -182,7 +184,7 @@ public sealed class StepsModel : IStepsHost
     private Making? making;
     // The picture of the row is due after a change of it; the row without the beginning that was made is still to be written.
     private UserEvent? due;
-    private (IReadOnlyList<RowStep> Left, UserEvent Asked)? cut;
+    private (IReadOnlyList<RowStep> Left, UserEvent Asked, IReadOnlyList<RowStep> Of)? cut;
     private (StepShadow Shadow, ulong Revision)? made;
     private string? answered;
     // late: the loose step came out of the queue, so its second press may come before its shadow, and waits for it.
@@ -194,6 +196,8 @@ public sealed class StepsModel : IStepsHost
     public event Action? Changed;
     // Why the last step was not taken, kept or made; it stands at the row until the next press.
     public string? Refusal { get; private set; }
+    // The session's preview that was built for the row, or null.
+    public ulong? Preview => picture?.Id;
     public ShadowState State => loose == null ? ShadowState.None : shadow;
     // Something of the row is on its way to the session, or waits for it.
     public bool Busy => flight != null || making != null || waiting.Count > 0;
@@ -240,7 +244,7 @@ public sealed class StepsModel : IStepsHost
     // Esc, or a press beside the ring: what the row has that is not kept. False where that is nothing, so that the Esc goes on to the next.
     public bool Drop()
     {
-        if (making != null) { making = null; host.Tell(Stopped); Raise(); return true; }
+        if (making != null) { making = null; host.Tell(Stopped); Go(); Set(true); return true; }
         if (waiting.Count > 0) { waiting.Clear(); Raise(); return true; }
         if (loose == null || flight != null) return false;
         Unput(); Refusal = null;
@@ -268,7 +272,9 @@ public sealed class StepsModel : IStepsHost
         {
             while (present != null && flight == null && making == null)
             {
-                if (cut is var (rest, by)) { cut = null; if (Cut(rest, by) is { } not) Not(EditRow, not); continue; }
+                // Nobody waits for the beginning any more, so the whole row stands again. A yes would make the beginning and lose what follows it.
+                if (picture is { Part: { } whose }) { Hide(); due = whose; }
+                if (cut is var (rest, by, of)) { cut = null; if (Cut(rest, by, of) is { } not) Not(EditRow, not); continue; }
                 if (!waiting.TryPeek(out Press? next))
                 {
                     if (due is { } asked) { due = null; if (Fresh() == null && Steps.Count > 0 && loose == null) Show(false, asked); }
@@ -394,12 +400,12 @@ public sealed class StepsModel : IStepsHost
             Refusal = block = phases.Shown is { } draft && (draft.Prepare.Refusal ?? draft.Core.Refusal ?? draft.Cleanup.Refusal) is { } not ? RowWords.Plain(not.Why) : TooLong;
             return;
         }
-        Ask(args, with, asked);
+        Ask(args, new(with), asked);
     }
 
-    private void Ask(string args, bool with, UserEvent? asked)
+    private void Ask(string args, Picture of, UserEvent? asked)
     {
-        Hide(); picture = new(with); sending = true;
+        Hide(); picture = of; sending = true;
         SentCall sent;
         try { sent = host.Send(PreviewWords.BuildRow, args, asked); } finally { sending = false; }
         // A change of the solve under the call took it back already.
@@ -496,17 +502,18 @@ public sealed class StepsModel : IStepsHost
         if (Long) return Unlisted;
         if (Rest(turns, out IReadOnlyList<RowStep> rest) is { } why) return why;
         making = new(asked, null, rest, Patience);
-        Ask(FormattableString.Invariant($"{{\"draft\":{{\"part\":{{\"first\":{turns},\"preview\":{id}}}}}}}"), false, asked);
+        Ask(FormattableString.Invariant($"{{\"draft\":{{\"part\":{{\"first\":{turns},\"preview\":{id}}}}}}}"), new(false, asked), asked);
         return making == null ? Refusal ?? Stopped : null;
     }
 
     // Goes on with a yes to the row, once a frame, until its picture stands. Why it was not made, or null.
     private string? Awaited()
     {
-        if (making is not { } want || flight != null) return null;
+        if (making is null || flight != null) return null;
+        if (Fresh() is { } unread) { making = null; return unread; }
+        if (making is not { } want) return null;
         if (picture == null)
         {
-            if (Fresh() is { } unread) { making = null; return unread; }
             Show(false, want.Asked);
             if (making == null) return Refusal ?? Stopped;
         }
@@ -633,10 +640,11 @@ public sealed class StepsModel : IStepsHost
     }
 
     // The first turns were made, so they are no steps of the row any more, and no way back brings them again.
-    private string? Cut(IReadOnlyList<RowStep> rest, UserEvent asked)
+    // of: the row that they were the beginning of; another one is not written over.
+    private string? Cut(IReadOnlyList<RowStep> rest, UserEvent asked, IReadOnlyList<RowStep> of)
     {
         if (Jumbled) { Hide(); (live, due) = (rest, asked); before.Clear(); after.Clear(); Edit(); return null; }
-        return Fresh() ?? Written(Array.Empty<RowStep>(), rest, asked, true);
+        return Fresh() ?? (Same(of, kept) ? Written(Array.Empty<RowStep>(), rest, asked, true) : Meanwhile);
     }
 
     // ----- the way back -----
@@ -687,7 +695,7 @@ public sealed class StepsModel : IStepsHost
         if (!ran) { making = null; if (done.Goes != Goes.Turn) due = done.Asked; }
         else if (done.Goes == Goes.Turn) made = drawn == null ? null : (drawn, receipt.EngineRevision);
         else if (done.Goes is Goes.Keep or Goes.Edit) { kept = done.Plan ?? kept; due = making == null ? done.Asked : null; }
-        else if (done.Plan is { } rest) cut = (rest, done.Asked);
+        else if (done.Plan is { } rest) cut = (rest, done.Asked, kept);
         else if (Jumbled) { (last, live) = (live, Array.Empty<RowStep>()); before.Clear(); after.Clear(); }
         Edit();
         return Refusal = ran ? null : receipt.Outcome == CommandOutcome.Unknown ? SessionFeed.OutcomeUnknown : RowWords.Plain(receipt.Message) ?? SolveAction.NotNow;
@@ -764,8 +772,13 @@ public sealed class StepsModel : IStepsHost
             phases.Step(host, present);
             if (phases.Wants) return SolveDraft.NotRead;
             IReadOnlyList<RowStep> old = kept; Read();
-            // The row changed under the loose step, so its shadow is of another one.
-            if (loose != null && flight == null && !Same(old, kept)) { Unput(); Hide(); host.Tell(Gone); }
+            if (flight == null && !Same(old, kept))
+            {
+                // The row changed under what was seen of it: the loose step, its picture, and a beginning that waits for its own.
+                if (loose != null) host.Tell(Gone);
+                Unput(); Hide();
+                if (making is { Rest: not null }) { making = null; Not(PreviewWords.CommitRow, Other); }
+            }
         }
         return phases.Shown == null ? phases.Untold?.Why ?? SolveDraft.NotRead : null;
     }

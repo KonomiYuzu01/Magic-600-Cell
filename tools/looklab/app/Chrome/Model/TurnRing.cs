@@ -100,3 +100,18 @@ public sealed class TurnGhost<T> where T : class
 
     public void Clear() => (of, row, drawn) = (null, null, 1);
 }
+
+// Which way round a turn is drawn, and which steps of the history are. The picture of it is the window's.
+public static class TurnWay
+{
+    // A turn goes the short way. A half turn has none: it goes the way that the hand led its grip (led, in degrees with their sign), and
+    // with a key, which leads nothing, always the same way.
+    public static double Degrees(double turn, double led)
+    {
+        double way = CapDrag.Signed(turn);
+        return way > 180 - 1e-6 ? led < 0 ? -180 : 180 : way;
+    }
+
+    // One step back or forward is drawn as its turn. A jump over several is not, and says how many they are.
+    public static (bool Drawn, string? Words) Steps(int steps) => steps == 1 ? (true, null) : (false, steps < 1 ? null : steps.ToString("N0", CultureInfo.InvariantCulture) + " steps");
+}

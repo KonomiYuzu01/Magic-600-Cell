@@ -10,8 +10,11 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+use c600_command::layer::locks::{Locks, Motion};
 use c600_digest::sha256_hex;
-use c600_kernel::{codes, Derivation, Effect, IdentityBlock, Kernel, ProtectedSet, Snapshot, Verdict, SLOTS};
+use c600_kernel::{
+    codes, Derivation, Derived, Effect, IdentityBlock, Kernel, ProtectedSet, ProtectionMode, Recipe, Snapshot, SLOTS,
+};
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::provenance::{self, Json};
 
@@ -224,6 +227,33 @@ fn kernel_error(e: c600_kernel::Error) -> Error {
     match e {
         c600_kernel::Error::Refusal(r) => refusal(r),
         c600_kernel::Error::Certificate(c) => Error::new(code::STATE_HASH_MISMATCH, c.0),
+    }
+}
+
+/// The refusal of a word that would move a locked orbit.
+fn held() -> Error {
+    Error::new(codes::ORBIT_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE)
+}
+
+/// Whether `recipe` from `base`, whose map is `effect`, passes the orbits `locked`. The command layer's judge says it
+/// ([`Locks::judge`]), here as everywhere.
+fn passes(
+    kernel: &Kernel,
+    base: &Snapshot,
+    recipe: &Recipe,
+    effect: &Effect,
+    locked: &ProtectedSet,
+) -> Result<bool, Error> {
+    let locks = Locks::of_orbits(ProtectionMode::Net, locked.clone());
+    let judged = locks.judge(Motion::Word { kernel, base, recipe, effect });
+    judged.map(|judged| judged.is_free()).map_err(|e| Error::new(e.code, e.detail))
+}
+
+/// `recipe` from `base`, whatever it moves.
+fn derived(kernel: &Kernel, base: &Snapshot, recipe: &Recipe) -> Result<Derived, Error> {
+    match kernel.derive(base, recipe, &ProtectedSet::none()).map_err(kernel_error)? {
+        Derivation::Derived(derived) => Ok(derived),
+        Derivation::Refused(refused) => Err(refusal(refused.refusal)),
     }
 }
 
@@ -777,11 +807,13 @@ impl Core {
             Ok(recipe) => recipe,
             Err(r) => return Status::Refused(refusal(r)),
         };
-        let (literal, end, effect) = match kernel.derive(&self.current, &recipe, &self.protected) {
-            Ok(Derivation::Derived(d)) => (d.word, Some(d.state), d.effect),
-            Ok(Derivation::Refused(r)) if r.refusal.code == codes::ORBIT_WOULD_MOVE => (r.word, None, r.effect),
-            Ok(Derivation::Refused(r)) => return Status::Refused(refusal(r.refusal)),
-            Err(e) => return Status::Refused(kernel_error(e)),
+        let judged = derived(kernel, &self.current, &recipe).and_then(|Derived { word, state, effect, .. }| {
+            let passes = passes(kernel, &self.current, &recipe, &effect, &self.protected)?;
+            Ok((word, passes.then_some(state), effect))
+        });
+        let (literal, end, effect) = match judged {
+            Ok(judged) => judged,
+            Err(e) => return Status::Refused(e),
         };
         self.next_preview += 1;
         let id = self.next_preview;
@@ -861,9 +893,12 @@ impl Core {
         if self.current.digest() != preview.start {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "the state is not the preview's start"));
         }
-        match (&preview.end, kernel.protection(&preview.effect, &self.protected).verdict) {
-            (Some(end), Verdict::Clear) => Ok(self.plan_move(preview.letters.clone(), end.clone())),
-            _ => Err(Error::new(codes::ORBIT_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE)),
+        let recipe = kernel.word(&wide(&preview.letters)).map_err(refusal)?;
+        match &preview.end {
+            Some(end) if passes(kernel, &self.current, &recipe, &preview.effect, &self.protected)? => {
+                Ok(self.plan_move(preview.letters.clone(), end.clone()))
+            }
+            _ => Err(held()),
         }
     }
 
@@ -1027,11 +1062,14 @@ impl Core {
             return Err(Error::new(codes::RECIPE_SHAPE, "the path is longer than one word"));
         }
         let recipe = kernel.word(&wide(&letters)).map_err(refusal)?;
-        match kernel.derive(&self.current, &recipe, protected).map_err(kernel_error)? {
-            Derivation::Derived(d) if d.state.digest() == self.nodes[&to].digest => Ok(d.state),
-            Derivation::Derived(_) => Err(Error::new(code::STATE_HASH_MISMATCH, "the path does not reach the state")),
-            Derivation::Refused(r) => Err(refusal(r.refusal)),
+        let derived = derived(kernel, &self.current, &recipe)?;
+        if !passes(kernel, &self.current, &recipe, &derived.effect, protected)? {
+            return Err(held());
         }
+        if derived.state.digest() != self.nodes[&to].digest {
+            return Err(Error::new(code::STATE_HASH_MISMATCH, "the path does not reach the state"));
+        }
+        Ok(derived.state)
     }
 
     /// The counters after a plan: the head, `state`, `workspace` and `protection`.
