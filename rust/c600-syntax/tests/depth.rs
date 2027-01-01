@@ -8,6 +8,7 @@ use c600_syntax::code::UNEXPECTED_TOKEN;
 use c600_syntax::{lower, parse, ParsedFile};
 
 const WORDS: &str = "this is nested more than 48 deep";
+const OF_A_TYPE: &str = "this type is nested more than 80 deep";
 
 /// A module with these declarations, and one good declaration after them.
 fn module(declarations: &str) -> ParsedFile {
@@ -17,6 +18,10 @@ fn module(declarations: &str) -> ParsedFile {
 fn returns(expression: &str) -> String {
     format!("fn f(x: Int) -> Int effects [] {{ return {expression}; }}")
 }
+
+/// The cases below that nest a type and not an expression.
+const TYPES: [&str; 5] =
+    ["type arguments", "type arguments of calls", "results of functions", "parameters of functions", "record types"];
 
 #[test]
 fn a_text_that_is_nested_without_measure_is_refused_in_words() {
@@ -52,7 +57,8 @@ fn a_text_that_is_nested_without_measure_is_refused_in_words() {
     ] {
         let file = module(&text);
         let told: Vec<_> = file.diagnostics.iter().map(|d| (d.code, d.message.as_str())).collect();
-        assert_eq!(told.first(), Some(&(UNEXPECTED_TOKEN, WORDS)), "{case}");
+        let words = if TYPES.contains(&case) { OF_A_TYPE } else { WORDS };
+        assert_eq!(told.first(), Some(&(UNEXPECTED_TOKEN, words)), "{case}");
         assert_eq!(file.diagnostics[0].span.map(|s| s.line), Some(3), "{case}");
         assert!(
             file.items.iter().any(|item| matches!(item, Item::Decl(d) if d.name.text == "good")),
@@ -74,18 +80,28 @@ fn a_long_text_is_not_a_deep_one() {
     assert!(file.diagnostics.is_empty(), "{:?}", file.diagnostics.first());
 }
 
-/// The deepest text that is read goes the whole way on a small stack in a release build. A build without optimization takes
-/// about ten times as much.
+/// Runs `test` on a small stack in a release build. A build without optimization takes about ten times as much.
+fn on_a_small_stack(test: fn()) {
+    let stack = if cfg!(debug_assertions) { 32 << 20 } else { 1 << 20 };
+    std::thread::Builder::new().stack_size(stack).spawn(test).unwrap().join().unwrap();
+}
+
+/// The deepest text that is read goes the whole way.
 #[test]
 fn the_deepest_text_that_is_read_is_lowered_and_checked() {
-    let stack = if cfg!(debug_assertions) { 32 << 20 } else { 1 << 20 };
-    std::thread::Builder::new().stack_size(stack).spawn(deepest).unwrap().join().unwrap();
+    on_a_small_stack(deepest);
 }
 
 fn deepest() {
     let lets =
         |from: usize, count: usize| -> String { (from..from + count).map(|i| format!("let a{i} = x; ")).collect() };
     let calls = |levels: usize| format!("{}x{}", "f(".repeat(levels), ")".repeat(levels));
+    let lists = |levels: usize| format!("{}Int{}", "List<".repeat(levels), ">".repeat(levels));
+    let takes = |levels: usize| format!("fn(a: {}) -> Int {{ return 1; }}", lists(levels));
+    let bound = |levels: usize| -> String {
+        let opened: String = (0..levels).map(|at| format!("fn(y{at}: Int) -> Int {{ let b{at} = ")).collect();
+        format!("{opened}x{}", "; return 1; }".repeat(levels))
+    };
     let inner = |count: usize| {
         format!("{} let b = fn(y: Int) -> Int {{ {} return y; }}; return b(x);", lets(0, 200), lets(200, count))
     };
@@ -97,9 +113,20 @@ fn deepest() {
         ("both", format!("{} return {};", lets(0, 400), calls(47)), true),
         ("lines in lines", inner(200), true),
         ("one of them more", inner(201), false),
+        // An answer of the host may have a type of 64 levels, so a text can name one, also where it is nested itself.
+        ("a type in calls", format!("return {}k({}){};", "f(".repeat(44), takes(78), ")".repeat(44)), true),
+        ("a type with one level more", format!("let a = {}; return x;", takes(80)), false),
+        // The value of a line is a level inside it.
+        ("calls in a line", format!("let a = {}; return x;", calls(46)), true),
+        ("one call more in a line", format!("let a = {}; return x;", calls(47)), false),
+        ("lines that bind a closure", format!("let a = {}; return x;", bound(23)), true),
+        ("one of these lines more", format!("let a = {}; return x;", bound(24)), false),
     ] {
         let file = module(&format!(
-            "fn f(x: Int) -> Int effects [] {{ return x; }}\nfn g(x: Int) -> Int effects [] {{ {text} }}"
+            "fn f(x: Int) -> Int effects [] {{ return x; }}\n\
+             fn k(c: fn({}) -> Int effects []) -> Int effects [] {{ return 1; }}\n\
+             fn g(x: Int) -> Int effects [] {{ {text} }}",
+            lists(78)
         ));
         assert_eq!(file.diagnostics.is_empty(), good, "{case}: {:?}", file.diagnostics.first());
         if good {
@@ -115,10 +142,6 @@ fn deepest() {
         ("matches", returns(&format!("{}x{}", open("match x { _ => "), close("; }")))),
         ("matched values", returns(&format!("{}x{}", "match g(".repeat(23), ") { _ => x; }".repeat(23)))),
         ("closures", returns(&format!("{}x{}", named("fn(aN: Int) -> Int { return "), close("; }")))),
-        (
-            "bindings in bindings",
-            returns(&format!("{}x{}", named("fn(aN: Int) -> Int { let bN = "), close("; return 1; }"))),
-        ),
         ("types", format!("fn f(x: {}Int{}) -> Int effects [] {{ return 1; }}", open("List<"), close(">"))),
         (
             "record types",
@@ -136,6 +159,10 @@ fn deepest() {
 /// out, so it refuses one that grows too large, in words.
 #[test]
 fn a_type_that_grows_without_measure_is_refused_in_words() {
+    on_a_small_stack(growing);
+}
+
+fn growing() {
     let record =
         |levels: usize, inner: &str| format!("{}{inner}{}", "record { a = ".repeat(levels), " }".repeat(levels));
     let lists = format!("{}T{}", "List<".repeat(20), ">".repeat(20));

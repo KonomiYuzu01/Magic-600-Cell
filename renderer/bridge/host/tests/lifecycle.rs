@@ -808,21 +808,23 @@ fn a_failed_timer_pause_does_not_prevent_closing() {
     run.close();
 }
 
+/// The `solve` as a kill of the program at this moment leaves it, in `to`.
+fn kill(solve: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(solve).unwrap() {
+        let (from, to) = (entry.as_ref().unwrap().path(), to.join(entry.unwrap().file_name()));
+        match from.is_dir() {
+            true => kill(&from, &to),
+            false => drop(fs::copy(&from, &to).unwrap()),
+        }
+    }
+}
+
 /// The texts while the program runs (`c600_session::documents::keeper`), through the C interface: a kill is a copy of the
 /// solve's folder that another program opens. What must never happen here: a text that was typed is gone, one that was thrown
 /// away is back, and either of them is in the solve that was opened next.
 #[test]
 fn unsaved_texts_outlive_a_kill_and_stay_in_their_own_solve() {
-    fn kill(solve: &Path, to: &Path) {
-        fs::create_dir_all(to).unwrap();
-        for entry in fs::read_dir(solve).unwrap() {
-            let (from, to) = (entry.as_ref().unwrap().path(), to.join(entry.unwrap().file_name()));
-            match from.is_dir() {
-                true => kill(&from, &to),
-                false => drop(fs::copy(&from, &to).unwrap()),
-            }
-        }
-    }
     let temp = Temp::new("keeper");
     let [one, two] = ["one", "two"].map(|name| temp.0.join(name));
     let (run, mut news) = (Run::new(), 0);

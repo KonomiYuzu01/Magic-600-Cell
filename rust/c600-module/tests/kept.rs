@@ -178,8 +178,19 @@ fn the_check_of_a_caller_refuses_the_rights_as_well() {
     assert_eq!((problem.code, problem.entry.as_deref()), (NOT_GRANTED, Some("also")));
 }
 
+/// Runs `test` on a small stack in a release build. The checker of a shipped module takes more than a test's own thread has in
+/// a build without optimization.
+fn on_a_small_stack(test: fn()) {
+    let stack = if cfg!(debug_assertions) { 16 << 20 } else { 1 << 20 };
+    std::thread::Builder::new().stack_size(stack).spawn(test).unwrap().join().unwrap();
+}
+
 #[test]
 fn a_module_that_the_policy_keeps_is_not_replaced() {
+    on_a_small_stack(replaced);
+}
+
+fn replaced() {
     let mine = [copy("words", "mine", &text("mine", POWER))];
     for target in ["linalg", "research_search", "jumble_checker", "full_600_cell", "absent", "trees"] {
         let misfit = fits(&mine, target).err().unwrap_or_else(|| panic!("mine took the place of {target}"));
@@ -405,13 +416,13 @@ fn an_own_module_is_kept_as_a_line_of_one() {
 /// Never: a text that somebody sent ends the program because the parser calls itself for each of its parts.
 #[test]
 fn a_very_deep_text_of_another_author_is_refused_in_words() {
-    for text in [
-        format!("fn f(x: {}", "fn(".repeat(60_000)),
-        format!("fn f(x: {}", "fn() -> ".repeat(30_000)),
-        format!("fn f() -> Int effects [] {{ return {}", "(".repeat(200_000)),
+    for (text, words) in [
+        (format!("fn f(x: {}", "fn(".repeat(60_000)), "this type is nested more than 80 deep"),
+        (format!("fn f(x: {}", "fn() -> ".repeat(30_000)), "this type is nested more than 80 deep"),
+        (format!("fn f() -> Int effects [] {{ return {}", "(".repeat(200_000)), "this is nested more than 48 deep"),
     ] {
         let text = format!("edition \"6cs-1\";\nmodule deep requires [];\n{text}");
         let why = Kept::own(text.as_bytes(), Ingress::Import).unwrap_err().words;
-        assert_eq!(why, "this text was not saved: line 3: this is nested more than 48 deep");
+        assert_eq!(why, format!("this text was not saved: line 3: {words}"));
     }
 }
