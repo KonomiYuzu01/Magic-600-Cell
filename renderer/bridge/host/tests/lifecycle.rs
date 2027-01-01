@@ -2710,6 +2710,7 @@ fn notes_that_have_another_name_are_not_written() {
 fn a_caller_gets_what_it_got_before() {
     type Fields<'a> = std::collections::BTreeMap<&'a str, &'a str>;
     const OVERLAY: &str = "0f12fac36e50c7011d4356cd12fe02b34607e21f020c45367346a84b9ad6b5a9";
+    const CLAIMS: &str = "\"d77dc5b6f108d75827bf2fe831caf055a571c5b3042877454e8a1804cf5a56b4\"";
     let now = answers::answers();
     let mut before: Fields =
         include_str!("answers/4b3f7f1f.txt").lines().map(|l| l.split_once(" = ").unwrap()).collect();
@@ -2759,6 +2760,9 @@ fn a_caller_gets_what_it_got_before() {
         ("practice/mechanical/length", "0"),
         ("practice/mechanical/undo", "null"),
         ("practice/copy", "true"),
+        // The research data, by which a result is found stale, count the solver's own claims too, of which there are none here.
+        ("research/research", CLAIMS),
+        ("research again/research", CLAIMS),
         // The start of a solve that followed another one is undone to that one, after a question (K2).
         ("new after another/undo_leaves_to", "\"<root>/solve\""),
         ("new by a row, then/undo_leaves_to", "\"<root>/solve\""),

@@ -402,6 +402,7 @@ fn sample(kind: &str) -> (&'static str, Value) {
         "overlay/change" | "overlay/layout" => ("theme.select", overlay()),
         "jumble/scramble" => ("jumble.scramble", object([("literal", text("d")), ("scramble", name())])),
         "solving/target" => ("target.current.set", object([("head", name()), ("piece", zero())])),
+        "solving/next" => ("target.next.set", object([("destination", zero()), ("piece", zero())])),
         "solving/orbit" => ("orbit.switch", object([("orbit", zero())])),
         "solving/buffer/a" | "solving/buffer/b" => ("buffer.assign", position()),
         "solving/draft/" => {

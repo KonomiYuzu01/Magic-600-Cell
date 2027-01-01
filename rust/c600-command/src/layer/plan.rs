@@ -454,15 +454,6 @@ impl<S: Store> CommandLayer<S> {
         told
     }
 
-    /// How the closed locks hold `orbit`: `none`, `partial` or `whole`.
-    fn lock_of(&self, orbit: usize) -> &'static str {
-        if self.protected.orbits().contains(&orbit) {
-            "whole"
-        } else {
-            "none"
-        }
-    }
-
     /// Follows the action `t`, once the records, the solve and the timer have taken it over.
     pub(super) fn follow_hours(&mut self, t: &Transaction) {
         let now = (self.completion.solve, self.working_orbit());
@@ -514,15 +505,16 @@ impl<S: Store> CommandLayer<S> {
 
     /// What the reading `solve.plan` answers: `{"plan": {"record", "version"}, "order", "tiles", "next", "tomorrow",
     /// "told", "seconds_elsewhere"}`. The version is 0 before the solver wrote a plan. `tiles` has the 35 orbits by their
-    /// numbers, each with what is left of it, `null` while that is not known, as with Jumble on, and the seconds spent
-    /// there, `null` while no time was ever taken in this solve. All of them and `seconds_elsewhere`, the time without a
-    /// working orbit, are the seconds of the solve.
+    /// numbers, each with what is left of it, `null` while that is not known, as with Jumble on, how much of it the closed
+    /// locks hold (`none`, `partial` or `whole`), and the seconds spent there, `null` while no time was ever taken in this
+    /// solve. All of them and `seconds_elsewhere`, the time without a working orbit, are the seconds of the solve.
     pub fn solve_plan(&self, asked: &Value) -> Result<Value, Error> {
         if asked.as_object().is_none_or(|fields| !fields.is_empty()) {
             return none(code::ARGUMENT_FORM, "the plan of a solve takes no argument");
         }
         let (version, plan) = self.own_plan();
         let (members, facts) = (self.orbit_members()?, self.completion().facts.filter(|_| self.jumbled.is_none()));
+        let shares = self.shares()?;
         let left = |orbit: usize| {
             let row = facts.as_ref()?.orbits.iter().find(|row| usize::try_from(row.orbit) == Ok(orbit))?;
             Some(number((row.pieces - row.home) as u64))
@@ -543,7 +535,7 @@ impl<S: Store> CommandLayer<S> {
                 ("orbit", number(orbit as u64)),
                 ("left", or_null(left(orbit))),
                 ("pieces", number(members[orbit].len() as u64)),
-                ("lock", text(self.lock_of(orbit))),
+                ("lock", text(shares[orbit].name())),
                 ("note", note),
                 ("tool", tool),
                 ("buffers", buffers),
