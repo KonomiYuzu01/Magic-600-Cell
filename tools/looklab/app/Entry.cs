@@ -31,6 +31,7 @@ public partial class Entry : Node
                 if (mode == Live.K0OverUi.Mode) { await Live.K0OverUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K2BakerUi.Mode) { await Live.K2BakerUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K2BenchUi.Mode) { await Live.K2BenchUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.K2LightUi.Mode) { await Live.K2LightUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K0SeatsUi.Mode) { await Live.K0SeatsUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K2NamesUi.Mode) { await Live.K2NamesUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == D03UiChecks.Mode) { D03UiChecks.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }

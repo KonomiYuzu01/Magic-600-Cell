@@ -622,9 +622,7 @@ internal static partial class Program
         tests.AddRange(K2SkeletonTests()); tests.AddRange(K2ViewSeatsTests()); tests.AddRange(AdrTests());
         // S1 of the styles: the reader of a style file, its resolver, and plain as data.
         tests.AddRange(K2StyleS1Tests());
-        tests.AddRange(K2StyleS2Tests()); tests.AddRange(K2StyleS3Tests());
-        // The ADR round's P8: the dial, the line of N, three repairs side by side, the facts of a cap and the gauges, without a frame.
-        // ADR round, P1: one way to turn, and the row of steps.
+        tests.AddRange(K2StyleS2Tests()); tests.AddRange(K2StyleS3Tests()); tests.AddRange(K2StyleGB1Tests());
         tests.AddRange(WindowTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
