@@ -1,6 +1,6 @@
 # Wiring round 2, back end: what is joined
 
-For the integrator. The branch is `claude/k2-wiring-2`. It contains the joined line of the ADR round, `claude/k2-adr-r0`, whole, so what [its page](../adr-round/joined.md) says holds here too. The state that is tested is `67e3a6f7`, on Linux and headless. What comes after it changes documents only. Which state ran which suite on the way there, and what only the joined state showed, is in [HANDOVER.md](HANDOVER.md).
+For the integrator. The branch is `claude/k2-wiring-2`. It contains the joined line of the ADR round, `claude/k2-adr-r0`, whole, so what [its page](../adr-round/joined.md) says holds here too. **The state that was tested is `67e3a6f7`, on Linux and headless, in a plain debug build: green, apart from the reds below, each with its reason.** What comes after it changes documents only. Which state ran which suite on the way there, and what only the joined state showed, is in [HANDOVER.md](HANDOVER.md).
 
 ## What is in
 
@@ -38,13 +38,32 @@ What the joins settled by hand was read by fresh readers in two steps, both time
 
 3. `tools/looklab/tests/K2P3Tests.cs`: the list of the runs has both sides' names. R0's page lists the C# that came with `main`.
 
-## What passed on exactly that head
+## What ran on `67e3a6f7`
 
-The run is under way. Until the numbers stand here, [HANDOVER.md](HANDOVER.md) has what ran on the states before.
+Each program is judged by its exit code, since one that overflows its stack writes no result line.
+
+| What | Result |
+| --- | --- |
+| `c600-command`, `c600-session` | 1168 and 621 passed, 2 failed, 18 ignored |
+| `c600-k2-judge` | 387 passed, 4 ignored |
+| `c600-syntax`, `c600-module` | 139 and 177 passed |
+| The 21 other crates that changed or read the language, among them `c600-overlay`, `c600-log`, `c600-migrate`, `c600-runtime`, `c600-research` | 1792 passed, 12 ignored |
+| The 11 crates that neither changed nor use one that did (`c600-kernel`, `c600-jumble`, `c600-checkers` and others) | not run again; they passed on `7bc376fc` |
+| The host (`c600-shell-host`) without `lifecycle`, 56 programs | 938 passed, 11 failed, 37 ignored |
+| The host: `lifecycle`, in parts of seven tests, its longest walks one after another | 165 passed, 2 failed, 2 ignored |
+| The shell editor (`c600-shell-editor`), 26 programs | 252 passed, 4 ignored |
+| `test_k2_fixtures`, with the generator built here | 25, the long EJ case skipped |
+| `test_language_docs`, `_package`, `_scans`, `test_d03_b`, `_d`, `_e`, `_owner_items`, `test_d02_words`, `test_error_registry`, `test_solve_test`, `test_k2_start`, `_driver`, `_cuts`, `_drill`, `_handson`, `_hidden_states`, `_pictures`, `_handoff`, `_reference`, `_rehearse`, `_feel`, `test_shared_chrome`, `test_stage3_scenarios`, `_player`, `test_ci_headless`, `test_agent_rules_sync`, `test_wiki_lint`, `test_command_table` | passed |
+| `test_core`, `test_reference_maps`, `test_crash`, `test_engine_lifecycle` | passed |
+
+Not run: every C# test, everything of Windows, clippy. `test_language_rust_checkers` ran out of the 15 minutes that it was given; its crate is one of the eleven.
 
 ## What is red, and why
 
-Follows with the run.
+- **As root only:** session `r2_1_recover…` and `r2_3_recover…`; `lifecycle` `a_session_in_recovery_keeps_its_unsaved_documents` and `session_in_recovery_can_close_and_releases_lock`; `independent_audit` `audit_a_failed_opening_changes_nothing`. All five passed on `7bc376fc` when an ordinary user ran them.
+- **Without Windows:** nine tests of the host and two of `test_renderer_shell`, named in [HANDOVER.md](HANDOVER.md) under "Red, and why".
+- **For the window's half:** one test each in `test_d03_a`, `test_d03_c` and `test_d02_drawing`, which look for lines of window files that the round changed; in `test_renderer_shell` the C# list lacks W8's `m6h_film_seek`, `_play` and `_stop`, and two tests of `solve-state.json` miss a verdict for 180 members of the window.
+- **Now and then, here as on `main`:** the host library's `a_full_queue_loses_the_record_and_keeps_nobody_waiting`, 8 times in 90 runs. The program is right: in each of these runs the last row was there and told the lost rows truly. The test takes it that the queue stays full to the end, and a writer that begins late makes room for that row.
 
 ## Open beside this join
 
