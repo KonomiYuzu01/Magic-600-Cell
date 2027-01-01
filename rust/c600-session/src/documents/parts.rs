@@ -1,0 +1,149 @@
+//! What a log says of a solve beside its moves (ADR-D01.80; the round of the ADR changes): its goals, the lines that the
+//! solver hid, its marked stretches, its layers of locks and its plan, each as an extension of the log
+//! ([`c600_log::solve`]).
+//!
+//! - They stand there without the solver's words. What a goal, a line, a stretch, a layer or an orbit's note is called stays in
+//!   the solve and its backup with every other sentence ([`super::passing`]), and the log counts it.
+//! - They say what stands at the end of the history: what the solver or an undo took away is not in the log.
+//! - A closed layer is in the log whatever else is wrong, or there is no log: a reader that does not see it would open the
+//!   solve unlocked. Of a goal, a line or a stretch that names an action without an entry in the log, nothing is said.
+//! - A line that the solver opened by itself and the line that they chose to stand are actions of their own kind. The package
+//!   that builds them gives the log what it says of them (`opened`, [`c600_log::solve::Stands`]).
+
+use std::collections::BTreeMap;
+
+use c600_command::kept::{Block, BlockMode, Branch, Goal, Kept, Lock, OrbitPlan, Plan, PlanTool, Stretch};
+use c600_command::sets::SavedSet;
+use c600_command::{Error, RecordValue};
+use c600_log::solve::{self, Moves, Parts};
+use c600_log::MoveEntry;
+
+use super::Conversion;
+
+/// The records that stand at the end of the history, by their names.
+pub(super) type Stand<'h> = BTreeMap<&'h str, &'h RecordValue>;
+
+/// Where the actions of the history stand in the log.
+pub(super) struct Entries<'c> {
+    pub(super) c: &'c Conversion,
+    pub(super) moves: &'c [MoveEntry],
+    /// Each action's order, ascending, with the number of the log's entries before it, and the end of the history.
+    pub(super) told: &'c [(u64, usize)],
+}
+
+/// The parts of a solve whose records `stand`.
+pub(super) fn parts(stand: &Stand, entries: &Entries) -> Result<Parts, Error> {
+    let stretches: Vec<Stretch> = of_kind(stand).filter_map(|(_, stretch)| stretch).collect();
+    // The history is looked through once for all stretches, and for none not at all.
+    let moves = Moves::new(if stretches.is_empty() { &[] } else { entries.moves });
+    let mut parts = Parts {
+        goals: goals(stand, entries),
+        lines: of_kind::<Branch>(stand).filter_map(|(number, line)| entries.hidden(number, &line?)).collect(),
+        stretches: stretches.iter().filter_map(|stretch| entries.stretch(stretch, &moves)).collect(),
+        plans: of_kind::<Plan>(stand).filter_map(|(number, plan)| entries.plan(number, plan?)).collect(),
+        ..Parts::default()
+    };
+    for (number, lock) in of_kind::<Lock>(stand) {
+        // A layer that does not read may be closed.
+        let lock = lock.map_or_else(|| Lock::read(Lock::PREFIX, &c600_kernel::json::Value::Null), Ok)?;
+        let holds = solve::Holds {
+            places: lock.holds.places.into_iter().collect(),
+            pieces: lock.holds.pieces.into_iter().collect(),
+            groups: lock.holds.groups.into_iter().collect(),
+            orbits: lock.holds.orbits.into_iter().collect(),
+        };
+        parts.groups.extend(holds.groups.iter().map(|name| (name.clone(), group(stand, name))));
+        parts.layers.insert(number, solve::Layer { name: None, on: lock.on, holds });
+    }
+    Ok(parts)
+}
+
+/// The records of a kind by their numbers, each with what it says, or `None` where it does not read.
+fn of_kind<K: Kept>(stand: &Stand) -> impl Iterator<Item = (u64, Option<K>)> {
+    let number = |name: &str| {
+        let number = name.strip_prefix(K::PREFIX)?;
+        number.parse().ok().filter(|n: &u64| n.to_string() == number)
+    };
+    let read = stand.iter().filter_map(|(name, held)| Some((number(name)?, K::from_payload(&held.payload))));
+    read.collect::<BTreeMap<_, _>>().into_iter()
+}
+
+/// The goals in the order of their time. One is open at a time, so each has ended when the next one begins.
+fn goals(stand: &Stand, entries: &Entries) -> Vec<solve::Goal> {
+    let mut goals: Vec<Goal> = of_kind::<Goal>(stand).filter_map(|(_, goal)| goal).collect();
+    goals.sort_by_key(|goal| goal.from);
+    let begins: Vec<u64> = goals.iter().map(|goal| entries.after(goal.from)).collect();
+    let goal = |(at, goal): (usize, &Goal)| {
+        let end = goal.to.map(|to| entries.after(to)).into_iter().chain(begins.get(at + 1).copied()).min();
+        solve::Goal { name: None, done: None, from: begins[at], to: end.map(|end| end.max(begins[at])) }
+    };
+    goals.iter().enumerate().map(goal).collect()
+}
+
+/// What the group of a layer holds now.
+fn group(stand: &Stand, name: &str) -> solve::Group {
+    let Some(held) = stand.get(name) else { return solve::Group::Missing };
+    if let Some(block) = Block::from_payload(&held.payload).filter(|_| name.starts_with(Block::PREFIX)) {
+        let members = block.members.into_iter();
+        return solve::Group::Block(
+            members
+                .map(|of| solve::BlockMember { place: of.place, piece: of.piece, exact: of.mode == BlockMode::Exact })
+                .collect(),
+        );
+    }
+    match SavedSet::from_payload(&held.payload) {
+        Ok(stored) if stored.set.kind == "position" => solve::Group::Places(stored.set.members.into_iter().collect()),
+        Ok(stored) => solve::Group::Pieces(stored.set.members.into_iter().collect()),
+        Err(_) => solve::Group::Missing,
+    }
+}
+
+impl Entries<'_> {
+    /// How many entries of the log stood after the action `order`.
+    fn after(&self, order: u64) -> u64 {
+        let next = self.told.partition_point(|(told, _)| *told <= order);
+        self.told.get(next).or(self.told.last()).map_or(0, |(_, entries)| *entries as u64)
+    }
+
+    /// The entry that opened the line, or began the solve, with this number: no entry for the first one.
+    fn began(&self, number: u64) -> Option<Option<String>> {
+        match number {
+            0 => Some(None),
+            order => self.c.nodes.get(&order).cloned().map(Some),
+        }
+    }
+
+    fn hidden(&self, number: u64, line: &Branch) -> Option<solve::Line> {
+        let line = solve::Line { line: self.began(number)?, name: None, dropped: line.dropped, opened: None };
+        line.dropped.then_some(line)
+    }
+
+    fn stretch(&self, stretch: &Stretch, moves: &Moves) -> Option<solve::Stretch> {
+        let (first, last) = (self.c.nodes.get(&stretch.first?)?, self.c.nodes.get(&stretch.last?)?);
+        let line = self.began(stretch.line)?;
+        let (first, last) = moves.joins(first, last).then(|| (first.clone(), last.clone()))?;
+        Some(solve::Stretch { name: None, line, first, last })
+    }
+
+    /// The plan of the solve with this number, or `None` where it says nothing but words.
+    fn plan(&self, number: u64, plan: Plan) -> Option<solve::Plan> {
+        let orbits = plan.orbits.into_iter().map(|(orbit, plan)| (orbit, of_orbit(plan)));
+        let plan = solve::Plan {
+            solve: self.began(number)?,
+            order: plan.order,
+            orbits: orbits.filter(|(_, plan)| plan.tool.is_some() || plan.buffers.is_some() || plan.aside).collect(),
+            tomorrow: None,
+            told: plan.told,
+        };
+        (!plan.order.is_empty() || !plan.orbits.is_empty() || plan.told.is_some()).then_some(plan)
+    }
+}
+
+fn of_orbit(plan: OrbitPlan) -> solve::OrbitPlan {
+    let tool = plan.tool.map(|tool| match tool {
+        PlanTool::Macro { record, version } => solve::Tool::Macro { record, version },
+        PlanTool::Module { module } => solve::Tool::Module(module),
+    });
+    let sides = [0, 1].map(|side| plan.buffers.get(side).copied());
+    solve::OrbitPlan { note: None, tool, buffers: sides[0].map(|_| sides), aside: plan.aside }
+}

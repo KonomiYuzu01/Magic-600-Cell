@@ -57,8 +57,8 @@ fn set<T: Ord + Clone>(of: &[T]) -> BTreeSet<T> {
 /// [`moves`] with each part, each member of each form set at least once and null or empty at least once.
 fn full() -> Log {
     let mut log = moves();
-    let goal = |name: &str, done: Option<&str>, from, to| Goal {
-        name: name.to_owned(),
+    let goal = |name: Option<&str>, done: Option<&str>, from, to| Goal {
+        name: name.map(str::to_owned),
         done: done.map(str::to_owned),
         from,
         to,
@@ -71,9 +71,9 @@ fn full() -> Log {
     let last = PIECES as u64 - 1;
     log.solve = Parts {
         goals: vec![
-            goal("Cross", Some("ring-count(4) == 0"), 0, Some(2)),
-            goal("", None, 2, Some(2)),
-            goal("Ring", None, 5, None),
+            goal(Some("Cross"), Some("ring-count(4) == 0"), 0, Some(2)),
+            goal(None, None, 2, Some(2)),
+            goal(Some("Ring"), None, 5, None),
         ],
         lines: vec![
             line(None, some("first"), false, None),
@@ -86,7 +86,7 @@ fn full() -> Log {
             (
                 1,
                 Layer {
-                    name: "Cross".to_owned(),
+                    name: some("Cross"),
                     on: true,
                     holds: Holds { places: set(&[0, 812, last]), pieces: set(&[7]), groups, orbits: set(&[3]) },
                 },
@@ -94,12 +94,12 @@ fn full() -> Log {
             (
                 2,
                 Layer {
-                    name: String::new(),
+                    name: None,
                     on: false,
                     holds: Holds { groups: set(&["set/ring".to_owned(), "set/own".to_owned()]), ..Holds::default() },
                 },
             ),
-            (10, Layer { name: "Nothing".to_owned(), on: true, holds: Holds::default() }),
+            (10, Layer { name: some("Nothing"), on: true, holds: Holds::default() }),
         ]),
         groups: BTreeMap::from([
             ("set/ring".to_owned(), Group::Places(set(&[5, 6]))),
@@ -237,7 +237,7 @@ fn the_extensions_have_this_form() {
     assert!(written.iter().all(|(name, required, _)| *required == (name == CLOSED)), "only a closed layer is required");
     let last = PIECES - 1;
     let form = [
-        r#"[{"done":"ring-count(4) == 0","from":"0","name":"Cross","to":"2"},{"done":null,"from":"2","name":"","to":"2"},
+        r#"[{"done":"ring-count(4) == 0","from":"0","name":"Cross","to":"2"},{"done":null,"from":"2","name":null,"to":"2"},
             {"done":null,"from":"5","name":"Ring","to":null}]"#,
         r#"{"lines":[{"dropped":false,"line":null,"name":"first","opened":null},{"dropped":true,"line":"5","name":null,"opened":null},
             {"dropped":false,"line":"t1","name":"try","opened":"7"}],"stands":[{"line":"t1","solve":null}]}"#,
@@ -248,7 +248,7 @@ fn the_extensions_have_this_form() {
             {{"holds":{{"groups":[],"orbits":[],"pieces":[],"places":[]}},"layer":"10","name":"Nothing"}}]}}"#
         ),
         r#"{"groups":[{"group":"set/own","kind":"identity","members":[9]}],
-            "layers":[{"holds":{"groups":["set/own","set/ring"],"orbits":[],"pieces":[],"places":[]},"layer":"2","name":""}]}"#,
+            "layers":[{"holds":{"groups":["set/own","set/ring"],"orbits":[],"pieces":[],"places":[]},"layer":"2","name":null}]}"#,
         r#"[{"orbits":{"0":{"aside":false,"buffers":null,"note":null,"tool":null},"34":{"aside":true,"buffers":[812,null],"note":null,"tool":{"module":"cycles@3"}},
             "4":{"aside":false,"buffers":[812,40],"note":"with the long cycle","tool":{"record":"macro/ring","version":"2"}}},
             "order":[4,1,7],"solve":null,"told":true,"tomorrow":"finish the third ring"},{"orbits":{},"order":[],"solve":"5","told":null,"tomorrow":null}]"#,
@@ -504,12 +504,8 @@ fn a_reader_keeps_what_it_may_and_refuses_what_it_must() {
 /// The writer makes nothing that the reader refuses: what a solve must not hold is a problem of the export.
 #[test]
 fn the_writer_refuses_what_the_reader_would() {
-    let layer = |orbit: u64| Layer {
-        name: String::new(),
-        on: true,
-        holds: Holds { orbits: set(&[orbit]), ..Holds::default() },
-    };
-    let goal = |from, to| Goal { name: "a".to_owned(), done: None, from, to };
+    let layer = |orbit: u64| Layer { name: None, on: true, holds: Holds { orbits: set(&[orbit]), ..Holds::default() } };
+    let goal = |from, to| Goal { name: some("a"), done: None, from, to };
     let stretch = |line: Option<&str>, first: &str, last: &str| Stretch {
         name: None,
         line: line.map(str::to_owned),

@@ -47,6 +47,7 @@
 pub mod backup;
 pub(crate) mod generation;
 mod links;
+mod parts;
 mod passing;
 mod pictures;
 mod shelves;
@@ -1206,7 +1207,10 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     });
     let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
     let mut desk = Desk::default();
+    let mut told = Vec::new();
     for t in &history.transactions {
+        // An action without an entry of its own says as much as the one before it.
+        told.push((t.order, log.moves.len()));
         let stands = t.stands_in(table);
         if (stands.is_none() && of_the_window(t, table)) || desk.took(t) {
             continue;
@@ -1291,6 +1295,8 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         let node = WorkspaceStep { parent: c.head.clone(), what, value: in_log(value) };
         c.node(&mut log, t.order, MoveAction::Workspace(node), state);
     }
+    told.push((u64::MAX, log.moves.len()));
+    log.solve = parts::parts(&Passing::formed(history), &parts::Entries { c: &c, moves: &log.moves, told: &told })?;
     let state = c.state(&genesis.digest);
     for (what, value) in desk.results(&passes) {
         let node = WorkspaceStep { parent: c.head.clone(), what: what.to_owned(), value: in_log(value) };
