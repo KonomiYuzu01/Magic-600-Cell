@@ -3,8 +3,9 @@
 //!
 //! **What counts** is an action of the solver's in an open solve of their own, made since this program opened it. So
 //! nothing counts of a practice copy, of a measured run, of what the solve held when it was opened, which another person or
-//! another computer may have done, of a played recording, and of a solve that began with an imported log. What was done
-//! before the program was killed is read when that solve is opened again ([`c600_overlay::uses`]).
+//! another computer may have done, and of a solve that began with an imported log. A recording that is played waits for the
+//! solver's hand before each turn, each commit and each macro that is saved. What was done before the program was killed is
+//! read when that solve is opened again ([`c600_overlay::uses`]).
 //!
 //! Nothing here refuses, slows or changes a command, and nothing of it goes into the solve. A mark and a share say what was
 //! done. They never say how good it was, or what to do next.
@@ -15,8 +16,8 @@ use std::time::Duration;
 use c600_command::kept::{Kept, Lock};
 use c600_command::macros::MACRO_PREFIX;
 use c600_command::{
-    is_played, Alphabet, CommandLayer, Error, Macro, MomentKind, Origin, RecordValue, TransactionKind,
-    JUMBLE_TWIST_ROW, MACRO_SAVE_ROW, TWIST_ROW,
+    Alphabet, CommandLayer, Error, Macro, MomentKind, Origin, RecordValue, TransactionKind, JUMBLE_TWIST_ROW,
+    MACRO_SAVE_ROW, TWIST_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_overlay::uses::{Held, Opening, Share};
@@ -141,7 +142,7 @@ fn acts(layer: &Layer, epoch: u64, after: u64) -> Result<Vec<Act>, Error> {
     let mut acts: Vec<Act> = layer.store().history_reader().read_transactions(|all| {
         // The newest first, so that a long journal is not read from its beginning.
         let new = all.iter().rev().take_while(|t| t.order > after);
-        let new = new.filter(|t| t.revision.epoch == epoch && !is_played(&t.command));
+        let new = new.filter(|t| t.revision.epoch == epoch);
         new.map(|t| Act {
             order: t.order,
             kind: t.kind,
@@ -215,7 +216,7 @@ fn at_once(layer: &Layer, undo: &Act, epoch: u64) -> bool {
         let again = between.filter(|t| t.kind == TransactionKind::Undo && t.target == Some(target)).count() > 0;
         let made = all.iter().rev().find(|t| t.order <= target).filter(|t| t.order == target)?;
         let twist = [TWIST_ROW, JUMBLE_TWIST_ROW].contains(&made.row.as_str());
-        (twist && !again && made.revision.epoch == epoch && !is_played(&made.command)).then_some(())
+        (twist && !again && made.revision.epoch == epoch).then_some(())
     });
     let soon =
         || layer.made_at(undo.order)?.duration_since(layer.made_at(target)?).ok().filter(|time| *time <= AT_ONCE);
@@ -259,16 +260,8 @@ fn brings_home(layer: &mut Layer, order: u64) -> Option<bool> {
 /// Whether Jumble was on for turns that changed the puzzle, when `exit` switched it off.
 fn behind_turns(layer: &Layer, exit: &Act) -> bool {
     let read = layer.store().history_reader().read_transactions(|all| {
-        let before = all.iter().rev().skip_while(|t| t.order >= exit.order);
-        let (mut turned, mut began) = (false, None);
-        for t in before {
-            if t.kind == TransactionKind::Crossing {
-                began = Some(t.pre != exit.post);
-                break;
-            }
-            turned |= matches!(t.kind, TransactionKind::JumbleMove | TransactionKind::JumbleWord);
-        }
-        turned && began == Some(true)
+        let mut before = all.iter().rev().skip_while(|t| t.order >= exit.order);
+        before.find(|t| t.kind == TransactionKind::Crossing).is_some_and(|crossing| crossing.pre != exit.post)
     });
     read.unwrap_or(false)
 }

@@ -787,7 +787,7 @@ pub use receipt::{
     Receipt, ResultRef, Revision, Status,
 };
 pub use recording::{
-    eligibility, is_played, ActionEntry, ChildOutcome, Conversion, Eligibility, MemoryRecorder, ModuleVersions, Pending,
+    eligibility, ActionEntry, ChildOutcome, Conversion, Eligibility, MemoryRecorder, ModuleVersions, Pending,
     PlayStatus, PlaybackState, Recorded, RecordedStep, Recorder, Recording, Stop, Target, JOB_STOP_ROW,
     PLAYBACK_FORMAT, RECORDING_CONVERT_ROW, RECORDING_FORMAT, RECORDING_PLAY_ROW, RECORDING_START_ROW,
     RECORDING_STOP_ROW,

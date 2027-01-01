@@ -173,6 +173,18 @@ impl Try {
         self.missing(json::object([]))
     }
 
+    /// What the review page says that the solver made in the copy of `level`.
+    pub fn made(&self, level: &str) -> Vec<(String, String)> {
+        let list = self.list();
+        let held = |key: &str| at(&list, key).as_array().unwrap().to_vec();
+        let of = |row: &Value| word(row, "level") == level;
+        let mut parts = ["parts", "branches"].into_iter().flat_map(held);
+        let part = parts.find(|part| at(part, "levels").as_array().unwrap().iter().any(of)).unwrap();
+        let page = self.ask(&json::object([("review", at(&part, "part"))])).unwrap();
+        let made = at(at(&page, "levels").as_array().unwrap().iter().find(|row| of(row)).unwrap(), "made");
+        made.as_array().unwrap().iter().map(|made| (word(made, "kind"), word(made, "name"))).collect()
+    }
+
     pub fn marked(&self, level: &str) -> bool {
         let list = self.list();
         let held = |key: &str| at(&list, key).as_array().unwrap().to_vec();

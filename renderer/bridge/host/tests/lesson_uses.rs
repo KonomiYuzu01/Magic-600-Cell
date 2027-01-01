@@ -1,7 +1,7 @@
 //! The second mark of a level, the shares and the review page (W9, `docs/progress/1.0/wiring-2/W9.md` section 8): what must
 //! never happen.
 //!
-//! - M13: a mark or a share comes from a practice copy, from another person's log or solve, from a recording that is
+//! - M13: a mark or a share comes from a practice copy, a measured run, another person's log or solve, a recording that is
 //!   played, or from what a solve held before this program opened it.
 //! - M14: a mark is lost over a restart, or an action is counted twice.
 //! - M15: a solve that is opened only to read changes anything.
@@ -34,6 +34,7 @@ mod research {
     }
 }
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -107,14 +108,33 @@ fn mixed(run: &Try) -> i64 {
     (1..=600).flat_map(|turn| [turn, -turn]).find(made).expect("one turn")
 }
 
-/// A piece that is home after `word` and was not before it, in a mixed solve that one turn `mix` made.
-fn comes_home(mix: i64, word: &[i64]) -> i64 {
+/// Every piece before and after `word` in a mixed solve that one turn `mix` made.
+fn both(mix: i64, word: &[i64]) -> Vec<(c600_kernel::PiecePosition, c600_kernel::PiecePosition)> {
     let before = turned(&kernel().solved(), &[mix]);
     let after = turned(&before, word);
     let all: Vec<i64> = (0..c600_kernel::PIECES as i64).collect();
     let (before, after) = (kernel().positions(&before, &all).unwrap(), kernel().positions(&after, &all).unwrap());
-    let mut both = before.iter().zip(&after);
-    both.find(|(before, after)| !before.position_correct() && after.solved()).unwrap().0.piece as i64
+    before.into_iter().zip(after).collect()
+}
+
+/// A piece that is home after `word` and was not before it.
+fn comes_home(mix: i64, word: &[i64]) -> i64 {
+    let both = both(mix, word);
+    both.iter().find(|(before, after)| !before.position_correct() && after.solved()).unwrap().0.piece as i64
+}
+
+/// Whether a piece of the orbit of `piece` was home before `word` and is not after it.
+fn loses_another(mix: i64, word: &[i64], piece: i64) -> bool {
+    let orbits = kernel().position_orbits();
+    let mut orbit = both(mix, word).into_iter().filter(|(before, _)| orbits[before.piece] == orbits[piece as usize]);
+    orbit.any(|(before, after)| before.position_correct() && !after.position_correct())
+}
+
+/// Another place of its orbit.
+fn a_neighbour(piece: i64) -> i64 {
+    let orbits = kernel().position_orbits();
+    let same = |place: &i64| *place != piece && orbits[*place as usize] == orbits[piece as usize];
+    (0..orbits.len() as i64).find(same).unwrap()
 }
 
 fn orbits_of(word: &[i64]) -> Vec<i64> {
@@ -130,6 +150,29 @@ fn left_alone(word: &[i64]) -> i64 {
 
 fn twist(run: &Try) {
     run.done("twist.apply", rotation(3));
+}
+
+/// A word that a program of the solver's made and that they saved as a macro.
+fn a_programs_macro(run: &Try) {
+    use c600_run::provenance::{canonical, program, Author, Producer, Profile};
+    let producer = Producer {
+        contract: c600_tools::tool::contract(),
+        checker: None,
+        author: Author::Own,
+        module: c600_digest::sha256(b"a module"),
+        entry: "run".into(),
+        profile: Profile::Solving,
+    };
+    let block = String::from_utf8(canonical(&program(&producer, false, &[]))).unwrap();
+    let kept = [("record", text("made")), ("payload", ints(&WORD)), ("provenance", text(&block))];
+    run.done("workspace.set", json::object(kept));
+    let word = json::object([("record", text("made"))]);
+    run.done("macro.save", json::object([("name", text("made")), ("word", word), ("confirm", Value::Bool(true))]));
+}
+
+fn redo(run: &Try) {
+    let hint = at(&run.stand.status(), "mechanical/redo");
+    run.done("session.redo", json::object([("hint", hint), ("confirm", Value::Bool(true))]));
 }
 
 /// The same program started again, with the same settings and the solve of its home.
@@ -159,6 +202,8 @@ fn a_first_time_in_an_own_solve_is_marked_and_lasts() {
     let word = [vec![-mix], few()].concat();
     run.macro_of("idle", &[1, -1]);
     assert_eq!(used(&run), NOTHING, "the macro turns nothing");
+    a_programs_macro(&run);
+    assert_eq!(used(&run), NOTHING, "the macro is a program's");
     let theirs = run.imported("theirs", &word);
     assert_eq!(used(&run), ["LV7"]);
 
@@ -174,9 +219,25 @@ fn a_first_time_in_an_own_solve_is_marked_and_lasts() {
     run.commit();
     let other = used(&run);
     run.undo();
+    let elsewhere = json::object([("piece", Value::Int(piece)), ("destination", Value::Int(a_neighbour(piece)))]);
     run.target(piece);
+    run.done("target.current.set", elsewhere);
     run.commit();
-    assert_eq!(used(&run), ["LV7", "LV8", "LV14"], "{other:?}");
+    assert_eq!(used(&run), ["LV7", "LV14"], "the Target was another place, {other:?}");
+    run.undo();
+    // This one brings its piece home too, and another piece of the orbit away from home.
+    let costly = [-mix, 5];
+    let piece_of_it = comes_home(mix, &costly);
+    assert!(loses_another(mix, &costly, piece_of_it));
+    run.target(piece_of_it);
+    run.core(&run.macro_of("costly", &costly));
+    run.commit();
+    assert_eq!(used(&run), ["LV7", "LV14"]);
+    run.undo();
+    run.target(piece);
+    run.core(&mine());
+    run.commit();
+    assert_eq!(used(&run), ["LV7", "LV8", "LV14"]);
     run.undo();
     block(&run, piece);
     run.commit();
@@ -255,14 +316,15 @@ fn a_share_counts_the_turns_and_commits_of_the_solver() {
     let run = begun("shares");
     twist(&run);
     run.undo();
-    assert_eq!(share(&run, "LV2"), (1, 1));
+    redo(&run);
+    run.undo();
+    assert_eq!(share(&run, "LV2"), (1, 1), "a turn counts once");
     twist(&run);
     assert_eq!(share(&run, "LV2"), (1, 2));
     std::thread::sleep(LATER);
     run.undo();
     assert_eq!(share(&run, "LV2"), (1, 2));
-    let hint = at(&run.stand.status(), "mechanical/redo");
-    run.done("session.redo", json::object([("hint", hint), ("confirm", Value::Bool(true))]));
+    redo(&run);
     run.undo();
     assert_eq!((share(&run, "LV2"), share(&run, "LV6"), share(&run, "LV4")), ((1, 2), (0, 0), (0, 0)));
 
@@ -273,11 +335,17 @@ fn a_share_counts_the_turns_and_commits_of_the_solver() {
     run.turn(&few());
     assert_eq!((share(&run, "LV6"), share(&run, "LV4")), ((2, 2), (1, 2)));
     run.lock(&[]);
+    let none = || Value::Array(Vec::new());
+    let holds = [("places", none()), ("pieces", none()), ("groups", none()), ("orbits", ints(&[held]))];
+    let open = [("name", text("open")), ("holds", json::object(holds)), ("on", Value::Bool(false))];
+    run.done("protection.layer.save", json::object(open));
+    run.turn(&few());
+    assert_eq!((share(&run, "LV6"), share(&run, "LV4")), ((3, 3), (1, 3)), "the layer is open");
     run.layer("mine", &[held], &[]);
     run.turn(&few());
-    assert_eq!((share(&run, "LV6"), share(&run, "LV4")), ((3, 3), (2, 3)));
+    assert_eq!((share(&run, "LV6"), share(&run, "LV4")), ((4, 4), (2, 4)));
     run.undo();
-    assert_eq!((share(&run, "LV2"), share(&run, "LV6"), share(&run, "LV4")), ((1, 2), (3, 3), (2, 3)));
+    assert_eq!((share(&run, "LV2"), share(&run, "LV6"), share(&run, "LV4")), ((1, 2), (4, 4), (2, 4)));
 }
 
 /// A lock on an orbit that is not finished keeps nothing solved.
@@ -288,6 +356,33 @@ fn a_lock_on_an_open_orbit_is_no_lock_on_a_solved_one() {
     run.lock(&[left_alone(&few())]);
     run.turn(&few());
     assert_eq!(share(&run, "LV4"), (0, 1));
+}
+
+/// The number of LV13: pieces at home but turned, in the orbits whose pieces are all at home, and in no other ones.
+#[test]
+fn the_turned_pieces_of_the_open_solve_are_counted() {
+    let turned_pieces = |letters: &[i64]| {
+        let all: Vec<i64> = (0..c600_kernel::PIECES as i64).collect();
+        let pieces = kernel().positions(&turned(&kernel().solved(), letters), &all).unwrap();
+        let orbits = kernel().position_orbits();
+        let open: BTreeSet<i32> = pieces.iter().filter(|p| !p.position_correct()).map(|p| orbits[p.piece]).collect();
+        let held: Vec<_> = pieces.iter().filter(|p| p.position_correct() && !p.solved()).collect();
+        (held.iter().filter(|p| !open.contains(&orbits[p.piece])).count() as i64, held.len() as i64)
+    };
+    let run = begun("turned");
+    let count = || at(&level(&run, "LV13"), "share/count").as_i64().unwrap();
+    assert_eq!(count(), 0);
+    // Two pieces of one orbit are turned where they stand.
+    let word = [4, 5, -4, -5];
+    run.turn(&word);
+    let (counted, all) = turned_pieces(&word);
+    assert!(counted > 0);
+    assert_eq!(count(), counted);
+    let more = (1..=1200).map(|turn| [&word[..], &[turn]].concat());
+    let more =
+        more.take(50).find(|word| turned_pieces(word).0 < turned_pieces(word).1).expect("a piece in an open orbit");
+    run.turn(&more[word.len()..]);
+    assert_eq!(count(), turned_pieces(&more).0, "{counted} of {all}");
 }
 
 /// M13: nothing of a practice copy counts, whatever is done there.
@@ -316,26 +411,31 @@ fn a_measured_run_marks_nothing() {
     let before = kept(&run);
     let folder = run.home.join("run");
     std::fs::create_dir(&folder).unwrap();
-    let (at, menu) = (folder.to_str().unwrap(), stand::menu());
+    let (to, menu) = (folder.to_str().unwrap(), stand::menu());
     let menu = menu.to_str().unwrap();
     // SAFETY: the texts live through the call.
     let code = unsafe {
-        let ((at, len), (menu, menu_len)) = ((at.as_ptr(), at.len()), (menu.as_ptr(), menu.len()));
+        let ((to, len), (menu, menu_len)) = ((to.as_ptr(), to.len()), (menu.as_ptr(), menu.len()));
         let none = std::ptr::null_mut();
-        m6h_open_session(run.stand.host, M6H_PUZZLE_JUMBLE_OFF, at, len, menu, menu_len, std::ptr::null(), 0, none)
+        m6h_open_session(run.stand.host, M6H_PUZZLE_JUMBLE_OFF, to, len, menu, menu_len, std::ptr::null(), 0, none)
     };
     run.stand.must(code);
     run.macro_of("mine", &WORD);
     twist(&run);
     assert!(untouched(&run));
+    assert_eq!(at(&level(&run, "LV13"), "share"), Value::Null);
     run.stand.close().unwrap();
     assert_eq!(kept(&run), before);
 }
 
 /// Turns that move pieces of some orbits only: those that make the start of LV14.
 fn few() -> Vec<i64> {
+    turns_of("LV14")
+}
+
+fn turns_of(level: &str) -> Vec<i64> {
     let source = include_str!("../src/bin/c600-k2-lessons/turns.rs");
-    let at = source.find("\"LV14\"").expect("the maker's turns");
+    let at = source.find(&format!("\"{level}\"")).expect("the maker's turns");
     let list = source[at..].split_once('[').unwrap().1.split_once(']').unwrap().0;
     list.split(',').map(|turn| turn.trim().parse().unwrap()).collect()
 }
@@ -351,14 +451,21 @@ fn another_persons_solve_marks_nothing_and_is_read_without_a_trace() {
     theirs.undo();
     theirs.turn(&[-mix]);
     assert_eq!(used(&theirs), ["LV7", "LV14", "LV15"]);
-    theirs.stand.close().unwrap();
 
     let here = begun("here");
     twist(&here);
     here.stand.close().unwrap();
     let before = kept(&here);
+    twist(&theirs);
+    theirs.stand.close().unwrap();
     here.stand.resume(&theirs.home.join("solve")).unwrap();
-    assert!(used(&here).is_empty() && share(&here, "LV2") == (0, 1));
+    here.undo();
+    assert!(
+        used(&here).is_empty() && share(&here, "LV2") == (0, 1),
+        "their turn was taken back, and it was none of ours"
+    );
+    here.stand.close().unwrap();
+    here.stand.resume(&theirs.home.join("solve")).unwrap();
     here.stand.close().unwrap();
     assert_eq!(kept(&here), before);
     here.stand.resume(&theirs.home.join("solve")).unwrap();
@@ -389,23 +496,20 @@ fn a_solve_from_an_imported_log_marks_nothing() {
     run.stand.done("session.new", json::object([])).unwrap_err();
 }
 
-/// M13: a played recording is no hand's work.
+/// M13: a recording that is played turns nothing and saves no macro by itself. It waits for the solver's hand there.
 #[test]
 fn a_played_recording_marks_nothing() {
     let run = begun("played");
     run.done("recording.start", json::object([("name", text("r"))]));
-    run.macro_of("mine", &WORD);
+    twist(&run);
     run.done("recording.stop", json::object([("recording", text("r"))]));
-    assert_eq!(used(&run), ["LV7"]);
-    let other = program(&folder("player"));
-    run.stand.close().unwrap();
-    other.stand.resume(&run.home.join("solve")).unwrap();
-    let after = other.stand.latest();
-    let sent = other.stand.send("recording.play", &json::object([("recording", text("r"))]));
-    let (answer, _) = sent.unwrap();
-    other.stand.ended(&word(&answer, "command"), after, Duration::from_secs(10));
-    other.stand.settle();
-    assert!(untouched(&other));
+    let (head, after) = (run.head(), run.stand.latest());
+    let (answer, _) = run.stand.send("recording.play", &json::object([("recording", text("r"))])).unwrap();
+    let ended = run.stand.ended(&word(&answer, "command"), after, Duration::from_millis(500));
+    assert_eq!(ended.map(|receipt| word(&receipt, "status")).as_deref(), Some("completed"));
+    let recordings = at(&run.stand.documents().unwrap(), "recordings");
+    assert_eq!(at(&recordings.as_array().unwrap()[0], "steps"), Value::Int(1), "the turn is in it");
+    assert_eq!((share(&run, "LV2"), run.head()), ((0, 1), head));
 }
 
 /// M14: a program that was killed has written the marks at once, and what it had only counted is read again, once, when the
@@ -414,19 +518,20 @@ fn a_played_recording_marks_nothing() {
 fn a_killed_program_loses_nothing_and_counts_nothing_twice() {
     let run = begun("killed");
     let home = run.home.clone();
-    let before = run.stand.latest();
+    twist(&run);
     run.macro_of("mine", &WORD);
     twist(&run);
     run.undo();
-    twist(&run);
     run.turn(&WORD);
-    assert!(run.stand.latest() > before);
+    let text = String::from_utf8(kept(&run)).unwrap();
     drop(run);
-    let text = String::from_utf8(std::fs::read(home.join("user/lesson-uses.json")).unwrap()).unwrap();
-    assert!(text.contains(r#""used":["LV7"]"#) && !text.contains("LV2"), "{text}");
+    assert!(text.contains(r#""LV2":{"of":1,"times":0}"#) && text.contains(r#""used":["LV7"]"#), "{text}");
     let other = program(&folder("other"));
     other.stand.resume(&home.join("solve")).unwrap();
     assert!(untouched(&other));
+    twist(&other);
+    other.undo();
+    other.turn(&WORD);
     other.stand.close().unwrap();
     for _ in 0..2 {
         let run = again(&home);
@@ -493,16 +598,21 @@ fn a_file_that_cannot_be_written_stops_no_command() {
     assert_eq!(kept(&run), later);
 }
 
-fn review(run: &Try, part: &str) -> Value {
-    run.ask(&json::object([("review", text(part))])).unwrap()
+/// M14: a damaged file is kept aside, what this program knows is written anew, and the list says it once.
+#[test]
+fn a_damaged_file_is_told_once_and_loses_nothing() {
+    let run = begun("damaged");
+    run.macro_of("mine", &WORD);
+    assert_eq!(used(&run), ["LV7"]);
+    std::fs::write(run.home.join("user/lesson-uses.json"), b"{").unwrap();
+    let list = run.list();
+    assert!(word(&list, "marks/line").contains("lesson-uses.set-aside-1.json"));
+    assert_eq!(at(&run.list(), "marks/line"), Value::Null);
+    assert_eq!(used(&run), ["LV7"]);
 }
 
-fn made(run: &Try, part: &str, name: &str) -> Vec<(String, String)> {
-    let page = review(run, part);
-    let levels = at(&page, "levels").as_array().unwrap().to_vec();
-    let level = levels.into_iter().find(|row| word(row, "level") == name).unwrap();
-    let things = at(&level, "made").as_array().unwrap().to_vec();
-    things.iter().map(|made| (word(made, "kind"), word(made, "name"))).collect()
+fn review(run: &Try, part: &str) -> Value {
+    run.ask(&json::object([("review", text(part))])).unwrap()
 }
 
 /// M17: the page shows what the learner made in the copy until they passed the level, and keeps it when the copy is gone.
@@ -510,21 +620,22 @@ fn made(run: &Try, part: &str, name: &str) -> Vec<(String, String)> {
 fn the_review_page_keeps_what_was_made_in_a_copy() {
     let run = Try::new("LV7");
     run.macro_of("star", &WORD);
-    assert_eq!(made(&run, "L3", "LV7"), [], "the level is not passed");
+    assert!(!run.undone().is_empty());
+    assert_eq!(run.made("LV7"), [], "the level is not passed");
     let orbits = orbits_of(&WORD);
     let star = json::object([("record", text("macro/star")), ("version", Value::Int(1))]);
     let answer = json::object([("macro", star), ("orbits", ints(&orbits)), ("three_cycle", Value::Bool(false))]);
     assert_eq!(run.missing(answer), NOTHING);
     run.macro_of("later", &WORD);
     let star = vec![("macro".to_owned(), "star".to_owned())];
-    assert_eq!(made(&run, "L3", "LV7"), star);
+    assert_eq!(run.made("LV7"), star);
     assert!(untouched(&run), "a copy is no use of the skill");
     let home = run.home.clone();
     run.stand.close().unwrap();
     drop(run);
     std::fs::remove_dir_all(home.join("LV7")).unwrap();
     let run = program(&home);
-    assert_eq!(made(&run, "L3", "LV7"), star);
+    assert_eq!(run.made("LV7"), star);
     let page = review(&run, "L3");
     assert_eq!(at(&page, "passed"), Value::Bool(false));
     assert_eq!((word(&page, "name"), word(&page, "next/part")), ("Buffers and stars".to_owned(), "L4".to_owned()));
@@ -543,14 +654,14 @@ fn the_review_page_has_each_kind_of_thing_and_none_of_the_start() {
     run.layer("solved", &[12], &[]);
     assert_eq!(run.undone(), NOTHING);
     let pair = |kind: &str, name: &str| (kind.to_owned(), name.to_owned());
-    assert_eq!(made(&run, "L2", "LV4"), [pair("lock", "solved"), pair("locked_orbit", "12")]);
-    assert_eq!(made(&run, "L2", "LV3"), []);
+    assert_eq!(run.made("LV4"), [pair("lock", "solved"), pair("locked_orbit", "12")]);
+    assert_eq!(run.made("LV3"), []);
 
     let run = Try::new("LV14");
     run.turn(&back(&few()));
     assert_eq!(run.undone(), NOTHING);
-    let orbits = made(&run, "L5", "LV14");
-    assert!(!orbits.is_empty() && orbits.iter().all(|(kind, _)| kind == "finished_orbit"));
+    let orbits = orbits_of(&few()).into_iter().map(|orbit| pair("finished_orbit", &orbit.to_string()));
+    assert_eq!(run.made("LV14"), orbits.collect::<Vec<_>>(), "the others were finished at the start");
 }
 
 #[test]

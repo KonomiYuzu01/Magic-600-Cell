@@ -283,8 +283,7 @@ impl Copy<'_> {
             }
             Deed::Orientation { pieces } => self.orientation(pieces, said("groups")),
             Deed::ExactOrbit => {
-                let begun = self.exact_orbits(0)?;
-                let done = self.exact_orbits_now()?.iter().any(|orbit| !begun.contains(orbit));
+                let done = !self.finished_here()?.is_empty();
                 let yes = "An orbit is finished exactly that was not at the start.";
                 Ok(vec![point("deed", done, yes, "No orbit more than at the start is finished exactly.")])
             }
@@ -436,6 +435,12 @@ impl Copy<'_> {
     fn exact_orbits(&mut self, order: u64) -> Result<BTreeSet<usize>, Error> {
         let state = self.state(order)?;
         self.exact_orbits_of(&state)
+    }
+
+    /// The orbits that are finished now and were not at the start of the copy.
+    pub(super) fn finished_here(&mut self) -> Result<BTreeSet<usize>, Error> {
+        let before = self.exact_orbits(0)?;
+        Ok(self.exact_orbits_now()?.difference(&before).copied().collect())
     }
 
     fn exact_orbits_now(&self) -> Result<BTreeSet<usize>, Error> {
@@ -923,8 +928,8 @@ pub(super) fn own(origin: &Value) -> bool {
     origin.get("label") == Some(&Value::Null) && !matches!(kind, None | Some("program" | "imported"))
 }
 
-/// The phases of the draft, or else of a work sheet, whose word the commit `order` made, from the records as they stood then. Of
-/// the phases, `fresh` are those that were written since the commit before.
+/// The phases of the draft, or else of a work sheet, whose word the commit `order` made, from the records as they stood
+/// then. Of the phases, `fresh` are those that were written since the commit before.
 fn drafted(records: &HashMap<&str, &RecordValue>, fresh: u8, order: u64, literal: &str) -> Option<Drafted> {
     let phases = PHASES.map(|phase| {
         let value = records.get(format!("{DRAFT}{phase}").as_str());

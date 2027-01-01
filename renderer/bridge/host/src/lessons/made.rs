@@ -8,7 +8,7 @@ use c600_command::{Macro, Worksheet, SAVED_SET_PREFIX};
 use c600_kernel::json::Value;
 use c600_overlay::uses::Made;
 
-use super::deeds::{LOCK_PREFIX, TARGET};
+use super::deeds::{Copy, Seen, LOCK_PREFIX, TARGET};
 use super::table::{lessons, Deed};
 use crate::ShellHost;
 
@@ -20,7 +20,8 @@ const BUFFER_PREFIX: &str = "solving/buffer/";
 ///
 /// - `macro`, `worksheet`, `set`, `filter`, and `lock` for a layer of locks, by the name that the solver gave it;
 /// - `block`: `home` or `current`;
-/// - `locked_orbit`, and `finished_orbit` in the level that asks for one, by the orbit's number;
+/// - `locked_orbit`, by the orbit's number, and in the level that asks for one `finished_orbit`, if it was not finished at
+///   the start;
 /// - `target` and `buffer`, by the number of the place that the solver named so;
 /// - `key`: the command that got a key of the solver's own.
 pub(super) fn things(shell: &mut ShellHost, level: &str) -> Vec<Made> {
@@ -46,7 +47,7 @@ pub(super) fn things(shell: &mut ShellHost, level: &str) -> Vec<Made> {
         } else if name == TARGET {
             ("target", place("destination"))
         } else if of(BUFFER_PREFIX).is_some() {
-            ("buffer", place("position").filter(|_| value.provenance == "buffer.assign"))
+            ("buffer", place("position"))
         } else {
             ("worksheet", Worksheet::from_payload(&value.payload).map(|_| name.clone()))
         };
@@ -54,9 +55,8 @@ pub(super) fn things(shell: &mut ShellHost, level: &str) -> Vec<Made> {
     }
     things.extend(layer.locked_orbits().iter().map(|orbit| ("locked_orbit", orbit.to_string())));
     if lesson.deed == Deed::ExactOrbit {
-        let progress = layer.kernel().progress(layer.snapshot()).map(|progress| progress.rows).unwrap_or_default();
-        let finished = progress.iter().filter(|row| row.solved == row.pieces);
-        things.extend(finished.map(|row| ("finished_orbit", row.orbit.to_string())));
+        let finished = Copy { layer, start: 0, seen: Seen::default() }.finished_here().unwrap_or_default();
+        things.extend(finished.iter().map(|orbit| ("finished_orbit", orbit.to_string())));
     }
     things.extend(key.map(|command| ("key", command)));
     things.into_iter().map(|(kind, name)| Made { kind: kind.to_owned(), name }).collect()

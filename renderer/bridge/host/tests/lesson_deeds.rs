@@ -181,6 +181,7 @@ fn lv5_names_the_roles_and_reads_them() {
     assign("B");
     assert_eq!(run.missing(answer(3415, in_target)), ["wanted_at", "held"]);
     assert_eq!(run.missing(answer(wanted_at, in_b)), NOTHING);
+    assert_eq!(run.made("LV5"), pairs(&[("buffer", "66"), ("target", "3415")]));
 }
 
 #[test]
@@ -370,6 +371,10 @@ fn turns_of(level: &str) -> Vec<i64> {
     list.split(',').map(|turn| turn.trim().parse().unwrap()).collect()
 }
 
+fn pairs(made: &[(&str, &str)]) -> Vec<(String, String)> {
+    made.iter().map(|(kind, name)| (kind.to_string(), name.to_string())).collect()
+}
+
 fn sheet(version: i64) -> Value {
     let reference = json::object([("record", text("sheet")), ("version", Value::Int(version))]);
     json::object([("worksheet", reference)])
@@ -442,6 +447,11 @@ fn lv9_uses_a_sheet_again_against_what_is_protected() {
     run.phase("Cleanup", &[-turn]);
     run.commit();
     assert_eq!(run.undone(), NOTHING);
+    let sheets = [("worksheet", "early"), ("worksheet", "own"), ("worksheet", "sheet")];
+    let others = [("lock", "Places"), ("target", "3415")];
+    let mut made = run.made("LV9");
+    made.sort_by_key(|(kind, _)| kind != "worksheet");
+    assert_eq!(made, pairs(&[&sheets[..], &others].concat()));
 }
 
 /// Places whose pieces are not home at the start of `level`.
@@ -541,21 +551,24 @@ fn lv11_tells_a_set_of_pieces_from_a_set_of_places() {
     assert_eq!(run.undone(), ["changed"]);
     assert_eq!(run.missing(changed("pieces")), ["changed"]);
     assert_eq!(run.missing(changed("places")), NOTHING);
+    assert_eq!(run.made("LV11"), pairs(&[("set", "the pieces"), ("set", "the places"), ("set", "two places")]));
 }
 
 #[test]
 fn lv12_gives_a_command_an_own_key() {
-    let run = Try::settings("LV12", folder("LV12"));
+    let mut run = Try::settings("LV12", folder("LV12"));
     run.stand.create(&run.home.join("solve"), false);
     // SAFETY: a live handle and readable bytes.
     run.stand.must(unsafe { m6h_overlay_lay(run.stand.host, PRODUCT.as_ptr(), PRODUCT.len()) });
+    let host = run.stand.host;
+    let done = |code: i32| assert_eq!(code, 0);
     let write = |parts: &str| {
         let overlay = format!(r#"{{"format": "magic600-overlay", "version": 1, {parts}}}"#);
         let mut id = 0;
         // SAFETY: a live handle, readable bytes and a writable id.
-        run.stand.must(unsafe { m6h_overlay_preview(run.stand.host, overlay.as_ptr(), overlay.len(), &mut id) });
+        done(unsafe { m6h_overlay_preview(host, overlay.as_ptr(), overlay.len(), &mut id) });
         // SAFETY: a live handle.
-        run.stand.must(unsafe { m6h_overlay_commit(run.stand.host, id) });
+        done(unsafe { m6h_overlay_commit(host, id) });
     };
     let key = r#""keymap": [{"key": "F8", "context": "global", "command": "display.frame.toggle"}]"#;
     write(key);
@@ -567,6 +580,14 @@ fn lv12_gives_a_command_an_own_key() {
     assert_eq!(run.undone(), ["deed"], "no key came with it");
     write(key);
     assert_eq!(run.undone(), NOTHING);
+    assert_eq!(run.made("LV12"), pairs(&[("key", "display.frame.toggle")]));
+    run.stand.close().unwrap();
+    run.stand.resume(&run.home.join("solve")).unwrap();
+    run.level = "LV15";
+    run.open("LV15");
+    run.turn(&back(&turns_of("LV15")));
+    assert_eq!(run.undone(), NOTHING);
+    assert_eq!(run.made("LV15"), [], "the key was given in another copy");
 }
 
 #[test]

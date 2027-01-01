@@ -420,6 +420,21 @@ mod tests {
         assert!(folder.uses().held().open.is_empty());
     }
 
+    /// A copied folder has the solve of its original, and both can be open at once, each in a window of its own.
+    #[test]
+    fn an_opening_ends_alone() {
+        let folder = Folder::new("alone");
+        let all = [opening("s", 7, 1), opening("s", 8, 2), opening("t", 7, 3)];
+        let mut windows = all.clone().map(|open| {
+            let mut uses = folder.uses();
+            uses.begin(open, vec![]);
+            uses
+        });
+        assert_eq!(folder.uses().held().open, all);
+        windows[0].end();
+        assert_eq!(folder.uses().held().open, all[1..]);
+    }
+
     /// A share waits for the next write. After a kill the opening says from where it is read again.
     #[test]
     fn a_killed_program_says_how_far_it_read() {
