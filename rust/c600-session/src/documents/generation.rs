@@ -371,7 +371,8 @@ pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: 
         // A stop during the look at the other generations ends that look, and does not take the place of the error.
         let op = if stop.load(Ordering::Acquire) { Opening::Refused(e.clone()) } else { Opening::Unread(e.clone()) };
         let (good, unreadable) = find_good(held, eff_menu.as_ref(), stop);
-        return held.with(|s| Ok((s.drafts.good, s.drafts.unreadable, s.drafts.opening) = (good, unreadable, op))).and(attempt);
+        let found = held.with(|s| Ok((s.drafts.good, s.drafts.unreadable, s.drafts.opening) = (good, unreadable, op)));
+        return found.and(attempt);
     }
     (sweep_if_locked(held), look(held, stop, make)).1
 }

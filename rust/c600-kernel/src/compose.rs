@@ -225,10 +225,7 @@ impl Windows {
             if at & (CHECK_STRIDE - 1) == CHECK_STRIDE - 1 && !ask.check() {
                 return None;
             }
-            if self.first[at] as usize == at
-                && self.count(at) > 1
-                && (at == 0 || self.count(at - 1) < self.count(at))
-            {
+            if self.first[at] as usize == at && self.count(at) > 1 && (at == 0 || self.count(at - 1) < self.count(at)) {
                 out.push((at, until[at] - at + WINDOW - 1));
             }
         }

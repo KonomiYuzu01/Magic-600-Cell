@@ -81,10 +81,8 @@ impl Snapshot {
                 Untitled(s) => (inventory::key(&s, &mut ids), None),
             };
             let Some(kind) = DocumentKind::named(&doc.kind) else {
-                unknown = Some(Error::new(
-                    VERSION,
-                    format!("document {id} has a kind from a newer version of this program"),
-                ));
+                unknown =
+                    Some(Error::new(VERSION, format!("document {id} has a kind from a newer version of this program")));
                 continue;
             };
             tabs.push(Tab { id, name, kind, saved: doc.saved, dirty: doc.dirty, contents: Arc::new(doc.contents) });
