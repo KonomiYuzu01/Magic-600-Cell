@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use c600_kernel::json::Value;
-use c600_kernel::{ORBITS, PIECES};
+use c600_kernel::{ORBITS, PIECES, SLOTS};
 
 use crate::log::{Extension, MoveAction, MoveEntry};
 use crate::problem::Problem;
@@ -129,6 +129,8 @@ pub struct BlockMember {
     pub piece: u64,
     /// Whether the piece stands right only when it is also turned right.
     pub exact: bool,
+    /// Where its stickers stand then, in the order of its home slots, or `None` when that is at home.
+    pub slots: Option<Vec<u64>>,
 }
 
 /// The solver's plan of the solve that `solve` began.
@@ -534,6 +536,7 @@ fn write_layers(parts: &Parts, on: bool) -> Option<Value> {
             ("place", number(member.place)),
             ("piece", number(member.piece)),
             ("exact", Value::Bool(member.exact)),
+            ("slots", member.slots.as_ref().map_or(Value::Null, |slots| list(slots, |slot| number(*slot)))),
         ])
     };
     let group = |(name, group): (&String, &Group)| {
@@ -619,7 +622,19 @@ fn read_group(f: &mut Fields<'_>) -> Result<Group, Problem> {
                 let (place_at, piece_at) = (f.path("place"), f.path("piece"));
                 let place = read_number(f.value("place")?, &place_at, PIECES)?;
                 let piece = read_number(f.value("piece")?, &piece_at, PIECES)?;
-                Ok(BlockMember { place, piece, exact: f.boolean("exact")? })
+                let (exact, slots_at) = (f.boolean("exact")?, f.path("slots"));
+                let slots = match f.value("slots")? {
+                    Value::Null => None,
+                    slots => {
+                        let slots = slots.as_array().filter(|slots| exact && !slots.is_empty());
+                        let slots = slots.ok_or_else(|| {
+                            let message = "a piece that is to be turned right has the list of its slots here, or null";
+                            Problem::format(&*slots_at, message)
+                        })?;
+                        Some(slots.iter().map(|slot| read_number(slot, &slots_at, SLOTS)).collect::<Result<_, _>>()?)
+                    }
+                };
+                Ok(BlockMember { place, piece, exact, slots })
             };
             objects(members, &at, member).map(Group::Block)
         }

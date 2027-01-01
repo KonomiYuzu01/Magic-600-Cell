@@ -1296,7 +1296,10 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         c.node(&mut log, t.order, MoveAction::Workspace(node), state);
     }
     told.push((u64::MAX, log.moves.len()));
-    log.solve = parts::parts(&Passing::formed(history), &parts::Entries { c: &c, moves: &log.moves, told: &told })?;
+    log.solve = parts::parts(
+        &Passing::formed(history),
+        &parts::Entries { c: &c, moves: &log.moves, told: &told, model: &genesis.identity.model_id },
+    )?;
     let state = c.state(&genesis.digest);
     for (what, value) in desk.results(&passes) {
         let node = WorkspaceStep { parent: c.head.clone(), what: what.to_owned(), value: in_log(value) };

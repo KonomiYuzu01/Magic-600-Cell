@@ -167,11 +167,8 @@ pub(crate) fn whole(folder: &Path, bytes: &[u8], publish: impl FnOnce(&Path) -> 
         }
     }
     let (new, mut out) = temporary(folder, |path| fs::OpenOptions::new().write(true).create_new(true).open(path))?;
-    // The file stays open until it has its name, so that no other program's sweep takes it for a leftover. On Windows the
-    // open file refuses the sweep, and a lock would stop whoever reads the file under its name; elsewhere the lock does.
-    if !cfg!(windows) {
-        let _ = out.try_lock();
-    }
+    // The file stays open until it has its name, so that no other program's sweep takes it for a leftover.
+    c600_platform::hold_while_open(&out);
     let _guard = Guard(new.clone(), entry_metadata(&new)?);
     let published = io::Write::write_all(&mut out, bytes).and_then(|()| out.sync_all()).and_then(|()| {
         durable_step("temp_sync", &new);

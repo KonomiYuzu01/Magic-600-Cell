@@ -316,7 +316,12 @@ public sealed class RepairPreview
         _ when first != Model.Scrub => OtherPart,
         _ => first > 0 && first < Model.Pending.Moves.Count ? null : NoPart,
     };
-    public string PartArgs(int first) => $"{{\"draft\":{{\"part\":{{\"first\":{first.ToString(CultureInfo.InvariantCulture)},\"preview\":{Facts!.Id.ToString(CultureInfo.InvariantCulture)}}}}}}}";
+    public string PartArgs(int first) => PreviewWords.PartArgs(Facts!.Id, first);
+
+    // The shown preview as the two views take it (PreviewPair): another word as the host gave it, or the staged letters' own, which
+    // the host built as a repair and which commits as a whole. Null where there is nothing to draw.
+    public HostWord? Shown => Foreign ?? (Facts is { Refusal: null, Id: > 0 } facts && Model.Pending is { } pending && CommitArgs() is { } args
+        ? new HostWord(facts, Letters.Count, pending.Source, CommitRow, args, Gate()) { Whole = pending.Source == Staged ? WholeStaged : WholeRepair } : null);
 
     // A word that the host previewed has its own call.
     public string CommitRow => Foreign?.Row ?? WordCommit.Row;

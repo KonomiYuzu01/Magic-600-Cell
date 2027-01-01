@@ -206,12 +206,13 @@ fn a_closed_layer_stands_in_the_log_with_what_it_holds() {
     };
     write(&mut history, "set.save", "set/ring", Some(set("position", vec![2, 8])));
     write(&mut history, "set.save", "set/own", Some(set("identity", vec![1])));
-    let member = BlockMember { place: 4, piece: 3, mode: BlockMode::Exact };
+    let member = BlockMember { place: 4, piece: 3, mode: BlockMode::Exact, slots: Some(vec![9, 7]) };
     write(&mut history, "block.add_current", "block/home", Some(Block { members: vec![member] }.to_payload()));
     keep(&mut history, "protection.layer.save", 1, &closed(&["set/ring", "set/lost", "block/home"]));
     keep(&mut history, "protection.layer.save", 2, &Lock { on: false, ..closed(&["set/own"]) });
     keep(&mut history, "protection.layer.save", 3, &closed(&[]));
-    write(&mut history, "protection.layer.remove", "lock/3", None);
+    // A layer that is taken away leaves its record with nothing in it.
+    write(&mut history, "protection.layer.remove", "lock/3", Some(Value::Null));
     // A set that another row wrote since is none that can be judged.
     write(&mut history, "workspace.set", "set/own", Some(text(OWN)));
     let parsed = session_log(&common::kernel(), &Table::h08(), &history).unwrap();
@@ -227,7 +228,7 @@ fn a_closed_layer_stands_in_the_log_with_what_it_holds() {
     let layer = |on, groups: &[&str]| solve::Layer { name: None, on, holds: holds(groups) };
     let layers = [(1, layer(true, &["set/ring", "set/lost", "block/home"])), (2, layer(false, &["set/own"]))];
     assert_eq!(log.solve.layers, layers.into());
-    let member = solve::BlockMember { place: 4, piece: 3, exact: true };
+    let member = solve::BlockMember { place: 4, piece: 3, exact: true, slots: Some(vec![9, 7]) };
     let groups = [
         ("block/home", Group::Block(vec![member])),
         ("set/lost", Group::Missing),
@@ -237,6 +238,59 @@ fn a_closed_layer_stands_in_the_log_with_what_it_holds() {
     assert_eq!(log.solve.groups, groups.map(|(name, group)| (name.to_owned(), group)).into());
     // The names of the two layers, and the free record.
     assert_eq!(left, 3);
+}
+
+/// The rows of the locks and the blocks: after each of them the session has a log that reads back, which says of every layer
+/// whether it is closed and names the places that it holds.
+#[test]
+fn each_row_of_the_locks_leaves_a_solve_that_has_a_log() {
+    let (mut f, _) = lines();
+    let list = |numbers: &[i64]| Value::Array(numbers.iter().copied().map(Value::Int).collect());
+    let yes = || ("confirm", Value::Bool(true));
+    let layer = |version| ("layer", object([("record", text("lock/1")), ("version", Value::Int(version))]));
+    let ring = [("kind", text("position")), ("members", list(&[5])), ("name", text("ring"))];
+    let groups = Value::Array(vec![text("set/ring"), text("block/home")]);
+    let holds = [("groups", groups), ("orbits", list(&[])), ("pieces", list(&[])), ("places", list(&[7]))];
+    let home = [("mode", text("exact")), ("positions", list(&[2, 3]))];
+    let taken = object([("block", text("home")), ("position", Value::Int(3))]);
+    let single = |place| ("position", Value::Int(place));
+    let rows = [
+        ("set.save", object(ring)),
+        ("block.add_home", object(home)),
+        ("protection.layer.save", object([("holds", object(holds)), ("name", text(OWN)), ("on", Value::Bool(true))])),
+        ("protection.position.protect", object([("mode", text("exact")), single(9)])),
+        ("protection.layer.switch", object([yes(), layer(1), ("on", Value::Bool(false))])),
+        ("block.remove", object([("requirement", taken)])),
+        ("protection.position.release", object([yes(), ("mode", text("both")), single(9)])),
+        ("protection.layer.remove", object([yes(), layer(2)])),
+    ];
+    let mut seen = Vec::new();
+    for (row, args) in rows {
+        f.done(row, args);
+        let parts = log(&f.history()).0.solve;
+        let of = |(id, layer): (&u64, &solve::Layer)| (*id, layer.on, layer.holds.places.iter().copied().collect());
+        let layers: Vec<(u64, bool, Vec<u64>)> = parts.layers.iter().map(of).collect();
+        let Some(Group::Block(home)) = parts.groups.get("block/home") else {
+            assert!(!parts.layers.contains_key(&1), "{row}");
+            seen.push((layers, 0));
+            continue;
+        };
+        assert_eq!(parts.groups["set/ring"], Group::Places([5].into()), "{row}");
+        seen.push((layers, home.len()));
+    }
+    let (on, off) = ((1, true, vec![7]), (1, false, vec![7]));
+    let (held, let_go) = ((2, true, vec![9]), (2, true, vec![]));
+    let expected = [
+        (vec![], 0),
+        (vec![], 0),
+        (vec![on.clone()], 2),
+        (vec![on, held.clone()], 2),
+        (vec![off.clone(), held.clone()], 2),
+        (vec![off.clone(), held], 1),
+        (vec![off, let_go.clone()], 1),
+        (vec![let_go], 0),
+    ];
+    assert_eq!(seen, expected);
 }
 
 /// Never: a layer that may be closed and that nobody can read is left out in silence. What another row wrote under the

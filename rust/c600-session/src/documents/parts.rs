@@ -13,8 +13,10 @@
 use std::collections::BTreeMap;
 
 use c600_command::kept::{Block, BlockMode, Branch, Goal, Kept, Lock, OrbitPlan, Plan, PlanTool, Stretch};
-use c600_command::sets::SavedSet;
+use c600_command::sets::{SavedSet, SAVED_SET_PREFIX};
 use c600_command::{Error, RecordValue};
+use c600_kernel::json::Value;
+use c600_kernel::PIECES;
 use c600_log::solve::{self, Moves, Parts};
 use c600_log::MoveEntry;
 
@@ -29,6 +31,8 @@ pub(super) struct Entries<'c> {
     pub(super) moves: &'c [MoveEntry],
     /// Each action's order, ascending, with the number of the log's entries before it, and the end of the history.
     pub(super) told: &'c [(u64, usize)],
+    /// The puzzle, whose places and pieces the groups of a layer name.
+    pub(super) model: &'c str,
 }
 
 /// The parts of a solve whose records `stand`.
@@ -45,26 +49,28 @@ pub(super) fn parts(stand: &Stand, entries: &Entries) -> Result<Parts, Error> {
     };
     for (number, lock) in of_kind::<Lock>(stand) {
         // A layer that does not read may be closed.
-        let lock = lock.map_or_else(|| Lock::read(Lock::PREFIX, &c600_kernel::json::Value::Null), Ok)?;
+        let lock = lock.map_or_else(|| Lock::read(Lock::PREFIX, &Value::Null), Ok)?;
         let holds = solve::Holds {
             places: lock.holds.places.into_iter().collect(),
             pieces: lock.holds.pieces.into_iter().collect(),
             groups: lock.holds.groups.into_iter().collect(),
             orbits: lock.holds.orbits.into_iter().collect(),
         };
-        parts.groups.extend(holds.groups.iter().map(|name| (name.clone(), group(stand, name))));
+        parts.groups.extend(holds.groups.iter().map(|name| (name.clone(), group(stand, name, entries.model))));
         parts.layers.insert(number, solve::Layer { name: None, on: lock.on, holds });
     }
     Ok(parts)
 }
 
-/// The records of a kind by their numbers, each with what it says, or `None` where it does not read.
+/// The records of a kind by their numbers, each with what it says, or `None` where it does not read. One that holds null was
+/// taken away.
 fn of_kind<K: Kept>(stand: &Stand) -> impl Iterator<Item = (u64, Option<K>)> {
     let number = |name: &str| {
         let number = name.strip_prefix(K::PREFIX)?;
         number.parse().ok().filter(|n: &u64| n.to_string() == number)
     };
-    let read = stand.iter().filter_map(|(name, held)| Some((number(name)?, K::from_payload(&held.payload))));
+    let there = stand.iter().filter(|(_, held)| held.payload != Value::Null);
+    let read = there.filter_map(|(name, held)| Some((number(name)?, K::from_payload(&held.payload))));
     read.collect::<BTreeMap<_, _>>().into_iter()
 }
 
@@ -80,22 +86,29 @@ fn goals(stand: &Stand, entries: &Entries) -> Vec<solve::Goal> {
     goals.iter().enumerate().map(goal).collect()
 }
 
-/// What the group of a layer holds now.
-fn group(stand: &Stand, name: &str) -> solve::Group {
-    let Some(held) = stand.get(name) else { return solve::Group::Missing };
-    if let Some(block) = Block::from_payload(&held.payload).filter(|_| name.starts_with(Block::PREFIX)) {
-        let members = block.members.into_iter();
-        return solve::Group::Block(
-            members
-                .map(|of| solve::BlockMember { place: of.place, piece: of.piece, exact: of.mode == BlockMode::Exact })
-                .collect(),
-        );
+/// What the group of a layer holds now, by the rule with which the locks are judged: a set or a block that cannot be read in
+/// this puzzle is missing, and its layer stays closed.
+fn group(stand: &Stand, name: &str, model: &str) -> solve::Group {
+    let Some(payload) = stand.get(name).map(|held| &held.payload) else { return solve::Group::Missing };
+    if let Some(set) = name.strip_prefix(SAVED_SET_PREFIX) {
+        return match SavedSet::from_record(set, model, payload) {
+            Ok(stored) if stored.set.kind == "position" => {
+                solve::Group::Places(stored.set.members.into_iter().collect())
+            }
+            Ok(stored) => solve::Group::Pieces(stored.set.members.into_iter().collect()),
+            Err(_) => solve::Group::Missing,
+        };
     }
-    match SavedSet::from_payload(&held.payload) {
-        Ok(stored) if stored.set.kind == "position" => solve::Group::Places(stored.set.members.into_iter().collect()),
-        Ok(stored) => solve::Group::Pieces(stored.set.members.into_iter().collect()),
-        Err(_) => solve::Group::Missing,
-    }
+    let member = |n: u64| n < PIECES as u64;
+    let block = Block::read(name, payload).ok();
+    let Some(block) = block.filter(|block| block.members.iter().all(|of| member(of.place) && member(of.piece))) else {
+        return solve::Group::Missing;
+    };
+    let members = block.members.into_iter().map(|of| {
+        let exact = of.mode == BlockMode::Exact;
+        solve::BlockMember { place: of.place, piece: of.piece, exact, slots: of.slots }
+    });
+    solve::Group::Block(members.collect())
 }
 
 impl Entries<'_> {

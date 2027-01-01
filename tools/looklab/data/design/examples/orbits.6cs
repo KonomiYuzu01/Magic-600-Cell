@@ -1,0 +1,15 @@
+edition "6cs-1";
+module example_orbits requires [];
+
+# The pieces that are not home, by orbit. Research wrote the numbers here as they were at the step that each
+# label names. They do not change with the solve: press "Own view" again for those of another step.
+export view draw() -> Unit effects [view] {
+    let orbit = 0;
+    let left = list<Nat>();
+    let words = list<Text>();
+    let rows = repeat(length(left), list<record { left: Nat, orbit: Nat, words: Text }>(), fn(done: List<record { left: Nat, orbit: Nat, words: Text }>) -> List<record { left: Nat, orbit: Nat, words: Text }> {
+        let at = length(done);
+        return push(done, record { left = index(left, at), orbit = at, words = index(words, at) });
+    });
+    return publish_view(record { cuts = list<Nat>(orbit, exact_add(orbit, 1)), edges = list<List<Nat>>(), ink = list<Text>("text.dim", "accent.strong", "text.dim"), kind = "none", label = "words", layout = "xy", link = "", radii = list<Nat>(), rows = rows, size = "", status = "", v = 1, value = "orbit", x = "orbit", y = "left" });
+}

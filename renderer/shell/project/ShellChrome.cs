@@ -25,22 +25,6 @@ namespace Magic600.Shell;
 /// </remarks>
 public sealed class ShellChrome
 {
-    // The docks follow the layouts of workspaces.json: Solve opens Library on the left and History on the right, so
-    // each panel sits on the side its layouts name (a dock whose side lacks the named panel stays shut).
-    private static readonly (DockSide Side, string Id, string Title, string Glyph)[] Panels =
-    {
-        (DockSide.Left, "library", "Library", "panel.library"),
-        (DockSide.Left, "scripts", "Scripts", "panel.scripts"), (DockSide.Right, "inspector", "Inspector", "panel.inspector"),
-        (DockSide.Right, "slot.1", "Script panel 1", "panel.slot1"), (DockSide.Right, "slot.2", "Script panel 2", "panel.slot2"),
-        (DockSide.Right, "tune", "Tune", "panel.tune"),
-        (DockSide.Bottom, "problems", "Problems", "panel.problems"), (DockSide.Bottom, "console", "Console", "panel.console"),
-        (DockSide.Bottom, "tasks", "Tasks", "panel.tasks"),
-    };
-    private static readonly (string Id, string Title)[] Panes =
-    {
-        ("editor", "Editor"), ("preview", "Preview"), ("canvas", "Canvas"), ("scriptview", "Script view"), ("greybox", "Greybox"),
-        ("orbits", "Orbits"), ("record", "Record"),
-    };
     public const string NotHere = "not in this build yet";
     // K2: what an empty place says in the solver's start.
     private static string Stands(string place) => ShellJumble.Solving ? Instead.At(place) : NotHere;
@@ -178,7 +162,7 @@ public sealed class ShellChrome
         var workspaces = WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"));
         // K2: a solver has no use for the page of the program's own parts: neither the layout, nor its keys, nor the pane below.
         if (ShellJumble.Solving) workspaces = workspaces.Without(WorkspaceSet.Parts);
-        var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions };
+        var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On, Motions = motions, PlansOf = PlanSet.From(folder, Safe.Report) };
         frame.Overlays.ChildEnteredTree += child => { if (child is ChromeOverlay overlay) overlay.Motions = motions; };
         frame.Name = "ShellChrome";
         // ADR-D03 D8: with D02 on, the lamp and Problems show a failure's file by its name; the log file keeps its path.
@@ -210,7 +194,7 @@ public sealed class ShellChrome
         // History entry that earned it, and rewards off hides only the mark's drawing.
         if (history != null) history.EarnedMarks = ShellJumble.On;
         frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history ?? ShellAdapters.History.Dock(frame, registry));
-        foreach (var panel in Panels)
+        foreach (var panel in ShellParts.Panels)
         {
             // K2 P4: the Library is the open solve's own. The sample window puts its library there itself.
             frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, panel.Id == "library" && !SampleOn ? ShellAdapters.Macros.Dock(frame, registry)
@@ -239,7 +223,7 @@ public sealed class ShellChrome
         }
         var specimen = new TokenSpecimen();
         frame.AddDockPanel(DockSide.Left, "tokens", "Tokens", "panel.tokens", specimen);
-        foreach (var pane in Panes)
+        foreach (var pane in ShellParts.Panes)
         {
             if (pane.Id == ShellPreview.Pane && live && ShellJumble.On && !SampleOn) continue;
             // The preview view is a free view bound to the preview (ADR-D01.10, ADR-D01.42), drawn or not.
@@ -1273,6 +1257,7 @@ public sealed class ShellChrome
             Feed.Received += receipt => { if (receipt.Opens || receipt.Changed is HistoryChange.Mechanical or HistoryChange.Desk) HistoryChanged(); };
             Feed.Closed += HistoryChanged;
         }
+        ShellParts.Bring(this);
         frame.SelectWorkspace(frame.Workspaces.Order[0]);
         frame.MarkBaseline();
         frame.Flush();

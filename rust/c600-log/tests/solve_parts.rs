@@ -107,8 +107,8 @@ fn full() -> Log {
             (
                 "block/home".to_owned(),
                 Group::Block(vec![
-                    BlockMember { place: 4, piece: 3, exact: true },
-                    BlockMember { place: 1, piece: 2, exact: false },
+                    BlockMember { place: 4, piece: 3, exact: true, slots: Some(vec![9, 7]) },
+                    BlockMember { place: 1, piece: 2, exact: false, slots: None },
                 ]),
             ),
             ("set/lost".to_owned(), Group::Missing),
@@ -242,7 +242,7 @@ fn the_extensions_have_this_form() {
         r#"{"lines":[{"dropped":false,"line":null,"name":"first","opened":null},{"dropped":true,"line":"5","name":null,"opened":null},
             {"dropped":false,"line":"t1","name":"try","opened":"7"}],"stands":[{"line":"t1","solve":null}]}"#,
         &format!(
-            r#"{{"groups":[{{"group":"block/home","kind":"block","members":[{{"exact":true,"piece":3,"place":4}},{{"exact":false,"piece":2,"place":1}}]}},
+            r#"{{"groups":[{{"group":"block/home","kind":"block","members":[{{"exact":true,"piece":3,"place":4,"slots":[9,7]}},{{"exact":false,"piece":2,"place":1,"slots":null}}]}},
             {{"group":"set/lost","kind":null,"members":null}},{{"group":"set/ring","kind":"position","members":[5,6]}}],
             "layers":[{{"holds":{{"groups":["block/home","set/lost","set/ring"],"orbits":[3],"pieces":[7],"places":[0,812,{last}]}},"layer":"1","name":"Cross"}},
             {{"holds":{{"groups":[],"orbits":[],"pieces":[],"places":[]}},"layer":"10","name":"Nothing"}}]}}"#

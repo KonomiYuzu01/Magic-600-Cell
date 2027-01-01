@@ -57,7 +57,7 @@ const DECIDED: [(&str, Goes); 34] = [
         ),
     ),
     ("macro-socket/", Goes::With("sockets.*.name sockets.*.slot sockets.*.type")),
-    ("block/", Goes::With("members.*.mode members.*.piece members.*.place")),
+    ("block/", Goes::With("members.*.mode members.*.piece members.*.place members.*.slots")),
     // The two last ones are the form of the earliest builds.
     ("filter.apply", Goes::With("bindings format kind members model references revision rules epoch job")),
     (
