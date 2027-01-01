@@ -70,7 +70,7 @@ pub fn places(orbit: u32) -> Vec<i64> {
     of.filter(|(_, at)| **at as u32 == orbit).map(|(place, _)| place as i64).collect()
 }
 
-fn recipe(letters: &[i64]) -> Value {
+pub fn recipe(letters: &[i64]) -> Value {
     let moves = Value::Array(letters.iter().copied().map(Value::Int).collect());
     Value::Array(vec![json::object([("kind", text("word")), ("moves", moves)])])
 }
@@ -110,13 +110,20 @@ impl Desk {
         receipt
     }
 
+    /// Prepares `draft`, shows it and presses the commit.
     #[track_caller]
-    pub fn commit(&mut self, draft: &Value) -> Receipt {
+    pub fn execute(&mut self, draft: &Value) -> Receipt {
         let receipt = self.press("operation.preview", draft);
         let Status::Running(id) = receipt.status else { panic!("{receipt:?}") };
         self.layer.run_jobs();
         self.frames.present(&mut self.shell, &mut self.layer, id).unwrap();
-        self.done("operation.execute", &json::object([("preview", Value::Int(id as i64))]))
+        self.press("operation.execute", &json::object([("preview", Value::Int(id as i64))]))
+    }
+
+    #[track_caller]
+    pub fn commit(&mut self, draft: &Value) {
+        let receipt = self.execute(draft);
+        assert!(matches!(receipt.status, Status::Committed(_)), "{}: {:?}", draft.canonical(), receipt.status);
     }
 
     #[track_caller]
@@ -226,7 +233,7 @@ fn marked(host: &Host, id: &Value) -> Value {
 }
 
 /// One turn of the twist menu, which a recording hears.
-const TWIST: &str = r#"{"cap": 5, "rotation": {
+pub const TWIST: &str = r#"{"cap": 5, "rotation": {
     "menu": {"order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c",
         "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"},
     "operation": {"kind": "menu_direct"},
@@ -242,6 +249,9 @@ pub fn full(root: &Path) -> PathBuf {
     let mut desk = Desk::open(folder);
     desk.done("session.scramble", &parsed(r#"{"length": 3, "phase": "Core", "seed": 7}"#));
     desk.commit(&json::object([("draft", draft_ref())]));
+    // A turn behind a mark, before anything is closed: a way back that the closed layer stands in.
+    desk.done("session.checkpoint.save", &mark(&desk, "mixed"));
+    desk.turn(&[12]);
     let own = places(4);
     let [a, b, c, d, e, f] = [0, 1, 2, 3, 4, 5].map(|n| own[n]);
     let far = places(9);
@@ -303,17 +313,16 @@ pub fn full(root: &Path) -> PathBuf {
             r#"{"phase": "Prepare", "word": {"recipe": [{"kind": "word", "moves": [5, 9]}]}}"#.into(),
         ),
         // Words about the solve and an arrangement by hand.
-        ("solve.record.note", r#"{"record": {"entry": null, "solve": 0}, "text": "began slowly"}"#.into()),
+        ("solve.record.note", r#"{"record": {"entry": null, "solve": SOLVE}, "text": "began slowly"}"#.into()),
         ("work.layout.set", r#"{"layout": {"hand1": "AAAAYWJj"}}"#.into()),
     ];
     for (row, args) in rows {
         let plan = at(&desk.layer.solve_plan(&json::object([])).unwrap(), "plan").canonical();
-        let args = args.replace("REVISION", &revision(&desk)).replace("PLAN", &plan);
+        let args = args.replace("REVISION", &revision(&desk)).replace("PLAN", &plan).replace("SOLVE", "6");
         desk.done(row, &parsed(&args));
     }
     desk.turn(&star(4));
-    let mark = r#"{"name": "ring one", "revision": REVISION}"#.replace("REVISION", &revision(&desk));
-    desk.done("session.checkpoint.save", &parsed(&mark));
+    desk.done("session.checkpoint.save", &mark(&desk, "ring one"));
     // A step of each history that a redo can still reach.
     desk.turn(&star(20));
     assert!(desk.step("session.undo") && desk.step("desk.undo"));
@@ -347,7 +356,7 @@ pub fn another_day(host: &Host) {
         ("solve.plan.set", r#"{"plan": [{"set": "order", "to": [7, 4, 9]}, {"orbit": 7, "set": "note", "to": "last"}]}"#.into()),
         ("target.next.set", format!(r#"{{"destination": {}, "piece": {}}}"#, far[12], far[13])),
         ("operation.phase.edit", r#"{"phase": "Cleanup", "word": {"recipe": [{"kind": "word", "moves": [-9, -5]}]}}"#.into()),
-        ("solve.record.note", r#"{"record": {"entry": null, "solve": 0}, "text": "went on"}"#.into()),
+        ("solve.record.note", r#"{"record": {"entry": null, "solve": 6}, "text": "went on"}"#.into()),
         ("work.layout.set", r#"{"layout": {"hand1": "AAAAZGVm"}}"#.into()),
         ("file.box.set", r#"{"document": "docs/book.6nb", "pinned": false, "shelf": "notes"}"#.into()),
         ("session.checkpoint.save", r#"{"name": "day two", "revision": REVISION}"#.into()),
@@ -356,6 +365,10 @@ pub fn another_day(host: &Host) {
         let revision = at(&host.status().unwrap(), "revision").canonical();
         ended(host, row, &parsed(&args.replace("REVISION", &revision)));
     }
+}
+
+fn mark(desk: &Desk, name: &str) -> Value {
+    json::object([("name", text(name)), ("revision", desk.layer.revision().to_json())])
 }
 
 /// What only the host writes: a recording, and a notebook in the box.
@@ -421,10 +434,27 @@ pub fn seen(host: &Host) -> BTreeMap<String, Value> {
         r#"{"read":"solve.goals"}"#,
         r#"{"read":"solve.locks"}"#,
         r#"{"read":"solve.plan"}"#,
-        r#"{"read":"solve.record","solve":0}"#,
         r#"{"read":"solve.roles"}"#,
     ];
+    // What a macro does is worked out beside the window; the library says so until it is known.
+    let library = asked[5];
+    let pending = |library: &Value| {
+        let mut macros = at(library, "macros").as_array().unwrap().iter();
+        macros.any(|entry| at(entry, "pending") == &Value::Bool(true))
+    };
+    for _ in 0..30_000 {
+        if !pending(&read(host, library)) {
+            break;
+        }
+        host.pump().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let mut seen: BTreeMap<_, _> = asked.map(|asked| (asked.to_owned(), read(host, asked))).into();
+    let solve = at(&seen[r#"{"read":"solve.completion","limit":5,"after":null,"at":null}"#], "solve/entry").clone();
+    seen.insert(
+        "the solve".to_owned(),
+        read(host, &format!(r#"{{"read":"solve.record","solve":{}}}"#, solve.canonical())),
+    );
     let layers = at(&seen[r#"{"read":"solve.locks"}"#], "layers").as_array().unwrap();
     let layers: Vec<Value> = layers.iter().map(|layer| at(layer, "layer").clone()).collect();
     for layer in layers.iter().filter(|layer| **layer != Value::Null) {
@@ -435,13 +465,19 @@ pub fn seen(host: &Host) -> BTreeMap<String, Value> {
     seen.into_iter().map(|(asked, value)| (asked, steady(value))).collect()
 }
 
-/// `value` without the times and the numbers of an opening.
+/// `value` without the seconds and the numbers of an opening.
 fn steady(value: Value) -> Value {
     match value {
         Value::Object(fields) => {
-            let stays = |name: &str| !["epoch", "revision", "seconds", "since", "session", "time"].contains(&name);
+            let stays =
+                |name: &str| !["epoch", "reading", "revision", "seconds", "since", "session", "time"].contains(&name);
             let fields = fields.into_iter().filter(|(name, _)| stays(name));
-            Value::Object(fields.map(|(name, value)| (name, steady(value))).collect())
+            // Of a hint the step that it names stays; its order counts every action.
+            let hint = |name: &str, value: Value| match (name, value.get("target")) {
+                ("hint", Some(target)) => target.clone(),
+                _ => steady(value),
+            };
+            Value::Object(fields.map(|(name, value)| (name.clone(), hint(&name, value))).collect())
         }
         Value::Array(list) => Value::Array(list.into_iter().map(steady).collect()),
         other => other,
@@ -455,14 +491,19 @@ pub struct Stand {
     pub records: BTreeMap<String, Value>,
 }
 
+/// What a turn is answered that a closed layer is against.
+pub const AGAINST: &str = "a turn against a closed layer";
+
+pub fn against(host: &Host) -> Value {
+    let refused = ends(host, "twist.apply", &parsed(TWIST));
+    json::object(["code", "message"].map(|key| (key, at(&refused, key).clone())))
+}
+
 impl Stand {
     pub fn of(folder: &Path) -> Stand {
         let host = resumed(folder);
         let mut seen = seen(&host);
-        // A turn that a closed layer is against: what it is answered.
-        let refused = ends(&host, "twist.apply", &parsed(TWIST));
-        let said = ["code", "message"].map(|key| (key, at(&refused, key).clone()));
-        seen.insert("a turn against a closed layer".to_owned(), json::object(said));
+        seen.insert(AGAINST.to_owned(), against(&host));
         host.close().unwrap();
         Stand { seen, records: records(folder) }
     }
@@ -473,12 +514,30 @@ impl Stand {
     }
 }
 
+/// The first place at which two values differ, and what stands there.
+fn apart(a: Option<&Value>, b: Option<&Value>) -> String {
+    match (a, b) {
+        (Some(Value::Object(a)), Some(Value::Object(b))) => {
+            let names: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+            let name = names.into_iter().find(|name| a.get(*name) != b.get(*name)).unwrap();
+            format!("{name}/{}", apart(a.get(name), b.get(name)))
+        }
+        (Some(Value::Array(a)), Some(Value::Array(b))) if a.len() == b.len() => {
+            let at = (0..a.len()).find(|at| a[*at] != b[*at]).unwrap();
+            format!("{at}/{}", apart(a.get(at), b.get(at)))
+        }
+        _ => {
+            let said = |value: Option<&Value>| value.map_or("nothing".to_owned(), Value::canonical);
+            format!("{} became {}", said(a), said(b))
+        }
+    }
+}
+
 /// What of `before` stands otherwise in `after` or not at all, and what is only there, each as one line.
 pub fn lost(before: &BTreeMap<String, Value>, after: &BTreeMap<String, Value>) -> Vec<String> {
-    let said = |value: Option<&Value>| value.map_or("nothing".to_owned(), Value::canonical);
     let names: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
     let other = names.into_iter().filter(|name| before.get(*name) != after.get(*name));
-    other.map(|name| format!("{name}: {} became {}", said(before.get(name)), said(after.get(name)))).collect()
+    other.map(|name| format!("{name}: {}", apart(before.get(name), after.get(name)))).collect()
 }
 
 /// Opens the solve in `folder` in a host of its own.

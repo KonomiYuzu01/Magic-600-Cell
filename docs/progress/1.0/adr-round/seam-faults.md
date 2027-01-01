@@ -4,9 +4,36 @@ The tests are `renderer/bridge/host/tests/seams.rs` (branch `claude/k2-adr-seam-
 round adds and goes through each way out of a solve and back into one; afterwards every record and every reading of the
 window is compared with what stood before. All of it is headless: no window, no Windows, no frame rate.
 
+A test of a fault that stands is `#[ignore = "red: seam fault <n>"]`, so that the joined line stays readable. Run them with
+`cargo test -p c600-shell-host --test seams -- --ignored`. Whoever repairs the fault takes the mark away.
+
 ## Faults
 
-None so far.
+### 1. A macro that a step back and again brought back was "missing" in the plan (P4-H, repaired)
+
+- **What happens:** the plan names a macro as the tool of an orbit. Desk steps are taken back past `macro.save` and taken
+  again. The same macro stands there again, at a later version, since versions only go up. The plan said that its tool is
+  missing, and `solve.plan.take` refused it.
+- **Test:** `undone_and_done_again`, and in the package `a_tool_that_came_back_is_the_tool_of_the_plan`.
+- **Repaired** in `41a724330` on `claude/k2-adr-p4h`, which this branch has joined. The round needs that commit.
+
+### 2. An import does not say that macros, sets, blocks and marks stay in the file (the logs, R0; stands)
+
+- **What happens:** `file.log.import` takes the turns of a log over and nothing else. The check before it says "2 goals, 1
+  plan and 3 open locks stay in the file." The same file also holds macros with their sockets, sets, blocks, a recording,
+  the roles and the draft, and nobody says that these stay there too. A solver who moves a solve into a new one by its log
+  finds their macros gone without a word. Nothing is lost for good: the file has them.
+- **Test:** `an_import_names_what_stays_in_the_file` (red, ignored).
+- **What would repair it:** `left_out` of the check (`left_out` in `rust/c600-session/src/documents.rs`) also counts the
+  records of the log's workspace nodes, at least the macros and the sets by their kinds.
+
+## Open points, no faults
+
+- **A practice copy does not say what it leaves out.** It has the locks, the plan, Next, the roles and the drafts of its
+  solve, and not the macros, sockets, blocks, goals, marks, recordings, words, box and hand layout. The solve keeps all of
+  it, and a tool of the plan is told as missing in the copy. The list is fixed in `a_practice_copy_and_back`, so a new kind
+  of record has to be decided on.
+- **An export as MPUlt's own log is refused here**, since a headless host has no native profile. Not tested.
 
 ## Ways
 
@@ -15,3 +42,15 @@ None so far.
 | The solve holds every kind of record | `the_solve_holds_everything` | green |
 | Closed and opened again | `closed_and_opened_again` | green |
 | A backup, and bringing it back | `a_backup_brought_back` | green |
+| Undo and redo of the turns and of the desk | `undone_and_done_again` | green |
+| A practice copy and back | `a_practice_copy_and_back` | green |
+| Reset, its copy and its undo | `a_reset_and_its_undo` | green |
+| Jumble on and off | `jumble_on_and_off` | green |
+| Ways round a closed layer | `no_way_round_a_closed_layer`, `a_jumble_scramble_stops_at_a_closed_layer` | green |
+| The log out and in again | `a_log_out_and_in_again`, `an_import_names_what_stays_in_the_file` | green, red (fault 2) |
+| An export for an older reader | `an_export_for_an_older_reader` | green |
+| A close in the middle of a commit | | to do |
+| An older file opens, a newer one is refused | | to do |
+| Claims with evidence beside the solve | | to do |
+| Nothing chooses a solving step | | to do |
+| The rescue of a damaged solve | | to do, needs `claude/k2-rescue` |
