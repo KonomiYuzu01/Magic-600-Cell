@@ -92,15 +92,15 @@ FRAME = [
     ({"click_control": "DrawerPin"}, [panel("library")]),
     ({"chord": "J"}, [lacks(FIRST), panel("library")]),
     # A pinned panel stands beside the views again once the drawer of its side is closed.
-    ({"click_control": "DockRail_scripts"}, [panel("scripts"), panel("library", False)]),
-    ({"chord": "Escape"}, [panel("scripts", False), panel("library")]),
+    ({"click_control": "DockRail_tokens"}, [panel("tokens"), panel("library", False)]),
+    ({"chord": "Escape"}, [panel("tokens", False), panel("library")]),
     ({"click_control": "DrawerPin"}, [panel("library")]),
     ({"chord": "Escape"}, [panel("library", False)]),
     # So does one that was not the side's open panel before it was opened as a drawer and pinned there.
-    ({"click_control": "DockRail_scripts"}, [panel("scripts")]),
-    ({"click_control": "DrawerPin"}, [panel("scripts")]),
-    ({"click_control": "DockRail_library"}, [panel("library"), panel("scripts", False)]),
-    ({"chord": "Escape"}, [panel("library", False), panel("scripts")]),
+    ({"click_control": "DockRail_tokens"}, [panel("tokens")]),
+    ({"click_control": "DrawerPin"}, [panel("tokens")]),
+    ({"click_control": "DockRail_library"}, [panel("library"), panel("tokens", False)]),
+    ({"chord": "Escape"}, [panel("library", False), panel("tokens")]),
 ]
 PREVIEW = [
     ({"command": "operation.preview", "argument": "macro:Three-cycle A"}, [has("Preview #1")]),

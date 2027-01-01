@@ -25,13 +25,15 @@ ALSO = {
 }
 # A track that is not called must fail the count; a host that lets hover select a History entry must fail the
 # outline's check. Without the keeper of the numbers the frame shows parts of them. A name without its room is cut.
-# A rebuild that lets the keyboard go gives the next key to the puzzle.
+# A rebuild that lets the keyboard go gives the next key to the puzzle. A part must come home from the
+# second window with its selection.
 FAULTS = (
     ("d03-ui", "d03-track-skipped"),
     ("d03-ui", "d03-history-hover"),
     ("k2-numbers", "k2-numbers-raw"),
     ("k2-names", "k2-names-cut"),
     ("k0-seats", "k0-seats-lost"),
+    ("k0-seats", "k0-seats-away"),
 )
 
 

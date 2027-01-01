@@ -38,6 +38,8 @@ public sealed partial class ChromeFrame
         if (bandPart is not { Visible: true } part) return;
         ViewFrame[] views = new[] { Global, Local }.Where(view => view.IsVisibleInTree()).OrderBy(view => view.GetGlobalRect().Position.Y).ToArray();
         if (views.Length == 0) return;
+        // In a plan that gives it a line of its own it has that line, and no view moves for it.
+        if (Places is { } places && places.Of(Parts.Band) is { } line && !places.Views.Any(view => view.At.Overlaps(line.At))) { part.GlobalPosition = GetGlobalRect().Position + new Vector2(line.At.X, line.At.Y); part.Size = new Vector2(line.At.Width, line.At.Height); return; }
         Rect2[] row = views.Where(view => view.GetGlobalRect().Position.Y < views[0].GetGlobalRect().End.Y - 1).Select(view => view.Slot.GetGlobalRect()).ToArray();
         float left = row.Min(slot => slot.Position.X), right = row.Max(slot => slot.End.X), top = row.Max(slot => slot.Position.Y), low = row.Min(slot => slot.End.Y);
         if (drawer is { } open && IsInstanceValid(open.Box)) { Rect2 box = open.Box.GetGlobalRect(); if (open.Side == DockSide.Left) left = Math.Max(left, box.End.X); else right = Math.Min(right, box.Position.X); }

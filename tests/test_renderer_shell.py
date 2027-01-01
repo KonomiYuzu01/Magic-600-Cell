@@ -1884,7 +1884,7 @@ class ShellDocks(unittest.TestCase):
             for side, panel in layout["arrangement"]["docks"].items():
                 if panel is not None:
                     self.assertIn(side, placed.get(panel, set()), f"{layout['name']}: {panel} is not in the {side} dock")
-        self.assertEqual([layout["name"] for layout in layouts], ["Solve", "Script", "Analyse", "Learn", "Finish", "Gallery"])
+        self.assertEqual([layout["name"] for layout in layouts], ["Solve", "Write", "Research", "Learn", "Review", "Gallery"])
 
 class SampleMode(unittest.TestCase):
     """B4a: ADR-D01's whole frame in the product shell on sample data (launch.py --sample), with Look Lab's sample

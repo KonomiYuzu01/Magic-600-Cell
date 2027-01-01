@@ -101,6 +101,9 @@ internal static class SessionWidgets
     }
 
     public static void Clear(Node node) { foreach (Node child in node.GetChildren()) { node.RemoveChild(child); child.QueueFree(); } }
+    // What the last refresh made and put nowhere: a control without a parent goes with no other one.
+    public static void Loose(params Control?[] made)
+    { foreach (Control? one in made) if (one != null && GodotObject.IsInstanceValid(one) && one.GetParent() == null && !one.IsQueuedForDeletion()) one.QueueFree(); }
 
     // The settling lamp (ADR-D01.66, token commit.status.settling): lit while the settle interval of ADR-D01.9 runs, an
     // unlit ring otherwise. The draft line and the commit bar draw the same lamp.
@@ -299,7 +302,7 @@ public sealed partial class CommitBar : PanelContainer
     public void Refresh()
     {
         if (!IsInstanceValid(this)) return;
-        ChromeWidgets.Detach(Tools); SessionWidgets.Clear(row); Scrub = null; Parameters = Array.Empty<StatementParameter>(); ParameterRow = new HBoxContainer { Name = "InlineParameters" };
+        ChromeWidgets.Detach(Tools); SessionWidgets.Loose(ParameterRow, State, Reason); SessionWidgets.Clear(row); Scrub = null; Parameters = Array.Empty<StatementParameter>(); ParameterRow = new HBoxContainer { Name = "InlineParameters" };
         TokenSet t = tokens();
         CustomMinimumSize = new Vector2(0, t.Px("bar.height"));
         row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("space.2"), 0) });

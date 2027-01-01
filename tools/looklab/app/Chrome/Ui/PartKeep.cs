@@ -58,8 +58,8 @@ internal sealed class PartKeep
         foreach (var (body, at) in around) if (GodotObject.IsInstanceValid(body) && body.IsInsideTree() && Round(body, frame) is { } outer) Reach(outer, at);
     }
 
-    private static Vector2I Of(ScrollContainer scroll) => new(scroll.ScrollHorizontal, scroll.ScrollVertical);
-    private static ScrollContainer? Round(Control body, Control frame)
+    internal static Vector2I Of(ScrollContainer scroll) => new(scroll.ScrollHorizontal, scroll.ScrollVertical);
+    internal static ScrollContainer? Round(Control body, Control? frame)
     {
         for (Node? at = body.GetParent(); at != null && at != frame; at = at.GetParent()) if (at is ScrollContainer scroll) return scroll;
         return null;
@@ -67,7 +67,7 @@ internal sealed class PartKeep
 
     // A scroll takes a place only once its content has its height, which the layout finds within the same step. After a moment it is left where it
     // is: the content may be shorter now, and a later change of it is no reason to jump.
-    private static void Reach(ScrollContainer scroll, Vector2I at)
+    internal static void Reach(ScrollContainer scroll, Vector2I at)
     {
         foreach ((ScrollBar bar, int want) in new (ScrollBar, int)[] { (scroll.GetVScrollBar(), at.Y), (scroll.GetHScrollBar(), at.X) })
         {

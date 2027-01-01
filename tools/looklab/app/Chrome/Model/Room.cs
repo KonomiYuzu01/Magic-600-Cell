@@ -18,6 +18,9 @@ public static class Rooms
     };
     // The layout of the lessons from before: it is Solve with Help open.
     public const string Lessons = "reference";
+    // The names that the layouts had before they were rooms. A solver's own file may still give them; another name there is the solver's.
+    private static readonly IReadOnlyDictionary<string, string> Before = new Dictionary<string, string>(StringComparer.Ordinal) { ["script"] = "Script", ["analyse"] = "Analyse", ["finish-"] = "Finish" };
+    public static string Shown(string layout, string stored) => Before.GetValueOrDefault(layout) == stored && Of(layout) is { } room ? Name(room) : stored;
     // The one row that changes a room (ADR-D03.7): it has no undo, and no history keeps the change.
     public const string Row = "work.layout.set", Argument = "layout:";
 
@@ -30,6 +33,9 @@ public static class Rooms
 
     // The room of a layout, or null for one that a solver named. That one opens in Solve, whatever stands in it.
     public static Room? Of(string layout) => layout == Lessons ? Room.Solve : Table.Where(row => row.Id == layout).Select(row => (Room?)row.Room).FirstOrDefault();
+    // Whether an older call names a layout: it goes to the row above, since its own class has an undo.
+    public static bool Older(string row, string? argument) => row == "workspace.set" && argument?.StartsWith(Argument, StringComparison.Ordinal) == true
+        && argument.Substring(Argument.Length) is not ("focus" or "maximise" or "");
     // The part that opens with the layout, or null.
     public static string? Opens(string layout) => layout == Lessons ? Parts.Help : null;
     // The room that a row asks for, or null where it asks for something else.

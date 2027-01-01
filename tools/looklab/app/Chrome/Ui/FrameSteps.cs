@@ -17,6 +17,23 @@ public sealed partial class ChromeFrame
         StepSeat(key == SeatSteps.On ? 1 : -1); return true;
     }
 
+    private bool HasSecond => surfaces?.Window != null;
+    /// <summary>F8 and Shift+F8 (SecondSteps). The second window gives its own keys here with `there`, those that no row of the solver's has.</summary>
+    public bool SecondKey(string key, bool there = false)
+    {
+        if (!HasSecond || !SecondSteps.Words.ContainsKey(key)) return false;
+        string? second = surfaces!.Second;
+        if (key == SecondSteps.Other)
+        {
+            if (second == null) Say(SecondSteps.Nothing, true); else if (there) GetWindow().GrabFocus(); else surfaces.Front(second);
+            return true;
+        }
+        Flush(); Control? owner = there ? null : GetViewport().GuiGetFocusOwner();
+        string? at = owner == null ? null : Standing().FirstOrDefault(one => one.Body() is { } body && IsInstanceValid(body) && (body == owner || body.IsAncestorOf(owner))).Id;
+        if (SecondSteps.Row(second, at == null ? null : Parts.UnitOf(at)?.Id) is { } row) RunRow(row.Row, row.Surface); else Say(SecondSteps.Choose, true);
+        return true;
+    }
+
     // What the keyboard can go to now: each part on the screen that has something for it.
     private List<(string Id, Control Body, Control Target)> SeatStops()
     {

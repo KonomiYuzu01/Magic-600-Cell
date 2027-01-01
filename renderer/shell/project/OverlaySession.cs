@@ -879,8 +879,8 @@ public sealed partial class OverlaySession
     // solver's file that changes and is not among those: with the reason, for one that is not in force.
     private IReadOnlyList<PreviewChange> Lines(IReadOnlyList<OverlayChange> changes, IReadOnlyList<OverlayChange> stored, string look, string? show)
     {
-        string NameOf(string id) => changes.FirstOrDefault(c => c.Place == "layouts." + id)?.After is { } own ? Text(own, "name") ?? id
-            : _window!.Layouts.Names.GetValueOrDefault(id) ?? _window.Keeps?.Name(id) ?? id;
+        string NameOf(string id) => changes.FirstOrDefault(c => c.Place == "layouts." + id)?.After is { } own ? Rooms.Shown(id, Text(own, "name") ?? id)
+            : _window!.Layouts.Names.GetValueOrDefault(id) is { } name ? Rooms.Shown(id, name) : _window.Keeps?.Name(id) ?? id;
         var lines = new List<PreviewChange?>();
         if (show != null && show != _window!.Layout) lines.Add(new PreviewChange("Layout", NameOf(_window.Layout), NameOf(show)));
         lines.AddRange(changes.Select(change => LineOf(change, look)));
@@ -914,7 +914,7 @@ public sealed partial class OverlaySession
 
     private static PreviewChange LayoutLine(string id, OverlayChange change)
     {
-        static string? NameOf(JsonElement? side) => side is { } layout ? Text(layout, "name") : null;
+        string? NameOf(JsonElement? side) => side is { } layout && Text(layout, "name") is { } name ? Rooms.Shown(id, name) : null;
         static string? PairOf(JsonElement? side) => side is { } layout ? Text(At(At(layout, "arrangement"), "pair"), "arrangement") : null;
         string? was = NameOf(change.Before), now = NameOf(change.After);
         if (was == null || now == null) return new PreviewChange("Layout " + (now ?? was), null, was == null ? "new" : "removed");

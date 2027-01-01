@@ -16,8 +16,8 @@ internal static partial class Program
     {
         K0T1EveryOldArrangementOpens, K0T1EveryPanelOfTodayHasAPartOrIsNamed, K0T2TheTableOfPartsIsTheFilesTable, K0T2ThePlansGiveWayAsTheFileSays,
         K0T2TheThirdViewOpensInThePlaceOfTheViews, K0T2EveryPlanStandsInEveryWindow, K0T2AFaultyPlanFallsBackToPlain, K0T2SharesNeverGoUnderTheLeast,
-        K0T2NothingChangesWhileAnEdgeIsDragged, K0T3AUnitLeavesAndComesHomeWhole, K0T4APreviewHasItsPlaceOrSaysSo, K0T4WhatHasNothingIsNoTab, K0T4SafeModeIsPlainForEveryPart, K0TheKeyboardGoesFromSeatToSeat, K0T4AWrongFileOfPlansIsSaidOnce, K0T4ADrawerFollowsTheText, K0T4AnotherStyleNeedsNoOtherPart, K0RoomsKeepTheirOldIds,
-        K0NeedsGrowAndTheSwitchAddsNothing, K0PlainAnswersEveryQuestion, K0OutlinesTellInsideFromOutside, K0T1WhatHasNoPlaceIsSaidAndKept, K0T1ThePairKeepsItsPlace,
+        K0T2NothingChangesWhileAnEdgeIsDragged, K0T2APlanSaysWhereTheThirdViewStands, K0T2TheBandHasALineOfItsOwn, K0T2PartsOfASeatStandTogether, K0T2WhatStandsRoundAViewLeavesItWhole, K0T3TheKeysOfTheSecondWindow, K0T3AUnitLeavesAndComesHomeWhole, K0T4APreviewHasItsPlaceOrSaysSo, K0T4WhatHasNothingIsNoTab, K0T4SafeModeIsPlainForEveryPart, K0TheKeyboardGoesFromSeatToSeat, K0T4AWrongFileOfPlansIsSaidOnce, K0T4ADrawerFollowsTheText, K0T4AnotherStyleNeedsNoOtherPart, K0RoomsKeepTheirOldIds,
+        K0NeedsGrowAndTheSwitchAddsNothing, K0PlainAnswersEveryQuestion, K0OutlinesTellInsideFromOutside, K0T1WhatHasNoPlaceIsSaidAndKept, K0T1ThePairKeepsItsPlace, K0T6TheOneRowOfTheRooms, K0T6ThePictureStandsBesideTheWork, K0T6FocusLeavesTheViewsAlone, K0T6TheViewsComeBackLarge, K0T6WhatIsMadeAndNotPlacedGoes,
         K0T3EveryPartStandsOnce, K0T3ASeatKeepsItsTabAndOneDrawerIsOpen, K0T5AFormIsMadeOnce, K0T5TheGroundLiesBesideAnOutline, K0T5TheShellAsksTheFrame,
     }.Select(run => (run.Method.Name, run));
 
@@ -175,17 +175,16 @@ internal static partial class Program
         foreach (var (style, plans) in K0Styles())
         {
             Check(plans.Faults.Count == 0, string.Join("\n", plans.Faults));
-            if (plans.Style == "graphite-bold") continue; // It has no plans yet and stands in the plans of `plain`.
             foreach (var (room, jumble) in new[] { (Room.Solve, false), (Room.Solve, true), (Room.Write, false), (Room.Research, false), (Room.Review, false) })
                 ours.Add($"| {style}, {room}{(jumble ? " + Jumble" : "")} | " + string.Join(" | ", windows.Select(window => K0Words(plans.Fit(plans.Of(room, jumble), K0Window(window))))) + " |");
         }
         string[] theirs = table.Split('\n').Select(line => line.Trim()).Where(line => line.StartsWith("| ", StringComparison.Ordinal)).Skip(2).ToArray();
-        Equal(ours.Count, 25, "the plans of the styles");
+        Equal(ours.Count, 30, "the plans of the styles");
         foreach (string line in ours) Check(theirs.Contains(line), "another table: " + line + "\n" + string.Join("\n", theirs.Where(one => one.Split('|')[1] == line.Split('|')[1])));
         foreach (string word in new[] { "whole", "does not fit", "drawer", "small plan" }) Check(table.Contains(word, StringComparison.Ordinal), "no window where it is " + word);
-        Equal(theirs.Length, 25, "the table of the tool");
-        // The style without plans of its own has those of `plain`.
-        PlanSet bold = K0Styles().Single(one => one.Style == "graphite-bold").Plans; Equal(bold.Of(Room.Solve, false).Style, PlainStyle.Id, "a style without a plan leaves the window empty");
+        Equal(theirs.Length, 30, "the table of the tool");
+        // A style without plans of its own has those of `plain`.
+        PlanSet none = PlanSet.Parse("""{"format":"magic600-style-plans","version":1,"style":"none","plans":[]}""", K0PlainPlans()); Equal(none.Of(Room.Solve, false).Style, PlainStyle.Id, "a style without a plan leaves the window empty");
     }
 
     private static void K0T2TheThirdViewOpensInThePlaceOfTheViews()
@@ -201,16 +200,167 @@ internal static partial class Program
         foreach (var (name, plans) in K0Styles().Append((PlainStyle.Id, plain))) foreach (Room room in Rooms.All) foreach (bool jumble in new[] { false, true }) foreach (var size in K0Windows)
         {
             PlanWindow at = K0Window(size); PlanFit fit = plans.Fit(plans.Of(room, jumble), at, beside); Places places = plans.Lay(fit, at, style); string where = $"{name}, {room}, Jumble {jumble}, {size}";
-            bool has = fit.Shapes.Values.Contains(PlanSet.Beside); Check(has || size == K0Tight, where + ": the further view has no place"); Equal(places.All.Count(place => place.Parts.Contains(Parts.Further)), has ? 1 : 0, where + ": further views"); Equal(places.Faults().Count, 0, where + ": " + string.Join("; ", places.Faults()));
+            // A style may let it go before all else, in a window that is smaller than it says.
+            bool has = fit.Shapes.Values.Contains(PlanSet.Beside) || fit.Further != null, small = plans.Of(room, jumble).Third is { } own && !new PartSize((int)(at.Width / at.Text), (int)(at.Height / at.Text)).Holds(own.From);
+            Check(has != small || size == K0Tight, where + ": the further view has no place, or one that the style does not give it"); Equal(places.All.Count(place => place.Parts.Contains(Parts.Further)), has ? 1 : 0, where + ": further views"); Equal(places.Faults().Count, 0, where + ": " + string.Join("; ", places.Faults()));
             if (places.Of(Parts.Further) is { } third) Equal(third.On, null, where + ": the further view stands on " + third.On);
         }
+    }
+
+    // What the six stills need of a plan: the third view where it says, a line for the band, parts that stand together, and two seats over the views.
+    private static void K0T2APlanSaysWhereTheThirdViewStands()
+    {
+        PlainStyle style = K0PlainStyle(); PlanSet plain = K0PlainPlans(); int own = 0, grown = 0;
+        foreach (var (name, plans) in K0Styles()) foreach (Room room in Rooms.All) foreach (var size in K0Windows.Append((2560, 1440, 1)))
+        {
+            FloorPlan plan = plans.Of(room, false); if (plan.Third is not { } third) continue; PlanWindow window = K0Window(size); string where = $"{name}, {room}, {size}: ";
+            PlanFit fit = plans.Fit(plan, window, PlanSet.Third); if (fit.Further == null) continue; own++;
+            Places with = plans.Lay(fit, window, style), without = plans.Lay(fit with { Further = null }, window, style); Equal(with.Faults().Count, 0, where + string.Join("; ", with.Faults()));
+            PaneRect all = without.All.First(place => place.Seat.Id == third.Seat && place.On == null).At, at = with.Of(Parts.Further)!.At; if (third.Seat == K0Seats.Views) foreach (Place view in without.All.Where(place => place.Seat.Id == third.Seat && place.On == null)) { int x = Math.Min(all.X, view.At.X), y = Math.Min(all.Y, view.At.Y); all = new(x, y, Math.Max(all.Right, view.At.Right) - x, Math.Max(all.Bottom, view.At.Bottom) - y); }
+            // It stands at the side that the plan names, with its share or its least size, and nothing outside that seat moves.
+            Check(third.Side switch { "left" => (at.X, at.Y, at.Height) == (all.X, all.Y, all.Height), "right" => (at.Right, at.Y, at.Height) == (all.Right, all.Y, all.Height), _ => (at.X, at.Bottom, at.Width) == (all.X, all.Bottom, all.Width) }, $"{where}the third view stands at {at} in {all}, and the plan says {third.Side}");
+            double share = third.Beside ? (double)at.Width / all.Width : (double)at.Height / all.Height; PartSize least = plans.Size(K0Seats.Third, "view")!.Value; int length = third.Beside ? at.Width : at.Height, need = (int)((third.Beside ? least.Width : least.Height) * size.Text);
+            Check(length >= need && (Math.Abs(share * 100 - third.Share) < 2 || length <= need + 1 || share * 100 < third.Share), $"{where}it has {share:0.00} and should have {third.Share}");
+            // A seat that is too narrow for both grows, in a small window, and its neighbours give what they have over their least size.
+            PartSize sits = plans.Size(third.Seat, without.All.First(place => place.Seat.Id == third.Seat && place.On == null).Shape)!.Value; if ((third.Beside ? all.Width : all.Height) < (int)((third.Beside ? sits.Width : sits.Height) * size.Text) + (int)(PlanSet.Gap * size.Text) + need) { grown++; continue; }
+            foreach (Place place in without.All.Where(place => place.Seat.Id != third.Seat)) Equal(with.All.Single(one => one.Seat.Id == place.Seat.Id && one.Parts.SequenceEqual(place.Parts)).At, place.At, where + place.Seat.Id + " moved");
+        }
+        Check(own >= 18 && own - grown >= 6, $"a plan's own place for the third view is hardly ever used: {own}, and in {grown} of them the seat grew");
+        JsonNode doc = JsonNode.Parse(Read(K0Plain))!; doc["style"] = "test"; foreach (JsonNode? one in doc["plans"]!.AsArray()) one!["style"] = "test";
+        JsonNode solve = doc["plans"]!.AsArray().First(one => (string?)one!["room"] == "Solve" && !(bool)one["jumble"]!)!;
+        foreach (var (third, good) in new[] { ("""{"in":"views","side":"left","share":30}""", true), ("""{"in":"attic","side":"left","share":30}""", false), ("""{"in":"views","side":"over","share":30}""", false), ("""{"in":"views","side":"left","share":100}""", false), ("7", false) })
+        { solve["third"] = JsonNode.Parse(third); PlanSet set = PlanSet.Parse(doc.ToJsonString(), plain); Equal((set.Faults.Count == 0, set.Of(Room.Solve, false).Style), (good, good ? "test" : PlainStyle.Id), third + string.Join("; ", set.Faults)); }
+        // A seat that gave way has no room for it: then it opens in the place of the views, and is not lost.
+        solve["third"] = JsonNode.Parse("""{"in":"lookup","side":"right","share":40}"""); PlanSet drawer = PlanSet.Parse(doc.ToJsonString(), plain); PlanWindow narrow = new(1920, 1080, 1); FloorPlan of = drawer.Of(Room.Solve, false); Func<string, bool> some = part => part != Parts.Shelf;
+        Check(drawer.Fit(of, narrow, PlanSet.Third).Further != null && drawer.Fit(of, narrow, PlanSet.Third, some) is { Further: null } old && old.Shapes.Values.Contains(PlanSet.Beside) && drawer.Lay(old, narrow, style, some).Of(Parts.Further) != null, "the third view went with the seat that it opens in");
+    }
+
+    // Never: a view that changes its place because a word comes or goes above it.
+    private static void K0T2TheBandHasALineOfItsOwn()
+    {
+        PlainStyle style = K0PlainStyle(); int rows = 0;
+        foreach (var (name, plans) in K0Styles()) foreach (Room room in Rooms.All) foreach (bool jumble in new[] { false, true }) foreach (var size in K0Windows)
+        {
+            PlanWindow window = K0Window(size); FloorPlan plan = plans.Of(room, jumble); PlanFit fit = plans.Fit(plan, window); if (fit.Tree.Leaves().All(leaf => leaf.Seat != K0Seats.Band || leaf.Shape != PlanSet.BandRow)) continue;
+            string where = $"{name}, {room}, Jumble {jumble}, {size}: "; rows++; Places full = plans.Lay(fit, window, style), empty = plans.Lay(plans.Fit(plan, window, null, part => part != Parts.Band), window, style, part => part != Parts.Band);
+            Check(full.Of(Parts.Band) is { } band && band.At.Height >= (int)(20 * size.Text) && full.All.All(place => place == band || !place.At.Overlaps(band.At)), where + "something lies in the band's line"); Sequence(empty.Views.Select(view => view.At), full.Views.Select(view => view.At), where + "the views move with the band");
+        }
+        Check(rows > 100, "no plan has a line for the band: " + rows);
+    }
+
+    private static void K0T2PartsOfASeatStandTogether()
+    {
+        PlainStyle style = K0PlainStyle(); PlanSet plain = K0PlainPlans(); JsonNode Doc(string leaf)
+        {
+            JsonNode doc = JsonNode.Parse(Read(K0Plain))!; doc["style"] = "test"; doc["plans"] = new JsonArray(JsonNode.Parse("""{"style":"test","room":"Solve","jumble":false,"gives":[],"small":"solve","tree":{"col":[[5,{"seat":"bar","shape":"line","parts":["bar"]}],[5,{"seat":"tools","shape":"menu","parts":["tools"]}],[5,{"seat":"band","shape":"line","parts":["band"]}],[80,{"row":[[60,{"seat":"views","shape":"row","parts":["global","local"]}],[40,LEAF]]}],[5,{"seat":"keys","shape":"line","parts":["keys"]}]]}}""".Replace("LEAF", leaf, StringComparison.Ordinal)));
+            return doc;
+        }
+        SeatNow Sits(string leaf, PlanWindow window, string? shown = null)
+        {
+            PlanSet set = PlanSet.Parse(Doc(leaf).ToJsonString(), plain); Equal(set.Faults.Count, 0, string.Join("; ", set.Faults)); var seating = new Seating(); foreach (string part in new[] { Parts.Global, Parts.Local, Parts.Source, Parts.Console, Parts.Steps, Parts.Commit, Parts.Repairs }) seating.Put(part, Parts.Of(part)!.Seat);
+            FloorPlan plan = set.Of(Room.Solve, false); seating.Take(set.Lay(set.Fit(plan, window), window, style)); if (shown != null) seating.Show(shown); return seating.Now.First(seat => !seat.Drawer && seat.Parts.Contains(Parts.Commit));
+        }
+        const string Column = """{"seat":"aside","shape":"column","parts":["repairs","commit","steps"],"together":["repairs","commit"]}"""; PlanWindow large = new(1920, 1080, 1);
+        SeatNow both = Sits(Column, large); Check(both.Shows(Parts.Repairs) && both.Shows(Parts.Commit) && !both.Shows(Parts.Steps) && !both.SideBySide, "the parts do not stand together: " + string.Join(", ", both.Fronts)); SeatNow one = Sits(Column, large, Parts.Steps); Sequence(one.Fronts, new[] { Parts.Steps }, "a tab beside them");
+        Sequence(Sits(Column, large, Parts.Commit).Fronts, new[] { Parts.Repairs, Parts.Commit }, "the second of them brings both"); Sequence(Sits(Column.Replace(",\"together\":[\"repairs\",\"commit\"]", ""), large).Fronts, new[] { Parts.Repairs }, "tabs as before");
+        // Where they have no room for all, the one in front stands alone and the others are its tabs.
+        SeatNow tight = Enumerable.Range(20, 40).Select(high => Sits(Column.Replace("""["repairs","commit"]""", """["repairs","steps"]""", StringComparison.Ordinal), new PlanWindow(900, high * 10, 1))).First(seat => seat.Fronts.Count == 1 && seat.Parts.Count == 3); Equal((tight.Parts.Count, tight.Front), (3, Parts.Repairs), "parts under their least size");
+        SeatNow low = Sits(Column, new PlanWindow(1920, 320, 1)), narrow = Sits(Column.Replace("""["repairs","commit"]""", """["repairs","steps"]""", StringComparison.Ordinal), new PlanWindow(900, 380, 1)); Check(low is { SideBySide: true, Fronts.Count: 2 } && narrow is { SideBySide: false, Fronts.Count: 2 } && narrow.Place.At.Width > narrow.Place.At.Height, $"a low seat has its parts side by side, and a narrow one over another: {low.Place.At}, {narrow.Place.At}");
+        foreach (string wrong in new[] { """["repairs"]""", """["repairs","console"]""", """["repairs","repairs"]""" }) Check(PlanSet.Parse(Doc(Column.Replace("""["repairs","commit"]""", wrong, StringComparison.Ordinal)).ToJsonString(), plain).Faults.Any(fault => fault.Contains("together", StringComparison.Ordinal)), wrong);
+        // Two seats over the views are two boxes, each with its own tabs, and each keeps its name in every layout. A third one is a fault.
+        const string Two = """{"col":[[20,{"seat":"over","shape":"line","parts":["gauges"]}],[60,{"seat":"aside","shape":"column","parts":["commit"]}],[20,{"seat":"over","shape":"line","parts":["rail"]}]]}"""; PlanSet over = PlanSet.Parse(Doc(Two).ToJsonString(), plain); Equal(over.Faults.Count, 0, string.Join("; ", over.Faults));
+        var seats = new Seating(); foreach (string part in new[] { Parts.Global, Parts.Local, Parts.Rail, Parts.Gauges, Parts.Commit }) seats.Put(part, Parts.Of(part)!.Seat); FloorPlan twice = over.Of(Room.Solve, false);
+        foreach (PlanWindow window in new[] { large, new PlanWindow(1600, 1000, 1) }) { seats.Take(over.Lay(over.Fit(twice, window), window, style)); Equal((seats.Of(Parts.Gauges)!.Key, seats.Of(Parts.Rail)!.Key, seats.Shows(Parts.Gauges) && seats.Shows(Parts.Rail)), ("over", "over.rail", true), "two seats over the views"); }
+        Check(PlanSet.Parse(Doc(Two.Replace("[60,{\"seat\":\"aside\",\"shape\":\"column\",\"parts\":[\"commit\"]}]", "[60,{\"seat\":\"over\",\"shape\":\"line\",\"parts\":[\"map\"]}]", StringComparison.Ordinal)).ToJsonString(), plain).Faults.Any(fault => fault.Contains("over stands twice", StringComparison.Ordinal)), "three seats over the views");
+    }
+
+    // ----- 6: the rooms -----
+
+    // Never: a change of the room that is a step of the puzzle's history, or of the desk's.
+    private static void K0T6TheOneRowOfTheRooms()
+    {
+        string table = Repo("docs/progress/1.0/command-table.json"); JsonNode? Row(JsonNode? of) => of switch { JsonObject held when (string?)(held["id"] as JsonValue) == Rooms.Row => held, JsonObject held => held.Select(one => Row(one.Value)).FirstOrDefault(one => one != null), JsonArray list => list.Select(Row).FirstOrDefault(one => one != null), _ => null };
+        Equal((string?)Row(JsonNode.Parse(table))!["undo"], "none", "the row of the rooms has an undo");
+        foreach (string id in new[] { "solve", "script", "analyse", "finish-", "reference", "mine", "gallery" }) Check(Rooms.Older("workspace.set", "layout:" + id) && !Rooms.Older(Rooms.Row, "layout:" + id), id + ": an older call is not led to the row");
+        foreach (string? other in new[] { "layout:focus", "layout:maximise", "layout:", "save:Mine", "session:on", "Layout:solve", "", null }) Check(!Rooms.Older("workspace.set", other), $"\"{other}\" asks for no layout");
+        string chrome = Repo("renderer/shell/project/ShellChrome.cs"); int at = chrome.IndexOf("Rooms.Older(command, argument)) command = Rooms.Row;", StringComparison.Ordinal);
+        Check(at > 0 && at < chrome.IndexOf("case \"workspace.set\":", at, StringComparison.Ordinal) && !chrome[..at].Contains("case \"workspace.set\":", StringComparison.Ordinal), "an older call keeps its own way");
+        // The names from before stand in a solver's own file. Only they become the rooms' names.
+        Sequence(new[] { ("script", "Script"), ("analyse", "Analyse"), ("finish-", "Finish"), ("script", "Mine"), ("mine", "Script"), ("solve", "Puzzle"), ("reference", "Learn") }.Select(one => Rooms.Shown(one.Item1, one.Item2)), new[] { "Write", "Research", "Review", "Mine", "Script", "Puzzle", "Learn" }, "the names");
+    }
+
+    private static void K0T6ThePictureStandsBesideTheWork()
+    {
+        WorkspaceSet shipped = WorkspaceSet.Load(FileAt("data/design/workspaces.json"));
+        foreach (Room room in Rooms.All)
+        {
+            string id = Rooms.Id(room); FrameModel frame = K0Frame(); Check(frame.Apply(shipped.Stored[id]), id); Equal(frame.Corner != null, room != Room.Solve, room + ": the picture in the corner"); if (frame.Corner is not { } corner) continue;
+            Check(corner.Views.Tabs.Contains(FrameModel.Pair) && !corner.Work.Panes().Contains(FrameModel.Pair), room + ": what is the work"); Check(corner.Work.Panes().Concat(corner.Under.SelectMany(group => group.Tabs)).Append(FrameModel.Pair).ToHashSet().SetEquals(frame.Centre.Panes().Except(corner.Views.Tabs.Where(tab => tab != FrameModel.Pair))), room + ": a pane is nowhere");
+            IReadOnlyList<LayoutBox> boxes = LayoutPreviews.Boxes(frame); LayoutBox[] views = boxes.Where(box => box.Kind == LayoutPreviews.ViewKind).ToArray(); Equal(views.Length, 2, room + ": the views in the small picture of the layout");
+            Check(views.All(view => view.X > .5 && view.W < .3) && boxes.Where(box => box.Kind == LayoutPreviews.PaneKind).Max(box => box.W) > .35, room + ": the work does not have the most of the window");
+            // One press brings the views back, one more puts them into the corner again, and neither closes a pane.
+            string[] panes = frame.Centre.Panes().ToArray(); Check(frame.SetPairPlace("main") && frame.Corner == null && frame.Centre.Panes().SequenceEqual(panes), room + ": the views do not come back"); FrameModel later = K0Frame(); Check(later.Apply(frame.Store()) && later.PairPlaced && later.PairPlace == "main", room + ": the large views are lost");
+            Check(frame.SetPairPlace("corner") && frame.Corner != null && frame.Centre.Panes().SequenceEqual(panes), room + ": the picture does not come back");
+            // Focus mode and a maximised pair show the pair alone. An arrangement from before the rooms opens as it was made.
+            frame.SetFocusMode(true); Check(frame.Corner == null, room + ": focus mode"); frame.SetFocusMode(false); frame.SetPairMaximised(true); Check(frame.Corner == null, room + ": maximised"); frame.SetPairMaximised(false);
+            FrameModel says = K0Frame(); says.Apply(shipped.Stored[id]); string old = says.Store().Replace(",\"place\":\"corner\"", "", StringComparison.Ordinal); Check(old != says.Store(), room + ": the arrangement does not say the corner"); FrameModel before = K0Frame(); Check(before.Apply(old) && before.Corner == null && !before.PairPlaced && before.Store() == old, room + ": an arrangement from before opens as another");
+        }
+    }
+
+    // Never: the views hidden, closed or covered. In focus mode they have the room of all seats beside, above and under them, the band and the commit stay, and
+    // when it is over every part stands where it stood.
+    private static void K0T6FocusLeavesTheViewsAlone()
+    {
+        PlainStyle style = K0PlainStyle(); string[] stay = { Parts.Global, Parts.Local, Parts.Band, Parts.Stops, Parts.Commit, Parts.Keys }, has = Parts.All.Select(part => part.Id).ToArray();
+        foreach (var (name, plans) in K0Styles().Append((PlainStyle.Id, K0PlainPlans()))) foreach (Room room in Rooms.All) foreach (bool jumble in new[] { false, true }) foreach (var size in K0Windows)
+        {
+            var seating = new Seating(); foreach (string part in has) seating.Put(part, Parts.Of(part)!.Seat); PlanWindow window = K0Window(size); FloorPlan plan = plans.Of(room, jumble), alone = plans.Focus(plan); string where = $"{name}, {room}, Jumble {jumble}, {size}: ";
+            Check(ReferenceEquals(alone, plans.Focus(plan)), where + "a new plan at every layout"); PlanFit fit = plans.Fit(alone, window); Check(fit.Holds, where + "no arrangement fits");
+            Places usual = plans.Lay(plans.Fit(plan, window), window, style); seating.Take(usual); seating.Show(Parts.Help); seating.Show(Parts.Locks); string Stand() => string.Join("; ", seating.Now.Select(seat => $"{seat.Key} {seat.Open} {seat.Front}: {string.Join(",", seat.Parts)}")); string was = Stand();
+            var kept = seating.Keep(); Places places = plans.Lay(fit, window, style); Check(places.Faults().Count == 0, where + string.Join("; ", places.Faults())); seating.Take(places);
+            foreach (string view in new[] { Parts.Global, Parts.Local }) Equal(places.All.Count(place => place.Parts.Contains(view)), 1, where + view);
+            // The ring of orbits stays round Global in the style whose view stands in it.
+            string[] with = name == "graphite-bold" ? stay.Append(Parts.Rail).ToArray() : stay; Check(places.All.SelectMany(place => place.Parts).ToHashSet().SetEquals(with), where + "beside the views stand " + string.Join(", ", places.All.SelectMany(place => place.Parts).Except(stay))); foreach (string part in new[] { Parts.Band, Parts.Commit }) Check(seating.Of(part) is { Drawer: false }, where + part + " is gone");
+            foreach (string part in has.Except(with).Where(part => part != Parts.Further)) Check(seating.Of(part) is { Drawer: true }, where + part + " is no drawer"); int Room(Places of) => of.Views.Sum(view => view.At.Width * view.At.Height); Check(Room(places) >= Room(usual), where + $"the views have {Room(places)} and had {Room(usual)}");
+            // A drawer still opens there. Then all is as it was.
+            Check(seating.Show(Parts.Notebook) && seating.Shows(Parts.Notebook), where + "a drawer does not open"); seating.Take(usual); seating.Back(kept); Equal(Stand(), was, where + "after focus mode");
+        }
+        // A style may have a small plan of its own for it, `<style>.focus`: the lines that it does not name stand round it. A wrong one is said, and the views stand alone all the same.
+        PlanSet plain = K0PlainPlans(); JsonNode doc = JsonNode.Parse(Read(K0Plain))!; doc["style"] = "test"; foreach (JsonNode? plan in doc["plans"]!.AsArray()) plan!["style"] = "test";
+        PlanSet With(string focus) { doc["small"]!["test.focus"] = JsonNode.Parse(focus); return PlanSet.Parse(doc.ToJsonString(), plain); } const string Own = """{"tree":{"col":[[90,{"row":[[80,{"seat":"views","shape":"row","parts":["global","local"]}],[20,{"seat":"under","shape":"line","parts":["commit"]}]]}],[5,{"seat":"band","shape":"line","parts":["band"]}],[5,{"seat":"keys","shape":"line","parts":["keys"]}]]},"gives":[]}""";
+        PlanSet own = With(Own); Equal(own.Faults.Count, 0, string.Join("; ", own.Faults)); string Lines(PlanSet of) => string.Join(" ", of.Focus(of.Of(Room.Write, false)).Tree.Leaves().Select(leaf => leaf.Seat)); Equal(Lines(own), "views under band keys hand", "a style's own plan for focus mode is not used");
+        Equal(Lines(With("""{"tree":{"seat":"views","shape":"col","parts":["global","local"]},"gives":[]}""")), "band views under hand keys", "the lines round a plan that has the views alone");
+        foreach (var (from, to, says) in new[] { ("\"global\",", "", "no global"), ("\"seat\":\"views\"", "\"seat\":\"corner\"", "large in focus mode") }) { PlanSet wrong = With(Own.Replace(from, to, StringComparison.Ordinal)); Check(wrong.Faults.Any(fault => fault.Contains(says, StringComparison.Ordinal)), says + ": " + string.Join("; ", wrong.Faults)); Check(wrong.Focus(wrong.Of(Room.Solve, false)).Tree.Leaves().Any(leaf => leaf.Parts.Contains(Parts.Commit)), says + ": the wrong plan is used"); }
+        doc["small"]!["test.focus"] = 3; Check(PlanSet.Parse(doc.ToJsonString(), plain).Faults.Count > 0, "a plan that is a number is taken");
+    }
+
+    // One press on the picture in the corner: the views have the place of the room's work, and the work waits in its drawer.
+    private static void K0T6TheViewsComeBackLarge()
+    {
+        PlainStyle style = K0PlainStyle();
+        foreach (var (name, plans) in K0Styles().Append((PlainStyle.Id, K0PlainPlans()))) foreach (Room room in Rooms.All) foreach (bool jumble in new[] { false, true }) foreach (var size in K0Windows)
+        {
+            FloorPlan plan = plans.Of(room, jumble), large = plans.Large(plan); PlanWindow window = K0Window(size); string where = $"{name}, {room}, Jumble {jumble}, {size}: "; Check(ReferenceEquals(large, plans.Large(plan)), where + "a new plan at every layout");
+            PlanFit fit = plans.Fit(large, window); Check(fit.Holds, where + "no arrangement fits"); Places places = plans.Lay(fit, window, style), usual = plans.Lay(plans.Fit(plan, window), window, style); Check(places.Faults().Count == 0, where + string.Join("; ", places.Faults()));
+            Check(places.Views.Count(view => view.Seat.Id == K0Seats.Views) == 2 && places.All.All(place => place.Seat.Id != K0Seats.Corner), where + "the views stand in " + string.Join(", ", places.Views.Select(view => view.Seat.Id)));
+            int Room(Places of) => of.Views.Sum(view => view.At.Width * view.At.Height); Check(room == Magic600.Chrome.Room.Solve ? Room(places) >= Room(usual) : Room(places) > Room(usual), where + $"the large views have {Room(places)} and the picture has {Room(usual)}");
+            var seating = new Seating(); foreach (string part in new[] { Parts.Global, Parts.Local, Parts.Notebook, Parts.Commit }) seating.Put(part, Parts.Of(part)!.Seat); seating.Take(usual); bool commits = plan.Tree.Leaves().Any(leaf => leaf.Parts.Contains(Parts.Commit)) && seating.Of(Parts.Commit) is { Drawer: false }; seating.Take(places); Check(!commits || seating.Of(Parts.Commit) is { Drawer: false }, where + "the commit is gone");
+            if (room != Magic600.Chrome.Room.Solve) Check(seating.Of(Parts.Notebook) is { Drawer: true }, where + "the work of the room is still beside the views"); seating.Show(Parts.Notebook); Check(seating.Shows(Parts.Notebook), where + "the notebook does not open");
+        }
+    }
+
+    // Every layout made eleven controls that stood nowhere and went with nothing. The window's lane counts them.
+    private static void K0T6WhatIsMadeAndNotPlacedGoes()
+    {
+        string session = Read("app/Chrome/Ui/SessionPanels.cs"), field = Read("app/Chrome/Ui/InspectorPanels.cs");
+        Check(session.Contains("SessionWidgets.Loose(ParameterRow, State, Reason); SessionWidgets.Clear(row);", StringComparison.Ordinal), "a refresh of the commit leaves what it placed nowhere"); Check(field.Contains("AddChild(Mark); AddChild(Caption); AddChild(Value); AddChild(Ladder);", StringComparison.Ordinal), "a fact leaves its mark and its ladder");
     }
 
     private static void K0T2EveryPlanStandsInEveryWindow()
     {
         PlainStyle style = K0PlainStyle(); PlanSet plain = K0PlainPlans(); Equal(plain.Faults.Count, 0, string.Join("\n", plain.Faults));
         int seen = 0;
-        foreach (var (name, plans) in K0Styles().Where(one => one.Style != "graphite-bold").Append((PlainStyle.Id, plain)))
+        foreach (var (name, plans) in K0Styles().Append((PlainStyle.Id, plain)))
             foreach (Room room in Rooms.All) foreach (bool jumble in new[] { false, true }) foreach (var size in K0Windows)
             {
                 FloorPlan plan = plans.Of(room, jumble); PlanWindow window = K0Window(size); PlanFit fit = plans.Fit(plan, window); string at = $"{name}, {room}, Jumble {jumble}, {size}"; seen++;
@@ -229,15 +379,15 @@ internal static partial class Program
                 // What a small plan leaves out has the seat that the plan had for it.
                 foreach (string part in plan.Tree.Leaves().SelectMany(leaf => leaf.Parts)) Check(plan.SeatOf(part) != null, at + ": " + part + " has no seat");
                 // The band moves no picture: with it and without it the views have the same places.
-                if (places.Of(Parts.Band) is { } band && places.All.Any(place => place.Seat.Id == K0Seats.Views)) Check(places.Views.Any(view => view.At.Y == band.At.Y), at + ": the band does not lie over the upper edge of the views");
+                if (places.Of(Parts.Band) is { } band && places.All.Any(place => place.Seat.Id == K0Seats.Views)) Check(band.Shape == PlanSet.BandRow ? places.All.Where(place => place != band).All(place => !place.At.Overlaps(band.At)) : places.Views.Any(view => view.At.Y == band.At.Y), at + ": the band has no line of its own, nor lies it over the upper edge of the views");
             }
-        Equal(seen, 6 * 4 * 2 * 5);
+        Equal(seen, 7 * 4 * 2 * 5);
         // The slider of the preview and the dial of turns never stand together, and with Jumble on both are there.
         PlanLeaf Leaf(string part) => plain.Of(Room.Solve, true).Tree.Leaves().Single(leaf => leaf.Parts.Contains(part));
         Equal((Leaf(Parts.Dial).Seat, Leaf(Parts.Stops).Seat), (K0Seats.Hand, K0Seats.Aside), "who has the hand with Jumble on");
         foreach (var size in K0Windows) { PlanWindow window = K0Window(size); FloorPlan jumble = plain.Of(Room.Solve, true); Places places = plain.Lay(plain.Fit(jumble, window), window, style); Check(places.Of(Parts.Dial)!.Seat.Id == K0Seats.Hand && (places.Of(Parts.Stops) ?? places.Drawers.Single(one => one.Parts.Contains(Parts.Stops))).Seat.Id == K0Seats.Aside, "the slider and the dial in " + size); }
         // The plans of the styles do not name the slider with Jumble on. It still never goes to the hand, which the dial has.
-        foreach (var (name, plans) in K0Styles()) Equal((plans.Of(Room.Solve, true).SeatOf(Parts.Stops), plans.Of(Room.Solve, false).SeatOf(Parts.Stops)), (K0Seats.Aside, name == "graphite-bold" ? K0Seats.Aside : plans.Of(Room.Solve, false).Tree.Leaves().Single(leaf => leaf.Parts.Contains(Parts.Stops)).Seat), name + ": the seat of the slider");
+        foreach (var (name, plans) in K0Styles()) Equal((plans.Of(Room.Solve, true).SeatOf(Parts.Stops), plans.Of(Room.Solve, false).SeatOf(Parts.Stops)), (K0Seats.Aside, plans.Of(Room.Solve, false).Tree.Leaves().Single(leaf => leaf.Parts.Contains(Parts.Stops)).Seat), name + ": the seat of the slider");
         // An empty seat takes no room: without a macro on the shelf the views are wider.
         PlanWindow large = new(1920, 1080, 1); FloorPlan solve = plain.Of(Room.Solve, false); Func<string, bool> some = part => part != Parts.Shelf;
         Places all = plain.Lay(plain.Fit(solve, large), large, style), less = plain.Lay(plain.Fit(solve, large, null, some), large, style, some);
@@ -331,10 +481,10 @@ internal static partial class Program
         }
         Check(notebook.Settled == box.Settled && box.Settled > 0 && Safe.Failures == 0, "the unit was not settled on its way: " + string.Join("; ", Safe.Log));
         // One of them cannot come home yet: the other waits with it, in the second window, and both come later.
-        surfaces.Show(Surfaces.Editor); box.Lost = true; Equal(surfaces.Home(SurfaceEnd.Asked), Surfaces.NotMoved(Surfaces.Editor)); Both("second", "half of the unit came home"); Equal(surfaces.Second, Surfaces.Editor);
+        surfaces.Show(Surfaces.Editor); box.Lost = true; Equal(surfaces.Home(SurfaceEnd.Asked), surfaces.NotMoved(Surfaces.Editor)); Both("second", "half of the unit came home"); Equal(surfaces.Second, Surfaces.Editor);
         box.Lost = false; Equal(surfaces.Home(SurfaceEnd.Asked), null); Both("main", "the unit does not come home");
         // One of them cannot leave: the unit stays whole in the main window, and the solver hears of it.
-        box.Stuck = true; Equal(surfaces.Show(Surfaces.Editor), Surfaces.NotMoved(Surfaces.Editor)); Both("main", "half of the unit left"); Equal(surfaces.Second, null);
+        box.Stuck = true; Equal(surfaces.Show(Surfaces.Editor), surfaces.NotMoved(Surfaces.Editor)); Both("main", "half of the unit left"); Equal(surfaces.Second, null);
         // Even where one is stuck in the second window no part is nowhere, and the next press brings both.
         box.Stuck = false; surfaces.Show(Surfaces.Editor); box.Stuck = true; surfaces.Home(SurfaceEnd.Asked); Check(notebook.Place != null && box.Place == "second", "a part is nowhere"); box.Stuck = false; surfaces.Home(SurfaceEnd.Asked); Both("main", "the unit is lost after a fault"); Safe.Reset();
     }
@@ -394,7 +544,7 @@ internal static partial class Program
             var seating = new Seating(); foreach (string part in new[] { Parts.Global, Parts.Local, Parts.Notebook }) seating.Put(part, Parts.Of(part)!.Seat); foreach (string pane in panes) seating.Put(pane, K0Seats.Third);
             PlanWindow window = K0Window(size); FloorPlan plan = plans.Of(room, jumble); string where = $"{name}, {room}, Jumble {jumble}, {size}: ";
             Places places = plans.Lay(plans.Fit(plan, window, PlanSet.Third, seating.Has), window, style, seating.Has); seating.Take(places); SeatNow third = seating.Of(Parts.Further)!;
-            if (size == K0Tight && third.Drawer) { Check(panes.All(pane => seating.Of(pane)!.Drawer) && places.Of(Parts.Further) == null, where + "a pane that draws has a seat that is no opening"); continue; }
+            if ((size == K0Tight || name == "graphite-bold" && size is (960, 600, 1) or (1280, 720, 1.5)) && third.Drawer) { Check(panes.All(pane => seating.Of(pane)!.Drawer) && places.Of(Parts.Further) == null, where + "a pane that draws has a seat that is no opening"); continue; }
             Check(!third.Drawer && panes.All(third.Parts.Contains), where + "the panes that draw stand in " + string.Join(", ", panes.Select(pane => seating.Of(pane)!.Key)));
             Check(places.All.Where(place => place != third.Place && place.Seat.Kind != SeatKind.OnPoint && place.Seat.Id != K0Seats.Band).All(place => !place.At.Overlaps(third.Place.At)), where + "something lies over the further view");
             foreach (string pane in panes) { seating.Show(pane); Check(seating.Shows(pane), where + pane + " does not come to the front"); }
@@ -492,8 +642,36 @@ internal static partial class Program
         Equal(SeatSteps.To(Array.Empty<(string, PaneRect)>(), null, 1), null, "no seat"); var alone = new[] { (SeatSteps.Views, new PaneRect(0, 0, 9, 9)) }; Equal(SeatSteps.To(alone, SeatSteps.Views, 1), SeatSteps.Views, "the views alone");
         var columns = new[] { ("right", new PaneRect(90, 0, 9, 9)), ("low", new PaneRect(0, 50, 9, 9)), ("high", new PaneRect(0, 0, 9, 9)) }; Sequence(new[] { SeatSteps.To(columns, "high", 1), SeatSteps.To(columns, "low", 1), SeatSteps.To(columns, "right", 1) }, new[] { "low", "right", "high" }, "the order");
         // A row on one of the two keys, in the program's map or the solver's own, goes before them; the program's map has none.
-        string frame = Repo("tools/looklab/app/Chrome/Ui/ChromeFrame.cs"); Check(frame.Contains("is not { } binding) return overlay == null && SeatKey(key);", StringComparison.Ordinal), "the solver's own row on F7 is not asked first");
-        foreach (string map in new[] { "keymap.json", "keymap-d03.json" }) foreach (string key in SeatSteps.Words.Keys) Check(!Read("data/design/" + map).Contains($"\"key\": \"{key}\"", StringComparison.Ordinal), $"{map} has a row on {key}");
+        string frame = Repo("tools/looklab/app/Chrome/Ui/ChromeFrame.cs"); Check(frame.Contains("is not { } binding) return overlay == null && (SeatKey(key) || SecondKey(key));", StringComparison.Ordinal), "the solver's own row on F7 is not asked first");
+        foreach (string map in new[] { "keymap.json", "keymap-d03.json" }) foreach (string key in SeatSteps.Words.Keys.Concat(SecondSteps.Words.Keys)) Check(!Read("data/design/" + map).Contains($"\"key\": \"{key}\"", StringComparison.Ordinal), $"{map} has a row on {key}");
+    }
+
+    // Never: what stands round a view lies over a sticker, or makes the view smaller than a view may be, or stands on one side wider than on the other.
+    private static void K0T2WhatStandsRoundAViewLeavesItWhole()
+    {
+        PlainStyle style = K0PlainStyle(); int stood = 0, aside = 0;
+        foreach (var (name, plans) in K0Styles()) foreach (Room room in Rooms.All) foreach (var size in K0Windows) foreach (int strip in new[] { -4, 0, 1, 28, 44, 400 })
+        {
+            PlanWindow window = K0Window(size); Place[] views = plans.Lay(plans.Fit(plans.Of(room, false), window), window, style).Views.ToArray(); string where = $"{name}, {room}, {size}, {strip}";
+            foreach (Place view in views)
+            {
+                PaneRect at = view.At, open = RoundRoom.Opening(at, strip); bool stands = RoundRoom.Stands(at.Width, at.Height, strip); if (stands) stood++; else if (strip > 0) aside++;
+                Equal((open.X - at.X, open.Y - at.Y, at.Right - open.Right, at.Bottom - open.Bottom), stands ? (strip, strip, strip, strip) : (0, 0, 0, 0), where); Check(!stands || open.Width >= FrameFit.MinViewWidth && open.Height >= FrameFit.MinSlotHeight, where + ": the view is " + open);
+            }
+            // The two openings never come nearer to each other than their places are.
+            Check(views.Length < 2 || !RoundRoom.Opening(views[0].At, strip).Overlaps(RoundRoom.Opening(views[1].At, strip)), where + ": two openings overlap");
+        }
+        Check(stood > 100 && aside > 20, $"the walk saw too little: {stood} and {aside}");
+    }
+
+    // F8 sends what has the keyboard, and brings back what is there where nothing that may leave has it.
+    private static void K0T3TheKeysOfTheSecondWindow()
+    {
+        foreach (string? there in Surfaces.All.Append(null)) foreach (string? at in Surfaces.All.Append(null))
+            Equal(SecondSteps.Row(there, at), at != null && at != there ? (Surfaces.ShowRow, at) : there != null ? (Surfaces.CloseRow, there) : null, $"{at} has the keyboard and {there} is in the second window");
+        foreach (var unit in Parts.Units) foreach (string part in unit.Parts) Equal(SecondSteps.Row(null, Parts.UnitOf(part)!.Id)?.Surface, unit.Id, part); Equal(Parts.UnitOf(Parts.Steps), null, "the steps leave");
+        // Without a second window the two keys are nobody's and the list of keys does not name them.
+        string steps = Repo("tools/looklab/app/Chrome/Ui/FrameSteps.cs"), list = Repo("tools/looklab/app/Chrome/Ui/KeyMapPanel.cs"); Check(steps.Contains("if (!HasSecond || !SecondSteps.Words.ContainsKey(key)) return false;", StringComparison.Ordinal) && list.Contains("bool has = frame.Surfaces?.Window != null;", StringComparison.Ordinal), "F8 is somebody's without a second window");
     }
 
     private static void K0T4ADrawerFollowsTheText()

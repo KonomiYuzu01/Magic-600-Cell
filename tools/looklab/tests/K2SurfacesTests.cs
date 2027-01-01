@@ -29,7 +29,7 @@ internal static partial class Program
         public string? Place = "main";
         public readonly List<string> Did = new();
         public Action? During;
-        public K2SurfacesBody(Surfaces surfaces, string surface, (K2P3Host, K2P3Box)? of = null) { (this.surfaces, this.surface, this.of) = (surfaces, surface, of); surfaces.Put(surface, this); }
+        public K2SurfacesBody(Surfaces surfaces, string surface, (K2P3Host, K2P3Box)? of = null) { (this.surfaces, this.surface, this.of) = (surfaces, surface, of); surfaces.Put(surface, this, surface == Surfaces.Editor ? "Editor" : null); }
         private void Do(string what) { Did.Add(what); if (Failing == what) throw new InvalidOperationException(surface + " cannot " + what); }
         public void Settle()
         {
@@ -116,13 +116,13 @@ internal static partial class Program
             var (host, box) = K2P3Script(); var (surfaces, window) = K2SurfacesOf(); var body = new K2SurfacesBody(surfaces, Surfaces.Editor, (host, box)); box.Type("typed", false);
             if (what == "refuses") window.Why = "there is no second screen"; if (what == "throws") window.Throws = true; if (what == "fails at once") window.During = () => surfaces.Home(SurfaceEnd.Failed);
             string? why = surfaces.Show(Surfaces.Editor); Equal((body.Where, host.Doc("solves/a.6cs").Text, window.Open), ("main Main", "typed", false), "a window that " + what);
-            Equal(why, what == "refuses" ? "there is no second screen" : what == "throws" ? Surfaces.NotMoved(Surfaces.Editor) : "Editor is back in the main window: the second one failed", "what is said of a window that " + what); window.Why = null; window.Throws = false; Equal((surfaces.Show(Surfaces.Editor), body.Where), (null, "second Second"), "the next way");
+            Equal(why, what == "refuses" ? "there is no second screen" : what == "throws" ? surfaces.NotMoved(Surfaces.Editor) : "Editor is back in the main window: the second one failed", "what is said of a window that " + what); window.Why = null; window.Throws = false; Equal((surfaces.Show(Surfaces.Editor), body.Where), (null, "second Second"), "the next way");
         }
         foreach (string failing in new[] { "settle", "leave", "home", "stay" })
         {
             var (_, _, surfaces, window, body) = K2SurfacesEditor(); body.Failing = failing; string? said = surfaces.Home(SurfaceEnd.Asked);
             if (failing == "settle") { Equal((body.Where, window.Open), ("main Main", false), "a text that cannot be read"); continue; }
-            Equal((body.Where, window.Open, said), ("second Second", true, Surfaces.NotMoved(Surfaces.Editor)), "a control that cannot " + failing); body.Failing = "";
+            Equal((body.Where, window.Open, said), ("second Second", true, surfaces.NotMoved(Surfaces.Editor)), "a control that cannot " + failing); body.Failing = "";
             surfaces.Home(SurfaceEnd.Asked); Equal((body.Where, window.Open), ("main Main", false), "the second try after " + failing);
         }
         Safe.Reset();
@@ -132,7 +132,7 @@ internal static partial class Program
     private static void K2SurfacesOneBodyInOnePlace()
     {
         var (surfaces, window) = K2SurfacesOf(); var bodies = Surfaces.All.ToDictionary(one => one, one => new K2SurfacesBody(surfaces, one)); int told = 0; surfaces.Changed += () => told++;
-        Sequence(Surfaces.All, new[] { "editor", "analysis", "history", "textbook" }, "the surfaces");
+        Sequence(Surfaces.All, Parts.Units.Select(unit => unit.Id), "the surfaces"); Sequence(Surfaces.All, new[] { "notebook", "claim", "history", "help" }, "the surfaces' names");
         foreach (string one in Surfaces.All)
         {
             Equal(surfaces.Show(one), null, one); Equal(string.Join(",", bodies.Where(body => body.Value.Place == "second").Select(body => body.Key)), one, "what stands in the second window"); Equal((surfaces.Second, surfaces.Of(one)), (one, SurfacePlace.Second), "where the model says it is");
@@ -141,7 +141,7 @@ internal static partial class Program
         int ways = bodies[Surfaces.Textbook].Did.Count, before = told; Equal((surfaces.Show(Surfaces.Textbook), window.Fronts, bodies[Surfaces.Textbook].Did.Count, told), (null, 1, ways, before), "a surface that is there already"); Equal((window.Closes, told), (0, 4), "the window closed between two surfaces, or a way was not told");
         // A frame that is built anew brings new controls.
         var next = new K2SurfacesBody(surfaces, Surfaces.Textbook); Equal((bodies[Surfaces.Textbook].Place, next.Where, window.Open), ("main", "main Main", false), "a control that takes the place of another"); surfaces.Show(Surfaces.Textbook); Equal(next.Place, "second", "the new control's way");
-        surfaces.Put(Surfaces.Textbook, null); Equal((next.Place, surfaces.Second, surfaces.Show(Surfaces.Textbook)), ("main", null, Surfaces.NotOpen(Surfaces.Textbook)), "a control that is no more");
+        surfaces.Put(Surfaces.Textbook, null); Equal((next.Place, surfaces.Second, surfaces.Show(Surfaces.Textbook)), ("main", null, surfaces.NotOpen(Surfaces.Textbook)), "a control that is no more");
     }
 
     // Never 2: the editor in the second window is the session's one field. A change from elsewhere, a save and another script show there, and
@@ -165,7 +165,7 @@ internal static partial class Program
             surfaces.Show(one); Sequence(rows.Where(row => surfaces.Refuses(one, row) == null).OrderBy(row => row, StringComparer.Ordinal), runs.Where(rows.Contains).OrderBy(row => row, StringComparer.Ordinal), $"what runs from the {one} in the second window: " + string.Join(" ", rows.Where(row => surfaces.Refuses(one, row) == null)));
             Check(rows.Where(row => !runs.Contains(row)).All(row => surfaces.Refuses(one, row) == Surfaces.MainOnly), "a refusal without what to do instead"); Equal(surfaces.Refuses(Surfaces.All.First(other => other != one), "session.undo"), null, "a surface that is at home");
         }
-        foreach (string row in new[] { "session.undo", "session.redo", "session.rollback", "operation.execute", "operation.preview", "operation.check", "file.document.compile", "session.new", "tool.mine.shown", "learn.level.try", "workspace.set" }) Equal(surfaces.Refuses(Surfaces.Textbook, row), Surfaces.MainOnly, row);
+        foreach (string row in new[] { "session.undo", "session.redo", "desk.undo", "desk.redo", "session.rollback", "operation.execute", "operation.preview", "operation.check", "file.document.compile", "session.new", "tool.mine.shown", "learn.level.try", "workspace.set" }) Equal(surfaces.Refuses(Surfaces.Textbook, row), Surfaces.MainOnly, row);
         foreach (string row in runs) Check(!SessionGate.Takes(row) && !SessionRows.Handles(row), "a row of the puzzle runs: " + row);
         // A name for a record of the research is an edit of it, though its row is the workspace's.
         surfaces.Show(Surfaces.Analysis); Equal((surfaces.Refuses(Surfaces.Analysis, ResearchRows.Name, ResearchRows.NamesRecord + ":research.record/one=first"), surfaces.Refuses(Surfaces.Analysis, ResearchRows.Name, "layout:solve")), (ResearchRows.ParseName(ResearchRows.NamesRecord + ":research.record/one=first") == null ? Surfaces.MainOnly : null, Surfaces.MainOnly), "a record's name");
@@ -229,9 +229,15 @@ internal static partial class Program
     private static void K2SurfacesTheRowsHaveOneForm()
     {
         var (surfaces, window) = K2SurfacesOf(); var body = new K2SurfacesBody(surfaces, Surfaces.Editor); foreach (string row in new[] { Surfaces.ShowRow, Surfaces.CloseRow }) { Check(Surfaces.Handles(row) && K2P3Registry.Value.Commands.ContainsKey(row), row); foreach (string wrong in new[] { "", "global", "editor history" }) if (row == Surfaces.ShowRow || wrong != "") Equal(surfaces.Why(row, wrong), Surfaces.NeedsName, $"{row} {wrong}"); }
-        Check(!Surfaces.Handles("view.open") && Surfaces.NeedsName.Split(' ', ',').Intersect(Surfaces.All).Count() == 4, "the names"); Equal((surfaces.Why(Surfaces.ShowRow, "editor"), surfaces.Why(Surfaces.ShowRow, "history")), (null, "History is not open here"), "what can be shown"); Equal((surfaces.Why(Surfaces.CloseRow, "editor"), surfaces.Why(Surfaces.CloseRow, null)), (Surfaces.IsMain(Surfaces.Editor), Surfaces.NeedsName), "what can be closed");
+        Check(!Surfaces.Handles("view.open") && Surfaces.NeedsName.Split(' ', ',').Intersect(Surfaces.All).Count() == 4, "the names"); Equal((surfaces.Why(Surfaces.ShowRow, "editor"), surfaces.Why(Surfaces.ShowRow, "history")), (null, "History is not open here"), "what can be shown"); Equal((surfaces.Why(Surfaces.CloseRow, "editor"), surfaces.Why(Surfaces.CloseRow, null)), (surfaces.IsMain(Surfaces.Editor), Surfaces.NeedsName), "what can be closed");
         Equal((surfaces.Run(Surfaces.ShowRow, "editor"), body.Place), (null, "second"), "shown"); Equal((surfaces.Why(Surfaces.CloseRow, "editor"), surfaces.Why(Surfaces.CloseRow, null), surfaces.Why(Surfaces.ShowRow, "editor")), (null, null, null), "while it is there"); Equal((surfaces.Run(Surfaces.CloseRow, null), body.Place), (null, "main"), "closed");
         surfaces.Show(Surfaces.Editor); Check(surfaces.Home(SurfaceEnd.ScreenGone) is { } gone && gone.Contains("Editor", StringComparison.Ordinal) && gone.Contains("screen", StringComparison.Ordinal), "a screen that is gone is not said"); surfaces.Show(Surfaces.Editor); Check(surfaces.Home(SurfaceEnd.Failed) is { Length: > 0 }, "a failure is not said"); surfaces.Show(Surfaces.Editor); Equal((surfaces.Home(SurfaceEnd.Closing), surfaces.Home(SurfaceEnd.Asked)), (null, null), "what needs no word");
+        // The names of today, those from before, and a part that leaves with another one.
+        foreach (var (name, surface) in new[] { ("notebook", Surfaces.Editor), ("editor", Surfaces.Editor), ("box", Surfaces.Editor), ("claim", Surfaces.Analysis), ("analysis", Surfaces.Analysis), ("history", Surfaces.History), ("help", Surfaces.Textbook), ("textbook", Surfaces.Textbook), ("timeline", null), ("commit", null), ("Editor", null) }) Equal(Surfaces.Named(name), surface, name);
+        Check(surfaces.Body == null, "nothing is away, and something has the keys there"); foreach (string name in new[] { "notebook", "editor", "box" }) { Equal((surfaces.Run(Surfaces.ShowRow, name), surfaces.Second), (null, Surfaces.Editor), name); Check(surfaces.Body != null && surfaces.Refuses(Surfaces.Editor, "desk.undo") != null, "what is away is not told"); Equal((surfaces.Run(Surfaces.CloseRow, name), surfaces.Second), (null, null), name + " back"); }
+        bool taken = true; try { surfaces.Put(Parts.Global, body); } catch (ArgumentException) { taken = false; } Check(!taken, "a view may leave the main window");
+        // Who has a text in a part that never leaves is asked for it too, and the words for a surface are those of the main window.
+        int asked = 0; surfaces.Settling += () => asked++; surfaces.Settle(); Equal(asked, 1, "a text of a part that never leaves"); Equal((surfaces.Label(Surfaces.Editor), surfaces.Label(Surfaces.Analysis), surfaces.Label(Surfaces.Textbook)), ("Editor", "Research", "Help"), "the names"); surfaces.Put(Surfaces.Editor, body); Equal(surfaces.Label(Surfaces.Editor), "Notebook", "the name of the part");
         surfaces.Window = null; Equal((surfaces.Why(Surfaces.ShowRow, "editor"), surfaces.Show(Surfaces.Editor), body.Place), (Surfaces.NoWindow, Surfaces.NoWindow, "main"), "without a second window"); Equal(window.Open, false);
     }
 
@@ -240,19 +246,19 @@ internal static partial class Program
     {
         static string Body(string text, string head) => text.Split(head).ElementAtOrDefault(1)?.Split("\n    }\n")[0] ?? throw new Exception("no " + head);
         static void InOrder(string body, string what, params string[] words) { int at = 0; foreach (string word in words) { int next = body.IndexOf(word, at, StringComparison.Ordinal); Check(next >= 0, $"{what}: no \"{word}\" in its place"); at = next + word.Length; } }
-        string panel = Repo("renderer/shell/project/Editor/EditorPanel.cs"), adapter = Repo("renderer/shell/project/ShellAdapters.Editor.cs"), services = Repo("renderer/shell/project/ShellAdapters.Services.cs"), session = Repo("renderer/shell/project/SessionServices.cs");
+        string panel = Repo("renderer/shell/project/Editor/EditorPanel.cs"), adapter = Repo("renderer/shell/project/ShellAdapters.Editor.cs"), services = Repo("renderer/shell/project/ShellAdapters.Services.cs"), session = Repo("renderer/shell/project/SessionServices.cs"), seat = Read("app/Chrome/Ui/LeavingSeat.cs");
         // Never 1: the text in the middle of an input method first, then the session; and a control that leaves by any other way tells of its text too.
-        InOrder(Body(adapter, "public void Settle()"), "a surface's text", "HasImeText()", "ApplyIme();", "_tells?.Invoke();"); InOrder(panel, "a field that leaves the window", "_code.TreeExiting +=", "ShellAdapters.Services.Typed();");
-        InOrder(Body(adapter, "public void Leave()"), "the selection goes along", "Deselects(field, false);", "Detach(_control)", "Deselects(field, true);"); InOrder(Body(panel, "public void Dispose()"), "the end of the core", "ShellAdapters.Surfaces.Put(Surfaces.Editor, null);", "ShellAdapters.Services.Edits(null);");
+        InOrder(Body(seat, "public void Settle()"), "a surface's text", "HasImeText()", "ApplyIme();", "tells?.Invoke();", "part?.Settle();"); InOrder(panel, "a field that leaves the window", "_code.TreeExiting +=", "ShellAdapters.Services.Typed();");
+        InOrder(Body(seat, "public void Leave()"), "the selection goes along", "keep = new PartKeep(", "Detach(Held)"); InOrder(Body(seat, "public bool Stand("), "the selection comes along", "AddChild(Held)", "keep?.Back(into)"); InOrder(Body(panel, "public void Dispose()"), "the end of the core", "ShellAdapters.Surfaces.Put(Surfaces.Editor, null);", "ShellAdapters.Services.Edits(null);");
         // Never 2: the frame has the surface's seat, and never the body itself, so that a rebuild leaves the second window alone.
-        InOrder(Body(adapter, "public Control Content("), "what the frame gets", "return ShellAdapters.Seat(Surfaces.Editor, panel.Body, ShellAdapters.Services.Typed);"); Check(!Regex.IsMatch(Body(adapter, "public Control Content("), @"return panel\.Body"), "the frame gets the body");
+        InOrder(Body(adapter, "public Control Content("), "what the frame gets", "return ShellAdapters.Seat(Surfaces.Editor, \"Editor\", panel.Body, ShellAdapters.Services.Typed);"); Check(!Regex.IsMatch(Body(adapter, "public Control Content("), @"return panel\.Body"), "the frame gets the body");
         // Never 3: the panel's own entries, its two keys and its buttons ask first, and the host hears of the text's focus at home only.
         InOrder(Body(panel, "private string? Held()"), "the panel's entries", "ShellAdapters.Surfaces.Refuses(Surfaces.Editor"); InOrder(Body(panel, "private void Focus(bool text)"), "the host's focus", "_focused = text;", "TextFocused ? HostLibrary.FocusEditor : HostLibrary.FocusPuzzle"); Check(Regex.IsMatch(panel, @"public bool TextFocused =>\s*ShellAdapters\.Surfaces\.Typing\(Surfaces\.Editor, _focused\)"), "the main window leaves its keys to the second one's text");
         string commit = adapter.Split("partial class EditorCommitKey").ElementAtOrDefault(1)?.Split("\n}\n")[0] ?? ""; InOrder(commit, "the commit key", "SetInputAsHandled();", "Surfaces.Acts(", "Take?.Invoke("); Equal(Regex.Matches(commit, @"Take\?\.Invoke\(").Count, 1, "a second way to the commit"); InOrder(adapter, "the editor's buttons", "ShellAdapters.Surfaces.Refuses(Surfaces.Editor, row) is { } why", "return;", "run();", "Press(NewRow, ", "Press(OpenRow, ");
-        string keys = adapter.Split("partial class SurfaceWindowKeys").ElementAtOrDefault(1)?.Split("\n}\n")[0] ?? ""; InOrder(keys, "the second window's keys", "_Input(", "_keys.Counts(", "SetInputAsHandled();", "_UnhandledKeyInput(", "SetInputAsHandled();", "Refuses(surface, row.Command", "return;", "Run?.Invoke(");
+        string keys = Repo("renderer/shell/project/SurfaceKeys.cs").Split("partial class SurfaceWindowKeys").ElementAtOrDefault(1)?.Split("\n}\n")[0] ?? ""; InOrder(keys, "the second window's keys", "_Input(", "_keys.Counts(", "SetInputAsHandled();", "_UnhandledKeyInput(", "SetInputAsHandled();", "Refuses(surface, row.Command", "return;", "Run?.Invoke(");
         // Never 4: both questions about all texts gather them first.
         Check(services.Contains("Gather = ShellAdapters.Surfaces.Settle", StringComparison.Ordinal), "nobody gathers the texts"); InOrder(Body(session, "public Parting Leave("), "the close", "Give();", "Refresh(true);"); InOrder(Body(session, "public void Give()"), "every text", "Gather?.Invoke();", "Field.Read();", "Unsent.Go();"); InOrder(Body(session, "public void Look()"), "a question", "Gather?.Invoke();", "_host.Prepare();");
         // Never 5: neither the host nor a log is told of a window.
-        Check(!Regex.IsMatch(adapter + Repo("tools/looklab/app/Chrome/Model/Surfaces.cs"), @"EventLog|\.Send\(|Invoke(?:On)?\([^)]*Host|File\.(?:Write|Append|Open|Create)|OverlaySession"), "a surface's way is written down");
+        Check(!Regex.IsMatch(adapter + seat + Repo("tools/looklab/app/Chrome/Model/Surfaces.cs"), @"EventLog|\.Send\(|Invoke(?:On)?\([^)]*Host|File\.(?:Write|Append|Open|Create)|OverlaySession"), "a surface's way is written down");
     }
 }

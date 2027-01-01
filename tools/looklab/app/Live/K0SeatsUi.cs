@@ -37,7 +37,7 @@ internal static class K0SeatsUi
         public string Title => Words;
         public bool Filled => Something;
         public PartNeed Need => new(null, "");
-        public bool MayLeave => false;
+        public bool MayLeave => Parts.UnitOf(Id) != null;
         public void Shown(bool on) { On = on; Told++; }
         public event Action? Changed;
         public void Tell() => Changed?.Invoke();
@@ -78,6 +78,27 @@ internal static class K0SeatsUi
             public IReadOnlyList<PaneRect> Room(PartSize size) => new[] { new PaneRect(0, 0, size.Width, size.Height) };
             public PartPoint Point(string name, PartSize size) => new(size.Width / 2f, size.Height / 2f);
         }
+    }
+
+    // A second window that lives inside the root's picture: the lane opens none on the screen.
+    private sealed class Aside : ISecondWindow
+    {
+        private readonly SceneTree tree;
+        public Window? Open; public int Fronts; public string? Why; public readonly List<string> Wrong = new();
+        public Aside(SceneTree tree) { this.tree = tree; tree.Root.GuiEmbedSubwindows = true; }
+        public Control Column => Open!.GetNode<Control>("Column");
+        public string? Take(string surface, ISurfaceBody body)
+        {
+            if (Why != null) return Why;
+            if (Open == null)
+            {
+                Open = new Window { Name = "DummySecond", Size = new Vector2I(900, 700), Position = new Vector2I(60, 60) }; var column = new VBoxContainer { Name = "Column" }; Open.AddChild(column); column.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect); tree.Root.AddChild(Open);
+            }
+            foreach (LeavingSeat seat in LeavingSeat.Of(body)) if (!seat.Stand(Column)) Wrong.Add(seat.Name + " does not come");
+            return null;
+        }
+        public void Front() => Fronts++;
+        public void Close() { if (Open is not { } gone) return; if (Column.GetChildCount() > 0) Wrong.Add("the window goes with " + Column.GetChild(0).Name); Open = null; tree.Root.RemoveChild(gone); gone.QueueFree(); }
     }
 
     private sealed class Layer : IDrawnLayer
@@ -125,6 +146,30 @@ internal static class K0SeatsUi
         }
         async Task Again() { frame.Invalidate(); frame.Flush(); rebuilds++; if (fault == "k0-seats-lost") port.GuiReleaseFocus(); await Frames(2); }
         async Task<double> Strays() { await Frames(3); double was = Performance.GetMonitor(Performance.Monitor.ObjectOrphanNodeCount); for (int i = 0; i < 10; i++) await Again(); return Performance.GetMonitor(Performance.Monitor.ObjectOrphanNodeCount) - was; }
+        // A part in the second window: there once, with all that was begun in it and its own keys, and every way back brings it home.
+        var surfaces = new Surfaces(); var aside = new Aside(tree); surfaces.Window = aside; frame.Surfaces = surfaces; frame.RowCommand += (row, argument) => { if (Surfaces.Handles(row)) surfaces.Run(row, argument); };
+        async Task Away(Dummy part, string where)
+        {
+            string unit = Parts.UnitOf(part.Id)!.Id;
+            foreach (SurfaceEnd end in Enum.GetValues<SurfaceEnd>())
+            {
+                frame.ShowPart(part.Id); await Frames(3); if (!part.Body.IsVisibleInTree()) { Check(false, $"{where}: {part.Id} does not come"); return; }
+                Mark(part); await Frames(1); string? no = surfaces.Run(Surfaces.ShowRow, unit); Check(no == null && surfaces.Second == unit, $"{where}: {part.Id} does not leave: {no}");
+                await Frames(3); if (fault == "k0-seats-away") part.Text.Deselect(); if (aside.Open is not { } window) { Check(false, where + ": no second window"); return; }
+                Check(window.IsAncestorOf(part.Body) && part.On && !frame.IsAncestorOf(part.Body), $"{where}: {part.Id} is not in the second window"); Whole(part, where + ", in the second window", false); Check(window.GuiGetFocusOwner() == part.Text, $"{where}: {part.Id} lost the keyboard on its way");
+                // Its place says where it is, in the front and after a rebuild; a room, a style and a rebuild leave the second window alone.
+                Check(frame.FindChildren(LeavingSeat.BackButton, "", true, false).OfType<Button>().Count(back => back.IsVisibleInTree()) == 1 && frame.FindChildren("*", nameof(Label), true, false).OfType<Label>().Any(line => line.IsVisibleInTree() && line.Text.EndsWith("is in the second window", StringComparison.Ordinal)), $"{where}: the place of {part.Id} does not say where it is");
+                for (int i = 0; i < 3; i++) await Again(); foreach (string room in new[] { "script", frame.Workspaces.Order[0] }) { frame.SelectWorkspace(room); await Frames(2); } Check(window.IsAncestorOf(part.Body) && part.On && surfaces.Second == unit, $"{where}: a rebuild takes {part.Id} home");
+                given.Clear(); foreach (Key key in new[] { Key.J }) foreach (bool down in new[] { true, false }) window.PushInput(new InputEventKey { Keycode = key, PhysicalKeycode = key, Unicode = down ? 'j' : 0, Pressed = down }); await Frames(1);
+                Check(part.Text.Text == Words.Replace("second", "j") && given.Count == 0, $"{where}: a key typed in the second window did not reach {part.Id}: \"{part.Text.Text.Replace("\n", "|")}\", and ran {string.Join(", ", given)}"); part.Text.Undo(); Check(part.Text.Text == Words, $"{where}: {part.Id}'s own undo is gone in the second window"); part.Text.SetCaretLine(1); part.Text.Select(1, 0, 1, 6);
+                int fronts = aside.Fronts; frame.ShowPart(part.Id); await Frames(3); Check(aside.Fronts > fronts, $"{where}: a key of {part.Id} does not bring its window forward");
+                if (end == SurfaceEnd.Asked) frame.FindChildren(LeavingSeat.BackButton, "", true, false).OfType<Button>().First(back => back.IsVisibleInTree()).EmitSignal(BaseButton.SignalName.Pressed); else surfaces.Home(end);
+                await Frames(4); Check(aside.Open == null && surfaces.Second == null && frame.IsAncestorOf(part.Body) && part.Body.IsVisibleInTree() && part.On, $"{where}, {end}: {part.Id} is not at home"); Whole(part, $"{where}, home after {end}", true); await Keys(part, $"{where}, home after {end}");
+            }
+            foreach (string what in aside.Wrong) Check(false, where + ": " + what); aside.Wrong.Clear();
+            // A window that does not open leaves everything as it was.
+            aside.Why = "there is no second screen"; Mark(part); Check(surfaces.Show(unit) == aside.Why && surfaces.Second == null, where + ": a window that does not open"); aside.Why = null; await Frames(3); Whole(part, where + ", after a window that did not open", true); frame.CloseDrawer(); await Frames(2);
+        }
         // A key that is typed is the text's: nothing turns the puzzle.
         async Task Keys(Dummy part, string where)
         {
@@ -144,7 +189,8 @@ internal static class K0SeatsUi
                 PaneRect at = places.Of(id)!.At; Rect2 has = view.Slot.GetGlobalRect();
                 Check(view.IsVisibleInTree() && has == new Rect2(at.X, at.Y, at.Width, at.Height), $"{where}: {id} has {has} and its place is {at}");
             }
-            foreach (SeatNow seat in frame.Seating.Now.Where(seat => seat.Open && seat.Front != null)) if (frame.FindChild("Seat_" + seat.Key.Replace('.', '_'), true, false) is not Control box || !box.IsVisibleInTree()) Check(false, $"{where}: the seat {seat.Key} is not on the screen");
+            if (places.Of(Parts.Band) is { Shape: PlanSet.BandRow } line && frame.FindChild("StateBandScroll", true, false) is Control { Visible: true } band) Check(band.GetGlobalRect() == new Rect2(line.At.X, line.At.Y, line.At.Width, line.At.Height), $"{where}: the band has {band.GetGlobalRect()} and its line is {line.At}");
+            foreach (SeatNow seat in frame.Seating.Now.Where(seat => seat.Open && seat.Front != null && seat.Place.Seat.Id != Magic600.Chrome.Seats.Band)) if (frame.FindChild("Seat_" + seat.Key.Replace('.', '_'), true, false) is not Control box || !box.IsVisibleInTree()) Check(false, $"{where}: the seat {seat.Key} is not on the screen");
         }
 
         // ----- as the solver arranged it -----
@@ -154,9 +200,10 @@ internal static class K0SeatsUi
             for (int i = 0; i < 50; i++) await Again();
             Whole(part, "after 50 rebuilds", true); await Keys(part, "after 50 rebuilds");
         }
-        Begin(help); Begin(steps); string first = frame.Workspace;
+        Begin(help); await Away(help, "plain"); Begin(help); Begin(steps); string first = frame.Workspace;
         foreach (string id in frame.Workspaces.Order.Append(first).ToArray()) { frame.SelectWorkspace(id); await Frames(3); Whole(help, id, false); Whole(steps, id, false); Once(id); }
         frame.Model.Bring("reference"); frame.Reveal(DockSide.Right, Parts.Steps); await Frames(4); Whole(help, "back in the first room", false); Whole(steps, "back in the first room", false);
+        await Eight("plain"); await Ringed("plain");
         string arranged = frame.Model.Arranged();
 
         // ----- by the plans of a style -----
@@ -174,6 +221,74 @@ internal static class K0SeatsUi
             Check(on.Count > 0 && on.Distinct().Count() == on.Count && At().Length == 0, $"{where}: F7 goes to {string.Join(", ", on)}");
             var back = new List<string>(); for (int i = 0; i < 40; i++) { frame.Press(SeatSteps.Back); await Frames(3); if (At().Length == 0) break; back.Add(At()); }
             Check(back.AsEnumerable().Reverse().SequenceEqual(on), $"{where}: Shift+F7 goes back to {string.Join(", ", back)} and F7 went to {string.Join(", ", on)}");
+        }
+        // What stands round a view has the strip and the opening the rest, through rebuilds and with its keyboard; a press in the view is not its own.
+        async Task Ringed(string where)
+        {
+            await To(first); var ring = new Button { Name = "DummyRing" }; int pressed = 0; ring.Pressed += () => pressed++; Rect2 was = frame.Global.Slot.GetGlobalRect(), other = frame.Local.Slot.GetGlobalRect(), open = was.Grow(-28);
+            frame.RoundView(Parts.Global, ring, 28); await Frames(3); ring.GrabFocus();
+            for (int i = 0; i < 3; i++)
+            {
+                Check(frame.Global.Slot.GetGlobalRect().IsEqualApprox(open) && ring.IsVisibleInTree() && ring.GetGlobalRect().IsEqualApprox(was) && frame.Local.Slot.GetGlobalRect().IsEqualApprox(other), $"{where}: round {was} the view has {frame.Global.Slot.GetGlobalRect()} and the ring {ring.GetGlobalRect()}");
+                Check(port.GuiGetFocusOwner() == ring, where + ": the ring lost the keyboard"); await Again();
+            }
+            Vector2 strip = new(was.GetCenter().X, was.Position.Y + 14); given.Clear(); if (frame.Places != null) Check(frame.OnGround(strip) && !frame.OnGround(was.GetCenter()), where + ": the strip is the view's, or the view the strip's");
+            foreach (Vector2 at in new[] { strip, open.GetCenter() }) foreach (bool down in new[] { true, false }) port.PushInput(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = down, Position = at, GlobalPosition = at });
+            await Frames(2); Check(pressed == 1 && given.Count == 0, $"{where}: of two presses the ring had {pressed}, and ran {string.Join(", ", given)}");
+            frame.RoundView(Parts.Global, null); await Frames(3); Check(ring.GetParent() == null && frame.Global.Slot.GetGlobalRect().IsEqualApprox(was), where + ": the ring is gone and the view has " + frame.Global.Slot.GetGlobalRect()); ring.Free();
+        }
+        // F8 takes what has the keyboard to the second window and brings it back; a part that never leaves stays.
+        async Task Eight(string where)
+        {
+            frame.ShowPart(help.Id); await Frames(3); Mark(help); Check(frame.Press(SecondSteps.Send), where + ": F8 is nobody's"); await Frames(4); Check(surfaces.Second == Parts.Help && aside.Open?.IsAncestorOf(help.Body) == true, where + ": F8 sends nothing");
+            int fronts = aside.Fronts; frame.Press(SecondSteps.Other); Check(aside.Fronts == fronts + 1 && frame.SecondKey(SecondSteps.Other, there: true), where + ": Shift+F8 leads nowhere");
+            frame.SecondKey(SecondSteps.Send, there: true); await Frames(4); Check(surfaces.Second == null && frame.IsAncestorOf(help.Body), where + ": F8 there brings nothing back"); Whole(help, where + ", home by F8", false);
+            Mark(help); frame.Press(SecondSteps.Send); await Frames(4); port.GuiReleaseFocus(); frame.Press(SecondSteps.Send); await Frames(4); Check(surfaces.Second == null && frame.IsAncestorOf(help.Body), where + ": F8 in the main window brings nothing back"); Whole(help, where + ", home by F8", false);
+            port.GuiReleaseFocus(); frame.Press(SecondSteps.Send); await Frames(2); Check(surfaces.Second == null && frame.Message == SecondSteps.Choose, $"{where}: F8 with nothing chosen says \"{frame.Message}\""); frame.CloseDrawer(); await Frames(2);
+        }
+        async Task Corner(string style, Func<string, bool> small)
+        {
+            foreach (string room in new[] { "script", "analyse", "finish-" })
+            {
+                await To(room); string where = $"{style}, {room}, the picture"; Check(small(room) && frame.Global.IsVisibleInTree() && frame.Local.IsVisibleInTree(), where + " is not in the corner"); float was = frame.Global.Slot.Size.X; bool views = frame.Places != null;
+                foreach (bool large in new[] { true, false })
+                {
+                    if (frame.FindChild(ChromeFrame.PairPlaceButton, true, false) is not Button move || !move.IsVisibleInTree()) { Check(false, where + " has no button"); break; }
+                    given.Clear(); Vector2 at = move.GetGlobalRect().GetCenter(); Check(move.MouseFilter == Control.MouseFilterEnum.Stop, where + ": the press on the button is one on the view");
+                    foreach (bool down in new[] { true, false }) port.PushInput(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = down, Position = at, GlobalPosition = at }); await Rest();
+                    Check(large ? !small(room) && (views || frame.Global.Slot.Size.X > was) : small(room), $"{where}: after the press the view is {frame.Global.Slot.Size.X} wide and was {was}"); Check(given.Count == 0 && frame.Global.IsVisibleInTree() && frame.Local.IsVisibleInTree(), where + ": the press ran " + string.Join(", ", given));
+                }
+            }
+            await To(first);
+        }
+        // The pointer over a view is the view's, also where the view stands in the hole of another part.
+        async Task Reached(string style)
+        {
+            foreach (bool jumble in new[] { false, true })
+            {
+                frame.Jumbling = jumble;
+                foreach (string room in rooms)
+                {
+                    await To(room); if (Rooms.Opens(room) == null) Check(frame.Seating.Drawer == null, $"{style}: choosing {room} opens the drawer {frame.Seating.Drawer}"); frame.CloseDrawer(); await Frames(2);
+                    foreach (ViewFrame view in new[] { frame.Global, frame.Local })
+                    {
+                        Vector2 at = view.Slot.GetGlobalRect().GetCenter(); port.PushInput(new InputEventMouseMotion { Position = at, GlobalPosition = at }); await Frames(2);
+                        Check(port.GuiGetHoveredControl() is { } under && (view == under || view.IsAncestorOf(under)), $"{style}, {room}{(jumble ? ", Jumble" : "")}: over {view.ViewName} the pointer is on {port.GuiGetHoveredControl()?.GetPath()}");
+                    }
+                }
+            }
+            frame.Jumbling = false; await To(first);
+        }
+        // Focus mode: the views alone, with the band and the commit; then every part is where it was, and its text with it.
+        async Task Alone(string style)
+        {
+            foreach (string room in rooms)
+            {
+                await To(room); frame.ShowPart(help.Id); await Frames(3); string Stand() => string.Join("; ", frame.Seating.Now.Select(seat => $"{seat.Key} {seat.Open} {seat.Front}")); string was = Stand(), where = $"{style}, {room}, focus mode";
+                frame.Model.SetFocusMode(true); await Rest(); Check(frame.Places!.Views.All(view => view.Seat.Id == Magic600.Chrome.Seats.Views) && frame.Seating.Of(Parts.Commit) is { Drawer: false } && frame.Seating.Of(Parts.Steps) is { Drawer: true }, where + ": " + Stand()); Once(where);
+                frame.Model.SetFocusMode(false); await Rest(); Check(Stand() == was, $"{where}: it was {was} and is {Stand()}"); Whole(help, where, false); frame.CloseDrawer(); await Frames(2);
+            }
+            await To(first);
         }
         async Task Rest() { await Frames(4); await host.ToSignal(tree.CreateTimer(.4), SceneTreeTimer.SignalName.Timeout); await Frames(2); }
         async Task To(string room) { tree.Root.Size = new Vector2I(1920, 1080); frame.SelectWorkspace(room); await Rest(); }
@@ -232,7 +347,7 @@ internal static class K0SeatsUi
                     frame.CloseDrawer(); await Frames(2); Once(where + ", the drawer shut");
                 }
             }
-            await Written(style); await Tabs(style); await Steps(style);
+            await Away(help, style); await Eight(style); await Ringed(style); await Written(style); await Tabs(style); await Steps(style); await Reached(style); await Corner(style, _ => frame.Places!.Views.All(view => view.Seat.Id == Magic600.Chrome.Seats.Corner)); await Alone(style);
             // The layers lie on the ground alone; the upper one crosses a view while it plays.
             LayerPlace low = (LayerPlace)below.Body.GetParent(), high = (LayerPlace)above.Body.GetParent(); PaneRect[] open = frame.Places!.Views.Select(view => view.At).ToArray();
             Check(low.Shows is { Count: > 0 } free && (round || !free.Any(piece => open.Any(piece.Overlaps))) && ReferenceEquals(below.Last, frame.Places), style + ": the lower layer lies over a view");
@@ -283,19 +398,21 @@ internal static class K0SeatsUi
         frame.Model.Bring("reference"); frame.Reveal(DockSide.Right, Parts.Steps); await Frames(4); Whole(help, "safe mode", false); Whole(steps, "safe mode", false); Once("safe mode"); Mark(help); for (int i = 0; i < 5; i++) await Again(); Whole(help, "safe mode", true); await Keys(help, "safe mode");
         frame.SafeLook = false; await Frames(4); Check(frame.Places != null, "the style does not come back"); Once("after safe mode");
         PartStyles.Put(new PlainStyle(frame.Tokens, null)); await Frames(4); Check(frame.Places == null && frame.Model.Arranged() == arranged, "plain is not what it was");
-        // The commit strip leaves some controls behind whenever the window is made anew; the seats add none to them.
-        double arrangedStrays = await Strays(); Check(planned <= arrangedStrays, $"ten rebuilds of a plan leave {planned} controls that stand nowhere, and of the arranged window {arrangedStrays}");
+        // No layout leaves a control behind that stands nowhere.
+        double arrangedStrays = await Strays(); Check(planned <= 0 && arrangedStrays <= 0, $"ten rebuilds of a plan leave {planned} controls that stand nowhere, and of the arranged window {arrangedStrays}");
+        // In a room that is not made for the views they are one picture beside its work. One press brings them back, and the press is none on the view.
+        await Corner("plain", room => frame.FindChild("PairCorner", true, false) is Control corner && corner.IsAncestorOf(frame.Global) && corner.IsAncestorOf(frame.Local)); frame.SelectWorkspace(first); await Frames(3);
         // The name that is typed for a layout is not lost with the bar, which is made anew.
         frame.Keeps = new LayoutKeeps(); frame.SelectWorkspace(first); frame.MarkBaseline(); frame.Model.ToggleDock(DockSide.Bottom, "console"); await Frames(4);
         if (frame.FindChild(ChromeFrame.SaveAsButton, true, false) is Button save) save.EmitSignal(BaseButton.SignalName.Pressed); else Check(false, "no layout can be named");
         await Frames(4); foreach (Key key in new[] { Key.A, Key.B, Key.D }) await Type(key, char.ToLowerInvariant((char)key)); await Type(Key.Left, '\0');
         await Again(); await Again(); given.Clear(); await Type(Key.C, 'c'); string? typed = (frame.FindChild(ChromeFrame.SaveNameField, true, false) as LineEdit)?.Text; Check(typed == "abcd" && given.Count == 0, $"the name of a layout is \"{typed}\" after two rebuilds");
         await Steps("plain");
-        // Another style and back: nothing of the window that was is left behind, besides what each layout leaves.
+        // Another style and back: nothing of the window that was is left behind.
         double Loose() => Performance.GetMonitor(Performance.Monitor.ObjectOrphanNodeCount);
         async Task Change() { PartStyles.Put(new Dress("paper", frame.Tokens, false)); await Frames(3); PartStyles.Put(new PlainStyle(frame.Tokens, null)); await Frames(3); }
-        await Change(); double before = Loose(), one = arrangedStrays / 10; for (int i = 0; i < 8; i++) await Change();
-        Check(Loose() - before <= 16 * one, $"eight changes of the style and back leave {Loose() - before} controls that stand nowhere, and one layout {one}");
+        await Change(); double before = Loose(); for (int i = 0; i < 8; i++) await Change();
+        Check(Loose() - before <= 0, $"eight changes of the style and back leave {Loose() - before} controls that stand nowhere");
 
         // ----- a part that a package brings in the place of the frame's own -----
         var own = new Dictionary<string, string> { [Parts.Bar] = "TopBar", [Parts.Keys] = "KeyRow", [Parts.Commit] = "CommitBar", [Parts.Rail] = "OrbitRail", [Parts.Tools] = "SeatTools" };

@@ -102,11 +102,50 @@ public sealed partial class ChromeFrame
         }
         string? name = dockPanels.Select(panel => panel.Id).Concat(panes.Keys).FirstOrDefault(id => Parts.OfStored(id) == part.Id);
         if (name != null && brought.ContainsKey(name)) throw new ArgumentException(part.Id + " is in the window already");
-        if (name != null) SetContent(name, part.Body);
-        else if (SideOf(kind.Seat) is { } side) AddDockPanel(side, name = part.Id, kind.Name, glyph ?? "panel." + part.Id, part.Body);
-        else AddPane(name = part.Id, kind.Name, part.Body);
-        Keep(name, part);
+        Control stands = part.MayLeave ? MayLeave(part, kind) : part.Body;
+        if (name != null) SetContent(name, stands);
+        else if (SideOf(kind.Seat) is { } side) AddDockPanel(side, name = part.Id, kind.Name, glyph ?? "panel." + part.Id, stands);
+        else AddPane(name = part.Id, kind.Name, stands);
+        Keep(name, part); if (part.MayLeave) HandOver(Parts.UnitOf(part.Id)!);
     }
+
+    // ----- the second window (ADR-D01.86) -----
+
+    // The places of the parts that may stand there.
+    private readonly Dictionary<string, LeavingSeat> leaving = new(StringComparer.Ordinal);
+    private Surfaces? surfaces;
+    // Who knows what stands in the second window, and the one way there and back. Without it every part stays here.
+    public Surfaces? Surfaces
+    {
+        get => surfaces;
+        set
+        {
+            if (surfaces == value) return;
+            if (surfaces is { } old) { foreach (PartUnit unit in Parts.Units.Where(unit => unit.Parts.Any(leaving.ContainsKey))) old.Put(unit.Id, null); old.Changed -= SurfaceMoved; old.Settling -= SettleParts; }
+            surfaces = value; if (surfaces == null) return;
+            surfaces.Changed += SurfaceMoved; surfaces.Settling += SettleParts; foreach (PartUnit unit in Parts.Units) HandOver(unit);
+        }
+    }
+
+    /// <summary>Where the keyboard is: the second window while it has the keys, else this one. What asks for the control in focus or under the pointer, whatever window it is in, asks here.</summary>
+    public Viewport KeyPort => surfaces?.Body is { } body && LeavingSeat.Of(body).Select(seat => seat.Held)
+        .FirstOrDefault(held => held.IsInsideTree() && held.GetWindow() is { } window && window != GetWindow() && window.HasFocus()) is { } there ? there.GetViewport() : GetViewport();
+
+    private LeavingSeat MayLeave(IPartControl part, PartKind kind)
+    {
+        PartUnit unit = Parts.UnitOf(part.Id) ?? throw new ArgumentException(part.Id + " leaves with no unit (Parts.Units)");
+        return leaving[part.Id] = new LeavingSeat(part.Body, () => part.Title.Length > 0 ? part.Title : kind.Name, () => RunRow(Surfaces.CloseRow, unit.Id), part);
+    }
+    // The parts of a unit that the window has now leave as one, and come home as one.
+    private void HandOver(PartUnit unit)
+    {
+        LeavingSeat[] there = unit.Parts.Select(part => leaving.GetValueOrDefault(part)).OfType<LeavingSeat>().ToArray();
+        if (there.Length > 0) surfaces?.Put(unit.Id, new PartsTogether(there));
+    }
+    private void SurfaceMoved() { dirty = true; if (IsInsideTree()) TellShown(); }
+    // Every text of the window is asked for: the parts that never leave tell of theirs too.
+    private void SettleParts() { foreach (IPartControl part in brought.Values.ToArray()) if (!leaving.ContainsKey(part.Id)) Safe.Raise(part.Settle); }
+    private bool Away(string part) => leaving.TryGetValue(part, out LeavingSeat? seat) && !seat.IsHome && surfaces?.Second == Parts.UnitOf(part)!.Id;
 
     private void Keep(string name, IPartControl part) { brought[name] = part; needs?.Put(part); part.Changed += () => dirty = true; dirty = true; }
 
@@ -144,7 +183,7 @@ public sealed partial class ChromeFrame
     // The control that a rebuild may take out of its place, and whether whatever has the keyboard in it keeps it (PartKeep).
     private IEnumerable<(Control Body, bool All)> Bodies() =>
         dockPanels.Select(panel => ((Control)panel.Content, true)).Concat(panes.Values.Select(pane => (pane.Content, false)))
-            .Concat(Framed.Where(brought.ContainsKey).Select(part => (brought[part].Body, true))).Concat(new[] { strip, topStrip, seam, pairHead, documentRow, localContent, globalContent }.OfType<Control>().Select(body => (body, false)));
+            .Concat(Framed.Where(brought.ContainsKey).Select(part => (brought[part].Body, true))).Concat(round.Values.Where(one => IsInstanceValid(one.Round)).Select(one => (one.Round, true))).Concat(new[] { strip, topStrip, seam, pairHead, documentRow, localContent, globalContent }.OfType<Control>().Select(body => (body, false)));
 
     private bool LocalApart => OpenGround && LocalDrawn;
 
@@ -200,12 +239,12 @@ public sealed partial class ChromeFrame
 
     // The part in which a text is being written, where it is on the screen.
     private string? Written() => IsInsideTree() && GetViewport().GuiGetFocusOwner() is { } owner && owner is TextEdit or LineEdit or IOwnKeys
-        ? Seating.Now.FirstOrDefault(seat => seat.Front != null && seat.Shows(seat.Front) && boxes.TryGetValue(seat.Key, out SeatBox? box) && box.Part == seat.Front && box.IsAncestorOf(owner))?.Front : null;
+        ? Seating.Now.Where(seat => seat.Open).SelectMany(seat => seat.Fronts.Where(part => boxes.GetValueOrDefault(seat.Key)?.Of(part)?.IsAncestorOf(owner) == true)).FirstOrDefault() : null;
     private Room laidRoom;
 
     // ----- the plan -----
 
-    private void Planned(PlanSet set)
+    private void Planned(PlanSet set, Control? wasBar)
     {
         Vector2 size = Window is { X: > 0, Y: > 0 } real ? real : new Vector2(1280, 720);
         var window = root as Container;
@@ -217,7 +256,7 @@ public sealed partial class ChromeFrame
         }
         // The ground of a window that shows no picture of the core has a margin for what is arranged in it; a plan has the whole window.
         if (!OpenGround) { var whole = (StyleBox)Theme.GetStylebox("panel", "FrameGround").Duplicate(); whole.ContentMarginLeft = whole.ContentMarginRight = whole.ContentMarginTop = whole.ContentMarginBottom = 0; window.AddThemeStyleboxOverride("panel", whole); }
-        ViewFrame wasGlobal = Global, wasLocal = Local; Control? wasBar = topBar; string? writing = Room == laidRoom ? Written() : null; laidRoom = Room; paneScrolls.Clear(); localLayout = null; pairWant = () => 0;
+        ViewFrame wasGlobal = Global, wasLocal = Local; string? writing = Room == laidRoom ? Written() : null; laidRoom = Room; paneScrolls.Clear(); localLayout = null; pairWant = () => 0;
         // What lies in Local's slot under a picture of the core is a part of its own here (LocalPart); else the content is the picture itself.
         TopBar(); Global = View("Global", globalContent); Local = View("Local", LocalApart ? new Control { MouseFilter = MouseFilterEnum.Pass } : localContent); Global.Bare = Local.Bare = true; WireViews(OpenGround, LocalApart); ListTools();
         if (window.GetNodeOrNull("BandPlace") is { } bandWas) { ChromeWidgets.Detach(band); ChromeWidgets.Detach(bandWas); bandWas.QueueFree(); }
@@ -227,8 +266,14 @@ public sealed partial class ChromeFrame
         foreach (string gone in Seating.Now.SelectMany(seat => seat.Parts).Where(part => !ids.ContainsKey(part)).ToArray()) { Seating.Remove(gone); Unmount(gone); }
         Seating.Filled = Filled; bool stands(string part) => Seating.Has(part) && Filled(part);
         foreach (var one in standing) if (!Seating.Has(one.Id)) Seating.Put(one.Id, one.Home);
-        FloorPlan plan = set.Of(Room, jumbling); var space = new PlanWindow((int)size.X, (int)size.Y, Tokens.DisplayScale);
-        planChoice.Take(set, plan, space, settles > 0, third = WantsThird() ? PlanSet.Third : null, stands); Places = set.Lay(planChoice.Stands!, space, PartStyles.Now, stands); Seating.Take(Places); FollowModel(standing);
+        // Focus mode, then the pair at full size in a room that is made for something else, or by the key that maximises it.
+        FloorPlan plan = set.Of(Room, jumbling); bool focused = Model.FocusMode, large = Model.PairMaximised || Room != Room.Solve && Model is { PairPlaced: true, PairPlace: "main" };
+        if (focused && focusLeft == null) focusLeft = Seating.Keep();
+        plan = focused ? set.Focus(plan) : large ? set.Large(plan) : plan; var space = new PlanWindow((int)size.X, (int)size.Y, Tokens.DisplayScale);
+        planChoice.Take(set, plan, space, settles > 0, third = WantsThird() ? PlanSet.Third : null, stands); Places = set.Lay(planChoice.Stands!, space, PartStyles.Now, stands); Seating.Take(Places);
+        if (!focused && focusLeft is { } left) { focusLeft = null; Seating.Back(left); }
+        FollowModel(standing); Lessons();
+        bool small = Places.Views.Any(view => view.Seat.Id == Seats.Corner); PlaceButton(small, !focused && !Model.PairMaximised);
         if (comes != null && Seating.Has(comes)) Seating.Show(comes); comes = null;
         // The notice has its slot in the bar that the frame made, while that one is on the screen; else it stands on its card.
         if (Of(Parts.Bar, null) != null || !Seating.Shows(Parts.Bar)) noticeSlot = null;
@@ -237,20 +282,23 @@ public sealed partial class ChromeFrame
         shut.Clear(); foreach (Pane pane in panes.Values) if (pane.Openings != null && seatedAs.TryGetValue(pane.Id, out string? id) && Seating.Of(id) is { Drawer: true }) shut.Add(pane.Id);
 
         // First each seat that is gone gives its part back, then each part that has another seat goes there; the others are not touched.
-        foreach (string key in boxes.Keys.Where(key => Seating.Now.All(seat => seat.Key != key)).ToArray()) { boxes[key].Hold(null, null); boxes[key].QueueFree(); seats.RemoveChild(boxes[key]); boxes.Remove(key); }
+        foreach (string key in boxes.Keys.Where(key => Seating.Now.All(seat => seat.Key != key)).ToArray()) { boxes[key].Hold(null, Array.Empty<(string, Control)>()); boxes[key].QueueFree(); seats.RemoveChild(boxes[key]); boxes.Remove(key); }
         int order = 0;
-        foreach (SeatNow seat in Seating.Now.OrderBy(seat => seat.Place.Z))
+        // The band has a control of its own, which takes no press beside its words: an empty box there would keep the views' upper edge from the pointer.
+        foreach (SeatNow seat in Seating.Now.Where(seat => seat.Place.Seat.Id != Seats.Band).OrderBy(seat => seat.Place.Z))
         {
             if (!boxes.TryGetValue(seat.Key, out SeatBox? box))
                 seats.AddChild(boxes[seat.Key] = box = new SeatBox(seat.Key, Seats.IsView(seat.Place.Seat.Id) && !seat.Drawer && seat.Place.Seat.Id != Seats.Third, ShowPart, CloseSeat));
-            Pane? pane = seat.Front != null && ids[seat.Front].Stored is { } stored && panes.TryGetValue(stored, out Pane? found) ? found : null;
-            box.Hold(seat.Front, seat.Front == null || !seat.Open ? null : Mounted(seat.Front, ids[seat.Front].Body())); box.Lay(seat, seat.Place.At, part => ids[part].Title, OpenGround && !seat.Drawer && (pane?.Openings != null || Places.Views.Any(view => view.At.Overlaps(seat.Place.At))));
-            if (pane != null && seat.Open && box.Held is ScrollContainer scroll) paneScrolls[pane.Id] = scroll;
+            Pane[] drawn = seat.Fronts.Select(part => ids[part].Stored is { } stored ? panes.GetValueOrDefault(stored) : null).OfType<Pane>().ToArray();
+            box.Hold(seat.Front, seat.Open ? seat.Fronts.Select(part => (part, Body: Mounted(part, ids[part].Body()))).Where(one => one.Body != null).Select(one => (one.part, one.Body!)).ToArray() : Array.Empty<(string, Control)>(), seat.SideBySide); box.Lay(seat, seat.Place.At, part => ids[part].Title, OpenGround && !seat.Drawer && (drawn.Any(pane => pane.Openings != null) || Places.Views.Any(view => view.At.Overlaps(seat.Place.At))));
+            if (seat.Open) foreach (string part in seat.Fronts) if (ids[part].Stored is { } stored && panes.ContainsKey(stored) && box.Of(part) is ScrollContainer scroll) paneScrolls[stored] = scroll;
+            // A part that lies round a view and over it, as a ring of orbits, leaves the view its presses.
+            box.Through = !seat.Drawer && Places.Views.Any(view => view.Z < seat.Place.Z && view.At.Overlaps(seat.Place.At)) ? at => InView(at, seat.Place.Z) : null;
             seats.MoveChild(box, order++);
         }
         foreach (Control? old in new Control?[] { wasGlobal, wasLocal, wasBar }) Spend(old); FreeSpent();
         AddBand(window, Global, Tokens.Px("status.height")); window.MoveChild(above, -1); KeyCaps?.Dress();
-        BesideViews = Places.Views.SelectMany(view => FormOf(view).Outside.Select(piece => piece.Offset(view.At.X, view.At.Y))).ToArray();
+        BesideViews = Places.Views.SelectMany(view => Beside(view)).ToArray();
         LayLayers();
     }
 
@@ -260,7 +308,7 @@ public sealed partial class ChromeFrame
     private void LayLayers()
     {
         if (Places is not { } places) return;
-        IReadOnlyList<PaneRect> ground = ViewPanes.Ground(places.Window, places.Views.Select(view => view.At).Concat(openings).ToArray()).Concat(BesideViews).ToArray();
+        IReadOnlyList<PaneRect> ground = ViewPanes.Ground(places.Window, places.Views.Select(OpeningOf).Concat(openings).ToArray()).Concat(BesideViews).ToArray();
         below.Laid(places, ground); above.Laid(places, ground);
     }
 
@@ -269,14 +317,25 @@ public sealed partial class ChromeFrame
     private void Spend(Control? made) { if (made != null && IsInstanceValid(made)) spent.Add(made); }
     private void FreeSpent() { foreach (Control made in spent) if (IsInstanceValid(made) && !made.IsQueuedForDeletion() && !made.IsInsideTree()) made.QueueFree(); spent.Clear(); }
 
+    // What stood where before focus mode, while it is on.
+    private (IReadOnlyDictionary<string, string> Front, string? Drawer)? focusLeft;
+    // The layout of the lessons is Solve with Help open: it opens with the layout and goes with it.
+    private string? opens;
+    private void Lessons()
+    {
+        string? now = Rooms.Opens(Workspace); if (now == opens) return;
+        if (opens != null && Seating.Of(opens) is { Drawer: true, Open: true }) Seating.CloseDrawer();
+        opens = now; if (now != null) Seating.Show(now);
+    }
+
     // The plans go: every part leaves its seat, and the arrangement takes them.
     private void LeaveSeats()
     {
         if (seats == null) return;
-        foreach (SeatBox box in boxes.Values) box.Hold(null, null);
+        foreach (SeatBox box in boxes.Values) box.Hold(null, Array.Empty<(string, Control)>());
         foreach (string part in mounts.Keys.ToArray()) Unmount(part);
         foreach (Control? made in new[] { Global, Local, topBar }) Spend(made); shut.Clear(); openings = Array.Empty<PaneRect>(); third = null; comes = null;
-        ChromeWidgets.Detach(below); ChromeWidgets.Detach(above); boxes.Clear(); seats = null; Places = null; BesideViews = Array.Empty<PaneRect>(); opened.Clear(); settles = 0;
+        ChromeWidgets.Detach(below); ChromeWidgets.Detach(above); boxes.Clear(); seats = null; Places = null; BesideViews = Array.Empty<PaneRect>(); opened.Clear(); settles = 0; focusLeft = null; opens = null;
         foreach (string part in Seating.Now.SelectMany(seat => seat.Parts).ToArray()) Seating.Remove(part);
     }
 
@@ -288,7 +347,8 @@ public sealed partial class ChromeFrame
     {
         foreach (var (name, part) in brought)
         {
-            bool now = IsInstanceValid(part.Body) && IsAncestorOf(part.Body);
+            // In the second window it is on a screen for as long as it is there.
+            bool now = IsInstanceValid(part.Body) && (IsAncestorOf(part.Body) || Away(part.Id));
             if (now ? shown.Add(name) : shown.Remove(name)) Safe.Raise(() => part.Shown(now));
         }
     }
@@ -297,17 +357,20 @@ public sealed partial class ChromeFrame
     private readonly Dictionary<string, string?> opened = new(StringComparer.Ordinal);
     private void FollowModel(IReadOnlyList<(string Id, string Home, string Title, string? Stored, Func<Control?> Body)> standing)
     {
+        // Another room brings its own arrangement along. What that has open comes to the front of a seat that stands; no drawer opens over the
+        // views for it, since nobody asked for one.
+        bool entered = followed != Workspace; followed = Workspace;
         void See(string of, string? now)
         {
             bool first = !opened.TryGetValue(of, out string? was); opened[of] = now;
-            if (!first && now != null && now != was && standing.FirstOrDefault(one => one.Stored == now).Id is { } part) Seating.Show(part);
+            if (!first && now != null && now != was && standing.FirstOrDefault(one => one.Stored == now).Id is { } part && !(entered && Seating.Of(part) is { Drawer: true })) Seating.Show(part);
         }
         foreach (var (side, dock) in Model.Docks) See(side.ToString(), dock.Open);
         // One that is brought again is wanted again, though it was the last one before.
         if (Model.Brought != broughtLast) { broughtLast = Model.Brought; opened["pane"] = null; }
         See("pane", Model.LastFree);
     }
-    private int broughtLast;
+    private int broughtLast; private string? followed;
 
     // The part comes to the front of its seat, over the views where its seat is a drawer now. One that has not come yet comes with it, and its
     // line says why (Needs); one that this window does not have is said. In `plain` its panel or its pane opens.
@@ -318,6 +381,8 @@ public sealed partial class ChromeFrame
         if (waits && plans != null) { comes = part; dirty = true; return; }
         var one = Standing().FirstOrDefault(one => one.Id == part || one.Stored == part);
         if (one.Id == null) { Say((Parts.Of(part)?.Name ?? part) + " has no place in this window yet", true); return; }
+        // Its place says where it is, and the second window comes forward.
+        if (Away(one.Id)) surfaces!.Front(Parts.UnitOf(one.Id)!.Id);
         if (plans != null) { if (!Drawing(one.Stored) && Seating.Show(one.Id)) dirty = true; return; }
         if (one.Stored is not { } stored) return;
         if (dockPanels.FirstOrDefault(panel => panel.Id == stored) is { } dock) Reveal(dock.Side, stored); else Model.Bring(stored);
@@ -344,11 +409,42 @@ public sealed partial class ChromeFrame
     // The ground that lies inside the box of an opening and outside its outline, in the frame's own pixels. In `plain` a view is a box and there is
     // none. The frame covers it, and a press there is no press on the view.
     internal IReadOnlyList<PaneRect> BesideViews { get; private set; } = Array.Empty<PaneRect>();
-    private PartForms.Made FormOf(Place view) => Forms.Of(view.Parts.Count > 0 ? view.Parts[0] : Parts.Further, new PartSize(view.At.Width, view.At.Height));
+    private PartForms.Made FormOf(Place view) => Forms.Of(view.Parts.Count > 0 ? view.Parts[0] : Parts.Further, OpeningOf(view) is var at ? new PartSize(at.Width, at.Height) : default);
+    private IEnumerable<PaneRect> Beside(Place view) => OpeningOf(view) is var at ? FormOf(view).Outside.Select(piece => piece.Offset(at.X, at.Y)) : Array.Empty<PaneRect>();
     public bool OnGround(Vector2 window)
     {
         if (plans == null || Places == null) return false;
         Vector2 at = Inside(window);
-        return Places.Views.Any(view => view.At.Contains((int)Math.Floor(at.X), (int)Math.Floor(at.Y)) && !FormOf(view).Outline.Contains(at.X - view.At.X, at.Y - view.At.Y));
+        return Places.Views.Any(view => view.At.Contains((int)Math.Floor(at.X), (int)Math.Floor(at.Y)) && OpeningOf(view) is var opening && !FormOf(view).Outline.Contains(at.X - opening.X, at.Y - opening.Y));
     }
+
+    // Whether a point is a view's that stands below `over`: its picture, what stands round it, or the button in its corner.
+    private bool InView(Vector2 at, int over) => Places is { } places && places.Views.Any(view => view.Z < over && view.At.Contains((int)Math.Floor(at.X), (int)Math.Floor(at.Y))
+        && (OpeningOf(view) is var open && !open.Contains((int)Math.Floor(at.X), (int)Math.Floor(at.Y)) || FormOf(view).Outline.Contains(at.X - open.X, at.Y - open.Y)
+            || Global.FindChild(PairPlaceButton, true, false) is Control move && move.IsVisibleInTree() && move.GetGlobalRect().HasPoint(at)));
+
+    // ----- what stands round a view -----
+
+    private readonly Dictionary<string, (Control Round, int Width)> round = new(StringComparer.Ordinal);
+    /// <summary>`control` stands round a main view (Parts.Global, Parts.Local): it has the view's whole place, and the opening stands inside it, `width`
+    /// pixels in from each side, for as long as the control is there (RoundRoom). It stays through every layout, room and style. Null takes it away
+    /// and gives it back to its package.</summary>
+    public void RoundView(string view, Control? control, int width = 0)
+    {
+        if (view is not (Parts.Global or Parts.Local)) throw new ArgumentException(view + " is no main view");
+        if (control == null) round.Remove(view); else round[view] = (control, width);
+        PutRound(); if (Places == null) return;
+        BesideViews = Places.Views.SelectMany(Beside).ToArray(); LayLayers();
+    }
+    private void PutRound()
+    {
+        foreach (var (view, frame) in new[] { (Parts.Global, Global), (Parts.Local, Local) })
+        {
+            if (frame == null || !IsInstanceValid(frame)) continue;
+            // Local's picture is the upper part of its slot where its lines stand below it.
+            bool inner = frame == Local && localLayout != null && IsInstanceValid(localLayout) && frame.Slot.IsAncestorOf(localLayout); RoundPlace place = inner ? localLayout!.Place : frame.Place;
+            bool has = round.TryGetValue(view, out var one) && IsInstanceValid(one.Round); place.Put(has ? one.Round : null, has ? one.Width : 0);
+        }
+    }
+    private PaneRect OpeningOf(Place view) => view.Parts.Count > 0 && round.TryGetValue(view.Parts[0], out var one) ? RoundRoom.Opening(view.At, one.Width) : view.At;
 }
