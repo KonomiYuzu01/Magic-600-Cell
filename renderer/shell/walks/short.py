@@ -36,9 +36,12 @@ def walk():
     key("J")
     words("steps.says", "Pieces is closed")
     see("session.undo", enabled=False)
+    # One press of Esc does one thing: the panel over the views goes, then the turn that was refused.
+    key("Escape")
+    gone("locks.layer.Pieces")
+    see("steps.loose")
     key("Escape")
     gone("steps.loose")
-    see("locks.layer.Pieces", closed=True)
 
     # Two steps are kept in the row, and Esc gives the keys back to the view and keeps them.
     key("F3")
