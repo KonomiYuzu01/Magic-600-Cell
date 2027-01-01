@@ -14,7 +14,6 @@ const WAY_BYTES: usize = (1 << 24) - (1 << 16);
 #[cfg(test)]
 static WAY_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[cfg(test)]
-#[path = "reset_tests.rs"]
 mod reset_tests;
 
 fn no_job_range() -> Error {
