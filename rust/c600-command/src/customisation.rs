@@ -82,6 +82,9 @@ pub const CHANGE_FORMAT: &str = "overlay-change-1";
 pub const OPERATIONS: usize = 64;
 /// The density presets.
 pub const DENSITIES: [&str; 3] = ["compact", "default", "comfortable"];
+/// The ids of the layouts that the program ships (`tools/looklab/data/design/workspaces.json`). Every other layout is the
+/// solver's own, and the window makes its id from the name that they gave it.
+pub const SHIPPED_LAYOUTS: [&str; 6] = ["solve", "script", "analyse", "reference", "finish-", "gallery"];
 /// The places a key is bound in, as the design key map has them.
 pub const CONTEXTS: [&str; 5] = ["global", "global-view", "local-view", "editor", "preview"];
 /// Why an unrelated action cannot discard a protected history entry.

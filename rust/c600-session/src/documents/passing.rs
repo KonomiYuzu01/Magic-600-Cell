@@ -8,7 +8,8 @@
 //!   records that one of these names, and the modules of a script. So do numbers, digests, words of turns, and the rules of
 //!   a filter, which the program reads and writes in one form only.
 //! - **Sentences stay**: goals, plans, branches, stretches, locks, claims, marked places, and what the solver wrote about a
-//!   solve, a step or a macro. So do the names that are only shown, as a stored layout's, and the labels of keys.
+//!   solve, a step or a macro. So do the names that are only shown, as a stored layout's, which its id says as well, and
+//!   the labels of keys.
 //! - **Free records stay**, as `workspace.set`, a work sheet or a script's own record: whoever writes one says what is in
 //!   it. A record under the name of a kind counts as free if another row ever wrote it.
 //!
@@ -16,7 +17,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use c600_command::layer::{gives_its_form, is_of, own_words};
+use c600_command::customisation::SHIPPED_LAYOUTS;
+use c600_command::layer::{gives_its_form, is_of, own_words, sockets};
+use c600_command::macros::MACRO_PREFIX;
 use c600_command::{History, RecordValue, RecordWrite, Transaction, TransactionKind};
 use c600_kernel::json::Value;
 
@@ -24,7 +27,8 @@ use c600_kernel::json::Value;
 #[derive(Clone, Copy, Debug)]
 enum Goes {
     /// The name, the provenance and these members of the payload, each with all that is in it: the ways to them with spaces
-    /// between. A way names the members on it, with `*` for each entry of a list.
+    /// between. A way names the members on it, with `*` for each entry of a list. One that ends with `=shipped` passes only
+    /// the id of a layout that the program ships.
     With(&'static str),
     /// Nothing. The log counts the texts in it, or the record as one where its kind names none.
     Stays,
@@ -33,13 +37,14 @@ enum Goes {
 }
 
 /// A change of the customisations: which keys and which layout, with the arrangement of a stored one, and the theme. What
-/// an overlay left out is named by its place alone.
+/// an overlay left out is named by its place alone. An id says what the solver called a layout of their own, so only the
+/// shipped ones pass.
 const OVERLAY: Goes = Goes::With(
     "format base next left_out.*.field \
      before.keymap.*.key before.keymap.*.context before.keymap.*.command \
-     before.layouts.*.id before.layouts.*.arrangement before.layout before.theme \
+     before.layouts.*.id=shipped before.layouts.*.arrangement before.layout=shipped before.theme \
      after.keymap.*.key after.keymap.*.context after.keymap.*.command \
-     after.layouts.*.id after.layouts.*.arrangement after.layout after.theme \
+     after.layouts.*.id=shipped after.layouts.*.arrangement after.layout=shipped after.theme \
      run.author run.closure run.entry run.module run.policy run.source",
 );
 
@@ -134,7 +139,10 @@ impl<'h> Passing<'h> {
     /// The decision for the record `name`, `None` where there is none.
     fn decided(&self, name: &str) -> Option<Goes> {
         let of = DECIDED.iter().find(|(kind, _)| is_of(name, kind)).map(|(_, goes)| *goes);
-        of.filter(|goes| matches!(goes, Goes::Stays) || !self.free.contains(name))
+        // The sockets go with their macro.
+        let of_macro = name.strip_prefix(sockets::PREFIX).map(|of| format!("{MACRO_PREFIX}{of}"));
+        let free = self.free.contains(name) || of_macro.is_some_and(|of| self.free.contains(&*of));
+        of.filter(|goes| matches!(goes, Goes::Stays) || !free)
     }
 
     /// What a log says of `write`, in the record's own form, or `None` where nothing of it passes.
@@ -179,18 +187,22 @@ impl<'h> Passing<'h> {
     }
 }
 
+/// The end of a way on which only a shipped layout's id passes.
+const SHIPPED: &str = "=shipped";
+
 /// What the ways leave of `value`. An entry of a list keeps its place, and one of which nothing passes is null.
 fn of_ways(value: &Value, ways: &[&str]) -> Value {
     let on = |member: &str| -> Option<Vec<&str>> {
         let on = ways.iter().filter_map(|way| {
-            let (first, rest) = way.split_once('.').unwrap_or((way, ""));
-            (first == member).then_some(rest)
+            let rest = way.strip_prefix(member)?;
+            rest.strip_prefix('.').or_else(|| Some(rest).filter(|rest| matches!(*rest, "" | SHIPPED)))
         });
         Some(on.collect::<Vec<_>>()).filter(|on| !on.is_empty())
     };
-    let below = |value: &Value, ways: Vec<&str>| match ways.contains(&"") {
-        true => value.clone(),
-        false => of_ways(value, &ways),
+    let below = |value: &Value, ways: Vec<&str>| match value {
+        _ if ways.contains(&"") => value.clone(),
+        Value::String(id) if ways.contains(&SHIPPED) && SHIPPED_LAYOUTS.contains(&&**id) => value.clone(),
+        _ => of_ways(value, &ways),
     };
     match value {
         Value::Object(members) => {
@@ -224,7 +236,9 @@ fn whole(part: &Value, value: &Value) -> bool {
 mod tests {
     use std::collections::BTreeSet;
 
+    use c600_command::customisation::SHIPPED_LAYOUTS;
     use c600_command::layer::record_kinds;
+    use c600_kernel::json::{self, Value};
 
     /// Never: a kind of records is there and nobody decided what of it may pass into a log, which other people read. What
     /// each member of a kind may hold is in `tests/solve_record.rs`, where a new kind needs its sample as well.
@@ -233,5 +247,15 @@ mod tests {
         let decided: Vec<&str> = super::DECIDED.iter().map(|(kind, _)| *kind).collect();
         assert_eq!(decided.iter().copied().collect::<BTreeSet<_>>(), record_kinds().collect());
         assert_eq!(decided.iter().collect::<BTreeSet<_>>().len(), decided.len(), "a kind is decided twice");
+    }
+
+    /// The layouts that a log may name are those that the window ships.
+    #[test]
+    fn the_shipped_layouts_are_those_of_the_window() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/looklab/data/design/workspaces.json");
+        let shipped = json::parse(&std::fs::read(file).unwrap()).unwrap();
+        let layouts = shipped.get("workspaces").and_then(Value::as_array).unwrap();
+        let ids: Vec<&str> = layouts.iter().map(|layout| layout.get("id").unwrap().as_str().unwrap()).collect();
+        assert_eq!(ids, SHIPPED_LAYOUTS);
     }
 }

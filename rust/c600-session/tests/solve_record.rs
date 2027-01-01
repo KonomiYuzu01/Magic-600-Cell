@@ -16,7 +16,7 @@ use c600_command::{
 };
 use c600_kernel::json::{object, Value};
 use c600_kernel::ProtectedSet;
-use c600_log::MoveAction;
+use c600_log::{LayoutAction, MoveAction};
 use c600_session::command_store::SessionDisk;
 use c600_session::disk::{Disk, FsDisk, MemDisk};
 use c600_session::documents::{session_log, DocumentStore, FsFiles};
@@ -344,11 +344,12 @@ fn sample(kind: &str) -> (&'static str, Value) {
             ("key", text("F7")),
             ("label", text(OWN)),
         ];
-        let layout = [("arrangement", object([("focus", Value::Bool(true))])), ("id", name()), ("name", text(OWN))];
+        // The window makes the id of a stored layout from its name.
+        let layout = [("arrangement", object([("focus", Value::Bool(true))])), ("id", text(OWN)), ("name", text(OWN))];
         let parts = || {
             object([
                 ("keymap", list(object(key.clone()))),
-                ("layout", name()),
+                ("layout", text(OWN)),
                 ("layouts", list(object(layout.clone()))),
                 ("theme", object([("family", text("dawn"))])),
             ])
@@ -522,6 +523,47 @@ fn no_kind_of_record_takes_the_solvers_words_into_a_log() {
         let (bytes, told) = log_after(&mut before.clone(), 1000, "workspace.set", free, Some(&text(OWN)));
         assert!(!holds(&bytes, OWN) && !holds(&bytes, free), "{free}");
         assert_eq!(told, 1, "{free}");
+    }
+}
+
+/// A change of the customisations names a layout in the log only where the program ships it, by the id that everybody has.
+#[test]
+fn a_log_names_the_shipped_layouts_and_no_other() {
+    let layout = |id: &str| object([("arrangement", object([])), ("id", text(id)), ("name", text("a name"))]);
+    let of = |chosen: &str| {
+        let layouts = Value::Array(vec![layout("my-evening"), layout("finish-"), layout("solve-2")]);
+        object([("keymap", Value::Array(vec![])), ("layout", text(chosen)), ("layouts", layouts)])
+    };
+    let mut f = Solve::new(Box::new(MemDisk::new()));
+    f.turn(&[1]);
+    let mut history = f.layer.store().history_reader().history().unwrap();
+    history.transactions[0].history = None;
+    let change = object([("after", of("my-evening")), ("before", of("gallery"))]);
+    log_after(&mut history, 1000, "theme.select", "overlay/change", Some(&change));
+    let log = session_log(&common::kernel(), &Table::h08(), &history).unwrap();
+    let LayoutAction::Step(step) = &log.layout_history.last().unwrap().action else {
+        panic!("{:?}", log.layout_history)
+    };
+    let record = step.value.get("records").and_then(Value::as_array).unwrap()[0].clone();
+    let side = |side: &str| record.get("value").unwrap().get("payload").unwrap().get(side).unwrap().canonical();
+    let layouts = r#"[{"arrangement":{},"id":null},{"arrangement":{},"id":"finish-"},{"arrangement":{},"id":null}]"#;
+    assert_eq!(side("before"), format!(r#"{{"keymap":[],"layout":"gallery","layouts":{layouts}}}"#));
+    assert_eq!(side("after"), format!(r#"{{"keymap":[],"layout":null,"layouts":{layouts}}}"#));
+}
+
+/// The sockets of a macro go with it: into the log where the macro does, and where it stays at home, so do they, and the log
+/// counts both.
+#[test]
+fn the_sockets_of_a_macro_go_with_it() {
+    let mut f = Solve::new(Box::new(MemDisk::new()));
+    f.turn(&[1]);
+    let before = f.layer.store().history_reader().history().unwrap();
+    for (row, log, left) in [("macro.save", true, 1), ("workspace.set", false, 2)] {
+        let mut history = before.clone();
+        log_after(&mut history, 1000, row, "macro/x", Some(&sample("macro/").1));
+        let (bytes, told) =
+            log_after(&mut history, 1001, "macro.socket.set", "macro-socket/x", Some(&sample("macro-socket/").1));
+        assert_eq!((holds(&bytes, "macro/x"), holds(&bytes, "macro-socket/x"), told), (log, log, left), "{row}");
     }
 }
 
