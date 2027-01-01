@@ -46,6 +46,12 @@ internal static class K2BakerUi
         async Task Frames(int count) { for (int i = 0; i < count; i++) await host.ToSignal(tree, SceneTree.SignalName.ProcessFrame); }
         async Task Rest(string what) { for (int i = 0; i < 2000; i++) { await Frames(1); if (!Baker.Now.IsProcessing()) return; } Check(false, what + ": the baker does not come to rest"); }
 
+        // Two pictures of one part: each has its own ear for the part's signals, and the one that goes leaves the other its own.
+        {
+            var two = new K2BakerTwo { Size = new Vector2(64, 64) }; host.AddChild(two); int ears() => two.GetSignalConnectionList(CanvasItem.SignalName.VisibilityChanged).Count;
+            Check(ears() == 2, $"two pictures of one part have {ears()} ears"); two.Under.Dispose(); Check(ears() == 1, $"the picture that stays has {ears()} ears"); two.Free(); await Frames(2);
+        }
+
         if (!card)
         {
             var alone = new K2BakerPart { Wish = new BakeWish("sample", 200, 100) { Flat = Ink }, Size = new Vector2(200, 100) }; host.AddChild(alone); var key = new Button { Text = "key" }; key.AddThemeStyleboxOverride("normal", new BakedBox((w, h) => BakeForms.Edge(w, h, 4, 2, Ink, PartStates.Rest, 1))); host.AddChild(key);
@@ -118,6 +124,24 @@ internal static class K2BakerUi
         int kept = book.Count; var show = new Control(); host.AddChild(show); Keys(show); await Frames(2); await Rest("for the eye"); await Frames(2); using (Image image = await Seen()) image.SavePng(Path.Combine(folder, "keys.png"));
         Check(book.Count > kept + 10, "the keys have pictures"); show.Free(); await Frames(2); GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); part.Wish = null; part.Ground.Ask(new BakeWish("sample0", 64, 64)); await Rest("dropped boxes"); part.Ground.Ask(null); await Rest("dropped boxes"); Check(book.Count <= kept, $"{book.Count} pictures after the boxes were dropped, {kept} before"); checks++;
 
+        // ---- a picture that is there while its own part is being drawn: the part is drawn once more, since what it asks for in its own _Draw is lost.
+        {
+            var two = new K2BakerTwo { Position = new Vector2(700, 20), Size = new Vector2(200, 100) }; host.AddChild(two); await Frames(1); int asked = 1; while (two.Under.Shown == null) { two.QueueRedraw(); await Frames(1); Check(++asked < 200, "the large picture never stands"); }
+            await Rest("two pictures"); await Frames(3); Check(asked > 2, "the large picture was there at once, and this check saw nothing"); Check(two.Whole, $"a part that was drawn {two.Drawn} times still shows flat ink, and its picture stands"); two.Free(); await Frames(2); await Rest("two pictures gone"); checks++;
+        }
+
+        // ---- a box keeps the picture of all common sizes, however many small places it has been drawn in, and one without room is drawn again later.
+        {
+            BakeForm Key(double w, double h) => BakeForms.Edge(w, h, 6, 3, Ink, PartStates.Rest, 1); var box = new BakedBox(Key); var panels = new List<Panel>();
+            void Lie(float x, float y, float w, float h) { var panel = new Panel { Position = new Vector2(x, y), Size = new Vector2(w, h) }; panel.AddThemeStyleboxOverride("panel", box); host.AddChild(panel); panels.Add(panel); }
+            Lie(20, 500, 200, 60); await Frames(2); await Rest("a common key"); int before = book.Baked; BakePicture common; using (var one = new Baked()) { one.Ask(Key(200, 60).Wish); common = one.Shown!; }
+            for (int i = 0; i < 40; i++) Lie(20 + i % 20 * 30, 580 + i / 20 * 30, 5 + i % 8, 6 + i / 8); await Frames(2); await Rest("small keys"); Check(book.Baked > before + 20, $"the small keys have {book.Baked - before} pictures of their own"); Check(book.Pictures.Contains(common), "the picture of all common sizes is gone while a key shows it");
+            foreach (Panel panel in panels) panel.Free(); panels.Clear(); box.Dispose(); await Frames(2); await Rest("keys gone");
+            long budget = book.Budget; var room = new Baked(); room.Ask(new BakeWish("edge", 512, 512)); await Rest("the room"); book.Budget = book.Bytes + 1024; box = new BakedBox(Key); Lie(20, 500, 200, 60); await Frames(4);
+            Color bare; using (Image image = await Seen()) bare = image.GetPixel(21, 530); room.Dispose(); book.Budget = budget; await Frames(4); await Rest("room again"); await Frames(3); Color late; using (Image image = await Seen()) late = image.GetPixel(21, 530);
+            Check(Math.Abs(bare.R - Ink.R) < .01 && late.R > bare.R + .02, $"a box that found no room shows {late} after {bare}"); foreach (Panel panel in panels) panel.Free(); box.Dispose(); await Frames(2); await Rest("late key gone"); checks++;
+        }
+
         // ---- a material that does not compile and one that is not there: flat ink and one line each, and the next picture is baked.
         part.Visible = true; int lines = Safe.Failures; part.Wish = new BakeWish("broken", 600, 300) { Flat = Ink }; part.QueueRedraw(); await Rest("broken"); part.Wish = new BakeWish("missing", 600, 300) { Flat = Ink }; part.QueueRedraw(); await Rest("missing"); part.Wish = new BakeWish("broken", 610, 300) { Flat = Ink }; part.QueueRedraw(); await Rest("broken again");
         await Frames(2); using (Image image = await Seen()) { Color at = image.GetPixel(300, 150); Check(part.Ground.Shown == null && Math.Abs(at.R - Ink.R) < .004 && Math.Abs(at.B - Ink.B) < .004, $"a material that fails shows {at}"); } Check(Safe.Failures == lines + 2, "two lines, not " + string.Join(" | ", Safe.Log)); part.Wish = null; part.QueueRedraw(); await Rest("nothing"); checks++;
@@ -162,6 +186,14 @@ internal static class K2BakerUi
             }
         }
     }
+}
+
+// A part with two pictures. The large one takes several frames, and it is whole while the small one, another one each time, is being drawn.
+internal sealed partial class K2BakerTwo : Control
+{
+    public readonly Baked Under, Over; public int Drawn; public bool Whole;
+    public K2BakerTwo() { Under = new Baked(this); Over = new Baked(this); }
+    public override void _Draw() { Drawn++; Whole = Under.Shown != null; Under.Draw(new BakeWish("sample", 4096, 3072) { Seed = 9 }); if (Drawn > 1 && !Whole) Over.Draw(new BakeWish("sample", 40 + Drawn, 20)); }
 }
 
 // A part that draws one picture.

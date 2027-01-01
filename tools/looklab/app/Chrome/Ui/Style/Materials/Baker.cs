@@ -72,6 +72,9 @@ public sealed partial class Baker : Node, IBakePress
 
     private void Sleep() { if (!awake) return; awake = false; SetProcess(false); RenderingServer.FramePreDraw -= BeforeDrawing; }
 
+    // The engine wakes every node that has a _Process when it enters the window.
+    public override void _Ready() => SetProcess(awake);
+
     public override void _Process(double delta)
     {
         while (left.TryDequeue(out BakeHold? hold)) hold.Dispose();
@@ -241,9 +244,22 @@ public sealed class Baked : IDisposable
     public Baked(CanvasItem? owner = null)
     {
         this.owner = owner; baker = Baker.Now; hold = baker.Book.Hold(owner == null ? null : () => GodotObject.IsInstanceValid(owner) && owner.IsVisibleInTree());
-        hold.Changed += () => { if (owner != null && GodotObject.IsInstanceValid(owner)) owner.QueueRedraw(); Changed?.Invoke(); };
-        baker.Add(this); if (owner == null) return;
-        owner.VisibilityChanged += baker.Book.Wake; owner.TreeExited += baker.Rise;
+        hold.Changed += Later; baker.Add(this); if (owner == null) return;
+        owner.VisibilityChanged += Wake; owner.TreeExited += Rise;
+    }
+
+    // Each hold's own, since two holds of one owner would be one connection, and the first that goes would take it from the other.
+    private void Wake() => baker.Book.Wake();
+    private void Rise() => baker.Rise();
+
+    // A picture can be there while its owner, or another part, is being drawn: what is asked of a control within its own _Draw is lost.
+    private bool told;
+    private void Later() { if (told) return; told = true; Callable.From(Tell).CallDeferred(); }
+    private void Tell()
+    {
+        told = false; if (gone) return;
+        if (owner != null && GodotObject.IsInstanceValid(owner)) owner.QueueRedraw();
+        Safe.Raise(Changed);
     }
 
     public event Action? Changed;
@@ -273,7 +289,7 @@ public sealed class Baked : IDisposable
     {
         if (gone) return;
         gone = true; hold.Dispose(); baker.Remove(this); if (owner == null || !GodotObject.IsInstanceValid(owner)) return;
-        owner.VisibilityChanged -= baker.Book.Wake; owner.TreeExited -= baker.Rise;
+        owner.VisibilityChanged -= Wake; owner.TreeExited -= Rise;
     }
 }
 
@@ -281,23 +297,31 @@ public sealed class Baked : IDisposable
 // flat ink, so nothing is drawn or laid out again when they are there. Dispose it when the theme is built anew.
 public sealed partial class BakedBox : StyleBox
 {
-    // Places smaller than the two edges have pictures of their own; so many of them are kept.
+    // Places smaller than the two edges have pictures of their own; so many of them are kept, beside those for all common sizes, which every
+    // key on screen may be showing and which never go.
     private const int Most = 24;
+    private readonly HashSet<string> common = new(StringComparer.Ordinal);
     private readonly Func<double, double, BakeForm>[] forms; private readonly List<(string Key, BakeHold Hold)> holds = new(); private readonly Baker baker;
 
     public BakedBox(params Func<double, double, BakeForm>[] forms)
     {
         this.forms = forms; baker = Baker.Now;
         // The picture for all common sizes is wished now, so that the first key that is drawn finds it.
-        foreach (var form in forms) Place(form(1000, 1000).Wish);
+        foreach (var form in forms) { BakeWish wish = form(1000, 1000).Wish; common.Add(wish.Key()); Place(wish); }
     }
 
     private BakePicture? Place(BakeWish wish)
     {
-        string key = wish.Key(); int at = holds.FindIndex(one => one.Key == key); (string Key, BakeHold Hold) use = at >= 0 ? holds[at] : (key, baker.Book.Hold());
-        if (at >= 0) holds.RemoveAt(at); else if (holds.Count >= Most) { holds[0].Hold.Dispose(); holds.RemoveAt(0); }
+        string key = wish.Key(); int at = holds.FindIndex(one => one.Key == key); (string Key, BakeHold Hold) use = at >= 0 ? holds[at] : (key, Hold());
+        if (at >= 0) holds.RemoveAt(at); else if (holds.Count >= Most + common.Count && holds.FindIndex(one => !common.Contains(one.Key)) is >= 0 and var first) { holds[first].Hold.Dispose(); holds.RemoveAt(first); }
         holds.Add(use); return use.Hold.Place(wish);
     }
+
+    // A box that found no room was drawn in flat ink by hand, and is drawn again when its picture is there. The hold knows the box weakly, so
+    // that one which is dropped is still collected.
+    private bool bare;
+    private BakeHold Hold() { BakeHold hold = baker.Book.Hold(); var box = new WeakReference<BakedBox>(this); hold.Changed += () => { if (box.TryGetTarget(out BakedBox? one)) one.Late(); }; return hold; }
+    private void Late() { if (!bare) return; bare = false; Callable.From(() => { if (IsInstanceValid(this)) EmitChanged(); }).CallDeferred(); }
 
     public override void _Draw(Rid toCanvasItem, Rect2 rect)
     {
@@ -305,7 +329,7 @@ public sealed partial class BakedBox : StyleBox
         {
             var (wish, grown) = form(rect.Size.X, rect.Size.Y); if (wish.Width <= 0 || wish.Height <= 0) continue;
             var at = new Rect2(rect.Position - new Vector2(grown.Left, grown.Top), rect.Size + new Vector2(grown.Left + grown.Right, grown.Top + grown.Bottom));
-            if (Place(wish) is { } picture) baker.Show(toCanvasItem, picture, at); else Baker.Flat(toCanvasItem, wish, at);
+            if (Place(wish) is { } picture) baker.Show(toCanvasItem, picture, at); else { bare = true; Baker.Flat(toCanvasItem, wish, at); }
         }
     }
 

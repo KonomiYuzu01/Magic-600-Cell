@@ -86,6 +86,9 @@ internal static class LabFrame
         // The chrome follows the scale of the screen it opens on (96 dpi is 1), in quarter steps.
         double screen = Math.Clamp(Math.Round(DisplayServer.ScreenGetDpi() / 96.0 * 4) / 4, 1, 3);
         look.SetSystemScale(screen);
+        // The one reader of the styles, as in the program (ShellChrome): `plain` comes out of its file.
+        var styles = new StyleResolver(folder, design, themes, motions); PartStyles.Plain = (tokens, _) => styles.Look(PlainStyle.Id, tokens);
+        Baker.Folder = Path.Combine(folder, "styles", "materials");
         var frame = new ChromeFrame(look.Resolve(), WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"))) { Motions = motions };
         app.EnterFrame();
         foreach (var panel in Panels) frame.AddDockPanel(panel.Side, panel.Id, panel.Title, panel.Glyph, ChromeWidgets.Empty(panel.Glyph, panel.Hint));
