@@ -61,6 +61,30 @@ fn an_import_says_what_stays_in_the_file() {
     let first = recorder.commit(&word, "hand", "turn", None).unwrap();
     let last = recorder.commit(&word, "hand", "turn", None).unwrap();
     let moves = recorder.finish();
+    // A log has the solver's macros, sets and the like as the writes of its workspace steps, and one that was taken away
+    // stands there no more.
+    let text = |text: &str| Value::String(text.to_owned());
+    let record = |name: &str, kept: bool| {
+        let value = match kept {
+            true => json::object([("payload", json::object([])), ("provenance", text("hand"))]),
+            false => Value::Null,
+        };
+        json::object([("name", text(name)), ("value", value)])
+    };
+    let step = |records: Vec<Value>| json::object([("records", Value::Array(records)), ("row", Value::Null)]);
+    let desk = {
+        let mut recorder = Recorder::new(&k);
+        recorder.commit(&word, "hand", "turn", None).unwrap();
+        let names = ["macro/a", "macro/b", "macro/c", "set/ring", "block/home", "filter/saved/x", "solving/orbit"];
+        let recording = ["draft/recording/1", "source/recording/1"];
+        recorder.workspace(
+            "records",
+            step(names.iter().chain(&recording).map(|name| record(name, true)).collect()),
+            None,
+        );
+        recorder.workspace("records", step(vec![record("macro/b", false)]), None);
+        recorder.finish()
+    };
     let goal = |from, to| Goal { name: Some("Ring".to_owned()), done: None, from, to };
     let line =
         |line: Option<&String>| Line { line: line.cloned(), name: Some("A".to_owned()), dropped: false, opened: None };
@@ -79,7 +103,15 @@ fn an_import_says_what_stays_in_the_file() {
         ..Parts::default()
     };
     let one = Parts { goals: vec![goal(0, None)], ..Parts::default() };
-    let counts = |goals, lines, stretches, plans, layers| LeftOut { goals, lines, stretches, plans, layers };
+    let counts = |goals, lines, stretches, plans, layers| LeftOut {
+        goals,
+        lines,
+        stretches,
+        plans,
+        layers,
+        ..LeftOut::default()
+    };
+    let made = LeftOut { macros: 2, sets: 1, blocks: 1, filters: 1, recordings: 1, ..counts(1, 0, 0, 0, 0) };
     let cases = [
         (
             "logs/all.c600log",
@@ -87,11 +119,18 @@ fn an_import_says_what_stays_in_the_file() {
             counts(2, 1, 1, 1, 3),
             Some("2 goals, 1 line, 1 stretch, 1 plan and 3 open locks stay in the file."),
         ),
-        ("logs/one.c600log", one, counts(1, 0, 0, 0, 0), Some("1 goal stays in the file.")),
+        ("logs/one.c600log", one.clone(), counts(1, 0, 0, 0, 0), Some("1 goal stays in the file.")),
+        (
+            "logs/desk.c600log",
+            one,
+            made,
+            Some("1 goal, 2 macros, 1 set, 1 block, 1 saved filter and 1 recording stay in the file."),
+        ),
         ("logs/none.c600log", Parts::default(), counts(0, 0, 0, 0, 0), None),
     ];
     for (file, parts, left, sentence) in cases {
         let (mut layer, mut shell) = solve(&files);
+        let moves = if left == made { &desk } else { &moves };
         let log = c600_log::Log { solve: parts, ..moves.clone() };
         let bytes = write(&log).unwrap();
         files.put(file, &bytes);
@@ -112,6 +151,11 @@ fn an_import_says_what_stays_in_the_file() {
             ("stretches", left.stretches),
             ("plans", left.plans),
             ("layers", left.layers),
+            ("macros", left.macros),
+            ("sets", left.sets),
+            ("blocks", left.blocks),
+            ("filters", left.filters),
+            ("recordings", left.recordings),
         ] {
             assert_eq!(count(name), number(n), "{file}: {name}");
         }

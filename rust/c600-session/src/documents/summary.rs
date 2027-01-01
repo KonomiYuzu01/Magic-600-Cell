@@ -146,16 +146,20 @@ fn of_log(kernel: &Kernel, bytes: &[u8]) -> Option<Summary> {
     scripts.retain(|name| seen.insert(name.clone()));
     says.scripts = Some(scripts);
 
-    let mut macros: BTreeSet<String> = log.macros.iter().map(|one| one.name.clone()).collect();
+    says.macros = Some(records(&log).iter().filter(|name| name.starts_with(MACRO_PREFIX)).count() as u64);
+    Some(says)
+}
+
+/// The records that stand in `log` at the saved state, by their names, with the macros that it lists for themselves.
+pub(super) fn records(log: &Log) -> BTreeSet<String> {
+    let mut records: BTreeSet<String> = log.macros.iter().map(|one| format!("{MACRO_PREFIX}{}", one.name)).collect();
     for write in log.line(log.saved.moves.as_deref()).into_iter().flat_map(|entry| writes(&entry.action).1) {
-        let Some(name) = write.name.strip_prefix(MACRO_PREFIX) else { continue };
         match write.value {
-            Some(_) => _ = macros.insert(name.to_owned()),
-            None => _ = macros.remove(name),
+            Some(_) => _ = records.insert(write.name),
+            None => _ = records.remove(&write.name),
         }
     }
-    says.macros = Some(macros.len() as u64);
-    Some(says)
+    records
 }
 
 /// The names of the scripts in a notebook. One that does not read has none that are known.

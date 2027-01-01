@@ -233,8 +233,9 @@ pub struct ImportPlan {
     pub left_out: LeftOut,
 }
 
-/// How much a log has of a solve beside its moves (ADR-D01.65 and .78). An import is one commit (ADR-D01.82), so it takes
-/// the turns over and leaves all of this in the file; the whole of a solve comes back from a backup.
+/// How much a log has of a solve beside its moves (ADR-D01.65 and .78), and of what the solver made at the desk. An import
+/// is one commit (ADR-D01.82), so it takes the turns over and leaves all of this in the file; the whole of a solve comes
+/// back from a backup.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
     pub goals: usize,
@@ -244,16 +245,26 @@ pub struct LeftOut {
     pub plans: usize,
     /// The open layers of locks: an import refuses a log with a closed one.
     pub layers: usize,
+    pub macros: usize,
+    pub sets: usize,
+    pub blocks: usize,
+    pub filters: usize,
+    pub recordings: usize,
 }
 
 impl LeftOut {
-    fn counts(&self) -> [(&'static str, usize, [&'static str; 2]); 5] {
+    fn counts(&self) -> [(&'static str, usize, [&'static str; 2]); 10] {
         [
             ("goals", self.goals, ["goal", "goals"]),
             ("lines", self.lines, ["line", "lines"]),
             ("stretches", self.stretches, ["stretch", "stretches"]),
             ("plans", self.plans, ["plan", "plans"]),
             ("layers", self.layers, ["open lock", "open locks"]),
+            ("macros", self.macros, ["macro", "macros"]),
+            ("sets", self.sets, ["set", "sets"]),
+            ("blocks", self.blocks, ["block", "blocks"]),
+            ("filters", self.filters, ["saved filter", "saved filters"]),
+            ("recordings", self.recordings, ["recording", "recordings"]),
         ]
     }
 

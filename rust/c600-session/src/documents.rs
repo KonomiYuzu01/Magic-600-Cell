@@ -2400,13 +2400,19 @@ impl Model {
             line: Value::Array(line),
             state: state.digest().to_owned(),
             preferences: log.preferences.clone(),
-            left_out: left_out(&log.solve),
+            left_out: left_out(log),
         })
     }
 }
 
-/// What an import leaves in a log with these parts.
-fn left_out(parts: &c600_log::solve::Parts) -> LeftOut {
+/// What an import leaves in `log`.
+fn left_out(log: &Log) -> LeftOut {
+    let (parts, records) = (&log.solve, summary::records(log));
+    // A recording has its work sheet under one prefix and its script under another.
+    let of = |kinds: &[&str]| {
+        let names = records.iter().filter_map(|name| kinds.iter().find_map(|kind| name.strip_prefix(kind)));
+        names.collect::<BTreeSet<_>>().len()
+    };
     let lines = parts.lines.iter().map(|line| &line.line).chain(parts.stands.iter().map(|stands| &stands.line));
     LeftOut {
         goals: parts.goals.len(),
@@ -2414,6 +2420,11 @@ fn left_out(parts: &c600_log::solve::Parts) -> LeftOut {
         stretches: parts.stretches.len(),
         plans: parts.plans.len(),
         layers: parts.layers.values().filter(|layer| !layer.on).count(),
+        macros: of(&["macro/"]),
+        sets: of(&["set/"]),
+        blocks: of(&["block/"]),
+        filters: of(&["filter/saved/"]),
+        recordings: of(&["draft/recording/", "source/recording/"]),
     }
 }
 
