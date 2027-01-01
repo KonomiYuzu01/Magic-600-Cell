@@ -438,8 +438,6 @@ fn serving_refuses_a_row_the_layer_cannot_check_and_changes_nothing() {
         "jumble.release.check",
         "jumble.scramble",
         "keymap.save",
-        "file.keymap.check",
-        "file.keymap.apply",
     ];
     let mut h08 = Table::h08().with_drafts();
     let service = h08.services()[0].clone();

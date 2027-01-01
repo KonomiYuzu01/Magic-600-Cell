@@ -87,8 +87,8 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use c600_command::code::{COMMIT_FATE, ENGINE_LOST};
 use c600_command::documents::{
     DocumentKind, Documents, Opened, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
-    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_EXPORT_ROW,
-    RECORD_FILE_ROW, SESSION_DOCUMENT,
+    DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, KEYMAP_CHECK_ROW, KEYMAP_EXPORT_ROW, LOG_EXPORT_ROW,
+    LOG_IMPORT_ROW, MACRO_EXPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT,
 };
 use c600_command::filter::{FilterRef, SavedFilterRef, FILTER_SAVE_ROW};
 use c600_command::layer::kept::{Boxed, Shelf};
@@ -811,7 +811,13 @@ fn numbered(d: &Value) -> bool {
 
 /// Whether `row` writes to a file that it names, so that its expectation may say `replace` (the module's words).
 fn replaces(row: &str) -> bool {
-    matches!(row, DOCUMENT_SAVE_AS_ROW | LOG_EXPORT_ROW | RECORD_FILE_ROW | MACRO_EXPORT_ROW)
+    matches!(row, DOCUMENT_SAVE_AS_ROW | LOG_EXPORT_ROW | RECORD_FILE_ROW) || shares(row)
+}
+
+/// Whether `row` writes a set of the solver's own things for another solve or another machine: it asks before it writes
+/// over a file, also in a call that sends no expectation.
+fn shares(row: &str) -> bool {
+    matches!(row, MACRO_EXPORT_ROW | KEYMAP_EXPORT_ROW)
 }
 
 /// Whether the expectation of `row` may say `replace` with `given`.
@@ -1083,7 +1089,7 @@ pub(super) unsafe fn invoke(
                 None => None,
             };
             let replace = expected.as_ref().and_then(|e| e.get("replace")).cloned();
-            let asks = replaces(row) && expected.is_some() || row == MACRO_EXPORT_ROW;
+            let asks = replaces(row) && expected.is_some() || shares(row);
             let without_locks = expected.as_ref().and_then(|e| e.get("without_locks")) != Some(&Value::Bool(false));
             let agreed = Agreed { replace: replace.is_some(), without_locks };
             shell.drain_keys()?;
@@ -1101,6 +1107,9 @@ pub(super) unsafe fn invoke(
             }
             if crate::lifecycle::routed(shell, row, &args) {
                 return crate::lifecycle::route(shell, row, &args);
+            }
+            if matches!(row, KEYMAP_EXPORT_ROW | KEYMAP_CHECK_ROW) {
+                crate::overlay::keys_now(shell);
             }
             let turns = shell.turns()?;
             let name = args.get("name").and_then(Value::as_str).filter(|_| row == FILTER_SAVE_ROW).map(str::to_owned);

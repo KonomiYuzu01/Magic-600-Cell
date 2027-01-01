@@ -359,6 +359,7 @@ fn sample(kind: &str) -> (&'static str, Value) {
             ("base", text("b")),
             ("before", parts()),
             ("format", text("overlay-change-1")),
+            ("keys", object([("name", text(OWN)), ("sha256", text("d"))])),
             ("left_out", list(object([("field", text("keymap.global.F7")), ("value", text(OWN))]))),
             ("next", text("n")),
             ("run", object([("author", text("own")), ("module", name()), ("remark", text(OWN))])),

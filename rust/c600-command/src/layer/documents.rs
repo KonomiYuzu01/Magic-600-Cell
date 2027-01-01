@@ -39,11 +39,13 @@ use c600_kernel::Kernel;
 
 use super::macro_notes::{self, MACRO_METADATA_ROW, NOTE_PREFIX};
 use super::{refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
+use crate::customisation::KeysInForce;
 use crate::documents::{
-    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat, MacroSnap,
+    basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat, MacroSnap, Made,
     Opened, Reserved, SolveMoment, BACKUP_ROW, BOX_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
-    DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW,
-    LOG_IMPORT_ROW, LOG_SUMMARY_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
+    DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, KEYMAP_CHECK_ROW, KEYMAP_EXPORT_ROW,
+    LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, LOG_SUMMARY_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW,
+    MACRO_IMPORT_ROW, RECORD_FILE_ROW,
 };
 use crate::forms;
 use crate::macros::{macro_record, Macro, MACRO_PREFIX};
@@ -259,7 +261,9 @@ impl Drop for Worker {
 /// What a document job of `row` completes.
 fn kind(row: &str) -> CompletionKind {
     match row {
-        DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_SUMMARY_ROW | MACRO_CHECK_ROW => CompletionKind::Query,
+        DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_SUMMARY_ROW | MACRO_CHECK_ROW | KEYMAP_CHECK_ROW => {
+            CompletionKind::Query
+        }
         _ => CompletionKind::File,
     }
 }
@@ -275,6 +279,10 @@ fn answer(service: &mut dyn Documents, row: &str, args: &Value, reserved: &Reser
             let snap = reserved.inspect(|s: &MacroSnap| s.clone()).unwrap_or_default();
             service.check_macros(field("file"), &snap)
         }
+        KEYMAP_CHECK_ROW => match reserved.inspect(|keys: &Arc<dyn KeysInForce>| keys.clone()) {
+            Some(keys) => service.check_keys(field("file"), &*keys),
+            None => Err(no_keys()),
+        },
         BACKUP_ROW => backup(service.backup_reserved(reserved, end.stopped(), &mut || end.decide()), args),
         _ => service.export_reserved(reserved),
     };
@@ -304,6 +312,14 @@ fn unknown(answer: &Value) -> bool {
     answer.get("basis").is_some() && answer.get("publication").and_then(Value::as_str) == Some(UNKNOWN)
 }
 
+/// Why there is no set of keys to write or to compare with: no overlay is laid, or safe mode leaves it aside.
+fn no_keys() -> Error {
+    Error::new(
+        code::ROW_NOT_BUILT,
+        "the customisations are not in use, so there are no keys of yours to save or compare",
+    )
+}
+
 fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
     args.get(name).and_then(Value::as_str).unwrap_or_default()
 }
@@ -311,7 +327,7 @@ fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
 /// Whether `row` runs as a job on the exclusive lane.
 pub(super) fn document_job(row: &str) -> bool {
     matches!(row, DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW | LOG_EXPORT_ROW | BACKUP_ROW | RECORD_FILE_ROW)
-        || matches!(row, LOG_SUMMARY_ROW | MACRO_EXPORT_ROW | MACRO_CHECK_ROW)
+        || matches!(row, LOG_SUMMARY_ROW | MACRO_EXPORT_ROW | MACRO_CHECK_ROW | KEYMAP_EXPORT_ROW | KEYMAP_CHECK_ROW)
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -488,6 +504,9 @@ impl<S: Store> CommandLayer<S> {
         if row.id == RECORD_FILE_ROW {
             return self.lifecycle_gate(row);
         }
+        if matches!(&*row.id, KEYMAP_EXPORT_ROW | KEYMAP_CHECK_ROW) && self.keys.is_none() {
+            return Err(no_keys());
+        }
         if document_job(&row.id) {
             return self.exclusive_free();
         }
@@ -536,6 +555,13 @@ impl<S: Store> CommandLayer<S> {
             } else if let Some(export) = m_exp {
                 let r = self.docs.service.as_mut().expect("checked above").reserve_macro_export(export, dest)?;
                 (self.next_job(), r)
+            } else if row.id == KEYMAP_EXPORT_ROW {
+                let made = self.key_file(&args["keymap"], dest)?;
+                let r = self.docs.service.as_mut().expect("checked above").reserve_made(made, dest)?;
+                (self.next_job(), r)
+            } else if row.id == KEYMAP_CHECK_ROW {
+                let keys = self.keys.clone().ok_or_else(no_keys)?;
+                (self.next_job(), Reserved::new(keys))
             } else if row.id == MACRO_CHECK_ROW {
                 let id = self.next_job();
                 (id, Reserved::new(self.macro_library_snapshot(id)))
@@ -579,6 +605,15 @@ impl<S: Store> CommandLayer<S> {
             other => return refused(code::ROW_NOT_BUILT, format!("`{other}` is not a document row")),
         };
         Ok((None, self.document_answer(kind, None, answer)))
+    }
+
+    /// The file of the solver's own keys as they are now, which `keymap` must still name.
+    fn key_file(&self, keymap: &Value, destination: &str) -> Result<Made, Error> {
+        let keys = self.keys.as_ref().ok_or_else(no_keys)?;
+        if self.keymap_reference().as_ref() != Some(keymap) {
+            return Err(Error::new(code::REVISION_CHANGED, "your keys changed since this was asked for"));
+        }
+        Ok(keys.file(destination))
     }
 
     fn queue_document_job(

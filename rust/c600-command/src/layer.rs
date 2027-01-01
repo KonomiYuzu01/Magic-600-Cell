@@ -1486,6 +1486,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     docs: documents::Docs,
     /// The change of the customisations that waits for the solver, and the last one made ([`crate::customisation`]).
     desk: customisation::Desk,
+    /// The keys in force, while the host has the customisations in use.
+    keys: Option<Arc<dyn customisation::KeysInForce>>,
     /// What a host hears of the action that runs now ([`effort`]).
     told: effort::Told,
     /// While an opening replays an action: its word, when it was played ahead ([`ahead`]).
@@ -1611,6 +1613,7 @@ impl<S: Store> CommandLayer<S> {
             rec: playback::Rec::default(),
             docs: documents::Docs::default(),
             desk: customisation::Desk::default(),
+            keys: None,
             told: effort::Told::default(),
             ahead: None,
             names: names::NamesState::default(),
@@ -5980,6 +5983,27 @@ impl<S: Store> CommandLayer<S> {
         self.desk.arrangements()
     }
 
+    /// Says which keys are in force, for the rows that write a set of keys to a file and check one: none while the
+    /// customisations are not in use, as in safe mode.
+    pub fn set_keys(&mut self, keys: Option<Arc<dyn customisation::KeysInForce>>) {
+        let same = match (&self.keys, &keys) {
+            (Some(held), Some(keys)) => Arc::ptr_eq(held, keys),
+            (held, keys) => held.is_none() && keys.is_none(),
+        };
+        if !same {
+            self.keys = keys;
+            self.generation += 1;
+        }
+    }
+
+    /// The `KeymapRevisionRef` of the solver's own keys as they are now, which `file.keymap.export` takes: `{"digest",
+    /// "revision"}`. None while the customisations are not in use.
+    pub fn keymap_reference(&self) -> Option<Value> {
+        let keys = self.keys.as_ref()?;
+        let revision = Value::Int(self.overlay_revision() as i64);
+        Some(json::object([("digest", Value::String(digest(&keys.own()))), ("revision", revision)]))
+    }
+
     /// How often the customisations' two records were written: a prepared change holds only until the next write.
     fn overlay_revision(&self) -> u64 {
         [OVERLAY_RECORD, LAYOUT_RECORD].iter().filter_map(|name| self.records.get(*name)).map(|r| r.version).sum()
@@ -5992,12 +6016,30 @@ impl<S: Store> CommandLayer<S> {
         operations: &[customisation::Operation],
         change: customisation::Change,
     ) -> Result<customisation::Staged, Error> {
+        self.stage(customisation::Asked::Operations(operations), change)
+    }
+
+    /// Stages `change`, which the host planned from the set of keys in the file that `checked` names, in the place of an
+    /// earlier one. The solver's press then carries it out as `file.keymap.apply`.
+    pub fn stage_key_set(
+        &mut self,
+        checked: &crate::documents::CheckedFile,
+        change: customisation::Change,
+    ) -> Result<customisation::Staged, Error> {
+        self.stage(customisation::Asked::Keys(checked), change)
+    }
+
+    fn stage(
+        &mut self,
+        asked: customisation::Asked<'_>,
+        change: customisation::Change,
+    ) -> Result<customisation::Staged, Error> {
         let place = customisation::Place {
             session: &self.revision.session,
             epoch: self.revision.epoch,
             revision: self.overlay_revision(),
         };
-        let staged = self.desk.stage(operations, change, &place)?;
+        let staged = self.desk.stage(asked, change, &place)?;
         self.generation += 1;
         if !self.table.row(staged.row).is_some_and(customisation::native) {
             self.desk.drop_staged();
@@ -6046,7 +6088,7 @@ impl<S: Store> CommandLayer<S> {
         self.desk.live.take()
     }
 
-    /// One of the nine rows: the staged change that the solver approved, as one step of the layout history. A choice or a
+    /// One of the ten rows: the staged change that the solver approved, as one step of the layout history. A choice or a
     /// change of the arrangement stands in no history (ADR-D01.14; owner, 31 December 2026), whether the solver's hand
     /// made it or a prepared change did. A prepared change that sets the keys or the look as well is a change of the
     /// settings: it stays one step of the layout history, so that the solver can take it back.

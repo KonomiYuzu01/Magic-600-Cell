@@ -45,7 +45,7 @@ const OVERLAY: Goes = Goes::With(
      before.layouts.*.id=shipped before.layouts.*.arrangement before.layout=shipped before.theme \
      after.keymap.*.key after.keymap.*.context after.keymap.*.command \
      after.layouts.*.id=shipped after.layouts.*.arrangement after.layout=shipped after.theme \
-     run.author run.closure run.entry run.module run.policy run.source",
+     run.author run.closure run.entry run.module run.policy run.source keys.sha256",
 );
 
 /// The decision for every kind of [`c600_command::layer::record_kinds`].

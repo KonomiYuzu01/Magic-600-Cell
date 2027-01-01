@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use c600_command::customisation::{arranged, Change, Entry, FilterAsk, Operation, OverlayStep, Parts, Run};
+use c600_command::customisation::{arranged, Change, Entry, FilterAsk, Operation, Origin, OverlayStep, Parts, Run};
 use c600_command::keys::keymap::{bindable, Guard};
 use c600_command::keys::{BindingSpec, RoutingClass};
 use c600_command::table::Table;
@@ -127,7 +127,7 @@ pub fn plan(
 
     let after = lay(product, &overlay);
     let asked: BTreeSet<String> = operations.iter().filter_map(field).collect();
-    fits(product, (current, &before), (&overlay, &after), &Terms { asked, restores: None })?;
+    fits(product, (current, &before), (&overlay, &after), &Terms { asked, restores: None, by_hand: false })?;
     let (mut from, mut to) = (parts(current), parts(&overlay));
     from.insert(LAYOUT_IN_USE.to_owned(), Value::String(layout.to_owned()));
     to.insert(LAYOUT_IN_USE.to_owned(), Value::String(next.clone()));
@@ -150,7 +150,7 @@ pub fn plan(
             .map(|(entry, _)| entry)
             .filter(|e| !has(&overlay, e))
             .collect(),
-        run: run.clone(),
+        origin: Origin::Run(run.clone()),
     };
     Ok(Plan { overlay, layout: next, change })
 }
@@ -194,7 +194,8 @@ pub fn step(
     if let Some(reason) = unmet(&after, &next) {
         return Err(reason);
     }
-    fits(product, (current, &before), (&next, &after), &Terms { asked: BTreeSet::new(), restores })?;
+    let by_hand = matches!(step.change.origin, Origin::Keys { .. });
+    fits(product, (current, &before), (&next, &after), &Terms { asked: BTreeSet::new(), restores, by_hand })?;
     Ok((next, after))
 }
 
@@ -240,6 +241,9 @@ struct Terms<'a> {
     /// For the way back of a change: the entries that were not in force before it. An undo puts back what a hand-written
     /// file may have had, so its keys may go to rows that a script binds no key to.
     restores: Option<&'a [Entry]>,
+    /// The solver read the change's keys in from a file, so they are held to what [`lay()`] holds an overlay by hand to,
+    /// and not to what a script may bind.
+    by_hand: bool,
 }
 
 /// Checks the whole of `after` against `before`, each an overlay with one entry for each place and its result: no entry
@@ -248,7 +252,7 @@ fn fits(
     product: &Product,
     before: (&Overlay, &Laid),
     after: (&Overlay, &Laid),
-    Terms { asked, restores }: &Terms<'_>,
+    Terms { asked, restores, by_hand }: &Terms<'_>,
 ) -> Result<(), String> {
     let mut known: BTreeMap<String, Value> =
         left_out(before.0, before.1).into_iter().map(|(entry, _)| (entry.field, entry.value)).collect();
@@ -258,6 +262,9 @@ fn fits(
         if known.remove(&field) != Some(value) || asked.contains(&field) {
             return Err(reason);
         }
+    }
+    if *by_hand {
+        return Ok(());
     }
     check_keys(product, before, after, restores.is_none().then_some(asked))
 }

@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use c600_command::customisation::{
-    Change, FilterAsk, Operation, Run, Staged, CUSTOMISATION_ROWS, LAYOUT_RECORD, OVERLAY_RECORD,
+    Change, FilterAsk, Operation, Origin, Run, Staged, CUSTOMISATION_ROWS, LAYOUT_RECORD, OVERLAY_RECORD,
 };
+use c600_command::documents::CheckedFile;
 use c600_command::layer::{EXPLORE_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW};
 use c600_command::{
     code, draft_args, eligibility, Caller, CommandLayer, Completion, CompletionKind, Direction, Error, Fate,
@@ -488,13 +489,13 @@ fn change(base: &str, next: &str, before: Value, after: Value) -> Change {
         before: part(before),
         after: part(after),
         left_out: Vec::new(),
-        run: Run {
+        origin: Origin::Run(Run {
             module: "customise".into(),
             entry: "studio".into(),
             closure: content("program"),
             source: content("text"),
             policy: None,
-        },
+        }),
     }
 }
 
@@ -871,7 +872,7 @@ fn runtime_and_playback_cannot_supply_consent() {
     assert_eq!(f.durable(), before);
 }
 
-/// An approval names one staged change and one press. It is spent by any of the nine rows, and it does not hold for a
+/// An approval names one staged change and one press. It is spent by any of the ten rows, and it does not hold for a
 /// change that was replaced or dropped, for other arguments, in another epoch, or once the overlay in force changed.
 #[test]
 fn stale_or_reused_approval_is_refused() {
@@ -1353,7 +1354,8 @@ fn only_a_confirmed_change_writes_the_record() {
     };
     let other_layout = json::object([("layout", text("mine")), ("theme", theme("compact"))]);
     assert_eq!(forge(&|t| t.result = Some(content("other"))), unadmitted, "the result");
-    let other_run = Run { source: content("other"), ..change("a", "b", theme("x"), theme("y")).run };
+    let run = change("a", "b", theme("x"), theme("y")).origin.run().unwrap().clone();
+    let other_run = Run { source: content("other"), ..run };
     let source = |f: &mut Payload| drop(f.insert("run".into(), other_run.to_json()));
     assert_eq!(forge(&|t| payload(t, &source)), unadmitted, "the source");
     let before = |f: &mut Payload| drop(f.insert("before".into(), other_layout.clone()));
@@ -1607,4 +1609,112 @@ fn a_filter_is_asked_for_alone_and_in_its_closed_form() {
     let key = r#"{"chord":"Ctrl+F8","context":"global","op":"bind_preset","preset":"orbit","version":1}"#;
     let [Operation::BindFilter { ask, .. }] = &Operation::list(&json::parse(format!("[{key}]").as_bytes()).unwrap()).unwrap()[..] else { panic!() };
     assert_eq!((ask.argument().as_str(), ask.label().as_str()), ("orbit working", "Only the working orbit"));
+}
+
+fn key_set(sha256: &str) -> (CheckedFile, Change) {
+    let one = |row: &str| json::object([("command", text(row)), ("context", text("global")), ("key", text("F7"))]);
+    let part = |keys: Vec<Value>| [("keymap".to_owned(), Value::Array(keys))].into_iter().collect();
+    let change = Change {
+        base: content("a"),
+        next: content("b"),
+        before: part(vec![one("view.reset")]),
+        after: part(vec![one("help.open")]),
+        left_out: Vec::new(),
+        origin: Origin::Keys { name: "Left hand".into(), sha256: sha256.into() },
+    };
+    (CheckedFile { file: "keys/left hand.c600keys".into(), sha256: sha256.into() }, change)
+}
+
+/// ADR-D01.74: a set of keys that is read in is one prepared change as every other: the solver confirms it, one undo of
+/// the layout history takes the whole of it back, and a reopen has it with both. Never: it lands without the solver's
+/// press, or the journal says where the file was.
+#[test]
+fn a_set_of_keys_is_one_confirmed_step() {
+    let mut f = customised("a");
+    assert!(committed(&f.commit(&word(&[1]))));
+    let (checked, change) = key_set(&content("file"));
+    let staged = f.layer.stage_key_set(&checked, change.clone()).unwrap();
+    assert_eq!(staged.row, "file.keymap.apply");
+    assert_eq!(staged.args, json::object([("checked", checked.to_json()), ("confirm", Value::Bool(true))]));
+    let before = f.durable();
+    let direct = f.shell.invoke(&mut f.layer, staged.row, staged.args.clone()).unwrap();
+    assert_eq!((code_of(&direct), f.durable()), (code::CONFIRMATION_REQUIRED, before.clone()));
+    // An approval of this change is none of another file.
+    f.layer.approve_customisation(&staged.reference).unwrap();
+    let other = CheckedFile { file: "keys/other.c600keys".into(), ..checked.clone() };
+    let args = json::object([("checked", other.to_json()), ("confirm", Value::Bool(true))]);
+    let other = f.shell.invoke(&mut f.layer, staged.row, args).unwrap();
+    assert_eq!((code_of(&other), f.durable()), (code::REVISION_CHANGED, before));
+
+    assert!(completed(&f.apply(&staged)));
+    let step = f.layer.store().log.last().unwrap().clone();
+    assert_eq!((step.row.as_str(), step.kind, step.confirm), ("file.keymap.apply", TransactionKind::Workspace, true));
+    assert_eq!((step.history, step.records.len(), &step.pre), (None, 1, &step.post));
+    let written = f.payload(OVERLAY_RECORD).unwrap();
+    assert_eq!((&written, Change::from_payload(&written)), (&change.to_payload(), Some(change.clone())));
+    assert_eq!((written.get("run"), written.get("keys").unwrap().get("name")), (None, Some(&text("Left hand"))));
+    assert!(!step.to_json().canonical().contains("keys/left"), "the journal has no place of the file");
+    f.publish("b");
+    let again = |f: &Fixture| {
+        let store = f.layer.store().clone();
+        let again = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+        assert_eq!((again.recovery(), again.settings_step()), (None, f.layer.settings_step()));
+        assert_eq!(again.records(), f.layer.records());
+        for way in [Direction::Undo, Direction::Redo] {
+            assert_eq!(again.layout_hint(way), f.layer.layout_hint(way), "{way:?}");
+            assert_eq!(again.undo_hint(way), f.layer.undo_hint(way), "{way:?}");
+            assert_eq!(again.desk_hint(way), None, "{way:?}");
+        }
+    };
+    again(&f);
+    assert!(committed(&f.layout(Direction::Undo).unwrap()));
+    assert_eq!(f.layer.take_overlay_step().map(|step| step.parts().clone()), Some(change.before.clone()));
+    f.layer.set_overlay(Some(content("a")), false);
+    assert_eq!(f.payload(OVERLAY_RECORD), None);
+    again(&f);
+    assert!(committed(&f.layout(Direction::Redo).unwrap()));
+    assert_eq!(f.layer.take_overlay_step().map(|step| step.parts().clone()), Some(change.after.clone()));
+    again(&f);
+    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(1), "the moves are as they were");
+}
+
+/// A change says truly where it comes from: a set of keys is staged by its own call with the digest that was checked, it
+/// changes nothing but the keys, and only its own row can have written it. Never: a journal opens in which a run's change
+/// says it was a file, or the other way round.
+#[test]
+fn a_set_of_keys_says_where_it_comes_from() {
+    let mut f = customised("a");
+    let (checked, change) = key_set(&content("file"));
+    let form = |f: &mut Fixture, checked: &CheckedFile, change: Change| {
+        f.layer.stage_key_set(checked, change).unwrap_err().code
+    };
+    let elsewhere = CheckedFile { sha256: content("another"), ..checked.clone() };
+    assert_eq!(form(&mut f, &elsewhere, change.clone()), code::ARGUMENT_FORM, "another file's digest");
+    let mut look = change.clone();
+    look.before.insert("theme".into(), theme("default"));
+    look.after.insert("theme".into(), theme("compact"));
+    assert_eq!(form(&mut f, &checked, look), code::ARGUMENT_FORM, "the look as well");
+    let run = self::change("a", "b", theme("default"), theme("compact"));
+    assert_eq!(form(&mut f, &checked, run), code::ARGUMENT_FORM, "a run's change");
+    assert_eq!(f.layer.stage_customisation(&[bind()], change.clone()).unwrap_err().code, code::ARGUMENT_FORM);
+    for name in ["", "  ", "two\nlines", &"n".repeat(201)] {
+        let named =
+            Change { origin: Origin::Keys { name: name.into(), sha256: checked.sha256.clone() }, ..change.clone() };
+        assert_eq!(form(&mut f, &checked, named), code::ARGUMENT_FORM, "{name:?}");
+    }
+    assert!(f.layer.store().log.is_empty());
+
+    let staged = f.layer.stage_key_set(&checked, change.clone()).unwrap();
+    assert!(completed(&f.apply(&staged)));
+    assert_eq!(reopen_forged(f.layer.store().clone()), None);
+    let mut other_row = f.layer.store().clone();
+    other_row.log[0].row = "keymap.edit".into();
+    assert_eq!(reopen_forged(other_row), Some(code::UNADMITTED_JOURNAL_ACTION));
+    // The record as a run's: its result is of the new bytes, so only the origin is wrong.
+    let mut as_run = f.layer.store().clone();
+    let origin = self::change("a", "b", theme("x"), theme("y")).origin;
+    let payload = Change { origin, ..change }.to_payload();
+    as_run.log[0].result = Some(c600_command::digest(&payload));
+    as_run.log[0].records[0].value.as_mut().unwrap().payload = payload;
+    assert_eq!(reopen_forged(as_run), Some(code::UNADMITTED_JOURNAL_ACTION));
 }

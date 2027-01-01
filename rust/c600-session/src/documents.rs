@@ -63,7 +63,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use c600_command::assistance::Import;
-use c600_command::customisation::OVERLAY_PREFIX;
+use c600_command::customisation::{KeysInForce, OVERLAY_PREFIX};
 use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, MacroExport, MacroImportPlan,
     MacroSnap, Made, Opened, Reserved, SESSION_DOCUMENT,
@@ -3101,7 +3101,7 @@ fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
             }
             (format.name(), bytes, says)
         }
-        Input::Made(made) => (made.format, made.bytes.clone(), vec![("texts", Value::Int(made.texts as i64))]),
+        Input::Made(made) => (made.format, made.bytes.clone(), vec![(made.holds.0, Value::Int(made.holds.1 as i64))]),
         Input::MacroSet(bytes, count) => {
             (crate::persist::macro_set::FORMAT_SET, (*bytes).clone(), vec![("macros", Value::Int(count as i64))])
         }
@@ -3162,6 +3162,18 @@ fn check_macros(held: &mut impl Held, file: &str, snap: &MacroSnap) -> Result<Va
         }
         Ok(answer)
     })
+}
+
+/// `file.keymap.check` (ADR-D01.74): the bytes are read once, and the host keeps those when the job completes, not
+/// before.
+fn check_keys(held: &mut impl Held, file: &str, keys: &dyn KeysInForce) -> Result<Value, Error> {
+    let files = held.with(|s| Ok(s.files.clone()))?;
+    let bytes = files.read_most(file, keys.limit())?;
+    let checked = CheckedFile { file: file.to_owned(), sha256: sha256_hex(&bytes) };
+    let answer = filled(keys.check(&bytes)?, [("file", text(file)), ("sha256", text(&checked.sha256))]);
+    held.decide()?;
+    keys.keep(&checked, &bytes);
+    Ok(answer)
 }
 
 fn macro_import_plan(held: &mut impl Held, ch: &CheckedFile, check: &str) -> Result<MacroImportPlan, Error> {
@@ -3287,6 +3299,9 @@ macro_rules! documents {
                 reserve_for(self, name, |_| Ok(Input::MacroSet(Arc::new(b), n)))
             }
             fn check_macros(&mut self, file: &str, snap: &MacroSnap) -> Result<Value, Error> { check_macros(self, file, snap) }
+            fn check_keys(&mut self, file: &str, keys: &dyn KeysInForce) -> Result<Value, Error> {
+                check_keys(self, file, keys)
+            }
             fn macro_import_plan(&mut self, checked: &CheckedFile, check: &str) -> Result<MacroImportPlan, Error> { macro_import_plan(self, checked, check) }
             fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> { export(self, reserved) }
             fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> { import_plan(self, checked) }

@@ -143,7 +143,7 @@ impl Documents for OneLog {
     fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> {
         let Ok(admitted) = reserved.take().unwrap().downcast::<(Made, String)>() else { return none() };
         self.1.lock().unwrap().insert(admitted.1, admitted.0.bytes);
-        Ok(json::object([("format", text(admitted.0.format)), ("texts", number(admitted.0.texts as u64))]))
+        Ok(json::object([("format", text(admitted.0.format)), (admitted.0.holds.0, number(admitted.0.holds.1 as u64))]))
     }
     fn import_plan(&mut self, _: &CheckedFile) -> Result<ImportPlan, Error> {
         let k = kernel();

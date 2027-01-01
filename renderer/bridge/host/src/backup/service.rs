@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use c600_command::code::{BY_USER, LANE_FULL, NOT_GRANTED};
+use c600_command::customisation::KeysInForce;
 use c600_command::documents::{
     BackupEnd, CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LogFormat, MacroExport, MacroImportPlan,
     MacroSnap, Made, Opened, Reserved, SolveMoment, TextsMoment,
@@ -224,6 +225,9 @@ impl<D: Documents> Documents for Keeper<D> {
     }
     fn check_macros(&mut self, file: &str, snap: &MacroSnap) -> Result<Value, Error> {
         self.docs.check_macros(file, snap)
+    }
+    fn check_keys(&mut self, file: &str, keys: &dyn KeysInForce) -> Result<Value, Error> {
+        self.docs.check_keys(file, keys)
     }
     fn macro_import_plan(&mut self, checked: &CheckedFile, check: &str) -> Result<MacroImportPlan, Error> {
         self.docs.macro_import_plan(checked, check)

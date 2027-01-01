@@ -201,7 +201,7 @@ impl Overlay {
 }
 
 /// `value` with one entry on a line. A list or an object without a list or an object in it stays on its line.
-fn pretty(value: &Value, depth: usize, out: &mut String) {
+pub(crate) fn pretty(value: &Value, depth: usize, out: &mut String) {
     let nested = |value: &Value| matches!(value, Value::Array(_) | Value::Object(_));
     let entries: Vec<(String, &Value)> = match value {
         Value::Array(items) if items.iter().any(nested) => items.iter().map(|item| (String::new(), item)).collect(),
@@ -329,7 +329,7 @@ fn pane(at: &At<'_>, panes: &mut BTreeSet<String>) -> Result<Value, Fault> {
     }
 }
 
-fn binding(at: &At<'_>) -> Result<Binding, Fault> {
+pub(crate) fn binding(at: &At<'_>) -> Result<Binding, Fault> {
     let fields = at.object(&BINDING_FIELDS[..3], &BINDING_FIELDS[3..])?;
     let words = |name: &str| fields.get(name).map(At::words).transpose();
     let binding = Binding {

@@ -7,19 +7,22 @@
 //! is one `work.layout.set`. The solver's own press then does two things in the host: it approves the staged change
 //! ([`CommandLayer::approve_customisation`](crate::CommandLayer::approve_customisation)) and invokes the row.
 //!
-//! - The nine rows of [`CUSTOMISATION_ROWS`] are the layer's own while no entry serves them. No run invokes one, a
+//! - A set of keys that the solver reads in from a file (`file.keymap.apply`, ADR-D01.74) is staged, confirmed and
+//!   recorded in the same way ([`CommandLayer::stage_key_set`](crate::CommandLayer::stage_key_set)); its change says the
+//!   file's name and digest in the place of a run ([`Origin`]).
+//! - The ten rows of [`CUSTOMISATION_ROWS`] are the layer's own while no entry serves them. No run invokes one, a
 //!   playback waits at one, and the `confirm` argument alone is no consent: the approval is held by the host, names one
-//!   staged change by its [`Reference`] and is spent the moment any of the nine rows is invoked, whatever the answer is.
+//!   staged change by its [`Reference`] and is spent the moment any of the ten rows is invoked, whatever the answer is.
 //! - An invocation is refused, writing nothing, when nothing is staged (`KN5:input.row_not_built`), when no approval is
 //!   held (`KN5:input.confirmation_required`), and when it is not the staged row with the staged arguments, or the
 //!   epoch, the change record or the overlay in force changed since (`KN5:stale.revision_changed`).
 //! - An admitted change is one workspace transaction with `confirm: true` that writes the one record
 //!   [`OVERLAY_RECORD`]: the whole value of each part of the overlay that changes, before and after, the content
-//!   digests of the overlay it leads from and to, and the run that asked for it. Its result is the payload's digest,
-//!   which a replay computes again. A change of the arrangement alone, a choice of a layout or another form of one, stands
-//!   in no history and writes [`LAYOUT_RECORD`] in the same form. Names under `overlay/` are the customisations': no other
-//!   row or job writes one. A session from before this rule may hold one that another row wrote, or an entry that served
-//!   one of the nine; it is plain data there, and never a step.
+//!   digests of the overlay it leads from and to, and the run or the file that asked for it. Its result is the
+//!   payload's digest, which a replay computes again. A change of the arrangement alone, a choice of a layout or another
+//!   form of one, stands in no history and writes [`LAYOUT_RECORD`] in the same form. Names under `overlay/` are the
+//!   customisations': no other row or job writes one. A session from before this rule may hold one that another row
+//!   wrote, or an entry that served one of the ten; it is plain data there, and never a step.
 //! - One answer decides whether a step may be made, for a new change, an undo and a redo alike: none is while the
 //!   customisations are not in use. Otherwise a layout choice alone can be stepped independently. A settings step
 //!   requires one of its two settings, and a protected settings entry keeps its way back even across intervening
@@ -37,6 +40,7 @@ use std::sync::{Arc, OnceLock};
 use c600_kernel::json::{self, Value};
 use c600_kernel::ORBITS;
 
+use crate::documents::{CheckedFile, Made};
 use crate::filter::{FILTER_LOAD_ROW, FILTER_PRESETS, FILTER_PRESET_ROW};
 use crate::receipt::{code, digest, Error};
 use crate::store::{Transaction, TransactionKind};
@@ -52,9 +56,10 @@ pub const KEYMAP_EDIT_ROW: &str = "keymap.edit";
 pub const KEYMAP_DEFAULTS_ROW: &str = "keymap.defaults";
 pub const KEYMAP_NAME_ROW: &str = "keymap.name";
 pub const KEYMAP_SAVE_ROW: &str = "keymap.save";
+pub const KEYMAP_APPLY_ROW: &str = "file.keymap.apply";
 
 /// The stored rows that the layer runs itself while no entry serves them.
-pub const CUSTOMISATION_ROWS: [&str; 9] = [
+pub const CUSTOMISATION_ROWS: [&str; 10] = [
     LAYOUT_SET_ROW,
     LAYOUT_RESET_ROW,
     DENSITY_ROW,
@@ -64,6 +69,7 @@ pub const CUSTOMISATION_ROWS: [&str; 9] = [
     KEYMAP_DEFAULTS_ROW,
     KEYMAP_NAME_ROW,
     KEYMAP_SAVE_ROW,
+    KEYMAP_APPLY_ROW,
 ];
 
 /// The prefix of the record names a customisation reserves.
@@ -93,6 +99,8 @@ pub const BEHIND: &str = "this would remove the way back for a change that is no
 const OWN: &str = "own";
 /// The longest text of an operation, in characters.
 const MAX_TEXT: usize = 128;
+/// The longest name of a set of keys, in characters, as the overlay's reader takes any text of a file.
+const KEYS_NAME: usize = 200;
 
 /// The parts of the overlay that a change may hold, and the window's layout in use, which no file keeps.
 const KEYMAP: &str = "keymap";
@@ -100,7 +108,7 @@ const LAYOUT: &str = "layout";
 const LAYOUTS: &str = "layouts";
 const THEME: &str = "theme";
 
-/// Whether the layer runs `row` itself: one of the nine rows that no entry serves.
+/// Whether the layer runs `row` itself: one of the ten rows that no entry serves.
 pub(crate) fn native(row: &Row) -> bool {
     row.overlay.is_none() && CUSTOMISATION_ROWS.contains(&row.id.as_str())
 }
@@ -375,7 +383,7 @@ fn nat(value: Option<&Value>) -> Option<u64> {
     value.and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok())
 }
 
-/// Whether `value` has the form of `ty`, one of the types of the nine rows, or `None` for another type.
+/// Whether `value` has the form of `ty`, one of the types of the ten rows, or `None` for another type.
 ///
 /// - `LayoutRef` and `CheckedBindingsRef`: a [`Reference`].
 /// - `KeymapRevisionRef`: `{"digest": 64 hexadecimal digits, "revision": Nat}`, the digest of the overlay's key part and
@@ -450,7 +458,7 @@ impl Reference {
 /// The parts of the overlay that a change touches, each with its whole value.
 pub type Parts = BTreeMap<String, Value>;
 
-/// Where a change comes from: the run of the solver's own checked entry that asked for it.
+/// The run of the solver's own checked entry that asked for a change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     pub module: String,
@@ -493,6 +501,69 @@ impl Run {
     }
 }
 
+/// Where a change comes from. The record names one of the two, `run` or `keys`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Run(Run),
+    /// A set of keys that the solver read in: its name, and the digest of the file's bytes that were checked. The record
+    /// has no place of the file.
+    Keys {
+        name: String,
+        sha256: String,
+    },
+}
+
+impl Origin {
+    /// The field of the record's payload that names the origin, with its value.
+    fn field(&self) -> (&'static str, Value) {
+        match self {
+            Origin::Run(run) => ("run", run.to_json()),
+            Origin::Keys { name, sha256 } => (
+                "keys",
+                json::object([("name", Value::String(name.clone())), ("sha256", Value::String(sha256.clone()))]),
+            ),
+        }
+    }
+
+    /// The origin that a payload's `fields` name.
+    fn of(fields: &BTreeMap<String, Value>) -> Option<Origin> {
+        match (fields.get("run"), fields.get("keys")) {
+            (Some(run), None) => Run::from_json(run).map(Origin::Run),
+            (None, Some(keys)) => {
+                let keys = keys.as_object().filter(|keys| keys.len() == 2)?;
+                let name = keys.get("name")?.as_str().filter(|name| !name.trim().is_empty())?.to_owned();
+                let fits = name.chars().count() <= KEYS_NAME && !name.chars().any(char::is_control);
+                fits.then_some(())?;
+                Some(Origin::Keys { name, sha256: sha256(keys.get("sha256"))? })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn run(&self) -> Option<&Run> {
+        match self {
+            Origin::Run(run) => Some(run),
+            Origin::Keys { .. } => None,
+        }
+    }
+}
+
+/// The solver's keys as the host has them in force, for the two rows that write a set of keys to a file and check one
+/// (`file.keymap.export`, `file.keymap.check`). It is one moment and never changes: a job that began keeps its own.
+pub trait KeysInForce: Send + Sync {
+    /// The solver's own keys as the overlay file has them, a list: what a `KeymapRevisionRef` digests.
+    fn own(&self) -> Value;
+    /// The whole file that `destination` is to have. It holds the keys of this moment.
+    fn file(&self, destination: &str) -> Made;
+    /// The most bytes that a set of keys has.
+    fn limit(&self) -> usize;
+    /// What reading `bytes` in would do to the keys, as `file.keymap.check` answers it, or why the file is refused whole.
+    /// It changes nothing.
+    fn check(&self, bytes: &[u8]) -> Result<Value, Error>;
+    /// The check of `file` with those `bytes` was answered: from now on the solver may read it in.
+    fn keep(&self, file: &CheckedFile, bytes: &[u8]);
+}
+
 /// One entry of an overlay file: its field, such as `keymap.global.F7` or `theme.density`, and its value there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -523,7 +594,7 @@ pub struct Change {
     /// The entries of the file that the change takes away or replaces and that were not in force when it was made: an
     /// undo puts them back as they were, and does not have to put them in force.
     pub left_out: Vec<Entry>,
-    pub run: Run,
+    pub origin: Origin,
 }
 
 impl Change {
@@ -547,7 +618,7 @@ impl Change {
             ("before", Value::Object(self.before.clone())),
             ("after", Value::Object(self.after.clone())),
             ("left_out", Value::Array(self.left_out.iter().map(Entry::to_json).collect())),
-            ("run", self.run.to_json()),
+            self.origin.field(),
         ])
     }
 
@@ -562,7 +633,7 @@ impl Change {
             before: parts("before")?,
             after: parts("after")?,
             left_out: fields.get("left_out")?.as_array()?.iter().map(Entry::from_json).collect::<Option<_>>()?,
-            run: Run::from_json(fields.get("run")?)?,
+            origin: Origin::of(fields)?,
         };
         change.sound().then_some(change)
     }
@@ -691,10 +762,10 @@ pub(crate) fn record(change: &Change) -> RecordWrite {
     RecordWrite { name: name.to_owned(), value: Some(value) }
 }
 
-/// The change that `transaction` is: a completion of one of the nine rows that writes under [`OVERLAY_PREFIX`] with this
+/// The change that `transaction` is: a completion of one of the ten rows that writes under [`OVERLAY_PREFIX`] with this
 /// module's own provenance. It must then be as the live path makes it, confirmed and with its result computed again from
 /// the payload, and is an error otherwise. None for every other transaction: a record under the prefix that another row
-/// wrote is that row's data, and so is one of an entry that served one of the nine before they were the layer's own,
+/// wrote is that row's data, and so is one of an entry that served one of the ten before they were the layer's own,
 /// whose gate stored a confirmation too.
 pub(crate) fn change_in(transaction: &Transaction) -> Result<Option<Change>, ()> {
     let own = |write: &RecordWrite| {
@@ -713,8 +784,18 @@ pub(crate) fn change_in(transaction: &Transaction) -> Result<Option<Change>, ()>
     // new form of a layout the name of the settings' changes.
     let nowhere = !change.sets() && transaction.history.is_some();
     let own = if nowhere { name == LAYOUT_RECORD || !change.layout_only() } else { name == OVERLAY_RECORD };
-    let sound = transaction.confirm && own && transaction.result.as_ref() == Some(&digest(&value.payload));
+    // A set of keys is read in by its own row, and that row does nothing else.
+    let read_in = matches!(change.origin, Origin::Keys { .. }) == (transaction.row == KEYMAP_APPLY_ROW);
+    let sound = read_in && transaction.confirm && own && transaction.result.as_ref() == Some(&digest(&value.payload));
     sound.then_some(Some(change)).ok_or(())
+}
+
+/// What asks for a change that is staged.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Asked<'a> {
+    Operations(&'a [Operation]),
+    /// A set of keys, whose file was checked.
+    Keys(&'a CheckedFile),
 }
 
 /// Where a change is staged and invoked: what a [`Reference`] is bound to.
@@ -757,7 +838,7 @@ pub(crate) struct Desk {
     /// No observation is conservative, including on replay and in safe mode.
     pub overlay: Option<InForce>,
     staged: Option<Staged>,
-    /// The change that the solver's press approved; the next invocation of one of the nine rows takes it.
+    /// The change that the solver's press approved; the next invocation of one of the ten rows takes it.
     pub approved: Option<Reference>,
     /// The changes of the journal, by the order of the action that made each.
     changes: BTreeMap<u64, Change>,
@@ -882,8 +963,15 @@ impl Desk {
     }
 
     /// Holds `change` in the place of an earlier one.
-    pub fn stage(&mut self, operations: &[Operation], change: Change, at: &Place<'_>) -> Result<Staged, Error> {
-        if Change::from_payload(&change.to_payload()).as_ref() != Some(&change) {
+    pub fn stage(&mut self, asked: Asked<'_>, change: Change, at: &Place<'_>) -> Result<Staged, Error> {
+        let agree = match (asked, &change.origin) {
+            (Asked::Operations(_), Origin::Run(_)) => true,
+            (Asked::Keys(checked), Origin::Keys { sha256, .. }) => {
+                checked.sha256 == *sha256 && change.after.keys().all(|part| part == KEYMAP)
+            }
+            _ => false,
+        };
+        if !agree || Change::from_payload(&change.to_payload()).as_ref() != Some(&change) {
             return Err(Error::new(code::ARGUMENT_FORM, "the change of the customisations has another form"));
         }
         self.may_make(&change, None)?;
@@ -893,12 +981,17 @@ impl Desk {
         let bound = json::object([
             ("change", change.to_payload()),
             ("epoch", Value::Int(at.epoch as i64)),
-            ("operations", Value::String(format!("{operations:?}"))),
+            ("operations", Value::String(format!("{asked:?}"))),
             ("session", Value::String(at.session.to_owned())),
         ]);
         self.issued += 1;
         let reference = Reference { id: self.issued, revision: at.revision, digest: digest(&bound) };
-        let (row, args) = route(operations, &reference, keymap);
+        let (row, args) = match asked {
+            Asked::Operations(operations) => route(operations, &reference, keymap),
+            Asked::Keys(checked) => {
+                (KEYMAP_APPLY_ROW, json::object([("checked", checked.to_json()), ("confirm", Value::Bool(true))]))
+            }
+        };
         self.approved = None;
         Ok(self.staged.insert(Staged { row, args, reference, change }).clone())
     }

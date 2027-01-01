@@ -161,6 +161,6 @@ impl<S: Store> CommandLayer<S> {
         fields.push(("state", or_null(self.last_state(solve, entry).map(text))));
         fields.extend(chosen.then_some(("words", Value::Array(words))));
         fields.push(("program", text(&crate::build())));
-        Ok(Made { format: "solve-record", bytes: document(&fields).into_bytes(), texts })
+        Ok(Made { format: "solve-record", bytes: document(&fields).into_bytes(), holds: ("texts", texts) })
     }
 }

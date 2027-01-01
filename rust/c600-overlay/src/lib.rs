@@ -35,6 +35,7 @@ pub mod entry;
 pub mod file;
 pub mod form;
 pub mod kernel;
+pub mod keys;
 pub mod lay;
 pub mod own;
 pub mod plan;
@@ -44,6 +45,10 @@ pub mod record;
 pub use entry::{one_each, stored_changes, StoredChange};
 pub use file::{CommitError, Found, Prepared, SetAsideStep, Store, WriteStep, FILE, LOCK, VERSIONS};
 pub use form::{shipped_seat_keys, Binding, Layout, Overlay, Product, Theme, Tool, FORMAT, VERSION};
+pub use keys::{
+    check as check_keys, name_of, own_keys, own_set, plan_keys, KeyCheck, KeySet, RefusedKey, KEYS_FORMAT,
+    KEYS_MAX_BYTES,
+};
 pub use lay::{changes, lay, Change, Dropped, Laid, KEPT_ROWS, LAYOUT_ORDER_PLACE};
 pub use own::{replace, take_back, Archive, Copies, Held, KeepStep, Own, Saved, IDENTITY, MODULES};
 pub use plan::{content, content_for, plan, sets, settings, step, with_parts, without_effect, Plan, LAYOUT_IN_USE};
