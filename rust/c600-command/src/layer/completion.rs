@@ -609,6 +609,22 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
+    /// The orbits that are finished behind the action `order` of the moves; none where that is not known.
+    pub fn finished_at(&self, order: u64) -> BTreeSet<usize> {
+        let rows = self.completion.stood_at(order).unwrap_or_default();
+        (0..ORBITS).filter(|orbit| rows.get(orbit + 1).is_some_and(Option::is_some)).collect()
+    }
+
+    /// Whether the solve of the action `order` began with an imported log.
+    pub fn of_an_import(&self, order: u64) -> bool {
+        self.completion.imports.contains(&self.completion.solve_at(order))
+    }
+
+    /// Whether the present solve began with an imported log.
+    pub fn stands_on_an_import(&self) -> bool {
+        self.completion.imports.contains(&self.completion.solve)
+    }
+
     /// The present solve after each action that changed it, in the order of the journal; before the first it is solve 0.
     pub(crate) fn present_solves(&self) -> &[(u64, u64)] {
         &self.completion.present

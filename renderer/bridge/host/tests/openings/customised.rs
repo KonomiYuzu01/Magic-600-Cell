@@ -8,7 +8,7 @@
 
 use super::practice::{back, copy, number};
 use super::*;
-use c600_overlay::{FILE, LOCK, MODULES, VERSIONS};
+use c600_overlay::{FILE, LOCK, MODULES, USES, USES_LOCK, VERSIONS};
 use c600_shell_host::overlay::{
     m6h_overlay_commit, m6h_overlay_copies, m6h_overlay_lay, m6h_overlay_open, m6h_overlay_preview, m6h_overlay_state,
     m6h_overlay_undo,
@@ -27,10 +27,16 @@ pub(super) fn object(text: &str) -> Value {
     json::parse(text.as_bytes()).unwrap()
 }
 
-/// Every file of the account but the locks.
+/// Every file of the account but the locks. What was used of the lessons stands there without the open solves, since a solve
+/// that makes room for a copy of it ends in that list.
 pub(super) fn account(user: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     let mut all = contents(user);
-    all.retain(|place, _| !place.ends_with(LOCK));
+    all.retain(|place, _| !place.ends_with(LOCK) && !place.ends_with(USES_LOCK));
+    if let Some(uses) = all.get_mut(&user.join(USES)) {
+        let Ok(Value::Object(mut fields)) = json::parse(uses) else { panic!("the list is damaged") };
+        fields.insert("open".into(), Value::Array(vec![]));
+        *uses = Value::Object(fields).canonical().into_bytes();
+    }
     all
 }
 

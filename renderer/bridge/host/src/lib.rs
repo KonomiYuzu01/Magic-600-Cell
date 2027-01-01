@@ -530,8 +530,11 @@ pub struct ShellHost {
     pictures: pictures::Pictures,
     /// K2: the levels that the solver passed ([`lessons`]).
     marks: c600_overlay::Marks,
-    /// The opening in which the solver gave a command a key of their own last ([`overlay`]), for a level that asks for it.
-    gave_key: Option<String>,
+    /// What they used and made of the lessons ([`lessons::used`]).
+    uses: c600_overlay::Uses,
+    /// The opening in which the solver gave a command a key of their own last ([`overlay`]), for a level that asks for it,
+    /// and the command.
+    gave_key: Option<(String, String)>,
     /// What is computed of a jumbled state for the check of a level.
     facts: lessons::facts::Facts,
     pub jumble: jumble::Jumble,
@@ -780,6 +783,7 @@ impl ShellHost {
             places: place::Places::default(),
             solves: solves::Solves::default(),
             marks: c600_overlay::Marks::default(),
+            uses: c600_overlay::Uses::default(),
             gave_key: None,
             facts: lessons::facts::Facts::default(),
             looks: backup::Looks::default(),
@@ -1105,6 +1109,7 @@ impl ShellHost {
         self.past.on_session_end(&mut self.host.backend);
         self.solve_pictures.on_session_end(Some(&mut self.host.backend));
         self.close_own();
+        lessons::used::closes(self);
         let mut turns = self.turns.take().expect("an open session");
         let steps = turns.end();
         self.retired = Some(turns.position().clone());
@@ -1241,6 +1246,7 @@ impl ShellHost {
                 self.opening = services::fresh_opening();
                 // The solve went with the worker. Its folder is let go, or nobody could open it again here.
                 self.end_gauges();
+                self.uses.lose();
                 let _ = lifecycle::closing(&mut self.lifecycle);
                 overlay::practice::enter(self, None);
                 return Err((M6H_E_SESSION, error));
