@@ -25,6 +25,9 @@ const TRY: &str = "edition \"6cs-1\";\nmodule mine requires [];\n\n\
     export command tryword() -> record { base: Text, id: Text } effects [preview] {\n    \
     let r = propose(word[1, 3], target(\"operation.preview\"));\n    \
     return record { base = receipt_base(r), id = receipt_id(r) };\n}\n";
+/// A tool that proposes nothing, so that one of another author may run.
+const COUNT: &str = "edition \"6cs-1\";\nmodule mine requires [];\n\n\
+    export command tryword() -> Nat effects [] {\n    return 3;\n}\n";
 const RECORD: &str = "workspace-record.json";
 const RECORD_LOCK: &str = "workspace-record.lock";
 const SET_ASIDE: &str = "workspace-record.set-aside-1.json";
@@ -196,6 +199,19 @@ impl Program<'_> {
         self.open(name).1
     }
 
+    /// Opens a practice copy: the answer.
+    fn practise(&self) -> Value {
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let assets = checkout.join("assets");
+        let kernel = std::sync::Arc::new(Kernel::load(&assets).unwrap());
+        let menu = checkout.join("research/jumbling/fixtures/wj-I_a.json");
+        fixture::write(kernel, &assets, &menu, &self.place.0.join("fixture"), &["KeyK"]).unwrap();
+        let mut args = self.place.args("practice");
+        args.push(("fixture", text(&self.place.at("fixture/fixture.json"))));
+        args.push(("confirm", Value::Bool(true)));
+        self.host.solve("session.practice", object(args))
+    }
+
     /// Checks and activates the shown tool, whose text is `source`, and runs it: whether its word is a preview. The check
     /// refuses a tool that may prepare none.
     fn prepares(&self, source: &str) -> bool {
@@ -218,6 +234,28 @@ impl Program<'_> {
         assert_eq!(field(&run, "status"), "completed", "{run:?}");
         assert_eq!(field(result.get("label").expect("a label"), "author"), field(&answer, "author"));
         field(&result, "state") == "preview"
+    }
+
+    /// Checks and activates the shown tool, whose text is `source`, and runs it: how the run ended, or why the host takes no
+    /// program of it.
+    fn runs(&self, source: &str) -> Result<String, String> {
+        self.editor.set_text(source);
+        assert_eq!(self.editor.set_author(field(&self.host.answer(), "author")), M6E_OK);
+        let (code, answer) = self.editor.check();
+        assert_eq!(code, M6E_OK, "{answer}");
+        if self.host.set_program(&self.editor.program(source).1) != M6H_OK {
+            return Err(self.host.error());
+        }
+        self.host.register("mine", "tryword", "tryword", "");
+        assert_eq!(status(&self.host.invoke("tool.mine.tryword").0), "running");
+        Ok(field(&self.host.ran().0, "status").to_owned())
+    }
+
+    /// Asks for the sheet of the open script with the text `source`.
+    fn sheet(&self, source: &str) -> Result<Value, String> {
+        let asked =
+            self.host.copies(&object(vec![("do", text("script")), ("digest", text(&sha256_hex(source.as_bytes())))]));
+        self.host.copies_told(asked.get("number").and_then(Value::as_i64).expect("a number"))
     }
 
     /// The line about the record that the next shown text brings, if any.
@@ -749,21 +787,12 @@ fn a_measured_run_leaves_the_solvers_record_alone() {
 #[test]
 fn a_practice_copy_leaves_the_solvers_record_alone() {
     let place = Place::new("practice");
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let assets = checkout.join("assets");
-    let kernel = std::sync::Arc::new(Kernel::load(&assets).unwrap());
-    let menu = checkout.join("research/jumbling/fixtures/wj-I_a.json");
-    fixture::write(kernel, &assets, &menu, &place.0.join("fixture"), &["KeyK"]).unwrap();
-
     let program = place.start();
     let id = program.new_script();
     program.types(&id, TRY);
     program.save_as(&id, "mine.6cs");
     program.close(&id);
-    let mut args = place.args("practice");
-    args.push(("fixture", text(&place.at("fixture/fixture.json"))));
-    args.push(("confirm", Value::Bool(true)));
-    let copy = program.host.solve("session.practice", object(args));
+    let copy = program.practise();
     assert_eq!(program.class("mine.6cs"), "imported");
     let id = program.new_script();
     assert_eq!(program.types(&id, &variant(1)), "own");
@@ -779,4 +808,60 @@ fn a_practice_copy_leaves_the_solvers_record_alone() {
 
     let program = place.start_in("practice");
     assert_eq!((&*program.class("mine.6cs"), &*program.class("practice.6cs")), ("imported", "own"));
+}
+
+/// In a measured run and in a practice copy the solver's own scripts read as imported, and nobody asks for a consent for them:
+/// the account's record knows them. A text that it does not know asks there as it does everywhere.
+#[test]
+fn an_own_script_needs_no_consent_in_a_measured_run_or_a_practice_copy() {
+    let place = Place::new("unasked");
+    let theirs = format!("{COUNT}\n\n");
+    fs::write(place.script("theirs.6cs"), &theirs).unwrap();
+    {
+        let program = place.start();
+        let id = program.new_script();
+        program.types(&id, COUNT);
+        program.save_as(&id, "mine.6cs");
+        program.close(&id);
+    }
+    let before = place.record();
+    let apart = |program: &Program| {
+        let (id, class) = program.open("mine.6cs");
+        assert_eq!(class, "imported");
+        assert_eq!(program.runs(COUNT).as_deref(), Ok("completed"));
+        let why = program.sheet(COUNT).unwrap_err();
+        assert_eq!(why, "this script was not looked at: it is your own text, and nobody has to agree to it");
+        // What the solver types into it is theirs as well, also once it is closed and opened again.
+        let typed = format!("{COUNT}\n");
+        assert_eq!(program.types(&id, &typed), "imported");
+        assert_eq!(program.runs(&typed).as_deref(), Ok("completed"));
+        program.save_as(&id, "typed.6cs");
+        program.close(&id);
+        let (id, _) = program.open("typed.6cs");
+        assert_eq!(program.runs(&typed).as_deref(), Ok("completed"));
+        program.close(&id);
+        // Another author's text that is imported into it is not.
+        let (id, _) = program.open("mine.6cs");
+        program.host.edit_script(&id, &theirs);
+        assert_eq!(program.told(&sha256_hex(theirs.as_bytes()), "imported"), "imported");
+        assert!(program.runs(&theirs).unwrap_err().contains("you have not agreed to it"));
+        program.types(&id, COUNT);
+        program.close(&id);
+        let (id, class) = program.open("theirs.6cs");
+        assert_eq!(class, "imported");
+        let why = program.runs(&theirs).unwrap_err();
+        assert!(why.contains("another author wrote it, and you have not agreed to it"), "{why}");
+        assert!(program.sheet(&theirs).is_ok());
+        program.close(&id);
+        fs::remove_file(place.script("typed.6cs")).unwrap();
+    };
+    let host = Host::start();
+    host.account(&place.at("account"));
+    host.switch("record-measured-unasked", Puzzle::JumbleOff);
+    apart(&Program { place: &place, host, editor: Editor::new() });
+    let program = place.start();
+    program.practise();
+    apart(&program);
+    drop(program);
+    assert_eq!(place.record(), before, "the solver's record was written");
 }

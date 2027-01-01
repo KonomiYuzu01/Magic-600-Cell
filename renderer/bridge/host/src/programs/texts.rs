@@ -14,7 +14,8 @@
 //!   text has. No caller names one.
 //! - **The record's place** is the account's folder, which [`crate::overlay::m6h_overlay_open`] names, for the solver's own
 //!   solves. A measured run and a practice copy have one of their own, in their session's folder, and what this run of the
-//!   program met elsewhere is not known there. Without a folder the host knows only what it met in this run.
+//!   program met elsewhere is not known there: only whether somebody has to agree to a text is asked of the account's record
+//!   as well ([`Bench::is_the_solvers`]). Without a folder the host knows only what it met in this run.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -269,6 +270,14 @@ impl Texts {
             Finding::Unreadable => Came::Unknown,
         };
         met.filter(|met| met.rank() <= found.rank()).unwrap_or(found)
+    }
+
+    /// Whether the solver wrote the text with `digest` or forked it, as far as this knows. That is no use of the text, and
+    /// changes nothing here.
+    pub fn has_own(&self, digest: &str) -> bool {
+        let own = |came: &Came| matches!(came, Came::Own | Came::Forked { .. });
+        let noted = || self.record.as_ref().map(|record| record.look(digest));
+        self.met.get(digest).is_some_and(own) || matches!(noted(), Some(Finding::Came(came)) if own(&came))
     }
 
     /// The text with `digest`, which came as `came`, was saved, kept with the session or run.

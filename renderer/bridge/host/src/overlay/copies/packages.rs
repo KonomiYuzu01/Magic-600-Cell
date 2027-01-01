@@ -101,13 +101,25 @@ pub(crate) struct Lean {
     /// What the solver calls it.
     called: String,
     digest: String,
-    /// Whether it is the program's own text, and no module that this one uses.
+    /// Whether it is the program's own text, which another author wrote then, and no module that this one uses.
     root: bool,
     /// The text of the script that it was typed into, where that is another one.
     origin: Option<String>,
     asks: BTreeSet<String>,
     /// Whether it runs by a consent only: another author wrote it, or it had one when the program was activated.
     needs: bool,
+}
+
+impl Lean {
+    /// A program's own text, called `called`, that another author wrote and that came as `came`. It asks for nothing yet.
+    pub(crate) fn of(called: &str, digest: &str, came: &Came) -> Lean {
+        let origin = match came {
+            Came::Imported { origin } if origin != digest => Some(origin.clone()),
+            _ => None,
+        };
+        let (called, digest) = (called.to_owned(), digest.to_owned());
+        Lean { called, digest, root: true, origin, asks: BTreeSet::new(), needs: true }
+    }
 }
 
 /// The digest of the text of a version.
@@ -276,11 +288,13 @@ fn named(asks: &BTreeSet<String>) -> String {
     }
 }
 
-/// The texts that the program of `module` is made of and that a consent may be needed for: its own, with the digest `digest`,
-/// which came as `came`, and the versions in `used`, whose texts are in `stands`. The refusal says why it may not run.
+/// The texts that a program is made of and that a consent may be needed for: its own where another author wrote it, as `root`
+/// says with the module, the digest and how it came, and the versions in `used`, whose texts are in `stands`. Whether the
+/// solver wrote the program's own text says how it came, never its bytes: what they copied by hand is theirs (BND.18 to
+/// BND.20, [`crate::programs::Bench::is_the_solvers`]). The refusal says why it may not run.
 pub(crate) fn leans<'a>(
     permits: &Permits,
-    (module, digest, came): (&str, &str, &Came),
+    root: Option<(&'a str, &str, &Came)>,
     used: impl Iterator<Item = &'a Used>,
     stands: &Stands,
     (program, report): (&Program, &Report),
@@ -299,18 +313,8 @@ pub(crate) fn leans<'a>(
         let one = Lean { called, digest, root: false, origin: None, asks: BTreeSet::new(), needs: false };
         Some((used.module.as_str(), one))
     };
-    let origin = match came {
-        Came::Imported { origin } if origin != digest => Some(origin.clone()),
-        _ => None,
-    };
-    let (called, digest, asks) = (module.to_owned(), digest.to_owned(), BTreeSet::new());
-    let root = Lean { called, digest, root: true, origin, asks, needs: is_another(came) };
-    std::iter::once((module, root)).chain(used.filter_map(of)).map(|(module, one)| lean(module, one)).collect()
-}
-
-/// Whether the solver may not have written a text that came as `came`.
-fn is_another(came: &Came) -> bool {
-    matches!(came, Came::Imported { .. } | Came::Unknown)
+    let root = root.map(|(module, digest, came)| (module, Lean::of(module, digest, came)));
+    root.into_iter().chain(used.filter_map(of)).map(|(module, one)| lean(module, one)).collect()
 }
 
 /// What an export asks for.

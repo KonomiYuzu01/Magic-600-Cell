@@ -997,7 +997,7 @@ impl Programs {
         }
         let report = c600_check::check(&verified.program).map_err(|error| differs(error.to_string()))?;
         let texts = script.iter().flat_map(|script| &script.used).flat_map(Used::all);
-        let root = (module, &*written, &came);
+        let root = (!self.bench.is_the_solvers(&written, &came)).then_some((module, &*written, &came));
         let leans = overlay::leans(&self.bench.permits(), root, texts, &stands, (&verified.program, &report));
         let leans = leans.map_err(|why| (M6H_E_HOST, format!("{NOT_GRANTED}: {why}")))?;
         let expected = modules.active(module);

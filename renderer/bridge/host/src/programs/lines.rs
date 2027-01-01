@@ -68,6 +68,19 @@ impl Held {
         }
     }
 
+    /// Whether the solver wrote the text with `digest`, which came as `came`, or forked it from a module of the program. A
+    /// measured run and a practice copy read what the solver saved elsewhere as imported, and their scripts are the solver's all
+    /// the same: there the account's record says so, of the text or of the one that it was typed into.
+    fn is_the_solvers(&self, digest: &str, came: &Came) -> bool {
+        match came {
+            Came::Own | Came::Forked { .. } => true,
+            Came::Imported { origin } if self.own.is_some() => {
+                [digest, origin].iter().any(|digest| self.account.has_own(digest))
+            }
+            Came::Imported { .. } | Came::Unknown => false,
+        }
+    }
+
     /// The file of the script `id` has another text: every consent that still holds for it ends.
     fn end_line(&mut self, id: &str) {
         let line = self.lines.scripts.get(id).into_iter().flatten();
@@ -132,11 +145,18 @@ impl Bench {
         !self.lock().lines.ended.is_empty()
     }
 
-    /// How the text with `digest`, which an open script has, came, and the script that the field shows.
+    /// Whether the text with `digest`, which came as `came`, is the solver's own, so that nobody has to agree to it.
+    pub(super) fn is_the_solvers(&self, digest: &str, came: &Came) -> bool {
+        self.lock().is_the_solvers(digest, came)
+    }
+
+    /// How the text with `digest`, which an open script has, came, and the script that the field shows. One of the solver's own
+    /// is [`Came::Own`] here in a measured run and a practice copy too.
     pub(crate) fn whose(&self, digest: &str) -> (Came, Option<String>) {
         let mut held = self.lock();
         let shown = held.document.digest.as_deref() == Some(digest);
         let came = if shown { held.document.came.clone() } else { held.texts().1.find(digest) };
+        let came = if held.is_the_solvers(digest, &came) { Came::Own } else { came };
         (came, held.document.script.clone())
     }
 }

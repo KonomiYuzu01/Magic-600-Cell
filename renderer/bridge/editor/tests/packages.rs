@@ -1155,14 +1155,77 @@ fn an_ended_consent_for_a_script_is_given_again_from_the_list() {
     let sheet = field(&desk.consent_for(&rings(2)), "sheet").to_owned();
     desk.agree_to(&rings(2), &sheet).unwrap();
     assert_eq!(desk.letters(), 4);
-    // The same bytes by the solver's own hand need it too, and get it.
-    desk.withdraw(&rings(2)).unwrap();
-    let id = desk.gives("");
-    desk.types(&id, &rings(2));
-    stays_out(&desk, TAKEN_BACK);
-    desk.agree_to(&rings(2), &sheet).unwrap();
-    desk.activate().unwrap();
     assert!(is_null(&desk.consent_for(&rings(2)), "withdrawn"));
+}
+
+/// What the solver copied by hand is theirs (BND.20), whatever becomes of the consent for the script that they copied it from:
+/// its program runs on, and is activated anew.
+#[test]
+fn a_text_copied_by_hand_runs_on_when_the_consent_for_its_original_ends() {
+    for changes in [false, true] {
+        let desk = Desk::new(&format!("opened-copied-{changes}"));
+        let theirs = desk.receives(&rings(2));
+        desk.trust(&rings(2));
+        // The program goes on by the consent, so that a change of the file ends that.
+        desk.activate().unwrap();
+        let mine = desk.gives("");
+        desk.types(&mine, &rings(2));
+        desk.activate().unwrap();
+        let own = || {
+            let (run, result) = desk.pressed();
+            assert_eq!(field(&run, "status"), "completed", "{}", run.canonical());
+            assert_eq!(field(&result, "author"), "own", "{}", result.canonical());
+        };
+        own();
+        if changes {
+            std::fs::write(desk.file(FILE), rings(4)).unwrap();
+            desk.host.document_file(&theirs);
+            desk.host.present();
+        } else {
+            desk.withdraw(&rings(2)).unwrap();
+        }
+        let ended = desk.consent_for(&rings(2));
+        assert!(field(&ended, "reason").contains(if changes { CHANGED } else { TAKEN_BACK }), "{}", ended.canonical());
+        own();
+        desk.activate().unwrap();
+        own();
+    }
+}
+
+/// The run of such a copy does not end with the consent either.
+#[test]
+fn a_run_of_a_text_copied_by_hand_goes_on_after_a_withdrawal() {
+    let desk = Desk::new("opened-copied-running");
+    desk.receives(&endless());
+    desk.trust(&endless());
+    let mine = desk.gives("");
+    desk.types(&mine, &endless());
+    desk.activate().unwrap();
+    assert_eq!(status(&desk.host.invoke(ROW).0), "running");
+    desk.withdraw(&endless()).unwrap();
+    for _ in 0..20 {
+        desk.host.present();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(field(&desk.host.programs().0, "status"), "running");
+}
+
+/// The library has the same bytes as another author's, and nobody agreed to them: the solver's own script runs, and what it
+/// uses from the library still needs a consent.
+#[test]
+fn an_own_script_runs_beside_the_same_bytes_of_another_author_in_the_library() {
+    let desk = Desk::new("opened-beside");
+    for source in [rings(2), cycles(2)] {
+        assert_eq!(field(&desk.save_from(&source, "imported").unwrap(), "origin"), "imported");
+    }
+    let mine = desk.gives("");
+    desk.types(&mine, &rings(2));
+    desk.activate().unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(field(&desk.pressed().1, "author"), "own");
+    let uses = desk.gives("");
+    desk.types(&uses, &caller("cycles@1"));
+    let why = desk.activate().unwrap_err();
+    assert!(why.contains(&format!("cycles@1 cannot be used: {NOT_AGREED}")), "{why}");
 }
 
 /// The disk does not take the end of a consent at once: it holds for nothing all the same, and is written down later.
