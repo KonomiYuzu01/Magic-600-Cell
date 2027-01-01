@@ -19,16 +19,54 @@ const WINDOW: usize = 8;
 const SPARED: usize = 256;
 /// The most stretches that one word is searched for, those that spare the most letters first.
 const STRETCHES: usize = 32;
+/// How often the search checks `go_on` while indexing and scanning windows.
+const CHECK_STRIDE: usize = 256;
 
 const NONE: u32 = u32::MAX;
+
+/// Checks `go_on` during the stretch search, counting yeses so `play` still asks once per letter in all.
+struct Ask<'a> {
+    go_on: &'a mut dyn FnMut() -> bool,
+    asked: usize,
+    limit: usize,
+}
+
+impl Ask<'_> {
+    fn check(&mut self) -> bool {
+        if self.asked >= self.limit {
+            return true;
+        }
+        if !(self.go_on)() {
+            return false;
+        }
+        self.asked += 1;
+        true
+    }
+}
 
 /// Plays `word` on `map`. `go_on` is asked once for each letter, and before the letter is played; once it says no, the
 /// answer is `false` and `map` holds no result.
 pub(crate) fn play(model: &Model, word: &[i32], map: &mut [i32], go_on: &mut dyn FnMut() -> bool) -> bool {
+    let Some((found_stretches, mut credit)) = stretches(word, go_on) else {
+        return false;
+    };
+    let mut remaining = word.len();
+    let mut toggle = false;
+    let mut step = || {
+        let take_credit = credit > 0 && (toggle || remaining <= credit);
+        remaining -= 1;
+        toggle = !toggle;
+        if take_credit {
+            credit -= 1;
+            true
+        } else {
+            go_on()
+        }
+    };
     let (mut nets, mut places) = (Vec::new(), Vec::new());
-    for (stretch, found) in stretches(word).into_iter().enumerate() {
+    for (stretch, found) in found_stretches.into_iter().enumerate() {
         let mut net: Vec<i32> = (0..SLOTS as i32).collect();
-        if !letters(model, &word[found[0].clone()], &mut net, go_on) {
+        if !letters(model, &word[found[0].clone()], &mut net, &mut step) {
             return false;
         }
         nets.push(net_from_map(&net));
@@ -38,13 +76,13 @@ pub(crate) fn play(model: &Model, word: &[i32], map: &mut [i32], go_on: &mut dyn
     let (mut at, mut moved) = (0, Vec::new());
     for (place, stretch, first) in places {
         // The first place's letters were asked for where they were played.
-        if !letters(model, &word[at..place.start], map, go_on) || !first && !place.clone().all(|_| go_on()) {
+        if !letters(model, &word[at..place.start], map, &mut step) || !first && !place.clone().all(|_| step()) {
             return false;
         }
         apply(map, &nets[stretch].0, &nets[stretch].1, &mut moved);
         at = place.end;
     }
-    letters(model, &word[at..], map, go_on)
+    letters(model, &word[at..], map, &mut step)
 }
 
 /// [`play`], turn by turn.
@@ -61,24 +99,36 @@ fn letters(model: &Model, word: &[i32], map: &mut [i32], go_on: &mut dyn FnMut()
 }
 
 /// The stretches of `word` that stand in several places, with all their places in the word's order: no two places
-/// overlap, and all places of a stretch hold the same letters.
-fn stretches(word: &[i32]) -> Vec<Vec<Range<usize>>> {
+/// overlap, and all places of a stretch hold the same letters. Returns `None` once `go_on` says no.
+fn stretches(word: &[i32], go_on: &mut dyn FnMut() -> bool) -> Option<(Vec<Vec<Range<usize>>>, usize)> {
     if word.len() < WINDOW + SPARED {
-        return Vec::new();
+        return Some((Vec::new(), 0));
     }
-    let windows = Windows::of(word);
-    let mut tried = windows.tried();
+    let mut ask = Ask { go_on, asked: 0, limit: word.len() };
+    if !ask.check() {
+        return None;
+    }
+    let windows = Windows::of(word, &mut ask)?;
+    let mut tried = windows.tried(&mut ask)?;
     // The most spared first; the earlier one of two that spare the same.
     tried.sort_unstable_by_key(|(first, length)| (std::cmp::Reverse((windows.count(*first) - 1) * length), *first));
     let mut taken = vec![false; word.len()];
     let mut found = Vec::new();
     for (first, length) in tried.into_iter().take(STRETCHES) {
+        if !ask.check() {
+            return None;
+        }
         if (windows.count(first) - 1) * length < SPARED {
             break;
         }
         let mut places: Vec<Range<usize>> = Vec::new();
         let mut at = Some(first);
+        let mut steps = 0usize;
         while let Some(start) = at {
+            steps += 1;
+            if steps & (CHECK_STRIDE - 1) == 0 && !ask.check() {
+                return None;
+            }
             at = windows.next(start);
             let place = start..start + length;
             let free = place.end <= word.len() && !taken[place.start] && !taken[place.end - 1];
@@ -93,7 +143,7 @@ fn stretches(word: &[i32]) -> Vec<Vec<Range<usize>>> {
             found.push(places);
         }
     }
-    found
+    Some((found, ask.asked))
 }
 
 /// Where each window of [`WINDOW`] letters stands again.
@@ -107,7 +157,7 @@ struct Windows {
 }
 
 impl Windows {
-    fn of(word: &[i32]) -> Windows {
+    fn of(word: &[i32], ask: &mut Ask<'_>) -> Option<Windows> {
         /// An odd factor, so that no letter's part of the sum is lost.
         const FACTOR: u64 = 0x9E37_79B9_7F4A_7C15;
         let windows = word.len() + 1 - WINDOW;
@@ -119,6 +169,9 @@ impl Windows {
         let enter = |sum: u64, letter: i32| sum.wrapping_mul(FACTOR).wrapping_add(letter as i64 as u64);
         let mut sum = word[..WINDOW - 1].iter().fold(0, |sum, &letter| enter(sum, letter));
         for at in 0..windows {
+            if at & (CHECK_STRIDE - 1) == CHECK_STRIDE - 1 && !ask.check() {
+                return None;
+            }
             sum = enter(sum, word[at + WINDOW - 1]);
             let mut place = (sum.wrapping_mul(FACTOR) >> (64 - bits)) as usize;
             // Half the table stays free, so the search ends.
@@ -140,7 +193,7 @@ impl Windows {
             last[first] = at as u32;
             sum = sum.wrapping_sub(leaving.wrapping_mul(word[at] as i64 as u64));
         }
-        made
+        Some(made)
     }
 
     fn count(&self, at: usize) -> usize {
@@ -154,27 +207,37 @@ impl Windows {
     /// The stretches that are worth a try, each by its first place and its length: from a window that stands more often
     /// than the one before it, as far as the windows stand at least as often. So a seed ends where its setups begin to
     /// differ, whatever it repeats inside.
-    fn tried(&self) -> Vec<(usize, usize)> {
+    fn tried(&self, ask: &mut Ask<'_>) -> Option<Vec<(usize, usize)>> {
         let windows = self.first.len();
         let mut until = vec![windows; windows];
         let mut open: Vec<usize> = Vec::new();
         for at in 0..windows {
+            if at & (CHECK_STRIDE - 1) == CHECK_STRIDE - 1 && !ask.check() {
+                return None;
+            }
             while let Some(before) = open.pop_if(|before| self.count(*before) > self.count(at)) {
                 until[before] = at;
             }
             open.push(at);
         }
-        (0..windows)
-            .filter(|&at| self.first[at] as usize == at && self.count(at) > 1)
-            .filter(|&at| at == 0 || self.count(at - 1) < self.count(at))
-            .map(|at| (at, until[at] - at + WINDOW - 1))
-            .collect()
+        let mut out = Vec::new();
+        for at in 0..windows {
+            if at & (CHECK_STRIDE - 1) == CHECK_STRIDE - 1 && !ask.check() {
+                return None;
+            }
+            if self.first[at] as usize == at && self.count(at) > 1 && (at == 0 || self.count(at - 1) < self.count(at)) {
+                out.push((at, until[at] - at + WINDOW - 1));
+            }
+        }
+        Some(out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::stretches;
+    fn stretches(word: &[i32]) -> Vec<Vec<std::ops::Range<usize>>> {
+        super::stretches(word, &mut || true).unwrap().0
+    }
 
     fn drawn(seed: u64, length: usize) -> Vec<i32> {
         let mut state = seed;
@@ -244,6 +307,31 @@ mod tests {
         // Words that are one letter or a short turn again and again hold themselves in places that overlap.
         for word in [vec![7; 3_000], [5, -9].repeat(2_000), drawn(8, 9).repeat(400)] {
             places(&word);
+        }
+    }
+
+    #[test]
+    fn a_search_for_stretches_stops_before_playing_letters() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let model = crate::model::Model::load(&assets).unwrap();
+        let plain = drawn(9, 5_000);
+        let (repeated, _) = conjugates(&drawn(1, 60), 150);
+        let start: Vec<i32> = (0..super::SLOTS as i32).collect();
+        for (name, word) in [("plain", &plain), ("repeated", &repeated)] {
+            for last in [2usize, 10] {
+                let mut map = start.clone();
+                let mut asked = 0;
+                let ok = super::play(&model, word, &mut map, &mut || {
+                    asked += 1;
+                    asked < last
+                });
+                assert!(!ok, "{name} last={last}");
+                assert_eq!(asked, last, "{name} last={last}");
+                assert_eq!(
+                    map, start,
+                    "point 8: stretches search must stop before playing letters ({name}, last={last})"
+                );
+            }
         }
     }
 }

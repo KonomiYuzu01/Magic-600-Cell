@@ -17,9 +17,9 @@ use c600_render::abi::{
 use c600_render::api::{CoreAbi, StageKind, StagePoll};
 use c600_render::FakeCore;
 use c600_render_ffi::StageFunctions;
+use c600_shell_host::overlay::m6h_overlay_open;
 use c600_shell_host::own_stage::*;
 use c600_shell_host::past::m6h_set_pane_record;
-use c600_shell_host::overlay::m6h_overlay_open;
 use c600_shell_host::*;
 use common::support::SIZE;
 use common::{functions, Shim};
@@ -63,7 +63,11 @@ unsafe extern "C" fn poll(ctx: *mut c_void, handle: *mut u64, record: *mut c_cha
                 *record.add(text.len()) = 0;
                 *size = text.len() as u32 + 1;
                 *handle = made.unwrap_or(0);
-                if made.is_some() { 0 } else { Status::INVALID_ARGUMENT.0 }
+                if made.is_some() {
+                    0
+                } else {
+                    Status::INVALID_ARGUMENT.0
+                }
             }
             Err(status) => status.0,
         }
@@ -75,8 +79,15 @@ unsafe extern "C" fn release(ctx: *mut c_void, handle: u64) -> i32 {
 }
 
 unsafe extern "C" fn set(
-    ctx: *mut c_void, view: u64, vertex: u64, fragment: u64, overdraw: u32,
-    ints: *const u32, int_count: u32, floats: *const u32, float_count: u32,
+    ctx: *mut c_void,
+    view: u64,
+    vertex: u64,
+    fragment: u64,
+    overdraw: u32,
+    ints: *const u32,
+    int_count: u32,
+    floats: *const u32,
+    float_count: u32,
 ) -> i32 {
     assert!(ints.is_null() && floats.is_null() && (int_count, float_count) == (0, 0));
     code(unsafe { fake(ctx) }.view_stages_set(view, vertex, fragment, overdraw))
@@ -114,7 +125,10 @@ impl Run {
         assert_eq!(unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) }, M6H_OK);
         let run = Run { host, shim };
         let table = StageFunctions {
-            stage_compile_begin: begin, stage_compile_poll: poll, stage_release: release, view_stages_set: set,
+            stage_compile_begin: begin,
+            stage_compile_poll: poll,
+            stage_release: release,
+            view_stages_set: set,
             view_stage_report: report,
         };
         run.ok(unsafe { m6h_bind_stages(host, &table, size_of::<StageFunctions>()) });
@@ -195,7 +209,11 @@ impl Run {
         clock::wait_until("the check of the stage", || {
             self.pump();
             let state = self.told("state");
-            if state == "checking" { Err(state) } else { Ok(()) }
+            if state == "checking" {
+                Err(state)
+            } else {
+                Ok(())
+            }
         });
         self.told("state")
     }
@@ -205,7 +223,11 @@ impl Run {
         clock::wait_until("the answer to the request", || {
             self.pump();
             let state = self.told("state");
-            if matches!(state.as_str(), "checking" | "compiling") { Err(state) } else { Ok(state) }
+            if matches!(state.as_str(), "checking" | "compiling") {
+                Err(state)
+            } else {
+                Ok(state)
+            }
         })
     }
 
@@ -303,7 +325,11 @@ fn a_newer_request_wins_and_the_late_result_leaves_nothing() {
     clock::wait_until("the newer stage", || {
         run.frame();
         let state = run.told("state");
-        if state == "shown" { Ok(()) } else { Err(state) }
+        if state == "shown" {
+            Ok(())
+        } else {
+            Err(state)
+        }
     });
     assert_eq!((run.held("vertex"), run.held("fragment").as_deref()), (None, Some(COLOUR)));
     assert_eq!(run.fake().stages.len(), 1, "the late stage is still held");
@@ -423,7 +449,11 @@ fn a_kind_that_is_cleared_takes_nothing_that_was_asked_for_before() {
     clock::wait_until("the end of the request", || {
         run.pump();
         let state = run.of("asked", "state");
-        if state.is_empty() { Ok(()) } else { Err(state) }
+        if state.is_empty() {
+            Ok(())
+        } else {
+            Err(state)
+        }
     });
     assert_eq!((run.held("vertex"), run.held("fragment").as_deref()), (None, Some(COLOUR)));
     assert_eq!(run.fake().stages.len(), 1, "the late stage stays in the core");
@@ -576,7 +606,17 @@ fn the_view_follows_the_solve_and_ends_with_it() {
     let _ = std::fs::remove_dir_all(&folder);
     let folder = folder.to_str().unwrap().to_owned();
     run.ok(unsafe {
-        m6h_open_session(run.host, 0, folder.as_ptr(), folder.len(), menu.as_ptr(), menu.len(), ptr::null(), 0, ptr::null_mut())
+        m6h_open_session(
+            run.host,
+            0,
+            folder.as_ptr(),
+            folder.len(),
+            menu.as_ptr(),
+            menu.len(),
+            ptr::null(),
+            0,
+            ptr::null_mut(),
+        )
     });
     run.fake().complete();
     run.pump();
@@ -641,12 +681,13 @@ fn a_stage_with_windows_line_ends_is_the_stage_that_the_editor_checked() {
         assert_eq!(run.answered(), "waiting");
         assert_eq!(run.fake().stages.values().cloned().collect::<Vec<_>>(), drawn, "two shader texts of one stage");
     }
-    let places = [example(MAP).replacen('{', "{ ?", 1), example(MAP).replacen('{', "{ ?", 1).replace('\n', "\r\n")].map(|text| {
-        run.ask("broken.6cs", &text);
-        assert_eq!(run.answered(), "refused");
-        let told = run.state().as_object().unwrap()["asked"].as_object().unwrap().clone();
-        (told["line"].clone(), told["column"].clone(), told["text"].clone())
-    });
+    let places = [example(MAP).replacen('{', "{ ?", 1), example(MAP).replacen('{', "{ ?", 1).replace('\n', "\r\n")]
+        .map(|text| {
+            run.ask("broken.6cs", &text);
+            assert_eq!(run.answered(), "refused");
+            let told = run.state().as_object().unwrap()["asked"].as_object().unwrap().clone();
+            (told["line"].clone(), told["column"].clone(), told["text"].clone())
+        });
     assert_eq!(places[0], places[1]);
     assert!(matches!(places[0].0, Value::Int(line) if line > 1));
 }
@@ -726,7 +767,12 @@ fn a_change_of_the_stages_after_an_unread_stop_tells_the_stop() {
         }
         run.fake().complete();
         run.pump();
-        assert_eq!(run.of("view", "code"), "EV3:resource_limit.stage_work_exceeded", "clears: {clears}: {}", run.of("view", "text"));
+        assert_eq!(
+            run.of("view", "code"),
+            "EV3:resource_limit.stage_work_exceeded",
+            "clears: {clears}: {}",
+            run.of("view", "text")
+        );
         assert_eq!((run.held("vertex"), run.held("fragment")), (None, None), "clears: {clears}");
         assert!(run.fake().view_stages.is_none() && run.fake().stages.is_empty(), "clears: {clears}");
         if !clears {
@@ -749,4 +795,165 @@ fn a_stage_that_stays_is_still_named_when_the_other_one_goes() {
     assert!(text.contains(MAP) && !text.contains(COLOUR), "`{text}`");
     run.frame();
     assert_eq!(run.of("view", "text"), format!("Your view is drawn by {MAP}."));
+}
+
+/// What must never happen (point 1): a quarantine on a held partner stage that drew an over-limit frame must never ban
+/// a new stage that never drew.
+#[test]
+fn a_stop_on_a_held_partner_never_bans_the_stage_coming_in() {
+    let run = Run::new();
+    run.show(MAP);
+    run.fake().stage_waits = 1;
+    run.ask(COLOUR, &example(COLOUR));
+    assert_eq!(run.checked(), "compiling");
+    // Frame with MAP runs over and quarantines MAP in the core while its report is still pending.
+    run.fake().stage_outcome = VIEW_STAGE_OVER;
+    let mut frame = M6hFrame::default();
+    run.ok(unsafe { m6h_frame(run.host, &mut frame) });
+    // COLOUR finishes compiling and tries to attach beside MAP before the frame report completes.
+    run.pump();
+    run.pump();
+    // Now the frame finishes and MAP is stopped; COLOUR never drew, so it must still be accepted.
+    run.fake().stage_outcome = VIEW_STAGE_RAN;
+    run.fake().complete();
+    run.pump();
+    run.show(COLOUR);
+    // MAP drew the over-limit frame, so MAP stays banned (RPI.77).
+    run.ask(MAP, &example(MAP));
+    assert_eq!(run.answered(), "refused");
+    assert_eq!(run.of("asked", "code"), "EV3:input.stage_quarantined");
+}
+
+/// What must never happen (point 2): when one stage is stopped and its partner is taken out with it, the view's stop
+/// sentence must never omit that partner's name, and must never ban the partner that did not draw the stopped frame.
+#[test]
+fn a_stop_names_the_partner_stage_taken_out_with_it() {
+    let run = Run::new();
+    run.show(MAP);
+    // Frame 1 draws MAP alone and will report VIEW_STAGE_OVER when the GPU finishes it.
+    run.fake().stage_outcome = VIEW_STAGE_OVER;
+    let mut frame = M6hFrame::default();
+    run.ok(unsafe { m6h_frame(run.host, &mut frame) });
+    // While frame 1 is still in flight on the GPU, COLOUR attaches beside MAP.
+    run.fake().stopped_stages.clear();
+    run.fake().stage_outcome = VIEW_STAGE_RAN;
+    run.ask(COLOUR, &example(COLOUR));
+    assert_eq!(run.answered(), "waiting", "{}", run.told("text"));
+    assert_eq!((run.held("vertex").as_deref(), run.held("fragment").as_deref()), (Some(MAP), Some(COLOUR)));
+    // Frame 1 finishes: MAP is stopped and COLOUR is taken out with it.
+    run.fake().complete();
+    run.pump();
+    assert_eq!(run.of("view", "state"), "over");
+    assert_eq!((run.held("vertex"), run.held("fragment")), (None, None));
+    let text = run.of("view", "text");
+    assert!(text.contains(MAP) && text.contains(COLOUR), "partner missing from stop sentence: `{text}`");
+    // COLOUR was not in the stopped frame, so it is not banned.
+    run.show(COLOUR);
+}
+
+/// What must never happen (point 3): when stage A is stopped while stage B compiles, landing or drawing stage B must
+/// never erase stage A's stop sentence before the solver can read it.
+#[test]
+fn a_stop_while_another_stage_compiles_stays_readable_after_it_lands() {
+    let run = Run::new();
+    run.show(MAP);
+    run.fake().stage_waits = 3;
+    run.ask(COLOUR, &example(COLOUR));
+    assert_eq!(run.checked(), "compiling");
+    // Stage A stops while stage B is compiling.
+    run.fake().stage_outcome = VIEW_STAGE_OVER;
+    run.frame();
+    run.fake().stage_outcome = VIEW_STAGE_RAN;
+    // Stage B finishes compiling and lands in the view.
+    clock::wait_until("stage B lands", || {
+        run.pump();
+        if run.held("fragment").as_deref() == Some(COLOUR) {
+            Ok(())
+        } else {
+            Err(run.told("state"))
+        }
+    });
+    assert_eq!(run.of("view", "state"), "over", "stage A's stop was erased when B landed: {}", run.of("view", "text"));
+    assert_eq!(run.of("view", "code"), "EV3:resource_limit.stage_work_exceeded");
+    assert!(run.of("view", "text").contains(MAP), "{}", run.of("view", "text"));
+    // What draws the view now is stage B and not the built-in picture.
+    assert_eq!(run.of("view", "text"), format!("Stopped {MAP}: too much to draw for this view."));
+    assert_eq!(run.of("asked", "state"), "waiting");
+    assert!(run.of("asked", "text").contains(COLOUR), "{}", run.of("asked", "text"));
+    // Drawing stage B still keeps stage A's stop readable.
+    run.frame();
+    assert_eq!(run.of("view", "state"), "over", "stage A's stop was erased when B drew: {}", run.of("view", "text"));
+    assert_eq!(run.of("asked", "state"), "shown");
+    assert!(run.of("asked", "text").contains(COLOUR), "{}", run.of("asked", "text"));
+    // A new stage asked after the stop replaces the view entry normally.
+    run.show(OTHER);
+    assert_eq!(run.of("view", "state"), "shown");
+    assert!(run.of("view", "text").contains(OTHER), "{}", run.of("view", "text"));
+}
+
+/// What must never happen (point 4): taking a stage out while a stop is unread (still in the core or unread in the
+/// view) must never silently discard the stop sentence.
+#[test]
+fn clearing_a_stage_while_a_stop_is_unread_keeps_the_stop_sentence() {
+    for ends_at_set in [false, true] {
+        let run = Run::new();
+        run.show(MAP);
+        run.fake().stage_outcome = VIEW_STAGE_OVER;
+        let mut frame = M6hFrame::default();
+        run.ok(unsafe { m6h_frame(run.host, &mut frame) });
+        if ends_at_set {
+            run.fake().ends_at_set = true;
+        } else {
+            run.fake().complete();
+        }
+        run.ok(unsafe { m6h_own_stage_clear(run.host, 1) });
+        assert_eq!(
+            run.of("view", "state"),
+            "over",
+            "ends_at_set={ends_at_set}: unread stop lost on clear: `{}`",
+            run.of("view", "text")
+        );
+        assert_eq!(run.of("view", "code"), "EV3:resource_limit.stage_work_exceeded");
+        assert!(run.of("view", "text").contains(MAP), "{}", run.of("view", "text"));
+        assert!(run.held("vertex").is_none() && run.fake().stages.is_empty());
+    }
+    // Also when a stop happened while B compiled, B landed, and B is cleared before the solver reads the stop.
+    let run = Run::new();
+    run.show(MAP);
+    run.fake().stage_waits = 3;
+    run.ask(COLOUR, &example(COLOUR));
+    assert_eq!(run.checked(), "compiling");
+    run.fake().stage_outcome = VIEW_STAGE_OVER;
+    let mut frame = M6hFrame::default();
+    run.ok(unsafe { m6h_frame(run.host, &mut frame) });
+    run.fake().complete();
+    run.pump();
+    run.fake().stage_outcome = VIEW_STAGE_RAN;
+    for _ in 0..4 {
+        run.pump();
+    }
+    run.ok(unsafe { m6h_own_stage_clear(run.host, 2) });
+    assert_eq!(run.of("view", "state"), "over", "unread stop lost when clearing partner: `{}`", run.of("view", "text"));
+    assert!(run.of("view", "text").contains(MAP), "{}", run.of("view", "text"));
+}
+
+/// What must never happen: a map's operations take from what the view may draw. A map runs once for each vertex, and the
+/// allowance is of pixels, so it follows the colour alone; counted with the map, a zoom would stop examples of the program.
+#[test]
+fn the_allowance_counts_the_operations_of_the_colour_alone() {
+    let run = Run::new();
+    let allowed = || run.fake().view_stages.unwrap().overdraw;
+    run.show(MAP);
+    let map = allowed();
+    run.show("02_cap_shells.6cs");
+    assert_eq!(allowed(), map, "another map has another allowance");
+    run.show(COLOUR);
+    let both = allowed();
+    assert!(both < map, "the colour of {COLOUR} costs more than the built-in one: {map} then {both}");
+    run.ok(unsafe { m6h_own_stage_clear(run.host, 1) });
+    assert_eq!(allowed(), both, "the map counted");
+    // Without the colour the built-in one draws again, and the view has the allowance of that at once.
+    run.show(MAP);
+    run.ok(unsafe { m6h_own_stage_clear(run.host, 2) });
+    assert_eq!(allowed(), map, "the colour that went still counts");
 }

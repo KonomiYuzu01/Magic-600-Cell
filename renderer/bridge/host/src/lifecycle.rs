@@ -1279,10 +1279,7 @@ impl Asked {
             }
         }
         Ok(match row {
-            "session.undo" | "session.rollback" => match (crossing(shell, row, args)?, &shell.lifecycle.active) {
-                (Some(_), Some(place)) if place.has_previous => Some(Asked::undo(shell, row, args.clone(), place)),
-                _ => None,
-            },
+            "session.undo" | "session.rollback" => Asked::undo(shell, row, args)?,
             "session.resume" => {
                 let menu = menu(shell, args)?;
                 let folder = field(args, "session").ok_or_else(|| fail("a session folder is required"))?;
@@ -1297,14 +1294,22 @@ impl Asked {
         })
     }
 
+    /// An undo that stays in the open solve replays nothing. One that leaves it needs the solver's yes to that.
+    fn undo(shell: &mut ShellHost, row: &str, args: &Value) -> Result<Option<Asked>, Failure> {
+        let crosses = crossing(shell, row, args)?.is_some();
+        let Some(place) = shell.lifecycle.active.clone().filter(|place| crosses && place.has_previous) else {
+            return Ok(None);
+        };
+        if args.get("confirm") != Some(&Value::Bool(true)) {
+            return Err(leaving(shell, &place));
+        }
+        let origin = shell.lifecycle.origins.get(&place.folder).cloned();
+        Ok(Some(Asked::Undo { row: row.to_owned(), args: args.clone(), place, origin }))
+    }
+
     /// Whether the open solve stays open.
     fn stays(&self) -> bool {
         matches!(self, Asked::Practice(plan) if !plan.open)
-    }
-
-    fn undo(shell: &ShellHost, row: &str, args: Value, place: &Place) -> Asked {
-        let origin = shell.lifecycle.origins.get(&place.folder).cloned();
-        Asked::Undo { row: row.to_owned(), args, place: place.clone(), origin }
     }
 
     fn replay(&self, ground: &mut Ground) -> Result<Replayed, Failure> {
@@ -1400,7 +1405,8 @@ fn past_the_start(shell: &ShellHost, row: &str, args: &Value) -> bool {
     }
 }
 
-// Only a key that can undo the initial session switch (or jumble-on session.new pair) needs host participation.
+// Only a key that can undo the initial session switch (or jumble-on session.new pair) needs host participation: the first
+// is asked about, and the second goes back over both steps.
 // The normal router still decides focus, repetition, the hint and the action token.
 pub(super) fn may_restore(shell: &ShellHost, key: &str) -> bool {
     if !shell.lifecycle.active.as_ref().is_some_and(|p| p.has_previous || p.new_undo_target == Some(2)) {
@@ -1423,15 +1429,25 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
     }
 }
 
+/// Why the way back to the solve before the open one, which is in `place`, is closed where the host does not know that
+/// solve: only the program that left it knows its folder, and a solve without a copy of one, as each that was rescued, has
+/// no way back at all.
+fn no_way_back(place: &Place) -> Failure {
+    match fresh::there(&place.folder.join(PREVIOUS)) {
+        Ok(true) => fail("cannot undo the new session after a restart; reopen the earlier solve directly"),
+        Ok(false) => fail("cannot undo the start of this solve: it has no recovery point of an earlier solve"),
+        Err(e) => storage(e),
+    }
+}
+
 /// Lock and verify the earlier folder before arming the input. A prepared
-/// epoch writes nothing until the router actually admits an opening undo.
+/// epoch writes nothing until the layer actually admits an opening undo.
 fn previous(ground: &mut Ground, place: &Place, origin: Option<&Origin>) -> Result<Box<Ready>, Failure> {
+    let origin = origin.ok_or_else(|| no_way_back(place))?;
     let backup = place.folder.join(PREVIOUS);
     if !fresh::there(&backup.join("journal")).map_err(storage)? || fresh::is_unfinished(&backup).map_err(storage)? {
         return Err(fail("the recovery point for the earlier solve is missing or unfinished"));
     }
-    let origin =
-        origin.ok_or_else(|| fail("cannot undo the new session after a restart; reopen the earlier solve directly"))?;
     if !origin.folder.is_dir() {
         return Err(fail("the earlier session folder is missing"));
     }
@@ -1497,17 +1513,40 @@ pub(super) fn undo_crosses(shell: &ShellHost) -> bool {
     shell.lifecycle.active.as_ref().zip(target).is_some_and(|(place, target)| place.undoes_start(target))
 }
 
+/// The solve that the undo at the head as it is now would leave the open one for. None where the host does not know it any
+/// more, after a restart, or there is none: that undo is refused ([`no_way_back`]).
+fn leaves_to(shell: &ShellHost) -> Option<&Origin> {
+    let place = shell.lifecycle.active.as_ref().filter(|place| place.has_previous && undo_crosses(shell))?;
+    shell.lifecycle.origins.get(&place.folder)
+}
+
 fn undo_available(shell: &mut ShellHost) -> bool {
     shell.turns.as_mut().and_then(|t| t.layer().ok()).is_some_and(|layer| layer.availability("session.undo").is_ok())
 }
 
+/// Why an undo over the start of the open solve, which is in `place`, does not come by itself. It leaves the solve for the
+/// earlier one, and the preview, the jobs and the typed words go with it: so it is asked first, as every other way out of a
+/// solve is, and `confirm` is the solver's yes. The key cannot give it. Where the undo could not leave now, that is why.
+fn leaving(shell: &mut ShellHost, place: &Place) -> Failure {
+    if let Err(busy) = shell.no_opening() {
+        return busy;
+    }
+    let Some(origin) = shell.lifecycle.origins.get(&place.folder) else { return no_way_back(place) };
+    let name = origin.folder.file_name().unwrap_or(origin.folder.as_os_str()).to_string_lossy();
+    let code = c600_command::code::CONFIRMATION_REQUIRED;
+    fail(format!("{code}: this undo leaves this solve and goes back to the earlier one, `{name}`"))
+}
+
+/// What a key meets that can undo the start of the open solve.
+pub(super) enum Start {
+    /// Its undo may go over the start, and stays in the solve.
+    Open(Switch),
+    /// Its undo is not done, and is answered with this.
+    Shut(Failure),
+}
+
 /// `text` is whether the key was pressed in a text field, which keeps its undo.
-pub(super) fn before_key(
-    shell: &mut ShellHost,
-    key: &str,
-    repeat: bool,
-    text: bool,
-) -> Result<Option<Switch>, Failure> {
+pub(super) fn before_key(shell: &mut ShellHost, key: &str, repeat: bool, text: bool) -> Result<Option<Start>, Failure> {
     if repeat || text || !may_restore(shell, key) {
         return Ok(None);
     }
@@ -1517,22 +1556,32 @@ pub(super) fn before_key(
     if !crosses || !undo_available(shell) {
         return Ok(None);
     }
-    let mut ready = None;
     if place.has_previous {
-        shell.no_opening()?;
-        nothing_unsaved(shell)?;
-        let asked = Asked::undo(shell, "session.undo", Value::Null, &place);
-        let mut earlier = grounded(shell, |ground| asked.replay(ground))?.ready;
-        earlier.settle(shell)?;
-        ready = Some(earlier);
+        let why = leaving(shell, &place);
+        // Not `turns()`, which would route the keys behind this one first.
+        if let Some(turns) = shell.turns.as_mut() {
+            turns.no_undo = Some(why.1.clone());
+        }
+        return Ok(Some(Start::Shut(why)));
     }
-    arm(shell, target, ready).map(Some)
+    arm(shell, target, None).map(|switch| Some(Start::Open(switch)))
+}
+
+/// What became of the key after [`before_key`]: whether it undid the start. Only the router knows whether the key was an undo.
+pub(super) fn after_key(shell: &mut ShellHost, start: Option<Start>) -> Result<bool, Failure> {
+    match start {
+        None => Ok(false),
+        Some(Start::Open(switch)) => crossed(shell, switch),
+        Some(Start::Shut(why)) => match shell.turns.as_mut().and_then(|turns| turns.no_undo.take()) {
+            Some(_) => Ok(false),
+            None => Err(why),
+        },
+    }
 }
 
 /// Only the writer for this input may complete a switch. No other input is
 /// drained here and a dropped key cannot write an epoch or undo a record.
-pub(super) fn after_key(shell: &mut ShellHost, switch: Option<Switch>) -> Result<bool, Failure> {
-    let Some(Switch { ready, epoch, outcome }) = switch else { return Ok(false) };
+fn crossed(shell: &mut ShellHost, Switch { ready, epoch, outcome }: Switch) -> Result<bool, Failure> {
     let turns = shell.turns.as_mut().ok_or_else(|| fail("no session is open"))?;
     turns.layer().map_err(fail)?.disarm_opening_undo();
     let result = outcome.lock().unwrap().take();
@@ -1767,12 +1816,15 @@ fn undo(shell: &mut ShellHost, row: &str, args: &Value, earlier: Option<Box<Read
     };
     let receipt = shell.turns.as_mut().ok_or_else(|| fail("no session is open"))?.invoke(row, args.clone());
     shell.reconcile();
-    after_key(shell, switch)?;
+    if let Some(switch) = switch {
+        crossed(shell, switch)?;
+    }
     Ok(RouteOutcome::of(checked(receipt.map_err(fail)?)?))
 }
 
 fn report(shell: &mut ShellHost, files: Option<&Value>) -> Result<Value, Failure> {
     let drafts = drafts(shell);
+    let leaves_to = leaves_to(shell).map(|origin| path_text(&origin.folder).map(text)).transpose()?;
     let Some(place) = &shell.lifecycle.active else {
         return Ok(json::object([
             ("session", Value::Null),
@@ -1820,6 +1872,7 @@ fn report(shell: &mut ShellHost, files: Option<&Value>) -> Result<Value, Failure
         ("revision", position.revision.to_json()),
         ("engine_revision", Value::Int(shell.assigned as i64)),
         ("mechanical", history(position.moves)),
+        ("undo_leaves_to", leaves_to.unwrap_or(Value::Null)),
         ("workspace", history(position.layout)),
         ("protection", Value::Array(orbits.into_iter().map(|o| Value::Int(o as i64)).collect())),
         ("practice", practice),
@@ -1983,6 +2036,26 @@ fn respond(shell: &mut ShellHost, files: Option<&Value>, outcome: Option<RouteOu
 /// how many are lost; `{inspect: folder}` and the list of the solves have that sentence and the number as `whole`,
 /// `{steps, lost, least, says}`. The answer has it as `rescued`, with `from`. The damaged folder is only read.
 ///
+/// An undo over the start of a new solve leaves it for the solve before it, and the host does not do that by itself (K2,
+/// draft). The undo key, `session.undo` and a `session.rollback` to the start, by whichever call they come, are refused with
+/// [`M6H_E_SESSION`] and `KN5:input.confirmation_required: ` before a sentence that names the earlier solve. Nothing has
+/// happened then: the time runs on, and the preview, the jobs and the texts are there. What the window sends:
+///
+/// 1. After that refusal, `{}`. In its answer `undo_leaves_to` is the folder of the earlier solve and `mechanical.undo` the
+///    hint. Where `undo_leaves_to` is null there is nothing to ask any more: a key that was pressed behind the undo has turned
+///    the open solve since.
+///    It is about the undo of the newest step alone. A `session.rollback` to the start that is refused like this leaves the
+///    solve from every later step, too, where it is null: there the refusal's own sentence is the question.
+/// 2. After the solver's yes, `{"row": "session.undo", "args": {"hint": HINT, "confirm": true}}` with that hint, here or by
+///    [`m6h_lifecycle_start`] and [`m6h_lifecycle_take`]; or the refused row itself, with `confirm` added.
+///
+/// That call checks the earlier solve and the unsaved documents, and says why it cannot leave. When the hint is no longer
+/// the newest step it is refused with `KN5:stale.undo_superseded` and undoes nothing. Its `confirm` is the yes to the locks
+/// that the undone steps let go, too. After a restart of the program the way back is not known, and a rescued solve has
+/// none: the key and the rows say so in place of the question, and `undo_leaves_to` is null. The host says every refusal of
+/// the undo key with a sentence for the solver, and does nothing then: a window that does not show it leaves them with a
+/// key that does nothing.
+///
 /// # Safety
 /// The handle is live and exclusive. The request points to len readable bytes.
 #[no_mangle]
@@ -2016,10 +2089,10 @@ pub unsafe extern "C" fn m6h_lifecycle(handle: *mut ShellHost, request: *const u
 
 /// Opens a solve beside the frame: `request` is [`m6h_lifecycle`]'s `{row, args, files?}` with a row that replays a
 /// journal before it switches solves: `session.resume`, `session.practice`, there and back, and a `session.undo` or
-/// `session.rollback` across the start of the open solve. The call answers at once. `*out_job` gets the opening's number,
-/// a live job of the owner [`crate::results::M6H_JOB_OPENING`] with its transactions as progress, or 0 when the request
-/// replays nothing long: then nothing has begun, and it belongs to [`m6h_lifecycle`]. A request that is refused here is
-/// refused as there, with the same code and words, and has no number.
+/// `session.rollback` across the start of the open solve, with the solver's `confirm`. The call answers at once. `*out_job`
+/// gets the opening's number, a live job of the owner [`crate::results::M6H_JOB_OPENING`] with its transactions as
+/// progress, or 0 when the request replays nothing long: then nothing has begun, and it belongs to [`m6h_lifecycle`]. A
+/// request that is refused here is refused as there, with the same code and words, and has no number.
 ///
 /// The open solve stays usable. Another opening, `session.new`, `session.reset`, an undo to the solve before, by its row
 /// or its key, and a measured session are refused with `KN7:busy.lane_full` until the opening has its receipt. The job is

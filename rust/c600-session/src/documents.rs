@@ -1307,6 +1307,7 @@ struct Drafts {
     written_logs: BTreeMap<String, bool>,
     written_heads: Vec<generation::Head>,
     good: Vec<String>,
+    unreadable: Vec<(String, Error)>,
     swept: bool,
     /// Why the last look at that log failed.
     unseen: Option<Error>,
@@ -1326,6 +1327,8 @@ struct Model {
     kernel: Arc<Kernel>,
     table: Table,
     profile: Option<NativeProfile>,
+    /// [`DocumentStore::set_stage_limits`].
+    stages: Option<c600_editor::StageLimits>,
 }
 
 /// A log's bytes, and how many of the solver's texts it leaves out.
@@ -1392,7 +1395,7 @@ impl DocumentStore {
     ) -> DocumentStore {
         let _ = place::started();
         DocumentStore {
-            model: Model { kernel, table, profile: None },
+            model: Model { kernel, table, profile: None, stages: None },
             history: Arc::new(history),
             files: Arc::from(files),
             own: None,
@@ -1433,6 +1436,12 @@ impl DocumentStore {
     /// The native profile that MPUlt check and export need.
     pub fn set_native_profile(&mut self, profile: NativeProfile) {
         self.model.profile = Some(profile);
+    }
+
+    /// The limits of a stage in the host's own view, which the compile of an open script keeps as the host's editor does
+    /// (RPI.70, RPI.71). Without them a stage is checked as a module is.
+    pub fn set_stage_limits(&mut self, limits: c600_editor::StageLimits) {
+        self.model.stages = Some(limits);
     }
 
     /// Keeps the live session's log and its recovery checkpoints in `own`, apart from the documents, so that no document
@@ -1603,15 +1612,24 @@ impl DocumentStore {
     }
 
     /// The drafts of the last exit (K2 P3): `back` names the documents that came back, `kept` the files beside the
-    /// session's log that keep what could not, and `unread` is null or why the log has not been read so far.
+    /// session's log that keep what could not, and `unread` is null or why the log has not been read so far. After a failed
+    /// opening `good` names the files in `saves/` to choose from, and `unreadable`, which is there only when it names one,
+    /// those that do not read, `{"file", "code", "message"}` each.
     pub fn drafts(&self) -> Value {
         let names = |names: &[String]| Value::Array(names.iter().map(|name| text(name)).collect());
-        json::object([
+        let out = json::object([
             ("back", names(&self.drafts.back)),
             ("kept", names(&self.drafts.kept)),
             ("good", names(&self.drafts.good)),
             ("unread", self.drafts.opening.error().or(self.drafts.unseen.as_ref()).map_or(Value::Null, error_json)),
-        ])
+        ]);
+        if self.drafts.unreadable.is_empty() {
+            out
+        } else {
+            let unreadable =
+                self.drafts.unreadable.iter().map(|(file, e)| filled(error_json(e), [("file", text(file))])).collect();
+            filled(out, [("unreadable", Value::Array(unreadable))])
+        }
     }
 
     /// The files that an export wrote to a folder that was moved meanwhile, `{"file", "code", "message"}` each. The export is
@@ -1774,16 +1792,18 @@ fn compiled_json(document: &str, compiled: &Compiled) -> Value {
     ])
 }
 
-/// A script's answer: the editor services diagnose it and never run it; it binds no state. `sha256` is of the file's
-/// bytes; the services read the text with plain line ends, as the editor's field gives it to them (LG1.3).
-fn script_json(document: &str, contents: Vec<u8>) -> Value {
+/// A script's answer: the editor services diagnose it, a stage under `stages`, and never run it; it binds no state.
+/// `sha256` is of the file's bytes; the services read the text with plain line ends, as the editor's field gives it to them
+/// (LG1.3).
+fn script_json(document: &str, contents: Vec<u8>, stages: Option<c600_editor::StageLimits>) -> Value {
     let sha256 = sha256_hex(&contents);
     let contents = match String::from_utf8(contents) {
         Ok(text) => text.replace("\r\n", "\n").into_bytes(),
         Err(bytes) => bytes.into_bytes(),
     };
     let source = c600_editor::Document::open(contents, c600_editor::Units::Utf8);
-    let context = c600_editor::ModuleContext::new();
+    let mut context = c600_editor::ModuleContext::new();
+    context.stage_limits = stages;
     let (passed, problems) = match c600_editor::diagnose(&source, source.digest(), &context) {
         Ok(diagnosis) => {
             let passed =
@@ -2477,7 +2497,7 @@ fn compile_document(held: &mut impl Held, document: &str) -> Result<Value, Error
     let input = held.input(document)?;
     let answer = match input.kind {
         DocumentKind::Log => compiled_json(document, &compile(&model.kernel, &input.bytes)),
-        DocumentKind::Script => script_json(document, input.bytes),
+        DocumentKind::Script => script_json(document, input.bytes, model.stages),
     };
     Ok(filled(answer, [("edit", input.edit)]))
 }

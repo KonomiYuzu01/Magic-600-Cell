@@ -3404,3 +3404,189 @@ fn k2_2_9_a_journal_only_exit_that_cannot_keep_the_texts_is_refused() {
     d.restore().unwrap();
     assert_eq!(contents(&d), ["first", "second"]);
 }
+
+// ----- k2-f-store: regression tests -----
+
+#[test]
+fn k2_f_1_damaged_solve_removes_nothing_on_sweep() {
+    let tmp = Temp::new("k2_f_1");
+    let mut s = Solve::new(&tmp);
+    s.commit(&[1]);
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    let solve = s.path.clone();
+    let saves = solve.join("saves");
+    add_doc(&mut d, "g1");
+    d.exit().unwrap();
+    let head1 = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+    let gen1_file = head1.get("file").unwrap().as_str().unwrap().to_owned();
+    let gen1_bytes = fs::read(saves.join(&gen1_file)).unwrap();
+    for label in ["g2", "g3"] {
+        add_doc(&mut d, label);
+        d.exit().unwrap();
+    }
+    let head = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+    let current_file = head.get("file").unwrap().as_str().unwrap().to_owned();
+    let retiring_file = head.get("retiring").unwrap().get("file").unwrap().as_str().unwrap().to_owned();
+    assert_eq!(retiring_file, gen1_file);
+    // Simulate a crash before the 3rd exit retired gen1 so retiring_file is still on disk.
+    fs::write(saves.join(&retiring_file), &gen1_bytes).unwrap();
+    assert!(saves.join(&retiring_file).is_file(), "retiring generation must exist before reopen");
+    let extra_texts = saves.join("texts-00000000000000aa");
+    fs::copy(saves.join(&current_file), &extra_texts).unwrap();
+    let solve_tmp = solve.join("c600-0000000000000001.tmp");
+    let saves_tmp = saves.join("c600-0000000000000002.tmp");
+    fs::write(&solve_tmp, b"leftover root").unwrap();
+    fs::write(&saves_tmp, b"leftover saves").unwrap();
+    backdate(&solve_tmp, 120);
+    backdate(&saves_tmp, 120);
+    drop((d, s));
+
+    // Append a valid frame holding an invalid record so the solve opens as damaged without truncation.
+    let bad_frame = c600_session::journal::frame(b"{\"record\":\"bad\"}");
+    fs::OpenOptions::new().append(true).open(solve.join("journal")).unwrap().write_all(&bad_frame).unwrap();
+
+    let store = JournalStore::open(Box::new(FsDisk::new(&solve).unwrap())).unwrap();
+    assert!(store.history_reader().history().unwrap().damaged.is_some(), "journal must be damaged");
+    let (reopened, _) = docs(&solve, &store);
+    reopened.restore().unwrap();
+
+    assert!(solve_tmp.is_file(), "point 1: damaged solve must not remove solve temp file");
+    assert!(saves_tmp.is_file(), "point 1: damaged solve must not remove saves temp file");
+    assert!(saves.join(&retiring_file).is_file(), "point 1: damaged solve must not remove retiring generation");
+    assert!(extra_texts.is_file(), "point 1: damaged solve must not remove unselected texts file");
+}
+
+#[test]
+fn k2_f_2_unknown_document_kind_reports_newer_program_not_damaged() {
+    let tmp = Temp::new("k2_f_2");
+    let mut s = Solve::new(&tmp);
+    s.commit(&[1]);
+    let (d, _) = docs(&s.path, s.layer.store());
+    let partly = log_of(&d, &[("untitled-1", "script", "reads"), ("untitled-2", "sketch", "from newer")]);
+    let (k, disk) = (common::kernel(), Fs::default());
+    let reader = s.layer.store().history_reader();
+
+    let err = Backup::new(&k, None, &disk)
+        .drafts(Drafts::Given(&partly), true)
+        .write(&reader, &s.path, &tmp.file("given.zip"), &mut |_| {}, &run())
+        .unwrap_err();
+    assert_eq!(err.code, c600_session::persist::codes::VERSION, "unknown kind must report PS2 version: {err:?}");
+    assert!(err.detail.contains("newer"), "unknown kind must say newer program: {}", err.detail);
+
+    // Framed document catalogue holding an unknown document kind.
+    let body = b"hello";
+    let catalogue = object([
+        ("active", Value::Null),
+        ("preferences", Value::Null),
+        (
+            "tabs",
+            Value::Array(vec![object([
+                ("bytes", Value::Int(body.len() as i64)),
+                ("dirty", Value::Bool(true)),
+                ("id", text("untitled-1")),
+                ("kind", text("sketch")),
+                ("name", Value::Null),
+                ("saved", Value::Null),
+                ("sha256", text(&sha256_hex(body))),
+            ])]),
+        ),
+        ("version", Value::Int(1)),
+    ])
+    .canonical()
+    .into_bytes();
+    let mut framed = Vec::new();
+    framed.extend_from_slice(&0u64.to_le_bytes());
+    framed.extend_from_slice(&(catalogue.len() as u32).to_le_bytes());
+    framed.extend_from_slice(&catalogue);
+    framed.extend_from_slice(&1u64.to_le_bytes());
+    framed.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    framed.extend_from_slice(body);
+
+    let cat_err = Snapshot::read(&mut io::Cursor::new(&framed)).unwrap_err();
+    assert_eq!(cat_err.code, c600_session::persist::codes::VERSION, "catalogue unknown kind must be PS2: {cat_err:?}");
+    assert!(cat_err.detail.contains("newer"), "catalogue message must say newer program: {}", cat_err.detail);
+
+    // Selected generation holding an unknown document kind must refuse with PS2 version, not damaged.
+    let saves = s.path.join("saves");
+    fs::create_dir_all(&saves).unwrap();
+    fs::write(saves.join("texts-0000000000000001"), &framed).unwrap();
+    let sel = object([
+        ("file", text("texts-0000000000000001")),
+        ("generation", Value::Int(1)),
+        ("manifest", Value::Null),
+        ("native", Value::Null),
+        ("previous", Value::Null),
+        ("retiring", Value::Null),
+        ("sha256", text(&sha256_hex(&framed))),
+        ("version", Value::Int(2)),
+    ])
+    .canonical();
+    fs::write(saves.join("recovery.json"), sel).unwrap();
+    drop((reader, d, s));
+
+    let (_store, reopened) = reopen(&tmp.file("solve"));
+    let restore_err = reopened.restore().unwrap_err();
+    assert_eq!(
+        restore_err.code,
+        c600_session::persist::codes::VERSION,
+        "restore of unknown-kind generation must be PS2 version: {restore_err:?}"
+    );
+    assert!(restore_err.detail.contains("newer"), "restore message must say newer program: {}", restore_err.detail);
+}
+
+#[test]
+fn k2_f_3_find_good_reports_unreadable_generations_and_log() {
+    let tmp = Temp::new("k2_f_3");
+    let s = Solve::new(&tmp);
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    add_doc(&mut d, "kept");
+    d.exit().unwrap();
+    drop((d, s));
+
+    let (solve, saves) = (tmp.file("solve"), tmp.file("solve/saves"));
+    let head = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+    let whole = head.get("file").unwrap().as_str().unwrap().to_owned();
+    let catalogue = br#"{"version":2}"#;
+    let later = [&[0; 8][..], &(catalogue.len() as u32).to_le_bytes(), catalogue].concat();
+    fs::write(saves.join("texts-0000000000000000"), later).unwrap();
+    fs::write(saves.join("texts-0000000000000001"), b"cut").unwrap();
+    fs::write(saves.join("session.c600log"), b"cut").unwrap();
+    fs::write(saves.join("recovery.json"), b"damaged").unwrap();
+
+    let (_store, d) = reopen(&solve);
+    d.restore().unwrap_err();
+    assert_eq!(names_in(&d, "good"), [whole.as_str()]);
+
+    let state = d.with(|st| st.drafts());
+    let unreadable = state
+        .get("unreadable")
+        .and_then(Value::as_array)
+        .expect("point 3: drafts() must report unreadable generations and log");
+    let mut found: Vec<(String, String)> = Vec::new();
+    for entry in unreadable {
+        let file = entry.get("file").and_then(Value::as_str).unwrap().to_owned();
+        let code = entry.get("code").and_then(Value::as_str).unwrap().to_owned();
+        let message = entry.get("message").and_then(Value::as_str).unwrap();
+        assert!(!message.is_empty(), "unreadable entry for {file} must carry a message");
+        found.push((file, code));
+    }
+    assert!(
+        found.contains(&("texts-0000000000000000".into(), c600_session::persist::codes::VERSION.into())),
+        "missing newer generation: {found:?}"
+    );
+    assert!(
+        found.contains(&("texts-0000000000000001".into(), c600_session::persist::codes::FORMAT.into())),
+        "missing damaged generation: {found:?}"
+    );
+    assert!(
+        found.contains(&("session.c600log".into(), c600_session::persist::codes::FORMAT.into())),
+        "missing damaged log: {found:?}"
+    );
+
+    // Once the newer-version generation is moved aside, recover succeeds and clears `unreadable`.
+    fs::remove_file(saves.join("texts-0000000000000000")).unwrap();
+    d.recover().unwrap();
+    assert!(d.with(|st| st.drafts()).get("unreadable").is_none(), "unreadable clears after recovery");
+}
