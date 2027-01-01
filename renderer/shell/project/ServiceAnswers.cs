@@ -23,7 +23,7 @@ internal sealed record ToldRow(HeldDocument Of, bool Made, bool Discarded, strin
 
 /// <summary>What an exit kept: the log that has every unsaved document, or null where the session converts to no log and keeps
 /// every open document with the solve, how many documents were open, and the log that it could not write, with the reason.</summary>
-internal sealed record ToldExit(string? File, long Documents, string? Unwritten, string? Why);
+internal sealed record ToldExit(string? File, long Documents, string? Unwritten, string? Why, bool Unconfirmed = false);
 
 /// <summary>What is unsaved now, as the host says it to an exit that was for another state: what the next exit has to say.</summary>
 internal sealed record ToldUnsaved(string Opening, IReadOnlyList<UnsavedMark> Documents);
@@ -78,8 +78,10 @@ internal static class ServiceAnswers
         {
             return null;
         }
+        bool unconfirmed = of.TryGetProperty("unconfirmed", out var unc) && unc.ValueKind == JsonValueKind.String;
         return of.GetProperty("unwritten") is { ValueKind: JsonValueKind.Object } left
-            ? new ToldExit(file, of.GetProperty("documents").GetInt64(), left.GetProperty("file").GetString()!, Plain(left.GetProperty("message").GetString())) : new ToldExit(file, of.GetProperty("documents").GetInt64(), null, null);
+            ? new ToldExit(file, of.GetProperty("documents").GetInt64(), left.GetProperty("file").GetString()!, Plain(left.GetProperty("message").GetString()), unconfirmed)
+            : new ToldExit(file, of.GetProperty("documents").GetInt64(), null, null, unconfirmed);
     });
 
     /// <summary>Whether a Save As or an export did nothing because the file that it names is there, and nobody said that it goes.</summary>

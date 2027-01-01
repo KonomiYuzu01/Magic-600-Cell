@@ -1707,7 +1707,8 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
         let recovery = place.folder.join(format!("recovery-{}", id()?));
         // The copy has the time as it stops. A reset that is refused below stops none.
         let confirm = args.get("confirm") == Some(&Value::Bool(true));
-        if shell.turns()?.layer().map_err(fail)?.may_reset(confirm).is_ok() {
+        let timer_open = shell.turns()?.layer().map_err(fail)?.timer_open();
+        if timer_open && shell.turns()?.layer().map_err(fail)?.may_reset(confirm).is_ok() {
             pause(shell);
         }
         keep_copy(shell, &recovery, |shell, fresh| {

@@ -817,3 +817,38 @@ fn jumbled_copy_is_not_retained_after_run() {
     bench.close();
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// Must never happen: a queued script run whose state/protection changed between asking (`job.revision`) and starting
+/// (`launch`) silently runs on the newer state without refusing as stale.
+#[test]
+fn queued_run_refuses_when_basis_changes_before_launch() {
+    let (mut turns, bench, folder) = open("basis-shift");
+    turns.register_row("mine", "shown", "Shown", None).expect("the row");
+    let receipt = turns.invoke(ROW, Json::Object(Default::default())).expect("queue program job");
+    let job = match receipt.status {
+        c600_command::Status::Running(job) => job,
+        other => panic!("expected running job, got {other:?}"),
+    };
+    // Change protection before `run_jobs` starts the queued job.
+    let prot = turns
+        .invoke("protection.orbit.set", json::object([("orbits", Json::Array(vec![Json::Int(1)]))]))
+        .expect("set protection");
+    assert!(matches!(prot.status, c600_command::Status::Completed(_)), "{:?}", prot.status);
+    turns.run_jobs().expect("run_jobs");
+    assert!(
+        turns.programs.flight.is_none(),
+        "stale queued job must not launch on the newer protection revision"
+    );
+    let run = turns.programs.run.as_ref().expect("run record");
+    assert_eq!(run.job, job);
+    assert_eq!(
+        run.error.as_ref().map(|e| e.code),
+        Some(code::REVISION_CHANGED),
+        "expected KN5:stale.revision_changed, got status={} error={:?}",
+        run.status,
+        run.error
+    );
+    drop(turns);
+    bench.close();
+    let _ = std::fs::remove_dir_all(folder);
+}

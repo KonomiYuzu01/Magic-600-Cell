@@ -2196,3 +2196,55 @@ fn a_bad_text_never_becomes_a_complete_backup() {
     assert_eq!(b.write(&reader, &s.path, &path, &mut |_| {}, &run()).unwrap_err().code, codes::FORMAT);
     assert_eq!(fs::read(&path).unwrap(), b"before");
 }
+
+/// Point 6 — Must never happen: refreshing the solve's capacity meter re-walks all 5,000 files on every refresh when
+/// the folder tree has not changed.
+#[test]
+fn meter_refresh_with_5000_files_does_not_rewalk_whole_tree() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1]));
+    let objects = s.path.join("objects");
+    for i in 0..5_000u64 {
+        let name = format!("{i:064x}");
+        let p = objects.join(name);
+        if !p.exists() {
+            fs::write(&p, b"0").unwrap();
+        }
+    }
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let mut meter = Meter::new(s.layer.store().history_reader(), &s.path);
+
+    let t0 = std::time::Instant::now();
+    let first = meter.refresh(&b, 1, &run(), &mut |_| {});
+    let first_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let Capacity::Known(rows0) = first.capacity else { panic!("initial refresh failed") };
+
+    let t1 = std::time::Instant::now();
+    for gen in 2..=6 {
+        let r = meter.refresh(&b, gen, &run(), &mut |_| {});
+        let Capacity::Known(rows) = r.capacity else { panic!("refresh {gen} failed") };
+        assert_eq!(rows, rows0);
+    }
+    let repeat_ms = t1.elapsed().as_secs_f64() * 1000.0 / 5.0;
+    eprintln!(
+        "MEASURE meter_refresh 5000 files: first={first_ms:.1} ms, repeat_avg={repeat_ms:.1} ms, walks={}",
+        meter.tree_walks()
+    );
+    assert_eq!(
+        meter.tree_walks(),
+        1,
+        "meter re-walked the whole 5,000-file tree on unchanged refreshes ({} walks)",
+        meter.tree_walks()
+    );
+
+    // Adding an unexpected file in objects/ invalidates the cache and updates bundle_stored.
+    fs::write(objects.join("extra"), b"not-an-object").unwrap();
+    let after = meter.refresh(&b, 7, &run(), &mut |_| {});
+    let Capacity::Known(rows1) = after.capacity else { panic!("post-change refresh failed") };
+    let dest = tmp.file("check.zip");
+    s.save(&b, &dest);
+    assert_eq!(rows1["bundle_stored"].used, dest.metadata().unwrap().len());
+}

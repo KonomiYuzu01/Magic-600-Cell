@@ -11,6 +11,12 @@ const RANGE_BITS: u32 = 32;
 /// What the rotation records of one way back may take: a journal frame (16 MiB), with room for the rest of the entry.
 const WAY_BYTES: usize = (1 << 24) - (1 << 16);
 
+#[cfg(test)]
+static WAY_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+#[path = "reset_tests.rs"]
+mod reset_tests;
+
 fn no_job_range() -> Error {
     Error::new(code::ARGUMENT_FORM, "no job ID range remains for this opening")
 }
@@ -254,6 +260,11 @@ impl<S: Store> CommandLayer<S> {
             return Ok((None, Status::Accepted));
         }
         if row.id == "session.reset" && self.timer_open() {
+            if let Some(prepared) = self.prepare_jumble_reset(&meta)? {
+                self.pause_timer()?;
+                let plan = self.finish_jumble_reset(meta, prepared)?;
+                return self.transact(plan);
+            }
             self.may_reset(meta.confirm)?;
             self.pause_timer()?;
         }
@@ -421,7 +432,35 @@ impl<S: Store> CommandLayer<S> {
         self.plan_lifecycle(Meta { caller, command, row, request, confirm }).map(drop)
     }
 
-    fn reset_poses(&self, meta: Meta, solved_poses: &str) -> Result<Adoption, Error> {
+    fn prepare_jumble_reset(
+        &self,
+        meta: &Meta,
+    ) -> Result<Option<(String, Vec<Twist>, Vec<Value>, Option<Jumbled>)>, Error> {
+        if !matches!(meta.caller, Caller::Shell) || self.profile != Profile::Solving || self.jumbled.is_none() {
+            return Ok(None);
+        }
+        let twists = self.twists.as_ref().ok_or_else(|| Error::new(code::ROW_NOT_BUILT, "no pinned menu"))?;
+        let solved_poses = jumble::replay_poses(twists, &[])?.1;
+        if self.state_digest() == solved_poses {
+            return Ok(None);
+        }
+        let (word, rotations, derived) = self.derive_reset_poses()?;
+        Ok(Some((solved_poses, word, rotations, derived)))
+    }
+
+    fn finish_jumble_reset(
+        &self,
+        meta: Meta,
+        (solved_poses, word, rotations, derived): (String, Vec<Twist>, Vec<Value>, Option<Jumbled>),
+    ) -> Result<Adoption, Error> {
+        let plan = self.plan_poses(meta, word, None, rotations, derived)?;
+        if plan.transaction.post != solved_poses {
+            return Err(Error::new(code::STATE_HASH_MISMATCH, "the inverse did not reach solved poses"));
+        }
+        Ok(plan)
+    }
+
+    fn derive_reset_poses(&self) -> Result<(Vec<Twist>, Vec<Value>, Option<Jumbled>), Error> {
         let (word, rotations) = self.way_to_solved_poses()?;
         if word.is_empty() {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "no retained witness back to solved poses"));
@@ -434,16 +473,19 @@ impl<S: Store> CommandLayer<S> {
         for part in [parts.0, parts.1].into_iter().filter(|part| !part.is_empty()) {
             derived = Some(self.pose_word_after(derived.as_ref().or(self.jumbled.as_ref()), part)?);
         }
-        let plan = self.plan_poses(meta, word, None, rotations, derived)?;
-        if plan.transaction.post != solved_poses {
-            return Err(Error::new(code::STATE_HASH_MISMATCH, "the inverse did not reach solved poses"));
-        }
-        Ok(plan)
+        Ok((word, rotations, derived))
+    }
+
+    fn reset_poses(&self, meta: Meta, solved_poses: &str) -> Result<Adoption, Error> {
+        let (word, rotations, derived) = self.derive_reset_poses()?;
+        self.finish_jumble_reset(meta, (solved_poses.to_owned(), word, rotations, derived))
     }
 
     /// Walk back only to the most recent solved head (pose or label), inverting each step in reverse
     /// order so repeated resets stay linear rather than growing exponentially.
     fn way_to_solved_poses(&self) -> Result<(Vec<Twist>, Vec<Value>), Error> {
+        #[cfg(test)]
+        WAY_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let twists = self.twists.as_ref().ok_or_else(|| Error::new(code::ROW_NOT_BUILT, "no pinned menu"))?;
         let (solved_poses, solved) = (jumble::replay_poses(twists, &[])?.1, self.kernel.solved());
         let solved_labels = solved.digest();
@@ -466,7 +508,7 @@ impl<S: Store> CommandLayer<S> {
         }
         let way = self.pinned(letters.iter().map(|letter| (letter.grip, transpose(&letter.matrix))))?;
         if way.1.iter().map(|turn| turn.canonical().len() + 1).sum::<usize>() > WAY_BYTES {
-            let detail = "reset exceeds the single-recipe limit";
+            let detail = "reset exceeds the single-recipe limit; start a new solve instead";
             return Err(Error::new(c600_kernel::codes::PRIMITIVE_CEILING, detail));
         }
         Ok(way)

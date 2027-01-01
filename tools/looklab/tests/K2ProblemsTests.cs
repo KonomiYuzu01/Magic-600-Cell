@@ -14,7 +14,7 @@ internal static partial class Program
     {
         K2ProblemsACorrectedTextHasNone, K2ProblemsAClosedTextTakesItsOwn, K2ProblemsTheNextSolveHasNoneOfThem, K2ProblemsALineIsOfItsText, K2ProblemsTwoTextsOfOneName,
         K2ProblemsOneMistakeIsOneRow, K2ProblemsAPlaceIsNoMistake, K2ProblemsTheProgramsOwnFailureStays, K2ProblemsAnOutputIsPlainText, K2ProblemsALongOutputIsOneWrite,
-        K2ProblemsWhatARunSays, K2ProblemsEachEndIsSaidOnce, K2ProblemsTheSampleStays, K2ProblemsTheWindowsOwnPart,
+        K2ProblemsWhatARunSays, K2ProblemsEachEndIsSaidOnce, K2ProblemsRefusedScriptRequestLogsOnce, K2ProblemsTheSampleStays, K2ProblemsTheWindowsOwnPart,
     }.Select(run => (run.Method.Name, run));
 
     // The window's list beside the session's documents, as DocumentProblems keeps it.
@@ -171,6 +171,33 @@ internal static partial class Program
         Sequence(ends.Read(K2Ends(1, K2End(3, "\"b\\nc\"", cut: 4096))), new[] { "run of a.6cs · tool.m.e3 · job 13", "shortened: 4096 bytes of its output are gone", "= b", "= c", "ended: completed" }, "a shortened output");
         // Nothing new draws nothing.
         var console = new FeedbackModel(); int drawn = 0; console.Changed += () => drawn++; console.Log(ends.Read(K2Ends(1))); Equal((drawn, console.Logged), (0, 0L), "a look without a new end");
+    }
+
+    // Must never happen: the same reason stands twice in the Console after a refused request of a script.
+    private static void K2ProblemsRefusedScriptRequestLogsOnce()
+    {
+        // Path 1: Prepare/Ask reports a warning notice via Frame.Say while EditorPanel.Shown logs "tool.<m>.<e>: <reason>".
+        var console = new FeedbackModel();
+        var notices = new NoticeRecord(console);
+        const string reason = "Low contrast: text on surface";
+        notices.Said(reason, true);
+        console.Log(RunLines.Shown($"tool.m.e: {reason}"));
+        notices.Step();
+        Equal(console.Console.Count(line => line.Contains(reason, StringComparison.Ordinal)), 1,
+            "refused script request appeared twice in Console: " + string.Join(" | ", console.Console));
+
+        // Path 2: host deliver() refusal already reported in m6h_program_ends must not be logged again by VoidOnce.
+        var ends = new RunEnds();
+        var voided = new Magic600.Shell.Editor.VoidOnce();
+        var endLines = ends.Read(K2Ends(1, K2End(1, status: "completed", code: "KN5:stale.revision_changed", detail: "filter refused")));
+        voided.Seen(ends.RefusedJobs);
+        Equal(endLines.Count(line => line.Contains("filter refused", StringComparison.Ordinal)), 1);
+        Check(!voided.Take(11, 11), "already-reported refusal was logged a second time by VoidOnce");
+        // A clean completion that later becomes void is still logged once.
+        ends.Read(K2Ends(1, K2End(2, status: "completed")));
+        voided.Seen(ends.RefusedJobs);
+        Check(voided.Take(12, 12), "later void after clean completion must still be logged once");
+        Check(!voided.Take(12, 12), "later void must not be logged twice");
     }
 
     // Never 6: the sample's rows have no text of the session, merge as before and go by their source.

@@ -365,10 +365,12 @@ public sealed class RunEnds
     public ulong Last { get; private set; }
     // For each line of the last look, the value of the run whose result it shows, or null (FeedbackModel.Log).
     public IReadOnlyList<RunLeft?> Left { get; private set; } = Array.Empty<RunLeft?>();
+    // Jobs whose error/refusal was already reported by the last Read (so EditorPanel.Shown does not log them twice).
+    public IReadOnlyList<ulong> RefusedJobs { get; private set; } = Array.Empty<ulong>();
 
     public IReadOnlyList<string> Read(string answer)
     {
-        using JsonDocument json = JsonDocument.Parse(answer); ulong session = json.RootElement.GetProperty("session").GetUInt64(); var lines = new List<string>(); var values = new List<RunLeft?>();
+        using JsonDocument json = JsonDocument.Parse(answer); ulong session = json.RootElement.GetProperty("session").GetUInt64(); var lines = new List<string>(); var values = new List<RunLeft?>(); var refused = new List<ulong>();
         if (session != Session) (Session, Last) = (session, 0);
         foreach (JsonElement end in json.RootElement.GetProperty("ends").EnumerateArray())
         {
@@ -376,6 +378,7 @@ public sealed class RunEnds
             ulong number = end.GetProperty("number").GetUInt64(); if (number <= Last) continue;
             if (number - Last > 1) lines.Add("not shown: " + SolveHistory.Counted((long)(number - Last - 1), "earlier run"));
             Last = number; string? code = Of("code");
+            if (code != null) refused.Add(end.GetProperty("job").GetUInt64());
             // K2: a run that a control of the script started and that drew is on the panel: a line for each turn would push the others out.
             if (code == null && Of("type") == "Unit" && end.TryGetProperty("control", out JsonElement control) && control.GetBoolean() && Of("status") == "completed") continue;
             values.AddRange(new RunLeft?[lines.Count - values.Count]);
@@ -385,6 +388,7 @@ public sealed class RunEnds
             values.AddRange(lines.Skip(values.Count).Select(line => ConsoleRows.Read(line).Kind == ConsoleKind.Result ? left : null));
         }
         Left = values;
+        RefusedJobs = refused;
         return lines;
     }
 
@@ -547,7 +551,7 @@ public sealed class FeedbackModel
     {
         string said = string.Join(" ", text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         int fresh = (int)Math.Clamp(Logged - since, 0, console.Count);
-        if (said.Length == 0 || console.TakeLast(fresh).Any(line => ConsoleRows.Read(line).Text == said)) return;
+        if (said.Length == 0 || console.TakeLast(fresh).Any(line => ConsoleRows.Read(line).Text is var text && (text == said || text.EndsWith(": " + said, StringComparison.Ordinal)))) return;
         // A drag says one thing many times: that is one row in a second.
         if (Clock != null && console.Count > 0 && ConsoleRows.Read(console[^1]).Text == said && beside[^1].Time == Clock()) return;
         if (warns || fresh != 1 || beside[^1].Said != null || ConsoleRows.Read(console[^1]).Kind is not (ConsoleKind.Echo or ConsoleKind.Typed)) { Log(ConsoleRows.Write(warns ? ConsoleKind.Warning : ConsoleKind.Notice, said)); return; }

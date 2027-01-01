@@ -645,10 +645,14 @@ internal sealed class SessionServices
                 losses.AddRange(Set.Documents.Where(document => document.Dirty).Select(document => new Loss(document.Name, document.Id)));
                 unitExitFailed = true;
             }
-            else if (told.Unwritten is { } file)
+            else
             {
-                words.Add($"`{file}` was not written: {told.Why}");
-                unitExitFailed = true;
+                if (told.Unwritten is { } file)
+                {
+                    words.Add($"`{file}` was not written: {told.Why}");
+                    unitExitFailed = true;
+                }
+                if (told.Unconfirmed) words.Add((told.File is { } kept ? $"`{kept}` was written and read back" : "The open texts were written and read back") + ServiceAnswers.Unconfirmed);
             }
             if (UnitEnd.Closes) return UnitLeaveFallback(unitExitFailed, shown.Documents.Count > 0, others);
         }

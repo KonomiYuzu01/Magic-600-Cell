@@ -1049,7 +1049,13 @@ fn lines(file: &mut dyn Input, spans: &[(u64, usize)]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 impl<'a> Source<'a> {
-    fn open(b: &Backup<'a>, reader: &HistoryReader, folder: &Path, job: &Job<'_>) -> Result<Self> {
+    fn open(
+        b: &Backup<'a>,
+        reader: &HistoryReader,
+        folder: &Path,
+        job: &Job<'_>,
+        mut cache: Option<&mut TreeCache>,
+    ) -> Result<Self> {
         let files = reader.source()?;
         let mut held = vec![];
         let root = if let Some(root) = files.root() {
@@ -1066,8 +1072,11 @@ impl<'a> Source<'a> {
             r => r.map(Some).map_err(|e| storage(io::Error::new(e.kind(), format!("{name}: {e}")))),
         };
         let journal = optional(JOURNAL)?.ok_or_else(|| bad("missing journal"))?;
-        if let Some(root) = &root {
-            crate::admission::backup_solve(root.path())?;
+        let cache_hit = root.as_ref().zip(cache.as_deref()).is_some_and(|(r, c)| c.fresh(r.path()));
+        if !cache_hit {
+            if let Some(root) = &root {
+                crate::admission::backup_solve(root.path())?;
+            }
         }
         let mut waiting: Option<(u64, std::time::Instant)> = None;
         loop {
@@ -1128,34 +1137,68 @@ impl<'a> Source<'a> {
                 }
             }
             let (mut saves, mut saves_items) = (None, Vec::new());
-            for name in files.names("").map_err(storage)? {
-                job.check()?;
-                match name.as_str() {
-                    JOURNAL | NOTES | HANDED | INVENTORY | "lock" | "objects" | "previous" | "secret" | "private"
-                    | "permissions" | "timer" => (),
-                    "saves" | "start" => {
-                        if let Some(root) = &root {
-                            let dir = b.disk.hold(&root.path().join(&name), false).map_err(storage)?;
+            if cache_hit {
+                let c = cache.as_deref().unwrap();
+                for name in &c.root_omitted {
+                    disclosure.omit(name.clone());
+                }
+                if c.has_saves {
+                    if let Some(root) = &root {
+                        saves = Some(b.disk.hold(&root.path().join("saves"), false).map_err(storage)?);
+                    }
+                    saves_items = files.names("saves").map_err(storage)?;
+                }
+            } else {
+                let mut root_omitted = Vec::new();
+                let mut watched = Vec::new();
+                if let Some(root) = &root {
+                    watched.push(root.path().to_path_buf());
+                    watched.push(root.path().join("objects"));
+                }
+                for name in files.names("").map_err(storage)? {
+                    job.check()?;
+                    match name.as_str() {
+                        JOURNAL | NOTES | HANDED | INVENTORY | "lock" | "objects" | "previous" | "secret" | "private"
+                        | "permissions" | "timer" => (),
+                        "saves" | "start" => {
+                            if let Some(root) = &root {
+                                let p = root.path().join(&name);
+                                watched.push(p.clone());
+                                let dir = b.disk.hold(&p, false).map_err(storage)?;
+                                if name == "saves" {
+                                    saves = Some(dir);
+                                }
+                            }
+                            let items = files.names(&name).map_err(storage)?;
                             if name == "saves" {
-                                saves = Some(dir);
+                                saves_items = items;
+                                continue;
+                            }
+                            for item in items.into_iter().filter(|i| !matches!(i.as_str(), "journal" | "lock")) {
+                                if let (true, Ok(objs)) = (item == "objects", files.names("start/objects")) {
+                                    if let Some(root) = &root {
+                                        watched.push(root.path().join("start").join("objects"));
+                                    }
+                                    for o in objs.into_iter().filter(|o| !object_name(o)) {
+                                        let omitted = format!("start/objects/{o}");
+                                        root_omitted.push(omitted.clone());
+                                        disclosure.omit(omitted);
+                                    }
+                                } else {
+                                    let omitted = format!("start/{item}");
+                                    root_omitted.push(omitted.clone());
+                                    disclosure.omit(omitted);
+                                }
                             }
                         }
-                        let items = files.names(&name).map_err(storage)?;
-                        if name == "saves" {
-                            saves_items = items;
-                            continue;
-                        }
-                        for item in items.into_iter().filter(|i| !matches!(i.as_str(), "journal" | "lock")) {
-                            if let (true, Ok(objs)) = (item == "objects", files.names("start/objects")) {
-                                objs.into_iter()
-                                    .filter(|o| !object_name(o))
-                                    .for_each(|o| disclosure.omit(format!("start/objects/{o}")));
-                            } else {
-                                disclosure.omit(format!("start/{item}"));
-                            }
+                        _ => {
+                            root_omitted.push(name.clone());
+                            disclosure.omit(name);
                         }
                     }
-                    _ => disclosure.omit(name),
+                }
+                if let Some(c) = cache.as_deref_mut() {
+                    c.record(&watched, root_omitted, saves.is_some());
                 }
             }
             let (mut documents, mut carried_sel, at) =
@@ -2052,7 +2095,7 @@ impl Backup<'_> {
         self.validate()?;
         let mut job = Job { progress, stop };
         job.report(Phase::Capture, 0)?;
-        let mut source = Source::open(self, reader, folder, &job)?;
+        let mut source = Source::open(self, reader, folder, &job, None)?;
         let (plan, manifest) = source.plan(self, &mut job)?;
         source.emit(self, &plan, &manifest, out, &mut job)?;
         digest(self.read(out, None, &mut job)? == manifest, "checkpoint readback")?;
@@ -2105,7 +2148,7 @@ impl Backup<'_> {
         };
         let parent = held.path();
         let destination = parent.join(destination.file_name().ok_or_else(|| bad("no destination name"))?);
-        let mut source = Source::open(self, reader, folder, job)?;
+        let mut source = Source::open(self, reader, folder, job, None)?;
         // Compare the two held, resolved names. A Windows disk's input path
         // need not use the verbatim prefix of the reserved parent.
         if let Some(root) = &source.root {
@@ -2288,6 +2331,10 @@ impl Meter {
         };
         Reading { generation, capacity }
     }
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn tree_walks(&self) -> u64 {
+        self.index.tree_walks
+    }
 }
 
 /// Convenience for callers measuring a single fixed snapshot.
@@ -2373,6 +2420,33 @@ impl Tail {
         }
     }
 }
+#[derive(Default)]
+struct TreeCache {
+    dirs: Vec<(PathBuf, std::time::SystemTime)>,
+    root_omitted: Vec<String>,
+    objects_omitted: Vec<String>,
+    has_saves: bool,
+    hit: bool,
+}
+impl TreeCache {
+    fn fresh(&self, root: &Path) -> bool {
+        !self.dirs.is_empty()
+            && self.dirs[0].0 == root
+            && self.dirs.iter().all(|(p, t)| fs::metadata(p).and_then(|m| m.modified()).ok() == Some(*t))
+    }
+    fn record(&mut self, paths: &[PathBuf], root_omitted: Vec<String>, has_saves: bool) {
+        self.dirs = paths
+            .iter()
+            .filter_map(|p| fs::metadata(p).and_then(|m| m.modified()).ok().map(|t| (p.clone(), t)))
+            .collect();
+        if self.dirs.len() != paths.len() {
+            self.dirs.clear();
+        }
+        self.root_omitted = root_omitted;
+        self.has_saves = has_saves;
+        self.hit = false;
+    }
+}
 // Only a held, unchanged file can reuse measured native draft metadata.
 struct Index {
     scan: Scan,
@@ -2385,6 +2459,9 @@ struct Index {
     notes_end: u64,
     noted: u64,
     missing_bytes: u64,
+    tree: TreeCache,
+    #[cfg(any(test, feature = "test-hooks"))]
+    tree_walks: u64,
 }
 impl Index {
     fn new() -> Self {
@@ -2399,6 +2476,9 @@ impl Index {
             notes_end: 0,
             noted: 0,
             missing_bytes: 0,
+            tree: TreeCache::default(),
+            #[cfg(any(test, feature = "test-hooks"))]
+            tree_walks: 0,
         }
     }
     fn room(
@@ -2410,7 +2490,17 @@ impl Index {
     ) -> Result<BTreeMap<&'static str, Usage>> {
         job.check()?;
         b.validate()?;
-        let mut source = Source::open(b, reader, folder, job)?;
+        let was_fresh = reader
+            .source()
+            .ok()
+            .and_then(|f| f.root().and_then(|r| place::folder(r).ok()))
+            .is_some_and(|r| self.tree.fresh(&r));
+        self.tree.hit = was_fresh;
+        #[cfg(any(test, feature = "test-hooks"))]
+        if !was_fresh {
+            self.tree_walks += 1;
+        }
+        let mut source = Source::open(b, reader, folder, job, Some(&mut self.tree))?;
         check(self.scan.prefix.end <= source.prefix.end, "settled journal shrank")?;
         let rows = self.advance(b, &mut source, job)?;
         job.check()?;
@@ -2423,11 +2513,21 @@ impl Index {
         job: &mut Job<'_>,
     ) -> Result<BTreeMap<&'static str, Usage>> {
         let s = &mut self.scan;
-        for name in src.files.names("objects").map_err(storage)? {
-            job.check()?;
-            if !object_name(&name) {
-                src.disclosure.omit(format!("objects/{name}"));
+        if self.tree.hit {
+            for name in &self.tree.objects_omitted {
+                src.disclosure.omit(name.clone());
             }
+        } else {
+            let mut objects_omitted = Vec::new();
+            for name in src.files.names("objects").map_err(storage)? {
+                job.check()?;
+                if !object_name(&name) {
+                    let omitted = format!("objects/{name}");
+                    objects_omitted.push(omitted.clone());
+                    src.disclosure.omit(omitted);
+                }
+            }
+            self.tree.objects_omitted = objects_omitted;
         }
         src.journal.seek(SeekFrom::Start(s.prefix.end)).map_err(storage)?;
         while s.prefix.end < src.prefix.end {

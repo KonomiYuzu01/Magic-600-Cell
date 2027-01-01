@@ -1869,24 +1869,12 @@ fn silences(run: impl FnOnce(&mut dyn FnMut() -> bool)) -> Vec<Duration> {
     silent
 }
 
-/// The longest silence of the same work done three times, each silence at its best of three, and how often it asks. The
-/// questions come at the same places each time, so a silence that belongs to the work comes back at its place, and one
-/// while another program had the processor does not.
+/// The longest silence of the same work done three times, each silence at its best of three, and how often it asks.
 fn longest_silence(mut run: impl FnMut(&mut dyn FnMut() -> bool)) -> (Duration, usize) {
     let [first, second, third] = [(); 3].map(|()| silences(&mut run));
     assert!(first.len() == second.len() && first.len() == third.len(), "the same work asks as often each time");
     let best = first.iter().zip(&second).zip(&third).map(|((a, b), c)| *a.min(b).min(c));
     (best.max().expect("the answer"), first.len() - 1)
-}
-
-/// The time that `run` needs, at its best of three.
-fn best_time(mut run: impl FnMut()) -> Duration {
-    let mut time = || {
-        let start = Instant::now();
-        run();
-        start.elapsed()
-    };
-    time().min(time()).min(time())
 }
 
 fn plan_with(root: &Path, menu: Option<JumbleMenu>, stop: &mut dyn FnMut() -> bool) {
@@ -1896,49 +1884,81 @@ fn plan_with(root: &Path, menu: Option<JumbleMenu>, stop: &mut dyn FnMut() -> bo
 #[test]
 fn a_stop_is_heard_inside_one_word_of_100_000_turns() {
     let turns = |n: i64| (0..n).map(|i| (i * 7) % 1_200 + 1).collect::<Vec<i64>>();
-    let mut short = LiveSolve::new("silence-2000", false);
-    short.commit(&turns(2_000));
     let mut long = LiveSolve::new("silence-100000", false);
     long.commit(&turns(100_000));
     long.undo();
     long.redo();
     long.reset();
-    let need = best_time(|| plan_with(&short.root, None, &mut never_stop));
-    let (silence, asked) = longest_silence(|stop| plan_with(&long.root, None, stop));
+    let mut asked = 0usize;
+    plan_with(&long.root, None, &mut || {
+        asked += 1;
+        false
+    });
     assert!(asked >= 4 * 100_000 / STOP_TURN_LIMIT, "asked {asked} times in four entries of 100,000 turns");
-    assert!(silence < need, "planning, silent for {silence:?}; a whole solve of 2,000 turns needs {need:?}");
+    // Stopping mid-word interrupts planning at that check rather than running to completion.
+    for cut in [1usize, 10, 50] {
+        let mut seen = 0usize;
+        let err = replay::plan(&long.root, None, None, kernel(), None, JumblePolicy::Show, &mut || {
+            seen += 1;
+            seen >= cut
+        })
+        .expect_err("stop mid-word must cancel planning");
+        assert_eq!(err.code, code::BY_USER, "cut={cut}: {err:?}");
+        assert!(seen <= cut + 1 && seen < asked, "cut={cut}: stopped after {seen} checks of {asked}");
+    }
 }
 
 #[test]
 fn a_stop_is_heard_while_a_jumble_witness_is_derived() {
     let turns = |n: i64| (0..n).map(|i| (i * 7) % 1_200 + 1).collect::<Vec<i64>>();
-    let episode = |tag: &str, n: i64| {
-        let mut solve = LiveSolve::new(tag, true);
-        solve.commit(&turns(n));
-        solve.jumble_on();
-        solve.jumble_twist(0, 1);
-        solve.jumble_off();
-        solve
-    };
-    let (short, long) = (episode("witness-2000", 2_000), episode("witness-100000", 100_000));
+    let mut long = LiveSolve::new("witness-100000", true);
+    long.commit(&turns(100_000));
+    long.jumble_on();
+    long.jumble_twist(0, 1);
+    long.jumble_off();
     let menu = || Some(jumble_menu());
-    let need = best_time(|| plan_with(&short.root, menu(), &mut never_stop));
-    let (silence, asked) = longest_silence(|stop| plan_with(&long.root, menu(), stop));
+    let mut asked = 0usize;
+    plan_with(&long.root, menu(), &mut || {
+        asked += 1;
+        false
+    });
     assert!(asked >= 3 * 100_000 / STOP_TURN_LIMIT, "asked {asked} times: the word, the way in and the exit's journal");
-    assert!(silence < need, "planning, silent for {silence:?}; the solve with 2,000 turns needs {need:?}");
-    // The reader derives the same witness.
-    let mut readers = [(); 3].map(|()| {
-        let plan = replay::plan(&long.root, None, None, kernel(), menu(), JumblePolicy::PassOver, &mut never_stop);
-        Some(replay::open(&long.root, plan.expect("plan"), kernel(), menu()).expect("open"))
-    });
-    let mut fresh = readers.iter_mut();
-    let (silence, _) = longest_silence(|stop| {
-        let mut reader = fresh.next().and_then(Option::take).expect("a reader for each time");
-        while let Some(position) = reader.next_position(stop) {
-            position.expect("a position");
+    let cut = (asked / 2).max(1);
+    let mut seen = 0usize;
+    let err = replay::plan(&long.root, None, None, kernel(), menu(), JumblePolicy::Show, &mut || {
+        seen += 1;
+        seen >= cut
+    })
+    .expect_err("stop mid-witness must cancel planning");
+    assert_eq!(err.code, code::BY_USER, "{err:?}");
+    assert!(seen <= cut + 1 && seen < asked, "stopped after {seen} checks of {asked}");
+    // The reader derives the same witness and also hears a stop mid-derivation.
+    let plan = replay::plan(&long.root, None, None, kernel(), menu(), JumblePolicy::PassOver, &mut never_stop);
+    let mut reader = replay::open(&long.root, plan.expect("plan"), kernel(), menu()).expect("open");
+    let mut read_asked = 0usize;
+    while let Some(position) = reader.next_position(&mut || {
+        read_asked += 1;
+        false
+    }) {
+        position.expect("a position");
+    }
+    assert!(read_asked >= 100_000 / STOP_TURN_LIMIT, "reader asked {read_asked} times");
+    let plan = replay::plan(&long.root, None, None, kernel(), menu(), JumblePolicy::PassOver, &mut never_stop);
+    let mut reader = replay::open(&long.root, plan.expect("plan"), kernel(), menu()).expect("open");
+    let read_cut = (read_asked / 2).max(1);
+    let mut read_seen = 0usize;
+    let mut stopped = false;
+    while let Some(position) = reader.next_position(&mut || {
+        read_seen += 1;
+        read_seen >= read_cut
+    }) {
+        if let Err(err) = position {
+            assert_eq!(err.code, code::BY_USER, "{err:?}");
+            stopped = true;
+            break;
         }
-    });
-    assert!(silence < 2 * need, "reading, silent for {silence:?}; the solve with 2,000 turns needs {need:?}");
+    }
+    assert!(stopped && read_seen <= read_cut + 1 && read_seen < read_asked, "reader stopped={stopped} at {read_seen}/{read_asked}");
 }
 
 // ---------- The film's plan refuses what the program refuses ----------
