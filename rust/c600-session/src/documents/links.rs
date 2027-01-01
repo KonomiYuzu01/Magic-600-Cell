@@ -166,14 +166,17 @@ pub(super) fn follow(held: &mut impl Held, folder: &Path, stop: &AtomicBool) {
     let Some(root) = saves(folder) else { return };
     let Kept { documents, mut names, .. } = Kept::read(&root);
     let _ = held.with(|s| {
+        let mut given = false;
         for (id, link) in &documents {
             let Some(doc) = s.documents.get_mut(id) else { continue };
             let name = Path::new(link).file_name().and_then(|name| name.to_str());
             if doc.file.is_none() && doc.saved.is_some() && name.is_some() && doc.detached.as_deref() == name {
                 (doc.link, doc.was, doc.note) = (Some(link.to_owned()), names.remove(id), Some(FOLDER));
+                given = true;
             }
         }
-        s.inventory += 1;
+        // Where no text has a file, the opening changed nothing, and the end of the session has nothing to write.
+        s.inventory += u64::from(given);
         Ok(())
     });
     for id in documents.keys().take_while(|_| !stop.load(Ordering::Acquire)) {
