@@ -74,7 +74,7 @@ def session_id(start_dir: Path, task_id: str, state: dict) -> str:
 def make(task_id: str, program: Path, out: Path, *, channel: str = "script", name: str | None = None,
          start: Path | None = None, safe: bool | None = None, private: Path | None = None,
          client: list[str] | None = None, login: str = "", long: bool | None = None,
-         services: list[str] | None = None) -> Path:
+         services: list[str] | None = None, words: str | None = None) -> Path:
     """Creates disjoint unit/, worlds/, and records/ folders and unit.json validated by play.read."""
     is_long = task_id in check.LONG_IDS
     pool = check.load_long() if is_long else check.load(HERE / "tasks.json")
@@ -130,7 +130,7 @@ def make(task_id: str, program: Path, out: Path, *, channel: str = "script", nam
         "environment": env, "safe": (task_id in SAFE) if safe is None else bool(safe),
         "ready": {"session": session_id(start_dir, start_id, state), "services": list(SERVICES if services is None else services)},
         "private": str(private_path), "client": list(client or []), "login": str(login),
-        "record": {"folder": str(records_dir)},
+        "record": {"folder": str(records_dir)}, **({"words": words} if words else {}),
     }
     unit_path = unit_dir / "unit.json"
     unit_path.write_text(json.dumps(config, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
@@ -150,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--client", action="append", default=[], help="Claude Code's command, once for each part of it")
     parser.add_argument("--login", default="", help="the folder with the sign-in made for these runs")
     parser.add_argument("--service", action="append", default=None, help="a service that the program has to name, once for each")
+    parser.add_argument("--words", default=None, choices=check.LONG_RUNS, help="for a trial: the formal run whose words and limits it has")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--safe", action="store_true")
     mode.add_argument("--overlay", action="store_true")
@@ -157,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         path = make(args.task, args.program, args.out, channel=args.channel, name=args.unit,
                     start=args.start, safe=True if args.safe else False if args.overlay else None, private=args.private,
-                    client=args.client, login=args.login, services=args.service)
+                    client=args.client, login=args.login, services=args.service, words=args.words)
     except Exception as error:
         print(f"unit: {error}", file=sys.stderr)
         return 1

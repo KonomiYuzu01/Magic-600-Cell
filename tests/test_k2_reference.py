@@ -7,6 +7,7 @@ import copy
 import hashlib
 import itertools
 import json
+import math
 import os
 import re
 import struct
@@ -710,7 +711,7 @@ class Leaks(unittest.TestCase):
         planted = 0
         for script in SCRIPTS:
             for name, spec in script["operands"].items():
-                if spec["given_by"] == "script" and spec["value"] is not None:
+                if spec["given_by"] == "script" and spec["value"] is not None and spec["value"] not in check.PLAIN:
                     field, value = name.rsplit(".", 1)[-1], spec["value"]
                     for form in (f"{field} {value}" if isinstance(value, int) else str(value), json.dumps({field: value}, indent=1)):
                         found = check.leaks(script, form.replace("\\n", "\n").replace('\\"', '"'))
@@ -820,8 +821,9 @@ class Leaks(unittest.TestCase):
         self.assertEqual(check.marked(text("solver_prompt.md"), "reminder"), "Use `act` or `finish`.")
 
     def test_the_longest_times_are_the_sum_of_the_limits(self):
-        self.assertEqual(sum(task["limits"]["minutes"] for task in TASKS["tasks"]), 5 * 60 + 20)
-        self.assertIn("| 5 h 20 min | 5 h 20 min | 10 h 40 min |", text("packet.md"))
+        one, two = (sum(task["limits"]["minutes"] for task in check.of_run(TASKS, run)["tasks"]) for run in check.LONG_RUNS)
+        self.assertEqual((one, 2 * two), (5 * 60 + 20, 16 * 60 + 6))
+        self.assertIn("| 5 h 20 min | 5 h 20 min | 16 h 6 min |", text("packet.md"))
 
 
 HOME_LEDGER = spend.LEDGER
@@ -952,8 +954,8 @@ class Spending(unittest.TestCase):
 
     def test_the_caps_are_the_texts(self):
         self.assertEqual((spend.CAP, spend.UNIT_CAPS, spend.OUTPUT_LIMIT),
-                         (100 * spend.USD, {"M3": 8 * spend.USD, "M6": 4 * spend.USD}, 16_000))
-        self.assertEqual(7 * sum(spend.UNIT_CAPS.values()), 84 * spend.USD)
+                         (100 * spend.USD, {"M3": 8 * spend.USD, "M6": 4 * spend.USD, "ES": 55 * spend.USD, "EJ": 25 * spend.USD}, 16_000))
+        self.assertEqual(7 * (spend.UNIT_CAPS["M3"] + spend.UNIT_CAPS["M6"]), 84 * spend.USD)
         # The benchmark names one model: "a second model would measure something else".
         self.assertEqual(list(spend.PRICES), [spend.MODEL])
         # The reservation is (prompt x 8 + output limit x 20) / 1,000,000 dollars: 8 is the one-hour cache write.
@@ -994,7 +996,6 @@ class Spending(unittest.TestCase):
 
     def test_the_drivers_request_is_sent_as_it_was_reserved(self):
         # First turn settles output so the second turn may carry a thinking block (K2-12).
-        spend.send("run1/M3/1", body(3_000, 1_000, unit="run1/M3/1"), Api(usage(written=50, output=10)))
         cache = {"type": "ephemeral"}
         request = {
             "model": spend.MODEL, "max_tokens": 16_000, "inference_geo": "global", "service_tier": "standard_only", "stream": True,
@@ -1009,6 +1010,7 @@ class Spending(unittest.TestCase):
                              {"type": "tool_use", "id": "t", "name": "act", "input": {"keys": [1]}, "caller": {"type": "direct"}}]},
                          {"role": "user", "content": [
                              {"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "r"}]}]}]}
+        spend.send("run1/M3/1", request | {"messages": request["messages"][:1]}, Api(usage(written=50, output=10)))
         api = Api(usage(written=100, read=50, output=10))
         reply, booked = spend.send("run1/M3/1", request, api)
         self.assertEqual((json.loads(api.sent[0]), len(api.sent), booked["stop"]), (request, 1, None))
@@ -1215,20 +1217,23 @@ class Spending(unittest.TestCase):
         self.assertIsNone(spend.send("run1/M3/3", body(10_000, unit="run1/M3/3"), Api(usage(written=100, output=10)))[1]["stop"])
 
     def test_k2_12_thinking_blocks_own_unit_only_and_refuse_before_output(self):
-        def thinking_req(unit):
+        def thinking_req(unit, first="hi"):
             return {"model": spend.MODEL, "max_tokens": 1_000, "inference_geo": "global", "service_tier": "standard_only",
                     "metadata": {"user_id": unit},
-                    "messages": [{"role": "user", "content": "hi"},
+                    "messages": [{"role": "user", "content": first},
                                  {"role": "assistant", "content": [{"type": "thinking", "thinking": "", "signature": "sig"}]},
                                  {"role": "user", "content": "next"}]}
-        # Refused before this unit has settled output.
-        self.refuses("before this unit has settled output", "run1/M6/1", thinking_req("run1/M6/1"))
+        # Refused before this conversation has settled output.
+        self.refuses("before this conversation has settled output", "run1/M6/1", thinking_req("run1/M6/1"))
         # Another unit settles huge output (500,000); M6 settles 1,000.
         for n in range(5):
             unit = f"fill/M3/{n + 1}"
             spend.send(unit, body(10_000, unit=unit), Api(usage(written=1_000, output=16_000)))
-        spend.send("run1/M6/1", body(10_000, unit="run1/M6/1"), Api(usage(written=1_000, output=1_000)))
-        # The bound includes only M6's own 1,000 output, not fill's 80,000.
+        begun = thinking_req("run1/M6/1")
+        spend.send("run1/M6/1", begun | {"messages": begun["messages"][:1]}, Api(usage(written=100, output=1_000)))
+        # Another conversation of the same unit has none of its own yet: its thinking cannot be this one's.
+        self.refuses("before this conversation has settled output", "run1/M6/1", thinking_req("run1/M6/1", "anew"))
+        # The bound includes only the 1,000 output of this conversation, not fill's 80,000.
         self.lose("run1/M6/1", thinking_req("run1/M6/1"))
         row = json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1])
         self.assertLess(row["prompt_tokens"], 5_000)
@@ -1562,14 +1567,13 @@ class Spending(unittest.TestCase):
             self.lose(unit, body(size, unit=unit))
         for first in (null, gone):
             for task, size in (("M6", 210_000), ("M3", 460_000)):  # twice this is exactly the unit's cap
-                rest = size - 10 if first is null else size  # the unit's earlier output counts as prompt
-                with self.subTest(task=task, first=first):
+                with self.subTest(task=task, first=first):  # the second request begins another conversation, so the output of the first is no prompt of it
                     self.fresh()
                     unit = f"run1/{task}/1"
                     self.refuses(f"the cap of a unit of {task}", unit, body(2 * size + 40_001, unit=unit))
                     first(unit, size)
-                    self.refuses(f"the cap of a unit of {task}", unit, body(rest + 1, unit=unit))
-                    self.lose(unit, body(rest, unit=unit))
+                    self.refuses(f"the cap of a unit of {task}", unit, body(size + 1, unit=unit))
+                    self.lose(unit, body(size, unit=unit, system=[{"type": "text", "text": "anew"}]))
                     self.refuses(f"the cap of a unit of {task}", unit, body(3_000, 1, unit=unit))
                     self.lose(f"run1/{task}/2", body(3_000, unit=f"run1/{task}/2"))  # the run goes on
         # The same for the cap of all runs, whose rest is USD 5 here.
@@ -1924,11 +1928,13 @@ spend.send(UNIT, {request}, transport)
         with tempfile.TemporaryDirectory() as folder:
             for name in PUBLIC_FILES:
                 (Path(folder) / name).write_text(text(name), encoding="utf-8")
-            tampered = copy.deepcopy(doc)
-            tampered["tasks"][0]["brief"] += " Extra."
-            (Path(folder) / "long_units.json").write_text(json.dumps(tampered), encoding="utf-8")
-            found = check.check_leaks(TASKS, SCRIPTS, Path(folder))
-            self.assertTrue(any("what the solver of ES sees has changed" in e for e in found), found)
+            for change, names in ((lambda task: task.update(brief=task["brief"] + " Extra."), {"ES", "ES run2"}),
+                                  (lambda task: task["run2"]["demands"].append("Extra."), {"ES run2"}), (lambda task: task["run2"]["limits"].update(minutes=9), {"ES run2"})):
+                tampered = check.load(long_path)
+                change(tampered["tasks"][0])
+                (Path(folder) / "long_units.json").write_text(json.dumps(tampered), encoding="utf-8")
+                found = check.check_leaks(TASKS, SCRIPTS, Path(folder))
+                self.assertEqual({name for name in ("ES", "ES run2", "EJ", "EJ run2") if any(f"what the solver of {name} sees has changed" in e for e in found)}, names, found)
         # Planted hints, non-learner glossary words, heights beyond 4, orbit numbers, files and seeds fail.
         for uid, bad in (
             ("ES", "Start with orbit 6."),
@@ -1966,13 +1972,38 @@ spend.send(UNIT, {request}, transport)
             with self.subTest(more=more):
                 self.assertTrue(any(why in error for error in errors(**more)), errors(**more))
 
+    def test_both_runs_stay_describable(self):
+        """Run 1's words and limits are those that it was played with. Run 2 has half as many steps again, all orbits, and the demands in the task; its limits of
+        the long units are the owner's, and until they stand there none begins (test_k2_driver.py)."""
+        for doc in (TASKS, check.load(FOLDER / "long_units.json")):
+            one, two = (check.of_run(doc, run)["tasks"] for run in check.LONG_RUNS)
+            self.assertEqual([task["id"] for task in one], [task["id"] for task in two])
+            for first, second in zip(one, two):
+                with self.subTest(first["id"]):
+                    self.assertNotIn("run2", {*first, *second})
+                    self.assertEqual(len(first["passed"]), len(second["passed"]))
+                    changed = {name for name in first if name != "limits" and first[name] != second[name]}
+                    self.assertEqual(changed, {"M2": {"brief", "may_use", "passed"}, "ES": {"brief", "orbits"}, "EJ": {"brief"}}.get(first["id"], set()))
+                    self.assertEqual({name: second["limits"][name] for name in first["limits"]},
+                                     dict.fromkeys(first["limits"]) if first["id"] in check.LONG_IDS else {name: math.ceil(most * 1.5) for name, most in first["limits"].items()})
+        long_units = check.load(FOLDER / "long_units.json")["tasks"]
+        es, ej = (task["brief"] for task in check.load_long(run="run2")["tasks"])
+        self.assertNotRegex(es, r"\bO\d|three orbits only")
+        for brief, task in ((es, long_units[0]), (ej, long_units[1])):
+            self.assertTrue(brief.endswith(" ".join(task["run2"]["demands"])))
+        for number in ("95%", "900 commits", "100 hours", "35 orbits", "10 inputs", "4 inputs", "8 in nine of ten", "2 panels", "20 words", "one tenth", "half the time", "2 minutes"):
+            self.assertIn(number, es)
+        self.assertEqual(check.check_long(check.load_long(run="run2")), [])
+        self.assertEqual(TASKS["run2_limits"], [3, 2])
+
     def test_spend_unit_accepts_es_ej_refuses_bad_names_and_paid_and_keeps_m_rows(self):
         for good in ("run1/ES/1", "run2/EJ/1", "trial/ES/2", "run1/M1/1", "run2/M6/1"):
             self.assertIsNotNone(spend.UNIT.fullmatch(good), good)
         for bad in ("run1/ES1/1", "run1/MES/1", "run1/EJ4/1", "run1/EJ-h1/1", "run1/ES/0", "ES/1"):
             self.assertIsNone(spend.UNIT.fullmatch(bad), bad)
         # Paid channel refuses ES and EJ before calling transport, while M-unit caps and tasks stay unchanged.
-        self.assertEqual(spend.UNIT_CAPS, {"M3": 8 * spend.USD, "M6": 4 * spend.USD})
+        self.assertEqual(spend.UNIT_CAPS, {"M3": 8 * spend.USD, "M6": 4 * spend.USD, "ES": 55 * spend.USD, "EJ": 25 * spend.USD})
+        self.assertEqual(spend.UNIT_CAPS["ES"] + spend.UNIT_CAPS["EJ"], spend.RUN_CAPS["run2"])
         self.assertEqual(spend.LEDGER_FORMAT, "m600-k2-spend/5")
         self.assertEqual([t["id"] for t in TASKS["tasks"]], [f"M{n}" for n in range(1, 12)])
         self.assertEqual(sum(t["limits"]["minutes"] for t in TASKS["tasks"]), 320)
@@ -1983,7 +2014,7 @@ spend.send(UNIT, {request}, transport)
                 spend.Ledger().create()
                 for unit in ("run1/ES/1", "run1/EJ/1"):
                     api = Api()
-                    with self.assertRaisesRegex(spend.Refused, "no paid unit"):
+                    with self.assertRaisesRegex(spend.Refused, "on the subscription alone"):
                         spend.send(unit, body(3_000, unit=unit), api)
                     self.assertEqual(api.sent, [])
                 # Existing M3 ledger rows still reserve, settle, and share caps as before.

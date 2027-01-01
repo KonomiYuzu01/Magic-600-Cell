@@ -1,4 +1,4 @@
-"""The fault drill of K2's long units (k2_drill.py) in its short form, for each pull request: under 60 seconds.
+"""The fault drill of K2's long units (k2_drill.py) in its short form, for each pull request: about two minutes.
 
 One case for each kind of place and each kind of fault, the named cases that stand for a repair of the driver, and the test of the drill itself: for
 each of its checks a fault is planted that this check has to see, and it has to be red. Most are planted in what a run without a fault has left (the
@@ -50,7 +50,7 @@ class Case(unittest.TestCase):
 class Short(Case):
     def test_every_kind_of_place_and_of_fault_once(self) -> None:
         kinds = {place.kind for place in self.drill.places}
-        self.assertEqual(kinds, {*drill.KINDS} - ({"file_copy"} if drill.REAL.copy is None else set()))
+        self.assertEqual(kinds, {*drill.KINDS} - {"api"} - ({"file_copy"} if drill.REAL.copy is None else set()))
         left, cases = {*kinds, *drill.FAULTS}, []
         while left:  # the later the sitting of a fault is, the shorter is the run
             place, fault = max(self.drill.cases, key=lambda case: (len({case[0].kind, case[1]} & left), case[0].number))
@@ -191,6 +191,31 @@ class Short(Case):
         for name in NAMED:
             with self.subTest(name):
                 self.assertEqual(drill.NAMED[name](self.drill).found, [])
+
+
+class Carried(unittest.TestCase):
+    """The same unit when the subscription's quota ends in the middle, and it goes on over the API until that is there again."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.drill = drill.Drill(carry=True)
+        cls.addClassCleanup(cls.drill.close)
+
+    def test_every_fault_of_the_api_once_and_the_ends_of_the_quota(self) -> None:
+        left = {(place.op, fault) for place, fault in self.drill.cases if place.kind == "api"}
+        self.assertEqual(left, {(op, fault) for op, faults in drill.API.items() for fault in faults})
+        left = {fault for _, fault in left} | {"quota", "near"}
+        for place, fault in reversed(self.drill.cases):  # the later the sitting of a fault is, the shorter is the run
+            if fault in left and (place.kind == "api" or fault in ("quota", "near")):
+                left.discard(fault)
+                with self.subTest(place=str(place), fault=fault):
+                    self.assertEqual(self.drill.single(place, fault).found, [])
+        self.assertEqual(left, set())
+
+    def test_the_named_cases(self) -> None:
+        for name in ("no-key", "the-cap-of-the-unit", "the-quota-ends-twice"):
+            with self.subTest(name):
+                self.assertEqual(drill.CARRIED_NAMED[name](self.drill).found, [])
 
 
 class Red(Case):

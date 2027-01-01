@@ -60,8 +60,13 @@ TOOLS = {tool["name"]: tool for tool in check.load(HERE / "tools.json")}
 MESSAGES = (HERE / "solver_prompt.md").read_text(encoding="utf-8")
 ACTIONS, TEXT, NOTE = 8, 1_000, 8_000  # actions in a list, characters in one text, characters in a note
 # A long unit takes a new conversation after so many decisions, and says so for the last ones. A decision with its picture weighs up to
-# 2,000 tokens (1,400 in the measured unit), and a conversation holds 1,000,000: the client shall never have to shorten or end it.
-TALK, NEAR = 250, 10
+# 2,000 tokens (1,800 in run 1). The client shortened run 1's conversations by itself, at some 360,000 tokens, after 177 to 203 decisions. This is
+# before that, so what the solver knows of its work is its own note and not the client's.
+TALK, NEAR = 160, 10
+# Over the API each decision pays for all that was said before it. With the numbers of run 1 a decision costs USD 0.05 in a conversation of 80 and
+# 0.07 in one of 250, and each new one costs its entry of about 0.5.
+PAID_TALK = 80
+PAID = "paid"  # the way over the API; the other one is the unit's own, "subscription"
 SETTLE = 0.25  # seconds between two actions of a list: what the first one brings needs a moment to come up
 # Where the unit has a private record, the next action also waits for the result of the last commit to stand on the screen: the judge asks for
 # that of each. In the first run it took 0.8 seconds at most after commits of 1.8, and the program said within 0.2 that a result would come.
@@ -108,7 +113,7 @@ REASONS = {
 # disk, the clock, a machine that sleeps, the program, a driver that is killed) is a pause, and the next start goes on. Beside these a private
 # record that contradicts itself ends it, as "incomplete evidence" (`Unit.became`).
 ENDS = {
-    "the solver's own end": ("finish", "two replies without a call", "the solver closed the program", "closed over unsaved text"),
+    "the solver's own end": ("finish", "two replies without a call"),
     "a used-up limit": ("decisions used up", "actions used up", "minutes used up"),
     "evidence that contradicts itself": ("damaged evidence",),
     "another program or start state": ("wrong identity", "sample data")}
@@ -133,7 +138,7 @@ class Stop(Exception):
         super().__init__(reason, note)
         self.reason, self.note = reason, note
         self.kind, self.stops_run = REASONS[reason]
-
+        self.quota = None  # the window of the quota that is used up, if that is why (`serve.window`)
 
     @property
     def passing(self) -> bool:
@@ -272,14 +277,15 @@ def tools(long: bool) -> list[dict]:
     return [tool for tool in TOOLS.values() if long or tool["name"] != "note"]
 
 
-def opening(task: dict, cards: str, start: dict) -> str:
+def opening(task: dict, cards: str, start: dict, long: bool = False) -> str:
     """The prompt with its three places filled. The names of the start state stand on lines of their own under the brief. Without a
-    brief it is the entry's, which tells the level's cards alone. In a `formal` run a last line says what does not count there."""
+    brief it is the entry's, which tells the level's cards alone. In a `formal` run a last line says what does not count there.
+    A short task that speaks of a practice copy has one prepared; the solver of a long unit opens its own."""
     if not task["brief"]:
         return check.marked(MESSAGES, "entry").replace("{cards of your level}", cards or "No prior lessons")
     named, wanted, brief = start.get("named"), task.get("named", {}), task["brief"]
     if not isinstance(named, dict) or set(named) != set(wanted) or type(start.get("history")) is not int \
-            or bool(start.get("practice_fixture")) != ("practice copy" in brief):
+            or bool(start.get("practice_fixture")) != ("practice copy" in brief and not long):
         raise Stop("fixture", "the start state does not say what it has to")
     brief += "\n" if named else ""
     for name, what in wanted.items():
@@ -313,7 +319,8 @@ def unready(ready: object, wanted: dict) -> list[Stop]:
 
 def unlike(facts: dict, wanted: dict) -> list[Stop]:
     """All that this start shows of itself and that is not as the run's seal has it. What a start does not show is not proven."""
-    others = {name: facts.get(name) for name in wanted if facts.get(name) != wanted[name]}
+    facts = {name: {one: value.get(one) for one in wanted[name]} if isinstance(value := facts.get(name), dict) else value for name in wanted}
+    others = {name: facts[name] for name in wanted if facts[name] != wanted[name]}
     silent = [name for name, value in others.items() if value is None]
     found = [Stop("incomplete evidence", f"the program does not show its {', '.join(silent)}")] if silent else []
     others = {name: value for name, value in others.items() if value is not None}
@@ -345,14 +352,19 @@ def finished(name: str, given: object) -> str | None:
     return given["statement"] if name.removeprefix(PREFIX) == "finish" and not misfit(given, schema, schema.get("$defs", {}), "the input") else None
 
 
-def opening_faults(ready: object, facts: dict, start: dict | None) -> list[Stop]:
-    return unready(ready, start["ready"]) + unlike(facts, start.get("shows", {})) if start else []
+def opening_faults(ready: object, facts: dict, start: dict | None, goes_on: bool = False) -> list[Stop]:
+    """A unit that goes on for days does not end over what somebody can put right: another card or screen is a pause. And its customisations are the
+    solver's own by then: a power cut can tear their file, and the program lays it aside and goes on without it, which `facts` says."""
+    if not start:
+        return []
+    found = unlike(facts, {name: value for name, value in start.get("shows", {}).items() if name != "overlay" or not goes_on})
+    return unready(ready, start["ready"]) + [Stop("incomplete evidence", one.note) if goes_on else one for one in found]
 
 
-def exit_faults(code: int, sent: bool, reopens: bool, asked: bool = True) -> list[Stop]:
-    """`asked`: whether the solver closed the program. A unit that goes on asks the program for that, because it also ends in good order if Windows or
-    a person at the machine closes it, and that is no end of the solver's: the program is opened again, and the solver is told."""
-    if not asked and sent and code in (0, UNSAVED_EXIT):
+def exit_faults(code: int, sent: bool, reopens: bool, goes_on: bool = False) -> list[Stop]:
+    """In a unit that goes on the program is opened again after every exit in good order, and the solver is told: one wrong key would else end a unit of
+    thirty hours, and Windows or a person at the machine may have closed it as well. Whoever wants to end such a unit says `finish`."""
+    if goes_on and sent and code in (0, UNSAVED_EXIT):
         return []
     if code or not sent:
         return [Stop(UNSAVED if sent and code == UNSAVED_EXIT else "crash", f"exit code {code}")]
@@ -499,17 +511,17 @@ class Before(Decisions):
             if kind == "end":
                 found, closed = [Stop(reason, note) for reason, note in ([row["reason"], row["note"]], *row["also"], *row.get("beside", ()))], False
             elif kind == "opened":
-                opened, sent, met = True, False, opening_faults(row["ready"], row["facts"], start)
+                opened, sent, met = True, False, opening_faults(row["ready"], row["facts"], start, goes_on)
             elif kind in ("seen", "became"):
                 sent = kind == "became" and (sent or bool(row["events"]))
                 if "failure" in row:
                     met = [Stop(*row["failure"])]
                 elif "exit_code" in row and row is here[-1]:  # killed before come_back wrote exit, and so before it asked
-                    met = exit_faults(row["exit_code"], sent, reopens, not goes_on)
+                    met = exit_faults(row["exit_code"], sent, reopens, goes_on)
             elif kind == "let go":
                 met = key_faults(row["outcome"])
             elif kind == "exit":
-                opened, met = False, exit_faults(row["code"], sent, reopens, row.get("asked", True))
+                opened, met = False, exit_faults(row["code"], sent, reopens, goes_on)
             elif kind == "closed":
                 met = close_faults(opened, row["code"], row["ended"])
                 opened, closed = False, True
@@ -534,7 +546,7 @@ class Unit(Decisions):
     """A unit named `name` (`<run>/<task>/<number>`). `task` is what `check.solver_view` answers, or ENTRY, `cards` the text of
     cards.py and `start` the start state: `named`, `history` and `practice_fixture` of fixtures.py's record, in `ready` what the
     program has to say of itself, in `program` the digest of the list of its files, in `shows` what each start has to show of itself,
-    and in `formal` whether the run is one of the two that count. `search` answers where a private text stands,
+    in `formal` whether the run is one of the two that count, and in `text` the version and the digest of the file that the task comes from. `search` answers where a private text stands,
     `rest` whether a person wants a pause, and `channel` names who plays: a script's unit is never a solver's. `goes_on` says that ENDS alone end it
     and all else is a pause: so it is with a `long` unit and with an entry of one."""
 
@@ -544,8 +556,8 @@ class Unit(Decisions):
         self.name, self.task, self.start, self.window, self.evidence = name, task, start, window, evidence
         self.goes_on = long if goes_on is None else goes_on
         self.search, self.long, self.rest, self.clock = search, long, rest, clock
-        self.prompt, self.tools = opening(task, cards, start), tools(long)
-        self.pins = {"unit": name, "channel": channel, "long": long, "limits": task["limits"], "program": start.get("program"), **{
+        self.prompt, self.tools = opening(task, cards, start, long), tools(long)
+        self.pins = {"unit": name, "channel": channel, "long": long, "limits": task["limits"], "program": start.get("program"), **start.get("text", {}), **{
             what: record.sha(json.dumps(value, sort_keys=True).encode())
             for what, value in (("prompt", self.prompt), ("tools", self.tools), ("start", start))}}
         self.reopens = allow_restart or "close the program" in task["brief"]
@@ -557,6 +569,8 @@ class Unit(Decisions):
         self.sent, self.opened, self.told, self.frame, self.size = False, False, "", None, 0
         self.shown, self.given = {}, None  # the last look, and the last one that the solver was told of
         self.ends, self.dead = [], None
+        # How long this conversation is, which way it goes, when a paid one has to go back to the subscription, and which quota is as good as used up.
+        self.lasts, self.way, self.back_at, self.quota = TALK, channel, None, None
         self.said = None  # the statement of a `finish` that was counted: from there on nothing but this can end the unit
         self.gap = None  # why a row did not get to the disk: none comes after it, and the next driver goes on from the last one that did
         self.forfeit, self.recorded = was.lost, was.recorded  # whether the private record contradicts itself, and whether there is one
@@ -759,7 +773,7 @@ class Unit(Decisions):
             ready = self.window.open()
         self.opened, self.sent, facts = True, False, self.facts()
         self.note("opened", ready=ready, facts=facts)
-        self.meet(opening_faults(ready, facts, self.start) + self.private())
+        self.meet(opening_faults(ready, facts, self.start, self.goes_on) + self.private())
         self.window.previews()  # a program that does not count them is played no further
 
     def see(self) -> tuple[bytes, dict]:
@@ -792,12 +806,11 @@ class Unit(Decisions):
         self.meet(key_faults(self.did("let go", self.window.neutral)))
 
     def come_back(self, gone: Exited) -> None:
-        """Opens the program again after a clean exit, if the brief asks to close it. The exit is the solver's only if an input went
-        in and nobody has seen the window since; in a unit that goes on only if the program itself names the press that it closed at."""
+        """Opens the program again after a clean exit, if the brief asks to close it, and always in a unit that goes on. The exit is the solver's
+        only if an input went in and nobody has seen the window since. Whether the program names the press that it closed at stands in `asked`."""
         self.opened = False
-        asked = not self.goes_on or bool(self.record and self.record.asked())
-        self.note("exit", code=gone.code, **({"asked": asked} if self.goes_on else {}))
-        self.meet(exit_faults(gone.code, self.sent, self.reopens, asked))
+        self.note("exit", code=gone.code, **({"asked": bool(self.record and self.record.asked())} if self.goes_on else {}))
+        self.meet(exit_faults(gone.code, self.sent, self.reopens, self.goes_on))
         self.open()
 
     # -- the replies --
@@ -823,17 +836,34 @@ class Unit(Decisions):
         instead, and one that a person wants to pause rests here: between two decisions, with every key up."""
         self.proven()
         self.over()
-        if self.long and (self.rest() or self.talked >= TALK):
+        if self.back_at and self.clock.time() >= self.back_at:
+            self.shorten()
+        if self.long and (self.rest() or self.talked >= self.lasts):
             raise Stop("paused")
         self.told = self.left()
         said = f"{text}\n{self.told}" if text else self.told
-        if self.long and TALK - self.talked <= NEAR:
-            said += f"\nDecisions left in this conversation: {TALK - self.talked}. The work goes on in a new one, with your last note."
+        if self.long and self.lasts - self.talked <= NEAR:
+            said += f"\nDecisions left in this conversation: {self.lasts - self.talked}. The work goes on in a new one, with your last note."
         self.note("told", text=said, frame=self.frame if picture else None, seen=self.shown["seen"] if picture else None)
         if picture:
             self.given = {"told": self.evidence.count, **self.shown}
         self.proven()  # this row may be the one that the record has no place for
         return [picture, said] if picture else [said]
+
+    def goes_by(self, way: str, back_at: float | None = None) -> None:
+        """This start plays the unit that way. A paid conversation is shorter, and ends once the subscription goes on at `back_at`."""
+        self.way, self.back_at = way, back_at
+        self.lasts = min(TALK, PAID_TALK) if way == PAID else TALK
+
+    def shorten(self) -> None:
+        """This conversation ends as if it had been long: the solver is told of its last decisions, and has the time for a note."""
+        self.lasts = min(self.lasts, self.talked + NEAR)
+
+    def hurry(self, quota: dict | None) -> None:
+        """What the client says of the quota. One that is as good as used up ends the conversation before it is used up, so that nothing breaks off."""
+        self.quota = quota
+        if quota:
+            self.shorten()
 
     def spend(self, what: str, reply: dict, ids: list[str], **fields: object) -> None:
         """Counts a decision. A reply that comes after a limit is none. `on` is the last picture that the solver was given before it."""
@@ -841,7 +871,7 @@ class Unit(Decisions):
         self.over()
         self.decision(what, ids)
         self.talked += 1
-        self.note("decision", what=what, reply=reply.get("id"), ids=ids, on=self.given, **fields)
+        self.note("decision", what=what, reply=reply.get("id"), ids=ids, on=self.given, **fields, **({"way": self.way} if self.goes_on else {}))
         if stop := self.silent_stop():
             raise stop
 
@@ -995,6 +1025,7 @@ class Unit(Decisions):
         try:
             self.until = self.clock.monotonic() + PREPARE
             self.note("began", pins=self.pins, unknown=self.unknown, resume_end=self.long, **({"left": self.lacks} if self.goes_on and self.lacks else {}),
+                      **({"way": self.way} if self.goes_on else {}),
                       code={path.name: record.sha(path.read_bytes()) for path in sorted(HERE.glob("*.py"))})
             if self.record:
                 self.note("record", **self.record.begin(self.evidence.rows))
@@ -1055,8 +1086,8 @@ class Unit(Decisions):
         unit's end from it.
 
         A unit that goes on ends for ENDS alone, and also if its private record contradicts itself. What else went wrong with such an end stands in
-        `beside` and takes nothing from it. Without one the unit rests, and so it does if its end did not get to the disk: the next start writes
-        it down. `stops_run` tells a person of it, and a pause goes on all the same."""
+        `beside` and takes nothing from it. Without one the unit rests, and so it does if its end did not get to the disk, or its private record is still
+        open (`end`): the next start writes it down. `stops_run` tells a person of it, and a pause goes on all the same."""
         ends = [self.called(one) for at, one in enumerate(self.ends)  # each step after a row that is missing meets that again, and it is said once
                 if one.note != self.gap or all(before.note != self.gap for before in self.ends[:at])]
         others = [one for one in ends if one.reason == UNSAVED and (not self.goes_on or one.note.startswith(AT_END))]
@@ -1074,6 +1105,7 @@ class Unit(Decisions):
         return {"unit": self.name, "class": "paused" if pause else end.kind, "reason": end.reason, "stops_run": stops, "note": end.note,
                 "also": [[one.reason, one.note] for one in ends if one is not end and one not in beside],
                 **({"beside": [[one.reason, one.note] for one in beside]} if beside else {}), **({"starts": idle} if idle else {}),
+                **({"quota": self.quota} if pause and self.quota else {}),
                 "report": self.report, "used": self.used, "refused": self.refused, "minutes": round(self.seconds() / 60, 3),
                 **({"record": self.record.state()} if self.record else {}), **({"private": self.found} if self.found else {})}
 
@@ -1095,6 +1127,11 @@ class Unit(Decisions):
                 self.ends.append(error)
             except (Exception, KeyboardInterrupt) as error:
                 self.ends.append(Stop(self.ruled(reason, error.__class__), fault(error)))
+        end = self.became()
+        if self.goes_on and end["class"] != "paused" and not self.gap and not self.forfeit and self.record and self.record.begun and self.record.state() == "open":
+            # The unit's end is on the disk, and its proof is not. With a result no later start would touch it, so there is none yet: the next one closes the
+            # record and writes the result, as it does where a driver died here.
+            return end | {"class": "paused", "reason": "incomplete evidence", "note": f"the private record stays open: {self.record.lost}", "head": None}
         try:
             return self.became() | {"head": self.note("result", **self.became())}
         except Stop as late:  # nobody can trust the evidence, whatever else happened

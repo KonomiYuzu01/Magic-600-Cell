@@ -13,6 +13,8 @@ how a unit may end: by its `finish`, or by one of three other ends that a named 
     python -B tests/k2_drill.py --shard 1/2       the first of two halves, for two processes
     python -B tests/k2_drill.py --list [WORD]     the places and how many cases they make; with a word, each case whose place has it
     python -B tests/k2_drill.py --case 812:die_after | --pair 17 | --named reminder     one case alone; --rows shows its evidence
+    python -B tests/k2_drill.py --carry [...]     the same unit with a quota that ends in its middle: conduct.py, the real one, starts play.py, and the
+                                                  unit goes on over the API and back (`Wire`); its places are those that only this way has
 
 Two places count as one for a fault if the driver does the same at both and leaves the same behind (`same`). Standard library only.
 """
@@ -54,9 +56,11 @@ sys.path[:0] = [str(K2), str(ROOT / "tests")]
 
 import cards  # noqa: E402
 import check  # noqa: E402
+import conduct  # noqa: E402
 import driver  # noqa: E402
 import fakes  # noqa: E402
 import fixtures  # noqa: E402
+import paid  # noqa: E402
 import play  # noqa: E402
 import private_record  # noqa: E402
 import record  # noqa: E402
@@ -73,6 +77,9 @@ HOME = f"C:\\Users\\{USER}"
 TALK, NEAR = 6, 2  # the decisions of a conversation here, so that the unit changes it once
 LIMITS = {"decisions": 20, "actions": 100, "minutes": 20}
 QUOTA_WAIT, MOST_TIME, MOST_STARTS = 5 * 3600, 200_000.0, 9
+# With --carry: the decisions of a conversation over the API, and the seconds of a reply there, until the quota begins anew, and up to which the real
+# conduct.py waits instead. So one paid conversation ends because it is long, and the next one because the subscription goes on.
+PAID_TALK, THINKS, ANEW, SOON = 4, 15, 170, 20
 
 
 class Died(BaseException):
@@ -116,6 +123,7 @@ TURNS: list[dict] = [
     {"calls": [FINISH]},
 ]
 ENTRY = [{"calls": [["finish", {"statement": "I looked around."}]]}]
+CARRIED = [{name: how for name, how in turn.items() if name != "quota_after"} | ({"quota_after": True} if number == 1 else {}) for number, turn in enumerate(TURNS)]
 
 
 def at(x: int, y: int) -> tuple:
@@ -159,15 +167,19 @@ class Place:
     inside: bool
     nth: int
     site: str
+    at: float = 0.0  # when, by the clock here
 
     def __str__(self) -> str:
         return f"{self.number} ({self.part}, sitting {self.sitting}, {'in' if self.inside else 'after'} {self.phase!r}: {self.op} {self.target})"
 
 
 KINDS = ("file_write", "file_read", "file_copy", "file_rename", "file_sync", "client_start", "client_send", "client_reply", "window_send",
-         "window_draw", "program_start", "program_look", "program_close", "clock")
+         "window_draw", "program_start", "program_look", "program_close", "clock", "api")
 FAULTS = ("die_after", "truncated", "os_error", "disk_full", "disk_busy", "silence", "duplicate", "signal", "lost", "crash", "late")
 CHANGES = ("file_write", "file_copy", "file_rename", "client_start", "client_send", "window_send", "program_start", "program_close")
+MORE = ("quota", "near", "busy", "poor")  # with --carry: the quota is used up, or nearly; the API has no room, or the account has no money
+API = {"connect": ("os_error", "silence"), "request": ("die_after", "os_error", "silence", "busy", "poor"), "answer": ("os_error", "silence", "late"),
+       "read": ("die_after", "truncated", "os_error")}
 
 
 PLAYS = ("told", "reply", "decision", "input", "became", "left", "let", "seen", "refused", "moment", "note")  # the rows between the first picture and the end
@@ -193,8 +205,14 @@ def same(place: Place, fault: str) -> tuple | None:
     silence, signal   What the driver waits for is the same after the same row in the same conversation.
     lost        Each event of the task, a drag's moves as above.
     duplicate   It ends the unit or changes nothing: once for each kind of word after each row.
-    crash, late What the driver sees next decides: once for each kind of look, picture, event or wait after each kind of row."""
+    crash, late What the driver sees next decides: once for each kind of look, picture, event or wait after each kind of row.
+    quota, near The client says it in place of a word, or before it: at each of its words.
+    at the API  A death at each request and each answer, because each costs money; all else at the first and at a later one of a conversation."""
     kind, target, task, about = place.kind, place.target, place.part == "task", place.phase.partition(" ")[0]
+    if kind == "api":
+        return (place.part, place.sitting, place.op, place.nth if fault == "die_after" else min(place.nth, 2)) if fault in API[place.op] else None
+    if fault in MORE:
+        return (place.part, place.sitting, place.phase, place.op) if kind == "client_reply" and fault in ("quota", "near") else None
     where = (place.part, 0 if not task else place.sitting if about in PLAYS else min(place.sitting, 2))
     call, fresh = (kind, place.op, target), target.endswith("(new)")
     each = (*where, place.phase, place.inside, *call, min(place.nth, 2) if target == "move" else place.nth)
@@ -268,6 +286,7 @@ class Probe:
         self.refused: dict[str, tuple[float, type[OSError]]] = {}  # until when the system refuses a file, and with which error
         self.full: dict[str, float] = {}  # until when there is no room for more in it
         self.lasts = 0.0  # of the last fault that fell
+        self.ill = "", 0.0  # what the API answers to every request, and until when
 
     def begin(self) -> None:
         self.sitting, self.folder, self.phase, self.inside, self.dead = self.sitting + 1, "", "the start", False, False
@@ -330,7 +349,7 @@ class Probe:
             name = Path(frame.f_code.co_filename)  # the line that wanted it, and not the helpers that all calls to the disk go through
             site = f"{name.name}:{frame.f_lineno}" if name.parent == K2 and frame.f_code.co_name not in HELPERS else ""
             frame = frame.f_back
-        place = Place(self.number, kind, op, target, self.sitting, self.part, self.phase, self.inside, self.alike[alike], site)
+        place = Place(self.number, kind, op, target, self.sitting, self.part, self.phase, self.inside, self.alike[alike], site, self.clock.now)
         if self.keep:
             self.places.append(place)
         fault = next((one for one in self.faults if not one.place and self.falls(one, place)), None)
@@ -343,6 +362,8 @@ class Probe:
             raise error(errno.EACCES if error is PermissionError else errno.EIO, "the system refuses it", path)
         if fault.kind == "disk_full":
             self.full[path] = self.clock.now + (fault.lasts or LASTS)
+        if fault.kind in ("busy", "poor"):
+            self.ill = fault.kind, self.clock.now + fault.lasts
         if fault.kind == "os_error" and not kind.startswith("client_"):
             raise OSError(errno.EIO, "the system says no")
         return fault.kind
@@ -376,15 +397,20 @@ class Clock:
 
     def time(self) -> float:
         self.probe.alive()
-        return 1_800_000_000.0 + self.now
+        return 1_800_000_000.0 + self.now  # Run.began
 
     def perf_counter_ns(self) -> int:
         self.probe.alive()
         self.ticks = max(self.ticks + 1_000, round(self.now * 1e9))
         return self.ticks
 
+    off: float | None = None  # when the machine goes off while nothing but conduct.py runs
+
     def pass_(self, seconds: float) -> None:
         self.now += max(0.0, seconds)
+        if self.off is not None and self.now >= self.off and self.probe.quiet:
+            self.off = None
+            raise Died
         if self.now > MOST_TIME:
             raise Hangs
 
@@ -805,6 +831,7 @@ class Client:
         self.entry = "Nobody has given you a task" in self.prompt
         self.words: list[tuple] = []  # what it is going to say: the kind of the word, and how
         self.calls, self.call, self.after, self.shown, self.silent, self.wait, self.waited = [], None, {}, False, False, None, False
+        self.whole = {"calls": []}
 
     def ask(self, method: str, **params: object) -> tuple:
         meta = {"io.modelcontextprotocol/protocolVersion": serve.MODERN, "io.modelcontextprotocol/clientCapabilities": {}}
@@ -843,29 +870,31 @@ class Client:
         after, self.after = self.after, {}
         if after.get("quota_after") and not self.run.state.quota_was:
             self.run.state.quota_was = True
+            self.run.state.full = self.run.clock.now + (ANEW if self.run.carry else QUOTA_WAIT)
             self.words += [("quota", self.quota("rejected")), ("", None)]  # and then nothing more
             return
+        if self.run.carry and self.run.clock.now < self.run.state.full:
+            self.words += [("", self.quota("rejected")), ("", None)] if not self.run.state.near else [("", self.quota("allowed_warning"))]
+            if not self.run.state.near:
+                return
         self.replies(said)
 
     def tools(self) -> list[str]:
         return ["act", "finish"] if self.entry else ["act", "finish", "note"]
 
-    @staticmethod
-    def quota(status: str) -> tuple:
-        return "report", {"type": "rate_limit_event", "rate_limit_info": {"status": status, "resetsAt": 1798534800, "rateLimitType": "five_hour",
-                                                                     "overageStatus": "rejected", "overageDisabledReason": "out_of_credits", "isUsingOverage": False}}
+    def quota(self, status: str) -> tuple:
+        anew = math.ceil(self.run.clock.time() - self.run.clock.now + self.run.state.full)
+        return "report", {"type": "rate_limit_event", "rate_limit_info": {
+            "status": status, "resetsAt": anew, "rateLimitType": "five_hour", "overageStatus": "rejected", "overageDisabledReason": "out_of_credits",
+            "isUsingOverage": False, "unifiedWindows": {"five_hour": {"utilization": 1.0 if status == "rejected" else 0.96, "resetsAt": anew, "status": status},
+                                                        "seven_day": {"utilization": 0.3, "resetsAt": anew + 400_000, "status": "allowed"}}}}
 
     def replies(self, said: str) -> None:
-        """The solver's next reply. Which decision it is, "Left:" says."""
-        turn, step = {"calls": []}, None
+        """The solver's next reply."""
         if self.trial:
-            turn = {"calls": [["finish", {"statement": "ready"}]]} if not self.call else turn
-        elif left := re.search(r"Left: (\d+) decisions", said):
-            turns, limit = (ENTRY, ENTRY_LIMITS) if self.entry else (self.run.turns, self.run.limits)
-            step = limit["decisions"] - int(left[1])
-            turn = turns[step] if step < len(turns) else {"calls": [FINISH]}
-        elif "one JSON object" in said:
-            turn = {"calls": {"stop_reason": "end_turn", "content": [{"type": "text", "text": fakes.REPORT}]}}
+            turn, step = {"calls": [] if self.call else [["finish", {"statement": "ready"}]]}, None
+        else:
+            turn, step = self.run.turn(said, self.entry)
         whole = fakes.reply(turn["calls"], self.run.count("replies"), serve.PREFIX)
         self.after = turn
         events = [("report", {"type": "stream_event", "event": event, "parent_tool_use_id": None}) for event in fakes.stream(whole, spend.MODEL)]
@@ -914,6 +943,12 @@ class Client:
             self.words.pop(0)
             return True
         fault = self.run.probe.at("client_reply", op, ("with a call" if self.whole["calls"] else "in words") * (op in ("begin", "end"))) if op and not self.waited else None
+        if fault in ("quota", "near"):
+            self.run.state.full, self.run.state.near = self.run.clock.now + ANEW, fault == "near"
+            self.inbox.put(self.quota("rejected" if fault == "quota" else "allowed_warning"))
+            self.silent = fault == "quota"
+            if self.silent:
+                return True
         self.waited = fault == "signal"  # a person asks for a rest, and the client says nothing for a moment
         if self.waited:
             self.run.rests = True
@@ -963,6 +998,95 @@ class Job:
         pass
 
 
+class Wire:
+    """http.client.HTTPSConnection to the API, and the same solver behind it: it knows of its work what the request holds, and no more. What reached the
+    API costs something, whether its answer comes back or not: `run.state.billed`."""
+
+    def __init__(self, run: Run) -> None:
+        self.run, self.sock, self.heard, self.cached = run, self, {}, {}
+
+    def __call__(self, host: str, timeout: float) -> Wire:
+        assert host == "api.anthropic.com"
+        self.settimeout(timeout)
+        return self
+
+    def settimeout(self, seconds: float) -> None:
+        self.patience = seconds
+
+    def close(self) -> None:
+        pass
+
+    def at(self, op: str) -> str | None:
+        fault = self.run.probe.at("api", op)
+        if fault == "silence":
+            self.run.clock.pass_(self.patience)
+            raise TimeoutError("timed out")
+        if fault == "late":  # the lid was closed for an hour, and the connection is gone
+            self.run.clock.pass_(3600)
+            raise ConnectionResetError("reset")
+        return fault
+
+    def connect(self) -> None:
+        self.at("connect")
+
+    def request(self, method: str, path: str, body: bytes, headers: dict) -> None:
+        assert (method, path, headers["x-api-key"]) == ("POST", "/v1/messages", KEY)
+        fault, asked = self.at("request"), json.loads(body)
+        ill, until = self.run.probe.ill
+        self.run.state.requests += 1
+        if fault in ("busy", "poor") or self.run.clock.now < until:
+            self.status, self.data = (529, b'{"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}') if ill == "busy" else (
+                400, b'{"type": "error", "error": {"type": "invalid_request_error", "message": "Your credit balance is too low."}}')
+        else:
+            self.status, self.data = 200, json.dumps(self.replies(asked)).encode()
+        self.length = len(self.data)
+        if fault == "die_after":
+            self.run.probe.die()
+
+    def replies(self, asked: dict) -> dict:
+        name, entry = spend.conversation(asked), "Nobody has given you a task" in asked["system"][0]["text"]
+        for message in asked["messages"][self.heard.get(name, 0):]:
+            for block in message["content"] if message["role"] == "user" else ():
+                if block["type"] == "tool_result":
+                    self.hears(asked, "answer", block["content"], block["is_error"])
+            self.hears(asked, "message", [block for block in message["content"] if block["type"] != "tool_result"] if message["role"] == "user" else [], False)
+        self.heard[name] = len(asked["messages"])
+        said = "\n".join(block["text"] for outer in asked["messages"][-1]["content"] for block in outer.get("content") or [outer] if block["type"] == "text")
+        turn, step = self.run.turn(said, entry)
+        self.run.clock.pass_(turn.get("sleep", 0))
+        whole = fakes.reply(turn["calls"], self.run.count("replies"))
+        now = fakes.tokens(asked, 1_500)
+        read = min(self.cached.get(name, 0), now)
+        self.cached[name] = now
+        self.run.state.billed += 200 * read + 5_000 * (now - read) + 20_000 * 1_500
+        self.run.saw("reply", {"id": whole["id"], "step": step, "way": paid.PAID, "content": whole["content"], "calls": [
+            [block["id"], block["name"], block["input"]] for block in whole["content"] if block["type"] == "tool_use"]})
+        return whole | {"type": "message", "role": "assistant", "model": asked["model"], "usage": {
+            "input_tokens": 0, "cache_creation_input_tokens": now - read, "cache_read_input_tokens": read, "output_tokens": 1_500,
+            "cache_creation": {"ephemeral_5m_input_tokens": now - read, "ephemeral_1h_input_tokens": 0}}}
+
+    def hears(self, asked: dict, how: str, blocks: list, refused: bool) -> None:
+        if blocks:
+            self.run.saw("given", {"prompt": asked["system"][0]["text"], "how": how, "text": "\n".join(block["text"] for block in blocks if block["type"] == "text"),
+                                   "refused": refused, "tag": self.run.api.tag, "pictures": [block["source"]["data"] for block in blocks if block["type"] == "image"]})
+
+    def getresponse(self) -> Wire:
+        self.run.clock.pass_(THINKS)
+        self.at("answer")
+        return self
+
+    def isclosed(self) -> bool:
+        return not self.data
+
+    def read1(self, most: int) -> bytes:
+        fault = self.at("read")
+        if fault == "die_after":
+            self.run.probe.die()
+        part, self.data = self.data[:most] if fault != "truncated" else b"", b""
+        self.length -= len(part)
+        return part
+
+
 # ---- one run -----------------------------------------------------------------------------------------------------------
 
 @functools.lru_cache(maxsize=1)
@@ -999,6 +1123,10 @@ class Sitting:
     seen: list[tuple] = field(default_factory=list)
     rows: dict[str, tuple[int, int]] = field(default_factory=dict)
     left: list[str] = field(default_factory=list)  # keys that are still down, and a program that still runs
+    way: str = conduct.OWN
+    back_at: float | None = None
+    began: float = 0.0  # when it began, in seconds since 1970, and by the clock here when its answer was there
+    over: float = 0.0
 
 
 @dataclass
@@ -1008,6 +1136,10 @@ class State:
     files: dict[str, tuple] = field(default_factory=dict)  # how each file looked after the last sitting, and what stood in it
     counts: Counter = field(default_factory=Counter)
     quota_was: bool = False
+    full: float = 0.0  # until when the quota is used up, or if `near`, nearly
+    near: bool = False
+    billed: int = 0  # what the API has earned so far, in nano-dollars, and with how many requests
+    requests: int = 0
     now: float = 0.0
     number: int = 0
     tag: int = 1
@@ -1026,14 +1158,16 @@ class Run:
 
     def __init__(self, *faults: Fault, turns: list[dict] | None = None, limits: dict | None = None, since: Saved | None = None, talk: tuple = (TALK, NEAR),
                  leaves: tuple[str, ...] = (), may: str = "", plant: Callable | None = None, between: Callable[[Run], None] | None = None, keep: bool = False,
-                 save: dict[int, Saved] | None = None) -> None:
-        self.faults, self.turns, self.limits, self.talk, self.leaves = list(faults), turns or TURNS, limits or LIMITS, talk, leaves
+                 save: dict[int, Saved] | None = None, carry: bool = False, key: str = KEY, off: float | None = None) -> None:
+        self.carry, self.key, self.said = carry, key, []  # `said` is what conduct.py tells the person
+        self.faults, self.turns, self.limits, self.talk, self.leaves = list(faults), turns or (CARRIED if carry else TURNS), limits or LIMITS, talk, leaves
         self.state, self.save, self.between = copy.deepcopy(since.state) if since else State(), save, between
         self.rests, self.boxes, self.error, self.bare, self.may = False, [], None, [], may
         self.damaged: list[str] = []
         self.folder = fresh()
         self.unit, self.world = self.folder / "unit", self.folder / "worlds" / "world"
-        self.clock = Clock()
+        self.clock, self.began = Clock(), 1_800_000_000.0
+        self.clock.off = off
         self.probe = self.clock.probe = Probe(self.faults, self.clock)
         self.api = Windows(self)
         self.probe.keep = keep
@@ -1088,7 +1222,9 @@ class Run:
                 mock.patch.object(record.Evidence, "put", put), mock.patch.object(surroundings.Search, "at", search),
                 mock.patch.object(surroundings, "private", lambda listed, machine=None: [USER, HOME, SECRET]),
                 mock.patch.object(surroundings, "beside", lambda folder: [one for one in beside(folder) if str(run.folder) in one]),
-                mock.patch.dict(os.environ, {play.KEY: KEY, "USERNAME": USER, "USERPROFILE": HOME}), *disk(self.probe, [self.folder, base])]
+                mock.patch.object(paid, "channel", functools.partial(paid.channel, connect=Wire(self))), mock.patch.object(driver, "PAID_TALK", PAID_TALK),
+                mock.patch.object(conduct, "SOON", SOON), mock.patch.object(conduct, "LATER", 1),
+                mock.patch.dict(os.environ, {play.KEY: self.key, "USERNAME": USER, "USERPROFILE": HOME}), *disk(self.probe, [self.folder, base])]
 
     def prepare(self, since: Saved | None) -> None:
         with self.probe.unseen():
@@ -1105,6 +1241,8 @@ class Run:
                 "program": str(base / "program"), "command": ["{program}/game.exe", "--log-file", "{events}/godot.log"], "environment": {"M600_CHROME": "1"},
                 "safe": True, "ready": {"session": fakes.READY["session"], "services": ["engine", "journal"]}, "private": str(base / "private.txt"),
                 "client": ["claude.exe"], "login": str(base / "login"), "record": {"folder": str(self.folder / "rec")}}), encoding="utf-8")
+            if self.carry:
+                (self.folder / "run.json").write_text(json.dumps({"run": "trial", "units": ["unit"], "carry": True}), encoding="utf-8")
 
     def count(self, what: str) -> int:
         self.state.counts[what] += 1
@@ -1113,46 +1251,97 @@ class Run:
     def saw(self, what: str, how: object, trial: bool = False) -> None:
         self.state.sittings[-1].seen.append((what, "trial" if trial else self.probe.folder, how))
 
+    def turn(self, said: str, entry: bool) -> tuple[dict, int | None]:
+        """What the solver does after these words, and which decision that is: "Left:" says it. None after a question."""
+        if left := re.search(r"Left: (\d+) decisions", said):
+            turns, limit = (ENTRY, ENTRY_LIMITS) if entry else (self.turns, self.limits)
+            step = limit["decisions"] - int(left[1])
+            return turns[step] if step < len(turns) else {"calls": [FINISH]}, step
+        return {"calls": {"stop_reason": "end_turn", "content": [{"type": "text", "text": fakes.REPORT}]} if "one JSON object" in said else []}, None
+
+    def sits(self, way: str | None = None, back_at: float | None = None) -> Sitting:
+        """One start of play.py, until it answers or dies."""
+        sitting = Sitting(way=way or conduct.OWN, back_at=back_at, began=self.clock.time())
+        self.state.sittings.append(sitting)
+        self.probe.begin()
+        self.rests = False
+        try:
+            sitting.answer = play.play(self.unit / "unit.json", lambda: self.rests, self.api, self.clock, way, back_at)
+        except Died:
+            sitting.died = True
+        except Hangs:
+            self.error = "it hangs"
+            return sitting
+        except Exception as error:  # as play.main says it
+            sitting.answer = play.refused(error) | {"named": error.reason if isinstance(error, driver.Stop) else type(error).__name__}
+            if not isinstance(error, (driver.Stop, record.Damaged, spend.Failure, OSError)):
+                self.bare.append(sitting.answer["reason"])
+        self.probe.dead = False
+        sitting.left = [f"{name} is down" for name in sorted(self.api.down)] + ["the program runs"] * (self.api.exit is None)
+        with self.probe.unseen():
+            self.api.killed()
+            self.look()
+            self.clock.pass_(1 if self.carry else QUOTA_WAIT if sitting.answer and "quota" in sitting.answer.get("note", "") else 60)
+            self.state.now, self.state.number, self.state.tag, self.state.starts = self.clock.now, self.probe.number, self.api.tag, self.api.starts
+            sitting.over = self.clock.now
+            if self.save is not None:
+                folder = fresh()
+                shutil.copytree(surroundings.far(self.folder), surroundings.far(folder), dirs_exist_ok=True)
+                self.save[len(self.state.sittings)] = Saved(folder, copy.deepcopy(self.state))
+            if self.between:
+                self.between(self)
+        return sitting
+
     def plays(self) -> None:
         """Starts play.py again and again, as a person does it who reads its answer: after a death, a pause and a start that was refused, until it
         answers with the unit's end, or two starts one after the other are refused, nothing has come of them, and no fault fell into the second."""
         before = None
-        while len(self.state.sittings) < MOST_STARTS:
-            sitting = Sitting()
-            self.state.sittings.append(sitting)
-            self.probe.begin()
-            self.rests = False
-            try:
-                sitting.answer = play.play(self.unit / "unit.json", lambda: self.rests, self.api, self.clock)
-            except Died:
-                sitting.died = True
-            except Hangs:
-                self.error = "it hangs"
+        while len(self.state.sittings) < MOST_STARTS and not self.carry:
+            sitting = self.sits()
+            if self.error:
                 return
-            except Exception as error:  # as play.main says it
-                sitting.answer = {"class": "not begun", "reason": driver.fault(error), "stops_run": getattr(error, "stops_run", True),
-                                  "named": error.reason if isinstance(error, driver.Stop) else type(error).__name__}
-                if not isinstance(error, (driver.Stop, record.Damaged, spend.Failure, OSError)):
-                    self.bare.append(sitting.answer["reason"])
-            self.probe.dead = False
-            sitting.left = [f"{name} is down" for name in sorted(self.api.down)] + ["the program runs"] * (self.api.exit is None)
-            with self.probe.unseen():
-                self.api.killed()
-                self.look()
-                now = {part: len(rows) for part, rows in self.rows.items()}, sitting.answer and sitting.answer["reason"]
-                self.clock.pass_(QUOTA_WAIT if sitting.answer and "quota" in sitting.answer.get("note", "") else 60)
-                self.state.now, self.state.number, self.state.tag, self.state.starts = self.clock.now, self.probe.number, self.api.tag, self.api.starts
-                if self.save is not None:
-                    folder = fresh()
-                    shutil.copytree(surroundings.far(self.folder), surroundings.far(folder), dirs_exist_ok=True)
-                    self.save[len(self.state.sittings)] = Saved(folder, copy.deepcopy(self.state))
-                if self.between:
-                    self.between(self)
+            now = {part: len(rows) for part, rows in self.rows.items()}, sitting.answer and sitting.answer["reason"]
             fell = any(fault.place and fault.place.sitting == len(self.state.sittings) for fault in self.faults)
             if not sitting.died and sitting.answer["class"] != "paused" and (sitting.answer["class"] != "not begun" or now == before and not fell):
                 return
             before = now
-        self.error = f"it has no end after {MOST_STARTS} starts"
+        if self.carry:
+            self.conducted()
+        else:
+            self.error = f"it has no end after {MOST_STARTS} starts"
+
+    def conducted(self) -> None:
+        """conduct.py starts play.py. After every second death it is gone too, as if the machine had been, and somebody starts it again. What it does
+        itself is no place: it writes nothing that the unit needs. In a run that goes on from another one it hears the answers that this one had."""
+        had = list(self.state.sittings)
+
+        def start(path: Path, way: str, back_at: float | None) -> dict | None:
+            if had:
+                one = had.pop(0)
+                self.clock.now = one.over
+                return one.answer
+            if len(self.state.sittings) >= 2 * MOST_STARTS:
+                self.error = f"it has no end after {2 * MOST_STARTS} starts"
+                raise Hangs
+            quiet, self.probe.quiet = self.probe.quiet, 0
+            sitting = self.sits(way, back_at)
+            self.probe.quiet = quiet
+            if self.error:
+                raise Hangs
+            if sitting.died and self.probe.number % 2:
+                raise Died
+            return sitting.answer
+        with self.probe.unseen(), contextlib.suppress(Hangs):
+            while True:
+                try:
+                    how = conduct.Conductor(self.folder, start, self.clock, self.said.append).play()
+                    if how != "over":
+                        self.error = f"conduct.py stops with {how!r}: {self.said[-1:]}"
+                    return
+                except Died:
+                    self.probe.dead = False
+                    self.clock.pass_(60)
+        self.error = self.error or "it hangs"
 
     # -- what lies on the disk --
 
@@ -1253,7 +1442,6 @@ class Run:
 # network, the disk, the clock, the program or the machine do, and what kills the driver, is a pause, and the next start goes on. So no fault that the
 # drill makes at a place may end the unit without `finish`. A named case that uses up a limit says itself which of the other ends it may have (`Run.may`).
 MAY_END = {"its own finish": ("finish",), "a used-up limit": ("decisions used up", "actions used up", "minutes used up"),
-           "the solver closed the program": ("the solver closed the program", "closed over unsaved text"),
            "evidence that contradicts itself": ("damaged evidence", "Damaged", "incomplete evidence"),  # the last one is a private record's
            "another program or start state": ("wrong identity", "sample data")}
 MOST_IDLE = 5  # so many starts in a row without a new decision, and a person is told
@@ -1306,14 +1494,17 @@ def ended(run: Run) -> Iterator[str]:
 def answers(run: Run) -> Iterator[str]:
     """What play.py answered is what stands in the evidence, and if it had a window, no key is down afterwards and no program runs."""
     for number, sitting in enumerate(run.state.sittings, 1):
-        answer, fell = sitting.answer, any(fault.place and fault.place.sitting == number for fault in run.faults)
+        # A disk that is broken may still be so at the next start, where conduct.py does not wait for a minute.
+        answer, fell = sitting.answer, any(fault.place and (fault.place.sitting == number or run.carry and fault.place.kind.startswith("file_")
+                                                            and fault.place.sitting < number and sitting.began < run.began + fault.place.at + LASTS) for fault in run.faults)
         if sitting.died:
             continue
         met = {answer["reason"], *(reason for reason, _ in [*answer.get("also", ()), *answer.get("beside", ())])} if answer else set()
         if sitting.left and any(what == "start" for what, _, _ in sitting.seen) and not (fell and met & {"program still runs", "keys still down"} and answer["stops_run"]):
             yield f"sitting {number}: afterwards {', '.join(sitting.left)}"
         if answer is None or answer["class"] == "not begun" or "head" not in answer:
-            if not fell and not (answer and excused(run, answer.get("named", answer["reason"]))):
+            if not fell and not (answer and excused(run, answer.get("named", answer["reason"]))) and not (  # the client's trial met the used-up quota
+                    run.carry and answer and answer["class"] == "paused" and answer.get("quota") and sitting.began < run.began + run.state.full):
                 yield f"sitting {number} did not begin: {answer}"
             continue
         part = max((part for part, (of, to) in sitting.rows.items() if to > of), key=lambda part: (part == "evidence", len(part), part), default=None)
@@ -1435,8 +1626,13 @@ def actions(run: Run) -> Iterator[str]:
 def minutes(run: Run) -> Iterator[str]:
     """The time of the unit runs from the first picture of a conversation to its end, a break costs nothing, and a death one minute. Time in which the
     machine slept or a look got no answer is none, and a row says how much it was."""
-    base = 0.0
+    base, parts = 0.0, []
     for number, sitting, rows, cut in run.slices("evidence"):
+        back = sum(row["at"] < sitting.began - 0.01 for row in rows)  # rows of the sitting before: its driver had marked them, and this one put them back
+        if back and parts:
+            parts[-1][1].extend(rows[:back])
+        parts.append((number, rows[back:], cut))
+    for number, rows, cut in parts:
         first = next((at_ for at_, row in enumerate(rows) if row["kind"] == "told"), None)
         end, lost = next((row["at"] for row in rows if row["kind"] in ("end", "closed")), math.inf), 0.0
         for at_, row in enumerate(rows):
@@ -1476,8 +1672,13 @@ def texts(run: Run) -> Iterator[str]:
             before = task[:sitting.rows.get("evidence", (0, 0))[0]]
             decided, talked, opened, reply, call, outcomes, late = sum(at_ < number for at_, _, _ in made_), 0, False, None, 0, [], ""
             want: list[tuple] = [("message", words("greeting"), None, False)] * any(row["kind"] == "trial" for row in rows)
+            lasts, near = (min(run.talk[0], PAID_TALK) if sitting.way == paid.PAID else run.talk[0]), run.talk[1]
             for row in rows:
                 kind = row["kind"]
+                # The quota is as good as used up, or the subscription goes on: the conversation has its last decisions.
+                if kind == "client" and max((one["utilization"] for one in row["report"].get("rate_limit_info", {}).get("unifiedWindows", {}).values()), default=0) > 0.9 or (
+                        kind == "told" and sitting.back_at and row["at"] >= sitting.back_at):
+                    lasts = min(lasts, talked + near)
                 if kind == "reply" and row["reply"]["id"] in replies:
                     owed = not replies[row["reply"]["id"]]["calls"]
                 elif kind == "decision":
@@ -1500,10 +1701,12 @@ def texts(run: Run) -> Iterator[str]:
                         note = next((one["text"] for one in reversed(before) if one["kind"] == "note"), "None.")
                         text, how = words("continued").replace("{note}", note) if before else "", "message"
                         text += "\n" + words("reminder") if owed else ""
+                    elif sitting.way == paid.PAID and (reply is None or call >= max(1, len(reply["calls"]))):  # the limits changed before the request left
+                        text, how = "", "message"
                     elif reply is None:
                         text = "nothing, for there was no reply"
                     elif not reply["calls"]:
-                        text, how = words("reminder"), "message"
+                        text, how, call = words("reminder"), "message", call + 1
                     else:
                         _, name, asked = reply["calls"][min(call, len(reply["calls"]) - 1)]
                         why = turns[reply["step"]].get("why", {}).get(call) if reply["step"] < len(turns) else None
@@ -1520,8 +1723,8 @@ def texts(run: Run) -> Iterator[str]:
                     opened, owed = True, False
                     minutes_ = max(0, math.ceil((limits["minutes"] * 60 - row["active"]) / 60) - 1)
                     text += "\n" * bool(text) + f"Left: {limits['decisions'] - decided} decisions, {limits['actions'] - actions_} actions, {minutes_} minutes."
-                    if whole and run.talk[0] - talked <= run.talk[1]:
-                        text += (f"\nDecisions left in this conversation: {run.talk[0] - talked}. The work goes on in a new one, with your last note.")
+                    if whole and lasts - talked <= near:
+                        text += f"\nDecisions left in this conversation: {lasts - talked}. The work goes on in a new one, with your last note."
                     if text != row["text"]:
                         yield f"{where}: row {row['n']} tells the solver {row['text']!r} and not {text!r}"
                     if bool(row["frame"]) != picture:
@@ -1532,8 +1735,10 @@ def texts(run: Run) -> Iterator[str]:
             got = [(one["how"], one["text"], hashlib.sha256(base64.b64decode(one["pictures"][0])).hexdigest() if one["pictures"] else None,
                     one["refused"]) for one in told]
             # The row stands before its message leaves. After a death, a broken client or a private record that the disk did not take, the last one never did.
-            lost = cut or any(row["kind"] == "no answer" or row["kind"] == "record" and "why" in row for row in rows) or any(
+            lost = cut or any(row["kind"] in ("no answer", "no reply", "no request") or row["kind"] == "record" and "why" in row for row in rows) or any(
                 fault.kind == "os_error" and fault.place and (fault.place.kind, fault.place.sitting) == ("client_send", number) for fault in run.faults)
+            if lost and sitting.way == paid.PAID:  # each request that came to nothing may have had new limits in it
+                lost = sum(row["kind"] in ("told", "question") for row in itertools.takewhile(lambda row: row["kind"] != "reply", reversed(rows)))
             if got != want[:len(got)] or len(want) - len(got) > lost:
                 other = next((pair for pair in itertools.zip_longest(got, want) if pair[0] != pair[1]), None)
                 yield f"{where}: the solver got {other[0]!r}, and it should be {other[1]!r}" if other else f"{where}: the solver got other words"
@@ -1556,7 +1761,9 @@ def questions(run: Run) -> Iterator[str]:
             if twice := [name for name in called if name in asked and name != "the end" or called.count(name) > 1]:
                 yield f"{where}: asked again about {twice}"
             result = rows[-1] if rows else None
-            if end and any(row["kind"] == "trial" for row in rows) and not cut and result["reason"] in ("finish", "paused") and not any(row["kind"] == "no answer" for row in rows) and not (
+            held = any(row["kind"] in ("trial", "asked") for row in rows)  # a part that only got its end had no conversation in this sitting
+            if end and held and not cut and result["reason"] in ("finish", "paused") and not any(
+                    row["kind"] in ("no answer", "no reply") for row in rows) and not (
                     any(fault.kind == "interrupt" for fault in run.faults) or any(row["kind"] == "record" and "why" in row for row in rows)):
                 due = [name for name in there if name not in asked]
                 if result["reason"] == "finish":
@@ -1733,7 +1940,29 @@ def leaks(run: Run) -> Iterator[str]:
             yield "an answer or a message holds a private text"
 
 
-CHECKS = [ended, answers, decisions, actions, minutes, texts, questions, evidence, private, starts, leaks]
+def ways(run: Run) -> Iterator[str]:
+    """Each decision names the way that it came, which is the one that conduct.py had chosen. A request over the API costs no more than the ledger
+    holds for it, even if nobody heard the answer, and none leaves while the subscription would have answered."""
+    rows = [json.loads(line) for line in run.files["spend/ledger.jsonl"].split(b"\n")[:-1]]
+    held = {row["id"]: row["nano"] for row in rows if row["kind"] == "reserve"}
+    for row in rows:
+        if row["kind"] in ("settle", "unsent"):
+            held[row["id"]] = row.get("nano", 0)
+    if run.state.billed > sum(held.values()):
+        yield f"the API earned {run.state.billed} nano-dollars, and the ledger knows of {sum(held.values())}"
+    if not run.carry and (held or run.state.requests):
+        yield f"{run.state.requests} requests were paid for that nobody had allowed"
+    for part in run.rows:
+        for number, sitting, slice_, cut in run.slices(part):
+            came = {reply["id"]: reply.get("way", conduct.OWN) for reply in run.seen("reply", sitting, part)}
+            if other := [row["n"] for row in slice_ if row["kind"] == "began" and row["way"] != sitting.way
+                         or row["kind"] == "decision" and not row["way"] == came.get(row["reply"], row["way"]) == sitting.way]:
+                yield f"{part}, sitting {number}: the rows {other} name another way than {sitting.way}"
+            if sitting.way == paid.PAID and sitting.began >= sitting.back_at:
+                yield f"{part}, sitting {number}: it began over the API, and the subscription had gone on before"
+
+
+CHECKS = [ended, answers, decisions, actions, minutes, texts, questions, evidence, private, starts, ways, leaks]
 
 
 # ---- the cases ---------------------------------------------------------------------------------------------------------
@@ -1742,20 +1971,28 @@ class Drill:
     """The run without a fault, its places, the cases that they make, and what the unit was after each of its first sittings, so that a case may
     begin with the sitting of its fault."""
 
-    def __init__(self) -> None:
+    def __init__(self, carry: bool = False) -> None:
         self.saved: dict[int, Saved] = {}
-        self.base = Run(keep=True, save=self.saved)
-        if self.base.found or len(self.saved) != 3:
-            raise SystemExit("the unit without a fault is not whole:\n" + "\n".join(self.base.found))
+        self.carry, self.base = carry, Run(keep=True, save=self.saved, carry=carry)
+        ways_ = [sitting.way for sitting in self.base.state.sittings]
+        if self.base.found or ways_ != ([conduct.OWN, paid.PAID, paid.PAID, conduct.OWN] if carry else [conduct.OWN] * 3):
+            raise SystemExit(f"the unit without a fault is not whole, {ways_}:\n" + "\n".join(self.base.found))
         self.places = self.base.probe.places
         self.cases: list[tuple[Place, str]] = []
-        for fault in FAULTS:
+        for fault in (*FAULTS, *MORE) if carry else FAULTS:
             first: dict[tuple, Place] = {}
             for place in self.places:
-                if (name := same(place, fault)) is not None:
+                if (name := same(place, fault)) is not None and (not carry or self.only(place, fault)):
                     first.setdefault(name, place)
             self.cases += [(place, fault) for place in first.values()]
         self.cases.sort(key=lambda case: case[0].number)
+
+    def only(self, place: Place, fault: str) -> bool:
+        """Whether this is a place that the way over the API alone has: a request and what is written of it, the ledger, the first and the last words
+        of a conversation that goes another way than the one before, and each end of the quota."""
+        by_api, about = self.base.state.sittings[place.sitting - 1].way == paid.PAID, place.phase.partition(" ")[0]
+        return fault in ("quota", "near") or by_api and (place.kind == "api" or place.target in ("ledger", "head") or about in ("sent", "asked") or (
+            about in ("reply", "decision", "began", "end", "result") and fault in ("die_after", "os_error", "truncated")))
 
     def counted(self) -> str:
         return f"{len(self.places)} calls to the outside, {len({place.number for place, _ in self.cases})} of them places that stand for all"
@@ -1764,7 +2001,7 @@ class Drill:
         away(*(saved.folder for saved in self.saved.values()))
 
     def run(self, *faults: Fault, sitting: int = 1, **more: Any) -> Run:
-        return Run(*faults, since=self.saved.get(sitting - 1), **more)
+        return Run(*faults, since=self.saved.get(sitting - 1), carry=self.carry, **more)
 
     def single(self, place: Place, kind: str) -> Run:
         return self.run(Fault(kind, place.number), sitting=place.sitting)
@@ -1901,16 +2138,19 @@ def bounded(run: Run) -> Run:
     return but(expects(run, sittings=MOST_IDLE + 4), "a person who is told from the fifth start on", says == [False] * (MOST_IDLE - 1) + [True] * 2)
 
 
-def reopened(run: Run) -> Run:
-    """The program closed, and nobody had asked for it. It is open again in the same conversation, and the solver was told."""
-    said = [row for row in run.rows["evidence"] if row["kind"] == "exit"]
-    return but(expects(run, sittings=3), "an exit that nobody asked for", len(said) == 1 and said[0].get("asked") is False)
+def reopened(run: Run, asked: bool = False) -> Run:
+    """The program closed, whoever `asked` for it. It is open again in the same conversation, and the solver was told."""
+    rows = run.rows["evidence"]
+    said, words = [row for row in rows if row["kind"] == "exit"], [row["text"] for row in rows if row["kind"] == "told"]
+    return but(expects(run, sittings=3), "an exit, by whom, and a solver who is told", len(said) == 1 and said[0].get("asked") is asked and sum(
+        "The program closed and is open again." in text for text in words) == 1)
 
 
 def left(run: Run) -> Run:
     """A row did not get to the disk. The next driver says so, and goes on from the last whole one: the action was never sent, and nobody says that it was."""
     began = [row for row in run.rows["evidence"] if row["kind"] == "began"]
-    but(run, "a driver that says what the last one left", began[1].get("left", "").startswith(f"after row {began[1]['n'] - 1}"))
+    last = next(row["n"] for row in reversed(run.rows["evidence"][:began[1]["n"] - 1]) if row["kind"] != "found")  # that row tells of files, not of the last one
+    but(run, "a driver that says what the last one left", began[1].get("left", "").split(";")[0] == f"after row {last}")
     but(run, "a pause that tells nobody and says once why", unproven(run))
     return expects(but(run, "no row of the action", all(row["kind"] != "input" or row["action"] != press("R") for row in run.rows["evidence"])), sittings=3)
 
@@ -1986,12 +2226,12 @@ NAMED: dict[str, Callable[[Drill], Run]] = {
     # a program that closes in the middle of a unit: by itself, or at a press of the solver
     "a-program-that-closes-by-itself": lambda drill: reopened(drill.run(turns=turned(0, calls=[act(press("X"))]))),
     "a-program-that-closes-by-itself-over-a-text": lambda drill: reopened(drill.run(turns=turned(0, calls=[act(press("Y"))]))),
-    "a-solver-that-closes-the-program": lambda drill: expects(drill.run(turns=turned(0, calls=[act(press("Q"))]), may="the solver closed the program"),
-                                                              "the solver closed the program", sittings=1),
+    "a-solver-that-closes-the-program": lambda drill: reopened(drill.run(turns=turned(0, calls=[act(press("Q"))])), asked=True),
+    "a-solver-that-closes-over-a-text": lambda drill: reopened(drill.run(turns=turned(0, calls=[act(press("W"))])), asked=True),
     "a-solver-that-closes-the-program-and-a-death": lambda drill: expects(drill.run(Fault("die_after", where=when("task", 1, "write", "log", "exit")), turns=turned(
-        0, calls=[act(press("Q"))]), may="the solver closed the program"), "the solver closed the program", sittings=2),
+        0, calls=[act(press("Q"))]))),
     "a-solver-that-closes-over-a-text-and-a-death": lambda drill: expects(drill.run(Fault("die_after", where=when("task", 1, "write", "log", "exit")), turns=turned(
-        0, calls=[act(press("W"))]), may="the solver closed the program"), "closed over unsaved text", sittings=2),
+        0, calls=[act(press("W"))]))),
     "a-program-that-closes-by-itself-and-a-death": lambda drill: expects(drill.run(Fault("die_after", where=when("task", 1, "write", "log", "exit")), turns=turned(0, calls=[
         act(press("X"))]))),
     # what somebody changes during a break
@@ -2037,6 +2277,33 @@ NAMED: dict[str, Callable[[Drill], Run]] = {
 }
 
 
+def went(run: Run, *ways_: str, requests: int | None = None, says: str = "") -> Run:
+    """The unit went these ways, one after the other, with so many requests over the API, and the person read this."""
+    found = [way for way, _ in itertools.groupby(sitting.way for sitting in run.state.sittings)]
+    but(run, f"the ways {ways_}, and they were {found}", found == [*ways_])
+    but(run, f"{requests} requests, and there were {run.state.requests}", requests in (None, run.state.requests))
+    return expects(but(run, f"a person who reads {says!r}, and there was {run.said}", any(says in line for line in run.said)))
+
+
+API_ILL = lambda kind, lasts: Fault(kind, where=lambda place: place.kind == "api" and place.op == "request" and place.part == "task", lasts=lasts)  # noqa: E731
+OWN, API_WAY = conduct.OWN, paid.PAID
+
+# With --carry: what conduct.py does where the way over the API is not open, or the quota says something else.
+CARRIED_NAMED: dict[str, Callable[[Drill], Run]] = {
+    "no-key": lambda drill: went(drill.run(key=""), OWN, requests=0, says="no ANTHROPIC_API_KEY"),
+    "the-account-is-empty": lambda drill: went(drill.run(API_ILL("poor", 9e5)), OWN, API_WAY, OWN, says="waits for the subscription"),
+    "the-api-has-no-room-for-an-hour": lambda drill: went(drill.run(API_ILL("busy", 3600)), OWN, API_WAY, OWN),
+    "the-cap-of-the-unit": lambda drill: went(drill.run(plant=lambda run: [mock.patch.dict(spend.UNIT_CAPS, {"EJ": conduct.ROOM + 10 ** 8})]), OWN, API_WAY, OWN, says="the cap is reached"),
+    "no-room-from-the-beginning": lambda drill: went(drill.run(plant=lambda run: [mock.patch.dict(spend.UNIT_CAPS, {"EJ": conduct.ROOM - 1})]), OWN, requests=0, says="the cap is reached"),
+    "the-quota-ends-twice": lambda drill: went(drill.run(Fault("quota", where=when("task", 4, "begin"))), OWN, API_WAY, OWN, API_WAY),
+    "a-quota-that-ends-in-the-trial": lambda drill: went(drill.run(Fault("quota", where=when("start", 1, "begin"))), OWN, API_WAY, OWN),
+    "a-quota-that-ends-in-an-entry": lambda drill: went(drill.run(Fault("quota", where=when("entry", 1, "begin"))), OWN, API_WAY, OWN),
+    "the-machine-goes-off-while-it-waits": lambda drill: went(drill.run(key="", off=40.0), OWN, requests=0),
+    "a-lid-closed-for-a-night-during-a-request": lambda drill: went(drill.run(turns=[turn | ({"sleep": 9 * 3600} if number == 4 else {}) for number, turn in enumerate(CARRIED)]),
+                                                                   OWN, API_WAY, OWN),
+}
+
+
 def halted(run: Run) -> Run:
     """Somebody broke off the last look for private texts of a unit that had said `finish`: that is its end, and the run stops."""
     if not run.state.sittings[-1].answer["stops_run"] or any(row["kind"] == "question" for row in run.rows["evidence"][-3:]):
@@ -2058,6 +2325,7 @@ def show(run: Run) -> None:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     parser.add_argument("--shard", default="1/1")
+    parser.add_argument("--carry", action="store_true")
     parser.add_argument("--list", nargs="?", const="")
     parser.add_argument("--case")
     parser.add_argument("--pair", type=int)
@@ -2065,7 +2333,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--fault", help="only the single cases of these faults, with commas between them")
     parser.add_argument("--rows", action="store_true")
     given = parser.parse_args(argv)
-    began, drill = time.monotonic(), Drill()
+    began, drill = time.monotonic(), Drill(given.carry)
     try:
         if given.list is not None:
             for place, fault in drill.cases if given.list else ():
@@ -2077,11 +2345,11 @@ def main(argv: list[str]) -> int:
         part, whole = map(int, given.shard.split("/"))
         jobs: list[tuple[str, Callable[[], Run]]] = [
             *((f"--case {place.number}:{fault}", functools.partial(drill.single, place, fault)) for place, fault in drill.cases),
-            *((f"--named {name}", functools.partial(make, drill)) for name, make in NAMED.items()),
-            *((f"--pair {index}", functools.partial(drill.pair, index)) for index in range(PAIRS))]
+            *((f"--named {name}", functools.partial(make, drill)) for name, make in (CARRIED_NAMED if given.carry else NAMED).items()),
+            *((f"--pair {index}", functools.partial(drill.pair, index)) for index in range(PAIRS * (not given.carry)))]
         if given.fault:
             kinds = given.fault.split(",")
-            if unknown := {*kinds} - {*FAULTS}:
+            if unknown := {*kinds} - {*FAULTS, *MORE}:
                 raise SystemExit(f"there is no {', '.join(sorted(unknown))}")
             jobs = [(f"--case {place.number}:{fault}", functools.partial(drill.single, place, fault)) for place, fault in drill.cases if fault in kinds][part - 1::whole]
         elif given.case:

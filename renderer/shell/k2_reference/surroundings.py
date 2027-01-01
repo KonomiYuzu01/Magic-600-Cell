@@ -137,10 +137,11 @@ def signed(folder: Path) -> None:
 
 def private(listed: Path | None, machine: dict[str, str] | None = None) -> list[str]:
     """The private texts that are known: the names of the person, the computer and their folders, this checkout, and the lines of
-    a list that a person keeps outside of every repository: the real name, addresses, other projects."""
+    a list that a person keeps outside of every repository: the real name, addresses, other projects. A name of the machine with one or two
+    letters stands by chance everywhere, and nobody can change it for a run: it is looked for as a part of its folder alone."""
     machine = os.environ if machine is None else machine
-    texts = [value for name, value in machine.items() if name.upper() in NAMING and value] + [str(Path.home()), str(check.ROOT)]
-    texts += [line.strip() for line in listed.read_text(encoding="utf-8").splitlines() if line.strip()] if listed else []
+    texts = [value for name, value in machine.items() if name.upper() in NAMING and len(value) > 2] + [str(Path.home()), str(check.ROOT)]
+    texts += [line.strip() for line in listed.read_text(encoding="utf-8-sig").splitlines() if line.strip()] if listed else []  # an editor may begin it with a mark
     short = [number for number, text in enumerate(texts, 1) if len(text) < 3]
     if short:
         raise Stop("private text in reach", f"private text {short[0]} is too short to look for")

@@ -711,8 +711,9 @@ SECONDS = {
     "tests/test_jumbling_rust_nu.py": 80,  # an estimate: about 40 s locally with a warm release build
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
     "tests/test_k2_cuts.py": 15,  # an estimate: 15 s locally
-    "tests/test_k2_drill.py": 55,  # an estimate: 52 s locally beside other builds; the whole drill (k2_drill.py) is no part of CI
-    "tests/test_k2_driver.py": 90,  # an estimate: 83 s locally beside other builds
+    "tests/test_k2_drill.py": 130,  # an estimate: 110 to 154 s locally at low priority; the whole drill (k2_drill.py) is no part of CI
+    "tests/test_k2_driver.py": 170,  # an estimate: 268 s locally at low priority beside other work
+    "tests/test_k2_reference.py": 60, "tests/test_k2_rehearse.py": 90, "tests/test_k2_run2.py": 70,  # estimates: as they took locally at low priority
     "tests/test_k2_fixtures.py": 900,  # full tier: 12-word release replay + 3 visible and 1 height-8 EJ sessions
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.

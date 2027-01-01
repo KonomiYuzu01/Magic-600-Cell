@@ -21,6 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+import check  # noqa: E402
 import handoff  # noqa: E402
 
 JUDGED = tuple(f"M{number}" for number in range(1, 12))
@@ -65,7 +66,9 @@ def verdict(unit: Path, task: str, judge: str, start: Path | None) -> tuple[bool
     why, wrong = "; ".join(said["reasons"] or said["missing"]), said["verdict"]
     if wrong in said["lines"]:  # an unprovable verdict has no failed line, and names its first open one
         at = said["lines"].index(wrong)
-        sentences = next(one for one in json.loads((HERE / "tasks.json").read_text(encoding="utf-8"))["tasks"] if one["id"] == task)["passed"]
+        with open(unit / "evidence" / "log-1.jsonl", "rb") as log:  # its first row says which words the unit was played with
+            run = "run2" if json.loads(log.readline()).get("pins", {}).get("tasks") == 2 else "run1"
+        sentences = next(one for one in check.of_run(check.load(HERE / "tasks.json"), run)["tasks"] if one["id"] == task)["passed"]
         why = f'line {at + 1}, "{sentences[at]}": {why}'
     passed = wrong == "Passed"
     return passed, f"{wrong} (channel {said['channel'] or 'not known'})" + ("" if passed else f" - {why}")

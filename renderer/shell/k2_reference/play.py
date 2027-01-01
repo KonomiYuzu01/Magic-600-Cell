@@ -32,6 +32,8 @@ to be there for every unit, because it holds the marks of the evidence. The file
     private       the list of the person's private texts (surroundings.py)
     client        the command of Claude Code, and in `login` the folder with the sign-in made for these runs (subscription). It lies
                   outside of the person's home folder, whose path names the person: the client's environment holds the path
+    words         for a trial alone, if it has it: "run2" gives it that run's words and limits, and else it has those of run 1 (check.py, of_run)
+    limits        for a trial alone, if it has it: its own limits
     record        for a unit with a private record (private_record.py), which every unit of a formal run has: its `folder`, which is there
                   already and lies apart from the unit's folder, from the one that holds the world, and from program, start, login and
                   this checkout. What c600-k2-judge has to be told of the build comes from the seal. The result says in `record` whether
@@ -84,9 +86,11 @@ KEY = "ANTHROPIC_API_KEY"
 PAID = "M3"  # the one task that costs money (owner, 28 December 2026)
 SEAL = "m600-k2-program/2"  # the format of the list of a program's files
 NAMED = "run.json"  # in the program's folder: the run that it belongs to
+SHOWN = ("width", "height", "dpi")  # of the screen, what has to stay as it was sealed; how often it draws a laptop changes by itself
 FIELDS = {"unit": str, "channel": str, "long": bool, "start": str, "world": str, "program": str, "command": list,
           "environment": dict, "safe": bool, "ready": dict, "private": str, "client": list, "login": str}
 LOG = "{events}/godot.log"
+REST = "rest"  # a file of this name beside the unit's file asks a long unit for a pause, as Ctrl+C does
 OURS = ("M600_UNIT", "M600_EVENTS_DIR", "M600_SESSION_DIR", "M600_OVERLAY_DIR", "M600_SAFE_MODE", "M600_BUILD_IDENTITY")  # nobody else sets these
 OUT = re.compile(r"[a-z]:|[\\/]|(.*[\\/])?\.\.([\\/]|$)", re.I)  # how a path begins that leaves the unit's folders, or steps out of them
 # What keeps the client from any tool, connector or page of its own, from asking for ours one by one, and from cutting off an answer
@@ -98,11 +102,17 @@ CLIENT = {"ENABLE_TOOL_SEARCH": "false", "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
         "GIT_INSTRUCTIONS", "BUNDLED_SKILLS", "POLICY_SKILLS")}
 
 
-def read(path: Path) -> tuple[dict, dict, dict]:
-    """The unit's file, its task and the record of its start state, if they hold what they have to."""
+def keyed() -> bool:
+    """Whether there is a key that can pay for a request. Nobody says more of it."""
+    return paid.usable(os.environ.get(KEY, ""))
+
+
+def read(path: Path, way: str | None = None) -> tuple[dict, dict, dict]:
+    """The unit's file, its task and the record of its start state, if they hold what they have to. `way` is how this start of a long unit plays it, if
+    not as its file says: over the API, while the subscription's quota is used up."""
     config = check.load(path)
     kept = config.get("record")
-    allowed = FIELDS | ({"record": dict} if "record" in config else {}) | ({"limits": dict} if "limits" in config else {})
+    allowed = FIELDS | {name: kind for name, kind in (("record", dict), ("limits", dict), ("words", str)) if name in config}
     if {name: type(value) for name, value in config.items()} != allowed \
             or kept is not None and {name: type(value) for name, value in kept.items()} != private_record.OPTION \
             or config["channel"] not in ("paid", "subscription", "script") or not (named := spend.UNIT.fullmatch(config["unit"])):
@@ -118,16 +128,24 @@ def read(path: Path) -> tuple[dict, dict, dict]:
         raise Stop("fixture", f"{run} is the later part of {spend.PART_OF[run]} and has its long units only")
     if is_long and config["channel"] != "subscription":
         raise Stop("fixture", f"{named[1]} uses the subscription channel only; paid is refused")
+    if way not in (None, config["channel"], paid.PAID) or way == paid.PAID != config["channel"] and (not is_long or run in spend.NEVER_CARRIED):
+        raise Stop("fixture", f"{config['unit']} is not played that way")
     if config["channel"] == "paid" and named[1] != PAID:
         raise Stop("fixture", f"{named[1]} uses the subscription channel: {PAID} alone is paid")
     if config["long"] != is_long:
         raise Stop("fixture", f"`long` must be {'true' if is_long else 'false'} for {named[1]}")
     if {name: type(value) for name, value in config["ready"].items()} != {"session": str, "services": list}:
         raise Stop("fixture", "`ready` holds the session and the services, and the build is the seal's")
-    pool = check.load_long() if is_long else check.load(HERE / "tasks.json")
+    whole = spend.PART_OF.get(run, run)
+    words = whole if whole in check.LONG_RUNS else config.get("words", "run1")
+    if words not in check.LONG_RUNS or "words" in config and run in spend.FORMAL:
+        raise Stop("fixture", "`words` names the formal run whose words and limits a trial has, and a unit of such a run has its own")
+    file = (HERE / ("long_units.json" if is_long else "tasks.json")).read_bytes()
+    pool = check.load_long(run=words) if is_long else check.of_run(json.loads(file), words)
     task = next((task for task in pool["tasks"] if task["id"] == named[1]), None)
     if task is None or not all(Path(config[name]).is_absolute() for name in ("start", "world", "program")):
         raise Stop("fixture", "there is no such task, or a folder has no whole path")
+    task = task | {"text": {"tasks": pool["version"], "tasks_digest": record.sha(file)}}  # which words the solver gets, for the judge, who knows the same file
     if any((Path(config["start"]) / name).exists() for one in fixtures.EJ_HIDDEN for name in (one, f"{one}.json")):
         raise Stop("fixture", "the folder of the start state holds a hidden one too: a unit gets a folder without it (unit.py)")
     if "limits" in config:
@@ -137,7 +155,6 @@ def read(path: Path) -> tuple[dict, dict, dict]:
         if list(given_limits) != ["decisions", "actions", "minutes"] or not all(type(n) is int and n > 0 for n in given_limits.values()):
             raise Stop("fixture", "trial limits must give positive whole decisions, actions and minutes")
         task = task | {"limits": given_limits}
-    whole = spend.PART_OF.get(run, run)
     others = is_long and run in spend.FORMAL and whole != pool.get("run")  # the limits in the file are those of the other formal run
     open_fields = [name for name, value in task["limits"].items() if value is None or others]
     if whole == "run1" and "orbits" in task and task["orbits"] is None:
@@ -150,7 +167,7 @@ def read(path: Path) -> tuple[dict, dict, dict]:
     led = [*map(str, config["command"][1:]), *(value for name, value in given.items() if name.startswith("M600_"))]
     if LOG not in config["command"] or given.keys() & {*OURS, private_record.VARIABLE} or any(map(OUT.match, led)):
         raise Stop("fixture", f"the command does not write {LOG}, a path leads out of the unit's folders, or the environment sets one of {', '.join(OURS)}")
-    if config["channel"] == "paid" and not paid.usable(os.environ.get(KEY, "")):
+    if paid.PAID in (config["channel"], way) and not keyed():
         raise Stop("fixture", f"{KEY} is not set, or it is not one line of printable ASCII characters without spaces and quotation marks")
     if config["channel"] == "subscription":
         surroundings.signed(Path(config["login"]))
@@ -175,9 +192,10 @@ def named_run(name: str) -> str:
         raise Stop("fixture", f"this is no name of a run: the formal ones are {', '.join(spend.FORMAL)}, and no other begins with 'run'") from None
 
 
-def seal(run: str, program: Path, api=None) -> dict:
+def seal(run: str, program: Path, api=None, card: str | None = None) -> dict:
     """Writes down once for a run what files its program has, what it is, and on which card and screen it runs. Until the mark is there too,
-    nothing is sealed, and it can be done again."""
+    nothing is sealed, and it can be done again. `card` is the one that the program draws with, if somebody has tried it (start.py): in a laptop the
+    screen can hang on another one. Without that it is the screen's."""
     if not spend.UNIT.fullmatch(f"{run}/M1/1") or not program.is_absolute():
         raise Stop("fixture", "this is no name of a run, or the folder has no whole path")
     named_run(run)
@@ -193,7 +211,7 @@ def seal(run: str, program: Path, api=None) -> dict:
         if not name.exists():
             spend.replaced(name, {"run": run})
             files = surroundings.contents(program)
-        listed = {"format": SEAL, "run": run, "formal": run in spend.FORMAL, "card": screen["card"],
+        listed = {"format": SEAL, "run": run, "formal": run in spend.FORMAL, "card": card or screen["card"],
                   "screen": {name: value for name, value in screen.items() if name != "card"}, "facts": found, "files": files}
         for folder in (place.parent, mark.parent):
             folder.mkdir(exist_ok=True)
@@ -238,7 +256,8 @@ def sealed(run: str, program: Path) -> str:
 class Parts:
     """The parts of one unit, each with a world, a window and an evidence of its own: the entries, and the task."""
 
-    def __init__(self, path: Path, config: dict, task: dict, state: dict, api, clock) -> None:
+    def __init__(self, path: Path, config: dict, task: dict, state: dict, api, clock, way: str | None = None, back_at: float | None = None) -> None:
+        self.way, self.back_at = way or config["channel"], back_at
         self.folder, self.config, self.task, self.state, self.api = path.parent, config, task, state, api
         self.clock = Steady(clock) if config["long"] else clock
         self.start, self.world, self.program = (Path(config[name]) for name in ("start", "world", "program"))
@@ -257,13 +276,17 @@ class Parts:
             self.ledger = spend.Ledger()
             digest, listed = listing(self.run)  # what the folder holds is compared before the first start
             self.is_ = listed["facts"]
+            now = (self.api or window.Api()).screen()
+            if other := [name for name in SHOWN if now[name] != listed["screen"][name]]:  # before anything begins, so that no unit is lost by it
+                raise Stop("wrong size", f"the screen is not as it was sealed: {', '.join(other)}")
         if not config["safe"] and self.is_["overlay"] is None:
             raise Stop("fixture", "the program's folder has no overlay, and the unit is not in safe mode")
         if other := private_record.foreign(self.start / self.start_id, (self.is_["identity"], self.is_["jumble"])):
             raise Stop("fixture", f"the start state is of another model than the program: {other[0]}")
         self.known = {name: state.get(name) for name in ("named", "history", "practice_fixture", "state_digest", "files_digest")} | {
-            "ready": config["ready"] | {"build": self.is_["build"]}, "program": digest, "formal": listed["formal"],
-            "shows": {"card": listed["card"], "screen": listed["screen"], "overlay": "safe mode" if config["safe"] else self.is_["overlay"]}}
+            "ready": config["ready"] | {"build": self.is_["build"]}, "program": digest, "formal": listed["formal"], "text": task["text"],
+            "shows": {"card": listed["card"], "screen": {name: listed["screen"][name] for name in SHOWN},
+                      "overlay": "safe mode" if config["safe"] else self.is_["overlay"]}}
 
     def named(self, part: str) -> str:
         """The name of the part's mark beside the ledger."""
@@ -320,6 +343,8 @@ class Parts:
                     allow_restart=self.config["channel"] == "script", channel=self.config["channel"], recorder=seat.record,
                     goes_on=self.config["long"])
         unit.back = unit.back if back is None else back
+        if self.config["long"]:
+            unit.goes_by(self.way, self.back_at)
 
         def same_unsealed() -> None:
             if record.sha(json.dumps(surroundings.contents(self.program), sort_keys=True).encode()) != self.known["program"]:
@@ -342,7 +367,7 @@ def channel(parts: Parts, tools: list[dict]) -> Callable[[Unit], dict]:
     """What plays a part. The subscription's client has shown before that, without anything of the unit, that it is the right one. Each
     conversation, the trial included, has a new folder that names nobody and has nothing to tell, whatever the client left in an earlier
     one; no private text may stand in its environment or in what it reports."""
-    if parts.config["channel"] == "paid":
+    if parts.way == paid.PAID:
         return lambda unit: paid.play(unit, paid.channel(unit, os.environ[KEY]))
 
     def clean(given: dict[str, str]) -> None:
@@ -359,7 +384,7 @@ def channel(parts: Parts, tools: list[dict]) -> Callable[[Unit], dict]:
             (folder / name).mkdir(parents=True)
         return parts.config["client"], environment, folder
     first, *places = place(), place(), place()  # for the trial, the entry and the task: nothing can fail here once a part has begun
-    trial = serve.prove(*first, tools)
+    trial = serve.prove(*first, tools, single=not parts.config["long"])
     clean({"the client's report": json.dumps(readable(trial), ensure_ascii=False)})
     return lambda unit: serve.play(unit, *places.pop(0), trial)
 
@@ -407,11 +432,11 @@ class Tally:
         return result | {"starts": self.starts, "stops_run": result["stops_run"] or self.starts >= STARTS}
 
 
-def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock, tally: Tally | None) -> dict:
+def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock, tally: Tally | None, way: str | None = None, back_at: float | None = None) -> dict:
     """The entry and then the task. A unit that was killed in between, or in one of them, gets its end; a long one goes on, if nothing that
     any of its evidence tells of keeps it from that. All of this is asked before a client starts. An entry has its evidence folder, and so its
     number, before anything is copied for it: what a driver that died left half copied stays as it is, and the next entry has another number."""
-    parts, long = Parts(path, config, task, state, api, clock), config["long"]
+    parts, long = Parts(path, config, task, state, api, clock, way, back_at), config["long"]
     whole = parts.unit(check.solver_view(task), parts.world, parts.evidence("evidence", parts.world), long=long, rest=rest)
     if tally:
         tally.of(whole)
@@ -475,9 +500,10 @@ def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock, ta
     return plays(whole) | {"entry": first}
 
 
-def play(path: Path, rest=bool, api=None, clock=time) -> dict:
-    """Plays a unit as far as it goes. One driver at a time plays on a machine, and the ledger holds the last row of all evidence."""
-    given = read(path)
+def play(path: Path, rest=bool, api=None, clock=time, way: str | None = None, back_at: float | None = None) -> dict:
+    """Plays a unit as far as it goes. One driver at a time plays on a machine, and the ledger holds the last row of all evidence. A long unit may go
+    another `way` than its file says, over the API until `back_at` (seconds since 1970), when the subscription goes on."""
+    given = read(path, way)
     if given[0]["channel"] == "script":
         import rehearse
         return rehearse.play_unit(path, api=api, clock=clock)
@@ -485,12 +511,13 @@ def play(path: Path, rest=bool, api=None, clock=time) -> dict:
         tally = Tally(path.parent) if given[0]["long"] else None
         try:
             spend.Ledger().carry()
-            result = both(path, *given, rest, api, clock, tally)
+            result = both(path, *given, rest, api, clock, tally, way, back_at)
         except (Stop, OSError, spend.Refused) as error:
             if not tally or isinstance(error, spend.Damaged) or isinstance(error, Stop) and not error.passing:
                 raise
             stop = error if isinstance(error, Stop) else Stop("incomplete evidence", fault(error))
-            result = {"unit": given[0]["unit"], "class": "paused", "reason": stop.reason, "note": stop.note, "also": [], "stops_run": stop.stops_run}
+            result = {"unit": given[0]["unit"], "class": "paused", "reason": stop.reason, "note": stop.note, "also": [], "stops_run": stop.stops_run,
+                      **({"quota": stop.quota} if stop.quota else {})}
         try:
             spend.Ledger().carry()
         except (spend.Refused, OSError) as error:
@@ -500,6 +527,13 @@ def play(path: Path, rest=bool, api=None, clock=time) -> dict:
                 result |= {"class": "infrastructure", "reason": "damaged evidence", "stops_run": True, "note": fault(error),
                            "also": [*result["also"], [result["reason"], result["note"]]]}
         return tally.told(result) if tally else result
+
+
+def refused(error: BaseException) -> dict:
+    """The answer to a start that came to nothing. `again` says that the next one may do better: what kept this one passes by itself."""
+    quota = getattr(error, "quota", None)
+    return {"class": "not begun", "reason": fault(error), "stops_run": getattr(error, "stops_run", True),
+            "again": isinstance(error, OSError) or isinstance(error, Stop) and error.passing and not error.stops_run, **({"quota": quota} if quota else {})}
 
 
 def main(argv: list[str]) -> int:
@@ -518,14 +552,15 @@ def main(argv: list[str]) -> int:
         if argv[0] == "seal":
             result = seal(argv[1], Path(argv[2]))
         else:
-            path = Path(argv[0]).resolve()
+            path, *more = Path(argv[0]).resolve(), *argv[1:]
+            way, back_at = (more[0] if more else None), (float(more[1]) if len(more) > 1 else None)
             if check.load(path).get("long"):
                 signal.signal(signal.SIGINT, rest)
                 if hasattr(signal, "SIGBREAK"):  # Windows sends only this one to a process that another one started in a group of its own
                     signal.signal(signal.SIGBREAK, rest)
-            result = play(path, lambda: asked)
+            result = play(path, lambda: asked or path.with_name(REST).exists(), way=way, back_at=back_at)
     except Exception as error:
-        result = {"class": "not begun", "reason": fault(error), "stops_run": getattr(error, "stops_run", True)}
+        result = refused(error)
     print(json.dumps(result, indent=1))
     whole = result["class"] == "paused" or all(part.get("record", "kept") == "kept" for part in (result, result.get("entry", {})))
     return 2 if result["stops_run"] else 0 if whole and result["class"] in ("finished", "paused", "sealed") else 1

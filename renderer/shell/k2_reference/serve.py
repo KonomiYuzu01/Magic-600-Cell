@@ -51,11 +51,37 @@ PATIENCE = 120  # seconds without a word until the client has to show its tools,
 STILL = 600
 QUIET = 60  # and from here on the silence is the client's or the network's, and none of the solver's time in a unit that goes on
 GRACE = 5  # seconds without a word after the notice of a used-up quota; the reply that such a notice may come with begins sooner
+# How much of a window of the quota is as good as all of it: for a unit that goes on, and for one that has a single conversation, which must not begin
+# then. Such a unit took two hundredths of the five hours at most in run 1, and the ten decisions that a long one gets for its note less than one.
+# Somebody else may use the same subscription at the same time, so there is room beyond that.
+FULL, LONGER = {"five_hour": (0.95, 0.85)}, (0.99, 0.97)
+WINDOWS = ("five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet")  # the names that a row may hold
 # Beside the unit's tools a client may have this one, which only ends its own conversation.
 HARMLESS = "EndConversation"
 # What a client is asked before any unit: its prompt, its message, and the one call that has to come back.
 TRIAL = ("You help to check a connection.", "Call the tool `finish` once, with the statement `ready`. Then answer with one word.", ["finish"])
 DELTAS = {"text_delta": "text", "thinking_delta": "thinking", "signature_delta": "signature"}
+
+
+def window(info: object, single: bool = False) -> dict | None:
+    """Of a client's notice the window of the quota that is used up, or as good as that: its name, how much of it is used, and when it begins anew
+    (None if nobody knows). Of several the last one to begin anew, because nothing goes on before that. None if there is enough of each."""
+    info, found = info if isinstance(info, dict) else {}, []
+    given = info.get("unifiedWindows")
+    for name, one in given.items() if isinstance(given, dict) else ():
+        if isinstance(one, dict) and type(used := one.get("utilization")) in (int, float) and used >= FULL.get(name, LONGER)[single]:
+            found.append((name, used, one.get("resetsAt")))
+    if info.get("status") == "rejected":
+        found.append((info.get("rateLimitType"), 1.0, info.get("resetsAt")))
+    named = [{"window": name if name in WINDOWS else "of the subscription", "used": used, "resets": at if type(at) is int and 0 < at < 2**33 else None}
+             for name, used, at in found]
+    return max(named, key=lambda one: one["resets"] or 2**33) if named else None
+
+
+def when(quota: dict) -> str:
+    """The words for it, for a row and for the person."""
+    until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(quota["resets"])) if quota["resets"] else "an unknown time"
+    return f"the quota {quota['window']} is {'used up' if quota['used'] >= 1 else 'nearly used up'} until {until}"
 
 
 def flags(tools: list[dict], folder: Path) -> list[str]:
@@ -120,6 +146,8 @@ class Talk:
         self.thrown = {}  # the calls that nobody serves any more, and what a request is told that still comes for one
         self.reply, self.parts, self.whole = None, "", set()  # the reply that is on its way, the input of its last call as text, and all that were whole
         self.quota = None  # the reason of a rejection, and until when a word of the solver's may still come (`limited`, `until`)
+        self.near = None  # the window of the quota that is as good as used up, by the last notice
+        self.unit = None  # whom that concerns (`play`)
         self.goes_on = any(tool["name"] == "note" for tool in tools)  # a unit that does: a long one, which alone has this tool, or its entry (`play`)
 
     # -- what the client reports --
@@ -199,6 +227,9 @@ class Talk:
         way may still come to its end, and is silent while the solver thinks."""
         if not isinstance(info, dict):
             return
+        self.near = window(info)
+        if self.unit:
+            self.unit.hurry(self.near)
         status, limit = info.get("status"), info.get("rateLimitType")
         # Each ordinary notice of an account without paid extra use says "rejected" there: that is the safe state, and no reason to stop.
         if info.get("isUsingOverage") or limit == "overage" or (
@@ -207,10 +238,7 @@ class Talk:
         if status in ("allowed", "allowed_warning"):
             self.quota = None
         elif status == "rejected" and self.quota is None:
-            at = info.get("resetsAt")
-            until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at)) if type(at) is int and 0 <= at < 2**33 else "an unknown time"
-            label = limit if limit in ("five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet") else "of the subscription"
-            self.quota = f"the quota {label} is used up until {until}", self.clock.monotonic() + (PATIENCE if self.reply else GRACE)
+            self.quota = when(self.near), self.clock.monotonic() + (PATIENCE if self.reply else GRACE)
 
     def withdraw(self, message: object) -> bool:
         """Notice a withdrawal even during a press, before handing back a picture."""
@@ -444,17 +472,27 @@ def client(command: list[str], environment: dict[str, str], folder: Path, tools:
                 pass
 
 
-def prove(command: list[str], environment: dict[str, str], folder: Path, tools: list[dict]) -> list[dict]:
-    """Shows with a conversation about nothing that such a client is fit for a unit, and answers what it reported."""
+def prove(command: list[str], environment: dict[str, str], folder: Path, tools: list[dict], single: bool = False) -> list[dict]:
+    """Shows with a conversation about nothing that such a client is fit for a unit, and answers what it reported. If the quota is as good as used up,
+    no unit begins, and a `single` one, which cannot be interrupted, not even near that: the `Stop` says with which window that is so."""
     kept, end = [], time.monotonic() + PREPARE
 
     def in_time() -> None:
         if time.monotonic() >= end:
             raise Stop("no reply", "the trial took too long")
-    with client(command, environment, folder, tools, TRIAL[0], lambda kind, **fields: kept.append(fields)) as talk:
+    with client(command, environment, folder, tools, TRIAL[0], lambda kind, **fields: kept.append(fields), time) as talk:
         words = Words(in_time, set())
         talk.say([TRIAL[1]])
-        talk.until(words)
+        try:
+            talk.until(words)
+        except Stop as stop:
+            stop.quota = talk.near
+            raise
+    notices = [window(one.get("report", {}).get("rate_limit_info"), single) for one in kept if one.get("report", {}).get("type") == "rate_limit_event"]
+    if notices and notices[-1]:
+        stop = Stop("no reply", when(notices[-1]))
+        stop.quota = notices[-1]
+        raise stop
     if words.called != TRIAL[2]:
         raise Stop("channel failure", "the trial did not make just the required call")
     return kept
@@ -463,7 +501,7 @@ def prove(command: list[str], environment: dict[str, str], folder: Path, tools: 
 def play(unit: Unit, command: list[str], environment: dict[str, str], folder: Path, trial: list[dict]) -> dict:
     """Plays the unit, and answers how it ended. `trial` is what `prove` answered."""
     with client(command, environment, folder, unit.tools, unit.prompt, unit.note, unit.clock) as talk:
-        talk.goes_on = unit.goes_on
+        talk.goes_on, talk.unit = unit.goes_on, unit
 
         def plays() -> None:
             unit.note("trial", reports=trial)

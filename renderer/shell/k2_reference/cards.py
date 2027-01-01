@@ -8,7 +8,8 @@ written here.
 A card's command rows are left out, because their ids are not on the screen, and so are the glossary's rows that never reach the
 interface. A researcher knows the whole glossary: the jumbling puzzle has no ladder of its own that would order its words.
 
-A long unit gets, behind its level's cards, the method and the tools of its work (`known`, handover.md). Standard library only.
+A long unit gets, behind its level's cards, the method and the tools of its work (`known`, handover.md). In a packed folder the cards
+stand written in `cards.json`, as they are here (pack.py): the table and the words come with the whole solve test. Standard library only.
 """
 from __future__ import annotations
 
@@ -20,10 +21,9 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 
 import check  # noqa: E402
-import solve_test  # noqa: E402
-
 
 LAST = "L6"  # the glossary's highest level
+WRITTEN = HERE / "cards.json"
 
 
 def plain(definition: str) -> str:
@@ -34,6 +34,9 @@ def plain(definition: str) -> str:
 def cards(level: str) -> str:
     if level not in check.LEVELS:
         raise LookupError(f"no task has the level {level!r}")
+    if WRITTEN.is_file():
+        return check.load(WRITTEN)[level]
+    import solve_test
     known = solve_test.PROFILES[level]["passed"]
     if level == "newcomer" and not known:
         return ""

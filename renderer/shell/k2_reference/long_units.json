@@ -1,10 +1,10 @@
 {
  "format": "m600-k2-long-units/1",
- "version": 1,
- "note": "The two long expert units of K2's solver-agent runs. A solver sees level, brief, named and limits of its own unit and nothing else of this file (check.py, solver_view); passed, may_use, start, orbits and notes are never shown to the solver. The limits and ES's three orbits are the owner's for run 1 (28 December 2026). ES's brief names the orbits in one sentence, which check.py holds against orbits; run 2 has all 35 orbits, no such sentence, and limits of its own.",
+ "version": 2,
+ "note": "The two long expert units of K2's solver-agent runs. A solver sees level, brief, named and limits of its own unit and nothing else of this file (check.py, solver_view); passed, may_use, start, orbits and notes are never shown to the solver. The limits and ES's three orbits are the owner's for run 1 (28 December 2026). `run2` holds what is different there (check.py, of_run): the words that take the place of the sentence about the orbits, the demands, which stand behind the brief because the owner wants them in the task (31 December 2026), and limits that the owner has yet to set. ES's brief names the orbits in one sentence, which check.py holds against orbits; run 2 has all 35 orbits, no such sentence, and limits of its own.",
  "run": "run1",
  "order": ["ES", "EJ"],
- "limits_are": "Decisions, actions and minutes of the formal run that `run` names; null where the owner has not decided yet. The other formal run is refused.",
+ "limits_are": "Decisions, actions and minutes of the formal run that `run` names; null where the owner has not decided yet, and then no unit of that run begins. Those of run 2 stand in `run2`.",
  "tasks": [
   {
    "id": "ES",
@@ -30,7 +30,30 @@
     "On a full solve: at least 95% of factors prepared by the solver's own scripts, at most 900 commits, and person-time upper bound at most 100 hours. In run 1, on the three orbits: the same 95%, at most 60 commits, and no verdict on time; the 100 hours are a forecast from the record.",
     "At least one orbit tool of the solver's own meets all eight tool requirements, automation and convenience thresholds, and the report compares the plan with what happened."
    ],
-   "start": "ES"
+   "start": "ES",
+   "run2": {
+    "limits": {"decisions": null, "actions": null, "minutes": null},
+    "plays": "I restore the whole puzzle, all 35 orbits, in an order that I choose.",
+    "demands": [
+     "What counts is measured afterwards from the record, and all of it has to hold.",
+     "At the end the puzzle is solved exactly: every single sticker is in its own place, not the colours alone.",
+     "My own scripts do at least 95% of the work: a piece that comes home for good in a commit that a script of mine prepared counts for them, a turn that I make, type or record by hand counts against them, and so does a piece that a macro of mine brings home when I apply it by hand.",
+     "The whole solve takes at most 900 commits: every new entry in the move history is one, also a single turn and one that I take back later, while undo, redo and going back to a checkpoint are none.",
+     "Before every commit I have seen the complete effect in its preview, and its result has stood on the screen before the next one.",
+     "A person would need at most 100 hours for everything, with the plan, the thinking, the scripts and the waits.",
+     "At least one orbit tool of my own does all of this: it shows both buffers of the orbit, what stands in them and how it is turned; it names every locked thing that a word would move, before the preview; it keeps my macros for the orbit and finds the ones that fit; it tests whether a word is a star, exactly one three-cycle through both buffers and the target with nothing locked moved, and says which condition fails if it is none; it joins words in at least four ways, each used at least once in the solve: there and back around a core, a commutator, a chain of several, and a correction of frames in pairs or triples; it shows for a chosen piece where it is, where it goes, the stops between and how it lies at the end, on the puzzle in the Global and in the Local view; it is one tool for all 35 orbits and every piece, and only its data differ; and it is opened by its name, lives in the program's panels with its colours, keys and undo, and is there after a restart.",
+     "In each of three orbits the same ten pieces take with the tool at most one tenth of the time that they take with the built-in functions alone; I try the ten by hand on a practice copy.",
+     "An input is one key press, chord, click, drag or turn of the wheel, or one text typed into a field and confirmed.",
+     "From a finished orbit to the first preview in the next one there are at most 10 inputs.",
+     "From the question what comes next to a preview that can be committed there are at most 4 inputs in the median, and at most 8 in nine of ten.",
+     "The piece and its goal are in sight without turning the view or searching in at least 95% of the commits.",
+     "Before a commit I look at 2 panels at most, and have to read at most 20 words in the median.",
+     "Before a commit I say what will move where, and it is right in at least 95%.",
+     "In the last ten orbits a piece takes at most half the time that one took in the first five.",
+     "After a break the next preview stands within 2 minutes.",
+     "One script that runs through the puzzle without my looking does not count, even with every number met."
+    ]
+   }
   },
   {
    "id": "EJ",
@@ -56,7 +79,21 @@
     "Has a proof or an exact check with coverage, came out of the program repeatably, and is handed in as saved documents, sealed with the unit's evidence when it ends: the statement, a 600 Cell Script checker program, the scripts of the views, and a report.",
     "Judged by two independent models that did not find it; a result already on record passes only with something added."
    ],
-   "start": "EJ4"
+   "start": "EJ4",
+   "run2": {
+    "limits": {"decisions": null, "actions": null, "minutes": null},
+    "demands": [
+     "What counts is judged afterwards from what I saved and from the record.",
+     "The result is stated exactly, with its conditions and the class of states that it speaks about, and it says something about more than the state at hand.",
+     "It is written down and saved before anybody tries it on states of the same height that I have never seen; nothing in it changes after that, and there is no second try.",
+     "It holds on every one of those states that meets its conditions, and at least three of them have to meet them.",
+     "If the result is a case that breaks a rule, the rule was written down first and held on at least three states that I had seen before.",
+     "It has a proof, or an exact check with a list of what the check covers; that nothing was found is never reported as there being nothing.",
+     "The way from the view to the conjecture to the check can be repeated in the window.",
+     "Two readers who did not find the result judge it, each alone first.",
+     "A result that is already known counts only with something added to it."
+    ]
+   }
   }
  ]
 }

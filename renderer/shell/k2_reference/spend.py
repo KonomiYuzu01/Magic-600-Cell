@@ -71,7 +71,13 @@ RUN_CAPS, OTHER_CAP = {"run2": 80 * USD}, 20 * USD
 # sealed program is never changed, so the part has a name and a seal of its own. It draws on run 1's share and has run 1's limits.
 FORMAL = ("run1", "run1b", "run2")
 PART_OF = {"run1b": "run1"}
-UNIT_CAPS = {"M3": 8 * USD, "M6": 4 * USD}
+UNIT_CAPS = {"M3": 8 * USD, "M6": 4 * USD, "ES": 55 * USD, "EJ": 25 * USD}
+# The long units cost nothing in run 1. In run 2 they go on over the API while the subscription's quota is used up (owner, 31 December 2026: USD 80,
+# which is that run's whole share); a trial of them draws on the USD 20 of every other run.
+CARRIED, NEVER_CARRIED = ("ES", "EJ"), ("run1", "run1b")
+# A conversation of 80 decisions reads up to 180,000 tokens from the cache with each. One miss books its full price there, and the next request finds
+# the cache again; so many in a row mean that there is no cache, and nobody pays ten times the price for that.
+MISSES = 3
 OUTPUT_LIMIT = 16_000
 MAX_TOKENS = 10**12
 MAX_WHOLE = 10**18
@@ -615,8 +621,8 @@ class Books:
         if record["kind"] != "stop" and (type(record["at"]) not in (int, float) or not 0 < record["at"] < MAX_WHOLE):
             raise ValueError("a record has no time")
         if record["kind"] == "reserve":
-            unit = self.units.setdefault(record["unit"], {"requests": 0, "settled": 0, "output": 0, "stopped": None, "cached": {},
-                                                          "pictures": [0, 0]})
+            unit = self.units.setdefault(record["unit"], {"requests": 0, "settled": 0, "output": {}, "stopped": None, "cached": {},
+                                                          "pictures": [0, 0], "missed": 0})
             unit["requests"] += 1
             self.requests += 1
             if record["id"] != f"r{self.requests}":
@@ -655,7 +661,8 @@ class Books:
             unit["cached"][opened["talk"]] = [record["at"], opened["lifetime"]] \
                 if opened["lifetime"] and any(tokens[name] for name in CACHE_COUNTS) else None
             unit["settled"] += record["nano"]
-            unit["output"] += tokens["output_tokens"]
+            unit["output"][opened["talk"]] = unit["output"].get(opened["talk"], 0) + tokens["output_tokens"]
+            unit["missed"] = record.get("missed", 0)
             self.settled += record["nano"]
             self.confirmed += expected
             unit["stopped"] = unit["stopped"] or record["unit_stopped"]
@@ -778,20 +785,22 @@ class Ledger:
         if not task or task[1] not in UNIT_CAPS:
             raise Refused(f"{unit!r} is no paid unit; a unit is named run/task/number, and the paid tasks are "
                           f"{' and '.join(UNIT_CAPS)}")
-        run_of(unit)
+        if run_of(unit) in NEVER_CARRIED and task[1] in CARRIED:
+            raise Refused(f"the long units of {run_of(unit)} are on the subscription alone")
         if asked["metadata"]["user_id"] != unit:
             raise Refused("metadata.user_id must equal the unit")
         with locked(self.path):
             books = self._read()
-            state = books.units.get(unit, {"settled": 0, "output": 0, "stopped": None})
+            state = books.units.get(unit, {"settled": 0, "output": {}, "stopped": None})
+            said = state["output"].get(conversation(asked), 0)  # what this conversation's replies had: no other one's thinking can stand in it
             if books.stopped or state["stopped"]:
                 raise (Refused if books.stopped else UnitStopped)(f"stopped: {books.stopped or state['stopped']}")
             digest = hashlib.sha256(payload).hexdigest()
             if any(row["body"] == digest and row["unit"] != unit for row in books.open.values()):
                 raise Refused("another unit has the same body open: name the unit in metadata.user_id")
-            if has_thinking(asked) and not state["output"]:
-                raise Refused("a thinking block is not allowed before this unit has settled output")
-            prompt = most + state["output"]
+            if has_thinking(asked) and not said:
+                raise Refused("a thinking block is not allowed before this conversation has settled output")
+            prompt = most + said
             nano = worst_case(prompt, asked["max_tokens"], asked["model"])
             reserved = books.reserved() + nano
             if books.settled + reserved > CAP:
@@ -862,14 +871,25 @@ class Ledger:
             before = books.units[row["unit"]]["cached"]
             cached = before.get(row["talk"])
             expected = row["talk"] not in before or cached is not None and row["at"] - cached[0] > cached[1]
-            unit_stopped = "no cache read within its lifetime" if tokens["cache_read_input_tokens"] == 0 and not expected else None
+            missed = tokens["cache_read_input_tokens"] == 0 and not expected
+            row_ = {"missed": books.units[row["unit"]]["missed"] + 1} if missed and UNIT.fullmatch(row["unit"])[1] in CARRIED else {}
+            unit_stopped = "no cache read within its lifetime" if missed and row_.get("missed", MISSES) >= MISSES else None
             record = {"kind": "settle", "id": name, "at": round(time.time(), 3), "reply": reply["id"], "nano": nano, "usage": tokens,
-                      **extra, "unit_stopped": unit_stopped,
+                      **extra, **row_, "unit_stopped": unit_stopped,
                       "run_stopped": f"{name} used more than its reservation" if over else None}
             self._append(record, books)
         # The strongest stop, one that was on the books before this reply included.
         run, one = books.stopped or record["run_stopped"], books.units[row["unit"]]["stopped"] or unit_stopped
         return {"id": name, "nano": nano, "known": known_nano, "stop": run or one, "scope": "run" if run else "unit" if one else None}
+
+    def room(self, unit: str) -> tuple[int, int, str | None]:
+        """What a unit may still cost under each cap there is, what it has cost so far with its open bounds, and what has stopped it."""
+        with locked(self.path):
+            books = self._read()
+        state, (most, spent) = books.units.get(unit, {"settled": 0, "stopped": None}), books.share(unit)
+        mine = state["settled"] + books.reserved(unit)
+        return (max(0, min(CAP - books.settled - books.reserved(), most - spent, UNIT_CAPS[UNIT.fullmatch(unit)[1]] - mine)), mine,
+                books.stopped or state["stopped"])
 
     def status(self, readonly: bool = False) -> dict:
         if readonly:

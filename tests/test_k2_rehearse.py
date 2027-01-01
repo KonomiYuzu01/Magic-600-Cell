@@ -418,7 +418,7 @@ class CopyWindow(ScriptHostWindow):
 
     def __init__(self, *given, fault: str = "", **more) -> None:
         super().__init__(*given, **more)
-        self.fault, self.home, self.asked, self.copies, self.behind = fault, None, False, 0, []
+        self.fault, self.home, self.copies, self.behind = fault, None, 0, []
         import rehearse
         self.new = rehearse.load_table()["steps"]["B6.2a"]["actions"][-2]
 
@@ -470,10 +470,7 @@ class CopyWindow(ScriptHostWindow):
     def do(self, action: dict, until: float) -> str:
         key, mods = action.get("key"), set(action.get("with", ()))
         if action["do"] == "press" and key == "Enter" and self.palette_open and "session.practice" in self.typed:
-            self.palette_open, self.asked, self.do_count = False, True, self.do_count + 1
-            return driver.DONE
-        if action["do"] == "press" and key == "Enter" and not mods and self.asked:
-            self.asked = False
+            self.palette_open, self.do_count = False, self.do_count + 1
             self._open_copy()
             return driver.DONE
         if not self.home:

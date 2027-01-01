@@ -32,7 +32,7 @@ import record  # noqa: E402
 
 STREAM_FMT, CHOICES_FMT = "c600-k2-evidence-1", "c600-k2-choices-1"
 HEADER_KEYS = frozenset({"attempt", "build", "fixture", "format", "unit"})
-MAX_BYTES, MAX_LINE, UNCERTAINTY_NS = 256 << 20, 4_096, 5_000_000
+MAX_LINE, UNCERTAINTY_NS = 4_096, 5_000_000
 COPY_SHIFT = 32  # the k-th practice copy of launch n writes its rows as launch (n << 32) | k
 
 
@@ -71,30 +71,35 @@ def _hex64(obj: dict, key: str) -> str:
 
 
 def read_chain(path: Path, expected_fmt: str) -> tuple[dict, list[dict]]:
+    """The header and the bodies, read line by line: a unit that plays for days writes far more than a short one's 256 MiB."""
+    header, bodies, prev = None, [], ""
     try:
-        raw = path.read_bytes()
+        with open(path, "rb") as file:
+            for idx, line in enumerate(file):
+                if not line.endswith(b"\n"):
+                    raise StreamError("stream is empty or cut off")
+                if len(line) > MAX_LINE:
+                    raise StreamError("stream line exceeds limit")
+                line = line[:-1]
+                try:
+                    row = json.loads(line.decode("utf-8"))
+                except (UnicodeError, ValueError):
+                    raise StreamError("stream line is not valid JSON") from None
+                if idx == 0:
+                    if not isinstance(row, dict) or set(row) != HEADER_KEYS or row.get("format") != expected_fmt \
+                            or not all(type(v) is str for v in row.values()) or canonical(row) != line:
+                        raise StreamError("stream header is invalid or non-canonical")
+                    header = row
+                elif not isinstance(row, dict) or set(row) != {"body", "n", "prev"} or canonical(row) != line \
+                        or row["n"] != idx or row["prev"] != prev or not isinstance(row["body"], dict):
+                    raise StreamError("stream hash chain is broken")
+                else:
+                    bodies.append(row["body"])
+                prev = _sha(line)
     except OSError as exc:
         raise StreamError(f"cannot read chain file ({type(exc).__name__})") from None
-    if not raw or len(raw) > MAX_BYTES or not raw.endswith(b"\n"):
-        raise StreamError("stream is empty, oversized, or cut off")
-    lines = raw[:-1].split(b"\n")
-    if any(len(line) + 1 > MAX_LINE for line in lines):
-        raise StreamError("stream line exceeds limit")
-    try:
-        parsed = [json.loads(line.decode("utf-8")) for line in lines]
-    except (UnicodeError, ValueError):
-        raise StreamError("stream line is not valid JSON") from None
-    header = parsed[0]
-    if not isinstance(header, dict) or set(header) != HEADER_KEYS or header.get("format") != expected_fmt \
-            or not all(type(v) is str for v in header.values()) or canonical(header) != lines[0]:
-        raise StreamError("stream header is invalid or non-canonical")
-    prev, bodies = _sha(lines[0]), []
-    for idx, (row, line) in enumerate(zip(parsed[1:], lines[1:]), 1):
-        if not isinstance(row, dict) or set(row) != {"body", "n", "prev"} or canonical(row) != line \
-                or row["n"] != idx or row["prev"] != prev or not isinstance(row["body"], dict):
-            raise StreamError("stream hash chain is broken")
-        prev = _sha(line)
-        bodies.append(row["body"])
+    if header is None:
+        raise StreamError("stream is empty or cut off")
     return header, bodies
 
 

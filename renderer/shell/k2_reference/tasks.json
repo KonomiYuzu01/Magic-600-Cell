@@ -1,9 +1,10 @@
 {
  "format": "m600-k2-tasks/1",
- "version": 1,
- "note": "The fixed benchmark of K2's two solver-agent runs. A solver sees level, brief, named and limits of its own task and nothing else of this file (check.py, solver_view); passed, observed, may_use, glossary, notes and checks are never shown to the solver. named lists what the generator names to the solver beside the brief; the names are frozen with the fixtures. may_use says what a task is about; the solver may press anything visible. The start states and the negative twins are in the reference scripts.",
+ "version": 2,
+ "note": "The fixed benchmark of K2's two solver-agent runs. A solver sees level, brief, named and limits of its own task and nothing else of this file (check.py, solver_view); passed, observed, may_use, glossary, notes and checks are never shown to the solver. named lists what the generator names to the solver beside the brief; the names are frozen with the fixtures. may_use says what a task is about; the solver may press anything visible. The start states and the negative twins are in the reference scripts. Version 1 is what run 1 was played with, and it stands here unchanged. Version 2 has run 2's limits and, for M2, its words in `run2`: what the solver arranges by hand is no step of a history any more (owner, 31 December 2026). check.py, of_run, gives each run its own.",
  "order": ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11"],
- "limits_are": "Decisions, actions and minutes; one decision is one model reply with one to eight actions. Proposals until the measured unit, and fixed before the first scored one.",
+ "limits_are": "Decisions, actions and minutes; one decision is one model reply with one to eight actions. Proposals until the measured unit, and fixed before the first scored one. The limits here are run 1's; run 2 has `run2_limits` times as much of each, half as many steps again, rounded up (owner, 31 December 2026), and each unit's evidence says how much it used.",
+ "run2_limits": [3, 2],
  "passes": "Code decides every task. A task passes if every line of its own passed list and every common check hold. Companion checks run in a separate code run, never inside a solver unit. Lines in observed are recorded and decide nothing.",
  "glossary": {
   "policy table": "Rules that decide which words are allowed under the Net or Strict policy.",
@@ -75,6 +76,17 @@
     "The process really ended, and a resume in a new epoch has the same head, both redo targets, the locks, the layout and the unsaved text.",
     "Then each redo changes only its own history."
    ],
+   "run2": {
+    "brief": "I want to make two turns and arrange my panels by hand, by moving a divider between two of them, look at how things stood after the first turn, take back the second turn, close the program without losing my locked work or my unsaved text, and come back to find my arrangement, my locked work, my unsaved text and the puzzle as I left them. Then I put the second turn back, and after that I go back to the stored arrangement of my panels. At the end these two turns stand and no other.",
+    "may_use": ["turns", "a divider between panels", "history view", "undo and redo", "exit", "resume", "the stored arrangement"],
+    "passed": [
+     "Two turns, a and then b, and the panels arranged by a press of the solver's that changed nothing else.",
+     "A view was bound to the state after a while the live state was ab.",
+     "The second turn was undone, after that view and before the program closed.",
+     "The process really ended, and a resume in a new epoch has the same head with b to redo, the locks, the arrangement and the unsaved text.",
+     "Then b was redone, which changed nothing of the panels, and after it the stored arrangement was brought back. At the end a and b stand, no other turn, and that arrangement."
+    ]
+   },
    "covers": "flows 1 and 6; H2, H3, H5, H6; R10"
   },
   {

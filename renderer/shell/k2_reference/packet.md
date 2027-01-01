@@ -86,7 +86,9 @@ No model awards a pass.
   request: the files, the build and the models of the start state, the card that the program's own log names, the screen that its window is
   on, and whether it laid the overlay aside. What differs is a "wrong identity" and stops the run; what a start does not show is
   "incomplete evidence". The program does not say its kernel, tables and overlay itself yet: one export of the host that `ready.json`
-  repeats would be a better witness than its files.
+  repeats would be a better witness than its files. The screen counts with its size and scale alone. They are looked at before a unit begins
+  too, and if somebody has changed them, none begins ("wrong size"). In a long unit another card or screen is a pause, and an overlay
+  that the program laid aside is only written down: a power cut can tear that file, and a unit of 100 hours does not end over it.
 - That folder holds one product build of `build_product.py`, the engine, and, in `overlay`, the run's customisations. It holds nothing else:
   the build's own logs and caches (`product.json`'s path of Godot, CMake's log, `.godot/mono/temp`) name the person, and the search finds them.
   Each unit gets a copy of `overlay` in its world, or starts in safe mode, as its file says.
@@ -359,7 +361,7 @@ overlay, step 5 or step 6. A chosen subset does not replace that.
 | Units | 11, one for each task | 11, run 2's other half | 22, two fresh ones for each task |
 | Where | owner's machine | GCP, subscription agents, no API | owner's machine |
 | On a failure | a row with a test, closed in step 6 | back to step 6 | the pass rule below; at most two loops, then the owner |
-| Longest time by the limits | 5 h 20 min | 5 h 20 min | 10 h 40 min |
+| Longest time by the limits | 5 h 20 min | 5 h 20 min | 16 h 6 min |
 
 Run 1 plays M4, M6, M8 and M10 in safe mode and the others with the named overlay (`unit.py`). The rehearsal swaps this, and run 2 plays
 each task once each way, so every input was played before run 2, run 1's half on an older build. Units run one after another. The
@@ -466,8 +468,8 @@ ends as "no reply" within seconds, with the time of the reset in its note: a lon
 
 The owner added two long units on 24 December 2026: ES solves the standard puzzle by orbit-first blocks, EJ does research on the
 jumbling puzzle. Their requirements and how they are counted are in `docs/progress/1.0/k2-expert-units.md`. `long_units.json` holds both
-(briefs, levels, `may_use`, `passed`, `start`), with the limits of the formal run that its `run` names and ES's three `orbits` for run 1;
-`check.py` checks it, with the digests in `SEEN`.
+(briefs, levels, `may_use`, `passed`, `start`), with run 1's limits and ES's three `orbits`, and in `run2` what is different there;
+`check.py` checks it for both runs, with the digests in `SEEN` (`ES` and `ES run2`), and `check.of_run` puts together what one run plays.
 
 | Run 1 (owner, 28 December 2026) | Decisions | Actions | Time | Plays |
 |---|---|---|---|---|
@@ -476,11 +478,16 @@ jumbling puzzle. Their requirements and how they are counted are in `docs/progre
 
 - **How ES's solver learns its orbits.** `solver_view` never shows `orbits`. In run 1 the brief names them in one sentence, in their order and
   as the window writes them, and says nothing else of them; `check.py` holds the sentence against `orbits` and still refuses any other orbit in a
-  brief. Run 2 has all 35 orbits and no such sentence.
-- **What is refused.** Both units run on `subscription` only (`paid` is refused before anything starts), and `long` in the unit's file must be
+  brief. Run 2 has all 35 orbits, and a sentence that says so in its place.
+- **What run 2 asks for stands in the task** (owner, 31 December 2026): the demands and their numbers follow the brief, in the solver's own voice.
+  They say what is measured, and nothing of how it is reached. The short tasks keep their words, M2 excepted, and have half as many steps again: `run2_limits`
+  in `tasks.json` times decisions, actions and minutes, rounded up. How much a unit used stands in the `used` of its result. M2 has other words in run 2,
+  because what the solver arranges by hand is no step of a history any more. Each `began` row names the text that the solver got: `tasks`, the version, 1 for
+  run 1's words and 2 for run 2's, and `tasks_digest`, the SHA-256 of the file that they come from. `c600-k2-judge` has to be built with the same file.
+- **What is refused.** The file of both units says `subscription`, never `paid` (section 14 says when run 2 goes on over the API), and `long` in it must be
   `true` for them and `false` for M1 to M11. `play.py` refuses a formal unit with an open (`null`) limit, run-1 ES while `orbits` is `null`, and
-  the long units of the formal run that `run` does not name: run 2's limits are still the owner's to decide. A trial unit may supply limits of
-  its own in the unit's file; a formal one may not.
+  so the long units of run 2, whose limits are still the owner's to decide. A trial unit may supply limits of
+  its own in the unit's file, and with `words` play the words of run 2; a formal one may do neither.
 - **Start states.** ES's is made with `fixtures.py --task ES` (full standard puzzle scrambled by `session.scramble`, 1,000 turns from a fixed
   seed in the recipe, committed as the program does it, no lock, no macro, first shipped layout; the seed never stands in any text the solver
   reads). EJ's twelve are made with `fixtures.py --ej`; the visible one for height 4 is `EJ4`, and the nine hidden ones are named to nobody.
@@ -493,8 +500,7 @@ What the driver has for them (`long` in the unit's file):
 
 - **A pause.** Ctrl+C asks for it. The unit rests before the next message to the solver: between two decisions, with every key up and
   the program closed. Nothing is counted while it rests.
-- **Four things end it, and nothing else does** (`driver.ENDS`): the solver's own end (`finish`, two replies without a call, the program closed
-  by the solver, which only a press shows that the program itself names); a used-up limit; evidence that contradicts itself, the private record too; another program or start state than those that
+- **Four things end it, and nothing else does** (`driver.ENDS`): the solver's own end (`finish`, or two replies without a call); a used-up limit; evidence that contradicts itself, the private record too; another program or start state than those that
   began. What the client, the network, the disk, the clock, the program or the machine do is a pause, whatever class section 6 gives it, and
   the next start goes on. A `finish` counts from the moment its reply is on the disk; what goes wrong after it stands in `beside`.
 - **What a pause cannot get round.** It gives no decision, action or minute back, and a death costs one minute. After five starts in a row without
@@ -505,13 +511,13 @@ What the driver has for them (`long` in the unit's file):
   more before the unit rests.
 - **A long turn is not a silent one.** A turn may take as long as the unit has minutes, as long as the client says anything, and it says something every
   half minute. After ten minutes without a word (`serve.STILL`) nobody is there: the unit rests, and the next start asks for that reply anew.
-- **A program that closes by itself**, because Windows or somebody at the machine closed it, is opened again in the same conversation, and the
-  solver is told.
+- **A program that closes** in good order is opened again in the same conversation, and the solver is told: also if the solver closed it, because one
+  wrong key would else end a unit of thirty hours. `asked` in the row `exit` says whether a press of the solver did it.
 - **A result is seen before the next commit.** Between two actions of one list the driver waits until the program's own rows say that the last
   commit's result stood on the screen, for ten seconds at most (`Unit.stands`). Without a private record there are no such rows and no such wait.
 - **A row that the disk does not take** is tried again for five seconds, then cut off, and the unit rests. The next start names the last whole row, and
   writes the missing one down if it tells of something that had happened.
-- **A new conversation in good time.** After 250 decisions in one conversation the unit rests by itself in the same way, and whoever plays it
+- **A new conversation in good time.** After 160 decisions in one conversation (80 over the API) the unit rests by itself in the same way, and whoever plays it
   starts it again at once: a conversation that reaches the model's window would be shortened or ended by the client. The last ten messages
   before it tell the solver how many decisions are left in this conversation, so that it can write its note.
 - **A continuation**, also after a cut-off by the network, a quota, a lost focus, the driver's own death or a restart of the machine.
@@ -612,3 +618,39 @@ reader gets the pictures and `sheet.md` and writes what it notices. The scripts 
   picture, note or answer of a hands-on goes into a solver's prompt, card, start state or evidence. **Whoever changes `solver_prompt.md`, the
   cards or a task's text does not get the readers' notes before both runs are over**; what the notes find wrong with the program goes to its
   builders as a finding about the window, without the script. The scripts use other pieces, places, orbits and caps than the reference scripts.
+
+## 14. Run 2 on the owner's machine
+
+`conduct.py RUN` plays the units of a run in their order, each start in a process of its own, and goes on by itself after every pause. It keeps nothing
+that the next one needs, so it can be killed at any moment, and the same command goes on. `conduct.py RUN rest` asks for a rest, `conduct.py RUN state` says
+in one line how it stands, and `ready.py RUN` says before all that in plain words what the machine lacks.
+
+- **The end of the quota.** The client says with about one decision in twenty how much of each window of the quota is used. From 95% of the five hours, or 99% of a week, a long unit's
+  conversation ends after ten more decisions, so that its solver can write its note. A quota that ends at once is a pause like any other. A short unit has one conversation and no
+  second one, so it does not begin from 85% (97%) on.
+- **What comes then.** If the window begins anew within an hour, the run waits. Else a long unit goes on over the API until that moment, and then goes back. Without a key, without the
+  word `carry` in `run.json`, or without room under its cap, it waits. No run but `run2` and the unscored ones does this.
+- **A change of the way is a pause and a start**, so nothing is lost, counted twice or done twice that a pause would keep. Each start says in `began` which `way` it goes, and each
+  decision says it again. A conversation over the API has 80 decisions, because each pays for all that was said before it.
+- **Money.** The caps are `spend.py`'s: USD 80 for the run, of it at most 55 for ES and 25 for EJ. The key stands in the environment alone, and the subscription's client never gets it.
+
+**The journey.** `pack.py` puts all that the run needs into one folder: the program, the driver's modules with the files that they read, the judge, the client, a Python of
+its own, and the start states of its units. It refuses what may not travel: a hidden start state or a reference solution is never copied, a text that names this machine, its
+person or a folder of it stops the packing, and so do limits that the owner has not decided. Every file's digest stands in `driver/packed.json`. On the other machine a person
+types `go` in that folder, and nothing else:
+
+| Command | What it does |
+|---|---|
+| `go` | the first time holds every file against its digest, makes the ledger if there is none, and lays the units out; each time says what the machine lacks, and goes no further while something has to be changed; the first time opens the program once without a solver and seals it; then plays, or goes on |
+| `go check` | the same up to what the machine lacks |
+| `go signin` | opens the client with the run's own sign-in folder; the person signs in |
+| `go state`, `go rest`, `go judge` | one line on how it stands; a pause after the next decision; the verdicts of the short units that are over |
+| `go again UNIT` | lays out another unit of the same task and mode, under a new number, if the class of the first one is infrastructure or driver; both stay on the record, and the owner says whether the second counts |
+
+The first look at the program costs no unit. It shows what this machine does not give it (a library, a driver, the keyboard, the front of the screen), and the card that it draws
+with: in a laptop the screen often hangs on another one. The seal names that card, and a formal run begins on the card that the owner named alone. `pack.py` lays the C runtime
+beside what Rust made, because a new Windows does not have it.
+
+`run/run.json` is written last, and no unit begins before that: a first start that is killed begins anew and throws away only what it had made itself. What a person has to put
+right says CHANGE and stops the start; what a person has to decide says LOOK. The checks are `ready.judged`: Windows, the card, the size and scaling of the screen, the keyboard's
+layout, swapped buttons and sticky keys, the mains, sleep and the lid, updates, the clock, the path, the free disk, the sign-in, the key if it may be needed, and the ledger.

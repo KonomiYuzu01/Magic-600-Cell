@@ -217,7 +217,7 @@ class Walk(fake.Case):
     def test_two_signals_after_the_reply(self):
         handlers = {}
 
-        def run(path, rest):
+        def run(path, rest, **way):
             unit = self.unit(long=True, rest=rest)
 
             def turn():

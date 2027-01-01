@@ -1,5 +1,6 @@
-"""The paid channel: a unit played through POST /v1/messages (packet.md, section 10). Of the tasks M3 alone costs money
-(play.py refuses a paid unit of any other); the cap that spend.py has for M6 is drawn on by none.
+"""The paid channel: a unit played through POST /v1/messages (packet.md, section 10). Of the short tasks M3 alone costs money
+(play.py refuses a paid unit of any other); the cap that spend.py has for M6 is drawn on by none. A long unit goes this way while the
+subscription's quota is used up, and only for as long as that (conduct.py).
 
 Every request goes through `spend.send`, which reserves its worst case first and hands the bytes to the connection once. What was
 lost for certain is followed by a new request with a reservation of its own; nothing here sends the same one again. What a reply
@@ -22,7 +23,7 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import spend  # noqa: E402
-from driver import Stop, Unit  # noqa: E402
+from driver import PAID, Stop, Unit  # noqa: E402
 
 MODEL, EFFORT = spend.MODEL, "medium"
 HOST, VERSION = "api.anthropic.com", "2026-10-21"
@@ -133,8 +134,10 @@ def asked(unit: Unit, send: Callable[[dict], tuple[dict, dict]], messages: list[
 
 
 def ask(unit: Unit, send: Callable[[dict], tuple[dict, dict]], messages: list[dict]) -> dict:
-    """The next reply. Each request ends with the limits as they are when it is sent."""
+    """The next reply. Each request ends with the limits as they are when it is sent. In a unit that goes on the time of a request without a reply
+    is none of the solver's: it was the network's or the API's."""
     for lost in range(LOST + 1):
+        began = unit.clock.monotonic()
         if lost:
             unit.clock.sleep(max(0.0, min(PACE * lost, unit.rest_of_time())))
         if 0 < (edge := unit.rest_of_time() % 60) < NEAR:
@@ -144,6 +147,8 @@ def ask(unit: Unit, send: Callable[[dict], tuple[dict, dict]], messages: list[di
         reply = asked(unit, send, messages)
         if reply is not None:
             return reply
+        if unit.goes_on:
+            unit.nobodys(unit.clock.monotonic() - began)
     raise Stop("no reply", f"{LOST + 1} requests in a row")
 
 

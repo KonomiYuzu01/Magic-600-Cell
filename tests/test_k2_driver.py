@@ -24,6 +24,7 @@ import time
 import unittest
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -1072,7 +1073,7 @@ class Pauses(Case):
                 self.setUp()
                 self.killed(kind, **more)
                 self.assertEqual(self.rows("end"), [])
-                if reason in driver.OVER and kind != "exit":  # nobody here says that a press of the solver closed it; k2_drill.py has a program that does
+                if reason in driver.OVER:
                     self.over(reason)
                 else:
                     self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
@@ -1244,8 +1245,7 @@ class Pauses(Case):
 
     def test_the_four_ends_of_a_long_unit(self):
         """Written out here, so that no reason comes to them or leaves them by itself."""
-        self.assertEqual(driver.OVER, {"finish", "two replies without a call", "the solver closed the program", "closed over unsaved text", "decisions used up",
-                                       "actions used up", "minutes used up", "damaged evidence", "wrong identity", "sample data"})
+        self.assertEqual(driver.OVER, {"finish", "two replies without a call", "decisions used up", "actions used up", "minutes used up", "damaged evidence", "wrong identity", "sample data"})
         self.assertLessEqual(driver.OVER, set(driver.REASONS))
 
     def test_what_a_pause_may_follow(self):
@@ -1545,6 +1545,12 @@ class Surroundings(Case):
         listed.write_text("\nab\n", encoding="utf-8")
         with self.assertRaisesRegex(Stop, r"private text \d+ is too short"):
             surroundings.private(listed, self.MACHINE)
+
+    def test_a_short_name_of_the_machine_and_a_list_from_any_editor(self):
+        listed = self.folder / "private.txt"
+        listed.write_text("first one\nsecond\n", encoding="utf-8-sig")
+        found = surroundings.private(listed, {"USERNAME": "Li", "USERPROFILE": "C:\\Users\\Li"})
+        self.assertEqual([text for text in found if text in ("Li", "C:\\Users\\Li", "first one", "second")], ["C:\\Users\\Li", "first one", "second"])
 
 
 class Windows(Case):
@@ -2202,15 +2208,17 @@ class Paid(Case):
 
     def test_r5_1_one_function_words_every_failure(self):
         """In what a paid unit runs through, a caught exception is only handed on, looked into for its own fields, or given to `why` or
-        `fault`. Nobody puts it into a text."""
+        `fault`. Nobody puts it into a text. play.py's `refused` is looked through by the same rule: its parameter is such an exception."""
         for name in ("paid.py", "driver.py", "play.py", "spend.py"):
             tree = ast.parse((FOLDER / name).read_text(encoding="utf-8"))
             if name == "spend.py":  # its other functions never see the transport
                 tree = next(one for one in tree.body if isinstance(one, ast.FunctionDef) and one.name == "send")
-            for handler in (one for one in ast.walk(tree) if isinstance(one, ast.ExceptHandler) and one.name):
-                for node in ast.walk(handler):
+            hands = [one for one in ast.walk(tree) if isinstance(one, ast.ExceptHandler) and one.name]
+            hands += [SimpleNamespace(name="error", body=one.body) for one in ast.walk(tree) if isinstance(one, ast.FunctionDef) and one.name == "refused"]
+            for handler in hands:
+                for node in (node for line in handler.body for node in ast.walk(line)):
                     used = [node.value] if isinstance(node, ast.FormattedValue) else node.args if isinstance(node, ast.Call) \
-                        and getattr(node.func, "id", getattr(node.func, "attr", "")) not in ("why", "fault", "isinstance", "append", "getattr", "come_back") else []
+                        and getattr(node.func, "id", getattr(node.func, "attr", "")) not in ("why", "fault", "refused", "isinstance", "append", "getattr", "come_back") else []
                     for one in used:
                         self.assertFalse(isinstance(one, ast.Name) and one.id == handler.name, f"{name}, line {one.lineno}")
 
@@ -4272,7 +4280,7 @@ class Play(Case):
             return unit.played(talk, ask)
         with mock.patch.object(surroundings, "private", lambda path: path.read_text(encoding="utf-8").splitlines()), \
                 mock.patch.object(surroundings, "beside", lambda folder: [one for one in beside(folder) if str(self.folder) in one]), \
-                mock.patch.object(serve, "prove", prove or (lambda *given: [])), mock.patch.object(serve, "play", played):
+                mock.patch.object(serve, "prove", lambda *given, single: (prove or (lambda *_: []))(*given)), mock.patch.object(serve, "play", played):
             return play.play(path, rest, self.api, self.clock)
 
     def sealed(self, run="run1"):
@@ -4511,8 +4519,9 @@ class Play(Case):
         def card():
             self.logged = fakes.LOG.format("Card 2")
 
-        def screen():
-            self.api.shows = fakes.SCREEN | {"card": fakes.CARD, "hertz": 120}
+        def screen():  # it changed between the look before the unit and the start of the program
+            real = self.api.screen
+            self.api.screen = lambda handle=None: real(handle) | ({"dpi": 144} if handle else {})
 
         def silent():
             self.logged = "Godot Engine v4\n"
@@ -4539,8 +4548,10 @@ class Play(Case):
                 self.assertEqual((self.log("entry-1", "seen"), self.log("entry-1", "told"), self.said), ([], [], []))
         self.setUp()
         path = self.file()
+        self.api.shows = self.api.shows | {"hertz": 120}  # a laptop changes that by itself, as it goes from mains to its battery
         self.assertEqual(self.plays(path, finish())["reason"], "finish")
-        self.assertEqual(self.log("evidence", "opened")[0]["facts"], {"card": fakes.CARD, "screen": fakes.SCREEN, "overlay": "safe mode", "customised": None})
+        self.assertEqual(self.log("evidence", "opened")[0]["facts"], {"card": fakes.CARD, "screen": fakes.SCREEN | {"hertz": 120}, "overlay": "safe mode",
+                                                                      "customised": None})
         with mock.patch.dict(facts.TABLES, {"commands": facts.TABLES["policy"]}):  # the checkout has other tables or another kernel than at the seal
             self.assertRaisesRegex(Stop, "wrong identity", play.sealed, "run1", self.folder / "program")
 
@@ -4993,7 +5004,7 @@ class Play(Case):
                 with mock.patch.object(os, "environ", dict(os.environ) | {play.KEY: key}), \
                         mock.patch.object(surroundings, "private", lambda path: [SECRET]), \
                         mock.patch.object(paid, "channel", lambda unit, key: channel(unit, key, Honest)), \
-                        mock.patch.object(play, "play", lambda path, rest: real(path, rest, self.api, self.clock)), \
+                        mock.patch.object(play, "play", lambda path, rest, **more: real(path, rest, self.api, self.clock, **more)), \
                         contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     play.main([str(path)])
                 result = json.loads(out.getvalue())
@@ -5155,7 +5166,7 @@ class Play(Case):
                              ({"class": "finished", "stops_run": False, "record": "kept", "entry": {"record": "kept"}}, 0),
                              ({"class": "finished", "stops_run": False, "record": "lost", "entry": {"record": "kept"}}, 1),
                              ({"class": "finished", "stops_run": False, "record": "kept", "entry": {"record": "open"}}, 1)):
-            with mock.patch.object(play, "play", lambda *_: result), mock.patch("builtins.print"):
+            with mock.patch.object(play, "play", lambda *_, **__: result), mock.patch("builtins.print"):
                 self.assertEqual(play.main([str(path)]), code)
         fakes.product(self.folder / "second")
         with mock.patch("builtins.print"), mock.patch.object(window, "Api", lambda: self.api):
@@ -5351,6 +5362,88 @@ class LongUnits(Case):
             result = self.plays(path, finish())
             self.assertEqual(result["reason"], "finish")
 
+    def test_another_screen_than_the_sealed_one_costs_no_unit(self):
+        """Somebody changed the scale or plugged in another screen. No unit begins on it, short or long, and each does once that is put back."""
+        for long in (False, True):
+            for name in play.SHOWN:
+                with self.subTest(long=long, name=name):
+                    self.setUp()
+                    path, sealed_ = self.file(long=long), self.api.shows
+                    self.api.shows = sealed_ | {name: sealed_[name] + 24}
+                    if long:
+                        result = self.plays(path, finish())
+                        self.assertEqual((result["class"], result["reason"]), ("paused", "wrong size"))
+                        self.assertIn(name, result["note"])
+                    else:
+                        with self.assertRaisesRegex(Stop, f"wrong size.*as it was sealed: {name}") as raised:
+                            self.plays(path, finish())
+                        self.assertTrue(play.refused(raised.exception)["again"])
+                    self.assertEqual((self.started, self.world.exists(), self.log("evidence"), self.log("entry-1")), ([], False, [], []))
+                    self.api.shows = sealed_
+                    self.assertEqual(self.plays(path, finish())["reason"], "finish")
+
+    def test_a_long_unit_outlives_another_card_screen_and_lost_customisations(self):
+        """What somebody can put right, or a power cut tore, is no end of a unit of 100 hours. That the solver played without its customisations
+        stands in the evidence."""
+        def played(**more):
+            self.setUp()
+            path = self.file(long=True, **more)
+            rest = iter([False, True, True])
+            self.assertEqual(self.plays(path, act(press("U")), rest=lambda: next(rest, True))["class"], "paused")
+            return path
+        for change in ("card", "screen"):
+            with self.subTest(change):
+                path, was, real = played(), self.logged, self.api.screen
+                if change == "card":
+                    self.logged = fakes.LOG.format("Card 2")
+                else:
+                    self.api.screen = lambda handle=None: real(handle) | ({"dpi": 144} if handle else {})
+                result = self.plays(path, finish())
+                self.assertEqual((result["class"], result["reason"], result["stops_run"]), ("paused", "incomplete evidence", False))
+                self.assertIn(change, result["note"])
+                self.assertEqual(self.said, [])
+                self.logged, self.api.screen = was, real
+                self.assertEqual(self.plays(path, finish())["reason"], "finish")
+        self.setUp()
+        fakes.product(self.folder / "program")
+        (self.folder / "program" / "overlay").mkdir()
+        (self.folder / "program" / "overlay" / "overlay.json").write_text("{}")
+        path, rest = self.file(long=True, safe=False), iter([False, True, True])
+        self.assertEqual(self.plays(path, act(press("U")), rest=lambda: next(rest, True))["class"], "paused")
+        real = self.api.start
+
+        def start_(command, environment, folder, *given):  # the program finds the file torn, and lays it aside
+            (Path(environment["M600_OVERLAY_DIR"]) / "overlay.set-aside-1.json").write_text("{}")
+            return real(command, environment, folder, *given)
+        self.api.start = start_
+        self.assertEqual(self.plays(path, finish())["reason"], "finish")
+        self.assertEqual([row["facts"]["overlay"] for row in self.log("evidence", "opened")][-1], "laid aside")
+
+    def test_a_unit_is_not_over_before_its_private_record_is_closed(self):
+        """The solver has finished, and the disk does not let the record be closed. A result would be the last word, and no later start would close it, so
+        there is none yet: the next start does both, and asks the solver nothing."""
+        for left in (1, 3):
+            with self.subTest(starts=left):
+                self.setUp()
+                path, real, fails = self.file(long=True, record=self.option()["record"]), private_record.Record.closed, itertools.count(1)
+
+                def closed(recorder, used):
+                    if "task" in [part for part, *_ in self.said] + done and next(fails) <= left:
+                        raise OSError("the disk does not answer")
+                    return real(recorder, used)
+                done = []
+                with mock.patch.object(private_record.Record, "closed", closed):
+                    for number in range(left):
+                        result = self.plays(path, finish())
+                        done = ["task"]
+                        self.assertEqual((result["class"], result["reason"], result["record"], result["stops_run"]), ("paused", "incomplete evidence", "open", False))
+                        self.assertEqual(self.log("evidence", "result"), [])
+                        self.assertEqual(len(self.said), 0 if number else 2)
+                    result = self.plays(path, finish())
+                self.assertEqual((result["class"], result["reason"], result["record"], self.said), ("finished", "finish", "kept", []))
+                self.assertEqual(len(self.log("evidence", "result")), 1)
+                self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish())
+
     def test_run_1_plays_both_long_units_with_the_owners_limits(self):
         for number, limits in enumerate(({"decisions": 1000, "actions": 6000, "minutes": 1500}, {"decisions": 600, "actions": 3600, "minutes": 900})):
             task = check.LONG_IDS[number]
@@ -5360,6 +5453,41 @@ class LongUnits(Case):
                 self.assertEqual((result["reason"], self.log("evidence", "began")[0]["pins"]["limits"]), ("finish", limits))
                 prompt = next(p for part, p, _ in self.said if part == "task")
                 self.assertEqual(("O06, O22, O21" in prompt, "O06" in prompt), (task == "ES", task == "ES"))
+
+    def test_a_trial_may_have_the_words_of_run_2_and_a_formal_unit_only_its_own(self):
+        """So run 2's words are tried before they count. Its long units need the owner's limits, or a trial's own; a formal one can bring neither."""
+        self.setUp()
+        self.assertEqual(self.plays(self.file("ES", unit="trial/ES/1", long=True, words="run2", limits=self.TRIAL_LIMITS), finish())["reason"], "finish")
+        prompt = next(p for part, p, _ in self.said if part == "task")
+        self.assertEqual(("at most 900 commits" in prompt, "O06" in prompt), (True, False))
+        for more, why in (({"unit": "trial/ES/2", "words": "run2"}, "decisions, actions, minutes must be decided"), ({"unit": "trial/ES/3", "words": "run3"}, "words"),
+                          ({"unit": "run2/ES/1"}, "decisions, actions, minutes must be decided"), ({"unit": "run2/ES/2", "words": "run2"}, "words"),
+                          ({"unit": "run1/ES/1", "words": "run2"}, "words")):
+            with self.subTest(more=more):
+                self.setUp()
+                with self.assertRaisesRegex(Stop, why):
+                    self.plays(self.file("ES", long=True, **more), finish())
+                self.assertEqual((self.started, self.world.exists()), ([], False))
+        for run, limits in (("run1", {"decisions": 15, "actions": 80, "minutes": 15}), ("run2", {"decisions": 23, "actions": 120, "minutes": 23})):
+            self.setUp()
+            self.assertEqual(play.read(self.file("M1", unit=f"{run}/M1/1"))[1]["limits"], limits)
+
+    def test_the_first_row_names_the_text_that_the_solver_got(self):
+        """The judge holds M2 to the words that `tasks` and `tasks_digest` name, and both stand in each `began` row alike, as the file lies on the disk."""
+        whole = record.sha((FOLDER / "tasks.json").read_bytes())
+        for more, version, words in (({}, 1, "the panel change"), ({"words": "run2"}, 2, "the stored arrangement")):
+            with self.subTest(more=more):
+                self.setUp()
+                self.assertEqual(self.plays(self.file("M2", unit="trial/M2/1", **more), finish())["reason"], "finish")
+                began = [row["pins"] for part in ("entry-1", "evidence") for row in self.log(part, "began")]
+                self.assertEqual([(pins["tasks"], pins["tasks_digest"]) for pins in began], [(version, whole)] * 2)
+                self.assertIn(words, next(p for part, p, _ in self.said if part == "task"))
+        self.setUp()
+        path = self.file(long=True)
+        self.assertEqual(self.plays(path, act(press("U")), rest=lambda: bool(self.api.log.count("end job")))["class"], "paused")
+        self.assertEqual(self.plays(path, finish())["reason"], "finish")
+        began = [row["pins"] for row in self.log("evidence", "began")]
+        self.assertEqual([(pins["tasks"], pins["tasks_digest"]) for pins in began], [(1, record.sha((FOLDER / "long_units.json").read_bytes()))] * 2)
 
     def test_long_flag_required_for_long_units_and_refused_for_m_units(self):
         for task in ("ES", "EJ"):

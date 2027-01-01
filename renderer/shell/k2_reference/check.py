@@ -166,6 +166,19 @@ SEEN = {
     "M11": "b5cc9679741785140d5db2f91df96d8e02ca3e8fef2d10f5844e81d262ba2045",
     "ES": "fc46aff4153d490f342bfd699b1a22011043eedc05259aba9b795a1f3ba0d535",
     "EJ": "e8948ddac57bd1f9fa168b06c347e8eecdba5c518e8c8a254df8abdf8805e69d",
+    "M1 run2": "3ea4c2cf0f89f553998c941d7345db1f63f0078182f0f2bc8156a7f6bd15061e",
+    "M2 run2": "c218152839f277e02ad66bd075619a08c6a1889e0edb06895abfc0c57cbbe4b4",
+    "M3 run2": "13767a6eb3eb2bf1eaba318ba362eeb344d5854e79a7cec910b5ba9154dbf226",
+    "M4 run2": "8a5ccb15aab8e6ed5016c378c541a48f92795e21d18ba3596e025209ad6b40c8",
+    "M5 run2": "d6d3242274f6547775ea1e87f5a567962997f6140891f32501cac8b7726e6d1c",
+    "M6 run2": "963e1fbd35c2d30e2c6beda2df05ab65ee0843f3e6f97fb18b1b412fdb307bf4",
+    "M7 run2": "c306ebfea5046eeea4d34f51694e854e7f3405eeeb4c93c18a7eee9a4147ffff",
+    "M8 run2": "b2012cb1ebd66d6da6f70939bc6f9a2c47c480301c2a4205e5cc3c0de7aa5635",
+    "M9 run2": "69ded4474d33b98516f55379bb4c4614f7fcc4b49ab9966699cef6d011298c44",
+    "M10 run2": "3171337c41786eac90bd007144eeb8bf8ff29c9ade9f3313273978a1b4396c20",
+    "M11 run2": "5ca2f3f7aeca3a96d0b117a614d590e80c303d2e1c8a4b480177e106ecf245f3",
+    "ES run2": "7ae668b346594361da8d55070bbfbe53eea1766f0efe91f9ed311660f1ec3f70",
+    "EJ run2": "8038611b53754e49f5f39d40827c17aa645f7c16ed31a471c178cab72f6b1c9a",
     "handover ES": "ea3f916a23ab2ad42133dc396db07a8009a560a09468ee0653d650779e75f8c7",
     "handover EJ": "d2fb4e3e6d7458e29d41f6f600e5bbccd4323d11eb65b31a0cf9cfb098de9b37",
     "prompt": "a33511e763dba0e57c1be3be0202de9761aefdb5028c8f035e78e61407233034",
@@ -348,8 +361,29 @@ def marked(text: str, name: str) -> str:
     return re.search(rf"<!-- {name}:start -->\n(.+?)\n<!-- {name}:end -->", text, re.S)[1]
 
 
-def load_long(folder: Path = HERE) -> dict:
-    return load(folder / "long_units.json")
+def of_run(doc: dict, run: str) -> dict:
+    """tasks.json or long_units.json as one formal run plays it. The files hold run 1's words and limits as they were, and those are version 1, whatever
+    version a file has by now. For run 2 a short task gets `run2_limits` times as much of each limit, rounded up, and what its `run2` says in place of the same
+    fields. A long unit gets what its `run2` says: its limits, the words `plays` in place of the sentence that names run 1's orbits, and its `demands` behind
+    the brief."""
+    if run != "run2":
+        return doc | {"version": 1, "tasks": [{name: value for name, value in task.items() if name != "run2"} for task in doc["tasks"]]}
+    if "run2_limits" in doc:
+        up, down = doc["run2_limits"]
+        return doc | {"tasks": [{name: value for name, value in (task | task.get("run2", {})).items() if name != "run2"} | {
+            "limits": {name: -(-most * up // down) for name, most in task["limits"].items()}} for task in doc["tasks"]]}
+    tasks = []
+    for task in doc["tasks"]:
+        task = dict(task)
+        own, brief = task.pop("run2"), task["brief"]
+        if task.get("orbits"):
+            brief, task["orbits"] = brief.replace(orbits_line(task["orbits"]), own["plays"]), None
+        tasks.append(task | {"brief": " ".join([brief, *own["demands"]]), "limits": own["limits"]})
+    return doc | {"run": run, "tasks": tasks}
+
+
+def load_long(folder: Path = HERE, run: str = "run1") -> dict:
+    return of_run(load(folder / "long_units.json"), run)
 
 
 def handover(name: str, folder: Path = HERE) -> tuple[str, str]:
@@ -373,9 +407,10 @@ def hidden_glossary() -> tuple[str, ...]:
 
 
 def digests(tasks: dict, prompt: str, long_units: dict | None = None) -> dict[str, str]:
-    """The digest of each text that a solver sees: its task's part, the prompt, the driver's other messages and the tools."""
-    units = tasks["tasks"] + (long_units or load_long())["tasks"]
-    texts = {task["id"]: json.dumps(solver_view(task), sort_keys=True) for task in units}
+    """The digest of each text that a solver sees: its task's part in each run, the prompt, the driver's other messages and the tools."""
+    both = tasks, long_units or load(HERE / "long_units.json")
+    texts = {task["id"] + more: json.dumps(solver_view(task), sort_keys=True)
+             for run, more in (("run1", ""), ("run2", " run2")) for doc in both for task in of_run(doc, run)["tasks"]}
     texts |= {name: marked(prompt, name) for name in MESSAGES}
     texts |= {f"handover {name}": "\n".join(handover(name)) for name in LONG_IDS}
     texts["tools"] = json.dumps(load(HERE / "tools.json"), sort_keys=True)
@@ -464,6 +499,8 @@ def check_tasks(doc: dict) -> list[str]:
     ids = [task.get("id") for task in tasks]
     if ids != doc.get("order") or ids != [f"M{n}" for n in range(1, TASK_COUNT + 1)]:
         errors.append(f"tasks: the order is M1 to M{TASK_COUNT}, each once")
+    if doc.get("run2_limits") != [3, 2]:
+        errors.append("tasks: run 2 has half as many steps again as run 1, [3, 2] (owner, 31 December 2026)")
     for task in tasks:
         name = task.get("id")
         if task.get("level") not in LEVELS:
@@ -474,6 +511,8 @@ def check_tasks(doc: dict) -> list[str]:
         for field in ("brief", "passed", "may_use", "covers"):
             if not task.get(field):
                 errors.append(f"{name}: {field} is missing")
+        if "run2" in task and ({*task["run2"]} != {"brief", "may_use", "passed"} or not all(task["run2"].values()) or len(task["run2"]["passed"]) != len(task["passed"])):
+            errors.append(f"{name}: what is different in run 2 is its brief, what it may use and as many lines to pass")
         if "observed" in task and (not isinstance(task["observed"], list)
                                    or not all(isinstance(line, str) and line for line in task["observed"])):
             errors.append(f"{name}: observed is a list of non-empty lines")
@@ -1010,10 +1049,13 @@ def patterns(name: str, value: object, ty: str = "") -> list[str]:
     return [rf"(?<!\w){re.escape(line)}(?!\w)" for line in lines if len(line) >= 12 or len(lines) == 1]
 
 
+PLAIN = ("mine",)  # a name that a reference script chose, and that is an ordinary word in any text: nobody learns a solution from it
+
+
 def solution(script: dict) -> dict[str, list[str]]:
     """The operands that the reference chose in the solver's place, with the forms in which a text would give them away."""
     return {name: patterns(name, spec["value"], spec["type"]) for name, spec in script["operands"].items()
-            if spec["given_by"] == "script" and spec["value"] is not None}
+            if spec["given_by"] == "script" and spec["value"] is not None and spec["value"] not in PLAIN}
 
 
 def leaks(script: dict, text: str, public: frozenset[str] = frozenset()) -> list[str]:
@@ -1042,15 +1084,13 @@ def check_leaks(tasks: dict, scripts: list[dict], folder: Path = HERE) -> list[s
         errors += [f"{name} gives away {found}" for script in scripts for found in leaks(script, text, public)]
         if re.search(rf"(?<!\d){re.escape(seed_text)}(?!\d)", text):
             errors.append(f"{name} gives away the ES seed")
-    long_units = load_long(folder) if (folder / "long_units.json").is_file() else load_long(HERE)
+    long_units = load((folder if (folder / "long_units.json").is_file() else HERE) / "long_units.json")
     for name, digest in digests(tasks, prompt, long_units).items():
         if SEEN.get(name) != digest:
-            what = f"what the solver of {name} sees" if name.startswith("M") or name in LONG_IDS else f"the {name}"
+            what = f"what the solver of {name} sees" if name.startswith("M") or name.removesuffix(" run2") in LONG_IDS else f"the {name}"
             errors.append(f"{what} has changed: read it for a hint at a solution, then renew SEEN[{name!r}] to {digest}")
-    by_id = {task["id"]: task for task in tasks["tasks"]}
-    for script in scripts:
-        if script["task"] in by_id:
-            task = by_id[script["task"]]
+    for run, script in ((run, script) for run in LONG_RUNS for script in scripts):
+        for task in (task for task in of_run(tasks, run)["tasks"] if task["id"] == script["task"]):
             seen = json.dumps(solver_view(task), ensure_ascii=False) + prompt
             errors += [f"the solver of {script['task']} sees {found}" for found in leaks(script, seen)]
             # However it is worded, a number in the task's own words is one that the brief gives.
@@ -1082,7 +1122,7 @@ def check_all(tasks: dict, scripts: list[dict], table: Table) -> list[str]:
 def main() -> int:
     tasks, scripts = load_all()
     table = Table()
-    errors = check_all(tasks, scripts, table) + check_long(load_long(), table) + check_leaks(tasks, scripts)
+    errors = check_all(tasks, scripts, table) + check_long(load_long(), table) + check_long(load_long(run="run2"), table) + check_leaks(tasks, scripts)
     steps = sum(len(script["steps"]) for script in scripts)
     print(f"{len(tasks['tasks'])} tasks, {len(scripts)} scripts, {steps} steps, {len(tasks['checks'])} companion checks, "
           f"{len(errors)} errors")
