@@ -293,9 +293,18 @@ impl Host {
 impl Host {
     /// Makes a new one in `folder`, and answers its status once it is open or came to nothing.
     pub fn research_open(&self, folder: &Path) -> Result<Value, String> {
+        self.research(folder, 0)
+    }
+
+    /// Opens the one that is in `folder`.
+    pub fn research_reopen(&self, folder: &Path) -> Result<Value, String> {
+        self.research(folder, 1)
+    }
+
+    fn research(&self, folder: &Path, reopen: u32) -> Result<Value, String> {
         let folder = folder.to_str().ok_or("the research folder's path is not UTF-8")?;
         // SAFETY: a live handle and readable bytes.
-        self.done(unsafe { m6h_research_open(self.handle, folder.as_ptr(), folder.len(), 0) })?;
+        self.done(unsafe { m6h_research_open(self.handle, folder.as_ptr(), folder.len(), reopen) })?;
         self.loaded(|| self.research_status())
     }
 

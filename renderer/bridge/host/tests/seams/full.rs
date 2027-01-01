@@ -372,7 +372,7 @@ fn mark(desk: &Desk, name: &str) -> Value {
 }
 
 /// What only the host writes: a recording, and a notebook in the box.
-fn begun(folder: &Path, docs: &Path) {
+pub fn begun(folder: &Path, docs: &Path) {
     let host = Host::new(&repo().join("assets")).unwrap();
     let paths = [("session", folder), ("menu", &menu())].map(|(name, path)| (name, host::text(path).unwrap()));
     let [session, menu] = paths;

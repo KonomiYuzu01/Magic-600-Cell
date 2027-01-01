@@ -34,7 +34,8 @@ A test of a fault that stands is `#[ignore = "red: seam fault <n>"]`, so that th
   it, and a tool of the plan is told as missing in the copy. The list is fixed in `a_practice_copy_and_back`, so a new kind
   of record has to be decided on.
 - **An export as MPUlt's own log is refused here**, since a headless host has no native profile. Not tested.
-
+- **A solve that ever had Jumble on gives no log**, also when it is off again: "a session with Jumble on converts to no log
+  (LP4-14: not built)". The answer is clear about it, so nothing is lost in silence.
 - **A newer action that has only one more member, and no kind of its own, is refused as "journal record 38 does not
   read".** The solve is safe, but the words do not name a newer version. So whoever adds to an action gives it a kind of its
   own, as the locks did.
@@ -61,6 +62,6 @@ with a closed layer ("an unknown required extension") and read the log without o
 | An export for an older reader | `an_export_for_an_older_reader` | green |
 | A close in the middle of a commit | `a_close_in_the_middle_of_a_commit` | green |
 | An older file opens, a newer one is refused | `an_older_solve_opens_and_takes_the_round`, `a_newer_solve_is_refused` | green |
-| Claims with evidence beside the solve | | to do |
-| Nothing chooses a solving step | | to do |
+| Claims with evidence beside the solve | `a_claim_stays_through_the_ways_of_its_solve` | green |
+| Nothing chooses a solving step | `nothing_is_chosen` | green |
 | The rescue of a damaged solve | | to do, needs `claude/k2-rescue` |

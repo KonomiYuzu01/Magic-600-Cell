@@ -734,3 +734,251 @@ fn a_newer_solve_is_refused() {
         assert!(std::fs::read(newer.join("journal")).unwrap() == written, "a refused solve is changed");
     }
 }
+
+/// What `row` of the research session answers.
+fn researched(host: &Host, row: &str, args: &Value) -> Value {
+    let read = host.research_row(row, args).unwrap();
+    assert_eq!(at(&read, "state"), &text("current"), "{row}: {}", read.canonical());
+    at(&read, "answer/answer").clone()
+}
+
+/// The pages of the claims `c1` and `c2`.
+fn claims(host: &Host) -> [Value; 2] {
+    [r#"{"group": "claim/c1"}"#, r#"{"group": "claim/c2"}"#]
+        .map(|args| researched(host, "research.claims", &parsed(args)))
+}
+
+const MACHINE: &str = "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json";
+const JAMS: &str = "research/jumbling/restoration/16-six-jams/jams.json";
+const TABLE: &str =
+    "research/jumbling/restoration/13-tutorial-runner/runs/dev/d2-s7302/component-checkpoint/tables/00021.json";
+const MENU: &str = "fixtures/wj-I_a.menu.json";
+
+/// Grants what the exact check of the certificate R01 reads.
+fn check_files(host: &Host, tmp: &Temp) {
+    let whole = json::parse(&std::fs::read(menu()).unwrap()).unwrap();
+    let file = tmp.0.join("menu.json");
+    std::fs::write(&file, at(&whole, "menu").canonical()).unwrap();
+    for (name, file) in [MACHINE, JAMS, TABLE].map(|name| (name, repo().join(name))).into_iter().chain([(MENU, file)]) {
+        assert_eq!(at(&host.research_grant(name, &file).unwrap(), "state"), &text("ready"), "{name}");
+    }
+}
+
+/// The answer of that check, started from the claim `c2`.
+fn check_of_the_claim(host: &Host, tmp: &Temp) -> Value {
+    check_files(host, tmp);
+    let inputs = json::object([("jams", text(JAMS)), ("menu", text(MENU)), ("table", text(TABLE))]);
+    let args = json::object([
+        ("certificate", text(MACHINE)),
+        ("checker", text("s15.macro")),
+        ("digest", text("2430f4cc99ea121a6d3476ec21b66fc401e277d13809ad5e1c979e6e0abe1472")),
+        ("group", text("claim/c2")),
+        ("inputs", inputs),
+        ("level", text("poses")),
+        ("puzzle", text("jumbling")),
+    ]);
+    researched(host, "research.check.run", &args)
+}
+
+/// A claim that takes its number and its picture from the solve, and one with an exact check, keep their evidence, whatever
+/// becomes of the solve: a step back, a practice copy, a reset, Jumble, another solve in its place. The check is of another
+/// state than the solve's, so it never speaks for the first. The solve knows nothing of the claims, which stand in the
+/// research folder alone, and all of it is there again after both were closed.
+#[test]
+fn a_claim_stays_through_the_ways_of_its_solve() {
+    // One grey point; its check bytes are the format's own.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\
+        \x00\x00\x00\x0aIDAT\x78\xda\x63\x68\x00\x00\x00\x82\x00\x81\xda\x45\x08\x3b\x00\x00\x00\x00IEND\xae\x42\x60\x82";
+    let tmp = Temp::new("claim");
+    let solve = full(&tmp.0);
+    let before = Stand::of(&solve);
+    let host = resumed(&solve);
+    let research = tmp.0.join("research");
+    host.research_open(&research).unwrap();
+    let (file, digest) = (tmp.0.join("shown.png"), c600_digest::sha256_hex(PNG));
+    std::fs::write(&file, PNG).unwrap();
+    host.research_grant(&format!("picture/{digest}"), &file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let stood = state(&host);
+    let origin = json::object([
+        ("from", text("solve")),
+        ("jumble", Value::Bool(false)),
+        ("picture", text(&digest)),
+        ("state", stood.clone()),
+        ("step", Value::Int(29)),
+        ("taken", Value::Int(1)),
+        ("turns", Value::Int(569)),
+        ("value", text("569 turns")),
+    ]);
+    let picture = json::object([("caption", text("the window")), ("digest", text(&digest))]);
+    let own = json::object([("pictures", Value::Array(vec![picture])), ("sentence", text("The ring needs 564 turns"))]);
+    let made = json::object([("claim", own), ("origin", origin.clone())]);
+    researched(&host, "research.claim.make", &made);
+    researched(&host, "research.claim.make", &parsed(r#"{"claim": {"sentence": "The machine lowers the table"}}"#));
+    let checked = check_of_the_claim(&host, &tmp);
+    let check = json::object([
+        ("claims", at(&checked, "claim/claims").clone()),
+        ("kind", text("run")),
+        ("run", at(&checked, "record").clone()),
+    ]);
+    for id in ["claim/c1", "claim/c2"] {
+        let reference = json::object([("record", text(id)), ("version", Value::Int(1))]);
+        let edit = json::object([("check", check.clone())]);
+        let edit = json::object([("claim", reference), ("edit", edit)]);
+        let said = host.research_row("research.claim.edit", &edit).unwrap();
+        let taken = at(&said, "status") == &text("completed");
+        assert_eq!(taken, id == "claim/c2", "a check is attached to the text it was started for: {}", said.canonical());
+    }
+    let pages = claims(&host);
+    assert_eq!(at(&pages[0], "record/origin"), &origin, "the claim keeps where its number came from");
+    assert_eq!(at(&pages[0], "pictures"), &Value::Array(vec![text("there")]));
+    assert_eq!(pages.each_ref().map(|page| at(page, "verdict/kind")), [&text("not_checked"), &text("pass")]);
+
+    unlock(&host);
+    let step_taken = |how: &str| ended(&host, &format!("session.{how}"), &step(&host, "mechanical", how).unwrap());
+    step_taken("undo");
+    assert_eq!(claims(&host), pages, "a step back");
+    step_taken("redo");
+    let args = [("confirm", Value::Bool(true)), ("session", host::text(&tmp.0.join("copy")).unwrap())];
+    let copied = host.lifecycle("session.practice", json::object(args)).unwrap();
+    assert_eq!(claims(&host), pages, "a practice copy");
+    let Value::Object(mut back) = at(&copied, "practice").clone() else { panic!("no way back") };
+    back.insert("confirm".to_owned(), Value::Bool(true));
+    host.lifecycle("session.practice", Value::Object(back)).unwrap();
+    reset(&host).unwrap();
+    assert_eq!(claims(&host), pages, "a reset");
+    step_taken("undo");
+    for row in ["jumble.on", "jumble.off"] {
+        cross(&host, row);
+        assert_eq!(claims(&host), pages, "{row}");
+    }
+    host.close().unwrap();
+    // The research session ends with the host itself.
+    drop(host);
+
+    let solve_records = records(&solve);
+    assert!(solve_records.keys().all(|name| !name.starts_with("claim")), "a claim in the solve");
+    let kept = |name: &String| !name.starts_with("lock/");
+    let own = |records: &BTreeMap<String, Value>| {
+        records.clone().into_iter().filter(|(name, _)| kept(name)).collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(lost(&own(&before.records), &own(&solve_records)), NOTHING);
+    let host = new_solve(&tmp, "other");
+    let opened = host.research_reopen(&research).unwrap();
+    assert_eq!(at(&opened, "state"), &text("open"), "{}", opened.canonical());
+    // A run of an earlier launch is only a record until it is made again: the page says so, and keeps all else.
+    let [first, second] = claims(&host);
+    assert_eq!(first, pages[0], "both closed, and another solve beside it");
+    assert_eq!(at(&second, "record"), at(&pages[1], "record"));
+    let line = "The run is only a record of an earlier launch; it has to be reproduced first.";
+    assert_eq!(at(&second, "verdict/lines"), &Value::Array(vec![text(line)]));
+    check_files(&host, &tmp);
+    let again = json::object([("run", at(&checked, "run").clone())]);
+    researched(&host, "research.run.reproduce", &again);
+    assert_eq!(claims(&host), pages, "the run made again");
+    host.close().unwrap();
+}
+
+/// What stands chosen in the open solve: the steps that the plan, the roles and the draft name.
+fn chosen(host: &Host) -> Vec<String> {
+    let [plan, roles, draft] = ["solve.plan", "solve.roles", "draft.phases"]
+        .map(|name| read(host, &json::object([("read", text(name))]).canonical()));
+    let mut named = Vec::new();
+    let mut look = |what: &str, value: &Value, names: &[&str]| {
+        let nothing = [Value::Null, Value::Bool(false), Value::Array(vec![])];
+        let stands = names.iter().filter(|name| !nothing.contains(at(value, name)));
+        named.extend(stands.map(|name| format!("{what} {name}: {}", at(value, name).canonical())));
+    };
+    look("plan", &plan, &["next", "order", "tomorrow"]);
+    for tile in at(&plan, "tiles").as_array().unwrap() {
+        look(&format!("O{}", at(tile, "orbit").canonical()), tile, &["aside", "buffers", "note", "tool"]);
+    }
+    look("roles", &roles, &["buffers/a", "buffers/b", "certified", "next", "orbit", "target"]);
+    for phase in at(&draft, "phases").as_array().unwrap() {
+        look(at(phase, "phase").as_str().unwrap(), phase, &["letters", "parts"]);
+    }
+    named
+}
+
+/// A mixed solve in which the solver has goals, sets, macros and a closed layer, but has chosen nothing: no order, no Next,
+/// no Target, no buffer, no draft. No way through the program chooses any of it, no reading adds an action, and there is
+/// nothing to take over.
+#[test]
+fn nothing_is_chosen() {
+    let tmp = Temp::new("chosen");
+    let (solve, docs) = (tmp.0.join("solve"), tmp.0.join("docs"));
+    std::fs::create_dir(&docs).unwrap();
+    begun(&solve, &docs);
+    let mut desk = Desk::open(&solve);
+    desk.turn(&star(9));
+    let far = places(9);
+    for (row, args) in [
+        (
+            "macro.save",
+            format!(r#"{{"confirm": true, "name": "ring", "word": {{"recipe": {}}}}}"#, recipe(&star(4)).canonical()),
+        ),
+        ("set.save", format!(r#"{{"kind": "position", "members": [{}, {}], "name": "ring"}}"#, far[0], far[1])),
+        ("solve.goal.begin", r#"{"done": "when it is closed", "name": "the first ring"}"#.to_owned()),
+        (
+            "protection.layer.save",
+            r#"{"holds": {"groups": [], "orbits": [7], "pieces": [], "places": []}, "name": "seven", "on": true}"#
+                .to_owned(),
+        ),
+    ] {
+        desk.done(row, &parsed(&args));
+    }
+    drop(desk);
+    let nothing = |host: &Host, way: &str| {
+        assert_eq!(chosen(host), NOTHING, "{way}");
+        let plan = at(&read(host, r#"{"read":"solve.plan"}"#), "plan").canonical();
+        let take = format!(r#"{{"buffers": true, "orbit": 4, "plan": {plan}, "tool": true}}"#);
+        assert_eq!(at(&ends(host, "solve.plan.take", &parsed(&take)), "status"), &text("refused"), "{way}");
+        assert_eq!(chosen(host), NOTHING, "{way}, and a press on nothing");
+    };
+    let actions = || history(&solve).transactions.len();
+    let stood = actions();
+
+    let host = resumed(&solve);
+    assert!(at(&seen(&host)[r#"{"read":"solve.goals"}"#], "goals/0/name") == &text("the first ring"));
+    nothing(&host, "opened");
+    host.close().unwrap();
+    assert_eq!(actions(), stood, "an opening, its readings and a refused press add no action");
+
+    let host = resumed(&solve);
+    for how in ["undo", "redo"] {
+        while let Some(args) = step(&host, "desk", how) {
+            ended(&host, &format!("desk.{how}"), &args);
+            nothing(&host, &format!("desk.{how}"));
+        }
+    }
+    let args = [("confirm", Value::Bool(true)), ("session", host::text(&tmp.0.join("copy")).unwrap())];
+    let copied = host.lifecycle("session.practice", json::object(args)).unwrap();
+    nothing(&host, "a practice copy");
+    let Value::Object(mut back) = at(&copied, "practice").clone() else { panic!("no way back") };
+    back.insert("confirm".to_owned(), Value::Bool(true));
+    host.lifecycle("session.practice", Value::Object(back)).unwrap();
+    nothing(&host, "back from the copy");
+    unlock(&host);
+    reset(&host).unwrap();
+    nothing(&host, "a reset");
+    ended(&host, "session.undo", &step(&host, "mechanical", "undo").unwrap());
+    nothing(&host, "a reset taken back");
+    host.open_folder(&docs).unwrap();
+    export(&host, "c600log", "chosen.c600log");
+    for row in ["jumble.on", "jumble.off"] {
+        cross(&host, row);
+        nothing(&host, row);
+    }
+    let kept = tmp.0.join("kept");
+    std::fs::create_dir(&kept).unwrap();
+    ended_of(&host, &host.backup_start(&kept).unwrap());
+    host.bring_back(&kept, &tmp.0.join("back"), &menu()).unwrap();
+    nothing(&host, "a backup brought back");
+    host.close().unwrap();
+
+    let host = new_solve(&tmp, "next");
+    nothing(&host, "a new solve");
+    assert_eq!(at(&import(&host, &checked(&host, "chosen.c600log")), "code"), &Value::Null);
+    nothing(&host, "a log taken in");
+    host.close().unwrap();
+}
