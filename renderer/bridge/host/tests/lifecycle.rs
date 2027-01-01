@@ -19,8 +19,8 @@ use c600_render::FakeCore;
 use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_session_inventory};
 use c600_shell_host::results::{m6h_job_result, m6h_jobs, m6h_receipts};
 use c600_shell_host::services::{
-    m6h_document, m6h_documents, m6h_edit_document_on, m6h_invoke_on, m6h_open_folder, m6h_services, needs, Needs,
-    SAVES,
+    m6h_document, m6h_documents, m6h_edit_document_on, m6h_invoke_on, m6h_keep_texts, m6h_open_folder, m6h_services,
+    needs, Needs, SAVES,
 };
 use c600_shell_host::*;
 use common::{functions, previews, support::SIZE, Shim};
@@ -261,6 +261,18 @@ impl Run {
         assert_eq!(at(&json::parse(answer.as_bytes()).unwrap(), "document"), &text(id));
         self.drafted(id);
         id.to_owned()
+    }
+    /// Has the host write [`Run::draft`] into the folder of the open `solve` now, which it does in the next seconds anyway:
+    /// nothing more is written there until the solver changes something. No editor says here whose text it is, so the record
+    /// of the classes gets no entry.
+    fn kept(&self, solve: &Path) {
+        self.ok(unsafe { m6h_keep_texts(self.0, 1, &mut 0) });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !solve.join(SAVES).join("recovery.json").exists() {
+            assert!(std::time::Instant::now() < end, "the text was not written");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.ok(unsafe { m6h_pump(self.0) });
+        }
     }
     /// The open script still has the contents that [`Run::draft`] gave it.
     fn drafted(&self, id: &str) {
@@ -793,6 +805,96 @@ fn a_failed_timer_pause_does_not_prevent_closing() {
     run.close();
     run.resume(&folder);
     assert_eq!(at(&solve_time(&run), "interrupted"), &Value::Bool(true));
+    run.close();
+}
+
+/// The texts while the program runs (`c600_session::documents::keeper`), through the C interface: a kill is a copy of the
+/// solve's folder that another program opens. What must never happen here: a text that was typed is gone, one that was thrown
+/// away is back, and either of them is in the solve that was opened next.
+#[test]
+fn unsaved_texts_outlive_a_kill_and_stay_in_their_own_solve() {
+    fn kill(solve: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(solve).unwrap() {
+            let (from, to) = (entry.as_ref().unwrap().path(), to.join(entry.unwrap().file_name()));
+            match from.is_dir() {
+                true => kill(&from, &to),
+                false => drop(fs::copy(&from, &to).unwrap()),
+            }
+        }
+    }
+    let temp = Temp::new("keeper");
+    let [one, two] = ["one", "two"].map(|name| temp.0.join(name));
+    let (run, mut news) = (Run::new(), 0);
+    run.ok(unsafe { m6h_keep_texts(run.0, 1, &mut news) });
+    assert_eq!(news, 0, "before the first session");
+    run.create(&one);
+    let id = run.draft();
+    let opening = run.expected(None);
+    // The window loses the front.
+    run.kept(&one);
+    // The window sees the same documents, and no row ran.
+    assert_eq!(run.expected(None), opening);
+    run.drafted(&id);
+    let killed = temp.0.join("killed");
+    kill(&one, &killed);
+    {
+        let next = Run::new();
+        next.resume(&killed);
+        next.drafted(&id);
+        next.ok(unsafe { m6h_documents(next.0) });
+        let told = next.answer();
+        assert_eq!(at(&told, "drafts/back"), &Value::Array(vec![text(&id)]));
+        assert_eq!(at(&told, "keeping"), &Value::Null);
+        next.discard(&id);
+        next.close();
+    }
+    // The text is thrown away, and another solve begins at once.
+    run.discard(&id);
+    run.create(&two);
+    let after = temp.0.join("after");
+    kill(&one, &after);
+    assert!(run.documents().is_empty() && !two.join(SAVES).join("recovery.json").exists());
+    let other = run.draft();
+    run.kept(&two);
+    run.discard(&other);
+    run.resume(&one);
+    assert!(run.documents().is_empty(), "a text came back that was thrown away");
+    run.close();
+    let next = Run::new();
+    next.resume(&after);
+    assert!(next.documents().is_empty(), "a text came back after the kill that was thrown away");
+    next.close();
+}
+
+/// A place that takes nothing: the window is told of it once, the documents go on as they were, and once the place is free the
+/// text is written and nothing is left to tell.
+#[test]
+fn a_place_that_takes_no_text_is_told_and_tried_again() {
+    let temp = Temp::new("keeper-trouble");
+    let (run, one, mut news) = (Run::new(), temp.0.join("one"), 0);
+    run.create(&one);
+    let saves = one.join(SAVES);
+    fs::write(&saves, b"in the way").unwrap();
+    let id = run.draft();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut until = |changed: u64| loop {
+        run.ok(unsafe { m6h_keep_texts(run.0, 0, &mut news) });
+        if news == changed {
+            break run.ok(unsafe { m6h_documents(run.0) });
+        }
+        assert!(std::time::Instant::now() < end, "{news} and not {changed}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    until(1);
+    let told = run.answer();
+    assert!(["keeping/code", "keeping/message"].iter().all(|of| at(&told, of).as_str().is_some()), "{told:?}");
+    run.drafted(&id);
+    fs::remove_file(&saves).unwrap();
+    until(2);
+    assert_eq!(at(&run.answer(), "keeping"), &Value::Null);
+    assert!(saves.join("recovery.json").exists());
+    run.discard(&id);
     run.close();
 }
 

@@ -25,7 +25,7 @@ pub(super) fn looks(proof:&Proof,a:&Value,b:&Value,actions:&[&Value]) -> Check<O
 }
 
 pub(super) const PUZZLE: &[&str] = &["moves","head","orbits","protection","after"];
-const LAYOUT: &[&str] = &["layout","layout_digest"];
+const LAYOUT: &[&str] = &["layout","layout_digest","arranged"];
 
 // The open and close are identified within their launch. Host and driver sequence numbers are independent.
 fn draft<'a>(rows:&'a [Value], open:&Value, end:u64) -> Check<&'a str> {

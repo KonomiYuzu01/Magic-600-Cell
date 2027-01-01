@@ -73,14 +73,14 @@ public sealed partial class Readout : PanelContainer
 }
 
 // Pick-layer keys beside a view (ADR-D01.46): one layer picks at a time, and one key cycles how the rest shows.
-public sealed partial class LayerKeys : HBoxContainer
+public sealed partial class LayerKeys : BarGroup
 {
     public FocusLayers Layers { get; }
     private readonly Func<TokenSet> tokens; private readonly Func<string, string> keyOf;
     private readonly Dictionary<string, Button> keys = new(StringComparer.Ordinal);
     private readonly Button cycle; private readonly Label mode = ChromeWidgets.Text("", "MicroLabel");
     // The predicate layers with their counts (ADR-D01.46 as revision 4 reads it; ADR-D02's B11), after the cycle key.
-    private readonly HBoxContainer predicates = new() { Name = "LayerPredicates" };
+    private readonly BarGroup predicates = new() { Name = "LayerPredicates" };
 
     // Set in a live solve: what a press on the cycling key's button does there (JumbleHost.Cycle). Without a predicate to follow
     // the button then says why, and no word of the cycle shows.

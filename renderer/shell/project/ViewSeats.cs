@@ -206,4 +206,6 @@ internal sealed class ViewSeats
     public bool Has(string owner) => !forgotten.Contains(owner) && stands.Any(one => one.Wish.Owner == owner);
     /// <summary>Whether the pane of that name has its picture.</summary>
     public bool Shows(string name) => stands.Any(one => !waits.Contains(one.Wish.Owner) && !forgotten.Contains(one.Wish.Owner) && one.Wish.Seats.Any(seat => seat.Name == name));
+    /// <summary>Whether the point, in the window's pixels, is in one of the owner's openings, and these have their pictures.</summary>
+    public bool Shows(string owner, int x, int y) => !waits.Contains(owner) && Has(owner) && stands.Any(one => one.Wish.Owner == owner && one.Wish.Seats.Any(seat => seat.At.Contains(x, y)));
 }

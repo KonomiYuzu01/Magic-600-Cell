@@ -7,6 +7,7 @@ mod evidence;
 mod full;
 mod history;
 mod input;
+mod lines;
 mod locks;
 pub mod m1;
 pub mod m5;
@@ -28,6 +29,7 @@ pub use evidence::evidence;
 pub use unit::{unit, UnitOptions, USAGE};
 use full::{labels_hash, letters, Full};
 use history::Index;
+use lines::{Lines, Target};
 use locks::Layers;
 use poses::{Exact, Poses};
 use std::{

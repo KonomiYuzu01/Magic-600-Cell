@@ -11,8 +11,8 @@ internal sealed partial class EditorHeader : VBoxContainer
 {
     public EditorHeader(MenuButton menu, EditorFindBar find)
     {
-        var row = new HBoxContainer();
-        row.AddChild(new Label { Text = "Macro (.6cs)", SizeFlagsHorizontal = SizeFlags.ExpandFill });
+        var row = new BarRow();
+        row.Grows(new Label { Text = "Macro (.6cs)" });
         row.AddChild(menu);
         AddChild(row); AddChild(find);
     }
@@ -159,7 +159,7 @@ internal sealed partial class EditorFindBar : PanelContainer
     private readonly PlainField _find = new() { Name = "FindInput", PlaceholderText = "Find", OwnWords = true, FocusMode = FocusModeEnum.All, SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly PlainField _replace = new() { Name = "ReplaceInput", PlaceholderText = "Replace", OwnWords = true, FocusMode = FocusModeEnum.All, SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly Label _count = new() { Name = "FindCount", ThemeTypeVariation = "MicroLabel" };
-    private readonly HBoxContainer _replaceRow = new() { Visible = false };
+    private readonly BarRow _replaceRow = new() { Visible = false };
     private readonly Button _one, _all;
     private CodeEdit? _code;
     private Action<string>? _say;
@@ -168,14 +168,15 @@ internal sealed partial class EditorFindBar : PanelContainer
     {
         Name = "EditorFindBar"; ThemeTypeVariation = "Row"; Visible = false;
         var col = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        var top = new HBoxContainer(); top.AddChild(_find); top.AddChild(_count);
+        // The pane is narrower than the bar in a small window: the buttons then stand below the field.
+        var top = new BarRow(); var field = new HBoxContainer(); field.AddChild(_find); field.AddChild(_count); top.Grows(field);
         top.AddChild(Tool("Prev", () => Step(false), "Previous match (Shift+Enter)"));
         top.AddChild(Tool("Next", () => Step(true), "Next match (Enter)"));
         top.AddChild(Tool("Close", () => Close(true), "Close find bar (Esc)"));
         col.AddChild(top);
         _one = Tool("Replace", ReplaceOne, "Replace current match");
         _all = Tool("Replace all", ReplaceAll, "Replace every match in this file as one undo step");
-        _replaceRow.AddChild(_replace); _replaceRow.AddChild(_one); _replaceRow.AddChild(_all);
+        _replaceRow.Grows(_replace); _replaceRow.AddChild(_one); _replaceRow.AddChild(_all);
         col.AddChild(_replaceRow); AddChild(col);
         _find.TextChanged += _ => Refresh(true); _find.GuiInput += e => OnKey(e, false); _replace.GuiInput += e => OnKey(e, true);
     }

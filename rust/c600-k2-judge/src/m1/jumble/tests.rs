@@ -128,3 +128,26 @@ fn m8_commits_the_picked_pair_by_every_condition() {
         });
     });
 }
+
+/// The solver can take the word back and put it back more than once. What counts is that each way moves the whole word, and that it stands
+/// at the end.
+#[test]
+fn m8_undo_and_redo_move_the_whole_word_however_often() {
+    let scene = Scene::new();
+    let (commit,start) = (&scene.entries[3],scene.entries[2].get("after").unwrap());
+    let end = commit.get("after").unwrap();
+    let way = |row:&str,kind:&str,before:&Value,after:&Value| object([("row",text(row)),("kind",text(kind)),("target",int(4)),
+        ("before",before.clone()),("after",after.clone())]);
+    let (undo,redo) = (way("session.undo","undo",end,start),way("session.redo","redo",start,end));
+    let other = { let mut other = redo.clone(); put(&mut other,"target",int(5)); other };
+    let rows:Vec<_> = scene.rows.iter().collect();
+    for (wanted,moved) in [
+        (Passed,&[commit,&undo,&redo][..]), (Passed,&[commit,&undo,&redo,&undo,&redo]), (Failed,&[commit]), (Failed,&[commit,&undo]),
+        (Failed,&[commit,&undo,&redo,&undo]), (Failed,&[commit,&undo,&other]), (Failed,&[commit,&undo,&redo,&undo,&other]), (Failed,&[]),
+    ] {
+        // The solver named no cap, so the reading ends behind this line.
+        let mut lines = [Unprovable;5];
+        sentences(&mut lines,&scene.entries,moved,&rows[6..],start,&mut |_| Ok((0,0))).unwrap();
+        assert_eq!((lines[0],lines[4]),(Failed,wanted),"{}",moved.len());
+    }
+}

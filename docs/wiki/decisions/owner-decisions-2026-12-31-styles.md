@@ -75,3 +75,15 @@ The order from here, as the owner set it:
 - No style is built into the program yet. The present work is saved first.
 - Next come still pictures of the whole program in these styles, with everything in it that the finished window holds. The owner looks at them first.
 - The program is made into the product directly after the round of the ADR changes.
+
+## The six moving styles go straight into the art round (styles-living)
+
+On the same day the still pictures became moving pictures of whole sessions, now for all six styles, the two reserved ones included. The owner looked at them closely in the afternoon: on the whole all six are very good, and the directions are right. Nothing of this work is done over: the art round takes it as it is.
+
+What is mended first:
+
+- In the moving pictures the filter still shows black pieces; and in the bold Paper style the preview flashes once in Local.
+- The leaf material of the bold Paper style looks odd and is made anew.
+- The bold Paper style still lacks its Research and its Review.
+
+Then more scenes are added to the moving pictures, and the sounds.

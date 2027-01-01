@@ -25,7 +25,10 @@ pub(crate) struct Fold<'a> {
     /// The orbits that are locked by themselves.
     locks: Vec<usize>,
     layers: Layers,
+    lines: Lines,
     layout: std::collections::BTreeMap<String, Value>,
+    /// The window's own record of what stands, which is no step of the layout.
+    arranged: Value,
     strict: bool,
     /// The policy that each action set which set one.
     policies: Vec<(u64, String)>,
@@ -44,17 +47,23 @@ struct Entrance {
     jumble: String,
 }
 
-/// The command layer's own rule (`layer.rs`, `hand_record` and `by_hand`): the row of the layout stores it, and the data of
-/// such an arrangement begin with three zero bytes. The journal names the object that holds them.
+/// The record in which the window keeps its arrangement.
+const ARRANGEMENT: &str = "overlay/hand1";
+
+/// Whether a write of [`ARRANGEMENT`] is the window's own record: what the solver arranged by hand, and from January 2027 on
+/// what stands after any change of the layout. Its data begin with three zero bytes (`layer.rs`, `BY_HAND`), and those of a
+/// step do not. The journal names the object that holds them.
+fn own_record(input: &Input, write: &Value) -> Result<bool> {
+    let Some(name) = field(write, "value")?.get("object").and_then(Value::as_str) else { return Ok(false) };
+    Ok(input.object(name)?.get("payload").and_then(Value::as_str).is_some_and(|data| data.starts_with("AAAA")))
+}
+
+/// The command layer's own rule (`layer.rs`, `hand_record` and `by_hand`): the row of the layout stores it, and nothing else.
 fn by_hand(input: &Input, tx: &Value) -> Result<bool> {
     let written: Vec<_> = writes(tx).collect();
     let [write] = written[..] else { return Ok(false) };
     let layout = string(tx, "kind")? == "workspace" && string(tx, "row")? == "work.layout.set";
-    if !layout || write.get("name") != Some(&text("overlay/hand1")) {
-        return Ok(false);
-    }
-    let Some(name) = field(write, "value")?.get("object").and_then(Value::as_str) else { return Ok(false) };
-    Ok(input.object(name)?.get("payload").and_then(Value::as_str).is_some_and(|data| data.starts_with("AAAA")))
+    Ok(layout && write.get("name") == Some(&text(ARRANGEMENT)) && own_record(input, write)?)
 }
 
 fn orbits(tx: &Value) -> Result<Vec<usize>> {
@@ -66,6 +75,15 @@ fn orbits(tx: &Value) -> Result<Vec<usize>> {
         set.push(n);
     }
     Ok(set)
+}
+
+/// The letters of a word as a way goes over them.
+fn turned(mut moves: Vec<i32>, back: bool) -> Vec<i32> {
+    if back {
+        moves.reverse();
+        moves.iter_mut().for_each(|letter| *letter = -*letter);
+    }
+    moves
 }
 
 /// The ID of a command without the name of a recording, which the solver typed: that of a played step is
@@ -108,7 +126,9 @@ impl<'a> Fold<'a> {
             protection: 0,
             locks: orbits(genesis)?,
             layers: Layers::default(),
+            lines: Lines::default(),
             layout: Default::default(),
+            arranged: Value::Null,
             strict: false,
             policies: Vec::new(),
         };
@@ -146,6 +166,8 @@ impl<'a> Fold<'a> {
         Value::Array(self.layers.orbits(&self.locks).iter().map(|&orbit| int(orbit as u64)).collect())
     }
 
+    /// What the steps of the layout made. The window's own record beside them has the steps of an opening in it, so it is
+    /// another one after each of them, and after the undo and the redo of one.
     fn layout_digest(&self) -> Value {
         text(&sha256_hex(Value::Object(self.layout.clone()).canonical().as_bytes()))
     }
@@ -159,6 +181,7 @@ impl<'a> Fold<'a> {
                 ("layout", index.tops(1)),
                 ("desk", index.tops(2)),
                 ("layout_digest", self.layout_digest()),
+                ("arranged", self.arranged.clone()),
                 ("protection", int(self.protection)),
                 ("orbits", self.whole_orbits()),
             ],
@@ -188,6 +211,10 @@ impl<'a> Fold<'a> {
         let commands = field(&self.commands, "commands")?.as_array().unwrap();
         let known = commands.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(row));
         let name = match (kind, row) {
+            ("branch", lines::OPEN | lines::SELECT) => "branch",
+            _ if kind == "branch" || lines::kind_of(row).is_some_and(|own| own != kind) => {
+                return Err(bad("a move to a line or a row of the lines in another form than the program's"))
+            }
             ("commit", "twist.apply" | "jumble.twist.menu") => "turn",
             ("commit", "session.undo.partial") => "partial_undo",
             ("commit", "operation.execute" | "operation.preview.commit" | "file.log.import") => "word",
@@ -266,9 +293,7 @@ impl<'a> Fold<'a> {
                 "partial undo differs from head suffix",
             )?;
         }
-        if undo {
-            moves = moves.into_iter().rev().map(|m| -m).collect();
-        }
+        moves = turned(moves, undo);
         let held = self.full.held(&self.labels, &self.layers, &self.locks)?;
         let size = self.full.apply(&mut self.labels, &moves, &held, self.strict)?;
         if let Some(poses) = &mut self.poses {
@@ -320,6 +345,88 @@ impl<'a> Fold<'a> {
                 string(record, "labels")? == labels_hash(&self.labels) && string(record, "poses")? == poses.hash(exact),
                 "exit checkpoint digests",
             )?;
+        }
+        Ok(())
+    }
+
+    /// A move to the step of a line ([`lines::SELECT`], [`lines::OPEN`]) or a step back or forward over one. It gives the node
+    /// to which it leads, where the puzzle stands afterwards.
+    fn branch(&mut self, index: &mut Index, tx: &Value) -> Result<u64> {
+        let written = writes(tx).count();
+        let to = match Target::of(tx)? {
+            Target::Action(target) => {
+                ensure(written == 0, "a record in a step over a move to a line")?;
+                let node = index.get(target)?;
+                if string(tx, "kind")? == "undo" { node.parent } else { node.after }
+            }
+            Target::Step(step) => {
+                let opens = string(tx, "row")? == lines::OPEN;
+                ensure(field(tx, "confirm")? == &Value::Bool(!opens), "confirm in a move to a line")?;
+                ensure(written == 0 || opens && written == 1, "a record in a move to a line")?;
+                self.workspace += written as u64;
+                self.lines.leads_to(step, opens)?
+            }
+            _ => return Err(bad("a move to a line without its step")),
+        };
+        self.go(index, to)?;
+        Ok(to)
+    }
+
+    /// Leads the puzzle from the head to the node `to` over every node between them, as so many steps back and forward would.
+    /// The closed locks are asked as the program asks them: of each part of the way between two crossings as of one word, and
+    /// over no return to a checkpoint, where the way leads on from the checkpoint. The frames that no sticker shows while
+    /// Jumble is off are not the same there, so they go the whole way.
+    fn go(&mut self, index: &mut Index, to: u64) -> Result<()> {
+        let way = index.way(to, |node| self.lines.mark_of(node))?;
+        let whole = index.way(to, |_| None)?;
+        let over = way != whole;
+        let (mut whole, mut moves, mut word) = (whole.into_iter(), Vec::new(), Vec::new());
+        for hop in way.into_iter().map(Some).chain([None]) {
+            let mut crossing = None;
+            if let Some((node, back)) = hop {
+                let action = index.action(node)?;
+                match string(&action, "kind")? {
+                    "crossing" | "exit" => crossing = Some((node, action, back)),
+                    "commit" => {
+                        moves.extend(turned(letters(self.kernel, &action)?, back));
+                        continue;
+                    }
+                    "jumble_move" | "jumble_word" => {
+                        self.pin()?;
+                        word.extend(self.exact.as_ref().unwrap().twists(&action, back)?);
+                        continue;
+                    }
+                    _ => return Err(bad("a way over an action that moves nothing")),
+                }
+            }
+            let mut frames = Vec::new();
+            for (node, back) in whole.by_ref().take_while(|_| over) {
+                let action = index.action(node)?;
+                if matches!(string(&action, "kind")?, "crossing" | "exit") {
+                    ensure(crossing.as_ref().is_some_and(|(own, ..)| *own == node), "a return over a crossing")?;
+                    break;
+                }
+                if !self.on {
+                    frames.extend(turned(letters(self.kernel, &action)?, back));
+                }
+            }
+            if self.on {
+                ensure(moves.is_empty(), "Full recipe in Jumble")?;
+                let (exact, poses) = (self.exact.as_ref().unwrap(), self.poses.as_mut().unwrap());
+                let held = poses.held(exact, &self.layers, &self.locks)?;
+                poses.turn(exact, &word, &held, self.strict)?;
+            } else {
+                ensure(word.is_empty(), "Jumble word outside Jumble")?;
+                let held = self.full.held(&self.labels, &self.layers, &self.locks)?;
+                self.full.apply(&mut self.labels, &moves, &held, self.strict)?;
+                if let Some(poses) = &mut self.poses {
+                    poses.retained(self.exact.as_ref().unwrap(), if over { &frames } else { &moves })?;
+                }
+            }
+            (moves, word) = (Vec::new(), Vec::new());
+            if let Some((_, action, back)) = crossing {
+                self.cross(index, &action, back, true)?;
+            }
         }
         Ok(())
     }
@@ -418,7 +525,7 @@ impl<'a> Fold<'a> {
         let action = target.as_ref().unwrap_or(tx);
         let undo = string(tx, "kind")? == "undo";
         let original = string(action, "kind")?;
-        let mechanical = matches!(original, "commit" | "crossing" | "exit" | "jumble_move" | "jumble_word");
+        let mechanical = matches!(original, "commit" | "crossing" | "exit" | "jumble_move" | "jumble_word" | "branch");
         if string(tx, "kind")? != "commit" {
             ensure(field(tx, "recipe")? == &Value::Null, "unexpected recipe")?;
         }
@@ -428,7 +535,7 @@ impl<'a> Fold<'a> {
         } else {
             ensure(field(tx, "job")? == &Value::Null && field(tx, "result")? == &Value::Null, "unexpected job")?;
         }
-        if target.is_some() {
+        if target.is_some() && original != "branch" {
             ensure(
                 tx.get("policy").is_some() == action.get("policy").is_some()
                     && tx.get("record").is_some() == action.get("record").is_some()
@@ -437,6 +544,7 @@ impl<'a> Fold<'a> {
             )?;
         }
         if mechanical && original != "crossing" { self.entrance = None; }
+        let mut to = None;
         let effect = match original {
             "commit" => self.full(index, action, undo)?,
             "crossing" | "exit" => {
@@ -449,6 +557,10 @@ impl<'a> Fold<'a> {
                 let held = poses.held(exact, &self.layers, &self.locks)?;
                 poses.apply(exact, action, undo, &held, self.strict)?
             }
+            "branch" => {
+                to = Some(self.branch(index, tx)?);
+                Effect::default()
+            }
             _ => {
                 self.workspace(index, tx, action, undo)?;
                 Effect::default()
@@ -457,7 +569,7 @@ impl<'a> Fold<'a> {
         self.layers.follow(input, index, tx)?;
         if mechanical {
             self.state += 1;
-            index.move_head(tx, effect.entry, effect.applied)?;
+            index.move_head(tx, effect.entry, effect.applied, to)?;
             self.hash = if let Some(proof) = &self.entrance {
                 if self.on { proof.jumble.clone() } else { proof.full.clone() }
             } else if self.on {
@@ -469,6 +581,9 @@ impl<'a> Fold<'a> {
         if target.is_none() {
             self.lifecycle(tx)?;
         }
+        let part = target.is_none() && kind == "partial_undo";
+        let inside = Some((effect.entry, effect.applied)).filter(|_| part);
+        self.lines.follow(input, index, tx, history, (index.head, inside))?;
         let rev = field(tx, "revision")?;
         let pre = string(tx, "pre")?;
         let post = string(tx, "post")?;
@@ -507,8 +622,16 @@ impl<'a> Fold<'a> {
         let head = index.get(index.head)?;
         for write in writes(tx) {
             let name = string(write, "name")?;
+            let own = name == ARRANGEMENT && own_record(input, write)?;
+            if name == ARRANGEMENT {
+                let value = field(write, "value")?;
+                self.arranged = if own { text(&sha256_hex(value.canonical().as_bytes())) } else { Value::Null };
+            }
             if history == "layout" || kind == "layout_change" || self.layout.contains_key(name) {
                 match field(write, "value")? {
+                    _ if own => {
+                        self.layout.remove(name);
+                    }
                     Value::Null => {
                         self.layout.remove(name);
                     }
@@ -525,14 +648,14 @@ impl<'a> Fold<'a> {
                 home.insert(id.to_string(), Value::Bool(!self.on && self.full.home(&self.labels,id)));
             }
         }
-        Ok(object([
+        let row = object([
             ("home", Value::Object(home)),
             (
                 "stored_layout",
                 Value::Bool(
                     string(tx, "row")? == "work.layout.set"
                         && kind == "layout_change"
-                        && writes(tx).map(|w| w.get("name")).eq([Some(&text("overlay/hand1"))]),
+                        && writes(tx).map(|w| w.get("name")).eq([Some(&text(ARRANGEMENT))]),
                 ),
             ),
             ("orbits", self.whole_orbits()),
@@ -550,7 +673,7 @@ impl<'a> Fold<'a> {
             ("after_domain", self.domain()),
             ("kind", text(kind)),
             ("history", text(history)),
-            ("target", field(tx, "target")?.clone()),
+            ("place", self.lines.told()),
             ("partial", partial),
             ("rollback", rollback),
             ("head", int(index.head)),
@@ -560,6 +683,7 @@ impl<'a> Fold<'a> {
             ("layout", index.tops(1)),
             ("desk", index.tops(2)),
             ("layout_digest", self.layout_digest()),
+            ("arranged", self.arranged.clone()),
             ("steps", Value::Array(effect.steps)),
             ("effect_size", int(effect.size as u64)),
             ("effect_unit", text(if matches!(original, "jumble_move" | "jumble_word") { "pieces" } else { "slots" })),
@@ -569,6 +693,7 @@ impl<'a> Fold<'a> {
             ("recorded_before", text(pre)),
             ("recorded_after", text(post)),
             ("first_difference", if difference.is_empty() { Value::Null } else { text(difference) }),
-        ]))
+        ]);
+        Ok(extend(row, Target::of(tx)?.told()))
     }
 }

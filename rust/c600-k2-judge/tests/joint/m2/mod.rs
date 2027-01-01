@@ -88,7 +88,7 @@ pub(super) fn trials(twin:&str, report:&Value, rows:&[Value], choices:&[Value], 
         let i = stream.iter().position(|r|is(r,"stop")).unwrap();
         stream.swap(i,i+1);
         check("exit before stop",4,Unprovable,report,&stream);
-        for field in ["head","orbits","layout","moves","layout_digest"] {
+        for field in ["head","orbits","layout","moves","layout_digest","arranged"] {
             let mut journal = report.clone();
             let Value::Array(entries) = change(&mut journal,"entries") else { unreachable!() };
             let Value::Object(e) = entries.iter_mut().rev().find(|e|is(e,"epoch")).unwrap() else { unreachable!() };

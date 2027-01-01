@@ -51,3 +51,31 @@ fn a_solve_of_three_thousand_commits() {
         sha256_hex(&archive)
     );
 }
+
+/// Where the frozen `c600-limits-1` (FP.9) ends the import of a long solve. `C600_LONG_SOLVE` names one of 6,000 commits,
+/// and `C600_LONGER_SOLVE` one of 20,000. Without the raw copy the first converts, and the second has more references than
+/// one graph may have, as the path of every checkpoint names every event (FP.24).
+#[test]
+#[ignore = "a measurement of some minutes, in release"]
+fn where_the_limits_of_the_format_end_a_long_solve() {
+    model();
+    let source = sha256_hex(b"the long solve");
+    for (name, raw_copy, row) in [
+        ("C600_LONG_SOLVE", true, Some("record_stored")),
+        ("C600_LONG_SOLVE", false, None),
+        ("C600_LONGER_SOLVE", true, Some("record_stored")),
+        ("C600_LONGER_SOLVE", false, Some("graph_edges")),
+    ] {
+        let Some(database) = env::var_os(name) else { continue };
+        let database = fs::read(database).unwrap();
+        let producer = Producer { name: "the long solve", version: "1", source_sha256: &source };
+        let options = Options { raw_copy, include_logs: false };
+        let start = Instant::now();
+        let made = convert(&database, None, Some(&database), &[], options, producer, "2026-12-31T00:00:00Z", model())
+            .and_then(|converted| Ok((converted.head_events, converted.with_content(package::write)?)))
+            .and_then(|(events, archive)| package::read(&archive, model()).map(|_| (events, archive.len())));
+        println!("{name}, raw copy {raw_copy}, {} bytes, {:.1?}: {made:?}", database.len(), start.elapsed());
+        let limit = made.err().map(|refusal| refusal.limit.expect("a limit").row);
+        assert_eq!(limit, row, "{name}, raw copy {raw_copy}");
+    }
+}

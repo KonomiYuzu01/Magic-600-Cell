@@ -83,7 +83,7 @@ impl Exact {
         )
     }
 
-    fn twists(&self, tx: &Value, undo: bool) -> Result<Vec<Twist>> {
+    pub fn twists(&self, tx: &Value, undo: bool) -> Result<Vec<Twist>> {
         let records = match tx.get("rotation") {
             Some(r) => std::slice::from_ref(r),
             None => field(tx, "rotations")?.as_array().ok_or_else(|| bad("rotations"))?,
@@ -470,18 +470,21 @@ impl Poses {
         layers.held(own, PIECES, |p| orbits[p] as usize, place, |p| p)
     }
 
+    pub fn apply(&mut self, exact: &Exact, tx: &Value, undo: bool, held: &[bool], strict: bool) -> Result<Effect> {
+        self.turn(exact, &exact.twists(tx, undo)?, held, strict)
+    }
+
     /// Turns the poses, and proves that none of the pieces `held` ends in another pose, and under Strict that no twist
     /// takes one along.
-    pub fn apply(&mut self, exact: &Exact, tx: &Value, undo: bool, held: &[bool], strict: bool) -> Result<Effect> {
+    pub fn turn(&mut self, exact: &Exact, word: &[Twist], held: &[bool], strict: bool) -> Result<Effect> {
         let ctx = &exact.ctx;
         let table = levels::tables(ctx).map_err(engine)?;
-        let word = exact.twists(tx, undo)?;
         let protected = |p: usize| held.get(p) == Some(&true);
         let mut before: HashMap<usize, (Option<Arc<Mat4>>, u16)> = HashMap::new();
         let mut steps = Vec::new();
         let mut hash = Sha256::new();
         let mut carried = Vec::new();
-        for t in &word {
+        for t in word {
             if self.cosets.len() == 1 && t.kidx.is_some() {
                 let tk = t.kidx.unwrap();
                 let after = ctx.kplus.products(tk);

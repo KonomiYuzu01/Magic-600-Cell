@@ -20,6 +20,7 @@ use c600_kernel::json::{self, Value};
 
 use c600_command::layer::{is_of, record_kinds};
 use c600_command::solving::draft_ref;
+use c600_command::things::PREFIX as ONLY_IN_A_COPY;
 use c600_command::{
     draft_args, ActionHint, CommandLayer, Direction, History, MemoryStore, Receipt, Secret, Store, WorkspaceRecord,
 };
@@ -40,13 +41,15 @@ fn through(name: &str, way: impl FnOnce(&Path, &Path) -> PathBuf) -> (Temp, Stan
     (tmp, before, after)
 }
 
-/// The solve of these tests holds every kind of record of the round. A kind that comes later has to be put into it.
+/// The solve of these tests holds every kind of record of the round. A kind that comes later has to be put into it. Only a
+/// practice copy says where its things come from, and [`a_practice_copy_and_back`] looks there.
 #[test]
 fn the_solve_holds_everything() {
     let tmp = Temp::new("everything");
     let solve = full(&tmp.0);
     let stand = records(&solve);
-    let without: Vec<_> = record_kinds().filter(|kind| !stand.keys().any(|name| is_of(name, kind))).collect();
+    let here = |kind: &&str| *kind == ONLY_IN_A_COPY || stand.keys().any(|name| is_of(name, kind));
+    let without: Vec<_> = record_kinds().filter(|kind| !here(kind)).collect();
     assert_eq!(without, NOT_YET, "the kinds of records that the solve does not hold");
     let host = resumed(&solve);
     // The solve has three lines, each with a word of the solver's, and one of them is hidden.
@@ -245,19 +248,15 @@ fn undone_and_done_again() {
     }
 }
 
-/// What a practice copy does not take along: what the solver keeps, and what tells of the solve. It stays in the solve,
-/// which nobody touches, and a tool that the plan names is told as missing in the copy.
-const NOT_IN_A_COPY: [&str; 13] = [
+/// What a practice copy does not take along: what tells of the solve, and what has its place only there. It stays in the
+/// solve, which nobody touches. The macros come along (wiring round 2, W4), so a tool that the plan names is there.
+const NOT_IN_A_COPY: [&str; 9] = [
     "block/",
     "box/",
     "branch/",
     "checkpoint/",
     "draft/recording/",
     "goal/",
-    "macro-note/",
-    "macro-socket/",
-    "macro/",
-    "overlay/hand1",
     "solve-note/",
     "solving/draft/",
     "stretch/",
@@ -288,7 +287,7 @@ fn a_practice_copy_and_back() {
         };
         assert_eq!(part(&there), part(&before.seen), "{asked}");
     }
-    assert_eq!(at(&there[r#"{"read":"solve.plan"}"#], "next/tool/missing"), &Value::Bool(true));
+    assert_eq!(at(&there[r#"{"read":"solve.plan"}"#], "next/tool/missing"), &Value::Bool(false));
     // Work in the copy is work in the copy: the same names, other words.
     unlock(&host);
     for (row, args) in [
@@ -309,6 +308,10 @@ fn a_practice_copy_and_back() {
     let known = |name: &str| NOT_IN_A_COPY.iter().any(|kind| name.starts_with(kind));
     let unknown: Vec<_> = left.iter().filter(|name| !known(name)).collect();
     assert!(unknown.is_empty(), "the copy has no {unknown:?}, and nobody says so");
+    for kind in NOT_IN_A_COPY.iter().filter(|kind| !NOT_YET.contains(kind)) {
+        assert!(left.iter().any(|name| is_of(name, kind)), "the copy has all of {kind}");
+    }
+    assert!(theirs.keys().any(|name| is_of(name, ONLY_IN_A_COPY)), "the copy does not say where its things come from");
 }
 
 /// The places and slots that each layer keeps, closed or not.

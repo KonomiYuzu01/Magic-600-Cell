@@ -69,7 +69,8 @@ class Seams(unittest.TestCase):
             self.assertNotIn(f'"{row["id"]}"', keymap)
         build = text(SHELL / "build_shell.py")
         self.assertIn('shutil.copytree(DESIGN, project / "design")', build)
-        self.assertIn('shutil.copytree(LEARN, project / "learn")', build)
+        # The starts of the lessons stay out: a product build makes its own.
+        self.assertIn('shutil.copytree(LEARN, project / "learn", ignore=lambda folder, _: [STARTS]', build)
 
     def test_the_headless_lane_runs_with_one_fault(self):
         """A0: the d03-ui mode prints its pass line, and lane_d03.py has one injected fault, run from check.py."""
@@ -587,7 +588,7 @@ class FixEscapeDoesOneThing(unittest.TestCase):
         outside the else-if chain; after Enter ran a palette row that pinned the key map, the next Escape did both. One
         Escape does one thing: an open overlay, then the window of the record, then the pinned key map, then a side panel's drawer (Q2.1), then the tuning panel's live change, then the
         slice that was let go and is being checked (K2 P7), then the preview
-        (K2 P2, the owner's pick B1.3: a preview goes before a job's stop is made ready), then the wait of a script for a
+        (K2 P2, the owner's pick B1.3: a preview goes before a job's stop is made ready), then an orbit's page that has the keyboard, then the wait of a script for a
         click (K2), then cancel
         (ADR-D01.26, "Esc cancels", when nothing is open), then focus mode, then the maximised pair."""
         shell = text(PROJECT / "ShellChrome.cs")
@@ -598,9 +599,9 @@ class FixEscapeDoesOneThing(unittest.TestCase):
         # K2 gap 11w: the window of the solve's record lies under every overlay and over all the rest.
         self.assertEqual(steps[1], "else if (ShellAdapters.Record.Escape()) { }")
         self.assertEqual(steps[2], "else if (keyMap is { Shown.Pinned: true }) keyMap.Shown.Pin(false);")
-        order = ["frame.OpenOverlay", "Record.Escape()", "Shown.Pinned", "frame.CloseDrawer()", "Tuning.Escape()", "ShellSlice.Escape()", "_preview is { Pending: true }", "Views.Escape()", "CancelLatest()",
+        order = ["frame.OpenOverlay", "Record.Escape()", "Shown.Pinned", "frame.CloseDrawer()", "Tuning.Escape()", "ShellSlice.Escape()", "_preview is { Pending: true }", "Rail.Escape()", "Views.Escape()", "CancelLatest()",
                  "frame.Model.FocusMode", "frame.Model.PairMaximised"]
-        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(11)))
+        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(12)))
 
 
 class FixTypedHint(unittest.TestCase):

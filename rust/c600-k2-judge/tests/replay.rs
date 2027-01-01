@@ -690,7 +690,8 @@ fn an_arrangement_by_hand(older: bool, history: &str) {
     for at in [3, 5] {
         assert_eq!(v(a[at], "layout"), v(a[at - 1], "layout"), "action {at}");
         assert_eq!((v(a[at], "stored_layout"), v(a[at], "history")), (&Value::Bool(true), &text(history)));
-        assert_ne!(v(a[at], "layout_digest"), v(a[at - 1], "layout_digest"));
+        assert_eq!(v(a[at], "layout_digest"), v(a[at - 1], "layout_digest"), "action {at}");
+        assert_ne!(v(a[at], "arranged"), v(a[at - 1], "arranged"), "action {at}");
     }
     if !older {
         return;
@@ -700,6 +701,39 @@ fn an_arrangement_by_hand(older: bool, history: &str) {
     let report = copy.judge(&expect, 2);
     let a = actions(&report);
     assert_ne!(v(a[3], "moves"), v(a[2], "moves"), "a step of another row counts as an arrangement by hand");
+}
+
+/// The window writes its record of what stands after every step of the layout, also after an undo and a redo. It has the steps of
+/// this opening in it, so it is another one each time. The steps themselves give the same layout again, and the record is told apart.
+#[test]
+fn the_windows_own_record_changes_no_step_of_the_layout() {
+    let copy = Copy::new("own-record");
+    let mut s = Solve::new(&copy.folder);
+    let kept = |s: &mut Solve, data: &str| _ = s.send("work.layout.set", object([("layout", object([("hand1", text(data))]))]));
+    s.layout(); // 1
+    kept(&mut s, "AAAAYWJj");
+    s.step("layout.undo"); // 3
+    kept(&mut s, "AAAAZGVm");
+    let mut s = s.reopen();
+    s.step("layout.redo"); // 5
+    kept(&mut s, "AAAAZ2hp");
+    // A run of a script that the window keeps is a step in the same record. Its undo puts the window's own one back.
+    kept(&mut s, "YWJj"); // 7
+    kept(&mut s, "AAAAamts");
+    s.step("layout.undo"); // 9
+    kept(&mut s, "AAAAbW5v");
+    s.step("layout.redo"); // 11
+    let report = copy.judge(&s.close(), 0);
+    let a = actions(&report);
+    let of = |order: usize, key: &str| v(a[order - 1], key).clone();
+    assert_eq!([2, 5, 6, 9].map(|order| of(order, "layout_digest")), [1, 1, 1, 1].map(|order| of(order, "layout_digest")));
+    assert_eq!((of(11, "layout_digest"), of(3, "layout_digest")), (of(7, "layout_digest"), of(4, "layout_digest")));
+    assert!(of(1, "layout_digest") != of(3, "layout_digest") && of(7, "layout_digest") != of(6, "layout_digest"));
+    let own = |order: usize| of(order, "arranged");
+    assert_eq!([1, 7, 11].map(own), [1, 1, 1].map(|_| Value::Null));
+    assert_eq!((own(3), own(5), own(9)), (own(2), own(4), own(6)));
+    let all: std::collections::BTreeSet<_> = [2, 4, 6, 8, 10].into_iter().map(|order| own(order).canonical()).collect();
+    assert_eq!(all.len(), 5);
 }
 
 /// The share of a pane and the size of a text are no integers. The solve has such a number as it is, and a log of it as `{"f64": …}`.

@@ -13,9 +13,11 @@ pub(crate) struct Node {
     pub parent: u64,
     pub entry: u64,
     pub applied: u64,
+    /// The head after the action: itself, or the node to which a move to a line led.
+    pub after: u64,
 }
 
-const NODE: u64 = 40;
+const NODE: u64 = 48;
 
 /// The steps of one stack that wrote a record, by its name. A step's rank grows toward the top of its stack: an undo
 /// stack holds its orders ascending, and a redo stack, which only takes the top of the undo stack, descending.
@@ -31,7 +33,11 @@ fn rank(stack: usize, order: u64) -> i64 {
 }
 
 impl Writers {
+    /// A move to a line stands in its stack without the name that it can give the line, which no undo takes back.
     fn add(&mut self, action: &Value, rank: i64) {
+        if action.get("kind").and_then(Value::as_str) == Some("branch") {
+            return;
+        }
         for name in names(action) {
             self.0.entry(name.into()).or_default().insert(rank);
         }
@@ -102,12 +108,12 @@ impl Index {
         let mut bytes = [0; NODE as usize];
         self.file.read_exact(&mut bytes)?;
         let n = |i: usize| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
-        Ok(Node { offset: n(0), below: n(8), parent: n(16), entry: n(24), applied: n(32) })
+        Ok(Node { offset: n(0), below: n(8), parent: n(16), entry: n(24), applied: n(32), after: n(40) })
     }
 
     fn put(&mut self, order: u64, node: Node) -> Result<()> {
         self.file.seek(SeekFrom::Start(order * NODE))?;
-        let fields = [node.offset, node.below, node.parent, node.entry, node.applied];
+        let fields = [node.offset, node.below, node.parent, node.entry, node.applied, node.after];
         let mut bytes = [0; NODE as usize];
         for (slot, value) in bytes.chunks_exact_mut(8).zip(fields) {
             slot.copy_from_slice(&value.to_le_bytes());
@@ -180,8 +186,8 @@ impl Index {
         loop {
             let tx = self.action(at)?;
             match string(&tx, "kind")? {
-                "redo" => return Ok(Some(nat(&tx, "target")?)),
-                "undo" => match self.before(name, nat(&tx, "target")?) {
+                "redo" => return Ok(Some(Target::action(&tx)?)),
+                "undo" => match self.before(name, Target::action(&tx)?) {
                     Some(earlier) => at = earlier,
                     None => return Ok(None),
                 },
@@ -317,10 +323,10 @@ impl Index {
         }
         let mut node = Node { offset, parent: self.head, ..Node::default() };
         let mut target = None;
-        if matches!(kind, "undo" | "redo") {
+        if let Target::Action(named) = Target::of(tx)? {
             let stack = usize::from(kind == "redo");
             let top = self.stacks[h][stack];
-            ensure(top > 0 && nat(tx, "target")? == top, "inverse target is not the history top")?;
+            ensure(top > 0 && named == top, "inverse target is not the history top")?;
             let mut moved = self.get(top)?;
             self.stacks[h][stack] = moved.below;
             self.settle(h, stack)?;
@@ -332,7 +338,6 @@ impl Index {
             self.writers[h][1 - stack].add(&action, rank(1 - stack, top));
             target = Some(action);
         } else {
-            ensure(field(tx, "target")? == &Value::Null, "unexpected inverse target")?;
             let mut written: BTreeSet<_> = names(tx).map(str::to_owned).collect();
             if history != "stored" && !written.is_empty() {
                 if history == HISTORIES[DESK] {
@@ -357,27 +362,44 @@ impl Index {
         Ok((target, gesture))
     }
 
-    pub fn move_head(&mut self, tx: &Value, entry: u64, applied: u64) -> Result<()> {
+    /// A new action makes a node, or leads `to` one that is there.
+    pub fn move_head(&mut self, tx: &Value, entry: u64, applied: u64, to: Option<u64>) -> Result<()> {
         let order = nat(tx, "order")?;
-        match string(tx, "kind")? {
-            "undo" => {
-                ensure(nat(tx, "target")? == self.head, "undo is not at the mechanical head")?;
-                self.head = self.get(self.head)?.parent;
+        if let Target::Action(target) = Target::of(tx)? {
+            let node = self.get(target)?;
+            if string(tx, "kind")? == "undo" {
+                ensure(node.after == self.head, "undo is not at the mechanical head")?;
+                self.head = node.parent;
+            } else {
+                ensure(node.parent == self.head, "redo has another parent")?;
+                self.head = node.after;
             }
-            "redo" => {
-                let to = nat(tx, "target")?;
-                ensure(self.get(to)?.parent == self.head, "redo has another parent")?;
-                self.head = to;
-            }
-            _ => {
-                let mut node = self.get(order)?;
-                node.entry = entry;
-                node.applied = applied;
-                self.put(order, node)?;
-                self.head = order;
-            }
+        } else {
+            let mut node = self.get(order)?;
+            (node.entry, node.applied, node.after) = (entry, applied, to.unwrap_or(order));
+            self.put(order, node)?;
+            self.head = node.after;
         }
         Ok(())
+    }
+
+    /// The nodes on the way from the head to the node `to`, in their order, and whether the way goes back over each. Every
+    /// node follows one with a lower number. Where `skip` names another node for one, the way leads on from that.
+    pub fn way(&mut self, to: u64, skip: impl Fn(u64) -> Option<u64>) -> Result<Vec<(u64, bool)>> {
+        let (mut from, mut to, mut back, mut forward) = (self.head, to, Vec::new(), Vec::new());
+        while from != to {
+            let (node, passed) = if from > to { (&mut from, &mut back) } else { (&mut to, &mut forward) };
+            let next = match skip(*node) {
+                Some(other) => other,
+                None => {
+                    passed.push(*node);
+                    self.get(*node)?.parent
+                }
+            };
+            ensure(next < *node, "a node that follows a later one")?;
+            *node = next;
+        }
+        Ok(back.into_iter().map(|node| (node, true)).chain(forward.into_iter().rev().map(|node| (node, false))).collect())
     }
 
     pub fn tops(&self, history: usize) -> Value {

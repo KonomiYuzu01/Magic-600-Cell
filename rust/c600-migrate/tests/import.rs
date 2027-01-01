@@ -8,7 +8,7 @@ use std::path::Path;
 use c600_kernel::Kernel;
 use c600_migrate::import::{
     build_package, generation_id, imported_protection, model_check, origin, sweep, unlike, StagingFolder, Temporary,
-    Unlike, MARK, MARK_WORDS,
+    Unlike, MARK, MARK_WORDS, TORN,
 };
 use c600_migrate::package::{Options, Replay};
 use c600_migrate::publish::publish;
@@ -55,6 +55,24 @@ fn a_refused_database_is_told_apart() {
     assert_eq!(is(b""), Unlike::Foreign);
     assert_eq!(is(&FRESH[..FRESH.len() / 2]), Unlike::Damaged);
     model_check(FRESH, None, model.model_id()).unwrap();
+}
+
+/// A log with a damaged frame before its last commit says so, and no package is made of the turns before the damage.
+#[test]
+fn a_log_that_is_damaged_before_later_turns_says_so() {
+    const MAIN: &[u8] = include_bytes!("../fixtures/legacy/wal-only.bin");
+    let mut wal = include_bytes!("../fixtures/legacy/wal-only-wal.bin").to_vec();
+    let model = replay();
+    model_check(MAIN, Some(&wal), model.model_id()).unwrap();
+    // The log has two commits, and the damage is in the first frame of the second.
+    wal[32 + 3 * (24 + 4096) + 24 + 100] ^= 1;
+    let refused = model_check(MAIN, Some(&wal), model.model_id()).unwrap_err();
+    assert_eq!((refused.code, &*refused.reason), (FORMAT, TORN));
+    assert_eq!(unlike(MAIN, Some(&wal)), Unlike::Torn);
+    let staged = Staged { wal_bytes: Some(wal), ..staged(&folder("torn"), MAIN) };
+    let mut report = Report::new(Options { raw_copy: true, include_logs: false });
+    let refused = build_package(&staged, &model, "2027-01-01T00:00:00.000000000Z", &mut report).err().unwrap();
+    assert_eq!((refused.code, &*refused.reason), (FORMAT, TORN));
 }
 
 /// The bytes as a stage leaves them.

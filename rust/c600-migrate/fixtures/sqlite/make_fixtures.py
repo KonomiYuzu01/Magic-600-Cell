@@ -115,6 +115,22 @@ def big_endian_wal(wal):
     return data
 
 
+def frames_behind(wal):
+    """The salts of each frame behind the last one that counts, and whether it has a commit mark."""
+    frames = [wal[at : at + FRAME_SIZE] for at in range(32, len(wal) - FRAME_SIZE + 1, FRAME_SIZE)]
+    order = "<" if wal[:4] == struct.pack(">I", 0x377F0682) else ">"
+    s0, s1 = struct.unpack_from(">II", wal, 24)
+    counts = len(frames)
+    for index, frame in enumerate(frames):
+        for x0, x1 in struct.iter_unpack(order + "II", frame[:8] + frame[24:]):
+            s0 = (s0 + x0 + s1) & 0xFFFFFFFF
+            s1 = (s1 + x1 + s0) & 0xFFFFFFFF
+        if frame[8:16] != wal[16:24] or frame[16:24] != struct.pack(">II", s0, s1):
+            counts = index
+            break
+    return [(frame[8:16], frame[4:8] != bytes(4)) for frame in frames[counts:]]
+
+
 def generate(output, scratch):
     for name, labels in [("plain", b"abc"), ("overflow", bytes(range(256)) * 9)]:
         path = scratch / f"{name}.sqlite3"
@@ -175,6 +191,35 @@ def generate(output, scratch):
         assert path.read_bytes() == main
         expected = write_case(output, scratch, "wal-mixed", main, wal_path(path).read_bytes())
         assert expected == read_rows(db)
+
+    # What SQLite itself leaves behind the frames that count: frames of a transaction that was written out and taken back,
+    # which have no commit mark and this log's salts, or none where SQLite had written an earlier page again, and frames of
+    # the log before, which have marks and other salts.
+    path = scratch / "rest.sqlite3"
+    with writer(path) as db:
+        seed_session(db, b"abc")
+        main = path.read_bytes()
+        db.execute("PRAGMA cache_size=1")
+        db.execute("BEGIN")
+        for number in range(40):
+            db.execute("INSERT INTO meta VALUES (?,?)", (f"taken back {number:02d}", "x" * 300))
+        db.rollback()
+        with db:
+            db.execute("UPDATE meta SET value='1' WHERE key='head'")
+        wal = wal_path(path).read_bytes()
+        rest = frames_behind(wal)
+        assert {salts for salts, _ in rest} == {wal[16:24], bytes(8)} and not any(mark for _, mark in rest)
+        assert write_case(output, scratch, "wal-rolled-back", main, wal) == read_rows(db)
+
+        if db.execute("PRAGMA wal_checkpoint(RESTART)").fetchone()[0] != 0:
+            raise RuntimeError("Could not restart the log")
+        main = path.read_bytes()
+        with db:
+            db.execute("UPDATE meta SET value='2' WHERE key='head'")
+        wal = wal_path(path).read_bytes()
+        rest = frames_behind(wal)
+        assert any(mark for _, mark in rest) and all(salts != wal[16:24] for salts, _ in rest)
+        assert write_case(output, scratch, "wal-restarted", main, wal) == read_rows(db)
 
 
 def main():

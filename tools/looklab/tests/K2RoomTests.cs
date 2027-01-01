@@ -142,7 +142,7 @@ internal static partial class Program
     private static void K2RoomTheNarrowLibraryIsWhole()
     {
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), panel = Read("app/Chrome/Ui/SolveMacrosPanel.cs");
-        K2P4InOrder(frame, "the dock tells the panel", "if (open.Content.Content is INarrow fits) fits.Narrow(width < FrameFit.SideDockContentLeast(");
+        K2P4InOrder(frame, "the dock tells the panel", "if (open.Content.Content is INarrow fits) fits.Narrow(width - 2 * FrameFit.RingWidth(Tokens.Px(\"focus.width\")) < FrameFit.SideDockContentLeast(");
         // The part that any line of it may take is less than the least dock by hand has at the reference window.
         int dock = 230, least = FrameFit.SideDockWidth(dock, 1280, 720, .16); Check(.38 * dock <= least, $"a line of {.38 * dock} in a dock of {least}");
         K2P4InOrder(panel, "a name that is cut has no tooltip", "TooltipText = name + \"\\n\" + detail", "holder.TooltipText += \"\\n\" + SolveMacroWords.Effect(macro);", "(name.TooltipText, name.MouseFilter) = ");

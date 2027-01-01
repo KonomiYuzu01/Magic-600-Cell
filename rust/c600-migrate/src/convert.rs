@@ -156,6 +156,12 @@ fn convert_staged<'a>(
     }
     let source = raw_copy.unwrap_or(database);
     let raw_copy = raw_copy.filter(|_| options.raw_copy);
+    // Asked before the replay. The package asks again, and by then a long solve has taken many gigabytes.
+    if let Some(raw) = raw_copy {
+        report.target("raw_copy", "The copy of the 0.4 database is larger than the format takes.");
+        charge("record_stored", raw.len() as u128)?;
+        charge("record_decoded", raw.len() as u128)?;
+    }
     report.carriage(
         "raw_copy",
         options.raw_copy,
@@ -278,6 +284,10 @@ fn convert_staged<'a>(
             .unmapped
             .insert("events:unoffered".to_owned(), "Events outside the verified head and offered checkpoint paths.");
     }
+    // Each path names every event (FP.24), so these references alone may be more than one graph has.
+    report.target("checkpoints", "The paths of the checkpoints have more references than the format takes.");
+    let ends: BTreeSet<_> = snapshots.iter().map(|(_, id, ..)| *id).chain([head_id]).collect();
+    charge("graph_edges", ends.len() as u128 * ordered_events.len() as u128)?;
     report.target("recipes", "The recipes on the verified paths could not be stored.");
     charge("archive_events", ordered_events.len() as u128)?;
     let events = ordered_events
