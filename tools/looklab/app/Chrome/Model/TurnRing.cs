@@ -13,6 +13,8 @@ public static class TurnRing
     public const string NoCell = "Choose a sticker on a cell first; the ring turns its cell";
     public const string TurnStands = "A turn is shown already: commit or cancel it first";
     public const string NoPicture = "Not shown: blocked or locked";
+    // The press of the button beside the piece (PieceAdapter.Press).
+    public const string ByPointer = "piece buttons";
 
     // The pinned menu's items of the eleven turns with their cycles of the cell's corners, the same at every cell: the test in
     // renderer/bridge/host/src/grip.rs reads them here. In the order of ADR-D03.48: the pairs that leave corner 1 to 4, then the
@@ -25,6 +27,10 @@ public static class TurnRing
 
     // Which entry of the ring is this turn.
     public static int At(int item) => Turns.ToList().FindIndex(turn => turn.Item == item);
+
+    // Which entry is marked as the ring opens, so that Enter has one. put: the turn that an entry of it put just now, and the ring stands again on
+    // that one. The finder and every menu give a row as a click, also by Enter, so only the button beside the piece is the pointer's: -1, none.
+    public static int First(UserEvent? asked, int? put) => put is { } item ? At(item) : asked is { Kind: "click", Input: ByPointer } ? -1 : 0;
 
     // The ring of `cell`. `marks` are the numbers that the views draw now at the corners 1 to 4 of the cell's first frame, or null where they draw none.
     public static RadialMenu Menu(int cell, IReadOnlyList<int>? marks = null) =>

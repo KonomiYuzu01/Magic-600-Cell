@@ -62,6 +62,10 @@ public static class StepTurns
     public static int Undoes(int item) => Undo[item - 1];
     // A half turn is the one that undoes itself, so it has no short way.
     public static bool Half(int item) => Undoes(item) == item;
+    // The one turn that the views draw on its way, and whether the frame that shows it shows the loose step: where the ring points, else the
+    // loose step that stands alone. The ring stands again on the turn that it put, so that one is both.
+    public static ((int Cap, int Item)? Turn, bool Loose) Drawn((int Cap, int Item)? ring, StepShadow? alone) =>
+        alone is { } step && (ring is null || ring == (step.Cap, step.Item)) ? ((step.Cap, step.Item), true) : (ring, false);
     // The letters that undo these, as the engine writes them: the last one first, each the other way.
     public static IEnumerable<int> Back(IEnumerable<int> letters) => letters.Reverse().Select(letter => -letter);
 }

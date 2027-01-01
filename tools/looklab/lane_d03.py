@@ -14,6 +14,8 @@ CHECKS = (
     ("k0-over", r"LOOKLAB_K0_OVER_PASS scenes=[1-9]\d over=[1-9]\d{2,}"),
     # K0: the ends of a part's life in the window that no package has to think of (app/Live/K0LifeUi.cs).
     ("k0-life", r"LOOKLAB_K0_LIFE_PASS looked=[1-9]\d{2}"),
+    # P1: the steps stand in the tab that the layouts open, and the ring takes its turns by Enter (app/Live/AdrP1Ui.cs).
+    ("p1-steps", r"LOOKLAB_P1_STEPS_PASS looked=[1-9]\d"),
 )
 # ADR-D03.16 (C14): the Look Lab check of the history outline runs inside the d03-ui mode (track C) and prints its
 # result once: the History entries it saw and the pieces the selected entry's outline marked, which is at least one.
@@ -40,6 +42,7 @@ FAULTS = (
     ("k0-seats", "k0-seats-away"),
     ("k0-over", "k0-over-box"),
     ("k0-life", "k0-life-keys"),
+    ("p1-steps", "p1-steps-drawer"),
 )
 
 

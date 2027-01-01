@@ -27,6 +27,7 @@ public partial class Entry : Node
                 if (mode == Live.Sweep.LookMode) { await Live.Sweep.Look(this, args[0], args[1], fault); Magic600.Chrome.ChromeErrors.Remove(); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.Sweep.Mode) { await Live.Sweep.Run(this, args[0], args[1], fault); Magic600.Chrome.ChromeErrors.Remove(); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K2NumbersUi.Mode) { await Live.K2NumbersUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
+                if (mode == Live.AdrP1Ui.Mode) { await Live.AdrP1Ui.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K0LifeUi.Mode) { await Live.K0LifeUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K0OverUi.Mode) { await Live.K0OverUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.K0SeatsUi.Mode) { await Live.K0SeatsUi.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }

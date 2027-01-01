@@ -48,7 +48,7 @@ internal sealed partial class PieceAdapter
             _ring.Closed += () => { if (_ring?.Menu?.Id == TurnRing.Row && Input.IsMouseButtonPressed(MouseButton.Left)) ShellAdapters.Steps.Escape(); };
         }
         _opened = _adopted;
-        _ring.OpenBeside(TurnRing.Menu(cell, D02.ShellGrip.Model.NumbersOf(cell)), inside, keep, asked is not { Kind: "click" }, item is { } at ? TurnRing.At(at) : 0);
+        _ring.OpenBeside(TurnRing.Menu(cell, D02.ShellGrip.Model.NumbersOf(cell)), inside, keep, TurnRing.First(asked, item));
     }
 
     // Each step of a frame: the steps draw the turn that the ring points at, and nothing where it points at none.
