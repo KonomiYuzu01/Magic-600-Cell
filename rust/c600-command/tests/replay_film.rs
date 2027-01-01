@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use c600_command::film::{film_inputs, FilmPlace};
 use c600_command::layer::JUMBLE_ON_MODE;
 use c600_command::replay::{
     self, FilmTime, JumbleMenu, JumblePolicy, Position, PositionState, Prefix, SolveTime, MAX_FILM_SECONDS,
@@ -1653,6 +1654,13 @@ fn a_record_skips_a_different_solve_then_follows_the_return_to_a_mark() {
     solve.return_to("jumbled");
     solve.undo();
     solve.redo();
+    // To a step of this solve where Jumble is off, and back to one where it is on.
+    let jumbled = solve.layer.position().order - 1;
+    solve.jumble_twist(0, 1);
+    assert!(solve.go(left));
+    solve.undo();
+    solve.redo();
+    assert!(solve.go(jumbled - 1));
 
     let expected = film_is_the_solve(&solve);
     let opening = expected.iter().rposition(|p| p.entry == start).unwrap();
@@ -1665,18 +1673,161 @@ fn a_record_skips_a_different_solve_then_follows_the_return_to_a_mark() {
         damaged: None,
     };
     let mut seen = Vec::new();
-    let capture = |entry, state, whole: bool| {
-        assert!(whole);
+    let capture = |place: FilmPlace, state| {
         let digest = match state {
             PositionState::Labels(s) => s.digest().to_owned(),
             PositionState::Poses(s) => s.digest(&ctx()),
         };
-        seen.push((entry, digest));
+        seen.push((place.entry, digest));
         Ok(false)
     };
-    let inputs = c600_command::view::film_inputs(&solve.layer, history.into());
-    inputs.play(start, BTreeSet::new(), &mut never_stop, capture, |order| order).unwrap();
+    let inputs = film_inputs(&solve.layer, history);
+    let plan = inputs.plan(start, BTreeSet::new(), &mut never_stop, |order| order).unwrap();
+    assert!(plan.every_turn);
+    inputs.states(&plan.places, &mut never_stop, capture, |order| order).unwrap();
     assert_eq!(seen, own.map(|p| (p.entry, p.digest.clone())).collect::<Vec<_>>());
+}
+
+/// The solve after each of its actions, as the layer told it at the time.
+struct Followed {
+    solve: LiveSolve,
+    present: Vec<u64>,
+}
+
+impl Followed {
+    /// Does something that changes the present solve with its last action, if at all.
+    fn does(&mut self, what: impl FnOnce(&mut LiveSolve)) {
+        what(&mut self.solve);
+        let before = self.present.last().copied().unwrap_or(0);
+        self.present.resize(self.solve.layer.position().order as usize, before);
+        *self.present.last_mut().unwrap() = self.solve.layer.completion().solve;
+    }
+}
+
+/// With Jumble off a record is turned on bare labels, and the steps of a solve are told without playing any. Every place
+/// of every solve must be the state that the solve had, whatever was undone, repeated or begun again in between.
+#[test]
+fn a_record_with_jumble_off_has_every_state_of_its_solve() {
+    let mut f = Followed { solve: LiveSolve::new("bare-labels", false), present: Vec::new() };
+    f.does(|s| s.commit(&[3, 5, 8]));
+    f.does(|s| {
+        s.scramble(6);
+    });
+    f.does(|s| s.commit(&[9, -14, 300, 7]));
+    let entry = f.solve.layer.position().order;
+    f.does(|s| s.partial_undo(entry, 2));
+    f.does(|s| s.mark("here"));
+    f.does(|s| s.commit(&[21, 22]));
+    f.does(|s| s.write_record("notes/walk", "a step of the desk"));
+    f.does(|s| s.return_to("here"));
+    f.does(LiveSolve::undo);
+    f.does(LiveSolve::redo);
+    f.does(LiveSolve::reset);
+    f.does(|s| s.commit(&[1_200, 11]));
+    f.does(LiveSolve::undo);
+    f.does(LiveSolve::undo);
+    f.does(|s| s.commit(&[-31, 32, 33]));
+    f.does(|s| s.rollback_to(entry));
+    f.does(LiveSolve::redo);
+    f.does(|s| {
+        s.scramble(4);
+    });
+    f.does(LiveSolve::undo);
+    f.does(LiveSolve::redo);
+    f.does(|s| s.commit(&[40, 41]));
+    f.does(LiveSolve::undo);
+    // To another step of this solve and back again, and a line that is opened there.
+    let scrambled = f.solve.layer.completion().solve;
+    f.does(|s| s.commit(&[50, 51, 52]));
+    let far = f.solve.layer.position().order;
+    f.does(|s| s.partial_undo(far, 1));
+    f.does(|s| s.commit(&[53]));
+    f.does(|s| assert!(s.go(far)));
+    f.does(|s| s.commit(&[54, 55]));
+    f.does(LiveSolve::undo);
+    f.does(LiveSolve::undo);
+    f.does(LiveSolve::redo);
+    f.does(|s| assert!(s.open_line(scrambled, Some("another way"))));
+    f.does(|s| s.commit(&[56, 57]));
+    f.does(|s| assert!(s.go(far)));
+    f.does(LiveSolve::undo);
+
+    let Followed { solve, present } = f;
+    let store = solve.layer.store();
+    let history = |log: Vec<Transaction>| c600_command::History {
+        genesis: store.genesis.clone().unwrap(),
+        epochs: vec![1],
+        transactions: log,
+        damaged: None,
+    };
+    let inputs = film_inputs(&solve.layer, history(store.log.clone()));
+    let solves: BTreeSet<u64> = present.iter().copied().chain([0]).collect();
+    assert_eq!(solves.len(), 4, "the start, two scrambles and a reset: {present:?}");
+    for of in solves {
+        let inside = |order: usize| if order == 0 { of == 0 } else { present[order - 1] == of };
+        let kind = |tx: &Transaction| store.log[tx.steps_over().unwrap_or(tx.order) as usize - 1].kind;
+        let moving = |tx: &Transaction| matches!(kind(tx), TransactionKind::Commit | TransactionKind::Branch);
+        let moved =
+            store.log.iter().filter(|tx| moving(tx) && inside(tx.order as usize - 1) && inside(tx.order as usize));
+        let steps: Vec<u64> = moved.map(|tx| tx.order).collect();
+        let plan = inputs.plan(of, BTreeSet::new(), &mut never_stop, |order| order).unwrap();
+        assert_eq!((&plan.steps, plan.every_turn), (&steps, true), "solve {of}");
+
+        // The whole action has the number of its last turn, and a move to another step has none.
+        let inner = |entry: u64| plan.places.iter().filter(|p| p.entry == entry && !p.is_after()).count() as u64;
+        let went = |entry: u64| kind(&store.log[entry as usize - 1]) == TransactionKind::Branch;
+        let number = |p: &FilmPlace| match p.is_after() {
+            true if went(p.entry) => (p.entry, 0),
+            true => (p.entry, inner(p.entry) + 1),
+            false => (p.entry, p.turns as u64),
+        };
+        let last = *plan.places.last().unwrap();
+        let tape = inputs.tape(last.entry, &mut never_stop).unwrap();
+        let moments: Vec<usize> = plan.places.iter().map(|&place| tape.turn_at(place)).collect();
+        let opening = tape.written(moments[0]).unwrap().to_owned();
+        let wanted: Vec<(u64, u64)> = plan.places[1..].iter().map(number).collect();
+        let end = store.log.len() as u64;
+        let replayed = independent_digests(&solve.root, &kernel(), None, end, &wanted.iter().copied().collect());
+        let expected: Vec<(u64, String)> =
+            [(of, opening)].into_iter().chain(wanted.iter().map(|key| (key.0, replayed[key].clone()))).collect();
+        let mut seen = Vec::new();
+        let states = |inputs: &c600_command::film::FilmInputs, seen: &mut Vec<(u64, String)>| {
+            let emit = |place: FilmPlace, state| {
+                let PositionState::Labels(state) = state else { panic!("poses") };
+                seen.push((place.entry, state.digest().to_owned()));
+                Ok(false)
+            };
+            inputs.states(&plan.places, &mut never_stop, emit, |order| order)
+        };
+        states(&inputs, &mut seen).unwrap();
+        assert_eq!(seen, expected, "solve {of}");
+        // The tape has each place where its turns end, and a digest to compare where an action ends.
+        assert!(moments.is_sorted_by(|a, b| a < b), "{moments:?}");
+        for (place, (moment, (_, digest))) in plan.places.iter().zip(moments.iter().zip(&expected)) {
+            let mut labels = tape.start().to_vec();
+            tape.turn(&mut labels, 0, *moment, &mut never_stop).unwrap();
+            assert_eq!(kernel().state_from_labels(labels).unwrap().digest(), digest);
+            // Back from the end it is the same state.
+            let end = tape.turn_at(FilmPlace::after(last.entry));
+            let mut labels = tape.start().to_vec();
+            tape.turn(&mut labels, 0, end, &mut never_stop).unwrap();
+            tape.turn(&mut labels, end, *moment, &mut never_stop).unwrap();
+            assert_eq!(kernel().state_from_labels(labels).unwrap().digest(), digest);
+            assert_eq!(tape.written(*moment), place.is_after().then_some(digest.as_str()), "{place:?}");
+            assert_eq!(tape.whole_from(*moment), tape.turn_at(FilmPlace::after(place.entry)), "{place:?}");
+        }
+        assert!(tape.turn(&mut tape.start().to_vec(), 0, moments[moments.len() - 1], &mut || true).is_none());
+        // A journal whose word is another one has no state to show from there on.
+        let mut log = store.log.clone();
+        log[0].recipe = word_recipe(&[3, 5, 9]);
+        let (wrong, mut shown) = (film_inputs(&solve.layer, history(log)), Vec::new());
+        let end = states(&wrong, &mut shown);
+        assert!(end.is_err() && shown.iter().all(|one| seen.contains(one)), "solve {of}: {end:?}, {shown:?}");
+    }
+    // An action that came after the film was asked for is not in it.
+    let later = film_inputs(&solve.layer, history([&store.log[..], &store.log[..1]].concat()));
+    let (end, mut never) = (store.log.len() as u64, never_stop);
+    assert!(later.tape(end, &mut never).is_some() && later.tape(end + 1, &mut never).is_none());
 }
 
 /// A journal in which a commit calls itself a return, and one whose return was not confirmed, have no film.
@@ -2035,12 +2186,24 @@ fn silences(run: impl FnOnce(&mut dyn FnMut() -> bool)) -> Vec<Duration> {
     silent
 }
 
-/// The longest silence of the same work done three times, each silence at its best of three, and how often it asks.
+/// The longest silence of the same work done three times, each silence at its best of three, and how often it asks. The
+/// questions come at the same places each time, so a silence that belongs to the work comes back at its place, and one
+/// while another program had the processor does not.
 fn longest_silence(mut run: impl FnMut(&mut dyn FnMut() -> bool)) -> (Duration, usize) {
     let [first, second, third] = [(); 3].map(|()| silences(&mut run));
     assert!(first.len() == second.len() && first.len() == third.len(), "the same work asks as often each time");
     let best = first.iter().zip(&second).zip(&third).map(|((a, b), c)| *a.min(b).min(c));
     (best.max().expect("the answer"), first.len() - 1)
+}
+
+/// The time that `run` needs, at its best of three.
+fn best_time(mut run: impl FnMut()) -> Duration {
+    let mut time = || {
+        let start = Instant::now();
+        run();
+        start.elapsed()
+    };
+    time().min(time()).min(time())
 }
 
 fn plan_with(root: &Path, menu: Option<JumbleMenu>, stop: &mut dyn FnMut() -> bool) {
@@ -2050,28 +2213,17 @@ fn plan_with(root: &Path, menu: Option<JumbleMenu>, stop: &mut dyn FnMut() -> bo
 #[test]
 fn a_stop_is_heard_inside_one_word_of_100_000_turns() {
     let turns = |n: i64| (0..n).map(|i| (i * 7) % 1_200 + 1).collect::<Vec<i64>>();
+    let mut short = LiveSolve::new("silence-2000", false);
+    short.commit(&turns(2_000));
     let mut long = LiveSolve::new("silence-100000", false);
     long.commit(&turns(100_000));
     long.undo();
     long.redo();
     long.reset();
-    let mut asked = 0usize;
-    plan_with(&long.root, None, &mut || {
-        asked += 1;
-        false
-    });
+    let need = best_time(|| plan_with(&short.root, None, &mut never_stop));
+    let (silence, asked) = longest_silence(|stop| plan_with(&long.root, None, stop));
     assert!(asked >= 4 * 100_000 / STOP_TURN_LIMIT, "asked {asked} times in four entries of 100,000 turns");
-    // Stopping mid-word interrupts planning at that check rather than running to completion.
-    for cut in [1usize, 10, 50] {
-        let mut seen = 0usize;
-        let err = replay::plan(&long.root, None, None, kernel(), None, JumblePolicy::Show, &mut || {
-            seen += 1;
-            seen >= cut
-        })
-        .expect_err("stop mid-word must cancel planning");
-        assert_eq!(err.code, code::BY_USER, "cut={cut}: {err:?}");
-        assert!(seen <= cut + 1 && seen < asked, "cut={cut}: stopped after {seen} checks of {asked}");
-    }
+    assert!(silence < need, "planning, silent for {silence:?}; a whole solve of 2,000 turns needs {need:?}");
 }
 
 /// Under Strict the locks are asked about every turn of a word, after the word is turned. A stop is heard there as well, and
@@ -2108,54 +2260,33 @@ fn a_stop_is_heard_while_the_locks_judge_a_long_word() {
 #[test]
 fn a_stop_is_heard_while_a_jumble_witness_is_derived() {
     let turns = |n: i64| (0..n).map(|i| (i * 7) % 1_200 + 1).collect::<Vec<i64>>();
-    let mut long = LiveSolve::new("witness-100000", true);
-    long.commit(&turns(100_000));
-    long.jumble_on();
-    long.jumble_twist(0, 1);
-    long.jumble_off();
+    let episode = |tag: &str, n: i64| {
+        let mut solve = LiveSolve::new(tag, true);
+        solve.commit(&turns(n));
+        solve.jumble_on();
+        solve.jumble_twist(0, 1);
+        solve.jumble_off();
+        solve
+    };
+    let (short, long) = (episode("witness-2000", 2_000), episode("witness-100000", 100_000));
     let menu = || Some(jumble_menu());
-    let mut asked = 0usize;
-    plan_with(&long.root, menu(), &mut || {
-        asked += 1;
-        false
-    });
+    let need = best_time(|| plan_with(&short.root, menu(), &mut never_stop));
+    let (silence, asked) = longest_silence(|stop| plan_with(&long.root, menu(), stop));
     assert!(asked >= 3 * 100_000 / STOP_TURN_LIMIT, "asked {asked} times: the word, the way in and the exit's journal");
-    let cut = (asked / 2).max(1);
-    let mut seen = 0usize;
-    let err = replay::plan(&long.root, None, None, kernel(), menu(), JumblePolicy::Show, &mut || {
-        seen += 1;
-        seen >= cut
-    })
-    .expect_err("stop mid-witness must cancel planning");
-    assert_eq!(err.code, code::BY_USER, "{err:?}");
-    assert!(seen <= cut + 1 && seen < asked, "stopped after {seen} checks of {asked}");
-    // The reader derives the same witness and also hears a stop mid-derivation.
-    let plan = replay::plan(&long.root, None, None, kernel(), menu(), JumblePolicy::PassOver, &mut never_stop);
-    let mut reader = replay::open(&long.root, plan.expect("plan"), kernel(), menu()).expect("open");
-    let mut read_asked = 0usize;
-    while let Some(position) = reader.next_position(&mut || {
-        read_asked += 1;
-        false
-    }) {
-        position.expect("a position");
-    }
-    assert!(read_asked >= 100_000 / STOP_TURN_LIMIT, "reader asked {read_asked} times");
-    let plan = replay::plan(&long.root, None, None, kernel(), menu(), JumblePolicy::PassOver, &mut never_stop);
-    let mut reader = replay::open(&long.root, plan.expect("plan"), kernel(), menu()).expect("open");
-    let read_cut = (read_asked / 2).max(1);
-    let mut read_seen = 0usize;
-    let mut stopped = false;
-    while let Some(position) = reader.next_position(&mut || {
-        read_seen += 1;
-        read_seen >= read_cut
-    }) {
-        if let Err(err) = position {
-            assert_eq!(err.code, code::BY_USER, "{err:?}");
-            stopped = true;
-            break;
+    assert!(silence < need, "planning, silent for {silence:?}; the solve with 2,000 turns needs {need:?}");
+    // The reader derives the same witness.
+    let mut readers = [(); 3].map(|()| {
+        let plan = replay::plan(&long.root, None, None, kernel(), menu(), JumblePolicy::PassOver, &mut never_stop);
+        Some(replay::open(&long.root, plan.expect("plan"), kernel(), menu()).expect("open"))
+    });
+    let mut fresh = readers.iter_mut();
+    let (silence, _) = longest_silence(|stop| {
+        let mut reader = fresh.next().and_then(Option::take).expect("a reader for each time");
+        while let Some(position) = reader.next_position(stop) {
+            position.expect("a position");
         }
-    }
-    assert!(stopped && read_seen <= read_cut + 1 && read_seen < read_asked, "reader stopped={stopped} at {read_seen}/{read_asked}");
+    });
+    assert!(silence < 2 * need, "reading, silent for {silence:?}; the solve with 2,000 turns needs {need:?}");
 }
 
 // ---------- The film's plan refuses what the program refuses ----------

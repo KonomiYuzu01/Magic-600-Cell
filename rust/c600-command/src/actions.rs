@@ -48,6 +48,11 @@ impl Actions {
         self.len == 0
     }
 
+    /// The first `len` of them, or all where there are no more.
+    pub fn first(&self, len: usize) -> Actions {
+        Actions { rows: self.rows.clone(), len: self.len.min(len) }
+    }
+
     pub fn get(&self, index: usize) -> Option<&Transaction> {
         let (row, shelf, at) = place(index);
         (index < self.len).then(|| self.rows[row].get()?.get(shelf)?.get()?.get(at)?.get()).flatten()

@@ -43,7 +43,7 @@ fn slots(slots: impl IntoIterator<Item = u32>) -> Value {
 }
 
 /// One piece's entry. `now` has the slot of each of its `stickers`, or is none for a piece off the lattice.
-fn entry(piece: u32, stickers: &[u32], now: Option<&[u32]>) -> Value {
+pub(crate) fn entry(piece: u32, stickers: &[u32], now: Option<&[u32]>) -> Value {
     let of = |each: fn(u32) -> u32| now.map_or(Value::Null, |now| slots(now.iter().map(|&slot| each(slot))));
     json::object([
         ("piece", Value::Int(i64::from(piece))),
@@ -65,7 +65,7 @@ pub(crate) struct Places {
 
 impl Places {
     /// The tables, or none while they are built. A build that failed is told once, and the next question starts another.
-    fn tables(&mut self, exact: &Arc<Exact>) -> Result<Option<Arc<Tables>>, Failure> {
+    pub(crate) fn tables(&mut self, exact: &Arc<Exact>) -> Result<Option<Arc<Tables>>, Failure> {
         if let Some(building) = self.building.take_if(|building| building.is_finished()) {
             let built = building.join().unwrap_or_else(|_| Err("the build of the tables was lost".to_owned()));
             self.ready = Some(built.map_err(|error| (M6H_E_HOST, error))?);

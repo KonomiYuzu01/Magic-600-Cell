@@ -110,13 +110,13 @@ pub(crate) fn for_hand(turns: &mut Turns, row: &str, args: &Value) -> Option<Han
         Ok(None)
     } else {
         let name = args.get("source").and_then(|v| v.get("built_in")).and_then(Value::as_str);
-        prepare(name.unwrap_or_default(), layer, folder)
+        prepare(name.unwrap_or_default(), layer, &folder)
     });
     drop(open);
     Some(hand)
 }
 
-fn prepare(name: &str, layer: &Layer, folder: std::path::PathBuf) -> Result<Option<Job>, Error> {
+fn prepare(name: &str, layer: &Layer, folder: &std::path::Path) -> Result<Option<Job>, Error> {
     let bad = || Error::new(code::ARGUMENT_FORM, "Choose a solve's record, a range of its steps or its map of orbits.");
     let number =
         |n: &str| n.bytes().all(|b| b.is_ascii_digit()).then(|| n.parse::<u64>().ok()).flatten().ok_or_else(bad);
@@ -138,17 +138,12 @@ fn prepare(name: &str, layer: &Layer, folder: std::path::PathBuf) -> Result<Opti
     if parts[0] == "orbits" {
         return Ok(None);
     }
-    let unread = || Error::new(code::READ_ONLY_RECOVERY, "The solve's record could not be read.");
-    // The steps as they stand now. What is as long as the solve, its journal on the disk too, the film's thread reads.
-    let history = layer.store().history_reader().shared().map_err(|_| unread())?;
-    if history.genesis.session != layer.revision().session || history.actions.len() as u64 != layer.position().order {
-        return Err(unread());
-    }
-    let journal = Journal { folder, session: history.genesis.session.clone(), actions: history.actions.len() as u64 };
     let steps = record.get("finished").and_then(Value::as_array).into_iter().flatten();
     let finishes = steps.filter_map(|s| s.get("entry")?.as_i64().map(|n| n as u64)).collect();
-    let inputs = c600_command::view::film_inputs(layer, history);
-    Ok(Some(Job { inputs, journal, finishes, solve, from, to }))
+    let unread = || Error::new(code::READ_ONLY_RECOVERY, "The solve's record could not be read.");
+    // The steps as they stand now. What is as long as the solve, its journal on the disk too, the film's thread reads.
+    let journal = Journal::of(layer, folder).ok_or_else(unread)?;
+    Ok(Some(Job { read: Arc::new(move |stop| journal.read(stop)), finishes, solve, from, to }))
 }
 
 impl Views for SessionViews {

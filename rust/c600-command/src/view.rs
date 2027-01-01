@@ -14,137 +14,11 @@
 //! for either row: KN5.21 has no completion kind for them, and what follows (the view's first run, a close's cancelled
 //! lane work) is the view model's, under its own command IDs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use c600_kernel::json::Value;
 
 use crate::receipt::Error;
-
-use crate::replay::{PositionState as State, MAX_POSITIONS};
-use crate::{CommandLayer, MemoryStore, Secret, SharedHistory, Table, Transaction, TransactionKind as Kind};
-use c600_jumble::levels::{derive_flat, Base, Derivation as Poses};
-use c600_jumble::{q5::transpose, rotation, twist::Twist};
-use c600_kernel::{Derivation, Kernel, ProtectedSet, ProtectionMode};
-use std::sync::Arc;
-
-/// The worker replays an immutable history in memory. Neither pass can reach the live layer.
-#[derive(Clone)]
-pub struct FilmInputs(SharedHistory, Arc<Kernel>, Option<crate::twist::Twists>);
-
-pub fn film_inputs<S: crate::Store>(layer: &CommandLayer<S>, history: SharedHistory) -> FilmInputs {
-    FilmInputs(history, layer.kernel().clone(), layer.twists.clone())
-}
-
-impl FilmInputs {
-    fn start(&self) -> Option<CommandLayer> {
-        let (g, k) = (&self.0.genesis, &self.1);
-        let start = k.state_from_labels(g.labels.clone()).filter(|s| s.digest() == g.digest)?;
-        let guard = k.protected_set(&g.orbits.iter().map(|&o| o as i64).collect::<Vec<_>>()).ok()?;
-        let (table, key, store) = (Table::h08().with_drafts(), Secret::fixed([0; 32]), MemoryStore::default());
-        let mut l = CommandLayer::new_with_profile(k.clone(), table, key, store, &g.session, start, guard, g.profile);
-        l.revision.epoch = g.epoch;
-        l.epochs.extend(self.0.epochs.iter());
-        l.twists = self.2.clone();
-        Some(l)
-    }
-
-    /// Count only movements inside the solve. A change of solve, including its inverse, gives no turns.
-    pub fn play<E>(
-        &self,
-        solve: u64,
-        finishes: BTreeSet<u64>,
-        stop: &mut dyn FnMut() -> bool,
-        mut emit: impl FnMut(u64, State, bool) -> Result<bool, E>,
-        unread: impl Fn(u64) -> E,
-    ) -> Result<(), E> {
-        let log = &self.0.actions;
-        let source = |t: &Transaction| &log[t.steps_over().unwrap_or(t.order) as usize - 1];
-        let start = || self.start().ok_or_else(|| unread(0));
-        let mut layer = start()?;
-        let (mut here, mut spans, mut entries) = (solve == 0, 0, Vec::new());
-        for t in log.iter() {
-            if stop() || layer.replay(t).is_err() {
-                return Err(unread(t.order));
-            }
-            let before = std::mem::replace(&mut here, layer.completion().solve == solve);
-            let src = source(t);
-            spans += match src.kind {
-                _ if !before || !here => continue,
-                Kind::Commit => self.1.recipe(&src.recipe).map_err(|_| unread(t.order))?.primitive_count().max(1),
-                Kind::JumbleWord => src.rotations.len(),
-                Kind::JumbleMove | Kind::Crossing | Kind::Exit | Kind::Branch => 1,
-                _ => continue,
-            };
-            entries.push(t.order);
-        }
-        drop(layer);
-        let keep = shown(solve, finishes, entries).ok_or_else(|| unread(solve))?;
-
-        let (whole, mut layer) = (spans < MAX_POSITIONS, start()?);
-        let state = |l: &CommandLayer| match l.jumbled() {
-            Some(p) => State::Poses(Box::new(p.clone())),
-            None => State::Labels(l.snapshot().clone()),
-        };
-        let mut done = 0;
-        for n in keep {
-            let err = || unread(n);
-            let steps = (n as usize).checked_sub(done).filter(|_| n as usize <= log.len()).ok_or_else(err)?;
-            for t in log.from(done).take(steps) {
-                let mut at = (whole && t.order == n && n != solve).then(|| state(&layer));
-                if stop() || layer.replay(t).is_err() {
-                    return Err(err());
-                }
-                let Some(ref mut at) = at else { continue };
-                let (src, back, k) = (source(t), t.kind == Kind::Undo, &self.1);
-                let letters = || k.letters(&k.recipe(&src.recipe)?);
-                let word = if src.kind == Kind::Commit { letters().map_err(|_| err())? } else { vec![] };
-                let count = if src.kind == Kind::JumbleWord { src.rotations.len() } else { word.len() };
-                for i in 1..count {
-                    let j = if back { count - i } else { i - 1 };
-                    match at {
-                        State::Labels(s) => {
-                            let v = i64::from(word[j]);
-                            let one = k.word(&[if back { -v } else { v }]).map_err(|_| err())?;
-                            let d = k.derive(s, &one, &ProtectedSet::none()).map_err(|_| err())?;
-                            let Derivation::Derived(end) = d else { return Err(err()) };
-                            *s = end.state;
-                        }
-                        State::Poses(p) => {
-                            let ctx = &self.2.as_ref().ok_or_else(err)?.context;
-                            let t = rotation::replay(ctx, &src.rotations[j]).map_err(|_| err())?;
-                            let undo = || Twist::new(ctx, t.grip, transpose(&t.matrix)).map_err(|_| err());
-                            let t = if back { undo()? } else { t };
-                            let d = derive_flat(ctx, Base::Derived(p), p.identity(), &[t], ProtectionMode::Net, &[]);
-                            let Ok(Ok(Poses::Derived(end))) = d else { return Err(err()) };
-                            **p = end;
-                        }
-                    }
-                    if stop() || emit(n, at.clone(), whole)? {
-                        return Ok(());
-                    }
-                }
-            }
-            done = n as usize;
-            if emit(n, state(&layer), whole)? {
-                break;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// The entries that a record of at most [`MAX_POSITIONS`] shows, of `entries` in order: the opening, the last one, all of
-/// them that finished an orbit, and of the rest as many as there is room for, evenly spaced.
-fn shown(solve: u64, finishes: BTreeSet<u64>, mut entries: Vec<u64>) -> Option<BTreeSet<u64>> {
-    let mut keep = finishes;
-    keep.retain(|order| entries.binary_search(order).is_ok());
-    keep.insert(solve);
-    keep.extend(entries.last().copied());
-    entries.retain(|order| !keep.contains(order));
-    let slots = entries.len().min(MAX_POSITIONS.checked_sub(keep.len())?);
-    keep.extend((1..=slots).map(|i| entries[i * entries.len() / slots - 1]));
-    Some(keep)
-}
 
 /// `view.open`.
 pub const VIEW_OPEN_ROW: &str = "view.open";
@@ -199,26 +73,4 @@ pub trait Views: Send + Sync {
 
     /// Closes the further view `view`. Global, Local and an unknown view are `EV3:input.view_not_closable`.
     fn close(&mut self, command: &str, view: &str) -> Result<(), Error>;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The edge of a record's budget: as many entries as it holds beside the opening are all shown, and from the next one on
-    /// some are left out, but never the opening, the last one or the finish of an orbit, however close these are together.
-    #[test]
-    fn a_record_past_its_budget_keeps_every_finish_and_the_last_entry() {
-        let (solve, last) = (7, MAX_POSITIONS as u64);
-        let finishes: BTreeSet<u64> = (9..40).chain(900..940).chain([last - 1, last]).collect();
-        for more in [0, 6, 7, 8, 5_000, 100_000] {
-            let entries: Vec<u64> = (solve + 1..=last + more).collect();
-            let kept = shown(solve, finishes.clone(), entries.clone()).unwrap();
-            assert_eq!(kept.len(), MAX_POSITIONS.min(entries.len() + 1), "{more}");
-            assert!(kept.is_superset(&finishes) && kept.first() == Some(&solve), "{more}");
-            assert_eq!(kept.last(), entries.last(), "{more}");
-        }
-        let elsewhere = shown(solve, [3, 5_000_000].into(), vec![8, 9]).unwrap();
-        assert_eq!(elsewhere, [7, 8, 9].into(), "a finish that is not in the record is not shown");
-    }
 }

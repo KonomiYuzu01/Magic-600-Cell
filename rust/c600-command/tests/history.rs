@@ -1464,6 +1464,45 @@ fn only_the_newest_exits_keep_their_state() {
     check(&mut f);
 }
 
+/// What the record of a long solve costs: `FILM_STEPS` commits (20,000) of `FILM_LETTERS` turns (24) each.
+#[test]
+#[ignore = "a measurement: cargo test --release --features test-hooks -p c600-command --test history the_record_of -- --ignored --nocapture"]
+fn the_record_of_a_long_solve() {
+    use c600_command::film::FilmPlace;
+    use std::time::Instant;
+    let of = |name: &str, usual: i64| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(usual);
+    let (count, letters) = (of("FILM_STEPS", 20_000), of("FILM_LETTERS", 24));
+    let mut f = Fixture::new();
+    let start = Instant::now();
+    for i in 0..count {
+        f.commit(&(0..letters).map(|k| 1 + (i * 7 + k * 131) % 1_200).collect::<Vec<_>>());
+    }
+    println!("{count} steps of {letters} turns: made in {:?}", start.elapsed());
+    let store = f.layer.store();
+    let history = c600_command::History {
+        genesis: store.genesis.clone().unwrap(),
+        epochs: vec![],
+        transactions: store.log.clone(),
+        damaged: None,
+    };
+    let inputs = c600_command::film::film_inputs(&f.layer, history);
+    let start = Instant::now();
+    let plan = inputs.plan(0, Default::default(), &mut || false, |entry| entry).unwrap();
+    println!("its length and its {} places: {:?}", plan.places.len(), start.elapsed());
+    assert_eq!(plan.steps.len() as i64, count);
+    let start = Instant::now();
+    let tape = inputs.tape(count as u64, &mut || false).unwrap();
+    let (mut labels, end) = (tape.start().to_vec(), tape.turn_at(FilmPlace::after(count as u64)));
+    println!("its tape with {end} turns in {} bytes: {:?}", tape.bytes(), start.elapsed());
+    let start = Instant::now();
+    tape.turn(&mut labels, 0, end, &mut || false).unwrap();
+    println!("all these turns: {:?}", start.elapsed());
+    let start = Instant::now();
+    let state = kernel().state_from_labels(labels).unwrap();
+    println!("the state and its digest: {:?}", start.elapsed());
+    assert_eq!(tape.written(end), Some(state.digest()));
+}
+
 #[test]
 #[cfg_attr(debug_assertions, ignore = "long sessions measured in a release build")]
 fn earlier_states_of_long_sessions() {
