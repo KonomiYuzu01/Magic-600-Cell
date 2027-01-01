@@ -98,3 +98,9 @@ Late on the same day the owner looked at the complete page with all six moving s
 - **The sounds are made again, for all six.** The direction of each style is right, but the timbres are too uniform, have too little character and are not pleasant enough. Real sounds of each style are collected as references: for the living water the sounds of the Frutiger Aero years, for the star ring a particle cannon, for the chip process precise and complex laser tones; the other three are improved as well. This round changes the sounds only.
 
 The new sounds are calculated, not cut from recordings; the references serve to measure their character. The page and the program use the same files.
+
+In the first hours of 1 January 2027 the owner heard the new sounds on the page.
+
+- **The timbres are final.** "The timbres are designed very well this time, do not change this part."
+- **The melodies are composed anew.** As written they had too much of an AI's default in them; the owner wants them "with the feel of real composition". Each style gets one theme with its own rhythm, harmony and cadence, and every musical event is a piece of it; while a person keeps turning, the turns follow a written line.
+- **Two styles get a direction of their own.** The soundtrack of the bold Graphite style is inspired by industrial music, and that of the bold Paper style by the classics of Frutiger Aero music and sound effects.
