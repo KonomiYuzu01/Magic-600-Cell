@@ -1016,4 +1016,10 @@ impl Recorder for MemoryRecorder {
 /// again (`c600_tools::modules::bind_job`).
 pub trait ModuleVersions: Send + Sync {
     fn active(&self, module: &str) -> Option<String>;
+
+    /// Whether the module `name` can be used now: a shipped one by its name, or one of the solver's own with its version,
+    /// `cycles@3`. `None` while the host cannot say. The solver's plan asks it ([`crate::layer::plan`]).
+    fn there(&self, _name: &str) -> Option<bool> {
+        None
+    }
 }

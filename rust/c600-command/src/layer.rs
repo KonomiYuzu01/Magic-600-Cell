@@ -1794,6 +1794,7 @@ impl<S: Store> CommandLayer<S> {
         }
         self.replay_solve_note(stored).map_err(|detail| unadmitted(&detail))?;
         self.replay_goal(stored).map_err(|detail| unadmitted(&detail))?;
+        self.replay_plan(stored).map_err(|detail| unadmitted(&detail))?;
         if !self.timer_valid(stored) {
             return Err(unadmitted("invalid solve timer entry"));
         }
@@ -3213,6 +3214,7 @@ impl<S: Store> CommandLayer<S> {
         self.check_setup(&row.id, args)?;
         self.check_solve_record(&row.id, args)?;
         self.check_goal(&row.id, args)?;
+        self.check_plan(&row.id, args)?;
         if row.id == MACRO_SELECT_ROW {
             self.macro_pin(&named["macro"])?;
         }
@@ -7565,7 +7567,7 @@ const OWNERS: [(&str, &[&str]); 17] = [
     (branches::PREFIX, &branches::ROWS),
     (locks::PREFIX, &locks::WRITERS),
     (locks::BLOCK_PREFIX, &locks::BLOCK_WRITERS),
-    (plan::PREFIX, &plan::ROWS),
+    (plan::PREFIX, &plan::WRITERS),
     (sockets::PREFIX, &sockets::ROWS),
     (crate::recording::STRETCH_PREFIX, &[crate::recording::STRETCH_ROW]),
     (BOX_PREFIX, &[BOX_ROW]),

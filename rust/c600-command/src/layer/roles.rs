@@ -173,11 +173,11 @@ fn number(args: &Value, key: &str) -> Option<i64> {
 }
 
 /// The number of a moving orbit in `args`.
-fn orbit_in(args: &Value) -> Result<usize, Error> {
+pub(super) fn orbit_in(args: &Value) -> Result<usize, Error> {
     moving(number(args, "orbit").ok_or_else(|| form("`orbit` is an orbit's number"))?)
 }
 
-fn moving(orbit: i64) -> Result<usize, Error> {
+pub(super) fn moving(orbit: i64) -> Result<usize, Error> {
     let found = usize::try_from(orbit).ok().filter(|&orbit| orbit < ORBITS);
     found.ok_or_else(|| invalid(format!("orbit {orbit} is out of range (0 to {})", ORBITS - 1)))
 }

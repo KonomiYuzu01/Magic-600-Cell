@@ -117,7 +117,8 @@ pub struct Plan {
 pub struct OrbitPlan {
     pub note: Option<String>,
     pub tool: Option<PlanTool>,
-    pub buffers: Vec<u64>,
+    /// The places of buffer A and buffer B, as far as the solver planned them; none where neither is.
+    pub buffers: Option<[Option<u64>; 2]>,
     pub aside: bool,
 }
 
@@ -396,11 +397,14 @@ impl Kept for Plan {
 }
 
 impl OrbitPlan {
-    fn write(&self) -> Value {
+    pub(super) fn write(&self) -> Value {
         json::object([
             ("note", or_null(&self.note, |note| words(note))),
             ("tool", or_null(&self.tool, PlanTool::write)),
-            ("buffers", numbers(&self.buffers)),
+            (
+                "buffers",
+                or_null(&self.buffers, |pair| Value::Array(pair.map(|side| or_null(&side, |&n| number(n))).into())),
+            ),
             ("aside", Value::Bool(self.aside)),
         ])
     }
@@ -410,14 +414,26 @@ impl OrbitPlan {
         Some(OrbitPlan {
             note: of.maybe("note", as_text)?,
             tool: of.maybe("tool", PlanTool::read)?,
-            buffers: of.list("buffers", as_number)?,
+            buffers: of.maybe("buffers", planned_pair)?,
             aside: of.read("aside", as_bool)?,
         })
     }
 }
 
+/// The two places of a plan: one side may be null, not both, and they differ. A log has the same form
+/// (`c600_log::solve`).
+pub(super) fn planned_pair(value: &Value) -> Option<[Option<u64>; 2]> {
+    let side = |side: &Value| match side {
+        Value::Null => Some(None),
+        side => as_number(side).map(Some),
+    };
+    let [a, b] = value.as_array()? else { return None };
+    let pair = [side(a)?, side(b)?];
+    (pair[0] != pair[1]).then_some(pair)
+}
+
 impl PlanTool {
-    fn write(&self) -> Value {
+    pub(super) fn write(&self) -> Value {
         match self {
             PlanTool::Macro { record, version } => {
                 json::object([("record", words(record)), ("version", number(*version))])
@@ -426,7 +442,7 @@ impl PlanTool {
         }
     }
 
-    fn read(value: &Value) -> Option<PlanTool> {
+    pub(super) fn read(value: &Value) -> Option<PlanTool> {
         if let Some(of) = Members::of(value, &["module"]) {
             let module = of.read("module", as_text)?;
             // `name` or `name@version`, the version from 1 and without a zero in front.

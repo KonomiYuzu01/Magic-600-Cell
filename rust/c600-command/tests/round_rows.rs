@@ -28,7 +28,7 @@ const ROWS: [(&str, &str, bool); 20] = [
     ("protection.layer.save", r#"{"holds": {"orbits": [1]}, "name": "n", "on": true}"#, false),
     ("protection.layer.switch", r#"{"layer": {"record": "lock/1", "version": 1}, "on": false}"#, false),
     ("protection.layer.remove", r#"{"layer": {"record": "lock/1", "version": 1}}"#, false),
-    ("solve.plan.set", r#"{"plan": []}"#, false),
+    ("solve.plan.set", r#"{"plan": [{"set": "order", "to": [4]}]}"#, true),
     (
         "solve.plan.take",
         r#"{"buffers": false, "orbit": 4, "plan": {"record": "plan/0", "version": 1}, "tool": true}"#,
