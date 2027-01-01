@@ -301,6 +301,18 @@ impl Transaction {
         }
     }
 
+    /// Where the builds until 31 December 2026 counted the action when they made a backup: as [`Transaction::stands_in`],
+    /// and a completion that writes no record or keeps what the solver arranged by hand was a step as well. No history goes
+    /// by it; it is there to read the place that such a backup names.
+    pub fn was_counted_in(&self, table: &Table) -> Option<History> {
+        match self.history {
+            _ if matches!(self.kind, TransactionKind::Undo | TransactionKind::Redo) => None,
+            Some(Stands::Desk) => Some(History::Desk),
+            Some(Stands::Nowhere) => None,
+            None => stood_in(self.kind, &self.row, table),
+        }
+    }
+
     /// The histories in which the action ends the steps that wrote one of its records: an undo there would write over its
     /// write. A step inverts the ones beneath it in order, so it ends those of the other histories alone. What the solver
     /// arranged by hand ends nothing: the window puts it over the step that an undo brings.
@@ -7542,9 +7554,8 @@ impl<S: Store> CommandLayer<S> {
         // A record that some rows own ([`OWNERS`]) is written by them alone, and a change of the customisations only by
         // the solver's confirmation. A claim's rows are served: their entry writes the claim.
         let kept = |name: &str| {
-            let mut owners = OWNERS.iter().filter(|(prefix, _)| *prefix != SAVED_SET_PREFIX);
-            name.starts_with(OVERLAY_PREFIX)
-                || owners.any(|(prefix, rows)| name.starts_with(prefix) && !rows.contains(&&*program.row))
+            let owner = owned(name).filter(|kind| kind.prefix != SAVED_SET_PREFIX);
+            name.starts_with(OVERLAY_PREFIX) || owner.is_some_and(|kind| !kind.rows.contains(&&*program.row))
         };
         if let Some(name) = output.records.keys().find(|name| reserved_by_row(name) || kept(name)) {
             let detail = format!("the output's record `{name}` is one that only the row of its kind writes");
@@ -7626,26 +7637,66 @@ impl<S: Store> CommandLayer<S> {
     }
 }
 
-/// The prefixes of the records that one row writes, or a few of one kind, each with its rows.
-const OWNERS: [(&str, &[&str]); 17] = [
-    (START, &[START]),
-    (STOP, &[STOP]),
-    (SAVED_SET_PREFIX, &[SET_SAVE_ROW]),
-    (GRIP_PREFIX, &[GRIP_REBIND_ROW]),
-    (MACRO_PREFIX, &[MACRO_SAVE_ROW]),
-    (NOTE_PREFIX, &[MACRO_METADATA_ROW]),
-    (SOLVE_NOTE_PREFIX, &[SOLVE_NOTE_ROW]),
-    (MARK_PREFIX, &[SAVE_ROW]),
-    (goals::PREFIX, &goals::ROWS),
-    (branches::PREFIX, &branches::ROWS),
-    (locks::PREFIX, &locks::WRITERS),
-    (locks::BLOCK_PREFIX, &locks::BLOCK_WRITERS),
-    (plan::PREFIX, &plan::ROWS),
-    (sockets::PREFIX, &sockets::ROWS),
-    (crate::recording::STRETCH_PREFIX, &[crate::recording::STRETCH_ROW]),
-    (BOX_PREFIX, &[BOX_ROW]),
-    (forms::CLAIM_PREFIX, &[CLAIM_MAKE_ROW, CLAIM_EDIT_ROW]),
+/// A kind of records that one row writes, or a few of one kind.
+#[derive(Clone, Copy)]
+struct Owned {
+    prefix: &'static str,
+    rows: &'static [&'static str],
+    /// Where the solver's own words stand in the payload: the members on the way there, `*` for each one. A new kind has to
+    /// say it here, and none that has such words goes into a log ([`own_words`]).
+    words: &'static [&'static str],
+}
+
+/// The kinds of records that have rows of their own. No other row writes a record under their prefixes.
+const OWNERS: [Owned; 17] = [
+    Owned { prefix: START, rows: &[START], words: &[] },
+    Owned { prefix: STOP, rows: &[STOP], words: &[] },
+    Owned { prefix: SAVED_SET_PREFIX, rows: &[SET_SAVE_ROW], words: &[] },
+    Owned { prefix: GRIP_PREFIX, rows: &[GRIP_REBIND_ROW], words: &[] },
+    Owned { prefix: MACRO_PREFIX, rows: &[MACRO_SAVE_ROW], words: &[] },
+    Owned { prefix: NOTE_PREFIX, rows: &[MACRO_METADATA_ROW], words: &["note"] },
+    Owned { prefix: SOLVE_NOTE_PREFIX, rows: &[SOLVE_NOTE_ROW], words: &["text"] },
+    Owned { prefix: MARK_PREFIX, rows: &[SAVE_ROW], words: &["name"] },
+    Owned { prefix: goals::PREFIX, rows: &goals::ROWS, words: &["name", "done"] },
+    Owned { prefix: branches::PREFIX, rows: &branches::ROWS, words: &["name"] },
+    Owned { prefix: locks::PREFIX, rows: &locks::WRITERS, words: &["name"] },
+    Owned { prefix: locks::BLOCK_PREFIX, rows: &locks::BLOCK_WRITERS, words: &[] },
+    Owned { prefix: plan::PREFIX, rows: &plan::ROWS, words: &["tomorrow", "orbits.*.note"] },
+    Owned { prefix: sockets::PREFIX, rows: &sockets::ROWS, words: &[] },
+    Owned { prefix: crate::recording::STRETCH_PREFIX, rows: &[crate::recording::STRETCH_ROW], words: &["name"] },
+    Owned { prefix: BOX_PREFIX, rows: &[BOX_ROW], words: &[] },
+    Owned {
+        prefix: forms::CLAIM_PREFIX,
+        rows: &[CLAIM_MAKE_ROW, CLAIM_EDIT_ROW],
+        words: &["sentence", "assumes.*", "tried.*.text", "pictures.*.caption"],
+    },
 ];
+
+fn owned(name: &str) -> Option<Owned> {
+    OWNERS.into_iter().find(|kind| name.starts_with(kind.prefix))
+}
+
+/// The prefixes of the records that only the rows of their kind write.
+pub fn owned_prefixes() -> impl Iterator<Item = &'static str> {
+    OWNERS.into_iter().map(|kind| kind.prefix)
+}
+
+/// How many texts of the solver's own words the record `name` holds, `None` for one of a kind that has none. Such a record
+/// stays in the solve and in its backup.
+pub fn own_words(name: &str, payload: Option<&Value>) -> Option<usize> {
+    fn count(value: &Value, way: &[&str]) -> usize {
+        match (way, value) {
+            ([], Value::String(text)) => usize::from(!text.is_empty()),
+            (["*", way @ ..], Value::Array(list)) => list.iter().map(|one| count(one, way)).sum(),
+            (["*", way @ ..], Value::Object(members)) => members.values().map(|one| count(one, way)).sum(),
+            ([member, way @ ..], Value::Object(members)) => members.get(*member).map_or(0, |one| count(one, way)),
+            _ => 0,
+        }
+    }
+    let kind = owned(name).filter(|kind| !kind.words.is_empty())?;
+    let texts = |way: &&str| payload.map_or(0, |payload| count(payload, &way.split('.').collect::<Vec<_>>()));
+    Some(kind.words.iter().map(texts).sum())
+}
 
 /// A record name that no other row writes ([`CommandLayer::may_write`]), and that `workspace.set` and `worksheet.save`
 /// refuse before they read anything: a name under `set/`, which only a `set.save` completion
@@ -7672,8 +7723,8 @@ fn reserved_name(name: &str) -> Result<(), Error> {
     if filter::is_reserved_filter_record(name) {
         return Err(Error::new(code::ARGUMENT_FORM, format!("`{name}` is reserved for its owning filter row")));
     }
-    match OWNERS.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
-        Some((prefix, rows)) => {
+    match owned(name) {
+        Some(Owned { prefix, rows, .. }) => {
             let rows = rows.join("` or `");
             Err(Error::new(
                 code::ARGUMENT_FORM,
@@ -7704,8 +7755,8 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
     if transaction.row == crate::documents::MACRO_IMPORT_ROW {
         return name.starts_with(MACRO_PREFIX) || name.starts_with(NOTE_PREFIX);
     }
-    match OWNERS.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
-        Some((_, rows)) => rows.contains(&&*transaction.row),
+    match owned(name) {
+        Some(kind) => kind.rows.contains(&&*transaction.row),
         None => name.starts_with(OVERLAY_PREFIX) && matches!(customisation::change_in(transaction), Ok(Some(_))),
     }
 }
@@ -7848,7 +7899,7 @@ mod tests {
             confirm: true,
             stored: None,
         };
-        for (prefix, owners) in OWNERS {
+        for Owned { prefix, rows: owners, .. } in OWNERS {
             for row in &rows {
                 let owned = owners.contains(&&**row);
                 let imported =
