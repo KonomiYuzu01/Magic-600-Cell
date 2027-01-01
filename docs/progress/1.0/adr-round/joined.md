@@ -2,7 +2,7 @@
 
 For the integrator. The joined line is `claude/k2-adr-r0`. It contains `claude/k2-adr-round` (`61f3c37b`) whole, so the round can be moved to it without a merge. `claude/k2-adr-round` itself was not pushed: the session that joined may push to `claude/k2-adr-r0` only. What can wait is in `can-wait.md` beside this page.
 
-**The state that was tested is `3411c112`: green with the rescue.** Green means that each test that is red there has its reason, and the reasons stand below. The commit with this page comes after it and changes only the two pages. All that you named is in, the two repairs of P7 for lost work too.
+**The state that was tested is `80f2a4a5`: green with the rescue.** Green means that each test that is red there has its reason, and the reasons stand below. The commits after it change only the two pages. All that you named is in, the two repairs of P7 for lost work too.
 
 ## What is in it
 
@@ -79,6 +79,8 @@ Beside them: the check before the import of a log named goals, lines, stretches,
 
 The whole Rust and Python suites ran on `c275417d`. The commits after it are repairs of what they showed, and each says what ran on it: the judge (`a99bcea0`), which nothing else uses; three test files (`bce487e0`, `031fd079`, `a6fb1f04`); and the limits of the language's reader (`3411c112`), after which every crate of the language and the editor ran again.
 
+**How it was built:** the runs above `80f2a4a5` in this table used `CARGO_PROFILE_DEV_OPT_LEVEL=1`, to save time. That hid one thing: in a debug build without optimization three tests of the checker overflowed the 2 MiB of a test's own thread and ended their test programs (`c600-syntax` `depth`, `c600-module` `kept` and `replacement`). The session that joins wiring round 2 found it and wrote the repair, which changes tests only (`80f2a4a5`). In a release build the three pass with 1 MiB, so the program is not touched. After it the crates that use the checker ran again without optimization; `c600-command`, `c600-overlay`, the judge, the host's `lifecycle` and the crates without the checker did not.
+
 | What | Result |
 | --- | --- |
 | `c600-command`, `c600-session`, `c600-overlay`, `c600-log`, `c600-research` | 2097 passed, 2 failed, 21 ignored |
@@ -91,6 +93,10 @@ The whole Rust and Python suites ran on `c275417d`. The commits after it are rep
 | On `3411c112`: the fourteen crates of the language (`c600-syntax` to `c600-module`) | 1324 passed, 0 failed, 2 ignored |
 | On `3411c112`: the editor (`c600-shell-editor`), whole | 250 passed, 0 failed, 4 ignored |
 | On `3411c112`: the host's library tests | 122 passed, 2 failed, 3 ignored |
+| On `80f2a4a5`, **without optimization, as CI builds**: the fourteen crates of the language | 1324 passed, 0 failed, 2 ignored |
+| The same: the editor | 250 passed, 0 failed, 4 ignored |
+| The same: `c600-session`, `c600-log`, `c600-research` | 801 passed, 2 failed, 7 ignored |
+| The same: the host without `lifecycle` | 853 passed, 10 failed, 36 ignored |
 | The walk over every kind of record (`every_kind_of_action_reads_back_or_is_not_written`) | passed, in the first row |
 | `tests/test_k2_fixtures.py` with the generator built here | 25, the long ES case skipped; on `6124e2ef` all 25 with it |
 | `test_command_table` 53, `test_agent_rules_sync` 11, `test_language_scans` 12, `test_language_docs` 13, `test_language_package` 15, `test_d03_b` 62, `test_d03_d` 106, `test_d03_e` 57, `test_k2_start` 8, `test_stage3_scenarios` 23, `test_k2_feel` 48, `test_solve_test` 84, `test_k2_rehearse` 50, `test_k2_driver` 268, `test_shared_chrome` 18, `test_d02_words` 9, `test_error_registry` 16, `test_ci_headless` 76, `test_wiki_lint` 6, and the wiki lint | passed |
@@ -147,6 +153,7 @@ Also red on `main` itself, so not of this line: `test_inventory_check` (the scre
 - **P5, when a preview ends:** set the panes of a view anew without the flags of the preview, and keep the plain panes while a long preview is worked out. `solve.locks` may be read for every picture. `hidden_marks.protected` has `layers`, a mark may have `then.layers`, and a tile of `solve.plan` answers `lock` as `none`, `partial` or `whole`. With "Places" open, show the refusal's own words. A practice copy gets layers of its own. After a change of the locks or of the policy the preview of a repair has to be staged again.
 - P13: the line of `view.fourth` must not say that the cells that it does not count stand still. It counts by the middle of a cell, and the picture bends the corners of more of them.
 - P7: no script of somebody else runs until the window has the sheet of the consent. The host has to be told how a text of a stage came (`m6h_program_text`) before `m6h_own_stage_check`. A text that the host was not told of counts as another author's.
+- **The owner's answer 11 of 1 January 2027 is not built on this line yet** (`docs/wiki/decisions/owner-decisions-2027-01-01-card.md` on `main` since `f664ff14`, which is not joined): the export of the log leaves the notebook and the plan's remarks out unless the solver ticks them. Here `file.log.export` takes the notebooks along where the argument is missing (`rust/c600-command/src/layer/documents.rs:582`), so an export without the tick sends them. Until the default is turned there, the window has to send `"notebooks": false`. The plan's remarks are always left out and counted, and nothing can take them along yet (`rust/c600-log/src/solve.rs`).
 - P7, the notebooks: `file.log.export` has the argument `notebooks` (true where it is left out), and its answer counts them and names each one that stays behind, with why. A backup says in `message` which pictures it lacks (`pictures_left`). The window has to show both.
 - P4: a take of the tool alone has the outcome "no effect"; the sheet takes the tool from `tool` and the status.
 - P11: the keys as files are `file.keymap.export`, `.check` and `.apply`. Escape, Shift alone and Alt+F4 are always refused. A hand edit or a script can still take Escape: that is P11's to settle.
