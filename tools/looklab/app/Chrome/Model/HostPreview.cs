@@ -95,6 +95,14 @@ public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source
 {
     /// <summary>The host's digest of the word's turns. The turns themselves are not in its answer.</summary>
     public string? Literal { get; init; }
+    /// <summary>Of which beginning it is, where it was cut from another word: the first <c>First</c> of <c>Of</c> turns.</summary>
+    public (int First, int Of)? Cut { get; init; }
+    /// <summary>How many turns the word had before anything was cut from it. A word that is no beginning has its own number.</summary>
+    public int Length { get; init; } = Steps;
+    /// <summary>A scramble shows how it begins and how it ends, and none of its turns.</summary>
+    public bool TwoEnds { get; init; }
+    /// <summary>Why no beginning of it can be committed, or null.</summary>
+    public string? Whole { get; init; }
     public const string UnknownSource = "the session names a source of this word that the window does not know, so it cannot be committed here";
 
     // Where the word came from, by the host's name for it, or null for a name that the window does not know. The host previews
@@ -112,6 +120,22 @@ public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source
         "part" => SourceOf(origin.GetProperty("from")) is { } whole ? $"First {origin.GetProperty("first").GetInt32()} of {origin.GetProperty("of").GetInt32()}, {whole}" : null,
         _ => null,
     };
+
+    // The word that the origin begins with, and what was cut from it on the way.
+    private static (string? Kind, (int, int)? Cut, int Length) Beginning(JsonElement origin, int steps)
+    {
+        (int, int)? cut = null;
+        while (origin.ValueKind == JsonValueKind.Object && origin.TryGetProperty("from", out JsonElement from) && from.ValueKind == JsonValueKind.Object)
+        {
+            if (origin.GetProperty("kind").GetString() == "part")
+            {
+                steps = origin.GetProperty("of").GetInt32();
+                cut ??= (origin.GetProperty("first").GetInt32(), steps);
+            }
+            origin = from;
+        }
+        return (origin.ValueKind == JsonValueKind.Object ? origin.GetProperty("kind").GetString() : null, cut, steps);
+    }
 
     /// <summary>The result of preview <paramref name="id"/>, or null where the answer is of another one, is out of date, has gone
     /// or does not give the whole effect.</summary>
@@ -139,9 +163,14 @@ public sealed record HostWord(RepairPreviewFacts Facts, int Steps, string Source
         string? refusal = source == null || importMark == MacroFiles.UnknownSource ? UnknownSource : against.Length == 0 ? null : "it moves the protected orbit" + (against.Contains(',') ? "s " : " ") + against;
         string protection = held.Length == 0 ? "No protected orbits" : (against.Length == 0 ? "Protected and not moved: orbit " : "Protected: orbit ") + held;
         bool menu = value.TryGetProperty("commit_args", out JsonElement call) && call.ValueKind == JsonValueKind.Object;
+        var (kind, cut, length) = Beginning(effect.GetProperty("origin"), steps);
         string shownSource = source == null ? MacroFiles.UnknownSource : importMark == null ? source : source + " \u00b7 " + importMark;
         return new HostWord(new RepairPreviewFacts(id, end.ValueKind == JsonValueKind.String ? end.GetString()! : "", Array.Empty<int>(), effects, protection, pieces),
-            steps, shownSource, menu ? WordCommit.Row : PreviewWords.CommitRow, menu ? call.GetRawText() : PreviewWords.Named(id), refusal) { Literal = value.TryGetProperty("literal", out JsonElement of) ? of.GetString() : null };
+            steps, shownSource, menu ? WordCommit.Row : PreviewWords.CommitRow, menu ? call.GetRawText() : PreviewWords.Named(id), refusal)
+        {
+            Literal = value.TryGetProperty("literal", out JsonElement of) ? of.GetString() : null, Cut = cut, Length = length,
+            TwoEnds = kind == "scramble", Whole = kind == "repair" ? RepairPreview.WholeRepair : null,
+        };
     });
 }
 
@@ -198,6 +227,9 @@ public static class PreviewWords
     public const string BuildRow = "operation.preview";
     private const string FirstPrefix = "first:";
     public static string First(int letters) => FirstPrefix + letters.ToString(CultureInfo.InvariantCulture);
+    /// <summary>The arguments of <see cref="BuildRow"/> for the first turns of the preview <paramref name="id"/>. The host has one place for a
+    /// preview, so the beginning takes the place of the whole.</summary>
+    public static string PartArgs(ulong id, int first) => FormattableString.Invariant($"{{\"draft\":{{\"part\":{{\"first\":{first},\"preview\":{id}}}}}}}");
     public static int? FirstOf(string? argument) => argument != null && argument.StartsWith(FirstPrefix, StringComparison.Ordinal)
         && int.TryParse(argument[FirstPrefix.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out int letters) ? letters : null;
     /// <summary>Why the host did not build the part, or null: it is built, or still being built.</summary>
@@ -214,19 +246,22 @@ public static class PreviewWords
     /// <summary>What the Commit button says of itself.</summary>
     public static string CommitTip(string? refusal, string what, string keys) => refusal is null or HostPreview.KeysFirst ? $"Commit whole {what} ({keys})" : "Commit is off: " + refusal;
 
+    public static readonly (string Text, string Colour) Older = ("Older preview", "state.stale"), Done = ("Preview committed", "severity.ok"), Ready = ("Preview ready", "state.preview"),
+        Changed = ("Preview ready", "state.stale"), Old = ("Preview out of date", "state.stale"), Refused = ("Preview refused", "severity.error"), None = ("No preview", "text.dim");
+
     /// <summary>What the bar, the panel and the views call the preview now, with its colour. Only a preview that stands is
     /// called ready, as the preview's own pane says it.</summary>
     public static (string Text, string Colour) Of(PreviewModel model) => model switch
     {
         { Working: { } word, Pending: null } => (HostPreview.WorkingOut(word.Letters), "text.dim"),
-        { Working: not null } => ("Older preview", "state.stale"),
-        { Done: true } => ("Preview committed", "severity.ok"),
+        { Working: not null } => Older,
+        { Done: true } => Done,
         // It can be committed, and it is not of what the script or its controls are now.
-        { Pending: { Status: PreviewStatus.Ready, Since.Length: > 0 } } => ("Preview ready", "state.stale"),
-        { Pending: { Status: PreviewStatus.Ready } } => ("Preview ready", "state.preview"),
-        { Pending: { Status: PreviewStatus.Stale } } => ("Preview out of date", "state.stale"),
-        { Pending: not null } => ("Preview refused", "severity.error"),
-        _ => ("No preview", "text.dim"),
+        { Pending: { Status: PreviewStatus.Ready, Since.Length: > 0 } } => Changed,
+        { Pending: { Status: PreviewStatus.Ready } } => Ready,
+        { Pending: { Status: PreviewStatus.Stale } } => Old,
+        { Pending: not null } => Refused,
+        _ => None,
     };
 
     /// <summary>The part of a word's list of letters around the place <paramref name="at"/>.</summary>

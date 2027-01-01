@@ -503,6 +503,7 @@ internal static partial class Program
         tests.AddRange(K2P5Tests());
         tests.AddRange(K2P4PreviewTests());
         tests.AddRange(K2P4AnswerTests());
+        tests.AddRange(AdrP2Tests());
         // K2 wiring package P2: keys and pointer as the owner picked them.
         tests.AddRange(K2KeysTests());
         // K2 wiring package P4: the window's readings of the open solve.
