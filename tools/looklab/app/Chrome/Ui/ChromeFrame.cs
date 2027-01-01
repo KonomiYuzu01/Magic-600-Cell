@@ -143,8 +143,12 @@ public sealed partial class ViewFrame : PanelContainer
         Readouts.ChildEnteredTree += part => { if (part is IFolds) { parts++; Fold(); } };
         Readouts.ChildExitingTree += part => { if (part is IFolds) { parts--; Fold(); } };
         Resized += Fold;
-        Marks.Position = new Vector2(tokens.Px("space.3"), tokens.Px("space.3")); Marks.AddThemeConstantOverride("separation", tokens.Px("space.2"));
+        Covered = 0; Marks.AddThemeConstantOverride("separation", tokens.Px("space.2"));
     }
+
+    // How much of the slot's top edge the band of special states covers now: the marks, of which some take a press, stand below it.
+    private int covered;
+    public int Covered { get => covered; set { covered = value; Marks.Position = new Vector2(tokens.Px("space.3"), tokens.Px("space.3") + value); } }
 
     // K2: in a low view the lines of numbers are one line, and the picture and an open list have the rest. A press among the
     // view's tools, which wrap with it, shows every line until the next press; the views that a solver unfolded stay so when the frame is built anew.
@@ -1531,7 +1535,7 @@ public sealed partial class ChromeFrame : Control
         var scroll = new ScrollContainer { Name = "DockScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto, SizeFlagsVertical = SizeFlags.ExpandFill };
         Upright(scroll);
         Control panelBody = PanelBody(open, head == null); panelBody.SizeFlagsHorizontal = SizeFlags.ExpandFill; scroll.AddChild(panelBody);
-        if (open.Content.Content is INarrow fits) fits.Narrow(width < FrameFit.SideDockContentLeast(Tokens.Px("dock.width")));
+        if (open.Content.Content is INarrow fits) fits.Narrow(width - 2 * FrameFit.RingWidth(Tokens.Px("focus.width")) < FrameFit.SideDockContentLeast(Tokens.Px("dock.width")));
         if (head != null) { var column = Tight(new VBoxContainer()); column.AddChild(head); column.AddChild(scroll); holder.AddChild(column); }
         else holder.AddChild(scroll);
         layoutCells[LayoutPreviews.DockKind + ":" + open.Id] = holder;
@@ -1906,7 +1910,9 @@ internal sealed partial class LocalOpeningLayout : Container
         int need = content != null && IsInstanceValid(content) && content.Visible ? (int)Math.Ceiling(content.GetCombinedMinimumSize().Y) : 0;
         int wanted = ViewPanes.OpeningHeight((int)Size.X, (int)Size.Y, frame.LocalOpen, need), height = steady.Next(wanted, (int)Size.Y, Held);
         FitChildInRect(GetChild<Control>(0), new Rect2(0, 0, Size.X, height));
-        FitChildInRect(GetChild<Control>(1), new Rect2(0, height, Size.X, Math.Max(0, Size.Y - height)));
+        // Where nothing is drawn, the panel begins below the band of special states.
+        int below = Math.Max(height, frame.Local.Covered);
+        FitChildInRect(GetChild<Control>(1), new Rect2(0, below, Size.X, Math.Max(0, Size.Y - below)));
     }
 
     private readonly ViewPanes.SteadyHeight steady = new();

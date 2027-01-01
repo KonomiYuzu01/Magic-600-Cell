@@ -97,6 +97,7 @@ public sealed class EditorPanel : IShellModule
     /// <summary>How often the status line was told something, the same words again included.</summary>
     private uint _says;
     private readonly ClickWait _wait = new();
+    private readonly OpenWord _word = new();
     /// <summary>The field had the focus when its place was taken out of the window (<see cref="Return"/>).</summary>
     private bool _left;
     /// <summary>The text that the field shows, as the library is asked about it, or null; whether its diagnosis is here, whether a
@@ -1097,8 +1098,7 @@ public sealed class EditorPanel : IShellModule
         if (found.Checked is not { } made)
         {
             var activates = _press.Ends();
-            Say(_entries.Length == 0 ? (activates ? "not activated: " : string.Empty) + "the macro exports no function or command to check"
-                : activates ? $"not activated: {found.Refused}" : $"not checked: {found.Refused}");
+            Say(EditorWords.Unchecked(activates, _places, _entries.Length > 0, found.Refused));
             // It can name several commands, and the solver goes on from it, so the whole of it opens under the text until the next answer.
             _opens = _entries.Length > 0;
             return;
@@ -1411,6 +1411,17 @@ public sealed class EditorPanel : IShellModule
             return;
         }
         using var newest = JsonDocument.Parse(answer);
+        // Before the newest run is told: a line of an earlier one says no longer that its preview can be committed.
+        if (_word.Now(newest.RootElement.GetProperty("result")) is { } over)
+        {
+            _lines.Previews(over);
+            if (OpenWord.Said(_status.Text, over) is var line && line != _status.Text)
+            {
+                var value = _value;
+                Say(line);
+                Holds(value);
+            }
+        }
         var (run, result, said) = (newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"), _says);
         var ran = run.ValueKind == JsonValueKind.Object ? run.GetProperty("row").GetString()! : string.Empty;
         if (ran.Length > 0)
@@ -1532,8 +1543,7 @@ public sealed class EditorPanel : IShellModule
         }
         var text = string.Join(", ",
             word.EnumerateArray().Select(l => l.GetInt32().ToString("+0;-0", CultureInfo.InvariantCulture)));
-        Say($"the macro returned word[{RunLines.Shown(text, Said)}] (process); it is the open preview: "
-            + "commit it with Ctrl+Enter, in the code field with Ctrl+Shift+Enter");
+        Say($"the macro returned word[{RunLines.Shown(text, Said)}] (process); {OpenWord.Open}");
         Holds(left);
     }
 

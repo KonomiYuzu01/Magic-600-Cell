@@ -81,7 +81,7 @@ internal sealed class WindowInput
         var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, bare);
         var code = KeyChord.Code(key.PhysicalKeycode);
         var rows = _frame.Keys?.Bindings.Where(b => b.Key == name && b.Command.Length > 0).ToArray() ?? [];
-        var viewOnly = rows.Any(b => b.Context is "global-view" or "local-view") && _frame.Keys?.Resolve(name, _frame.KeyContexts()) == null;
+        var viewOnly = (rows.Any(b => b.Context is "global-view" or "local-view") || ShellJumble.On && ShellRaw.Has(key)) && _frame.Keys?.Resolve(name, _frame.KeyContexts()) == null;
         var seatKey = !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed && !key.MetaPressed
             && _keyMap()?.Seats?.OfKey(bare) != null;
         return new(InputRoutes.Single(key.CtrlPressed, key.AltPressed, key.MetaPressed, bare, code),

@@ -17,7 +17,7 @@ namespace Magic600.Chrome;
 //   in a field, in the editor      | the field, the editor; what it leaves runs a row as it always did
 //   in a menu of the view          | the menu, and the view stays chosen
 //   in a dialog                    | the dialog, and no view is chosen any more
-//   (1) A key that is bound in the views alone is nobody's here either, with the same words.
+//   (1) A key that is bound in the views alone is nobody's here either, with the same words; so are the raw view's own (RawView.Has).
 //   (2) Tab and Shift+Tab move the keyboard on from there, and a key that the control keeps (IKeepsKeys) is the control's, also
 //   before a preview that waits.
 //

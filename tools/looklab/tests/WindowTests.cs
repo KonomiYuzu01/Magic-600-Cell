@@ -9,7 +9,9 @@ internal static partial class Program
     private static IEnumerable<(string, Action)> WindowTests()
     {
         foreach (Action test in new Action[] { Window1Answers, Window1Replacement, Window1FirstDraw, Window1NewerLine,
-            Window1Activate, Window1TwoTexts, Window1CheckedTab, Window1History, Window1Readouts, Window1Fields, Window1Details })
+            Window1Activate, Window1TwoTexts, Window1CheckedTab, Window1History, Window1Readouts, Window1Fields, Window1Details,
+            Window2TheFrameHidesNoLetter, Window2NoRowShowsRawData, Window2AReceiptIsToldInWords, Window2ALineFollowsItsPreview, Window2TheMistakeComesFirst,
+            Window2TheRawViewsKeysNeedAView, Window2TheBandTakesNoControl })
             yield return (test.Method.Name, test);
     }
 
@@ -159,5 +161,157 @@ internal static partial class Program
         Equal(doc.Signature(null, false).Lamp, CompileLamp.Problems);
         doc.Check = doc.Check! with { Digest = "earlier" };
         Equal(doc.Signature(null, false).Lamp, CompileLamp.NotCompiled);
+    }
+
+    // ----- what the second test in the real window found (31 December 2026) -----
+
+    // The thick frame stood on the first letters of every line of a drawer. It is 4 px wide at 100 %, and a side panel's own style leaves none.
+    private static void Window2TheFrameHidesNoLetter()
+    {
+        for (int focus = 1; focus <= 8; focus++)
+            foreach (float own in new[] { 0f, 1f, 1.5f, 2f, 4f, 6f, 20f })
+            {
+                int room = FrameFit.RingRoom(focus, own); Check(own + room >= FrameFit.RingWidth(focus), $"a frame of {FrameFit.RingWidth(focus)} over a line at {own + room}");
+                Check(room == 0 || own + room < FrameFit.RingWidth(focus) + 1, $"{room} px more than the frame needs beside {own}");
+            }
+        string parts = WindowUi("FrameParts"), frame = WindowUi("ChromeFrame");
+        Check(K2P4Body(parts, "public override void _Draw()\n    {").Contains("float width = FrameFit.RingWidth(", StringComparison.Ordinal), "the frame has another width than the room that is left for it");
+        // Every pane that gets the frame gets its room, whether the frame shows or not; the frame stays the pane's own child (ShowKeyboard).
+        K2P4InOrder(K2P4Body(parts, "private T Ringed<T>(T pane) where T : PanelContainer\n    {"), "the room", "pane.RemoveChild(held); room.AddChild(held);", "pane.AddChild(room);", "FrameFit.RingRoom(Tokens.Px(\"focus.width\"), own.GetMargin(side))", "rings.Add(PaneRing.Over(pane, Tokens));");
+        Equal(frame.Split("PaneRing.Over(").Length, 2, "a pane beside the two views has the frame without its room"); Equal(frame.Split("Ringed(").Length, 5, "the side panels and the drawer, the bottom dock twice, a free pane");
+    }
+
+    private const string Window2Digest = "cde8bd454fe7fd10cde8bd454fe7fd10cde8bd454fe7fd10cde8bd454fe7fd10";
+    private static void Window2Plain(string what, string where)
+    {
+        Check(what.Trim().Length > 0, "no words: " + where);
+        Check(!what.Contains('{') && !what.Contains('\0') && !System.Text.RegularExpressions.Regex.IsMatch(what, "[0-9a-f]{16}|4294967|job [0-9]|\"[a-z]+\":"), $"raw data in \"{what}\": {where}");
+        Check(!System.Text.RegularExpressions.Regex.IsMatch(what, "[:·,]\\s*$|\\s{2}|\\(\\)"), $"something is left of it in \"{what}\": {where}");
+    }
+
+    // The second fault of this kind: whatever row it is, and whatever the session gave for its arguments, the Console says it in words.
+    private static void Window2NoRowShowsRawData()
+    {
+        CommandRegistry rows = K2KeysRegistry(); int walked = 0;
+        string[] numbered = { "PreviewId", "JobId", "FilterPreviewRef", "StateRef", "ResolvedDraftRef", "ResolvedDraftRef|WordRef", "ResultRef", "CheckedFileRef", "CheckedBindingsRef" };
+        string data = "{\"digest\":\"" + Window2Digest + "\",\"job\":4294967300}";
+        foreach (ChromeCommand row in rows.Commands.Values)
+        {
+            CommandArgument[] arguments = row.Arguments.Where(CallLine.Written).ToArray(); string Kind(CommandArgument one) => one.Kind.TrimEnd('?');
+            string?[] samples =
+            {
+                null, data, "[" + data + "," + data + "]", Window2Digest, "sha256:" + Window2Digest,
+                arguments.Length == 0 ? null : string.Join(CallLine.Join, arguments.Select(_ => data)),
+                arguments.Length == 0 ? null : string.Join(CallLine.Join, arguments.Select(one => numbered.Contains(Kind(one)) ? "4294967300" : Kind(one).Contains("Digest", StringComparison.Ordinal) ? Window2Digest : data)),
+            };
+            foreach (string? argument in samples)
+            {
+                string line = CallLine.Echo(row.Id, argument);
+                foreach (string? said in new[] { null, row.Label + ": " + data, row.Label + " · job 4294967300 · " + data, CallLine.Echo(row.Id, data) + " · it is done" })
+                {
+                    RecordRow told = ConsoleRecord.Of(line, said, rows); Window2Plain(told.What, line); Check(told.What.StartsWith(row.Label, StringComparison.Ordinal), $"\"{told.What}\" does not name {row.Id}");
+                    // The form behind the row keeps it, and what the row does not say is not offered again.
+                    if (told.Form != null) Equal(told.Form, line); Check(argument == null || told.Again == null, "offered again: " + line); walked++;
+                }
+            }
+            // A small number is the program's own too, where the row's kind of argument says so; a name that the solver gave stays.
+            if (arguments.Length > 0 && !RecordingCall.Is(row.Id) && !Presses.OfPreview(row.Id))
+            {
+                string[] parts = arguments.Select((one, at) => numbered.Contains(Kind(one)) ? "7" : "name" + (char)('a' + at)).ToArray();
+                string what = ConsoleRecord.Of(CallLine.Echo(row.Id, string.Join(CallLine.Join, parts)), null, rows).What, names = string.Join(CallLine.Join, parts.Where(part => part != "7"));
+                Equal(what, row.Label + (names.Length > 0 ? ": " + names : ""), row.Id);
+            }
+        }
+        Check(walked > 3 * 6 * 200, $"{walked} rows");
+        // A line that is of no row: a notice, a refusal, an error, a run's first line.
+        foreach ((string line, string what) in new[]
+        {
+            ("- Filter: " + data + " · 30 pieces", "Filter · 30 pieces"), ("! " + data, ConsoleRecord.Wordless), ("x Repair preview #12: it is gone", "Repair preview: it is gone"), ("- the preview 4294967300 was dropped", "the preview was dropped"),
+            ("run of a.6cs · tool.m.e3 · job 13", "run of a.6cs · tool.m.e3"), ("- the library (" + Window2Digest + ") is read", "the library is read"), ("! it stopped: " + data[..40], "it stopped"),
+            ("- members [\"a\",\"b\"]", "members a, b"), (CallLine.Echo("no.such.row", data + ":a"), "no.such.row(\"a\");"),
+            // What only looks like it stays: a word of turns, a set, a list of numbers, a seed, steps and a short mark.
+            ("- the macro returned word[+1, -12]", "the macro returned word[+1, -12]"), ("- {A, B} and [1,2]", "{A, B} and [1,2]"), ("- seed 12345678901234, 50 steps, preview 3 steps", "seed 12345678901234, 50 steps, preview 3 steps"), ("- words_1 (cde8bd454fe7)", "words_1 (cde8bd454fe7)"), ("- Macro job 7 is saved", "Macro job 7 is saved"),
+            // And what a script returned is the solver's.
+            ("= " + data, data),
+        }) Equal(ConsoleRecord.Of(line, null, rows).What, what, line);
+        Equal(ConsoleRecord.Of(CallLine.Echo("session.scramble", "12345678901234:50:2"), null, rows).What.EndsWith("12345678901234:50:2", StringComparison.Ordinal), true, "the solver's own seed");
+        Equal(ConsoleRecord.Of(CallLine.Echo("macro.select", "job 7"), null, rows).What, rows.Commands["macro.select"].Label + ": job 7", "the name of the solver's macro");
+        // A typed line stays as it was typed, and why it ran nothing is in words.
+        Equal(ConsoleRecord.Of("> f(" + data + ")", "it is gone: " + data, rows).What, "f(" + data + ") did not run: it is gone");
+    }
+
+    // The same by a receipt of the session, as the window writes it.
+    private static void Window2AReceiptIsToldInWords()
+    {
+        SessionFeed feed = K2P1Feed(); var session = new K2P1Session(); feed.Take(session.Open());
+        feed.Take(session.Did("filter.preview", null, args: new { predicate = new { digest = Window2Digest, job = 4294967300 }, revision = 3 }));
+        feed.Take(session.Did("filter.apply", null, args: new { preview = 5 }));
+        CommandRegistry rows = K2KeysRegistry(); foreach ((int at, string row) in new[] { (0, "filter.preview"), (1, "filter.apply") }) Equal(ConsoleRecord.Of(feed.Console, at, rows).What, rows.Commands[row].Label);
+        Check(ConsoleRecord.Of(feed.Console, 0, K2KeysRegistry()).Form!.Contains(Window2Digest, StringComparison.Ordinal), "the form lost its argument");
+        Check(WindowUi("InspectorPanels").Contains("RecordRow said = ConsoleRecord.Of(Model, at, rows);", StringComparison.Ordinal), "the panel has another place for its words");
+    }
+
+    // After Escape the line went on to say how to commit the preview that was gone.
+    private static void Window2ALineFollowsItsPreview()
+    {
+        static string? Now(OpenWord word, string? result) { using var json = System.Text.Json.JsonDocument.Parse(result ?? "null"); return word.Now(json.RootElement); }
+        static string Is(string state, ulong? id) => "{\"state\":\"" + state + "\",\"preview\":" + (id?.ToString() ?? "null") + "}";
+        const string line = "the macro returned word[+1, +3] (process); ", older = " · it ran the activated version, not the text that is shown";
+        foreach ((string? then, string? says) in new (string?, string?)[]
+        {
+            (Is("preview", 7), null), (Is("committed", 7), OpenWord.Committed), (Is("value", null), OpenWord.Over), (Is("void", null), OpenWord.Over), (Is("void", 7), OpenWord.Over),
+            (Is("preview", 8), OpenWord.Over), (Is("committed", 8), OpenWord.Over), (null, OpenWord.Over),
+        })
+        {
+            var word = new OpenWord(); Equal(Now(word, null), null); Equal(Now(word, Is("value", null)), null, "no preview was open"); Equal(Now(word, Is("preview", 7)), null, "it is open now");
+            Equal(Now(word, then), says, then ?? "another solve"); Equal(Now(word, then), null, "it is said twice");
+        }
+        // The line that is shown, and the one that a script has that is not.
+        var lines = new ScriptLines(); var left = new RunLeft("[1,3]", "Word"); lines.Leaves("a", "aa", new SaidLine(line + OpenWord.Open + older, left)); lines.Leaves("b", "bb", new SaidLine("activated: tree")); lines.Previews(OpenWord.Over);
+        Equal(lines.Back("a", "aa"), new SaidLine(line + OpenWord.Over + older, left)); Equal(lines.Back("b", "bb").Text, "activated: tree"); Check(!lines.Back("a", "aa").Text.Contains("Ctrl+", StringComparison.Ordinal), "it names the key");
+        Equal(OpenWord.Said("activated: tree", OpenWord.Over), "activated: tree");
+        string panel = WindowShell("Editor/EditorPanel"), pump = K2P4Body(panel, "private void Pump()\n    {"); Check(panel.Contains("(process); {OpenWord.Open}", StringComparison.Ordinal) && !panel.Contains("it is the open preview", StringComparison.Ordinal), "the sentence is written in another place too");
+        K2P4InOrder(pump, "before the newest run is told", "if (_newest.Told == told)", "_word.Now(newest.RootElement.GetProperty(\"result\")) is { } over", "_lines.Previews(over);", "OpenWord.Said(_status.Text, over)", "Say(line);", "Holds(value);", "_says);", "Shown(run, result);");
+    }
+
+    // A text with a mistake in line 3 was told that it exports nothing.
+    private static void Window2TheMistakeComesFirst()
+    {
+        (int, int, string)[] none = Array.Empty<(int, int, string)>(), found = { (0, 0, "the text does not read"), (3, 41, "`;` is missing"), (5, 1, "another") };
+        const string nothing = "the macro exports no function or command to check";
+        foreach (bool exports in new[] { false, true })
+        {
+            Equal(EditorWords.Unchecked(true, found, exports, "refused"), "not activated: " + EditorWords.Mistake(3, 41, "`;` is missing")); Equal(EditorWords.Unchecked(false, found, exports, "refused"), "not checked: " + EditorWords.Mistake(3, 41, "`;` is missing"));
+            Equal(EditorWords.Unchecked(true, found.Take(1).ToArray(), exports, null), "not activated: the text does not read");
+        }
+        Equal(EditorWords.Unchecked(true, none, false, "refused"), "not activated: " + nothing); Equal(EditorWords.Unchecked(false, none, false, "refused"), nothing);
+        Equal(EditorWords.Unchecked(true, none, true, "refused"), "not activated: refused"); Equal(EditorWords.Unchecked(false, none, true, "refused"), "not checked: refused");
+        string panel = WindowShell("Editor/EditorPanel"); Check(!panel.Contains("exports no function", StringComparison.Ordinal), "the panel has the sentence of its own");
+        K2P4InOrder(K2P4Body(panel, "private void Take()\n    {"), "the mistakes of the text are there by then", "Diagnosed(found.Diagnosis);", "if (found.Of.Candidate) Candidate(found);");
+    }
+
+    // With no view chosen End and PageDown went to Local and changed it: the raw view's keys are in no key map, so rule (1) of the table missed them.
+    private static void Window2TheRawViewsKeysNeedAView()
+    {
+        var raw = new RawView(); string[] all = { RawView.RawKey, RawView.AntipodeKey, RawView.NarrowKey, RawView.WidenKey }; string Has() => string.Join(" ", all.Where(key => raw.Has(key)));
+        Equal(Has(), "Home End"); raw.Toggle(); Equal(Has(), "Home End PageUp PageDown"); raw.Toggle(); Equal(Has(), "Home End"); foreach (string? key in new[] { null, "ArrowUp", "KeyH" }) Check(!raw.Has(key), "the raw view has " + key);
+        foreach (InputPlace place in new[] { InputPlace.Nowhere, InputPlace.Panel }) Equal(InputRoutes.Of(place, new(false, ViewOnly: true)), new KeyRoute(InputTo.Nobody, true), "a raw view's key acts from " + place);
+        Equal(InputRoutes.Of(InputPlace.View, new(false, ViewOnly: true)).To, InputTo.Window, "a view that was chosen has them"); Equal(InputRoutes.Of(InputPlace.Editor, new(false, ViewOnly: true)).To, InputTo.Editor, "the text loses End");
+        // A key that the solver bound in the whole window is that row's.
+        K2P4InOrder(K2P4Body(WindowShell("Shell.Input"), "private KeyAsk Ask(InputEventKey key)\n    {"), "the key's asks", "var viewOnly = (rows.Any(", "|| ShellJumble.On && ShellRaw.Has(key))", "_frame.Keys?.Resolve(name, _frame.KeyContexts()) == null;");
+        string shell = WindowShell("D02/ShellRaw"); K2P4InOrder(shell, "one answer to whose key it is", "public static bool Has(InputEventKey key)", "ShellTurn.Cap is not null && Model.Has(KeyChord.Code(key.PhysicalKeycode));", "public static bool Follow(InputEventKey key)", "key.Pressed ? !Has(key)", "return false;");
+    }
+
+    // The line "A script's drawing is out of date" lay over the views' two corner buttons, as every other state's did.
+    private static void Window2TheBandTakesNoControl()
+    {
+        (float, float, float) global = (50, 248, 235), local = (258, 456, 235), under = (50, 456, 640);
+        Equal((FrameFit.Covered(global, (50, 456, 266)), FrameFit.Covered(local, (50, 456, 266)), FrameFit.Covered(under, (50, 456, 266))), (31, 31, 0), "the views at the top, and one below them");
+        Equal((FrameFit.Covered(global, (258, 456, 266.5f)), FrameFit.Covered(local, (258, 456, 266.5f))), (0, 32), "a drawer covers the first view"); Equal(FrameFit.Covered((50, 248, 240), (50, 456, 235)), 0);
+        string parts = WindowUi("FrameParts"), frame = WindowUi("ChromeFrame"), place = K2P4Body(parts, "private void PlaceBand()\n    {");
+        // Each time the band is laid out, and when it goes.
+        K2P4InOrder(place, "the band", "if (bandPart is not { Visible: true } part)", "Cover(view, 0); return;", "part.Size = ", "FrameFit.Covered(");
+        K2P4InOrder(frame, "the marks", "public int Covered {", "Marks.Position = new Vector2(tokens.Px(\"space.3\"), tokens.Px(\"space.3\") + value);"); Equal(frame.Split("Marks.Position").Length, 2, "the marks have another place too");
+        K2P4InOrder(frame, "a closed opening's panel", "int below = Math.Max(height, frame.Local.Covered);", "new Rect2(0, below, Size.X,"); Check(parts.Contains("localLayout.QueueSort();", StringComparison.Ordinal), "the panel is not laid out again");
     }
 }

@@ -329,7 +329,7 @@ internal static partial class Program
             ("operation.preview.commit(\"7\");", null, "Preview and commit own macro", true, false), ("operation.execute(\"4294967299\");", null, "Execute", true, false),
             ("operation.preview.cancel(\"7\");", null, "Cancel preview", true, false),
             // A drag's row, whose "Again" could only say that it needs an argument.
-            ("work.layout.set();", null, rows.Commands["work.layout.set"].Label, true, false), ("work.layout.set(\"preview:3\");", null, rows.Commands["work.layout.set"].Label + ": preview:3", true, false),
+            ("work.layout.set();", null, rows.Commands["work.layout.set"].Label, true, false), ("work.layout.set(\"preview:3\");", null, rows.Commands["work.layout.set"].Label, true, false),
             ("> frobnicate(3)", "There is no command frobnicate", "frobnicate(3) did not run: There is no command frobnicate", false, false),
             ("Theme: Graphite → Paper", null, "Theme: Graphite → Paper", null, false),
             ("x Undo: there is nothing to undo", null, "Undo did not work: there is nothing to undo", false, false),

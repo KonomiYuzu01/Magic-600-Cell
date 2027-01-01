@@ -38,6 +38,10 @@ public static class ShellRaw
     /// <summary>Local's charts: one, or the chart and the antipode chart side by side.</summary>
     public static IReadOnlyList<RawPane> Panes(PaneSpec local) => Model.Panes(local);
 
+    /// <summary>Whether this key, as it is pressed, changes the raw view now.</summary>
+    public static bool Has(InputEventKey key) => !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed && !key.MetaPressed
+        && ShellTurn.Cap is not null && Model.Has(KeyChord.Code(key.PhysicalKeycode));
+
     /// <summary>
     /// The raw view's keys, after the one router gave the key to the session (the chrome's keys and text focus come
     /// first), at a cap Local draws. The clip keys act only while the raw view is on and repeat while held.
@@ -46,12 +50,8 @@ public static class ShellRaw
     {
         var code = key.PhysicalKeycode;
         var toggle = code is Key.Home or Key.End;
-        var clip = code is Key.Pageup or Key.Pagedown;
-        if (!toggle && !(clip && Model.On) || ShellTurn.Cap is null)
-        {
-            return false;
-        }
-        if (key.Pressed && (key.CtrlPressed || key.AltPressed || key.ShiftPressed || key.MetaPressed))
+        // A release is the raw view's whatever is held by then.
+        if (key.Pressed ? !Has(key) : ShellTurn.Cap is null || !Model.Has(KeyChord.Code(code)))
         {
             return false;
         }

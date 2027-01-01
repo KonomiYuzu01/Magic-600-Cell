@@ -870,6 +870,9 @@ public static class CallLine
         return new TypedCall(head, parts.Count == 0 ? null : string.Join(Join, parts));
     }
 
+    // Whether the console's line of a command that ran has this argument: a hint and a revision are the session's.
+    public static bool Written(CommandArgument argument) => argument.Kind is not ("ActionHint" or "Revision" or "RevisionRef");
+
     // ADR-D03 D6 (ADR-D03.37): a call as the console echoes it: row("argument"); or row();
     public static string Echo(string command, string? argument)
     {
