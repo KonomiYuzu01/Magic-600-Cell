@@ -47,9 +47,6 @@ public sealed partial class ChromeFrame
         part.Size = new Vector2(Math.Max(0, right - left), Math.Min(part.NaturalHeight(), Math.Max(part.CustomMinimumSize.Y, (low - top) / 3)));
     }
 
-    /// <summary>Whether a point of the window is on the band. A press there is the band's, whatever view lies beneath it.</summary>
-    public bool OnBand(Vector2 window) => bandPart is { } part && IsInstanceValid(part) && part.IsVisibleInTree() && part.GetGlobalRect().HasPoint(Inside(window));
-
     // A press of the pointer on one of its buttons leaves the keyboard with the pane that has it; the keys reach the buttons all the same.
     private void BandByKey(bool key) { foreach (Button leave in band.FindChildren("Leave*", nameof(Button), true, false).OfType<Button>()) leave.FocusMode = key ? FocusModeEnum.All : FocusModeEnum.None; }
 
@@ -178,11 +175,7 @@ public sealed partial class ChromeFrame
         return row;
     }
 
-    /// <summary>Whether a point of the window is on the open drawer, whatever view lies beneath it.</summary>
-    public bool OnDrawer(Vector2 window) => drawer is { } open && IsInstanceValid(open.Box) && open.Box.Visible && open.Box.GetGlobalRect().Grow(FrameFit.Divider / 2f).HasPoint(Inside(window));
     public bool DrawerOpen => drawer != null;
-    /// <summary>Whether what lies over the views, the drawer or the band, has the pointer there: it is not the view's.</summary>
-    public bool OverViews(Vector2 window) => OnDrawer(window) || OnBand(window) || OnSeatDrawer(window);
 
     /// <summary>The drawer goes. It lay over the views, so nothing else is laid out again and nothing moves, unless a pinned panel comes
     /// back beside them. toPuzzle: a click in a view closed it, and that view is chosen.</summary>

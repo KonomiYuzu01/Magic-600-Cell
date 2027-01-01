@@ -28,6 +28,12 @@ public sealed class PaneNode
     public int Least(int pane, int pair, int edge) => !IsSplit ? Tabs.Contains(FrameModel.Pair) ? pair : pane
         : Horizontal ? A!.Least(pane, pair, edge) + edge + B!.Least(pane, pair, edge) : Math.Max(A!.Least(pane, pair, edge), B!.Least(pane, pair, edge));
     public IEnumerable<string> Panes() => IsSplit ? A!.Panes().Concat(B!.Panes()) : Tabs;
+    // The part of it that has something to show where some panes are gone: itself, or the one side that is left, or null. What is gone stays stored.
+    public PaneNode? Seen(Func<string, bool> gone)
+    {
+        if (!IsSplit) return Tabs.All(gone) ? null : this;
+        PaneNode? a = A!.Seen(gone), b = B!.Seen(gone); return a != null && b != null ? this : a ?? b;
+    }
     public PaneNode Clone()
     {
         if (IsSplit) return Split(Horizontal, Ratio, A!.Clone(), B!.Clone());
@@ -63,6 +69,9 @@ public sealed class FrameModel
     public IReadOnlyDictionary<DockSide, DockState> Docks { get; } = new SortedDictionary<DockSide, DockState>
         { [DockSide.Left] = new(), [DockSide.Right] = new(), [DockSide.Bottom] = new() };
     public PaneNode Centre { get; private set; } = PaneNode.Group(Pair);
+    // Whether a pane is one that the window had and has no more: an arrangement from before opens without it and keeps its name.
+    public Func<string, bool> Gone { get; set; } = _ => false;
+    public PaneNode Seen => Centre.Seen(Gone) ?? Centre;
     public string PairArrangement { get; private set; } = "side";
     public double PairRatio { get; private set; } = .5;
     // Where the pair stands in a room that is not made for it: `main`, as it is arranged here, or `corner`, as one live picture (ADR-D01.36).
@@ -76,9 +85,9 @@ public sealed class FrameModel
     {
         get
         {
-            if (PairPlace != "corner" || OnlyPairShown || !Centre.IsSplit) return null;
-            bool first = Centre.A!.Panes().Contains(Pair); PaneNode side = first ? Centre.A! : Centre.B!;
-            return (first ? Centre.B! : Centre.A!, Find(side, Pair)!, Groups(side).Where(group => !group.Tabs.Contains(Pair)).ToArray());
+            if (PairPlace != "corner" || OnlyPairShown || Seen is not { IsSplit: true } all) return null;
+            bool first = all.A!.Panes().Contains(Pair); PaneNode side = first ? all.A! : all.B!;
+            return (first ? all.B! : all.A!, Find(side, Pair)!, Groups(side).Where(group => !group.Tabs.Contains(Pair) && group.Seen(Gone) != null).ToArray());
         }
     }
     private static IEnumerable<PaneNode> Groups(PaneNode node) => node.IsSplit ? Groups(node.A!).Concat(Groups(node.B!)) : new[] { node };

@@ -186,7 +186,8 @@ public sealed class PartsTogether : ISurfaceBody
         if (Parts.Count == 0) throw new ArgumentException("a unit without a part");
     }
 
-    public void Settle() { foreach (ISurfaceBody part in Parts) Safe.Raise(part.Settle); }
+    // Each tells of its text, also after one that cannot; the first reason stands for the unit.
+    public string? Settle() { string? no = null; foreach (ISurfaceBody part in Parts) { string? its = Surfaces.Told(part); no ??= its; } return no; }
 
     public void Leave()
     {

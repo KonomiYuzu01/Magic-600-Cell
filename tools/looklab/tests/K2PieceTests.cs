@@ -227,14 +227,14 @@ internal static partial class Program
     private static void K2PieceThePointerStaysThePuzzles()
     {
         string input = Repo(K2P4Shell + "Shell.Input.cs"), strip = Read("app/Chrome/Ui/PieceButtonsUi.cs");
-        K2P4InOrder(input, "a press on a button", "var beside = down.ButtonIndex == MouseButton.Left && Besides(down.Position);", "InputRoutes.On(", "beside || _frame.Keyless(down.Position)", "if (on == PressOn.View) Choose(", "else if (InputRoutes.EndsChoice(on)) Views.End();", "_routes.Press((long)down.ButtonIndex, on, drawn,");
+        K2P4InOrder(Read("app/Chrome/Ui/PointerGate.cs"), "a press on a button", "PointerWord.Away", "private bool Press(", "frame.OwnerAt(down.Position)", "if (owner.On == PressOn.View) frame.Choose(", "else if (InputRoutes.EndsChoice(owner.On)) views.End();", "routes.Press((long)down.ButtonIndex, owner.On, drawn,");
         // Such a press belongs to no view up to its release, whatever the pointer does; the next one is the view's again.
         var routes = new InputRoutes(); Check(!routes.Press(1, PressOn.Keyless, "Global", false) && !routes.Dragging, "the view turns under a button"); Equal(routes.Release(1), null, "the release is a click in the view"); Check(routes.Press(1, PressOn.View, "Global", false) && routes.Dragging, "the view lost its own press"); Equal(routes.Release(1), "Global");
-        // The wheel and the other buttons are not asked about it.
-        K2P4InOrder(input, "the wheel", "MouseButton.WheelUp or MouseButton.WheelDown", "others = routes.Covered(wheel.Position);", "case InputEventMouseMotion move:", "others = routes.Besides(move.Position);", "if (others) D02.ShellPick.Point(null);"); Check(input.Contains("internal bool Covered(Vector2 at) => _frame.OverlayAt(at) != null || OnRecord(at) || OnCheckList(at);", StringComparison.Ordinal), "the buttons cover the view");
-        Check(strip.Contains("(Name, Visible, MouseFilter) = (\"PieceButtons\", false, MouseFilterEnum.Ignore);", StringComparison.Ordinal) && strip.Contains("button.ButtonMask = MouseButtonMask.Left;", StringComparison.Ordinal) && strip.Contains("buttons.Values.Any(button => button.GetGlobalRect().HasPoint(at))", StringComparison.Ordinal), "the strip takes more than a left press on a button");
+        // They stand among what is drawn over the pictures, where the frame finds whatever takes the pointer, for the wheel and every button (k0-over).
+        Check(Repo(K2P4Shell + "ShellAdapters.Piece.cs").Contains("Frame.OnViews.AddChild(strip)", StringComparison.Ordinal), "the buttons stand elsewhere"); Check(input.Contains("ShellPick.Point(null);", StringComparison.Ordinal), "the pointer keeps its piece");
+        Check(strip.Contains("(Name, Visible, MouseFilter) = (\"PieceButtons\", false, MouseFilterEnum.Ignore);", StringComparison.Ordinal) && strip.Contains("button.ButtonMask = MouseButtonMask.Left;", StringComparison.Ordinal), "the strip takes more than a left press on a button");
         Check(!strip.Contains("GrabFocus", StringComparison.Ordinal) && !strip.Contains("OwnedButton", StringComparison.Ordinal), "the strip takes the keyboard");
-        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Piece.cs"), "the strip lies under every overlay", "seat.Frame.Overlays.AddChild(strip);", "seat.Frame.Overlays.MoveChild(strip, 0);");
+        K2P4InOrder(Repo(K2P4Shell + "ShellAdapters.Piece.cs"), "the strip lies under every overlay", "seat.Frame.OnViews.AddChild(strip);", "seat.Frame.OnViews.MoveChild(strip, 0);");
     }
 
     private static void K2PieceTheButtonsCanBeSwitchedOff()

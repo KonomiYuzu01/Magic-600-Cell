@@ -1072,6 +1072,11 @@ internal sealed partial class D02Driver : Node
             }
             else _doing += " (unknown)";
         }
+        else if (step.TryGetProperty("over_views", out _))
+        {
+            // K0: every control that stands over a view's picture gets a press, a drag, Ctrl and the wheel; the puzzle gets none of them.
+            _doing = ShellOverViews.Play(_frame);
+        }
         else if (step.TryGetProperty("click", out var click))
         {
             // ADR-D02 B17: a left click at fractions of the Global opening (D02/ShellPick.cs); "in": "local" clicks in

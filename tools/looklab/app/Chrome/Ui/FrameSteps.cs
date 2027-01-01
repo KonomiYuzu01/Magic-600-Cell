@@ -44,6 +44,9 @@ public sealed partial class ChromeFrame
             Control? target = Takes(body) ? body : lastIn.GetValueOrDefault(one.Id) is { } last && IsInstanceValid(last) && body.IsAncestorOf(last) && Takes(last) ? last : First(body);
             if (target != null) stops.Add((one.Id, body, target));
         }
+        // What stands round a view is a stop of its own, beside the view that it stands round.
+        foreach (string view in round.Keys)
+            if (RoundOf(view) is { Round: var ring } && ring.IsVisibleInTree() && IsAncestorOf(ring) && (Takes(ring) ? ring : lastIn.GetValueOrDefault("round." + view) is { } was && IsInstanceValid(was) && ring.IsAncestorOf(was) && Takes(was) ? was : First(ring)) is { } takes) stops.Add(("round." + view, ring, takes));
         return stops;
     }
     private static bool Takes(Control one) => one.FocusMode == FocusModeEnum.All && one.IsVisibleInTree() && one is not BaseButton { Disabled: true };

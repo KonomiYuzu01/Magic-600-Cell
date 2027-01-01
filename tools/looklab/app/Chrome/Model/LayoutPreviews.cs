@@ -90,7 +90,7 @@ public sealed class LayoutPreviews : IDisposable
 
     public static FrameModel CopyOf(FrameModel model)
     {
-        var copy = new FrameModel();
+        var copy = new FrameModel { Gone = model.Gone };
         foreach (var dock in model.Docks) foreach (string panel in dock.Value.Panels) copy.AddDockPanel(dock.Key, panel);
         copy.Apply(model.Store());
         return copy;
@@ -201,9 +201,9 @@ public sealed class LayoutPreviews : IDisposable
             double middle = 1 - left - right, high = 1 - bottom, wide = middle * FrameFit.CornerShare, at = left + middle - wide, under = corner.Under.Count == 0 ? 0 : high * FrameFit.UnderShare;
             Walk(shown, corner.Work, left, 0, middle - wide, high, boxes);
             Stacked(at, 0, wide, high - under, .5, boxes);
-            for (int i = 0; i < corner.Under.Count; i++) boxes.Add(new LayoutBox(PaneKind, corner.Under[i].Tabs.ToArray(), at, high - under + under * i / corner.Under.Count, wide, under / corner.Under.Count));
+            for (int i = 0; i < corner.Under.Count; i++) boxes.Add(new LayoutBox(PaneKind, corner.Under[i].Tabs.Where(tab => !shown.Gone(tab)).ToArray(), at, high - under + under * i / corner.Under.Count, wide, under / corner.Under.Count));
         }
-        else Walk(shown, shown.Centre, left, 0, 1 - left - right, 1 - bottom, boxes);
+        else Walk(shown, shown.Seen, left, 0, 1 - left - right, 1 - bottom, boxes);
         return boxes;
     }
 
@@ -212,7 +212,7 @@ public sealed class LayoutPreviews : IDisposable
         if (!node.IsSplit)
         {
             if (node.Tabs.Contains(FrameModel.Pair)) Views(shown, x, y, w, h, boxes);
-            else boxes.Add(new LayoutBox(PaneKind, node.Tabs.ToArray(), x, y, w, h));
+            else boxes.Add(new LayoutBox(PaneKind, node.Tabs.Where(tab => !shown.Gone(tab)).ToArray(), x, y, w, h));
         }
         else if (node.Horizontal) { Walk(shown, node.A!, x, y, w * node.Ratio, h, boxes); Walk(shown, node.B!, x + w * node.Ratio, y, w * (1 - node.Ratio), h, boxes); }
         else { Walk(shown, node.A!, x, y, w, h * node.Ratio, boxes); Walk(shown, node.B!, x, y + h * node.Ratio, w, h * (1 - node.Ratio), boxes); }

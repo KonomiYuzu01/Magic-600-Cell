@@ -107,9 +107,9 @@ internal static partial class Program
         }
 
         // The window asks these two and decides nothing by itself.
-        string press = K2P4Body(Repo("renderer/shell/project/Shell.Input.cs"), "internal bool Press(InputEventMouseButton down, string? drawn)\n    {");
-        K2P4InOrder(press, "a press", "InputRoutes.On(", "floats, beside || _frame.Keyless(down.Position), view != null);", "if (on == PressOn.View) Choose(", "else if (InputRoutes.EndsChoice(on)) Views.End();");
-        Equal(press.Split("Views.End()").Length - 1, 1, "a second place ends the choice");
+        string press = Read("app/Chrome/Ui/PointerGate.cs");
+        K2P4InOrder(press, "a press", "frame.OwnerAt(down.Position)", "if (owner.On == PressOn.View) frame.Choose(", "else if (InputRoutes.EndsChoice(owner.On)) views.End();");
+        Equal(press.Split("views.End()").Length - 1, 1, "a second place ends the choice");
     }
 
     // 3. Keys go through the positions of the opened orbit: the arrows by one row, for the list has one column, Home and End to its ends.

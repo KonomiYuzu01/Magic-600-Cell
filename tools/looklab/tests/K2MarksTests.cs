@@ -198,7 +198,7 @@ internal static partial class Program
     {
         string adapter = Repo(K2MarksAdapterPath);
         // Placed at Overlays index 0 beneath Target, buffers, Wanted and found place, and ignores pointer.
-        K2P4InOrder(adapter, "overlay z-order", "Overlays.AddChild(", "Overlays.MoveChild(");
+        K2P4InOrder(adapter, "overlay z-order", "OnViews.AddChild(", "OnViews.MoveChild(");
         Check(adapter.Contains("MoveChild(layer, 0)", StringComparison.Ordinal) || adapter.Contains("MoveChild(marks, 0)", StringComparison.Ordinal), "not placed at overlay index 0");
         Check(adapter.Contains("MouseFilterEnum.Ignore", StringComparison.Ordinal), "takes pointer input from puzzle");
         // Distinct forms: ring (DrawArc), brackets (DrawPolyline), small diamond (DrawPolyline), double ring (two DrawArcs), dashed line + arrow.

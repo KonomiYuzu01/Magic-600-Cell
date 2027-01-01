@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Magic600.Chrome;
+using Magic600.Shell;
 using K0Seats = Magic600.Chrome.Seats;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -17,7 +18,7 @@ internal static partial class Program
         K0T1EveryOldArrangementOpens, K0T1EveryPanelOfTodayHasAPartOrIsNamed, K0T2TheTableOfPartsIsTheFilesTable, K0T2ThePlansGiveWayAsTheFileSays,
         K0T2TheThirdViewOpensInThePlaceOfTheViews, K0T2EveryPlanStandsInEveryWindow, K0T2AFaultyPlanFallsBackToPlain, K0T2SharesNeverGoUnderTheLeast,
         K0T2NothingChangesWhileAnEdgeIsDragged, K0T2APlanSaysWhereTheThirdViewStands, K0T2TheBandHasALineOfItsOwn, K0T2PartsOfASeatStandTogether, K0T2WhatStandsRoundAViewLeavesItWhole, K0T3TheKeysOfTheSecondWindow, K0T3AUnitLeavesAndComesHomeWhole, K0T4APreviewHasItsPlaceOrSaysSo, K0T4WhatHasNothingIsNoTab, K0T4SafeModeIsPlainForEveryPart, K0TheKeyboardGoesFromSeatToSeat, K0T4AWrongFileOfPlansIsSaidOnce, K0T4ADrawerFollowsTheText, K0T4AnotherStyleNeedsNoOtherPart, K0RoomsKeepTheirOldIds,
-        K0NeedsGrowAndTheSwitchAddsNothing, K0PlainAnswersEveryQuestion, K0OutlinesTellInsideFromOutside, K0T1WhatHasNoPlaceIsSaidAndKept, K0T1ThePairKeepsItsPlace, K0T6TheOneRowOfTheRooms, K0T6ThePictureStandsBesideTheWork, K0T6FocusLeavesTheViewsAlone, K0T6TheViewsComeBackLarge, K0T6WhatIsMadeAndNotPlacedGoes,
+        K0NeedsGrowAndTheSwitchAddsNothing, K0WhatCameIsThereAtTheNextStart, K0T1AGonePaneIsNotDrawnAndKept, K0PlainAnswersEveryQuestion, K0OutlinesTellInsideFromOutside, K0T1WhatHasNoPlaceIsSaidAndKept, K0T1ThePairKeepsItsPlace, K0T6TheOneRowOfTheRooms, K0T6ThePictureStandsBesideTheWork, K0T6FocusLeavesTheViewsAlone, K0T6TheViewsComeBackLarge, K0T6WhatIsMadeAndNotPlacedGoes,
         K0T3EveryPartStandsOnce, K0T3ASeatKeepsItsTabAndOneDrawerIsOpen, K0T5AFormIsMadeOnce, K0T5TheGroundLiesBesideAnOutline, K0T5TheShellAsksTheFrame,
     }.Select(run => (run.Method.Name, run));
 
@@ -286,7 +287,7 @@ internal static partial class Program
         string chrome = Repo("renderer/shell/project/ShellChrome.cs"); int at = chrome.IndexOf("Rooms.Older(command, argument)) command = Rooms.Row;", StringComparison.Ordinal);
         Check(at > 0 && at < chrome.IndexOf("case \"workspace.set\":", at, StringComparison.Ordinal) && !chrome[..at].Contains("case \"workspace.set\":", StringComparison.Ordinal), "an older call keeps its own way");
         // The names from before stand in a solver's own file. Only they become the rooms' names.
-        Sequence(new[] { ("script", "Script"), ("analyse", "Analyse"), ("finish-", "Finish"), ("script", "Mine"), ("mine", "Script"), ("solve", "Puzzle"), ("reference", "Learn") }.Select(one => Rooms.Shown(one.Item1, one.Item2)), new[] { "Write", "Research", "Review", "Mine", "Script", "Puzzle", "Learn" }, "the names");
+        Sequence(new[] { ("script", "Script"), ("analyse", "Analyse"), ("finish-", "Finish"), ("script", "Mine"), ("mine", "Script"), ("solve", "Puzzle"), ("reference", "Learn") }.Select(one => Rooms.Called(one.Item1, one.Item2)), new[] { "Write", "Research", "Review", "Mine", "Script", "Puzzle", "Learn" }, "the names");
     }
 
     private static void K0T6ThePictureStandsBesideTheWork()
@@ -457,7 +458,7 @@ internal static partial class Program
         public bool MayLeave => Parts.UnitOf(Id) != null;
         public string? Place = "main"; public bool Stuck, Lost; public int Settled;
         public void Shown(bool on) => Changed?.Invoke();
-        public void Settle() => Settled++;
+        public string? Settle() { Settled++; return null; }
         public void Leave() { if (Stuck) throw new InvalidOperationException(Id + " is stuck"); Place = null; }
         public bool Home() { Check(Place == null, $"{Id} goes home from {Place}"); if (Lost) return false; Place = "main"; return true; }
         public event Action? Changed;
@@ -588,6 +589,9 @@ internal static partial class Program
         }
         finally { PartStyles.Changed -= Told; PartStyles.Guard(null); PartStyles.Put(was ?? K0PlainStyle()); }
         Check(Repo("renderer/shell/project/ShellChrome.cs").Contains("frame.SafeLook = live && overlay.SafeMode;", StringComparison.Ordinal), "the program's safe mode does not reach the look");
+        // Who makes `plain` is the host's word at one place, and the frame knows it by its name and by no class.
+        Check(PartStyles.Plain(SettingsLook().Resolve(), null) is PlainStyle && PartStyles.IsPlain(plain) && PartStyles.IsPlain(new K0Named(PlainStyle.Id)) && !PartStyles.IsPlain(ring), "what is plain");
+        Check(!Regex.IsMatch(Repo("tools/looklab/app/Chrome/Ui/FrameSeats.cs") + Repo("tools/looklab/app/Chrome/Ui/ChromeFrame.cs"), @"\bPlainStyle\b"), "the frame makes or knows a style by its class");
     }
 
     // A file of plans that is wrong in whatever way is said once, and the window stands by those of `plain`.
@@ -790,6 +794,35 @@ internal static partial class Program
     }
 
     private static SolveEvent K0Event(SolveKind kind) => new("s1:1:" + kind, kind, null, 1, 1);
+
+    // K0: the parts that came are in the program's own settings, and a start has them again without a line. What another build put there stays.
+    private static void K0WhatCameIsThereAtTheNextStart()
+    {
+        using var folder = new TestFolder(); Needs Fresh() { var needs = new Needs(); needs.Put(Parts.Locks, new(SolveKind.LockSet, "Locks: you locked an orbit")); needs.Put(Parts.Repairs, new(SolveKind.PreviewShown, "x")); return needs; }
+        Needs first = Fresh(); Appearance look = SettingsLook(); var own = new OwnSettings(folder.Path) { Parts = first }; own.Lay(look); Equal(own.Keep(look), null); Check(!File.Exists(SettingsFile(folder)), "a start without a part that came writes a file");
+        first.Happened(K0Event(SolveKind.LockSet)); Equal(own.Keep(look), null); JsonObject file = SettingsJson(folder); Check(file.ContainsKey("parts_came"), "what came is not kept"); file["parts_came"] = (string)file["parts_came"]! + " of_another_build"; File.WriteAllText(SettingsFile(folder), file.ToJsonString());
+        foreach (bool safe in new[] { false, true })
+        {
+            Needs next = Fresh(); int lines = 0; next.Came += (_, _) => lines++; look = SettingsLook(); own = new OwnSettings(folder.Path) { Parts = next, Plain = safe }; own.Lay(look); Check(next.Has(Parts.Locks) && next.Waits(Parts.Repairs) && lines == 0, $"the next start, safe mode {safe}: {next.Store()}, {lines} lines");
+            look.HighContrast = !look.HighContrast; Equal(own.Keep(look), null); Check(((string?)SettingsJson(folder)["parts_came"])?.Contains("of_another_build", StringComparison.Ordinal) == true, "another build's part is gone");
+        }
+        // The window makes it before the settings are laid, writes them when a part comes, and no later step puts an empty one in its place.
+        string rows = Repo(SettingsWindow + "D03/RowsSettings.cs"); K2P4InOrder(rows, "the window's settings", "Parts = frame.Needs ??= new Needs(),", "own.Parts!.Changed += () => Kept?.Invoke();");
+        foreach (string source in new[] { "ShellParts.cs", "ShellChrome.cs", "D03/RowsSettings.cs" }) Check(!Regex.IsMatch(Repo(SettingsWindow + source), @"Needs = new Needs\(\)"), source + " forgets what came");
+    }
+
+    // K0: a stored arrangement may name a pane that the window had and has no more. The rest of it stands as it stood, and the name stays stored.
+    private static void K0T1AGonePaneIsNotDrawnAndKept()
+    {
+        foreach (string gone in Parts.Gone.Keys)
+        {
+            var frame = new FrameModel { Gone = pane => pane == gone }; PaneNode pair = PaneNode.Group(FrameModel.Pair), alone = PaneNode.Group(gone), beside = PaneNode.Group(gone, "reference"); beside.Active = 0;
+            Check(alone.Seen(frame.Gone) == null && beside.Seen(frame.Gone) == beside && pair.Seen(frame.Gone) == pair, gone + ": one group");
+            PaneNode split = PaneNode.Split(true, .5, pair, alone); Check(split.Seen(frame.Gone) == pair, gone + ": a side with nothing in it keeps its room"); PaneNode deep = PaneNode.Split(true, .6, PaneNode.Split(false, .5, pair, alone), beside); Check(deep.Seen(frame.Gone) == deep && deep.A!.Seen(frame.Gone) == pair, gone + ": deeper");
+            frame.Bring("reference"); Check(frame.SetPairPlace("corner") && frame.Corner != null, "the fixture: a picture beside the work"); string stored = frame.Store().Replace("\"reference\"", $"\"{gone}\""); var old = new FrameModel { Gone = frame.Gone }; Check(old.Apply(stored), gone + ": the arrangement does not open");
+            Check(old.Centre.Panes().Contains(gone) && !old.Seen.Panes().Contains(gone) && old.Seen.Panes().Contains(FrameModel.Pair) && old.Corner == null, $"{gone}: the views are a picture beside nothing"); Check(old.Arranged() is var kept && LayoutPreviews.Boxes(LayoutPreviews.CopyOf(old)).All(box => !box.Panes.Contains(gone)) && old.Arranged() == kept, gone + ": the drawing of the layout has it still"); Check(old.Store().Contains($"\"{gone}\"", StringComparison.Ordinal), gone + " is no more in what is stored");
+        }
+    }
 
     private static void K0NeedsGrowAndTheSwitchAddsNothing()
     {

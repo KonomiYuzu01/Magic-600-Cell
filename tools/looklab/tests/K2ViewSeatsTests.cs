@@ -10,7 +10,7 @@ internal static partial class Program
 {
     private static IEnumerable<(string Name, Action Run)> K2ViewSeatsTests() => new Action[]
     {
-        K0T5TheCallsAreThoseOfBefore, K0T5APaneIsAsLargeAsItsSeat, K0T5AFifthViewIsRefused, K0T5ACallThatFailsIsMadeUpFor, K0T5BothViewsShowThePreviewOrNeither, K0T5NobodyElseTouchesAPane,
+        K0T5TheCallsAreThoseOfBefore, K0T5APaneIsAsLargeAsItsSeat, K0T5AFifthViewIsRefused, K0T5ACallThatFailsIsMadeUpFor, K0T5BothViewsShowThePreviewOrNeither, K0T5NobodyElseTouchesAPane, K0T5ASmallOpeningIsDrawnWhereItStands,
     }.Select(run => (run.Method.Name, run));
 
     // The host: it writes down what it is asked, has a table as the core has it, and refuses what the core refuses.
@@ -133,6 +133,23 @@ internal static partial class Program
     private static readonly K0Shown K0Alone = new(new(10, 40, 700, 700), default, false, false, false, Array.Empty<(string, PaneRect)>(), null, null, 0);
     private static readonly PaneRect K0Local = new(720, 40, 600, 700);
     private static readonly (string, PaneRect)[] K0Both = { ("Preview before", new(1330, 40, 280, 300)), ("Preview after", new(1620, 40, 280, 300)) };
+
+    // K0: in a small window with Local hidden the opening of Global is lower than the core's least surface. Its picture is drawn there all the same,
+    // and is not left where the opening was before; the surface is large enough for the core, and the pane is the opening to the pixel.
+    private static void K0T5ASmallOpeningIsDrawnWhereItStands()
+    {
+        var core = new K0Core(); var seats = new ViewSeats();
+        PaneRect[] steps = { new(10, 40, 700, 700), new(600, 300, 340, 90), new(700, 200, 100, 400), new(5, 3, 60, 60), new(600, 300, 340, 90), new(10, 40, 700, 700) };
+        foreach (PaneRect? local in new PaneRect?[] { null, new(600, 400, 340, 20) })
+            foreach (PaneRect at in steps)
+            {
+                seats.Begin(K0Screen, at, local is { } two && !two.Overlaps(at) ? two : null, default); PaneRect surface = seats.Surface; seats.Lay(core, new ViewSeat("Global", 1, at, 1), () => new[] { new ViewSeat("Local", 2, local!.Value, 2) });
+                Check(surface.Width >= 128 && surface.Height >= 128 && surface.X <= at.X && surface.Y <= at.Y && surface.Right >= at.Right && surface.Bottom >= at.Bottom, $"{at}: the surface is {surface}");
+                bool alone = local is not { } other || other.Overlaps(at); if (alone && at.Width >= 128 && at.Height >= 128) { Check(core.Table.All(pane => pane == null) && surface == at, at + ": a large view alone has a pane"); continue; }
+                Equal(core.Table[0]?.Offset(surface.X, surface.Y), at, "where Global is drawn"); Check(core.Table[0] is { X: >= 0, Y: >= 0 } pane0 && pane0.Right <= surface.Width && pane0.Bottom <= surface.Height, at + ": the pane lies outside the surface");
+            }
+        seats.Begin(K0Screen, default, null, default); Check(seats.Surface.IsEmpty, "a view that is not there has a surface");
+    }
 
     private static void K0T5TheCallsAreThoseOfBefore()
     {

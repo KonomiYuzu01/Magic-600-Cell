@@ -20,7 +20,7 @@ public static class Rooms
     public const string Lessons = "reference";
     // The names that the layouts had before they were rooms. A solver's own file may still give them; another name there is the solver's.
     private static readonly IReadOnlyDictionary<string, string> Before = new Dictionary<string, string>(StringComparer.Ordinal) { ["script"] = "Script", ["analyse"] = "Analyse", ["finish-"] = "Finish" };
-    public static string Shown(string layout, string stored) => Before.GetValueOrDefault(layout) == stored && Of(layout) is { } room ? Name(room) : stored;
+    public static string Called(string layout, string stored) => Before.GetValueOrDefault(layout) == stored && Of(layout) is { } room ? Name(room) : stored;
     // The one row that changes a room (ADR-D03.7): it has no undo, and no history keeps the change.
     public const string Row = "work.layout.set", Argument = "layout:";
 

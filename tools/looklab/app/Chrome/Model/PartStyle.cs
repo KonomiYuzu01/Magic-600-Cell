@@ -134,6 +134,9 @@ public static class PartStyles
     public static void Put(IPartStyle style) { if (ReferenceEquals(style, chosen)) return; chosen = style; if (safe == null) Safe.Raise(Changed); }
     // Safe mode: every part asks this one, whatever is chosen meanwhile, until it ends with null.
     public static void Guard(IPartStyle? plain) { if (ReferenceEquals(plain, safe)) return; safe = plain; if (Stands) Safe.Raise(Changed); }
+    // `plain` in the tokens of the window. The host may set who makes it, before the window's frame stands; whoever does names it PlainStyle.Id.
+    public static Func<TokenSet, MotionTable?, IPartStyle> Plain { get; set; } = (tokens, motions) => new PlainStyle(tokens, motions);
+    public static bool IsPlain(IPartStyle style) => style.Name == PlainStyle.Id;
 }
 
 // The look from before the styles, which every style falls back to: the tokens of the theme that is on. It has no plays and no layers.

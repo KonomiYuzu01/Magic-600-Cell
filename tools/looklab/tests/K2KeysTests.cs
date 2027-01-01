@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Magic600.Chrome;
 
 // K2 wiring package P2, keys and pointer as the owner picked them (B1.3, B1.5, B1.6, B1.7, H2.1 and H2.4 of 25 December
@@ -39,7 +41,7 @@ internal static partial class Program
         ("K2CapAnotherStateEndsTheDrag", K2CapAnotherStateEndsTheDrag),
         ("K2CapByTheKeyboard", K2CapByTheKeyboard),
         ("K2KeysTheWindowAsksTheTable", K2KeysTheWindowAsksTheTable),
-        ("K2PointerTheWindowAsksTheTable", K2PointerTheWindowAsksTheTable),
+        ("K2PointerTheWindowAsksTheTable", K2PointerTheWindowAsksTheTable), ("K2PointerNobodyAsksByBoxes", K2PointerNobodyAsksByBoxes),
         ("K2EscTheWindowFollowsTheOrder", K2EscTheWindowFollowsTheOrder),
     };
 
@@ -427,14 +429,26 @@ internal static partial class Program
         K2P4InOrder(input, "the pointer", "menuPointer |= let;", "menuPointer |= RoutePointer(@event, let);", "FollowGripInput(@event, menuPointer);", "FollowViewDrag(@event)", "Turn(@event) | Pan(@event)",
             "if (D02.ShellJumble.On && _session && !menuPointer)", "D02.ShellJumble.Zoom.Follow(@event, ViewAt)");
         string route = K2P4Body(routes, "private bool RoutePointer(InputEvent input, bool let)\n    {");
-        K2P4InOrder(route, "the gate", "MouseButton.WheelUp", "others = routes.Covered(wheel.Position);", "{ Pressed: true } down:", "others = !routes.Press(down,", "routes.Release(up.ButtonIndex);", "others = from == null || let;",
-            "InputEventMouseMotion { ButtonMask: not 0 }:", "others = !routes.Dragging;", "_menuPointer |= others;", "return others;");
+        K2P4InOrder(route, "the gate", "gate.See(input, at => ViewAt(at)", "PointerWord.Drop", "DropOnLocal(", "PointerWord.Cut", "EndGestures();", "PointerWord.Away", "ShellPick.Point(null);", "_menuPointer |= others;", "return others;");
+        string gate = Read("app/Chrome/Ui/PointerGate.cs");
+        K2P4InOrder(gate, "the gate's words", "MouseButton.WheelUp", "frame.Over(wheel.Position) != null ? PointerWord.No", "{ Pressed: true } down:", "Press(down, drawn(down.Position))", "routes.Release(", "if (From == null || let) return PointerWord.No;", "frame.Over(up.Position) != null ? PointerWord.Cut",
+            "InputEventMouseMotion { ButtonMask: not 0 }:", "routes.Dragging ?", "frame.Over(move.Position) != null ? PointerWord.Away");
         foreach (string head in new[] { "private bool Turn(InputEvent input)\n    {", "private ulong? ViewAt(Vector2 point)\n    {" })
             Check(K2P4Body(shell, head).Contains("if (_menuPointer)", StringComparison.Ordinal), head + " does not ask the gate");
-        K2P4InOrder(route, "a release on something that opened over the view", "routes.Covered(up.Position)", "EndGestures();", "others = true;", "case InputEventMouseMotion");
         Check(K2P4Body(shell, "private void EndGestures()\n    {").Contains("_chrome?.Routes.EndDrag();", StringComparison.Ordinal), "a drag that was ended goes on");
         // Never: a drag moves the puzzle's state. The pointer's half sends nothing to the session.
-        foreach (string call in new[] { "SendTurn", "PostKey", "Execute", "RunAsked", "_hostLibrary", "Gate" }) Check(!routes.Contains(call, StringComparison.Ordinal), "the pointer's half calls " + call);
+        foreach (string call in new[] { "SendTurn", "PostKey", "Execute", "RunAsked", "_hostLibrary", "SessionGate", "Gate." }) Check(!routes.Contains(call, StringComparison.Ordinal) && !gate.Contains(call, StringComparison.Ordinal), "the pointer's half calls " + call);
+    }
+
+    // K0: whose a point of an opening is, one place says (ChromeFrame.OwnerAt), which goes by what stands on the screen. Nobody asks a part where it
+    // lies: each part that was asked so was forgotten once. What the program draws over the views stands in Frame.OnViews, below all that may cover it.
+    private static void K2PointerNobodyAsksByBoxes()
+    {
+        foreach (string file in new[] { "renderer/shell/project", "tools/looklab/app/Chrome/Ui" }.SelectMany(folder => Directory.EnumerateFiles(Path.Combine(Root, folder), "*.cs", SearchOption.AllDirectories)).Where(file => !file.Contains(Path.DirectorySeparatorChar + ".godot")))
+            foreach (Match old in Regex.Matches(Regex.Replace(File.ReadAllText(file), @"//[^\n]*", ""), @"\b(OverlayAt|OnBand|OnDrawer|OnSeatDrawer|OverViews|OnCheckList|OnRecord|Besides)\("))
+                Check(false, $"{Path.GetFileName(file)} asks a part where it lies: {old.Value}");
+        foreach (string part in new[] { "Piece", "Signs", "Find", "Strip", "Marks" }) Check(Repo(K2P4Shell + $"ShellAdapters.{part}.cs").Contains("Frame.OnViews.AddChild(", StringComparison.Ordinal), part + " draws over what covers the views");
+        foreach (string pane in new[] { "Past", "Own" }) Check(Regex.IsMatch(Repo(K2P4Shell + $"ShellAdapters.{pane}.cs"), @"private bool In" + pane + @"\(Vector2 point\)[^;]*_chrome\?\.Frame\.Over\(point\) is null;"), "a press on what lies over the pane turns it: " + pane);
     }
 
     private static void K2EscTheWindowFollowsTheOrder()

@@ -50,7 +50,8 @@ internal static class ShellParts
         void Follow(JumbleState now) => chrome.Frame.Jumbling = now.Mode;
         ShellJumble.Feed.Changed += Follow; chrome.Frame.TreeExiting += () => ShellJumble.Feed.Changed -= Follow; Follow(ShellJumble.Feed.State);
         // The pace of the window, the plays of a style and the parts that come all hear of the solve here.
-        chrome.Frame.Needs = new Needs();
+        // The program's own settings have brought it where they are kept, with what came before this start (OwnSettings.Parts).
+        chrome.Frame.Needs ??= new Needs();
         ShellAdapters.Lifecycle.Events.Begins(events => events.Happened += batch => { if (GodotObject.IsInstanceValid(chrome.Frame)) foreach (SolveEvent one in batch) chrome.Frame.Happened(one); });
     }
 }

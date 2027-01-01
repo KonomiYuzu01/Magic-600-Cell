@@ -13,7 +13,7 @@ internal static partial class Program
 {
     private static IEnumerable<(string Name, Action Run)> K2SurfacesTests() => new Action[]
     {
-        K2SurfacesTheLastCharacterComesHome, K2SurfacesARefusedTextComesHome, K2SurfacesTheBodyIsTheSameOne, K2SurfacesAFailureKeepsTheBody, K2SurfacesOneBodyInOnePlace,
+        K2SurfacesTheLastCharacterComesHome, K2SurfacesARefusedTextComesHome, K2SurfacesTheBodyIsTheSameOne, K2SurfacesAFailureKeepsTheBody, K2SurfacesAReasonKeepsTheBody, K2SurfacesOneBodyInOnePlace,
         K2SurfacesTheOlderTextIsNeverShown, K2SurfacesARowOfThePuzzleIsRefused, K2SurfacesAKeyCountsWhereItWentDown, K2SurfacesTheMainWindowsKeysAreItsOwn,
         K2SurfacesTheCloseNamesATextOnce, K2SurfacesNobodyHearsOfWindows, K2SurfacesALateAnswerFindsItsPlace, K2SurfacesTheRowsHaveOneForm, K2SurfacesTheWindowsOwnPart,
     }.Select(run => (run.Method.Name, run));
@@ -31,11 +31,12 @@ internal static partial class Program
         public Action? During;
         public K2SurfacesBody(Surfaces surfaces, string surface, (K2P3Host, K2P3Box)? of = null) { (this.surfaces, this.surface, this.of) = (surfaces, surface, of); surfaces.Put(surface, this, surface == Surfaces.Editor ? "Editor" : null); }
         private void Do(string what) { Did.Add(what); if (Failing == what) throw new InvalidOperationException(surface + " cannot " + what); }
-        public void Settle()
+        public string? Stays;
+        public string? Settle()
         {
             Do("settle"); Check(Place != "gone", "a control that is gone is asked for its text");
             if (of is { } text) { if (Middle.Length > 0) { text.Box.Type(text.Box.Text + Middle, false); Middle = ""; } text.Host.Services.Field.Read(); }
-            Action? during = During; During = null; during?.Invoke();
+            Action? during = During; During = null; during?.Invoke(); return Stays;
         }
         public void Leave() { Do("leave"); Check(Place != "gone", "a control that is gone leaves"); Place = null; }
         public bool Home() { Do("home"); Check(Place == null, $"the {surface} goes home from {Place}"); if (Failing == "stay") return false; Place = "main"; return true; }
@@ -126,6 +127,23 @@ internal static partial class Program
             surfaces.Home(SurfaceEnd.Asked); Equal((body.Where, window.Open), ("main Main", false), "the second try after " + failing);
         }
         Safe.Reset();
+    }
+
+    // K0: a control that cannot tell of its text says why in a sentence. It stays where it stands, in either window, and so does what it would
+    // have taken the place of; a window that goes for another reason than the solver's press brings it home all the same.
+    private static void K2SurfacesAReasonKeepsTheBody()
+    {
+        const string why = "The claim is being written: finish its name first"; Safe.Reset();
+        var (surfaces, window) = K2SurfacesOf(); var claim = new K2SurfacesBody(surfaces, Surfaces.Analysis); var help = new K2SurfacesBody(surfaces, Surfaces.Textbook);
+        claim.Stays = why; Equal((surfaces.Show(Surfaces.Analysis), claim.Where, window.Open), (why, "main Main", false), "on the way there"); Equal(string.Join(" ", claim.Did), "settle", "what it was asked");
+        surfaces.Show(Surfaces.Textbook); int ways = help.Did.Count; Equal((surfaces.Show(Surfaces.Analysis), help.Where, help.Did.Count, window.Open), (why, "second Second", ways, true), "what stands there goes home for nothing");
+        claim.Stays = null; Equal(surfaces.Show(Surfaces.Analysis), null); claim.Stays = why; Equal((surfaces.Home(SurfaceEnd.Asked), claim.Where, window.Open), (why, "second Second", true), "on the way home");
+        Equal((surfaces.Run(Surfaces.CloseRow, null), surfaces.Show(Surfaces.Textbook), claim.Where, help.Where), (why, why, "second Second", "main Main"), "another one takes its place");
+        foreach (SurfaceEnd end in K2SurfacesEnds.Where(end => end != SurfaceEnd.Asked)) { surfaces.Home(end); Equal((claim.Where, window.Open), ("main Main", false), "a window that goes: " + end); claim.Stays = null; surfaces.Show(Surfaces.Analysis); claim.Stays = why; }
+        // The screen of the window goes while it says so: it comes home.
+        claim.During = () => surfaces.Home(SurfaceEnd.ScreenGone); Check(surfaces.Home(SurfaceEnd.Asked) is { } gone && gone != why, "nothing is said of the screen"); Equal((claim.Where, window.Open), ("main Main", false), "a screen that goes meanwhile");
+        // In a unit the first reason counts, and every part tells of its text; a question about all texts moves nothing.
+        var second = new K0Part(Parts.Box); var unit = new PartsTogether(new ISurfaceBody[] { claim, second }); Equal((unit.Settle(), second.Settled), (why, 1), "a unit"); surfaces.Settle(); Equal(claim.Where, "main Main"); Equal(Safe.Failures, 0, "a reason is a fault");
     }
 
     // Never 2: one surface at a time stands there, once, and a control that takes another's place meets it at home.
@@ -248,7 +266,7 @@ internal static partial class Program
         static void InOrder(string body, string what, params string[] words) { int at = 0; foreach (string word in words) { int next = body.IndexOf(word, at, StringComparison.Ordinal); Check(next >= 0, $"{what}: no \"{word}\" in its place"); at = next + word.Length; } }
         string panel = Repo("renderer/shell/project/Editor/EditorPanel.cs"), adapter = Repo("renderer/shell/project/ShellAdapters.Editor.cs"), services = Repo("renderer/shell/project/ShellAdapters.Services.cs"), session = Repo("renderer/shell/project/SessionServices.cs"), seat = Read("app/Chrome/Ui/LeavingSeat.cs");
         // Never 1: the text in the middle of an input method first, then the session; and a control that leaves by any other way tells of its text too.
-        InOrder(Body(seat, "public void Settle()"), "a surface's text", "HasImeText()", "ApplyIme();", "tells?.Invoke();", "part?.Settle();"); InOrder(panel, "a field that leaves the window", "_code.TreeExiting +=", "ShellAdapters.Services.Typed();");
+        InOrder(Body(seat, "public string? Settle()"), "a surface's text", "HasImeText()", "ApplyIme();", "tells?.Invoke();", "part?.Settle();"); InOrder(panel, "a field that leaves the window", "_code.TreeExiting +=", "ShellAdapters.Services.Typed();");
         InOrder(Body(seat, "public void Leave()"), "the selection goes along", "keep = new PartKeep(", "Detach(Held)"); InOrder(Body(seat, "public bool Stand("), "the selection comes along", "AddChild(Held)", "keep?.Back(into)"); InOrder(Body(panel, "public void Dispose()"), "the end of the core", "ShellAdapters.Surfaces.Put(Surfaces.Editor, null);", "ShellAdapters.Services.Edits(null);");
         // Never 2: the frame has the surface's seat, and never the body itself, so that a rebuild leaves the second window alone.
         InOrder(Body(adapter, "public Control Content("), "what the frame gets", "return ShellAdapters.Seat(Surfaces.Editor, \"Editor\", panel.Body, ShellAdapters.Services.Typed);"); Check(!Regex.IsMatch(Body(adapter, "public Control Content("), @"return panel\.Body"), "the frame gets the body");

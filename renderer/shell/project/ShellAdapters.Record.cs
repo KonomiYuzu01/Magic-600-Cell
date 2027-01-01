@@ -9,9 +9,8 @@ namespace Magic600.Shell;
 /// <summary>K2 gap package 11w: the record of the open solve, in the pane of the layout Finish and in a window beside the puzzle.</summary>
 internal interface IRecordAdapter : IShellAdapter
 {
-    /// <summary>Whether the window stands, whether it lies over a point of the frame, and its close, which says whether it stood.</summary>
+    /// <summary>Whether the window stands, and its close, which says whether it stood.</summary>
     bool InView { get; }
-    bool Covers(Vector2 at);
     bool Escape();
 
     /// <summary>The switch of the small marks for a whole solve: the light and the sentence.</summary>
@@ -48,7 +47,6 @@ internal sealed class RecordAdapter : IRecordAdapter, IRecordHost
     internal Action? Light { get; set; }
 
     private static double Now => Time.GetTicksMsec() / 1000.0;
-    public bool Covers(Vector2 at) => InView && _panel?.GetGlobalRect().HasPoint(at) == true;
     public bool Escape() => _window?.Close() == true;
     public bool Handles(string command, string? argument) => command is SolveRecord.Row or SolveRecord.Note or SolveRecord.Export;
 

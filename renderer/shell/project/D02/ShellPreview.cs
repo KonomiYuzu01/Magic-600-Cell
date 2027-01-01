@@ -76,8 +76,6 @@ namespace Magic600.Shell.D02
         internal bool Holds => Pending || Model.Working != null || unread != 0;
         // ADR-D03 C11: whether the script's pending overlay is switched on (preview.overlay.script.toggle flips it).
         internal bool ScriptOverlay => preview.Overlay;
-        // Whether the check list lies over a point of the frame.
-        internal static bool Listed(Vector2 at) => active is { bar: { } bar } && GodotObject.IsInstanceValid(bar) && bar.Look.IsVisibleInTree() && bar.Look.GetGlobalRect().HasPoint(at);
         internal static byte[]? Overlay => active?.overlay;
         internal static byte[]? MovingAt(ulong revision) =>
             active is { } current && current.Model.Pending is { Status: PreviewStatus.Ready } pending &&

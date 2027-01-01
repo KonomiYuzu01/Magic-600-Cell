@@ -20,7 +20,8 @@ internal sealed class PartKeep
 
     // `bodies` are about to leave their places. A field in one of them has the keyboard again afterwards; anything else only where `all` says
     // so, since a button that kept it would take the keys of the views.
-    public PartKeep(Viewport? port, IEnumerable<(Control Body, bool All)> bodies, Control frame)
+    // `owed`: what an earlier way could not give back, since nobody saw the field where it came to.
+    public PartKeep(Viewport? port, IEnumerable<(Control Body, bool All)> bodies, Control frame, PartKeep? owed = null)
     {
         this.port = port; if (port == null) return;
         Control? owner = port.GuiGetFocusOwner();
@@ -33,17 +34,20 @@ internal sealed class PartKeep
             // The scroll round it is the frame's, and is made anew.
             if (Round(body, frame) is { } outer && Of(outer) is var place && place != Vector2I.Zero) around.Add((body, place));
         }
+        if (field == null && owed?.field is { } waits && GodotObject.IsInstanceValid(waits) && bodies.Any(one => one.Body == waits || one.Body.IsAncestorOf(waits))) (field, editing) = (waits, owed.editing);
         switch (field)
         {
             case TextEdit text: if (text.HasImeText()) text.ApplyIme(); (deselects, text.DeselectOnFocusLossEnabled) = (text.DeselectOnFocusLossEnabled, false); break;
-            case LineEdit line: if (line.HasImeText()) line.ApplyIme(); editing = line.IsEditing(); (deselects, line.DeselectOnFocusLossEnabled) = (line.DeselectOnFocusLossEnabled, false); break;
+            case LineEdit line: if (line.HasImeText()) line.ApplyIme(); editing |= line.IsEditing(); (deselects, line.DeselectOnFocusLossEnabled) = (line.DeselectOnFocusLossEnabled, false); break;
         }
     }
 
-    // They stand in their new places. A field that is on no screen now does not take the keyboard, and keeps the rest until it is shown.
-    public void Back(Control frame)
+    // They stand in their new places. A field that is on no screen now does not take the keyboard, and keeps the rest until it is shown:
+    // false then, and the next way, or the same one once more, still has it to give.
+    public bool Back(Control frame)
     {
-        if (port == null) return;
+        if (port == null) return true;
+        bool seen = field == null || !GodotObject.IsInstanceValid(field) || field.IsInsideTree() && field.IsVisibleInTree();
         if (field != null && GodotObject.IsInstanceValid(field))
         {
             if (field.IsInsideTree() && field.IsVisibleInTree() && field.GetViewport().GuiGetFocusOwner() == null) field.GrabFocus();
@@ -56,6 +60,7 @@ internal sealed class PartKeep
         // A scroll that is out of the tree now keeps its place by itself.
         foreach (var (scroll, at) in within) if (GodotObject.IsInstanceValid(scroll) && scroll.IsInsideTree()) Reach(scroll, at);
         foreach (var (body, at) in around) if (GodotObject.IsInstanceValid(body) && body.IsInsideTree() && Round(body, frame) is { } outer) Reach(outer, at);
+        return seen;
     }
 
     internal static Vector2I Of(ScrollContainer scroll) => new(scroll.ScrollHorizontal, scroll.ScrollVertical);

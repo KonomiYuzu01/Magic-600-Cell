@@ -43,21 +43,21 @@ public sealed partial class LeavingSeat : VBoxContainer, ISurfaceBody
 
     public bool IsHome => Held.GetParent() == this;
 
-    public void Settle()
+    public string? Settle()
     {
         switch (Field())
         {
             case TextEdit text when text.HasImeText(): text.ApplyIme(); break;
             case LineEdit line when line.HasImeText(): line.ApplyIme(); break;
         }
-        tells?.Invoke(); part?.Settle();
+        tells?.Invoke(); return part?.Settle();
     }
 
     public void Leave()
     {
         part?.Leave();
         // A field that loses the focus gives up its selection, and a control that is taken out loses the focus.
-        if (Held.IsInsideTree()) keep = new PartKeep(Held.GetViewport(), new[] { (Held, true) }, this);
+        if (Held.IsInsideTree()) keep = new PartKeep(Held.GetViewport(), new[] { (Held, true) }, this, keep);
         if (IsHome && PartKeep.Round(this, null) is { } outer) scrolled = PartKeep.Of(outer);
         ChromeWidgets.Detach(Held); away.Visible = true;
     }
@@ -71,17 +71,22 @@ public sealed partial class LeavingSeat : VBoxContainer, ISurfaceBody
 
     public bool Home()
     {
-        if (!Stand(this)) return false;
-        if (part?.Home() != false) { Scrolls(); return true; }
-        ChromeWidgets.Detach(Held); away.Visible = true; return false;
+        // The part says first whether it comes. What it had in the other window is kept for that one then, and is given to no place that it leaves again.
+        if (part?.Home() == false) return false;
+        if (!Stand(this)) { part?.Leave(); return false; }
+        Scrolls(); return true;
     }
+    /// <summary>It came to a place that nobody saw, and its field has not had the keyboard again.</summary>
+    public bool Owes => keep != null;
+    /// <summary>The window is laid out again: a field that is seen now has the keyboard.</summary>
+    public void Again() { if (IsHome && keep?.Back(this) != false) keep = null; }
 
     /// <summary>The control stands in <paramref name="into"/>, as it was where it stood before. The second window takes it so.</summary>
     public bool Stand(Control into)
     {
         if (Held.GetParent() is { } old && old != into) return false;
         if (Held.GetParent() == null) into.AddChild(Held);
-        away.Visible = !IsHome; keep?.Back(into); keep = null;
+        away.Visible = !IsHome; if (keep?.Back(into) != false) keep = null;
         return Held.GetParent() == into;
     }
 

@@ -18,7 +18,7 @@ internal static class K0SeatsUi
     private const string Words = "first line\nsecond line\nthird line";
 
     // A part with what a solver may have begun in it: a line, a text and a long list.
-    private sealed class Dummy : IPartControl
+    internal sealed class Dummy : IPartControl
     {
         private readonly VBoxContainer body = new() { CustomMinimumSize = new Vector2(120, 120) };
         public string Words = ""; public bool Something = true;
@@ -41,13 +41,13 @@ internal static class K0SeatsUi
         public void Shown(bool on) { On = on; Told++; }
         public event Action? Changed;
         public void Tell() => Changed?.Invoke();
-        public void Settle() { }
+        public string? Settle() => Stays; public string? Stays;
         public void Leave() { }
-        public bool Home() => true;
+        public bool Comes = true; public bool Home() => Comes;
     }
 
     // `plain` under another name, whose views are round.
-    private sealed class Dress : IPartStyle
+    internal sealed class Dress : IPartStyle
     {
         private readonly PlainStyle plain; private readonly bool round;
         // The history as a ring round the pair.
@@ -81,7 +81,7 @@ internal static class K0SeatsUi
     }
 
     // A second window that lives inside the root's picture: the lane opens none on the screen.
-    private sealed class Aside : ISecondWindow
+    internal sealed class Aside : ISecondWindow
     {
         private readonly SceneTree tree;
         public Window? Open; public int Fronts; public string? Why; public readonly List<string> Wrong = new();
@@ -264,6 +264,8 @@ internal static class K0SeatsUi
         // The pointer over a view is the view's, also where the view stands in the hole of another part.
         async Task Reached(string style)
         {
+            // A room has the drawer again that it was left with: shut in every room, no room opens one.
+            foreach (string room in rooms) { await To(room); frame.CloseDrawer(); await Frames(2); }
             foreach (bool jumble in new[] { false, true })
             {
                 frame.Jumbling = jumble;

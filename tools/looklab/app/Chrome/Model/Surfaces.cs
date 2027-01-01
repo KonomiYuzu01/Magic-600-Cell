@@ -22,11 +22,12 @@ public enum SurfaceEnd { Asked, ScreenGone, Failed, Closing, OtherSolve }
 
 public interface ISurfaceBody
 {
-    // What was typed and not told yet, and a text in the middle of an input method, go to the document. The control stays where it is.
-    void Settle();
+    // What was typed and not told yet, and a text in the middle of an input method, go to the document. The control stays where it is. Null, or a
+    // sentence that says why it cannot be done now: the control then stays in the window where it stands, and the solver reads the sentence.
+    string? Settle();
     // The control leaves the window where it stands. Where it stands nowhere, nothing happens.
     void Leave();
-    // It stands in its place in the main window: whether it does.
+    // It comes to its place in the main window: whether it does. One that does not stays where it was, as if it had not been asked.
     bool Home();
 }
 
@@ -86,6 +87,8 @@ public sealed class Surfaces
     // As the main window calls the surface.
     public string Label(string surface) => words.GetValueOrDefault(surface) ?? Parts.Of(surface)?.Name ?? surface;
     public string NotOpen(string surface) => Label(surface) + " is not open here";
+    public string IsBack(string surface) => Label(surface) + " is back in the main window";
+    public ISurfaceBody? BodyOf(string surface) => bodies.GetValueOrDefault(surface);
     public string IsMain(string surface) => Label(surface) + " is in the main window already";
     public string NotMoved(string surface) => Label(surface) + " could not be moved and stays where it is";
     // What its place in the main window says meanwhile.
@@ -113,7 +116,10 @@ public sealed class Surfaces
     }
 
     // A question about all texts comes: each surface tells of its own, wherever it stands.
-    public void Settle() { foreach (ISurfaceBody body in bodies.Values.ToArray()) Safe.Raise(body.Settle); Safe.Raise(Settling); }
+    public void Settle() { foreach (ISurfaceBody body in bodies.Values.ToArray()) Told(body); Safe.Raise(Settling); }
+
+    // The text is told. Why it cannot be, in the control's words, or null. One that fails at it has said nothing, and holds nobody.
+    internal static string? Told(ISurfaceBody body) { string? no = null; Safe.Raise(() => no = body.Settle()); return string.IsNullOrWhiteSpace(no) ? null : no; }
 
     // The surface goes to the second window, and what stood there comes home. Why it did not, or null.
     public string? Show(string surface)
@@ -133,14 +139,17 @@ public sealed class Surfaces
 
     private string? Go(string surface, ISurfaceBody body)
     {
-        if (Second is { } other && !Back(other, bodies[other])) return NotMoved(other);
-        Safe.Raise(body.Settle);
+        // What cannot go now brings nothing home for it, and what cannot come home lets nothing take its place.
+        string? no = Told(body);
+        bool Ended() => due != null || bodies.GetValueOrDefault(surface) != body;
+        if (no == null && !Ended() && Second is { } other) no = Back(other, bodies[other], SurfaceEnd.Asked);
         // The host got the text, and it answers the keys on their way first: one of them may have opened another solve.
-        if (due != null || bodies.GetValueOrDefault(surface) != body)
+        if (Ended())
         {
             bool solve = due is null or SurfaceEnd.OtherSolve; due = null;
             return solve ? SessionRows.OtherSession : NotMoved(surface);
         }
+        if (no != null) return no;
         Second = surface;
         string? why;
         try { body.Leave(); why = Window!.Take(surface, body); }
@@ -157,14 +166,15 @@ public sealed class Surfaces
     {
         if (moving) { due ??= end; return null; }
         if (Second is not { } surface) return null;
-        bool came;
+        string? stays; SurfaceEnd? next;
         moving = true;
-        try { came = Back(surface, bodies[surface]); }
-        finally { (moving, due) = (false, null); }
-        if (!came) return NotMoved(surface);
+        try { stays = Back(surface, bodies[surface], end); }
+        finally { (moving, next, due) = (false, due, null); }
+        // The window ended while the surface said that it stays: now it has to come.
+        if (stays != null) return end == SurfaceEnd.Asked && next is { } ended && ended != SurfaceEnd.Asked ? Home(ended) : stays;
         Safe.Raise(Window!.Close);
         Safe.Raise(Changed);
-        string back = Label(surface) + " is back in the main window: ";
+        string back = IsBack(surface) + ": ";
         return end switch
         {
             SurfaceEnd.ScreenGone => back + "the screen of the second one is gone", SurfaceEnd.Failed => back + "the second one failed",
@@ -172,19 +182,20 @@ public sealed class Surfaces
         };
     }
 
-    // A control that cannot come home goes back into its window, which then stays: it is never in a window that goes.
-    private bool Back(string surface, ISurfaceBody body)
+    // A control that cannot come home goes back into its window, which then stays: it is never in a window that goes. Nor does one that says
+    // why it stays, where the solver asked; a window that goes for another reason brings it all the same. Why it stays, or null.
+    private string? Back(string surface, ISurfaceBody body, SurfaceEnd end)
     {
-        Safe.Raise(body.Settle);
+        if (Told(body) is { } no && end == SurfaceEnd.Asked) return no;
         bool left = false;
         try
         {
             body.Leave(); left = true;
-            if (body.Home()) { Second = null; return true; }
+            if (body.Home()) { Second = null; return null; }
         }
         catch (Exception error) { Safe.Report(error); }
         if (left) Safe.Raise(() => Window!.Take(surface, body));
-        return false;
+        return NotMoved(surface);
     }
 
     // Something for the surface came, as the line of a problem: its window comes forward where that is the second one.
