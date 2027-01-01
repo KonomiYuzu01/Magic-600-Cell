@@ -158,11 +158,10 @@ public sealed partial class PastViewPanel : VBoxContainer
 
     public PaneRect? StageRect()
     {
-        if (!IsInstanceValid(this) || !IsVisibleInTree() || !_view.CanBindPane) return null;
+        if (!IsInstanceValid(this) || !IsVisibleInTree() || !_view.WantsPane) return null;
         Rect2 r = _stage.GetGlobalRect(); int w = (int)MathF.Round(r.Size.X), h = (int)MathF.Round(r.Size.Y);
         return w > 0 && h > 0 ? new PaneRect((int)MathF.Round(r.Position.X), (int)MathF.Round(r.Position.Y), w, h) : null;
     }
 
-    public IEnumerable<Rect2> Openings() => StageRect() is { } r ? new[] { new Rect2(r.X, r.Y, r.Width, r.Height) } : Array.Empty<Rect2>();
-    public static Button Button(TokenSet t, string tip, Action press) => SessionWidgets.Tool(PastView.Icon, tip, t, press);
+    public IEnumerable<Rect2> Openings() => _view.CanBindPane && StageRect() is { } r ? new[] { new Rect2(r.X, r.Y, r.Width, r.Height) } : Array.Empty<Rect2>();
 }

@@ -18,6 +18,7 @@
 //! | IR | Operations |
 //! | --- | --- |
 //! | literal, function reference | `value` (the payload; 32 bytes for a function reference) |
+//! | `turn(cap, item)` | the two operands, then the `value` step of a one-letter menu literal (LB1.8) |
 //! | variable | `visit` (a borrow: no owner, no memory) |
 //! | `let` | `visit` (moves an owned value into its slot) or `alias` (retains a borrowed one); the body; at the end `scope_exit`, which releases the slot, after an `alias` when the result borrows part of the slot; a result that borrows the whole slot moves |
 //! | `if`, `match`, `and`, `or` | the condition, then `branch`; a match prices DET.62's equality against every arm |
@@ -160,6 +161,8 @@ pub mod code {
     pub const IR_REJECTED: &str = "LG4:input.ir_rejected";
     pub const NONCANONICAL_VALUE: &str = "PS1:input.noncanonical_value";
     pub const HOST_EXHAUSTED: &str = "KN7:resource_limit.host_exhausted";
+    /// A computed cap or item outside the numeric bounds of a menu literal (LB1.8).
+    pub const INVALID_LITERAL: &str = "LG1:syntax.invalid_literal";
     /// A menu word that is not a word of the run's pinned alphabet (LB1.8; LP2 draft).
     pub use crate::menu::INCOMPATIBLE_ALPHABET;
     /// A trace key under another header than the run's pinned relation, or none pinned (LB1.10; LP2 draft).
@@ -284,6 +287,23 @@ pub trait Host {
     fn declared(&mut self, _request: &Request) -> Option<QTy> {
         None
     }
+
+    /// Whether the run, which stands at `limit`, gets one more share of it (KN7.7, KN7.10; OV-11). `given` is how many
+    /// shares of this limit it has had. The call returns once the solver has answered, and the run keeps what it has
+    /// until then. A share is one act of the solver, so a host that cannot ask the solver says no, as by default: then
+    /// the run ends at its limit. A host that wraps another forwards the question.
+    fn more(&mut self, _limit: Limit, _given: u64) -> bool {
+        false
+    }
+}
+
+/// A limit at which a run can stand until the solver gives it another share (OV-11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// The run's own step budget. A share is as many steps again.
+    Steps,
+    /// The host's safety stop, which only the host's clock knows. A share is as much time again.
+    Time,
 }
 
 /// A host's refusal with its optional ERR.8 context (IR-15 draft).
@@ -395,10 +415,14 @@ pub struct Options<'a> {
     /// The independence relation the run pins for its trace keys (LB1.10; LP2 draft). Without one the run holds no
     /// trace key.
     pub relation: Option<&'a Relation>,
+    /// How many shares of steps the run takes at its limit without asking ([`Host::more`]): a repeat of a run takes as
+    /// many as the solver gave that run ([`Summary::shares`]), and ends where it ended.
+    pub shares: u64,
 }
 
 impl<'a> Options<'a> {
-    /// Test tariffs, rows kept, no seed, no interruption, no source ranges, no menu alphabet and no trace relation.
+    /// Test tariffs, rows kept, no seed, no interruption, no source ranges, no menu alphabet, no trace relation and no
+    /// share.
     pub fn new(limits: Amounts) -> Options<'a> {
         Options {
             limits,
@@ -410,6 +434,7 @@ impl<'a> Options<'a> {
             sources: None,
             menu: None,
             relation: None,
+            shares: 0,
         }
     }
 }
@@ -498,6 +523,8 @@ enum Kind {
     },
     /// A bounded loop (DET.55; LP2 draft): the `let` slot that holds the value so far.
     Repeat(usize),
+    /// A single computed letter of the pinned menu (LB1.8).
+    Turn,
     /// A sum value's construction (LG2.1; T1 draft): its type and its constructor.
     Construct {
         ty: SumTy,
@@ -1120,6 +1147,13 @@ impl Compiler {
                 kids(steps, expr.children());
                 Kind::Propose
             }
+            Expr::Construct { ty: Ty::MenuWord, ctor, args } if ctor == ir::MENU_TURN => {
+                if args.len() != 2 {
+                    return Err(rejected("turn takes a cap and an item"));
+                }
+                kids(steps, expr.children());
+                Kind::Turn
+            }
             Expr::Construct { ty, ctor, args } => {
                 let (ty, arity) = self.sum_ctor(ty, ctor)?;
                 if arity != args.len() {
@@ -1451,6 +1485,10 @@ struct Machine<'a> {
     children: u64,
     /// A stepped run's gate, which sees each boundary before its operation is admitted (EV2.12; LP4-5).
     gate: Option<&'a mut dyn Gate>,
+    /// How many steps a share is: the run's whole step budget.
+    share: u128,
+    /// How many shares the run takes without asking ([`Options::shares`]).
+    shares: u64,
 }
 
 /// The stop locator of an operation: the call path from the entry (each caller's call site, and each running loop's
@@ -1523,6 +1561,31 @@ impl<'a> Machine<'a> {
             let (at, source) = locate(loaded, frames, sources, node, op);
             return Err(self.meter.interrupted(why, &at, source.as_ref()));
         }
+        let ended = self.meter.charge_at(|| locate(loaded, frames, sources, node, op), kernel, memory, output);
+        match ended {
+            Err(stop) if stop.is_out_of_steps() => self.stand(stop, node, op, kernel, memory, output),
+            ended => ended,
+        }
+    }
+
+    /// The run stands at its step limit, before an operation that has cost nothing yet. With one more share, as many steps
+    /// as its budget had, the operation comes again; without one the run ends there with `stop` (KN7.7, KN7.10; OV-11).
+    #[cold]
+    fn stand(
+        &mut self,
+        stop: Stop,
+        node: Option<NodeId>,
+        op: &str,
+        kernel: u128,
+        memory: u128,
+        output: u128,
+    ) -> Result<(), Stop> {
+        let given = self.meter.shares();
+        if self.share == 0 || !(given < self.shares || self.host.more(Limit::Steps, given)) {
+            return Err(stop);
+        }
+        self.meter.share(self.share);
+        let (loaded, frames, sources) = (self.loaded, &self.frames, self.sources);
         self.meter.charge_at(|| locate(loaded, frames, sources, node, op), kernel, memory, output)
     }
 
@@ -1719,6 +1782,47 @@ impl<'a> Machine<'a> {
         self.enter(Some(n), *otherwise, args, captures, Vec::new())
     }
 
+    /// Written and computed letters take the same alphabet, before the value step (LB1.8).
+    fn alphabet(&self, n: NodeId, letters: &[[u32; 2]]) -> Result<&MenuAlphabet, Stop> {
+        self.menu
+            .filter(|menu| letters.iter().all(|&l| menu.holds(l)))
+            .ok_or_else(|| self.fail(Some(n), "value", code::INCOMPATIBLE_ALPHABET))
+    }
+
+    fn literal_value(&mut self, n: NodeId, value: Value) -> Result<(), Stop> {
+        let size = value.size();
+        self.charge(Some(n), "value", 0, size, 0)?;
+        let owners = self.own(size);
+        self.push(value, owners);
+        Ok(())
+    }
+
+    fn turn(&mut self, n: NodeId, args: Vec<Held>) -> Result<(), Stop> {
+        let index = |arg: &Held, field: &str| {
+            let Value::Int(i) = &arg.value else {
+                return Err(self.fail(Some(n), "turn", code::IR_REJECTED));
+            };
+            u32::try_from(&**i)
+                .ok()
+                .filter(|&x| x < ir::MENU_INDEX_LIMIT)
+                .ok_or_else(|| {
+                    // The place of a stop is kept and shown, so a number without measure is told by its size.
+                    let found = if i.bits() <= 128 { i.to_string() } else { format!("a number of {} bits", i.bits()) };
+                    self.fail(Some(n), &format!("turn({field}={found})"), code::INVALID_LITERAL)
+                })
+        };
+        // Loading checked the arity.
+        let letters = [[index(&args[0], "cap")?, index(&args[1], "item")?]];
+        let menu = self.alphabet(n, &letters)?;
+        let value = Value::menu_word(menu.shared_identity(), &letters)
+            .ok_or_else(|| self.fail(Some(n), "turn", code::IR_REJECTED))?;
+        self.literal_value(n, value)?;
+        for arg in args {
+            self.release(arg);
+        }
+        Ok(())
+    }
+
     fn eval(&mut self, n: NodeId) -> Result<(), Stop> {
         let loaded = self.loaded;
         let node = &loaded.nodes[n];
@@ -1728,12 +1832,10 @@ impl<'a> Machine<'a> {
                 // run before the step (LB1.8). A rotation request literal binds the menu the run pins (KN3.8; T3
                 // draft); a run that pins none is free mode, which pins no menu, and stops before the step (KN3.7).
                 let v = match v {
-                    Value::MenuWord(w) => match self.menu {
-                        Some(menu) if w.letters().iter().all(|&l| menu.holds(l)) => {
-                            Value::MenuWord(Arc::new(w.named(menu.shared_identity().clone())))
-                        }
-                        _ => return Err(self.fail(Some(n), "value", code::INCOMPATIBLE_ALPHABET)),
-                    },
+                    Value::MenuWord(w) => {
+                        let menu = self.alphabet(n, w.letters())?;
+                        Value::MenuWord(Arc::new(w.named(menu.shared_identity().clone())))
+                    }
                     Value::RotationRequest(r) => match self.menu {
                         Some(menu) => {
                             let identity = menu.shared_identity();
@@ -1749,10 +1851,7 @@ impl<'a> Machine<'a> {
                     },
                     v => v.clone(),
                 };
-                let size = v.size();
-                self.charge(Some(n), "value", 0, size, 0)?;
-                let owners = self.own(size);
-                self.push(v, owners);
+                self.literal_value(n, v)?;
             }
             Kind::Var(slot) => {
                 self.charge(Some(n), "visit", 0, 0, 0)?;
@@ -2019,6 +2118,7 @@ impl<'a> Machine<'a> {
             Kind::FileWrite { path } => self.output(n, Sink::File { path }, args.pop().expect("a value")),
             Kind::Propose => self.propose(n, args),
             Kind::ReadSnapshotWith { query, ty } => self.read_with(n, query, ty, args.pop().expect("an argument")),
+            Kind::Turn => self.turn(n, args),
             Kind::Construct { ty, ctor } => self.construct(n, ty, ctor, args),
             Kind::Kernel { op, ty } => self.kernel(n, *op, ty, args),
             Kind::UseExact(role) => {
@@ -3628,6 +3728,8 @@ impl Loaded {
                 Some(gate) => Some(gate),
                 None => None,
             },
+            share: options.limits.steps,
+            shares: options.shares,
         };
         let outcome = machine.start(f, input, options.seed);
         let Machine { meter, frames, values, .. } = machine;

@@ -103,7 +103,16 @@ StyledOut styledVs(uint vi : SV_VertexID, uint cell : SV_InstanceID) {
     uint slot = cell * 433 + stickerIds[vi];
     uint style = pieceStyle[slotPieces[slot]];
     ProductOut p;
+#ifdef M600_CACHED
+    VertexOut cached = m600_pass_vs(vi, cell);
+    p.position = cached.position;
+    p.projected = cached.projected;
+    p.colourClass = cached.colourClass;
+    p.marked = cached.marked;
+    p.instance = instanceIds[slot];
+#else
     if (sliceMode != 0) p = sliceVs(vi, cell, style); else p = productVs(vi, cell);
+#endif
     uint k = vi % 3;
     StyledOut result;
     result.position = p.position;
@@ -127,6 +136,16 @@ StyledOut styledVs(uint vi : SV_VertexID, uint cell : SV_InstanceID) {
     if (hides(style) && (style & ReferenceLine) == 0) result.position = float4(0, 0, -1, 1);
     return result;
 }
+#ifdef M600_PRODUCT
+[numthreads(64, 1, 1)]
+void m600_view_eval(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= M600_VERTICES) return;
+    float4 clip = styledVs(id.x, id.y).position;
+    // Reject finite points that overflow the viewport mapping too, before either consumer sees them.
+    bool invalid = clip.w > 0 && clip.z >= 0 && !all(isfinite(m600_pixel(clip)));
+    m600_store(id.y * M600_VERTICES + id.x, invalid ? 2u : 0u, clip);
+}
+#endif
 float2 patternRotate(float2 p, float angle) {
     float s, c;
     sincos(angle, s, c);
@@ -186,7 +205,12 @@ float4 styledPs(StyledOut input) : SV_Target {
     v.colourClass = input.colourClass;
     v.marked = input.marked;
     float shade = stickerShade(v.projected);
+#if defined(M600_PRODUCT) && defined(M600_STAGE_FRAGMENT)
+    float3 rgb = m600_fragment(float(v.colourClass), shade, v.projected.x, v.projected.y, v.projected.z, m600Time);
+    float4 colour = float4(all(isfinite(rgb)) ? saturate(rgb) : float3(0, 0, 0), 1);
+#else
     float4 colour = stickerColour(v, shade);
+#endif
     uint fill = input.style & 0xFF, outline = (input.style >> 8) & 0xFF;
     if ((tintMode & 1) != 0 && (fill & 15) != 0) {
         float4 tint = palette[fill & 15];

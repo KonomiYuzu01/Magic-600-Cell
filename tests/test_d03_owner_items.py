@@ -106,7 +106,7 @@ class Bindings(unittest.TestCase):
         shell = text(PROJECT / "Shell.cs")
         # Both followers see every event (no short-circuit), and a drag or a pan is no click.
         self.assertIn("var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));", shell)
-        self.assertIn("!_menuPointer && D02.ShellJumble.Pan.Follow(input, ViewAt, PaneSize, D02.ShellJumble.Zoom.Factor);",
+        self.assertIn("!_menuPointer && !_further.Owned && D02.ShellJumble.Pan.Follow(input, ViewAt, PaneSize, D02.ShellJumble.Zoom.Factor);",
                       shell)
         self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned && !carried:", shell)
         self.assertIn("if (GripClick(up, at)) GetViewport().SetInputAsHandled();", shell)
@@ -357,7 +357,6 @@ DOCK_SHARE = constant(FRAME, "DockShare")
 RIGHT_BELOW, LEFT_BELOW = constant(FRAME, "RightDockBelow"), constant(FRAME, "LeftDockBelow")
 REFERENCE = (constant(FIT, "ReferenceWidth"), constant(FIT, "ReferenceHeight"))
 LEAST, PAIR_SHARE = constant(FIT, "SideDockLeast"), constant(FIT, "PairShare")
-HAND_FLOOR = constant(FIT, "SideDockHandFloor")
 
 
 def px(token: str, scale: float) -> int:
@@ -393,30 +392,27 @@ def heights(parts: list, main: int, height: int) -> list:
     return out
 
 
-def side_dock(token: int, w: int, h: int, below: float, revealed: bool, rule: str) -> int:
+def side_dock(token: int, w: int, h: int, below: float, rule: str) -> int:
     """A side dock's shown panel width: 0 folded to its rail. "before" is the frame's rule until 1 December 2026,
     "after" FrameFit.SideDockFolds and SideDockWidth."""
     if rule == "before":
-        return 0 if w < below and not revealed else int(min(token, w * DOCK_SHARE))
+        return 0 if w < below else int(min(token, w * DOCK_SHARE))
     # Whole numbers first and one division, as FrameFit.ScaledWidth: a width on a whole pixel stays there.
     width = token * min(REFERENCE[0], w) * min(REFERENCE[1], h) / (REFERENCE[0] * REFERENCE[1])
-    folds = w < below or width < token * LEAST
-    if folds and not revealed:
+    if w < below or width < token * LEAST:
         return 0
-    if folds:  # opened by hand over the fold (O-2): it scales too, down to its hand floor
-        width = max(width, token * HAND_FLOOR)
     return math.ceil(min(width, w * DOCK_SHARE))
 
 
-def layout(w: int, h: int, scale: float = 1.0, revealed: bool = False, rule: str = "after") -> dict:
+def layout(w: int, h: int, scale: float = 1.0, rule: str = "after") -> dict:
     """The sample-mode solve workspace (library left, history right, the pair alone in the centre): the pair's area
     (the centre column's width times the pair split's height) over the client area. The centre column holds a top
     strip and a document row of one bar each, the pair with its head, the bars strip of two bars and the folded
     bottom dock's tabs; each strip's floor is one status line."""
     token, rail, line, bar = px("dock.width", scale), px("rail.width", scale), px("status.height", scale), \
         px("bar.height", scale)
-    left = side_dock(token, w, h, LEFT_BELOW, revealed, rule)
-    right = side_dock(token, w, h, RIGHT_BELOW, revealed, rule)
+    left = side_dock(token, w, h, LEFT_BELOW, rule)
+    right = side_dock(token, w, h, RIGHT_BELOW, rule)
     centre_width = w - 2 * rail - left - right
     centre_height = h - bar
     want = math.floor(centre_height * PAIR_SHARE)
@@ -431,11 +427,10 @@ class Windowed(unittest.TestCase):
         self.assertEqual(REFERENCE, (1920, 1080))
         self.assertIn("public static bool SideDockFolds(int tokenWidth, float windowWidth, float windowHeight, float below)",
                       FIT)
-        self.assertIn("double width = ScaledWidth(tokenWidth, windowWidth, windowHeight);", FIT)
-        self.assertIn("return (int)Math.Ceiling(Math.Min(width, windowWidth * share));", FIT)
+        self.assertIn("(int)Math.Ceiling(Math.Min(ScaledWidth(tokenWidth, windowWidth, windowHeight), windowWidth * share));", FIT)
         self.assertIn("FrameFit.SideDockFolds(Tokens.Px(\"dock.width\"), Window.X, Window.Y, side == DockSide.Right ? "
                       "RightDockBelow : LeftDockBelow);", FRAME)
-        self.assertIn("FrameFit.SideDockWidth(Tokens.Px(\"dock.width\"), window.X, window.Y, DockShare, folds)", FRAME)
+        self.assertIn("FrameFit.SideDockWidth(token, window.X, window.Y, DockShare)", FRAME)
         # The d02 dump's "folded" follows the frame's own rule.
         self.assertIn('json.WriteBoolean("folded", _frame.Folds(DockSide.Right));', text(D02 / "ShellJumble.cs"))
 
@@ -459,28 +454,14 @@ class Windowed(unittest.TestCase):
         docks = [(layout(*size)["left"], layout(*size)["right"]) for size in WINDOWS]
         self.assertEqual(docks, [(184, 184), (128, 128), (0, 0)])
 
-    def test_a_panel_opened_by_hand_over_the_fold_scales_with_the_window(self):
-        """ADR-D03 A4, the owner's pick O-2 (1): a side panel the person opens by hand over the fold (B31) scales with
-        the window like the automatic ones, never below its hand floor; narrower than an automatic panel's least
-        width, its contents keep that width and scroll sideways in the dock's scroll."""
-        self.assertIn("O-2 (1)", FIT)
-        self.assertIn("if (overFold) width = Math.Max(width, tokenWidth * SideDockHandFloor);", FIT)
-        self.assertIn("public static int SideDockContentLeast(int tokenWidth) => "
-                      "(int)Math.Ceiling(tokenWidth * SideDockLeast);", FIT)
-        self.assertIn("if (folds) panelBody.CustomMinimumSize = new Vector2(Math.Max(panelBody.CustomMinimumSize.X, "
-                      "FrameFit.SideDockContentLeast(Tokens.Px(\"dock.width\"))), panelBody.CustomMinimumSize.Y);", FRAME)
+    def test_a_panel_opened_over_the_fold_is_a_drawer_of_a_readable_width(self):
+        """The owner's Q2.1 (31 December 2026), in the place of O-2: the panel lies over the views and takes nothing from
+        them. The widths themselves are the window tests' (K2FrameADrawerCanBeRead)."""
+        self.assertNotIn("SideDockHandFloor", FIT)
+        self.assertIn("public static int Drawer(int windowWidth, int rails, int tokenWidth, int dragged) =>", FIT)
+        self.assertIn("bool overLeft = Drawn(DockSide.Left, atLeft), overRight = Drawn(DockSide.Right, atRight);", FRAME)
         self.assertIn('Name = "DockScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto', FRAME)
-        token, least = px("dock.width", 1.0), math.ceil(px("dock.width", 1.0) * LEAST)
-        widths = {size: layout(*size, revealed=True)["left"] for size in ((1280, 720), (1500, 600), (1500, 1080), (640, 360))}
-        self.assertEqual(widths, {(1280, 720): 82, (1500, 600): 80, (1500, 1080): 144, (640, 360): 46})
-        for size, width in widths.items():
-            # Narrower than before (the token width), so the views keep more of a small window.
-            self.assertLess(width, layout(*size, revealed=True, rule="before")["left"], size)
-            self.assertGreaterEqual(width, math.ceil(token * HAND_FLOOR), size)
-        # Where the panel is narrower than its contents' least width, they scroll sideways.
-        self.assertEqual([size for size, width in widths.items() if width < least], [(1280, 720), (1500, 600), (640, 360)])
-        # The views gain what the panel gives up.
-        self.assertGreater(layout(1280, 720, revealed=True)["share"], layout(1280, 720, revealed=True, rule="before")["share"])
+
 
 if __name__ == "__main__":
     unittest.main()

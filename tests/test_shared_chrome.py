@@ -242,11 +242,13 @@ class SessionCells(unittest.TestCase):
         model = CHROME / "Model" / "SessionCells.cs"
         sources = {path: text(path) for folder in (CHROME, SHELL / "project") for path in folder.rglob("*.cs")}
         for name, source in (("TimerCell", ui), ("SessionCell", ui), ("SessionTimer", model),
-                             ("SessionCellModel", model), ("CompletionLog", model), ("PracticeMark", model)):
+                             ("SessionCellModel", model), ("CompletionLog", model)):
             self.assertEqual([path for path, code in sources.items() if re.search(rf"\bclass {name}\b", code)], [source])
         self.assertIn("public CompletionLog? Completions", text(CHROME / "Ui" / "SessionPanels.cs"))
         for path in LIVE.rglob("*.cs"):
             code = text(path)
+            if path.name == "K2SightUi.cs":
+                continue  # It measures the shell's bar at the smallest window, so it puts the library's own clock there.
             for word in ("TimerCell", "SessionCell", "CompletionLog", "cell.timer", "cell.session"):
                 self.assertNotIn(word, code, path.name)
 
@@ -273,7 +275,7 @@ class MotionUses(unittest.TestCase):
         self.assertIn("a.Rewards = gallery.Motion.Rewards;", shell)
         self.assertIn("gallery.Motion.Rewards = look.Rewards;", shell)
         self.assertIn("history.Rewards = look.Marks(Occasions.Orbit);", shell)
-        self.assertIn('case "motion.reduced.set": appearance.Edit', shell)
+        self.assertIn('case "motion.reduced.set": RowsSettings.Edit("reduced_motion", asked, appearance', shell)
 
     def test_splitters_and_tuning_take_the_pointer_value(self):
         frame = text(CHROME / "Ui" / "ChromeFrame.cs")

@@ -31,6 +31,8 @@
 //! - An exit writes the session's own log, with the unsaved documents, beside the log that the solver chose. The next
 //!   opening of the session brings these drafts back as unsaved documents ([`SharedDocuments::restore`]). Nothing is written
 //!   over that log before, and a log or a draft that does not read is kept in a file beside it.
+//! - The unsaved documents do not wait for an exit: where the solve has its own folder, [`keeper`] writes what an exit keeps of
+//!   them while the program runs, by the same one rename ([`generation`]). The log itself is still the exit's.
 //! - What is told as saved has its name in a folder that was synced after that, and its place is free by then
 //!   ([`Files::write_at`]). An export is told as done at that moment ([`JobEnd`]), and not when its thread has ended. That
 //!   its folder was moved meanwhile is a second statement, which can come later ([`DocumentStore::moved`]).
@@ -46,12 +48,13 @@
 
 pub mod backup;
 pub(crate) mod generation;
+pub mod keeper;
 mod links;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -184,6 +187,8 @@ const PATIENCE: Duration = c600_command::documents::TURN_LIMIT;
 struct Queue<T> {
     taken: Mutex<(u64, Vec<(u64, T)>)>,
     left: Condvar,
+    /// How many wait now.
+    awaited: AtomicUsize,
 }
 
 /// The turn that an operation has in a [`Queue`], until it is dropped.
@@ -194,7 +199,12 @@ struct Turn<'a, T> {
 
 impl<T> Queue<T> {
     const fn new() -> Queue<T> {
-        Queue { taken: Mutex::new((0, Vec::new())), left: Condvar::new() }
+        Queue { taken: Mutex::new((0, Vec::new())), left: Condvar::new(), awaited: AtomicUsize::new(0) }
+    }
+
+    /// Whether an operation waits here. Work that can be done later gives its turn up then ([`keeper`]).
+    fn is_awaited(&self) -> bool {
+        self.awaited.load(Ordering::SeqCst) > 0
     }
 
     fn taken(&self) -> MutexGuard<'_, (u64, Vec<(u64, T)>)> {
@@ -203,6 +213,13 @@ impl<T> Queue<T> {
 
     /// Takes `item` once nothing is taken that is, or may be, the `same`; `None` when that lasts longer than `patience`.
     fn enter(&self, item: T, same: impl Fn(&T, &T) -> bool, patience: Duration) -> Option<Turn<'_, T>> {
+        struct Waits<'a>(&'a AtomicUsize);
+        impl Drop for Waits<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let mut waits = None;
         let end = Instant::now() + patience;
         let mut taken = self.taken();
         while taken.1.iter().any(|(_, one)| same(one, &item)) {
@@ -210,6 +227,10 @@ impl<T> Queue<T> {
             if patience.is_zero() {
                 return None;
             }
+            waits.get_or_insert_with(|| {
+                self.awaited.fetch_add(1, Ordering::SeqCst);
+                Waits(&self.awaited)
+            });
             let test = pass(Point::Waits);
             let again = match test {
                 Some(again) => again,
@@ -956,6 +977,25 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
     noted_log(kernel, table, history, &BTreeMap::new())
 }
 
+/// `value` as the log's `c600-json-1` holds it (FP.5, FP.6). A record of the session may have a number that is no integer, as
+/// the share of a pane in a layout or the size of a theme's text: the log has it as the display value `{"f64": …}`, bit for
+/// bit. An integer beyond 53 bits is `{"int": …}`.
+fn in_log(value: Value) -> Value {
+    let exact = |digits: String| json::object([("int", Value::String(digits))]);
+    match value {
+        Value::Int(n) if n.unsigned_abs() > (1 << 53) - 1 => exact(n.to_string()),
+        Value::Number(lexeme) => match lexeme.parse::<f64>().ok().filter(|number| number.is_finite()) {
+            _ if lexeme.bytes().all(|b| b.is_ascii_digit() || b == b'-') => exact(lexeme),
+            // Either zero is the positive one.
+            Some(number) => json::object([("f64", Value::String(format!("{:016x}", (number + 0.0).to_bits())))]),
+            None => Value::String(lexeme),
+        },
+        Value::Array(items) => Value::Array(items.into_iter().map(in_log).collect()),
+        Value::Object(fields) => Value::Object(fields.into_iter().map(|(name, value)| (name, in_log(value))).collect()),
+        other => other,
+    }
+}
+
 /// The records of the solver's own words: on a solve, on a step of it and on a macro, and the name of a marked place.
 const WORDS: [&str; 3] = [SOLVE_NOTE_PREFIX, NOTE_PREFIX, MARK_PREFIX];
 
@@ -1029,8 +1069,11 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
                 continue;
             }
             TransactionKind::Workspace if table.row(&t.row).is_some_and(|row| row.undo == UndoClass::Layout) => {
-                let records = Value::Array(t.records.iter().filter(goes).map(|r| r.to_json()).collect());
-                c.layout(&mut log, t.order, &t.row, json::object([("records", records)]));
+                // What no undo of the session reaches, as an arrangement by hand, is no step of the log either.
+                if t.stands_in(table).is_some() {
+                    let records = Value::Array(t.records.iter().filter(goes).map(|r| r.to_json()).collect());
+                    c.layout(&mut log, t.order, &t.row, json::object([("records", records)]));
+                }
                 continue;
             }
             TransactionKind::Workspace => {
@@ -1067,7 +1110,7 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
         };
         let state = c.state(&genesis.digest);
         let (what, value) = step;
-        let node = WorkspaceStep { parent: c.head.clone(), what, value };
+        let node = WorkspaceStep { parent: c.head.clone(), what, value: in_log(value) };
         c.node(&mut log, t.order, MoveAction::Workspace(node), state);
     }
     let state = c.state(&genesis.digest);
@@ -1134,7 +1177,7 @@ impl Conversion {
             parent: self.layout_head.clone(),
             what: row.to_owned(),
             origin: HAND_ORIGIN.to_owned(),
-            value,
+            value: in_log(value),
         };
         self.layout_parents.insert(id.clone(), self.layout_head.clone());
         self.layouts.insert(order, id.clone());
@@ -1355,6 +1398,7 @@ pub struct DocumentStore {
     admitted: Option<(String, Result<Source, Error>)>,
     checks: BTreeMap<(String, String), Check>,
     macro_checks: VecDeque<(String, CheckedFile, Result<MacroImportPlan, Error>)>,
+    /// How often the open documents changed.
     inventory: u64,
 }
 
@@ -1368,6 +1412,7 @@ impl DocumentStore {
         files: Box<dyn Files>,
         session_file: &str,
     ) -> DocumentStore {
+        let _ = place::started();
         DocumentStore {
             model: Model { kernel, table, profile: None },
             history: Arc::new(history),
@@ -1426,7 +1471,8 @@ impl DocumentStore {
     }
 
     /// Lets a session that converts to no log, one with Jumble on, exit with its journal alone (K2 P3): for a host whose
-    /// session keeps its journal in a lasting folder. No log keeps the open documents then, so unsaved ones stop the exit.
+    /// session keeps its journal in a lasting folder. When the solve has its own folder (`set_session_files`), unsaved
+    /// documents are kept in `saves/` as texts generations; otherwise unsaved documents stop the exit.
     pub fn exit_by_journal(&mut self) {
         self.by_journal = true;
     }
@@ -1750,9 +1796,14 @@ fn compiled_json(document: &str, compiled: &Compiled) -> Value {
     ])
 }
 
-/// A script's answer: the editor services diagnose it and never run it; it binds no state.
+/// A script's answer: the editor services diagnose it and never run it; it binds no state. `sha256` is of the file's
+/// bytes; the services read the text with plain line ends, as the editor's field gives it to them (LG1.3).
 fn script_json(document: &str, contents: Vec<u8>) -> Value {
     let sha256 = sha256_hex(&contents);
+    let contents = match String::from_utf8(contents) {
+        Ok(text) => text.replace("\r\n", "\n").into_bytes(),
+        Err(bytes) => bytes.into_bytes(),
+    };
     let source = c600_editor::Document::open(contents, c600_editor::Units::Utf8);
     let context = c600_editor::ModuleContext::new();
     let (passed, problems) = match c600_editor::diagnose(&source, source.digest(), &context) {
@@ -2314,14 +2365,24 @@ fn save_log(
 
 fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Value, Error> {
     let notice = Notice::default();
-    let chosen = held.with(|s| Ok(destination.or_else(|| s.saved_as.as_ref().map(|p| p.0.clone()))))?;
+    let (chosen, journal) =
+        held.with(|s| Ok((destination.or_else(|| s.saved_as.as_ref().map(|p| p.0.clone())), s.by_journal)))?;
     generation::require(held, chosen.is_none())?;
     let (live, snapshot) = held.with(|s| s.save_input())?;
+    let unsaved = live.unsaved();
+    let (bytes, left_out) = match live.written() {
+        Err(error) if chosen.is_none() && journal && error.code == layer_code::ROW_NOT_BUILT => {
+            let Some(input) = snapshot else { return Err(error) };
+            pass(Point::Taken);
+            input.prepare(None)?.commit(held, Some(&notice))?;
+            return logged(held, None, &notice);
+        }
+        other => other?,
+    };
     let (place, drafts) = match chosen {
         Some(place) => (place, None),
-        None => (claim(held, true)?.unwrap(), Some(live.unsaved() > 0)),
+        None => (claim(held, true)?.unwrap(), Some(unsaved > 0)),
     };
-    let (bytes, left_out) = live.written()?;
     pass(Point::Taken);
     save_log(held, place.clone(), &bytes, drafts, snapshot, (&mut Vec::new(), &notice))?;
     let answer = logged(held, Some((&place.name, &bytes)), &notice)?;
@@ -2643,14 +2704,24 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
             let mut unwritten = Value::Null;
             let answer = match bytes {
                 Err(error) if journal && error.code == layer_code::ROW_NOT_BUILT => {
-                    if unsaved > 0 {
-                        let detail = format!(
-                            "this session has no log to keep unsaved documents ({unsaved}): save or close them first"
-                        );
-                        return Err(report(Error::new(layer_code::CONFIRMATION_REQUIRED, detail), &written));
+                    if let Some(input) = snapshot {
+                        if unsaved > 0 || held.with(|s| Ok(s.drafts.saved_inventory != s.inventory))? {
+                            input
+                                .prepare(None)
+                                .and_then(|pending| pending.commit(held, Some(&notice)))
+                                .map_err(|e| report(e, &written))?;
+                        }
+                        logged(held, None, &notice)?
+                    } else {
+                        if unsaved > 0 {
+                            let detail = format!(
+                                "this session has no log to keep unsaved documents ({unsaved}): save or close them first"
+                            );
+                            return Err(report(Error::new(layer_code::CONFIRMATION_REQUIRED, detail), &written));
+                        }
+                        forget(held, &mut written, Some(&notice)).map_err(|e| report(e, &written))?;
+                        logged(held, None, &notice)?
                     }
-                    forget(held, &mut written, Some(&notice)).map_err(|e| report(e, &written))?;
-                    logged(held, None, &notice)?
                 }
                 Err(error) => return Err(report(error, &written)),
                 Ok(bytes) => {

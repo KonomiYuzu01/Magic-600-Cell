@@ -828,7 +828,9 @@ public partial class Shell : Control
         if (@event is InputEventMouseButton { ButtonIndex: MouseButton.Left } left)
             _contextMenuPress = contextMenuOpen && left.Pressed;
         // K2 P2: until the open solve is drawn, the pointer is on the picture of the earlier one and picks nothing there.
-        menuPointer |= !OfOpenSolve(@event);
+        // It is asked once: the answer for a release forgets the press.
+        bool earlier = !OfOpenSolve(@event);
+        menuPointer |= earlier;
         menuPointer |= let;
         // K2 P2: a press that did not go down in a view is not the view's, wherever it goes and ends.
         menuPointer |= RoutePointer(@event, let);
@@ -840,10 +842,10 @@ public partial class Shell : Control
         // Owner, 1 December 2026: right-drag rotates in 4D, left-drag in 3D, Ctrl+left-drag pans the view under the
         // press and Ctrl+right-drag is unbound; the release of a drag, a pan's included, is no click.
         var beforeTurns = _camera.Turns;
-        bool pastBlocked = contextMenuOpen || _contextMenuPress || !OfOpenSolve(@event) || let || _chrome?.Frame.OpenOverlay != null;
-        var pastTurned = !carried && TurnPast(@event, pastBlocked);
+        bool furtherBlocked = contextMenuOpen || _contextMenuPress || earlier || let || _chrome?.Frame.OpenOverlay != null;
+        var further = !carried && FollowFurther(@event, furtherBlocked);
         var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));
-        turned |= pastTurned;
+        turned |= further;
         if (_camera.Turns > beforeTurns)
         {
             _log?.Steps("camera_turn", qpc);
@@ -954,6 +956,7 @@ public partial class Shell : Control
         _camera.LetGo();
         D02.ShellLocal.Own.LetGo();
         D02.ShellJumble.Pan.LetGo();
+        _further.LetGo();
         if (_viewDrag.Release() && GetViewport().GuiIsDragging()) GetViewport().GuiCancelDrag();
     }
 
@@ -971,6 +974,7 @@ public partial class Shell : Control
         camera.Reset();
         D02.ShellJumble.Zoom.Reset(core);
         D02.ShellJumble.Pan.Reset(core);
+        if (local) D02.ShellLocal.Plan.Go(null);
         D02.ShellPick.DropClicks();
         return _localOpen && D02.ShellLocal.Linked;
     }
@@ -1005,7 +1009,7 @@ public partial class Shell : Control
         {
             return false;
         }
-        if (_pastDrag.Owned) return false;
+        if (_further.Owned) return false;
         if (D02.ShellLocal.Linked)
         {
             return _camera.Follow(input, point => InOpening(point) || InLocal(point));
@@ -1055,7 +1059,7 @@ public partial class Shell : Control
     /// pane, clamped by its pane and its zoom (<see cref="D02.ShellPan"/>).
     /// </summary>
     private bool Pan(InputEvent input) =>
-        !_menuPointer && D02.ShellJumble.Pan.Follow(input, ViewAt, PaneSize, D02.ShellJumble.Zoom.Factor);
+        !_menuPointer && !_further.Owned && D02.ShellJumble.Pan.Follow(input, ViewAt, PaneSize, D02.ShellJumble.Zoom.Factor);
 
     /// <summary>A view's pane in window pixels: Global's opening, or Local's drawn opening.</summary>
     private Vector2 PaneSize(ulong view)
@@ -1206,9 +1210,9 @@ public partial class Shell : Control
     private void SetPanes(HostLibrary library, Rect2I global, Magic600.Chrome.PaneLayout? layout)
     {
         var local = layout is null ? default : _chrome!.LocalOpening();
-        var globalPane = layout is null && previewPanes.Length == 0 && pastPane is null ? default : global;
+        var globalPane = layout is null && previewPanes.Length == 0 && pastPane is null && ownPane is null ? default : global;
         if (_paned == (globalPane, local) && _panedSplit == D02.ShellSlice.Split && _panedRaw == D02.ShellRaw.PaneKey
-            && _panedPast == pastPane && panedPreview.SequenceEqual(previewPanes))
+            && _panedPast == pastPane && _panedOwn == ownPane && panedPreview.SequenceEqual(previewPanes))
         {
             if (previewWaits) SetPreviewPanes(library, previewFirst);
             if (pastWaits) SetPastPane(library, pastFirst);
@@ -1217,7 +1221,8 @@ public partial class Shell : Control
         Require(library, "m6h_clear_pane", library.ClearPane(_host, 0));
         Require(library, "m6h_clear_pane", library.ClearPane(_host, 1));
         Require(library, "m6h_clear_pane", library.ClearPane(_host, 2));
-        if (previewPanes.Length > 0 || panedPreview.Length > 0 || pastPane is not null || _panedPast is not null)
+        if (previewPanes.Length > 0 || panedPreview.Length > 0 || pastPane is not null || _panedPast is not null
+            || ownPane is not null || _panedOwn is not null)
             Require(library, "m6h_clear_pane", library.ClearPane(_host, 3));
         uint nextPane = 1;
         if (layout is not null)
@@ -1259,13 +1264,14 @@ public partial class Shell : Control
                 D02.ShellPick.ViewMoved();
             }
         }
-        else if (previewPanes.Length > 0 || pastPane is not null)
+        else if (previewPanes.Length > 0 || pastPane is not null || ownPane is not null)
         {
             var g = global.Position - _area.Position;
             Require(library, "m6h_set_pane", library.SetPane(_host, 0, HostLibrary.View, g.X, g.Y, (uint)global.Size.X, (uint)global.Size.Y, 1));
         }
         SetPreviewPanes(library, nextPane);
         SetPastPane(library, nextPane + (uint)previewPanes.Length);
+        SetOwnPane(library, nextPane + (uint)previewPanes.Length + (pastPane is null ? 0u : 1u));
         _paned = (globalPane, local);
         _panedSplit = D02.ShellSlice.Split;
         _panedRaw = D02.ShellRaw.PaneKey;
@@ -1322,6 +1328,8 @@ public partial class Shell : Control
             GivenBack(dropped, Magic600.Chrome.MotionQueue.Unfinished);
         }
         if (what == NotificationWMWindowFocusOut) LetGo();
+        // The second window's editor may have had the front, so the whole program's loss of it counts too.
+        if (what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut) ShellAdapters.Services.LeavesFront();
         if (what == (int)NotificationWMCloseRequest && !GetTree().AutoAcceptQuit)
         {
             _unitClose = TakeUnitExternalClose();
@@ -1554,6 +1562,7 @@ public partial class Shell : Control
         var (area, layout) = Openings(global);
         (area, layout) = PreviewOpenings(global, area, layout);
         (area, layout) = PastOpenings(global, area, layout);
+        (area, layout) = OwnOpenings(global, area, layout);
         _steady = area == _wanted ? _steady + 1 : 0;
         _wanted = area;
         // The core refuses a surface under SA2_MIN_TEXTURE_PX (sa2_interop.h) on a side: a smaller opening (a frame
@@ -1656,6 +1665,7 @@ public partial class Shell : Control
                 D02.ShellJumble.Pan.Refit(view, PaneSize(view), D02.ShellJumble.Zoom.Factor(view));
                 SendPan(library, view);
             }
+            FollowOwnView(library);
             // ADR-D03 C23: the views' lines say the zoom the wheel asked for, and the limit's where it allows less.
             _chrome?.FollowViewLines();
         }

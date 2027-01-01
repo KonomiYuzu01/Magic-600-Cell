@@ -763,6 +763,9 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("take_program_job", false),
         ("finish_program_job", false),
         ("finish_program_job_with", false),
+        // OV-11: the host reports that a run stands at a limit. A turn ends it no more, and its word is still refused at
+        // another revision, as `finish_run` refuses it.
+        ("let_stand", false),
     ];
     // K2 P3: the host's document services, and the end of their jobs with a session.
     let documents =
@@ -827,6 +830,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let effort = [("watch_effort", false)];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
+        ("ahead.rs", &[]),
         ("check.rs", &check),
         ("completion.rs", &[]),
         ("computing.rs", &computing),
@@ -842,6 +846,7 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("library.rs", &library),
         ("lifecycle.rs", &lifecycle),
         ("listing.rs", &listing),
+        ("look.rs", &[]),
         ("macro_notes.rs", &[]),
         ("marks.rs", &[]),
         ("names.rs", &names),

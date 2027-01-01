@@ -16,20 +16,26 @@ internal sealed class PastAdapter : IPastHost
     private bool _openingPane;
     private Func<long, (int? Step, int Total)>? _describe;
     private Func<long?>? _selected, _present;
+    private Action<long?>? _told;
+    private long? _compared;
+
+    /// <summary>The entry whose state stands beside the present one, or null; Shown says that it is another now.</summary>
+    public long? Compared => _view.IsOpen ? _view.Wanted : null;
+    public Action? Shown { get; set; }
 
     public bool Handles(string command, string? arg) => PastView.Handles(command, arg);
     public string? Unavailable(string command, string? arg) => _view.Unavailable(command, arg, _seat?.Feed.Last != null);
     public void Take(CommandReceipt receipt) => _view.Take(receipt, this);
-    public void Closed() { _view.CloseSolve(this); DropPane(); }
+    public void Closed() { _view.CloseSolve(this); DropPane(); Tell(); }
     public void SelectionChanged(long? entry) => _view.Select(entry, this, UserEvent.Click("history"));
     public void Step(bool waits) => _view.Step(this, waits);
     public PaneRect? StageRect() => _panel?.StageRect();
     public void Room(bool hasSlot, bool fits) => _view.SetRoom(hasSlot, fits);
     public void BindFailed(string why) => _view.BindFailed(why);
-    public void Attach(AdapterSeat seat, Func<long, (int? Step, int Total)> describe, Func<long?> selected, Func<long?> present)
-    { (_seat, _describe, _selected, _present) = (seat, describe, selected, present); _view.Changed += Sync; seat.Frame.Model.Changed += LayoutChanged; if (seat.Feed.Last is { } last) _view.Take(last, this); }
+    public void Attach(AdapterSeat seat, Func<long, (int? Step, int Total)> describe, Func<long?> selected, Func<long?> present, Action<long?> told)
+    { (_seat, _describe, _selected, _present, _told) = (seat, describe, selected, present, told); _view.Changed += Sync; seat.Frame.Model.Changed += LayoutChanged; if (seat.Feed.Last is { } last) _view.Take(last, this); }
     public void Detach()
-    { if (_seat is { } seat) seat.Frame.Model.Changed -= LayoutChanged; _view.Changed -= Sync; _view.CloseSolve(this); DropPane(); (_seat, _describe, _selected, _present) = (null, null, null, null); }
+    { if (_seat is { } seat) seat.Frame.Model.Changed -= LayoutChanged; _view.Changed -= Sync; _view.CloseSolve(this); DropPane(); Tell(); (_seat, _describe, _selected, _present, _told) = (null, null, null, null, null); }
 
     public void Execute(string command, string? arg, UserEvent? asked)
     {
@@ -49,7 +55,12 @@ internal sealed class PastAdapter : IPastHost
 
     private void DropPane() { if (_panel == null) return; _seat?.Frame.RemovePane(HistoryViews.Pane); if (GodotObject.IsInstanceValid(_panel)) _panel.QueueFree(); _panel = null; }
     private void LayoutChanged() { if (!_openingPane && _view.IsOpen && _seat is { } s && !s.Frame.Model.IsOpen(HistoryViews.Pane)) { _view.Close(this, UserEvent.Click("pane close")); DropPane(); } }
-    private void Sync() { if (!_view.IsOpen) DropPane(); else _panel?.Refresh(); }
+    private void Sync() { if (!_view.IsOpen) DropPane(); else _panel?.Refresh(); Tell(); }
+    // Q1.4: the band above the views says that one view shows the past, and of when.
+    private void Band() => _seat?.Frame.States.Say(Special.Past, StateBand.Past(_view.IsOpen, _view.IsOpen ? _view.HeadLine(_describe ?? (_ => (null, 0))) : ""), () => Execute(HistoryViews.CloseRow, null, UserEvent.Click("band")));
+    // The list was read: the step's number may be known now.
+    public void Redraw() { _panel?.Refresh(); Band(); }
+    private void Tell() { Band(); if (Compared == _compared) return; _compared = Compared; _told?.Invoke(_compared); Shown?.Invoke(); }
 
     public string? OpenView(string view, string source, UserEvent? asked) => _seat is not { } seat ? SessionRows.NoSession
         : PastView.NotOpened(seat.Send(HistoryViews.OpenRow, $"{{\"view\":\"{view}\",\"source\":{{\"built_in\":\"{source}\"}}}}", asked));
@@ -64,7 +75,7 @@ internal sealed class PastAdapter : IPastHost
 
 public partial class Shell
 {
-    private readonly PastDrag _pastDrag = new();
+    private readonly D02.ShellFurther _further = new();
     private PaneSpec? pastPane, _panedPast;
     private uint pastFirst;
     private bool pastWaits;
@@ -79,9 +90,9 @@ public partial class Shell
         bool split = main != null && (D02.ShellRaw.On ? D02.ShellRaw.PaneKey.Antipode : D02.ShellSlice.Split);
         if (PastView.AllocatePaneSlot(primary.Length + (split ? 1 : 0) + previews.Length, true) is null) { ShellAdapters.Past.Room(false, true); return (area, main); }
         var size = DisplayServer.WindowGetSize();
-        bool fits = ViewPanes.Inside(new PaneRect(0, 0, size.X, size.Y), rect);
+        bool fits = ViewPanes.Inside(new PaneRect(0, 0, size.X, size.Y), rect) && !primary.Concat(previews).Any(p => p.Rect.Overlaps(rect));
         ShellAdapters.Past.Room(true, fits);
-        if (!fits || primary.Concat(previews).Any(p => p.Rect.Overlaps(rect))) return (area, main);
+        if (!fits) return (area, main);
         var all = ViewPanes.Layout(primary.Concat(previews).Append(new PaneSpec("History", rect)).ToArray());
         var s = all.Surface; previewPanes = all.Panes.Skip(primary.Length).Take(previews.Length).ToArray(); pastPane = all.Panes[^1];
         return (new Rect2I(s.X, s.Y, s.Width, s.Height), main == null ? null : new PaneLayout(s, all.Panes.Take(primary.Length).ToArray()));
@@ -99,13 +110,13 @@ public partial class Shell
         _panedPast = pastPane;
     }
 
-    private bool InPast(Vector2 point) => ShellAdapters.Past.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;
+    private bool InPast(Vector2 point) => _panedPast is not null && ShellAdapters.Past.StageRect() is { } r && point.X >= r.X && point.Y >= r.Y && point.X < r.X + r.Width && point.Y < r.Y + r.Height;
 
-    private bool TurnPast(InputEvent input, bool blocked)
-    {
-        bool isPress = input is InputEventMouseButton { Pressed: true }, isRel = input is InputEventMouseButton { Pressed: false }, isMot = input is InputEventMouseMotion;
-        int btn = input is InputEventMouseButton b ? (b.ButtonIndex == MouseButton.Left ? 1 : b.ButtonIndex == MouseButton.Right ? 2 : 0) : 0;
-        bool ctrl = input is InputEventMouseButton bc && bc.CtrlPressed, inPast = input is InputEventMouseButton bp && _camera.Armed == D02.ShellCamera.DragKind.None && InPast(bp.Position);
-        return _pastDrag.Follow(blocked, isPress, isRel, isMot, btn, ctrl, inPast, () => _camera.Follow(input, InPast), _camera.LetGo);
-    }
+    private bool InPreview(Vector2 point) => !previewWaits && panedPreview.Any(pane => pane.Rect.Contains((int)point.X - _area.Position.X, (int)point.Y - _area.Position.Y));
+
+    // A further pane is drawn there and nothing of the window lies over it. Each has Global's camera, zoom and pan (ShellFurther).
+    private bool InFurther(Vector2 point) => (InPast(point) || InOwn(point) || InPreview(point)) && _chrome?.Routes.Free(point) != false;
+
+    private bool FollowFurther(InputEvent input, bool blocked) => _further.Follow(input, blocked, InFurther, HostLibrary.View, _camera,
+        D02.ShellJumble.Pan, PaneSize, D02.ShellJumble.Zoom.Factor, D02.ShellJumble.Zoom.Follow);
 }

@@ -2,6 +2,12 @@
 //! Its serial orders commits. The previous immutable file remains live until
 //! the next replacement has crossed the directory barrier. Neither a newer
 //! journal nor an unselected file is a reason to change the selection.
+//!
+//! Every selection names the session's log that lay beside it, whoever wrote it: an exit the one that it just wrote, all
+//! others the last one that this opening knows, and none where there was none. So a log that the selection does not name
+//! came after it, from an exit that did not come to its selection, and is never written over unseen ([`look`]). The name
+//! alone does not say that the log has the selected texts: whoever takes them from it compares first ([`same_texts`],
+//! [`recover`]).
 use super::backup::{check_stop, stale};
 use super::*;
 use crate::command_store::{io as storage, object_name};
@@ -17,6 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const SELECTED: &str = "recovery.json";
 const STAGED: &str = "documents";
 const NUMBERED: &str = "numbered";
+/// How many selections of its own an opening knows again.
+const KNOWN_HEADS: usize = 8;
 type Stop = AtomicBool;
 type Res<T> = Result<T, Error>;
 #[derive(Clone, Default)]
@@ -84,6 +92,7 @@ pub(super) struct Artifact {
     pub(super) file: String,
     digest: String,
     manifest: Option<String>,
+    /// The SHA-256 of the session's log that lay beside the texts when they were selected. An archive names none.
     native: Option<String>,
 }
 impl Artifact {
@@ -179,7 +188,7 @@ impl Head {
             ReadOutcome::Damaged(_) => Err(bad()),
         }
     }
-    fn commit(&self, h: &mut impl Held, c: CommitArg<'_>, p: &mut Pending, f: Chk<'_>) -> Res<()> {
+    fn commit(&self, h: &mut impl Held, c: CommitArg<'_>, p: &mut Pending, f: Chk<'_>, stop: &Stop) -> Res<()> {
         let (r, pl, notice, num, menu) = c;
         let Some(place) = pl.acquire(&FsFiles::of(r.clone()), SELECTED)? else { return Err(stale()) };
         let mut rej = None;
@@ -201,8 +210,10 @@ impl Head {
         if !p.keep {
             return Err(storage(e));
         }
-        let (err, good) =
-            (Error::new(layer_code::COMMIT_FATE, "document selection durability is uncertain"), find_good(h, menu));
+        let (err, good) = (
+            Error::new(layer_code::COMMIT_FATE, "document selection durability is uncertain"),
+            find_good(h, menu, stop),
+        );
         h.with(|s| {
             menu.inspect(|m| s.drafts.menu = Some((*m).clone()));
             (s.drafts.opening, s.drafts.good) = (Opening::Refused(err.clone()), good);
@@ -318,6 +329,11 @@ pub(crate) fn folder_tabs(r: &HistoryReader, b: &Backup<'_>, folder: &Path, stop
     let ok = tabs.as_ref().is_some_and(|s| s.tabs.iter().all(|t| t.dirty && t.name.is_none()));
     Ok((tabs, head.current.and_then(|i| i.native).filter(|_| ok), sel))
 }
+/// Whether the log in `bytes` has the very texts `tabs`, as the one has that an exit wrote with its selection.
+pub(crate) fn same_texts(bytes: &[u8], tabs: &Tabs) -> bool {
+    let log = c600_log::read(bytes).ok().map(Tabs::known);
+    log.is_some_and(|(log, unknown)| unknown.is_none() && tabs_same(&log, tabs))
+}
 /// A folder confirmed nothing: an error where no one tells it.
 fn tell(notice: Option<&Notice>) -> io::Result<()> {
     notice.map(Notice::set).ok_or_else(|| io::Error::other(place::UNCONFIRMED_BARRIER))
@@ -363,8 +379,9 @@ pub(super) fn restore(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: 
         Ok(())
     })();
     if let Err(e) = &attempt {
+        // A stop during the look at the other generations ends that look, and does not take the place of the error.
         let op = if stop.load(Ordering::Acquire) { Opening::Refused(e.clone()) } else { Opening::Unread(e.clone()) };
-        let good = find_good(held, eff_menu.as_ref());
+        let good = find_good(held, eff_menu.as_ref(), stop);
         return held.with(|s| Ok((s.drafts.good, s.drafts.opening) = (good, op))).and(attempt);
     }
     (sweep_if_locked(held), look(held, stop, make)).1
@@ -385,9 +402,9 @@ fn record_kept(s: &mut DocumentStore, name: String) {
         s.drafts.kept.push(name);
     }
 }
-fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(String, Tabs)>, Vec<String>)> {
+fn generations(root: &Root, skip: Option<&str>, stop: &Stop) -> Res<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    for entry in std::fs::read_dir(&c.2.path).map_err(storage)? {
+    for entry in std::fs::read_dir(&root.path).map_err(storage)? {
         check_stop(stop)?;
         if let Ok(n) = entry.map_err(storage)?.file_name().into_string() {
             if is_gen_name(&n) && Some(n.as_str()) != skip {
@@ -395,8 +412,11 @@ fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(
             }
         }
     }
+    Ok(names)
+}
+fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(String, Tabs)>, Vec<String>)> {
     let (mut whole, mut unpinned) = (Vec::new(), Vec::new());
-    for name in &names {
+    for name in &generations(c.2, skip, stop)? {
         match read_art(c, name, None, stop) {
             Ok(ReadOutcome::Whole(tabs)) => whole.push((name.clone(), tabs)),
             Ok(ReadOutcome::Missing | ReadOutcome::Damaged(_)) => {}
@@ -406,14 +426,25 @@ fn scan_saves(c: ReadCtx<'_, '_>, skip: Option<&str>, stop: &Stop) -> Res<(Vec<(
     }
     Ok((whole, unpinned))
 }
-fn find_good(held: &mut impl Held, menu: Option<&IdentityBlock>) -> Vec<String> {
+/// The generations and the log that read, for a person to choose from. One that does not read is passed over; a stop ends
+/// the look without any.
+fn find_good(held: &mut impl Held, menu: Option<&IdentityBlock>, stop: &Stop) -> Vec<String> {
+    if stop.load(Ordering::Acquire) {
+        return vec![];
+    }
     let Ok((Some(dir), r, k, p, log, m)) = held.with(|s| Ok(store_ctx(s))) else { return vec![] };
     let Some(root) = saves_root(&dir, false).ok().flatten() else { return vec![] };
     let disk = Fs::new(p, crate::fresh::one_name);
     let b = Backup::new(&k, menu.or(m.as_ref()), &disk);
-    let res = scan_saves((&r, &b, &root), None, &Stop::new(false));
-    let mut g: Vec<_> = res.map(|(w, _)| w.into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
-    let b_log = root.file(&log).and_then(std::fs::read).ok();
+    let mut g: Vec<_> = generations(&root, None, stop).unwrap_or_default().into_iter().collect();
+    g.retain(|n| matches!(read_art((&r, &b, &root), n, None, stop), Ok(ReadOutcome::Whole(_))));
+    if stop.load(Ordering::Acquire) {
+        return vec![];
+    }
+    let b_log = root.file(&log).ok().and_then(|p| read_raw(&p, stop).ok().flatten()).map(|(_, b)| b);
+    if stop.load(Ordering::Acquire) {
+        return vec![];
+    }
     if b_log.and_then(|x| c600_log::read(&x).ok()).is_some_and(|l| Tabs::known(l).1.is_none()) {
         g.push(log);
     }
@@ -475,13 +506,18 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     let whole_log = if let LogState::Parsed(d, _, t, false) = &log_out { Some((d.as_str(), t)) } else { None };
     let mut proven = None;
     if let ReadOutcome::Whole(h) = &head_out {
-        let nat = h.current.as_ref().and_then(|c| c.native.as_deref());
-        proven = nat.and_then(|n| whole_log.filter(|(d, _)| *d == n).map(|(_, t)| (log_name.clone(), t.clone())));
-        for a in [&h.previous, &h.retiring].into_iter().flatten() {
-            if proven.is_none() && unpinned.contains(&a.file) {
+        // From the newest to the oldest: its texts, and then the log that it names. Where the one before names the same log,
+        // that log is older than the one before.
+        let line: Vec<_> = [&h.current, &h.previous, &h.retiring].into_iter().flatten().collect();
+        for (at, a) in line.iter().enumerate() {
+            if proven.is_none() && at > 0 && unpinned.contains(&a.file) {
                 return Err(id_err());
             }
-            proven = proven.or_else(|| whole_files.iter().find(|(n, _)| n == &a.file).cloned());
+            let came = line.get(at + 1).is_none_or(|before| before.native != a.native);
+            let log = whole_log.filter(|(d, _)| came && a.native.as_deref() == Some(*d));
+            proven = proven
+                .or_else(|| whole_files.iter().find(|(n, _)| n == &a.file).cloned())
+                .or_else(|| log.map(|(_, t)| (log_name.clone(), t.clone())));
         }
     }
     let chosen = if let Some(want) = pick {
@@ -509,13 +545,16 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     let chosen_tabs = Hashed::of(chosen_tabs, stop)?;
     // What is written is a snapshot of the open documents with the chosen texts beside them. In this one step the store is
     // as it was again: the texts join it only once they are selected, beside whatever is open by then.
-    let (input, taken) = held.with(|s| {
+    let (mut input, taken) = held.with(|s| {
         let saved = (s.documents.clone(), s.active.clone(), s.numbers, s.inventory, s.drafts.clone());
         chosen_tabs.join(s);
         let input = Input::take(s);
         (s.documents, s.active, s.numbers, s.inventory, s.drafts) = saved;
         Ok((input?.unwrap(), s.inventory))
     })?;
+    if let LogState::Own(d, _) | LogState::Parsed(d, ..) | LogState::Damaged(d, _) = &log_out {
+        input.log = Some(d.clone());
+    }
     let final_tabs = input.snapshot.tabs.clone();
     check_stop(stop)?;
     let mut prepared = input.prepare(None)?;
@@ -581,9 +620,13 @@ pub(super) fn recover(held: &mut impl Held, pick: Option<&str>, menu: Option<&Id
     }
     let next = Head::default().next(prepared.artifact)?;
     let next_digest = next.current.as_ref().unwrap().digest.clone();
-    next.commit(held, (&root, &places, notice, true, eff_menu.as_ref()), &mut prepared.pending, &mut |p| {
-        (cur_rec(p).map_err(storage)? == prior_rec).then_some(()).ok_or_else(stale)
-    })?;
+    next.commit(
+        held,
+        (&root, &places, notice, true, eff_menu.as_ref()),
+        &mut prepared.pending,
+        &mut |p| (cur_rec(p).map_err(storage)? == prior_rec).then_some(()).ok_or_else(stale),
+        stop,
+    )?;
     held.with(|s| {
         s.drafts.menu = eff_menu.or_else(|| s.drafts.menu.take());
         // What was typed, made or closed since the snapshot stays, and is still to be saved.
@@ -635,9 +678,10 @@ fn look(held: &mut impl Held, stop: &Stop, make: bool) -> Res<()> {
             }
             LogState::Parsed(d, bytes, tabs, unk) => {
                 let same = selected.as_ref().is_some_and(|item| item.native.as_ref() == Some(&d));
-                // The selection names the log that was written just before it. Another one is newer, from a save that
-                // did not come to its selection, or not this program's: its texts are kept before a save writes over it.
-                let other = !same && selected.as_ref().is_some_and(|item| item.native.is_some());
+                // Every selection but an archive names the log that lay beside it, or that there was none. Another one is
+                // newer, from a save that did not come to its selection, or not this program's: its texts are kept before
+                // a save writes over it.
+                let other = !same && selected.as_ref().is_some_and(|item| item.manifest.is_none());
                 let covered = |s: &DocumentStore| {
                     s.drafts.selected_tabs.as_ref().is_some_and(|(_, texts)| tabs_covered(&tabs, texts))
                 };
@@ -737,6 +781,7 @@ fn sweep_if_locked(held: &mut impl Held) {
     }) else {
         return;
     };
+    place::sweep_solve_temps(&folder);
     let Some(root) = saves_root(&folder, false).ok().flatten() else { return };
     if Head::read(&root).ok().as_ref() != Some(&head) {
         return;
@@ -808,21 +853,30 @@ impl Drop for Pending {
 }
 type PubArg<'a> = ((Artifact, Option<Vec<Tab>>), (u64, Option<&'a Notice>), Option<&'a IdentityBlock>);
 type Val<'a> = &'a mut dyn FnMut() -> Res<()>;
-pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p: &mut Pending) -> Res<()> {
+pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p: &mut Pending, stop: &Stop) -> Res<()> {
     let ((artifact, tabs), (inventory, notice), menu) = a;
     if let Some(m) = menu {
         h.with(|s| Ok(s.drafts.menu = Some(m.clone())))?;
     }
     let (places, old) = h.with(|s| Ok((s.places.clone(), s.drafts.opening.ready()?.clone())))?;
     if old.current.is_none() {
-        look(h, &Stop::new(false), false)?;
+        look(h, stop, false)?;
     }
     let _ = links::keep(h, r);
     let (next_digest, next) = (artifact.digest.clone(), old.next(artifact)?);
-    h.with(|s| Ok(s.drafts.written_heads.push(next.clone())))?;
-    next.commit(h, (r, &places, notice, old.serial <= 1, menu), p, &mut |_| {
-        (old == Head::read(r)?).then_some(()).ok_or_else(stale).and_then(|()| f())
+    h.with(|s| {
+        // A selection that may not have lasted is the last one or the one before it: a long session forgets the others.
+        let heads = &mut s.drafts.written_heads;
+        heads.drain(..heads.len().saturating_sub(KNOWN_HEADS));
+        Ok(heads.push(next.clone()))
     })?;
+    next.commit(
+        h,
+        (r, &places, notice, old.serial <= 1, menu),
+        p,
+        &mut |_| (old == Head::read(r)?).then_some(()).ok_or_else(stale).and_then(|()| f()),
+        stop,
+    )?;
     h.with(|s| {
         if let Some(tabs) = tabs {
             s.drafts.selected_tabs = Some((next_digest, tabs));
@@ -834,9 +888,24 @@ pub(super) fn publish(h: &mut impl Held, r: &Root, a: PubArg<'_>, f: Val<'_>, p:
 }
 
 pub(super) struct Input {
-    inventory: u64,
+    pub(super) inventory: u64,
     folder: PathBuf,
-    snapshot: Tabs,
+    pub(super) snapshot: Tabs,
+    /// The session's log that lies in the folder, as far as this opening knows ([`Drafts::seen`]).
+    log: Option<String>,
+}
+/// Says between two steps of a writing whether it goes on. An error ends it, with nothing selected and nothing left behind.
+type Go<'a> = &'a dyn Fn() -> Res<()>;
+/// A file that is written only while the writing goes on.
+struct While<'a>(&'a mut std::fs::File, Go<'a>);
+impl io::Write for While<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        (self.1)().map_err(|e| io::Error::other(e.detail))?;
+        self.0.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 pub(super) struct Prepared {
     inventory: u64,
@@ -847,8 +916,13 @@ pub(super) struct Prepared {
 }
 impl Prepared {
     pub(super) fn commit(self, held: &mut impl Held, notice: Option<&Notice>) -> Res<()> {
+        self.commit_while(held, notice, &|| Ok(()))
+    }
+    /// Asks `go` last when nothing but the rename is left to do.
+    pub(super) fn commit_while(self, held: &mut impl Held, notice: Option<&Notice>, go: Go<'_>) -> Res<()> {
         let Self { inventory, root, artifact, tabs, mut pending } = self;
-        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || Ok(()), &mut pending)
+        let stop = Stop::new(false);
+        publish(held, &root, ((artifact, Some(tabs)), (inventory, notice), None), &mut || go(), &mut pending, &stop)
     }
 }
 impl Input {
@@ -856,10 +930,14 @@ impl Input {
         let Some(folder) = &s.private else { return Ok(None) };
         let mut snapshot = s.snapshot()?;
         snapshot.preferences = None;
-        Ok(Some(Self { inventory: s.inventory, folder: folder.clone(), snapshot }))
+        Ok(Some(Self { inventory: s.inventory, folder: folder.clone(), snapshot, log: s.drafts.seen.clone() }))
     }
+    /// `native` is the log that is written with these texts, just before they are selected.
     pub(super) fn prepare(self, native: Option<&[u8]>) -> Res<Prepared> {
-        let Self { inventory, folder, snapshot } = self;
+        self.prepare_while(native, &|| Ok(()))
+    }
+    pub(super) fn prepare_while(self, native: Option<&[u8]>, go: Go<'_>) -> Res<Prepared> {
+        let Self { inventory, folder, snapshot, log } = self;
         let root = saves_root(&folder, true).map_err(storage)?.unwrap();
         place::sync_dir(&folder, true).map_err(storage)?;
         let (file, path, mut out) = loop {
@@ -872,15 +950,64 @@ impl Input {
             }
         };
         let mut pending = Pending::new(path.clone())?;
-        let digest = snapshot.write_framed(&mut out)?;
-        place::durable_step("texts_write", &path);
+        let digest = snapshot.write_framed(&mut While(&mut out, go))?;
+        (place::durable_step("texts_write", &path), go()?);
         (out.sync_all().map_err(storage)?, place::durable_step("texts_sync", &path));
-        drop(out);
-        (root.sync().map_err(storage)?, pending.seal()?);
+        (drop(out), go()?);
+        (root.sync().map_err(storage)?, pending.seal()?, go()?);
         if fingerprint(&path, &Stop::new(false))? != digest {
             return Err(Error::new(DIGEST, "document generation readback"));
         }
-        let artifact = Artifact { file, digest, manifest: None, native: native.map(sha256_hex) };
+        let artifact = Artifact { file, digest, manifest: None, native: native.map(sha256_hex).or(log) };
         Ok(Prepared { inventory, root, artifact, tabs: snapshot.tabs, pending })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{disk::FsDisk, JournalStore};
+
+    /// A store whose stop is raised at its use of this number.
+    struct Late<'a>(&'a mut DocumentStore, &'a Stop, usize, usize);
+    impl Held for Late<'_> {
+        fn with<T>(&mut self, f: impl FnOnce(&mut DocumentStore) -> Res<T>) -> Res<T> {
+            self.3 += 1;
+            if self.3 == self.2 {
+                self.1.store(true, Ordering::Release);
+            }
+            f(self.0)
+        }
+    }
+
+    /// The selection does not read, and the stop comes while the other generations are looked for: the answer and the
+    /// store say what does not read, and not that somebody stopped it.
+    #[test]
+    fn a_stop_after_the_read_failed_hides_no_error() {
+        let base = std::env::current_exe().unwrap().with_file_name(format!("late-stop-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("saves")).unwrap();
+        std::fs::write(base.join("saves").join(SELECTED), b"damaged").unwrap();
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let kernel = Arc::new(Kernel::load(&assets).unwrap());
+        let journal = JournalStore::create(Box::new(FsDisk::new(&base).unwrap())).unwrap();
+        let restored = |at: usize| {
+            let files = Box::new(MemFiles::new());
+            let (table, history) = (Table::h08(), journal.history_reader());
+            let mut store = DocumentStore::new(kernel.clone(), table, history, files, "session.c600log");
+            store.set_session_files(Box::new(FsFiles::inside(&base, "saves").unwrap()));
+            let stop = Stop::new(false);
+            let mut held = Late(&mut store, &stop, at, 0);
+            let error = restore(&mut held, None, &stop, false).unwrap_err();
+            let uses = held.3;
+            (uses, stop.load(Ordering::Acquire), error, store.drafts())
+        };
+        let (uses, _, plain, drafts) = restored(0);
+        assert_eq!(plain.code, FORMAT);
+        // The last use keeps what was found, and the one before it begins the look at the other generations.
+        let (_, stopped, late, late_drafts) = restored(uses - 1);
+        assert!(stopped);
+        assert_eq!((late.code, late.detail, late_drafts), (plain.code, plain.detail, drafts));
+        drop(journal);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

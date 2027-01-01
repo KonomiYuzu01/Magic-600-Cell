@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Godot;
 
 namespace Magic600.Chrome;
@@ -30,6 +31,22 @@ public sealed partial class OrbitPageView : MarginContainer
         scroll.AddChild(lines = new OrbitLines(page, tokens, scroll));
         chosen = ChromeWidgets.Text("", "ReadoutLabel", true);
         Refresh();
+    }
+
+    // The keys of the page are its list's, also of a list with no row. The page takes the keyboard when the solver opens it, unless
+    // they work in a view that was chosen, in a text or under an overlay: there a press on the rail changes nothing (Q2.2).
+    public void TakeKeyboard(ChromeFrame frame)
+    {
+        if (IsVisibleInTree() && frame.Choice.Chosen == null && frame.OpenOverlay == null && GetViewport().GuiGetFocusOwner() is not (LineEdit or TextEdit)) lines.GrabFocus();
+    }
+
+    // Whether Escape is the page's, and closes it: the keyboard is in it, or nowhere.
+    public bool HasEscape(ChromeFrame frame) => IsVisibleInTree() && (GetViewport().GuiGetFocusOwner() is { } owner ? IsAncestorOf(owner) : frame.Choice.Chosen == null);
+
+    // A press beside its list and its buttons is one on the page too.
+    public override void _GuiInput(InputEvent @event)
+    {
+        if (@event is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) lines.GrabFocus();
     }
 
     // The sizes, which change with the window's text size while the page stays.
@@ -85,15 +102,18 @@ public sealed partial class OrbitPageView : MarginContainer
 }
 
 // The list, drawn as one control of which only the rows in sight are drawn. No row is marked but the one that the solver chose.
-internal sealed partial class OrbitLines : Control
+internal sealed partial class OrbitLines : Control, IKeepsKeys
 {
     private readonly SolveOrbit page; private readonly Func<TokenSet> tokens; private readonly ScrollContainer scroll; private int hovered = -1;
 
     public OrbitLines(SolveOrbit page, Func<TokenSet> tokens, ScrollContainer scroll)
     {
         this.page = page; this.tokens = tokens; this.scroll = scroll; Name = OrbitPageView.LinesName; SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        // All of the list's place is the list, where no or few positions are unfinished.
+        SizeFlagsVertical = SizeFlags.ExpandFill;
+        FocusMode = FocusModeEnum.All;
         TooltipText = Press;
-        MouseExited += () => Hover(-1); scroll.GetVScrollBar().ValueChanged += _ => QueueRedraw(); scroll.Resized += QueueRedraw;
+        MouseExited += () => Hover(-1); FocusEntered += QueueRedraw; FocusExited += QueueRedraw; scroll.GetVScrollBar().ValueChanged += _ => QueueRedraw(); scroll.Resized += QueueRedraw;
     }
 
     private IReadOnlyList<OrbitLine> Rows => page.Lines ?? Array.Empty<OrbitLine>();
@@ -107,10 +127,21 @@ internal sealed partial class OrbitLines : Control
     {
         TooltipText = hovered >= 0 && hovered < Rows.Count ? Rows[hovered].Text + "\n" + Press : Press;
     }
+    private void Show(int row) => scroll.ScrollVertical = (int)VirtualRows.Into(scroll.ScrollVertical, row, tokens().Px("row.height"), scroll.Size.Y);
     public void Refresh() { CustomMinimumSize = new Vector2(0, Rows.Count * tokens().Px("row.height")); Retip(); QueueRedraw(); }
+
+    public bool Keeps(string key) => SolveOrbit.Keys.Contains(key);
 
     public override void _GuiInput(InputEvent @event)
     {
+        if (@event is InputEventKey { Pressed: true, MetaPressed: false } key)
+        {
+            string name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+            if (!Keeps(name)) return;
+            AcceptEvent();
+            if (page.Key(name, key.Echo) is { } atRow) Show(atRow);
+            return;
+        }
         if (@event is not InputEventMouse at) return;
         int row = (int)(at.Position.Y / tokens().Px("row.height")); bool on = row >= 0 && row < Rows.Count;
         if (@event is InputEventMouseMotion) Hover(on ? row : -1);
@@ -129,5 +160,7 @@ internal sealed partial class OrbitLines : Control
             bool own = page.Chosen?.Position == rows[i].Position;
             if (own || i == hovered) DrawRect(new Rect2(1, i * high + 1, Size.X - 2, high - 2), t.C(own ? "strip.link" : "panel.border"), false, 1);
         }
+        if (HasFocus())
+            DrawRect(new Rect2(0, scroll.ScrollVertical, Size.X, Math.Max(high, Math.Min(Size.Y, scroll.Size.Y))), t.C("focus.ring"), false, t.Px("focus.width"));
     }
 }

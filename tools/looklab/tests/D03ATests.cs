@@ -336,7 +336,7 @@ internal static partial class Program
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
         Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar",
             "target.block.next", "grip.frame.path", "grip.frame.radial", "twist.radial", "settings.show", "view.local.plan.default", "view.preset.radial", "view.committed", "view.compare.flip", "pane.move",
-            "file.layout.export", "file.layout.check", "file.log.layout", "file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle", "orbit.jump", "file.layout.apply", "appearance.piece_buttons.set", "program.again", "orbit.unfinished.next", "filter.rest.set", "jumble.pose_tree" }, "the D03 draft rows differ");
+            "file.layout.export", "file.layout.check", "file.log.layout", "file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle", "orbit.jump", "file.layout.apply", "appearance.piece_buttons.set", "program.again", "orbit.unfinished.next", "filter.rest.set", "jumble.pose_tree", "view.mark.next" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {
@@ -445,7 +445,8 @@ internal static partial class Program
         var all = Caps(none);
         var disclosure = new KeyDisclosure();
         Check(!disclosure.On && ReferenceEquals(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), all), "disclosure changes the map before any level opened a key");
-        Binding find = keys.Bindings.Single(b => b.Command == "command.find" && b.Context == Keymap.Global && b.Argument == null);
+        // Q3.2 adds Ctrl+K beside Space on command.find; Space is its unshifted key cap.
+        Binding find = keys.Bindings.Single(b => b.Command == "command.find" && b.Context == Keymap.Global && b.Argument == null && b.Key == "Space");
         Check(Cap(all, find.Key).State == KeyCapState.Bound, "the find key is not bound here");
         // Another key bound here, as the map resolves it.
         Binding other = all.SelectMany(row => row).Where(c => c.State == KeyCapState.Bound && c.Context == Keymap.Global && c.Key != find.Key)
@@ -746,7 +747,7 @@ internal static partial class Program
         string[] here = { Keymap.Global };
         Check(keys.Resolve("T", here) == null && keys.Resolve("D", here) == null, "T or D is still bound");
         Check(keys.Bindings.All(b => b.Command != "density.preset.set") && keys.KeysFor("theme.select", "next").Length == 0, "theme or density still has a single key");
-        Check(keys.Bindings.Count(b => b.Command == "command.find") == 1 && keys.KeysFor("command.find", null) == "Space", "the finder does not have one key, Space");
+        Check(keys.Bindings.Count(b => b.Command == "command.find") == 2 && keys.KeysFor("command.find", null) == "Space, Ctrl+K", "the finder does not have Space and Ctrl+K");
         // Every other default binding stands as it was.
         foreach (Binding was in defaults.Bindings)
             if (was.Command != "workspace.set" && !(was.Context == Keymap.Global && (was.Key == "T" || was.Key == "D")))
@@ -807,28 +808,22 @@ internal static partial class Program
         Check(ui.Contains("SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);", StringComparison.Ordinal), "the d03-ui lane does not press the keys");
     }
 
-    // A14 (ADR-D03.30, ADR-D03.36; the read of block 3): the contexts a key is resolved in. As it was: the host's, the
-    // hovered view's, the view hovered last, the global context. Where the host names the routed view's context and no
-    // view is hovered and none was, that context stands in, so X resolves to its row on a rail cell from the first
-    // press; a hovered view, or the view hovered last, still comes first.
+    // The owner's Q2.2 (it changes ADR-D01.19 and ADR-D03.36): a key is resolved in the host's contexts, then the view that was chosen,
+    // then the global context. The pointer has no part in it.
     private static void D03A14AViewKeyOnARailCellBeforeAnyHover()
     {
-        static string Chain(IEnumerable<string>? host, string? hovered, string? focused, string? routed = null) => string.Join(" ", Keymap.Chain(host, hovered, focused, routed));
-        Equal(Chain(null, null, null), "global", "the chain with nothing hovered");
-        Equal(Chain(new[] { "editor" }, "local-view", "global-view"), "editor local-view global-view global", "the chain as it was");
-        Equal(Chain(null, "global-view", "global-view"), "global-view global", "a view hovered now and last is named once");
-        Equal(Chain(null, null, null, "global-view"), "global-view global", "the routed view stands in");
-        Equal(Chain(new[] { "editor" }, null, null, "global-view"), "editor global-view global", "the host's contexts still come first");
-        Equal(Chain(null, "local-view", null, "global-view"), "local-view global", "a hovered view comes before the routed one");
-        Equal(Chain(null, null, "local-view", "global-view"), "local-view global", "the view hovered last comes before the routed one");
+        static string Chain(IEnumerable<string>? host, string? chosen) => string.Join(" ", Keymap.Chain(host, chosen));
+        Equal(Chain(null, null), "global", "the chain with no view chosen");
+        Equal(Chain(new[] { "editor" }, "local-view"), "editor local-view global", "the host's contexts come first");
+        Equal(Chain(null, "global-view"), "global-view global", "the chosen view");
 
         CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
         foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
             registry.AddRows(Read(rows));
         Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, Keymap.Parse(Read("data/design/keymap.json"), registry));
-        Check(keys.Resolve("X", Keymap.Chain(null, null, null)) == null, "X runs a row with no view context");
-        Equal(keys.Resolve("X", Keymap.Chain(null, null, null, "global-view"))?.Command, BlockKeys.ProtectRow, "X with the routed view standing in");
-        // No key means one thing in the global context and another over Global, so the stand-in changes no key's row.
+        Check(keys.Resolve("X", Keymap.Chain(null, null)) == null, "X runs a row with no view context");
+        Equal(keys.Resolve("X", Keymap.Chain(null, "global-view"))?.Command, BlockKeys.ProtectRow, "X with Global chosen");
+        // No key means one thing in the global context and another in Global, so the choice changes no other key's row.
         foreach (Binding binding in keys.Bindings.Where(b => b.Context == "global-view"))
             Check(keys.Bindings.All(other => other.Key != binding.Key || other.Context != Keymap.Global), binding.Key + " is bound in the global context and over Global");
     }
@@ -1455,7 +1450,7 @@ internal static partial class Program
         Appearance look = TuningLook();
         IReadOnlyList<Setting> plain = SettingsList.Of(look);
         Sequence(plain.Select(s => s.Id), new[] { "appearance.theme", "appearance.density", "appearance.scale", "appearance.contrast", "appearance.character", "appearance.scene",
-            "appearance.rewards", "appearance.rewards.first_insertion", "appearance.rewards.first_block", "appearance.rewards.orbit", "appearance.rewards.whole", "appearance.buttons", "motion.reduced", "tuning.knob.tone", "tuning.knob.contrast", "tuning.knob.blackLevel", "tuning.knob.accentHue", "tuning.knob.gridIntensity" }, "the settings without keys or tuning");
+            "appearance.rewards", "appearance.rewards.first_insertion", "appearance.rewards.first_block", "appearance.rewards.orbit", "appearance.rewards.whole", "appearance.buttons", "appearance.signs", "appearance.checklist", "motion.reduced", "tuning.knob.tone", "tuning.knob.contrast", "tuning.knob.blackLevel", "tuning.knob.accentHue", "tuning.knob.gridIntensity" }, "the settings without keys or tuning");
         Check(plain.All(s => !s.Differs), "a new appearance has a setting that differs: " + string.Join(", ", plain.Where(s => s.Differs).Select(s => s.Id)));
         Check(plain.All(s => s.Panel == SettingsList.AppearancePanel), "without the tuning panel the Appearance panel holds every control");
         Equal(plain.First(s => s.Id == "tuning.knob.tone").Control, "toneKnob", "the knob's control in the Appearance panel");
@@ -1537,7 +1532,7 @@ internal static partial class Program
         var palette = new PaletteModel(registry, keys, (command, argument) => command == SettingsList.Row ? SettingsList.Reason(SettingsList.Of(look), argument) : null) { Settings = () => SettingsList.Of(look) };
         IReadOnlyList<PaletteRow> all = palette.Rows("");
         int first = all.ToList().FindIndex(SettingsList.IsRow);
-        Equal(all.Count - first, 18, "the settings of the group"); Check(first > 0 && all.Skip(first).All(SettingsList.IsRow), "the group does not follow the commands whole");
+        Equal(all.Count - first, 20, "the settings of the group"); Check(first > 0 && all.Skip(first).All(SettingsList.IsRow), "the group does not follow the commands whole");
         Check(all.Take(first).Any(r => r.Command == SettingsList.Row && r.Argument == null && r.Unavailable == SettingsList.NeedsSetting), "the row itself, without a setting, is not listed as unavailable");
         Sequence(all.Skip(first).Take(3).Select(r => r.Label + " | " + r.Location), new[] { "Theme: " + look.Family.Name + " | Settings: Appearance", "Density: " + SettingsList.Title(look.Density) + " | Settings: Appearance",
             "Display scale: 1.00x | Settings: Appearance" }, "a settings row's label and location");
@@ -1546,7 +1541,7 @@ internal static partial class Program
         // The search: a label, a value, an area, the group's name and "changed".
         Sequence(palette.Rows("density").Where(SettingsList.IsRow).Select(r => r.Argument), new[] { "appearance.density" }, "found by its label");
         Sequence(palette.Rows("motion").Where(SettingsList.IsRow).Select(r => r.Argument), new[] { "motion.reduced" }, "found by its area");
-        Equal(palette.Rows("settings").Count(SettingsList.IsRow), 18, "found by the group's name");
+        Equal(palette.Rows("settings").Count(SettingsList.IsRow), 20, "found by the group's name");
         Equal(palette.Rows("tuning").Count(SettingsList.IsRow), 5, "the tuning knobs");
         Equal(palette.Rows("changed").Count(SettingsList.IsRow), 0, "nothing is changed yet");
         look.SetDisplayScale(1.5); look.ReducedMotion = true;

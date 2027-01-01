@@ -32,10 +32,11 @@ public sealed partial class OrbitRail : PanelContainer
         if (Undefined == on) return;
         Undefined = on; Refresh(); cells.Retip();
     }
-    private readonly Func<TokenSet> tokens; private readonly RailCells cells; private readonly Label head, typed; private readonly Button order; private readonly VBoxContainer column; private Control? expansion;
+    private readonly Func<TokenSet> tokens; private readonly RailCells cells; private readonly Label head, typed, railWords; private readonly Button order; private readonly VBoxContainer column; private Control? expansion;
+    private readonly WordsMark words;
     // K2 P0 (R1 of ADR-D03's acceptance): the question before a click that would unset roles, in a row under the cells.
     public const string QuestionName = "OrbitQuestion", ConfirmName = "OrbitConfirm", CancelName = "OrbitCancel";
-    private HBoxContainer? question; private RailQuestion? questioned; private Control? focused;
+    private BarRow? question; private RailQuestion? questioned; private Control? focused;
     // K2 gap package 5: the line of the orbit that became finished, with its lock, in the rail's own first row, so that no view
     // moves when it comes and goes.
     public const string FinishedName = "OrbitFinished", FinishedLockName = "OrbitFinishedLock";
@@ -57,6 +58,10 @@ public sealed partial class OrbitRail : PanelContainer
         order = new Button { Name = "RailOrder", ThemeTypeVariation = "ToolButton", TooltipText = "A setting: the seed stage order, or orbit-id order. The state never changes the order." };
         order.Pressed += () => SetOrder(!ByOrbitId); top.AddChild(order);
         cells = new RailCells(this, tokens); column.AddChild(cells);
+        // Q3.1: what the bars and the number are, in words that go away as the name of a button does.
+        railWords = ChromeWidgets.Text("", "MicroLabel"); railWords.Name = "RailWords"; column.AddChild(railWords);
+        words = WordsMark.Put(railWords, OrbitRailWords.Row, tokens().ButtonNames); NameGroup.On(this);
+        source.Switched += () => tokens().ButtonNames.Use(OrbitRailWords.Row);
         source.Changed += () => { if (IsInstanceValid(this)) Refresh(); };
         Refresh();
     }
@@ -128,8 +133,8 @@ public sealed partial class OrbitRail : PanelContainer
         else focused = GetViewport()?.GuiGetFocusOwner();
         questioned = source.Question;
         if (questioned == null) { focused = null; return; }
-        question = new HBoxContainer { Name = "OrbitQuestionRow" };
-        Label words = ChromeWidgets.Text(questioned.Words, "AccentLabel", true); words.Name = QuestionName; question.AddChild(words);
+        question = new BarRow { Name = "OrbitQuestionRow" };
+        Label words = ChromeWidgets.Text(questioned.Words, "AccentLabel"); words.Name = QuestionName; question.Says(words);
         var yes = new OwnedButton(ConfirmName, questioned.Yes, questioned.Words); var no = new OwnedButton(CancelName, questioned.No, questioned.Keep);
         yes.Pressed += Confirm; no.Pressed += Decline;
         foreach (OwnedButton button in new[] { yes, no })
@@ -183,6 +188,7 @@ public sealed partial class OrbitRail : PanelContainer
         }
         // The hover text of an open solve is of one state, so it is read again with the cells.
         if (source.Sample == null) cells.Retip();
+        words.Say(OrbitRailWords.Line(source.BarSummary(), Undefined), t.ButtonNames); railWords.AddThemeColorOverride("font_color", t.C(Undefined ? Numeral.Undefined.Role : "text.dim"));
         Ask();
     }
 

@@ -102,9 +102,12 @@ internal static partial class Program
         // host compares nothing that a call says (no host does; the walk has to find it).
         public int Crash;
         public bool Blind;
-        // Why the log of a name cannot be written, and whether the session has Jumble on, which converts to no log.
+        // Why the log of a name cannot be written, or nothing in the solve's own folder ("saves"), and whether the session has Jumble on,
+        // which converts to no log.
         public readonly Dictionary<string, string> Unwritable = new();
         public bool Quick, Jumble;
+        // A session that converts to no log, in a folder that takes nothing: it can keep no text, and refuses the exit that would need it to.
+        public void Refuse() => (Jumble, Unwritable["saves"]) = (true, "the disk is full");
         // What happens once after the next job is admitted and before it runs, within the call or later.
         public Action? Admitted;
         public SessionFeed Feed { get; } = new(K2P3Registry.Value, () => "10:00");
@@ -405,9 +408,23 @@ internal static partial class Program
         // What the live session's log has when it is written: the documents and their bytes at that moment.
         private string Snapshot() => "the session" + string.Concat(Docs.Select(one => $"\n{one.Key}{(one.Value.Dirty ? "*" : "")} {one.Value.Text}"));
 
+        // With Jumble on the session converts to no log: its save and its exit keep the open texts with the solve and name no file, and
+        // one that cannot keep them is refused (documents.rs, save_session and exit).
+        private Dictionary<string, object?> Keeps()
+        {
+            if (Docs.Values.Any(doc => doc.Dirty) && Unwritable.TryGetValue("saves", out string? why)) throw new K2P3Refusal("KN5:resource_limit.disk_full", why);
+            Remembers(); Dictionary<string, object?> told = Told("session", made: false); (told["file"], told["sha256"], told["dirty"]) = (null, null, null); return told;
+        }
+        private void Remembers()
+        {
+            Logged = Docs.Values.Where(doc => doc.Dirty).Select(doc => doc.Text).ToArray();
+            Exited = Docs.Where(one => one.Value.Dirty).Select(one => (one.Key, one.Value.Kind, one.Value.Bytes)).ToArray();
+        }
+
         // The live session's log, in the file that the solver chose or in the session's own files.
         private object Write(string? file)
         {
+            if (Jumble && file == null) return Keeps();
             if (file != null) Disk[Place(file)] = Snapshot(); else Own = Snapshot();
             sessionSaved = K2P3Hash(Snapshot()); return Log(file ?? "session.c600log", false);
         }
@@ -464,17 +481,15 @@ internal static partial class Program
         }
 
         // An exit writes the session's own log and the one that the solver chose, with every unsaved document. While nothing is
-        // unsaved one of the two is enough. With Jumble on there is no log (documents.rs, exit).
+        // unsaved one of the two is enough. With Jumble on there is none.
         private object Exits()
         {
             int unsaved = Docs.Values.Count(doc => doc.Dirty); const string own = "session.c600log"; Dictionary<string, object?> told;
-            if (Jumble && unsaved > 0) throw new K2P3Refusal("KN5:input.confirmation_required", $"this session has no log to keep unsaved documents ({unsaved}): save or close them first");
-            if (Jumble) { told = Told("session", made: false); (told["file"], told["documents"], told["unwritten"]) = (null, Docs.Count, null); return told; }
+            if (Jumble) { told = Keeps(); (told["documents"], told["unwritten"]) = (Docs.Count, null); return told; }
             string[] logs = sessionFile == null ? new[] { own } : new[] { own, sessionFile }, failed = logs.Where(Unwritable.ContainsKey).ToArray();
             foreach (string log in logs.Except(failed)) Write(log == own ? null : log);
             if (failed.Length == logs.Length || failed.Length > 0 && unsaved > 0) throw new K2P3Refusal("KN5:resource_limit.disk_full", Unwritable[failed[^1]]);
-            Logged = Docs.Values.Where(doc => doc.Dirty).Select(doc => doc.Text).ToArray();
-            Exited = Docs.Where(one => one.Value.Dirty).Select(one => (one.Key, one.Value.Kind, one.Value.Bytes)).ToArray();
+            Remembers();
             told = (Dictionary<string, object?>)Log(logs.Except(failed).Last(), false);
             (told["documents"], told["unwritten"]) = (Docs.Count, failed.Length == 0 ? null : new { code = "KN5:resource_limit.disk_full", file = failed[0], message = Unwritable[failed[0]] });
             return told;
@@ -569,11 +584,18 @@ internal static partial class Program
         public (bool, string, string) Documents() => Give("documents", "documents", () => new
         {
             version = 1, opening = Opening, session = session.Name, epoch = 1, moved = false, folders = Folders.Keys.Order(StringComparer.Ordinal), session_file = sessionFile ?? "session.c600log", active = active == "session" || active != null && Docs.ContainsKey(active) ? active : null,
-            documents = Docs.Keys.Select(Listed).ToArray(), drafts = new { back, kept = Array.Empty<string>(), unread = (object?)null },
+            documents = Docs.Keys.Select(Listed).ToArray(), drafts = new { back, kept = Array.Empty<string>(), unread = (object?)null }, keeping = stuck == null ? null : new { code = "KN4:resource_limit.disk_full", message = "KN4:resource_limit.disk_full: " + stuck },
             recordings = Absent.ContainsKey("recording") ? null : Recordings.Select(one => new { name = one.Key, steps = one.Value, playable = !Unplayable.ContainsKey(one.Key), why = Unplayable.TryGetValue(one.Key, out string? why) ? new { code = "EV4:input.recording_state", message = why } : null }).ToArray(),
         });
         (bool, string, string) IServiceHost.Document(string document) => Give("document " + document, "documents", () =>
         Whole(document));
+        // The host writes the unsaved texts by itself (keeper.rs): why it cannot now, and a number that grows when it has that to tell.
+        // AskedFor: the texts that the session had each time the window asked for it at once.
+        private string? stuck;
+        private ulong news;
+        public readonly List<string> AskedFor = new();
+        public void Sticks(string? why) => (stuck, news) = (why, news + 1);
+        ulong IServiceHost.KeepTexts(bool now) { if (now) AskedFor.Add(Texts); return news; }
         // An edit answers no key: with one on its way it does nothing.
         public (bool, string, string) Edit(string expect, string contents)
         {
@@ -687,7 +709,7 @@ internal static partial class Program
         private bool unchecked_ = true;
         public string? Found { get; private set; }
         public void Step() { if (unchecked_ && Editable) (unchecked_, Found) = (false, Text); }
-        private void Set(string text, bool told) { Text = text; unchecked_ = true; if (told) host.Services.Field.Read(); }
+        private void Set(string text, bool told) { Text = text; unchecked_ = true; if (told) host.Services.Field.Typed(); }
         public void Type(string text, bool told = true) { if (!Editable) return; back.Push((Text, Others)); ahead.Clear(); Set(text, told); }
         // One step back in the history or, where there is none, one forward: null where nothing is left or the field takes no change,
         // else whether the text is one of the script that the field shows.

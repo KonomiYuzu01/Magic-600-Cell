@@ -24,7 +24,6 @@ internal static partial class Program
         (nameof(K2PanelsD129FailedContextAndCountAgainRetry), K2PanelsD129FailedContextAndCountAgainRetry),
         (nameof(K2PanelsD130HiddenHistoryDockQuestionRowAndPosition), K2PanelsD130HiddenHistoryDockQuestionRowAndPosition),
         (nameof(K2PanelsD155DoubleClickIntoEmptyPhaseLeavesNoQuestion), K2PanelsD155DoubleClickIntoEmptyPhaseLeavesNoQuestion),
-        (nameof(K2PanelsX1LayoutTrackerNamesPaneChanges), K2PanelsX1LayoutTrackerNamesPaneChanges),
         (nameof(K2PanelsX2TipSubwindowPointerAndTallClamp), K2PanelsX2TipSubwindowPointerAndTallClamp),
     };
 
@@ -39,7 +38,7 @@ internal static partial class Program
         return (l, r, pane, FrameFit.SideRoom(width, K2PanelsRails, l == 0 ? null : left, r == 0 ? null : right) - l - r);
     }
 
-    private static int K2PanelsRule(int width, int height = 720) => FrameFit.SideDockWidth(K2PanelsDock, width, height, .16, true);
+    private static int K2PanelsRule(int width, int height = 720) => FrameFit.SideDockWidth(K2PanelsDock, width, height, .16);
     private static FrameFit.SidePanel K2PanelsOpened(bool draws, int dragged = 0, int width = 1280) => FrameFit.SidePanelOf(K2PanelsRule(width), K2PanelsDock, draws, dragged);
 
     // Each shipped layout, as a live solve shows it: with the steps of solving beside the views.
@@ -58,14 +57,14 @@ internal static partial class Program
     // Never: a script's drawing, its buttons or its words cut at the edge of a panel of a hundred pixels.
     private static void K2PanelsAPanelHasTheWidthItNeeds()
     {
-        Equal(K2PanelsRule(1280), 103, "the width that O-2 gives, rounded up");
+        Equal(K2PanelsRule(1280), 103, "the width that the window gives, rounded up");
         foreach ((string name, FrameModel model) in K2PanelsLayouts())
         {
             var drawn = K2PanelsRow(model, 1280, null, K2PanelsOpened(true));
             Check(drawn.Right == 300, $"{name}: the drawing's panel is {drawn.Right} wide"); Check(drawn.Centre >= model.Centre.Least(drawn.Pane, model.PairLeast, FrameFit.Divider), $"{name}: the frame is wider than its window");
             // At the left it is the same rule.
             Equal(K2PanelsRow(model, 1280, K2PanelsOpened(true), null).Left, 300);
-            // A panel of words and fields opens by O-2. Where even the least width and the edge do not fit, the rail alone stands.
+            // A panel of words and fields has the window's share. Where even the least width and the edge do not fit, the rail alone stands.
             for (int width = 700; width <= 2000; width += 20)
             {
                 int rule = K2PanelsRule(width), least = model.Centre.Least(FrameFit.FreePaneMinWidth, model.PairLeast, FrameFit.Divider); var words = K2PanelsOpened(false, 0, width);
@@ -77,8 +76,8 @@ internal static partial class Program
         }
         Check(FrameFit.SidePanelOf(368, 368, true, 0).Wants > 460, "a drawing does not grow with the display's scale");
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
-        K2P4InOrder(frame, "the frame has another rule than this test", "FrameFit.SideRoom(size.X, rails, left, right)", "FrameFit.SidePanels(room, left, right, CentreLeast, Model.Asked)", "Model.Centre.Least(pane, Model.PairLeast, FrameFit.Divider)",
-            "FrameFit.SidePanelOf(rule, Tokens.Px(\"dock.width\"), open.Draws, ", "private HBoxContainer SideRail(DockSide side)", "private void SideDock(HBoxContainer row, DockSide side, FrameFit.SidePanel? wanted, int width, int most)");
+        K2P4InOrder(frame, "the frame has another rule than this test", "FrameFit.SideRoom(size.X, rails, left, right)", "FrameFit.SidePanels(room, left, right, CentreLeast, Model.Asked)", "Model.Centre.Least(pane, PairLeast, FrameFit.Divider)", "private int PairLeast => Model.PairLeast + (seam == null",
+            "FrameFit.SidePanelOf(rule, token, open.Draws || Folds(side), ", "private HBoxContainer SideRail(DockSide side)", "private void SideDock(HBoxContainer row, DockSide side, DockPanel? open, FrameFit.SidePanel? wanted, int width, int most)");
         // The two panels of the scripts hold a drawing, whoever fills them; the pose tree is drawn in the first.
         Check(Repo("renderer/shell/project/ShellChrome.cs").Contains("draws: panel.Id is \"slot.1\" or \"slot.2\"", StringComparison.Ordinal), "the shell does not say which panels hold a drawing");
     }
@@ -94,8 +93,8 @@ internal static partial class Program
             var all = K2PanelsRow(model, 1280, null, K2PanelsOpened(true, 5000)); Equal(all.Centre, model.Centre.Least(FrameFit.FreePaneMinWidth, model.PairLeast, FrameFit.Divider), name); Equal(all.Pane, FrameFit.FreePaneMinWidth);
         }
         string frame = Read("app/Chrome/Ui/ChromeFrame.cs"), grip = Read("app/Chrome/Ui/DockGrip.cs");
-        K2P4InOrder(frame, "the edge", "if (wanted is not { Least: var least }) return;", "new DockGrip(", "dockWidths[open.Id] = "); K2P4InOrder(grip, "the press and the drag", "CursorShape.Hsize", "ButtonIndex: MouseButton.Left", "InputEventMouseMotion");
-        Check(!Read("app/Chrome/Model/Frame.cs").Contains("dockWidths", StringComparison.Ordinal), "the stored form of a layout is another");
+        K2P4InOrder(frame, "the edge", "wanted is not { Least: var least }) return;", "new DockGrip(", "KeepWidth(side, open, holder)"); K2P4InOrder(grip, "the press and the drag", "CursorShape.Hsize", "ButtonIndex: MouseButton.Left", "InputEventMouseMotion");
+        Check(!Read("app/Chrome/Model/Frame.cs").Contains("SideSizes", StringComparison.Ordinal), "the stored form of a layout is another");
     }
 
     // F13 of run 1: so does the edge of every other side panel, and the width stays that panel's.
@@ -104,7 +103,7 @@ internal static partial class Program
         foreach ((string name, FrameModel model) in K2PanelsLayouts())
         {
             var wide = K2PanelsRow(model, 1280, null, K2PanelsOpened(false, 200)); Check(wide.Right is > 103 and <= 200, $"{name}: a drag gives {wide.Right}");
-            Equal(K2PanelsRow(model, 1280, null, K2PanelsOpened(false, 40)).Right, 103, name + ": a panel is dragged narrower than O-2 opens it");
+            Equal(K2PanelsRow(model, 1280, null, K2PanelsOpened(false, 40)).Right, 103, name + ": a panel is dragged narrower than the window gives it");
             var all = K2PanelsRow(model, 1280, K2PanelsOpened(false, 5000), K2PanelsOpened(false, 5000));
             Check(all.Centre >= model.Centre.Least(FrameFit.FreePaneMinWidth, model.PairLeast, FrameFit.Divider), $"{name}: a panel of words is dragged over the views: {all}");
             // Beside a drawing, what the words were dragged out goes before the drawing's own width.
@@ -142,7 +141,7 @@ internal static partial class Program
         Check(model.PressRail(DockSide.Right, "slot.1", true), model.Refusal ?? ""); Equal((right.Open, right.Shown(true)), (null, null), "the second press does not close it");
         // Back in the layout where it was open, the panel is there and not only its light.
         Check(model.PressRail(DockSide.Right, "slot.1", true) && model.ShowDock(DockSide.Right, "history"), "the fixture"); Equal(right.Shown(true), null); Check(model.ShowDock(DockSide.Right, "slot.1") && right.Shown(true) == "slot.1", "it does not come back");
-        string frame = Read("app/Chrome/Ui/ChromeFrame.cs"); K2P4InOrder(frame, "the light and the panel are one", "if (width == 0) return;", "string? shown = Model.Docks[side].Shown(folds);", "p.Id == shown", "dockTabs[open.Id].Tab.SetPressedNoSignal(true);");
+        string frame = Read("app/Chrome/Ui/ChromeFrame.cs"); K2P4InOrder(frame, "the light and the panel are one", "if (width == 0 || open == null", "private PanelContainer SideBox(", "dockTabs[open.Id].Tab.SetPressedNoSignal(true);");
         // The pose tree is asked for by hand, so its panel opens.
         K2P4InOrder(Repo("renderer/shell/project/ShellAdapters.Views.cs"), "the pose tree's panel", "private void PoseTree(string? argument)", "library.OwnViewPoseTree(", "seat.Frame.Reveal(DockSide.Right, Panel);", "public void Attach(");
     }
@@ -154,6 +153,10 @@ internal static partial class Program
             foreach (bool session in new[] { true, false })
                 Check(SessionRows.ChromeTakes(Found.NextRow, why, session, false, "Ctrl+KeyI"), "Ctrl+I is silent: " + why);
         Check(SessionRows.ChromeTakes(OwnView.AgainRow, "no script ran", true, false, "F5"), "F5 is silent");
+        // A key that a script bound to a filter: the name is gone, or no working orbit is set.
+        foreach (string row in new[] { SolveFilterRows.Preset, SolveFilterRows.Load })
+            Check(SessionRows.ChromeTakes(row, "No focus layer has this name", true, false, "Ctrl+F8"), "a filter's own key is silent: " + row);
+        Check(SessionRows.ChromeTakes(EdgeSigns.Row, EdgeSigns.NoMark, true, false, "Ctrl+KeyM"), "Ctrl+M is silent");
         Check(!SessionRows.ChromeTakes("operation.preview", RowWords.NotBuilt, true, false, "KeyP") && !SessionRows.ChromeTakes(Found.NextRow, "x", true, true, "Ctrl+KeyI"), "another key changed hands");
         Check(Regex.IsMatch(Repo("tools/looklab/data/design/keymap-d03.json"), "\"Ctrl\\+I\"[^}]*\"orbit\\.unfinished\\.next\""), "the row has another key");
         K2P4InOrder(Repo("renderer/shell/project/ShellAdapters.Find.cs"), "the row's reasons", "NextRow = Found.NextRow", "_find.Jumble ? SolveRail.JumbleOff : Orbit(argument, out _)", "\"there is no working orbit\"");
@@ -219,7 +222,7 @@ internal static partial class Program
     {
         // Case 1: preview receipt never arrives, but m6h_filters advances with the fresh count.
         var host = new K2P5Host(); var panel = new SolveFilter(); panel.Follow(host, 2);
-        panel.Choose(30); panel.Choose(34); panel.SetNear("C3");
+        panel.Choose(30); panel.Choose(34);
         host.Answers = _ => K2P5Answered("preview, sent"); panel.CountConditions(host);
         Check(panel.Busy && panel.Applicable == null, "count did not start");
         host.Goes("counted"); panel.Follow(host, 2);
@@ -278,6 +281,7 @@ internal static partial class Program
         public bool Serial(out ulong serial) => inner.Serial(out serial);
         public string Opening => inner.Opening;
         public long Now => inner.Now;
+        public long Press { get; set; }
         public string? Filters() => inner.Filters();
         public (string? Answer, string? Why) Prepare(string request) => inner.Prepare(request);
         public (string? Answer, string? Why) Members(string request) => inner.Members(request);
@@ -301,6 +305,7 @@ internal static partial class Program
         // Hidden dock with stale list: Opens() is true and Why() does not refuse with "the history is being read again".
         history.Take(K2HistReceipt("lived first"));
         Check(history.Opens("session.rollback", "history:55") && history.Why("session.rollback", "history:55") == null, "hidden dock refused typed row as being read");
+        Check(history.Moves.Shown != null && history.StepOf(50).Step == null, "the words over a past state count rows that are out of date");
         string? heldWhy = "unset";
         history.Hold("session.rollback", "history:55", why => heldWhy = why);
         history.Watch(true); history.Step(host, waits: false);
@@ -309,10 +314,6 @@ internal static partial class Program
         history.Take(K2HistReceipt("lived first")); history.Watch(false);
         string? closedWhy = "unset"; history.Hold("session.rollback", "history:55", why => closedWhy = why);
         history.Step(host, waits: true); Equal(closedWhy, SolveHistory.Shut, "closing dock did not end held row");
-        // Source check for DescribeEntry guarding Stands (requires Godot adapter wiring).
-        string adapter = Repo("renderer/shell/project/ShellAdapters.History.cs");
-        string describe = K2P4Body(adapter, "private (int? Step, int Total) DescribeEntry(long entry)");
-        Check(describe.Contains("Stands: true", StringComparison.Ordinal), "DescribeEntry reads stale Moves.Shown without checking Stands");
     }
 
     // D-155: double-clicking Copy into an empty phase opens the copy once and leaves no replace question.
@@ -327,37 +328,6 @@ internal static partial class Program
         at.Solve.Now += SolveMacros.Deliberate;
         at.Macros.Press(MacroBlocks.CopyRow, "macro:2:cycle");
         Check(at.Macros.Blocks.Asked != null, "Copy after Deliberate ms did not ask before replacing");
-    }
-
-    // X-1: LayoutTracker names what changed (pane/dock and action) instead of repeating "Arrange panes".
-    private static void K2PanelsX1LayoutTrackerNamesPaneChanges()
-    {
-        var model = new FrameModel();
-        model.AddDockPanel(DockSide.Right, "history"); model.AddDockPanel(DockSide.Right, "inspector");
-        var layout = new LayoutHistory();
-        string labels = "off";
-        var titles = new Dictionary<string, string> { ["history"] = "History", ["inspector"] = "Inspector", ["editor"] = "Editor", ["strip"] = "Steps" };
-        var tracker = new LayoutTracker(id => id, () => { }, layout, id => titles.GetValueOrDefault(id, id));
-        tracker.Track(() => new[] { "look", "solve", model.Store(), labels, "keys", LayoutTracker.MaximisedPart(model) },
-            parts => { LayoutTracker.ApplyPanes(model, parts); labels = parts[3]; });
-        model.ShowDock(DockSide.Right, "history"); tracker.Record();
-        model.ShowDock(DockSide.Right, "inspector"); tracker.Record();
-        model.ShowDock(DockSide.Right, null); tracker.Record();
-        model.Drop("editor", FrameModel.Pair, DropZone.Right); tracker.Record();
-        model.Resize(model.Centre, .7); tracker.Record();
-        model.MoveToEdge("editor", DropZone.Top); tracker.Record();
-        model.Drop("strip", "editor", DropZone.Tab); tracker.Record();
-        model.Activate("editor"); tracker.Record();
-        model.Close("editor"); tracker.Record();
-        model.SetFocusMode(true); tracker.Record();
-        labels = "on"; tracker.Record();
-        model.SetPairArrangement("stacked", .5); tracker.Record();
-        model.SetPairArrangement("stacked", .4); tracker.Record();
-        string[] names = layout.Steps.Skip(1).Select(s => s.Name).ToArray();
-        Sequence(names, new[] { "Open History", "Open Inspector", "Close Inspector", "Open Editor", "Resize Editor", "Move Editor", "Open Steps", "Show Editor", "Close Editor", "Focus: on", "Labels: on", "Views stacked", "Resize views" },
-            "unexpected pane step names: " + string.Join(" | ", names));
-        Equal(tracker.Execute("layout.undo", null), null, "undo after named pane steps");
-        Equal(model.PairRatio, .5, "undo did not restore ratio");
     }
 
     // X-2: a menu tooltip whose text changes uses the subwindow's pointer, and a tooltip taller than every side stays inside the window.

@@ -14,6 +14,10 @@
 //! still (`saves/places.json` has the folders, for this machine alone). An export has its file
 //! from the moment that its row is admitted, so one whose file is another's is refused at once, and no job begins.
 //!
+//! While a session is the host's, what its exit would keep of its documents is also written as they change, on a thread of
+//! its own ([`c600_session::documents::keeper`]): so a crash takes the last seconds of them and no more. No row does that, no
+//! receipt tells it, and it changes no document. A program's run and [`m6h_keep_texts`] ask for it at once.
+//!
 //! ## A document in an answer
 //!
 //! Every answer names a document by the same object, `{"document", "number", "kind", "file", "sha256", "edit", "dirty",
@@ -28,7 +32,9 @@
 //! ([`crate::results`]), and so has [`crate::m6h_invoke`]'s answer, with `made`: whether the row made the document, and not
 //! found it open. A save tells the text that it wrote (`sha256`, `edit`), and `dirty` whether the document has another one
 //! by now. `new` adds `untitled`, `close` adds `discarded`, and an exit adds `documents`, how many were open, and
-//! `unwritten`, null or the log that was not written and why (`{"file", "code", "message"}`). For the live session,
+//! `unwritten`, null or the log that was not written and why (`{"file", "code", "message"}`). A save or an exit of a
+//! session that converts to no log, one with Jumble on, has null as `file`, `sha256` and `dirty`: every open document is
+//! kept with the solve, for its next opening. One that cannot keep them is refused. For the live session,
 //! `document` is `session`, and `number`, `edit` and `readable` are null: it has no text of its own here. A row that was
 //! refused tells the document and the file that it named, with `made` false; the receipt's `code` and `message` say why.
 //! Where the folder could not confirm that a file which was written and read back outlasts a power cut, as a network folder
@@ -85,6 +91,7 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 use c600_session::code::DISK_FULL;
+use c600_session::documents::keeper::{Bell, Keeper, Pace};
 use c600_session::documents::{DocumentStore, Folders, FsFiles, Places, SharedDocuments, Version};
 use c600_session::JournalStore;
 use c600_tools::workspace::{self, Reader};
@@ -135,6 +142,8 @@ pub struct Services {
     reader: Option<Reader>,
     versions: Versions,
     documents: Option<(Folders, SharedDocuments)>,
+    /// Writes the documents while the session is the host's ([`Services::keep_texts`]).
+    keeper: Option<Keeper>,
     pub(crate) views: Option<SessionViews>,
     pub(crate) setups: crate::setups::Setups,
     pub(crate) effects: crate::readings::effects::Effects,
@@ -214,9 +223,29 @@ impl Services {
         self.documents.as_ref().map_or(Value::Null, |(_, documents)| documents.with(|store| store.drafts()))
     }
 
+    /// The session is the host's, and its documents came back: from now on they are written as they change, until its end.
+    pub(crate) fn keep_texts(&mut self, pace: Pace) {
+        let digest = |text: &[u8]| std::str::from_utf8(text).ok().map(text_digest);
+        self.keeper = self.documents.as_ref().map(|(_, docs)| Keeper::start(docs, pace, digest));
+    }
+
+    /// What asks for the documents to be written now, and tells what became of it; it holds nothing of the session.
+    pub(crate) fn texts(&self) -> Option<Bell> {
+        self.keeper.as_ref().map(Keeper::bell)
+    }
+
+    /// The unsaved scripts that were written with a new text since the last call, each with its digest ([`text_digest`]).
+    pub(crate) fn written(&self) -> BTreeMap<String, String> {
+        self.keeper.as_ref().map(Keeper::take_kept).unwrap_or_default()
+    }
+
     /// The session ends, and nothing in it is unsaved. What its log still keeps of its last exit was saved or discarded
-    /// since, so it goes; where that is not written, it comes back once more, and no text is lost.
-    pub(crate) fn end(&self) {
+    /// since, so it goes; where that is not written, it comes back once more, and no text is lost. Nothing is written after
+    /// this.
+    pub(crate) fn end(&mut self) {
+        if let Some(keeper) = &mut self.keeper {
+            keeper.stop();
+        }
         if let Some((_, documents)) = &self.documents {
             let _ = documents.forget();
         }
@@ -487,11 +516,13 @@ pub unsafe extern "C" fn m6h_open_folder(handle: *mut ShellHost, folder: *const 
 }
 
 /// The session's documents: `{"version", "session", "epoch", "folders", "session_file", "active", "documents", "drafts",
-/// "moved", "recordings", "opening"}`. `session` and `epoch` name the opening of the session that the answer is of, as a receipt's revisions do;
+/// "keeping", "moved", "recordings", "opening"}`. `session` and `epoch` name the opening of the session that the answer is of, as a receipt's revisions do;
 /// `folders` are the names of the open folders; `session_file` is where the live session's log is saved, a document's name
 /// only after a save as; `active` is the document that the last `file.document.new` or `.open` gave, or null when it is
 /// closed; each document is the module's object, with `detached` and `place` while it has no file, or none that has its text,
-/// for a reason that lies outside the program (`DocumentStore::listed`): the path in `place` is for the window alone; `drafts` is [`Services::drafts`]. `moved` lists the files that
+/// for a reason that lies outside the program (`DocumentStore::listed`): the path in `place` is for the window alone; `drafts` is [`Services::drafts`];
+/// `keeping` is null, or why the documents are not written while the session is open (`{"code", "message"}`), which is tried
+/// again meanwhile. `moved` lists the files that
 /// an export wrote and whose folder was found moved after that (`{"file", "code", "message"}`); the export is completed all
 /// the same, and this can come after its receipt. `recordings` are the session's, by name:
 /// `{"name", "steps", "playable", "why"}`, with the number of steps, whether `recording.play` plays it now, and null or why
@@ -510,6 +541,7 @@ pub unsafe extern "C" fn m6h_documents(handle: *mut ShellHost) -> i32 {
             let recordings = turns.layer().map(|layer| recordings(layer));
             let services = open(shell)?;
             let recordings = recordings.ok().filter(|_| !services.absent.contains_key("recording"));
+            let trouble = services.texts().and_then(|texts| texts.trouble());
             let (folders, documents) = services.documents()?;
             let names = folders.names().iter().map(|name| text(name)).collect();
             let fields = documents.with(|store| {
@@ -522,6 +554,7 @@ pub unsafe extern "C" fn m6h_documents(handle: *mut ShellHost) -> i32 {
                     ("active", store.active().map_or(Value::Null, text)),
                     ("documents", Value::Array(rows)),
                     ("drafts", store.drafts()),
+                    ("keeping", trouble.as_ref().map_or(Value::Null, why)),
                     ("moved", store.moved()),
                     ("recordings", recordings.unwrap_or(Value::Null)),
                 ])
@@ -930,6 +963,31 @@ pub unsafe extern "C" fn m6h_edit_document_on(
     }
 }
 
+/// The documents that are written while the session is open. `now` other than 0 has it done at once, for a window that loses
+/// the front. `out_news` gets another number each time that [`m6h_documents`] has something new to tell of it, in `keeping`
+/// or in `drafts`; 0 before the first session. It waits for nothing, also while the session is with its worker, and it changes no
+/// answer of another call, so a window may ask in every frame.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `out_news` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_keep_texts(handle: *mut ShellHost, now: u32, out_news: *mut u64) -> i32 {
+    if out_news.is_null() {
+        return M6H_E_INVALID_ARGUMENT;
+    }
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            if let Some(texts) = shell.texts.as_ref().filter(|_| now != 0) {
+                texts.ask();
+            }
+            out_news.write(shell.texts.as_ref().map_or(0, Bell::news));
+            Ok(())
+        })
+    }
+}
+
 /// Invoke a row against the window's picture. The answer is read through m6h_answer: the row's receipt, or what is current
 /// when the picture is stale (for `app.exit` the list of what is unsaved now), or the refused receipt with `"exists": true`
 /// for a Save As or an export onto a file that is there and not the document's own. The module says each form, under
@@ -1195,7 +1253,7 @@ pub unsafe extern "C" fn m6h_views(handle: *mut ShellHost) -> i32 {
         with_host(handle, |shell| {
             let (live, _) = shell.classify_panes();
             let global = live.iter().any(|pane| pane.view == VIEW) || shell.panes.iter().all(Option::is_none);
-            let local = shell.local_open && live.iter().any(|pane| pane.view == LOCAL);
+            let local = live.iter().any(|pane| pane.view == LOCAL);
             let services = open(shell)?;
             let views = services.views.as_ref().map(|views| views.json(global, local));
             let views = views.ok_or_else(|| services.failure("views"))?;

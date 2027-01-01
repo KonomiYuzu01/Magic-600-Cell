@@ -6,7 +6,6 @@ namespace Magic600.Chrome;
 // ADR-D01.39: an extra refusal at the command boundary, independent of the layout and move history.
 public sealed class ExploreState
 {
-    public const string Slot = "mark.explore";
     public const string CommitRefusal = "explore state: commits are paused";
     public bool On { get; private set; }
     public event Action? Changed;
@@ -27,11 +26,6 @@ public sealed class ExploreState
         Set(argument == null ? !On : argument is "on" or "true");
         return null;
     }
-
-    public IReadOnlyList<ViewMark> BorderMarks(string view) => On
-        ? new[] { new ViewMark("follow.pause", "explore: commits paused", "severity.warning",
-            "Explore state: commits are paused. Set explore state off resumes them.") }
-        : Array.Empty<ViewMark>();
 
     /// <summary>Why a key that goes to the session is refused: with Explore on, a key that changes the head where it was
     /// pressed.</summary>

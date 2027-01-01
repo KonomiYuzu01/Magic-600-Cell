@@ -23,9 +23,10 @@ internal static partial class Program
         K2P3ARowIsForWhatTheSolverSaw, K2P3OneFileIsOneDocument, K2P3AnUnknownDocumentIsRefusedByName, K2P3AFoldersNameStaysWithItsFolder,
         K2P3AClosedDocumentTakesItsPaneWithIt, K2P3ACheckSpeaksOfTheFileAsItWasRead, K2P3ARecordingsNameIsData, K2P3AResultNamesItsDocument,
         K2P3AResultIsWhollyItsJobs, K2P3AnAnswerThatIsNoneIsNotActedOn, K2P3AListThatIsNoneChangesNothing, K2P3AChoiceIsForTheListedTexts,
-        K2P3TheWindowLeavesOnTheSolversWord, K2P3TheWayBackEndsWithItsScript, K2P3ACopiedTextStopsTheRowsOfItsScript, K2P3AFileIsReplacedOnTheSolversYes,
+        K2P3TheWindowLeavesOnTheSolversWord, K2P3ASaveWithoutALogSaysWhereTheTextsAre, K2P3TheWayBackEndsWithItsScript, K2P3ACopiedTextStopsTheRowsOfItsScript, K2P3AFileIsReplacedOnTheSolversYes,
         K2P3ARefusedExitAsksAnew, K2P3TheQuestionsAnswersStayInView, K2P3TheWindowsOwnPartKeepsTheOrder, K2P3TheRowsScriptSaysWhatTheSessionSays, K2P3TheHostIsCalledInOnePlace,
         K2P3NoSampleOutsideSampleMode, K2P3ASaveThatNothingConfirmsSaysSo, K2P3TextsThatWereNotReadAreTold,
+        K2P3TextsThatCameBackAreNamedOnce, K2P3TroubleWithTheUnsavedTextsIsToldOnce, K2P3TheTextsAreKeptWhenTheWindowLosesTheFront,
     }.Select(run => (run.Method.Name, run));
 
     private const string K2P3Unknown = "refused: its outcome is unknown", K2P3Moved = "refused: " + SessionGate.Changed;
@@ -523,7 +524,7 @@ internal static partial class Program
             Check(host.Said.Contains(K2P3Unknown) && !host.Said.Any(line => line.StartsWith("opened", StringComparison.Ordinal)), "New, " + what + ": " + host.Said[^1]); Equal((host.Set.Active.Id, host.Tabs, host.Rows("file.document.new")), ("session", "Session, Untitled script 1*", 1), "New, " + what);
         }
         foreach (var (row, argument, field, value) in new (string, string?, string, JsonNode?)[] { ("save", null, "number", 99), ("save", null, "edit", 99), ("save", null, "sha256", null), ("save", null, "sha256", K2P3Hash("x")), ("save", null, "file", "solves/z.6cs"), ("save", null, "file", null), ("save_as", "solves/b.6cs", "file", "solves/a.6cs"),
-            ("save", "session", "sha256", null), ("save", "session", "dirty", true), ("save", "session", "document", "solves/a.6cs"), ("close", "discard", "number", 99), ("close", "discard", "edit", 99), ("close", "discard", "discarded", null), ("close", "discard", "discarded", false) })
+            ("save", "session", "sha256", null), ("save", "session", "dirty", true), ("save", "session", "document", "solves/a.6cs"), ("save", "session", "file", null), ("close", "discard", "number", 99), ("close", "discard", "edit", 99), ("close", "discard", "discarded", null), ("close", "discard", "discarded", false) })
         {
             var (host, box) = K2P3Script(); box.Type("typed"); Told(row, field, value)(host); host.Run("file.document." + row, argument); Equal((host.Said[^1], host.Rows("file.document." + row)), (K2P3Unknown, 1), $"{row} {argument} with {field} {value}");
         }
@@ -559,6 +560,53 @@ internal static partial class Program
         Equal(ServiceAnswers.Inventory(List("null"))!.Unread, null, "texts that were read");
     }
 
+    // The texts of a solve whose program ended without a word are there again, unsaved, and one line names them. It waits for its turn.
+    private static void K2P3TextsThatCameBackAreNamedOnce()
+    {
+        static (string, string, byte[]) Text(int n) => ("untitled-" + n, "script", System.Text.Encoding.UTF8.GetBytes("typed " + n));
+        var host = new K2P3Host(log: new[] { Text(1) }); int said = host.Said.Count;
+        Equal((host.Tabs, host.Doc("untitled-1").Text, host.Unsaved), ("Session, Untitled script 1*", "typed 1", "Untitled script 1"), "the text after the start");
+        Equal((host.Services.TakeLine(), host.Services.TakeLine(), host.Said.Count), ("Brought back, still unsaved: Untitled script 1", null, said), "the one line");
+        host.Elsewhere(K2P3NewScript); host.Services.Settle(); Equal(host.Services.TakeLine(), null, "another document");
+        host = new K2P3Host(log: Enumerable.Range(1, 5).Select(Text).ToArray()); Equal(host.Services.TakeLine(), "Brought back, still unsaved: Untitled script 1, Untitled script 2, Untitled script 3 and 2 more", "many");
+        host = new K2P3Host(); Equal(host.Services.TakeLine(), null, "a solve without texts");
+        // The line of a solve that was left before it was said is not said in the next one.
+        host = new K2P3Host(log: new[] { Text(1) }); host.Switch("s2"); Equal(host.Services.TakeLine(), null, "another solve");
+        InOrderOf(Repo("renderer/shell/project/ShellAdapters.Services.cs").Split("public void Step(")[1].Split("\n    }\n")[0], "services.Settle();", "{ Message: null } frame && services.TakeLine() is { } line", "frame.Say(line);");
+    }
+
+    private static void InOrderOf(string body, params string[] words)
+    {
+        int at = -1; foreach (string word in words) { int next = body.IndexOf(word, at + 1, StringComparison.Ordinal); Check(next > at, $"`{word}` is not there in its place"); at = next; }
+    }
+
+    // A full disk or a file that another program holds: one sentence when it begins, whatever else the host says of it, none when it ends,
+    // and the field, its history and the marks stay as they are.
+    private static void K2P3TroubleWithTheUnsavedTextsIsToldOnce()
+    {
+        const string line = "Unsaved text is not on the disk yet, and this is tried again: the disk is full"; var (host, box) = K2P3Script(); box.Type("typed"); int said = host.Said.Count, others = box.Others;
+        string Stands() => string.Join("|", host.Tabs, host.Texts, host.Unsaved, box.Text, box.Editable, box.Others, host.Said.Count); string stands = Stands();
+        host.Services.Settle(); Equal(host.Services.TakeLine(), null, "without trouble");
+        host.Sticks("the disk is full"); host.Services.Settle(); Equal((host.Services.TakeLine(), host.Services.TakeLine(), Stands()), (line, null, stands), "the beginning");
+        host.Sticks("another reason"); for (int step = 0; step < 3; step++) host.Services.Settle(); Equal((host.Services.TakeLine(), Stands()), (null, stands), "the same trouble");
+        box.Type("typed on"); Equal((host.Texts, box.Editable, host.Said.Count), ("typed on", true, said), "the typing goes on"); Equal((box.Back(), box.Text, box.Others), (true, "typed", others), "the way back");
+        host.Sticks(null); host.Services.Settle(); Equal(host.Services.TakeLine(), null, "the end"); host.Sticks("the disk is full"); host.Services.Settle(); Equal(host.Services.TakeLine(), line, "the next time");
+        // One that is over before its line had a turn is not told, and none goes along to another solve.
+        host.Sticks(null); host.Services.Settle(); host.Sticks("the disk is full"); host.Services.Settle(); host.Sticks(null); host.Services.Settle(); Equal(host.Services.TakeLine(), null, "trouble that is over");
+        int calls = host.Calls.Count; host.Services.Settle(); host.Services.Settle(); Equal(host.Calls.Count, calls, "a step reads the documents with nothing new");
+        Equal(ServiceAnswers.Inventory("""{"version":1,"opening":"o1","session_file":null,"active":null,"documents":[],"recordings":null,"drafts":{"back":[],"kept":[],"unread":null},"keeping":{"code":"KN4:resource_limit.disk_full","message":"KN4:resource_limit.disk_full: the disk is full"}}""")!.Keeping, "the disk is full", "the host's answer");
+    }
+
+    // The window loses the front: the text that waited goes first, then the host writes at once. A long act keeps the text where it is.
+    private static void K2P3TheTextsAreKeptWhenTheWindowLosesTheFront()
+    {
+        var (host, box) = K2P3Script(); box.Type("typed", false); host.Services.KeepNow(); Equal((string.Join("|", host.AskedFor), host.Unsaved), ("typed", "a.6cs"), "the text that the field had");
+        host.Act = "a long act"; box.Type("typed on"); host.Services.KeepNow(); Equal((string.Join("|", host.AskedFor), box.Text), ("typed|typed", "typed on"), "during a long act"); host.Act = null; host.Services.Settle(); Equal(host.Texts, "typed on", "after the long act");
+        host = new K2P3Host(open: false); host.Services.KeepNow(); Equal(host.AskedFor.Count, 0, "without a solve");
+        InOrderOf(Repo("renderer/shell/project/Shell.cs").Split("public override void _Notification(int what)")[1].Split("\n    }\n")[0], "if (_closeBegun)", "return;", "LetGo();", "what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut", "ShellAdapters.Services.LeavesFront();");
+        InOrderOf(Repo("renderer/shell/project/ShellAdapters.Services.cs"), "void LeavesFront();", "public void LeavesFront() => _services?.KeepNow();");
+    }
+
     // P3-26: the window keeps what it has until a whole list comes whose texts are those of their digests. One that is none is read again.
     private static void K2P3AListThatIsNoneChangesNothing()
     {
@@ -589,6 +637,21 @@ internal static partial class Program
         host.Services.Take(); host.Switch("s2"); Equal(host.Solve.Read().Unsaved.Count + host.Solve.Read().Back.Count, 0, "another solve"); host.Switch("s1"); Equal((string.Join("|", host.Solve.Read().Back), host.Texts), ("solves/a.6cs", "kept"), "the texts that came back");
     }
 
+    // A session with Jumble on has no log: a save of it says where its texts are. One that kept nothing says why, and one whose receipt is of
+    // something else says neither.
+    private static void K2P3ASaveWithoutALogSaysWhereTheTextsAre()
+    {
+        K2P3Host host; K2P3Box box; (K2P3Host, K2P3Box) Typed() { var made = K2P3Script(); made.Host.Jumble = true; made.Box.Type("typed"); return made; }
+        const string kept = "the open texts are saved with the solve, for its next opening"; static void Saves(K2P3Host one) => one.Run("file.document.save", "session");
+        (host, box) = Typed(); Saves(host); Equal((host.Said[^1], host.Own, string.Join("|", host.Logged), host.Unsaved), (kept, null, "typed", "a.6cs"), "a save without a log");
+        (host, box) = Typed(); host.Change("receipt file.document.save", receipt => receipt["document"]!["unconfirmed"] = "words"); Saves(host); Equal(host.Said[^1], kept + ServiceAnswers.Unconfirmed, "a folder that confirms nothing");
+        (host, box) = Typed(); host.Refuse(); Saves(host); Equal((host.Said[^1].EndsWith("the disk is full", StringComparison.Ordinal), host.Said.Contains(kept), host.Logged.Length), (true, false, 0), "a save that kept nothing: " + host.Said[^1]);
+        foreach (var (field, value) in new (string, JsonNode?)[] { ("sha256", K2P3Hash("x")), ("dirty", true), ("document", "solves/a.6cs") })
+        {
+            (host, box) = Typed(); host.Change("receipt file.document.save", receipt => receipt["document"]![field] = value); Saves(host); Equal(host.Said[^1], K2P3Unknown, "a save without a log, with " + field);
+        }
+    }
+
     // P3-24, P3-27, P3-29, P3-32: the window closes when the session says that it kept every text, or on the solver's decision about
     // exactly what would be lost, each thing by its name. Another close decides nothing, and no answer can keep them in.
     private static void K2P3TheWindowLeavesOnTheSolversWord()
@@ -597,19 +660,24 @@ internal static partial class Program
         static (K2P3Host Host, K2P3Box Box) Typed() { var made = K2P3Script(); made.Box.Type("typed"); return made; }
         static Action<K2P3Host> Told(string field, JsonNode? value) => one => one.Change("receipt app.exit", receipt => receipt["document"]![field] = value?.DeepClone());
         var (host, box) = Typed(); Equal((host.Leaves(), host.Sent[^1], host.Own), ("", "app.exit {}", own), "an exit"); host.Switch("s1"); Equal(host.Texts, "typed", "the solve's next opening");
+        // With Jumble on there is no log: the texts are kept with the solve, so nothing is lost and the window says nothing of a loss.
+        (host, box) = Typed(); host.Jumble = true; Equal((host.Leaves(), host.Sent[^1], host.Own, string.Join("|", host.Logged)), ("", "app.exit {}", null, "typed"), "an exit without a log"); host.Switch("s1"); Equal(host.Texts, "typed", "the next opening of a solve without a log");
         Equal((new K2P3Host().Leaves(), new K2P3Host(false).Leaves()), ("", ""), "nothing is unsaved, or no solve is open");
         // Why the session did not say that it keeps the text.
         foreach (var (what, make, words) in new (string, Action<K2P3Host>, string)[]
         {
-            ("a refusal", one => one.Refuses = "the lane is full", "the lane is full"), ("Jumble", one => one.Jumble = true, "this session has no log to keep unsaved documents (1): save or close them first"), ("a log that is not written", one => one.Unwritable["session.c600log"] = "the disk is full", "the disk is full"),
+            ("a refusal", one => one.Refuses = "the lane is full", "the lane is full"), ("Jumble, and a folder that keeps nothing", one => one.Refuse(), "the disk is full"), ("a log that is not written", one => one.Unwritable["session.c600log"] = "the disk is full", "the disk is full"),
             ("the call", one => one.Fail("invoke app.exit", "KN5:resource_limit.engine_lost: the engine is lost"), "the engine is lost"), ("no receipt", one => one.After("invoke app.exit", one.Lose), SessionFeed.OutcomeUnknown), ("no answer", one => one.Change("receipt app.exit", receipt => receipt["document"] = null), SessionFeed.OutcomeUnknown),
             ("no count", Told("documents", null), SessionFeed.OutcomeUnknown), ("fewer documents", Told("documents", 0), SessionFeed.OutcomeUnknown), ("no digest", Told("sha256", null), SessionFeed.OutcomeUnknown), ("no word of the unsaved", Told("dirty", null), SessionFeed.OutcomeUnknown), ("an unsaved log", Told("dirty", true), SessionFeed.OutcomeUnknown),
             ("another document", Told("document", "solves/a.6cs"), SessionFeed.OutcomeUnknown), ("no word of the logs", one => one.Change("receipt app.exit", receipt => receipt["document"]!.AsObject().Remove("unwritten")), SessionFeed.OutcomeUnknown),
-            ("the journal alone", one => one.Change("receipt app.exit", receipt => { foreach (string field in new[] { "file", "sha256", "dirty" }) receipt["document"]![field] = null; }), SessionFeed.OutcomeUnknown),
+            // An exit without a log says that it kept the texts only with the count of them all, and with no word of a log.
+            ("no log, and no count", one => { one.Jumble = true; Told("documents", null)(one); }, SessionFeed.OutcomeUnknown), ("no log, and fewer documents", one => { one.Jumble = true; Told("documents", 0)(one); }, SessionFeed.OutcomeUnknown),
+            ("no log, and one that was not written", one => { one.Jumble = true; Told("unwritten", JsonNode.Parse("{\"code\":\"KN5:resource_limit.disk_full\",\"file\":\"session.c600log\",\"message\":\"the disk is full\"}"))(one); }, SessionFeed.OutcomeUnknown),
+            ("no log, and its digest", one => { one.Jumble = true; Told("sha256", K2P3Hash("x"))(one); }, SessionFeed.OutcomeUnknown), ("no log, and something unsaved", one => { one.Jumble = true; Told("dirty", true)(one); }, SessionFeed.OutcomeUnknown),
             ("an answer that does not read", one => one.Crash = 1, SessionFeed.OutcomeUnknown), ("a receipt that does not", one => one.Crash = 2, SessionFeed.OutcomeUnknown), ("no answer that reads", one => one.Crash = -1, SessionFeed.OutcomeUnknown + unread),
         })
         {
-            (host, box) = Typed(); make(host); string question = refused + words + named; Equal(host.Leaves(), question, what); int sent = host.Sent.Count; Equal((host.Decides(), host.Sent.Count, host.Texts), ("", sent, "typed"), "the decision, " + what); if (host.Refuses == null && !host.Jumble && host.Unwritable.Count == 0 && host.Crash == 0) continue;
+            (host, box) = Typed(); make(host); string question = refused + words + named; Equal(host.Leaves(), question, what); int sent = host.Sent.Count; Equal((host.Decides(), host.Sent.Count, host.Texts), ("", sent, "typed"), "the decision, " + what); if (host.Refuses == null && host.Unwritable.Count == 0 && host.Crash == 0) continue;
             // Another close is no decision, and a decision is for the text that was named: neither for the next one, nor for one that came from elsewhere.
             (host, box) = Typed(); make(host); host.Leaves(); Equal(host.Leaves(), question, "a second close, " + what); if (host.Crash < 0) continue;
             box.Type("typed on", false); Equal(host.Decides(), question, "a text that was typed since, " + what); host.Writes("solves/a.6cs", "another's"); Equal(host.Decides(), question, "a text from elsewhere, " + what); Equal((host.Decides(), host.Texts), ("", "another's"), "the solver's word, " + what);
@@ -764,7 +832,7 @@ internal static partial class Program
         InOrder(Body(shell, "private void SendTurn("), "a key of the history or of a macro", "SessionRows.HostBinds(Magic600.Chrome.SessionRows.Undo, chord)", "SessionRows.HostBinds(Magic600.Chrome.SessionRows.Redo, chord)", "chord == Editor.EditorPanel.Key", "ShellAdapters.Services.Held() is { } held", "return;", ".KeyPost(");
         InOrder(Body(results, "private void AttachResults("), "the rows of the window", "ShellAdapters.Services.Follows(Gate, Losses);", "Prepare = ((ISessionHost)this).Prepare", "adapter.Attach(seat)"); InOrder(Body(adapter, "public void Follows("), "the guard", "gate.Guard = Held;");
         InOrder(Body(adapter, "ISessionHost.InvokeOn("), "a call for what the solver saw", "library.Act(_host, expect, row, args, out var job, out var ticket) != HostLibrary.Ok", "_answer = library.Answer(_host);", "ServiceAnswers.IsStale(_answer)", "return (false, 0, SessionGate.Changed);", "CommandReceipt.CommandOf(_answer)"); Check(adapter.Contains("string? ISessionHost.Answer => _answer;", StringComparison.Ordinal), "the gate does not get the answer");
-        InOrder(Body(editor, "private void RunAtCaret()"), "a run at the cursor", "Held() is { } held", "return;", "SyncNow();", "Invoke("); InOrder(Body(editor, "private void Invoke(string row)"), "a macro's row", "Held() is { } held", "return;", "ShellAdapters.Services.Invoke(row)"); InOrder(Body(editor, "private void Check()"), "a check of the macro", "Held() is { } held", "return;", "SyncNow();", "_checks.Ask("); InOrder(Body(editor, "private void Activate()"), "an activation", "Held() is { } held", "return;", "_library.Activate(");
+        InOrder(Body(editor, "private void RunAtCaret()"), "a run at the cursor", "Held() is { } held", "return;", "SyncNow();", "Invoke("); InOrder(Body(editor, "private void Invoke(string row)"), "a macro's row", "Held() is { } held", "return;", "ShellAdapters.Services.Invoke(row)"); InOrder(Body(editor, "private void Check()"), "a check of the macro", "Held() is { } held", "return;", "SyncNow();", "_checks.Ask("); InOrder(Body(editor, "private void Activate()"), "an activation", "Held() is { } held", "return;", "Switch(_editor, ");
         foreach (string row in new[] { "private void Complete()", "private void Sync(string route = Typed)" }) Check(Body(editor, row).Contains("_unavailable != null", StringComparison.Ordinal), row + " reads a field that has no text to edit");
         // P3-25, P3-31: without the services the field is empty and takes nothing, and what was checked goes with its script.
         InOrder(Body(adapter, "public void Edits("), "a field without the services", "field?.Show(new ScriptView(field.Empty, SessionRows.NoSession, true, false));"); InOrder(Body(editor, "private void Show(ScriptView view)"), "another text in the field", "var (sets, anew) = view.Over(_code.Text);", "if (sets)", "_code.Text = view.Text;", "if (anew)", "_dirty = true;", "_code.ClearUndoHistory();", "_code.Editable = view.Unavailable == null;", "if (view.Other)", "_checked = null;", "_diagnostics.Clear();");
@@ -790,14 +858,14 @@ internal static partial class Program
 
     private static void K2P3TheHostIsCalledInOnePlace()
     {
-        string[] calls = { "_library.Services(_host)", "_library.OpenFolder(_host", "_library.Documents(_host)", "_library.Document(_host", "_library.EditDocumentOn(_host", "_library.Views(_host)", "_library.JobResult(_host", "ibrary.Act(_host" };
+        string[] calls = { "_library.Services(_host)", "_library.OpenFolder(_host", "_library.Documents(_host)", "_library.Document(_host", "_library.EditDocumentOn(_host", "_library.KeepTexts(_host", "_library.Views(_host)", "_library.JobResult(_host", "ibrary.Act(_host" };
         foreach (string file in Directory.EnumerateFiles(Path.Combine(Root, "renderer", "shell", "project"), "*.cs", SearchOption.AllDirectories).Where(file => !file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
         {
             string text = File.ReadAllText(file), name = Path.GetFileName(file); bool adapter = name == "ShellAdapters.Services.cs";
             foreach (string call in calls) Equal(Regex.Matches(text, Regex.Escape(call)).Count, adapter ? 1 : 0, name + " " + call);
             // The host says the active version itself when it takes a program.
             Check(!text.Contains("ibrary.ActiveModule(", StringComparison.Ordinal), name + " says a module's version beside m6h_set_program");
-            if (name is not "HostLibrary.Services.cs" and not "ShellAdapters.Services.cs") Check(!Regex.IsMatch(text, "\"m6h_(services|open_folder|documents|document|edit_document_on|invoke_on|active_module|views)\""), name + " names an export of the services");
+            if (name is not "HostLibrary.Services.cs" and not "ShellAdapters.Services.cs") Check(!Regex.IsMatch(text, "\"m6h_(services|open_folder|documents|document|edit_document_on|keep_texts|invoke_on|active_module|views)\""), name + " names an export of the services");
         }
         // P3-11: an edit has an answer of its own, and reads no other call's.
         string host = Repo("renderer/shell/project/ShellAdapters.Services.cs").Split("private sealed class ServiceHost")[1].Split("\n}\n")[0]; Equal(Regex.Matches(host, @"_library\.Answer\(").Count, 1, "the places that read an answer");
@@ -805,7 +873,7 @@ internal static partial class Program
         Check(!host.Split("Done(string call, int code)")[1].Split("\n        }\n")[0].Contains("_library.Answer(", StringComparison.Ordinal), "a call without an answer reads one");
         string activate = Repo("renderer/shell/project/Editor/EditorPanel.cs").Split("private void Activate()")[1].Split("\n    }\n")[0];
         int At(string call) { int at = activate.IndexOf(call, StringComparison.Ordinal); Check(at >= 0, "Activate has no " + call); return at; }
-        Check(At("_library.Activate(") < At("Context.Host.SetProgram(") && At("Context.Host.SetProgram(") < At("ShellAdapters.Services.Activated();"), "the services are not read again after the host took the version");
+        Check(At("Switch(_editor, ") < At("Context.Host.SetProgram(") && At("Context.Host.SetProgram(") < At("ShellAdapters.Services.Activated();"), "the services are not read again after the host took the version");
     }
 
     // Item 1: the sample's store and compiler are made for the sample's set alone, and the sample keeps them.

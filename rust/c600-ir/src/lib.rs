@@ -1034,6 +1034,10 @@ impl RotationOp {
 /// poles (`c600_jumble::model::POLES`), and the draft bounds a menu's items alike.
 pub const MENU_INDEX_LIMIT: u32 = 600;
 
+/// The unreserved constructor of one menu letter (LB1.8). In [`Expr::Construct`] only the pair
+/// (`Ty::MenuWord`, `turn`) has this meaning. A declared sum type may have a constructor of the same name.
+pub const MENU_TURN: &str = "turn";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Prim {
     /// Exact arithmetic and comparison on `Nat`, `Int` or `Budget`.
@@ -1353,7 +1357,8 @@ pub enum Expr {
         result: QTy,
         body: Box<Expr>,
     },
-    /// A value of the sum type `ty` made by its constructor `ctor` from the payload `args` (LG2.1; T1 draft). A
+    /// [`MENU_TURN`] on `Ty::MenuWord` with two exact naturals (cap, item), or a value of the sum type `ty`
+    /// made by its constructor `ctor` from the payload `args` (LG2.1; T1 draft). A
     /// program makes partial results, unknown verdicts, reachability claims and declared values. Evidence,
     /// certificates, established verdicts, witnessed reachability and derivations come from the host.
     Construct {

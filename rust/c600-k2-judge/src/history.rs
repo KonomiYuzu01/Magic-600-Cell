@@ -224,7 +224,7 @@ impl Index {
             target = Some(action);
         } else {
             ensure(field(tx, "target")? == &Value::Null, "unexpected inverse target")?;
-            if writes(tx).next().is_some() {
+            if history != "stored" && writes(tx).next().is_some() {
                 for other in 0..2 {
                     if other != h || history == "none" {
                         self.cut(other, 0, tx)?;
@@ -232,7 +232,7 @@ impl Index {
                     }
                 }
             }
-            if history != "none" {
+            if !matches!(history, "none" | "stored") {
                 node.below = self.stacks[h][0];
                 self.stacks[h] = [order, 0];
                 self.writers[h][0].add(tx, rank(0, order));

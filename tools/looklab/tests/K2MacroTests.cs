@@ -145,10 +145,10 @@ internal static partial class Program
 
     private static void K2MacTheListIsTheHostsLibrary()
     {
-        var macros = new SolveMacros(3); var host = new K2HistHost { Now = new[] { "library first", "library next", "selected", "phases" } };
+        var macros = new SolveMacros(3); var host = new K2HistHost { Now = new[] { "library first", "library next", "selected", "phases committed" } }; SolvePhases drafted = K2ReadTold("phases", SolveRequests.Phases);
         macros.Take(K2HistReceipt("library first")); K2MacFrames(macros, host);
         Sequence(K2MacNames(macros), new[] { "cycle", "damaged", "old", "turns of the menu" }, "the library in the host's order"); Check(macros.List.Whole, "the library goes on");
-        Equal(SolveMacroWords.Detail(macros.Rows[0], macros.Draft.Shown), "typed \u00b7 4 turns \u00b7 saved " + SolveHistoryWords.Time(macros.Rows[0].Saved, TimeZoneInfo.Local) + " \u00b7 version 2 \u00b7 in the draft: Core");
+        Equal(SolveMacroWords.Detail(macros.Rows[0], drafted), "typed \u00b7 4 turns \u00b7 saved " + SolveHistoryWords.Time(macros.Rows[0].Saved, TimeZoneInfo.Local) + " \u00b7 version 2 \u00b7 in the draft: Core");
         foreach (SolveMacro macro in macros.Rows)
         {
             string detail = SolveMacroWords.Detail(macro, null); Check(detail.Contains("version " + macro.Version, StringComparison.Ordinal), detail);
@@ -156,7 +156,8 @@ internal static partial class Program
         }
         Check(SolveMacroWords.Detail(macros.Rows[3], null).Contains("1 turn of the Jumble menu", StringComparison.Ordinal), "the other puzzle's word looks like one of this one");
         Check(macros.IsChosen(macros.Rows[0]) && macros.Rows.Count(macros.IsChosen) == 1, "the chosen macro is not the host's");
-        Equal(string.Join(" | ", new[] { macros.Draft.Shown!.Prepare, macros.Draft.Shown.Core, macros.Draft.Shown.Cleanup }.Select(SolveMacroWords.Holds)), "2 turns: 2 turns | 4 turns: cycle, version 2 | empty");
+        string Phases(SolvePhases of) => string.Join(" | ", new[] { of.Prepare, of.Core, of.Cleanup }.Select(SolveMacroWords.Holds));
+        Equal((Phases(drafted), Phases(macros.Draft.Shown!)), ("2 turns: 2 turns | 4 turns: cycle, version 2 | empty", "empty | empty | empty"), "the draft, and the one that was committed");
         macros.SetFilter(" MENU "); Sequence(K2MacNames(macros), new[] { "turns of the menu" }, "a search by a part of the name"); macros.SetFilter(""); Equal(macros.Rows.Count, 4);
     }
 

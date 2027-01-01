@@ -36,6 +36,10 @@ public sealed class RawView
     public bool Antipode { get; private set; }
     public double H { get; private set; } = DefaultH;
 
+    // Whether a key without Ctrl, Alt, Shift or Meta, by its place on the keyboard, is the raw view's now. It is bound in no key map and acts on
+    // Local alone, so the table of the keys (InputRoutes) takes it for a key of the views.
+    public bool Has(string? code) => code is RawKey or AntipodeKey || On && code is NarrowKey or WidenKey;
+
     // The raw view's key or row: on or off; off drops the antipode chart.
     public bool Toggle()
     {

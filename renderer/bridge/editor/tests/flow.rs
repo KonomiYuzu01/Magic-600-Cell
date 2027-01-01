@@ -14,7 +14,7 @@ mod sample;
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use c600_kernel::json::Value;
+use c600_kernel::json::{self, Value};
 use c600_shell_editor::*;
 use c600_shell_host::overlay::{
     m6h_overlay_commit, m6h_overlay_lay, m6h_overlay_open, m6h_overlay_preview, m6h_overlay_state,
@@ -261,6 +261,18 @@ fn customisation_template_checks_and_runs_in_the_host() {
             r#"{"chord":"F8","context":"global","op":"bind","target":"filter.open","version":1}"#,
         ),
         (r#"unbind("global", "F8")"#, r#"{"chord":"F8","context":"global","op":"unbind","version":1}"#),
+        (
+            r#"bind_preset("global", "Ctrl+F8", "orbit", 33)"#,
+            r#"{"chord":"Ctrl+F8","context":"global","op":"bind_preset","orbit":33,"preset":"orbit","version":1}"#,
+        ),
+        (
+            r#"bind_preset_here("global", "Ctrl+F9", "orbit")"#,
+            r#"{"chord":"Ctrl+F9","context":"global","op":"bind_preset","preset":"orbit","version":1}"#,
+        ),
+        (
+            r#"bind_load("global", "Ctrl+F11", "near cap 1")"#,
+            r#"{"chord":"Ctrl+F11","context":"global","name":"near cap 1","op":"bind_load","version":1}"#,
+        ),
         ("key_defaults()", r#"{"op":"key_defaults","version":1}"#),
         (r#"key_name("Mine")"#, r#"{"name":"Mine","op":"key_name","version":1}"#),
         (r#"theme_select("dark")"#, r#"{"family":"dark","op":"theme_select","version":1}"#),
@@ -279,8 +291,172 @@ fn customisation_template_checks_and_runs_in_the_host() {
     let (_, ran, result) = customise(&host, &editor, &with_command(&body), "tried");
     assert_eq!(field(&ran, "status"), "completed", "{}", ran.canonical());
     let mut expected: Vec<&str> = calls.iter().map(|(_, record)| *record).collect();
-    expected.push(calls[7].1);
+    expected.push(r#"{"op":"key_defaults","version":1}"#);
     assert_eq!(operations(&result), expected);
+}
+
+/// A script asks for a preset or a saved filter: the result names the press for the window, once, and nothing is staged,
+/// written or turned. Beside anything else that the run asks for, it is refused whole.
+#[test]
+fn a_script_asks_for_a_filter_and_the_window_presses_it() {
+    let (host, editor) = (customisable("c2-filter"), Editor::new());
+    for (body, command, argument) in [
+        (r#"return filter_preset("unsolved-in-orbit", 33);"#, "filter.preset", "unsolved-in-orbit O33"),
+        (r#"return filter_preset_here("orbit");"#, "filter.preset", "orbit working"),
+        (r#"return filter_load("near cap 1");"#, "filter.load", "near cap 1"),
+    ] {
+        let (_, ran, result) = customise(&host, &editor, &with_command(body), "tried");
+        assert_eq!(field(&ran, "status"), "completed", "{}", ran.canonical());
+        let asked = result.get("filter").expect("the filter");
+        assert_eq!((field(asked, "command"), field(asked, "argument")), (command, argument), "{}", result.canonical());
+        assert_eq!(result.get("customisation"), Some(&Value::Null), "{}", result.canonical());
+        assert_eq!(result.get("word"), Some(&Value::Null), "{}", result.canonical());
+    }
+    for body in [
+        "let a = density(\"compact\");\n    return filter_load(\"near cap 1\");",
+        "let a = filter_load(\"near cap 1\");\n    return density(\"compact\");",
+        "let a = filter_load(\"near cap 1\");\n    return filter_preset(\"orbit\", 3);",
+        "return filter_preset(\"orbit\", 35);",
+        "return filter_preset(\"solved\", 3);",
+        "return bind(\"global\", \"Ctrl+F8\", \"filter.preset\");",
+    ] {
+        let (_, ran, result) = customise(&host, &editor, &with_command(body), "tried");
+        let filter = result.get("filter").cloned().unwrap_or(Value::Null);
+        assert_eq!(filter, Value::Null, "{body}: {} {}", ran.canonical(), result.canonical());
+        // Nor is the other half of a mixed run waiting for the solver.
+        let staged = field(&ran, "status") == "completed" && field(&result, "state") == "staged";
+        assert_eq!(staged, body.contains("bind("), "{body}: {} {}", ran.canonical(), result.canonical());
+    }
+}
+
+/// A durable solve that the solver may customise, and its reset.
+fn durable(name: &str) -> (Host, Value) {
+    let host = Host::start();
+    let user = fresh(&format!("{name}-user"));
+    let confirm = || ("confirm", Value::Bool(true));
+    let menu = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../research/jumbling/fixtures/wj-I_a.json");
+    let (menu, puzzle) = (Value::String(menu.to_owned()), Value::String("jumble-off".to_owned()));
+    let new = json::object([("session", Value::String(fresh(name))), ("menu", menu), ("puzzle", puzzle), confirm()]);
+    let solve = host.solve("session.new", new);
+    // SAFETY: a live handle and readable bytes.
+    unsafe {
+        host.ok(m6h_overlay_open(host.host, user.as_ptr(), user.len(), 0), "open the overlay");
+        host.ok(m6h_overlay_lay(host.host, sample::PRODUCT.as_ptr(), sample::PRODUCT.len()), "lay the overlay");
+    }
+    (host, json::object([("session", solve.get("session").unwrap().clone()), confirm()]))
+}
+
+/// The filter that a run asked for goes with the version of the script that ran and with the epoch: the window may read
+/// the result again at any time, and an old request must not press the panel's button then.
+#[test]
+fn a_filters_request_ends_with_its_version_and_its_epoch() {
+    let ((host, reset), editor) = (durable("c2-filter-ends"), Editor::new());
+    let asks = with_command(r#"return filter_preset("orbit", 33);"#);
+    let gone = |what: &str| {
+        let (_, result) = host.programs();
+        assert_eq!((result.get("filter"), field(&result, "state")), (Some(&Value::Null), "void"), "{what}");
+        assert!(field(&result, "detail").contains("run it again"), "{what}: {}", result.canonical());
+    };
+    let (_, _, result) = customise(&host, &editor, &asks, "tried");
+    assert_ne!(result.get("filter"), Some(&Value::Null), "{}", result.canonical());
+    assert_eq!(host.programs().1.get("filter"), result.get("filter"), "a second look changes nothing");
+    let (document, other) = editor.program(&with_command(r#"return filter_preset("orbit", 7);"#));
+    host.text(&document);
+    assert_eq!(host.set_program(&other), M6H_OK, "{}", host.error());
+    gone("another version is active");
+
+    let (_, _, result) = customise(&host, &editor, &asks, "tried");
+    assert_ne!(result.get("filter"), Some(&Value::Null), "{}", result.canonical());
+    host.solve("session.reset", reset);
+    gone("the solve began anew");
+}
+
+/// Nor does a request go over a reset or a switch of Jumble on or off, wherever the run stands then: it still runs, it has
+/// ended and nobody read what it asked for, or the window has read it. The reset is of a solve that stands solved, which
+/// moves nothing.
+#[test]
+fn a_filters_request_goes_over_no_reset_and_no_switch_of_jumble() {
+    let ((host, reset), editor) = (durable("c2-filter-over"), Editor::new());
+    let asks = with_command(r#"return filter_preset("orbit", 33);"#);
+    let (_, _, result) = customise(&host, &editor, &asks, "tried");
+    assert_ne!(result.get("filter"), Some(&Value::Null), "{}", result.canonical());
+    let anew = || drop(host.solve("session.reset", reset.clone()));
+    let cross = |row: &str| {
+        let revision = host.receipt().get("after").expect("a revision").clone();
+        let (receipt, _) = host.invoke_with(row, &json::object([("revision", revision)]).canonical());
+        assert_eq!(status(&receipt), "committed", "{row}: {}", receipt.canonical());
+    };
+    let there_and_back = || {
+        cross("jumble.on");
+        cross("jumble.off");
+    };
+    for (what, act) in [("a reset", &anew as &dyn Fn()), ("Jumble on and off", &there_and_back)] {
+        for stands in ["running", "ended", "offered"] {
+            let (receipt, _) = host.invoke("tool.customise.tried");
+            assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+            let deadline = Instant::now() + Duration::from_secs(120);
+            while stands == "ended" && !host.jobs().get("jobs").and_then(Value::as_array).unwrap().is_empty() {
+                assert!(Instant::now() < deadline, "the run did not end");
+                std::thread::sleep(Duration::from_millis(5));
+                // The session hears of the end here, and nobody asks for the result.
+                // SAFETY: a live handle.
+                host.ok(unsafe { m6h_pump(host.host) }, "pump");
+            }
+            if stands == "offered" {
+                let (_, result) = host.ran();
+                assert_ne!(result.get("filter"), Some(&Value::Null), "{what}: {}", result.canonical());
+            }
+            act();
+            let (ran, result) = host.ran();
+            assert_eq!(result.get("filter"), Some(&Value::Null), "{what}, {stands}: {}", result.canonical());
+            if field(&ran, "status") == "completed" {
+                assert_eq!(field(&result, "state"), "void", "{what}, {stands}: {}", result.canonical());
+                assert!(field(&result, "detail").contains("run it again"), "{what}, {stands}: {}", result.canonical());
+            }
+            assert_eq!(host.programs().1, result, "{what}, {stands}: a second look changes nothing");
+        }
+    }
+}
+
+/// In the record of a unit, the request of a script is the solver's press that ran the script, however many frames later
+/// the window takes it: the result names that press, and the window presses the filter's button as of it. A run that no
+/// press is behind names none, and nor does a program without a record.
+#[cfg(windows)]
+#[test]
+fn a_filters_request_names_the_press_that_ran_its_script() {
+    use std::os::windows::io::{AsHandle, IntoRawHandle};
+    const CHILD: &str = "M600_FLOW_RECORD_CHILD";
+    let named = || {
+        let (host, editor) = (customisable("c2-filter-press"), Editor::new());
+        let asks = with_command(r#"return filter_preset("orbit", 33);"#);
+        let press = |result: &Value| result.get("filter").and_then(|f| f.get("press")).and_then(Value::as_i64);
+        let nobody = press(&customise(&host, &editor, &asks, "tried").2);
+        // The press of one frame, and the frames after it have none.
+        m6h_evidence(1, 501, 0);
+        host.invoke("tool.customise.tried");
+        m6h_evidence(1, 0, 0);
+        (nobody, press(&host.ran().1))
+    };
+    if std::env::var_os(CHILD).is_some() {
+        let pipe = std::io::stdin().as_handle().try_clone_to_owned().unwrap().into_raw_handle() as usize;
+        std::env::set_var("M600_EVIDENCE", format!("7 {pipe}"));
+        assert_eq!(named(), (Some(0), Some(501)));
+        return;
+    }
+    assert_eq!(named(), (Some(0), Some(0)), "without a record nothing is behind a run");
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_filters_request_names_the_press_that_ran_its_script", "--test-threads=1"])
+        .env(CHILD, "1")
+        .stdin(writer)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let rows = std::thread::spawn(move || std::io::Read::read_to_end(&mut reader, &mut Vec::new()));
+    let ended = child.wait_with_output().unwrap();
+    rows.join().unwrap().unwrap();
+    assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stdout));
 }
 
 /// A run that stages changes is one proposal and no word: it makes no preview of the puzzle, it writes nothing, and the
@@ -575,4 +751,31 @@ fn a_job_from_a_jumble_on_session_is_refused_before_its_entry_runs() {
     host.invoke(ROW);
     let (ran, result) = host.ran();
     assert_eq!((field(&ran, "status"), result.get("word")), ("completed", Some(&word(&WORD))), "{ran:?}");
+}
+
+/// A stage reads without a mistake, in 600 Cell Script and in GLSL, and is no program: the diagnosis names what it draws,
+/// so that the window promises no candidate, and its check answers why there is none (RPI.68, RPI.73).
+#[test]
+fn a_stage_is_read_and_its_check_says_why_it_is_no_program() {
+    let editor = Editor::new();
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/examples");
+    for (file, module, draws) in [
+        ("stages/01_hopf_rings.6cs", "hopf_rings", "map"),
+        ("stages/05_cap_shell_colours.6cs", "cap_shell_colours", "colour"),
+        ("glsl/01_angle_ball.6cs", "angle_ball", "map"),
+        ("glsl/02_angle_rings.6cs", "angle_rings", "colour"),
+    ] {
+        editor.set_text(&std::fs::read_to_string(examples.join(file)).unwrap().replace("\r\n", "\n"));
+        let read = editor.diagnose();
+        assert_eq!((field(&read, "verdict"), field(&read, "module")), ("checked", module), "{}", read.canonical());
+        assert_eq!(read.get("exports"), Some(&Value::Array(vec![Value::String("main".into())])), "{file}");
+        assert_eq!(read.get("draws"), Some(&Value::String(draws.into())), "{file}");
+        let (code, error) = editor.check();
+        assert_eq!(code, M6E_E_REFUSED, "{error}");
+        assert_eq!(field(&parse(&error), "code"), "LG2:type.stage_rule_violation", "{file}: {error}");
+        assert!(error.contains("a stage is never a run's entry"), "{file}: {error}");
+    }
+    editor
+        .set_text("edition \"6cs-1\";\nmodule m requires [];\n\nexport fn f() -> Nat effects [] {\n    return 1;\n}\n");
+    assert_eq!(editor.diagnose().get("draws"), None);
 }

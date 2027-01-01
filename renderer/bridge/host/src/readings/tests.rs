@@ -278,6 +278,17 @@ fn told() -> Solve {
     solve
 }
 
+/// [`told`], whose draft was committed, with the same steps taken back into the draft.
+fn drafted() -> Solve {
+    let mut solve = told();
+    solve.run("operation.phase.edit", taking_back());
+    solve
+}
+
+fn taking_back() -> Value {
+    json::object([("phase", text("Prepare")), ("word", c600_command::solving::draft_ref())])
+}
+
 /// The provenance of the themes of [`Solve::theme`], which no tool of the workspace made.
 struct AnyBlock;
 
@@ -629,6 +640,23 @@ fn an_action_names_its_entry_and_says_why_it_cannot_be_done() {
     solve.refused(&action(&first, &number(999), "undo"), code::REVISION_GONE);
 }
 
+/// Q5.3 of the owner's picks of 31 December 2026: a commit empties the draft and says how many turns it took from it. The
+/// same steps come back in one row, which undoes nothing, and then the draft has no commit to tell of.
+#[test]
+fn a_committed_draft_is_empty_and_says_what_went() {
+    let mut solve = told();
+    let turns = |solve: &mut Solve| {
+        let told = solve.value(&bare("draft.phases"));
+        let phases: Vec<_> = rows(&told, "value.phases").iter().map(|phase| get(phase, "turns").clone()).collect();
+        (get(&told, "value.committed").clone(), phases)
+    };
+    assert_eq!(turns(&mut solve), (number(6), vec![number(0); 3]));
+    let (state, moves) = (solve.layer.revision().state, solve.layer.position().moves);
+    solve.run("operation.phase.edit", taking_back());
+    assert_eq!(turns(&mut solve), (Value::Null, vec![number(2), number(4), number(0)]));
+    assert_eq!((solve.layer.revision().state, solve.layer.position().moves.undo), (state, moves.undo + 1));
+}
+
 /// A phase that is too long for an answer says so, and its turns are still counted; the other phases are whole.
 #[test]
 fn a_long_phase_is_told_as_long_and_not_as_empty() {
@@ -828,7 +856,9 @@ fn the_tracked_answers_are_this_modules() {
     case(&mut solve, "action preview", &action(&first, &entry(1), "preview"));
     case(&mut solve, "action save", &action(&first, &entry(1), "save"));
     case(&mut solve, "selected", &bare("macro.selected"));
-    case(&mut solve, "phases", &bare("draft.phases"));
+    case(&mut solve, "phases committed", &bare("draft.phases"));
+    let mut drafted = drafted();
+    case(&mut drafted, "phases", &bare("draft.phases"));
     case(&mut solve, "completion", &completion(2, None));
     let names = ["O30.C1.bad", "@O30.C1.bad", "C3", "C1.bad", "O30.C1.zzz"];
     for (name, what) in ["find piece", "find place", "find cell", "find short", "find none"].into_iter().zip(names) {
@@ -850,7 +880,8 @@ fn the_tracked_answers_are_this_modules() {
     // The macro that the draft and the choice name is another one now.
     solve.save("cycle", recipe(&[1]));
     case(&mut solve, "selected changed", &bare("macro.selected"));
-    case(&mut solve, "phases changed", &bare("draft.phases"));
+    drafted.save("cycle", recipe(&[1]));
+    case(&mut drafted, "phases changed", &bare("draft.phases"));
     case(&mut solve, "history stale", &page("moves", 4, Some(&first)));
     case(&mut solve, "action stale", &action(&first, &entry(1), "undo"));
     let changed = case(&mut solve, "changed first", &page("moves", 4, None));
@@ -898,7 +929,7 @@ fn the_tracked_answers_are_this_modules() {
     case(&mut solve, "lived layout undo", &action(&layout, get(&layout, "value.head.entry"), "undo"));
 
     // Cleanup made from Prepare: the macro in it stands inverted.
-    let mut solve = told();
+    let mut solve = self::drafted();
     solve.run("macro.add", json::object([("phase", text("Prepare")), ("macro", named("cycle", 2))]));
     let draft = json::object([("draft", c600_command::solving::draft_ref())]);
     solve.run("operation.cleanup.from_prepare", draft);

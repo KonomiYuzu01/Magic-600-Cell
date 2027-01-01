@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
-use c600_check::{AuthorClass, Grant, Policy};
+use c600_check::{AuthorClass, Grant, Policy, PolicyTable};
 use c600_digest::sha256;
 use c600_module::code::{MODULE_NOT_CHECKED, NOT_GRANTED, STALE_ACTIVATION_BASE};
 use c600_module::{
@@ -21,7 +21,7 @@ use c600_module::{
 use c600_run::interp::RowTariff;
 use c600_run::provenance::{hex, Author, Pin, Profile};
 use c600_run::value::Value;
-use c600_runtime::{run_bound_in_process, BoundJob, Ended, EntryPolicy, JobOptions, Stage};
+use c600_runtime::{run_bound_in_process, run_in_process, BoundJob, Ended, EntryPolicy, JobOptions, Stage};
 
 use support::{assert_same_end, output, ran, runtime, Session, WIDE};
 
@@ -56,10 +56,8 @@ struct Version {
     files: Files,
 }
 
-fn version(n: i64) -> Version {
-    let dep = module("helper", &[], &format!("export fn value() -> Int effects [] {{\n    return {n};\n}}\n"));
-    let root = module("m", &[("helper", &dep)], BODY);
-    let manifest = Manifest {
+fn manifest(root: &str, dep: &str) -> Manifest {
+    Manifest {
         module: "m".into(),
         edition: EDITION.into(),
         source: sha256(root.as_bytes()),
@@ -69,7 +67,12 @@ fn version(n: i64) -> Version {
         principle: None,
         supports: vec![Identity::full()],
     }
-    .bytes();
+}
+
+fn version(n: i64) -> Version {
+    let dep = module("helper", &[], &format!("export fn value() -> Int effects [] {{\n    return {n};\n}}\n"));
+    let root = module("m", &[("helper", &dep)], BODY);
+    let manifest = manifest(&root, &dep).bytes();
     let files = Files::new().with("src/root.6cs", root.as_bytes()).with("src/dep.6cs", dep.as_bytes());
     let lock = resolve(&manifest, &files).unwrap_or_else(|r| panic!("{r:?}")).bytes();
     Version { n, root, dep, manifest, lock, files }
@@ -226,6 +229,54 @@ fn an_own_proposer_approved_under_version_1_runs_in_the_child() {
         ended => panic!("the child ran an imported proposer: {ended:?}"),
     }
     assert!(guest.proposals.is_empty(), "a refused run proposes nothing");
+}
+
+/// The child admits a run under the table that its approval names, version 2 or 3, and gives that table's verdict; it
+/// refuses only a table that it does not know.
+#[test]
+fn an_approval_under_an_earlier_table_runs_in_the_child() {
+    let a = version(10);
+    let tables = || [PolicyTable::v2().unwrap(), PolicyTable::v3().unwrap()];
+    let mut runtime = runtime();
+    for table in tables() {
+        let identity = table.identity().to_owned();
+        let modules = modules().with_policy(Some(HostPolicy::v1().with_table(table)));
+        let simple = module("m", &[], "export fn go() -> Int effects [] {\n    return 7;\n}\n");
+        let files = Files::new().with("src/root.6cs", simple.as_bytes());
+        let manifest =
+            Manifest { source: sha256(simple.as_bytes()), dependencies: vec![], ..manifest(&a.root, &a.dep) }.bytes();
+        let lock = resolve(&manifest, &files).unwrap_or_else(|r| panic!("{r:?}")).bytes();
+        let entries = [Entry { profile: Profile::Solving, ..entry("go") }];
+        let c = modules.check(&manifest, &lock, &files, &entries).unwrap_or_else(|r| panic!("{r:?}"));
+        modules.activate_module("m", None, c.digest, c.reference).unwrap();
+        let job = job(&modules, "go");
+        assert_eq!(job.job().options.policy.as_ref().unwrap().identity, identity);
+        let here = run_bound_in_process(&job, &mut session(), None);
+        let there = runtime.run_bound(&job, &mut session(), None).unwrap_or_else(|f| panic!("{f}\n{}", f.stderr));
+        assert_same_end(&here, &there);
+        assert!(matches!(&there, Ended::Ran(run) if run.output.as_deref() == Some(b"{\"int\":\"7\"}\n")), "{there:?}");
+
+        // Another table's verdict is not taken over: version 2 has no command that reads and prepares.
+        let both = module(
+            "m",
+            &[],
+            "export command go() -> Text effects [preview, snapshot] {\n    let n = read_snapshot<List<Nat>>(\"labels\", \
+             list<Nat>(0));\n    return receipt_id(propose(word[1, 3], target(\"operation.preview\")));\n}\n",
+        );
+        let mut joint = job.job().clone();
+        joint.sources = vec![both.into_bytes()];
+        let joins = identity == HostPolicy::v1().identity();
+        for ended in [run_in_process(&joint, &mut session(), None), runtime.run(&joint, &mut session(), None).unwrap()]
+        {
+            let refused = matches!(&ended, Ended::Refused(r) if r.stage == Stage::Admit && r.codes == [NOT_GRANTED]);
+            assert_eq!(refused, !joins, "{ended:?}");
+        }
+        let mut unknown = job.job().clone();
+        unknown.options.policy.as_mut().unwrap().identity = "0".repeat(64);
+        assert!(
+            matches!(runtime.run(&unknown, &mut session(), None).unwrap(), Ended::Refused(r) if r.stage == Stage::Admit)
+        );
+    }
 }
 
 /// EV1.11 and the vector `old-run-survives-activation` on the child: R, bound to A, is suspended in the child at its

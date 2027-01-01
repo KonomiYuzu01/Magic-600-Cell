@@ -61,6 +61,7 @@ pub struct Misplaced {
 #[derive(Debug)]
 pub struct Assembled {
     pub package: Materialized,
+    /// What the copies in the package descend from; the set that checks it brings the table.
     pub(crate) policy: HostPolicy,
     pub(crate) origin: Option<[u8; 32]>,
     pub used: Vec<Used>,

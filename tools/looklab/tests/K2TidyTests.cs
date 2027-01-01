@@ -61,13 +61,13 @@ internal static partial class Program
     // The field of a long word swallowed every key but Tab and Esc.
     private static void K2TidyALongWordsFieldKeepsTheKeysOfATextOnly()
     {
-        foreach (string key in new[] { "F1", "F6", "F12", "Shift+F6", "Ctrl+F6", "Alt+F4", "Ctrl+S", "Ctrl+B", "Ctrl+Shift+S", "Ctrl+Space", "Ctrl+1", "Ctrl+Alt+Z", "Ctrl+Alt+Y" }) Check(!KeyMapModel.FieldKeeps(key), key + " does not reach the window");
+        foreach (string key in new[] { "F1", "F6", "F12", "Shift+F6", "Ctrl+F6", "Alt+F4", "Ctrl+K", "Ctrl+S", "Ctrl+B", "Ctrl+Shift+S", "Ctrl+Space", "Ctrl+1", "Ctrl+Alt+Z", "Ctrl+Alt+Y" }) Check(!KeyMapModel.FieldKeeps(key), key + " does not reach the window");
         // What a text takes stays with it: nothing here turns the puzzle, undoes a turn, previews or commits.
         foreach (string key in new[] { "J", "Shift+J", "F", "1", "Kp 1", "Space", "Slash", "Shift+Slash", "Enter", "Kp Enter", "Shift+Enter", "Ctrl+Enter", "Ctrl+Shift+Enter", "Ctrl+Kp Enter", "Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A",
             "Left", "Ctrl+Left", "Ctrl+Shift+Right", "Home", "Ctrl+End", "PageUp", "Delete", "Ctrl+Delete", "Backspace", "Ctrl+Backspace", "Shift+Insert", "Ctrl+Insert", "Alt+N", "Shift+N" }) Check(KeyMapModel.FieldKeeps(key), key + " leaves the text");
-        // Every row that a typing key, Enter or Ctrl+Z runs in the window is among those kept.
+        // Every row that a typing key, Enter or Ctrl+Z runs in the window is among those kept (Q3.2: Ctrl+K reaches the finder everywhere).
         string[] keys = JsonDocument.Parse(Read("data/design/keymap.json")).RootElement.GetProperty("bindings").EnumerateArray().Select(row => row.GetProperty("key").GetString()!).ToArray(); Check(keys.Contains("Ctrl+Z") && keys.Contains("Shift+Enter"), "the fixture: the window's keys");
-        foreach (string key in keys.Where(key => !key.StartsWith("Ctrl+Alt+", StringComparison.Ordinal) && !Regex.IsMatch(key, @"\AF\d+\z"))) Check(KeyMapModel.FieldKeeps(key), key + " runs its row out of the text");
+        foreach (string key in keys.Where(key => key != "Ctrl+K" && !key.StartsWith("Ctrl+Alt+", StringComparison.Ordinal) && !Regex.IsMatch(key, @"\AF\d+\z"))) Check(KeyMapModel.FieldKeeps(key), key + " runs its row out of the text");
     }
 
     // A box of the research pane was lost when its line was scrolled out of sight, and the next keys went to the puzzle.
@@ -133,19 +133,18 @@ internal static partial class Program
     // A pane that the window opens or closes by itself was told as a change of the solver's, with both views marked.
     private static void K2TidyTheWindowsOwnPaneIsToldAsTheWindows()
     {
-        const string Undo = "Ctrl+Alt+Z"; var desk = new ChangeDesk(); LayoutChanges changes = desk.Changes; FrameModel model = desk.Model;
-        // The solver's arrangement stands, so there is nothing of this to undo.
-        Check(desk.Step(() => model.Bring("preview")), "the window's own change is not told"); Equal(changes.Text(Undo, true), "Layout: opened Preview by the window"); Equal(changes.Marked.Count, 0, "it marks a view");
-        desk.Pause(); Check(desk.Step(() => model.Itself(() => model.Close("preview"))), "it is not told"); Equal(changes.Text(Undo, true), "Layout: closed Preview by the window"); Equal(changes.Marked.Count, 0);
-        // A pane that the solver had placed goes from their arrangement too, and that is a step of the layout history.
-        desk.Pause(); Check(desk.Step(() => model.Itself(() => model.Close("canvas"))), "it is not told"); Equal(changes.Text(Undo, true), "Layout: closed Canvas by the window; undo Ctrl+Alt+Z"); Equal(changes.Marked.Count, 0);
+        var desk = new ChangeDesk(); LayoutChanges changes = desk.Changes; FrameModel model = desk.Model;
+        Check(desk.Step(() => model.Bring("preview")), "the window's own change is not told"); Equal(changes.Text, "Layout: opened Preview by the window"); Equal(changes.Marked.Count, 0, "it marks a view");
+        desk.Pause(); Check(desk.Step(() => model.Itself(() => model.Close("preview"))), "it is not told"); Equal(changes.Text, "Layout: closed Preview by the window"); Equal(changes.Marked.Count, 0);
+        // A pane that the solver had placed is told in the same way.
+        desk.Pause(); Check(desk.Step(() => model.Itself(() => model.Close("canvas"))), "it is not told"); Equal(changes.Text, "Layout: closed Canvas by the window"); Equal(changes.Marked.Count, 0);
         // A press of the pointer that the window answers is the pointer's.
         desk.Pause(); Check(desk.Step(() => model.Bring("canvas"), pointer: true) && changes.Line == null, "the pointer's own step is named");
         // What the solver did is told as before: by a key, by a row without one, and after a change of the window's.
-        desk.Pause(); Check(desk.Step(() => model.Itself(() => model.Close("canvas")), "Escape"), "a key's change is not told"); Equal(changes.Text(Undo, true), "Layout: closed Canvas by Escape; undo Ctrl+Alt+Z"); Check(changes.Marked.Count > 0, "a key's change marks nothing");
-        desk.Pause(); Check(desk.Step(() => model.Close("editor")), "a row's change is not told"); Equal(changes.Text(Undo, true), "Layout: closed Editor; undo Ctrl+Alt+Z"); Check(changes.Marked.Count > 0, "a row's change marks nothing");
-        desk.Pause(); Check(desk.Step(() => model.SetFocusMode(true)), "focus is not told"); Equal(changes.Text(Undo, true), "Focus: on; undo Ctrl+Alt+Z");
-        Check(Read("app/Chrome/Ui/ChromeFrame.cs").Contains("Tokens.Density, Labels, Model.Arranged());", StringComparison.Ordinal), "the frame does not tell the two apart"); K2P4InOrder(Read("app/Chrome/Ui/ChromeFrame.cs"), "who changes the layout", "changes.Itself = () => Model.ByItself;", "changes.See(LayoutFacts());");
+        desk.Pause(); Check(desk.Step(() => model.Itself(() => model.Close("canvas")), "Escape"), "a key's change is not told"); Equal(changes.Text, "Layout: closed Canvas by Escape"); Check(changes.Marked.Count > 0, "a key's change marks nothing");
+        desk.Pause(); Check(desk.Step(() => model.Close("editor")), "a row's change is not told"); Equal(changes.Text, "Layout: closed Editor"); Check(changes.Marked.Count > 0, "a row's change marks nothing");
+        desk.Pause(); Check(desk.Step(() => model.SetFocusMode(true)), "focus is not told"); Equal(changes.Text, "Focus: on");
+        K2P4InOrder(Read("app/Chrome/Ui/ChromeFrame.cs"), "who changes the layout", "changes.Itself = () => Model.ByItself;", "changes.See(LayoutFacts());");
     }
 
     private static void K2TidyTheSaveRowSaysWhatItSaves()

@@ -2,7 +2,7 @@
 
 mod common;
 
-use c600_command::customisation::{Change, Operation, OverlayStep, Run};
+use c600_command::customisation::{Change, FilterAsk, Operation, OverlayStep, Run};
 use c600_command::keys::{default_specs, BindingSpec, RoutingClass};
 use c600_kernel::json::{self, Value};
 use c600_overlay::{
@@ -16,7 +16,7 @@ fn product() -> Product {
     let mut product = Product::parse(PRODUCT.as_bytes()).unwrap();
     product.router = vec![default_specs(), default_specs()];
     product.commands.extend(
-        [("filter.open", "view"), ("keyboard.toggle", "view"), ("tool.mine.studio", "view"), ("grip.next", "view")]
+        [("filter.open", "view"), ("filter.preset", "workspace"), ("filter.load", "workspace"), ("keyboard.toggle", "view"), ("tool.mine.studio", "view"), ("grip.next", "view")]
             .map(|(row, kind)| (row.to_owned(), kind.to_owned())),
     );
     product
@@ -385,6 +385,38 @@ fn no_script_reaches_the_kept_keys() {
     assert_eq!(from_empty(&[unbind("global", "F1")]).unwrap().overlay.keymap[0].command, "");
     let back = planned(&moved.overlay, &[bind("global", "F1", "help.open"), Operation::KeyDefaults]).unwrap();
     assert!(back.overlay.keymap.is_empty());
+}
+
+/// A script binds a key to a press on a filter's own button and to no other row with an argument, and the key goes back.
+#[test]
+fn a_filters_key_is_a_scripts_to_bind() {
+    let ask = FilterAsk::Preset { preset: "unsolved-in-orbit".into(), orbit: Some(33) };
+    let press = |chord: &str, ask: &FilterAsk| Operation::BindFilter {
+        context: "global".into(),
+        chord: chord.into(),
+        ask: ask.clone(),
+    };
+    let bound = from_empty(&[press("Ctrl+F8", &ask)]).unwrap();
+    let held = &bound.overlay.keymap[0];
+    assert_eq!((held.command.as_str(), held.argument.as_deref()), ("filter.preset", Some("unsolved-in-orbit O33")));
+    assert_eq!(held.label.as_deref(), Some("Unsolved in O33"));
+    // The file reads what the plan wrote, and the window has the key.
+    let read = Overlay::parse(bound.overlay.text().as_bytes()).unwrap();
+    assert_eq!(read.keymap, bound.overlay.keymap);
+    assert!(lay(&product(), &read).keys.contains_key(&("global".to_owned(), "Ctrl+F8".to_owned())));
+    let load = FilterAsk::Load { name: "near cap 1".into() };
+    let next = planned(&bound.overlay, &[press("Ctrl+F8", &load), press("Ctrl+F9", &ask)]).unwrap();
+    assert_eq!(next.overlay.keymap[0].argument.as_deref(), Some("near cap 1"));
+    assert!(planned(&next.overlay, &[Operation::KeyDefaults]).unwrap().overlay.keymap.is_empty());
+    // The kept keys stay kept, and the bare rows stay refused.
+    assert!(from_empty(&[press("Ctrl+Z", &ask)]).is_err());
+    for row in ["filter.preset", "filter.load", "filter.apply"] {
+        assert!(from_empty(&[bind("global", "Ctrl+F8", row)]).is_err(), "{row}");
+    }
+    // An argument that is no such press is not a script's to bring into force, whatever stood in the file.
+    let named = |argument: &str| Binding { argument: Some(argument.into()), ..held.clone() };
+    let hand = Overlay { keymap: vec![held.clone(), named("orbit")], ..Overlay::default() };
+    assert!(planned(&hand, &[press("Ctrl+F8", &ask)]).is_err());
 }
 
 /// A key that a tool's binding holds is a conflict of the whole combination.

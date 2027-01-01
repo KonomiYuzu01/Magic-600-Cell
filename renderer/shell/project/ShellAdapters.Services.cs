@@ -47,6 +47,9 @@ internal interface IServicesAdapter : IShellAdapter
     /// solver decided on it.</summary>
     void Switched();
 
+    /// <summary>The window loses the front (<see cref="SessionServices.KeepNow"/>).</summary>
+    void LeavesFront();
+
     /// <summary>The main views the window draws now. Called when it changes and once at the start.</summary>
     void Views(bool global, bool local);
 
@@ -76,6 +79,9 @@ internal interface IServicesAdapter : IShellAdapter
     /// <summary>The host took a version of a module of the solver's own (m6h_set_program). It names the version with each step
     /// of the module that a recording takes.</summary>
     void Activated();
+
+    /// <summary>Whether the window has the documents of the open session as they are now.</summary>
+    bool Read { get; }
 }
 
 internal static partial class ShellAdapters
@@ -89,7 +95,7 @@ internal static partial class ShellAdapters
 
     /// <summary>What the solver typed or records and the session does not have: a close loses it, and so does another solve.</summary>
     public static IReadOnlyList<Loss> Typed() =>
-        Draft.Unentered.Concat(Record.Unsaved).Select(one => new Loss(one.Name, Of: one.Of)).Concat(Macros.Recording is { } recording ? new[] { new Loss(recording.Name, Of: recording.Of) } : Array.Empty<Loss>()).ToArray();
+        Draft.Unentered.Concat(Record.Unsaved).Concat(Filters.Unentered).Select(one => new Loss(one.Name, Of: one.Of)).Concat(Macros.Recording is { } recording ? new[] { new Loss(recording.Name, Of: recording.Of) } : Array.Empty<Loss>()).ToArray();
 }
 
 /// <summary>
@@ -143,6 +149,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         services.ExportTargets = ShellAdapters.Macros.ExportTargets;
         services.KnownMacros = ShellAdapters.Macros.KnownNames;
         services.Macros.Changed += () => ShowMacroSheet(services, seat);
+        services.Field.Edited += ShellAdapters.Lifecycle.ScriptEdited;
         Solve = new SolveTexts(services);
         Edits(_code);
         services.Said += (refused, words) =>
@@ -183,7 +190,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
             return;
         }
         // A program names its files; the solver may choose them.
-        if (asked != null && _seat is { } seat && services.Choose(command, argument, seat.Registry.Commands[command].Label) is var (question, chosen))
+        if (asked != null && _seat is { } seat && services.Choose(command, argument, seat.Registry.Commands[command].Label, () => FileDialogs.Files.DialogConfirmed) is var (question, chosen))
         {
             FileDialogs.Ask(seat, command, question, paths =>
             {
@@ -249,6 +256,11 @@ internal sealed class ServicesAdapter : IServicesAdapter
         {
             services.Settle();
             Show(services, false);
+            // A line that nobody asked for takes the place of no other.
+            if (_seat?.Frame is { Message: null } frame && services.TakeLine() is { } line)
+            {
+                frame.Say(line);
+            }
             // A question that a job's end raised waits for whatever is open.
             if (services.Asks && _seat?.Frame.OpenOverlay == null)
             {
@@ -336,6 +348,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
         }
     }
 
+    public void LeavesFront() => _services?.KeepNow();
+
     public void Switched()
     {
         _decided = null;
@@ -369,7 +383,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
         }
     }
 
-    public void Typed() => _services?.Field.Read();
+    public void Typed() => _services?.Field.Typed();
 
     public Document? Shows => _services?.Field.Shows;
 
@@ -381,6 +395,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
         _gate?.Send(row, "{}", UserEvent.Click("editor list")) ?? new SentCall(SentState.NotSent, Why: SessionRows.NoSession);
 
     public void Activated() => _services?.Activated();
+
+    public bool Read => _services is { Read: true };
 
     private static void Show(SessionServices services, bool forward)
     {
@@ -404,6 +420,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
         public string? Prepare() => _seat.Prepare();
 
         public bool Waits => _seat.Waits();
+
+        public ulong KeepTexts(bool now) => _library.KeepTexts(_host, now, out var news) == HostLibrary.Ok ? news : 0;
 
         public (bool Taken, string Answer, string Why) Services() => Take("m6h_services", _library.Services(_host));
 
@@ -497,11 +515,12 @@ internal sealed partial class QuestionSheet : ChromeOverlay
             child.QueueFree();
         }
         _title.Text = _title.TooltipText = title;
-        foreach (var line in words)
+        var lines = words as IReadOnlyList<string> ?? words.ToArray();
+        foreach (var line in lines)
         {
             _rows.AddChild(Line(line));
         }
-        foreach (var one in rows)
+        foreach (var one in Loss.WithoutRepeatHeadings(lines, rows, row => row.Way == null ? row.Words : null))
         {
             var row = new HBoxContainer();
             row.AddChild(Line(one.Words));

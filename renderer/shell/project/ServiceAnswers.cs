@@ -12,17 +12,18 @@ namespace Magic600.Shell;
 internal sealed record ToldRecording(string Name, long Steps, string? Why);
 
 /// <summary>The session's documents, all from one answer. Session is the live session's own log. Recordings is null while the
-/// session has no recorder. Back: the documents that came back from the last exit's log; Kept: the files beside it that keep
-/// what could not; Unread: why the last exit's texts were not read so far, or null.</summary>
+/// session has no recorder. Back: the documents that came back with the solve; Kept: the files beside its log that keep
+/// what could not; Unread: why the last exit's texts were not read so far, or null. Keeping: why the unsaved documents cannot be
+/// written into the solve's folder now, while it is open, or null.</summary>
 internal sealed record ToldInventory(HeldDocument Session, string? Active, IReadOnlyList<HeldDocument> Documents, IReadOnlyList<ToldRecording>? Recordings,
-    IReadOnlyList<string> Back, IReadOnlyList<string> Kept, string? Unread);
+    IReadOnlyList<string> Back, IReadOnlyList<string> Kept, string? Unread, string? Keeping = null);
 
 /// <summary>What a row's own receipt says of the document that it was about: whether the row made it, and whether a close
 /// dropped an unsaved text.</summary>
 internal sealed record ToldRow(HeldDocument Of, bool Made, bool Discarded, string Without = "");
 
-/// <summary>What an exit kept: the log that has every unsaved document, or null where only the journal is certain, how many
-/// documents were open, and the log that it could not write, with the reason.</summary>
+/// <summary>What an exit kept: the log that has every unsaved document, or null where the session converts to no log and keeps
+/// every open document with the solve, how many documents were open, and the log that it could not write, with the reason.</summary>
 internal sealed record ToldExit(string? File, long Documents, string? Unwritten, string? Why);
 
 /// <summary>What is unsaved now, as the host says it to an exit that was for another state: what the next exit has to say.</summary>
@@ -71,8 +72,10 @@ internal static class ServiceAnswers
     public static ToldExit? Exited(CommandReceipt? receipt) => receipt?.Document is not { } json ? null : Read(json, of =>
     {
         var file = of.GetProperty("file").GetString();
-        // A log that was written has a digest, and nothing in it is unsaved.
-        if (of.GetProperty("document").GetString() != SessionServices.SessionId || file != null && (Digest(of) == null || of.GetProperty("dirty").GetBoolean()))
+        // A log that was written has a digest, and nothing in it is unsaved. An exit without a log, which the host refuses where it cannot
+        // keep the texts with the solve, tells of no log at all: none that was written, and none that was not.
+        if (of.GetProperty("document").GetString() != SessionServices.SessionId || (file != null ? Digest(of) == null || of.GetProperty("dirty").GetBoolean()
+            : Digest(of) != null || IsTrue(of, "dirty") || of.GetProperty("unwritten").ValueKind != JsonValueKind.Null))
         {
             return null;
         }
@@ -123,7 +126,8 @@ internal static class ServiceAnswers
         var drafts = root.GetProperty("drafts");
         string[] Names(string of) => drafts.GetProperty(of).EnumerateArray().Select(name => name.GetString()!).ToArray();
         var unread = drafts.GetProperty("unread") is { ValueKind: JsonValueKind.Object } why ? Plain(why.GetProperty("message").GetString()) : null;
-        return new ToldInventory(Session(opening, root.GetProperty("session_file").GetString()), root.GetProperty("active").GetString(), documents, recordings, Names("back"), Names("kept"), unread);
+        return new ToldInventory(Session(opening, root.GetProperty("session_file").GetString()), root.GetProperty("active").GetString(), documents, recordings, Names("back"), Names("kept"), unread,
+            root.TryGetProperty("keeping", out var keeping) && keeping.ValueKind == JsonValueKind.Object ? Plain(keeping.GetProperty("message").GetString()) : null);
     });
 
     /// <summary>The live session's own log, as a call about it names it.</summary>

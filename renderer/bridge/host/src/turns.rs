@@ -68,6 +68,7 @@ use std::time::{Duration, SystemTime};
 
 use c600_command::keys::{Place, Pressed, Resolution, Route};
 use c600_command::receipt::{code, Revision};
+use c600_command::solving::APPEND_ROW;
 use c600_command::{
     CommandLayer, EffortWatch, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState,
     ProgramJob, Receipt, Registration, Reopen, ResolvedDraft, RunEnd, RunWord, Secret, Shell, Status, Table,
@@ -88,6 +89,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, Snapshot};
 use c600_session::disk::Disk;
+use c600_session::documents::keeper::Pace;
 use c600_session::{Fresh, JournalStore, NotOpen};
 
 use crate::computing::{Computing, Scrambling};
@@ -716,7 +718,7 @@ fn standing(layer: &CommandLayer<JournalStore>, row: &str, mut args: Value) -> V
     let now = layer.revision().to_json();
     let named = layer.table().row(row).map(|row| &row.arguments);
     if let (Some(named), Value::Object(fields)) = (named, &mut args) {
-        for (name, value) in
+        for (_, value) in
             fields.iter_mut().filter(|(name, _)| named.get(*name).is_some_and(|ty| ty == "RevisionRef"))
         {
             let mut then = value.clone();
@@ -743,15 +745,18 @@ fn menu_letter(pin: &MenuPin, item: u64) -> Value {
     ])
 }
 
+/// `args` with a menu item's number written out as the binding that the row takes: `letter` of Jumble's turn, `rotation` of
+/// a turn without it, made at once or written to the draft (K2, the ring of turns). The answer says whether it was Jumble's.
 fn expand_menu_turn(pin: &MenuPin, row: &str, mut args: Value) -> (Value, bool) {
-    if row == JUMBLE_TWIST_ROW {
-        if let Value::Object(ref mut fields) = args {
-            if let Some(Value::Int(n)) = fields.get("letter") {
-                if let Ok(item) = u64::try_from(*n) {
-                    fields.insert("letter".to_owned(), menu_letter(pin, item));
-                    return (args, true);
-                }
-            }
+    let field = match row {
+        JUMBLE_TWIST_ROW => "letter",
+        TWIST_ROW | APPEND_ROW => "rotation",
+        _ => return (args, false),
+    };
+    if let Value::Object(ref mut fields) = args {
+        if let Some(item) = fields.get(field).and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok()) {
+            fields.insert(field.to_owned(), menu_letter(pin, item));
+            return (args, row == JUMBLE_TWIST_ROW);
         }
     }
     (args, false)
@@ -1208,7 +1213,8 @@ impl Turns {
         let mut steps = Vec::new();
         if let Some(Sent { source, input, row, args, answer, work }) = sent {
             let after = played.first().map_or(&now, |child| &child.before).clone();
-            work.route(input.as_ref(), self.pressed.take(), &row, &args);
+            let command = answer.as_ref().ok().map(|receipt| &*receipt.command);
+            work.route(input.as_ref(), self.pressed.take(), &row, &args, command);
             let paused = work.paused(layer, &at, &after);
             work.refusal(answer.as_ref(), paused.as_ref().unwrap_or(&at), &after);
             let told = work.id();
@@ -1320,6 +1326,15 @@ impl Turns {
         self.follow();
         self.programs.begin(bench, (!account).then_some(&*self.folder));
         bench.came_back(&self.services.scripts());
+        self.services.keep_texts(Pace::default());
+    }
+
+    /// Tells the host of the unsaved scripts that were written since while the session goes on.
+    fn note_written(&self) {
+        let written = self.services.written();
+        if !written.is_empty() {
+            self.programs.bench().written(&written);
+        }
     }
 
     /// The host has this session from now on: its services are whole ([`services::accept`]), and its steps are kept for the
@@ -1369,6 +1384,7 @@ impl Turns {
         }
         self.solve.drafts(&self.services, true);
         self.services.end();
+        self.note_written();
         self.reconcile(None);
         for mut step in self.take_steps() {
             if step.status == Some("cancelled") {
@@ -1608,6 +1624,20 @@ impl Turns {
         rows.start(&head);
         rows.rows.insert((cap, item), row.clone());
         Ok(row)
+    }
+
+    /// K2: [`Turns::twist_transform`] in either puzzle, for a turn that the solver only points at. Without Jumble a turn moves
+    /// what stands in its cap whatever stands there, so its row is the solved poses', whose piece at a place has the place's
+    /// number, under the locks of now.
+    pub(crate) fn turn_transform(&mut self, cap: u32, item: u64) -> Result<Option<TransformInput>, String> {
+        if self.puzzle == Puzzle::JumbleOn {
+            return self.twist_transform(cap, item);
+        }
+        let menu = self.pinned_menu()?;
+        let layer = self.layer.as_deref().ok_or("the session is closed")?;
+        let (revision, protect) = (layer.revision().to_json(), protected_pieces(&self.exact, layer.protected().orbits()));
+        let solved = State::new(Some(menu.clone()));
+        twist_row(&self.exact, &menu, &self.pin, "letter", revision, solved, &protect, (cap, item))
     }
 
     /// [`Turns::twist_transform`]'s row read afresh at the head, past the kept rows and with a menu built again from
@@ -1954,6 +1984,7 @@ impl Turns {
     /// the preview of a long word, the solver's or a run's, and a repair list go to their workers and land in a later call
     /// ([`crate::computing`], [`crate::reads`]); before that, as for a headless caller, they are built here.
     pub fn run_jobs(&mut self) -> Result<(), String> {
+        self.note_written();
         let Some(layer) = self.layer.as_deref_mut() else { return Ok(()) };
         let finished = Refusal::optional(services::run_jobs(&mut self.services, layer)).map_err(|e| e.to_string())?;
         for (job, result) in finished.unwrap_or_default() {
@@ -2051,6 +2082,51 @@ impl Turns {
                 ("effect", effect),
             ])
         }))
+    }
+
+    /// The last look at the pending preview `id` before its commit: `{"preview", "homes", "goes", "named", "locked", "against"}`, or
+    /// null when another one is pending, or none. `locked` are the locked orbits and `against` those that refuse the word. `homes` has `{"orbit", "pieces", "before", "after"}` for each orbit that the word moves, with
+    /// how many of its pieces are home, or is null while that is not known. `goes` has `{"role", "piece", "from", "to"}`
+    /// for the wanted piece of the Target, the pieces that stand in the buffers and the piece `chosen`: the positions where
+    /// it stands, null off the lattice. What a buffer holds is not known with Jumble on, and it has no entry then; `named` is
+    /// how many of the four are chosen, with those of no entry.
+    pub(crate) fn preview_look(&self, id: u64, chosen: Option<i64>) -> Result<Value, String> {
+        let layer = self.layer.as_deref().ok_or("the session is closed")?;
+        let effect = layer.preview().filter(|preview| preview.id == id).map(|preview| preview.effect_json());
+        let word = layer.word_preview().filter(|preview| preview.id == id).map(|preview| preview.effect_json());
+        let Some(effect) = effect.or(word) else { return Ok(Value::Null) };
+        let orbits = |name: &str| effect.get(name).cloned().unwrap_or(Value::Null);
+        let told = |error: c600_command::Error| error.detail;
+        let roles = layer.roles().map_err(told)?;
+        let chosen_roles = [roles.target.is_some(), roles.buffers[0].is_some(), roles.buffers[1].is_some(), chosen.is_some()];
+        let count = chosen_roles.into_iter().filter(|&is| is).count();
+        let [a, b] = roles.buffers.map(|buffer| buffer.and_then(|buffer| buffer.occupant));
+        let named = [("target", roles.target.map(|t| t.wanted)), ("buffer_a", a), ("buffer_b", b), ("piece", chosen)];
+        let known = |number: Option<i64>| number.map_or(Value::Null, Value::Int);
+        let mut goes = Vec::new();
+        for (role, piece) in named {
+            let Some(piece) = piece else { continue };
+            if let Some(at) = layer.preview_goes(piece).map_err(told)? {
+                let role = ("role", Value::String(role.to_owned()));
+                goes.push(json::object([role, ("piece", Value::Int(piece)), ("from", known(at.from)), ("to", known(at.to))]));
+            }
+        }
+        let homes = layer.preview_homes().map_err(told)?.map(|homes| {
+            let row = |home: &c600_command::layer::look::HomeCount| {
+                let count = |number: usize| Value::Int(number as i64);
+                let numbers = [("orbit", home.orbit), ("pieces", home.pieces), ("before", home.before), ("after", home.after)];
+                json::object(numbers.map(|(name, number)| (name, count(number))))
+            };
+            Value::Array(homes.iter().map(row).collect())
+        });
+        Ok(json::object([
+            ("preview", Value::Int(id as i64)),
+            ("homes", homes.unwrap_or(Value::Null)),
+            ("goes", Value::Array(goes)),
+            ("named", Value::Int(count as i64)),
+            ("locked", orbits("protected")),
+            ("against", orbits("conflicts")),
+        ]))
     }
 
     /// Whether the records that a result read still hold what it read.

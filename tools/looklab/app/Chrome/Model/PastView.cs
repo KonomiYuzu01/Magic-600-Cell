@@ -20,7 +20,8 @@ public interface IPastHost
     long? ReadSolve(SolveMoment present);
 }
 
-// Tracks a camera drag started inside history.view so main views never lose their press and never see pane drag events.
+// Tracks a drag that started inside a further pane (history.view, the own view, a preview's), a pan as well as a turn, so that the main
+// views never lose their press and never see the drag's events.
 public sealed class PastDrag
 {
     private int _button;
@@ -28,19 +29,16 @@ public sealed class PastDrag
     public bool Owned { get; private set; }
     public void Reset() => (_button, Owned) = (0, false);
 
-    public bool Follow(bool blocked, bool isPress, bool isRelease, bool isMotion, int button, bool ctrl, bool inPast, Func<bool> followPast, Action? cancel = null)
+    public bool Follow(bool blocked, bool isPress, bool isRelease, bool isMotion, int button, bool inPast, Func<bool> followPast, Action? cancel = null)
     {
         Owned = false;
         if (blocked) { if (_button != 0) { _button = 0; cancel?.Invoke(); } return false; }
-        if (isPress) { if (_button == 0 && button != 0 && !ctrl && inPast) { _button = button; Owned = true; return followPast(); } return false; }
+        if (isPress) { if (_button == 0 && button != 0 && inPast) { _button = button; Owned = true; return followPast(); } return false; }
         if (_button == 0) return false;
         if (isMotion) { Owned = true; return followPast(); }
         if (isRelease && button == _button) { _button = 0; Owned = true; return followPast(); }
         return false;
     }
-
-    public bool DispatchForTest(bool blocked, bool isPress, bool isRelease, bool isMotion, int button, bool ctrl, bool inPast, Func<bool> followMain, Func<bool> followPast)
-    { bool past = Follow(blocked, isPress, isRelease, isMotion, button, ctrl, inPast, followPast); return (!Owned && followMain()) || past; }
 }
 
 public sealed class PastView
@@ -73,7 +71,9 @@ public sealed class PastView
     public bool MissingEntry { get; private set; }
     public string? Error { get; private set; }
     public long Generation => _generation;
-    public bool CanBindPane => IsOpen && FilmOpen && Wanted != null && _resolvedFor == Wanted && SeekedPos != null && !MissingEntry && Error == null && HasSlot && Fits && _status == "ready";
+    /// <summary>Whether there is a picture to show, with or without room for it. The window measures the stage by this one, or a lost place never comes back.</summary>
+    public bool WantsPane => IsOpen && FilmOpen && Wanted != null && _resolvedFor == Wanted && SeekedPos != null && !MissingEntry && Error == null && _status == "ready";
+    public bool CanBindPane => WantsPane && HasSlot && Fits;
     public bool ShowsPicture => CanBindPane && Drawn != null;
     public event Action? Changed;
 

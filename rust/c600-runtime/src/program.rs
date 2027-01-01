@@ -7,10 +7,10 @@
 use std::collections::BTreeSet;
 
 use c600_check::{
-    admit, admit_built_in, admit_fork_under, admit_under, Admission, AuthorClass, Grant, IrError, Policy, PolicyTable,
+    admit, admit_built_in, admit_fork_under, admit_on, Admission, AuthorClass, Grant, IrError, Policy, PolicyTable,
     Profile, Row,
 };
-use c600_ir::{Capability, Program};
+use c600_ir::{Capability, Program, Puzzle};
 use c600_run::interp::{code, load, Cancel, Host, Options, Run, SourceRanges};
 use c600_run::menu::MenuAlphabet;
 use c600_run::meter::{Amounts, DraftTariffs, Outcome, Position, SourceRange, Summary, Tariffs};
@@ -22,7 +22,7 @@ use crate::message::{encode_done, encode_run};
 use crate::wire::{Enc, MAX_FRAME};
 
 /// Policy table version 1 as the host approved an entry under it in the solving profile (OV-5): what
-/// `c600_check::admit_under` and `admit_fork_under` take beside the program. The child holds the same table and refuses
+/// `c600_check::admit_on` and `admit_fork_under` take beside the program. The child holds the same table and refuses
 /// a job that names another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryPolicy {
@@ -36,6 +36,8 @@ pub struct EntryPolicy {
     pub lineage: Vec<String>,
     /// The research tier's modules a fork's lineage is judged by (BND.64); empty for another class.
     pub research: BTreeSet<String>,
+    /// The puzzle of the approval's identity, on which the table's exception for own tools rests (BND.39).
+    pub puzzle: Option<Puzzle>,
 }
 
 /// How to run a job: the run options of `c600_run::interp::Options` that cross the boundary, and the admission
@@ -54,7 +56,7 @@ pub struct JobOptions {
     /// The fixed declassifiers the boundary policy enables (BND.54); none under the interim policy.
     pub declassifiers: Vec<String>,
     /// Policy table version 1 for an entry of the solving profile (OV-5). `Some` admits the entry with
-    /// `c600_check::admit_under`, or `admit_fork_under` for a fork, instead of `admit`; `None` is the interim reading. A
+    /// `c600_check::admit_on`, or `admit_fork_under` for a fork, instead of `admit`; `None` is the interim reading. A
     /// job that names it in another profile or beside class rows is refused at the admission stage without a code.
     pub policy: Option<EntryPolicy>,
     /// Whether stops and rows carry source ranges (LG4.12, DET.56).
@@ -69,11 +71,13 @@ pub struct JobOptions {
     /// The independence relation the run pins for its trace keys (LB1.10; LP2 draft):
     /// `c600_run::interp::Options::relation`.
     pub relation: Option<Relation>,
+    /// The shares of steps that the run takes without asking: `c600_run::interp::Options::shares` (OV-11).
+    pub shares: u64,
 }
 
 impl JobOptions {
     /// Test tariffs, rows kept, no seed, the tool-authoring profile, no capability, the interim policy, source ranges
-    /// on, no built-in column, no menu alphabet and no trace relation.
+    /// on, no built-in column, no menu alphabet, no trace relation and no share.
     pub fn new(limits: Amounts) -> JobOptions {
         JobOptions {
             limits,
@@ -89,6 +93,7 @@ impl JobOptions {
             built_in: None,
             menu: None,
             relation: None,
+            shares: 0,
         }
     }
 }
@@ -221,16 +226,16 @@ pub(crate) fn fit_done(ended: Ended) -> Ended {
     })
 }
 
-/// Admits the job's entry under policy table version 1, as `c600_module::admit_program_under` approved it (OV-5).
+/// Admits the job's entry under the policy table that its approval names, as `c600_module::admit_program_under` approved
+/// it (OV-5).
 fn admit_v1(program: &Program, job: &Job, v1: &EntryPolicy, grant: &Grant) -> Result<Admission, IrError> {
     let refuse = |detail: &str| Err(IrError(detail.to_string()));
     if job.options.profile != Profile::Solving {
         return refuse("policy table version 1's author classes are the solving profile's (OV-5)");
     }
-    let table = PolicyTable::v2().map_err(|e| IrError(e.to_string()))?;
-    if table.identity() != v1.identity {
-        return refuse("the job names another policy table than the runtime's (BND.27, BND.28)");
-    }
+    let Some(table) = PolicyTable::named(&v1.identity).map_err(|e| IrError(e.to_string()))? else {
+        return refuse("the job names another policy table than those that the runtime knows (BND.27, BND.28)");
+    };
     let (module, entry) = (job.module.as_str(), job.entry.as_str());
     match v1.class {
         AuthorClass::BuiltIn => refuse("a built-in entry is admitted by its class rows, never as an author's (BND.57)"),
@@ -239,7 +244,7 @@ fn admit_v1(program: &Program, job: &Job, v1: &EntryPolicy, grant: &Grant) -> Re
             let lineage: Vec<&str> = v1.lineage.iter().map(String::as_str).collect();
             admit_fork_under(&table, program, module, entry, &lineage, &v1.research, grant, &v1.shipped)
         }
-        class => admit_under(&table, program, module, entry, class, grant, &v1.shipped),
+        class => admit_on(v1.puzzle, &table, program, module, entry, class, grant, &v1.shipped),
     }
 }
 
@@ -305,6 +310,7 @@ fn compile_and_run(job: &Job, host: &mut dyn Host, cancel: Option<&dyn Cancel>) 
         sources: if o.source_ranges { Some(&ranges) } else { None },
         menu: o.menu.as_ref(),
         relation: o.relation.as_ref(),
+        shares: o.shares,
     };
     match loaded.run(&job.module, &job.entry, job.args.clone(), host, &options) {
         Ok(run) => Ended::Ran(run),

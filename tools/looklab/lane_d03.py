@@ -6,22 +6,29 @@ CHECKS = (
     ("d03-ui", r"LOOKLAB_D03_UI_PASS tracks=5"),
     # F33 of run 1: every number that a label, a button or a field of the frame draws is whole (app/Live/K2NumbersUi.cs).
     ("k2-numbers", r"LOOKLAB_K2_NUMBERS_PASS sizes=2 numbers=[1-9]\d{3}"),
+    # Q3.1: the short names below the icon buttons, driven by a pointer (app/Live/K2NamesUi.cs).
+    ("k2-names", r"LOOKLAB_K2_NAMES_PASS names=[1-9]\d{2,}"),
 )
 # ADR-D03.16 (C14): the Look Lab check of the history outline runs inside the d03-ui mode (track C) and prints its
 # result once: the History entries it saw and the pieces the selected entry's outline marked, which is at least one.
 ALSO = {
     "d03-ui": (r"LOOKLAB_D03_HISTORY_OUTLINE entries=[1-9]\d* outlined=[1-9]\d*",
                # K2 gap package 7b: the draft's field, its preview key and the narrow preview (app/Live/K2DraftUi.cs).
-               r"LOOKLAB_K2_DRAFT_UI_PASS"),
-    # F2, F27 and F32: tooltips; F13, F15 and F22: the docks and the views' feet.
-    "k2-numbers": (r"LOOKLAB_K2_TIPS_PASS", r"LOOKLAB_K2_DOCKS_PASS", r"LOOKLAB_K2_WORDS_PASS texts=[1-9]\d{4} caps=[1-9]\d{2}"),
+               r"LOOKLAB_K2_DRAFT_UI_PASS",
+               # The one finder and its forms, by keys and clicks (app/Live/D03UiA.cs).
+               r"LOOKLAB_K2_FINDER_UI_PASS ctrlk=1 form=1 prereq=1 unified=1 presses=[1-9]\d"),
+    # F2, F27 and F32: tooltips; F13, F15 and F22: the docks and the views' feet; the History dock. Every side panel was opened and has words to look at.
+    # The keys of the opened orbit's list, a typed name and what floats over the rail (app/Live/K2SmallUi.cs).
+    # Every control that the frame can show is in sight at 960x600 (app/Live/K2SightUi.cs).
+    "k2-numbers": (r"LOOKLAB_K2_SIGHT_PASS places=[1-9]\d+ controls=[1-9]\d{2,}", r"LOOKLAB_K2_SMALL_PASS", r"LOOKLAB_K2_TIPS_PASS", r"LOOKLAB_K2_DOCKS_PASS", r"LOOKLAB_K2_HISTORY_PASS", r"LOOKLAB_K2_FRAME_PASS", r"LOOKLAB_K2_WORDS_PASS panels=([1-9]\d*)/\1 texts=[1-9]\d* caps=[1-9]\d{2}"),
 }
 # A track that is not called must fail the count; a host that lets hover select a History entry must fail the
-# outline's check. Without the keeper of the numbers the frame shows parts of them.
+# outline's check. Without the keeper of the numbers the frame shows parts of them. A name without its room is cut.
 FAULTS = (
     ("d03-ui", "d03-track-skipped"),
     ("d03-ui", "d03-history-hover"),
     ("k2-numbers", "k2-numbers-raw"),
+    ("k2-names", "k2-names-cut"),
 )
 
 

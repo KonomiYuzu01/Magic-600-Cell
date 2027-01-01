@@ -266,7 +266,7 @@ public sealed class RepairPreview
             case PreviewFollow.Drop: Close(); break;
             case PreviewFollow.Done: Model.MarkDone(); break;
         }
-        if (Foreign is { } made && host.Id == made.Facts.Id) Model.Name(host.Older ? made.Source + HostPreview.TextChanged : made.Source);
+        if (Foreign is { } made && host.Id == made.Facts.Id) Model.Said(host.Since);
         return false;
     }
 

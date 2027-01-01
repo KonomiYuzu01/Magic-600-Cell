@@ -86,6 +86,17 @@ fn keep_name_while_open(options: &mut OpenOptions) {
 #[cfg(not(windows))]
 fn keep_name_while_open(_: &mut OpenOptions) {}
 
+/// Keeps another program's sweep ([`legacy::open_guarded`], then `File::try_lock`) from taking `file` while it is open
+/// for writing.
+///
+/// On Windows there is nothing to do: the open file refuses that open, and a lock would stop whoever reads the file.
+/// Elsewhere the file is locked, which stops no reader. Where the file system has no locks, nothing holds it.
+pub fn hold_while_open(file: &File) {
+    if !cfg!(windows) {
+        let _ = file.try_lock();
+    }
+}
+
 /// Opens the directory at `path` and holds it until the handle is closed, for a caller that must know that the path still
 /// names the directory it opened (K2 P3). Anything but a directory is refused.
 ///

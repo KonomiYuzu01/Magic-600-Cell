@@ -94,7 +94,7 @@ internal sealed class ResearchLive : IResearchHost
             if (string.IsNullOrWhiteSpace(argument)) Act(ResearchDesk.ImportAction);
             else Desk.ImportTyped(argument);
         }
-        else if (model.Exported(row, argument) is { } export) Choose(row, FileAsk.Save, "Save", files => Desk.Export(row, export.Subject, files[0]), export.File);
+        else if (model.Exported(row, argument) is { } export) Choose(row, FileAsk.Save, "Save", files => Desk.Export(row, export.Subject, files[0], FileDialogs.Files.DialogConfirmed), export.File);
         else
         {
             var (done, words) = model.Execute(row, argument);

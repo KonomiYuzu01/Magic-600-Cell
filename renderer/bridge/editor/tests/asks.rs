@@ -1,6 +1,6 @@
-//! What a script takes from the puzzle, through the C interfaces (K2): a parameter that is named for a piece, a place or an
-//! orbit gets the one that the solver clicks, and one key runs the last script again. What must never happen has a test
-//! each:
+//! What a script takes, through the C interfaces (K2): a parameter that is named for a piece, a place, an orbit, a cell or a cap
+//! gets the one that the solver clicks, each number is set in a control of the window, and one key runs the last script again.
+//! What must never happen has a test each:
 //!
 //! 1. a click that fills another script, another text of it or another session than the one that showed that it waits;
 //! 2. two scripts that wait at once;
@@ -9,7 +9,10 @@
 //! 5. kept inputs that reach another program, another session or a text that asks for something else;
 //! 6. a key that runs another script than the last one, or a second run beside the first;
 //! 7. a wait that outlives its session, its program or the solver's word;
-//! 8. a program of another author that gets a click.
+//! 8. a program of another author that gets a click;
+//! 9. a control that runs what prepares a preview, stages a change or returns a word, or a second run beside one;
+//! 10. a drawing of other inputs than the controls show, and no word of it;
+//! 11. a control with a value that its parameter does not have.
 //!
 //! The runs are the runtime's own process; the clicks are calls, so nothing here is Windows, input or GPU evidence.
 
@@ -17,6 +20,7 @@ mod driver;
 
 use c600_kernel::json::{self, Value};
 use c600_shell_host::own_views::*;
+use c600_shell_host::programs::m6h_program_result;
 use c600_shell_host::readings::m6h_solve_read;
 use c600_shell_host::turns::Puzzle;
 use c600_shell_host::*;
@@ -197,14 +201,16 @@ fn a_script_waits_for_what_its_parameter_names() {
     assert_eq!(solve(&host), before);
     // Started by its own row once more, it asks once more.
     waits(&host, LOOK);
-    // A parameter with another name, type or company gets nothing, and the refusal says which ones do.
-    for params in ["p: Nat", "piece: Nat, p: Nat", "piece: Bool"] {
+    // A parameter for which there is no control gets nothing, whatever stands beside it, and the refusal names it.
+    for (params, name) in [("piece: Bool", "piece"), ("piece: Nat, q: Text", "q"), ("a: F5", "a")] {
         install(&host, &editor, &table("look", "at", params, &["3"]), ("look", "at"));
         let (receipt, _) = host.invoke(LOOK);
         assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
         let ran = host.ran().0;
         assert_eq!((field(&ran, "status"), field(&ran, "code")), ("failed", "KN5:input.argument_form"), "{params}");
-        assert!(field(&ran, "detail").contains("a number named piece, place or orbit"), "{}", ran.canonical());
+        let why = format!("nothing gives `{name}` a value: no control is there for");
+        assert!(field(&ran, "detail").starts_with(&why), "{}", ran.canonical());
+        assert_eq!(controls(&host).get("none").and_then(Value::as_str), Some(field(&ran, "detail")), "said before a run too");
         assert_eq!(asks(&host), None);
     }
 }
@@ -492,4 +498,349 @@ fn a_wait_ends_with_jumble_on() {
         host.ok(unsafe { m6h_pump(host.host) }, "pump");
     }
     assert!(give(&host, number, 7).is_err());
+}
+
+/// Another module that becomes active leaves the wait of a script alone whose own version stays, and the waiting script's own
+/// newer version ends it.
+#[test]
+fn a_wait_outlives_another_module() {
+    let (host, editor) = (Host::open("wait-beside"), Editor::new());
+    install(&host, &editor, &look(), ("look", "at"));
+    let number = waits(&host, LOOK);
+    install(&host, &editor, &table("plot", "draw", "", &["5"]), ("plot", "draw"));
+    assert_eq!(asks(&host).map(|asked| asked.0), Some(number), "it waits as before");
+    give(&host, number, 7).unwrap();
+    assert_eq!((run(&host, LOOK).as_str(), got(&host)), ("completed", vec!["7".to_owned()]));
+    waits(&host, LOOK);
+    install(&host, &editor, &table("look", "at", "piece: Nat", &["piece", "3"]), ("look", "at"));
+    assert_eq!(asks(&host), None, "the version that waited is gone");
+}
+
+/// The controls of the one script that has some.
+fn controls(host: &Host) -> Value {
+    let view = read_view(host);
+    let all = view.get("inputs").and_then(Value::as_array).expect("the inputs");
+    assert_eq!(all.len(), 1, "{}", view.canonical());
+    all[0].clone()
+}
+
+/// What the controls show, by their parameters.
+fn shown(host: &Host) -> String {
+    let controls = controls(host);
+    let params = controls.get("params").and_then(Value::as_array).expect("the parameters");
+    let shown = |param: &Value| format!("{} {}", field(param, "name"), param.get("value").unwrap().canonical());
+    params.iter().map(shown).collect::<Vec<_>>().join(", ")
+}
+
+/// Sets the controls of `row` to `values`, and with `run` asks for the run with them: whether the window is to start it.
+fn hold(host: &Host, row: &str, values: &str, run: bool) -> Result<bool, String> {
+    // SAFETY: a live handle and readable bytes.
+    let code = unsafe {
+        m6h_own_view_hold(host.host, row.as_ptr(), row.len(), values.as_ptr(), values.len(), u32::from(run))
+    };
+    match code {
+        M6H_OK => Ok(host.answer().get("ready") == Some(&Value::Bool(true))),
+        // The window asks again later, and says every other refusal.
+        M6H_E_UNAVAILABLE => Err(format!("later: {}", host.error())),
+        _ => Err(host.error()),
+    }
+}
+
+fn pick(host: &Host, row: &str, at: u32) -> Result<(), String> {
+    // SAFETY: a live handle and readable bytes.
+    match unsafe { m6h_own_view_pick_input(host.host, row.as_ptr(), row.len(), at) } {
+        M6H_OK => Ok(()),
+        _ => Err(host.error()),
+    }
+}
+
+fn stale(host: &Host) -> Option<String> {
+    read_view(host).get("drawing").and_then(|d| d.get("stale")).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// The last run's end: what it says of its inputs, and whether a control started it.
+fn started_by_a_control(host: &Host) -> bool {
+    let (_, ends) = host.ends(host.session(), 0);
+    ends.last().expect("a run's end").get("control") == Some(&Value::Bool(true))
+}
+
+/// The same script for another orbit and another number, without a word of its text: each value of a control is the input of the
+/// next run, and the drawing says so while it is of another one (rule 10).
+#[test]
+fn a_control_gives_the_next_run_its_input() {
+    let (host, editor) = (Host::open("control"), Editor::new());
+    install(&host, &editor, &table("look", "at", "orbit: Nat, n: Nat, k: Int", &["orbit", "n"]), ("look", "at"));
+    let before = solve(&host);
+    let told = controls(&host);
+    let param = |name: &str, kind: &str, [least, most, value]: [&str; 3]| {
+        format!(r#"{{"kind":"{kind}","least":{least},"most":{most},"name":"{name}","value":{value}}}"#)
+    };
+    let params = [
+        param("orbit", "orbit", ["0", "34", "null"]),
+        param("n", "number", ["0", "null", "0"]),
+        param("k", "number", ["null", "null", "0"]),
+    ];
+    assert_eq!(told.get("params").unwrap().canonical(), format!("[{}]", params.join(",")));
+    assert_eq!([told.get("held_back"), told.get("none"), told.get("ran")], [Some(&Value::Null); 3]);
+    assert_eq!(hold(&host, LOOK, "[null,2,0]", true).unwrap_err(), "orbit is not set yet");
+    assert_eq!(shown(&host), "orbit null, n 2, k 0", "what was set stays set");
+    assert_eq!(hold(&host, LOOK, "[33,2,-4]", true), Ok(true));
+    assert_eq!((run(&host, LOOK).as_str(), got(&host)), ("completed", vec!["33".to_owned(), "2".to_owned()]));
+    assert_eq!(inputs(&host), r#"[["orbit",33],["n",2],["k",-4]]"#);
+    assert!(started_by_a_control(&host));
+    assert_eq!((stale(&host), controls(&host).get("ran").unwrap().canonical()), (None, "[33,2,-4]".to_owned()));
+    // The drawing is of 33 until the run with 7 has ended.
+    assert_eq!(hold(&host, LOOK, "[7,2,-4]", false), Ok(false));
+    assert_eq!(stale(&host).as_deref(), Some("it is of orbit 33, and the controls show another value"));
+    assert_eq!(hold(&host, LOOK, "[7,2,-4]", true), Ok(true));
+    let (_, job) = host.invoke(LOOK);
+    assert!(stale(&host).is_some(), "job {job} has not drawn yet");
+    assert_eq!(field(&host.ran().0, "status"), "completed");
+    assert_eq!((stale(&host), got(&host)), (None, vec!["7".to_owned(), "2".to_owned()]));
+    // Its own key takes what the controls show and asks for nothing.
+    assert_eq!((run(&host, LOOK).as_str(), got(&host)[0].as_str()), ("completed", "7"));
+    assert!(!started_by_a_control(&host));
+    // A new version keeps the values of the parameters that it still has.
+    install(&host, &editor, &table("look", "at", "n: Nat, orbit: Nat, piece: Nat", &["n"]), ("look", "at"));
+    assert_eq!(shown(&host), "n 2, orbit 7, piece null");
+    assert_eq!(solve(&host), before);
+}
+
+/// Rule 9: only what reads is run by a control. A script that proposes a word, returns one or stages a change of the shell keeps
+/// the values for its own key, and no job begins.
+#[test]
+fn a_control_never_runs_what_does_more_than_read() {
+    let (host, editor) = (Host::open("control-reads"), Editor::new());
+    let propose = "edition \"6cs-1\";\nmodule look requires [];\n\nexport command at(piece: Nat) -> Text effects [preview] {\n    \
+                   let r = propose(word[1, 3], target(\"operation.preview\"));\n    return receipt_id(r);\n}\n";
+    for source in [WORD, propose] {
+        install(&host, &editor, source, ("look", "at"));
+        let before = (solve(&host), host.files(), host.preview().canonical());
+        let why = "it does more than read, so only its own key or button runs it";
+        assert_eq!(controls(&host).get("held_back").and_then(Value::as_str), Some(why), "{source}");
+        assert_eq!(hold(&host, LOOK, "[7]", true).unwrap_err(), why);
+        assert_eq!(shown(&host), "piece 7");
+        assert_eq!((solve(&host), host.files(), host.preview().canonical()), before);
+        assert_eq!(run(&host, LOOK), "completed", "its own key takes the value");
+        assert_eq!((field(&host.programs().1, "state"), inputs(&host).as_str()), ("preview", r#"[["piece",7]]"#));
+    }
+}
+
+/// Rule 9 where the check cannot say it: a script that draws for one number and stages a change of the shell for another one.
+#[test]
+fn a_run_by_a_control_leaves_nothing_but_a_drawing() {
+    let (host, editor) = (Host::open("control-guard"), Editor::new());
+    let drawn = table("look", "at", "n: Nat", &["n"]);
+    let (head, body) = drawn.split_once("{\n").expect("a body");
+    let drawing = body.trim_start().strip_prefix("return ").and_then(|body| body.split_once(";\n}")).expect("a view").0;
+    let both = format!(
+        "{head}{{\n    return match exact_eq(n, 0) {{\n        true => {drawing};\n        \
+         _ => publish_view(record {{ op = \"key_defaults\", version = 1 }});\n    }};\n}}\n"
+    );
+    install(&host, &editor, &both, ("look", "at"));
+    assert_eq!(hold(&host, LOOK, "[0]", true), Ok(true));
+    assert_eq!((run(&host, LOOK).as_str(), got(&host)), ("completed", vec!["0".to_owned()]));
+    let files = host.files();
+    assert_eq!(hold(&host, LOOK, "[1]", true), Ok(true));
+    assert_eq!(run(&host, LOOK), "failed");
+    let (ran, result) = host.programs();
+    assert!(field(&ran, "detail").contains("its own key or button runs it"), "{}", ran.canonical());
+    assert!(result.get("customisation").is_none_or(|staged| *staged == Value::Null), "{}", result.canonical());
+    assert_eq!(host.files(), files);
+    // Its own key does what it did before there were controls.
+    assert_eq!(run(&host, LOOK), "completed");
+    assert!(result_stages(&host));
+}
+
+fn result_stages(host: &Host) -> bool {
+    host.programs().1.get("customisation").is_some_and(|staged| *staged != Value::Null)
+}
+
+/// Rule 9: one run at a time. While one is on its way the values wait, and the run that is on its way has its own.
+#[test]
+fn a_control_starts_no_second_run() {
+    let (host, editor) = (Host::open("control-one"), Editor::new());
+    install(&host, &editor, &table("look", "at", "n: Nat", &["n"]), ("look", "at"));
+    assert_eq!(hold(&host, LOOK, "[1]", true), Ok(true));
+    assert_eq!(hold(&host, LOOK, "[2]", true).unwrap_err(), "later: a run of this program is on its way");
+    host.invoke(LOOK);
+    assert_eq!(hold(&host, LOOK, "[3]", true).unwrap_err(), "later: a run of this program is on its way");
+    assert_eq!(field(&host.ran().0, "status"), "completed");
+    assert_eq!((got(&host), inputs(&host), shown(&host)), (vec!["1".to_owned()], r#"[["n",1]]"#.to_owned(), "n 3".to_owned()));
+    assert_eq!(stale(&host).as_deref(), Some("it is of n 1, and the controls show another value"));
+    assert_eq!(hold(&host, LOOK, "[3]", true), Ok(true));
+    // A run that the window could not start takes its inputs with it, and the control keeps the value.
+    leave(&host, 0, 0);
+    assert_eq!((asks(&host), shown(&host)), (None, "n 3".to_owned()));
+    assert_eq!(hold(&host, LOOK, "[3]", true), Ok(true));
+    assert_eq!((run(&host, LOOK).as_str(), got(&host), stale(&host)), ("completed", vec!["3".to_owned()], None));
+}
+
+/// Rule 11.
+#[test]
+fn a_control_holds_only_what_its_parameter_can_be() {
+    let (host, editor) = (Host::open("control-bounds"), Editor::new());
+    let params = "orbit: Nat, cell: Nat, piece: Nat, n: Nat, k: Int, cap: Nat";
+    install(&host, &editor, &table("look", "at", params, &["cap"]), ("look", "at"));
+    let first = shown(&host);
+    for values in [
+        "[35,0,0,0,0,0]",
+        "[-1,0,0,0,0,0]",
+        "[0,600,0,0,0,0]",
+        "[0,0,177120,0,0,0]",
+        "[0,0,-1,0,0,0]",
+        "[0,0,0,-1,0,0]",
+        "[0,0,0,0,0,600]",
+        "[0,0,0,0,0]",
+        "[0,0,0,0,0,0,0]",
+        "[]",
+    ] {
+        assert_eq!(hold(&host, LOOK, values, true).unwrap_err(), "these are no inputs of look.at", "{values}");
+        assert_eq!(shown(&host), first, "{values}");
+    }
+    for values in ["7", "[\"7\",0,0,0,0,0]", "[1.5,0,0,0,0,0]", "", "[0"] {
+        assert!(hold(&host, LOOK, values, false).unwrap_err().contains("no JSON array of whole numbers"), "{values}");
+    }
+    assert_eq!(hold(&host, LOOK, "[34,599,177119,9000000000,-5,1]", true), Ok(true));
+    assert_eq!((run(&host, LOOK).as_str(), got(&host)), ("completed", vec!["1".to_owned()]));
+    assert!(inputs(&host).contains(r#"["n",9000000000],["k",-5]"#), "{}", inputs(&host));
+    assert!(hold(&host, "tool.look.other", "[]", false).unwrap_err().contains("not active"));
+}
+
+/// A cell is clicked for its control, and nothing runs by the click. The click after it gives nothing more. A piece that is typed ends
+/// the wait of the script's own start.
+#[test]
+fn a_click_fills_one_control() {
+    let (host, editor) = (Host::open("control-click"), Editor::new());
+    install(&host, &editor, &table("look", "at", "n: Nat, cell: Nat, piece: Nat", &["cell", "piece"]), ("look", "at"));
+    assert!(pick(&host, LOOK, 0).is_err() && pick(&host, LOOK, 3).is_err(), "a number is not clicked");
+    let ended = host.ends(host.session(), 0).1.len();
+    pick(&host, LOOK, 1).unwrap();
+    let (number, wanted) = asks(&host).unwrap();
+    assert_eq!(wanted, "tool.look.at cell cell");
+    assert!(give(&host, number, 259_800).is_err(), "there is no such sticker");
+    assert_eq!(give(&host, number, 57 * 433 + 432), Ok(false), "nothing is to run");
+    assert_eq!((asks(&host), shown(&host)), (None, "n 0, cell 57, piece null".to_owned()));
+    assert!(give(&host, number, 3).is_err(), "one click");
+    pick(&host, LOOK, 2).unwrap();
+    assert_eq!(give(&host, asks(&host).unwrap().0, 4242), Ok(false));
+    assert_eq!(host.ends(host.session(), 0).1.len(), ended, "a click for a control runs nothing");
+    // The script's own start asks for nothing that a control has.
+    assert_eq!((run(&host, LOOK).as_str(), got(&host)), ("completed", vec!["57".to_owned(), "4242".to_owned()]));
+    install(&host, &editor, &table("look", "at", "cell: Nat, piece_b: Nat", &["cell", "piece_b"]), ("look", "at"));
+    let number = waits(&host, LOOK);
+    assert_eq!(asks(&host).unwrap().1, "tool.look.at piece_b piece", "the cell stands in its control");
+    assert_eq!(hold(&host, LOOK, "[57,9]", true), Ok(true), "typed instead of clicked");
+    assert!(give(&host, number, 3).is_err(), "the wait is over");
+    assert_eq!((run(&host, LOOK).as_str(), got(&host)), ("completed", vec!["57".to_owned(), "9".to_owned()]));
+}
+
+/// A number that the solver types while the script waits for a click goes to the script, and the click still comes to it. Only a value
+/// for what the wait asks takes its place.
+#[test]
+fn a_typed_number_ends_no_wait_for_a_click() {
+    let (host, editor) = (Host::open("typed-beside"), Editor::new());
+    install(&host, &editor, &table("look", "at", "n: Nat, piece: Nat, piece_b: Nat", &["n", "piece", "piece_b"]), ("look", "at"));
+    let number = waits(&host, LOOK);
+    assert_eq!(hold(&host, LOOK, "[12,null,null]", false), Ok(false));
+    assert_eq!(asks(&host), Some((number, "tool.look.at piece piece".to_owned())), "the same wait");
+    assert_eq!(give(&host, number, 5), Ok(false));
+    // A run by a control that has not all its inputs is refused, and ends no wait either.
+    assert_eq!(hold(&host, LOOK, "[13,null,null]", true).unwrap_err(), "piece is not set yet");
+    let (number, wanted) = asks(&host).unwrap();
+    assert_eq!(wanted, "tool.look.at piece_b piece");
+    assert_eq!(give(&host, number, 7), Ok(true));
+    let ran = (run(&host, LOOK), got(&host));
+    assert_eq!(ran, ("completed".to_owned(), vec!["13".to_owned(), "5".to_owned(), "7".to_owned()]), "the newest number");
+    // The same beside a control that waits for its click.
+    pick(&host, LOOK, 1).unwrap();
+    let number = asks(&host).unwrap().0;
+    assert_eq!(hold(&host, LOOK, "[14,5,7]", false), Ok(false));
+    assert_eq!(give(&host, number, 9), Ok(false));
+    assert_eq!(shown(&host), "n 14, piece 9, piece_b 7");
+    pick(&host, LOOK, 1).unwrap();
+    assert_eq!(hold(&host, LOOK, "[14,8,7]", false), Ok(false));
+    assert_eq!((asks(&host), shown(&host)), (None, "n 14, piece 8, piece_b 7".to_owned()), "typed instead of clicked");
+}
+
+/// With Jumble on nothing in the picture names a piece, and a number is a number.
+#[test]
+fn a_number_is_set_with_jumble_on_too() {
+    let (host, editor) = (Host::open_puzzle("control-jumble", Puzzle::JumbleOn), Editor::new());
+    let identity = host.answer_of_text().get("identity").expect("the open puzzle").clone();
+    let modules = json::object([("identity", identity)]).canonical();
+    // SAFETY: a live handle and readable bytes.
+    let code = unsafe { c600_shell_editor::m6e_set_modules(editor.0, modules.as_ptr(), modules.len()) };
+    assert_eq!(code, c600_shell_editor::M6E_OK, "{}", editor.error());
+    install(&host, &editor, &table("look", "at", "n: Nat", &["n"]), ("look", "at"));
+    assert_eq!(hold(&host, LOOK, "[5]", true), Ok(true));
+    assert_eq!((run(&host, LOOK).as_str(), got(&host)), ("completed", vec!["5".to_owned()]));
+    // The key runs it once more with the inputs of that run, whatever its control shows by now, as with Jumble off.
+    assert_eq!(hold(&host, LOOK, "[6]", false), Ok(false));
+    assert_eq!(again(&host, ""), Ok(LOOK.to_owned()));
+    assert_eq!((run(&host, LOOK).as_str(), got(&host), inputs(&host).as_str()), ("completed", vec!["5".to_owned()], r#"[["n",5]]"#));
+    install(&host, &editor, &look(), ("look", "at"));
+    assert_eq!(pick(&host, LOOK, 0).unwrap_err(), "off while Jumble is on");
+}
+
+/// What the panel and the commit say of the inputs of the last result and of the open preview: `others` of `m6h_program_result`
+/// and of `m6h_preview_state`.
+fn others(host: &Host) -> [Option<String>; 2] {
+    let words = |answer: Value| answer.get("others").and_then(Value::as_str).map(str::to_owned);
+    // SAFETY: a live handle.
+    host.ok(unsafe { m6h_program_result(host.host) }, "program result");
+    [words(host.answer()), words(host.preview())]
+}
+
+const OF_3: &str = "it is of n 3, and the controls show another value";
+
+/// An open preview stands when a control of its script is turned: both answers name what it is of from then on, until the control
+/// shows that again. The result itself does not change, which the window would take for another end. A later run of another
+/// script takes the result away and leaves the preview, which still says it.
+#[test]
+fn an_open_preview_says_of_which_inputs_it_is() {
+    let (host, editor) = (Host::open("control-preview"), Editor::new());
+    install(&host, &editor, &WORD.replace("piece: Nat", "n: Nat"), ("look", "at"));
+    install(&host, &editor, &table("plot", "draw", "", &["7"]), ("plot", "draw"));
+    assert_eq!(hold(&host, LOOK, "[3]", false), Ok(false));
+    assert_eq!(run(&host, LOOK), "completed");
+    let told = host.programs();
+    assert_eq!((field(&told.1, "state"), others(&host)), ("preview", [None, None]));
+    assert_eq!(hold(&host, LOOK, "[4]", false), Ok(false));
+    assert_eq!(others(&host), [Some(OF_3.to_owned()), Some(OF_3.to_owned())]);
+    assert_eq!(host.programs(), told, "a changed result would be another end to the window");
+    assert_eq!(hold(&host, LOOK, "[3]", false), Ok(false));
+    assert_eq!(others(&host), [None, None], "the control shows it again");
+    assert_eq!(hold(&host, LOOK, "[4]", false), Ok(false));
+    assert_eq!(run(&host, PLOT), "completed");
+    assert_eq!(host.preview().get("preview"), told.1.get("preview"), "the preview is still open");
+    assert_eq!(others(&host), [None, Some(OF_3.to_owned())]);
+    // Another preview has nothing of that one's.
+    host.invoke_with("operation.preview.cancel", &format!("{{\"preview\":{}}}", told.1.get("preview").unwrap().canonical()));
+    assert_eq!(run(&host, LOOK), "completed");
+    assert_eq!((field(&host.programs().1, "state"), others(&host)), ("preview", [None, None]));
+}
+
+/// What a script that reads has returned says it too, once no run of the new value is on its way: that one was let go, or it failed.
+#[test]
+fn a_returned_value_says_of_which_inputs_it_is() {
+    let (host, editor) = (Host::open("control-value"), Editor::new());
+    let value = "edition \"6cs-1\";\nmodule look requires [];\n\nexport command at(n: Nat) -> Nat effects [] {\n    return n;\n}\n";
+    install(&host, &editor, value, ("look", "at"));
+    assert_eq!(hold(&host, LOOK, "[3]", true), Ok(true));
+    assert_eq!((run(&host, LOOK).as_str(), others(&host)), ("completed", [None, None]));
+    assert_eq!(hold(&host, LOOK, "[9]", true), Ok(true));
+    assert_eq!(others(&host), [None, None], "its run comes");
+    leave(&host, 0, 0);
+    assert_eq!(others(&host), [Some(OF_3.to_owned()), None], "it does not come any more");
+    // One that fails for the new value.
+    let drawn = table("look", "at", "n: Nat", &["n"]);
+    let (head, body) = drawn.split_once("{\n").expect("a body");
+    let drawing = body.trim_start().strip_prefix("return ").and_then(|body| body.split_once(";\n}")).expect("a view").0;
+    let fails = format!("{head}{{\n    return match exact_eq(n, 9) {{\n        true => publish_view(\"none\");\n        _ => {drawing};\n    }};\n}}\n");
+    install(&host, &editor, &fails, ("look", "at"));
+    assert_eq!(hold(&host, LOOK, "[3]", true), Ok(true));
+    assert_eq!((run(&host, LOOK).as_str(), others(&host)), ("completed", [None, None]));
+    assert_eq!(hold(&host, LOOK, "[9]", true), Ok(true));
+    assert_eq!((run(&host, LOOK).as_str(), others(&host)), ("failed", [Some(OF_3.to_owned()), None]));
 }

@@ -135,6 +135,8 @@ public sealed class SolveMix
     private (ulong Job, string? Why) refused;
     // The scramble was staged before this window had the solve: only its preview says its numbers.
     private bool found;
+    // The row that is being sent right now: the host's receipt of it comes within the call.
+    private string? sending;
 
     /// <param name="host">The window.</param>
     /// <param name="way">The table row for this puzzle.</param>
@@ -401,6 +403,11 @@ public sealed class SolveMix
         if (receipt.Outcome is not (CommandOutcome.Committed or CommandOutcome.NoEffect)) refused = (job, receipt.Message);
     }
 
+    /// <summary>Whether a receipt is of a command that this mix sent, so that it is no act of the solver's (<see cref="SolveTime"/>).
+    /// A draw and a long commit have theirs after the call: only a mix stages a scramble, and a commit names its preview.</summary>
+    public bool Sent(CommandReceipt receipt) => receipt.Row != null && (receipt.Row == way.StageRow || receipt.Row == way.CommitRow && preview != 0 && receipt.Preview == preview
+        || receipt.Source == "invoke" && receipt.Row == sending);
+
     /// <summary>Reads progress of a running job from m6h_jobs, or null where absent or unreadable.</summary>
     public static (ulong Done, ulong Total)? ReadProgress(string answer, ulong job) => CommandReceipt.Tried(() =>
     {
@@ -417,7 +424,10 @@ public sealed class SolveMix
     private SentCall Send(string row, string args)
     {
         if (expect == null || asked == null) return new SentCall(SentState.NotSent, Why: expect == null ? SessionRows.NoSession : SessionGate.SolverOnly);
-        SentCall sent = host.Send(row, args, asked, expect);
+        SentCall sent;
+        sending = row;
+        try { sent = host.Send(row, args, asked, expect); }
+        finally { sending = null; }
         Shut = sent.State != SentState.Running && (Lost(sent) || sent.Receipt?.Code?.Contains(UnknownOutcome, StringComparison.Ordinal) == true);
         return sent;
     }

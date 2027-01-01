@@ -73,14 +73,14 @@ public sealed partial class Readout : PanelContainer
 }
 
 // Pick-layer keys beside a view (ADR-D01.46): one layer picks at a time, and one key cycles how the rest shows.
-public sealed partial class LayerKeys : HBoxContainer
+public sealed partial class LayerKeys : BarGroup
 {
     public FocusLayers Layers { get; }
     private readonly Func<TokenSet> tokens; private readonly Func<string, string> keyOf;
     private readonly Dictionary<string, Button> keys = new(StringComparer.Ordinal);
     private readonly Button cycle; private readonly Label mode = ChromeWidgets.Text("", "MicroLabel");
     // The predicate layers with their counts (ADR-D01.46 as revision 4 reads it; ADR-D02's B11), after the cycle key.
-    private readonly HBoxContainer predicates = new() { Name = "LayerPredicates" };
+    private readonly BarGroup predicates = new() { Name = "LayerPredicates" };
 
     // Set in a live solve: what a press on the cycling key's button does there (JumbleHost.Cycle). Without a predicate to follow
     // the button then says why, and no word of the cycle shows.
@@ -93,12 +93,12 @@ public sealed partial class LayerKeys : HBoxContainer
         foreach (var layer in picks ? FocusLayers.Layers : Array.Empty<(string Id, string Key, string Icon, string Name)>())
         {
             Button key = ChromeWidgets.Tool("", $"Pick {layer.Name.ToLowerInvariant()} ({keyOf(layer.Id)})", true); key.Name = "Layer" + layer.Id;
-            ChromeIcons.Apply(key, layer.Icon, tokens().Px("icon.small"));
-            string id = layer.Id; key.Pressed += () => { Layers.SetPick(id); Refresh(); };
+            ChromeIcons.Named(key, layer.Icon, tokens(), tokens().Px("icon.small"), layer.Icon, layer.Name);
+            string id = layer.Id; key.Pressed += () => { tokens().ButtonNames.Use(layer.Icon); Layers.SetPick(id); Refresh(); };
             keys[id] = key; AddChild(key);
         }
-        cycle = ChromeWidgets.Tool("", ""); cycle.Name = "LayerCycle"; ChromeIcons.Apply(cycle, "layer.cycle", tokens().Px("icon.small"));
-        cycle.Pressed += () => { if (cycles != null) cycles(Layers); else Layers.Cycle(); };
+        cycle = ChromeWidgets.Tool("", ""); cycle.Name = "LayerCycle"; ChromeIcons.Named(cycle, "layer.cycle", tokens(), tokens().Px("icon.small"), "layer.cycle", "Others");
+        cycle.Pressed += () => { if (cycles == null || Layers.Leads) tokens().ButtonNames.Use("layer.cycle"); if (cycles != null) cycles(Layers); else Layers.Cycle(); };
         AddChild(cycle); AddChild(mode); AddChild(predicates);
         Layers.Changed += Refresh; TreeExiting += () => Layers.Changed -= Refresh;
         Refresh();
@@ -310,10 +310,10 @@ public sealed partial class ComponentGallery : VBoxContainer
             string id = page.Id; tab.Pressed += () => ShowPage(id); head.AddChild(tab);
         }
         head.AddChild(new VSeparator());
-        foreach (var ask in new[] { ("preset", "preset.next", "Next of the six presets: family and scene look"), ("contrast", "contrast.high", "High contrast on or off"),
-            ("character", "character.swap", "Draw this family the other family's way, to compare"), ("density", "density.next", "Next density") })
+        foreach (var ask in new[] { ("preset", "preset.next", "Preset", "Next of the six presets: family and scene look"), ("contrast", "contrast.high", "Contrast", "High contrast on or off"),
+            ("character", "character.swap", "Character", "Draw this family the other family's way, to compare"), ("density", "density.next", "Density", "Next density") })
         {
-            string what = ask.Item1; head.AddChild(SessionWidgets.Tool(ask.Item2, ask.Item3, t, () => Safe.Raise(Asked, what)));
+            string what = ask.Item1; head.AddChild(SessionWidgets.Named(ask.Item2, ask.Item3, ask.Item4, t, () => Safe.Raise(Asked, what)));
             head.GetChild(head.GetChildCount() - 1).Name = "Ask" + what;
         }
         said.SizeFlagsHorizontal = SizeFlags.ExpandFill; said.HorizontalAlignment = HorizontalAlignment.Right; head.AddChild(said);
@@ -409,7 +409,8 @@ public sealed partial class ComponentGallery : VBoxContainer
         var chips = new HFlowContainer(); chips.AddThemeConstantOverride("h_separation", t.Px("space.3")); body.AddChild(chips);
         foreach (var role in new[] { ("committed", "state.committed"), ("preview", "state.preview"), ("script", "script.frame"), ("selection", "state.selected"), ("pending", "state.pending"), ("stale", "state.stale"), ("protected", "state.protected") })
             chips.AddChild(SessionWidgets.Chip(role.Item1, t.C(role.Item2), "The accent with this one role in " + t.Theme.Name));
-        foreach (string key in new[] { "Ctrl", "Enter", "F9" }) chips.AddChild(ChromeWidgets.KeyCap(key));
+        // A narrow pane can cut one at its edge: the pointer on it says the whole.
+        foreach (string key in new[] { "Ctrl", "Enter", "F9" }) { Control cap = ChromeWidgets.KeyCap(key); (cap.TooltipText, cap.MouseFilter) = (key, MouseFilterEnum.Pass); chips.AddChild(cap); }
         var revision = new Readout("SampleReadout", "readout.revision", "A readout cell: revision", tokens); revision.Set("r 0142"); chips.AddChild(revision);
         chips.AddChild(new GalleryDraw("lamp", "severity.ok", 1, tokens) { TooltipText = "Lamp: ready" });
         chips.AddChild(new GalleryDraw("lamp", "severity.warning", 1, tokens) { TooltipText = "Lamp: waiting" });
@@ -503,7 +504,7 @@ public sealed partial class ComponentGallery : VBoxContainer
             var row = new PanelContainer { ThemeTypeVariation = "Row", Name = "Motion" + entry.Id.Replace('.', '_') }; body.AddChild(row);
             var line = new HBoxContainer(); line.AddThemeConstantOverride("separation", t.Px("space.3")); row.AddChild(line);
             MotionEntry played = entry;
-            Button play = SessionWidgets.Tool("motion.play", "Play " + entry.Id, t, () => Play(played)); play.Name = "Play"; line.AddChild(play);
+            Button play = SessionWidgets.Named("motion.play", "Play", "Play " + entry.Id, t, () => Play(played)); play.Name = "Play"; line.AddChild(play);
             Label id = ChromeWidgets.Text(entry.Id, "CodeLabel"); id.CustomMinimumSize = new Vector2(t.Px("control.height") * 5, 0); line.AddChild(id);
             var words = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; line.AddChild(words);
             words.AddChild(ChromeWidgets.Text(entry.Meaning, "", true));

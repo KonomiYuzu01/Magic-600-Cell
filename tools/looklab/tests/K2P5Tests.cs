@@ -32,6 +32,8 @@ internal static partial class Program
         ("K2P5WhatIsKeptStaysVisible", K2P5WhatIsKeptStaysVisible),
         ("K2P5OnePressShowsEverything", K2P5OnePressShowsEverything),
         ("K2P5APresetAndASavedFilterAreCounted", K2P5APresetAndASavedFilterAreCounted),
+        ("K2P5AScriptsRequestMeetsThePresentState", K2P5AScriptsRequestMeetsThePresentState),
+        ("K2P5AFilterOfTheSolveIsOffWithJumble", K2P5AFilterOfTheSolveIsOffWithJumble),
         ("K2P5TheFirstFrameOfATwistIsFiltered", K2P5TheFirstFrameOfATwistIsFiltered),
         ("K2P5TheRestShowsInThreeWays", K2P5TheRestShowsInThreeWays),
         ("K2P5AFillThatIsNoLongerWantedIsTakenBack", K2P5AFillThatIsNoLongerWantedIsTakenBack),
@@ -58,6 +60,8 @@ internal static partial class Program
         public Func<string, byte[]> Bytes = K2P5Host.Of;
         public Action? Between;
         public readonly List<(string Row, string Args, string Expect)> Sent = new();
+        public long Press { get; set; }
+        public readonly List<long> Pressed = new();
         public readonly List<string> Told = new(), Prepared = new(), Masked = new(), Listed = new();
         public int Serials, Reads;
         public long Now { get; set; }
@@ -77,7 +81,7 @@ internal static partial class Program
             return (Assigned, null);
         }
         public (string?, string?) Context(string request) { Told.Add(request); return ("""{"opening":"o4","refused":null,"version":1}""", null); }
-        public SentCall Send(string row, string args, string expect) { Sent.Add((row, args, expect)); return Answers(row); }
+        public SentCall Send(string row, string args, string expect) { Sent.Add((row, args, expect)); Pressed.Add(Press); return Answers(row); }
 
         public void Goes(string state) { State = K2P5Real(state); Number++; }
 
@@ -123,8 +127,8 @@ internal static partial class Program
     private static (K2P5Host Host, SolveFilter Panel) K2P5Counted()
     {
         var host = new K2P5Host(); var panel = new SolveFilter(); panel.Follow(host, 2);
-        panel.Choose(30); panel.Choose(34); panel.SetNear("C3");
-        host.Answers = _ => K2P5Answered("preview, sent"); panel.CountConditions(host);
+        panel.Choose(30); panel.Choose(34); panel.SetCell("C3");
+        host.Answers = _ => K2P5Answered("preview, sent"); panel.Place(host, FilterSentence.WhereWord, "adjacent", 0, false);
         host.Goes("counted"); Check(panel.Received(K2P5Receipt("preview, ended")), "the count's receipt is not the panel's"); panel.Follow(host, 2);
         Check(panel.Applicable != null, "the count is not there: " + panel.Problem);
         return (host, panel);
@@ -228,14 +232,14 @@ internal static partial class Program
         host.Twist(predicate); panel.Follow(host, 3); panel.Apply(host, shown);
         Equal((host.Sent.Count, panel.Problem), (0, SolveFilter.Late), "a count of the state before was applied");
         // The solver changed a condition after the count: the count on the panel is not of it.
-        foreach (Action<SolveFilter> edit in new Action<SolveFilter>[] { one => one.Choose(3), one => one.SetNear("C4"), one => one.SetText("solved") })
+        foreach (Action<SolveFilter> edit in new Action<SolveFilter>[] { one => one.Choose(3), one => one.Back(), one => one.SetText("solved") })
         {
             (host, panel) = K2P5Counted(); shown = panel.Applicable!; host.Sent.Clear(); edit(panel);
             Check(panel.Applicable == null && panel.Counted == null, "the count stays beside a condition that it is not of"); panel.Apply(host, shown); Equal(host.Sent.Count, 0);
         }
         // Counted once more while the first count runs: only the second one is shown.
         host = new K2P5Host(); panel = new SolveFilter(); panel.Follow(host, 2); panel.Choose(30); host.Answers = _ => K2P5Answered("preview, sent"); panel.CountConditions(host);
-        panel.Choose(34); panel.SetNear("C3"); host.Answers = _ => K2P5Answered("apply, sent"); host.Makes = _ => { JsonNode other = K2P5Real("prepared"); other["candidate"]!["predicate"]!["job"] = 77; return (other.ToJsonString(), null); };
+        panel.Choose(34); host.Answers = _ => K2P5Answered("apply, sent"); host.Makes = _ => { JsonNode other = K2P5Real("prepared"); other["candidate"]!["predicate"]!["job"] = 77; return (other.ToJsonString(), null); };
         panel.CountConditions(host); Check(!panel.Received(K2P5Receipt("preview, ended")), "the first count ended the second"); host.Goes("counted"); panel.Follow(host, 2);
         Check(panel.Counted == null && panel.Applicable == null, "the first count is shown as the second");
     }
@@ -288,7 +292,7 @@ internal static partial class Program
             Check(no is { Length: > 0 }, "a control has no reason"); call(); Equal(panel.Problem, no); Equal(host.Sent.Count + host.Prepared.Count, 0);
         }
         Check(panel.NoEdit is { Length: > 0 } && panel.NoEverything is { Length: > 0 }, "a control has no reason");
-        panel.SetNear("7"); panel.CountConditions(host); Equal(panel.Problem, CapNaming.BadCap);
+        panel.SetCell("7"); panel.Place(host, FilterSentence.WhereWord, "adjacent", 0, false); Equal(panel.Problem, CapNaming.BadCap);
         // A list that the host refuses, and a picture that is not there.
         (host, panel) = K2P5Counted(); host.Lists = _ => (K2P5Real("refused text").ToJsonString(), null); panel.Press(host, "count", "visible"); Equal((panel.Problem, panel.Marks), ("unknown word cel", null));
         host.NoPicture = true; panel.Press(host, "count", "visible"); Equal((panel.Problem, panel.Marks), (SolveFilter.OnItsWay, null));
@@ -306,7 +310,7 @@ internal static partial class Program
         foreach (string state in new[] { "nothing", "counting", "counted", "applied, counting", "applied", "saved", "staged", "preset, counted", "loaded", "twisted", "jumble on" })
         {
             host = new K2P5Host(); panel = new SolveFilter(); host.Goes(state); for (int i = 0; i < 5; i++) panel.Follow(host, 2);
-            Check(host.Sent.Count + host.Prepared.Count + host.Told.Count == 0 && panel.Orbits.Count == 0 && panel.Near == "" && panel.Text == "" && panel.Counted == null && panel.Marks == null, state + ": the panel chose something by itself");
+            Check(host.Sent.Count + host.Prepared.Count + host.Told.Count == 0 && panel.Sentence.Text == (panel.Now?.Filter?.Text ?? "all") && !panel.Differs && panel.Cell == "" && panel.Text == "" && panel.Counted == null && panel.Marks == null, state + ": the panel chose something by itself");
         }
         foreach (string file in new[] { "tools/looklab/app/Chrome/Model/SolveFilter.cs", K2P5Project + "D02/ShellFilter.cs", K2P5Project + "ShellAdapters.Filters.cs" })
             Check(!Regex.IsMatch(Repo(file), @"\b(best|suggest\w*|recommend\w*|target\w*|OrderByDescending|solving step)\b", RegexOptions.IgnoreCase), file + " ranks or picks");
@@ -390,20 +394,23 @@ internal static partial class Program
         Equal(host.Prepared[0], """{"text":"all"}"""); Sequence(host.Sent.Select(one => one.Row), new[] { "filter.preview" });
         JsonNode counted = K2P5Real("counted"); counted["applied"] = K2P5Real("applied")["applied"]!.DeepClone(); host.State = counted; host.Number++; panel.Received(K2P5Receipt("preview, ended")); panel.Follow(host, 2);
         Sequence(host.Sent.Select(one => one.Row), new[] { "filter.preview", "filter.apply" }, "one press does not show everything"); panel.Follow(host, 2); Equal(host.Sent.Count, 2);
+        // The record of a unit has the apply as the act of that press, however many frames later it comes, and what the window sends after it as nobody's.
+        (host, panel) = K2P5Applied(); host.Answers = row => K2P5Answered(row == "filter.apply" ? "apply, sent" : "preview, sent"); host.Press = 41; panel.Everything(host); host.Press = 0;
+        host.State = counted; host.Number++; panel.Received(K2P5Receipt("preview, ended")); panel.Follow(host, 2); Sequence(host.Pressed, new[] { 41L, 41L }, "nobody pressed Show everything"); Equal(host.Press, 0L);
         // The state changed before the count came: nothing is applied, and the panel says so.
         (host, panel) = K2P5Applied(); host.Answers = _ => K2P5Answered("preview, sent"); panel.Everything(host); host.Goes("twisted"); panel.Received(K2P5Receipt("preview, ended")); panel.Follow(host, 3);
         Equal((host.Sent.Count, panel.Problem), (1, SolveFilter.Late), "a count of the state before was applied"); for (int i = 0; i < 5; i++) panel.Follow(host, 3); Equal(host.Sent.Count, 1);
         // A press on something else ends it.
         (host, panel) = K2P5Applied(); host.Answers = _ => K2P5Answered("preview, sent"); panel.Everything(host); panel.Choose(4); host.State = counted; host.Number++; panel.Received(K2P5Receipt("preview, ended")); panel.Follow(host, 2); Equal(host.Sent.Count, 1);
-        // Everything shows already.
-        (host, panel) = K2P5Applied(); host.State["applied"]!["shown"]!["left_out"]!["pieces"] = 0; host.Bytes = _ => Enumerable.Repeat((byte)1, SolveFilter.PieceCount).ToArray(); host.Number++; panel.Follow(host, 2);
-        Check(panel.NoEverything != null && panel.Sign == null, "the views say that a filter is on, and it leaves nothing out");
+        // Everything shows already: nothing is applied, or every piece without a condition. A filter that leaves nothing out now is on (K2SayAFilterIsOnByItsCondition).
+        (host, panel) = K2P5Applied(); host.State["applied"]!["filter"]!["rules"]![0]!["text"] = "all"; host.Number++; panel.Follow(host, 2);
+        Check(panel.NoEverything != null && panel.Sign == null, "the views say that a filter is on, and it has no condition"); panel.Everything(host); Equal(host.Sent.Count, 0);
     }
 
     private static void K2P5APresetAndASavedFilterAreCounted()
     {
         var host = new K2P5Host(); var panel = new SolveFilter(); host.Goes("saved"); panel.Follow(host, 2); host.Answers = row => K2P5Answered(row == "filter.preview" ? "preview, sent" : "preset, sent");
-        panel.Preset(host, "unsolved-in-orbit"); Equal(panel.Problem, panel.NoPreset); panel.Choose(30); panel.Choose(34); Check(panel.NoPreset != null, "a preset takes one orbit"); panel.Choose(34);
+        panel.Choose(30); Check(panel.NoPreset != null, "a preset without an orbit"); panel.Preset(host, "unsolved-in-orbit"); Equal(panel.Problem, panel.NoPreset); panel.Choose(30); panel.Choose(34); Check(panel.NoPreset != null, "a preset takes one orbit"); panel.Choose(34);
         panel.Preset(host, "unsolved-in-orbit"); Equal(host.Sent[0].Args, K2P5Real("preset, ended")["args"]!.ToJsonString());
         for (int i = 0; i < 5; i++) panel.Follow(host, 2); Equal(host.Sent.Count, 1, "something is counted before the preset is there");
         host.Goes("staged"); panel.Received(K2P5Receipt("preset, ended")); panel.Follow(host, 2); Equal(host.Sent[1].Row, "filter.preview");
@@ -413,9 +420,41 @@ internal static partial class Program
         host.Sent.Clear(); panel.Load(host, "near three"); Equal(host.Sent[0].Args, "{\"filter\":" + K2P5Real("preset, counted")["saved"]![0]!["filter"]!.ToJsonString() + "}"); Equal(host.Sent[0].Row, "filter.load");
         host.State["saved"]![0]!["usable"] = false; host.State["saved"]![0]!["message"] = "made for another puzzle"; host.Number++; panel.Follow(host, 2); Equal(panel.NoLoad("near three"), "made for another puzzle");
         // The two conditions as the host takes them, and the text of the applied filter back in the line.
-        (host, panel) = K2P5Counted(); Equal(host.Prepared[0], """{"conditions":{"orbits":[30,34],"near":{"cell":2}}}"""); panel.Choose(30); panel.Choose(34); panel.CountConditions(host); Equal(host.Prepared[1], """{"conditions":{"near":{"cell":2}}}""");
+        (host, panel) = K2P5Counted(); Equal(JsonNode.Parse(host.Prepared[0])!.ToJsonString(), JsonNode.Parse("""{"text":"(O30 | O34) & adjacent(C3)"}""")!.ToJsonString()); panel.Choose(30); panel.Choose(34); panel.CountConditions(host); Equal(host.Prepared[1], """{"text":"adjacent(C3)"}""");
         (host, panel) = K2P5Applied(); panel.Edit(); Equal(panel.Text, "(O30 | O34) & adjacent(C3)"); panel.CountText(host); Equal(JsonNode.Parse(host.Prepared[0])!["text"]!.GetValue<string>(), panel.Text);
         host.State["applied"]!["filter"]!["held"] = 104; host.Number++; panel.Follow(host, 2); Check(panel.NoEdit != null && panel.Now!.Filter!.Text.EndsWith("(frozen)", StringComparison.Ordinal), "a frozen filter passes for its text");
+    }
+
+    // A script's request comes in a later frame than the state that it is for, before the window's own step has read that state.
+    private static void K2P5AScriptsRequestMeetsThePresentState()
+    {
+        // The filter was saved, and the working orbit was set, in the frame before.
+        var host = new K2P5Host(); var panel = new SolveFilter(); panel.Follow(host, 2); Check(panel.NoLoad("near three") != null, "the file's first state has the filter already");
+        host.Goes("saved"); host.State["context"]!["working_orbit"] = 7;
+        Equal(panel.Asks(host, 7, 2, out bool changed), Asking.Now); Check(changed, "the panel is not drawn again"); Equal((panel.NoLoad("near three"), panel.Now!.WorkingOrbit, panel.Closed), (null, 7, null), "a request is refused, or takes the orbit of before, since the window was a frame behind");
+        // It is pressed once, however often its result is read again. The next run asks anew, and so does the next solve's job of the same number.
+        Equal((panel.Asks(host, 7, 2, out _), panel.Asks(host, 8, 2, out _), panel.Asks(host, 8, 2, out _)), (Asking.Made, Asking.Now, Asking.Made), "a run's filter is pressed twice");
+        panel.Forget(); Equal(panel.Asks(host, 8, 2, out _), Asking.Now, "the next solve's first run asks for nothing");
+        // The host gives nothing while a key is under way: the request waits, and is not used up.
+        host.Goes("nothing"); host.Busy = true; for (int frame = 0; frame < 5; frame++) { host.Now += 16; Equal(panel.Asks(host, 9, 2, out _), Asking.Waits, "a request meets a state that the host did not give"); }
+        host.Busy = false; Equal((panel.Asks(host, 9, 2, out _), panel.Current, panel.Asks(host, 9, 2, out _)), (Asking.Now, true, Asking.Made));
+        // An apply that is on its way ends first.
+        (host, panel) = K2P5Counted(); host.Answers = _ => K2P5Answered("apply, sent"); panel.Apply(host, panel.Applicable!); Equal(panel.Asks(host, 3, 2, out _), Asking.Waits, "a request comes between a press and its end");
+        host.Goes("applied"); panel.Received(K2P5Receipt("apply, ended")); Equal((panel.Asks(host, 3, 2, out _), panel.Closed), (Asking.Now, null));
+        // It waits for ten seconds of the window at most and is then answered with the reason. A window that stood still has not waited, and the host is not asked for its whole state in every frame.
+        host.Goes("saved"); host.State["opening"] = "o5"; host.Now += 600_000; host.Reads = 0; int waited = 0;
+        while (panel.Asks(host, 4, 2, out _) == Asking.Waits) { host.Now += 50; Check(++waited < 1000, "a request waits for ever"); }
+        Check(waited is > 150 and < 250 && host.Reads < 12, $"a request waited for {waited} frames and read {host.Reads} times"); Check(panel.Closed != null, "it is taken without a state");
+    }
+
+    // Where a sample's editor has rows of the same names, a key that the solver bound to a filter of the solve is not for it.
+    private static void K2P5AFilterOfTheSolveIsOffWithJumble()
+    {
+        var host = new K2P5Host(); var panel = new SolveFilter(); Check(!panel.Owns("filter.preset", "orbit O30"), "a filter without a solve"); host.Goes("jumble on"); host.State["saved"] = K2P5Real("saved")["saved"]!.DeepClone(); panel.Follow(host, 2);
+        foreach (var (row, argument) in new[] { ("filter.preset", "orbit working"), ("filter.preset", "unsolved-in-orbit O33"), ("filter.preset", "orbit"), ("filter.load", "near three") })
+            Equal((panel.Owns(row, argument), panel.ClosedFor(row)), (true, SolveRail.JumbleOff), row + " " + argument);
+        foreach (var (row, argument) in new[] { ("filter.preset", "Lattice domain"), ("filter.preset", null), ("filter.load", "mine"), ("filter.load", null), ("filter.open", null), ("filter.preview", "lattice") })
+            Check(!panel.Owns(row, argument), "the sample's own editor lost " + row + " " + argument);
     }
 
     // The pieces outside the filter are shown, faded or hidden. The choice is kept, and no layout, undo or solve has it.
@@ -474,8 +513,13 @@ internal static partial class Program
         string step = K2P4Body(adapter, "public void Step(ulong adopted)"); K2P4InOrder(step, "a step", "_filter.Follow(host, adopted)", "seat.Waits()", "_filter.Select(host,");
         Check(!Regex.IsMatch(step, @"\.(Filters|FilterMask|FilterMembers|FilterPrepare|FilterContext)\("), "a step asks the host beside the rules");
         // A press meets the state after the keys on their way, and hands over the count that its button stood at.
-        K2P4InOrder(K2P4Body(adapter, "private void Pressed(Action<IFilterHost> act, UserEvent? asked)"), "a press", "seat.Prepare()", "_filter.Follow(", "act(host)", "panel.Refresh()");
+        K2P4InOrder(K2P4Body(adapter, "private string? Pressed(Action<IFilterHost> act, UserEvent? asked, long? press = null)"), "a press", "seat.Prepare()", "_filter.Follow(", "host.Press = press ?? seat.Pressed();", "act(host)", "host.Press = 0;", "panel.Refresh()");
         Check(panel.Contains("_filter.Apply(host, count)", StringComparison.Ordinal) && Regex.IsMatch(panel, @"_drawn = _filter\.Applicable;"), "the button applies whatever is counted now");
+        // A script's request waits in the panel that reads the run's result: the host's next answer may have it void. What it sends is the act of the press that ran the script.
+        K2P4InOrder(K2P4Body(adapter, "public string? Ask(ulong job, long press, string command, string? argument, out bool waits)"), "a script's request", "_filter.Asks(host, job, _adopted, out var changed)", "waits = ", "Unavailable(command, argument)", "Press(command, argument, ");
+        K2P4InOrder(K2P4Body(Repo(K2P5Project + "Editor/EditorPanel.cs"), "private void Shown(JsonElement run, JsonElement result)"), "a script's request", "ShellAdapters.Filters.Ask(", "GetProperty(\"press\").GetInt64()", "out var waits)", "if (waits)", "_shown = string.Empty;");
+        K2P4InOrder(K2P4Body(Repo(K2P5Project + "Shell.Evidence.cs"), "private void AsPress(long at, System.Action act)"), "an act of an earlier press", "_received = at", "act()", "finally", "_received = previous");
+        Check(results.Contains("Pressed = () => _received, AsPress = AsPress", StringComparison.Ordinal) && K2P4Body(adapter, "public SentCall Send(string row, string args, string expect)").Contains("_seat.AsPress(Press, ", StringComparison.Ordinal), "a row of a later frame has no press");
         // The look of what is left out stands in one place, and the picture is asked for the revision that is drawn.
         Equal(Regex.Matches(style, @"LeftOutLook => LeftOut\?\.Invoke\(\)\.LeftOut \?\? InactiveMode\.Dimmed;").Count, 1); Equal(new[] { adapter, panel, Repo("tools/looklab/app/Chrome/Model/SolveFilter.cs") }.Sum(text => Regex.Matches(text, "InactiveMode|DimAmount").Count), 0, "the look is chosen in two places");
         Check(style.Contains("Picture(revision)", StringComparison.Ordinal) && style.Contains("Counted?.Invoke(revision)", StringComparison.Ordinal), "the style does not ask for its revision's picture");

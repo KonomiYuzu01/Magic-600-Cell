@@ -19,6 +19,8 @@ internal interface IMacrosAdapter : IShellAdapter
     (string Name, string Of)? Recording { get; }
     /// <summary>Asks for the name of a macro from entries of the history: the args and the turns that the host gave.</summary>
     void Name(string args, long letters);
+    /// <summary>Opens the Library's naming question filled with a literal word, or returns one sentence why it is not one.</summary>
+    string? NameWord(string? text, string? emptyWhy = null);
     (System.Collections.Generic.IReadOnlyList<SolveMacro> Macros, string? Why) ExportTargets();
     System.Collections.Generic.IEnumerable<string> KnownNames();
 }
@@ -63,6 +65,20 @@ internal sealed class MacrosAdapter : IMacrosAdapter, ISolveReader
             _macros.Name(args, letters);
             ShellAdapters.Focus(panel.NameField);
         });
+    }
+
+    public string? NameWord(string? text, string? emptyWhy = null)
+    {
+        if (text == null) return emptyWhy ?? SolveMacros.BadWord;
+        if (_seat is not { } seat || _panel is not { } panel || _macros.Present == null) return SessionRows.NoSession;
+        var (_, _, _, why) = SolveMacros.ParseWord(text);
+        if (why != null) return why;
+        ShellAdapters.Reveal(seat, SolveMacros.OpenRow, () => _panel, OpenPanel, () =>
+        {
+            if (_macros.NameWord(text) is { } late) seat.Frame.Say($"Save to Library: {RowWords.Plain(late)}", true);
+            else ShellAdapters.Focus(panel.NameField);
+        });
+        return null;
     }
 
     private static void OpenPanel(ChromeFrame frame) => frame.Reveal(DockSide.Left, "library");

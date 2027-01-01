@@ -91,7 +91,8 @@
    {"at": "\"M600_CHROME\"", "verdict": "live", "what": "the practice copy's window has the frame, as the solve's has"}
   ],
   "renderer/shell/project/Shell.Input.cs": [
-   {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run keeps its keys"}
+   {"at": "\"M600_MEASURED\"", "verdict": "rule", "what": "a measured run keeps its keys"},
+   {"at": "ShellJumble.On && ShellRaw.Has(key)", "verdict": "live", "what": "a key of the raw view is a view's key and acts only there"}
   ],
   "renderer/shell/project/Shell.Evidence.cs": [
    {"at": "\"M600_EVIDENCE\"", "verdict": "live", "what": "the private run records window input and confirmed previews in the host pipe"}
@@ -188,19 +189,19 @@
    {"at": "if (ShellJumble.On && sample != null) FeedbackModel jobs", "verdict": "sample", "what": "sample mode's jobs"},
    {"at": "if (ShellJumble.On && sample != null) palette.RadialTargets", "verdict": "sample", "what": "the radial editor on the sample's store"},
    {"at": "appearance.StartTheme = startTheme", "verdict": "live", "what": "the palette's settings"},
-   {"at": "learnPane.Command += Execute", "verdict": "live", "what": "the Learn pane's buttons"},
+   {"at": "learnPane.Command += (command, argument)", "verdict": "live", "what": "the Learn pane's buttons"},
    {"at": "bool spoke = frame.Said != said;", "verdict": "live", "what": "a key says what it ran"},
    {"at": "KeySets.LayoutPart(keySets, ShellJumble.On)", "verdict": "live", "what": "the layout history keeps the key set"},
    {"at": "KeySets.Restores(keySets, ShellJumble.On, v)", "verdict": "live", "what": "and brings it back"},
-   {"at": "frame.LayoutStepNewest", "verdict": "live", "what": "a layout change says what changed"},
+   {"at": "frame.Changes = new LayoutChanges()", "verdict": "live", "what": "a layout change says what changed"},
    {"at": "bar.ShowCheck = ShellJumble.Watched", "verdict": "left out", "what": "the check chip, which reads unchecked without a source"},
    {"at": "ShellJumble.Attach(parent, frame, palette", "verdict": "live", "what": "the picks' strip, the Jumble host, the preview, the grip, the tint and the cards"},
    {"at": "CapNaming.HowTo(\"E\")", "verdict": "live", "what": "how a cap is named, in the words of the screen"},
    {"at": "samples: ShellJumble.Watched", "verdict": "left out", "what": "the Word, corrections and sample filter panels, the repair stage, the pick-layer keys and two of Local's sections"},
    {"at": "ShellJumble.Watched) keyMap.Seats", "verdict": "left out", "what": "the four seats in the key map"},
    {"at": "jobs.ArmsFirst = true; _stopArm = jobs;", "verdict": "live", "what": "the first Esc readies a job's stop and the second stops it"},
-   {"at": "Gestures(ShellJumble.On, session, true)", "verdict": "live", "what": "what a drag does, in Global's line"},
-   {"at": "Gestures(ShellJumble.On, session, false)", "verdict": "live", "what": "what a drag does, in Local's line"}
+   {"at": "Global.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session)", "verdict": "live", "what": "what a drag does, in Global's line"},
+   {"at": "Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session)", "verdict": "live", "what": "what a drag does, in Local's line"}
   ],
   "tools/looklab/app/Live/SampleMount.cs": [
    {"at": "\"M600_D02_DATA\"", "verdict": "sample", "what": "the samples' folder"},

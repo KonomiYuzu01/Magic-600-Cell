@@ -10,6 +10,7 @@ claims:
   - {id: styles-rules, evidence_kind: decision, checked_at: 2026-12-31}
   - {id: styles-picked, evidence_kind: decision, checked_at: 2026-12-31}
   - {id: styles-last-drawing, evidence_kind: decision, checked_at: 2026-12-31}
+  - {id: styles-last-word, evidence_kind: decision, checked_at: 2026-12-31}
 ---
 
 # Owner decisions: the six window styles (31 December 2026)
@@ -49,3 +50,40 @@ Paper and Graphite each come in three strengths: reserved, expanded, bold. The o
 ## One last drawing each (styles-last-drawing)
 
 Each of the four styles gets one last moving picture. When the owner has passed them, the art round colours the program in this direction.
+
+## What the owner said to the four drawings (styles-last-word)
+
+The owner looked at the four drawings on the same morning.
+
+| Style | Drawing | The owner's word |
+| --- | --- | --- |
+| Graphite, expanded | the colliding particles | final: "already perfect" |
+| Graphite, bold | the exposure hall, a lithography machine that fills the window | its material and its light are liked very much; a machine drawn into the interface is too literal. What the style is to show is a craft and a beauty as complex as the making of a chip, so it is drawn once more, without the machine |
+| Paper, expanded | one tape | very good; its patterns become geometrically more exact |
+| Paper, bold | the living water | very good |
+
+Both Paper styles get shaders for real texture and more detail. The owner added that a shader alone is not enough: forms and parts gain detail as well.
+
+The six styles are the main part of the art round, and its preparation starts now: the inventory of parts, the format of a style file and the shared materials.
+
+## All four are passed (styles-passed)
+
+Later the same morning the owner looked at the second version of the four drawings: "all four are passed, and I now agree with the direction". In it the bold Graphite style is drawn as thirty-five layers made like a chip, without the machine, and the living water has a particle effect along the rim of its disc that bursts once at the commit.
+
+The order from here, as the owner set it:
+
+- No style is built into the program yet. The present work is saved first.
+- Next come still pictures of the whole program in these styles, with everything in it that the finished window holds. The owner looks at them first.
+- The program is made into the product directly after the round of the ADR changes.
+
+## The six moving styles go straight into the art round (styles-living)
+
+On the same day the still pictures became moving pictures of whole sessions, now for all six styles, the two reserved ones included. The owner looked at them closely in the afternoon: on the whole all six are very good, and the directions are right. Nothing of this work is done over: the art round takes it as it is.
+
+What is mended first:
+
+- In the moving pictures the filter still shows black pieces; and in the bold Paper style the preview flashes once in Local.
+- The leaf material of the bold Paper style looks odd and is made anew.
+- The bold Paper style still lacks its Research and its Review.
+
+Then more scenes are added to the moving pictures, and the sounds.

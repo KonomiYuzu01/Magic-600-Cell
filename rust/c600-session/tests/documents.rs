@@ -14,13 +14,13 @@ use std::time::{Duration, Instant};
 
 use c600_command::{
     draft_args, CheckedFile, CommandLayer, Completion, CompletionKind, Direction, DocumentKind, Documents, Error,
-    HeadlessFrames, JobEnd, LogFormat, Receipt, Secret, Shell, Status, Table, TransactionKind, DOCUMENT_COMPILE_ROW,
+    HeadlessFrames, JobEnd, LogFormat, Receipt, RecordValue, RecordWrite, Secret, Shell, Status, Table, Transaction, TransactionKind, DOCUMENT_COMPILE_ROW,
     DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
     WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
-use c600_log::{CursorAction, DocumentIdentity, MoveAction};
+use c600_log::{CursorAction, DocumentIdentity, LayoutAction, MoveAction};
 use c600_session::disk::MemDisk;
 use c600_session::documents::{
     session_log, DocumentStore, Files, Folders, FsFiles, MemFiles, Place, Places, SharedDocuments,
@@ -353,6 +353,41 @@ fn a_redo_past_a_node_off_the_undo_stacks_converts_as_a_select() {
         .collect();
     assert_eq!(cursors, [CursorAction::Undo, CursorAction::Select]);
     assert_eq!(compiled_state(&c600_log::write(&log).unwrap()), Some(f.digest()));
+}
+
+/// A layout that a script gave has shares such as 0.6, and another record a size such as 1.25: the session's log is written with
+/// them, in either history, and reads back with the same numbers.
+#[test]
+fn a_record_with_a_number_that_is_no_integer_goes_into_the_log() {
+    let files = MemFiles::new();
+    let mut f = fixture(&files, "{}");
+    f.commit(&[1]);
+    let mut history = f.layer.store().clone_history();
+    let payload = r#"{"ratio":0.6,"sizes":[1.25,-0.0,3],"far":9007199254740993,"wide":123456789012345678901234567890}"#;
+    let mut kept = history.transactions[0].clone();
+    kept.kind = TransactionKind::Workspace;
+    kept.target = None;
+    kept.records = vec![RecordWrite {
+        name: "overlay/change".into(),
+        value: Some(RecordValue { payload: json::parse(payload.as_bytes()).unwrap(), provenance: "overlay.change".into() }),
+    }];
+    for (order, row) in [(1000, "work.layout.set"), (1001, "tool.fixture.inspect")] {
+        history.transactions.push(Transaction { order, row: row.into(), ..kept.clone() });
+    }
+    let log = session_log(&common::kernel(), &Table::h08(), &history).unwrap();
+    assert_eq!(log.layout_history.len(), 1, "the layout's step stands in its own history");
+    let bytes = c600_log::write(&log).unwrap();
+    let read = c600_log::read(&bytes).unwrap();
+    let LayoutAction::Step(step) = &read.layout_history[0].action else { panic!("no step") };
+    let Some(MoveAction::Workspace(node)) = read.moves.last().map(|entry| &entry.action) else { panic!("no record") };
+    for value in [&step.value, &node.value] {
+        let payload = value.get("records").unwrap().as_array().unwrap()[0].get("value").unwrap().get("payload").unwrap();
+        assert_eq!(
+            payload.canonical(),
+            r#"{"far":{"int":"9007199254740993"},"ratio":{"f64":"3fe3333333333333"},"sizes":[{"f64":"3ff4000000000000"},{"f64":"0000000000000000"},3],"wide":{"int":"123456789012345678901234567890"}}"#
+        );
+    }
+    assert_eq!(compiled_state(&bytes), Some(f.digest()));
 }
 
 /// A file system on which one file is there and does not read, as one that another program holds or that the user may
@@ -978,4 +1013,28 @@ fn r4_12_the_document_fixture_reserves_at_admission() {
     f.layer.run_jobs();
     let result = f.layer.outcome(&started.command, &started.request).unwrap();
     assert_eq!(f.answer(&result).get("file"), Some(&text(LOG_FILE)));
+}
+
+/// A script whose file has Windows line ends compiles as the editor reads it, whose field has one form of line end, and
+/// the result is bound to the bytes of the file. A line end that no field makes is refused as before (LG1.3).
+#[test]
+fn a_script_with_windows_line_ends_compiles_as_the_editor_reads_it() {
+    let files = MemFiles::new();
+    let script = "edition \"6cs-1\";\nmodule m requires [];\n\nexport fn f() -> Nat effects [] {\n    return 1;\n}\n";
+    let mut f = fixture(&files, "{}");
+    let mut compiled = |name: &str, contents: String| {
+        files.put(name, contents.as_bytes());
+        f.press(DOCUMENT_OPEN_ROW, json::object([("file", text(name))]));
+        let compiled = f.job(DOCUMENT_COMPILE_ROW, json::object([("document", text(name))]));
+        assert_eq!(compiled.get("sha256"), Some(&text(&c600_digest::sha256_hex(contents.as_bytes()))), "{name}");
+        (compiled.get("passed").cloned(), compiled.get("problems").cloned())
+    };
+    let good = compiled("logs/unix.6cs", script.to_owned());
+    assert_eq!(good, (Some(Value::Bool(true)), Some(Value::Array(Vec::new()))));
+    assert_eq!(compiled("logs/windows.6cs", script.replace('\n', "\r\n")), good);
+    let bad = compiled("logs/unix-bad.6cs", script.replace("return 1", "return x"));
+    assert_eq!(bad.0, Some(Value::Bool(false)));
+    assert_eq!(compiled("logs/windows-bad.6cs", script.replace("return 1", "return x").replace('\n', "\r\n")), bad);
+    let lone = compiled("logs/lone.6cs", script.replace("return 1;\n", "return 1;\r"));
+    assert_eq!(lone.0, Some(Value::Bool(false)));
 }

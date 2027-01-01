@@ -244,7 +244,13 @@ internal static partial class Program
         Check(own.Contains("command == SolveStrip.TargetRow && argument == null && Listed", StringComparison.Ordinal), "the page takes the Target's row"); K2P4InOrder(own, "the key", "public void Execute(", "if (command == SolveStrip.TargetRow) _page?.Target();");
         // Every press of the window goes by the strip, and its mark stands with the strip's in both views.
         Check(!own.Contains("SolveStrip.BufferRow", StringComparison.Ordinal) && strip.Contains("=> _model?.Name(row, args, stands);", StringComparison.Ordinal), "a second way to the session"); Check(strip.Contains("[.. named, (SolveOrbit.Mark, chosen.Position)]", StringComparison.Ordinal), "the chosen position has no mark in the views");
-        Check(!Regex.IsMatch(view, "GrabFocus|FocusModeEnum\\.All|OwnedButton|_Input\\(|_UnhandledInput|MouseButton\\.Wheel"), "the page takes the keyboard or the wheel"); foreach (string row in new[] { SolveStrip.TargetRow, SolveStrip.BufferRow }) { Check(K2KeysRegistry().Commands.ContainsKey(row), row + " is no row, so a refusal has no name"); Check(!(own + view).Contains("\"" + row + "\"", StringComparison.Ordinal), row + " is written twice"); }
+        Check(!Regex.IsMatch(view, "OwnedButton|_Input\\(|_UnhandledInput|MouseButton\\.Wheel"), "the page takes the wheel, or keys that go elsewhere");
+        // The keyboard is its own after a press on it, and when it opens while no view was chosen and no text or overlay has the keys.
+        Equal(Regex.Matches(view, "GrabFocus").Count, 2, "the page takes the keyboard in a third way");
+        K2P4InOrder(view, "the page takes the keyboard", "if (IsVisibleInTree() && frame.Choice.Chosen == null && frame.OpenOverlay == null && GetViewport().GuiGetFocusOwner() is not (LineEdit or TextEdit)) lines.GrabFocus();", "MouseButton.Left }) lines.GrabFocus();");
+        // The list may claim these keys while it has the keyboard, and not one more; the rest stays the window's.
+        Sequence(SolveOrbit.Keys, new[] { "Up", "Down", "Left", "Right", "Home", "End", "Enter", "Kp Enter" }, "the list claims other keys: " + string.Join(", ", SolveOrbit.Keys)); Check(!view.Contains("IOwnKeys", StringComparison.Ordinal) && view.Split("IKeepsKeys").Length == 2, "the page claims every key");
+        foreach (string row in new[] { SolveStrip.TargetRow, SolveStrip.BufferRow }) { Check(K2KeysRegistry().Commands.ContainsKey(row), row + " is no row, so a refusal has no name"); Check(!(own + view).Contains("\"" + row + "\"", StringComparison.Ordinal), row + " is written twice"); }
         string tip = K2RailOpen().Rail.Tip(33, false)!; Check(tip.EndsWith("you work here · press: what is left", StringComparison.Ordinal), tip); Check(!K2RailOpen().Rail.Tip(2, false)!.Contains("what is left", StringComparison.Ordinal), "another cell opens");
     }
 
