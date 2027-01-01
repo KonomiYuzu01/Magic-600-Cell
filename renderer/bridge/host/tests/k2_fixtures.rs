@@ -786,6 +786,11 @@ fn the_damaged_log_is_refused_and_the_good_one_taken_over() {
         let compiled = value(&host, "file.document.compile", &document);
         assert_eq!(at(&compiled, "passed"), &Value::Bool(passes), "{}", compiled.canonical());
     }
+    // The box takes each opened file as an action in no history, so the way back names a later order and nothing else.
+    let boxed = stands();
+    let count = |stands: &[Value; 6]| ["cursor", "length", "undo/target", "redo"].map(|key| at(&stands[2], key).clone());
+    assert_eq!((&boxed[..2], count(&boxed), &boxed[3..]), (&before[..2], count(&before), &before[3..]));
+    let before = boxed;
     let import = |checked: &Value, confirm: bool| {
         let file = json::object(["file", "sha256"].map(|key| (key, at(checked, key).clone())));
         let import =
