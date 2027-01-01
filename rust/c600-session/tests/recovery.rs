@@ -846,6 +846,41 @@ fn chosen_log_and_forget_advance_the_same_generation() {
     assert!(last.with(|s| s.open_documents().is_empty()));
 }
 
+/// A solve that was only opened is as it was kept: its end, and a practice copy of it, write nothing.
+#[test]
+fn an_opening_is_no_change_of_what_is_kept() {
+    for texts in ["none", "a text", "a text with its file"] {
+        let tmp = Temp::new();
+        let layer = tmp.create();
+        let logs = tmp.0.join("logs");
+        fs::create_dir(&logs).unwrap();
+        let (mut d, files) = docs(&tmp.solve(), layer.store());
+        d.restore().unwrap();
+        let id = add(&mut d, "kept");
+        let name = format!("{}/a.6cs", files.grant(&logs).unwrap());
+        d.save_as(&id, &name).unwrap();
+        match texts {
+            "none" => drop(d.close(&id, false).unwrap()),
+            "a text" => drop(fs::remove_file(logs.join("a.6cs")).unwrap()),
+            _ => {}
+        }
+        select(&d);
+        let kept = || {
+            let names = fs::read_dir(tmp.saves()).unwrap().map(|entry| entry.unwrap().path());
+            names.map(|path| (path.clone(), fs::read(path).unwrap())).collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let before = kept();
+        for _ in 0..2 {
+            let (back, _) = docs(&tmp.solve(), layer.store());
+            back.restore().unwrap();
+            let open = back.with(|s| s.open_documents().len());
+            assert_eq!(open, usize::from(texts != "none"), "{texts}");
+            back.forget().unwrap();
+            assert!(kept() == before, "{texts}: the opening was written down as a change");
+        }
+    }
+}
+
 #[test]
 fn uncertain_selection_retains_both_generations() {
     let tmp = Temp::new();
