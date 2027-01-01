@@ -117,6 +117,7 @@ public sealed class ControlRecipe
         Room = with.TryGetValue("room", out JsonElement room) ? Edges(room, "room").At(Scale) : null;
         // Every piece in every state is worked out once, so that a wrong value is found before anything is drawn.
         foreach (ControlPiece piece in Enum.GetValues<ControlPiece>()) foreach (PartStates state in Order.Prepend(PartStates.Rest)) foreach (Func<double, double, BakeForm> layer in Layers(piece, state)) layer(40, 20);
+        foreach (ControlPiece piece in Enum.GetValues<ControlPiece>()) SizeOf(piece);
         foreach (PartStates state in Order) Words(state);
     }
 

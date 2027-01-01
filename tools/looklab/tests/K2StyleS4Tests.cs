@@ -177,6 +177,12 @@ internal static partial class Program
             IPartForm button = look.Form("el.button"); Check(said.Count == (wrong.Contains("\"other\"", StringComparison.Ordinal) ? 2 : 1), wrong + " is said in " + said.Count + " lines: " + string.Join(" | ", said)); if (styles.Why("own") == null) Check(look.Form("el.field") is S4Form, wrong + " takes the other forms with it");
             Check(button is not S4Form || wrong.Contains("no.such.ink", StringComparison.Ordinal), wrong + " gives a form");
         }
+        // A wrong size is found when the style is read too, and not when the theme lays the form under a control.
+        foreach (var (element, with) in new[] { ("el.slider", "\"grip\": {\"wide\": \"10\"}"), ("el.slider", "\"high\": \"thin\""), ("el.line", "\"high\": \"thin\""), ("el.switch", "\"wide\": null") })
+        {
+            string? why = null; try { S4Recipe(element, "\"with\": {" + with + "}"); } catch (Exception ex) { why = ex.Message; }
+            Check(why != null, element + " with " + with + " gives a form");
+        }
     }
 
     private static void S4PlainHasNoForm()
