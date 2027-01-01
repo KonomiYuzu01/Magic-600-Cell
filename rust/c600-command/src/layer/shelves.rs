@@ -173,6 +173,20 @@ impl<S: Store> CommandLayer<S> {
         self.transact(adoption)
     }
 
+    /// The receipt of the action by which the document command `command` put a file into the box
+    /// ([`CommandLayer::put_in_box`]): an action of its own, of which that command's receipt says nothing. None where it
+    /// wrote none.
+    pub fn box_step(&self, command: &str) -> Option<Receipt> {
+        let scope = Caller::Shell.scope();
+        let numbered = (2u64..).map(|n| format!("{command}#box-{n}"));
+        let used = std::iter::once(format!("{command}#box")).chain(numbered).map_while(|step| {
+            let key = (scope.clone(), step);
+            let receipt = self.receipts.get(&key).map(|record| record.receipt.clone());
+            (receipt.is_some() || self.lost.contains_key(&key)).then_some(receipt)
+        });
+        used.last().flatten()
+    }
+
     /// Whether a stored action under the row of the box is one that the solver's press makes: one record, or the two of a
     /// Save As, each of a file, with a place in the form that the row writes or taken away from where one was.
     pub(super) fn replay_box(&self, stored: &Transaction) -> Result<(), String> {

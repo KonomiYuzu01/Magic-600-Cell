@@ -1233,7 +1233,11 @@ impl Solve {
         if self.record.is_none() {
             return Work::default();
         }
+        // What a command did in actions of their own, which its receipt does not name: a rollback's steps, or the place in the
+        // box of a file that was opened or saved under a name.
         let steps = receipt.map(|receipt| layer.rollback_steps(&receipt.command)).unwrap_or_default();
+        let boxed = receipt.filter(|_| steps.is_empty()).and_then(|receipt| layer.box_step(&receipt.command));
+        let steps: Vec<_> = steps.into_iter().chain(boxed).collect();
         self.ends(paused, &steps, work, receipt, after)
     }
 
