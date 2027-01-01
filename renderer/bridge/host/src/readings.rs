@@ -56,9 +56,10 @@
 //!   record that gives no macro, and `refusal` is what `macro.add` answers for this macro now. `next` is the last record of
 //!   the page.
 //!   - `origin` is `{"kind", "phase", "entries", "label"}`, or null with `word`. `kind` is `program`, `imported`, `typed`,
-//!     `phase`, `history`, `recorded` or `kept`; `phase` names the phase and `entries` is `{"first", "last"}` where it was
-//!     saved from one; `label` is OV-5's label when a program had a part in the word. `ways` are the ways of the program's
-//!     table in it. `saved` is the time of this version, or null when no note has it.
+//!     `phase`, `history`, `recorded`, `kept` or `variant`; `phase` names the phase and `entries` is `{"first", "last"}`
+//!     where it was saved from one; `label` is OV-5's label when a program had a part in the word. One that
+//!     `macro.variant.create` made has `variant` too, whatever its kind: `{"record", "version", "transform"}`. `ways` are
+//!     the ways of the program's table in it. `saved` is the time of this version, or null when no note has it.
 //!   - `tile` is null or `{"lit", "colour"}`, and `note` a text, as `macro.metadata.set` keeps them. `sockets` is the list
 //!     that `macro.socket.set` keeps, in the solver's order, empty without one ([`c600_command::layer::sockets`]).
 //!   - `effect` is `[[orbit, pieces, stickers], ...]`: how many of each orbit the word carries elsewhere, with -1 for the

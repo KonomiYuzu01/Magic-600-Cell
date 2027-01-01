@@ -112,7 +112,7 @@ impl<S: Store> CommandLayer<S> {
         let whole = |facts: CompletionFacts| facts.orbits[1..].iter().filter(|row| row.home == row.pieces).count();
         let finished = or_null(self.completion().facts.map(|facts| number(whole(facts) as u64)));
         let role = |role: Option<i64>| or_null(role.map(Value::Int));
-        let locked = self.protected.orbits().iter().map(|&orbit| number(orbit as u64)).collect();
+        let locked = self.locked_orbits().iter().map(|&orbit| number(orbit as u64)).collect();
         let then = json::object([
             ("buffers", Value::Array(roles::buffers(self).map(role).to_vec())),
             ("locked", Value::Array(locked)),

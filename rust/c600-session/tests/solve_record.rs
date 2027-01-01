@@ -7,10 +7,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+use c600_command::kept::{Block, BlockMember, BlockMode, Branch, Goal, Holds, Kept, Lock, OrbitPlan, Plan, Stretch};
+use c600_command::layer::{gives_its_form, record_kinds};
 use c600_command::{
-    draft_args, CommandLayer, Direction, HeadlessFrames, LogFormat, Provenance, Receipt, Secret, Shell, Status, Table,
-    DESK_REDO_ROW, DESK_UNDO_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, MACRO_METADATA_ROW, MACRO_SAVE_ROW,
-    SESSION_DOCUMENT, WHOLE_SESSION,
+    draft_args, CommandLayer, Direction, HeadlessFrames, History, LogFormat, Provenance, Receipt, RecordValue,
+    RecordWrite, Secret, Shell, Stands, Status, Table, Transaction, TransactionKind, DESK_REDO_ROW, DESK_UNDO_ROW,
+    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, MACRO_METADATA_ROW, MACRO_SAVE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{object, Value};
 use c600_kernel::ProtectedSet;
@@ -315,6 +317,215 @@ fn words_stay_at_home_when_a_solve_becomes_a_log() {
     f.done(EXIT_ROW, object([]));
     assert!(!holds(&fs::read(tmp.0.join("files/live.c600log")).unwrap(), MINE));
     assert!(objects(&path).iter().any(|object| holds(object, MINE)));
+}
+
+/// What a record of each kind may hold ([`record_kinds`]): a row that gives it its form, and its payload with [`OWN`] in every
+/// member that must not pass into a log and [`NAMED`] in every one that may. A new kind has to say both here.
+fn sample(kind: &str) -> (&'static str, Value) {
+    let own = || OWN.to_owned();
+    let list = |entry: Value| Value::Array(vec![entry]);
+    let (zero, name) = (|| Value::Int(0), || text(NAMED));
+    let definition = || {
+        let rule = [("scope", text("work")), ("style", text("dim")), ("text", name())];
+        let binding = [("kind", text("named")), ("name", name()), ("member_kind", text("piece")), ("origin", zero())];
+        object([
+            ("bindings", list(object(binding))),
+            ("format", text("filter-1")),
+            ("kind", text("piece")),
+            ("model", text("m")),
+            ("rules", list(object(rule))),
+        ])
+    };
+    let overlay = || {
+        let key = [
+            ("argument", text(OWN)),
+            ("command", name()),
+            ("context", text("global")),
+            ("key", text("F7")),
+            ("label", text(OWN)),
+        ];
+        let layout = [("arrangement", object([("focus", Value::Bool(true))])), ("id", name()), ("name", text(OWN))];
+        let parts = || {
+            object([
+                ("keymap", list(object(key.clone()))),
+                ("layout", name()),
+                ("layouts", list(object(layout.clone()))),
+                ("theme", object([("family", text("dawn"))])),
+            ])
+        };
+        object([
+            ("after", parts()),
+            ("base", text("b")),
+            ("before", parts()),
+            ("format", text("overlay-change-1")),
+            ("left_out", list(object([("field", text("keymap.global.F7")), ("value", text(OWN))]))),
+            ("next", text("n")),
+            ("run", object([("author", text("own")), ("module", name()), ("remark", text(OWN))])),
+        ])
+    };
+    let position = || object([("position", zero())]);
+    let times = || object([("solve", zero()), ("utc", text(OWN))]);
+    match kind {
+        "session/start" => ("session.new", object([("action", text("session.new")), ("session", name())])),
+        "set/" => ("set.save", object([("kind", text("identity")), ("members", list(zero())), ("name", name())])),
+        "grip/" => {
+            let slot = object([("cap", zero()), ("frame", Value::Int(7))]);
+            ("grip.rebind", object([("anchor", zero()), ("map", list(slot)), ("model", name())]))
+        }
+        "macro/" => {
+            let source = object([("digest", text("d")), ("record", name()), ("remark", text(OWN))]);
+            (
+                "macro.save",
+                object([
+                    ("alphabet", text("full")),
+                    ("letters", list(zero())),
+                    ("literal", text("d")),
+                    ("name", name()),
+                    ("source", source),
+                ]),
+            )
+        }
+        "macro-socket/" => {
+            let socket = object([("name", name()), ("slot", text("value")), ("type", text("Nat"))]);
+            ("macro.socket.set", object([("sockets", list(socket))]))
+        }
+        "block/" => {
+            let member = BlockMember { place: 0, piece: 0, mode: BlockMode::Exact, slots: Some(vec![0]) };
+            ("block.add_current", Block { members: vec![member] }.to_payload())
+        }
+        "filter.apply" => ("filter.apply", definition()),
+        "filter/draft" => {
+            ("filter.edit", object([("composition", text("c")), ("definition", definition()), ("target", text("t"))]))
+        }
+        "filter/saved/" => ("filter.save", object([("definition", definition()), ("name", name())])),
+        "structure.layer" => ("structure.layer", object([("cell", zero()), ("layer", zero())])),
+        "overlay/change" | "overlay/layout" => ("theme.select", overlay()),
+        "jumble/scramble" => ("jumble.scramble", object([("literal", text("d")), ("scramble", name())])),
+        "solving/target" => ("target.current.set", object([("head", name()), ("piece", zero())])),
+        "solving/next" => {
+            ("target.next.set", object([("destination", zero()), ("piece", zero()), ("remark", text(OWN))]))
+        }
+        "solving/orbit" => ("orbit.switch", object([("orbit", zero())])),
+        "solving/buffer/a" | "solving/buffer/b" => ("buffer.assign", position()),
+        "solving/draft/" => {
+            let part = object([("digest", text("d")), ("record", name()), ("version", zero())]);
+            ("macro.add", object([("parts", list(part))]))
+        }
+        "draft/recording/" => {
+            let role = object([("name", text(OWN)), ("piece", zero())]);
+            let phases = object([("macro", list(zero()))]);
+            let sheet = [("phases", phases), ("reference", text(OWN)), ("roles", list(role))];
+            ("recording.convert", object([("worksheet", object(sheet))]))
+        }
+        "source/recording/" => {
+            let arguments = object([("name", text(OWN))]);
+            let guards = list(text(OWN));
+            let call = [("arguments", arguments), ("guards", guards), ("row", name()), ("step", zero())];
+            let source = [("calls", list(object(call))), ("recording", text("d")), ("text", text(OWN))];
+            ("recording.convert", object([("source", object(source))]))
+        }
+        "solve-note/" => ("solve.record.note", object([("text", text(OWN))])),
+        "macro-note/" => ("macro.metadata.set", object([("note", text(OWN)), ("tile", Value::Null)])),
+        "checkpoint/" => ("session.checkpoint.save", object([("name", text(OWN)), ("order", Value::Int(1))])),
+        "goal/" => ("solve.goal.begin", Goal { name: own(), done: Some(own()), from: 0, to: None }.to_payload()),
+        "branch/" => ("session.branch.name", Branch { name: Some(own()), dropped: true }.to_payload()),
+        "stretch/" => {
+            let stretch = Stretch { name: Some(own()), line: 1, first: Some(1), last: Some(1) };
+            ("recording.stretch.set", stretch.to_payload())
+        }
+        "lock/" => {
+            let holds = Holds { places: vec![3], pieces: Vec::new(), groups: vec!["set/mine".into()], orbits: vec![4] };
+            ("protection.layer.save", Lock { name: own(), on: true, holds }.to_payload())
+        }
+        "plan/" => {
+            let orbit = OrbitPlan { note: Some(own()), tool: None, buffers: Some([Some(7), None]), aside: false };
+            let orbits = [(2, orbit.clone()), (5, orbit)].into_iter().collect();
+            let plan = Plan { order: vec![2], orbits, tomorrow: Some(own()), told: None };
+            ("solve.plan.set", plan.to_payload())
+        }
+        "claim/" => {
+            let one = |member: &str| list(object([(member, text(OWN))]));
+            let claim = [
+                ("sentence", text(OWN)),
+                ("assumes", Value::Array(vec![text(OWN), text(OWN)])),
+                ("tried", one("text")),
+                ("pictures", one("caption")),
+            ];
+            ("research.claim.make", object(claim))
+        }
+        "research." => ("research.run.start", object([("record", text(OWN))])),
+        "session.timer.start" => ("session.timer.start", times()),
+        "session.timer.stop" => ("session.timer.stop", times()),
+        "box/" => ("file.box.set", object([("shelf", text(OWN))])),
+        "overlay/hand1" => ("work.layout.set", text(OWN)),
+        new => panic!("what may pass of a record under `{new}` into a log?"),
+    }
+}
+
+/// What no log may have, and what it may.
+const OWN: &str = "my own words 7c2a";
+const NAMED: &str = "its-name-51d3";
+
+/// The log of `history` with one more action, of `row`, that wrote `payload` into the record `name`.
+fn log_after(history: &mut History, order: u64, row: &str, name: &str, payload: Option<&Value>) -> (Vec<u8>, usize) {
+    let value = payload.map(|payload| RecordValue { payload: payload.clone(), provenance: "own".into() });
+    let records = vec![RecordWrite { name: name.into(), value }];
+    let of = history.transactions[0].clone();
+    let own = Transaction { order, kind: TransactionKind::Workspace, row: row.into(), records, ..of };
+    history.transactions.push(own);
+    let log = session_log(&common::kernel(), &Table::h08(), history).unwrap();
+    let told = log.workspace.get("left_out").map_or(0, |told| usize::try_from(told.as_i64().unwrap()).unwrap());
+    (c600_log::write(&log).unwrap(), told)
+}
+
+/// Never: a log has anything of a record that nobody decided on, whichever history the record stands in and whichever build
+/// wrote it, or it does not say how many texts and records it left out. What was taken away is not counted.
+#[test]
+fn no_kind_of_record_takes_the_solvers_words_into_a_log() {
+    let mut f = Solve::new(Box::new(MemDisk::new()));
+    f.turn(&[1]);
+    let before = f.layer.store().history_reader().history().unwrap();
+    for kind in record_kinds() {
+        let (row, payload) = sample(kind);
+        assert!(gives_its_form(row, kind), "{kind}: {row}");
+        let record = if kind.ends_with(['/', '.']) { format!("{kind}x") } else { kind.to_owned() };
+        let own = payload.canonical().matches(OWN).count();
+        let passes = payload.canonical().contains(NAMED);
+        let expected = match kind {
+            "session.timer.start" | "session.timer.stop" | "box/" | "overlay/hand1" => 0,
+            "overlay/change" | "overlay/layout" | "macro/" | "draft/recording/" | "source/recording/" => 1,
+            _ => own,
+        };
+        for stands in [Some(Stands::Nowhere), Some(Stands::Desk), None] {
+            let of = format!("{kind} {stands:?}");
+            let mut history = before.clone();
+            history.transactions[0].history = None;
+            let mut wrote = |order: u64, row: &str, payload: Option<&Value>| {
+                let (bytes, told) = log_after(&mut history, order, row, &record, payload);
+                history.transactions.last_mut().unwrap().history = stands;
+                let log = session_log(&common::kernel(), &Table::h08(), &history).unwrap();
+                let again = c600_log::write(&log).unwrap();
+                assert!(!holds(&bytes, OWN) && !holds(&again, OWN), "{of}");
+                (again, told)
+            };
+            let (bytes, told) = wrote(1000, row, Some(&payload));
+            assert_eq!(told, expected, "{of}");
+            // What only arranges the window and stands in no history is no action of the log.
+            let apart = kind.starts_with("overlay/") && stands == Some(Stands::Nowhere);
+            assert_eq!(holds(&bytes, NAMED), passes && !apart, "{of}");
+            assert_eq!(wrote(1001, row, None).1, 0, "{of}: taken away");
+        }
+
+        // The same name from a row that does not give it its form, as an earlier build let `workspace.set` write it.
+        let (bytes, told) = log_after(&mut before.clone(), 1000, "workspace.set", &record, Some(&payload));
+        assert!(!holds(&bytes, OWN) && !holds(&bytes, NAMED), "{kind}: free");
+        assert_eq!(told, if expected == own && own > 1 { own } else { 1 }, "{kind}: free");
+    }
+    for free in ["mine", "goals/1", "a-kind-of-tomorrow/1"] {
+        let (bytes, told) = log_after(&mut before.clone(), 1000, "workspace.set", free, Some(&text(OWN)));
+        assert!(!holds(&bytes, OWN) && !holds(&bytes, free), "{free}");
+        assert_eq!(told, 1, "{free}");
+    }
 }
 
 /// The records' values, which the journal names and does not hold.

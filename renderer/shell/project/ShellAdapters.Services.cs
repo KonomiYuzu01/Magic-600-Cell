@@ -634,6 +634,7 @@ public partial class Shell
         // What waited for the session goes now, where that is free, and is not lost then.
         ShellAdapters.Unsent.Go();
         lost.AddRange(ShellAdapters.Typed());
+        lost.AddRange(ShellAdapters.Research.Unsaved);
         if (_chrome is { } chrome)
         {
             lost.AddRange(chrome.Feed.Jobs.Live.Where(job => job.Owner != "view").Select(job =>

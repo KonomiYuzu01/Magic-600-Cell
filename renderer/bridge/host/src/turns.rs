@@ -1636,7 +1636,7 @@ impl Turns {
                 vec![]
             }
             Some(_) => return Ok(None),
-            None => layer.tower_protected_pieces(),
+            None => layer.held_places(),
         };
         let solved = State::new(Some(menu.clone()));
         twist_row(&self.exact, &menu, &self.pin, "letter", revision, solved, &protect, (cap, item))
@@ -1666,7 +1666,7 @@ impl Turns {
     /// The head a twist row is read at. Copy its poses only when a row actually needs to be built.
     fn row_head(&self) -> Result<(RowHead, &State), String> {
         let layer = self.layer.as_deref().ok_or("the session is closed")?;
-        let orbits = layer.protected().orbits().to_vec();
+        let orbits = layer.locked_orbits().to_vec();
         let jumbled = layer.jumbled().ok_or_else(|| "the head has no poses".to_owned())?;
         Ok(((layer.revision().clone(), orbits), jumbled.state()))
     }
@@ -1921,9 +1921,10 @@ impl Turns {
         Ok(menu_args(&self.pin, cap, item, revision))
     }
 
-    pub(crate) fn preview_basis(&mut self) -> Result<(String, Vec<usize>), String> {
+    /// What a repair's preview was made on: the head, and the count of the changes of what is locked.
+    pub(crate) fn preview_basis(&mut self) -> Result<(String, u64), String> {
         let layer = self.layer()?;
-        Ok((head_digest(layer), layer.protected().orbits().to_vec()))
+        Ok((head_digest(layer), layer.revision().protection))
     }
 
     /// Takes the next program job the layer admitted (a language row's), as the host takes it before it runs the job's

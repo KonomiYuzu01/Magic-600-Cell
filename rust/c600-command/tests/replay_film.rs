@@ -2276,13 +2276,32 @@ fn the_plan_refuses_what_the_program_refuses_after_an_exit() {
     assert!(refused > 140, "only {refused} alterations were refused");
 }
 
+/// What is locked: an orbit by itself, or a closed layer of a place, of a piece or of a whole orbit.
 #[test]
-fn the_plan_refuses_a_move_of_a_protected_orbit_with_the_program_s_code() {
-    for policy in ["net", "strict"] {
+fn the_plan_refuses_a_move_of_what_is_locked_with_the_program_s_code() {
+    let effect = kernel().effect(&kernel().word(&[1]).unwrap()).unwrap();
+    let moved = effect.source().iter().zip(effect.destination()).find(|(from, to)| from != to).unwrap().0;
+    let place = i64::from(kernel().slot_positions()[*moved as usize]);
+    let guards = ["orbit", "places", "pieces", "orbits"];
+    for (policy, guard) in ["net", "strict"].into_iter().flat_map(|policy| guards.map(|guard| (policy, guard))) {
         let mut guarded = LiveSolve::new("guarded", true);
         guarded.set_policy("strict");
         guarded.set_policy(policy);
-        guarded.set_orbits(&[20], false);
+        let single: &[usize] = if guard == "orbit" { &[20] } else { &[] };
+        if guard == "orbit" {
+            guarded.set_orbits(&[20], false);
+        } else {
+            let held = |list: &str| {
+                let member = if list == "orbits" { 20 } else { place };
+                Value::Array((list == guard).then_some(Value::Int(member)).into_iter().collect())
+            };
+            let holds = object(["places", "pieces", "groups", "orbits"].map(|list| (list, held(list))));
+            guarded.ok(
+                "protection.layer.save",
+                object([("name", text("Ring")), ("holds", holds), ("on", Value::Bool(true))]),
+            );
+        }
+        let policy = format!("{policy}, {guard}");
         // The same actions where nothing is protected, after as many others.
         let mut free = LiveSolve::new("free", true);
         (0..3).for_each(|n| free.write_record("notes/free", &format!("{n}")));
@@ -2295,7 +2314,7 @@ fn the_plan_refuses_a_move_of_a_protected_orbit_with_the_program_s_code() {
         let now = log[2].revision.clone();
         let forged = |tx: &Transaction| {
             let mut tx = tx.clone();
-            tx.orbits = vec![20];
+            tx.orbits = single.to_vec();
             (tx.revision.workspace, tx.revision.protection) = (now.workspace, now.protection);
             tx
         };

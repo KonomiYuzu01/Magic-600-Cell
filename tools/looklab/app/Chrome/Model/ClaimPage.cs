@@ -39,6 +39,8 @@ public interface IClaimHost
     string? Send(string row, Func<object> args, Action<ClaimTold> told);
     /// <summary>Gives the session this PNG under its digest; null, or why not.</summary>
     string? Show(string digest, string file);
+    /// <summary>Whether the session was given this picture since it was opened.</summary>
+    bool Has(string digest);
     /// <summary>Asks at the next step whether the session has moved on, as after a script's own row.</summary>
     void Look();
     void Halt();
@@ -276,6 +278,8 @@ public sealed class ClaimTyping
     // On its way to the session; and the revision that it was saved as, until the page of that revision is there.
     internal ClaimText? Sent;
     internal long? Saved;
+    // It was sent, and nobody has read how that ended: the session may have it.
+    internal bool Doubt;
 }
 
 /// <summary>What a check takes, as the solver types it (the fields of LiveResearch).</summary>
@@ -283,7 +287,7 @@ public sealed record ClaimForm(string Checker, string Certificate, string Inputs
 {
     public static readonly ClaimForm Empty = new("", "", "", "poses", "", "jumbling");
     internal IEnumerable<(string Role, string File)> Files => Inputs.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(pair => pair.Split('=', 2)).Select(pair => (pair[0].Trim(), pair.Length == 2 ? pair[1].Trim() : ""));
-    public string? Refusal => new[] { (Checker, "checker"), (Certificate, "certificate"), (Digest, "digest"), (Level, "level"), (Puzzle, "puzzle") }.FirstOrDefault(field => field.Item1.Trim().Length == 0).Item2 is { } missing ? "fill in " + missing
+    public string? Refusal => new[] { (Checker, "checker"), (Certificate, "certificate"), (Digest, "digest"), (Level, "level"), (Puzzle, "puzzle") }.FirstOrDefault(one => one.Item1.Trim().Length == 0).Item2 is { } missing ? "fill in " + missing
         : Files.FirstOrDefault(one => one.File.Length == 0 || one.Role.Length == 0).Role is { } role ? $"Inputs: name a file for {role}" : null;
 }
 
@@ -522,10 +526,16 @@ public sealed class ClaimPages
     /// before it ends while there is any.</summary>
     public IReadOnlyDictionary<string, ClaimTyping> Unsaved()
     {
-        foreach (ClaimTyping typed in typing.Values) typed.Sent = null;
-        return typing.Where(one => one.Value.Saved == null).ToDictionary(one => one.Key, one => one.Value, StringComparer.Ordinal);
+        // A save whose end nobody has read may be written. The reading of its end takes the doubt away, also when it comes now.
+        foreach (ClaimTyping typed in typing.Values) { typed.Doubt |= typed.Sent != null; typed.Sent = null; }
+        return NotSavedYet;
     }
-    public IReadOnlyList<string> UnsavedIds => typing.Where(one => one.Value.Saved == null).Select(one => one.Key).ToArray();
+    /// <summary>The same without a word about a save that is on its way: a look at it changes nothing.</summary>
+    public IReadOnlyDictionary<string, ClaimTyping> NotSavedYet => typing.Where(one => one.Value.Saved == null).ToDictionary(one => one.Key, one => one.Value, StringComparer.Ordinal);
+    public IReadOnlyList<string> UnsavedIds => NotSavedYet.Keys.ToArray();
+    /// <summary>The pictures that only the unsaved texts name: the session has them once it is given them.</summary>
+    public IReadOnlyList<string> UnsavedPictures => typing.Values.Where(typed => typed.Saved == null).SelectMany(typed => New(typed).Select(picture => picture.Digest).Concat(typed.Origin is ClaimOrigin.Solve { Picture: { } view } ? [view] : [])).Distinct().ToArray();
+    private static IEnumerable<ClaimPicture> New(ClaimTyping typed) => typed.Text.Pictures.Where(picture => typed.Was.Pictures.All(had => had.Digest != picture.Digest));
 
     /// <summary>A claim that is not made yet: by hand, from a file or from a number, whose words may stand in it already. It is made
     /// when the solver saves it.</summary>
@@ -569,11 +579,18 @@ public sealed class ClaimPages
         if (Text(id) is not { } text) return Say(id, ClaimWords.NotRead);
         if (ClaimLimits.OfPicture(bytes) is { } wrong) return Say(id, wrong);
         string digest = ClaimLimits.Digest(bytes), name = file[(file.LastIndexOfAny(['/', '\\']) + 1)..];
-        if (text.Pictures.Any(picture => picture.Digest == digest)) return Say(id, "the claim has this picture already");
-        if (text.Pictures.Count >= ClaimLimits.Pictures) return Say(id, $"{text.Pictures.Count + 1} pictures, 1 too many");
+        // One that the claim names is taken again where the session has it no more: after another opening, or when its file is gone.
+        bool named = text.Pictures.Any(picture => picture.Digest == digest);
+        if (named && (host.Has(digest) || There(id, digest))) return Say(id, "the claim has this picture already");
+        if (!named && text.Pictures.Count >= ClaimLimits.Pictures) return Say(id, $"{text.Pictures.Count + 1} pictures, 1 too many");
         if (host.Show(digest, file) is { } why) return Say(id, RowWords.Plain(why)!);
+        if (named) { said.Remove(id); if (Of(id, digest) is { }) said[id] = "the picture goes back with the claim's other changes"; Raise(); return null; }
         return Type(id, text with { Pictures = [.. text.Pictures, new(digest, name)] });
     }
+
+    // What the page says of this picture of the saved text, or null where the saved text does not name it.
+    private string? Of(string id, string digest) => Read(id) is { } page ? page.Text.Pictures.Zip(page.Pictures).Where(one => one.First.Digest == digest).Select(one => one.Second).FirstOrDefault() : null;
+    private bool There(string id, string digest) => Of(id, digest) == "there";
 
     private string? SaveRefusal(string id) => !Typed(id) ? ClaimWords.NothingTyped : typing[id] is var typed && typed.Sent != null ? ClaimWords.BeingSaved : unbuilt ? RowWords.NotBuilt
         : ClaimLimits.Refusal(typed.Text) ?? (typed.Origin is { } origin ? ClaimLimits.Refusal(origin) : null) ?? host.Unavailable(IsNew(id) ? ClaimRows.Make : ClaimRows.Edit);
@@ -584,12 +601,18 @@ public sealed class ClaimPages
         ArgumentNullException.ThrowIfNull(asked);
         if (SaveRefusal(id) is { } why) return Say(id, why);
         ClaimTyping typed = typing[id]; ClaimText text = typed.Text;
+        if (typed.Doubt && IsNew(id))
+        {
+            if (list is not { Is: { } there, Due: false, Asked: false }) return Say(id, ClaimWords.NotRead);
+            typed.Doubt = false;
+            if (there.FirstOrDefault(entry => entry.State != ClaimState.Damaged && entry.Sentence == text.Sentence) is { } same) return Say(id, $"{same.Id} has this sentence: press Save again for another claim");
+        }
         typed.Sent = text; said.Remove(id);
         if (IsNew(id)) Send(new(id, ClaimRows.Make, () => typed.Origin is { } origin ? new { claim = text.Against(ClaimText.Of("")), origin = origin.Json } : new { claim = text.Against(ClaimText.Of("")) }, told => Made(id, typed, text, told)));
         else Send(new(id, ClaimRows.Edit, () => Edit(id, typed.Base, text.Against(typed.Was)), told =>
         {
             typed.Sent = null;
-            if (Version(id, told) is not { } version) { Say(id, "not saved: " + told.Why); return; }
+            if (Version(id, told) is not { } version) { Say(id, "not saved: " + NotSaved(typed, told)); return; }
             (typed.Was, typed.Base) = (text, version);
             if (typed.Text.Same(text)) typed.Saved = version;
             Raise();
@@ -621,10 +644,21 @@ public sealed class ClaimPages
         return null;
     }
 
+    // The engine names a picture that it was not given by its digest. One in the text can be added again; the picture of the view that
+    // a number was taken from cannot be taken a second time, so the claim goes without it.
+    private static string? NotSaved(ClaimTyping typed, ClaimTold told)
+    {
+        bool Lacks(string digest) => told.Why?.Contains(digest, StringComparison.Ordinal) == true;
+        if (typed.Text.Pictures.FirstOrDefault(picture => Lacks(picture.Digest)) is { } wanted) return $"add the picture {wanted.Caption} again";
+        if (typed.Origin is not ClaimOrigin.Solve { Picture: { } view } taken || !Lacks(view)) return told.Why;
+        typed.Origin = taken with { Picture = null };
+        return "the picture of the view is gone, press Save again to go without it";
+    }
+
     private void Made(string id, ClaimTyping typed, ClaimText text, ClaimTold told)
     {
-        typed.Sent = null;
-        if (told.Answer is not { } answer) { Say(id, "not saved: " + told.Why); return; }
+        (typed.Sent, typed.Doubt) = (null, false);
+        if (told.Answer is not { } answer) { Say(id, "not saved: " + NotSaved(typed, told)); return; }
         JsonElement claim = answer.GetProperty("claim");
         string made = J.Text(claim, "record")["claim/".Length..]; long version = claim.GetProperty("version").GetInt64();
         typing.Remove(id); said.Remove(id);
@@ -673,6 +707,26 @@ public sealed class ClaimPages
         versions[id] = now; Due(); Raise();
         return now;
     }
+
+    private static readonly IReadOnlyList<string> EditActs = Array.AsReadOnly(new[] { SaveAct, OverAct, DropAct, PictureAct, CheckAct, StopAct, ReproduceAct, AwayAct, BackAct });
+    public bool Has(string id) => typing.ContainsKey(id) || pages.ContainsKey(id) || list.Is?.Any(entry => entry.Id == id) == true;
+
+    /// <summary>The claim and the act that stand after the row of an edit: "c3 away", or the act alone for the claim that is open, or
+    /// nothing, which saves that one. Why says what is missing.</summary>
+    public (string Id, string Act, string? Why) Edit(string? argument)
+    {
+        string[] words = (argument ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string act = words.Length == 0 ? SaveAct : words[^1], id = words.Length > 1 ? string.Join(' ', words[..^1]) : Current ?? "";
+        return (id, act, !EditActs.Contains(act) ? "say what to do: " + string.Join(", ", EditActs) : id.Length == 0 ? ClaimView.OpenFirst : Has(id) ? null : "no claim is named " + id);
+    }
+
+    /// <summary>Does an act of <see cref="Edit(string)"/>, but for a picture, whose file the window asks for. Null, or why not.</summary>
+    public string? Do(string id, string act, UserEvent asked) => act switch
+    {
+        SaveAct => Save(id, asked), OverAct => Over(id, asked), DropAct => Drop(id, asked), CheckAct => Check(id, asked), ReproduceAct => Reproduce(id, asked),
+        AwayAct or BackAct => PutAway(id, act == AwayAct, asked), StopAct => Stopped(asked), _ => throw new ArgumentException("no act of a claim: " + act),
+    };
+    private string? Stopped(UserEvent asked) { Stop(asked); return null; }
 
     private string Say(string id, string words) { said[id] = words; Raise(); return words; }
     private void Raise() => Safe.Raise(Changed);
