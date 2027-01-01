@@ -451,7 +451,9 @@ pub trait Documents: Send {
     fn opened(&self) -> Vec<Opened> {
         Vec::new()
     }
-    /// `file.document.save`: writes the document's bytes to its file; the live session writes the session's log.
+    /// `file.document.save`: writes the document's bytes to its file; the live session writes the session's log. A notebook's
+    /// save also copies the pictures that are not beside it yet, and a Save As all of them: up to 64 of 16 MiB, on the thread
+    /// that delivers the row. A caller with a frame to draw delivers these two rows for a notebook on another thread.
     fn save(&mut self, document: &str) -> Result<Value, Error>;
     /// `file.document.save_as`: writes the document's bytes to `destination`, which becomes its file.
     fn save_as(&mut self, document: &str, destination: &str) -> Result<Value, Error>;

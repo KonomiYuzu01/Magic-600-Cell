@@ -3668,12 +3668,16 @@ impl SharedDocuments {
     /// (`ring-2.png`) while a cell or a file beside the notebook has that. The text stays as it is; the window puts the cell in
     /// it. Refused, with nothing kept: a document that is no notebook or whose text does not read, a name that is no picture's
     /// ([`c600_editor::notebook::picture_name`]), and a picture of no byte or of more than 16 MiB.
+    ///
+    /// For a worker, on a clone: up to 16 MiB are hashed, written, synced and read back here. Meanwhile the store is held
+    /// for moments only, so that the frame can go on with the documents.
     pub fn add_picture(&self, document: &str, name: &str, bytes: &[u8]) -> Result<Value, Error> {
         pictures::add(&mut self.clone(), document, name, bytes)
     }
 
     /// The picture that a cell of the notebook `document` has under `name`: its state, and its bytes where it reads. It is read
-    /// from the folder beside the notebook or from the session's own files, and a name that no cell has is refused.
+    /// from the folder beside the notebook or from the session's own files, and a name that no cell has is refused. For a
+    /// worker as well, as [`Self::add_picture`].
     pub fn picture(&self, document: &str, name: &str) -> Result<(PictureState, Vec<u8>), Error> {
         pictures::picture(&mut self.clone(), (document, None), name, None)
     }
