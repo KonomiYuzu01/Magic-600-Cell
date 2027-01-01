@@ -25,7 +25,7 @@ Materials are shared text files in `styles/materials/*.gdshader`, loaded as text
 ```json
 { "format": "magic600-style", "version": 1, "id": "paper-bold", "family": "paper", "scheme": "light",
   "inks":      { "ink.primary": "neutral.11", "accent.fill": {"L": 0.72, "C": 0.17, "h": 52} },
-  "type":      { "title": {"face": "ui", "weight": 600}, "number": {"face": "ui", "weight": 300, "size": 1.6} },
+  "type":      { "title": {"face": "ui", "weight": 600}, "number": {"face": "ui", "weight": 400, "size": 1.6} },
   "metrics":   { "radius.control": 0.5, "radius.panel": 2, "edge": 3, "inset": 2 },
   "materials": { "slab": {"thickness": 11, "tone": "ground.body", "seed": 4} },
   "forms":     { "el.mount": {"kind": "vector", "make": "disc-mount", "material": "slab"}, "el.button": {"kind": "nine", "material": "slab"} },
@@ -35,9 +35,12 @@ Materials are shared text files in `styles/materials/*.gdshader`, loaded as text
   "sounds":    "glass", "swaps": { "timeline": ["paper"] } }
 ```
 
+- **Further names.** `fallback` names another style (default `plain`); `high` gives inks for high contrast; `corner` is cut, round or square; `lines` is true or false; `about` is free text. A style for both themes lists two families and schemes and may write a value as `{"dark": …, "light": …}`.
+  `metrics` are in units of 4 px, one number or three (compact, default, comfortable). A form has `kind`, `make`, `material`, `states`, `with`. `tokens`, `steps` and `parts` stand in `plain` only.
 - **Colours by meaning.** The names are the rows of the [colour table](../../architecture/1.0/design/colour-meanings.md) (`ground.read`, `ink.primary`, `mark.target`, `state.preview` and so on), not places. A value is a step of a ramp or an OkLCH
-  colour. A style may move a hue within the table's distances; it never gives one meaning the colour of another. Colours of the puzzle are not in a style.
-- **Type.** Eight text roles: title, heading, label, value, number, hint, body, code. A style may choose face, weight, spacing and a factor for title and number. Label, value, hint, body and code keep today's sizes and line heights.
+  colour. A style may move a hue within the table's distances; it never gives one meaning the colour of another.
+  Where a preview, a lock, a refusal or error and the selection, or two classes of pieces, come closer than the table allows and closer than in `plain`, the style is told so and both take `plain`'s colour. Colours of the puzzle are not in a style.
+- **Type.** Eight text roles: title, heading, label, value, number, hint, body, code. A style may choose face, weight (400 or 600, the two that have font files), spacing and, for title and number only, `size`, a factor. Label, value, hint, body and code keep today's sizes and line heights.
 - **Spacing, corners, edges.** Density stays the user's (compact, default, comfortable). A style gives the inset, the width of the edge and the corner: cut, round or square.
 - **Materials.** The parts file has a table for each style, 51 rows in all: what a material is, what lies on it, its inputs, whether it is baked (40) or live (11), the size it is baked at, the moves that touch it, its simple form, and its cost, which is "not measured" in every row.
   Every material takes the one light of its style. Three are shared: soft shadow, lit edge, grain. `python tools/design/check_style_parts.py --materials` prints the tables.
