@@ -186,9 +186,12 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
         return null;
     }
 
-    public bool Handles(string command, string? argument) => _seat != null && (command is SetupSearch.Search or SetupSearch.Use or SolveStrip.BufferRow || command == SolveStrip.TargetRow && argument != null);
+    // The rows of Next are answered here as soon as the host says anything of it.
+    private static bool Next(string command) => command is SolveStrip.KeepRow or SolveStrip.ActivateRow or SolveStrip.ClearNextRow;
 
-    public string? Unavailable(string command, string? argument) => _model is not { } model ? SessionRows.NoSession : command == SetupSearch.Use ? model.NoUse ?? OnALine
+    public bool Handles(string command, string? argument) => _seat != null && (Next(command) && _model?.KeepsNext == true || command is SetupSearch.Search or SetupSearch.Use or SolveStrip.BufferRow || command == SolveStrip.TargetRow && argument != null);
+
+    public string? Unavailable(string command, string? argument) => _model is not { } model ? SessionRows.NoSession : Next(command) ? null : command == SetupSearch.Use ? model.NoUse ?? OnALine
         : command is SolveStrip.TargetRow or SolveStrip.BufferRow ? !model.Ordinary ? SolveRail.JumbleOff : !SolveStrip.Steps(argument) ? null : command == SolveStrip.BufferRow ? SolveStrip.ChooseOne : SolveStrip.PickOne
         : SolveStrip.Way(argument) == null ? "nothing to do for " + argument : null;
 
@@ -196,7 +199,11 @@ internal sealed class StripAdapter : IStripAdapter, IRailHost
     /// first. A typed role is the one that its name names.</summary>
     public void Execute(string command, string? argument, UserEvent? asked)
     {
-        if (command is SolveStrip.TargetRow or SolveStrip.BufferRow) _model?.Type(command, argument);
+        if (command == SolveStrip.KeepRow) _model?.KeepNext();
+        else if (command == SolveStrip.ClearNextRow) _model?.ClearNext();
+        // What is asked before the solver goes to another orbit stands in the steps.
+        else if (command == SolveStrip.ActivateRow) { if (_seat is { } own) ShellAdapters.Reveal(own, command, () => _strip, ShellAdapters.OpenSteps, () => _model?.ActivateNext()); }
+        else if (command is SolveStrip.TargetRow or SolveStrip.BufferRow) _model?.Type(command, argument);
         else if (_seat is { } seat) ShellAdapters.Reveal(seat, command, () => _strip, ShellAdapters.OpenSteps, () => _model?.Search(SolveStrip.Way(argument)!));
     }
 

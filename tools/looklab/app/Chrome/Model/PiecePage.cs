@@ -161,6 +161,13 @@ public sealed class PiecePage
     // The solver came to the last row.
     internal void More() { if (Goes) steps = true; }
 
+    // A record of the solver changed and the puzzle did not: what holds the piece and what moves it is asked for again. Its steps stand.
+    internal void Again()
+    {
+        if (Untold != null) { Change(false, since); return; }
+        (Filters, Groups, Macros, rest, waited) = (Filters.Older(), Groups.Older(), Macros.Older(), true, 0); changes++;
+    }
+
     internal PiecePage Copy() => new(sight, Piece, seeks) { Place = Place, since = since };
 
     internal static string Text(int number) => number.ToString(CultureInfo.InvariantCulture);
@@ -267,6 +274,10 @@ public sealed class PiecePages(ISolveReader host, PieceSight sight)
     public PiecePage? Front { get; private set; }
     public IReadOnlyList<PiecePage> Tabs => Chosen is { } chosen ? [chosen, .. pinned] : pinned.ToArray();
     public bool HasReference => reference != null;
+    // What is chosen, as a layer can hold it: the piece, or the place where its page stays with that one.
+    public LockHolds What => Chosen is not { } page ? LockHolds.None : page.Place is { } place ? LockHolds.Place(place) : page.Piece is { } piece ? LockHolds.Piece(piece) : LockHolds.None;
+    // What a group is saved from: the pieces of all pages, or their places where the one in front stays with a place.
+    public (bool Places, IReadOnlyList<int> Members) Group => Front?.Stays == true ? (true, Tabs.Select(page => page.Place).OfType<int>().Distinct().ToArray()) : (false, Tabs.Where(page => !page.Stays).Select(page => page.Piece).OfType<int>().Distinct().ToArray());
     // The pieces whose places the window asks for (PiecePlaces.Follow).
     public IEnumerable<int> Wanted => Tabs.Select(page => page.Piece).OfType<int>().Distinct();
 
@@ -302,6 +313,9 @@ public sealed class PiecePages(ISolveReader host, PieceSight sight)
         pinned.Add(kept); Safe.Raise(Changed);
         return null;
     }
+
+    // The page of a piece that is named, also of one that is not the chosen one.
+    public string? Pin(int piece) => Pin(Tabs.FirstOrDefault(page => !page.Stays && page.Piece == piece) ?? New(piece, null));
 
     // Lets a pinned page go, by itself or by the chosen page of the same piece.
     public bool LetGo(PiecePage page)
@@ -366,11 +380,20 @@ public sealed class PiecePages(ISolveReader host, PieceSight sight)
         return page.Fields().Select((field, at) => new CardRow(field.Label, field.Value, reference == null ? null : was?[at].Value ?? "-", was != null && field.Known && was[at].Value != field.Value)).ToArray();
     }
 
+    // The rows that may change a filter, a group or a macro, which the page names.
+    private static bool Records(string? row) => row?.Split('.')[0] is "filter" or "set" or "block" or "macro" or "desk";
+
     // A receipt says where the solve stands. What changed nothing leaves the pages.
     public void Take(CommandReceipt receipt)
     {
         SolveMoment? was = present, now = receipt.Moment;
-        if (now != null && now == was) return;
+        if (now != null && now == was)
+        {
+            if (receipt.Outcome is not (CommandOutcome.Committed or CommandOutcome.Unknown) || !Records(receipt.Row) || Tabs.Count == 0) return;
+            foreach (PiecePage page in Tabs) page.Again();
+            Safe.Raise(Changed);
+            return;
+        }
         present = now;
         if (now == null || now.Opening != was?.Opening) { Empty(); revision = receipt.EngineRevision; }
         else

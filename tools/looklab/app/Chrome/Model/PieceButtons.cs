@@ -6,7 +6,7 @@ using System.Linq;
 namespace Magic600.Chrome;
 
 // K2 (the owner's picks on selecting): the buttons beside the selected piece, "Turn" and the four small ones.
-public enum PieceButton { Turn, Target, Follow, Pin, Protect }
+public enum PieceButton { Turn, Target, Follow, Pin, Lock }
 
 // A rectangle of the window in pixels, y down.
 public readonly record struct PieceBox(double X, double Y, double Width, double Height)
@@ -48,19 +48,18 @@ public sealed class PieceButtons
     public const double Gap = 18, Rest = .15;
 
     // Always in this order. Each runs a row that is there without it, and is shown off with the reason while that row cannot run.
-    // Protect stands in its place and is off: no build carries its row out yet (SampleRows). What will is connected here, and by
-    // the argument that Argument gives it.
+    // Follow keeps the piece's page beside that of the next choice. Lock puts the piece, and not its place, into a layer (LockLayers).
     public static readonly IReadOnlyList<(PieceButton Id, string Row, string Icon, string Words)> All = Array.AsReadOnly(new (PieceButton, string, string, string)[]
     {
         (PieceButton.Turn, TurnRing.Row, "", "Turn the cell under the piece: a ring shows each turn before it is made"),
         (PieceButton.Target, "target.current.set", "ref.pick", "Set Target: with Jumble off the piece's home, with Jumble on its cell"),
-        (PieceButton.Follow, "card.track", "follow.goto", "Follow the piece on a card"),
-        (PieceButton.Pin, "card.pin", "palette.pin", "Pin the card of the piece's cell"),
-        (PieceButton.Protect, BlockKeys.ProtectRow, "mark.protected", "Protect the piece's position"),
+        (PieceButton.Follow, "card.track", "follow.goto", "Pin the page of the piece, which follows it"),
+        (PieceButton.Pin, "card.pin", "palette.pin", "Pin the card of the piece's cell, with Jumble on"),
+        (PieceButton.Lock, LockLayers.SaveRow, "mark.protected", "Lock the piece wherever it goes: a turn that moves it is refused"),
     });
 
     public static string Row(PieceButton button) => All.First(one => one.Id == button).Row;
-    // Follow names its piece. The other rows take the selected one.
+    // Follow names its piece. The other rows take the selected one, and Lock is pressed for its piece by the window.
     public static string? Argument(PieceButton button, int piece) => button == PieceButton.Follow ? piece.ToString(CultureInfo.InvariantCulture) : null;
 
     // The rectangle of the buttons beside the piece whose stickers the pane shows at `stickers`, the picked one first: to the right

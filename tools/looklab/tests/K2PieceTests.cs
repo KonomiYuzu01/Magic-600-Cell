@@ -166,15 +166,15 @@ internal static partial class Program
         // Meanwhile another piece is selected, a turn came, or the buttons went away and came back.
         foreach ((int, ulong)? other in new (int, ulong)?[] { (8, 4), (7, 5), null })
         {
-            buttons = Shown(); buttons.Down(PieceButton.Protect); buttons.Follow(other, 1, false, true, 11, There); Equal(buttons.Up(PieceButton.Protect), null, "the press took another piece or another picture");
-            buttons = Shown(); buttons.Down(PieceButton.Protect); buttons.Follow(other, 1, false, true, 11, There); buttons.Follow((7, 4), 1, false, true, 12, There); if (other == null) Equal(buttons.Up(PieceButton.Protect), null, "the press outlived its button");
+            buttons = Shown(); buttons.Down(PieceButton.Lock); buttons.Follow(other, 1, false, true, 11, There); Equal(buttons.Up(PieceButton.Lock), null, "the press took another piece or another picture");
+            buttons = Shown(); buttons.Down(PieceButton.Lock); buttons.Follow(other, 1, false, true, 11, There); buttons.Follow((7, 4), 1, false, true, 12, There); if (other == null) Equal(buttons.Up(PieceButton.Lock), null, "the press outlived its button");
         }
-        buttons = Shown(); buttons.Clear(); Equal(buttons.Up(PieceButton.Protect), null);
+        buttons = Shown(); buttons.Clear(); Equal(buttons.Up(PieceButton.Lock), null);
         // Always these five, in this order, each with a row that the table has; the row runs, and asks and refuses, as it does without the button.
-        Sequence(PieceButtons.All.Select(one => one.Id), new[] { PieceButton.Turn, PieceButton.Target, PieceButton.Follow, PieceButton.Pin, PieceButton.Protect });
-        Sequence(PieceButtons.All.Select(one => one.Row + " " + PieceButtons.Argument(one.Id, 7)), new[] { "twist.radial ", "target.current.set ", "card.track 7", "card.pin ", "protection.position.protect " });
+        Sequence(PieceButtons.All.Select(one => one.Id), new[] { PieceButton.Turn, PieceButton.Target, PieceButton.Follow, PieceButton.Pin, PieceButton.Lock });
+        Sequence(PieceButtons.All.Select(one => one.Row + " " + PieceButtons.Argument(one.Id, 7)), new[] { "twist.radial ", "target.current.set ", "card.track 7", "card.pin ", "protection.layer.save " });
         // Protect has no build that carries it out: it stands in its place, off, and the reason is the window's own.
-        Sequence(PieceButtons.All.Where(one => SampleRows.Has(one.Row)).Select(one => one.Id), new[] { PieceButton.Protect }); K2P4InOrder(Repo(K2P4Shell + "ShellChrome.cs"), "a row without a build", "_ when ShellJumble.Solving && SampleRows.Has(command) => NotHere,", "if (gated(command, argument) is { } why)", "frame.Say($\"{registry.Commands[command].Label}: {why}\", true);", "return;");
+        Equal(PieceButtons.All.Count(one => SampleRows.Has(one.Row)), 0); K2P4InOrder(Repo(K2P4Shell + "ShellChrome.cs"), "a row without a build", "_ when ShellJumble.Solving && SampleRows.Has(command) => NotHere,", "if (gated(command, argument) is { } why)", "frame.Say($\"{registry.Commands[command].Label}: {why}\", true);", "return;");
         // Pin takes the cell where the piece is now, never the one where it was picked, and never a cap that was named before it.
         K2P4InOrder(Repo(K2P4Shell + "D02/ShellCards.cs"), "the cap of a card", "private int? Picked => !ShellJumble.Solving ? ShellPick.Selection?.Cell ?? _host.Naming.Named", ": ShellPick.Selection == null ? _host.Naming.Named : ShellPick.NowAt((ulong)ShellJumble.Feed.State.Revision)?.Cell;", "\"card.pin\" => _cards.CapReason(argument, Picked),", "case \"card.pin\": _cards.Pin(PickedCap(argument)); break;");
         string shell = Repo(K2P4Shell + "ShellAdapters.Piece.cs"), strip = Read("app/Chrome/Ui/PieceButtonsUi.cs");
