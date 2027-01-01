@@ -201,10 +201,11 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     [_LANGUAGE + "claim-matrix/check_matrix.py"],
     [_LANGUAGE + "kernel-interface/check_annex.py"],
     # The Rust workspace of the language (LP2): cargo test --locked --offline in rust/, without LP5's KN6 checker
-    # crate, whose tests run in a check of their own, and in three parts by crate, so that they land on different shards.
+    # crate, whose tests run in a check of their own, and in four parts by crate, so that they land on different shards.
     ["tests/test_language_rust.py", "--part", "1"],
     ["tests/test_language_rust.py", "--part", "2"],
     ["tests/test_language_rust.py", "--part", "3"],
+    ["tests/test_language_rust.py", "--part", "4"],
     ["tests/test_language_rust_checkers.py"],
     # C9's foreign bridge half and the shell's native host library outside that workspace (CT-RPI-01): cargo test
     # --locked --offline --workspace in renderer/bridge, in five parts, each on a shard of its own in a pull request.
@@ -684,8 +685,8 @@ def plan_base(tier: str, base: str) -> str:
 # the full run on main of 3 November 2026; "median" marks the median of the five full runs on main of 27 to 30 November
 # 2026 (runs 45924562777, 46093329629, 46155476016, 46203033422 and 46328812291), and estimates say so.
 SECONDS = {
-    "tests/test_language_package_build.py": 600,  # estimate: a clean release build of the product on Windows
-    "tests/test_jumbling_store_j1.py": 667, "tests/test_jumbling_j1_replay.py": 646,  # medians
+    "tests/test_language_package_build.py": 292,  # the full run of 1 January 2027, as all "1 January" below
+    "tests/test_jumbling_store_j1.py": 871, "tests/test_jumbling_j1_replay.py": 439,  # 1 January
     "tests/test_jumbling_x1_witness.py": 559, "tests/test_jumbling_observations.py": 249,
     "tests/test_jumbling_nu.py": 241, "tests/test_jumbling_straddlers.py": 172,
     "tests/test_jumbling_leads_repair.py": 165, "tests/test_jumbling_leads_covers.py": 150,
@@ -698,12 +699,12 @@ SECONDS = {
     "tests/test_stop_gate.py": 16, "tests/test_checkout_bytes.py": 15,
     "tests/test_print_identity.py": 14, "tests/test_b412_fixture.py": 13,
     "tests/test_log_workflow.py": 13, "tests/test_core.py": 12,
-    # Estimates until a CI run measures them: a third of the 2,700 s that the tests of the workspace without c600-checkers
-    # took on 26 December 2026, and 500 s of building each.
-    "tests/test_language_rust.py --part 1": 1400, "tests/test_language_rust.py --part 2": 1400,
-    "tests/test_language_rust.py --part 3": 1400,
-    # Median of the checker crate on its own (1120 to 2052 s).
-    "tests/test_language_rust_checkers.py": 1557,
+    # The judge's crate alone took 1435 s on 1 January 2027; the other three parts share 2,880 s of tests, and each builds
+    # for about 300 s.
+    "tests/test_language_rust.py --part 1": 1435, "tests/test_language_rust.py --part 2": 1300,
+    "tests/test_language_rust.py --part 3": 1300, "tests/test_language_rust.py --part 4": 1300,
+    # The checker crate on its own took 964 to 2052 s.
+    "tests/test_language_rust_checkers.py": 1350,
     "tests/test_ci_rust_cuts.py": 240,  # an estimate: one cold debug build of the checker crate
     "tests/test_kernel_oracle.py": 90,  # an estimate until a CI run measures it
     "tests/test_oracle.py": 35,  # an estimate: 28 to 30 s locally since the invalid-recipe family
@@ -718,15 +719,17 @@ SECONDS = {
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
     "tests/test_k2_cuts.py": 15,  # an estimate: 15 s locally
     "tests/test_k2_drill.py": 55,  # an estimate: 52 s locally beside other builds; the whole drill (k2_drill.py) is no part of CI
-    "tests/test_k2_driver.py": 90,  # an estimate: 83 s locally beside other builds
-    "tests/test_k2_fixtures.py": 900,  # full tier: 12-word release replay + 3 visible and 1 height-8 EJ sessions
+    "tests/test_k2_driver.py": 143, "tests/test_k2_reference.py": 66,  # 1 January
+    "tests/test_k2_rehearse.py": 175,  # 191 s on 1 January; it stays in the fast tier
+    "docs/architecture/1.0/language/claim-matrix/check_matrix.py": 59,
+    "tests/test_k2_fixtures.py": 1755,  # full tier: 12-word release replay + 3 visible and 1 height-8 EJ sessions
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
     "tests/test_path_b_import.py": 135,
     # Estimates until a CI run measures them: a debug build of 245 s to 314 s and a fifth of 1,900 s of tests, by the runs
     # of 26 December 2026. The parts are even (tests/test_render_ffi.py), so they grow together.
-    "tests/test_render_ffi.py --part 1": 680, "tests/test_render_ffi.py --part 2": 680,
-    "tests/test_render_ffi.py --part 3": 680, "tests/test_render_ffi.py --part 4": 680,
+    "tests/test_render_ffi.py --part 1": 1066, "tests/test_render_ffi.py --part 2": 670,
+    "tests/test_render_ffi.py --part 3": 966, "tests/test_render_ffi.py --part 4": 1261,
     "tests/test_render_ffi.py --part 5": 680,
     "tests/test_stage3_player.py": 400,  # an estimate until a CI run measures it: that build, and about a minute of play
     # Estimates until a CI run measures them: three times their time on the owner's machine on 30 November 2026, the
@@ -736,8 +739,9 @@ SECONDS = {
     "tools/looklab/check.py": 330,
 }
 DEFAULT_SECONDS = 5
-# Parallel Windows jobs for a full run; the longest check (the checker crate, about 26 minutes) bounds the gain.
-FULL_SHARDS = 5
+# Parallel Windows jobs for a full run. With five the slowest one took 86 minutes (1 January 2027) although the checks sum up
+# to 322; the longest check (tests/test_k2_fixtures.py, 29 minutes) bounds the gain, so more than ten bring little.
+FULL_SHARDS = 10
 
 # The fast tier's budget per check (owner, 26 November 2026): in pr mode a selected check whose recorded time above
 # exceeds it waits for the full tier, so no fast check holds a shard for more than three minutes. A check with no
@@ -1045,11 +1049,11 @@ def _split_crate_shards(pkg: str, targets: dict, timings: dict, budget: float) -
     return raw_shards
 
 
-# Seconds of a crate's tests in a debug build on the Windows runner, by the full run on main of 26 December 2026; a crate
+# Seconds of a crate's tests in a debug build on the Windows runner, by the full run on main of 1 January 2027; a crate
 # that is not here counts as DEFAULT_RUST_CRATE_SECONDS. The times only balance the parts.
 WINDOWS_RUST_SECONDS = {
-    "c600-command": 650, "c600-jumble": 336, "c600-session": 246, "c600-k2-judge": 1100, "c600-jumble-tool": 227,
-    "c600-research": 177, "c600-library": 167, "c600-tools": 157, "c600-display": 153, "c600-migrate": 45,
+    "c600-command": 913, "c600-jumble": 313, "c600-session": 341, "c600-k2-judge": 1305, "c600-jumble-tool": 246,
+    "c600-research": 175, "c600-library": 166, "c600-tools": 405, "c600-display": 152, "c600-migrate": 46,
 }
 
 

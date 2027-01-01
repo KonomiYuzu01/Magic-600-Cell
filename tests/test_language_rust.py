@@ -31,7 +31,7 @@ TIME_LIMIT_SECONDS = 3500
 # This check's packages: the workspace without the checker crate, which its own check runs.
 CHECKERS = "c600-checkers"
 PACKAGES = ["--workspace", "--exclude", CHECKERS]
-PARTS = 3
+PARTS = 4
 
 
 def version(tool: str) -> str:
