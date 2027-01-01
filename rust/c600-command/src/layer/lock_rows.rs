@@ -619,7 +619,9 @@ impl<S: Store> CommandLayer<S> {
     pub fn shares(&self) -> Result<[Share; ORBITS], Error> {
         let mut shares = [Share::None; ORBITS];
         let closed = self.layers.closed.all();
-        let mut held = vec![false; PIECES];
+        // Places and pieces are counted only where a layer holds some: a reading may ask for every picture.
+        let single = closed.iter().any(|layer| !layer.places.is_empty() || !layer.pieces.is_empty());
+        let mut held = vec![false; if single { PIECES } else { 0 }];
         for layer in closed {
             layer.pieces.iter().for_each(|&piece| held[piece as usize] = true);
             self.on_places(&layer.places)?.iter().flatten().for_each(|&piece| held[piece as usize] = true);

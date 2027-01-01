@@ -10,6 +10,9 @@
 //! An action is named by the id of its entry in the move history, and the start by null. Where a time is meant and not an
 //! action, it is the number of the entries that stood before it, since not every action has an entry.
 //!
+//! A session's log has these parts without the solver's words: what a goal, a line, a stretch or a layer is called, when a goal
+//! is done and the notes of a plan are null in it, and it counts them with the other texts that it leaves out (ADR-D01.80).
+//!
 //! A log does not say everything that these parts rest on. That a line's action did open a line, that a stretch lies on the
 //! line it names, that a buffer is a place of its orbit and that a macro of the plan is there: whoever takes a log over asks
 //! the solve for this.
@@ -17,7 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use c600_kernel::json::Value;
-use c600_kernel::{ORBITS, PIECES};
+use c600_kernel::{ORBITS, PIECES, SLOTS};
 
 use crate::log::{Extension, MoveAction, MoveEntry};
 use crate::problem::Problem;
@@ -49,7 +52,8 @@ pub struct Parts {
 /// A goal: every step made in its time belongs to it, on whatever line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Goal {
-    pub name: String,
+    /// The solver's own name of it, or `None` where the log does not tell it.
+    pub name: Option<String>,
     /// The solver's text of a test. Nothing here runs it.
     pub done: Option<String>,
     /// How many entries of the move history stood before it.
@@ -90,7 +94,8 @@ pub struct Stretch {
 /// A layer of locks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layer {
-    pub name: String,
+    /// As a goal's.
+    pub name: Option<String>,
     pub on: bool,
     pub holds: Holds,
 }
@@ -124,6 +129,8 @@ pub struct BlockMember {
     pub piece: u64,
     /// Whether the piece stands right only when it is also turned right.
     pub exact: bool,
+    /// Where its stickers stand then, in the order of its home slots, or `None` when that is at home.
+    pub slots: Option<Vec<u64>>,
 }
 
 /// The solver's plan of the solve that `solve` began.
@@ -231,7 +238,7 @@ pub(crate) fn read(extensions: Vec<Extension>, moves: &[MoveEntry]) -> Result<(P
 }
 
 /// The move history, by the ids of its entries.
-struct Moves<'a> {
+pub struct Moves<'a> {
     entries: &'a [MoveEntry],
     at: HashMap<&'a str, usize>,
     /// For each entry the numbers of itself and of all whose way from the start leads over it: the first one and the count.
@@ -240,7 +247,7 @@ struct Moves<'a> {
 }
 
 impl<'a> Moves<'a> {
-    fn new(entries: &'a [MoveEntry]) -> Moves<'a> {
+    pub fn new(entries: &'a [MoveEntry]) -> Moves<'a> {
         let at: HashMap<_, _> = entries.iter().enumerate().map(|(i, entry)| (entry.id.as_str(), i)).collect();
         // A parent stands before its child, so the children are counted from the end and numbered from the beginning.
         let parent = |i: usize| at.get(entries[i].action.parent()??).copied().filter(|parent| *parent < i);
@@ -260,6 +267,13 @@ impl<'a> Moves<'a> {
             next[i] = over[i].0 + 1;
         }
         Moves { entries, at, over }
+    }
+
+    /// Whether a stretch can go from the entry `first` to the entry `last`: both turn, and the way to the last one leads over
+    /// the first.
+    pub fn joins(&self, first: &str, last: &str) -> bool {
+        let turned = |id| self.turned(id, "").ok();
+        turned(first).zip(turned(last)).is_some_and(|(first, last)| self.leads(first, last))
     }
 
     /// How many entries stood once the node `id` did, or none for the start.
@@ -354,7 +368,7 @@ fn read_nat_or_null<'a>(f: &mut Fields<'a>, key: &'a str) -> Result<Option<u64>,
 fn write_goals(parts: &Parts) -> Option<Value> {
     let goal = |goal: &Goal| {
         object(vec![
-            ("name", Value::String(goal.name.clone())),
+            ("name", text_or_null(goal.name.as_deref())),
             ("done", text_or_null(goal.done.as_deref())),
             ("from", nat(goal.from)),
             ("to", nat_or_null(goal.to)),
@@ -378,7 +392,7 @@ fn read_goals(value: &Value, at: &str, moves: &Moves<'_>, parts: &mut Parts) -> 
             }
         }
         end = to;
-        Ok(Goal { name: f.text("name")?, done: f.text_or_null("done")?, from, to })
+        Ok(Goal { name: f.text_or_null("name")?, done: f.text_or_null("done")?, from, to })
     })?;
     Ok(())
 }
@@ -515,13 +529,14 @@ fn write_layers(parts: &Parts, on: bool) -> Option<Value> {
             ("groups", list(&layer.holds.groups, |name| Value::String(name.clone()))),
             ("orbits", numbers(&layer.holds.orbits)),
         ]);
-        object(vec![("layer", nat(*id)), ("name", Value::String(layer.name.clone())), ("holds", holds)])
+        object(vec![("layer", nat(*id)), ("name", text_or_null(layer.name.as_deref())), ("holds", holds)])
     };
     let member = |member: &BlockMember| {
         object(vec![
             ("place", number(member.place)),
             ("piece", number(member.piece)),
             ("exact", Value::Bool(member.exact)),
+            ("slots", member.slots.as_ref().map_or(Value::Null, |slots| list(slots, |slot| number(*slot)))),
         ])
     };
     let group = |(name, group): (&String, &Group)| {
@@ -551,7 +566,7 @@ fn read_layers(value: &Value, at: &str, parts: &mut Parts, on: bool) -> Result<(
         let mut h = Fields::of(f.value("holds")?, &holds_at)?;
         let holds = read_holds(&mut h)?;
         h.finish()?;
-        Ok((id, Layer { name: f.text("name")?, on, holds }))
+        Ok((id, Layer { name: f.text_or_null("name")?, on, holds }))
     })?;
     parts.layers.extend(layers);
     if parts.layers.len() > LAYERS {
@@ -607,7 +622,19 @@ fn read_group(f: &mut Fields<'_>) -> Result<Group, Problem> {
                 let (place_at, piece_at) = (f.path("place"), f.path("piece"));
                 let place = read_number(f.value("place")?, &place_at, PIECES)?;
                 let piece = read_number(f.value("piece")?, &piece_at, PIECES)?;
-                Ok(BlockMember { place, piece, exact: f.boolean("exact")? })
+                let (exact, slots_at) = (f.boolean("exact")?, f.path("slots"));
+                let slots = match f.value("slots")? {
+                    Value::Null => None,
+                    slots => {
+                        let slots = slots.as_array().filter(|slots| exact && !slots.is_empty());
+                        let slots = slots.ok_or_else(|| {
+                            let message = "a piece that is to be turned right has the list of its slots here, or null";
+                            Problem::format(&*slots_at, message)
+                        })?;
+                        Some(slots.iter().map(|slot| read_number(slot, &slots_at, SLOTS)).collect::<Result<_, _>>()?)
+                    }
+                };
+                Ok(BlockMember { place, piece, exact, slots })
             };
             objects(members, &at, member).map(Group::Block)
         }

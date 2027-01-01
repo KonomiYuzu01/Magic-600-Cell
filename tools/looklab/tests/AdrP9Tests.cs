@@ -40,8 +40,18 @@ internal static partial class Program
         (nameof(AdrP9NothingIsAskedWhileTheClaimsAreNotShown), AdrP9NothingIsAskedWhileTheClaimsAreNotShown),
         (nameof(AdrP9TheDeskCarriesTheClaims), AdrP9TheDeskCarriesTheClaims),
         (nameof(AdrP9TheDeskStopsAndKeepsWhatIsTyped), AdrP9TheDeskStopsAndKeepsWhatIsTyped),
+        (nameof(AdrP9WhatIsTypedIsListedUntilItIsSaved), AdrP9WhatIsTypedIsListedUntilItIsSaved),
+        (nameof(AdrP9ASaveOnItsWayAtACloseIsMadeOnce), AdrP9ASaveOnItsWayAtACloseIsMadeOnce),
+        (nameof(AdrP9ASaveThatNobodySawEndIsNotMadeTwice), AdrP9ASaveThatNobodySawEndIsNotMadeTwice),
+        (nameof(AdrP9AnUnsavedPictureOutlivesAClose), AdrP9AnUnsavedPictureOutlivesAClose),
         (nameof(AdrP9AClaimsPictureIsNoFileOfAnImport), AdrP9AClaimsPictureIsNoFileOfAnImport),
         (nameof(AdrP9ExamplesAreRightAtBothEnds), AdrP9ExamplesAreRightAtBothEnds),
+        (nameof(AdrP9TheKeysOfThePage), AdrP9TheKeysOfThePage),
+        (nameof(AdrP9AFieldKeepsWhatIsTypedInIt), AdrP9AFieldKeepsWhatIsTypedInIt),
+        (nameof(AdrP9ARunGoesWithItsLine), AdrP9ARunGoesWithItsLine),
+        (nameof(AdrP9AnActOfTheRowIsOfTheClaimItNames), AdrP9AnActOfTheRowIsOfTheClaimItNames),
+        (nameof(AdrP9EveryMarkIsFoundWhereItStands), AdrP9EveryMarkIsFoundWhereItStands),
+        (nameof(AdrP9TheTilesStandBesideEachOther), AdrP9TheTilesStandBesideEachOther),
         (nameof(AdrP9AnExampleOfAnEarlierStateSaysSo), AdrP9AnExampleOfAnEarlierStateSaysSo),
         (nameof(AdrP9AnExampleThatIsNotReadIsNotTheNewNumbers), AdrP9AnExampleThatIsNotReadIsNotTheNewNumbers),
         (nameof(AdrP9ThePictureFollowsTheLastMovement), AdrP9ThePictureFollowsTheLastMovement),
@@ -49,6 +59,8 @@ internal static partial class Program
         (nameof(AdrP9NothingIsAskedWhileTheExamplesAreNotShown), AdrP9NothingIsAskedWhileTheExamplesAreNotShown),
         (nameof(AdrP9ANumberIsTypedAsTheProgramWritesIt), AdrP9ANumberIsTypedAsTheProgramWritesIt),
         (nameof(AdrP9AnOwnViewHasThePicturesNumbers), AdrP9AnOwnViewHasThePicturesNumbers),
+        (nameof(AdrP9AnOwnViewSaysWhatItLeavesOut), AdrP9AnOwnViewSaysWhatItLeavesOut),
+        (nameof(AdrP9ATextSaysWhichNumbersGoTogether), AdrP9ATextSaysWhichNumbersGoTogether),
         (nameof(AdrP9AClaimOfANumberHasItsState), AdrP9AClaimOfANumberHasItsState),
     };
 
@@ -76,7 +88,8 @@ internal static partial class Program
         public readonly SortedDictionary<int, JsonObject> Records = new();
         public readonly Dictionary<int, string> Damaged = new();
         public readonly Dictionary<string, P9Run> Runs = new();
-        public readonly HashSet<string> Pictures = new();
+        // The pictures in the session's folder, and those that were given since it was opened: a write takes them into the folder.
+        public readonly HashSet<string> Pictures = new(), Granted = new();
         public bool Own = true;
         // Grows with every write, as the session's revision does.
         public int Writes, Made;
@@ -159,6 +172,14 @@ internal static partial class Program
         public const int Begun = -1;
         // What a check has when it is asked for (panel/host.rs): the claim as it stands then.
         public object? Asked(string row, JsonNode args) => row == ClaimRows.Check && Id(args["group"]) is { } id && Records.ContainsKey(id) ? (id, Revision(id), Claims(id)) : null;
+        // claim_pictures: each one is in the folder already, or given and goes there with the write.
+        private string? NotGiven(JsonNode? pictures, string? origin)
+        {
+            string[] named = (pictures?.AsArray() ?? []).Select(picture => (string)picture!["digest"]!).Concat(origin == null ? [] : [origin]).ToArray();
+            if (named.FirstOrDefault(digest => !Pictures.Contains(digest) && !Granted.Contains(digest)) is { } lacks) return "picture/" + lacks + " was not granted";
+            Pictures.UnionWith(named);
+            return null;
+        }
         private static int? Id(JsonNode? named) => (string?)named is { } name && name.StartsWith("claim/c", StringComparison.Ordinal) ? int.Parse(name["claim/c".Length..]) : null;
 
         // A row's answer, or its code and its sentence.
@@ -175,7 +196,7 @@ internal static partial class Program
                     int of = Id(args["group"])!.Value;
                     return Records.ContainsKey(of) || Damaged.ContainsKey(of) ? (Page(of), null, null) : Refused("KN5:input.named_object_invalid", "there is no claim c" + of);
                 case ClaimRows.Make:
-                    foreach (JsonNode? picture in args["claim"]!["pictures"]?.AsArray() ?? []) if (!Pictures.Contains((string)picture!["digest"]!)) return Refused("LG3:capability.not_granted", "picture/" + (string)picture["digest"]! + " was not granted");
+                    if (NotGiven(args["claim"]!["pictures"], (string?)(args["origin"] as JsonObject)?["picture"]) is { } lacks) return Refused("LG3:capability.not_granted", lacks);
                     return (new JsonObject { ["claim"] = Make(args["claim"]!.AsObject(), args["origin"]) }, null, null);
                 case ClaimRows.Edit:
                     int id = Id(args["claim"]!["record"])!.Value; int at = (int)args["claim"]!["version"]!; JsonObject edit = args["edit"]!.AsObject();
@@ -190,6 +211,7 @@ internal static partial class Program
                         if (run?.Claim != "claim/c" + id) return Refused("KN5:input.argument_form", $"check: this run was not started from c{id}; a run that was started elsewhere can only be named among what was tried");
                         if (run.Claims != Claims(id)) return Refused("KN5:input.argument_form", $"check: this run was started for another text of c{id}; start it again for the present one");
                     }
+                    if (NotGiven(edit["pictures"], null) is { } none) return Refused("LG3:capability.not_granted", none);
                     foreach (var (name, value) in edit) Records[id][name] = value!.DeepClone();
                     if (edit["away"] is { } away && !(bool)away) Records[id].Remove("away");
                     Records[id]["revision"] = at + 1; Writes++;
@@ -240,7 +262,8 @@ internal static partial class Program
         public void End(int at) { var one = Waiting[at]; Waiting.RemoveAt(at); ClaimTold told = Told(Engine.Row(one.Row, one.Args, one.Asked)); if (Waiting.Count > 0) Begin(0); one.Told(told); }
         public static ClaimTold Told((JsonNode? Answer, string? Code, string? Detail) said) => said.Answer is { } answer ? new(JsonDocument.Parse(answer.ToJsonString()).RootElement) : new(null, said.Detail, Changed: said.Code == "KN5:stale.revision_changed");
         public void Pump() { if (Hold) return; for (int at; (at = Waiting.FindIndex(one => !HoldChecks || one.Row != ClaimRows.Check)) >= 0;) End(at); }
-        public string? Show(string digest, string file) { if (NoGrant != null) return NoGrant; Engine.Pictures.Add(digest); Shown.Add(file); return null; }
+        public string? Show(string digest, string file) { if (NoGrant != null) return NoGrant; Engine.Granted.Add(digest); Shown.Add(file); return null; }
+        public bool Has(string digest) => Engine.Granted.Contains(digest);
         public void Look() => Looks++;
         public void Halt() { var left = Waiting.ToArray(); Waiting.Clear(); foreach (var one in left) one.Told(new ClaimTold(null, ResearchDesk.Stopped, true)); }
         public string FileOf(string words) => words;
@@ -655,7 +678,10 @@ internal static partial class Program
         public readonly P9Engine Engine = new();
         public readonly List<(string Row, string Args)> Sent = new();
         public readonly Dictionary<string, string> Files = new();
-        public bool Hold;
+        /// <summary>Hold: a claim's row is at work. Late: a stop comes after the row was written, and stops nothing. Gone: the worker died.</summary>
+        public bool Hold, Late;
+        public string? Gone;
+        private bool open;
         private readonly JsonObject cases = ResearchCases(), grants = new();
         private readonly Dictionary<string, (string Row, JsonNode Args, object? Asked, JsonNode? Reading)> jobs = new();
         private readonly HashSet<string> stopped = new();
@@ -663,26 +689,33 @@ internal static partial class Program
         private JsonNode Revision { get { JsonNode at = cases["open"]!["revision"]!.DeepClone(); at["workspace"] = Engine.Writes; return at; } }
         private static ResearchReply Told(JsonNode answer) => new(answer.ToJsonString(), null);
         public bool? Session(string folder) => true;
-        public ResearchReply Open(string folder, bool again) { grants.Clear(); return Told(new JsonObject { ["job"] = ++job }); }
-        public ResearchReply Close() => Told(new JsonObject());
-        public ResearchReply Cancel(ulong of) { stopped.Add("c" + of); return Told(new JsonObject()); }
-        public ResearchReply Grant(string name, string path, bool write) { Files[name] = path; if (name.StartsWith("picture/", StringComparison.Ordinal)) Engine.Pictures.Add(name["picture/".Length..]); grants[name] = new JsonObject { ["job"] = ++job, ["name"] = name, ["state"] = "ready", ["sha256"] = P9Hex(name) }; return Told(new JsonObject { ["job"] = job }); }
+        public ResearchReply Open(string folder, bool again) { grants.Clear(); Engine.Granted.Clear(); jobs.Clear(); open = true; return Told(new JsonObject { ["job"] = ++job }); }
+        // What is at work is done or stopped before the session goes, and nothing of it can be read then.
+        public ResearchReply Close() { Work(true); open = false; return Told(new JsonObject()); }
+        public ResearchReply Cancel(ulong of) { if (!Late) stopped.Add("c" + of); return Told(new JsonObject()); }
+        private bool Works(string command) => jobs[command] is (var row, _, _, null) && !stopped.Contains(command) && ClaimRows.All.Contains(row);
+        private void Work(bool all) { foreach (string command in jobs.Keys.ToArray()) if (Works(command) && (all || !Hold || jobs[command].Row == ClaimRows.Read)) Do(command); }
+        private void Do(string command)
+        {
+            var (row, args, asked, _) = jobs[command];
+            var (answer, code, detail) = ClaimRows.All.Contains(row) && !(row == ClaimRows.Read && args["stage"] == null && args["group"] == null) ? Engine.Row(row, args, asked)
+                : (cases[row == ResearchRows.Claims ? "claims, ready" : row == ResearchRows.Runs ? "runs, checked" : row == ResearchDesk.Import ? "import" : "inventory"]!["answer"]!["answer"]!.DeepClone(), null, null);
+            jobs[command] = (row, args, asked, new JsonObject { ["answer"] = answer, ["code"] = code, ["detail"] = detail });
+        }
+        public ResearchReply Grant(string name, string path, bool write) { if (name.StartsWith("picture/", StringComparison.Ordinal)) { if (!File.Exists(path)) return new(null, "KN4:persistence.io: cannot read " + path); Engine.Granted.Add(name["picture/".Length..]); } Files[name] = path; grants[name] = new JsonObject { ["job"] = ++job, ["name"] = name, ["state"] = "ready", ["sha256"] = P9Hex(name) }; return Told(new JsonObject { ["job"] = job }); }
         public ResearchReply Palette() => Told(cases["palette"]!.DeepClone());
         public ResearchReply Invoke(string row, string args) { Sent.Add((row, args)); JsonNode given = JsonNode.Parse(args)!; jobs["c" + ++job] = (row, given, Engine.Asked(row, given), null); return Told(new JsonObject { ["command"] = "c" + job, ["request"] = "r", ["job"] = job }); }
-        public ResearchReply Status() { JsonNode status = cases["open"]!.DeepClone(); status["revision"] = Revision; status["grants"] = grants.DeepClone(); return Told(status); }
+        public ResearchReply Status() { if (Gone != null) return new(null, Gone); Work(false); JsonNode status = cases["open"]!.DeepClone(); status["revision"] = Revision; status["live_jobs"] = jobs.Keys.Count(Works); status["grants"] = grants.DeepClone(); return Told(status); }
         public ResearchReply Read(string command, string request)
         {
-            var (row, args, asked, done) = jobs[command];
+            if (!open) return new(null, "KN5:input.no_session: no research session is open");
+            Work(false); var row = jobs[command].Row;
             JsonNode reading = cases["claims, ready"]!.DeepClone(); (reading["state"], reading["code"], reading["detail"], reading["answer"]) = ("loading", null, null, null);
             if (stopped.Contains(command)) (reading["state"], reading["code"]) = ("error", "KN7:cancelled.by_user");
             else if (!Hold || !ClaimRows.All.Contains(row) || row == ClaimRows.Read)
             {
-                if (done == null)
-                {
-                    var (answer, code, detail) = ClaimRows.All.Contains(row) && !(row == ClaimRows.Read && args["stage"] == null && args["group"] == null) ? Engine.Row(row, args, asked)
-                        : (cases[row == ResearchRows.Claims ? "claims, ready" : row == ResearchRows.Runs ? "runs, checked" : row == ResearchDesk.Import ? "import" : "inventory"]!["answer"]!["answer"]!.DeepClone(), null, null);
-                    done = new JsonObject { ["answer"] = answer, ["code"] = code, ["detail"] = detail }; jobs[command] = (row, args, asked, done);
-                }
+                if (jobs[command].Reading == null) Do(command);
+                JsonNode done = jobs[command].Reading!;
                 if (done["answer"] is { } told) (reading["state"], reading["answer"]) = ("current", new JsonObject { ["row"] = row, ["revision"] = Revision, ["research"] = "name 0", ["answer"] = told.DeepClone() });
                 else (reading["state"], reading["code"], reading["detail"]) = ("error", (string)done["code"]!, (string)done["detail"]!);
             }
@@ -729,6 +762,70 @@ internal static partial class Program
         desk.Open("first"); ClaimPages again = desk.Claims; Check(!ReferenceEquals(first, again), "the claims of a closed session go on"); Sequence(again.UnsavedIds.Order(), ["c1", made]); Equal((again.Text("c1")!.Sentence, again.Text(made)!.Sentence), ("typed", "not made yet"));
         again.Open("c1"); desk.Step(); Equal(again.Save("c1", P9Press), null); Equal(again.Save(made, P9Press), null); desk.Step(); Equal(((string)desk.Host.Engine.Records[1]["sentence"]!, (string)desk.Host.Engine.Records[2]["sentence"]!, again.UnsavedIds.Count), ("typed", "not made yet", 0));
         Check(again.New(P9Press) != made, "a new claim has the number of one before");
+    }
+
+    // What the window asks about before it ends: every claim that is typed in, with its folder.
+    private static string P9Unsaved(P9Desk desk) => string.Join("; ", desk.Desk.Unsaved.Select(one => one.Folder[ResearchHome.Length..] + ": " + string.Join(", ", one.Claims)).Order(StringComparer.Ordinal));
+
+    private static void AdrP9WhatIsTypedIsListedUntilItIsSaved()
+    {
+        var desk = new P9Desk(); desk.Host.Engine.Script("claim A"); Equal(P9Unsaved(desk), ""); desk.Open("first"); desk.Claims.Open("c1"); desk.Step(); Equal(P9Unsaved(desk), "");
+        desk.Claims.Type("c1", desk.Claims.Text("c1")! with { Sentence = "typed" }); Equal(P9Unsaved(desk), "first: c1");
+        desk.Desk.Close(); Equal((desk.Desk.Phase, P9Unsaved(desk)), (DeskPhase.Closing, "first: c1"), "a close loses what was typed"); desk.Step(); Equal((desk.Desk.Phase, P9Unsaved(desk)), (DeskPhase.Closed, "first: c1"), "a closed session loses what was typed");
+        // Another folder's stand beside it, also where its worker died or its opening fails.
+        desk.Open("second"); string made = desk.Claims.New(P9Press, "b"); Equal(P9Unsaved(desk), "first: c1; second: " + made); desk.Host.Gone = "the worker is gone"; desk.Step(); Equal((desk.Desk.Phase, P9Unsaved(desk)), (DeskPhase.Closed, "first: c1; second: " + made));
+        desk.Desk.Open(ResearchHome + "first", true); desk.Step(); Equal((desk.Desk.Phase, P9Unsaved(desk)), (DeskPhase.Closed, "first: c1; second: " + made), "an opening that failed loses it"); desk.Host.Gone = null;
+        // The program's end is the last of it, and until then it is listed. Only a save or the solver's own Drop takes one out.
+        desk.Open("first"); Equal(P9Unsaved(desk), "first: c1; second: " + made); desk.Claims.Open("c1"); desk.Step(); Equal(desk.Claims.Save("c1", P9Press), null); desk.Step(); Equal(P9Unsaved(desk), "second: " + made); desk.Desk.Close(); desk.Step();
+        desk.Open("second"); desk.Claims.Drop(made, P9Press); Equal(P9Unsaved(desk), ""); desk.Desk.Shut(); Equal(P9Unsaved(desk), "");
+        // The question at the window's end names the folder by its own name alone, and a yes to it is for these texts and no later one.
+        desk.Open("second"); made = desk.Claims.New(P9Press, "b"); var asked = desk.Desk.Losing; Equal((asked.Count, asked[0].Words), (1, "1 claim not saved in second")); Check(desk.Desk.Losing.SequenceEqual(asked), "a look at it changes it");
+        desk.Claims.Type(made, desk.Claims.Text(made)! with { Assumes = ["N is even"] }); Check(!desk.Desk.Losing.SequenceEqual(asked), "a yes to the text before"); desk.Claims.New(P9Press, "d"); asked = desk.Desk.Losing;
+        desk.Desk.Close(); desk.Step(); Equal(string.Join("; ", desk.Desk.Losing.Select(one => one.Words)), "2 claims not saved in second"); Equal(desk.Desk.Losing[0].Of, asked[0].Of); Check(!asked[0].Of.Contains(ResearchHome, StringComparison.Ordinal), "a place in it");
+        // The window's own question has them: the line of the shell is there, and only there, as another solve takes none of them.
+        Equal(Regex.Count(Repo(K2P4Shell + "ShellAdapters.Services.cs"), @"ShellAdapters\.Research\.Unsaved"), 1); Check(Regex.IsMatch(Repo(K2P4Shell + "ShellAdapters.Services.cs").Split("private IReadOnlyList<Loss> Losses()")[1], @"^[^}]*(\{[^{}]*\}[^}]*)*lost\.AddRange\(ShellAdapters\.Research\.Unsaved\);"), "the quit does not ask");
+    }
+
+    private static void AdrP9ASaveOnItsWayAtACloseIsMadeOnce()
+    {
+        // The stop that a close sends comes too late: the claim is written. It is known as soon as the session is closed.
+        var desk = new P9Desk(); desk.Open("first"); string made = desk.Claims.New(P9Press, "N falls"); desk.Host.Hold = desk.Host.Late = true; Equal(desk.Claims.Save(made, P9Press), null); desk.Step(4);
+        desk.Desk.Close(); Equal(P9Unsaved(desk), "first: " + made, "nothing says that it is written yet"); desk.Step(4); Equal(desk.Desk.Phase, DeskPhase.Closing); desk.Host.Hold = false; desk.Step(); Equal((desk.Desk.Phase, P9Unsaved(desk), desk.Host.Engine.Records.Count), (DeskPhase.Closed, "", 1));
+        desk.Open("first"); Equal((desk.Claims.UnsavedIds.Count, desk.Claims.Lines().Count(line => line.Kind == ClaimLineKind.Claim), desk.Host.Engine.Records.Count), (0, 1, 1), "the claim is there twice");
+        // What was typed on the way is typed in the claim that was made.
+        string next = desk.Claims.New(P9Press, "N stays"); desk.Host.Hold = true; desk.Claims.Save(next, P9Press); desk.Step(4); desk.Claims.Type(next, desk.Claims.Text(next)! with { Sentence = "N stays at 9" }); desk.Desk.Close(); desk.Host.Hold = false; desk.Step(); Equal(P9Unsaved(desk), "first: c2");
+        desk.Open("first"); desk.Claims.Open("c2"); desk.Step(); Equal((desk.Claims.Text("c2")!.Sentence, desk.Claims.Save("c2", P9Press)), ("N stays at 9", null)); desk.Step(); Equal(((string)desk.Host.Engine.Records[2]["sentence"]!, desk.Host.Engine.Records.Count, desk.Claims.UnsavedIds.Count), ("N stays at 9", 2, 0));
+        // A stop that came in time: nothing was written, and the text waits.
+        desk.Host.Late = false; string left = desk.Claims.New(P9Press, "N grows"); desk.Host.Hold = true; desk.Claims.Save(left, P9Press); desk.Step(4); desk.Desk.Close(); desk.Host.Hold = false; desk.Step(); Equal((P9Unsaved(desk), desk.Host.Engine.Records.Count), ("first: " + left, 2));
+        desk.Open("first"); Equal(desk.Claims.Save(left, P9Press), null); desk.Step(); Equal((desk.Host.Engine.Records.Count, desk.Claims.UnsavedIds.Count), (3, 0));
+    }
+
+    private static void AdrP9ASaveThatNobodySawEndIsNotMadeTwice()
+    {
+        // The worker died over the save, and the claim may be written: the same press again asks first.
+        var desk = new P9Desk(); desk.Open("first"); string made = desk.Claims.New(P9Press, "N falls"); desk.Host.Hold = desk.Host.Late = true; desk.Claims.Save(made, P9Press); desk.Step(4); desk.Host.Gone = "the worker is gone"; desk.Step(); Equal((desk.Desk.Phase, P9Unsaved(desk), desk.Host.Engine.Records.Count), (DeskPhase.Closed, "first: " + made, 1));
+        desk.Host.Gone = null; desk.Host.Hold = desk.Host.Late = false; desk.Open("first"); string? why = desk.Claims.Save(made, P9Press); desk.Step(); Equal((why, desk.Host.Engine.Records.Count, desk.Claims.Text(made)!.Sentence), ("c1 has this sentence: press Save again for another claim", 1, "N falls"));
+        Equal(desk.Claims.Save(made, P9Press), null); desk.Step(); Equal(desk.Host.Engine.Records.Count, 2);
+        // Where the claim was not written, one press is enough; and nothing is asked before the list is there to tell.
+        string other = desk.Claims.New(P9Press, "N grows"); desk.Host.Hold = true; desk.Claims.Save(other, P9Press); desk.Step(4); desk.Host.Gone = "the worker is gone"; desk.Step(); int records = desk.Host.Engine.Records.Count; foreach (int id in desk.Host.Engine.Records.Where(one => (string)one.Value["sentence"]! == "N grows").Select(one => one.Key).ToArray()) { desk.Host.Engine.Records.Remove(id); records--; }
+        desk.Host.Gone = null; desk.Host.Hold = false; desk.Desk.Open(ResearchHome + "first", true); desk.Step(2); Equal(desk.Claims.Save(other, P9Press), ClaimWords.NotRead); desk.Claims.Shown(true); desk.Step(); Equal(desk.Claims.Save(other, P9Press), null); desk.Step(); Equal(desk.Host.Engine.Records.Count, records + 1);
+    }
+
+    private static void AdrP9AnUnsavedPictureOutlivesAClose()
+    {
+        using var folder = new TestFolder(); byte[] png = [0x89, (byte)'P', (byte)'N', (byte)'G', 0x0d, 0x0a, 0x1a, 0x0a, 7], view = [.. png, 8]; string digest = ClaimLimits.Digest(png), shot = Path.Combine(folder.Path, "shot.png"), seen = Path.Combine(folder.Path, "view.png"); File.WriteAllBytes(shot, png); File.WriteAllBytes(seen, view);
+        var desk = new P9Desk(); desk.Open("first"); string made = desk.Claims.New(P9Press, "N falls"); Equal(desk.Claims.AddPicture(made, shot, png, P9Press), null); Equal(desk.Claims.AddPicture(made, shot, png, P9Press), "the claim has this picture already"); desk.Step(); desk.Desk.Close(); desk.Step();
+        // The session gets it again by itself as long as its file is there.
+        desk.Open("first"); Equal(desk.Claims.Save(made, P9Press), null); desk.Step(); Equal((desk.Claims.UnsavedIds.Count, desk.Host.Engine.Pictures.Contains(digest)), (0, true), string.Join(" ", desk.Claims.Sheet("c1").Notes));
+        // Its file is gone: the save says which one is wanted, and the picture that is added again is taken, and is there once.
+        byte[] late = [.. png, 9]; string lost = Path.Combine(folder.Path, "lost.png"); File.WriteAllBytes(lost, late); string next = desk.Claims.New(P9Press, "N stays"); desk.Claims.AddPicture(next, lost, late, P9Press); desk.Step(); desk.Desk.Close(); desk.Step(); File.Delete(lost);
+        desk.Open("first"); desk.Claims.Save(next, P9Press); desk.Step(); Equal(P9Unsaved(desk), "first: " + next); Check(desk.Claims.Sheet(next).Notes.Contains("not saved: add the picture lost.png again"), string.Join(" | ", desk.Claims.Sheet(next).Notes));
+        File.WriteAllBytes(lost, late); Equal(desk.Claims.AddPicture(next, lost, late, P9Press), null); Equal(desk.Claims.Text(next)!.Pictures.Count, 1); desk.Step(); Equal(desk.Claims.Save(next, P9Press), null); desk.Step(); Equal((desk.Claims.UnsavedIds.Count, desk.Host.Engine.Records.Count), (0, 2));
+        // The picture of the view that a number was taken from cannot be taken a second time: without its file the claim is made without it, and says so before.
+        string sight = ClaimLimits.Digest(view); Equal(((IClaimHost)desk.Desk).Show(sight, seen), null); string of = desk.Claims.New(P9Press, "N is 9", new ClaimOrigin.Solve("N is 9", P9Hex("state"), 40, 12, false, sight, 1_767_170_000)); desk.Step(); desk.Desk.Close(); desk.Step(); File.Delete(seen);
+        desk.Open("first"); desk.Claims.Save(of, P9Press); desk.Step(); Check(desk.Claims.Sheet(of).Notes.Contains("not saved: the picture of the view is gone, press Save again to go without it"), string.Join(" | ", desk.Claims.Sheet(of).Notes)); Equal(desk.Claims.Sheet(of).OriginPicture, ClaimWords.NoPicture);
+        desk.Claims.Save(of, P9Press); desk.Step(); Equal((desk.Claims.UnsavedIds.Count, (string?)desk.Host.Engine.Records[3]["origin"]!["picture"], (string)desk.Host.Engine.Records[3]["origin"]!["value"]!), (0, null, "N is 9"));
+        Check(desk.Said.Concat(desk.Claims.Sheet(next).Words).All(words => !words.Contains(folder.Path, StringComparison.OrdinalIgnoreCase)), "a place of the disk is said");
     }
 
     private static void AdrP9AClaimsPictureIsNoFileOfAnImport()
@@ -884,6 +981,30 @@ internal static partial class Program
         foreach (string id in Examples.Ids) { string text = texts[id]; Check(text.StartsWith("edition \"6cs-1\";\nmodule example_" + id + " requires [];\n", StringComparison.Ordinal) && text.All(c => c < 128 && c != '\r') && !P9NoWords.IsMatch(text), "the text of " + id); }
     }
 
+    private static void AdrP9AnOwnViewSaysWhatItLeavesOut()
+    {
+        var page = new P9Page(); Examples examples = page.Examples; page.N(9, 7, 5); page.Step(); Equal(examples.LeftOut(Examples.Trend), null); Check(!examples.OwnView(Examples.Trend).Text!.Contains("drawing takes", StringComparison.Ordinal), "a whole line says that it is cut");
+        page.N(Enumerable.Range(0, 5000).Select(n => (long?)n).ToArray()); page.Step();
+        foreach (var (at, from, to) in new[] { (0, "10", "8,200"), (2500, "914", "9,104"), (4999, "1,818", "10,008") })
+        {
+            page.Set(Examples.Trend, at); string words = $"steps {from} to {to}: a drawing takes 4,096 of the 5,000"; Equal(examples.LeftOut(Examples.Trend), words); string text = examples.OwnView(Examples.Trend).Text!;
+            Equal(text.Split('\n').Count(line => line == "# Only " + words + "."), 1, "the script does not say what it lacks"); Check(text.All(c => c < 128), "a sign that a script has not");
+        }
+        foreach (string id in Examples.Ids.Where(id => id != Examples.Trend)) Equal(examples.LeftOut(id), null);
+    }
+
+    private static void AdrP9ATextSaysWhichNumbersGoTogether()
+    {
+        // A number that is changed alone must leave the picture true, or its text says what goes with it.
+        foreach (var (id, free, bound) in new[] { (Examples.Orbits, "orbit", "left words"), (Examples.Trend, "step", "steps all_n"), (Examples.Meeting, "", "cap meets"), (Examples.Shells, "steps", "cell from_cell"), (Examples.Ring, "", "ring cells"), (Examples.Turns, "turn", "words") })
+        {
+            string text = P9Texts[id]; string[] comment = text.Split('\n').Where(line => line.StartsWith('#')).ToArray(), lets = Regex.Matches(text, "^    let ([a-z_]+) = ", RegexOptions.Multiline).Select(found => found.Groups[1].Value).Where(name => name is not ("rows" or "all")).ToArray();
+            Sequence(lets.Order(), (free + " " + bound).Split(' ', StringSplitOptions.RemoveEmptyEntries).Order(), id + " has other numbers"); string said = string.Join(" ", comment.Select(line => line[2..]));
+            if (free.Length > 0) Check(said.Contains($"Change {free} here", StringComparison.Ordinal), $"{id} does not say that {free} can be changed"); else Check(said.Contains("Change nothing here alone", StringComparison.Ordinal), $"{id} invites to a change");
+            foreach (string name in bound.Split(' ')) Check(Regex.IsMatch(said, $@"\b{name}\b"), $"{id} does not say what {name} goes with");
+        }
+    }
+
     private static void AdrP9AClaimOfANumberHasItsState()
     {
         var page = new P9Page(); page.Host.State++; page.N(9, 7, 5); page.Examples.Take(page.Host.Moment); page.Step(); Examples examples = page.Examples; string digest = page.Host.Moment.Digest;
@@ -893,5 +1014,95 @@ internal static partial class Program
         Equal(examples.Claim(Examples.Meeting, 1, null), ("80 caps meet C1", null, null)); examples.Drag(Examples.Meeting, 0, 5); Equal(examples.Claim(Examples.Meeting, 1, null).Sentence, null, "a number whose picture is not there yet goes on");
         // And it is one that the claims take as it is.
         var window = new P9Window(); string id = window.Pages.New(P9Press, sentence!, origin); Equal(window.Pages.Save(id, P9Press), null); window.Step(); Equal((string)window.Engine.Records[1]["origin"]!["state"]!, digest);
+    }
+
+    // --- the page and the pictures without a window ----------------------------------------------------------------------
+
+    private static void AdrP9TheKeysOfThePage()
+    {
+        // A field keeps every key that moves or writes in a text: only the save and the way out are the page's there.
+        string[] of = ["Up", "Down", "Home", "End", "Enter", "Kp Enter", "Space", "Insert", "Delete", "F2", "Slash", "Ctrl+Left", "Ctrl+Right"];
+        foreach (string key in of) { Equal(ClaimView.Key(key, false), null, key + " in a text"); Check(ClaimView.Key(key, true) != null, key + " in the list"); }
+        foreach (bool list in new[] { true, false }) Equal((ClaimView.Key("Ctrl+S", list), ClaimView.Key("Escape", list), ClaimView.Key("J", list), ClaimView.Key("Ctrl+Z", list)), ((ClaimStep?)ClaimStep.Save, (ClaimStep?)ClaimStep.Out, (ClaimStep?)null, (ClaimStep?)null));
+        // The arrows go through the claims alone, and stop at both ends.
+        ClaimLine Claim(string id) => new(ClaimLineKind.Claim, id, id); ClaimLine[] lines = [Claim("new 1"), Claim("c1"), new(ClaimLineKind.Away, "", "put away · 1"), Claim("c2")];
+        foreach (var (at, step, to) in new[] { ("c1", ClaimStep.Down, "c2"), ("c2", ClaimStep.Down, "c2"), ("c2", ClaimStep.Up, "c1"), ("new 1", ClaimStep.Up, "new 1"), ("c2", ClaimStep.First, "new 1"), ("new 1", ClaimStep.Last, "c2"), (null, ClaimStep.Down, "new 1"), (null, ClaimStep.Up, "c2"), ("gone", ClaimStep.Down, "new 1") })
+            Equal(ClaimView.To(lines, at, step), to, $"{step} from {at}");
+        Equal(ClaimView.To([lines[2]], null, ClaimStep.Down), null);
+        // Every tab has a row that brings it, and no other row brings one; the tabs go round.
+        foreach (var tab in ClaimView.Tabs) Equal((ClaimView.Of(tab.Row, tab.Argument), ClaimView.Beside(ClaimView.Beside(tab.Tab, 1), -1)), ((ClaimTab?)tab.Tab, tab.Tab)); Equal((ClaimView.Beside(ClaimTab.Claims, -1), ClaimView.Beside(ClaimTab.Obligations, 1)), (ClaimTab.Obligations, ClaimTab.Claims));
+        Equal((ClaimView.Of(ResearchRows.Claims, "c3"), ClaimView.Of(ResearchRows.CheckRun, null), ClaimView.Of(ResearchRows.Claims, "")), ((ClaimTab?)null, (ClaimTab?)null, (ClaimTab?)ClaimTab.Claims)); Equal(ClaimView.Tabs.Count, Enum.GetValues<ClaimTab>().Length);
+        PartSize least = Parts.Of(Parts.Claim)!.Least, wants = Parts.Of(Parts.Claim)!.Wants; Equal((ClaimView.Two(least.Width, least.Width), ClaimView.Two(wants.Width, least.Width)), (false, true));
+    }
+
+    private static void AdrP9AFieldKeepsWhatIsTypedInIt()
+    {
+        // What stands in the field and says the same lines is never written anew: the caret, an empty line that was just begun and its undo stay.
+        foreach (string shown in new[] { "", "a\nb", "a\n\nb\n", "a\r\nb", "  a \n b" }) Equal(ClaimView.Put(shown, ClaimView.Lines(shown)), null, shown);
+        Equal(ClaimView.Put("a\n", ["a", "b"]), "a\nb"); Equal(ClaimView.Put("a", []), ""); Sequence(ClaimView.Lines("a\n \n\tb"), ["a", "\tb"]);
+    }
+
+    private static void AdrP9ARunGoesWithItsLine()
+    {
+        var field = new ClaimTriedLines(); ClaimTried[] was = [new("one", "r1"), new("two"), new("three", "r3")];
+        IReadOnlyList<ClaimTried> Type(params string[] lines) => field.Read(string.Join("\n", lines), was); void Said(IReadOnlyList<ClaimTried> read, params string?[] runs) => Sequence(read.Select(line => line.Run), runs);
+        Said(Type("one", "two", "three"), "r1", null, "r3"); Said(Type("one b", "two", "three"), "r1", null, "r3"); Said(Type("one", "new", "two", "three"), "r1", null, null, "r3"); Said(Type("new", "one", "two", "three"), null, "r1", null, "r3");
+        // A swap takes the runs along, and a run is never another line's.
+        Said(Type("three", "two", "one"), "r3", null, "r1"); Said(Type("two", "three"), null, "r3"); Said(Type("one", "three", "x"), "r1", "r3", null); Said(Type("x", "y"), null, null);
+        // A line that went and comes back, by an undo or from the clipboard, has its run again.
+        was = Type("two", "three").ToArray(); Said(Type("one", "two", "three"), "r1", null, "r3"); was = field.Read("", was).ToArray(); Equal(was.Length, 0); Said(Type("three", "other", "one"), "r3", null, "r1");
+    }
+
+    private static void AdrP9AnActOfTheRowIsOfTheClaimItNames()
+    {
+        var window = new P9Window(engine => { engine.Script("claim A"); engine.Script("claim B"); }); ClaimPages pages = window.Pages;
+        Equal((pages.Edit(null).Why, pages.Edit("c1 away").Why, pages.Edit("c9 away").Why), (ClaimView.OpenFirst, null, "no claim is named c9")); Check(pages.Edit("c1").Why!.StartsWith("say what to do", StringComparison.Ordinal) && pages.Edit("c1 pass").Why != null, "a word that is no act");
+        window.Open("c1"); window.Open("c2"); Equal((pages.Edit("").Id, pages.Edit("").Act, pages.Edit("away").Id, pages.Edit("c1 away").Id), ("c2", ClaimPages.SaveAct, "c2", "c1"));
+        window.Type("c2", "claim B2"); Equal(pages.Do("c1", ClaimPages.AwayAct, P9Press), null); window.Step(); Equal((window.Line("c2").Words, (string)window.Engine.Records[2]["sentence"]!, pages.Lines().Any(line => line.Id == "c1")), ("claim B", "claim B", false), "an act of c1 wrote c2");
+        Equal(pages.Do("c2", ClaimPages.SaveAct, P9Press), null); window.Step(); Equal((string)window.Engine.Records[2]["sentence"]!, "claim B2"); string made = pages.New(P9Press, "a third"); Equal((pages.Edit(made + " save").Id, pages.Edit(made + " save").Why, pages.Edit("save").Id), (made, null, made));
+        Equal(pages.Do(made, ClaimPages.DropAct, P9Press), null); Check(!pages.Has(made) && pages.Edit(made + " save").Why != null, "a claim that was dropped is still there");
+        // Each button of a page is an act of the row, and nothing is done without the solver's press.
+        foreach (ClaimAct act in window.Open("c2").Acts) Equal((act.Act, pages.Edit("c2 " + act.Act).Why), (pages.Edit("c2 " + act.Act).Act, null)); bool refused = false; try { pages.Do("c2", ClaimPages.AwayAct, null!); } catch (ArgumentNullException) { refused = true; } Check(refused, "an act goes without the solver's press");
+    }
+
+    private static void AdrP9EveryMarkIsFoundWhereItStands()
+    {
+        var page = new P9Page(); page.N(9, 0, null, 5); page.Step(); CapLayout layout = CapLayout.Read(Repo("tools/looklab/data/samples/jumble/cap-layout.json"));
+        foreach (string id in Examples.Ids)
+            foreach (var (width, height) in new[] { (300f, 160f), (64f, 40f) })
+            {
+                ExamplePicture picture = page.Set(id, id == Examples.Shells ? [7, 2] : [3]).Picture!; IReadOnlyList<ExampleShape> shapes = ExampleShapes.Of(picture, layout, width, height);
+                Check(shapes.All(one => one.X >= 0 && one.Y >= -.01f && one.X + one.Width <= width + .01f && one.Y + one.Height <= height + .01f), $"{id}: a mark stands outside its picture");
+                Sequence(shapes.Select(one => one.Mark), Enumerable.Range(0, picture.Marks.Count).Where(mark => picture.Form != ExampleForm.Line || picture.Marks[mark].Value != null), id);
+                foreach (ExampleShape one in shapes)
+                {
+                    Equal(ExampleShapes.At(picture, shapes, one.X + one.Width / 2, one.Y + one.Height / 2), one.Mark, id + ": the mark under the pointer");
+                    // A press on it is its number: what is chosen then is that mark, or the ring that it lies in.
+                    int to = ExampleShapes.Number(id, picture, layout, one.Mark)!.Value; if (one.Mark % 97 != 0 && one.Mark != picture.Marks.Count - 1) continue;
+                    ExamplePicture then = page.Set(id, to).Picture!; Check(id == Examples.Shells ? then.Numbers[0] == picture.Marks[one.Mark].Of : then.Marks.Any(mark => mark.Chosen && mark.Of == picture.Marks[one.Mark].Of), $"{id}: a press on {picture.Marks[one.Mark].Words} chooses another");
+                }
+                Check(!P9NoWords.IsMatch(ExampleShapes.Kind(picture.Form)), "a word that no part says");
+            }
+        // No bar for nothing, and a bar that is seen for one piece beside many; an N that is not known is no point.
+        ExampleMark Mark(int of, long? value) => new(of, value, of == 0, ""); var bars = ExampleShapes.Of(new(ExampleForm.Bars, [0], [Mark(0, 0), Mark(1, 1), Mark(2, 90000)], ""), layout, 90, 50); Sequence(bars.Select(bar => bar.Height), [0f, 1f, 50f]);
+        Equal(ExampleShapes.Of(new(ExampleForm.Line, [0], [], ""), layout, 90, 50).Count, 0); Equal(ExampleShapes.Of(page.Examples.Tile(Examples.Orbits).Picture!, layout, 0, 50).Count, 0); Equal(ExampleShapes.At(page.Examples.Tile(Examples.Trend).Picture!, [], 1, 1), null);
+    }
+
+    private static void AdrP9TheTilesStandBesideEachOther()
+    {
+        var least = new PartSize(170, 150); IReadOnlyList<PartPoint> middle = Enumerable.Repeat(new PartPoint(10, 10), 6).ToArray();
+        void Apart(IReadOnlyList<PaneRect> tiles, int width, int height, string what)
+        {
+            Equal(tiles.Count, 6, what); foreach (PaneRect tile in tiles) Check(tile.X >= 0 && tile.Y >= 0 && tile.Width > 0 && tile.X + tile.Width <= width && tile.Y + tile.Height <= height, $"{what}: {tile} stands outside");
+            for (int i = 0; i < 6; i++) for (int j = i + 1; j < 6; j++) Check(!tiles[i].Overlaps(tiles[j]), $"{what}: {i} lies over {j}");
+        }
+        foreach (var size in new PartSize[] { new(180, 140), new(300, 600), new(700, 400), new(1900, 1000) })
+        {
+            var (tiles, height) = ExampleShapes.Tiles(size, least, 8, middle); Apart(tiles, size.Width, height, $"{size}"); Check(tiles.All(tile => tile.Height >= least.Height && tile.Width >= Math.Min(size.Width, least.Width)), $"{size}: a tile is smaller than it can be read");
+            // Points round a middle, as a ring has them: each tile stands on its own, where there is room for it, and in rows where there is none.
+            PartPoint[] ring = Enumerable.Range(0, 6).Select(i => new PartPoint((float)(size.Width / 2 + size.Width * .36 * Math.Cos(i * Math.PI / 3)), (float)(size.Height / 2 + size.Height * .36 * Math.Sin(i * Math.PI / 3)))).ToArray();
+            (tiles, height) = ExampleShapes.Tiles(size, least, 8, ring); Apart(tiles, size.Width, height, $"{size}, a ring");
+            if (size.Width > 1000) for (int i = 0; i < 6; i++) Check(Math.Abs(tiles[i].X + tiles[i].Width / 2f - ring[i].X) < 2 && Math.Abs(tiles[i].Y + tiles[i].Height / 2f - ring[i].Y) < 2, $"tile {i} is not at its point");
+        }
     }
 }

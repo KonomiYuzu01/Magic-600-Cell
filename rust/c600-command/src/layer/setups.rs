@@ -153,7 +153,7 @@ fn around(way: &[i64], mark: Option<&TableWay>) -> Vec<RecordWrite> {
 }
 
 /// The digest that stands for the result of a write of these phases.
-fn result_of(writes: &[RecordWrite]) -> String {
+pub(super) fn result_of(writes: &[RecordWrite]) -> String {
     let payload = |write: &RecordWrite| write.value.as_ref().map_or(Value::Null, |value| value.payload.clone());
     digest(&Value::Array(writes.iter().map(payload).collect()))
 }

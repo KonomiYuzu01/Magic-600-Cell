@@ -294,6 +294,11 @@ impl<S: Store> CommandLayer<S> {
         self.marks.kept.insert(t.order, mark);
     }
 
+    /// The actions that saved a mark, each version by itself: the older one of a name stays.
+    pub(super) fn marks_saved(&self) -> impl Iterator<Item = &u64> {
+        self.marks.kept.keys()
+    }
+
     /// The newest mark of the present solve in the state `state`. Marks in one state are one place.
     fn marked(&self, state: &str) -> Option<u64> {
         let mut marks = self.marks.kept.iter().rev();
