@@ -141,6 +141,8 @@ CHECKS: list[list[str]] = [
     ["tests/test_d03_sitting.py"],
     # Stage 3's scenario catalogue (tools/stage3): whole, up to date with the command table, no outcome without a source.
     ["tests/test_stage3_scenarios.py"],
+    # Its player over the real host (S3-05, lane A), with made entries: it says what happened and cannot be talked into green.
+    ["tests/test_stage3_player.py"],
     # ADR-D03's gate rows D11, D24 and D13 (gate_d02.py and the PresentMon route): their scripts and workload checks.
     ["tests/test_d03_gate_rows.py"],
     ["tests/test_solve_test.py"],
@@ -273,6 +275,7 @@ LONG_CHECK_SECONDS = {
     "tests/test_language_rust.py": 3600,
     "tests/test_language_rust_checkers.py": 3600,
     "tests/test_render_ffi.py": 2100,  # each of its parts builds the bridge first
+    "tests/test_stage3_player.py": 2100,  # it builds the bridge first too
     "tests/test_k2_fixtures.py": 3000,  # the EJ test may take 2100 s, and the rest runs beside it
 }
 # Extra environment variables passed to a check only in the full tier.
@@ -347,6 +350,8 @@ HEAVY_AREAS: dict[str, tuple[str, ...]] = {
     # model, fixtures and inputs they read when they run.
     "tests/test_render_ffi.py": ("renderer/bridge/", "renderer/core/include/", "research/jumbling/fixtures/",
                                  "assets/") + _RUST,
+    "tests/test_stage3_player.py": ("renderer/bridge/", "tools/stage3/", "docs/progress/1.0/stage3-scenarios.json",
+                                    "docs/progress/1.0/command-table.json"),
     "tests/test_k2_fixtures.py": ("renderer/bridge/", "renderer/shell/k2_reference/", "research/jumbling/fixtures/",
                                   "assets/", "docs/progress/1.0/command-table.json",
                                   "tools/looklab/data/design/command-labels.json") + _RUST,
@@ -723,6 +728,7 @@ SECONDS = {
     "tests/test_render_ffi.py --part 1": 680, "tests/test_render_ffi.py --part 2": 680,
     "tests/test_render_ffi.py --part 3": 680, "tests/test_render_ffi.py --part 4": 680,
     "tests/test_render_ffi.py --part 5": 680,
+    "tests/test_stage3_player.py": 400,  # an estimate until a CI run measures it: that build, and about a minute of play
     # Estimates until a CI run measures them: three times their time on the owner's machine on 30 November 2026, the
     # ratio test_render_ffi.py showed that day (58 s there, 172 s on the runner). The core's self-test took
     # 53 s there, and LookLab's core check 111 s.
