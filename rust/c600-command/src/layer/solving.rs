@@ -47,7 +47,7 @@ const PHASES: [(&str, &str); 3] = [("Prepare", PREPARE), ("Core", CORE), ("Clean
 /// The member of a phase's part that says that its letters are a scramble.
 pub(super) const SCRAMBLED: &str = "scramble";
 /// The member of a phase's part that says that its named word is played backwards.
-const INVERSE: &str = "inverse";
+pub(super) const INVERSE: &str = "inverse";
 
 pub(super) fn row(id: &str) -> bool {
     matches!(id, TARGET_ROW | APPEND_ROW | EDIT_ROW | SCRAMBLE_ROW | FROM_PREPARE_ROW)
@@ -216,7 +216,7 @@ pub(super) fn undone(letters: &[i64]) -> Vec<i64> {
 }
 
 /// The part that undoes `item`, or none of a scramble, which is only undone as a whole.
-fn undoing(item: &Value) -> Option<Value> {
+pub(super) fn undoing(item: &Value) -> Option<Value> {
     if let Some(letters) = entered(item) {
         return Some(literal(undone(&letters)));
     }
@@ -246,7 +246,7 @@ pub(super) fn phases<S: Store>(layer: &CommandLayer<S>) -> [(&'static str, &[Val
 
 /// The letters that the solver entered as the part `item`, which names no record and is no scramble and no way of the
 /// table.
-fn entered(item: &Value) -> Option<Vec<i64>> {
+pub(super) fn entered(item: &Value) -> Option<Vec<i64>> {
     if item.get(SCRAMBLED).is_some() || item.get("way").is_some() {
         return None;
     }
@@ -435,9 +435,15 @@ impl<S: Store> CommandLayer<S> {
         Err(form("a phase word needs exactly one text, recipe or record"))
     }
 
-    /// The one part that `macro.add` appends: a macro's pin, or a word as `operation.phase.edit` takes it. Every
-    /// shipped correction has turns that only Jumble has, so none goes into this draft.
-    fn added_part(&self, operand: &Value) -> Result<Value, Error> {
+    /// The one part that `macro.add` appends: a macro's pin, or a word as `operation.phase.edit` takes it.
+    pub(super) fn added_part(&self, operand: &Value) -> Result<Value, Error> {
+        let empty = || Error::new(c600_kernel::codes::RECIPE_SHAPE, "the word has no turns to add");
+        self.word_part(operand)?.ok_or_else(empty)
+    }
+
+    /// [`Self::added_part`], or `None` for a word without turns. Every shipped correction has turns that only Jumble has, so
+    /// none goes into this draft.
+    pub(super) fn word_part(&self, operand: &Value) -> Result<Option<Value>, Error> {
         if let Some(id) = operand.get("correction").filter(|_| operand.as_object().is_some_and(|o| o.len() == 1)) {
             let id = id.as_i64().filter(|&id| id >= 0).ok_or_else(|| form("a correction is named by its number"))?;
             let broken = |error: c600_jumble::state::EngineError| Error::new(code::STATE_HASH_MISMATCH, &error.0);
@@ -447,10 +453,9 @@ impl<S: Store> CommandLayer<S> {
             return Err(Error::new(MENU_WORD_NEEDS_JUMBLE_ON, detail));
         }
         if operand.get("version").is_some() {
-            return Ok(self.macro_pin(operand)?.to_json());
+            return Ok(Some(self.macro_pin(operand)?.to_json()));
         }
-        let empty = || Error::new(c600_kernel::codes::RECIPE_SHAPE, "the word has no turns to add");
-        self.edit_parts(operand)?.pop().ok_or_else(empty)
+        Ok(self.edit_parts(operand)?.pop())
     }
 
     pub(super) fn solving_value(&self, id: &str, args: &Value) -> Result<(&'static str, RecordValue), Error> {
@@ -592,7 +597,11 @@ impl<S: Store> CommandLayer<S> {
     /// the phase is one word. With `admit`, a word that was handed out and that the solver entered counts as a kept one; a
     /// replay does not know those words.
     pub(super) fn phase_word(&self, value: &RecordValue, admit: bool) -> Result<(Vec<i64>, Vec<String>, bool), Error> {
-        let items = parts(value).ok_or_else(|| invalid("invalid phase"))?;
+        self.parts_word(parts(value).ok_or_else(|| invalid("invalid phase"))?, admit)
+    }
+
+    /// The same of the parts `items`.
+    pub(super) fn parts_word(&self, items: &[Value], admit: bool) -> Result<(Vec<i64>, Vec<String>, bool), Error> {
         if items.iter().any(|item| item.get(SCRAMBLED).is_some()) {
             return Err(invalid("a scramble is not saved as a macro"));
         }
@@ -838,7 +847,8 @@ impl<S: Store> CommandLayer<S> {
         if items.iter().any(|item| item.get(SCRAMBLED).is_some()) != (tx.row == SCRAMBLE_ROW) {
             return Err(bad());
         }
-        // Only the row that undoes Prepare makes a part that is played backwards, and a later row keeps it.
+        // Only the row that undoes Prepare makes a last part that is played backwards here, and a later row keeps it. A
+        // composition has three records and is no write of one ([`super::compose`]).
         if tx.row != FROM_PREPARE_ROW && items.last().is_some_and(|item| item.get(INVERSE).is_some()) {
             return Err(bad());
         }

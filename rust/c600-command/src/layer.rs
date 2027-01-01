@@ -185,6 +185,7 @@ mod ahead;
 pub mod branches;
 pub mod check;
 pub mod completion;
+pub mod compose;
 pub mod computing;
 mod documents;
 mod earlier;
@@ -219,6 +220,7 @@ pub mod sockets;
 pub mod solve_record;
 pub mod solving;
 pub mod timer;
+pub mod variants;
 use timer::{REPORT, START, STOP};
 
 use check::{Check, CHECK_ROW};
@@ -1045,14 +1047,17 @@ fn claims(id: &str) -> bool {
     matches!(id, CLAIM_MAKE_ROW | CLAIM_EDIT_ROW)
 }
 
-/// Whether `id` is a row of the round of the ADR changes, or an older one of the same owner, that is the solver's hand
-/// only: no program reaches it. The two rows of the desk history are commit rows, which no program reaches either.
+/// Whether `id` is a row of the round of the ADR changes, one of the rows that make a macro or a draft of macros, or an
+/// older one of the same owner, that is the solver's hand only: no program reaches it. The two rows of the desk history
+/// are commit rows, which no program reaches either.
 fn seated(id: &str) -> bool {
     goals::row(id)
         || branches::row(id)
         || locks::row(id)
         || plan::row(id)
         || sockets::row(id)
+        || compose::row(id)
+        || variants::row(id)
         || matches!(id, BOX_ROW | LOG_SUMMARY_ROW)
 }
 
@@ -1878,7 +1883,7 @@ impl<S: Store> CommandLayer<S> {
                 }
                 // No job's completion writes the applied grip map or the macro base, and none comes under their rows,
                 // which run no job and write only their own record (EV4.8, EV4.9).
-                if stored.row == GRIP_REBIND_ROW || stored.row == MACRO_SAVE_ROW {
+                if [GRIP_REBIND_ROW, MACRO_SAVE_ROW, variants::CREATE].contains(&&*stored.row) {
                     return Err(unadmitted("a job's completion under the grip map's or the macro base's row"));
                 }
                 let note = |write: &RecordWrite| macro_notes::read(&write.name, write.value.as_ref()?);
@@ -1897,6 +1902,8 @@ impl<S: Store> CommandLayer<S> {
                     self.replay_macro_import(stored).map_err(|detail| unadmitted(&detail))?;
                 } else if setups::row(&stored.row) {
                     self.replay_setup(stored)?;
+                } else if compose::row(&stored.row) {
+                    self.replay_composition(stored).map_err(|detail| unadmitted(&detail))?;
                 } else if !roles::switches(&stored.row)
                     && stored.records.iter().any(|write| reserved_by_row(&write.name))
                 {
@@ -3183,6 +3190,12 @@ impl<S: Store> CommandLayer<S> {
         if sockets::row(&row.id) {
             self.socketed(args)?;
         }
+        if compose::row(&row.id) {
+            self.composition(args)?;
+        }
+        if variants::row(&row.id) {
+            self.variant(args)?;
+        }
         if row.id == OBJECT_COPY_ROW {
             names::copy_arguments(named)?;
         }
@@ -3427,6 +3440,8 @@ impl<S: Store> CommandLayer<S> {
             id if locks::row(id) => self.lock_gate(id),
             id if plan::row(id) => self.plan_gate(id),
             id if sockets::row(id) => self.socket_gate(id),
+            id if compose::row(id) => self.compose_gate(),
+            id if variants::row(id) => self.variant_gate(),
             START | STOP | REPORT => Ok(()),
             id if solving::row(id) => self.solving_gate(id),
             id if roles::row(id) => self.roles_gate(id),
@@ -3812,6 +3827,8 @@ impl<S: Store> CommandLayer<S> {
             id if locks::row(id) => self.write_lock(caller, invocation, request),
             id if plan::row(id) => self.write_plan(caller, invocation, request),
             id if sockets::row(id) => self.write_sockets(caller, invocation, request),
+            id if compose::row(id) => self.write_composition(caller, invocation, request),
+            id if variants::row(id) => self.write_variant(caller, invocation, request),
             START | STOP | REPORT => self.timer_action(Meta::of(caller, invocation, request)),
             SAVE_ROW => self.save_mark(caller, invocation, request, &row),
             RESTORE_ROW => self.return_to_mark(caller, invocation, request),
@@ -7553,7 +7570,7 @@ const OWNERS: [(&str, &[&str]); 17] = [
     (STOP, &[STOP]),
     (SAVED_SET_PREFIX, &[SET_SAVE_ROW]),
     (GRIP_PREFIX, &[GRIP_REBIND_ROW]),
-    (MACRO_PREFIX, &[MACRO_SAVE_ROW]),
+    (MACRO_PREFIX, &[MACRO_SAVE_ROW, variants::CREATE]),
     (NOTE_PREFIX, &[MACRO_METADATA_ROW]),
     (SOLVE_NOTE_PREFIX, &[SOLVE_NOTE_ROW]),
     (MARK_PREFIX, &[SAVE_ROW]),
@@ -7571,8 +7588,8 @@ const OWNERS: [(&str, &[&str]); 17] = [
 /// A record name that no other row writes ([`CommandLayer::may_write`]), and that `workspace.set` and `worksheet.save`
 /// refuse before they read anything: a name under `set/`, which only a `set.save` completion
 /// writes ([`crate::sets`]; draft), under `grip/`, which only `grip.rebind` writes ([`crate::grip`]), under
-/// `macro/`, which only `macro.save` writes ([`crate::macros`]), or under `overlay/`, which only a confirmed
-/// customisation writes ([`crate::customisation`]).
+/// `macro/`, which only `macro.save` and `macro.variant.create` write ([`crate::macros`]), or under `overlay/`, which
+/// only a confirmed customisation writes ([`crate::customisation`]).
 fn reserved_name(name: &str) -> Result<(), Error> {
     if name == JUMBLE_SCRAMBLE_RECORD {
         return Err(Error::new(
@@ -7620,7 +7637,8 @@ fn owns_name(transaction: &Transaction, name: &str) -> bool {
         return roles::owns(transaction, name);
     }
     if solving::reserved(name) {
-        return solving::row(&transaction.row) || setups::row(&transaction.row);
+        let row = &*transaction.row;
+        return solving::row(row) || setups::row(row) || compose::row(row);
     }
     if transaction.row == crate::documents::MACRO_IMPORT_ROW {
         return name.starts_with(MACRO_PREFIX) || name.starts_with(NOTE_PREFIX);
@@ -7640,7 +7658,7 @@ fn hand_record(t: &Transaction) -> bool {
                 && t.result.as_ref() == Some(&digest(&v.payload)))
 }
 
-/// Whether record `name` is the applied grip map's or the macro base's, which only `grip.rebind` and `macro.save` write
+/// Whether record `name` is the applied grip map's or the macro base's, which only their own rows write
 /// (EV4.8, EV4.9).
 fn reserved_by_row(name: &str) -> bool {
     name == JUMBLE_SCRAMBLE_RECORD
@@ -7673,6 +7691,12 @@ fn reserved_write(
     }
     if sockets::row(&stored.row) || sockets::read(name, value).is_some() {
         return layer.replay_sockets(stored, name, value);
+    }
+    if variants::row(&stored.row) {
+        return layer.replay_variant(stored, name, value);
+    }
+    if compose::row(&stored.row) {
+        return Err(format!("a write of `{name}` alone under `{}`", stored.row));
     }
     let grip = name.starts_with(GRIP_PREFIX) || stored.row == GRIP_REBIND_ROW;
     let saved = name.starts_with(MACRO_PREFIX) || stored.row == MACRO_SAVE_ROW;

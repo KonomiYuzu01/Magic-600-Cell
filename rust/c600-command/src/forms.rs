@@ -111,6 +111,8 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
         "PlanRef" => record_ref(value, crate::layer::plan::PREFIX).is_some(),
         "ClaimRef" => record_ref(value, CLAIM_PREFIX).is_some(),
         "SocketList" => crate::layer::sockets::list(value).is_some(),
+        "WordRefs" => crate::layer::compose::operands(value).is_some(),
+        "ExactTransformRef" => crate::layer::variants::is_transform(value),
         "LayerMembers" | "PlanEdits" | "ClaimText" | "ClaimOrigin" => open(value),
         "ActionNumber" | "JournalHeadRef" => nat(value),
         "CheckpointRef" => crate::layer::marks::reference(value).is_some(),
@@ -165,6 +167,10 @@ pub(crate) fn check(row: &Row, args: &BTreeMap<String, Value>, current: &Revisio
 ///   `ClaimOrigin` are an object or a list of at most 256 KiB (the round of the ADR changes; draft). The package that
 ///   builds a row narrows its open types here.
 /// - `SocketList` is a list of the sockets of a macro ([`crate::layer::sockets::list`]; draft).
+/// - `WordRefs` is a list of 1 to 64 objects, which `macro.compose` reads as `macro.add` reads its word
+///   ([`crate::layer::compose`]; draft).
+/// - `ExactTransformRef` is `"inverse"`, `{"rotation": n}` with n from 0 to 7199, or `{"reference": {..}}`, whose word is
+///   read as `macro.add` reads one ([`crate::layer::variants`]; draft).
 /// - `ActionNumber` is a `Nat`: an action of the journal, or the line of the solve that it opened. So is
 ///   `JournalHeadRef`, the action that `session.branch.select` goes to.
 /// - `CheckpointRef` is `{"record": "checkpoint/<name>", "version": Nat}` ([`crate::layer::marks`]; draft).
