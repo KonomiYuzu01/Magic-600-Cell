@@ -10,7 +10,9 @@ using Magic600.Chrome;
 // and the gauges.
 internal static partial class Program
 {
-    private static IEnumerable<(string Name, Action Run)> AdrP8Tests() => new (string, Action)[]
+    static partial void AdrP8Tests(List<(string Name, Action Run)> tests) => tests.AddRange(AdrP8All());
+
+    private static IEnumerable<(string Name, Action Run)> AdrP8All() => new (string, Action)[]
     {
         ("AdrP8TheSixtyPlaces", AdrP8TheSixtyPlaces),
         ("AdrP8APlaceNeverMoves", AdrP8APlaceNeverMoves),
