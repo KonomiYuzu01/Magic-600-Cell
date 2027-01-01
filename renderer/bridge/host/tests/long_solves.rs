@@ -1,0 +1,381 @@
+//! What a long solve costs the frame's thread (K2, wiring round 2). Nothing that the window waits for may grow with the
+//! length of a solve.
+//!
+//! What must never happen:
+//! - A record of a solve shows steps that were made after it was asked for, or a commit waits for one that is being read
+//!   (`record_views/films.rs`: `a_record_is_of_the_moment_that_it_was_asked_for`).
+//!
+//! No test here looks at the clock. Each counts what the calling thread does in one call of the host: the bytes that it
+//! reads from files (as Linux counts them) and the bytes that it asks memory for. A call that reads or copies the solve
+//! gives itself away by both. `measured` writes the times beside them, for solves of 100, 10,000 and 100,000 actions:
+//!
+//! ```text
+//! cargo test --release --config profile.release.debug-assertions=true -p c600-shell-host --test long_solves \
+//!     -- --ignored --nocapture measured
+//! ```
+//!
+//! The solves are written, not played: a short one is made through the host's own code, and its last two actions, a turn
+//! and the turn back, are repeated with their numbers going on, each with its note and an object. An opening checks every
+//! one of them as it does any.
+
+#[path = "../../tests/common/mod.rs"]
+mod common;
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview, Status, Transaction};
+use c600_digest::sha256_hex;
+use c600_kernel::json::{self, Value};
+use c600_kernel::Kernel;
+use c600_render::FakeCore;
+use c600_session::command_store::SessionDisk;
+use c600_session::disk::FsDisk;
+use c600_session::journal;
+use c600_shell_host::films::{m6h_film_close, m6h_film_open};
+use c600_shell_host::lifecycle::{m6h_lifecycle_start, m6h_lifecycle_take};
+use c600_shell_host::results::m6h_jobs;
+use c600_shell_host::turns::{Opening, Puzzle, Turns};
+use c600_shell_host::{overlay, preload::load_exact, *};
+use common::{functions, support::SIZE, Shim};
+
+/// Longer than anything here takes on a busy machine. Only a test that failed waits for so long.
+const NEVER: Duration = Duration::from_secs(600);
+/// The lengths that the tests compare. The long solve's journal has some megabytes, and the list of its actions ten times as
+/// many.
+const SHORT: usize = 100;
+const LONG: usize = 5_000;
+
+// ---------- What this thread does ----------
+
+thread_local! {
+    static ASKED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The system's memory, with what each thread asked it for.
+struct Counting;
+
+// SAFETY: every call goes on to the system's allocator as it came; the count is a plain number of the calling thread.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = ASKED.try_with(|asked| asked.set(asked.get() + layout.size() as u64));
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(at, layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let _ = ASKED.try_with(|asked| asked.set(asked.get() + layout.size() as u64));
+        unsafe { System.alloc_zeroed(layout) }
+    }
+    unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        let _ = ASKED.try_with(|asked| asked.set(asked.get() + size as u64));
+        unsafe { System.realloc(at, layout, size) }
+    }
+}
+
+#[global_allocator]
+static MEMORY: Counting = Counting;
+
+/// The bytes that this thread read so far, from whatever file; 0 where the system does not say.
+fn read_so_far() -> u64 {
+    let told = fs::read_to_string("/proc/thread-self/io").unwrap_or_default();
+    told.lines().find_map(|line| line.strip_prefix("rchar: ")?.parse().ok()).unwrap_or(0)
+}
+
+/// What one call did on the thread that made it.
+#[derive(Clone, Copy, Debug)]
+struct Cost {
+    read: u64,
+    asked: u64,
+    took: Duration,
+}
+
+fn cost<T>(call: impl FnOnce() -> T) -> (T, Cost) {
+    let (read, asked) = (read_so_far(), ASKED.get());
+    let start = Instant::now();
+    let made = call();
+    let (took, asked) = (start.elapsed(), ASKED.get() - asked);
+    // The look at the count itself reads a few lines.
+    (made, Cost { read: read_so_far().saturating_sub(read), asked, took })
+}
+
+/// That the long solve cost the thread no more than the short one, but for `each` bytes of memory for an action.
+fn alike(what: &str, short: Cost, long: Cost, each: u64) {
+    println!("{what}: {short:?} for {SHORT} actions, {long:?} for {LONG}");
+    assert!(long.read <= short.read + 10_000, "{what} reads the solve: {short:?}, {long:?}");
+    let more = (LONG - SHORT) as u64 * each;
+    assert!(long.asked <= short.asked + more, "{what} copies the solve: {short:?}, {long:?}");
+}
+
+// ---------- The solves ----------
+
+fn repo() -> PathBuf {
+    std::path::absolute(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).unwrap()
+}
+fn menu() -> PathBuf {
+    repo().join("research/jumbling/fixtures/wj-I_a.json")
+}
+fn text(s: &str) -> Value {
+    Value::String(s.into())
+}
+fn path(p: &Path) -> Value {
+    text(p.to_str().unwrap())
+}
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new(name: &str) -> Temp {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("long-{name}-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        Temp(root)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Makes the solve of `actions` actions in `folder`.
+fn solve(folder: &Path, actions: usize) {
+    let kernel = Arc::new(Kernel::load(&repo().join("assets")).unwrap());
+    let exact = load_exact(&repo().join("assets")).unwrap();
+    let (gate, menu) = (overlay::checkout_gate().unwrap(), menu());
+    let opening = Opening {
+        kernel,
+        exact: Box::new(move || Ok(exact)),
+        folder,
+        menu_file: &menu,
+        overlay: None,
+        gate: &gate,
+        disk: None,
+    };
+    let disk = Box::new(FsDisk::new(folder).unwrap());
+    let mut turns = Turns::create_on(opening, Puzzle::JumbleOff, disk, "a long solve", None).unwrap();
+    for (n, turn) in [7, 11, -11, 11, -11].into_iter().enumerate() {
+        let letters = Value::Array(vec![Value::Int(turn)]);
+        let word = Value::Array(vec![json::object([("kind", text("word")), ("moves", letters)])]);
+        let draft = json::object([("draft", json::object([("recipe", word)]))]);
+        let receipt = turns.invoke("operation.preview", draft).unwrap();
+        assert!(matches!(receipt.status, Status::Running(_)), "{:?}", receipt.status);
+        turns.run_jobs().unwrap();
+        let pending = turns.pending().unwrap();
+        let shown = ShownPreview { id: pending.id, literal: pending.literal, base: pending.state };
+        let stamp = FrameStamp { device_epoch: 1, surface: 1, surface_generation: 1, sequence: n as u64 + 1 };
+        turns.present(&PresentedFrame { preview: Some(shown), stamp, chain: FrameChain::BuiltIn }).unwrap();
+        let receipt = turns.invoke("operation.execute", json::object([("preview", Value::Int(pending.id as i64))]));
+        let receipt = receipt.unwrap();
+        assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
+    }
+    drop(turns);
+    let read = SessionDisk::existing(folder).unwrap().read_once(false).unwrap();
+    let made: Vec<Transaction> = read.transactions().iter().cloned().collect();
+    drop(read);
+    let (all, step) = (made.len(), made[4].revision.state - made[3].revision.state);
+    assert_eq!((all, made[2].post.as_str()), (5, made[4].post.as_str()));
+    let noted = fs::read_to_string(folder.join("notes")).unwrap();
+    let noted: Vec<Value> = noted.lines().map(|line| json::parse(line.as_bytes()).unwrap()).collect();
+    assert_eq!(noted.len(), all, "each action has its note");
+    let (mut frames, mut notes) = (Vec::new(), String::new());
+    for n in all..actions {
+        let mut next = made[3 + (n - 3) % 2].clone();
+        let order = n as u64 + 1;
+        (next.order, next.event) = (order, format!("e{order}"));
+        next.command = format!("shell/{}", 1_000_000 + n);
+        next.revision.head.clone_from(&next.event);
+        next.revision.state = made[4].revision.state + step * (order - 5);
+        let record = json::object([("record", text("command_action")), ("transaction", next.to_json())]);
+        let frame = record.canonical().into_bytes();
+        let Value::Object(mut note) = noted[3 + (n - 3) % 2].clone() else { panic!("a note is an object") };
+        note.insert("digest".into(), text(&sha256_hex(&frame)));
+        note.insert("order".into(), Value::Int(order as i64));
+        notes.push_str(&Value::Object(note).canonical());
+        notes.push('\n');
+        frames.extend(journal::frame(&frame));
+        // An object for each action, as many as the records of a long solve. Nothing names these.
+        let object = format!("\"{n}\"");
+        fs::write(folder.join("objects").join(sha256_hex(object.as_bytes())), object).unwrap();
+    }
+    for (file, more) in [("journal", frames), ("notes", notes.into_bytes())] {
+        fs::File::options().append(true).open(folder.join(file)).unwrap().write_all(&more).unwrap();
+    }
+}
+
+// ---------- The host ----------
+
+struct Run(*mut ShellHost, *mut Shim);
+impl Drop for Run {
+    fn drop(&mut self) {
+        // SAFETY: both were made by `Run::new` and nothing uses them any more.
+        unsafe {
+            m6h_destroy(self.0);
+            drop(Box::from_raw(self.1));
+        }
+    }
+}
+
+fn read(call: impl Fn(*mut u8, u32, &mut u32) -> i32) -> String {
+    let mut size = 0;
+    call(ptr::null_mut(), 0, &mut size);
+    let mut bytes = vec![0; size as usize];
+    assert_eq!(call(bytes.as_mut_ptr(), size, &mut size), M6H_OK);
+    bytes.pop();
+    String::from_utf8(bytes).unwrap()
+}
+
+// SAFETY, for every call below: the handle is live, this thread alone uses it, and the bytes are readable.
+impl Run {
+    fn new() -> Run {
+        let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
+        let (assets, mut host) = (repo().join("assets"), ptr::null_mut());
+        let assets = assets.to_str().unwrap();
+        unsafe {
+            assert_eq!(m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host), M6H_OK);
+            let run = Run(host, shim);
+            run.ok(m6h_set_viewport(host, SIZE.0, SIZE.1));
+            run
+        }
+    }
+    fn error(&self) -> String {
+        read(|b, n, s| unsafe { m6h_last_error(self.0, b, n, s) })
+    }
+    fn ok(&self, code: i32) {
+        assert_eq!(code, M6H_OK, "{}", self.error());
+    }
+    fn answer(&self) -> Value {
+        json::parse(read(|b, n, s| unsafe { m6h_answer(self.0, b, n, s) }).as_bytes()).unwrap()
+    }
+    /// The request of the row that opens the solve in `folder` again.
+    fn resume(folder: &Path) -> String {
+        let args = json::object([("session", path(folder)), ("menu", path(&menu()))]);
+        json::object([("row", text("session.resume")), ("args", args)]).canonical()
+    }
+    /// Has the worker open the solve in `folder` and returns once it waits to be taken over; the opening's number.
+    fn stands(&self, folder: &Path) -> u64 {
+        let (request, mut job, start) = (Run::resume(folder), 0, Instant::now());
+        self.ok(unsafe { m6h_lifecycle_start(self.0, request.as_ptr(), request.len(), &mut job) });
+        while self.waits() != Some(true) {
+            assert!(start.elapsed() < NEVER, "the solve does not open");
+            self.ok(unsafe { m6h_pump(self.0) });
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        job
+    }
+    /// Whether the opening waits to be taken over, if there is one.
+    fn waits(&self) -> Option<bool> {
+        self.ok(unsafe { m6h_jobs(self.0) });
+        let jobs = self.answer();
+        let jobs = jobs.get("jobs").unwrap().as_array().unwrap();
+        let mine = jobs.iter().find(|job| job.get("owner") == Some(&text("opening")))?;
+        Some(mine.get("state") == Some(&text("waiting")))
+    }
+    fn take(&self, job: u64) -> i32 {
+        unsafe { m6h_lifecycle_take(self.0, job) }
+    }
+    fn opened(&self, folder: &Path) {
+        let job = self.stands(folder);
+        self.ok(self.take(job));
+    }
+    /// The solver asks for the record of the whole solve.
+    fn ask_record(&self) {
+        let args = json::object([("view", text(VIEW)), ("source", json::object([("built_in", text("record/0"))]))])
+            .canonical();
+        let (row, mut job) = ("view.open", 0);
+        self.ok(unsafe { m6h_invoke(self.0, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+        let receipt = self.answer();
+        let accepted = Some(&text("accepted"));
+        assert_eq!(receipt.get("status").and_then(|status| status.get("name")), accepted, "{}", receipt.canonical());
+    }
+    fn film(&self, call: unsafe extern "C" fn(*mut ShellHost, *const u8, usize) -> i32) -> Value {
+        self.ok(unsafe { call(self.0, VIEW.as_ptr(), VIEW.len()) });
+        self.answer()
+    }
+}
+
+const VIEW: &str = "past";
+
+// ---------- W17: a record of a solve ----------
+
+/// Never: asking for a solve's record costs the frame more, the longer the solve is.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "only Linux tells what a thread reads")]
+fn asking_for_a_record_reads_and_copies_no_more_of_a_long_solve() {
+    let tmp = Temp::new("record");
+    let [short, long] = [SHORT, LONG].map(|actions| {
+        let folder = tmp.0.join(actions.to_string());
+        solve(&folder, actions);
+        let run = Run::new();
+        run.opened(&folder);
+        let ((), cost) = cost(|| {
+            run.ask_record();
+            run.film(m6h_film_open);
+        });
+        run.film(m6h_film_close);
+        cost
+    });
+    // `solve.record`, which the row asks first, still walks the solve's steps and their notes. A copy of an action has about
+    // ten thousand bytes.
+    alike("asking for a record", short, long, 200);
+}
+
+// ---------- The times ----------
+
+/// The times on this machine of both, for a solve of 100, of 10,000 and of 100,000 actions, each after a first one that
+/// fills what a program loads once. `C600_LONG_SOLVES` names a folder that keeps the solves for the next run.
+#[test]
+#[ignore = "measures"]
+fn measured() {
+    let kept = std::env::var_os("C600_LONG_SOLVES").map(PathBuf::from);
+    let tmp = Temp::new("measured");
+    let run = Run::new();
+    for actions in [100, 100, 10_000, 100_000] {
+        let made = kept.as_ref().unwrap_or(&tmp.0).join(actions.to_string());
+        if !made.is_dir() {
+            solve(&made, actions);
+        }
+        let [first, again] = ["first", "again"].map(|name| tmp.0.join(format!("{actions}-{name}")));
+        for to in [&first, &again] {
+            let _ = fs::remove_dir_all(to);
+            copy(&made, to);
+        }
+        let start = Instant::now();
+        let job = run.stands(&first);
+        let worker = start.elapsed();
+        let (code, over_short) = cost(|| run.take(job));
+        run.ok(code);
+        // The solve that is left is as long as the one that comes.
+        let job = run.stands(&again);
+        let (code, over_long) = cost(|| run.take(job));
+        run.ok(code);
+        let ((), record) = cost(|| run.ask_record());
+        let (_, start) = cost(|| run.film(m6h_film_open));
+        let (_, closed) = cost(|| run.film(m6h_film_close));
+        println!("{actions} actions, journal {} bytes", fs::metadata(made.join("journal")).unwrap().len());
+        println!("  the worker opens it         {worker:?}");
+        println!("  taken over                  {over_short:?}");
+        println!("  taken over from an equal    {over_long:?}");
+        println!("  its record asked for        {record:?}");
+        println!("  its worker started          {start:?}");
+        println!("  the record closed           {closed:?}");
+    }
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let (from, to) = (entry.path(), to.join(entry.file_name()));
+        if from.is_dir() {
+            copy(&from, &to);
+        } else {
+            fs::copy(&from, &to).unwrap();
+        }
+    }
+}

@@ -12,10 +12,27 @@ use std::sync::{Arc, Weak};
 #[derive(Clone)]
 pub(crate) struct Job {
     pub inputs: FilmInputs,
+    pub journal: Journal,
     pub finishes: BTreeSet<u64>,
     pub solve: u64,
     pub from: u64,
     pub to: Option<u64>,
+}
+
+/// The solve's folder, and how many actions of which session were durable in it when the record was asked for.
+#[derive(Clone)]
+pub(crate) struct Journal {
+    pub folder: std::path::PathBuf,
+    pub session: String,
+    pub actions: u64,
+}
+
+impl Journal {
+    /// Whether the folder still holds these actions. The solve may have gone on since.
+    fn stands(&self, stop: &mut dyn FnMut() -> bool) -> bool {
+        replay::Prefix::capture(&self.folder, stop)
+            .is_ok_and(|prefix| prefix.session == self.session && prefix.actions >= self.actions)
+    }
 }
 
 /// Piece indices in the second variant refer to this position's exact pose table.
@@ -66,6 +83,9 @@ const SHORT: &str = "The record ends before that step.";
 
 impl Job {
     fn build(&self, send: &Sender<Update>, stop: &mut dyn FnMut() -> bool) -> Result<(), End> {
+        if !self.journal.stands(stop) {
+            return Err((UNREAD, 0));
+        }
         let (mut previous, mut index, mut bytes, mut last) = (Arc::<[i32]>::default(), 0, 0, self.solve);
         let emit = |entry, state, every_turn: bool| {
             last = entry;

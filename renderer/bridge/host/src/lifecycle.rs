@@ -429,7 +429,7 @@ impl Recorded {
             session: read.genesis().session.clone(),
             count: actions.len() as u64,
             end: actions.last().map_or(&read.genesis().digest, |t| &t.post).clone(),
-            first: actions.first().map(|t| t.row.clone()),
+            first: actions.get(0).map(|t| t.row.clone()),
             crosses: actions.get(1).is_some_and(|t| t.row == "jumble.on" && t.command == "start/2"),
             start: actions.iter().take_while(|t| t.command.starts_with("start/")).count() as u64,
             menus,

@@ -684,6 +684,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod actions;
 pub mod assistance;
 pub mod availability;
 pub mod budget;
@@ -716,6 +717,7 @@ pub mod view;
 pub mod worksheet;
 pub mod workspace;
 
+pub use actions::{ActionLog, Actions, SharedHistory};
 pub use availability::{Availability, AvailabilityKey};
 pub use budget::Budget;
 pub use disclosure::{key_of, Disclosure, Key, KEYS, STEPS};

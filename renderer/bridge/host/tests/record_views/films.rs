@@ -348,6 +348,61 @@ fn steps_never_wait_or_take_a_fifth_pane() {
     assert_eq!(unsafe { m6h_film_at(run.host, ID.as_ptr(), ID.len(), 1) }, M6H_E_INVALID_ARGUMENT);
 }
 
+// Never: a record shows a step that was made after it was asked for, or a turn waits for a record.
+#[test]
+fn a_record_is_of_the_moment_that_it_was_asked_for() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    let turn = || {
+        assert_eq!(run.press("KeyJ"), M6H_PRESS_COMMITTED);
+        run.install();
+    };
+    turn();
+    turn();
+    let then = run.labels();
+    run.record("record/0");
+    // One step before the film's thread starts, and two while it stands still.
+    turn();
+    let (_, release) = run.held_film();
+    (0..2).for_each(|_| turn());
+    assert_eq!(run.ask(m6h_film_state).get("status"), Some(&text("pending")));
+    release.store(true, Ordering::Release);
+    let done = run.finish_film();
+    assert_eq!((done.get("why"), number(&done, &["calculated"])), (Some(&Value::Null), 3));
+    assert_eq!(number(&run.step(2), &["entry"]), 2);
+    run.same(&then);
+    assert!(run.labels() != then);
+    // Asked again, it has them all.
+    assert_eq!(run.told("view.close", &close(ID)), Ok(("accepted".into(), None)));
+    run.record("record/0");
+    assert_eq!(number(&run.play(), &["calculated"]), 6);
+    run.step(5);
+    run.same(&run.labels());
+}
+
+// Never: a record of steps that the solve's folder does not hold.
+#[test]
+fn a_record_of_steps_that_the_folder_lost_says_so() {
+    for lost in ["one step", "the journal"] {
+        let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+        let journal = run.folder.join("journal");
+        assert_eq!(run.press("KeyJ"), M6H_PRESS_COMMITTED);
+        run.install();
+        let one = std::fs::read(&journal).unwrap();
+        assert_eq!(run.press("KeyJ"), M6H_PRESS_COMMITTED);
+        run.install();
+        run.record("record/0");
+        match lost {
+            "one step" => std::fs::write(&journal, one).unwrap(),
+            _ => std::fs::remove_file(&journal).unwrap(),
+        }
+        run.ask(m6h_film_open);
+        let done = run.finish_film();
+        assert_eq!(done.get("status"), Some(&text("stopped")), "{lost}");
+        assert_eq!(done.get("why"), Some(&text("The record could not be read.")), "{lost}");
+        assert!(run.at().is_none(), "{lost}");
+    }
+}
+
 #[test]
 fn jumble_keeps_exact_poses() {
     let run = Run::new(M6H_PUZZLE_JUMBLE_ON);

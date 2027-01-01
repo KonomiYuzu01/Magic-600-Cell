@@ -44,8 +44,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use c600_command::{
-    identity_from_json, identity_json, Error, Fate, Genesis, History, Note, Profile, Recorded, Reopen, Store,
-    Transaction,
+    identity_from_json, identity_json, ActionLog, Actions, Error, Fate, Genesis, History, Note, Profile, Recorded,
+    Reopen, SharedHistory, Store, Transaction,
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
@@ -97,15 +97,23 @@ pub(crate) struct Inner {
 struct Held {
     timer: timer::Timer,
     prefix: Prefix,
-    genesis: Option<Genesis>,
-    epochs: Vec<u64>,
-    transactions: Vec<Transaction>,
+    genesis: Option<Arc<Genesis>>,
+    epochs: Arc<Vec<u64>>,
+    transactions: ActionLog,
     /// The SHA-256 of each transaction's journal record, which binds its note ([`notes`]).
     digests: Vec<String>,
     /// Where the history stops early: a damaged frame or a record that does not read (KN5.23).
     damaged: Option<Error>,
     /// The recordings and playback states of the workspace records outside the action order, the last of each.
     kept: Recorded,
+}
+
+impl Held {
+    /// What stands now, once the session has begun.
+    fn shared(&self) -> Option<SharedHistory> {
+        let (genesis, epochs) = (self.genesis.clone()?, Arc::clone(&self.epochs));
+        Some(SharedHistory { genesis, epochs, actions: self.transactions.so_far() })
+    }
 }
 
 /// A fixed-size commitment to the sequence of whole frames. The backup reader can release
@@ -412,12 +420,12 @@ fn load(store: &mut journal::Store, scan: Scan) -> Result<Held, Error> {
     let Some(labels) = labels else {
         return Err(Error::new(code::PERSISTENCE_FORMAT, "the start state's object is missing or damaged"));
     };
-    held.genesis = Some(Genesis { session, identity, epoch, labels, digest: start, orbits, profile });
+    held.genesis = Some(Arc::new(Genesis { session, identity, epoch, labels, digest: start, orbits, profile }));
     for (index, (payload, sum)) in records.enumerate() {
         held.prefix.frame(payload.len(), &sum);
         let read = match read_timed(&payload, &mut held.timer.elapsed) {
             Some(Record::Epoch(epoch)) => {
-                held.epochs.push(epoch);
+                Arc::make_mut(&mut held.epochs).push(epoch);
                 true
             }
             Some(Record::Action(transaction)) => match read_action(store, transaction)? {
@@ -454,8 +462,8 @@ impl JournalStore {
         if torn.is_some() {
             held.damaged = Some(torn_tail());
         }
-        let genesis = held.genesis.ok_or_else(|| Error::new(code::UNKNOWN_SESSION, "no session start"))?;
-        Ok(History { genesis, epochs: held.epochs, transactions: held.transactions, damaged: held.damaged })
+        let shared = held.shared().ok_or_else(|| Error::new(code::UNKNOWN_SESSION, "no session start"))?;
+        Ok(copied(&shared, held.damaged))
     }
 
     /// A store for a new session on an empty disk; [`c600_command::CommandLayer::new`] writes the session's start
@@ -778,7 +786,7 @@ impl Store for JournalStore {
         }
         let fate = inner.append(&session_record(genesis), &[(genesis.digest.clone(), bytes)]);
         if fate == Fate::Durable {
-            inner.held.genesis = Some(genesis.clone());
+            inner.held.genesis = Some(Arc::new(genesis.clone()));
         }
         fate
     }
@@ -796,7 +804,7 @@ impl Store for JournalStore {
         let mut inner = self.inner();
         let fate = inner.append(&json::object([("record", text(EPOCH)), ("epoch", Value::Int(epoch as i64))]), &[]);
         if fate == Fate::Durable {
-            inner.held.epochs.push(epoch);
+            Arc::make_mut(&mut inner.held.epochs).push(epoch);
         }
         fate
     }
@@ -918,11 +926,22 @@ impl HistoryReader {
 
     /// The genesis, the epochs and every durable transaction in order, as a reopen reads them.
     pub fn history(&self) -> Result<History, Error> {
-        history(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        history(self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The history as it stands now, for a reader on another thread: handles and a length, however long the session is
+    /// ([`c600_command::actions`]). What the session does afterwards is not in it, and nothing waits for the reader. An
+    /// action whose fate is not known is not in it either: to settle that would read the whole journal here.
+    pub fn shared(&self) -> Result<SharedHistory, Error> {
+        let inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(error) = &inner.held.damaged {
+            return Err(error.clone());
+        }
+        inner.held.shared().ok_or_else(no_session)
     }
 
     /// Walks durable transactions in place under the store lock so a caller copies only the fields it needs.
-    pub fn read_transactions<T>(&self, f: impl FnOnce(&[Transaction]) -> T) -> Result<T, Error> {
+    pub fn read_transactions<T>(&self, f: impl FnOnce(&Actions) -> T) -> Result<T, Error> {
         let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         inner.settle();
         if inner.held.genesis.is_none() {
@@ -939,21 +958,30 @@ impl HistoryReader {
 
 impl Reopen for JournalStore {
     fn history(&mut self) -> Result<History, Error> {
-        history(&mut self.inner())
+        history(self.inner())
     }
 }
 
-fn history(inner: &mut Inner) -> Result<History, Error> {
+fn no_session() -> Error {
+    Error::new(code::UNKNOWN_SESSION, "the journal holds no session")
+}
+
+/// The store is let go before anything is copied.
+fn history(mut inner: MutexGuard<'_, Inner>) -> Result<History, Error> {
     inner.settle();
-    let Some(genesis) = inner.held.genesis.clone() else {
-        return Err(Error::new(code::UNKNOWN_SESSION, "the journal holds no session"));
-    };
-    Ok(History {
-        genesis,
-        epochs: inner.held.epochs.clone(),
-        transactions: inner.held.transactions.clone(),
-        damaged: inner.held.damaged.clone(),
-    })
+    let (shared, damaged) = (inner.held.shared().ok_or_else(no_session)?, inner.held.damaged.clone());
+    drop(inner);
+    Ok(copied(&shared, damaged))
+}
+
+/// A history of its own for a caller who takes it apart.
+fn copied(shared: &SharedHistory, damaged: Option<Error>) -> History {
+    History {
+        genesis: Genesis::clone(&shared.genesis),
+        epochs: shared.epochs.to_vec(),
+        transactions: shared.actions.iter().cloned().collect(),
+        damaged,
+    }
 }
 
 /// Read-only filesystem view for fixtures and session inspection: opens no lock file and refuses every write.
@@ -1105,7 +1133,7 @@ impl Reading {
         self.held.genesis.as_ref().expect("a journal without a start is refused when it is read")
     }
 
-    pub fn transactions(&self) -> &[Transaction] {
+    pub fn transactions(&self) -> &Actions {
         &self.held.transactions
     }
 

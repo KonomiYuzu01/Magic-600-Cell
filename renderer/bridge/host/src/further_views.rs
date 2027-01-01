@@ -1,6 +1,6 @@
 //! The window lends the layer permission for one direct view command. Neither a
 //! runtime command id nor a recorded command can confer that permission.
-use crate::films::{Film, Job};
+use crate::films::{Film, Job, Journal};
 use crate::services::text;
 use crate::turns::Turns;
 use c600_command::{
@@ -138,18 +138,16 @@ fn prepare(name: &str, layer: &Layer, folder: std::path::PathBuf) -> Result<Opti
         return Ok(None);
     }
     let unread = || Error::new(code::READ_ONLY_RECOVERY, "The solve's record could not be read.");
-    let prefix = c600_command::replay::Prefix::capture(&folder, &mut || false).map_err(|_| unread())?;
-    if prefix.session != layer.revision().session || prefix.actions != layer.position().order {
+    // The steps as they stand now. What is as long as the solve, its journal on the disk too, the film's thread reads.
+    let history = layer.store().history_reader().shared().map_err(|_| unread())?;
+    if history.genesis.session != layer.revision().session || history.actions.len() as u64 != layer.position().order {
         return Err(unread());
     }
-    let history = layer.store().history_reader().history().map_err(|_| unread())?;
-    if history.damaged.is_some() || history.transactions.len() as u64 != prefix.actions {
-        return Err(unread());
-    }
+    let journal = Journal { folder, session: history.genesis.session.clone(), actions: history.actions.len() as u64 };
     let steps = record.get("finished").and_then(Value::as_array).into_iter().flatten();
     let finishes = steps.filter_map(|s| s.get("entry")?.as_i64().map(|n| n as u64)).collect();
     let inputs = c600_command::view::film_inputs(layer, history);
-    Ok(Some(Job { inputs, finishes, solve, from, to }))
+    Ok(Some(Job { inputs, journal, finishes, solve, from, to }))
 }
 
 impl Views for SessionViews {

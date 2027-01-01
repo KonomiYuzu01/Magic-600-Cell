@@ -468,15 +468,15 @@ impl Reader {
                 return Err(Failed);
             }
             let more = source.journal.read_transactions(|actions| {
-                let new = actions.get(*read..)?;
-                for tx in new.iter().take(ACTIONS) {
+                let left = actions.len().checked_sub(*read)?;
+                for tx in actions.from(*read).take(ACTIONS) {
                     let after = event_order(&tx.revision.head)?;
                     if after == tx.order {
                         nodes.insert(after, Node { place: *read, before: *head });
                     }
                     (*head, *read) = (after, *read + 1);
                 }
-                Some(new.len() > ACTIONS)
+                Some(left > ACTIONS)
             });
             match more.ok().flatten() {
                 Some(true) => {}
