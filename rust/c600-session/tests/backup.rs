@@ -23,8 +23,8 @@
 mod common;
 use c600_command::{
     code, draft_args, CommandLayer, Direction, Error, Fate, HeadlessFrames, JobOutput, Overlay, PlaybackState,
-    Provenance, RecordValue, Recorder, Recording, Secret, Shell, Status, Store, Table, JUMBLE_OFF_ROW, JUMBLE_ON_ROW,
-    MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
+    Provenance, RecordValue, Recorder, Recording, Secret, Shell, Status, Store, Table, TransactionKind, JUMBLE_OFF_ROW,
+    JUMBLE_ON_ROW, MACRO_SAVE_ROW, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
 };
 use c600_jumble::{twist::Menu, Context};
 use c600_kernel::{
@@ -377,23 +377,28 @@ fn arrangements(s: &Solve, at: c600_command::HistoryPosition) -> [Option<String>
     [at.undo_target, at.redo_target].map(|order| order.map(data))
 }
 
-/// The same two, as the session's log says them: the step on which its cursor stands, and the last one that leads on.
+/// The same two, as the session's log says them: the step on which its cursor stands, and the last one that leads on. The log
+/// has none of the window's own data, so a step is found by its place among the session's steps.
 fn logged_arrangements(s: &Solve) -> [Option<String>; 2] {
     let history = s.layer.store().history_reader().history().unwrap();
     let log = c600_session::documents::session_log(&common::kernel(), &Table::h08(), &history).unwrap();
     let log = c600_log::read(&c600_log::write(&log).unwrap()).unwrap();
-    let steps = log.layout_history.iter().filter_map(|entry| match &entry.action {
-        c600_log::LayoutAction::Step(step) => Some((Some(&entry.id), step)),
-        c600_log::LayoutAction::Cursor(_) => None,
-    });
+    let steps: Vec<_> = log
+        .layout_history
+        .iter()
+        .filter_map(|entry| match &entry.action {
+            c600_log::LayoutAction::Step(step) => Some((Some(&entry.id), step)),
+            c600_log::LayoutAction::Cursor(_) => None,
+        })
+        .collect();
+    let kept = history.transactions.iter().filter(|t| t.kind == TransactionKind::Workspace);
+    let kept = kept.flat_map(|t| &t.records).filter_map(|write| write.value.as_ref()?.payload.as_str());
+    let kept: Vec<_> = kept.filter(|data| !data.starts_with(BY_HAND)).collect();
+    assert_eq!(steps.len(), kept.len());
     let head = log.saved.layout.as_ref();
-    let data = |step: &c600_log::LayoutStep| {
-        let write = &step.value.get("records").unwrap().as_array().unwrap()[0];
-        write.get("value").unwrap().get("payload").unwrap().as_str().unwrap().to_owned()
-    };
-    let undo = steps.clone().find(|(id, _)| head.is_some() && *id == head);
-    let redo = steps.rev().find(|(_, step)| step.parent.as_ref() == head);
-    [undo, redo].map(|one| one.map(|(_, step)| data(step)))
+    let undo = steps.iter().position(|(id, _)| head.is_some() && *id == head);
+    let redo = steps.iter().rposition(|(_, step)| step.parent.as_ref() == head);
+    [undo, redo].map(|at| at.map(|at| kept[at].to_owned()))
 }
 
 /// Never: what the solver arranged by hand is a step in one place and none in another. The session, the same session
