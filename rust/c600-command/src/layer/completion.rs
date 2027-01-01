@@ -187,6 +187,9 @@ pub(super) struct Completion {
     /// change can be made while a beginning is undone that a redo brings back, so its number does not say its solve.
     beside: BTreeMap<u64, u64>,
     pub(super) solve: u64,
+    /// The present solve after each action that changed it, undo and redo included, in the order of the journal. Nothing
+    /// is ever taken out, so a reader of the journal knows the solve of each action without playing it.
+    pub(super) present: Vec<(u64, u64)>,
     /// Whether the session is a practice copy: from the action that made it one on, whatever is undone or begun later.
     pub(super) practice: bool,
     /// Every moment the session earned, oldest first; of [`MomentKind::PiecePlaced`] only the newest of each solve.
@@ -227,6 +230,7 @@ impl Completion {
             turnovers: BTreeMap::new(),
             beside: BTreeMap::new(),
             solve: 0,
+            present: Vec::new(),
             practice: false,
             earned: Vec::new(),
             staged: BTreeMap::new(),
@@ -587,6 +591,11 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
+    /// The present solve after each action that changed it, in the order of the journal; before the first it is solve 0.
+    pub(crate) fn present_solves(&self) -> &[(u64, u64)] {
+        &self.completion.present
+    }
+
     /// Up to `limit` of the pieces that are not home, in ascending order from the first after `after`, and whether more
     /// follow; `None` when the facts are not known. The order is the pieces' numbers and says nothing else.
     pub fn completion_left(&self, after: Option<usize>, limit: usize) -> Option<(Vec<LeftPiece>, bool)> {
@@ -741,6 +750,10 @@ impl<S: Store> CommandLayer<S> {
                 self.completion.beside.insert(t.order, self.completion.solve);
             }
             Tree::DeskUndo | Tree::DeskRedo | Tree::LayoutUndo | Tree::LayoutRedo => {}
+        }
+        let solve = self.completion.solve;
+        if self.completion.present.last().map_or(0, |(_, last)| *last) != solve {
+            self.completion.present.push((t.order, solve));
         }
         let staged = t.record.as_ref().filter(|_| t.row == SCRAMBLE_ROW).and_then(|write| write.value.as_ref());
         if let Some((made, literal)) = staged.and_then(scramble::staged) {

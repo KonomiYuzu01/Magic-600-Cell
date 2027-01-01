@@ -690,6 +690,7 @@ pub mod budget;
 pub mod customisation;
 pub mod disclosure;
 pub mod documents;
+pub mod film;
 pub mod filter;
 mod forms;
 pub mod frame;

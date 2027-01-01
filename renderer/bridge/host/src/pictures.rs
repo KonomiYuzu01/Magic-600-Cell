@@ -18,16 +18,14 @@
 //! - A file holds the pixels and nothing else ([`png`]): no name, path, time or program.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 
-use c600_command::replay::{PositionState, Prefix};
-use c600_command::view::{film_source, FilmSource};
-use c600_command::History;
+use c600_command::film::FilmPlace;
+use c600_command::replay::PositionState;
 use c600_digest::sha256_hex;
 use c600_display::array::Array;
 use c600_display::host::Backend;
@@ -37,9 +35,9 @@ use c600_kernel::IdentityBlock;
 use c600_render::abi::{Status, REFERENCE_MAX_PX, SLOTS};
 use c600_render::RenderBackend;
 use c600_render_ffi::DllCore;
-use c600_session::command_store::HistoryReader;
 use c600_session::documents::{Files, Folders, Place};
 
+use crate::films::Journal;
 use crate::past::{build_bundle, Built, Job as Build, Key, UNBOUND};
 use crate::services::{text, PLACES};
 use crate::{utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE};
@@ -170,11 +168,7 @@ fn fails(why: &str) -> Stop {
 /// The thread's half of a job.
 struct Work {
     wish: Wish,
-    source: FilmSource,
-    /// The session's reader. It holds the session's files open, so the end of the session takes it back.
-    history: Arc<Mutex<Option<HistoryReader>>>,
-    /// The session's folder and name, and how many actions it had when the job began.
-    session: (PathBuf, String, u64),
+    journal: Arc<Journal>,
     identity: IdentityBlock,
     folders: Folders,
     gate: Arc<Gate>,
@@ -224,31 +218,24 @@ impl Work {
     fn pictures(&self, files: &mut Vec<Out>) -> Result<Vec<Vec<u8>>, Stop> {
         self.at(PictureStep::Reads);
         let (solve, mut stop) = (self.wish.solve, || self.gate.ended());
-        let (folder, session, actions) = &self.session;
-        let prefix = Prefix::capture(folder, &mut stop);
+        let inputs = self.journal.read(&mut stop);
         self.go()?;
-        if !prefix.is_ok_and(|prefix| prefix.session == *session && prefix.actions >= *actions) {
-            return Err(fails(UNREAD));
-        }
-        let reader = self.history.lock().unwrap_or_else(PoisonError::into_inner).take().ok_or(Stop::Ended)?;
-        let history = reader.history();
-        drop(reader);
-        let whole = |history: &History| history.damaged.is_none() && history.transactions.len() as u64 >= *actions;
-        let inputs = self.source.clone().with(history.ok().filter(whole).ok_or_else(|| fails(UNREAD))?);
+        let inputs = inputs.ok_or_else(|| fails(UNREAD))?;
         let steps = inputs.steps(solve, &mut stop, |_| fails(UNREAD));
         self.go()?;
-        *files = self.shown(steps?.0, files).ok_or_else(|| fails("That step is not one of this solve."))?;
+        let steps = steps?.into_iter().map(|(entry, _)| entry).collect();
+        *files = self.shown(steps, files).ok_or_else(|| fails("That step is not one of this solve."))?;
         let _ = self.words.send(Word::Steps(files.clone()));
 
         let full = Array::u8s(vec![SLOTS as u64], &full_set());
         let (exact, mut pictures) = (inputs.exact(), Vec::new());
-        let keep = files.iter().filter_map(|file| file.entry).collect();
-        let draw = |entry, state: PositionState, _| {
-            let key = Key { film_id: 0, position: pictures.len() as u64, entry };
+        let places: Vec<FilmPlace> = files.iter().filter_map(|file| file.entry).map(FilmPlace::after).collect();
+        let draw = |place: FilmPlace, state: PositionState| {
+            let key = Key { film_id: 0, position: pictures.len() as u64, entry: place.entry, whole: true };
             pictures.push(self.draw(Build { key, recipe: state.into(), exact: exact.clone() }, &full)?);
             Ok(false)
         };
-        let replayed = inputs.at(solve, keep, false, &mut stop, draw, |_| fails(UNREAD));
+        let replayed = inputs.states(&places, &mut stop, draw, |_| fails(UNREAD));
         self.go()?;
         replayed?;
         if pictures.len() == files.len() { Ok(pictures) } else { Err(fails(UNREAD)) }
@@ -361,7 +348,7 @@ struct Running {
     size: (u32, u32),
     camera: [f32; 16],
     gate: Arc<Gate>,
-    history: Arc<Mutex<Option<HistoryReader>>>,
+    journal: Arc<Journal>,
     words: Receiver<Word>,
     pixels: Sender<Vec<u8>>,
     thread: JoinHandle<()>,
@@ -474,7 +461,7 @@ impl Pictures {
     /// The session ends. A job that writes already goes on without it.
     pub(crate) fn on_session_end(&mut self, backend: Option<&mut Backed>) {
         if let Some(run) = &self.running {
-            drop(run.history.lock().unwrap_or_else(PoisonError::into_inner).take());
+            run.journal.release();
         }
         self.stop(backend, "cancelled", Some(CLOSED));
     }
@@ -636,16 +623,15 @@ impl ShellHost {
         let layer = turns.layer().map_err(|e| (M6H_E_HOST, e))?;
         let record = layer.solve_record(solve).map_err(|_| bad("There is no record of that solve.".to_owned()))?;
         let of = wanted(&record, solve, of).map_err(|why| bad(why.to_owned()))?;
-        let session = (folder, layer.revision().session.clone(), layer.position().order);
-        let (source, history) = (film_source(layer), Arc::new(Mutex::new(Some(layer.store().history_reader()))));
+        let journal = Arc::new(Journal::of(layer, &folder));
 
         let (words, from_thread) = channel();
         let (to_thread, pixels) = channel();
         let gate = Arc::<Gate>::default();
-        let (watch, kept) = (self.pictures.watch.clone(), (gate.clone(), history.clone()));
+        let (watch, kept) = (self.pictures.watch.clone(), (gate.clone(), journal.clone()));
         let files = names.iter().map(|name| Out::new(name)).collect();
         let wish = Wish { solve, of, names, agreed, size };
-        let work = Work { wish, source, history, session, identity, folders, gate, words, pixels, watch };
+        let work = Work { wish, journal, identity, folders, gate, words, pixels, watch };
         let thread = Builder::new().name("c600-pictures".to_owned()).spawn(move || work.run());
         let thread = thread.map_err(|e| (M6H_E_HOST, format!("no thread for the picture: {e}")))?;
         let job = self.pictures.report.job + 1;
@@ -655,7 +641,7 @@ impl ShellHost {
             size,
             camera,
             gate: kept.0,
-            history: kept.1,
+            journal: kept.1,
             words: from_thread,
             pixels: to_thread,
             thread,

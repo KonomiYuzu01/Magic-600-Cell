@@ -33,7 +33,7 @@ use c600_render::abi::{Sa2Pane, Sa2PickRow, Sa2ReferenceRow, MAX_POSES, PANE_ANT
 use c600_render::{backend::PickTicket, RenderBackend};
 use c600_render_ffi::{DllCore, ReferenceFunctions};
 use crate::evidence;
-use crate::films::{Drawn, Recipe};
+use crate::films::{Drawn, Film, Recipe};
 use crate::further_views::Open;
 use crate::services::text;
 use crate::{host_error, utf8, with_host, Failure, Pane, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_UNAVAILABLE, M6H_PANES_MAX};
@@ -54,15 +54,25 @@ pub struct PastStats {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Key { pub film_id: u64, pub position: u64, pub entry: u64 }
+pub(crate) struct Key {
+    pub film_id: u64, pub position: u64, pub entry: u64,
+    /// Whether the picture is the state after the whole action `entry`, and not one inside its turns.
+    pub whole: bool,
+}
 /// The state of a picture, with which a click in it is answered.
-pub(crate) enum Stood { Labels(Vec<i32>), Poses(Vec<i32>, Arc<[Pose]>, Arc<Exact>) }
+pub(crate) enum Stood { Labels(Arc<[i32]>), Poses(Arc<[i32]>, Arc<[Pose]>, Arc<Exact>) }
 /// What the newest submitted frame drew in the record panes: its frame, the slot, and the picture with its state.
 #[derive(Clone)]
 struct Seen { frame: u64, handle: u64, stamp: Stamp, stood: Arc<Stood> }
 struct Click { view: String, seen: Seen, hit: Option<(Sa2PickRow, Sa2ReferenceRow)> }
 #[derive(Clone, Debug)]
 pub(crate) struct Stamp { key: Key, digest: String, raw: [u8; 32] }
+impl Stamp {
+    fn named(&self) -> Option<evidence::Earlier> {
+        let Key { film_id, position, entry, whole } = self.key;
+        whole.then_some((film_id, position, entry, self.raw))
+    }
+}
 pub(crate) struct Job { pub key: Key, pub recipe: Recipe, pub exact: Option<Arc<Exact>> }
 pub(crate) struct Built { stamp: Stamp, stood: Arc<Stood>, pub bundle: EngineBundle, bundle_bytes: usize, gpu_bytes: usize, build_ns: u64 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,7 +132,7 @@ struct PendingDrawn { stamp: FrameStamp, verified: Option<Stamp> }
 
 #[derive(Default)]
 struct Mailbox {
-    pending: Option<Job>, building: Option<Key>, finished: Option<Built>, closed: bool,
+    pending: Option<Job>, building: Option<Key>, finished: Option<Built>, failed: Option<Key>, closed: bool,
     builds: u64, last_build_ns: u64, last_bundle_bytes: usize,
     peak_jobs: usize, peak_bundles: usize, peak_queued_bytes: usize,
 }
@@ -149,6 +159,8 @@ impl Worker {
         let thread = std::thread::Builder::new().name("c600-past-bundle".into()).spawn(move || {
             let (lock, wake) = &*worker_shared;
             let mut cached: Option<Arc<Exact>> = None;
+            // The newest picture of a tape, from which the next one is often near.
+            let mut last = None;
             loop {
                 let mut job = {
                     let mut m = lock.lock().unwrap();
@@ -163,16 +175,25 @@ impl Worker {
                     if m.closed { m.building = None; return; }
                     if let Some(newer) = m.pending.take() { job = newer; m.building = Some(job.key.clone()); m.note_peak(); }
                 }
-                if job.exact.is_none() && job.recipe.poses.is_some() {
+                if job.exact.is_none() && job.recipe.has_poses() {
                     if cached.is_none() { cached = crate::preload::load_exact(&assets).ok(); }
                     job.exact = cached.clone();
                 }
+                if let Some((moment, labels)) = &last { job.recipe.go_from(moment, labels); }
+                let (key, moment) = (job.key.clone(), job.recipe.moment());
                 let result = build_bundle(&identity, &full, job);
+                last = match result.as_ref().map(|built| &*built.stood) {
+                    Ok(Stood::Labels(labels)) => moment.map(|moment| (moment, labels.clone())),
+                    _ => None,
+                };
                 let mut m = lock.lock().unwrap();
                 m.building = None;
-                if let Ok(built) = result {
-                    (m.builds, m.last_build_ns, m.last_bundle_bytes) = (m.builds + 1, built.build_ns, built.bundle_bytes);
-                    if m.pending.is_none() && !m.closed { m.finished = Some(built); m.note_peak(); }
+                match result {
+                    Ok(built) => {
+                        (m.builds, m.last_build_ns, m.last_bundle_bytes) = (m.builds + 1, built.build_ns, built.bundle_bytes);
+                        if m.pending.is_none() && !m.closed { m.finished = Some(built); m.note_peak(); }
+                    }
+                    Err(_) => m.failed = Some(key),
                 }
             }
         }).ok()?;
@@ -190,6 +211,7 @@ impl Worker {
         if keep.is_none_or(|k| m.finished.as_ref().is_some_and(|b| &b.stamp.key != k)) { m.finished = None; }
     }
     fn on_way(&self, key: &Key) -> bool { self.shared.0.lock().unwrap().on_way(key) }
+    fn take_failed(&self) -> Option<Key> { self.shared.0.lock().unwrap().failed.take() }
     fn take_finished(&self) -> Option<Built> { self.shared.0.lock().unwrap().finished.take() }
     fn restore_finished(&self, built: Built) {
         let mut m = self.shared.0.lock().unwrap();
@@ -218,9 +240,18 @@ pub(crate) struct Past {
     slots: Slots, submitted: VecDeque<FramePast>, confirmed_ref_rects: Vec<Sa2Pane>,
     pending_drawn: VecDeque<PendingDrawn>, seen: Option<Seen>, /// The clicks that wait for their answer; `None` for one whose picture went away.
     picks: BTreeMap<u64, Option<Click>>, last_upload_ns: u64,
+    /// What the tests have as the time of a replay.
+    pub(crate) now: Option<Instant>,
 }
 
 impl Past {
+    pub(crate) fn time(&self) -> Instant { self.now.unwrap_or_else(Instant::now) }
+    /// Whether the picture that `film` stands at was in a frame; none while no pane shows the film.
+    pub(crate) fn stands(&self, film: &Film) -> Option<bool> {
+        let key = film.key().filter(|_| self.bound && self.has_pane(&film.view))?;
+        let held = [&self.slots.next, &self.slots.shown].into_iter().flatten().find(|slot| slot.stamp.key == key);
+        Some(held.is_some_and(|slot| slot.phase != Phase::Uploaded))
+    }
     fn has_pane(&self, view: &str) -> bool { self.panes.iter().any(|p| p.as_deref() == Some(view)) }
     pub(crate) fn active_slot_for(&self, view: &str) -> Option<u64> {
         self.active_film.as_ref().filter(|(_, v)| v == view)?;
@@ -289,17 +320,20 @@ impl Past {
         self.submitted.push_back(FramePast { sequence, frame_id, drawn: active, ref_rects: references.iter().map(Pane::rect).collect() });
         while self.submitted.len() > SUBMITTED_LIMIT { self.submitted.pop_front(); }
     }
-    /// The earlier state in the newest submitted frame.
+    /// The earlier state in the newest submitted frame, as far as the record can name it: by its action and the digest that
+    /// the journal has of that. A picture inside the turns of an action has no such name.
     pub(crate) fn submitted_state(&self) -> Option<evidence::Earlier> {
-        self.submitted.back()?.drawn.as_ref().map(|(_, _, s)| (s.key.film_id, s.key.position, s.key.entry, s.raw))
+        self.submitted.back()?.drawn.as_ref().and_then(|(_, _, s)| s.named())
     }
     pub(crate) fn flush_drawn(&mut self, open: &mut Open, recorded: &mut evidence::Host) {
         while let Some(item) = self.pending_drawn.pop_front() {
             let Some(film) = open.film.as_mut() else { continue };
             match item.verified.filter(|s| s.key.film_id == film.id) {
-                Some(s) => if film.set_drawn(Some(Drawn { position: s.key.position, entry: s.key.entry, digest: s.digest })) {
-                    recorded.past(&item.stamp, (s.key.film_id, s.key.position, s.key.entry, s.raw));
-                },
+                Some(s) => {
+                    let named = s.named();
+                    let new = film.set_drawn(Some(Drawn { position: s.key.position, entry: s.key.entry, digest: s.digest }));
+                    if let Some(state) = named.filter(|_| new) { recorded.past(&item.stamp, state); }
+                }
                 None => { film.set_drawn(None); }
             }
         }
@@ -336,7 +370,8 @@ fn pose_digest(exact: &Exact, pose_ids: &[i32], poses: &[Pose]) -> Result<(Strin
 
 pub(crate) fn build_bundle(identity: &IdentityBlock, full: &Array, job: Job) -> Result<Built, String> {
     let started = Instant::now();
-    let (values, poses) = job.recipe.materialize();
+    let written = job.recipe.written();
+    let (values, poses) = job.recipe.materialize().ok_or("no such turns in the record")?;
     let rev = |identity, mode, digest| RevisionRef {
         session: "record".into(), epoch: 1, identity, mode, head: job.key.entry,
         state: job.key.entry, workspace: 1, protection: 0, digest,
@@ -349,6 +384,7 @@ pub(crate) fn build_bundle(identity: &IdentityBlock, full: &Array, job: Job) -> 
                 .collect::<Result<_, _>>()?;
             let arr = Array::u32s(vec![SLOTS as u64], &u32s);
             let (digest, raw) = (arr.desc.digest.clone(), hex32(&arr.desc.digest).ok_or("invalid label digest")?);
+            if written.is_some_and(|written| written != digest) { return Err("the journal has another state there".into()); }
             let revision = rev(identity.clone(), Mode::JumbleOff, digest.clone());
             let arrays = [("labels", arr), ("visibility", full.clone()), ("interaction", full.clone())]
                 .into_iter().map(|(n, array)| BoundArray { name: n.into(), revision: revision.state, array }).collect();
@@ -398,21 +434,26 @@ impl ShellHost {
         }
     }
     pub(crate) fn sync_past_request(&mut self) {
-        if !self.past.bound { return; }
         let Some(open_arc) = self.further.upgrade() else {
             if self.past.active_film.is_some() || self.past.slots.any() { self.past.retire_all(&mut self.host.backend); }
             return;
         };
         let Ok(mut open) = open_arc.try_lock() else { return };
         self.past.flush_drawn(&mut open, &mut self._recorded);
-        let current = open.film.as_mut().map(|f| (f.id, f.view.clone(), f.current_recipe()));
+        if let Some(film) = open.film.as_mut() {
+            film.poll();
+            if let Some(key) = self.past.worker.as_ref().and_then(Worker::take_failed) { film.break_at(&key); }
+            film.tick(self.past.stands(film), self.past.time());
+        }
+        if !self.past.bound { return; }
+        let current = open.film.as_ref().map(|f| (f.id, f.view.clone(), f.key().zip(f.recipe())));
         drop(open);
         match current {
-            Some((id, view, pic)) if self.past.has_pane(&view) => {
+            Some((id, view, picture)) if self.past.has_pane(&view) => {
                 if self.past.active_film.as_ref().is_some_and(|(old, _)| *old != id) { self.past.retire_all(&mut self.host.backend); }
                 self.past.active_film = Some((id, view));
-                if let Some((position, entry, recipe)) = pic {
-                    self.past.ensure_wanted(&self.geometry, &self.assets, Key { film_id: id, position, entry }, recipe, &mut self.host.backend);
+                if let Some((key, recipe)) = picture {
+                    self.past.ensure_wanted(&self.geometry, &self.assets, key, recipe, &mut self.host.backend);
                 }
             }
             _ if self.past.active_film.is_some() || self.past.slots.any() => self.past.retire_all(&mut self.host.backend),
@@ -599,4 +640,17 @@ pub unsafe extern "C" fn m6h_pick_record_request(handle: *mut ShellHost, x: u32,
 #[no_mangle]
 pub unsafe extern "C" fn m6h_pick_record_poll(handle: *mut ShellHost, ticket: u64) -> i32 {
     unsafe { with_host(handle, |s| s.pick_record_poll(ticket)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Never: the record of a unit names a picture by an action whose digest in the journal is another one.
+    #[test]
+    fn only_the_state_after_a_whole_action_has_a_name_in_the_record() {
+        let stamp = |whole| Stamp { key: Key { film_id: 3, position: 2, entry: 7, whole }, digest: String::new(), raw: [9; 32] };
+        assert_eq!(stamp(true).named(), Some((3, 2, 7, [9; 32])));
+        assert_eq!(stamp(false).named(), None);
+    }
 }

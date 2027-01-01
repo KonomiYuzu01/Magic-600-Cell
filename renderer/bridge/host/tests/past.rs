@@ -4,6 +4,7 @@
 
 mod clock;
 mod pictures;
+mod replay;
 
 use std::collections::BTreeSet;
 use std::ffi::{c_char, c_void};
@@ -1836,7 +1837,9 @@ fn rph_07_rapid_seeks_bound_queued_memory_and_avoid_frame_thread_copies() {
             weaks.push(Arc::downgrade(&arc));
             drop(arc);
         }
-        let alive = weaks.iter().filter(|w| w.strong_count() > 0).count();
+        // A picture that is a kept state itself is no copy of it.
+        let alive = weaks.iter().filter(|w| w.strong_count() > 0).map(|w| w.as_ptr() as *const i32 as usize);
+        let alive = alive.collect::<BTreeSet<_>>().len();
         peak_alive = peak_alive.max(alive);
     }
     release.store(true, Ordering::Release);
