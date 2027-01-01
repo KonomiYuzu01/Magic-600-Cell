@@ -1871,7 +1871,7 @@ class ShellDocks(unittest.TestCase):
     named panel stays shut (Frame.cs), which left both Solve docks shut until B4a."""
 
     def test_every_dock_panel_a_layout_names_is_on_that_side(self):
-        chrome = text(PROJECT / "ShellChrome.cs")
+        chrome = text(PROJECT / "ShellChrome.cs") + text(PROJECT / "ShellParts.cs")
         placed = {}
         for side, panel in re.findall(r"\(DockSide\.(\w+), \"([\w.]+)\"", chrome):
             placed.setdefault(panel, set()).add(side.lower())
