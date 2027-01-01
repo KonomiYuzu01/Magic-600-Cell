@@ -1,0 +1,14 @@
+edition "6cs-1";
+module example_trend requires [];
+
+# N after each step since Jumble went on. Research wrote the numbers here; the N of a step stays what it is.
+export view draw() -> Unit effects [view] {
+    let step = 0;
+    let steps = list<Nat>();
+    let all_n = list<Nat>();
+    let rows = repeat(length(steps), list<record { n: Nat, step: Nat }>(), fn(done: List<record { n: Nat, step: Nat }>) -> List<record { n: Nat, step: Nat }> {
+        let at = length(done);
+        return push(done, record { n = index(all_n, at), step = index(steps, at) });
+    });
+    return publish_view(record { cuts = list<Nat>(step, exact_add(step, 1)), edges = list<List<Nat>>(), ink = list<Text>("text.dim", "accent.strong", "text.dim"), kind = "none", label = "n", layout = "xy", link = "", radii = list<Nat>(), rows = rows, size = "", status = "", v = 1, value = "step", x = "step", y = "n" });
+}
