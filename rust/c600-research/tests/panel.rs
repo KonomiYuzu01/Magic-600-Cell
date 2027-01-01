@@ -9,7 +9,7 @@
 //! LP5 tests through the rows R10 serves, R9's obligation export and R8's preflight and archived runs, and their docs
 //! carry those tests' PHS.62 markers; the other two tests name none. What is not run: the panel's look, layout, text
 //! and motion (ADR-D02, K2); a commit's cancellation of a queued row (a research session has no commit route, since
-//! `operation.preview` is the solving profile's); `session.branch.select`, which the command layer does not build; Lean,
+//! `operation.preview` is the solving profile's); `session.branch.select`, which needs a second line; Lean,
 //! which no test runs (LP5-2). `job.stop` ends a queued row and a running check here (K2 P1 built it, K2 P8 uses it).
 //! The reopened sessions are on the product's disk, in the scratch folder.
 //!
@@ -436,7 +436,7 @@ fn panel_driver_end_to_end() {
         assert_eq!(palette.answer(row.id, &c600_command::Binding::Computed), Some(Ok(())), "{}", row.id);
     }
     for id in H08_ROWS {
-        // The command layer builds no `session.branch.select`, and `job.stop` has no job to end yet.
+        // A research session has no other line for `session.branch.select`, and `job.stop` has no job to end yet.
         let answer = palette.answer(id, &c600_command::Binding::Computed);
         let why = if id == "job.stop" { code::JOB_NOT_LIVE } else { code::ROW_NOT_BUILT };
         assert_eq!(answer, Some(Err(why)), "{id}");

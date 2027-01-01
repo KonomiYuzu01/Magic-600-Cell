@@ -38,6 +38,12 @@ use crate::layer::HistoryPosition;
 use crate::macros::{Alphabet, Macro};
 use crate::receipt::{code, Error, Revision};
 
+/// No proved path joins the session's head and the log's saved state (chapter 13: a target branch lacks a proved
+/// journal navigation path): the log does not start at this session's start, or the line from the head back to the start
+/// crosses a node that holds no retained word, or the way to the log's saved step
+/// leads through Jumble.
+pub const BRANCH_PATH_UNPROVED: &str = "KN4:input.branch_path_unproved";
+
 /// `file.document.new {kind}`: a new untitled document, a log, a script or a notebook.
 pub const DOCUMENT_NEW_ROW: &str = "file.document.new";
 /// `file.document.open {file}`: a file read into a tab.

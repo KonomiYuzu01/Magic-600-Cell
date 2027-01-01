@@ -17,7 +17,7 @@ mod walk;
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_session_inventory};
-use c600_shell_host::results::{m6h_job_result, m6h_jobs};
+use c600_shell_host::results::{m6h_job_result, m6h_jobs, m6h_receipts};
 use c600_shell_host::services::{
     m6h_document, m6h_documents, m6h_edit_document_on, m6h_invoke_on, m6h_open_folder, m6h_services, needs, Needs,
     SAVES,
@@ -186,6 +186,12 @@ impl Run {
         json::object([("opening", at(&inventory, "opening").clone()), part]).canonical()
     }
     fn invoke(&self, row: &str, args: Value) -> Value {
+        let answer = self.asked(row, args);
+        assert!(!matches!(at(&answer, "status/name").as_str(), Some("failed" | "refused")), "{answer:?}");
+        answer
+    }
+    /// What `row` answers, also where it is refused.
+    fn asked(&self, row: &str, args: Value) -> Value {
         let expected = matches!(needs(row), Some(Needs::Document | Needs::Unsaved))
             .then(|| self.expected(args.get("document").and_then(Value::as_str)));
         let args = args.canonical();
@@ -205,9 +211,32 @@ impl Run {
                 None => m6h_invoke(self.0, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job),
             }
         });
-        let answer = self.answer();
-        assert!(!matches!(at(&answer, "status/name").as_str(), Some("failed" | "refused")), "{answer:?}");
-        answer
+        self.answer()
+    }
+    /// The receipt of the row that `answer` is of, once it has ended.
+    fn ended(&self, answer: &Value) -> Value {
+        for _ in 0..60_000 {
+            self.ok(unsafe { m6h_receipts(self.0, 0, ptr::null_mut()) });
+            let receipts = self.answer();
+            let mut of = at(&receipts, "receipts").as_array().unwrap().iter();
+            if let Some(one) = of.find(|one| at(one, "command") == at(answer, "command")) {
+                return one.clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            self.ok(unsafe { m6h_pump(self.0) });
+        }
+        panic!("it does not end: {answer:?}")
+    }
+    /// The value that the job of the row that `answer` is of gave.
+    fn result(&self, answer: &Value) -> Value {
+        let receipt = self.ended(answer);
+        assert_eq!(at(&receipt, "code"), &Value::Null, "{receipt:?}");
+        let of = |key| at(&receipt, key).as_str().unwrap();
+        let (command, digest) = (of("command"), of("result/digest"));
+        self.ok(unsafe {
+            m6h_job_result(self.0, command.as_ptr(), command.len(), ptr::null(), 0, digest.as_ptr(), digest.len())
+        });
+        at(&self.answer(), "value").clone()
     }
     fn key(&self) {
         let key = "KeyJ";
@@ -862,6 +891,52 @@ fn jumble_journal_exits_and_reopens_in_its_own_mode() {
     assert_eq!(at(&run.status(), "revision/mode"), &text("jumble_off"));
     run.invoke("app.exit", json::object([]));
     run.close();
+}
+
+/// W13: a solve that had Jumble on goes into a log as any other. Its check turns every step again under the session's own
+/// menu and says the poses that the log ends with, and why an import can not take it over; the exit leaves the solve's own log.
+#[test]
+fn a_solve_that_had_jumble_on_is_exported_checked_and_left_with_its_log() {
+    let tmp = Temp::new("jumble-log");
+    let (folder, docs) = (tmp.0.join("solve"), tmp.0.join("docs"));
+    fs::create_dir(&docs).unwrap();
+    let run = Run::new();
+    run.create(&folder);
+    run.open_folder(&docs);
+    let none = || json::object([]);
+    let now = || at(&run.status(), "revision").clone();
+    let checked = |file: &str| {
+        let args = [("history", text("session")), ("format", text("c600log")), ("destination", text(file))];
+        run.ended(&run.invoke("file.log.export", json::object(args)));
+        run.result(&run.invoke("file.log.check", json::object([("file", text(file))])))
+    };
+    run.key();
+    let labels = at(&now(), "digest").clone();
+    run.invoke("jumble.on", json::object([("revision", now())]));
+    run.key();
+    let poses = at(&now(), "digest").clone();
+    let check = checked("docs/on.c600log");
+    let ends = ["passed", "state", "poses"].map(|key| at(&check, key));
+    assert_eq!(ends, [&Value::Bool(true), &Value::Null, &poses]);
+    let unproved = text("KN4:input.branch_path_unproved");
+    assert_eq!(at(&check, "no_import/code"), &unproved);
+    let file = json::object([("file", text("docs/on.c600log")), ("sha256", at(&check, "sha256").clone())]);
+    let import = run.asked("file.log.import", json::object([("checked", file), ("confirm", Value::Bool(true))]));
+    assert_eq!((at(&import, "status/error/code"), at(&now(), "digest")), (&unproved, &poses));
+
+    run.invoke("session.undo", step(&run.status(), "undo"));
+    run.invoke("jumble.off", json::object([("revision", now())]));
+    let check = checked("docs/off.c600log");
+    assert_eq!((at(&check, "passed"), at(&check, "state")), (&Value::Bool(true), &labels));
+    assert_eq!((check.get("poses"), at(&check, "no_import/code")), (None, &unproved));
+
+    run.invoke("app.exit", none());
+    run.close();
+    let check = json::parse(read(|b, n, s| unsafe { m6h_check(run.0, b, n, s) }).as_bytes()).unwrap();
+    let own = fs::read(folder.join(SAVES).join("session.c600log")).expect("the solve's own log");
+    assert_eq!(at(&check, "log/file"), &text("session.c600log"));
+    assert_eq!(at(&check, "log/sha256"), &text(&c600_digest::sha256_hex(&own)));
+    assert_eq!(at(&check, "log/unwritten"), &Value::Null);
 }
 
 /// The notes of time and origin beside a session's journal, as lines; none without a file.

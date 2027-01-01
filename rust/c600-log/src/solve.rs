@@ -1,11 +1,12 @@
 //! What a log carries of a solve beside its moves (P3-H; ADR-D01.2, .65 and .78): goals, the names and states of lines and
-//! the line that stands, stretches, the solver's plan and the layers of locks.
+//! the line that stands, stretches, the solver's plan, the layers of locks and the steps with Jumble on.
 //!
 //! Each kind is an extension of the record (FP.10), written only where the solve has any, so that a log without them keeps its
-//! bytes. A reader that does not know one keeps it unread, but for the closed layers: these it must refuse, or it would open
-//! the solve unlocked. They are an addition and give the protected orbits of a log no other meaning: a build that does not
-//! know them refuses the file, and none reads it without them. A known extension that is damaged is a problem of the step `format`, required or not, and nothing of
-//! the log is taken over. The form of an extension never changes: another form gets another name.
+//! bytes. A reader that does not know one keeps it unread, but for two, without which it must refuse the log: without the
+//! closed layers it would open the solve unlocked, and without the steps with Jumble on ([`jumble`]) at another state. The
+//! layers are an addition and give the protected orbits of a log no other meaning. A known extension that is damaged is a
+//! problem of the step `format`, required or not, and nothing of the log is taken over. The form of an extension never
+//! changes: another form gets another name.
 //!
 //! An action is named by the id of its entry in the move history, and the start by null. Where a time is meant and not an
 //! action, it is the number of the entries that stood before it, since not every action has an entry.
@@ -22,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use c600_kernel::json::Value;
 use c600_kernel::{ORBITS, PIECES, SLOTS};
 
+use crate::jumble::{self, Jumble, Kind};
 use crate::log::{Extension, MoveAction, MoveEntry};
 use crate::problem::Problem;
 use crate::wire::{nat, object, read_nat, text_or_null, Fields};
@@ -47,6 +49,8 @@ pub struct Parts {
     pub groups: BTreeMap<String, Group>,
     /// In the order of their solves.
     pub plans: Vec<Plan>,
+    /// The steps with Jumble on, or `None` for a solve that never had it on.
+    pub jumble: Option<Jumble>,
 }
 
 /// A goal: every step made in its time belongs to it, on whatever line.
@@ -172,8 +176,14 @@ struct Known {
 
 /// In the order of their names, in which a record has them too. So the lines are read before what names them, and the closed
 /// layers before the open ones.
-const KNOWN: [Known; 6] = [
+const KNOWN: [Known; 7] = [
     Known { name: "solve.goals", required: false, write: write_goals, read: read_goals },
+    Known {
+        name: jumble::NAME,
+        required: true,
+        write: jumble::write,
+        read: |value, at, moves, parts| jumble::read(value, at, moves.entries, parts),
+    },
     Known { name: "solve.lines", required: false, write: write_lines, read: read_lines },
     Known {
         name: "solve.locks.closed",
@@ -208,16 +218,25 @@ pub(crate) fn write(parts: &Parts) -> impl Iterator<Item = Extension> + '_ {
 /// Checks that the extensions `written` of `parts` say the same to a reader, so that nobody writes a log that no one reads.
 pub(crate) fn check(parts: &Parts, written: Vec<Extension>, moves: &[MoveEntry]) -> Result<(), Problem> {
     if written.is_empty() {
-        return Ok(());
+        return said(parts, moves);
     }
     let (again, _) = read(written, moves)?;
     let message = "these parts of the solve have no form in a log";
     (again == *parts).then_some(()).ok_or_else(|| Problem::format("extensions", message))
 }
 
+/// A node of a step with Jumble on, whose row is missing, would say nothing of what it did.
+fn said(parts: &Parts, moves: &[MoveEntry]) -> Result<(), Problem> {
+    if parts.jumble.is_none() && jumble::stands_in(moves) {
+        let message = "the move history has steps with Jumble on, and the extension `solve.jumble` is missing";
+        return Err(Problem::format("extensions", message));
+    }
+    Ok(())
+}
+
 /// Reads the known ones of a log's extensions, whose move history was checked before, and returns the others.
 pub(crate) fn read(extensions: Vec<Extension>, moves: &[MoveEntry]) -> Result<(Parts, Vec<Extension>), Problem> {
-    let (moves, mut parts, mut others) = (Moves::new(moves), Parts::default(), Vec::new());
+    let (entries, moves, mut parts, mut others) = (moves, Moves::new(moves), Parts::default(), Vec::new());
     for (i, extension) in extensions.into_iter().enumerate() {
         let Some(known) = KNOWN.iter().find(|known| known.name == extension.name) else {
             others.push(extension);
@@ -234,6 +253,7 @@ pub(crate) fn read(extensions: Vec<Extension>, moves: &[MoveEntry]) -> Result<(P
             return Err(Problem::format(at, "an extension that holds nothing is not written"));
         }
     }
+    said(&parts, entries)?;
     Ok((parts, others))
 }
 
@@ -269,11 +289,11 @@ impl<'a> Moves<'a> {
         Moves { entries, at, over }
     }
 
-    /// Whether a stretch can go from the entry `first` to the entry `last`: both turn, and the way to the last one leads over
-    /// the first.
+    /// Whether a stretch can go from the entry `first` to the entry `last`: both are steps of the solver's, and the way to the
+    /// last one leads over the first.
     pub fn joins(&self, first: &str, last: &str) -> bool {
-        let turned = |id| self.turned(id, "").ok();
-        turned(first).zip(turned(last)).is_some_and(|(first, last)| self.leads(first, last))
+        let step = |id| self.step(id, "").ok();
+        step(first).zip(step(last)).is_some_and(|(first, last)| self.leads(first, last))
     }
 
     /// How many entries stood once the node `id` did, or none for the start.
@@ -288,11 +308,15 @@ impl<'a> Moves<'a> {
         Some(count).filter(|n| *n <= self.entries.len() as u64).ok_or_else(|| Problem::format(at, message))
     }
 
-    /// The commit or partial undo `id`, by its place in the history.
-    fn turned(&self, id: &str, at: &str) -> Result<usize, Problem> {
-        let turned = |i: &usize| matches!(self.entries[*i].action, MoveAction::Commit(_) | MoveAction::PartialUndo(_));
-        let found = self.at.get(id).copied().filter(turned);
-        found.ok_or_else(|| Problem::format(at, "a commit or a partial undo is named here"))
+    /// The step of the solver's `id`, by its place in the history: a commit, a partial undo, a crossing, a turn with Jumble on
+    /// or an exit.
+    fn step(&self, id: &str, at: &str) -> Result<usize, Problem> {
+        let step = |i: &usize| match &self.entries[*i].action {
+            MoveAction::Commit(_) | MoveAction::PartialUndo(_) => true,
+            action => Kind::of(action).is_some(),
+        };
+        let found = self.at.get(id).copied().filter(step);
+        found.ok_or_else(|| Problem::format(at, "a commit, a partial undo or a step of Jumble is named here"))
     }
 
     /// Whether the way from the start to `last` leads over `first`.
@@ -499,7 +523,7 @@ fn read_stretches(value: &Value, at: &str, moves: &Moves<'_>, parts: &mut Parts)
         let (line_at, first_at, last_at) = (f.path("line"), f.path("first"), f.path("last"));
         let (line, first, last) = (f.text_or_null("line")?, f.text("first")?, f.text("last")?);
         named_line(&line, &line_at, moves, &opened)?;
-        if !moves.leads(moves.turned(&first, &first_at)?, moves.turned(&last, &last_at)?) {
+        if !moves.leads(moves.step(&first, &first_at)?, moves.step(&last, &last_at)?) {
             return Err(Problem::format(last_at, "the way to the last step of a stretch leads over its first"));
         }
         Ok(Stretch { name: f.text_or_null("name")?, line, first, last })

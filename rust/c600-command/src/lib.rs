@@ -698,6 +698,7 @@ pub mod frame;
 pub mod grip;
 pub mod journal;
 pub mod jumble;
+pub mod jumble_engine;
 pub mod keys;
 pub mod layer;
 pub mod macros;
@@ -746,6 +747,7 @@ pub use frame::{FrameChain, FrameStamp, HeadlessFrames, PresentedFrame, ShownPre
 pub use grip::{SlotMap, GRIP_REBIND_ROW, SLOT_MAP_RECORD};
 pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOURNAL_ROW};
 pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
+pub use jumble_engine::JumbleEngine;
 pub use keys::{BindingSpec, KeyMap};
 pub use layer::check::{BuiltCheck, CheckJob, CHECK_ROW};
 pub use layer::completion::{CompletionReading, Moment, MomentKind};
@@ -832,6 +834,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/grip.rs", include_bytes!("grip.rs")),
     ("c600-command/src/journal.rs", include_bytes!("journal.rs")),
     ("c600-command/src/jumble.rs", include_bytes!("jumble.rs")),
+    ("c600-command/src/jumble_engine.rs", include_bytes!("jumble_engine.rs")),
     ("c600-command/src/keys/binding.rs", include_bytes!("keys/binding.rs")),
     ("c600-command/src/keys/chord.rs", include_bytes!("keys/chord.rs")),
     ("c600-command/src/keys/context.rs", include_bytes!("keys/context.rs")),

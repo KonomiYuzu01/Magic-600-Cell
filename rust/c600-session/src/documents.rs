@@ -41,13 +41,14 @@
 //! - Files get their names one after the other in one folder, whatever name leads to it, and independently in others. No
 //!   operation waits for a folder or document without a limit. File operations run outside the document lock.
 //!
-//! Not built: a session with Jumble on (a crossing, a jumble move or an exit) converts to no log
-//! (`KN5:input.row_not_built`); a partial undo and a rollback step convert as what the journal holds, a commit of the
-//! retained word and cursor moves, not as the log's `partial_undo` form; MPUlt check and export need the host's native
-//! profile ([`DocumentStore::set_native_profile`]).
+//! Not built: a partial undo and a rollback step convert as what the journal holds, a commit of the retained word and cursor
+//! moves, not as the log's `partial_undo` form; MPUlt check and export need the host's native profile
+//! ([`DocumentStore::set_native_profile`]), and the check of a log that has steps with Jumble on the session's pinned menu
+//! ([`DocumentStore::set_jumble_engine`]). No import takes over a way that leads through Jumble.
 
 pub mod backup;
 pub(crate) mod generation;
+mod jumble;
 mod lines;
 mod links;
 mod parts;
@@ -67,15 +68,15 @@ use c600_command::assistance::Import;
 use c600_command::customisation::{KeysInForce, OVERLAY_PREFIX};
 use c600_command::documents::{
     CheckedFile, DocumentKind, Documents, ImportPlan, JobEnd, LeftOut, LogFormat, MacroExport, MacroImportPlan,
-    MacroSnap, Made, Opened, Reserved, SESSION_DOCUMENT,
+    MacroSnap, Made, Opened, Reserved, BRANCH_PATH_UNPROVED, SESSION_DOCUMENT,
 };
 use c600_command::layer::branches::OPEN as LINE_OPEN_ROW;
 use c600_command::layer::kept::Boxed;
 use c600_command::layer::marks::SAVE_ROW as MARK_ROW;
 use c600_command::layer::solve_record::SOLVE_NOTE_ROW;
 use c600_command::{
-    class_before, code as layer_code, Error, History, Note, Origin, RecordWrite, StepHistory, Table, Transaction,
-    TransactionKind, UndoClass, DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
+    class_before, code as layer_code, Error, History, JumbleEngine, Note, Origin, RecordWrite, StepHistory, Table,
+    Transaction, TransactionKind, UndoClass, DESK_REDO_ROW, DESK_UNDO_ROW, PARTIAL_UNDO_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_editor::notebook;
@@ -84,7 +85,7 @@ use c600_kernel::{Kernel, Snapshot, Step};
 use c600_log::c600::{self, Compression};
 use c600_log::mpult::{self, NativeProfile};
 use c600_log::{
-    compile, recipe_value, Commit, Compiled, Cursor, CursorAction, DocumentIdentity, Interchange, LayoutAction,
+    compile_with, recipe_value, Commit, Compiled, Cursor, CursorAction, DocumentIdentity, Interchange, LayoutAction,
     LayoutEntry, LayoutStep, Log, MoveAction, MoveEntry, OpenDocument, Problem, Saved, Start, WorkspaceStep,
 };
 
@@ -1149,8 +1150,11 @@ fn block_says(t: &Transaction, kept: &BTreeMap<String, String>) -> Maker {
 /// witness (its normalized recipe, from its pre to its post state), each undo and redo of the move history as a cursor
 /// move to the node it returns to or repeats, each record write, protection change, policy change and workspace
 /// completion of the move history as a workspace node, and each layout-history step and its undo and redo in the
-/// layout history. Both cursors are saved where the session stands. A history that broke, a session of another
-/// model and a session with Jumble on are refused.
+/// layout history. Both cursors are saved where the session stands. A history that broke and a session of another
+/// model are refused.
+///
+/// A crossing, a turn or a word with Jumble on and an exit are nodes too, in their places, and the log's extension for them
+/// says what each did ([`jumble`]; [`c600_log::jumble`]).
 ///
 /// Of the desk's history a log holds the results and not the steps (ADR-D01.80): what stands at the end of all that its
 /// steps, undos and redos wrote, in the same forms, as the last nodes of the moves ([`Desk`]). An arrangement of the
@@ -1221,12 +1225,15 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     let kept = blocks.map(|block| (c600_digest::sha256_hex(block.as_bytes()), block.clone())).collect();
     let mut desk = Desk::default();
     let mut lines = lines::Lines::default();
+    let mut steps = jumble::Steps::default();
     let mut told = Vec::new();
     for t in &history.transactions {
         // An action without an entry of its own says as much as the one before it.
         told.push((t.order, log.moves.len()));
         let stands = t.stands_in(table);
-        if t.kind != TransactionKind::Commit {
+        let jumbled = matches!(t.kind, TransactionKind::JumbleMove | TransactionKind::JumbleWord);
+        let turned = jumbled || t.kind == TransactionKind::Commit;
+        if !turned {
             lines.follow(t, stands, 0, false);
         }
         if (stands.is_none() && of_the_window(t, table)) || desk.took(t) {
@@ -1310,10 +1317,22 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
             | TransactionKind::JumbleMove
             | TransactionKind::JumbleWord
             | TransactionKind::Exit => {
-                return Err(Error::new(
-                    layer_code::ROW_NOT_BUILT,
-                    "a session with Jumble on converts to no log (LP4-14: not built)",
-                ));
+                let scramble = jumble::scrambled(&desk.stands, t);
+                if turned {
+                    lines.follow(t, stands, jumble::Steps::rotations(t).len() as u64, scramble.is_some());
+                }
+                let (what, state) = match t.kind {
+                    TransactionKind::Crossing => (c600_log::jumble::ON, c.state(&genesis.digest)),
+                    TransactionKind::Exit => (c600_log::jumble::OFF, t.post.clone()),
+                    // The labels stay those from before the crossing, as the session keeps them.
+                    _ => (c600_log::jumble::TURN, c.state(&genesis.digest)),
+                };
+                let value = json::object([("row", text(&t.row))]);
+                let node = WorkspaceStep { parent: c.head.clone(), what: what.to_owned(), value };
+                c.node(&mut log, t.order, MoveAction::Workspace(node), state);
+                let entry = c.nodes[&t.order].clone();
+                steps.take(t, entry, &c, (made_by(t, &kept, notes.get(&t.order)), scramble))?;
+                continue;
             }
         };
         let state = c.state(&genesis.digest);
@@ -1324,7 +1343,8 @@ fn noted_log(kernel: &Kernel, table: &Table, history: &History, notes: &BTreeMap
     told.push((u64::MAX, log.moves.len()));
     let model = &genesis.identity.model_id;
     let entries = parts::Entries { c: &c, moves: &log.moves, told: &told, tree: &lines.tree, model };
-    let (solve, unread) = parts::parts(&Passing::formed(history), &entries);
+    let (mut solve, unread) = parts::parts(&Passing::formed(history), &entries);
+    solve.jumble = steps.done(&c);
     log.solve = solve;
     let state = c.state(&genesis.digest);
     for (what, value) in desk.results(&passes) {
@@ -1630,7 +1650,8 @@ struct Check {
     problem: Option<(&'static str, String)>,
     /// How many problems it found.
     problems: usize,
-    plan: Option<ImportPlan>,
+    /// Of a check that passed: the import's plan, or why no import can take the log over.
+    plan: Option<Result<ImportPlan, Error>>,
 }
 
 /// What became of the drafts that the last exit left in the session's own log.
@@ -1666,6 +1687,8 @@ struct Model {
     profile: Option<NativeProfile>,
     /// [`DocumentStore::set_stage_limits`].
     stages: Option<c600_editor::StageLimits>,
+    /// The engine of the steps with Jumble on, under the session's pinned menu.
+    jumble: Option<JumbleEngine>,
 }
 
 /// What a log's `workspace` counts, each only where there is any ([`session_log`]).
@@ -1683,7 +1706,8 @@ struct Written {
 
 /// Why there is no log of the live session.
 enum NoLog {
-    /// No log can say this solve, which is whole in its journal: one with Jumble on, or with more than the form has room for.
+    /// No log can say this solve, which is whole in its journal: one that crossed to Jumble on
+    /// under two twist menus, or one with more than the form has room for.
     Unsaid(Error),
     /// The session does not read, or it is no session of this model.
     Unread(Error),
@@ -1774,7 +1798,7 @@ impl DocumentStore {
     ) -> DocumentStore {
         let _ = place::started();
         DocumentStore {
-            model: Model { kernel, table, profile: None, stages: None },
+            model: Model { kernel, table, profile: None, stages: None, jumble: None },
             history: Arc::new(history),
             files: Arc::from(files),
             own: None,
@@ -1827,6 +1851,12 @@ impl DocumentStore {
         self.model.stages = Some(limits);
     }
 
+    /// The engine of the pinned twist menu, with which a log that has steps with Jumble on is checked. Without it such a log
+    /// binds no state.
+    pub fn set_jumble_engine(&mut self, engine: Option<JumbleEngine>) {
+        self.model.jumble = engine;
+    }
+
     /// Keeps the live session's log and its recovery checkpoints in `own`, apart from the documents, so that no document
     /// names them. Only `file.document.save_as` of the live session puts its log among the documents.
     pub fn set_session_files(&mut self, own: Box<dyn Files>) {
@@ -1840,10 +1870,11 @@ impl DocumentStore {
         self.places = places;
     }
 
-    /// Lets a session that converts to no log, one with Jumble on or with more than a log has room for, exit with its journal
-    /// alone (K2 P3): for a host whose session keeps its journal in a lasting folder. The answer says the second as `no_log`,
-    /// `{"file", "code", "message"}`. When the solve has its own folder (`set_session_files`), unsaved
-    /// documents are kept in `saves/` as texts generations; otherwise unsaved documents stop the exit.
+    /// Lets a session of which no log can be made, as one that would be larger than any reader takes, exit with its journal
+    /// alone (K2 P3; W13): for a host whose session keeps its journal in a lasting folder. The answer says why as `no_log`,
+    /// `{"file", "code", "message"}`, with the file that the solver chose for the log, or null. When the solve has its own
+    /// folder (`set_session_files`), unsaved documents are kept in `saves/` as texts generations; otherwise unsaved documents
+    /// stop the exit.
     pub fn exit_by_journal(&mut self) {
         self.by_journal = true;
     }
@@ -2177,7 +2208,7 @@ fn no_document(document: &str) -> Error {
 fn compiled_json(document: &str, compiled: &Compiled) -> Value {
     let bound = compiled.passed();
     let state = compiled.state().filter(|_| bound).map_or(Value::Null, |s| text(s.digest()));
-    json::object([
+    let answer = json::object([
         ("document", text(document)),
         ("kind", text(DocumentKind::Log.name())),
         ("sha256", text(compiled.bytes_sha256())),
@@ -2185,7 +2216,9 @@ fn compiled_json(document: &str, compiled: &Compiled) -> Value {
         ("bound", Value::Bool(bound)),
         ("state", state),
         ("problems", problems_json(compiled.problems())),
-    ])
+    ]);
+    // A solve that was saved with Jumble on stands at poses and at no state.
+    filled(answer, compiled.poses().filter(|_| bound).map(|poses| ("poses", text(poses))))
 }
 
 /// A script's answer: the editor services diagnose it, a stage under `stages`, and never run it; it binds no state.
@@ -2295,6 +2328,11 @@ impl Live {
 }
 
 impl Model {
+    /// Compiles the bytes of a log, its steps with Jumble on under the pinned menu.
+    fn compile(&self, bytes: &[u8]) -> Compiled {
+        compile_with(&self.kernel, self.jumble.as_ref().map(jumble::Engine).as_ref(), bytes)
+    }
+
     /// The live session's log `bytes` in `format`.
     fn export(&self, bytes: Vec<u8>, format: LogFormat, zipped: bool) -> Result<Vec<u8>, Error> {
         match format {
@@ -2335,11 +2373,11 @@ impl Model {
                     }
                 }
                 let compression = if zipped { Compression::Gzip } else { Compression::None };
-                c600::export(&self.kernel, &compile(&self.kernel, &bytes), compression).map_err(from_problem)
+                c600::export(&self.kernel, &self.compile(&bytes), compression).map_err(from_problem)
             }
             LogFormat::Mpult => {
                 let profile = self.profile.as_ref().ok_or_else(no_profile)?;
-                mpult::export(&self.kernel, profile, &compile(&self.kernel, &bytes), None).map_err(from_problem)
+                mpult::export(&self.kernel, profile, &self.compile(&bytes), None).map_err(from_problem)
             }
         }
     }
@@ -2348,18 +2386,28 @@ impl Model {
     fn check(&self, file: &str, bytes: &[u8]) -> Result<(CheckedFile, Check, Value), Error> {
         let sha256 = sha256_hex(bytes);
         let checked = CheckedFile { file: file.to_owned(), sha256: sha256.clone() };
-        let (format, passed, problems, state, plan) = match self.compile_file(file, bytes) {
+        let (format, problems, state, poses, plan) = match self.compile_file(file, bytes) {
             Ok((format, compiled)) => {
-                let passed = compiled.passed();
-                let plan = match (passed, compiled.log(), compiled.state()) {
-                    (true, Some(log), Some(state)) => Some(self.plan(checked.clone(), log, state)?),
-                    _ => None,
+                let plan = match compiled.log().filter(|_| compiled.passed()) {
+                    // An import is one commit of the standard puzzle's turns, and no such word is known for this way.
+                    Some(log) if leads_through_jumble(log) => {
+                        let why =
+                            "the way to the saved step leads through Jumble, which an import cannot take over; a \
+                                   backup of the session brings such a solve back";
+                        Some(Err(Error::new(BRANCH_PATH_UNPROVED, why)))
+                    }
+                    Some(log) => {
+                        compiled.state().map(|state| self.plan(checked.clone(), log, state)).transpose()?.map(Ok)
+                    }
+                    None => None,
                 };
-                let state = plan.as_ref().map(|plan| plan.state.clone());
-                (Some(format), passed && plan.is_some(), compiled.problems().to_vec(), state, plan)
+                let state = compiled.state().filter(|_| plan.is_some()).map(|state| state.digest().to_owned());
+                let poses = compiled.poses().filter(|_| plan.is_some()).map(str::to_owned);
+                (Some(format), compiled.problems().to_vec(), state, poses, plan)
             }
-            Err(problem) => (format_of(file), false, vec![problem], None, None),
+            Err(problem) => (format_of(file), vec![problem], None, None, None),
         };
+        let passed = plan.is_some();
         let problem = problems.first().map(|p| (p.code, format!("{}: {}", p.at, p.message)));
         let problem = match (passed, problem) {
             (false, None) => Some((code::PERSISTENCE_FORMAT, "the check did not pass".to_owned())),
@@ -2373,7 +2421,12 @@ impl Model {
             ("state", state.map_or(Value::Null, Value::String)),
             ("problems", problems_json(&problems)),
         ]);
-        let answer = filled(answer, plan.as_ref().map(|plan| plan.left_out.told()).into_iter().flatten());
+        let answer = filled(answer, poses.as_deref().map(|poses| ("poses", text(poses))));
+        let answer = match &plan {
+            Some(Ok(plan)) => filled(answer, plan.left_out.told()),
+            Some(Err(why)) => filled(answer, [("no_import", error_json(why))]),
+            None => answer,
+        };
         let problems = problems.len().max(usize::from(!passed));
         Ok((checked, Check { passed, problem, problems, plan }, answer))
     }
@@ -2384,7 +2437,7 @@ impl Model {
         })?;
         let log = match format {
             LogFormat::Log => {
-                let compiled = compile(&self.kernel, bytes);
+                let compiled = self.compile(bytes);
                 // An import takes the turns over and leaves the locks in the file, so the solver would lose a closed one
                 // without noticing.
                 if compiled.log().is_some_and(|log| log.solve.layers.values().any(|layer| layer.on)) {
@@ -2407,7 +2460,7 @@ impl Model {
                 }
             },
         };
-        Ok((format, compile(&self.kernel, &c600_log::write(&log)?)))
+        Ok((format, self.compile(&c600_log::write(&log)?)))
     }
 
     /// The import's plan from a passed compile: the line from the log's start to its saved cursor in the kernel's
@@ -2444,6 +2497,11 @@ impl Model {
             left_out: left_out(log),
         })
     }
+}
+
+/// Whether a step with Jumble on, a crossing or an exit is on the line to the saved step.
+fn leads_through_jumble(log: &Log) -> bool {
+    c600_log::jumble::stands_in(log.line(log.saved.moves.as_deref()))
 }
 
 /// What an import leaves in `log`.
@@ -2848,12 +2906,11 @@ fn write_document(
     })
 }
 
-/// What an answer says of the log that there is none of, `error`, as `no_log`: the file that would have it, and why. With
-/// Jumble on that is how the puzzle is, and there is nothing to say.
-fn unsaid(held: &mut impl Held, error: &Error) -> Result<Option<(&'static str, Value)>, Error> {
-    let file = held.with(|store| Ok(store.session_file().to_owned()))?;
-    let why = (error.code != layer_code::ROW_NOT_BUILT).then(|| filled(error_json(error), [("file", text(&file))]));
-    Ok(why.map(|why| ("no_log", why)))
+/// [`logged`] for a session that has no log, with the reason as `no_log`, and with the file that the solver chose for it and
+/// that does not have it.
+fn kept_without(held: &mut impl Held, why: &Error, chosen: Option<&str>, notice: &Notice) -> Result<Value, Error> {
+    let why = filled(error_json(why), [("file", chosen.map_or(Value::Null, text))]);
+    Ok(filled(logged(held, None, notice)?, [("no_log", why)]))
 }
 
 /// What an answer says about the live session's log, which was written with these bytes at this file, or nowhere.
@@ -2933,7 +2990,7 @@ fn save_session(held: &mut impl Held, destination: Option<Place>) -> Result<Valu
             let Some(input) = snapshot else { return Err(error) };
             pass(Point::Taken);
             input.prepare(None)?.commit(held, Some(&notice))?;
-            return Ok(filled(logged(held, None, &notice)?, unsaid(held, &error)?));
+            return kept_without(held, &error, None, &notice);
         }
         other => other?,
     };
@@ -3056,7 +3113,7 @@ fn compile_document(held: &mut impl Held, document: &str) -> Result<Value, Error
     let model = held.with(|store| Ok(store.model.clone()))?;
     let input = held.input(document)?;
     let answer = match input.kind {
-        DocumentKind::Log => compiled_json(document, &compile(&model.kernel, &input.bytes)),
+        DocumentKind::Log => compiled_json(document, &model.compile(&input.bytes)),
         DocumentKind::Script => script_json(document, input.bytes, model.stages),
         DocumentKind::Notebook => notebook_json(document, input.bytes, model.stages),
     };
@@ -3208,7 +3265,7 @@ fn import_plan(held: &mut impl Held, checked: &CheckedFile) -> Result<ImportPlan
             let (code, message) = check.problem.clone().unwrap_or((code::PERSISTENCE_FORMAT, String::new()));
             return Err(Error::new(code, format!("the file's check did not pass: {message}")));
         }
-        Ok((store.files.clone(), check.plan.clone().expect("a passed check has its plan")))
+        Ok((store.files.clone(), check.plan.clone().expect("a passed check has its plan, or why there is none")?))
     })?;
     if sha256_hex(&files.read(&checked.file)?) != checked.sha256 {
         return Err(Error::new(code::DIGEST_MISMATCH, "the file's bytes changed since its check"));
@@ -3282,14 +3339,14 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
             let mut unwritten = Value::Null;
             let answer = match log {
                 Err(NoLog::Unsaid(error)) if journal => {
-                    let answer = if let Some(input) = snapshot {
+                    let chosen = held.with(|s| Ok(s.saved_as.as_ref().map(|(place, _)| place.name.clone())))?;
+                    if let Some(input) = snapshot {
                         if unsaved > 0 || held.with(|s| Ok(s.drafts.saved_inventory != s.inventory))? {
                             input
                                 .prepare(None)
                                 .and_then(|pending| pending.commit(held, Some(&notice)))
                                 .map_err(|e| report(e, &written))?;
                         }
-                        logged(held, None, &notice)?
                     } else {
                         if unsaved > 0 {
                             let detail = format!(
@@ -3298,9 +3355,8 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
                             return Err(report(Error::new(layer_code::CONFIRMATION_REQUIRED, detail), &written));
                         }
                         forget(held, &mut written, Some(&notice)).map_err(|e| report(e, &written))?;
-                        logged(held, None, &notice)?
-                    };
-                    filled(answer, unsaid(held, &error)?)
+                    }
+                    kept_without(held, &error, chosen.as_deref(), &notice)?
                 }
                 Err(why) => return Err(report(why.into(), &written)),
                 Ok(Written { bytes, says, .. }) => {

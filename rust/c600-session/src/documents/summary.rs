@@ -7,13 +7,15 @@
 //!   line that goes on from an imported solve, whose own steps the log does not have.
 //! - `steps` and `turns` are those of the last solve on the line to the saved state, counted as the record of a solve counts
 //!   them (`c600-command/src/layer/solve_record.rs`): the scramble is none, a partial undo leaves the rest of its step, and
-//!   after a return to a mark the line goes on from there.
+//!   after a return to a mark the line goes on from there. A turn with Jumble on is one, and a crossing and an exit are none.
+//! - `puzzle` is `jumble-on` where Jumble was on in that solve, as the record of a solve says it.
 use super::*;
 use c600_command::layer::marks::RESTORE_ROW;
 use c600_command::macros::MACRO_PREFIX;
 use c600_command::workspace::RecordWrite;
 use c600_command::{LOG_IMPORT_ROW, SCRAMBLE_ROW};
 use c600_kernel::Puzzle;
+use c600_log::jumble::{JumbleAct, JumbleStep};
 use c600_log::{notebooks, DocumentIdentity};
 
 /// The rows whose commit begins another solve, beside a scramble's and an import's.
@@ -106,18 +108,26 @@ fn of_mpult(model: &Model, bytes: &[u8]) -> Option<Summary> {
 }
 
 const PLAIN: &str = "jumble-off";
+const JUMBLED: &str = "jumble-on";
 
 fn of_log(kernel: &Kernel, bytes: &[u8]) -> Option<Summary> {
     let log = c600_log::read(bytes).ok()?;
     let mut says = Summary {
         puzzle: match log.identity.puzzle {
-            Puzzle::Jumbling => Some("jumble-on"),
+            Puzzle::Jumbling => Some(JUMBLED),
             Puzzle::Full => (log.identity == kernel.identity()).then_some(PLAIN),
         },
         left_out: log.workspace.get("left_out").and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok()),
         ..Summary::default()
     };
-    if let Some(steps) = steps(kernel, &log) {
+    let solve = solve(kernel, &log);
+    // Jumble can have been on in the solve only where it was on at all.
+    says.puzzle = says.puzzle.filter(|_| solve.is_some() || log.solve.jumble.is_none());
+    let solve = solve.unwrap_or_default();
+    if solve.jumbled {
+        says.puzzle = Some(JUMBLED);
+    }
+    if let Some(steps) = solve.steps {
         (says.steps, says.turns) = (Some(steps.len() as u64), Some(steps.iter().sum()));
     }
 
@@ -180,32 +190,64 @@ fn writes(action: &MoveAction) -> (Option<&str>, Vec<RecordWrite>) {
     (step.value.get("row").and_then(Value::as_str), all.collect())
 }
 
-/// The turns of each step that stands in the last solve on the line to the saved state, or `None` where the log does not say.
-fn steps(kernel: &Kernel, log: &Log) -> Option<Vec<u64>> {
-    let (line, scrambles) = (line(kernel, log)?, scrambles(kernel, log));
-    let mut steps = Some(Vec::new());
+/// The steps with Jumble on, the crossings and the exits, by their entries.
+fn jumbled(log: &Log) -> BTreeMap<&str, &JumbleAct> {
+    let steps = log.solve.jumble.iter().flat_map(|jumble| &jumble.steps);
+    steps.map(|JumbleStep { entry, act }| (entry.as_str(), act)).collect()
+}
+
+/// The last solve on the line to the saved state.
+#[derive(Default)]
+struct Solve {
+    /// The turns of each step that stands in it, or `None` where the log does not say.
+    steps: Option<Vec<u64>>,
+    /// Whether Jumble was on in it.
+    jumbled: bool,
+}
+
+/// The last solve on the line to the saved state, or `None` where the log does not say which steps lead there.
+fn solve(kernel: &Kernel, log: &Log) -> Option<Solve> {
+    let jumbled = jumbled(log);
+    let (line, scrambles) = (line(kernel, log, &jumbled)?, scrambles(kernel, log));
+    let new = || Solve { steps: Some(Vec::new()), jumbled: false };
+    let mut solve = new();
     for entry in line {
-        match &entry.action {
-            MoveAction::Commit(commit) => {
-                let turns = commit.primitive_count;
-                match commit.name.as_str() {
-                    LOG_IMPORT_ROW => steps = None,
-                    PARTIAL_UNDO_ROW => {
-                        let last = steps.as_ref().and_then(|steps| steps.last().copied());
-                        steps = shortened(steps, last.and_then(|last| last.checked_sub(turns)));
-                    }
-                    row if BEGINS.contains(&row) => steps = Some(Vec::new()),
-                    _ if commit.assistance.starts_with(SCRAMBLED) => steps = Some(Vec::new()),
-                    _ if says_scramble(commit) || scrambles.contains(entry.id.as_str()) => steps = Some(Vec::new()),
-                    _ if turns > 0 => steps.iter_mut().for_each(|steps| steps.push(turns)),
-                    _ => {}
+        let (row, _) = writes(&entry.action);
+        let begins = row.is_some_and(|row| BEGINS.contains(&row));
+        match (&entry.action, jumbled.get(entry.id.as_str())) {
+            (_, Some(JumbleAct::Off(_))) => {}
+            (_, Some(act)) => {
+                let turn = if let JumbleAct::Turn(turn) = act { Some(turn) } else { None };
+                if begins || turn.is_some_and(|turn| turn.scramble.is_some()) {
+                    solve = new();
+                } else if let (Some(turn), Some(steps)) = (turn, &mut solve.steps) {
+                    steps.push(turn.rotations.len() as u64);
+                }
+                solve.jumbled = true;
+            }
+            (MoveAction::Commit(commit), None) => {
+                let (turns, row) = (commit.primitive_count, commit.name.as_str());
+                let scramble = commit.assistance.starts_with(SCRAMBLED)
+                    || says_scramble(commit)
+                    || scrambles.contains(entry.id.as_str());
+                if row == LOG_IMPORT_ROW {
+                    solve = Solve::default();
+                } else if row == PARTIAL_UNDO_ROW {
+                    let last = solve.steps.as_ref().and_then(|steps| steps.last().copied());
+                    solve.steps = shortened(solve.steps, last.and_then(|last| last.checked_sub(turns)));
+                } else if scramble || BEGINS.contains(&row) {
+                    solve = new();
+                } else if let Some(steps) = solve.steps.as_mut().filter(|_| turns > 0) {
+                    steps.push(turns);
                 }
             }
-            MoveAction::PartialUndo(undo) => steps = shortened(steps, Some(undo.keep)),
-            MoveAction::Workspace(_) | MoveAction::Cursor(_) => {}
+            (MoveAction::PartialUndo(undo), None) => solve.steps = shortened(solve.steps, Some(undo.keep)),
+            // A reset with everything at home turns nothing, and begins a solve all the same.
+            (MoveAction::Workspace(_), None) if begins => solve = new(),
+            (MoveAction::Workspace(_) | MoveAction::Cursor(_), None) => {}
         }
     }
-    steps
+    Some(solve)
 }
 
 /// What the note of the commit `t` of the word `letters` says when that word is one which `session.scramble` put in the draft
@@ -282,7 +324,7 @@ fn word(phase: &Value) -> Option<Vec<i32>> {
 
 /// The nodes that lead to the saved state. A return to a mark is none of them: the line goes on from the step that led to the
 /// state it returned to. The log does not have the mark, so that is not known where more than one step did.
-fn line<'a>(kernel: &Kernel, log: &'a Log) -> Option<Vec<&'a MoveEntry>> {
+fn line<'a>(kernel: &Kernel, log: &'a Log, jumbled: &BTreeMap<&str, &'a JumbleAct>) -> Option<Vec<&'a MoveEntry>> {
     let (mut nodes, mut led) = (BTreeMap::new(), BTreeMap::<&str, Vec<Option<&str>>>::new());
     let start = match &log.start {
         Start::Solved => kernel.solved().digest().to_owned(),
@@ -293,11 +335,15 @@ fn line<'a>(kernel: &Kernel, log: &'a Log) -> Option<Vec<&'a MoveEntry>> {
     for (index, entry) in log.moves.iter().enumerate().filter(|(_, entry)| entry.action.is_node()) {
         let mut before = entry.action.parent().flatten();
         let mut returned = false;
-        if let MoveAction::Commit(commit) = &entry.action {
-            returned = commit.name == RESTORE_ROW;
+        let led_to = match &entry.action {
+            MoveAction::Commit(commit) => Some((commit.name.as_str(), commit.post.as_str())),
+            action => jumbled.get(entry.id.as_str()).map(|act| (writes(action).0.unwrap_or(""), act.states()[1])),
+        };
+        if let Some((row, post)) = led_to {
+            returned = row == RESTORE_ROW;
             if returned {
                 // `Err` where nobody can say.
-                match led.get(commit.post.as_str()).map(Vec::as_slice) {
+                match led.get(post).map(Vec::as_slice) {
                     Some([one]) => before = *one,
                     _ => {
                         nodes.insert(entry.id.as_str(), (index, entry, returned, Err(())));
@@ -305,7 +351,7 @@ fn line<'a>(kernel: &Kernel, log: &'a Log) -> Option<Vec<&'a MoveEntry>> {
                     }
                 }
             } else {
-                led.entry(commit.post.as_str()).or_default().push(Some(&entry.id));
+                led.entry(post).or_default().push(Some(&entry.id));
             }
         }
         nodes.insert(entry.id.as_str(), (index, entry, returned, Ok(before)));

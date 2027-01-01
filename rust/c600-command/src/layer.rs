@@ -3099,6 +3099,12 @@ impl<S: Store> CommandLayer<S> {
         Ok(())
     }
 
+    /// The pinned menu's engine, for a document service that checks logs with steps with Jumble on, or `None` while no menu
+    /// is pinned.
+    pub fn jumble_engine(&self) -> Option<crate::JumbleEngine> {
+        self.twists.clone().map(crate::JumbleEngine)
+    }
+
     /// The workspace records by name, each with its version and value (KN5's stage 3).
     pub fn records(&self) -> &BTreeMap<String, WorkspaceRecord> {
         &self.records

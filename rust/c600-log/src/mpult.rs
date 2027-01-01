@@ -795,14 +795,15 @@ pub fn import(kernel: &Kernel, profile: &NativeProfile, bytes: &[u8]) -> Result<
 // ---------------------------------------------------------------------------------------------------------------
 // Export
 
-/// The line an export writes: the start to the saved cursor, then on along the node added last after each node.
+/// The line an export writes: the start to the saved cursor, then on along the node added last after each node, up to the
+/// first step with Jumble on: an MPUlt log can go no further.
 fn export_line(log: &Log) -> (Vec<&MoveEntry>, usize) {
     let mut line = log.line(log.saved.moves.as_deref());
     let selected = line.len();
     let mut at = log.saved.moves.as_deref();
     loop {
         let next = log.moves.iter().rev().find(|e| e.action.is_node() && e.action.parent() == Some(at));
-        let Some(next) = next else { break };
+        let Some(next) = next.filter(|next| !crate::jumble::stands_in([*next])) else { break };
         line.push(next);
         at = Some(next.id.as_str());
     }

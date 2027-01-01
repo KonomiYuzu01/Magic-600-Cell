@@ -42,10 +42,10 @@ use super::{refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind,
 use crate::customisation::KeysInForce;
 use crate::documents::{
     basis, in_a_folder, BackupEnd, CheckedFile, DocumentKind, Documents, JobEnd, LeftOut, LogFormat, MacroSnap, Made,
-    Opened, Reserved, SolveMoment, BACKUP_ROW, BOX_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
-    DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, KEYMAP_CHECK_ROW, KEYMAP_EXPORT_ROW,
-    LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, LOG_SUMMARY_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW,
-    MACRO_IMPORT_ROW, RECORD_FILE_ROW,
+    Opened, Reserved, SolveMoment, BACKUP_ROW, BOX_ROW, BRANCH_PATH_UNPROVED, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW,
+    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, KEYMAP_CHECK_ROW,
+    KEYMAP_EXPORT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, LOG_SUMMARY_ROW, MACRO_CHECK_ROW,
+    MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW,
 };
 use crate::forms;
 use crate::macros::{macro_record, Macro, MACRO_PREFIX};
@@ -54,11 +54,6 @@ use crate::store::{Reopen, Store, Transaction};
 use crate::table::{Lane, Row, Table};
 use crate::token::Secret;
 use crate::workspace::{RecordValue, RecordWrite};
-
-/// No proved path joins the session's head and the log's saved state (chapter 13: a target branch lacks a proved
-/// journal navigation path): the log does not start at this session's start, or the line from the head back to the start
-/// crosses a node that holds no retained word.
-const BRANCH_PATH_UNPROVED: &str = "KN4:input.branch_path_unproved";
 
 /// The words of a backup's `publication` ([`CommandLayer::backup_result`]).
 const PUBLISHED: &str = "published";
