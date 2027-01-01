@@ -281,17 +281,28 @@ fn lj3_counts_the_turns_that_the_kept_list_folds() {
     assert!(!run.marked("LJ3"));
     says_nothing_of(&run, json::object([]), &["1", "before the check ended"]);
 
-    // The last one is checked as ever, and one that is only asked about was let go too.
+    // The last one is checked as ever.
     gate.shut(false);
     assert_eq!(at(&slices.checked(150, 12), "letter_cap"), Value::Int(150));
     slices.take_back();
+    // One that is only asked about, as the check of a whole seat does for each of its turns, was not let go.
     gate.shut(true);
     assert_eq!(slices.asked(150, 24), None);
     assert_eq!(slices.asked(150, 20), None);
+    assert_eq!(missing(1), NOTHING);
+    slices.let_go(150, 24);
     assert_eq!(slices.asked(150, 20), None);
-    assert_eq!(slices.asked(150, 12), None);
-    assert_eq!(missing(1), ["unchecked"]);
+    slices.let_go(150, 12);
+    assert_eq!(missing(1), NOTHING, "the turn before it was let go, the one between was asked about");
+    slices.let_go(150, 20);
+    assert_eq!(missing(2), NOTHING);
+    // A turn that is taken back stops its own check, and no row is made of it.
+    slices.take_back();
+    assert_eq!(slices.asked(150, 24), None);
+    slices.take_back();
+    assert_eq!(missing(2), NOTHING);
     gate.shut(false);
+    assert_eq!(at(&slices.checked(150, 24), "letter_cap"), Value::Int(150));
 
     // At another state there is no such row any more.
     turn(&run, 91, 3);
@@ -398,7 +409,17 @@ fn lj5_reads_what_a_checked_set_would_do() {
     assert_eq!(missing(0, 2), ["before", "after"]);
     assert_eq!(missing(2, 0), NOTHING);
 
-    // What was checked in another state is none of this one's.
+    // A set that is checked once more is the newest one again, though its numbers are known already.
+    assert_eq!(count(&check(&[[7, 3]]), "check"), after);
+    assert_eq!(missing(2, 0), ["after"]);
+    assert_eq!(missing(2, after), NOTHING);
+    check(&[[0, -1]]);
+
+    // What was checked in another state is none of this one's, and this state's counts again when it is checked again.
     turn(&run, 91, 3);
     assert_eq!(missing(2, 0), ["deed"]);
+    run.undo();
+    observe(&run, &[("kind", text("nu"))]);
+    check(&[[7, 3]]);
+    assert_eq!(missing(2, after), NOTHING);
 }

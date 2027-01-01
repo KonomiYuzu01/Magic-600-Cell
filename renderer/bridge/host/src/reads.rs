@@ -16,7 +16,7 @@
 //! - The release check has a thread of its own, started by the first slice that is let go: a list runs for up to 45 seconds
 //!   and a check for one at most, and the solver waits for the check with the slice in the air. Both read copies.
 //! - The checks keep what was let go at the head ([`Release`]), so that the lesson of the kept list can ask for it. The
-//!   window tells it with [`m6h_slice_release`] and [`m6h_slice_withdraw`].
+//!   window tells it with [`m6h_slice_release`] and [`m6h_slice_withdraw`]; a question alone lets nothing go.
 
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -198,7 +198,7 @@ pub(crate) struct Unchecked {
     pub then: (u32, u64),
 }
 
-/// The check that was asked for last, that of the newest [`Release`]. Letting it go stops it.
+/// The check that was asked for last. Letting it go stops it.
 struct Newest {
     of: LetGo,
     stop: Stop,
@@ -220,17 +220,21 @@ struct Checks {
 
 impl Checks {
     /// The check of `of` as far as it is known: its text, `None` while it is computed, or why there is none, which is told
-    /// once. The first question starts it on `job`'s copy of the head, and the turn counts as let go if nobody said so.
+    /// once. The first question starts it on `job`'s copy of the head.
     fn ask(&mut self, of: LetGo, job: impl FnOnce(Arc<AtomicBool>) -> CheckJob) -> Result<Option<String>, String> {
         self.land();
         if self.newest.as_ref().is_none_or(|newest| newest.of != of) {
-            self.let_go(of, job);
+            self.begin(of.clone(), job);
         }
         let ended = self.newest.as_mut().and_then(|newest| newest.ended.clone()).transpose();
+        let released = self.released.last().is_some_and(|last| last.of == of);
         match &ended {
-            Err(_) => self.withdraw(),
-            Ok(Some(_)) => self.settle(Fate::Checked),
-            Ok(None) => {}
+            Err(_) => {
+                self.newest = None;
+                self.released.pop_if(|last| released && last.fate == Fate::Pending);
+            }
+            Ok(Some(_)) if released => self.settle(Fate::Checked),
+            Ok(_) => {}
         }
         ended
     }
@@ -244,6 +248,10 @@ impl Checks {
         self.settle(Fate::Passed { cap: of.cap, item: of.item });
         self.count += 1;
         self.released.push(Release { number: self.count, of: of.clone(), fate: Fate::Pending });
+        self.begin(of, job);
+    }
+
+    fn begin(&mut self, of: LetGo, job: impl FnOnce(Arc<AtomicBool>) -> CheckJob) {
         let stopped = Arc::new(AtomicBool::new(false));
         // The older check is told to stop here.
         self.newest = Some(Newest { of, stop: Stop(Arc::clone(&stopped)), ended: None });
@@ -259,8 +267,8 @@ impl Checks {
     /// The newest turn is taken back before its check was handed out, and the list is as it was without it (J-7). Of any
     /// other nothing changes (N-1).
     fn withdraw(&mut self) {
-        if self.released.pop_if(|last| last.fate == Fate::Pending).is_some() {
-            self.newest = None;
+        if let Some(gone) = self.released.pop_if(|last| last.fate == Fate::Pending) {
+            self.newest.take_if(|newest| newest.of == gone.of);
         }
     }
 
@@ -467,7 +475,7 @@ impl Reads {
 /// The turn of menu item `item` at cap `cap` is let go over the adopted head `revision`, and its exact check starts:
 /// [`crate::m6h_slice_check`] asks for it. The turn before it goes unchecked unless its check was handed out, also when it is
 /// the same turn. The host keeps what was let go at the head for the lesson of the kept list (ADR-D02.35, .36), and
-/// nothing else depends on it: a turn that is only asked about counts as let go by the first question.
+/// nothing else depends on it: the check of a turn that is only asked about runs all the same.
 ///
 /// # Safety
 /// The handle is live and exclusively owned.

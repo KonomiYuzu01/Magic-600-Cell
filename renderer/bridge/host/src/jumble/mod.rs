@@ -167,7 +167,7 @@ pub struct Jumble {
     active: Option<QueryKey>,
     run: Option<Run>,
     kept: VecDeque<(WorkKey, Outcome)>,
-    /// How many of the ν values were not 0 at a head, and how many after the newest set that was checked there.
+    /// How many of the ν values were not 0 at a head, and how many after the newest set whose check was handed out there.
     after_set: Option<(HeadKey, usize, usize)>,
     counter: u64,
     gauges: Gauges,
@@ -197,17 +197,13 @@ impl Jumble {
     }
 
     fn keep(&mut self, key: WorkKey, outcome: Outcome) {
-        let some = key.query.corrections.iter().any(|(_, times)| *times != 0);
-        if let Some((now, then)) = nonzero(&outcome).filter(|_| some) {
-            self.after_set = Some((key.head.clone(), now, then));
-        }
         self.kept.retain(|(k, _)| k != &key);
         self.kept.push_back((key, outcome));
         while self.kept.len() > KEPT { self.kept.pop_front(); }
     }
 
-    /// The ν values that are not 0 at the present head, and after the newest set that the solver had checked there: how
-    /// many of each.
+    /// The ν values that are not 0 at the present head, and after the newest set whose check was handed out there, be it
+    /// computed then or kept from before: how many of each.
     pub(crate) fn nonzero_after_set(&self) -> Option<(usize, usize)> {
         let (_, now, then) = self.after_set.as_ref().filter(|(of, ..)| Some(of) == self.present.as_ref().map(|p| &p.key))?;
         Some((*now, *then))
@@ -229,8 +225,8 @@ impl Jumble {
 }
 
 /// How many of the ν values are not 0 at the head, and after the set that was checked, where both are defined.
-fn nonzero(outcome: &Outcome) -> Option<(usize, usize)> {
-    let Outcome::Complete(Payload::Nu { value }) = outcome else { return None };
+fn nonzero(payload: &Payload) -> Option<(usize, usize)> {
+    let Payload::Nu { value } = payload else { return None };
     let count = |part: &str| Some(value.get(part)?.get("nonzero")?.as_array()?.len());
     count("nu").zip(count("check"))
 }
@@ -456,6 +452,10 @@ impl ShellHost {
             None => format_envelope(counter, kind, "pending", Some((&head, req.query.cap)), revision, protection, Value::Null, Value::Null, Value::Null, "null"),
             Some(Outcome::Complete(payload)) => {
                 let res = format_payload(payload, req.page);
+                let some = req.query.corrections.iter().any(|(_, times)| *times != 0);
+                if let Some((now, then)) = nonzero(payload).filter(|_| some) {
+                    self.jumble.after_set = Some((head.clone(), now, then));
+                }
                 format_envelope(counter, kind, "complete", Some((&head, req.query.cap)), revision, protection, Value::Null, Value::Null, Value::Null, &res)
             }
             Some(Outcome::CutOff(cut)) => format_envelope(counter, kind, "cut_off", Some((&head, req.query.cap)), revision, protection, cut.clone(), Value::Null, Value::Null, "null"),
