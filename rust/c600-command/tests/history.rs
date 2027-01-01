@@ -126,12 +126,32 @@ impl Fixture {
 
     fn step(&mut self, row: &str) {
         let direction = if row.ends_with(".undo") { Direction::Undo } else { Direction::Redo };
-        let hint = if row.starts_with("layout.") {
-            self.layer.layout_hint(direction)
-        } else {
-            self.layer.undo_hint(direction)
+        let hint = match row.split('.').next() {
+            Some("layout") => self.layer.layout_hint(direction),
+            Some("desk") => self.layer.desk_hint(direction),
+            _ => self.layer.undo_hint(direction),
         };
         self.ok(row, object([("hint", hint.unwrap().to_json())]));
+    }
+
+    /// Reopens the session as an earlier build wrote it, where the edits of drafts, macros, locks and records stand among
+    /// the moves (ADR-D01.14). Its journal is the same but for the member that says otherwise, as long as no edit was
+    /// taken back since.
+    fn older(&mut self) {
+        let mut store = self.layer.store().clone();
+        store.log.iter_mut().for_each(|action| action.history = None);
+        self.layer = CommandLayer::open(kernel(), Table::h08().with_drafts(), secret(), store).unwrap();
+        assert_eq!(self.layer.recovery(), None);
+        self.serve();
+    }
+
+    /// The layer again from what is stored.
+    fn layer_again(&self) -> CommandLayer {
+        let store = self.layer.store().clone();
+        let mut layer = CommandLayer::open(kernel(), Table::h08().with_drafts(), secret(), store).unwrap();
+        assert_eq!(layer.recovery(), None);
+        layer.set_provenance(Box::new(Reader));
+        layer
     }
 
     #[track_caller]
@@ -202,29 +222,34 @@ impl Fixture {
 }
 
 #[test]
-fn mixed_session_reopens_with_both_redo_stacks() {
+fn mixed_session_reopens_with_all_redo_stacks() {
     let mut f = Fixture::new();
     f.commit(&[1, 2, 3]); // 1
     f.layout("theme"); // 2
-    f.write("note"); // 3
+    f.commit(&[7]); // 3
     f.step("session.undo"); // 4
     f.commit(&[2]); // 5 replaces 3
     f.layout("density"); // 6
     f.step("layout.undo"); // 7
     f.step("session.undo"); // 8
-    let live = [page(&f.layer, "moves"), page(&f.layer, "layout")];
+    f.write("note"); // 9 leaves the undone turn and layout to their redo
+    f.write("other"); // 10
+    f.step("desk.undo"); // 11
+    let live = [page(&f.layer, "moves"), page(&f.layer, "layout"), page(&f.layer, "desk")];
     f.reopen();
     f.query();
     let moves = page(&f.layer, "moves");
     let layout = page(&f.layer, "layout");
+    let desk = page(&f.layer, "desk");
     let expected = [
-        vec![(5, "word", "undone", 1), (3, "record", "replaced", 0), (1, "word", "applied", 3)],
+        vec![(5, "word", "undone", 1), (3, "word", "replaced", 1), (1, "word", "applied", 3)],
         vec![(6, "workspace", "undone", 0), (2, "workspace", "applied", 0)],
+        vec![(10, "record", "undone", 0), (9, "record", "applied", 0)],
     ];
-    for (i, p) in [&moves, &layout].into_iter().enumerate() {
+    for (i, p) in [&moves, &layout, &desk].into_iter().enumerate() {
         assert_eq!(get(p, "version"), &Value::Int(1));
         assert_eq!(get(p, "revision"), &f.layer.revision().to_json());
-        assert_eq!(get(p, "reading.order"), &Value::Int(8));
+        assert_eq!(get(p, "reading.order"), &Value::Int(11));
         assert_ne!(get(p, "reading"), get(&live[i], "reading"));
         assert_eq!(get(p, "head"), get(&live[i], "head"));
         assert_eq!(entries(p), entries(&live[i]));
@@ -259,12 +284,16 @@ fn mixed_session_reopens_with_both_redo_stacks() {
     assert_eq!(get(&layout, "head.entry"), &Value::Int(2));
     assert_eq!(get(&moves, "head.redo.args.hint.target"), &Value::Int(5));
     assert_eq!(get(&layout, "head.redo.args.hint.target"), &Value::Int(6));
+    assert_eq!((get(&desk, "head.entry"), get(&desk, "head.redo.args.hint.target")), (&Value::Int(9), &Value::Int(10)));
     assert!(get(entry(&layout, 6), "actions").get("rollback").is_none());
+    assert!(get(entry(&desk, 10), "actions").get("rollback").is_none());
     let stale = f.resolve(&moves, 5, "redo");
     assert!(matches!(f.send(get(&layout, "head.redo"), false).status, Status::Committed(_)));
     assert_eq!(f.send(&stale, false).status.code(), Some(code::UNDO_SUPERSEDED));
     let layout = page(&f.layer, "layout");
     assert!(matches!(f.send(get(&layout, "head.undo"), false).status, Status::Committed(_)));
+    let desk = page(&f.layer, "desk");
+    assert!(matches!(f.send(get(&desk, "head.redo"), false).status, Status::Committed(_)));
     let moves = page(&f.layer, "moves");
     assert!(matches!(f.send(get(&moves, "head.redo"), false).status, Status::Committed(_)));
     assert_eq!(f.layer.head_entry(), Some((5, 1)));
@@ -282,7 +311,8 @@ fn missing_provenance_and_record_cuts() {
     f.query();
     let moves = page(&f.layer, "moves");
     let layout = page(&f.layer, "layout");
-    for (e, by) in [(entry(&moves, 1), 2), (entry(&layout, 2), 4)] {
+    let desk = page(&f.layer, "desk");
+    for (e, by) in [(entry(&desk, 1), 2), (entry(&layout, 2), 4)] {
         assert_eq!(get(e, "state"), &text("overwritten"));
         assert_eq!(get(e, "ended_by"), &Value::Int(by));
         assert_eq!(get(e, "actions.redo.unavailable"), &text(code::UNDO_SUPERSEDED));
@@ -296,9 +326,10 @@ fn missing_provenance_and_record_cuts() {
         assert_eq!(get(e, "aids"), &text("not recorded"));
     }
     assert_eq!(get(&page(&old, "moves"), "unrecorded"), &Value::Null);
-    assert!(!moves.canonical().contains("macro at 12:00"));
+    assert!(!desk.canonical().contains("macro at 12:00"));
     assert_eq!(get(entry(&moves, 5), "class"), &text("word"));
-    assert_eq!(get(entry(&moves, 4), "class"), &text("record"));
+    assert_eq!(entries(&moves).len(), 1, "the move history holds commits only");
+    assert_eq!(get(entry(&desk, 4), "class"), &text("record"));
 }
 
 fn overlay() -> Overlay {
@@ -324,19 +355,20 @@ fn agh01_long_row_keeps_actions_and_the_next_page() {
     use c600_command::layer::history::PAGE_BYTES;
     let mut f = Fixture::new();
     f.commit(&[1, 2]);
-    let row = format!("overlay.{}", "a".repeat(130_000));
+    let row = format!("overlay.{}", "a".repeat(131_000));
     f.layer.register_overlay(&row, c600_command::Kind::Workspace, &[], overlay()).unwrap();
+    f.complete(&row, Some("before"));
     f.complete(&row, Some("large"));
-    let first = f.layer.history_page(&request("moves", 1, Value::Null, Value::Null)).unwrap();
+    let first = f.layer.history_page(&request("desk", 1, Value::Null, Value::Null)).unwrap();
     assert!(first.canonical().len() <= PAGE_BYTES);
-    let stub = entry(&first, 2);
+    let stub = entry(&first, 3);
     assert_eq!(get(stub, "notice"), &text("This entry's text is too long to list."));
     assert_eq!(get(stub, "class"), &text("workspace"));
-    let undo = f.resolve(&first, 2, "undo");
+    let undo = f.resolve(&first, 3, "undo");
     assert_eq!(get(stub, "actions.undo"), &undo);
-    let next = request("moves", 1, get(&first, "next").clone(), get(&first, "reading").clone());
+    let next = request("desk", 1, get(&first, "next").clone(), get(&first, "reading").clone());
     let second = f.layer.history_page(&next).unwrap();
-    assert_eq!(get(entry(&second, 1), "letters"), &Value::Int(2));
+    assert_eq!(get(entry(&second, 2), "notice"), &text("This entry's text is too long to list."));
     assert_eq!(get(&second, "next"), &Value::Null);
     assert!(matches!(f.send(&undo, false).status, Status::Committed(_)));
 }
@@ -345,11 +377,15 @@ fn agh01_long_row_keeps_actions_and_the_next_page() {
 fn agh01_long_gesture_keeps_rollback_progress() {
     use c600_command::layer::history::PAGE_BYTES;
     let mut f = Fixture::new();
-    f.write("first");
-    f.write("second");
+    f.commit(&[1]);
+    f.commit(&[2]);
     let p = page(&f.layer, "moves");
     f.shell = Shell::new(secret(), &"x".repeat(PAGE_BYTES));
-    assert!(matches!(f.send(get(&p, "head.start"), false).status, Status::Committed(_)));
+    // The shell before spent the first tokens of this secret.
+    let start = get(&p, "head.start.args").clone();
+    (0..2).for_each(|_| _ = f.shell.prepare(&f.layer, "session.rollback", start.clone()).unwrap());
+    let went = f.send(get(&p, "head.start"), false).status;
+    assert!(matches!(went, Status::Committed(_)), "{went:?}");
     f.reopen();
     let p = page(&f.layer, "moves");
     assert!(p.canonical().len() <= PAGE_BYTES);
@@ -365,11 +401,11 @@ fn agh01_long_session_name_keeps_a_bound_cursor() {
     let mut f = Fixture::session(&"x".repeat(PAGE_BYTES));
     f.write("first");
     f.write("second");
-    let first = f.layer.history_page(&request("moves", 1, Value::Null, Value::Null)).unwrap();
+    let first = f.layer.history_page(&request("desk", 1, Value::Null, Value::Null)).unwrap();
     assert!(first.canonical().len() <= PAGE_BYTES);
     assert_eq!(get(&first, "revision.session"), &Value::Null);
     let at = get(&first, "reading").clone();
-    let next = request("moves", 1, get(&first, "next").clone(), at.clone());
+    let next = request("desk", 1, get(&first, "next").clone(), at.clone());
     assert_eq!(get(&f.layer.history_page(&next).unwrap(), "next"), &Value::Null);
     let changed = with(at, "session_digest", text(&"0".repeat(64)));
     assert_eq!(f.layer.history_page(&with(next, "at", changed)).unwrap_err().code, code::REVISION_CHANGED);
@@ -386,8 +422,8 @@ fn agh02_non_undoable_writes_and_empty_completions_are_listed() {
     f.complete(grip, Some("shared"));
     f.complete(grip, None);
     let check = |f: &mut Fixture| {
-        let moves = page(&f.layer, "moves");
-        assert_eq!(get(entry(&moves, 1), "ended_by"), &Value::Int(4));
+        let desk = page(&f.layer, "desk");
+        assert_eq!(get(entry(&desk, 1), "ended_by"), &Value::Int(4));
         let layout = page(&f.layer, "layout");
         assert_eq!(get(&layout, "head.redo.args.hint.target"), &Value::Int(2));
         for order in [4, 5] {
@@ -443,7 +479,7 @@ fn pages_are_bounded_and_revision_bound() {
     let mut f = Fixture::new();
     f.query();
     for _ in 0..205 {
-        f.write("note");
+        f.commit(&[1]);
     }
     let first = page(&f.layer, "moves");
     assert!(entries(&first).len() < PAGE_LIMIT as usize, "byte ceiling must bind here");
@@ -477,8 +513,8 @@ fn pages_are_bounded_and_revision_bound() {
     assert_eq!(f.layer.history_page(&request("layout", 1, next, at)).unwrap_err().code, code::REVISION_GONE);
     f.layout("theme");
     assert_eq!(f.layer.history_page(&valid).unwrap_err().code, code::REVISION_CHANGED);
-    assert_eq!(f.layer.history_action(&select(&p, 1, "rollback")).unwrap_err().code, code::REVISION_CHANGED);
-    let now = page(&f.layer, "moves");
+    assert_eq!(f.layer.history_action(&select(&p, 1, "undo")).unwrap_err().code, code::REVISION_CHANGED);
+    let now = page(&f.layer, "desk");
     f.layer.restart(secret());
     assert_eq!(
         f.layer.history_page(&with(valid, "at", get(&now, "reading").clone())).unwrap_err().code,
@@ -553,21 +589,21 @@ fn sequences_match_an_independent_model() {
     for mut seed in [13_u64, 741, 6174] {
         let mut f = Fixture::new();
         f.query();
-        let mut lines = [Line::default(), Line::default()];
+        let mut lines = [Line::default(), Line::default(), Line::default()];
         let mut order = 0;
         for n in 0..64 {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-            let index = ((seed >> 32) & 1) as usize;
+            let index = ((seed >> 32) % 3) as usize;
             let line = &mut lines[index];
             let press = |id| object([("hint", object([("order", Value::Int(order)), ("target", Value::Int(id))]))]);
             match (seed >> 34) % 8 {
                 0..=2 if line.cursor > 0 => {
                     line.cursor -= 1;
-                    f.ok(["session.undo", "layout.undo"][index], press(line.branch[line.cursor]));
+                    f.ok(["session.undo", "layout.undo", "desk.undo"][index], press(line.branch[line.cursor]));
                     order += 1;
                 }
                 3 if line.cursor < line.branch.len() => {
-                    f.ok(["session.redo", "layout.redo"][index], press(line.branch[line.cursor]));
+                    f.ok(["session.redo", "layout.redo", "desk.redo"][index], press(line.branch[line.cursor]));
                     line.cursor += 1;
                     order += 1;
                 }
@@ -580,13 +616,11 @@ fn sequences_match_an_independent_model() {
                         line.cursor = dest;
                     }
                 }
-                op => {
-                    if index == 1 {
-                        f.layout("theme");
-                    } else if op == 5 {
-                        f.commit(&[1, 2]);
-                    } else {
-                        f.write("notes");
+                _ => {
+                    match index {
+                        0 => f.commit(&[1, 2]),
+                        1 => f.layout("theme"),
+                        _ => f.write("notes"),
                     }
                     order += 1;
                     line.push(order);
@@ -597,6 +631,7 @@ fn sequences_match_an_independent_model() {
             }
             lines[0].check(&f.layer, "moves", order);
             lines[1].check(&f.layer, "layout", order);
+            lines[2].check(&f.layer, "desk", order);
         }
     }
 }
@@ -614,7 +649,11 @@ fn actions_use_exact_arguments_and_require_confirmation() {
     let copy = f.resolve(&p, 1, "copy");
     println!("COPY {}", copy.canonical());
     assert_eq!(get(&copy, "recipe"), &word(&[1, 2, 3]));
-    assert!(get(&f.resolve(&p, 1, "branch"), "unavailable").as_str().unwrap().contains("a place that you marked"));
+    // The solver goes to a step on any line, also to one that they left.
+    assert_eq!(get(&f.resolve(&p, 1, "branch"), "unavailable"), &text("You are there already."));
+    let go = f.resolve(&p, 0, "branch");
+    assert_eq!(get(&go, "row"), &text("session.branch.select"));
+    assert_eq!((get(&go, "args.head"), get(&go, "confirm")), (&Value::Int(0), &Value::Bool(true)));
     let save = f.resolve(&p, 1, "save");
     println!("SAVE {}", save.canonical());
     assert_eq!((get(&save, "row"), get(&save, "confirm")), (&text("macro.save"), &Value::Bool(true)));
@@ -623,6 +662,9 @@ fn actions_use_exact_arguments_and_require_confirmation() {
     f.protect(&[]); // 3
     f.write("note"); // 4
     assert_eq!(f.send(&stale, false).status.code(), Some(code::UNDO_SUPERSEDED));
+    // An earlier build kept the three edits among the moves, and a rollback of that session goes over them.
+    f.older();
+    f.query();
     let p = page(&f.layer, "moves");
     let rollback = f.resolve(&p, 1, "rollback");
     assert_eq!(&rollback, get(entry(&p, 1), "actions.rollback"));
@@ -708,7 +750,7 @@ fn partial_undo_names_the_original_word_and_rechecks_protection() {
     f.commit(&[1, 2, 3, 4]);
     f.write("notes");
     let p = page(&f.layer, "moves");
-    assert_eq!(get(&p, "head.entry"), &Value::Int(2));
+    assert_eq!(get(&p, "head.entry"), &Value::Int(1));
     assert_eq!(get(&p, "head.inside.entry"), &Value::Int(1));
     let partial = |p, n| with(select(p, 1, "partial"), "move", Value::Int(n));
     let keep = f.layer.history_action(&partial(&p, 2)).unwrap();
@@ -752,7 +794,7 @@ fn net_and_strict_judge_the_selected_suffix() {
     let strict = f.layer.history_action(&back_two(&p)).unwrap();
     assert_eq!(get(&strict, "unavailable"), &text(code::ORBIT_WOULD_MOVE));
     assert_eq!(f.send(&net, false).status.code(), Some(code::ORBIT_WOULD_MOVE));
-    f.step("session.undo");
+    f.ok("protection.policy.set", object([("policy", text("net")), ("confirm", Value::Bool(true))]));
     let p = page(&f.layer, "moves");
     let net = f.layer.history_action(&back_two(&p)).unwrap();
     assert!(matches!(f.send(&net, false).status, Status::Committed(_)));
@@ -810,6 +852,126 @@ fn identity_preserves_both_redo_stacks_and_a_turn_has_a_real_witness() {
     assert_eq!(entries(&p), entries(&page(&opened, "moves")));
 }
 
+/// Never: an edit of an older solve that can no longer be taken back, a record that two histories hold, or a turn that is
+/// lost to its redo, since a new edit wrote the record of an older one. Among the moves of an older journal stand edits
+/// that share records two by two; a new edit of one takes along what hangs together with it and no other.
+#[test]
+fn older_edits_go_over_beneath_a_new_edit_of_the_same_record() {
+    const TOOL: &str = "tool.m.keep";
+    fn keep(f: &mut Fixture, names: &[&str]) {
+        let Status::Running(job) = f.ok(TOOL, object([])).status else { panic!() };
+        assert_eq!(f.layer.take_program_job().unwrap().job, job);
+        let payload = text(&format!("job {job}"));
+        let record = RecordValue { payload, provenance: "block".into() };
+        let records = names.iter().map(|name| ((*name).to_owned(), record.clone())).collect();
+        let done =
+            f.layer.finish_program_job_with(job, Ok(JobOutput { value: Value::Null, views: Vec::new(), records }));
+        assert!(matches!(done.unwrap().status, Status::Completed(_)));
+    }
+    type Kept = Vec<(String, Option<RecordValue>)>;
+    let kept = |layer: &CommandLayer| -> Kept {
+        ["a", "b", "c", "d"].map(|name| (name.to_owned(), layer.record(name).cloned())).to_vec()
+    };
+    let next = |layer: &CommandLayer| {
+        [Direction::Undo, Direction::Redo]
+            .map(|way| [layer.undo_hint(way), layer.desk_hint(way)].map(|hint| hint.map(|hint| hint.target)))
+    };
+    let mut f = Fixture::new();
+    f.layer.register_overlay(TOOL, c600_command::Kind::Workspace, &[], overlay()).unwrap();
+    let mut were = vec![kept(&f.layer)];
+    for order in 1..=8 {
+        match order {
+            1 => f.commit(&[1]),
+            2 => keep(&mut f, &["a"]),
+            3 => keep(&mut f, &["a", "b"]),
+            4 => keep(&mut f, &["b", "c"]),
+            5 => keep(&mut f, &["d"]),
+            6 => f.commit(&[2]),
+            7 => keep(&mut f, &["c"]),
+            _ => f.commit(&[3]),
+        }
+        were.push(kept(&f.layer));
+    }
+    f.older();
+    assert_eq!(next(&f.layer), [[Some(8), None], [None, None]]);
+    // `back`: how many of the last three older actions are taken back before the new edit.
+    for back in 0..=3 {
+        let mut f =
+            Fixture { layer: f.layer_again(), shell: Shell::new(secret(), "again"), frames: HeadlessFrames::new() };
+        (0..back).for_each(|_| f.step("session.undo"));
+        f.write("a");
+        let edit = f.layer.position().order;
+        let (stands, redo) = [(8, None), (7, Some(8)), (6, Some(8)), (5, Some(6))][back];
+        // The turns alone are left to the moves, with the edit of another record.
+        let moves: Vec<u64> = [1, 5, 6, 8].into_iter().filter(|order| *order <= stands).collect();
+        let desk: Vec<u64> = [2, 3, 4, 7].into_iter().filter(|order| *order <= stands).chain([edit]).collect();
+        assert_eq!(next(&f.layer), [[moves.last().copied(), Some(edit)], [redo, None]], "{back} back");
+        for reopened in [false, true] {
+            let mut f =
+                Fixture { layer: f.layer_again(), shell: Shell::new(secret(), "way"), frames: HeadlessFrames::new() };
+            let again = |f: &mut Fixture| {
+                if reopened {
+                    f.reopen()
+                }
+            };
+            // What was taken back of the turns comes again, and the undone edit of a record that went over does not.
+            let turns: Vec<u64> = [6, 8].into_iter().filter(|order| *order > stands).collect();
+            for turn in &turns {
+                assert_eq!(next(&f.layer)[1][0], Some(*turn), "{back} back");
+                f.step("session.redo");
+                again(&mut f);
+            }
+            assert_eq!(next(&f.layer)[1], [None, None]);
+            for (i, order) in desk.iter().enumerate().rev() {
+                assert_eq!(next(&f.layer)[0], [Some(8), Some(*order)], "{back} back");
+                f.step("desk.undo");
+                again(&mut f);
+                // Each record is as it was before the step, whatever the turns between did.
+                let before = if *order == edit { desk[i - 1] as usize } else { *order as usize - 1 };
+                let now = kept(&f.layer);
+                for (name, value) in &were[before][..3] {
+                    assert_eq!(
+                        now.iter().find(|(kept, _)| kept == name).map(|(_, value)| value),
+                        Some(value),
+                        "{order}"
+                    );
+                }
+                assert_eq!(now[3], were[8][3], "the edit of the other record stays");
+            }
+            for order in moves.iter().chain(&turns).rev() {
+                assert_eq!(next(&f.layer)[0], [Some(*order), None]);
+                f.step("session.undo");
+                again(&mut f);
+            }
+            assert_eq!((kept(&f.layer), next(&f.layer)), (were[0].clone(), [[None, None], [Some(1), Some(2)]]));
+            assert_eq!(f.layer.revision().digest, Fixture::new().layer.revision().digest);
+            moves.iter().chain(&turns).for_each(|_| f.step("session.redo"));
+            desk.iter().for_each(|_| f.step("desk.redo"));
+            assert_eq!(next(&f.layer), [[Some(8), Some(edit)], [None, None]]);
+            assert_eq!(f.layer.record("a").map(|value| &value.payload), Some(&text("macro at 12:00")));
+        }
+    }
+}
+
+/// The explore state pauses the turns with their undo and redo, and no edit of the desk with its own.
+#[test]
+fn explore_leaves_the_edits_of_the_desk_their_undo_and_redo() {
+    let mut f = Fixture::new();
+    f.commit(&[1]);
+    f.write("before");
+    f.ok(c600_command::EXPLORE_ROW, object([("on", Value::Bool(true))]));
+    f.write("while");
+    f.step("desk.undo");
+    f.step("desk.undo");
+    f.step("desk.redo");
+    let page = page(&f.layer, "desk");
+    assert_eq!((get(&page, "head.entry"), get(&page, "head.redo.args.hint.target")), (&Value::Int(2), &Value::Int(3)));
+    assert!(matches!(f.send(get(&page, "head.undo"), false).status, Status::Committed(_)));
+    let hint = f.layer.undo_hint(Direction::Undo).unwrap();
+    let undo = f.invoke("session.undo", object([("hint", hint.to_json())]));
+    assert_eq!(undo.status.code(), Some(code::COMMITS_PAUSED));
+}
+
 #[test]
 fn agh05_explore_allows_preview_and_layout_but_pauses_commits() {
     let mut f = Fixture::new();
@@ -861,6 +1023,7 @@ fn a_crash_during_forward_rollback_keeps_a_durable_prefix_across_layout_steps() 
     f.commit(&[1]);
     f.write("note");
     f.commit(&[2]);
+    f.older();
     let p = page(&f.layer, "moves");
     assert!(matches!(f.send(get(&p, "head.start"), false).status, Status::Committed(_)));
     let mut store = f.layer.store().clone();
@@ -968,17 +1131,18 @@ fn every_entry_names_its_time_and_its_origin() {
     let check = |f: &Fixture| {
         for (order, origin) in [
             (1, Some(Origin::Typed)),
-            (2, Some(Origin::Workspace)),
             (3, None),
             (4, None),
             (5, Some(Origin::Typed)),
             (6, Some(Origin::Typed.part(2, 3))),
             (7, Some(Origin::Typed.part(1, 3))),
-            (11, Some(Origin::Workspace)),
         ] {
             f.origin("moves", order, origin);
         }
         f.origin("layout", 8, Some(Origin::Workspace));
+        f.origin("desk", 2, Some(Origin::Workspace));
+        assert_eq!(entries(&page(&f.layer, "desk")).len(), 1, "a lock is an entry of no history");
+        assert_eq!(f.layer.store().notes[&11].origin, Some(Origin::Workspace));
         assert_eq!(get(&page(&f.layer, "moves"), "unrecorded"), &Value::Null);
         // A step back or forward is no entry. Its note says where the word it moved over came from.
         let notes = &f.layer.store().notes;
@@ -1092,14 +1256,14 @@ fn an_action_whose_fate_was_unknown_keeps_the_time_of_its_press() {
         store.unknown_writes = lands;
         f.layer = CommandLayer::open(kernel(), Table::h08().with_drafts(), secret(), store).unwrap();
         f.layer.set_wall_clock(noon);
-        let args = object([("orbits", Value::Array(vec![Value::Int(1)]))]);
-        assert_eq!(f.invoke("protection.orbit.set", args).status, Status::UnknownOutcome);
+        let args = object([("orbit", Value::Int(1))]);
+        assert_eq!(f.invoke("orbit.switch", args).status, Status::UnknownOutcome);
         assert!(f.layer.store().notes.is_empty(), "nothing is noted before the action is durable");
         f.layer.set_wall_clock(|| noon() + Duration::from_secs(3_600));
         f.layer.restart(secret());
         assert_eq!(f.layer.store().notes.len(), usize::from(lands));
         if lands {
-            f.origin("moves", 1, Some(Origin::Workspace));
+            f.origin("desk", 1, Some(Origin::Workspace));
         }
     }
 }

@@ -3,7 +3,7 @@ mod common;
 
 use c600_command::{
     code, draft_args, CommandLayer, DocumentKind, Documents, Error as CmdError, Fate, HeadlessFrames, LogFormat,
-    Provenance, RecordValue, Secret, Shell, Status, Store, Table, SESSION_DOCUMENT,
+    Provenance, RecordValue, RecordWrite, Secret, Shell, Status, Store, Table, Transaction, SESSION_DOCUMENT,
 };
 use c600_digest::sha256_hex;
 use c600_jumble::{twist::Menu, Context};
@@ -141,6 +141,11 @@ impl Solve {
 }
 
 fn docs_with_places(folder: &Path, store: &JournalStore, places: Places) -> (SharedDocuments, Folders) {
+    let (d, files) = service(folder, store, places);
+    (SharedDocuments::new(d), files)
+}
+
+fn service(folder: &Path, store: &JournalStore, places: Places) -> (DocumentStore, Folders) {
     let files = Folders::new(folder).unwrap();
     let mut d = DocumentStore::new(
         common::kernel(),
@@ -152,7 +157,7 @@ fn docs_with_places(folder: &Path, store: &JournalStore, places: Places) -> (Sha
     d.set_session_files(Box::new(FsFiles::inside(folder, "saves").unwrap()));
     d.set_preferences(Some("{}".into()));
     d.set_places(places);
-    (SharedDocuments::new(d), files)
+    (d, files)
 }
 
 fn docs(folder: &Path, store: &JournalStore) -> (SharedDocuments, Folders) {
@@ -1717,6 +1722,35 @@ fn saves_snapshot(saves: &Path) -> Vec<(String, String)> {
     out
 }
 
+/// The saved texts are read, nothing is made or typed, and the solve is left again, as for a practice copy of it: nothing in
+/// its `saves` is written anew. A text that came since is kept as ever.
+#[test]
+fn a_solve_that_was_only_looked_at_keeps_its_saves_by_a_byte() {
+    let tmp = Temp::new("looked");
+    let mut s = Solve::new(&tmp);
+    s.commit(&[1]);
+    let saves = s.path.join("saves");
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    d.exit().unwrap();
+    for body in [None, Some("kept")] {
+        let before = saves_snapshot(&saves);
+        assert!(before.iter().any(|(name, _)| name == "recovery.json"), "{before:?}");
+        let (mut d, _) = docs(&s.path, s.layer.store());
+        d.restore().unwrap();
+        d.forget().unwrap();
+        assert_eq!(saves_snapshot(&saves), before);
+        if let Some(body) = body {
+            add_doc(&mut d, body);
+        }
+        d.exit().unwrap();
+        assert_ne!(saves_snapshot(&saves), before);
+    }
+    let (mut d, _) = docs(&s.path, s.layer.store());
+    d.restore().unwrap();
+    assert_eq!(d.with(|s| s.open_documents().len()), 1);
+}
+
 #[test]
 fn r2_1_recover_refuses_io_or_newer_version_and_renames_damaged_selected_texts() {
     // 1. Newer version in `recovery.json` must refuse with `VERSION` and leave files untouched.
@@ -1789,6 +1823,35 @@ fn r2_1_recover_refuses_io_or_newer_version_and_renames_damaged_selected_texts()
         .find(|e| e.file_name().to_string_lossy().starts_with(&format!("{sel_name}.unread-")))
         .expect("R2-1: damaged selected texts-* must remain under <file>.unread-<n> across next opening's sweep");
     assert_eq!(fs::read(kept_damaged.path()).unwrap(), damaged_sel);
+}
+
+/// Never: one flipped byte makes the kept texts look like those of a later version, so that nobody can have them back. Their
+/// digest stands in the selection, so it is asked before anything that they say of their version or of a document's kind.
+#[test]
+fn a_flipped_byte_is_damage_and_no_later_version() {
+    for (case, say, by) in [("version", "\"version\":1", 2), ("kind", "\"kind\":\"script\"", 1)] {
+        let tmp = Temp::new(&format!("flipped-{case}"));
+        let mut s = Solve::new(&tmp);
+        s.commit(&[1]);
+        let (mut d, _) = docs(&s.path, s.layer.store());
+        d.restore().unwrap();
+        let id = add_doc(&mut d, "precious");
+        d.exit().unwrap();
+        drop((d, s));
+        let (solve, saves) = (tmp.file("solve"), tmp.file("solve").join("saves"));
+        let selection = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
+        let selected = saves.join(selection.get("file").and_then(Value::as_str).unwrap());
+        let mut bytes = fs::read(&selected).unwrap();
+        let at = bytes.windows(say.len()).position(|part| part == say.as_bytes()).unwrap() + say.len() - 1;
+        bytes[at - usize::from(case == "kind")] ^= by;
+        fs::write(&selected, &bytes).unwrap();
+
+        let store = JournalStore::open(Box::new(FsDisk::new(&solve).unwrap())).unwrap();
+        let (again, _) = docs(&solve, &store);
+        assert_ne!(again.restore().unwrap_err().code, c600_session::persist::codes::VERSION, "{case}");
+        again.recover().unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        assert_eq!(again.with(|st| st.document(&id)).unwrap().get("contents"), Some(&text("precious")), "{case}");
+    }
 }
 
 #[test]
@@ -2604,7 +2667,8 @@ fn r3_5_a_damaged_log_does_not_stop_a_backup_that_says_so() {
     assert!(matches!(made, Publication::Published(_)), "{made:?}");
 }
 
-/// D-016: the program stopped after the log and the places of the files were written, and before the first selection.
+/// D-016: the program stopped after the log and the places of the files were written, and before the first selection. The
+/// places have the folder since the first opening, and the files from the exit on.
 #[test]
 fn r3_6_a_saved_document_of_an_exit_log_has_its_file_again() {
     let tmp = Temp::new("r3_6");
@@ -2621,7 +2685,8 @@ fn r3_6_a_saved_document_of_an_exit_log_has_its_file_again() {
     let to = copy.clone();
     on_durable_step(Some(Box::new(move |_, _| {
         let saves = solve.join("saves");
-        if saves.join("places.json").exists() && !saves.join("recovery.json").exists() && !to.exists() {
+        let placed = fs::read_to_string(saves.join("places.json")).is_ok_and(|places| places.contains("same.6cs"));
+        if placed && !saves.join("recovery.json").exists() && !to.exists() {
             copy_tree(&solve, &to);
         }
     })));
@@ -2890,6 +2955,47 @@ fn k2_2_1_journal_only_solve_keeps_unsaved_scripts_across_exit_reopen_and_backup
     let (_st_b, d_b) = reopen(&unpacked);
     d_b.restore().unwrap();
     assert_eq!(contents(&d_b), ["linked-v2", "unsaved-jumble-script-v2"]);
+}
+
+/// Never: a solver cannot leave, or is told nothing, because no log can say their solve, as one with more layers of locks
+/// than a log has room for. The journal has the whole solve and its folder the texts, and the answer says why there is no
+/// log. A log that they asked for by name is refused.
+#[test]
+fn a_solve_that_no_log_can_say_is_saved_and_left_by_its_journal() {
+    let tmp = Temp::new("no_log");
+    let mut s = Solve::new(&tmp);
+    let list = || Value::Array(vec![]);
+    let holds = object([("groups", list()), ("orbits", list()), ("pieces", list()), ("places", list())]);
+    let layer = object([("holds", holds), ("name", text("Cross")), ("on", Value::Bool(true))]);
+    let kept = s.shell.invoke(&mut s.layer, "protection.layer.save", layer.clone()).unwrap().status;
+    assert!(matches!(kept, Status::Completed(_)), "{kept:?}");
+    let last = s.layer.store().history_reader().history().unwrap().transactions.last().unwrap().clone();
+    let value = Some(RecordValue { payload: layer, provenance: "protection.layer.save".into() });
+    let records = (2..=65).map(|n| RecordWrite { name: format!("lock/{n}"), value: value.clone() }).collect();
+    let next = Transaction { order: last.order + 1, event: format!("{}-2", last.event), records, ..last };
+    assert!(matches!(s.layer.store_mut().transact(&next), Fate::Durable));
+
+    let scripts = tmp.empty("scripts");
+    let (mut d, files) = service(&s.path, s.layer.store(), Places::default());
+    d.exit_by_journal();
+    let mut d = SharedDocuments::new(d);
+    d.restore().unwrap();
+    let grant = files.grant(&scripts).unwrap();
+    let script = add_doc(&mut d, "// one");
+    let refused = d.save_as(SESSION_DOCUMENT, &format!("{grant}/out.c600log")).unwrap_err();
+    assert!(refused.detail.contains("at most 64 layers"), "{refused:?}");
+    for (exit, words) in [(false, "// two"), (true, "// three")] {
+        d.with(|store| store.edit(&script, words.as_bytes())).unwrap();
+        let answer = if exit { d.exit() } else { d.save(SESSION_DOCUMENT) }.unwrap();
+        assert_eq!(answer.get("file"), Some(&Value::Null), "{words}");
+        let why = answer.get("no_log").unwrap();
+        assert_eq!((why.get("code"), why.get("file")), (Some(&text(refused.code)), Some(&text("session.c600log"))));
+        assert_eq!(why.get("message"), Some(&text(&refused.detail)));
+        let (next, _) = docs(&s.path, s.layer.store());
+        next.restore().unwrap();
+        assert_eq!((contents(&next), next.with(|store| store.unsaved())), (vec![words.to_owned()], 1));
+    }
+    assert!(!s.path.join("saves/session.c600log").exists() && fs::read_dir(scripts).unwrap().next().is_none());
 }
 
 #[test]
@@ -3355,7 +3461,7 @@ fn k2_2_8_a_generation_that_does_not_read_hides_no_other() {
     let (solve, saves) = (tmp.file("solve"), tmp.file("solve/saves"));
     let head = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
     let whole = head.get("file").unwrap().as_str().unwrap().to_owned();
-    let catalogue = br#"{"version":2}"#;
+    let catalogue = br#"{"version":3}"#;
     let later = [&[0; 8][..], &(catalogue.len() as u32).to_le_bytes(), catalogue].concat();
     fs::write(saves.join("texts-0000000000000000"), later).unwrap();
     fs::create_dir(saves.join("texts-0000000000000001")).unwrap();
@@ -3548,7 +3654,8 @@ fn k2_f_3_find_good_reports_unreadable_generations_and_log() {
     let (solve, saves) = (tmp.file("solve"), tmp.file("solve/saves"));
     let head = json::parse(&fs::read(saves.join("recovery.json")).unwrap()).unwrap();
     let whole = head.get("file").unwrap().as_str().unwrap().to_owned();
-    let catalogue = br#"{"version":2}"#;
+    // Version 2 is that of a catalogue with a notebook.
+    let catalogue = br#"{"version":1000}"#;
     let later = [&[0; 8][..], &(catalogue.len() as u32).to_le_bytes(), catalogue].concat();
     fs::write(saves.join("texts-0000000000000000"), later).unwrap();
     fs::write(saves.join("texts-0000000000000001"), b"cut").unwrap();

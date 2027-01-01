@@ -1,5 +1,5 @@
 //! Shared external document and backup places.
-use c600_platform::legacy::{entry_metadata, EntryMetadata};
+use c600_platform::legacy::{entry_metadata, handle_metadata, open_guarded, EntryMetadata};
 use std::{
     fs::{self, File},
     hash::{BuildHasher, RandomState},
@@ -20,9 +20,12 @@ impl Input for fs::File {}
 impl<T: AsRef<[u8]>> Input for io::Cursor<T> {}
 
 pub(crate) type Single = fn(&File) -> io::Result<()>;
-pub(crate) const UNCONFIRMED_BARRIER: &str = "written and read back, but this place can not confirm that it is durable";
+/// What an uncertain end says of a file that was read back whole under its new name, in a folder that has no way to confirm
+/// that it outlasts a loss of power.
+pub const UNCONFIRMED_BARRIER: &str = "written and read back, but this place can not confirm that it is durable";
 type SyncHook = Box<dyn Fn(&Path) -> Option<io::Result<()>>>;
 type StepHook = Box<dyn Fn(&str, &Path)>;
+type LinkHook = Box<dyn Fn(&Path) -> io::Result<()>>;
 thread_local! { static HOOKS: std::cell::RefCell<(Option<SyncHook>, Option<StepHook>)> = const { std::cell::RefCell::new((None, None)) }; }
 #[doc(hidden)]
 pub fn on_sync_directory(h: Option<SyncHook>) {
@@ -31,6 +34,12 @@ pub fn on_sync_directory(h: Option<SyncHook>) {
 #[doc(hidden)]
 pub fn on_durable_step(h: Option<StepHook>) {
     HOOKS.with_borrow_mut(|s| s.1 = h);
+}
+thread_local! { static LINKS: std::cell::RefCell<Option<LinkHook>> = const { std::cell::RefCell::new(None) }; }
+/// Test hook: asked for the new name before each hard link. An error stands for a drive that has none.
+#[doc(hidden)]
+pub fn on_hard_link(h: Option<LinkHook>) {
+    LINKS.set(h);
 }
 pub(crate) fn durable_step(tag: &str, at: &Path) {
     if let Some(h) = HOOKS.with_borrow_mut(|s| s.1.take()) {
@@ -58,16 +67,9 @@ fn plain(entry: &EntryMetadata) -> io::Result<()> {
     Ok(())
 }
 
-/// What stands at `path` itself. Windows marks the files of a synchronised place as reparse points too; only a link or a
-/// junction leads elsewhere.
-fn entry(path: &Path) -> io::Result<EntryMetadata> {
-    let own = fs::symlink_metadata(path)?;
-    Ok(EntryMetadata { link: own.is_symlink(), regular: own.is_file(), ..entry_metadata(path)? })
-}
-
 /// Refuses a folder that is itself a link or a junction.
 pub(crate) fn no_link(path: &Path) -> io::Result<()> {
-    match entry(path)?.link {
+    match entry_metadata(path)?.link {
         true => Err(io::Error::other("link or junction refused")),
         false => Ok(()),
     }
@@ -116,7 +118,7 @@ pub(crate) fn temporary_name(name: &str) -> bool {
 }
 
 pub(crate) fn external_file(path: &Path, single: Single) -> io::Result<()> {
-    match entry(path) {
+    match entry_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
         Ok(entry) => {
@@ -130,7 +132,7 @@ pub(crate) fn external_file(path: &Path, single: Single) -> io::Result<()> {
 }
 
 pub(crate) fn open(path: &Path, single: Single) -> io::Result<File> {
-    plain(&entry(path)?)?;
+    plain(&entry_metadata(path)?)?;
     checked_file(path, single)
 }
 fn checked_file(path: &Path, single: Single) -> io::Result<File> {
@@ -176,33 +178,112 @@ pub(crate) fn whole(folder: &Path, bytes: &[u8], publish: impl FnOnce(&Path) -> 
     published
 }
 
+/// Gives the whole file `new`, which has `bytes`, the name `path`. [`io::ErrorKind::AlreadyExists`] says that a file has or
+/// got the name, and that one is never written over. A second name does this in one step. A drive that makes none, as one
+/// with exFAT or FAT, gets the file anew under its name: its creation refuses a name that is taken, and what is written goes
+/// into that very file, whatever has the name by then. There a stop can leave a beginning of the file.
+pub(crate) fn take_name(new: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let asked = LINKS.with_borrow(|h| h.as_ref().map_or(Ok(()), |h| h(path)));
+    match asked.and_then(|()| fs::hard_link(new, path)) {
+        Ok(()) => return fs::remove_file(new),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+        // Whatever else refused the second name shows itself at the file as well.
+        Err(_) => {}
+    }
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    let made = c600_platform::legacy::handle_metadata(&file)?;
+    durable_step("name", path);
+    let written = io::Write::write_all(&mut file, bytes).and_then(|()| file.sync_all());
+    let ours = entry_metadata(path).is_ok_and(|now| same_temp(&made, None, &now));
+    drop(file);
+    if ours && written.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    written?;
+    ours.then_some(()).ok_or(io::ErrorKind::AlreadyExists)?;
+    fs::remove_file(new)
+}
+
 fn can_sweep_entry(name: &str, meta: &EntryMetadata, modified: Option<SystemTime>, start: SystemTime) -> bool {
     own_temporary_name(name)
         && plain(meta).is_ok()
         && modified.is_some_and(|m| start.duration_since(m).is_ok_and(|age| age >= START_MARGIN))
 }
 
-/// Removes leftover `c600-<16 lowercase hex>.tmp` files in `folder` that are plain files older than this
+/// A file as a look at it found it ([`crate::disk::Disk::mark`]): its length, its times, which file it is, and the session's lock. Two are
+/// equal when nothing was written to the file between them, and it was not replaced. That holds for a write at least
+/// [`Mark::grain`] after the first look: one in the same tick of the file system's clock can have the same time. A program
+/// that sets the time of its write back is seen where the system keeps the time of that change too, as Unix does.
+///
+/// While it is there, no other program on Windows can open the file to write, move it or remove it, and nowhere does another
+/// file get its number.
+pub struct Mark {
+    file: EntryMetadata,
+    lock: EntryMetadata,
+    _held: fs::File,
+}
+
+impl PartialEq for Mark {
+    fn eq(&self, other: &Mark) -> bool {
+        self.file == other.file && same_entry(&self.lock, &other.lock)
+    }
+}
+
+impl Mark {
+    /// A look at the file at `path`, for a session whose lock `held` is the file at `lock`. `None` when the name leads to no
+    /// plain file, and `io::ErrorKind::WouldBlock` when the lock's leads to another file than the held one.
+    pub(crate) fn of(path: &Path, held: &fs::File, lock: &Path) -> io::Result<Option<Mark>> {
+        let (held, lock) = (handle_metadata(held)?, entry_metadata(lock));
+        // Outside Windows the lock file can be taken away while it is held, and another opener can lock a new one.
+        let lock = lock.ok().filter(|lock| same_entry(lock, &held)).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::WouldBlock, "something took away the lock file that this opening holds")
+        })?;
+        let file = open_guarded(path)?;
+        let (marked, named) = (handle_metadata(&file)?, entry_metadata(path)?);
+        let plain = named.regular && !named.link && same_entry(&marked, &named);
+        // What a backup program notes in a file's attributes is no change of the file.
+        let marked = EntryMetadata { attributes: None, ..marked };
+        Ok(plain.then_some(Mark { file: marked, lock, _held: file }))
+    }
+
+    /// How long the file system's clock can stand still: 2 s on one that keeps whole seconds.
+    pub(crate) fn grain(&self) -> Duration {
+        const SECOND: i128 = 1_000_000_000;
+        match self.file.written {
+            Some(written) if written % SECOND != 0 => Duration::from_millis(20),
+            _ => Duration::from_secs(2),
+        }
+    }
+}
+
+/// Whether both are looks at one file or folder, whatever it holds.
+fn same_entry(one: &EntryMetadata, other: &EntryMetadata) -> bool {
+    one.link == other.link && (one.id, one.created) == (other.id, other.created)
+}
+
+/// The names in `folder` that a leftover of this program can have.
+fn temporary_names(folder: &Path) -> Vec<String> {
+    let names =
+        fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|item| item.file_name().into_string().ok());
+    names.filter(|name| own_temporary_name(name)).collect()
+}
+
+/// Removes those of the leftover `c600-<16 lowercase hex>.tmp` files `names` in `folder` that are plain files older than this
 /// program's start and not held open. Never removes another file and never acts through a link. Only for a folder that the
 /// program alone fills ([`sweep_solve_temps`]): elsewhere a name shows nobody that the file is a leftover, and what a stopped
 /// program left there stays.
-fn sweep_temps(folder: &Path) {
+fn sweep_temps(folder: &Path, names: &[String]) {
     let start = started();
     let Ok(dir_before) = entry_metadata(folder) else { return };
     if dir_before.link || !dir_before.directory {
         return;
     }
-    let Ok(entries) = fs::read_dir(folder) else { return };
     let mut removed = false;
-    for item in entries.flatten() {
-        let Ok(name) = item.file_name().into_string() else { continue };
-        if !own_temporary_name(&name) {
-            continue;
-        }
-        let path = folder.join(&name);
+    for name in names {
+        let path = folder.join(name);
         let Ok(raw_meta) = fs::symlink_metadata(&path) else { continue };
         let Ok(meta) = entry_metadata(&path) else { continue };
-        if !can_sweep_entry(&name, &meta, raw_meta.modified().ok(), start) {
+        if !can_sweep_entry(name, &meta, raw_meta.modified().ok(), start) {
             continue;
         }
         let Ok(file) = c600_platform::legacy::open_guarded(&path) else { continue };
@@ -233,9 +314,28 @@ fn sweep_temps(folder: &Path) {
 }
 
 pub(crate) fn sweep_solve_temps(root: &Path) {
-    sweep_temps(root);
-    sweep_temps(&root.join("objects"));
-    sweep_temps(&root.join("saves"));
+    Leftovers::of_solve(root).sweep();
+}
+
+/// The same in the folder of the solve's texts alone.
+pub(crate) fn sweep_saves(root: &Path) {
+    let saves = root.join("saves");
+    sweep_temps(&saves, &temporary_names(&saves));
+}
+
+/// What a stopped program may have left in a solve's folder. Finding them lists every file of the solve; removing them looks
+/// at no other file, and again at each of them.
+pub(crate) struct Leftovers(Vec<(PathBuf, Vec<String>)>);
+
+impl Leftovers {
+    pub(crate) fn of_solve(root: &Path) -> Leftovers {
+        let folders = [root.to_path_buf(), root.join("objects"), root.join("saves")];
+        Leftovers(folders.map(|folder| (folder.clone(), temporary_names(&folder))).into())
+    }
+
+    pub(crate) fn sweep(self) {
+        self.0.iter().filter(|(_, names)| !names.is_empty()).for_each(|(folder, names)| sweep_temps(folder, names));
+    }
 }
 
 pub(crate) fn same_temp(c: &EntryMetadata, v: Option<&EntryMetadata>, n: &EntryMetadata) -> bool {

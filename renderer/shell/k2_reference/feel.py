@@ -89,7 +89,8 @@ def measures(rows: list[dict]) -> dict[str, dict]:
 PRESSED = ("press", "hold", "type", "click", "drag", "scroll")  # of a hold only the beginning; a wait and a move of the pointer are none
 PREVIEW, UNNAMED = "a preview", "unnamed"
 # The steps back, by the command that makes them. The last one goes both ways, and the record does not say which.
-BACK = {"session.undo": "undone", "session.undo.partial": "undone inside an entry", "layout.undo": "layout changes undone",
+BACK = {"session.undo": "undone", "session.undo.partial": "undone inside an entry",
+        "desk.undo": "changes of steps, macros, roles or records undone", "layout.undo": "layout changes undone",
         "session.checkpoint.restore": "back to a kept place", "session.rollback": "steps of moves in the history, back or forward"}
 # What the window refuses before the host hears of it (HostLibrary.Evidence, numbers 4 to 7).
 WINDOW = {4: "a key while commits are paused", 5: "a key while a refused text is held", 6: "a key that the host did not take",

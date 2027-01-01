@@ -490,8 +490,8 @@ pub fn m6(report: &Value, rows: &[Value], driver: &[Value], pictures: &[Picture]
     total([a, b, c, d, e, said(unchanged(report, initial, kept.prepared))], &common)
 }
 
-/// The panes of the original may move, since the solver opens the editor there. That writes the layout history and nothing of the solve.
-/// What they type there starts the program's own clock, which moves nothing either.
+/// The panes of the original may move, since the solver opens the editor there. That writes the window's layout and
+/// nothing of the solve. What they type there starts the program's own clock, which moves nothing either.
 fn unchanged(report: &Value, initial: &Value, prepared: u64) -> Check<Outcome> {
     if n(report, "exit")? != 0 { return Err(Unprovable) }
     let last = list(report, "entries")?.last().ok_or(Unprovable)?;
@@ -882,11 +882,11 @@ fn practised_with(name: &str, folder: &Path, seal: &Value, index: File) -> Resul
     }
     let whole = actions == nat(seal, "length")? && entries.len() as u64 == nat(seal, "frames")? && string(seal, "last")? == fold.hash;
     ensure(whole, "a practice copy ends elsewhere than its seal")?;
-    unit::known(notes.ignored() == 0, "unmatched practice origin notes")?;
     Ok(Practice {
         folder: name.to_owned(),
         genesis,
         profile: string(&start, "profile")?.to_owned(),
-        report: object([("actions", int(actions)), ("entries", Value::Array(entries)), ("exit", int(0))]),
+        // How many notes fit no action of the copy is judged with its imports, as in the report of `replay`.
+        report: object([("actions", int(actions)), ("entries", Value::Array(entries)), ("exit", int(0)), ("ignored_notes", int(notes.ignored()))]),
     })
 }

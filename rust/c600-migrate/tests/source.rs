@@ -521,6 +521,74 @@ fn ct_ps3_01_rejects_a_staged_byte_change_and_duplicate_logs() {
     fixture.assert_refused(&before);
 }
 
+/// Holds `copy` for `time` as a scanner does on Windows; elsewhere nobody may read it meanwhile, which root may.
+fn hold(copy: &Path, time: Duration) -> std::thread::JoinHandle<()> {
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(0).open(copy).unwrap()
+    };
+    #[cfg(unix)]
+    let (held, copy) = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(copy, fs::Permissions::from_mode(0)).unwrap();
+        (fs::Permissions::from_mode(0o600), copy.to_owned())
+    };
+    std::thread::spawn(move || {
+        std::thread::sleep(time);
+        #[cfg(windows)]
+        drop(held);
+        // The stage may have given up and removed it.
+        #[cfg(unix)]
+        let _ = fs::set_permissions(copy, held);
+    })
+}
+
+/// A scanner that holds the temporary copy for a moment costs that moment. One that does not let go is told as what stood
+/// in the way of the copy, and not as a fault of the source.
+#[test]
+fn a_staged_copy_that_another_program_holds_is_tried_again() {
+    struct Held {
+        copy: PathBuf,
+        time: Duration,
+        holds: Option<std::thread::JoinHandle<()>>,
+        told: Vec<io::ErrorKind>,
+    }
+    impl Hooks for Held {
+        fn at(&mut self, barrier: Barrier) {
+            if barrier == Barrier::AfterCopy {
+                self.holds = Some(hold(&self.copy, self.time));
+            }
+        }
+        fn unstaged(&mut self, error: &io::Error) {
+            self.told.push(c600_platform::fault::kind(error));
+        }
+    }
+    let fixture = Fixture::new();
+    let before = fixture.state();
+    let held = |time| {
+        let copy = fixture.request.staging.join("copy.sqlite3");
+        let mut held = Held { copy, time: Duration::from_millis(time), holds: None, told: Vec::new() };
+        let staged = stage(&fixture.request, &mut TestWatch::default(), &mut held, &mut accept_model);
+        held.holds.unwrap().join().unwrap();
+        (staged, held.told)
+    };
+    let (staged, told) = held(300);
+    assert_eq!((staged.unwrap().database_bytes, told), (DB_BYTES.to_vec(), vec![]));
+    fs::remove_dir_all(&fixture.request.staging).unwrap();
+
+    let (staged, told) = held(6000);
+    if let Err(refusal) = staged {
+        assert_eq!(refusal.code, UNVERIFIED);
+        assert_eq!(told, [if cfg!(windows) { io::ErrorKind::ResourceBusy } else { io::ErrorKind::PermissionDenied }]);
+        // Windows removes no file that is held.
+        assert_eq!(refusal.reason.contains("Staging cleanup failed"), cfg!(windows));
+        assert_eq!(fixture.state(), before);
+    } else {
+        assert!(cfg!(unix), "only root reads it");
+    }
+}
+
 fn prepare_nonregular_entry(fixture: &Fixture, name: &str) -> PathBuf {
     let path = fixture.source(name);
     if matches!(name, DB | LOCK) {

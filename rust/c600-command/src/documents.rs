@@ -18,9 +18,9 @@
 //! - `file.log.check`'s result names the file and the SHA-256 of the bytes it checked ([`CheckedFile`]), which
 //!   `file.log.import` names as its `checked` argument (the `file_check` gate: the same checked file digest).
 //! - A backup holds the one moment of its admission, the solve's half read by the layer ([`SolveMoment`]) and the other by
-//!   the service ([`TextsMoment`]). Its destination is taken once, by the admission ([`Documents::reserve_backup`]), and
-//!   goes to the writer with it ([`Documents::backup_reserved`]), which publishes only when the job's one decision
-//!   ([`JobEnd::decide`]) is its own. It says how it ended ([`BackupEnd`]), also when nobody can know.
+//!   the service ([`TextsMoment`]). Its destination is taken once, by the admission ([`Documents::reserve_backup`]) or, where
+//!   a look at it can take long, by the writer ([`Documents::backup_reserved`]), which publishes only when the job's one
+//!   decision ([`JobEnd::decide`]) is its own. It says how it ended ([`BackupEnd`]), also when nobody can know.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -32,12 +32,13 @@ use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{IdentityBlock, ProtectionMode};
 
+use crate::customisation::KeysInForce;
 use crate::layer::macro_notes::MacroNote;
 use crate::layer::HistoryPosition;
 use crate::macros::{Alphabet, Macro};
 use crate::receipt::{code, Error, Revision};
 
-/// `file.document.new {kind}`: a new untitled document, a log or a script.
+/// `file.document.new {kind}`: a new untitled document, a log, a script or a notebook.
 pub const DOCUMENT_NEW_ROW: &str = "file.document.new";
 /// `file.document.open {file}`: a file read into a tab.
 pub const DOCUMENT_OPEN_ROW: &str = "file.document.open";
@@ -66,6 +67,19 @@ pub const MACRO_EXPORT_ROW: &str = "file.macro.export";
 pub const MACRO_CHECK_ROW: &str = "file.macro.check";
 pub const MACRO_IMPORT_ROW: &str = "file.macro.import";
 pub const MACRO_SET_SUFFIX: &str = ".c600macros";
+/// `file.keymap.export {keymap, destination}`: the solver's own keys as a file, a file job on the exclusive lane
+/// (ADR-D01.74).
+pub const KEYMAP_EXPORT_ROW: &str = "file.keymap.export";
+/// `file.keymap.check {file}`: what reading a set of keys in would do, a query job on the exclusive lane. It changes
+/// nothing; `file.keymap.apply` is a prepared change of the customisations ([`crate::customisation`]).
+pub const KEYMAP_CHECK_ROW: &str = "file.keymap.check";
+/// H-08's row that keeps on which shelf a document stands and whether it is pinned (the round of the ADR changes).
+pub const BOX_ROW: &str = "file.box.set";
+/// The prefix of the records that say where a file of the solve lies in its box: `box/<the file's name as the list of the
+/// documents gives it>` ([`crate::layer::kept::Boxed`]).
+pub const BOX_PREFIX: &str = "box/";
+/// H-08's query that sums up a log file, a job as [`LOG_CHECK_ROW`] is (the round of the ADR changes).
+pub const LOG_SUMMARY_ROW: &str = "file.log.summary";
 /// The live session's document id: the first document, always open (ADR-D01.79).
 pub const SESSION_DOCUMENT: &str = "session";
 /// The one journal range `file.log.export` takes (`JournalRangeRef`; draft): the live session's whole journal, at its
@@ -75,7 +89,7 @@ pub const WHOLE_SESSION: &str = "session";
 pub const DOCUMENT_REF: &str = "DocumentRef";
 
 /// The rows this module's service answers, `app.exit` included.
-pub const DOCUMENT_ROWS: [&str; 15] = [
+pub const DOCUMENT_ROWS: [&str; 19] = [
     DOCUMENT_NEW_ROW,
     DOCUMENT_OPEN_ROW,
     DOCUMENT_SAVE_ROW,
@@ -84,6 +98,7 @@ pub const DOCUMENT_ROWS: [&str; 15] = [
     DOCUMENT_CLOSE_ROW,
     LOG_EXPORT_ROW,
     LOG_CHECK_ROW,
+    LOG_SUMMARY_ROW,
     LOG_IMPORT_ROW,
     EXIT_ROW,
     BACKUP_ROW,
@@ -91,6 +106,9 @@ pub const DOCUMENT_ROWS: [&str; 15] = [
     MACRO_EXPORT_ROW,
     MACRO_CHECK_ROW,
     MACRO_IMPORT_ROW,
+    BOX_ROW,
+    KEYMAP_EXPORT_ROW,
+    KEYMAP_CHECK_ROW,
 ];
 
 /// Whether `row` is one of [`DOCUMENT_ROWS`]: no run invokes one (the documents are the solver's).
@@ -98,12 +116,14 @@ pub fn document_row(row: &str) -> bool {
     DOCUMENT_ROWS.contains(&row)
 }
 
-/// The two kinds of document (ADR-D01.79).
+/// The three kinds of document (ADR-D01.79).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DocumentKind {
     Log,
     /// A `.6cs` script.
     Script,
+    /// A `.6nb` notebook (ADR-D01.59).
+    Notebook,
 }
 
 impl DocumentKind {
@@ -111,11 +131,22 @@ impl DocumentKind {
         match self {
             DocumentKind::Log => "log",
             DocumentKind::Script => "script",
+            DocumentKind::Notebook => "notebook",
         }
     }
 
     pub fn named(name: &str) -> Option<DocumentKind> {
-        [DocumentKind::Log, DocumentKind::Script].into_iter().find(|kind| kind.name() == name)
+        use DocumentKind::{Log, Notebook, Script};
+        [Log, Script, Notebook].into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// The shelf of the box on which a document of this kind stands until the solver moves it (ADR-D01.79).
+    pub fn shelf(self) -> &'static str {
+        match self {
+            DocumentKind::Log => "results",
+            DocumentKind::Script => "tools",
+            DocumentKind::Notebook => "notes",
+        }
     }
 }
 
@@ -198,6 +229,57 @@ pub struct ImportPlan {
     pub state: String,
     /// The log's preferences as canonical JSON text, recorded and never applied (ADR-D01.80).
     pub preferences: Option<String>,
+    /// What the log has beside the moves, which stays in it.
+    pub left_out: LeftOut,
+}
+
+/// How much a log has of a solve beside its moves (ADR-D01.65 and .78), and of what the solver made at the desk. An import
+/// is one commit (ADR-D01.82), so it takes the turns over and leaves all of this in the file; the whole of a solve comes
+/// back from a backup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    pub goals: usize,
+    /// The lines of which the log says something, their names and that one stands among it.
+    pub lines: usize,
+    pub stretches: usize,
+    pub plans: usize,
+    /// The open layers of locks: an import refuses a log with a closed one.
+    pub layers: usize,
+    pub macros: usize,
+    pub sets: usize,
+    pub blocks: usize,
+    pub filters: usize,
+    pub recordings: usize,
+}
+
+impl LeftOut {
+    fn counts(&self) -> [(&'static str, usize, [&'static str; 2]); 10] {
+        [
+            ("goals", self.goals, ["goal", "goals"]),
+            ("lines", self.lines, ["line", "lines"]),
+            ("stretches", self.stretches, ["stretch", "stretches"]),
+            ("plans", self.plans, ["plan", "plans"]),
+            ("layers", self.layers, ["open lock", "open locks"]),
+            ("macros", self.macros, ["macro", "macros"]),
+            ("sets", self.sets, ["set", "sets"]),
+            ("blocks", self.blocks, ["block", "blocks"]),
+            ("filters", self.filters, ["saved filter", "saved filters"]),
+            ("recordings", self.recordings, ["recording", "recordings"]),
+        ]
+    }
+
+    /// The members that an answer says it with, or none where nothing stays: `left_out`, each count by its name, and
+    /// `message`, the sentence for the solver.
+    pub fn told(&self) -> Vec<(&'static str, Value)> {
+        let there: Vec<_> = self.counts().into_iter().filter(|(_, n, _)| *n > 0).collect();
+        let mut said: Vec<String> =
+            there.iter().map(|(_, n, [one, more])| format!("{n} {}", if *n == 1 { one } else { more })).collect();
+        let Some(last) = said.pop() else { return Vec::new() };
+        let all = if said.is_empty() { last } else { format!("{} and {last}", said.join(", ")) };
+        let stay = if there.iter().map(|(_, n, _)| n).sum::<usize>() == 1 { "stays" } else { "stay" };
+        let left = json::object(self.counts().map(|(name, n, _)| (name, Value::Int(n as i64))));
+        vec![("left_out", left), ("message", Value::String(format!("{all} {stay} in the file.")))]
+    }
 }
 
 /// The solve at the moment when a backup of it was admitted (K2 P9). Every action takes a new `order`, an undo too, so a
@@ -210,6 +292,7 @@ pub struct SolveMoment {
     pub order: u64,
     pub moves: HistoryPosition,
     pub layout: HistoryPosition,
+    pub desk: HistoryPosition,
     pub protected: Vec<usize>,
     pub policy: ProtectionMode,
     /// The identity and the order of the pinned twist menu.
@@ -247,6 +330,7 @@ pub(crate) fn basis(solve: &SolveMoment, texts: &TextsMoment) -> Value {
         ("order", number(solve.order)),
         ("moves", cursor(&solve.moves)),
         ("layout", cursor(&solve.layout)),
+        ("desk", cursor(&solve.desk)),
         ("protected", Value::Array(solve.protected.iter().map(|&orbit| number(orbit as u64)).collect())),
         ("policy", text(crate::store::policy_name(solve.policy))),
         ("menu", solve.menu.as_ref().map_or(Value::Null, menu)),
@@ -263,7 +347,7 @@ pub enum BackupEnd {
     NotPublished(Error),
     /// It is there and was read back. The value is what the service says of it.
     Published(Value),
-    /// It is there and was read back, and may not outlast a loss of power, for this reason.
+    /// It was read back and got its name, and may not be whole there or not outlast a loss of power, for this reason.
     Uncertain(Value, Error),
     /// Nobody can say whether it is there.
     Unknown(Error),
@@ -281,8 +365,8 @@ pub struct Made {
     /// The answer's word for its form.
     pub format: &'static str,
     pub bytes: Vec<u8>,
-    /// How many of the solver's own texts it has, which the answer says.
-    pub texts: usize,
+    /// What the answer counts in it, and how many it has: the solver's own `texts`, or the `bindings` of a set of keys.
+    pub holds: (&'static str, usize),
 }
 
 /// Pinned menu handle carried into a macro-set check job so menu words use the preview's resolver.
@@ -324,6 +408,15 @@ fn no_backup<T>() -> Result<T, Error> {
     Err(Error::new(code::ROW_NOT_BUILT, "this document service makes no backup"))
 }
 
+/// An open document by its id ([`Documents::opened`]). Its file is the name that every answer gives it, and that of the file
+/// that it had for one which came back without it; it is none where the solver chose none yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub document: String,
+    pub kind: DocumentKind,
+    pub file: Option<String>,
+}
+
 /// The host's document service (ADR-D01.79 to .84; draft). Every method answers the value the layer digests into its
 /// receipt's result ([`crate::CommandLayer::document_result`]), or an error that the layer answers as a refusal
 /// (`Refused`) for a row that runs no job and as a failure (`Failed`) for a job. A refusal changes nothing; a write is
@@ -333,6 +426,10 @@ pub trait Documents: Send {
     fn create(&mut self, kind: DocumentKind) -> Result<Value, Error>;
     /// `file.document.open`: reads `file` into a tab. It runs no script and binds a log to no state.
     fn open(&mut self, file: &str) -> Result<Value, Error>;
+    /// The open documents, the live session among them, for their places in the box ([`BOX_ROW`]). It reads no file.
+    fn opened(&self) -> Vec<Opened> {
+        Vec::new()
+    }
     /// `file.document.save`: writes the document's bytes to its file; the live session writes the session's log.
     fn save(&mut self, document: &str) -> Result<Value, Error>;
     /// `file.document.save_as`: writes the document's bytes to `destination`, which becomes its file.
@@ -344,6 +441,11 @@ pub trait Documents: Send {
     /// `file.log.check`'s job: checks `file`'s current bytes, records the result for the import's gate, and answers
     /// it with the file and the SHA-256 it checked ([`CheckedFile`]) and whether it passed.
     fn check(&mut self, file: &str) -> Result<Value, Error>;
+    /// `file.log.summary`'s job: what `file` says of its solve, without a replay, and whether a check of its current bytes
+    /// passed. What is not known is null. It opens no document, runs no script and records nothing.
+    fn summary(&mut self, _file: &str) -> Result<Value, Error> {
+        Err(Error::new(code::ROW_NOT_BUILT, "this document service sums up no log"))
+    }
     /// A direct export uses exactly the admission and execution of a queued one.
     fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
         let reserved = self.reserve(format, destination)?;
@@ -354,6 +456,12 @@ pub trait Documents: Send {
     /// The same for a file that the layer made: nothing of it is read later.
     fn reserve_made(&mut self, _made: Made, _destination: &str) -> Result<Reserved, Error> {
         Err(Error::new(code::ROW_NOT_BUILT, "this document service writes no file of the layer's"))
+    }
+    /// `file.keymap.check`'s job: what reading `file`'s current bytes in would do to `keys`, with the file and the
+    /// SHA-256 of the bytes. Once the job's end is decided, and not before, the host keeps what was checked
+    /// ([`KeysInForce::keep`]).
+    fn check_keys(&mut self, _file: &str, _keys: &dyn KeysInForce) -> Result<Value, Error> {
+        Err(Error::new(code::ROW_NOT_BUILT, "this document service reads no set of keys"))
     }
     fn reserve_macro_export(&mut self, _export: MacroExport, _dest: &str) -> Result<Reserved, Error> {
         Err(Error::new(code::ROW_NOT_BUILT, "no macro sets"))
@@ -378,11 +486,12 @@ pub trait Documents: Send {
     /// The admission of `file.session.backup` (K2 P9): resolves `destination` among the folders that the solver opened,
     /// takes it once in the table that every save and export uses, and pins the texts, the workspace and the journal as they
     /// stand at `solve`, which is now. The reservation holds all of it for [`Documents::backup_reserved`]. A refusal keeps
-    /// nothing, and no file is read or written.
+    /// nothing, and no file is read or written. A service whose destination may lie on a slow drive leaves it to the writer to
+    /// look at the folder and to take the destination.
     fn reserve_backup(&mut self, _solve: &SolveMoment, _destination: &str) -> Result<(TextsMoment, Reserved), Error> {
         no_backup()
     }
-    /// Writes the backup that `reserved` admits, on the worker's thread, and takes no destination again. It looks at `stop`
+    /// Writes the backup that `reserved` admits, on the worker's thread, and takes no destination twice. It looks at `stop`
     /// as it works. Right before the file gets its name it asks `decide`, once, and goes on only at a yes; from then on a
     /// stop comes too late. The destination is free when it returns, and it does not try again by itself. A panic after the
     /// yes is told as [`BackupEnd::Unknown`].

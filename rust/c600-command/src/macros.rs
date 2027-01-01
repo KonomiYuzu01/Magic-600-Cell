@@ -1,5 +1,5 @@
 //! The macro base (EV4.9; JI.18 to JI.20; DT-J1 Outcome E1 and E3; DT-M1 K6; LP4-8; draft): typed macros of both
-//! puzzles in one base, written by H-08's `macro.save` ([`MACRO_SAVE_ROW`]).
+//! puzzles in one base, written by H-08's `macro.save` ([`MACRO_SAVE_ROW`]) and by the rows that the last point names.
 //!
 //! - A macro is the record `macro/<name>` ([`macro_record`]). One base serves both puzzles (EV4.8, DT-J1 E1): a word of
 //!   600-cell-Full's generators and a word of the pinned twist menu's letters are saved, listed and reopened the same
@@ -23,15 +23,17 @@
 //!   record's block, and its source pins the record's content digest ([`stored_source`]), so a reopen admits the
 //!   write only against that record as the journal holds it. A phase of the solver's draft is saved the same way, under
 //!   a block that follows from the words in it.
+//! - `macro.variant.create` writes the same record for a macro that is made from another one. Its source pins that macro
+//!   and says how ([`crate::layer::variants`]).
 //! - Key computation is not here: `c600-command` has no path to the interpreter (ONE.48), and the keys are its
 //!   primitives (`word_key`, `trace_key`). The record pins the contracts they are computed under: LG2.18's
 //!   `word-key/1`, and LB1.10's `trace-key/1` under `full-disjoint-support/1` for a Full word or `jumble-locality/1`
 //!   for a menu word. [`check_keys`] refuses a comparison of two macros whose key kind, version, alphabet, identity or
 //!   independence contract differ with `LB1:input.key_contract_mismatch`, before any key is computed (EV4.9).
-//! - Names under `macro/` are the base's: only `macro.save` writes one. `workspace.set` and `worksheet.save` refuse
-//!   them with `KN5:input.argument_form`, a program job's output that writes one fails with
-//!   `KN2:input.named_object_invalid`, and a reopen admits a write of one only under `macro.save` from the shell with
-//!   its stored confirmation and a record that reads (B7).
+//! - Names under `macro/` are the base's: only `macro.save`, `macro.variant.create` and an import of a macro file write
+//!   one. `workspace.set` and `worksheet.save` refuse them with `KN5:input.argument_form`, a program job's output that
+//!   writes one fails with `KN2:input.named_object_invalid`, and a reopen admits a write of one only as its row makes it,
+//!   from the shell, with a record that reads and with `macro.save`'s stored confirmation (B7).
 
 use c600_jumble::locality::JUMBLE_LOCALITY;
 use c600_jumble::model::POLES;

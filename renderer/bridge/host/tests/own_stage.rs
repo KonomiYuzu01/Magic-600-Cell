@@ -4,25 +4,22 @@ mod clock;
 #[path = "../../tests/common/mod.rs"]
 mod common;
 
-use std::ffi::{c_char, c_void};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use std::{ptr, slice};
+use std::ptr;
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
-use c600_render::abi::{
-    Sa2ViewStageFrame, Status, PANE_PREVIEW, VIEW_STAGE_OVER, VIEW_STAGE_RAN, VIEW_STAGE_UNAVAILABLE,
-};
-use c600_render::api::{CoreAbi, StageKind, StagePoll};
+use c600_render::abi::{PANE_PREVIEW, VIEW_STAGE_OVER, VIEW_STAGE_RAN, VIEW_STAGE_UNAVAILABLE};
 use c600_render::FakeCore;
 use c600_render_ffi::StageFunctions;
 use c600_shell_host::overlay::m6h_overlay_open;
 use c600_shell_host::own_stage::*;
 use c600_shell_host::past::m6h_set_pane_record;
+use c600_shell_host::programs::m6h_program_text;
 use c600_shell_host::*;
 use common::support::SIZE;
-use common::{functions, Shim};
+use common::{functions, stages, Shim};
 
 /// A map and a colour of the program's own examples, and a second colour.
 const MAP: &str = "01_hopf_rings.6cs";
@@ -36,71 +33,6 @@ fn checkout() -> PathBuf {
 fn example(name: &str) -> String {
     let path = checkout().join("renderer/bridge/editor/src/examples/stages").join(name);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-unsafe fn fake<'a>(ctx: *mut c_void) -> &'a mut FakeCore {
-    unsafe { &mut (*ctx.cast::<Shim>()).fake }
-}
-
-fn code(result: Result<(), Status>) -> i32 {
-    result.map_or_else(|status| status.0, |()| 0)
-}
-
-unsafe extern "C" fn begin(ctx: *mut c_void, kind: u32, hlsl: *const c_char, size: u32) -> i32 {
-    let text = unsafe { std::str::from_utf8(slice::from_raw_parts(hlsl.cast(), size as usize)) }.expect("UTF-8");
-    let kind = if kind == 1 { StageKind::Vertex } else { StageKind::Fragment };
-    code(unsafe { fake(ctx) }.stage_begin(kind, text))
-}
-
-unsafe extern "C" fn poll(ctx: *mut c_void, handle: *mut u64, record: *mut c_char, bytes: u32, size: *mut u32) -> i32 {
-    unsafe {
-        (*handle, *size) = (0, 0);
-        match fake(ctx).stage_poll() {
-            Ok(StagePoll::Running) => 0,
-            Ok(StagePoll::Ended { handle: made, record: text }) => {
-                assert!(text.len() < bytes as usize);
-                ptr::copy_nonoverlapping(text.as_ptr(), record.cast(), text.len());
-                *record.add(text.len()) = 0;
-                *size = text.len() as u32 + 1;
-                *handle = made.unwrap_or(0);
-                if made.is_some() {
-                    0
-                } else {
-                    Status::INVALID_ARGUMENT.0
-                }
-            }
-            Err(status) => status.0,
-        }
-    }
-}
-
-unsafe extern "C" fn release(ctx: *mut c_void, handle: u64) -> i32 {
-    code(unsafe { fake(ctx) }.stage_release(handle))
-}
-
-unsafe extern "C" fn set(
-    ctx: *mut c_void,
-    view: u64,
-    vertex: u64,
-    fragment: u64,
-    overdraw: u32,
-    ints: *const u32,
-    int_count: u32,
-    floats: *const u32,
-    float_count: u32,
-) -> i32 {
-    assert!(ints.is_null() && floats.is_null() && (int_count, float_count) == (0, 0));
-    code(unsafe { fake(ctx) }.view_stages_set(view, vertex, fragment, overdraw))
-}
-
-unsafe extern "C" fn report(ctx: *mut c_void, frame: u64, out: *mut Sa2ViewStageFrame) -> i32 {
-    match unsafe { fake(ctx) }.view_stage_report(frame) {
-        Ok(row) => {
-            unsafe { out.write(row) };
-            0
-        }
-        Err(status) => status.0,
-    }
 }
 
 struct Run {
@@ -124,13 +56,7 @@ impl Run {
         // SAFETY: the table is the shim's, the context a live shim, and the path's bytes are readable.
         assert_eq!(unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) }, M6H_OK);
         let run = Run { host, shim };
-        let table = StageFunctions {
-            stage_compile_begin: begin,
-            stage_compile_poll: poll,
-            stage_release: release,
-            view_stages_set: set,
-            view_stage_report: report,
-        };
+        let table = stages::table();
         run.ok(unsafe { m6h_bind_stages(host, &table, size_of::<StageFunctions>()) });
         run.fake().complete();
         run.pump();
@@ -175,7 +101,14 @@ impl Run {
         frame
     }
 
+    /// The solver typed `text` into the editor and asks for it.
     fn ask(&self, name: &str, text: &str) {
+        let digest = sha256_hex(text.replace("\r\n", "\n").as_bytes());
+        let (digest, route) = (digest.as_bytes(), "typed");
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe {
+            m6h_program_text(self.host, digest.as_ptr(), 64, route.as_ptr(), route.len(), ptr::null(), 0)
+        });
         self.ok(unsafe { m6h_own_stage_check(self.host, name.as_ptr(), name.len(), text.as_ptr(), text.len()) });
     }
 
@@ -282,6 +215,23 @@ fn every_example_stage_of_the_program_is_taken() {
         assert!(names.len() >= least);
         names.iter().for_each(|name| run.show(name));
     }
+}
+
+/// The picture of the fourth direction ships with the program as a text like any other (`src/readings/fourth.rs`). The view
+/// says which text it draws, and without it the view has the ordinary picture again.
+#[test]
+fn the_picture_of_the_fourth_direction_is_taken_and_goes_again() {
+    let run = Run::new();
+    let text = std::fs::read_to_string(checkout().join("renderer/bridge/host/src/readings/fourth.6cs")).unwrap();
+    run.ask("fourth", &text);
+    assert_eq!(run.answered(), "waiting", "{}", run.told("text"));
+    run.frame();
+    assert_eq!((run.told("state"), run.held("vertex").as_deref()), ("shown".to_owned(), Some("fourth")));
+    assert_eq!(run.told("source"), sha256_hex(text.replace("\r\n", "\n").as_bytes()));
+    let set = run.fake().view_stages.expect("the map");
+    assert!(set.view == OWN.0 && set.vertex != 0 && set.fragment == 0);
+    run.ok(unsafe { m6h_own_stage_clear(run.host, 1) });
+    assert!(run.fake().view_stages.is_none() && run.fake().stages.is_empty());
 }
 
 #[test]
@@ -565,6 +515,17 @@ fn safe_mode_draws_no_stage_of_the_solver() {
         run.frame();
     }
     assert_eq!(run.told("state"), "safe_mode");
+    assert!(run.fake().view_stages.is_none() && run.fake().stages.is_empty());
+}
+
+/// A text that the host was not told of is another author's.
+#[test]
+fn a_text_that_nobody_brought_is_not_drawn() {
+    let run = Run::new();
+    let text = example(MAP);
+    run.ok(unsafe { m6h_own_stage_check(run.host, MAP.as_ptr(), MAP.len(), text.as_ptr(), text.len()) });
+    assert_eq!(run.answered(), "refused");
+    assert!(run.told("text").starts_with(&format!("{MAP} does not run: ")), "{}", run.told("text"));
     assert!(run.fake().view_stages.is_none() && run.fake().stages.is_empty());
 }
 

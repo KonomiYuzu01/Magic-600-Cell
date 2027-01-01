@@ -17,6 +17,9 @@
 //!   solve had found or left there earns [`MomentKind::PiecePlaced`], and one that so finishes an orbit
 //!   [`MomentKind::OrbitFinished`]. Both keep the rules of the moments above, so what was home when the solve began earns
 //!   nothing, and neither does a piece that was taken away and brought back.
+//! - **Which blocks a turn joined** ([`super::blocks`]): a turn after which every member of a block of the solver stands
+//!   right, and before which one did not, earns [`MomentKind::BlockJoined`], once in a solve for a block with these
+//!   members. The solver made the block, so this holds in a solve that began finished as well; a practice copy earns none.
 //!
 //! The journal has no field for any of this. A scramble is told from a turn by what the journal says already: the
 //! commit's literal word is that of a scramble which [`SCRAMBLE_ROW`] staged and which still stands in the draft. Each
@@ -35,7 +38,8 @@ use c600_kernel::completion::{self as retained, CompletionTracker};
 use c600_kernel::json::Value;
 use c600_kernel::{Kernel, Recipe, Snapshot, ORBITS, PIECES};
 
-use super::marks::{Marks, RESTORE_ROW};
+use super::blocks::Stood;
+use super::marks::RESTORE_ROW;
 use super::scramble::{self, Scramble, JUMBLE_SCRAMBLE_RECORD, JUMBLE_SCRAMBLE_ROW, SCRAMBLE_ROW};
 use super::{solving, CommandLayer, Tree, JUMBLE_WORD_ROW, PARTIAL_UNDO_ROW};
 use crate::documents::LOG_IMPORT_ROW;
@@ -56,6 +60,8 @@ pub enum MomentKind {
     ColoursRestored,
     /// Every labelled sticker is home.
     Complete,
+    /// The last member of the solver's block `current` or `home` stands right ([`super::blocks`]).
+    BlockJoined { block: &'static str },
 }
 
 impl MomentKind {
@@ -65,6 +71,15 @@ impl MomentKind {
             MomentKind::OrbitFinished { .. } => "orbit_finished",
             MomentKind::ColoursRestored => "colours_restored",
             MomentKind::Complete => "complete",
+            MomentKind::BlockJoined { .. } => "block_joined",
+        }
+    }
+
+    /// The block that the moment is of, `current` or `home`, or `None` for another moment.
+    pub fn block(self) -> Option<&'static str> {
+        match self {
+            MomentKind::BlockJoined { block } => Some(block),
+            _ => None,
         }
     }
 
@@ -98,12 +113,12 @@ pub struct CompletionReading {
     pub facts: Option<CompletionFacts>,
     /// The action order that began the solve; 0 for the session's start.
     pub solve: u64,
-    /// Whether the solve started mixed; only such a solve earns moments.
+    /// Whether the solve started mixed; only such a solve earns moments, but for the blocks that its turns joined.
     pub start: SolveStart,
     /// Whether the session is a practice copy, which earns none.
     pub practice: bool,
-    /// The moments of the solve in the order they were earned: at most one for each orbit and one of each other kind. Of
-    /// [`MomentKind::PiecePlaced`] it is the newest.
+    /// The moments of the solve in the order they were earned: at most one for each orbit, one for each block with other
+    /// members and one of each other kind. Of [`MomentKind::PiecePlaced`] it is the newest.
     pub moments: Vec<Moment>,
 }
 
@@ -168,6 +183,9 @@ pub(super) struct Completion {
     solves: BTreeMap<u64, Earning>,
     /// The actions that changed the present solve, by their order: every beginning, and some partial undos.
     turnovers: BTreeMap<u64, Turnover>,
+    /// The solves in which the changes were made that stand in another history than the moves, by their order. Such a
+    /// change can be made while a beginning is undone that a redo brings back, so its number does not say its solve.
+    beside: BTreeMap<u64, u64>,
     pub(super) solve: u64,
     /// Whether the session is a practice copy: from the action that made it one on, whatever is undone or begun later.
     pub(super) practice: bool,
@@ -184,10 +202,17 @@ pub(super) struct Completion {
     /// The rows of the facts at the head: the fixed centres and the orbits 0 to 34. When the facts are lost these are too,
     /// until another solve begins.
     finished: Option<Vec<Since>>,
-    /// What an action on the line or in the redo changed of them: the row, and since when before and after.
+    /// What an action of the moves changed of them: the row, and since when before and after.
     finishes: BTreeMap<u64, Vec<(usize, Since, Since)>>,
+    /// The rows as each action of the moves left them. The solver can go back to every step, and most steps share them
+    /// with the one before.
+    stood: BTreeMap<u64, Arc<Option<Vec<Since>>>>,
     /// The macros in a commit's word, where the journal tells them ([`CommandLayer::named_macros`]).
     pub(super) macros: BTreeMap<u64, BTreeSet<String>>,
+    /// The two blocks of the solver as they stand at the head, in the order of [`super::blocks::BLOCKS`].
+    pub(super) blocks: [Stood; 2],
+    /// The blocks that a turn joined: the solve, and the digest of the block's members.
+    joined: BTreeSet<(u64, &'static str, String)>,
     /// The solver's words that the newest write of a record took the place of ([`super::solve_record`]).
     pub(super) earlier: BTreeMap<String, String>,
 }
@@ -203,6 +228,7 @@ impl Completion {
             home: None,
             solves: BTreeMap::new(),
             turnovers: BTreeMap::new(),
+            beside: BTreeMap::new(),
             solve: 0,
             practice: false,
             earned: Vec::new(),
@@ -212,12 +238,15 @@ impl Completion {
             imports: BTreeSet::new(),
             finished: None,
             finishes: BTreeMap::new(),
+            stood: BTreeMap::new(),
             macros: BTreeMap::new(),
+            blocks: Default::default(),
+            joined: BTreeSet::new(),
             earlier: BTreeMap::new(),
         };
         kept.follow_labels(kernel, initial);
         kept.begin(0, StepKind::New, kept.state_facts());
-        kept.settle(0, &[], None, &Marks::default(), kept.facts());
+        kept.settle(0, None, None, kept.facts());
         kept
     }
 
@@ -293,6 +322,16 @@ impl Completion {
         self.turnovers.range(..=order).next_back().map_or(0, |(_, over)| over.after)
     }
 
+    /// The solve in which the action `order` of any history was made.
+    fn made_in(&self, order: u64) -> u64 {
+        self.beside.get(&order).copied().unwrap_or_else(|| self.solve_at(order))
+    }
+
+    /// The action `order` goes from the moves to another history, which has no line, and stays of its solve.
+    pub(super) fn leave_line(&mut self, order: u64) {
+        self.beside.insert(order, self.solve_at(order));
+    }
+
     pub(super) fn start_of(&self, solve: u64) -> SolveStart {
         self.solves.get(&solve).map_or(SolveStart::Unknown, |earning| earning.machine.start())
     }
@@ -308,28 +347,50 @@ impl Completion {
         finished
     }
 
-    /// Follows the new action `order` at the end of `line` to the orbits that are finished with these facts. One that goes
-    /// back into the entry `inside` finishes nothing itself: the orbits are again as that entry's first turns left them.
-    /// A return takes them as they were at its mark.
-    fn settle(&mut self, order: u64, line: &[u64], inside: Option<u64>, marks: &Marks, facts: Option<CompletionFacts>) {
+    /// Follows the new action `order` to the orbits that are finished with these facts. One that goes back into the entry
+    /// `inside` finishes nothing itself: the orbits are again as that entry's first turns left them. One that leads to
+    /// another step, by a return to a mark or a move to a line, takes them as they were there: `there`.
+    fn settle(
+        &mut self,
+        order: u64,
+        inside: Option<u64>,
+        there: Option<Option<Vec<Since>>>,
+        facts: Option<CompletionFacts>,
+    ) {
         let left = self.finished.take();
         let begun = || self.solves.contains_key(&order).then(|| vec![None; 36]);
-        let undone = line.iter().rev().take_while(|order| inside.is_some_and(|entry| **order >= entry));
-        let undone = || undone.fold(left.clone(), |finished, order| self.before(*order, finished));
-        let kept = marks.of(order).map_or_else(undone, |mark| mark.finished.clone()).or_else(begun);
-        let Some((mut finished, facts)) = kept.zip(facts) else { return };
-        for (since, row) in finished.iter_mut().zip(&facts.orbits) {
-            *since = (row.home == row.pieces).then(|| since.unwrap_or(inside.unwrap_or(order)));
+        let undone = || inside.map_or_else(|| left.clone(), |entry| self.before(entry, self.stood_at(entry)));
+        let kept = there.unwrap_or_else(undone).or_else(begun);
+        if let Some((mut finished, facts)) = kept.zip(facts) {
+            for (since, row) in finished.iter_mut().zip(&facts.orbits) {
+                *since = (row.home == row.pieces).then(|| since.unwrap_or(inside.unwrap_or(order)));
+            }
+            let before = |row: usize| left.as_ref().and_then(|left| left[row]);
+            let changed = finished.iter().enumerate().map(|(row, after)| (row, before(row), *after));
+            self.finishes.insert(order, changed.filter(|(_, before, after)| before != after).collect());
+            self.finished = Some(finished);
         }
-        let before = |row: usize| left.as_ref().and_then(|left| left[row]);
-        let changed = finished.iter().enumerate().map(|(row, after)| (row, before(row), *after));
-        self.finishes.insert(order, changed.filter(|(_, before, after)| before != after).collect());
-        self.finished = Some(finished);
+        let shared = self.stood.last_key_value().map(|(_, last)| last).filter(|last| ***last == self.finished);
+        let stood = shared.cloned().unwrap_or_else(|| Arc::new(self.finished.clone()));
+        self.stood.insert(order, stood);
+    }
+
+    /// The orbits as the action `order` of the moves left them.
+    pub(super) fn stood_at(&self, order: u64) -> Option<Vec<Since>> {
+        self.stood.get(&order).and_then(|stood| (**stood).clone())
     }
 
     /// Takes the solver's committed action `order` to what the present solve has earned: the facts before and after it, and
-    /// `was`, what was home before it, or `None` when that is not known or nothing moved. A practice copy earns nothing.
-    fn turn(&mut self, order: u64, before: Option<StateFacts>, after: Option<StateFacts>, was: Option<Home>) {
+    /// `was`, what was home before it, or `None` when that is not known or nothing moved, and the blocks that it `joined`. A
+    /// practice copy earns nothing.
+    fn turn(
+        &mut self,
+        order: u64,
+        before: Option<StateFacts>,
+        after: Option<StateFacts>,
+        was: Option<Home>,
+        joined: Vec<(&'static str, String)>,
+    ) {
         let solve = self.solve;
         let Some(earning) = self.solves.get_mut(&solve).filter(|_| !self.practice) else { return };
         let whole = earning.machine.step(MomentStep { kind: StepKind::Committed, before, after });
@@ -337,14 +398,21 @@ impl Completion {
         if let Some(was) = &was {
             earning.been.add(was);
         }
+        let mut orbits = 0;
         if let Some(home) = &self.home {
             let (placed, finished) = earning.been.add(home);
             if was.is_some() && earning.machine.start() == SolveStart::Mixed {
                 kinds.extend(placed.then_some(MomentKind::PiecePlaced));
-                let orbits = (0..ORBITS as i32).filter(|orbit| finished & 1 << orbit != 0);
-                kinds.extend(orbits.map(|orbit| MomentKind::OrbitFinished { orbit }));
+                orbits = finished;
             }
         }
+        for (block, members) in joined {
+            if self.joined.insert((solve, block, members)) {
+                kinds.push(MomentKind::BlockJoined { block });
+            }
+        }
+        let orbits = (0..ORBITS as i32).filter(|orbit| orbits & 1 << orbit != 0);
+        kinds.extend(orbits.map(|orbit| MomentKind::OrbitFinished { orbit }));
         match whole {
             MomentOutput::None(_) => {}
             MomentOutput::ColoursRestored { .. } => kinds.push(MomentKind::ColoursRestored),
@@ -578,7 +646,7 @@ impl<S: Store> CommandLayer<S> {
     /// Whether the value of `record` was written in the present solve. An undo gives a value back with the action that
     /// wrote it.
     pub(super) fn of_this_solve(&self, record: &str) -> bool {
-        self.origins.get(record).is_some_and(|origin| self.completion.solve_at(origin.order) == self.completion.solve)
+        self.origins.get(record).is_some_and(|origin| self.completion.made_in(origin.order) == self.completion.solve)
     }
 
     /// The centres and the orbits 0 to 34 as the solve `solve` has them, or as it left them when another one began: `None`
@@ -626,7 +694,9 @@ impl<S: Store> CommandLayer<S> {
     pub(super) fn follow_completion(&mut self, t: &Transaction, tree: &Tree) {
         let known = self.completion.at == t.pre;
         let (before, mut was) = (self.completion.state_facts().filter(|_| known), None);
-        if self.completion.at != self.state_digest() {
+        let moved = self.completion.at != self.state_digest();
+        let joined = self.follow_blocks(t, moved);
+        if moved {
             was = self.completion.home.take().filter(|_| known);
             match &self.jumbled {
                 Some(jumbled) => {
@@ -643,13 +713,11 @@ impl<S: Store> CommandLayer<S> {
                 for order in &self.redo {
                     self.completion.solves.remove(order);
                     self.completion.turnovers.remove(order);
-                    self.completion.finishes.remove(order);
-                    self.completion.macros.remove(order);
                 }
                 let scramble = self.keep_whole(t);
                 match self.solve_step(t, scramble) {
                     Some(StepKind::Committed) => {
-                        self.completion.turn(t.order, before, after, was);
+                        self.completion.turn(t.order, before, after, was, joined);
                         let turns =
                             node.as_ref().and_then(|(_, node)| node.recipe.as_ref()).map(Recipe::primitive_count);
                         let named = turns.and_then(|turns| self.named_macros(t, turns));
@@ -666,7 +734,13 @@ impl<S: Store> CommandLayer<S> {
                     }
                 }
                 let inside = node.as_ref().and_then(|(_, node)| node.partial).map(|(entry, _)| entry);
-                self.completion.settle(t.order, &self.undo, inside, &self.marks, facts);
+                let there = match self.marks.of(t.order) {
+                    Some(mark) => Some(mark.finished.clone()),
+                    None => {
+                        t.target.filter(|_| t.kind == TransactionKind::Branch).map(|to| self.completion.stood_at(to))
+                    }
+                };
+                self.completion.settle(t.order, inside, there, facts);
             }
             Tree::Undo => {
                 if let Some(over) = self.undo.last().and_then(|order| self.completion.turnovers.get(order)) {
@@ -685,7 +759,10 @@ impl<S: Store> CommandLayer<S> {
                     changed.iter().for_each(|&(row, _, after)| finished[row] = after);
                 }
             }
-            _ => {}
+            Tree::DeskPush(_) | Tree::LayoutPush(_) | Tree::None => {
+                self.completion.beside.insert(t.order, self.completion.solve);
+            }
+            Tree::DeskUndo | Tree::DeskRedo | Tree::LayoutUndo | Tree::LayoutRedo => {}
         }
         let staged = t.record.as_ref().filter(|_| t.row == SCRAMBLE_ROW).and_then(|write| write.value.as_ref());
         if let Some((made, literal)) = staged.and_then(scramble::staged) {
@@ -707,12 +784,9 @@ impl<S: Store> CommandLayer<S> {
     /// The solve of the state after the first `keep` turns of the entry `entry`, which the head was inside: the one that
     /// stood when the entry was made, or the one that the entry began.
     pub(super) fn solve_inside(&self, entry: u64, keep: usize) -> u64 {
-        let kept = &self.completion;
-        let later = self.undo.iter().rev().take_while(|order| **order > entry);
-        let first = later.filter_map(|order| kept.turnovers.get(order)).last();
-        match kept.turnovers.get(&entry) {
+        match self.completion.turnovers.get(&entry) {
             Some(begun) if keep == 0 => begun.before,
-            _ => first.map_or(kept.solve, |over| over.before),
+            _ => self.lines.tree.solve_of(entry).unwrap_or(self.completion.solve),
         }
     }
 

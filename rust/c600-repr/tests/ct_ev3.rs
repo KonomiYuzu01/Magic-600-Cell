@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use c600_check::{check, EFFECT_UNDECLARED};
-use c600_command::{code, Direction, Kind, Overlay, Status};
+use c600_command::{code, Direction, Kind, Overlay, Status, SET_SAVE_ROW};
 use c600_display::plan::{InstanceId, Key, Level, Mode, NodeId, NodeKind, ObjectId, RevisionRef, ViewNode};
 use c600_display::strip::{self, Extent, Missing, Role, StripRelation};
 use c600_ir::Effect;
@@ -479,12 +479,14 @@ fn ct_ev3_07_view_half_a_representation_view_cannot_write_workspace_or_stale_und
     let mut session = session();
     session.commit(&[1, 2]);
     let before = session.fixed();
-    let hint = before.2.expect("the commit can be undone");
+    let hint = before.2[0].expect("the commit can be undone");
     assert_eq!(before.0.workspace, 0);
 
     for (i, row) in ROWS.iter().enumerate() {
         let receipt = session.layer.invoke(&program_channel(), session.runtime_call(&format!("rt/{i}"), row));
-        assert_eq!(receipt.status.code(), Some(code::ROW_NOT_BUILT), "{row}: {:?}", receipt.status);
+        // The layer saves a set at the solver's own press; to a program that row stays closed until the tool serves it.
+        let refused = if *row == SET_SAVE_ROW { code::NOT_GRANTED } else { code::ROW_NOT_BUILT };
+        assert_eq!(receipt.status.code(), Some(refused), "{row}: {:?}", receipt.status);
         assert_eq!(session.fixed(), before, "{row}");
     }
     let mut undo = session.runtime_call("rt/undo", "session.undo");

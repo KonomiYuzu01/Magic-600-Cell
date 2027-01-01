@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use c600_command::customisation::LAYOUT_SET_ROW;
 use c600_command::macros::macro_record;
-use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview, Status};
+use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview, Status, Table, UndoClass};
 use c600_jumble::twist::Twist;
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
@@ -141,10 +141,25 @@ pub struct Start {
 }
 
 impl Start {
-    /// How many of the prepared entries stand in the move history, and how many in the layout history.
-    pub fn histories(&self) -> (usize, usize) {
-        let layouts = self.prepared.iter().filter(|entry| entry.get("row") == Some(&text(LAYOUT_SET_ROW))).count();
-        (self.prepared.len() - layouts, layouts)
+    /// The orders of the prepared entries that stand in the move history, in the desk's and in the layout's (ADR-D01.14).
+    pub fn histories(&self) -> [Vec<usize>; 3] {
+        let table = Table::h08();
+        let mut histories = [vec![], vec![], vec![]];
+        for (at, entry) in self.prepared.iter().enumerate() {
+            let row = entry.get("row").and_then(Value::as_str).and_then(|row| table.row(row));
+            let Some(row) = row else { continue };
+            let history = match row.undo {
+                UndoClass::Journal => 0,
+                UndoClass::Workspace => 1,
+                UndoClass::Layout => 2,
+                // The one arrangement that a start state makes has no mark of an arrangement by hand (`hand1`).
+                UndoClass::None if row.id == LAYOUT_SET_ROW => 2,
+                // A lock stands in no history.
+                UndoClass::None => continue,
+            };
+            histories[history].push(at + 1);
+        }
+        histories
     }
 }
 

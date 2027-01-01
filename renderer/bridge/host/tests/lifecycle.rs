@@ -5,6 +5,8 @@
 mod answers;
 #[path = "../../tests/common/mod.rs"]
 mod common;
+#[path = "../../tests/older/mod.rs"]
+mod older;
 #[macro_use]
 mod openings;
 mod rescue;
@@ -283,11 +285,28 @@ fn new_args(p: &Path) -> Value {
 fn step(status: &Value, how: &str) -> Value {
     json::object([("hint", at(status, &format!("mechanical/{how}")).clone()), ("confirm", Value::Bool(true))])
 }
+/// The arguments of the next step `how` of the desk.
+fn desk(status: &Value, how: &str) -> Value {
+    json::object([("hint", at(status, &format!("desk/{how}")).clone()), ("confirm", Value::Bool(true))])
+}
+/// The working orbit that `orbit.switch` names, and that a reading says.
+fn orbit(orbit: i64) -> Value {
+    json::object([("orbit", Value::Int(orbit))])
+}
+fn working(run: &Run) -> Value {
+    let asked = br#"{"read":"solve.roles"}"#;
+    run.ok(unsafe { readings::m6h_solve_read(run.0, asked.as_ptr(), asked.len()) });
+    at(&run.answer(), "value/orbit").clone()
+}
+fn locks(orbits: &[i64]) -> Value {
+    json::object([("orbits", Value::Array(orbits.iter().copied().map(Value::Int).collect()))])
+}
 fn same_state(a: &Value, b: &Value) {
     for field in [
         "session",
         "mechanical",
         "workspace",
+        "desk",
         "protection",
         "inventory",
         "revision/head",
@@ -386,14 +405,18 @@ fn durable_solve_reset_new_undo_and_conflicting_text() {
     assert!(fs::read_dir(&folder).unwrap().any(|p| p.unwrap().file_name().to_string_lossy().starts_with("recovery-")));
     run.invoke("session.undo", step(&after, "undo"));
     assert_eq!(at(&moved, "revision/digest"), at(&run.status(), "revision/digest"));
-    run.invoke("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(1)]))]));
-    run.invoke("protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(1), Value::Int(2)]))]));
-    run.invoke("session.undo", step(&run.status(), "undo"));
+    run.invoke("protection.orbit.set", locks(&[1]));
+    run.invoke("orbit.switch", orbit(33));
+    run.invoke("orbit.switch", orbit(30));
+    run.invoke("desk.undo", desk(&run.status(), "undo"));
     let data = json::parse(br#"{"active":"a","tabs":[{"id":"a","text":"mine","file":"f","dirty":true,"saved":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"id":"b","text":"untitled","file":null,"saved":null,"dirty":true}],"preferences":"dark","start_actions":[1,2]}"#).unwrap();
     let snapshot = json::object([("revision", at(&run.status(), "revision").clone()), ("inventory", data)]).canonical();
     run.ok(unsafe { m6h_session_inventory(run.0, snapshot.as_ptr(), snapshot.len()) });
     let before = run.status();
-    assert_ne!(at(&before, "mechanical/redo"), &Value::Null);
+    // The undone reset and the undone change of the orbit each keep their redo.
+    for side in ["mechanical", "desk"] {
+        assert_ne!(at(&before, &format!("{side}/redo")), &Value::Null, "{side}");
+    }
     run.close();
     drop(run);
     let run = Run::new();
@@ -1071,6 +1094,50 @@ fn origin_epoch_and_failed_opening_undo_leave_the_new_session_retryable() {
     same(&earlier, &run.status());
     run.close();
     assert_eq!(at(&run.resume(&b), "mechanical/cursor"), &Value::Int(0));
+    run.close();
+}
+
+/// An orbit that the solver works on in a new solve is a step of the desk and a lock is one of no history (ADR-D01.14), so
+/// the undo of the moves takes the opening back. Never: the earlier solve gets the step or the lock, or the new solve
+/// loses one of them or the step's undo.
+#[test]
+fn the_undo_of_an_opening_leaves_the_new_solve_its_desk() {
+    let tmp = Temp::new("opening-desk");
+    let run = Run::new();
+    run.create(&tmp.0.join("a"));
+    run.key();
+    run.invoke("protection.orbit.set", locks(&[1]));
+    let earlier = run.status();
+    let folder = tmp.0.join("b");
+    run.create(&folder);
+    run.invoke("orbit.switch", orbit(33));
+    run.invoke("protection.orbit.set", locks(&[2]));
+    run.invoke("orbit.switch", orbit(30));
+    run.invoke("desk.undo", desk(&run.status(), "undo"));
+    let edited = run.status();
+    assert_eq!(working(&run), Value::Int(33));
+    assert_eq!((at(&edited, "desk/cursor"), at(&edited, "desk/length")), (&Value::Int(1), &Value::Int(2)));
+    let journal = fs::read(folder.join("journal")).unwrap();
+    run.invoke("session.undo", step(&edited, "undo"));
+    same(&earlier, &run.status());
+    let left = fs::read(folder.join("journal")).unwrap();
+    assert!(left.starts_with(&journal), "the undo of its opening comes after all that the new solve has");
+    run.close();
+    let resumed = run.resume(&folder);
+    for field in ["desk/cursor", "desk/length", "desk/undo/target", "desk/redo/target", "protection", "revision/digest"]
+    {
+        assert_eq!(at(&resumed, field), at(&edited, field), "{field}");
+    }
+    // A name counts in the solve that it was given in, so this one waits until the opening stands again.
+    assert_eq!(working(&run), Value::Null);
+    run.invoke("session.redo", step(&resumed, "redo"));
+    assert_eq!(working(&run), Value::Int(33));
+    run.invoke("desk.redo", desk(&run.status(), "redo"));
+    assert_eq!(working(&run), Value::Int(30));
+    for left in [Value::Int(33), Value::Null] {
+        run.invoke("desk.undo", desk(&run.status(), "undo"));
+        assert_eq!((working(&run), at(&run.status(), "protection").canonical().as_str()), (left, "[2]"));
+    }
     run.close();
 }
 
@@ -2644,7 +2711,8 @@ fn notes_that_have_another_name_are_not_written() {
 #[test]
 fn a_caller_gets_what_it_got_before() {
     type Fields<'a> = std::collections::BTreeMap<&'a str, &'a str>;
-    const OVERLAY: &str = "0f12fac36e50c7011d4356cd12fe02b34607e21f020c45367346a84b9ad6b5a9";
+    const OVERLAY: &str = "101a7cf9ced8fa9020b113fd5aafa9d19148262d08c963949f788051bd2cee9c";
+    const CLAIMS: &str = "\"d77dc5b6f108d75827bf2fe831caf055a571c5b3042877454e8a1804cf5a56b4\"";
     let now = answers::answers();
     let mut before: Fields =
         include_str!("answers/4b3f7f1f.txt").lines().map(|l| l.split_once(" = ").unwrap()).collect();
@@ -2684,7 +2752,8 @@ fn a_caller_gets_what_it_got_before() {
                 "previous/objects/<object> previous/objects/<object> previous/workspace.json workspace.json",
             ),
         ),
-        // The state of the customisations says more than it did (K2 C2), and names the file that a write is made from (K2 C5).
+        // The state of the customisations says more than it did (K2 C2), and names the file that a write is made from (K2 C5)
+        // and the keys that a set is made from (ADR-D01.74).
         ("direct overlay", OVERLAY),
         ("direct jumble overlay", OVERLAY),
         ("new overlay", OVERLAY),
@@ -2694,6 +2763,9 @@ fn a_caller_gets_what_it_got_before() {
         ("practice/mechanical/length", "0"),
         ("practice/mechanical/undo", "null"),
         ("practice/copy", "true"),
+        // The research data, by which a result is found stale, count the solver's own claims too, of which there are none here.
+        ("research/research", CLAIMS),
+        ("research again/research", CLAIMS),
         // The start of a solve that followed another one is undone to that one, after a question (K2).
         ("new after another/undo_leaves_to", "\"<root>/solve\""),
         ("new by a row, then/undo_leaves_to", "\"<root>/solve\""),
@@ -2711,8 +2783,18 @@ fn a_caller_gets_what_it_got_before() {
         let same = before.get(field) == Some(&value);
         // K2 P3: every answer names its opening and the unsaved documents that came back, and a receipt its document.
         // SM-04: a receipt tells the moments of a finished puzzle that its command earned. K2 gap 13: every report says
-        // whether the open solve is a practice copy, and which solve the next undo would leave it for.
+        // whether the open solve is a practice copy, and which solve the next undo would leave it for. ADR-D01.14: the desk
+        // has a history of its own, here without a step.
         let told = [
+            ("/desk/cursor", "0"),
+            ("/desk/length", "0"),
+            ("/desk/redo", "null"),
+            ("/desk/undo", "null"),
+            ("/desk/before", "null"),
+            ("/desk/before/cursor", "0"),
+            ("/desk/before/length", "0"),
+            ("/desk/after/cursor", "0"),
+            ("/desk/after/length", "0"),
             ("/drafts/back", "[]"),
             ("/drafts/kept", "[]"),
             ("/drafts/unread", "null"),
@@ -3053,14 +3135,12 @@ fn an_accepted_resume_recovers_an_interrupted_playback_and_a_refused_one_writes_
     let folder = tmp.0.join("solve");
     let run = Run::new();
     run.create(&folder);
-    run.invoke("recording.start", json::object([("name", text("r"))]));
-    run.key();
-    run.invoke("recording.stop", json::object([("recording", text("r"))]));
     run.close();
+    let layout = json::object([("layout", text("main"))]);
+    let recording = older::keep(&folder, "r", vec![older::step("view.layout.select", layout, None)]).digest();
     let interrupt = || {
         let disk = c600_session::disk::FsDisk::new(&folder).unwrap();
         let mut recorder = c600_session::JournalStore::open(Box::new(disk)).unwrap().recorder();
-        let recording = recorder.load().unwrap().recordings["r"].digest();
         assert_eq!(recorder.save_playback("r", &PlaybackState::new("p", &recording, 0)), Fate::Durable);
     };
     // Every state of the playback that the journal holds, in order.

@@ -10,10 +10,13 @@
 //! - A new session of either kind is built beside its folder and published in one step ([`c600_session::fresh`]); then
 //!   it is opened as an existing one is. It is published, and an existing one is written ([`Held`]), only once no cancel
 //!   can win any more.
-//! - The eleven built rows ([`panel::ROWS`]) run off the frame thread as jobs with cooperative cancellation; earlier
-//!   valid results stay until a newer run completes. Each answer carries its command revision and research-data
-//!   digest, and is marked stale whenever either moves. Rows that are not built say so plainly; solving and Jumble
-//!   rows are refused here so research stays apart from solving Jumble.
+//! - The built rows ([`panel::ROWS`]) run off the frame thread as jobs with
+//!   cooperative cancellation; earlier valid results stay until a newer run completes. Each answer carries its command
+//!   revision and research-data digest, and is marked stale whenever either moves. Rows that are not built say so
+//!   plainly; solving and Jumble rows are refused here so research stays apart from solving Jumble.
+//! - The solver's own claims need no function of their own: `research.claim.make` and `research.claim.edit` write one,
+//!   and `research.claims` reads them. A picture of one is granted with [`m6h_research_grant_read`] under the name
+//!   `picture/<sha256>` before the row that names it is invoked.
 //! - `research.obligation.export` is routed as built and is not extended; no label is added here.
 //!
 //! The host calls [`pump`] wherever it polls ([`crate::m6h_pump`], [`crate::m6h_frame`]), and folds [`jobs`],
@@ -319,6 +322,13 @@ fn grant_names(row: &str, args: &Value) -> Vec<String> {
                 names.extend(ins.values().filter_map(Value::as_str).map(str::to_owned));
             }
         }
+        "research.claim.make" | "research.claim.edit" => {
+            let text = if row == "research.claim.make" { "claim" } else { "edit" };
+            let shots = args.get(text).and_then(|text| text.get("pictures")).and_then(Value::as_array);
+            let shots = shots.into_iter().flatten().filter_map(|shot| shot.get("digest"));
+            let digests = shots.chain(args.get("origin").and_then(|origin| origin.get("picture")));
+            names.extend(digests.filter_map(Value::as_str).map(|digest| format!("picture/{digest}")));
+        }
         _ => {}
     }
     names
@@ -523,11 +533,19 @@ fn load(
     Ok(((opened, host, Shell::new(secret, &format!("{id}-stop"))), held))
 }
 
+/// Whether a file with so many names, these Windows attributes and this reparse tag is one file under one name. A file that a
+/// synchronising program keeps is.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn one_file(names: u32, attributes: u32, tag: u32) -> bool {
+    names == 1 && !c600_platform::legacy::is_link(attributes, tag)
+}
+
 // Windows stable Rust does not expose link count on Metadata. Keep the native
 // handle inspection here at the C boundary until the platform supplies it.
 #[cfg(windows)]
 mod native {
     use std::{
+        ffi::c_void,
         fs::{File, OpenOptions},
         io,
         os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
@@ -543,9 +561,12 @@ mod native {
             links: u32,
             index: [u32; 2],
         }
+        /// `FileAttributeTagInfo`: the attributes and the reparse tag, two DWORDs.
+        const ATTRIBUTE_TAG: i32 = 9;
         #[link(name = "kernel32")]
         extern "system" {
-            fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, info: *mut Information) -> i32;
+            fn GetFileInformationByHandle(handle: *mut c_void, info: *mut Information) -> i32;
+            fn GetFileInformationByHandleEx(handle: *mut c_void, class: i32, info: *mut c_void, size: u32) -> i32;
         }
         let mut info = std::mem::MaybeUninit::<Information>::uninit();
         // SAFETY: the borrowed file owns a live handle and the output has the
@@ -556,7 +577,19 @@ mod native {
             }
             info.assume_init()
         };
-        if info.links != 1 || info.attributes & 0x400 != 0 {
+        let mut told = [0u32; 2];
+        // Only a reparse point has a tag, and not every file system answers for another file.
+        if info.attributes & 0x400 != 0 {
+            let size = std::mem::size_of_val(&told) as u32;
+            // SAFETY: the same live handle, and the output has the documented FILE_ATTRIBUTE_TAG_INFO layout and this size.
+            let done = unsafe {
+                GetFileInformationByHandleEx(file.as_raw_handle(), ATTRIBUTE_TAG, told.as_mut_ptr().cast(), size)
+            };
+            if done == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        if !super::one_file(info.links, info.attributes, told[1]) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(())
@@ -1090,7 +1123,7 @@ impl Session {
                     let research_moved = value.get("research").and_then(Fp5::as_text) != Some(&self.research_digest);
                     let state = if research_moved || completion.revision != self.opened.as_ref().unwrap().revision {
                         D2::Stale { at: Some(completion.revision.clone()), research_moved }
-                    } else if answer_empty(value.get("answer")) {
+                    } else if panel::empty(value.get("answer")) {
                         D2::Empty
                     } else {
                         D2::Current
@@ -1213,22 +1246,6 @@ fn value_to_fp5(value: &Value) -> Result<Fp5, Failure> {
     }
 }
 
-fn answer_empty(answer: Option<&Fp5>) -> bool {
-    match answer {
-        None | Some(Fp5::Null) => true,
-        Some(Fp5::List(items)) => items.is_empty(),
-        Some(Fp5::Object(fields)) => {
-            let mut lists = fields.values().filter_map(|value| match value {
-                Fp5::List(items) => Some(items),
-                _ => None,
-            });
-            let first = lists.next();
-            first.is_some_and(|items| items.is_empty()) && lists.all(|items| items.is_empty())
-        }
-        Some(_) => false,
-    }
-}
-
 fn read_json(read: &Read, receipt: &Receipt, session: &Session) -> Value {
     let detail = match &receipt.status {
         Status::Refused(error) | Status::Failed(error) => Value::String(error.detail.clone()),
@@ -1257,7 +1274,7 @@ fn read_json(read: &Read, receipt: &Receipt, session: &Session) -> Value {
     ])
 }
 
-/// Checks that `row` is one of the eleven built research rows; otherwise explains plainly why it is refused.
+/// Checks that `row` is one of the built research rows; otherwise explains plainly why it is refused.
 fn classify_row(layer: &Layer, row: &str) -> Result<(), Failure> {
     if ROWS.iter().any(|built| built.id == row) {
         return Ok(());
@@ -1484,7 +1501,7 @@ pub unsafe extern "C" fn m6h_research_palette(handle: *mut ShellHost) -> i32 {
     }
 }
 
-/// Invokes one of the eleven built research rows (`row`, UTF-8) with JSON object arguments `args` (UTF-8; null/empty
+/// Invokes one of the built research rows (`row`, UTF-8) with JSON object arguments `args` (UTF-8; null/empty
 /// for `{}`) in the research session and schedules its job off the frame thread. Returns immediately without waiting
 /// for the job. `*out_job` receives the research job ID (or 0 if refused by the layer). [`crate::m6h_answer`] gives
 /// the layer's receipt JSON. Rows that are not built or belong to the solving session are refused with
@@ -1761,6 +1778,22 @@ mod tests {
             ev_jobs: BTreeMap::new(),
             ev_by_cmd: BTreeMap::new(),
             ev_loading_read: BTreeSet::new(),
+        }
+    }
+
+    /// A second name and a link stay refused; a file that a synchronising program keeps is one file.
+    #[test]
+    fn a_file_of_a_synchronised_folder_is_one_file() {
+        const REPARSE_POINT: u32 = 0x400;
+        for (names, attributes, tag, one) in [
+            (1, 0x20, 0, true),
+            (2, 0x20, 0, false),
+            (1, 0x20 | REPARSE_POINT, 0x9000_601A, true),
+            (2, 0x20 | REPARSE_POINT, 0x9000_601A, false),
+            (1, 0x20 | REPARSE_POINT, 0xA000_000C, false),
+            (1, 0x10 | REPARSE_POINT, 0xA000_0003, false),
+        ] {
+            assert_eq!(super::one_file(names, attributes, tag), one, "{names} {attributes:#x} {tag:#x}");
         }
     }
 

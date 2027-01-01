@@ -519,6 +519,7 @@ FOCUS_ALLOWLIST = {
     "RunLine.cs": 1,  # a line that holds no result; one that holds a result is reached by Tab
     "SessionPanels.cs": 1,
     "ShortcutSheet.cs": 1,
+    "StyleLayers.cs": 1,  # what a style draws round the parts holds no control of the window
     "SolvingSurface.cs": 2,  # a role of the open solve is reached by Tab; only under the pointer it takes no keyboard, so a click leaves that where it is
 }
 
@@ -790,7 +791,7 @@ class A13(unittest.TestCase):
             else:
                 self.assertEqual((new["command"], new["argument"], new["label"]), ("work.layout.set", b["argument"], b["label"]))
         table = {r["id"]: r for r in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
-        self.assertEqual((table["work.layout.set"]["undo"], table["workspace.set"]["undo"]), ("layout", "workspace"))
+        self.assertEqual((table["work.layout.set"]["undo"], table["workspace.set"]["undo"]), ("none", "workspace"))
 
     def test_t_and_d_are_let_go_and_the_finder_has_one_key(self):
         base, bindings, _ = self.overlaid()
@@ -1961,7 +1962,7 @@ class A21FullText(unittest.TestCase):
         # The frame asks at each process step, once it is laid out, with the control under the pointer.
         process = frame[frame.index("    public override void _Process(double delta)"):]
         process = process[:process.index("\n    }\n")]
-        self.assertLess(process.index("        Flush();"), process.index("        ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());\n"))
+        self.assertLess(process.index(") Flush();"), process.index("        ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());\n"))
         self.assertEqual(frame.count("ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());"), 1)
         # The view's line: a key's notice, then the full text, then its own line; the tooltip follows.
         self.assertEqual(frame.count("FullText.Line(keyNote, fullText, StatusLine.Compose("), 2)

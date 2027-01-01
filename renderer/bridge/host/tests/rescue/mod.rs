@@ -9,6 +9,9 @@
 //! 6. A program that ends in the middle leaves anything but no new solve or a whole one.
 //! 7. A solve is rescued without the solver's yes to the very steps that stay.
 //! 8. The open solve goes, or changes, for a rescue that fails.
+//! 9. A lock that the solver closed is open in the new solve, and nothing said so. What was closed in the whole steps is
+//!    closed there. Of a change of the locks behind them, and of one that there may have been, the sentence tells.
+//! 10. A solve that a newer version of the program wrote on is told as damaged, and a rescue cuts off what it has whole.
 
 use super::*;
 use c600_command::code::CONFIRMATION_REQUIRED;
@@ -265,6 +268,115 @@ pub fn a_rescue_needs_the_solvers_yes_to_the_steps_that_stay() {
     }
 }
 
+/// Never 10: a step of a kind that only a newer version knows is no damage. The opening, the look at the solve and the rescue
+/// say who wrote it, and nothing says that it is lost.
+#[test]
+pub fn a_solve_of_a_newer_version_is_no_damaged_one() {
+    let tmp = Temp::new("rescue-newer");
+    let run = Run::new();
+    let solve = Solve::new(&run, &tmp.0.join("solve"));
+    let place = tmp.0.join("rescued");
+    let last = solve.posts.len();
+    let (at_last, _) = solve.frames[solve.frame_of(last as u64)];
+    let record = scan(&solve.journal[at_last..]).payloads.remove(0);
+    let record = String::from_utf8(record).unwrap();
+    let later = record.replace(r#""kind":"commit""#, r#""kind":"later""#);
+    assert_ne!(later, record);
+    solve.write(&[&solve.journal[..at_last], &frame(later.as_bytes())].concat());
+    let refused = run.keeps(rescue(&solve.folder, &place, last - 1), &solve.folder, &place);
+    assert_eq!(run.send(resume_of(&solve.folder)), M6H_E_SESSION);
+    for why in [refused, run.error()] {
+        assert!(why.contains("a newer version of the program wrote it"), "{why}");
+        assert!(!why.contains("lost") && !why.contains("is whole"), "{why}");
+    }
+    let look = run.request(json::object([("inspect", path(&solve.folder))]));
+    assert_eq!(at(&look, "whole"), &Value::Null);
+    assert!(at(&look, "damage").as_str().unwrap().contains("a newer version of the program wrote it"));
+}
+
+/// The names of the closed layers, and how each holds.
+fn closed(run: &Run) -> Vec<String> {
+    let asked = br#"{"read":"solve.locks"}"#;
+    run.ok(unsafe { readings::m6h_solve_read(run.0, asked.as_ptr(), asked.len()) });
+    let answer = run.answer();
+    let layers = at(&answer, "value/layers").as_array().unwrap();
+    let on = layers.iter().filter(|layer| at(layer, "on") == &Value::Bool(true));
+    on.map(|layer| at(layer, "name").as_str().unwrap().to_owned()).collect()
+}
+
+/// Never 9. Each way the damage can lie to the two steps that close a layer.
+#[test]
+pub fn a_rescued_solve_keeps_its_closed_locks_or_says_that_it_cannot() {
+    const LOST: &str = " Changes to the locks after it are lost too: look at the locks before you turn.";
+    const PERHAPS: &str = " Changes to the locks after it may be lost too: look at the locks before you turn.";
+    for puzzle in ["jumble-off", "jumble-on"] {
+        let tmp = Temp::new(&format!("rescue-locks-{puzzle}"));
+        let (folder, place) = (tmp.0.join("solve"), tmp.0.join("rescued"));
+        let run = Run::new();
+        if puzzle == "jumble-on" {
+            run.jumble(&folder);
+        } else {
+            run.create(&folder);
+        }
+        run.key();
+        let close = |name: &str, places: &[i64], orbits: &[i64]| {
+            let list = |members: &[i64]| Value::Array(members.iter().copied().map(Value::Int).collect());
+            let holds =
+                [("places", list(places)), ("pieces", list(&[])), ("groups", list(&[])), ("orbits", list(orbits))];
+            let layer = [("name", text(name)), ("holds", json::object(holds)), ("on", Value::Bool(true))];
+            run.invoke("protection.layer.save", json::object(layer));
+        };
+        close("Kept", &(0..4096).collect::<Vec<_>>(), &[]);
+        let goal = |name: &str| run.invoke("solve.goal.begin", json::object([("name", text(name))]));
+        goal("first");
+        close("Later", &[], &[5]);
+        goal("second");
+        run.close();
+
+        let journal = fs::read(folder.join("journal")).unwrap();
+        // Where the frames of the last three steps begin, and the text of the row in the one that closes the second layer.
+        let (mut steps, mut offset) = (Vec::new(), 0);
+        for payload in scan(&journal).payloads {
+            if json::parse(&payload).unwrap().get("transaction").is_some() {
+                steps.push(offset);
+            }
+            offset += payload.len() + FRAMING;
+        }
+        let all = steps.len();
+        let [between, later, last] = steps[all - 3..] else { unreachable!() };
+        let row = b"protection.layer.save";
+        let named = later + journal[later..].windows(row.len()).position(|part| part == row).unwrap();
+        for (what, byte, lost, layers, says) in [
+            ("the last step", last + 30, 1, &["Kept", "Later"][..], ""),
+            ("the length of the last step", last + 1, 1, &["Kept", "Later"], PERHAPS),
+            ("the step that closes the layer", later + 30, 2, &["Kept"], LOST),
+            ("the name of its row", named + 2, 2, &["Kept"], PERHAPS),
+            ("its length", later + 1, 2, &["Kept"], PERHAPS),
+            ("the step before it", between + 30, 3, &["Kept"], LOST),
+            ("the length of the step before it", between + 1, 3, &["Kept"], LOST),
+        ] {
+            let what = format!("{puzzle}, {what}");
+            let mut damaged = journal.clone();
+            damaged[byte] ^= 1;
+            fs::write(folder.join("journal"), damaged).unwrap();
+            let kept = all - lost as usize;
+            let look = run.request(json::object([("inspect", path(&folder))]));
+            let answer = run.request(rescue(&folder, &place, kept));
+            let (_, counted, _, told) = told(&answer);
+            assert_eq!(counted, lost, "{what}: {told}");
+            assert_eq!(told.find(" Changes to the locks").map_or("", |at| &told[at..]), says, "{what}");
+            assert_eq!(at(&look, "whole/says"), &text(&told), "{what}: the look says something else");
+            assert_eq!(closed(&run), layers, "{what}");
+            // They hold, as they did.
+            let stands = run.status();
+            run.key();
+            same(&stands, &run.status());
+            run.close();
+            fs::remove_dir_all(&place).unwrap();
+        }
+    }
+}
+
 fn resume_of(folder: &Path) -> Value {
     request("session.resume", json::object([("session", path(folder)), ("menu", menu())]))
 }
@@ -392,6 +504,62 @@ pub fn a_rescue_brings_the_texts_that_no_file_holds() {
         run.close();
         assert!(contents(&folder) == before, "{puzzle}: the damaged solve changed");
     }
+}
+
+/// Never 3: a picture that only the session holds, for a cell of a notebook that no file has, comes along with the text. So
+/// does what says that the solve came from 0.4.
+#[test]
+pub fn a_rescue_brings_the_pictures_and_the_import_that_the_solve_came_from() {
+    let tmp = Temp::new("rescue-pictures");
+    let (folder, place) = (tmp.0.join("solve"), tmp.0.join("rescued"));
+    let run = Run::new();
+    run.create(&folder);
+    run.key();
+    run.key();
+    let (id, picture) = ("untitled-1", b"a picture".to_vec());
+    let digest = c600_digest::sha256_hex(&picture);
+    let notebook = format!(
+        "{{\"format\":\"600-cell-notebook-1\",\"title\":\"n\",\"cells\":[\n{{\"id\":\"a\",\"kind\":\"picture\",\
+         \"name\":\"ring.png\",\"sha256\":\"{digest}\",\"bytes\":{},\"caption\":\"\"}}\n],\"unknown\":{{}}}}\n",
+        picture.len()
+    );
+    run.invoke("file.document.new", json::object([("kind", text("notebook"))]));
+    let e = run.expected(Some(id));
+    let edit = |p, n, size: &mut u32| unsafe {
+        m6h_edit_document_on(run.0, e.as_ptr(), e.len(), notebook.as_ptr(), notebook.len(), p, n, size)
+    };
+    assert_eq!(at(&json::parse(read(edit).as_bytes()).unwrap(), "document"), &text(id));
+    let pictures = Path::new(SAVES).join("pictures");
+    fs::create_dir_all(folder.join(&pictures)).unwrap();
+    fs::write(folder.join(&pictures).join(&digest), &picture).unwrap();
+    run.close();
+    fs::write(folder.join("active"), b"where it came from").unwrap();
+    let kept = posts(&folder).len() - 1;
+    let mut journal = fs::read(folder.join("journal")).unwrap();
+    let (mut at_last, mut offset) = (0, 0);
+    for payload in scan(&journal).payloads {
+        if json::parse(&payload).unwrap().get("transaction").is_some() {
+            at_last = offset;
+        }
+        offset += payload.len() + FRAMING;
+    }
+    journal[at_last + 30] ^= 1;
+    fs::write(folder.join("journal"), journal).unwrap();
+    let before = contents(&folder);
+    run.request(rescue(&folder, &place, kept));
+    for again in [false, true] {
+        if again {
+            run.close();
+            run.resume_plain(&place);
+        }
+        run.ok(unsafe { m6h_document(run.0, id.as_ptr(), id.len()) });
+        assert_eq!(at(&run.answer(), "contents"), &text(&notebook), "opened again: {again}");
+        assert_eq!(fs::read(place.join(&pictures).join(&digest)).unwrap(), picture, "opened again: {again}");
+        assert_eq!(fs::read(place.join("active")).unwrap(), b"where it came from");
+    }
+    run.discard(id);
+    run.close();
+    assert!(contents(&folder) == before, "the damaged solve changed");
 }
 
 /// The start of a rescued solve is not undone: it has no copy of a solve before it, whether there was one or not. The reason
@@ -536,7 +704,9 @@ mod beside_the_open_solve {
         a_rescued_solve_has_the_whole_steps_before_the_damage_and_no_other
         a_step_without_its_object_is_not_whole
         a_rescue_needs_the_solvers_yes_to_the_steps_that_stay
+        a_rescued_solve_keeps_its_closed_locks_or_says_that_it_cannot
         a_rescue_that_does_not_start_leaves_nothing_and_says_so
         a_rescue_brings_the_texts_that_no_file_holds
+        a_rescue_brings_the_pictures_and_the_import_that_the_solve_came_from
     }
 }

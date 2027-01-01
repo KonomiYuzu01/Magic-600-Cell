@@ -3944,12 +3944,16 @@ LG5.6).
     layouts and focus loss suppress dispatch and clear held keys). Not run: CT-EV4-05 itself, a windows test with
     actual Windows IME, text undo and focus loss, on the owner's machine.
 - Not built:
-  - the key-map rows `keymap.edit`, `keymap.save`, `keymap.defaults`, `keymap.name` and `file.keymap.*`, and the
-    persisted binding and key-map forms of chapter 05 (CT-PS1-13's round trip); the shell's map is built in code;
+  - the key-map rows `keymap.edit`, `keymap.save`, `keymap.defaults` and `keymap.name` (the three rows `file.keymap.*` are
+    built since K2, over the bindings of the overlay file: `c600-overlay/src/keys.rs`), and the persisted binding and
+    key-map forms of chapter 05 (CT-PS1-13's round trip); the shell's map is built in code;
   - the other `macro.*` rows (`macro.base.open`, `macro.select`, `macro.add`, `macro.replace`, `macro.compare`,
     `macro.variant.create`, `macro.metadata.set`, `macro.filter`, `macro.library.check`, `macro.compose`,
     `macro.operand.set`, `macro.reference.check`) and `file.macro.*`; a macro's use, where a jumble letter is refused
-    with Jumble off, waits for `macro.add` and `macro.replace`;
+    with Jumble off, waits for `macro.add` and `macro.replace`. `macro.compose`, `macro.variant.create` and the later
+    row `macro.socket.set` are built since 31 December 2026, for 600-cell-Full alone but the last one:
+    `c600-command/src/layer/compose.rs`, `variants.rs` and `sockets.rs` say what each writes, and
+    `c600-command/tests/making.rs` has a test for each case that must never happen;
   - named spans with `same_as` and `inverse_of` relations (JI.21), chunked storage and streaming (JI.20, JI.22) and
     DT-J1 X3's expansion bound. `macro.save` of a `{"record": name}` word is built since 24 November 2026: the
     macro keeps the record's block (BND.32), its source pins the record's content digest, and a reopen admits the

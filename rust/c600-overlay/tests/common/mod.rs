@@ -82,6 +82,7 @@ pub const PRODUCT: &str = r#"{
   "commands": {
     "command.find": "view", "help.open": "view", "theme.select": "workspace", "session.undo": "commit",
     "session.redo": "commit", "layout.undo": "commit", "layout.redo": "commit", "operation.execute": "commit",
+    "desk.undo": "commit", "desk.redo": "commit",
     "twist.apply": "commit", "jumble.twist.menu": "commit", "view.reset": "view", "settings.show": "workspace",
     "operation.phase.append_twist": "workspace", "display.frame.toggle": "view", "camera.rotate": "view",
     "session.new": "commit", "filter.preset": "workspace", "filter.load": "workspace"

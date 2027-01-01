@@ -829,8 +829,8 @@ public sealed partial class HistoryPanel : VBoxContainer
         head.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
         if (ShowLayout)
         {
-            head.AddChild(Gate(SessionWidgets.FaceTool("layout.undo", "Undo the last layout change (Ctrl+Alt+Z)", t, () => Send("layout.undo")), "layout.undo"));
-            head.AddChild(Gate(SessionWidgets.FaceTool("layout.redo", "Redo the layout change (Ctrl+Alt+Y)", t, () => Send("layout.redo")), "layout.redo"));
+            head.AddChild(Gate(SessionWidgets.FaceTool("layout.undo", "Undo the last layout change", t, () => Send("layout.undo")), "layout.undo"));
+            head.AddChild(Gate(SessionWidgets.FaceTool("layout.redo", "Redo the layout change", t, () => Send("layout.redo")), "layout.redo"));
             for (int i = Layout.Steps.Count - 1; i >= 0; i--)
             {
                 int index = i;

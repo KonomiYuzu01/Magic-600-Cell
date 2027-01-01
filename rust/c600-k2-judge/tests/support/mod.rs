@@ -1,9 +1,10 @@
 // Each test file takes what it needs.
 #![allow(dead_code)]
 
+use c600_command::customisation::{self, Change, Origin, Run};
 use c600_command::{
-    draft_args, identity_json, CommandLayer, Direction, Error, HeadlessFrames, JobOutput, Overlay, Provenance, Receipt,
-    RecordValue, Secret, Shell, Status, Table,
+    draft_args, identity_json, CommandLayer, Direction, Error, Fate, HeadlessFrames, JobOutput, Overlay, Provenance,
+    Receipt, RecordValue, Recorder, Secret, Shell, Status, Table,
 };
 use c600_digest::sha256_hex;
 use c600_jumble::{
@@ -20,11 +21,14 @@ use c600_session::{
     disk::{Disk, FsDisk},
     JournalStore, NOTES,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::{fs, io};
+
+#[path = "../../../c600-command/tests/older/mod.rs"]
+mod older;
 
 pub struct Copy {
     pub root: PathBuf,
@@ -109,6 +113,22 @@ pub fn change<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
     fields.get_mut(key).unwrap()
 }
 
+/// Rewrites action `order` of a closed copy, with its frame and its note as whole as the product would write them.
+pub fn forge(copy: &Copy, order: i64, edit: impl Fn(&mut Value)) {
+    let (path, notes) = (copy.folder.join("journal"), copy.folder.join("notes"));
+    let (mut frames, mut lines) = (Vec::new(), fs::read_to_string(&notes).unwrap());
+    for payload in c600_session::journal::scan(&fs::read(&path).unwrap()).payloads {
+        let mut record = json::parse(&payload).unwrap();
+        if record.get("transaction").is_some_and(|tx| v(tx, "order") == &Value::Int(order)) {
+            edit(change(&mut record, "transaction"));
+            lines = lines.replace(&sha256_hex(&payload), &sha256_hex(record.canonical().as_bytes()));
+        }
+        frames.extend(c600_session::journal::frame(record.canonical().as_bytes()));
+    }
+    fs::write(path, frames).unwrap();
+    fs::write(notes, lines).unwrap();
+}
+
 pub fn text(s: &str) -> Value {
     Value::String(s.into())
 }
@@ -123,7 +143,7 @@ fn ints(list: &[i64]) -> Value {
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
-fn kernel() -> Arc<Kernel> {
+pub fn kernel() -> Arc<Kernel> {
     static K: OnceLock<Arc<Kernel>> = OnceLock::new();
     K.get_or_init(|| Arc::new(Kernel::load(&repository().join("assets")).unwrap())).clone()
 }
@@ -131,13 +151,19 @@ fn ctx() -> Arc<Context> {
     static C: OnceLock<Arc<Context>> = OnceLock::new();
     C.get_or_init(|| Arc::new(Context::load(&repository().join("assets")).unwrap())).clone()
 }
+/// The pieces of a solved puzzle that a turn of `cap` takes along. Some turn in their places, where no sticker shows it.
+pub fn part(cap: usize) -> BTreeSet<u64> {
+    ctx().model.cap_members(cap).iter().map(|&piece| piece as u64).collect()
+}
 fn fixture() -> &'static Value {
     static F: OnceLock<Value> = OnceLock::new();
     F.get_or_init(|| {
         json::parse(&fs::read(repository().join("research/jumbling/fixtures/wj-I_a.json")).unwrap()).unwrap()
     })
 }
-pub fn jumble_pin() -> Value { identity_json(&ctx().identity(Some(&menu()))) }
+pub fn jumble_pin() -> Value {
+    identity_json(&ctx().identity(Some(&menu())))
+}
 fn menu() -> Menu {
     Menu::from_record(&ctx(), v(fixture(), "menu")).unwrap()
 }
@@ -219,6 +245,9 @@ pub struct Solve {
     folder: PathBuf,
     fault: Fault,
     pub versions: BTreeMap<String, i64>,
+    /// The recording in the making, and the actions in it that its steps do not tell: each turn with its word, and what a
+    /// job wrote at its end.
+    tape: Option<(older::Tape, BTreeMap<String, (u64, Value)>)>,
 }
 
 impl Solve {
@@ -251,6 +280,7 @@ impl Solve {
             folder: folder.into(),
             fault,
             versions: BTreeMap::new(),
+            tape: None,
         }
     }
 
@@ -282,11 +312,14 @@ impl Solve {
         layer.set_recorder(Box::new(layer.store().recorder())).unwrap();
         layer.serve_row("theme.select", Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap();
         let (shell, fault) = (Shell::new(secret(), "test"), Fault::default());
-        Self { layer, shell, menu: menu(), folder: folder.into(), fault, versions: BTreeMap::new() }
+        Self { layer, shell, menu: menu(), folder: folder.into(), fault, versions: BTreeMap::new(), tape: None }
     }
 
     pub fn send(&mut self, row: &str, args: Value) -> Receipt {
-        let r = self.shell.invoke(&mut self.layer, row, args).unwrap();
+        let r = match &mut self.tape {
+            Some((tape, _)) => tape.press(&mut self.layer, &mut self.shell, row, args),
+            None => self.shell.invoke(&mut self.layer, row, args).unwrap(),
+        };
         assert!(
             matches!(r.status, Status::Completed(_) | Status::Committed(_) | Status::Running(_)),
             "{row} {:?}",
@@ -301,12 +334,46 @@ impl Solve {
     }
 
     pub fn layout(&mut self) {
-        let job = self.send("theme.select", object([("family", text("dawn"))])).job.unwrap();
+        self.layout_of(text("dawn"));
+    }
+
+    /// A step of the layout whose record holds `payload`.
+    pub fn layout_of(&mut self, payload: Value) {
+        let sent = self.send("theme.select", object([("family", text("dawn"))]));
+        let job = sent.job.unwrap();
         assert_eq!(self.layer.take_program_job().unwrap().job, job);
-        let value = RecordValue { payload: text("dawn"), provenance: "block".into() };
+        let value = RecordValue { payload, provenance: "block".into() };
         let output =
             JobOutput { value: Value::Null, views: vec![], records: [("theme".into(), value)].into_iter().collect() };
         assert!(matches!(self.layer.finish_program_job_with(job, Ok(output)).unwrap().status, Status::Completed(_)));
+        if let Some((_, took)) = &mut self.tape {
+            took.insert(sent.command, (self.layer.position().order, Value::Null));
+        }
+    }
+
+    /// The solver confirms a change of the theme to `after`. A log has nothing of a record that no row of its kind wrote,
+    /// so this goes the program's own way.
+    pub fn themed(&mut self, after: Value) {
+        let digest = |of: &str| sha256_hex(of.as_bytes());
+        let part = |value: Value| [("theme".to_owned(), value)].into_iter().collect();
+        let run = Run {
+            module: "customise".into(),
+            entry: "studio".into(),
+            closure: digest("program"),
+            source: digest("text"),
+            policy: None,
+        };
+        let (base, next) = (digest("before"), digest("after"));
+        let (before, after) = (part(object([])), part(after));
+        self.layer.set_overlay(Some(base.clone()), false);
+        let change = Change { base, next, before, after, left_out: Vec::new(), origin: Origin::Run(run) };
+        let staged = self
+            .layer
+            .stage_customisation(&[customisation::Operation::Density { preset: "compact".into() }], change)
+            .unwrap();
+        self.layer.approve_customisation(&staged.reference).unwrap();
+        let receipt = self.shell.invoke(&mut self.layer, staged.row, staged.args.clone()).unwrap();
+        assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
     }
 
     /// The next note's write reports a failure, after `landed` of its bytes, given their number, reached the file.
@@ -374,11 +441,14 @@ impl Solve {
         self.send("jumble.word.commit", commit_args);
     }
 
-    /// Records what `work` does under `name`.
+    /// Records what `work` does under `name`, as the builds before OV-6 did.
     pub fn record(&mut self, name: &str, work: impl FnOnce(&mut Self)) {
-        self.send("recording.start", object([("name", text(name))]));
+        self.tape = Some((older::Tape::start(&self.layer, name), BTreeMap::new()));
         work(self);
-        self.send("recording.stop", object([("recording", text(name))]));
+        let (tape, took) = self.tape.take().unwrap();
+        let recording = tape.stop(&self.layer, |command| took.get(command).cloned());
+        assert_eq!(self.layer.store().recorder().save_recording(&recording), Fate::Durable);
+        self.layer.set_recorder(Box::new(self.layer.store().recorder())).unwrap();
     }
 
     pub fn convert(&mut self, name: &str, target: &str) {
@@ -407,9 +477,38 @@ impl Solve {
 
     pub fn step(&mut self, row: &str) {
         let direction = if row.ends_with("undo") { Direction::Undo } else { Direction::Redo };
-        let hint =
-            if row.starts_with("layout") { self.layer.layout_hint(direction) } else { self.layer.undo_hint(direction) };
+        let hint = match row.split('.').next() {
+            Some("layout") => self.layer.layout_hint(direction),
+            Some("desk") => self.layer.desk_hint(direction),
+            _ => self.layer.undo_hint(direction),
+        };
         self.send(row, object([("hint", hint.unwrap().to_json())]));
+    }
+
+    /// The same solve, opened again, as a build before the history of the desk wrote it: no action says where it stands,
+    /// and the steps of the desk are steps among the moves.
+    pub fn older(self) -> Self {
+        let Self { layer, folder, fault, versions, .. } = self;
+        drop(layer);
+        let (path, notes) = (folder.join("journal"), folder.join("notes"));
+        let mut told = fs::read_to_string(&notes).unwrap_or_default();
+        let mut frames = Vec::new();
+        for payload in c600_session::journal::scan(&fs::read(&path).unwrap()).payloads {
+            let mut record = json::parse(&payload).unwrap();
+            if record.get("transaction").is_some() {
+                let Value::Object(action) = change(&mut record, "transaction") else { panic!() };
+                action.remove("history");
+                let row = action["row"].as_str().unwrap().replace("desk.", "session.");
+                action.insert("row".into(), text(&row));
+                told = told.replace(&sha256_hex(&payload), &sha256_hex(record.canonical().as_bytes()));
+            }
+            frames.extend(c600_session::journal::frame(record.canonical().as_bytes()));
+        }
+        fs::write(path, frames).unwrap();
+        if notes.exists() {
+            fs::write(notes, told).unwrap();
+        }
+        Self { fault, versions, ..Self::open(&folder) }
     }
 
     pub fn rollback(&mut self, to: u64, interrupt: bool) {
@@ -457,7 +556,11 @@ impl Solve {
 
     pub fn turn(&mut self, m: i64) {
         let (cap, rotation) = self.item(m);
-        self.send("twist.apply", object([("cap", cap), ("rotation", rotation)]));
+        let r = self.send("twist.apply", object([("cap", cap), ("rotation", rotation)]));
+        if let Some((_, took)) = &mut self.tape {
+            let word = object([("kind", text("word")), ("moves", ints(&[m]))]);
+            took.insert(r.command, (self.layer.position().order, Value::Array(vec![word])));
+        }
     }
 
     /// The same turn with Jumble on.
@@ -496,7 +599,7 @@ impl Solve {
     }
 
     // M8's two real menu letters.
-    fn off_lattice(&mut self) -> usize {
+    pub fn off_lattice(&mut self) -> usize {
         for record in &v(v(fixture(), "journal"), "records").as_array().unwrap()[..2] {
             let t = Twist::from_record(&ctx(), record).unwrap();
             let item = self.menu.for_cap(&ctx(), t.grip).unwrap().iter().position(|i| i.matrix == t.matrix).unwrap();
@@ -507,6 +610,17 @@ impl Solve {
             );
         }
         2
+    }
+
+    /// A place that no piece stands whole on, with Jumble on and a part turned off the lattice.
+    pub fn empty_place(&self) -> u64 {
+        let (state, tables) = (self.layer.jumbled().unwrap().state(), c600_jumble::levels::tables(&ctx()).unwrap());
+        let mut whole = [false; c600_kernel::PIECES];
+        for piece in 0..c600_kernel::PIECES {
+            state.pose_of(piece).kidx().into_iter().for_each(|k| whole[tables.image(&ctx(), piece, k) as usize] = true);
+        }
+        let empty = |place: &usize| ctx().model.orbit_id[*place] >= 0 && !whole[*place];
+        (0..c600_kernel::PIECES).find(empty).unwrap() as u64
     }
 
     // These two followed by the first actual repair at 57: three actions.

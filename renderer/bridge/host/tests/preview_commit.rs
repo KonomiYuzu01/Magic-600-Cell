@@ -188,6 +188,8 @@ thread_local! {
     static PHASE: RefCell<(f32, usize)> = const { RefCell::new((0.0, 0)) };
     /// The flags of the panes of every composite frame.
     static FLAGS: RefCell<Vec<Vec<u32>>> = const { RefCell::new(Vec::new()) };
+    /// The views of the panes of every composite frame.
+    static VIEWS: RefCell<Vec<Vec<u64>>> = const { RefCell::new(Vec::new()) };
     /// The core's preview call that fails and changes nothing: `poses`, `transform` or none.
     static FAILS: RefCell<&'static str> = const { RefCell::new("") };
 }
@@ -257,6 +259,7 @@ unsafe extern "C" fn submit_panes(
     // SAFETY: the host passes `count` readable panes.
     let mut panes = unsafe { std::slice::from_raw_parts(panes, count as usize) }.to_vec();
     FLAGS.with_borrow_mut(|frames| frames.push(panes.iter().map(|pane| pane.flags).collect()));
+    VIEWS.with_borrow_mut(|frames| frames.push(panes.iter().map(|pane| pane.view).collect()));
     for pane in &mut panes {
         pane.flags &= !BEFORE;
     }
@@ -326,6 +329,27 @@ impl Run {
             run.ok(m6h_set_viewport(host, SIZE.0, SIZE.1));
             run
         }
+    }
+
+    /// The window and its surface grow.
+    fn larger(&self) {
+        self.fake().target_size.0 += 64;
+        self.window(SIZE.0 + 64);
+    }
+
+    /// Another solve takes the place of this one, with a preview of its own.
+    fn another_solve(&self) {
+        // SAFETY: a live handle, used on this thread only and between calls.
+        unsafe { &mut *self.host }.retire_session().expect("the solve ends");
+        self.next_session(Puzzle::JumbleOff);
+        // SAFETY: a live handle.
+        unsafe {
+            // The own view ended with its solve.
+            self.ok(c600_shell_host::own_stage::m6h_open_own_view(self.host));
+            self.install();
+            self.ok(m6h_set_pane(self.host, 2, OWN.0, (SIZE.0 / 3 * 2) as i32, 0, SIZE.0 / 3, SIZE.1, 0));
+        }
+        self.preview(letters(&[2]));
     }
 
     #[allow(clippy::mut_from_ref)]
@@ -573,6 +597,134 @@ fn the_own_view_takes_no_preview_and_lets_nothing_commit() {
         run.install();
         let next = run.frame();
         assert_eq!((next.held, next.panes), (0, 2));
+    }
+}
+
+/// The window lays its panes: two with `flags` for the pair, which stand for the views `pair`, and the solver's own view
+/// beside them.
+fn laid(run: &Run, pair: [(u64, u32); 2]) {
+    let third = SIZE.0 / 3;
+    let panes = [pair[0], pair[1], (OWN.0, 0)];
+    for (at, (view, flags)) in (0u32..).zip(panes) {
+        // SAFETY: a live handle.
+        unsafe {
+            run.ok(m6h_set_pane(run.host, at, view, (at * third) as i32, 0, third, SIZE.1, 0));
+            run.ok(m6h_set_pane_flags(run.host, at, flags));
+        }
+    }
+}
+
+/// However a preview ends, no view of the pair loses its picture while another view goes on: until the window has laid its
+/// panes anew, and the new state has its picture, every frame is the last one held. That is so for the two states of a word
+/// in one view, for the same preview in Global and in Local, and for a preview in one of the two alone.
+#[test]
+fn no_view_goes_black_while_the_own_view_goes_on() {
+    /// How a preview ends, and whether a preview stands again at the end.
+    type Ends = (&'static str, fn(&Run, u64), bool);
+    let ends: [Ends; 6] = [
+        ("a commit", |run, preview| committed(run.execute(preview)), false),
+        ("a cancel", |run, preview| drop(run.told("operation.preview.cancel", &named(preview)).unwrap()), false),
+        // SAFETY: a live handle.
+        ("a clear", |run, _| run.ok(unsafe { m6h_preview_clear(run.host) }), false),
+        ("an undo", |run, _| assert_ne!(run.post("Ctrl+KeyZ"), 0), false),
+        ("a turn by a key", |run, _| assert_ne!(run.post("KeyJ"), 0), false),
+        ("a new preview", |run, _| drop(run.start(letters(&[3, -7]))), true),
+    ];
+    let pairs =
+        [[(VIEW.0, BEFORE), (VIEW.0, AFTER)], [(VIEW.0, AFTER), (LOCAL.0, AFTER)], [(VIEW.0, AFTER), (LOCAL.0, 0)]];
+    for pair in pairs {
+        // The ends differ in what the session does, and the pairs in what a frame would leave out.
+        for (how, end, again) in ends.iter().filter(|(how, ..)| pair == pairs[0] || *how == "a commit") {
+            let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+            // SAFETY: a live handle.
+            unsafe {
+                run.ok(m6h_open_local(run.host));
+                run.ok(c600_shell_host::own_stage::m6h_open_own_view(run.host));
+            }
+            run.local(1);
+            committed(run.told("twist.apply", &json::object([("cap", Value::Int(58)), ("rotation", Value::Int(2))])));
+            run.install();
+            let plain = pair.map(|(view, _)| (view, 0));
+            laid(&run, plain);
+            let preview = run.preview(letters(&[1]));
+            laid(&run, pair);
+            run.shown();
+            let last = std::cell::Cell::new((0, 0));
+            let views = |run: &Run| {
+                let frame = run.frame();
+                // A picture that stays is named as what it is: the earlier frame of the earlier state.
+                let named = (frame.sequence, frame.engine_revision);
+                assert!(frame.held == 0 || named == last.get(), "{how}, {pair:?}: {frame:?} after {last:?}");
+                last.set(named);
+                let drawn = VIEWS.with_borrow(|frames| frames.last().cloned()).expect("a frame");
+                for (view, _) in pair {
+                    assert!(drawn.contains(&view), "{how}, {pair:?}: the view {view} is black in {drawn:?}, {frame:?}");
+                }
+                frame
+            };
+            let shown = views(&run);
+            assert_eq!((shown.held, shown.panes), (0, 3), "{how}, {pair:?}");
+            end(&run, preview);
+            for _ in 0..3 {
+                views(&run);
+                run.fake().complete();
+            }
+            // The window takes the panes of the preview away, one call after another, or leaves them to the new one.
+            if *again {
+                run.computed();
+            } else {
+                laid(&run, plain);
+            }
+            views(&run);
+            run.install();
+            let next = views(&run);
+            assert_eq!((next.held, next.panes), (0, 3), "{how}, {pair:?}: it goes on");
+        }
+    }
+}
+
+/// A picture that stays is of this solve, with every view where it was: when two views change their places, when a pane is
+/// moved or the window has another size, and in another solve, a view without its preview is left out of the frame, and no
+/// other picture stands in its place.
+#[test]
+fn a_picture_that_stays_stands_for_no_other_view() {
+    /// What changes between the last frame that drew the preview and its end, and whether the picture stays.
+    type Ends = (&'static str, fn(&Run), bool);
+    let pair = [(VIEW.0, AFTER), (LOCAL.0, AFTER)];
+    let ends: [Ends; 5] = [
+        ("nothing", |_| (), true),
+        ("the views change their places", |run| laid(run, [(LOCAL.0, AFTER), (VIEW.0, AFTER)]), false),
+        // SAFETY: a live handle.
+        (
+            "a smaller pane",
+            |run| run.ok(unsafe { m6h_set_pane(run.host, 0, VIEW.0, 0, 0, SIZE.0 / 4, SIZE.1, 0) }),
+            false,
+        ),
+        ("a larger window", Run::larger, false),
+        ("another solve", Run::another_solve, false),
+    ];
+    for (what, change, stays) in ends {
+        let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+        // SAFETY: a live handle.
+        unsafe {
+            run.ok(m6h_open_local(run.host));
+            run.ok(c600_shell_host::own_stage::m6h_open_own_view(run.host));
+        }
+        run.local(1);
+        run.install();
+        run.preview(letters(&[1]));
+        laid(&run, pair);
+        run.shown();
+        change(&run);
+        // A pane that is set anew shows no preview until it is told to.
+        run.flags(AFTER);
+        // SAFETY: a live handle.
+        run.ok(unsafe { m6h_preview_clear(run.host) });
+        run.install();
+        let frame = run.frame();
+        let drawn = VIEWS.with_borrow(|frames| frames.last().cloned()).expect("a frame");
+        let expected = if stays { (1, vec![VIEW.0, LOCAL.0, OWN.0]) } else { (0, vec![OWN.0]) };
+        assert_eq!((frame.held, drawn), expected, "{what}");
     }
 }
 
@@ -1300,10 +1452,10 @@ fn a_menu_word_is_drawn_and_commits_with_its_own_arguments() {
     assert_eq!(run.head(), post);
 }
 
-/// K2: a pane that the solver moves while a word is shown is a step of the layout. The word still commits with the arguments
-/// its answer gave, and a turn in between still refuses it.
+/// K2: a pane that the solver moves while a word is shown is an action of the solve. The word still commits with the
+/// arguments its answer gave, and a turn in between still refuses it.
 #[test]
-fn a_shown_word_commits_after_a_step_of_the_layout() {
+fn a_shown_word_commits_after_a_change_of_the_layout() {
     let run = Run::new(M6H_PUZZLE_JUMBLE_ON);
     let layout = json::parse(br#"{"layout":{"hand1":"YWJj"}}"#).unwrap();
     let receipt = run.draft(menu_letters(&twists(8)));

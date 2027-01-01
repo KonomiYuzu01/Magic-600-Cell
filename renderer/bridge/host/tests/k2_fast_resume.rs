@@ -303,7 +303,7 @@ fn the_parts_of_an_opening() {
     timed("writing them canonically once", || values.iter().map(|v| v.canonical().len()).sum::<usize>());
     let disk = SessionDisk::existing(&solve.0).unwrap();
     let read = timed("SessionDisk::read_once", || disk.read_once(true).unwrap());
-    let actions = read.transactions().to_vec();
+    let actions: Vec<_> = read.transactions().iter().cloned().collect();
     println!("            {} transactions", actions.len());
     let kernel = timed("the kernel's model", || Kernel::load(&repo().join("assets")).unwrap());
     let recipes = timed("its recipes, read", || {

@@ -460,11 +460,23 @@ impl Poses {
         Ok(())
     }
 
-    pub fn apply(&mut self, exact: &Exact, tx: &Value, undo: bool, locks: &[usize], strict: bool) -> Result<Effect> {
+    /// The pieces that a closed lock holds now ([`Layers::held`]).
+    pub fn held(&self, exact: &Exact, layers: &Layers, own: &[usize]) -> Result<Vec<bool>> {
+        let orbits = &exact.ctx.model.orbit_id;
+        let place = |p: usize| match orbits[p] {
+            ..0 => Some(p),
+            _ => (self.coset_of[p] == 0).then(|| self.slot_of[p] as usize),
+        };
+        layers.held(own, PIECES, |p| orbits[p] as usize, place, |p| p)
+    }
+
+    /// Turns the poses, and proves that none of the pieces `held` ends in another pose, and under Strict that no twist
+    /// takes one along.
+    pub fn apply(&mut self, exact: &Exact, tx: &Value, undo: bool, held: &[bool], strict: bool) -> Result<Effect> {
         let ctx = &exact.ctx;
         let table = levels::tables(ctx).map_err(engine)?;
         let word = exact.twists(tx, undo)?;
-        let protected = |p: usize| locks.contains(&(ctx.model.orbit_id[p] as usize));
+        let protected = |p: usize| held.get(p) == Some(&true);
         let mut before: HashMap<usize, (Option<Arc<Mat4>>, u16)> = HashMap::new();
         let mut steps = Vec::new();
         let mut hash = Sha256::new();

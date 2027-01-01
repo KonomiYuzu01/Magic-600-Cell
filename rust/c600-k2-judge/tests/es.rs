@@ -4,6 +4,7 @@ mod attack;
 use c600_k2_judge::{
     es::{self, Judged, Lost, Made, Model},
     m1::{Outcome::{self, *}, Picture},
+    stream::Kept,
 };
 use c600_kernel::{
     json::{object, Value},
@@ -20,16 +21,31 @@ const MIDDLE: Step = Step::Star(22, 1);
 #[derive(Clone, Copy)]
 enum Step {
     Star(usize, usize),
+    /// More than one in one word.
+    Stars(&'static [(usize, usize)]),
+    Lock(&'static [i64]),
+    /// The solver names the orbit to work on, or a place in one by the record and the field that has it.
+    Switch(usize),
+    Place(&'static str, &'static str, usize),
     /// A turn of the solver's own hand, without a preview.
     Turn(i64),
     Undo,
+    Redo,
     /// So many keys that do nothing here.
     Keys(usize),
     /// A document saved under a name, in the window of the solve or in a practice copy.
     Note,
     Copied,
-    /// A preview that is not committed.
+    /// A preview that is not committed, of one star, of more in one word, or of one in a practice copy.
     Preview(usize, usize),
+    Tried(&'static [(usize, usize)]),
+    Practised(usize, usize),
+    /// Stars saved as a macro.
+    Saved(&'static [(usize, usize)]),
+    /// The return to the checkpoint that was saved before the last action.
+    Return,
+    /// A checkpoint is saved.
+    Mark,
 }
 
 fn int(n: usize) -> Value {
@@ -40,6 +56,10 @@ fn text(s: &str) -> Value {
 }
 fn hash(s: &str) -> Value {
     text(&sha256_hex(s.as_bytes()))
+}
+/// The digest of a word's letters, as the program makes it.
+fn literal(word: &[i64]) -> Value {
+    text(&sha256_hex(&word.iter().flat_map(|&letter| (letter as i32).to_le_bytes()).collect::<Vec<_>>()))
 }
 fn ints(list: &[i64]) -> Value {
     Value::Array(list.iter().copied().map(Value::Int).collect())
@@ -71,6 +91,10 @@ fn letters(recipe: &Value) -> Vec<i64> {
     let recipe = kernel().recipe(recipe).unwrap();
     kernel().letters(&recipe).unwrap().into_iter().map(i64::from).collect()
 }
+/// The stars as one word.
+fn joined(stars: &[(usize, usize)]) -> Vec<i64> {
+    letters(&Value::Array(stars.iter().map(|&(orbit, node)| star(orbit, node)).collect()))
+}
 fn play(state: &Snapshot, word: &[i64]) -> Snapshot {
     let recipe = kernel().word(word).unwrap();
     match kernel().derive(state, &recipe, &kernel().protected_set(&[]).unwrap()).unwrap() {
@@ -82,6 +106,7 @@ fn play(state: &Snapshot, word: &[i64]) -> Snapshot {
 fn solve(stars: &[Step]) -> Vec<i64> {
     let word = stars.iter().flat_map(|step| match *step {
         Step::Star(orbit, node) => letters(&Value::Array(vec![star(orbit, node)])),
+        Step::Stars(stars) => joined(stars),
         _ => panic!(),
     });
     word.collect()
@@ -116,6 +141,7 @@ struct Played {
     log: Vec<Value>,
     made: BTreeMap<u64, Made>,
     lost: Vec<Lost>,
+    prepared: u64,
     state: Snapshot,
     launch: usize,
     at: usize,
@@ -127,7 +153,7 @@ impl Played {
     /// The solver saves a plan, plays `steps` against the scramble that `solution` solves, locks, and saves a report.
     fn new(solution: &[Step], steps: &[Step], plain: bool) -> Self {
         let mut played = Self {
-            run: "run1", entries: vec![], rows: vec![], choices: vec![], pictures: vec![], log: vec![], made: BTreeMap::new(), lost: vec![],
+            run: "run1", entries: vec![], rows: vec![], choices: vec![], pictures: vec![], log: vec![], made: BTreeMap::new(), lost: vec![], prepared: 1,
             state: kernel().solved(), launch: 1, at: 1000, count: 100, revision: 10,
         };
         let word = scramble(solution, plain);
@@ -138,9 +164,22 @@ impl Played {
         played.save("plan.6cs");
         for step in steps {
             match *step {
-                Step::Star(orbit, node) => played.star(star(orbit, node)),
+                Step::Star(orbit, node) => played.star(vec![star(orbit, node)]),
+                Step::Stars(stars) => played.star(stars.iter().map(|&(orbit, node)| star(orbit, node)).collect()),
+                Step::Lock(orbits) => played.lock(orbits),
+                Step::Switch(orbit) => played.name("orbit.switch", "work_orbit", int(orbit)),
+                Step::Place(record, key, piece) => {
+                    let place = object([("value", object([(key, int(piece))]))]);
+                    played.name("workspace.set", "records", object([(record, place)]));
+                }
                 Step::Turn(turn) => played.act("turn", "puzzle.twist", object([("kind", text("direct"))]), &[turn], 0),
                 Step::Undo => played.undo(),
+                Step::Redo => played.redo(),
+                Step::Return => {
+                    let word = played.back();
+                    played.act("return", "session.checkpoint.restore", Value::Null, &word, 0);
+                }
+                Step::Mark => played.act("record", "session.checkpoint.save", Value::Null, &[], 0),
                 Step::Keys(count) => (0..count).for_each(|_| { played.key("Down"); }),
                 Step::Note => played.save("notes.6cs"),
                 Step::Copied => {
@@ -148,10 +187,16 @@ impl Played {
                     played.save("copied.6cs");
                     played.launch = 1;
                 }
-                Step::Preview(orbit, node) => {
-                    let key = played.key("F9");
-                    played.preview(key, &letters(&Value::Array(vec![star(orbit, node)])));
-                    played.frame(0);
+                Step::Preview(orbit, node) => played.tried(&[(orbit, node)]),
+                Step::Tried(stars) => played.tried(stars),
+                Step::Practised(orbit, node) => {
+                    played.launch = 1 << 32 | 1;
+                    played.tried(&[(orbit, node)]);
+                    played.launch = 1;
+                }
+                Step::Saved(stars) => {
+                    let saved = object([("value", ints(&joined(stars)))]);
+                    played.name("macro.save", "records", object([("macro/one", saved)]));
                 }
             }
         }
@@ -231,6 +276,19 @@ impl Played {
         self.write("sealed", [("files", object([(format!("files/{name}").as_str(), file)]))]);
     }
 
+    /// The program names each document that it saved, and the text that it wrote.
+    fn named(mut self) -> Self {
+        let names: Vec<_> = self.log.iter().filter_map(|r| r.get("action")?.get("text")?.as_str()?.strip_prefix(">file.document.save_as ")).collect();
+        let saves = self.rows.iter().filter(|r| r.get("row") == Some(&hash("file.document.save_as"))).map(|r| v(r, "id").clone());
+        for (id, name) in saves.collect::<Vec<_>>().iter().zip(names) {
+            let end = self.rows.iter().position(|r| is(r, "end") && r.get("id") == Some(id)).unwrap();
+            let mut row = object([("kind", text("saved")), ("row", hash(&format!("files/{name}"))), ("last", hash(name))]);
+            for key in ["id", "launch", "at", "seq", "from"] { set(&mut row, key, v(&self.rows[end], key).clone()); }
+            self.rows.insert(end, row);
+        }
+        self
+    }
+
     /// The puzzle as an action left it, on the screen.
     fn revision(&mut self, order: usize) {
         self.revision += 1;
@@ -261,11 +319,13 @@ impl Played {
         let before = text(self.state.digest());
         if !word.is_empty() { self.state = play(&self.state, word); }
         let number = self.entries.len() + 1;
+        let locks = self.entries.last().map_or(ints(&[]), |e| v(e, "orbits").clone());
         self.entries.push(object([
             ("after", text(self.state.digest())), ("before", before), ("caller", text("shell")), ("domain", text("full")),
-            ("effect_size", int(word.len())), ("epoch", int(epoch)), ("history", text(if kind == "protection" { "none" } else { "moves" })),
-            ("import", Value::Null), ("kind", text(kind)), ("literal", hash(&ints(word).canonical())), ("number", int(number)),
-            ("orbits", Value::Array(vec![])), ("origin", origin), ("partial", Value::Null), ("rollback", Value::Null), ("row", text(row)),
+            ("effect_size", int(word.len())), ("epoch", int(epoch)),
+            ("history", text(if matches!(kind, "protection" | "record") { "none" } else { "moves" })),
+            ("import", Value::Null), ("kind", text(kind)), ("literal", literal(word)), ("number", int(number)),
+            ("orbits", locks), ("origin", origin), ("partial", Value::Null), ("rollback", Value::Null), ("row", text(row)),
             ("steps", ints(word)), ("target", Value::Null),
         ]));
     }
@@ -277,12 +337,12 @@ impl Played {
         let state = text(self.state.digest());
         self.host("action", [("id", int(id)), ("order", int(order)), ("state", state), ("work", text("dispatch"))]);
         self.end("dispatch", id, "committed");
-        if kind != "protection" { self.revision(order); }
+        if !matches!(kind, "protection" | "record") { self.revision(order); }
     }
 
     /// The solver runs the tool, sees the preview that it gives and commits it.
-    fn star(&mut self, step: Value) {
-        let recipe = Value::Array(vec![step]);
+    fn star(&mut self, steps: Vec<Value>) {
+        let recipe = Value::Array(steps);
         let word = letters(&recipe);
         let key = self.key("F9");
         let preview = self.preview(key, &word);
@@ -299,7 +359,7 @@ impl Played {
         let given = object([("letters", ints(word)), ("provenance", text(&block()))]).canonical();
         let state = text(self.state.digest());
         self.host("previews", [
-            ("actions", int(word.len())), ("command", hash(&given)), ("id", int(preview)), ("last", hash(&ints(word).canonical())),
+            ("actions", int(word.len())), ("command", hash(&given)), ("id", int(preview)), ("last", literal(word)),
             ("opening", int(1)), ("order", int(self.entries.len())), ("state", state),
         ]);
         self.end("job", job, "completed");
@@ -308,21 +368,52 @@ impl Played {
         preview
     }
 
+    fn tried(&mut self, stars: &[(usize, usize)]) {
+        let key = self.key("F9");
+        self.preview(key, &joined(stars));
+        self.frame(0);
+    }
+
+    /// The word that takes the last move back.
+    fn back(&self) -> Vec<i64> {
+        v(self.entries.iter().rfind(|e| !is(e, "record")).unwrap(), "steps").as_array().unwrap().iter().rev().map(|m| -m.as_i64().unwrap()).collect()
+    }
     fn undo(&mut self) {
-        let gone = self.entries.len();
-        let word: Vec<i64> = v(&self.entries[gone - 1], "steps").as_array().unwrap().iter().rev().map(|m| -m.as_i64().unwrap()).collect();
+        let (gone, word) = (self.entries.len(), self.back());
         self.act("undo", "session.undo", Value::Null, &word, 0);
         set(self.entries.last_mut().unwrap(), "target", int(gone));
+    }
+    /// What the last undo took back stands again.
+    fn redo(&mut self) {
+        let (again, word) = (v(self.entries.last().unwrap(), "target").clone(), self.back());
+        self.act("redo", "session.redo", Value::Null, &word, 0);
+        set(self.entries.last_mut().unwrap(), "target", again);
+    }
+    /// The solver names an orbit or a place in it.
+    fn name(&mut self, row: &str, key: &str, to: Value) {
+        self.act("record", row, Value::Null, &[], 0);
+        let entry = self.entries.last_mut().unwrap();
+        set(entry, "history", text("moves"));
+        set(entry, key, to);
     }
     fn lock(&mut self, orbits: &[i64]) {
         self.act("protection", "protection.orbit.set", object([("kind", text("workspace"))]), &[], 0);
         set(self.entries.last_mut().unwrap(), "orbits", ints(orbits));
     }
 
+    /// The answer from all rows, which is also that from the rows that a long unit keeps.
     fn judge(&self) -> Judged {
+        let places = self.pictures.iter().map(|picture| picture.2).collect();
+        let mut kept = Kept::new(&places);
+        self.rows.iter().for_each(|row| kept.add(row.clone()));
+        let [said, less] = [&self.rows, &kept.rows()].map(|rows| self.with(rows));
+        assert_eq!((said.lines, &said.failed, &said.open, &said.facts), (less.lines, &less.failed, &less.open, &less.facts));
+        said
+    }
+    fn with(&self, rows: &[Value]) -> Judged {
         let report = object([("entries", Value::Array(self.entries.clone())), ("exit", int(0))]);
         let unit = es::Unit {
-            run: self.run, report: &report, rows: &self.rows, choices: &self.choices, pictures: &self.pictures, log: &self.log, prepared: 1,
+            run: self.run, report: &report, rows, choices: &self.choices, pictures: &self.pictures, log: &self.log, prepared: self.prepared,
             made: &self.made, lost: &self.lost,
         };
         es::judge(&unit, model())
@@ -390,6 +481,81 @@ fn line_1_needs_a_document_that_was_saved_before_the_first_action() {
     let seal = played.log.iter().position(|r| is(r, "sealed")).unwrap();
     set(&mut played.log[seal], "files", object([]));
     played.only(1, Unprovable);
+}
+
+/// A launch whose end nobody saw may have lost a save with its last rows, or a preview. What cannot be told then is no fault, and nothing
+/// that came before its end or after its successor is taken for lost.
+#[test]
+fn what_a_launch_can_have_lost_is_no_fault() {
+    let broken = |played: &mut Played, launch: usize| {
+        for row in played.rows.iter_mut().filter(|r| is(r, "exit") && r.get("launch") == Some(&int(launch))) {
+            set(row, "unseen", Value::Bool(true));
+        }
+    };
+    let exit = |launch: usize, at: usize| object([("at", int(at)), ("code", int(0)), ("from", text("driver")), ("kind", text("exit")), ("launch", int(launch))]);
+    // The plan: in a launch before the first action, not in that of the action itself.
+    let mut played = Played::solved().named();
+    played.forget("file.document.save_as", 0);
+    broken(&mut played, 1);
+    played.only(1, Failed);
+    played.rows.insert(0, exit(0, 1));
+    played.only(1, Failed);
+    broken(&mut played, 0);
+    let judged = played.only(1, Unprovable);
+    let gaps = v(&judged.facts, "gaps").as_array().unwrap();
+    assert_eq!(gaps.iter().map(|gap| v(gap, "name").as_str().unwrap()).collect::<Vec<_>>(), ["rows.0", "rows.1"]);
+    // The report: in the launch of the last commit or a later one.
+    let mut played = Played::solved().named();
+    played.forget("file.document.save_as", 1);
+    played.rows.insert(0, exit(0, 1));
+    broken(&mut played, 0);
+    played.only(4, Failed);
+    broken(&mut played, 1);
+    played.only(4, Unprovable);
+    // The preview: between the commit that finished an orbit and the launch of the next one that is known.
+    let large = Step::Star(21, 0);
+    let mut played = Played::new(&[MIDDLE, large], &[MIDDLE, Step::Keys(10), large], false).named();
+    broken(&mut played, 1);
+    played.only(4, Failed);
+    let next = played.rows.iter().filter(|r| is(r, "previews")).nth(1).and_then(|r| v(r, "at").as_i64()).unwrap();
+    let last = played.choices.iter().rfind(|r| is(r, "press") && v(r, "at").as_i64().unwrap() <= next).unwrap();
+    let from = v(last, "at").as_i64().unwrap() as usize;
+    let later = |r: &Value| v(r, "at").as_i64().is_some_and(|at| at as usize >= from);
+    let cut = played.rows.iter().position(later).unwrap();
+    let mut between = vec![exit(1, from), object([("epoch", int(2)), ("kind", text("opening")), ("opening", int(1))])];
+    between.extend(["handed", "done", "frame", "delivery"].map(|kind| played.rows[..cut].iter().rfind(|r| is(r, kind)).unwrap().clone()));
+    for row in between.iter_mut().skip(1) {
+        for (key, to) in [("at", int(from)), ("from", text("host")), ("launch", int(2)), ("seq", int(from))] { set(row, key, to); }
+    }
+    let end = played.rows.last_mut().unwrap();
+    set(end, "at", int(usize::MAX >> 1));
+    for row in played.rows[cut..].iter_mut().chain(played.choices.iter_mut().filter(|r| later(r))) { set(row, "launch", int(2)); }
+    played.rows.splice(cut..cut, between);
+    for number in [3, 4] { set(played.entry(number), "epoch", int(2)); }
+    for (outcome, lost) in [(Failed, false), (Unprovable, true)] {
+        if lost { broken(&mut played, 1) }
+        let judged = played.only(4, outcome);
+        let line = &v(&judged.facts, "transitions").as_array().unwrap()[1];
+        assert_eq!((v(line, "rows_lost"), v(v(line, "preview"), "launch"), v(line, "inputs")), (&Value::Bool(lost), &int(2), &int(11)));
+    }
+}
+
+/// Each input has a row that says what became of it. Only the last one of a launch whose end nobody saw can lack that.
+#[test]
+fn line_2_needs_the_receipt_of_every_input() {
+    let mut played = Played::solved().named();
+    let exit = played.rows.len() - 1;
+    played.key("Down");
+    let receipt = played.choices.pop().unwrap();
+    assert!(is(&receipt, "pressed"));
+    played.only(2, Unprovable);
+    set(&mut played.rows[exit], "unseen", Value::Bool(true));
+    played.lines([Passed; 4]);
+    played.choices.push(receipt);
+    played.lines([Passed; 4]);
+    let first = played.choices.iter().position(|r| is(r, "pressed")).unwrap();
+    played.choices.remove(first);
+    assert_eq!(played.judge().lines[1], Unprovable);
 }
 
 /// A plain save types no name. The program's row names the document and the text that it wrote.
@@ -583,7 +749,12 @@ fn line_2_knows_a_launch_that_the_driver_closed_for_a_rest() {
     };
     closed(4, "paused").lines([Passed; 4]);
     closed(4, "finished").only(2, Unprovable);
-    closed(3, "paused").only(2, Unprovable);
+    // The unit rests over every end of the program that the driver saw.
+    closed(3, "paused").lines([Passed; 4]);
+    closed(3, "finished").only(2, Unprovable);
+    let mut other = closed(3, "paused");
+    set(other.log.last_mut().unwrap(), "code", int(4));
+    other.only(2, Unprovable);
 }
 
 #[test]
@@ -606,6 +777,41 @@ fn line_2_knows_the_scramble_and_its_seed() {
     let mut played = Played::solved();
     set(played.entry(1), "origin", object([("kind", text("draft"))]));
     played.only(2, Unprovable);
+}
+
+/// The start of ES is mixed before the solver has it, and the window goes on with a mix that a restart cut only where the solve still has
+/// no turn. So a scramble that is committed behind the start is an action like any other: the window that sends it by itself names no
+/// press, and nothing in the record makes it the start's.
+#[test]
+fn a_scramble_behind_the_start_belongs_to_the_solvers_part() {
+    for press in [false, true] {
+        let mut played = Played::solved();
+        played.prepared = 0;
+        let opened = v(&played.rows[0], "at").as_i64().unwrap();
+        let (command, state) = (hash("mix"), v(&played.entries[0], "after").clone());
+        let mut rows = vec![
+            object([("command", command), ("id", int(1)), ("kind", text("begin")), ("opening", int(1)), ("work", text("dispatch"))]),
+            object([("events", int(0)), ("id", int(1)), ("kind", text("dispatch")), ("press", int(0)), ("previews", int(0)), ("row", hash("operation.execute"))]),
+            object([("id", int(1)), ("kind", text("action")), ("order", int(1)), ("state", state), ("work", text("dispatch"))]),
+            object([("fate", text("committed")), ("id", int(1)), ("kind", text("end")), ("work", text("dispatch"))]),
+        ];
+        for (i, row) in rows.iter_mut().enumerate() {
+            for (key, to) in [("at", Value::Int(opened + 1 + i as i64)), ("from", text("host")), ("launch", int(1)), ("seq", Value::Int(opened + 1 + i as i64))] {
+                set(row, key, to);
+            }
+        }
+        if press {
+            let heard = v(played.rows.iter().find(|r| is(r, "press")).unwrap(), "id").clone();
+            set(&mut rows[1], "press", heard);
+        }
+        played.rows.splice(1..1, rows);
+        let judged = played.judge();
+        assert_eq!((judged.outcome, judged.lines[1], judged.lines[2]), (Failed, Failed, Failed), "{:?} {:?}", judged.failed, judged.open);
+        let nobodys = judged.failed.iter().any(|why| why.contains("commit 1 has no press"));
+        assert_eq!(nobodys, !press, "{:?}", judged.failed);
+        assert!(judged.open.iter().any(|why| why.contains("the start has no scramble")), "{:?}", judged.open);
+        assert!(judged.failed.iter().any(|why| why.contains("units of handwork")), "{:?}", judged.failed);
+    }
 }
 
 #[test]
@@ -740,7 +946,8 @@ fn lines_3_and_4_need_the_orbits_exactly_solved() {
     assert_eq!(judged.outcome, Failed);
     let mut played = Played::solved();
     set(played.entry(4), "after", hash("another state"));
-    assert_eq!(played.lines([Passed, Passed, Contradiction, Contradiction]).outcome, Contradiction);
+    let judged = played.lines([Passed, Passed, Contradiction, Contradiction]);
+    assert_eq!((judged.outcome, v(&judged.facts, "transitions")), (Contradiction, &Value::Null));
 }
 
 #[test]
@@ -771,12 +978,288 @@ fn line_4_allows_ten_inputs_from_a_finished_orbit_to_the_next_preview() {
     play(&both, &[MIDDLE, large, Step::Keys(20), Step::Preview(21, 0)]).lines([Passed; 4]);
 }
 
+/// Only the first preview in the next orbit ends the count: not a trial of the tool on the orbit that is finished, not a correction there,
+/// and none on a practice copy, even with the word that comes next.
+#[test]
+fn line_4_counts_on_over_a_preview_that_is_not_in_the_next_orbit() {
+    let large = Step::Star(21, 0);
+    let play = |between: &[Step], keys: usize| Played::new(&[MIDDLE, large], &[&[MIDDLE], between, &[Step::Keys(keys), large]].concat(), false);
+    let nothing = |keys: usize| {
+        let mut played = play(&[Step::Preview(22, 7)], keys);
+        set(played.rows.iter_mut().filter(|r| is(r, "previews")).nth(1).unwrap(), "actions", int(0));
+        played
+    };
+    // Each with the inputs that it takes itself. The key that starts the tool for the next orbit is one more.
+    for (name, between, own) in [
+        ("a trial", &[Step::Preview(22, 1)][..], 1), ("a correction that is taken back", &[Step::Star(22, 5), Step::Undo], 3),
+        ("a saved macro", &[Step::Saved(&[(22, 7)]), Step::Preview(22, 7)], 2), ("a practice copy", &[Step::Practised(21, 0)], 1),
+    ] {
+        let last = |keys: usize| play(between, keys).judge().lines[3];
+        assert_eq!([9 - own, 10 - own].map(last), [Passed, Failed], "{name}");
+    }
+    assert_eq!([8, 9].map(|keys| nothing(keys).judge().lines[3]), [Passed, Failed], "a word that moves nothing");
+    // The first preview in the next orbit ends it, whether it is committed or not.
+    play(&[Step::Preview(21, 0)], 20).lines([Passed; 4]);
+    play(&[Step::Keys(9), Step::Preview(21, 0)], 20).lines([Passed; 4]);
+    play(&[Step::Keys(10), Step::Preview(21, 0)], 20).only(4, Failed);
+}
+
+/// The record has the digest of a preview's word. Where no other row has that word, nobody knows which orbit it moves, and the count can
+/// have ended there or not.
+#[test]
+fn line_4_tells_where_nobody_knows_the_orbit_of_a_preview() {
+    let large = Step::Star(21, 0);
+    let play = |steps: &[Step]| Played::new(&[MIDDLE, large], &[&[MIDDLE], steps, &[large]].concat(), false);
+    let unsure = |steps: &[Step], why: &str| {
+        let judged = play(steps).only(4, Unprovable);
+        assert!(judged.open.iter().any(|open| open.contains("nobody knows whether preview") && open.contains(why)), "{:?}", judged.open);
+        judged
+    };
+    let strange = Step::Preview(22, 7);
+    let judged = unsure(&[Step::Keys(2), strange, Step::Keys(7)], "the journal has its word nowhere");
+    let line = &v(&judged.facts, "transitions").as_array().unwrap()[1];
+    assert_eq!((v(line, "inputs"), v(v(line, "doubt"), "inputs"), v(line, "elsewhere")), (&int(11), &int(3), &int(0)));
+    // Up to the one that is known there are ten, so it does not matter. Or there were more than ten up to the unknown one.
+    play(&[Step::Keys(2), strange, Step::Keys(6)]).lines([Passed; 4]);
+    play(&[Step::Keys(10), strange]).only(4, Failed);
+    // It works on both orbits, the one that is finished and the one that is open.
+    let both = Step::Tried(&[(22, 7), (21, 3)]);
+    unsure(&[Step::Saved(&[(22, 7), (21, 3)]), both, Step::Keys(8)], "it moves the finished orbit 22 as well as the open orbit 21");
+}
+
+/// A preview ends the count only where the orbits stand as the commit left them that finished one. The solver can have taken that commit back,
+/// or made another one on the finished orbit, and then nobody knows whether they were in the next orbit already.
+#[test]
+fn line_4_counts_on_over_a_preview_on_a_state_without_the_finished_orbit() {
+    let (large, next) = (Step::Star(21, 0), Step::Preview(21, 0));
+    let play = |steps: &[Step]| Played::new(&[MIDDLE, large], &[&[MIDDLE], steps, &[large]].concat(), false);
+    let unsure = |played: &Played| {
+        let judged = played.only(4, Unprovable);
+        let why = "on the state that it was made on, that commit did not stand or a later one had moved a finished orbit";
+        assert!(judged.open.iter().any(|open| open.contains("nobody knows whether preview") && open.contains(why)), "{:?}", judged.open);
+    };
+    // With ten inputs in all it does not matter, and with more than ten up to that preview it does not help.
+    play(&[Step::Undo, next, Step::Redo, Step::Keys(6)]).lines([Passed; 4]);
+    unsure(&play(&[Step::Undo, next, Step::Redo, Step::Keys(7)]));
+    play(&[Step::Undo, Step::Keys(9), next, Step::Redo]).only(4, Failed);
+    play(&[Step::Undo, Step::Redo, next, Step::Keys(20)]).lines([Passed; 4]);
+    play(&[Step::Star(22, 5), next, Step::Undo, Step::Keys(5)]).lines([Passed; 4]);
+    unsure(&play(&[Step::Star(22, 5), next, Step::Undo, Step::Keys(6)]));
+    // The row says itself on which state it was made.
+    for (key, to) in [("state", hash("another state")), ("order", Value::Null), ("order", int(1))] {
+        let mut played = play(&[next, Step::Keys(9)]);
+        played.lines([Passed; 4]);
+        set(played.rows.iter_mut().filter(|r| is(r, "previews")).nth(1).unwrap(), key, to);
+        unsure(&played);
+    }
+    // Nobody knows it of the first preview, but the second one is known, on a commit that moved the open orbit alone.
+    let stars = [MIDDLE, large, Step::Star(21, 5)];
+    let mut played = Played::new(&stars, &stars, false);
+    set(played.rows.iter_mut().filter(|r| is(r, "previews")).nth(1).unwrap(), "state", hash("another state"));
+    assert_eq!(played.judge().lines[3], Passed);
+    // A commit between them that leaves the finished orbits alone changes nothing. Orbit 26 is not in run 1's bar.
+    let other = Step::Star(26, 0);
+    Played::new(&[MIDDLE, other, large], &[MIDDLE, other, next, Step::Keys(20), large], false).lines([Passed; 4]);
+}
+
+/// A star on orbit 29 moves six pieces of orbit 26 as well, which is no factor there. So it is work on orbit 29.
+#[test]
+fn a_correction_that_moves_the_next_orbit_in_passing_does_not_end_the_count() {
+    let steps = |keys: usize| [Step::Star(29, 0), Step::Preview(29, 0), Step::Keys(keys), Step::Star(26, 0)];
+    let judge = |keys: usize| {
+        let mut played = Played::new(&[Step::Star(29, 0), Step::Star(26, 0)], &steps(keys), false);
+        played.run = "run2";
+        played.judge()
+    };
+    let told = |judged: &Judged| judged.failed.iter().chain(&judged.open).filter(|why| why.contains("automation")).cloned().collect::<Vec<_>>();
+    assert_eq!(told(&judge(8)), [""; 0]);
+    let judged = judge(9);
+    assert_eq!(told(&judged), ["line 4: automation: 11 inputs from commit 2, which finished an orbit, to the first preview that can be in the next one, and 10 are allowed"]);
+    assert!(judged.failed.contains(&told(&judged)[0]));
+    let line = v(&judged.facts, "transitions").as_array().unwrap().iter().find(|line| v(line, "preview") != &Value::Null).unwrap();
+    assert_eq!((v(line, "elsewhere"), v(v(line, "preview"), "moves"), v(v(line, "preview"), "commit")), (&int(1), &ints(&[26, 30]), &int(3)));
+}
+
+/// The window makes a preview by itself when it mixes a new solve, also when it goes on with that after a restart. It is no preview of the
+/// next orbit, so it does not end the count.
+#[test]
+fn line_4_counts_on_over_a_preview_on_another_solve() {
+    let large = Step::Star(21, 0);
+    for (genesis, outcome) in [("another solve", Failed), ("this solve", Passed)] {
+        let mut played = Played::new(&[MIDDLE, large], &[MIDDLE, Step::Keys(9), Step::Note, large], false);
+        played.only(4, Failed);
+        set(&mut played.rows[0], "genesis", hash("this solve"));
+        // Right after the commit that finished the first orbit.
+        let done = played.rows.iter().position(|r| is(r, "action")).unwrap() + 1;
+        let at = v(&played.rows[done - 1], "at").as_i64().unwrap() + 1;
+        let own = |kind: &str, mut row: Value| {
+            for (key, to) in [("at", Value::Int(at)), ("from", text("host")), ("kind", text(kind)), ("launch", int(1)), ("opening", int(2)), ("seq", Value::Int(at))] {
+                set(&mut row, key, to);
+            }
+            row
+        };
+        // Its word is that of the next orbit, so only the solve tells the two apart.
+        let next = v(played.entries.iter().rfind(|e| is(e, "word")).unwrap(), "literal").clone();
+        let preview = object([("id", int(9001)), ("last", next), ("order", int(2)), ("state", v(&played.entries[1], "after").clone())]);
+        let rows = [own("opening", object([("epoch", int(2)), ("genesis", hash(genesis))])), own("previews", preview)];
+        played.rows.splice(done..done, rows);
+        assert_eq!(played.judge().lines[3], outcome, "{genesis}");
+    }
+}
+
+/// The lines of the ledger: the orbit, the action that finished it, the next orbit, the action that named it, the commit that took the
+/// first preview, the inputs between, and why the change is missing.
+fn ledger(judged: &Judged) -> Vec<[Value; 7]> {
+    let lines = v(&judged.facts, "transitions").as_array().unwrap();
+    let within = |line: &Value, key: &str, of: &str| v(line, key).get(of).cloned().unwrap_or(Value::Null);
+    lines.iter().zip(1..).map(|(line, change)| {
+        assert_eq!(v(line, "change"), &Value::Int(change));
+        let [orbit, next, inputs, missing] = ["orbit", "next", "inputs", "missing"].map(|key| v(line, key).clone());
+        [orbit, within(line, "finished_by", "number"), next, within(line, "named_by", "number"), within(line, "preview", "commit"), inputs, missing]
+    }).collect()
+}
+
+#[test]
+fn the_ledger_tells_each_change_of_the_orbit_from_the_record() {
+    let large = Step::Star(21, 0);
+    let steps = [SMALL, Step::Lock(&[6]), Step::Switch(22), Step::Keys(2), MIDDLE, Step::Lock(&[6, 22]), large];
+    let judged = Played::new(&[SMALL, MIDDLE, large], &steps, false).lines([Passed; 4]);
+    // The keys of the lock and of the switch, two more, and the one that starts the tool. The word itself names the last orbit.
+    let told: Vec<_> = ledger(&judged).iter().map(|line| ints(&line[..6].iter().map(|v| v.as_i64().unwrap()).collect::<Vec<_>>())).collect();
+    assert_eq!(told, [ints(&[6, 2, 22, 4, 5, 5]), ints(&[22, 5, 21, 7, 7, 2])]);
+    assert!(ledger(&judged).iter().all(|line| line[6] == Value::Null));
+    let lines = v(&judged.facts, "transitions").as_array().unwrap();
+    for (line, (locks, then, row)) in lines.iter().zip([(&[][..], &[6][..], "orbit.switch"), (&[6], &[6, 22], "operation.execute")]) {
+        assert_eq!((v(line, "locks"), v(v(line, "preview"), "locks")), (&ints(locks), &ints(then)));
+        assert_eq!((v(v(line, "named_by"), "row"), v(v(line, "finished_by"), "row")), (&text(row), &text("operation.execute")));
+        // The first word brings many pieces of the two other orbits home as well.
+        assert_eq!((v(line, "begun_before"), v(line, "rows_lost")), (&Value::Bool(true), &Value::Bool(false)));
+    }
+    let fresh = Played::new(&[MIDDLE, large], &[MIDDLE, large], false).lines([Passed; 4]);
+    assert_eq!(v(&v(&fresh.facts, "transitions").as_array().unwrap()[1], "begun_before"), &Value::Bool(false));
+}
+
+#[test]
+fn the_ledger_names_the_next_orbit_by_what_stood_at_its_first_preview() {
+    let large = Step::Star(21, 0);
+    let named = |steps: &[Step]| {
+        let judged = Played::new(&[SMALL, MIDDLE, large], &[&[SMALL], steps, &[MIDDLE, large]].concat(), false).judge();
+        let line = ledger(&judged).swap_remove(0);
+        [line[2].clone(), line[3].clone()].map(|v| v.as_i64())
+    };
+    let piece = |orbit: usize| kernel().orbit_buffers(orbit).unwrap()[0];
+    // The word works on orbit 22 in each of them. It counts only where nothing else stands.
+    assert_eq!(named(&[]), [Some(22), Some(3)]);
+    assert_eq!(named(&[Step::Switch(6)]), [Some(22), Some(4)], "that orbit is finished");
+    assert_eq!(named(&[Step::Switch(22), Step::Switch(21)]), [Some(21), Some(4)], "the last switch");
+    for (record, key) in [("solving/target", "piece"), ("solving/buffer/a", "position"), ("solving/buffer/b", "position")] {
+        let place = Step::Place(record, key, piece(21));
+        assert_eq!(named(&[place]), [Some(21), Some(3)], "{record}");
+        assert_eq!(named(&[Step::Switch(22), place]), [Some(22), Some(3)], "{record} beside the work orbit");
+        assert_eq!(named(&[place, Step::Place(record, "nothing", 0)]), [Some(22), Some(5)], "{record} was let go");
+    }
+    // The star on orbit 34 brings 21 pieces of orbit 33 home by the way, and works on 34.
+    let steps = [Step::Star(1, 0), Step::Star(34, 0)];
+    let mut whole = Played::new(&steps, &steps, false);
+    whole.run = "run2";
+    assert_eq!(ledger(&whole.judge())[32][..4], [1, 2, 34, 3].map(int));
+    // The name is the solver's own, and what the preview moves is told beside it.
+    let other = Played::new(&[SMALL, MIDDLE, large], &[SMALL, Step::Switch(21), MIDDLE, large], false).judge();
+    let line = &v(&other.facts, "transitions").as_array().unwrap()[0];
+    assert_eq!((v(line, "next"), v(v(line, "preview"), "moves")), (&int(21), &ints(&[22])));
+    // A name from behind the preview names nothing, and none outlives the solve in which it was given.
+    let steps = [Step::Star(6, 0), Step::Preview(22, 1), Step::Switch(21), MIDDLE, large];
+    let late = Played::new(&[SMALL, MIDDLE, large], &steps, false).judge();
+    assert_eq!(ledger(&late)[0][2..5], [int(22), Value::Null, Value::Null], "by its own word, which no commit took from it");
+    let mut mixed = Played::new(&[SMALL, MIDDLE, large], &[Step::Switch(21), SMALL, MIDDLE, large], false);
+    assert_eq!(ledger(&mixed.judge())[0][2], int(21));
+    set(mixed.entry(3), "origin", object([("kind", text("scramble"))]));
+    assert_eq!(ledger(&mixed.judge())[0][2], int(22));
+}
+
+#[test]
+fn the_ledger_names_a_change_that_did_not_happen_as_missing() {
+    let large = Step::Star(21, 0);
+    let all = [SMALL, MIDDLE, large];
+    let missing = |solution: &[Step], steps: &[Step]| -> Vec<String> {
+        let lines = ledger(&Played::new(solution, steps, false).judge());
+        lines.iter().map(|line| line[6].as_str().unwrap_or("").to_owned()).collect()
+    };
+    let few = "only 1 of 3 orbits were finished";
+    let after = |commit: usize| format!("no preview after commit {commit} is known to be in the next orbit");
+    assert_eq!(missing(&all, &[SMALL]), [&after(2), few]);
+    assert_eq!(missing(&all, &[SMALL, MIDDLE]), ["", &after(3)]);
+    assert_eq!(missing(&all, &[SMALL, MIDDLE, Step::Preview(22, 1), Step::Preview(21, 5)]), ["", &after(3)]);
+    assert_eq!(missing(&all, &[]), ["only 0 of 3 orbits were finished"; 2], "nothing was done");
+    assert_eq!(missing(&[MIDDLE, large], &[MIDDLE, large]), ["the orbit was right before the solver's first action", ""]);
+    let both = Step::Stars(&[(6, 0), (22, 1)]);
+    assert_eq!(missing(&all, &[both, large]), ["action 2 finished the next orbit too", ""]);
+    let again = [SMALL, MIDDLE, Step::Star(22, 2), Step::Return, large];
+    assert_eq!(missing(&all, &again), ["", "action 5 is no commit, so nobody counted the inputs behind it"]);
+}
+
+/// A count that nobody can make is not a kept threshold.
+#[test]
+fn line_4_tells_where_nobody_knows_the_inputs_to_the_next_preview() {
+    let large = Step::Star(21, 0);
+    let both = [MIDDLE, large];
+    let mut played = Played::new(&both, &[MIDDLE, Step::Keys(10), large], false);
+    played.only(4, Failed);
+    // The driver's row of the last input before the next preview is unknown.
+    let next = played.rows.iter().filter(|r| is(r, "previews")).nth(1).and_then(|r| v(r, "at").as_i64()).unwrap();
+    let last = played.choices.iter_mut().rfind(|r| is(r, "press") && v(r, "at").as_i64().unwrap() <= next).unwrap();
+    set(last, "row", Value::Null);
+    played.only(4, Unprovable);
+    // Or it lies before the commit, and then nothing was counted.
+    let last = played.choices.iter_mut().rfind(|r| is(r, "press") && v(r, "at").as_i64().unwrap() <= next).unwrap();
+    set(last, "row", int(1));
+    played.only(4, Unprovable);
+    // The orbit is right again by the return to a checkpoint, which is no commit.
+    let again = [MIDDLE, Step::Star(22, 2), Step::Return];
+    let play = |rest: &[Step]| Played::new(&both, &[&again, rest].concat(), false);
+    play(&[Step::Keys(10), large]).only(4, Unprovable);
+    // Behind the last orbit there is nothing to count. A fourth orbit is none of run 1.
+    let more = [MIDDLE, large, Step::Star(23, 0)];
+    Played::new(&more, &[large, MIDDLE, Step::Star(22, 2), Step::Return, Step::Keys(20)], false).lines([Passed; 4]);
+}
+
+/// The solved puzzle is also where the scramble began. A return ends there without taking anything of the start back where the solver
+/// had saved the checkpoint, and by that had solved the puzzle before.
+#[test]
+fn a_return_to_the_solvers_own_solved_checkpoint_takes_nothing_of_the_start() {
+    let solved = [SMALL, MIDDLE];
+    let play = |rest: &[Step]| Played::new(&solved, &[&solved, rest].concat(), false);
+    let away = [Step::Star(22, 5), Step::Return];
+    let own = play(&[Step::Mark, away[0], away[1]]);
+    own.lines([Passed; 4]);
+    // No checkpoint was there, or it was saved later or somewhere else.
+    for (name, steps) in [
+        ("none", vec![away[0], away[1]]), ("later", vec![away[0], away[1], Step::Mark]),
+        ("elsewhere", vec![away[0], Step::Mark, away[1]]),
+    ] {
+        let judged = play(&steps).judge();
+        assert!(judged.lines[1] == Failed && judged.failed.iter().any(|why| why.contains("took back what the start had")), "{name}: {:?}", judged.failed);
+    }
+    // The start had such a checkpoint too, and the journal does not say which of the two the return named.
+    let mut both = own;
+    let mut first = both.entries.iter().find(|e| v(e, "row") == &text("session.checkpoint.save")).unwrap().clone();
+    set(&mut first, "number", int(0));
+    both.entries.insert(0, first);
+    both.only(2, Unprovable);
+}
+
 #[test]
 fn another_run_is_held_against_the_whole_puzzle() {
     let mut played = Played::solved();
-    played.run = "run2";
-    let judged = played.lines([Passed, Passed, Unprovable, Failed]);
-    assert_eq!(judged.failed.len(), 32);
+    for run in ["run2", "run10"] {
+        played.run = run;
+        let judged = played.lines([Passed, Passed, Unprovable, Failed]);
+        assert_eq!(judged.failed.len(), 32);
+        assert_eq!(ledger(&judged).len(), 34);
+    }
+    // A part of run 1 has its own name and the bar of run 1.
+    played.run = "run1b";
+    played.lines([Passed; 4]);
 }
 
 #[test]

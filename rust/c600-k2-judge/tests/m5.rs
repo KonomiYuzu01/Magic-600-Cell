@@ -360,6 +360,12 @@ fn m5_line_2_needs_a_turn_that_moves_the_piece() {
     }
     let found = unit.m5();
     assert_eq!((found.outcome, found.lines[1]), (Unprovable, Unprovable));
+    // Neither does a state before the turn that nobody knows, where the one after it is known: that is no other place.
+    let mut unit = stays(1, &[STILL]);
+    unit.turn(-STILL);
+    unit.located(Q, 1);
+    *change(unit.entries.last_mut().unwrap(), "before") = other;
+    assert_eq!(unit.m5().lines[1], Unprovable);
 }
 
 #[test]

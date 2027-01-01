@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use c600_digest::sha256;
 use c600_run::provenance::{canonical, hex, Author, Json};
 
-use super::{bounded, catalogue, parse, problem, target, Problem, MAX_NAME, MAX_SOURCE};
+use super::{bounded, catalogue, parse, problem, target, Problem, Script, MAX_NAME, MAX_SOURCE};
 use crate::code::{
     CONTRACT_MISMATCH, DEPENDENCY_MISSING, DIGEST_MISMATCH, NONCANONICAL_VALUE, NOT_GRANTED, PERSISTENCE_FORMAT,
     PERSISTENCE_VERSION,
@@ -18,7 +18,7 @@ pub const MAX_RECORD: usize = 1024;
 /// Includes the terminal shipped module.
 pub const MAX_ANCESTORS: usize = 32;
 
-fn legal(id: &str) -> bool {
+pub(super) fn legal(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_NAME
         && !id.as_bytes()[0].is_ascii_digit()
@@ -26,6 +26,14 @@ fn legal(id: &str) -> bool {
         && !c600_syntax::keywords().contains(&id)
         && !c600_syntax::builtins().contains(&id)
         && !c600_syntax::orders().contains(&id)
+}
+
+/// The name of the module `bytes`. Its imports may name modules and versions, as the solver writes them ([`Script`]): the
+/// language reads a digest in the place of each.
+fn named(bytes: &[u8], subject: &str) -> Result<String, Problem> {
+    let script = if bytes.len() <= MAX_SOURCE { Script::read(bytes) } else { None };
+    let read = script.map(|script| script.plain());
+    Ok(parse(read.as_deref().unwrap_or(bytes), subject)?.module.unwrap().name.text)
 }
 
 /// A particular source revision of a module.
@@ -90,7 +98,7 @@ impl Origin {
 
     /// Starts a genuinely new buffer. Editing an existing document uses revise.
     pub fn new(bytes: &[u8], ingress: Ingress) -> Result<Self, Problem> {
-        let module = parse(bytes, "<document>")?.module.unwrap().name.text;
+        let module = named(bytes, "<document>")?;
         if !legal(&module) {
             return Err(problem(CONTRACT_MISMATCH, &module));
         }
@@ -116,8 +124,12 @@ impl Origin {
         if ingress != Ingress::Local {
             return Ok(next);
         }
-        if self.class == Author::ForkedBuiltIn && self.key.module != next.key.module {
-            return Err(problem(CONTRACT_MISMATCH, &self.key.module));
+        if self.class == Author::ForkedBuiltIn {
+            // A fork imports nothing by a name.
+            parse(bytes, "<document>")?;
+            if self.key.module != next.key.module {
+                return Err(problem(CONTRACT_MISMATCH, &self.key.module));
+            }
         }
         Ok(Self { key: next.key, ..self.clone() })
     }
@@ -185,10 +197,16 @@ impl Snapshot<'_> {
             if Key::shipped(&key.module)? != *key {
                 return Err(problem(NOT_GRANTED, &key.module));
             }
-        } else if catalogue().contains_key(&key.module)
-            || parse(self.bytes, &key.module)?.module.unwrap().name.text != key.module
-        {
+        } else if catalogue().contains_key(&key.module) {
             return Err(problem(NOT_GRANTED, &key.module));
+        } else {
+            let name = match self.record.class {
+                Author::ForkedBuiltIn => parse(self.bytes, &key.module)?.module.unwrap().name.text,
+                _ => named(self.bytes, &key.module)?,
+            };
+            if name != key.module {
+                return Err(problem(NOT_GRANTED, &key.module));
+            }
         }
         Ok(())
     }

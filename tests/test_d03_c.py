@@ -1509,7 +1509,7 @@ class CaptureViews(unittest.TestCase):
         self.assertIn('if (row.FindChild("EntryWords", true, false)?.GetChild(0) is Label named) named.Name = EntryName(index);', selects[:900])
         self.assertIn('button.Name = "DockRail_" + panel.Id.Replace(\'.\', \'_\');', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
         self.assertIn('public const string HistoryPanel = "history.sample";', text(LAB / "app" / "Live" / "SampleMount.cs"))
-        self.assertIn('(DockSide.Right, "inspector", "Inspector", "panel.inspector")', text(PROJECT / "ShellChrome.cs"))
+        self.assertIn('(DockSide.Right, "inspector", "Inspector", "panel.inspector")', text(PROJECT / "ShellParts.cs"))
         self.assertIn('choose.Name = "Scope" + scope;', text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs"))
         self.assertIn('ViewName = name; Name = name + "Frame";', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
         clicks = [step.get("click_control") or step.get("hover_control") for step in self.script["steps"] if "click_control" in step or "hover_control" in step]
@@ -2015,9 +2015,8 @@ class C17PanelStates(unittest.TestCase):
         self.assertIn("public static string CancelName(string id) => \"PanelCancel_\" + id.Replace('.', '_');", box)
         self.assertIn("cancel.Name = CancelName(id); cancel.FocusMode = Control.FocusModeEnum.All;", box)
         self.assertIn('frame.HostKeys["F12"] = () => ShowPanelState(panelState + 1);', text(LAB / "app" / "Live" / "SampleMount.cs"))
-        chrome = text(PROJECT / "ShellChrome.cs")
-        self.assertIn('(DockSide.Left, "scripts", "Scripts", "panel.scripts")', chrome)
-        self.assertIn('(DockSide.Bottom, "tasks", "Tasks", "panel.tasks")', chrome)
+        self.assertIn('(DockSide.Left, "scripts", "Scripts", "panel.scripts")', text(PROJECT / "ShellParts.cs"))
+        self.assertIn('(DockSide.Bottom, "tasks", "Tasks", "panel.tasks")', text(PROJECT / "ShellParts.cs"))
 
     def test_the_shell_turns_the_axes_on_with_d02_and_shows_the_sample_jobs(self):
         chrome = text(PROJECT / "ShellChrome.cs")
@@ -2275,7 +2274,7 @@ class C19LayoutKeeps(unittest.TestCase):
             self.assertNotIn(row["id"], table)
         # They mirror the key map's rows, which the table holds.
         self.assertEqual((table["file.keymap.export"]["kind"], table["file.keymap.check"]["kind"]), ("file", "query"))
-        self.assertEqual((table["work.layout.reset"]["undo"], table["work.layout.set"]["undo"], table["workspace.set"]["label"]), ("layout", "layout", "Write workspace record"))
+        self.assertEqual((table["work.layout.reset"]["undo"], table["work.layout.set"]["undo"], table["workspace.set"]["label"]), ("none", "none", "Write workspace record"))
         over = json.loads(text(LAB / "data" / "design" / "keymap-d03.json"))["bindings"]
         self.assertEqual([b for b in over if b["command"] in ("file.layout.export", "file.layout.check", "work.layout.reset")], [])
         framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
@@ -2590,15 +2589,16 @@ class C21LayoutChange(unittest.TestCase):
         self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-layout-change", "jumble-off"))
         self.assertIn("d03-c-layout-change", run.IN_SAMPLE_MODE)
         self.assertNotIn("d03-c-layout-change", run.ON_FIXTURE)
-        # The keys the script presses are the D03 overlay's layout keys and the default keymap's one layout.undo key.
+        # The keys the script presses are the D03 overlay's layout keys. layout.undo has none: its keys are the desk's (ADR-D01.14).
         overlay = json.loads(text(LAB / "data" / "design" / "keymap-d03.json"))["bindings"]
         bound = {(b["key"], b["context"]): (b["command"], b.get("argument")) for b in overlay}
         self.assertEqual(bound[("3", "global")], ("work.layout.set", "layout:analyse"))
         self.assertEqual(bound[("F", "global")], ("layout.focus.toggle", None))
         self.assertEqual(bound[("M", "global")], ("layout.maximise.toggle", None))
         default = json.loads(text(LAB / "data" / "design" / "keymap.json"))["bindings"]
-        self.assertEqual([b["key"] for b in default if b["command"] == "layout.undo"], [self.c.CHANGE_UNDO])
-        self.assertFalse([b for b in overlay if b["command"] == "layout.undo" or b["key"] == self.c.CHANGE_UNDO])
+        self.assertFalse([b for b in default + overlay if b["command"] in ("layout.undo", "layout.redo")])
+        steps = [(b["key"], b["command"]) for b in default + overlay if b["key"].startswith("Ctrl+Alt+")]
+        self.assertEqual(steps, [("Ctrl+Alt+Z", "desk.undo"), ("Ctrl+Alt+Y", "desk.redo")])
         # The longer wait outlasts a mark and both waits outlast a burst; the steps of a burst have no wait between.
         previews = text(LAB / "app" / "Chrome" / "Model" / "LayoutChanges.cs")
         self.assertIn("public const double BurstSeconds = 2, MarkSeconds = 3;", previews)
@@ -2626,7 +2626,7 @@ class C21LayoutChange(unittest.TestCase):
         self.assertTrue(any("step 5: the line is 'Maximise: on by M; undo Ctrl+Alt+Z', not" in problem for problem in expect(undo, {}, None)))
         named = self.good(); named[9]["d03"]["c_views"]["layout_change"]["line"] = "Labels: on"
         self.assertTrue(any("step 9: the line is 'Labels: on', not None" in problem for problem in expect(named, {}, None)))
-        stale = self.good(); stale[10]["d03"]["c_views"]["layout_change"]["line"] = "Labels: off by Ctrl+Alt+Z"
+        stale = self.good(); stale[10]["d03"]["c_views"]["layout_change"]["line"] = "Labels: off by Ctrl+Z"
         self.assertTrue(any("step 10: the line is" in problem for problem in expect(stale, {}, None)))
         unmarked = self.good(); unmarked[2]["d03"]["c_views"]["layout_change"]["marked"] = []
         self.assertTrue(any("step 2: the two views do not carry the mark" in problem for problem in expect(unmarked, {}, None)))

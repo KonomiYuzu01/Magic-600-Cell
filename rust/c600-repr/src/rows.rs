@@ -125,7 +125,7 @@ pub const NEEDS: [RowNeed; 6] = [
                   head and state digest are unchanged; refused under the gate `fresh_filter_preview` when the named \
                   filter preview is missing or its dependencies differ from the current ones.",
         undo_entry: "one workspace action in the durable action order, holding the filter before and after, which \
-                     `session.undo` dispatches as a workspace action and which leaves the journal's state actions and \
+                     `desk.undo` dispatches as a workspace action and which leaves the journal's state actions and \
                      the slot map as they were.",
         served: true,
         met: "The layer serves the row (LP2's filter previews, `c600-command`'s `filter` module). It checks the \
@@ -136,7 +136,7 @@ pub const NEEDS: [RowNeed; 6] = [
               `fresh_filter_preview` refuses a missing or stale filter preview with `KN5:stale.filter_preview` before \
               any job, reading neither the word-preview slot nor a presentation, and fails the job with that code, \
               writing nothing, when the filter preview went stale while the job ran. The completion is one workspace \
-              action that `session.undo` and `session.redo` invert and repeat as workspace actions. Served by \
+              action that `desk.undo` and `desk.redo` invert and repeat as workspace actions. Served by \
               `apply_filter`, which takes the `FilterPreviewRef` as a record of its epoch and job and writes it as the \
               record `filter.apply`; in the tests the row runs through the command and source routes, and the next \
               undo removes the record.",
@@ -188,7 +188,7 @@ pub const NEEDS: [RowNeed; 6] = [
                   `c600_command::code::SAVED_SET_EXISTS` when the name holds a saved set and the invocation does not \
                   carry `replace: true` (U1-057).",
         undo_entry: "one workspace action in the durable action order, holding the saved set's record before and \
-                     after, which `session.undo` and `session.redo` invert and repeat as workspace actions: H-08 gives \
+                     after, which `desk.undo` and `desk.redo` invert and repeat as workspace actions: H-08 gives \
                      the row the undo class `workspace` since the command table's freeze (LB7.2), so an undo removes \
                      a new saved set or gives back the one a replacing save replaced.",
         served: true,
@@ -239,7 +239,7 @@ pub const NEEDS: [RowNeed; 6] = [
                   the prepared predicate, which `filter.preview` then takes as its `predicate`; refused as an \
                   argument form when the cell is not a cell of the model.",
         undo_entry: "one workspace action in the durable action order, holding the predicate's record before and \
-                     after, which `session.undo` and `session.redo` invert and repeat as workspace actions: H-08 gives \
+                     after, which `desk.undo` and `desk.redo` invert and repeat as workspace actions: H-08 gives \
                      the row the undo class `workspace` since the command table's freeze (LB7.2). A predicate job that \
                      writes over an applied filter's record is its own undo entry and leaves the applied filter's in \
                      place.",

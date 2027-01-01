@@ -18,6 +18,7 @@ use c600_session::persist::codes::{CANON, DIGEST, FORMAT};
 use c600_session::persist::{record, Refusal};
 
 use crate::package::{Options, PackageContent, Producer, Replay, CHECKPOINT_REPLAY};
+use crate::paths::Paths;
 use crate::sqlite::{Database, Value as Sql};
 use crate::zip::{require, Member};
 
@@ -43,6 +44,12 @@ pub struct Outcome {
 /// Owns the converted records and labels so the package writer can borrow them as `PackageContent`.
 pub struct Converted<'a> {
     pub outcomes: Vec<Outcome>,
+    /// The events from the solved root to the live head.
+    pub head_events: usize,
+    /// The turns of these events, those of a star step included: 0.4's `total_primitives` at the head.
+    pub head_turns: usize,
+    /// The items that no 1.0 record has a place for: the session record names them with their reasons.
+    pub unmapped: Vec<String>,
     producer: Producer<'a>,
     model_id: &'a str,
     created_utc: &'a str,
@@ -168,14 +175,22 @@ fn convert_staged<'a>(
     let head_text = meta.get("head").ok_or_else(replay_refusal)?;
     let head_id = head_text.parse::<i64>().map_err(|_| replay_refusal())?;
     require(head_text == &head_id.to_string(), CHECKPOINT_REPLAY)?;
-    let mut history = History::new(&db, replay)?;
-    let head = history.verify(head_id, 0).map_err(|failure| failure.refusal)?;
-    decoded_label_bytes += head.labels.len() as u128;
+    let saved = snapshot_rows(&db);
+    let places = saved.iter().flat_map(|saved| saved.values()).filter_map(|values| match values.get(1) {
+        Some(Sql::Integer(id)) => Some(*id),
+        _ => None,
+    });
+    let mut history = History::new(&db, replay, std::iter::once(head_id).chain(places))?;
+    history.verify(head_id).map_err(|failure| failure.refusal)?;
+    let head_labels = history.paths.labels(point(head_id)).expect("the first path's end is kept");
+    let head_labels: Vec<_> = head_labels.iter().flat_map(|label| label.to_le_bytes()).collect();
+    decoded_label_bytes += head_labels.len() as u128;
     charge("bundle_decoded", decoded_label_bytes)?;
     report.add("head", "converted", "Verified the live head from the solved root and the journal.");
-    let mut replayed_letters = head.letters;
-    let mut ordered_events = head.chain.clone();
-    let mut covered: BTreeSet<_> = head.chain.iter().copied().collect();
+    let mut covered = BTreeSet::new();
+    let mut ordered_events = history.uncovered(head_id, &mut covered);
+    let head_events = ordered_events.len();
+    let head_turns = ordered_events.iter().map(|id| history.events[id].word.len()).sum();
 
     report.event_metadata(&meta, history.rows.len() > 1)?;
     report.target("preferences", "The current preferences could not be converted.");
@@ -205,7 +220,7 @@ fn convert_staged<'a>(
 
     let mut snapshots = Vec::new();
     report.target("checkpoints", "The saved checkpoint rows could not be read.");
-    for (name, values) in snapshot_rows(&db)? {
+    for (name, values) in saved? {
         let item = format!("checkpoint:{name}");
         report.target(item.clone(), "The saved checkpoint fields are invalid.");
         let [_, Sql::Integer(id), Sql::Blob(compressed), Sql::Text(hash), Sql::Text(prefs), _] = values.as_slice()
@@ -222,18 +237,11 @@ fn convert_staged<'a>(
         }
         let result = (|| {
             let labels = snapshot_labels(compressed, hash, &mut decoded_label_bytes)?;
-            let other_path;
-            let path = if *id == head_id {
-                &head
-            } else {
-                other_path = history.verify(*id, replayed_letters)?;
-                replayed_letters += other_path.letters;
-                &other_path
-            };
-            if path.labels != labels {
+            // The labels are those of `hash`.
+            if history.verify(*id)? != hash.as_str() {
                 return Err(PathFailure::replay("Captured labels differ from the replay."));
             }
-            ordered_events.extend(path.chain.iter().copied().filter(|id| covered.insert(*id)));
+            ordered_events.extend(history.uncovered(*id, &mut covered));
             Ok(labels)
         })();
         match result {
@@ -287,7 +295,7 @@ fn convert_staged<'a>(
         &mut records,
         "head",
         "Current state",
-        &head.labels,
+        &head_labels,
         head_path.clone(),
         preferences.clone(),
         &assistance,
@@ -322,6 +330,7 @@ fn convert_staged<'a>(
         semantic_changes.push(Json::text("The legacy camera pose remains display-only source data."));
     }
     report.target("preferences", "The converted session record could not be stored.");
+    let unmapped = report.unmapped.keys().cloned().collect();
     let session = records.keep(
         Json::object([
             ("format", Json::text("c600-session-record")),
@@ -389,6 +398,9 @@ fn convert_staged<'a>(
 
     Ok(Converted {
         outcomes,
+        head_events,
+        head_turns,
+        unmapped,
         producer,
         model_id,
         created_utc,
@@ -396,7 +408,7 @@ fn convert_staged<'a>(
         raw_copy,
         logs,
         head_event_id,
-        head_labels: head.labels,
+        head_labels,
         checkpoint_labels,
         records: records.bytes,
         session_sha: reference_sha(&session).to_owned(),
@@ -506,12 +518,9 @@ struct History<'a> {
     replay: &'a dyn Replay,
     rows: BTreeMap<i64, Vec<Sql>>,
     events: BTreeMap<i64, Event>,
-}
-
-struct VerifiedPath {
-    chain: Vec<i64>,
-    labels: Vec<u8>,
-    letters: u128,
+    paths: Paths<'a, i64>,
+    /// The letters that were replayed.
+    replayed: u128,
 }
 
 struct PathFailure {
@@ -530,7 +539,8 @@ impl PathFailure {
 }
 
 impl<'a> History<'a> {
-    fn new(db: &Database<'_>, replay: &'a dyn Replay) -> Result<Self, Refusal> {
+    /// `heads` are the ends of the paths, in the order in which they are verified.
+    fn new(db: &Database<'_>, replay: &'a dyn Replay, heads: impl Iterator<Item = i64>) -> Result<Self, Refusal> {
         let rows: BTreeMap<_, _> = sqlite(db.rows("events"))?.into_iter().map(|row| (row.rowid, row.values)).collect();
         let Some([Sql::Null, Sql::Null, Sql::Text(recipe), Sql::Text(_), Sql::Text(_), ..]) =
             rows.get(&0).map(Vec::as_slice)
@@ -538,14 +548,28 @@ impl<'a> History<'a> {
             return Err(replay_refusal());
         };
         require(parse(recipe.as_bytes()) == Some(Json::List(Vec::new())), CHECKPOINT_REPLAY)?;
-        Ok(Self { replay, rows, events: BTreeMap::new() })
+        let parent = |id| match rows.get(&id)?.get(1) {
+            Some(Sql::Integer(parent)) => point(*parent),
+            _ => None,
+        };
+        let paths = Paths::new(replay, heads.map(point), parent);
+        Ok(Self { replay, rows, events: BTreeMap::new(), paths, replayed: 0 })
     }
 
-    fn verify(&mut self, head: i64, replayed_letters: u128) -> Result<VerifiedPath, PathFailure> {
+    /// Replays what is left of the path to `head` and returns the digest of the state there.
+    fn verify(&mut self, head: i64) -> Result<&str, PathFailure> {
+        let point = point(head);
+        if self.paths.digest(point).is_none() {
+            self.follow(head)?;
+        }
+        Ok(self.paths.digest(point).expect("a path that was followed is checked to its end"))
+    }
+
+    fn follow(&mut self, head: i64) -> Result<(), PathFailure> {
         let mut chain = Vec::new();
         let mut seen = BTreeSet::new();
         let mut id = head;
-        while id != 0 {
+        while id != 0 && !self.paths.is_start(id) {
             if id < 0 {
                 return Err(PathFailure::replay("An event on the checkpoint path has a negative ID."));
             }
@@ -563,7 +587,7 @@ impl<'a> History<'a> {
         }
         chain.reverse();
 
-        let mut letters = 0;
+        let mut letters = self.replayed;
         for &id in &chain {
             let event = match self.events.entry(id) {
                 std::collections::btree_map::Entry::Occupied(event) => event.into_mut(),
@@ -575,32 +599,42 @@ impl<'a> History<'a> {
                 }
             };
             letters += event.word.len() as u128;
-            charge("archive_replay", replayed_letters + letters)
+            charge("archive_replay", letters)
                 .map_err(|refusal| PathFailure { refusal, reason: "Archive replay exceeds its limit." })?;
         }
-        let words: Vec<_> = chain.iter().map(|id| self.events[id].word.as_slice()).collect();
+        if !self.paths.is_broken(id) {
+            self.replayed = letters;
+        }
+        let events = &self.events;
+        let words: Vec<_> = chain.iter().map(|id| (*id, events[id].word.as_slice())).collect();
         // 0.4 has no separate live label array on disk. Its solved root and journal hashes establish the head
         // witness. Snapshots, including one at the live head, are checked independently against that witness.
-        let state =
-            self.replay.replay(&words).map_err(|_| PathFailure::replay("The checkpoint path failed replay."))?;
-        let boundaries = &state.boundary_sha256;
+        let agrees = |id, pre: &str, post: &str| events[&id].pre == pre && events[&id].post == post;
+        self.paths.follow(point(id), &words, agrees).map_err(PathFailure::replay)?;
         let root = &self.rows[&0];
-        if boundaries.len() != chain.len() + 1
-            || root[3] != Sql::Text(boundaries[0].clone())
-            || root[4] != Sql::Text(boundaries[0].clone())
-            || chain.iter().zip(boundaries.windows(2)).any(|(id, pair)| {
-                let event = &self.events[id];
-                event.pre != pair[0] || event.post != pair[1]
-            })
-        {
+        let solved = Sql::Text(self.paths.digest(None).unwrap_or_default().to_owned());
+        if root[3] != solved || root[4] != solved {
             return Err(PathFailure::replay("Event boundary hashes differ from the replay."));
         }
-        let labels: Vec<_> = state.labels.iter().flat_map(|label| label.to_le_bytes()).collect();
-        if labels.len() != 4 * SLOTS || boundaries.last() != Some(&sha256_hex(&labels)) {
-            return Err(PathFailure::replay("The replay did not produce the complete state at the recorded boundary."));
-        }
-        Ok(VerifiedPath { chain, labels, letters })
+        Ok(())
     }
+
+    /// The events of a checked path to `head` that `covered` does not hold yet, in their order.
+    fn uncovered(&self, head: i64, covered: &mut BTreeSet<i64>) -> Vec<i64> {
+        let mut events = Vec::new();
+        let mut id = head;
+        while id != 0 && covered.insert(id) {
+            events.push(id);
+            id = self.events[&id].parent;
+        }
+        events.reverse();
+        events
+    }
+}
+
+/// An event's place in the replay: 0.4 gives the solved root the number 0.
+fn point(id: i64) -> Option<i64> {
+    (id != 0).then_some(id)
 }
 
 struct Event {
@@ -1142,7 +1176,7 @@ mod tests {
 
     struct CountingReplay {
         kernel: KernelReplay,
-        calls: Cell<usize>,
+        events: Cell<usize>,
     }
 
     impl Replay for CountingReplay {
@@ -1154,9 +1188,9 @@ mod tests {
             self.kernel.expand_recipe(steps)
         }
 
-        fn replay(&self, events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
-            self.calls.set(self.calls.get() + 1);
-            self.kernel.replay(events)
+        fn replay_from(&self, labels: Option<&[i32]>, events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
+            self.events.set(self.events.get() + events.len());
+            self.kernel.replay_from(labels, events)
         }
 
         fn collateral(&self, steps: &Json) -> Result<Option<crate::package::Collateral>, Refusal> {
@@ -1169,7 +1203,7 @@ mod tests {
         let database = include_bytes!("../fixtures/legacy/corrupt-abandoned.bin");
         let replay = CountingReplay {
             kernel: KernelReplay::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).unwrap(),
-            calls: Cell::new(0),
+            events: Cell::new(0),
         };
         let source_sha256 = sha256_hex(b"LP6 bundle limit test producer");
         let limit = bounds("bundle_decoded").1;
@@ -1177,10 +1211,10 @@ mod tests {
 
         // Seed the accounting up to the boundary so the real fixture can cross FP.9 without allocating 4 GiB.
         // The order is the live head, the solved checkpoint, the corrupt path at b, and the checkpoint at d.
-        for (arrays_before_limit, refused_item, replay_calls) in
-            [(0, "head", 1), (2, "checkpoint:b", 2), (3, "checkpoint:d", 3)]
+        for (arrays_before_limit, refused_item, replayed) in
+            [(0, "head", 3), (2, "checkpoint:b", 3), (3, "checkpoint:d", 4)]
         {
-            replay.calls.set(0);
+            replay.events.set(0);
             let options = Options { raw_copy: true, include_logs: false };
             let mut report = Report::new(options);
             let result = convert_staged(
@@ -1199,7 +1233,7 @@ mod tests {
             let attempted = refusal.limit.unwrap();
             assert_eq!((attempted.row, attempted.max), ("bundle_decoded", limit));
             assert_eq!(attempted.attempted, (u128::from(limit) + label_bytes).to_string());
-            assert_eq!(replay.calls.get(), replay_calls, "{refused_item}");
+            assert_eq!(replay.events.get(), replayed, "{refused_item}");
             let outcomes = report.refused_outcomes();
             let refused: Vec<_> = outcomes.iter().filter(|outcome| outcome.status == "refused").collect();
             assert_eq!(refused.len(), 1);

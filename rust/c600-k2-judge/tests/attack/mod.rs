@@ -1,10 +1,15 @@
 //! Two attacks on every judge. One changes the serialized rows under the driver's independently kept seal ([`changes`]). The other changes
 //! a row and closes the record again as the driver does ([`edits`]), so that the judge itself has to see it.
 use c600_digest::sha256_hex;
-use c600_k2_judge::{m1::Outcome, unit::sealed_rows};
+use c600_k2_judge::{m1::Outcome, stream};
 use c600_kernel::json::{self, object, Value};
 
 fn text(s: &str) -> Value { Value::String(s.into()) }
+
+fn sealed_rows(bytes: &[u8], seal: &Value, choices: bool) -> Result<Vec<Value>, c600_k2_judge::Failure> {
+    let mut rows = Vec::new();
+    stream::sealed_rows(bytes, seal, &[], choices, |row| rows.push(row)).map(|_| rows)
+}
 
 fn chain(task: &str, choices: bool, rows: &[Value]) -> Vec<u8> {
     let format = if choices { "c600-k2-choices-1" } else { "c600-k2-evidence-1" };
@@ -102,7 +107,7 @@ fn resealed(task:&str, most:usize, rows:&[Value], choices:&[Value], failed:&[Val
     let closed = |driver:bool, rows:&[Value]| {
         let bytes = chain(task,driver,rows);
         let seal = Value::Array(vec![Value::Int(bytes.len() as i64),text(&sha256_hex(&bytes))]);
-        sealed_rows(&bytes,&seal,driver).unwrap().1
+        sealed_rows(&bytes,&seal,driver).unwrap()
     };
     // The twins: what failed, and the record without the row of a step of the solve, which stays in the journal whatever the rows say, or
     // without the solver's press for it. What only a command needs that left nothing would be gone with that command.
@@ -149,7 +154,7 @@ pub fn pair(task:&str, most:usize, rows:&[Value], choices:&[Value], failed:&[Val
             let bytes = chain(task,driver,source);
             let seal = Value::Array(vec![Value::Int(bytes.len() as i64),text(&sha256_hex(&bytes))]);
             let verdict = |b:&[u8]| match sealed_rows(b,&seal,driver) {
-                Ok((_,body)) => if driver { judge(whole,&body) } else { judge(&body,choices) },
+                Ok(body) => if driver { judge(whole,&body) } else { judge(&body,choices) },
                 Err(f) if f.exit==4 => Outcome::Unprovable,
                 Err(_) => Outcome::Contradiction,
             };

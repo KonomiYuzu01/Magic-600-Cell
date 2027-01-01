@@ -10,13 +10,15 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use c600_command::documents::LOG_SUMMARY_ROW;
 use c600_command::{
     code, draft_args, ActionEntry, Caller, CancelReason, CheckedFile, CommandLayer, CompletionKind, Direction,
     DocumentKind, Documents, Error, Fate, HeadlessFrames, ImportPlan, JobEnd, LogFormat, MemoryRecorder, MemoryStore,
     PlayStatus, PlaybackState, Receipt, Recorded, Recorder, Recording, Reserved, Secret, Shell, Status, Stop, Table,
-    TransactionKind, BACKUP_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW,
-    DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
-    MACRO_CHECK_ROW, MACRO_EXPORT_ROW, MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
+    TransactionKind, BACKUP_ROW, BOX_ROW, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
+    DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, KEYMAP_CHECK_ROW,
+    KEYMAP_EXPORT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, MACRO_CHECK_ROW, MACRO_EXPORT_ROW,
+    MACRO_IMPORT_ROW, RECORD_FILE_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel, ORBITS};
@@ -146,6 +148,10 @@ impl Documents for Fake {
         self.answer("check", vec![("file", text(file)), ("sha256", text(SHA)), ("passed", Value::Bool(true))])
     }
 
+    fn summary(&mut self, file: &str) -> Result<Value, Error> {
+        self.answer("summary", vec![("file", text(file)), ("steps", Value::Null)])
+    }
+
     fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
         self.answer("export", vec![("format", text(format.name())), ("file", text(destination))])
     }
@@ -223,6 +229,7 @@ fn plan(letters: &[i64]) -> ImportPlan {
         line: word(letters),
         state: reached(letters),
         preferences: Some(r#"{"theme":"log's"}"#.to_owned()),
+        left_out: Default::default(),
     }
 }
 
@@ -248,9 +255,10 @@ fn args_of(row: &str) -> Value {
             ("format", text(LogFormat::Log.name())),
             ("history", text(WHOLE_SESSION)),
         ]),
-        LOG_CHECK_ROW => json::object([("file", text("logs/a.c600log"))]),
+        LOG_CHECK_ROW | LOG_SUMMARY_ROW => json::object([("file", text("logs/a.c600log"))]),
         LOG_IMPORT_ROW => import_args(true),
         EXIT_ROW => json::object([]),
+        BOX_ROW => json::object([document(), ("shelf", text("trials"))]),
         BACKUP_ROW => json::object([("session", text("cmd-documents")), ("destination", text("logs/a.zip"))]),
         RECORD_FILE_ROW => json::object([
             ("destination", text("logs/solve.json")),
@@ -262,6 +270,11 @@ fn args_of(row: &str) -> Value {
             ("macros", Value::Array(vec![json::object([("record", text("macro/a")), ("version", Value::Int(1))])])),
         ]),
         MACRO_CHECK_ROW => json::object([("file", text("logs/set.c600macros"))]),
+        KEYMAP_CHECK_ROW => json::object([("file", text("keys/mine.json"))]),
+        KEYMAP_EXPORT_ROW => {
+            let keymap = json::object([("digest", text(SHA)), ("revision", Value::Int(0))]);
+            json::object([("destination", text("keys/mine.json")), ("keymap", keymap)])
+        }
         MACRO_IMPORT_ROW => json::object([
             (
                 "checked",
@@ -301,8 +314,8 @@ impl Fixture {
     }
 }
 
-/// Without the host's document service, each of the eleven rows (the six document rows, the three log rows, `app.exit`
-/// and `file.session.backup`) is `KN5:input.row_not_built` and writes nothing, as before LP4-14.
+/// Without the host's document service, each row that it answers is `KN5:input.row_not_built` and writes nothing, as before
+/// LP4-14.
 #[test]
 fn without_a_document_service_every_document_row_is_not_built() {
     let mut f = fixture(&[], false);
@@ -317,7 +330,8 @@ fn without_a_document_service_every_document_row_is_not_built() {
 
 /// ADR-D01.79 to .81: a new document, an open, a save, a save as, a close and the exit's save are answered at once from
 /// the service; a compile, a check and an export run as jobs on the exclusive lane. None takes an action number or
-/// changes the labels, the revision or the journal: opening or compiling a log binds no live state.
+/// changes the labels, the revision or the journal: opening or compiling a log binds no live state. (This service names
+/// no kind and file of what it opened. Where one does, the file's place in the box is an action: `tests/shelves.rs`.)
 #[test]
 fn opening_saving_and_compiling_documents_change_no_live_state() {
     let mut f = fixture(&[], true);
@@ -341,6 +355,7 @@ fn opening_saving_and_compiling_documents_change_no_live_state() {
     for (row, kind, asked) in [
         (DOCUMENT_COMPILE_ROW, CompletionKind::Query, "compile"),
         (LOG_CHECK_ROW, CompletionKind::Query, "check"),
+        (LOG_SUMMARY_ROW, CompletionKind::Query, "summary"),
         (LOG_EXPORT_ROW, CompletionKind::File, "export"),
     ] {
         let started = f.press(row, args_of(row));
@@ -453,6 +468,71 @@ fn an_import_keeps_every_protected_orbit_and_refuses_another_model_start_or_stat
     assert!(!f.fake.asked().contains(&"checkpoint".to_owned()));
     assert!(!f2.fake.asked().contains(&"checkpoint".to_owned()));
     assert_eq!((f.live(), f2.live()), (before, before2));
+}
+
+/// An import is judged by the closed layers as any commit is (ADR-D01.65): what one of them holds is not moved, and a
+/// layer that nobody can judge stops the import. The refusal writes no checkpoint and names the layer and the turn.
+#[test]
+fn an_import_moves_nothing_that_a_closed_layer_holds() {
+    let piece = {
+        let k = kernel();
+        let (from, to) = k.letter_pairs(1).unwrap();
+        let at = |slot: i32| k.slot_positions()[slot as usize];
+        let moved = from.iter().zip(to).find(|(from, to)| at(**from) != at(**to)).expect("a turn moves pieces");
+        i64::from(at(*moved.0))
+    };
+    let orbit = i64::from(kernel().position_orbits()[piece as usize]);
+    let one = |n: i64| Value::Array(vec![Value::Int(n)]);
+    let holds = |of: &str, members: Value| {
+        let mut holds: std::collections::BTreeMap<String, Value> =
+            ["places", "pieces", "groups", "orbits"].map(|name| (name.to_owned(), Value::Array(Vec::new()))).into();
+        holds.insert(of.to_owned(), members);
+        Value::Object(holds)
+    };
+    let layer = |held: Value| {
+        let mut f = fixture(&[], true);
+        let strict = json::object([("policy", text("strict")), ("confirm", Value::Bool(true))]);
+        assert!(matches!(f.press("protection.policy.set", strict).status, Status::Completed(_)));
+        let args = json::object([("name", text("Cross")), ("holds", held), ("on", Value::Bool(true))]);
+        let kept = f.press("protection.layer.save", args);
+        assert!(matches!(kept.status, Status::Completed(_)), "{:?}", kept.status);
+        f
+    };
+    let refused = |f: &mut Fixture| {
+        let before = f.live();
+        f.fake.calls().plan = Some(plan(&[4, 1]));
+        let Status::Refused(error) = f.press(LOG_IMPORT_ROW, import_args(true)).status else {
+            panic!("the import moves what a closed layer holds")
+        };
+        assert_eq!((f.live(), f.fake.asked().contains(&"checkpoint".to_owned())), (before, false));
+        assert!(error.detail.contains("Cross"), "{error:?}");
+        let rows = error.to_json().get("touched").and_then(Value::as_array).map(<[Value]>::to_vec).expect("the layer");
+        assert_eq!((error.code, rows.len()), ("KN2:protection.piece_would_move", 1));
+        rows[0].clone()
+    };
+    for (of, members) in [("places", one(piece)), ("pieces", one(piece)), ("orbits", one(orbit))] {
+        let mut f = layer(holds(of, members));
+        let row = refused(&mut f);
+        assert!(row.get("step").and_then(Value::as_i64).is_some(), "{of}: {row:?}");
+        let layer =
+            f.layer.record("lock/1").map(|_| json::object([("record", text("lock/1")), ("version", Value::Int(1))]));
+        assert_eq!(row.get("layer"), layer.as_ref());
+        let open =
+            json::object([("layer", layer.unwrap()), ("on", Value::Bool(false)), ("confirm", Value::Bool(true))]);
+        assert!(matches!(f.press("protection.layer.switch", open).status, Status::Completed(_)));
+        let receipt = f.press(LOG_IMPORT_ROW, import_args(true));
+        assert!(matches!(receipt.status, Status::Committed(_)), "{of}: {:?}", receipt.status);
+    }
+
+    // A journal from elsewhere, whose closed layer holds a set that is not there.
+    let mut store = layer(holds("pieces", one(piece))).layer.store().clone();
+    let payload = &mut store.log.last_mut().unwrap().records[0].value.as_mut().unwrap().payload;
+    let Value::Object(fields) = payload else { unreachable!("an object") };
+    fields.insert("holds".to_owned(), holds("groups", Value::Array(vec![text("set/gone")])));
+    let mut f = fixture(&[], true);
+    f.layer = CommandLayer::open(kernel(), Table::h08(), Secret::fixed(SECRET), store).unwrap();
+    f.layer.set_documents(Box::new(f.fake.clone()));
+    assert!(refused(&mut f).get("unjudged").is_some());
 }
 
 /// LP4-14's reading for playback states (EV4.18, EV4.22): an import replaces the action numbers a playback's map names,
@@ -900,14 +980,17 @@ fn a_service_that_did_not_open_refuses_with_its_own_reason() {
         let Status::Refused(error) = f.press(row, args_of(row)).status else { panic!("{row} is not refused") };
         assert_eq!((error.code, error.detail.as_str()), (code::PERSISTENCE_FORMAT, "the session's files do not open"));
     }
+    let play = json::object([("recording", text("r"))]);
+    assert_eq!(f.layer.availability("recording.play").unwrap_err().code, code::COMMIT_FATE);
+    assert_eq!(code_of(&f.press("recording.play", play.clone())), code::COMMIT_FATE);
+    // A stretch stands in the solve itself, so the mark of its start needs no such service.
     let start = json::object([("name", text("r"))]);
-    assert_eq!(f.layer.availability("recording.start").unwrap_err().code, code::COMMIT_FATE);
-    assert_eq!(code_of(&f.press("recording.start", start.clone())), code::COMMIT_FATE);
+    assert!(matches!(f.press("recording.start", start).status, Status::Completed(_)));
     assert_eq!(f.live(), before);
 
     // The service that opens later takes the reason away.
     f.layer.set_documents(Box::new(f.fake.clone()));
     f.layer.set_recorder(Box::new(MemoryRecorder::new())).unwrap();
     assert_eq!(f.layer.availability(DOCUMENT_NEW_ROW), Ok(()));
-    assert!(matches!(f.press("recording.start", start).status, Status::Completed(_)));
+    assert_eq!(code_of(&f.press("recording.play", play)), code::NAMED_OBJECT_INVALID, "no recording named `r`");
 }

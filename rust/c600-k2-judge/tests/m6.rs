@@ -2,11 +2,11 @@
 //! written here, as the program and the driver write it.
 mod support;
 mod attack;
-use c600_command::{CheckedFile, DocumentKind, Documents, Error, ImportPlan, LogFormat, Reserved};
+use c600_command::{CheckedFile, DocumentKind, Documents, Error, ImportPlan, LogFormat, Reserved, Table, WHOLE_SESSION};
 use c600_digest::sha256_hex;
 use c600_k2_judge::m1::{Outcome::{self, *}, Picture};
 use c600_k2_judge::m6::{kept, m10, m6, Kept, Place};
-use c600_session::{journal::scan, NOTES};
+use c600_session::{documents::{DocumentStore, FsFiles}, journal::scan, NOTES};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -484,13 +484,22 @@ fn the_checks_of_every_copy_count() {
 
 #[test]
 fn a_copy_keeps_the_common_rules() {
-    let refused = |name: &str, steps: &dyn Fn(&mut Solve)| {
+    // With `foreign` the notes of the copy end with a line that fits none of its actions.
+    let answer = |name: &str, foreign: bool, steps: &dyn Fn(&mut Solve)| {
         let mut world = World::new(name);
         world.practised(steps);
-        let failure = world.kept().err().expect(name);
-        (failure.exit, failure.detail)
+        if foreign {
+            let notes = world.solves.last().unwrap().1.join(NOTES);
+            let kept = fs::read_to_string(&notes).unwrap_or_default();
+            fs::write(notes, kept + "a line of nothing\n").unwrap();
+        }
+        world.kept().map(drop).map_err(|failure| (failure.exit, failure.detail))
     };
-    let imported = refused("m6-imported", &|trial| {
+    let refused = |name: &str, steps: &dyn Fn(&mut Solve)| answer(name, false, steps).expect_err(name);
+    let own = |trial: &mut Solve| trial.word(&[1, 3]);
+    assert_eq!(answer("m6-own", false, &own), Ok(()));
+    assert_eq!(answer("m6-own-foreign", true, &own), Err((4, "unmatched origin notes in the closed solve".into())));
+    let import = |trial: &mut Solve| {
         let block = object([
             ("author", text("imported")), ("block", text("fp17/1")), ("declassified", list([])), ("depends", object([("read_state", text("no"))])),
             ("legacy", Value::Null), ("parts", list([])), ("pick", Value::Null), ("producer", object([("kind", text("import"))])), ("profile", text("none")),
@@ -499,8 +508,10 @@ fn a_copy_keeps_the_common_rules() {
         trial.send("workspace.set", object(word));
         trial.save("m", object([("record", text("stored/in"))]));
         trial.play_saved("m");
-    });
-    assert_eq!(imported, (2, "unit used an imported macro".into()));
+    };
+    assert_eq!(refused("m6-imported", &import), (2, "unit used an imported macro".into()));
+    // The import is proven whatever the other line says.
+    assert_eq!(answer("m6-imported-foreign", true, &import), Err((2, "unit used an imported macro".into())));
     let back = refused("m6-taken-back", &|trial| trial.step("session.undo"));
     assert_eq!(back, (2, "action targeted a prepared entry".into()));
 }
@@ -616,13 +627,26 @@ fn the_original_keeps_its_state_and_its_moves() {
     *change(&mut stored, "history") = text("layout");
     *change(&mut stored, "before") = v(&last, "after").clone();
     entries(&mut layout.report).push(stored);
-    assert_eq!(layout.m6(), (Passed, [Passed; 6]), "the solver opened the editor there");
+    // An undo of the arrangement is no row that the program stores of itself, so only its history lets it pass.
+    for row in ["work.layout.set", "layout.undo"] {
+        *change(entries(&mut layout.report).last_mut().unwrap(), "row") = text(row);
+        assert_eq!(layout.m6(), (Passed, [Passed; 6]), "{row}: the solver opened the editor there");
+    }
     // The solver types in the original's editor, which starts its clock, and the clock stops with the window.
     for row in ["session.timer.start", "session.timer.stop"] {
         let stored = entries(&mut layout.report).last_mut().unwrap();
         *change(stored, "row") = text(row);
         *change(stored, "history") = text("none");
         assert_eq!(layout.m6(), (Passed, [Passed; 6]), "{row}: the program's own clock");
+        // The clock moves nothing. Two rows that lead away and back leave the last state as it was, so they have to be found themselves.
+        let mut moving = layout.clone();
+        let away = hash("another state");
+        let mut back = actions(&moving.report).last().copied().unwrap().clone();
+        *change(entries(&mut moving.report).last_mut().unwrap(), "after") = away.clone();
+        *change(&mut back, "number") = int(5);
+        *change(&mut back, "before") = away;
+        entries(&mut moving.report).push(back);
+        assert_eq!(moving.m6(), only(6, Failed), "{row}: a clock that moved the puzzle");
     }
     let stored = entries(&mut layout.report).last_mut().unwrap();
     *change(stored, "row") = text("target.current.set");
@@ -703,7 +727,7 @@ fn build_takeover() -> Unit {
     solve.resume();
     let checked = CheckedFile { file: "files/log-2.c600log".into(), sha256: sha256_hex(&valid) };
     let model = v(v(&frames(&folder)[0], "identity"), "model_id").as_str().unwrap().to_owned();
-    let plan = ImportPlan { checked: checked.clone(), model, start: solved, line, state: state.as_str().unwrap().into(), preferences: None };
+    let plan = ImportPlan { checked: checked.clone(), model, start: solved, line, state: state.as_str().unwrap().into(), preferences: None, left_out: Default::default() };
     solve.layer.set_documents(Box::new(Checked(plan)));
     solve.send("file.log.import", object([("checked", checked.to_json()), ("confirm", Value::Bool(true))]));
     let mut solve = solve.reopen();
@@ -793,6 +817,31 @@ fn an_exported_log_has_to_reach_the_start() {
     let mut gone = takeover();
     gone.kept.files.remove(BACKUP);
     assert_eq!(gone.m10(), only(1, Unprovable));
+}
+
+/// The program itself writes the log here, of a solve whose theme has numbers that are no integers.
+#[test]
+fn a_log_may_hold_numbers_that_are_no_integers() {
+    let copy = Copy::new("m10-fractions");
+    let mut s = Solve::new(&copy.folder);
+    s.word(&[5]);
+    s.themed(json::parse(br#"{"ratio":0.6,"sizes":[1.25,3]}"#).unwrap());
+    let files = FsFiles::new(&copy.root).unwrap();
+    let store = DocumentStore::new(kernel(), Table::h08(), s.layer.store().history_reader(), Box::new(files), "session.c600log");
+    s.layer.set_documents(Box::new(store));
+    s.send("file.log.export", object([("destination", text("own.c600log")), ("format", text(LogFormat::Log.name())), ("history", text(WHOLE_SESSION))]));
+    s.layer.run_jobs();
+    let own = fs::read(copy.root.join("own.c600log")).unwrap();
+    let theme = r#""theme":{"ratio":{"f64":"3fe3333333333333"},"sizes":[{"f64":"3ff4000000000000"},3]}"#;
+    assert!(String::from_utf8_lossy(&own).contains(theme));
+    let mut unit = takeover();
+    for name in [BACKUP, CHECKPOINT] { unit.kept.files.insert(name.into(), own.clone()); }
+    // The live log beside it has the solver's unsaved script too.
+    let mut live = json::parse(&own).unwrap();
+    let script = open_script(SOURCE);
+    *change(change(change(&mut live, "payload"), "log"), "documents") = v(v(v(&script, "payload"), "log"), "documents").clone();
+    for files in [&mut unit.kept.files, &mut unit.kept.start] { files.insert(SAVED.into(), live.canonical().into_bytes()); }
+    assert_eq!(unit.m10(), (Passed, [Passed; 6]));
 }
 
 #[test]

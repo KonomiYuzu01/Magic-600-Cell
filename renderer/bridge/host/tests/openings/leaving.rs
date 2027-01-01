@@ -7,6 +7,9 @@
 //! 3. A question comes where the undo would leave no solve: in a text field, for a key that is held down, for a step of
 //!    the open solve.
 //! 4. A yes undoes something else than what was asked about.
+//! 5. The question is silent about work that would stay behind in the solve, or about what would end with it. Since the steps
+//!    of the desk, the locks and the goals are no steps of the move history, they stand on a solve whose start is its newest
+//!    step.
 
 use super::*;
 
@@ -256,5 +259,51 @@ fn a_jump_to_the_start_from_a_later_step_asks_first() {
     assert!(run.error().contains("undo_superseded"), "{}", run.error());
     run.request(request("session.rollback", jump(true)));
     same(&before, &run.status());
+    run.close();
+}
+
+/// Never 5: the question names what stays behind and what ends, and only that. All that stays behind is in the solve when it
+/// is opened again, and none of it is in the earlier one.
+#[test]
+fn the_question_names_what_stays_behind_and_what_ends() {
+    let tmp = Temp::new("leaving-behind");
+    let run = Run::new();
+    run.create(&tmp.0.join("earlier"));
+    run.create(&tmp.0.join("next"));
+    let asked = || run.pressed(UNDO).expect_err("the undo of the start");
+    let tells = |words: &[&str]| {
+        let why = asked();
+        asks_to_leave_for("earlier", &why);
+        let (_, told) = why.split_once("`earlier`").unwrap();
+        for word in ["step of the desk", "steps of the desk", "closed locks", "preview", "job"] {
+            assert_eq!(told.contains(word), words.contains(&word), "{word}: {why}");
+        }
+    };
+    tells(&[]);
+    run.invoke("protection.orbit.set", locks(&[5]));
+    tells(&["closed locks"]);
+    run.invoke("orbit.switch", orbit(3));
+    tells(&["closed locks", "step of the desk"]);
+    run.invoke("orbit.switch", orbit(4));
+    tells(&["closed locks", "steps of the desk"]);
+    assert!(asked().contains("2 steps of the desk"));
+    let word = json::parse(br#"{"draft":{"recipe":[{"kind":"word","moves":[3]}]}}"#).unwrap();
+    run.invoke("operation.preview", word);
+    tells(&["closed locks", "steps of the desk", "preview"]);
+    let job = run.start_job();
+    tells(&["closed locks", "steps of the desk", "preview", "job"]);
+    run.finish(job);
+    let left = run.status();
+    let job = run.opens(&run.yes());
+    run.stands();
+    run.ok(run.take(job));
+    let back = run.status();
+    assert_eq!((at(&back, "protection"), at(&back, "desk/cursor")), (&Value::Array(vec![]), &Value::Int(0)));
+    run.close();
+    let again = run.resume(&tmp.0.join("next"));
+    assert_eq!(at(&again, "mechanical/cursor"), &Value::Int(0), "its start was undone");
+    for kept in ["protection", "desk/cursor", "desk/length"] {
+        assert_eq!(at(&again, kept), at(&left, kept), "{kept}");
+    }
     run.close();
 }

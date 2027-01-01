@@ -1,0 +1,29 @@
+edition "6cs-1";
+# What lies one behind the other in the fourth direction: cells nearer to the eye than `depth` go outwards and back, whole.
+# It is the ordinary picture but for them. A nearer corner has a larger w, and it is pushed by how far it stands in front of
+# the depth, rising over the width of one cell: nothing tears, but a cell at the depth is bent. Distances are not true.
+# Straight outwards alone uncovers nothing, as the nearer cells lie around the others: `back` takes them out of the way.
+# Change depth (~24"1.5" pushes nothing, ~24"-1.5" all), outwards (~24"1" to ~24"3") and back (~24"4" to ~24"9").
+stage vertex fourth_direction ops 19 overdraw 108;
+
+export fn main(x: Approx<P24>, y: Approx<P24>, z: Approx<P24>, w: Approx<P24>) -> record { x: Approx<P24>, y: Approx<P24>, z: Approx<P24> } effects [] {
+    let depth = ~24"0";
+    let outwards = ~24"2";
+    let back = ~24"5";
+    # The ordinary picture, with the eye at 1.18 as the views have it and in their order of operations.
+    let eye = ~24"1.17999994754791259765625";
+    let from_eye = approx_sub(eye, w);
+    let plain_x = approx_div(approx_mul(eye, x), from_eye);
+    let plain_y = approx_div(approx_mul(eye, y), from_eye);
+    let plain_z = approx_div(approx_mul(eye, z), from_eye);
+    # From 0 at the depth to 1 at a quarter in front of it, which is the width of a cell.
+    let in_front = approx_sub(w, depth);
+    let risen = approx_mul(~24"4", in_front);
+    let above = display_if(approx_less(risen, ~24"0"), ~24"0", risen);
+    let pushed = display_if(approx_less(~24"1", above), ~24"1", above);
+    let wider = approx_add(~24"1", approx_mul(outwards, pushed));
+    let out_x = approx_mul(plain_x, wider);
+    let out_y = approx_mul(plain_y, wider);
+    let out_z = approx_sub(plain_z, approx_mul(back, pushed));
+    return record { x = out_x, y = out_y, z = out_z };
+}

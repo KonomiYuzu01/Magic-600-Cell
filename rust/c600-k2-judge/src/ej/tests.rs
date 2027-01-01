@@ -193,7 +193,16 @@ impl Scene {
     fn judge(&self) -> es::Judged {
         self.with_log(&[])
     }
+    /// The answer from all rows, which is also that from the rows that a long unit keeps.
     fn with_log(&self, log: &[Value]) -> es::Judged {
+        let places = self.pictures.iter().map(|picture| picture.2).collect();
+        let mut kept = crate::stream::Kept::new(&places);
+        self.rows.iter().for_each(|row| kept.add(row.clone()));
+        let [said, less] = [&self.rows, &kept.rows()].map(|rows| self.with_rows(rows, log));
+        assert_eq!((said.lines, &said.failed, &said.open, &said.facts), (less.lines, &less.failed, &less.open, &less.facts));
+        said
+    }
+    fn with_rows(&self, rows: &[Value], log: &[Value]) -> es::Judged {
         judge(Played {
             world: &self.world,
             sealed: &self.sealed,
@@ -203,7 +212,7 @@ impl Scene {
             prepared: 0,
             main: &self.entries,
             others: &self.others,
-            rows: &self.rows,
+            rows,
             choices: &self.choices,
             log,
             pictures: &self.pictures,
@@ -332,6 +341,90 @@ fn plan_after_first_twist() {
     let end = s.rows.iter_mut().find(|r| is(r, "end")).unwrap();
     put(end, "at", int(34));
     s.want(Failed);
+}
+/// The unit's second launch is the scene, and nobody saw the end of the first. `left` is what the driver found in the folder of the
+/// documents after that, by name and text, or nothing where it did not say.
+fn behind_a_broken_launch(mut s: Scene, left: Option<&[(&str, &str)]>) -> (Scene, Vec<Value>) {
+    let row = |kind: &str, fields: Value| extend(fields, [("kind", text(kind))]);
+    let exit = object([("at", int(1)), ("code", int(0)), ("from", text("driver")), ("launch", int(1)), ("unseen", Value::Bool(true))]);
+    let launch = |number: u64| object([("at", int(0)), ("from", text("driver")), ("launch", int(number))]);
+    s.rows.splice(0..0, [row("launch", launch(1)), row("exit", exit), row("launch", launch(2))]);
+    let mut log = vec![row("opening", object([])), row("opened", object([]))];
+    if let Some(left) = left {
+        let files = left.iter().map(|(name, body)| (format!("files/{name}.6cs"), Value::Array(vec![int(body.len() as u64), hash(body)])));
+        log.push(row("found", object([("files", Value::Object(files.collect()))])));
+    }
+    log.extend([row("opening", object([])), row("opened", object([]))]);
+    let capture = Value::Array(vec![int(6_000_000), int(7_000_000)]);
+    log.push(row("seen", object([("frame", s.pictures[0].1.clone()), ("device", int(10)), ("surface", int(20)), ("capture", capture)])));
+    for r in s.choices.iter_mut().filter(|r| ["look", "delivery", "decision"].iter().any(|kind| is(r, kind))) {
+        put(r, "at", int(nat(r, "at").unwrap() + 8_000_000));
+        put(r, "row", int(log.len() as u64));
+    }
+    (s, log)
+}
+/// A save of the plan can be among the rows that a launch lost before the first action. The files that the next driver found tell
+/// whether it is.
+#[test]
+fn a_plan_that_a_broken_launch_can_have_saved_is_no_fault() {
+    // The plan is first saved after the first action, or it is changed after that.
+    let late = || {
+        let mut s = Scene::on_launch(2);
+        put(s.rows.iter_mut().find(|r| is(r, "end")).unwrap(), "at", int(34));
+        s
+    };
+    for (left, wanted) in [
+        (None, Unprovable), (Some(&[("plan", "plan")][..]), Unprovable), (Some(&[("plan", "older plan")][..]), Unprovable), (Some(&[][..]), Failed),
+        (Some(&[("views", "views")][..]), Failed),
+    ] {
+        let (s, log) = behind_a_broken_launch(late(), left);
+        let judged = s.with_log(&log);
+        assert_eq!(judged.lines, [wanted, Passed, Passed, Passed], "{left:?} {:?} {:?}", judged.failed, judged.open);
+    }
+    // A plan that was saved in time behind that launch stays the plan, whatever the launch lost.
+    let (s, log) = behind_a_broken_launch(Scene::on_launch(2), None);
+    assert_eq!(s.with_log(&log).lines, [Passed; 4]);
+}
+/// No later frame than the picture's may have stood on the screen as it was taken. The window's rows tell that, but not the lost ones.
+#[test]
+fn a_view_at_the_end_of_a_broken_launch_needs_a_later_row_of_the_window() {
+    let (mut s, log) = behind_a_broken_launch(Scene::on_launch(2), None);
+    s.rows.push(object([("at", int(13_000_000)), ("code", int(0)), ("from", text("driver")), ("kind", text("exit")), ("launch", int(2))]));
+    assert_eq!(s.with_log(&log).lines, [Passed; 4]);
+    put(s.rows.last_mut().unwrap(), "unseen", Value::Bool(true));
+    let judged = s.with_log(&log);
+    assert_eq!(judged.lines, [Passed, Passed, Unprovable, Passed]);
+    assert!(judged.open.iter().any(|why| why.contains("the window's rows behind the view picture are lost")), "{:?}", judged.open);
+    s.host(12_000_000, "press", [("id", int(500))]);
+    assert_eq!(s.with_log(&log).lines[2], Unprovable);
+    s.host(12_000_001, "press", [("id", int(501))]);
+    assert_eq!(s.with_log(&log).lines, [Passed; 4]);
+}
+/// The rule of a counterexample can have been saved first in such a launch too.
+#[test]
+fn a_rule_that_a_broken_launch_can_have_saved_is_no_fault() {
+    let late = || {
+        let mut s = Scene::on_launch(2);
+        s.save(12, "document", "# EJ counterexample\nthe statement");
+        for i in 0..2 { put(s.reader(i), "document", hash("# EJ counterexample\nthe statement")); }
+        s.save(90, "rule", "rule");
+        s
+    };
+    let said = |judged: &es::Judged, why: &str| judged.failed.iter().chain(&judged.open).any(|said| said.contains(why));
+    let fault = "rule written after its counterexample";
+    let counter = |s: &mut Scene| {
+        // The solver's own state breaks the statement.
+        put(s.state(0), "state_digest", hash("seen"));
+        put(s.state(0), "holds", Value::Bool(false));
+    };
+    for (left, faulty) in [(None, false), (Some(&[("rule", "rule")][..]), false), (Some(&[][..]), true), (Some(&[("rule", "older rule")][..]), true)] {
+        let mut s = late();
+        counter(&mut s);
+        let (s, log) = behind_a_broken_launch(s, left);
+        let judged = s.with_log(&log);
+        assert_eq!((said(&judged, fault), said(&judged, "a save of the rule can be among the rows that launch 1 lost")), (faulty, !faulty),
+            "{left:?} {:?} {:?}", judged.failed, judged.open);
+    }
 }
 #[test]
 fn engine_height_and_completed_answer_required() {
@@ -591,6 +684,60 @@ fn drill_a_later_scramble_is_play() {
     }
 }
 
+/// The mix of a new solve that a restart of the program cut behind its draw. The solver presses the button of the mix that stands
+/// there, and the window makes the preview and the commit in the next launch, again without naming a press.
+fn resumed_mix() -> Scene {
+    let mut s = new_solve(true, false);
+    let Some(Value::Object(solve)) = s.others.last_mut() else { panic!() };
+    let Some(Value::Array(entries)) = solve.get_mut("entries") else { panic!() };
+    put(entries.last_mut().unwrap(), "epoch", int(13));
+    let last = entries.len() - 1;
+    entries.insert(last, object([("kind", text("epoch")), ("epoch", int(13)), ("before", hash("home")), ("after", hash("home"))]));
+    s.launch = 3;
+    s.host(38, "opening", [("epoch", int(13)), ("opening", int(1)), ("genesis", hash("new"))]);
+    for r in s.rows.iter_mut().filter(|r| r.get("launch") == Some(&int(1)) && nat(r, "at").is_ok_and(|at| (40..60).contains(&at))) {
+        put(r, "launch", int(3));
+        if r.get("opening").is_some() { put(r, "opening", int(1)); }
+    }
+    s.host(39, "press", [("id", int(7))]);
+    s.driver(39, "press", [("press", int(7)), ("keys", int(1)), ("row", int(7))]);
+    s.driver(40, "pressed", [("press", int(7)), ("events", int(1)), ("outcome", text("done"))]);
+    s.host(60, "closing", [("opening", int(1))]);
+    // The unit's own solve is opened last, so that a turn here would come before the plan.
+    for r in s.rows.iter_mut().chain(&mut s.choices).filter(|r| r.get("launch") == Some(&int(2))) { put(r, "launch", int(4)); }
+    s.rows.sort_by_key(|r| (nat(r, "launch").unwrap(), nat(r, "at").unwrap()));
+    s.choices.sort_by_key(|r| (nat(r, "launch").unwrap(), nat(r, "at").unwrap()));
+    s.launch = 4;
+    s
+}
+
+#[test]
+fn a_mix_that_goes_on_after_a_restart_is_the_windows() {
+    let s = resumed_mix();
+    assert_eq!(s.judge().lines, [Passed; 4]);
+    let sent = |s: &mut Scene, row: &str, change: &dyn Fn(&mut Value)| {
+        let found: Vec<_> = s.rows.iter_mut().filter(|r| is(r, "dispatch") && r.get("row") == Some(&hash(row))).collect();
+        assert_eq!(found.len(), 1, "{row}");
+        found.into_iter().for_each(change);
+    };
+    // A command of the solver's own among the three, or none at all, and the word is not proven to be the window's.
+    for (row, id, wanted) in [("jumble.scramble", 3, Unprovable), ("operation.preview", 7, Unprovable), ("jumble.word.commit", 7, Failed)] {
+        let mut s = resumed_mix();
+        sent(&mut s, row, &|r| put(r, "press", int(id)));
+        assert_eq!(s.judge().lines[0], wanted, "{row}");
+    }
+    let mut s = resumed_mix();
+    sent(&mut s, "operation.preview", &|r| put(r, "row", hash("view.reset")));
+    assert_eq!(s.judge().lines[0], Unprovable);
+    // The preview of the launch before is not the one that this commit followed.
+    let mut s = resumed_mix();
+    let from = s.rows.iter().position(|r| is(r, "dispatch") && r.get("row") == Some(&hash("operation.preview"))).unwrap();
+    let mut early = s.rows.remove(from);
+    for (key, to) in [("launch", 1), ("at", 59), ("seq", 59)] { put(&mut early, key, int(to)); }
+    s.rows.insert(s.rows.iter().position(|r| r.get("launch") == Some(&int(3))).unwrap(), early);
+    assert_eq!(s.judge().lines[0], Unprovable);
+}
+
 /// The solver stops the mix of a new solve and presses its button again: the window takes its word back and draws another one.
 #[test]
 fn drill_a_mix_that_was_stopped_and_begun_again_is_the_windows_too() {
@@ -677,6 +824,20 @@ fn resumed_new_solve_turn_still_needs_its_press() {
     put(s.state(0), "state_digest", hash("A"));
     s.choices.retain(|r| r.get("launch") != Some(&int(3)));
     s.want(Unprovable);
+}
+
+/// The checker's answers count for nothing where nobody knows which states the solver had seen.
+#[test]
+fn without_a_history_no_line_that_needs_it_stands() {
+    let mut s = Scene::new();
+    put(&mut s.entries[0], "row", Value::Null);
+    let said = s.judge();
+    assert_eq!(said.lines, [Unprovable, Unprovable, Passed, Passed], "{:?}", said.open);
+    // Without a readable record no save is known, so no reader can have named the checker that was saved either.
+    let mut s = Scene::new();
+    s.rows.push(object([("kind", text("frame"))]));
+    let said = s.judge();
+    assert_eq!(said.lines, [Unprovable; 4], "{:?}", said.open);
 }
 
 #[test]

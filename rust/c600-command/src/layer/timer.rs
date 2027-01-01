@@ -208,8 +208,9 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Stops the time in front of steps that leave the solve, and only when they get there: a way that ends before leaves
-    /// the solve its time. Each step runs under the locks that its action was made under, so what refuses one is a lock
-    /// that it lets go without the solver's word (LI.26). An undo of the opening lands whole or not at all.
+    /// the solve its time. What refuses a step is a lock: one that it lets go without the solver's word (LI.26), or one
+    /// that the solver set after the turns were made, which no step of the moves takes back (ADR-D01.14). So with a lock
+    /// about, the steps are tried first. An undo of the opening lands whole or not at all.
     pub(super) fn pause_before_steps(&mut self, direction: Direction, count: u64, confirm: bool) -> Result<(), Error> {
         let steps: Vec<u64> =
             self.stack(History::Moves, direction).iter().rev().take(count as usize).copied().collect();
@@ -217,15 +218,26 @@ impl<S: Store> CommandLayer<S> {
             return Ok(());
         };
         let whole = direction == Direction::Undo && self.opening_undo.is_some();
-        let mut locked = self.protected.orbits();
-        for step in &steps[..if whole { steps.len() } else { edge }] {
-            let Some(Change::Protection { before, after }) = self.changes.get(step) else { continue };
-            let to = if direction == Direction::Undo { before } else { after };
-            if !confirm && locked.iter().any(|orbit| !to.contains(orbit)) {
+        let way = &steps[..if whole { steps.len() } else { edge + 1 }];
+        let locks = |step| matches!(self.changes.get(step), Some(Change::Protection { .. }));
+        if !self.locks().is_empty() || way.iter().any(locks) {
+            let (caller, row) = (Caller::Shell, ROLLBACK_ROW.to_owned());
+            let (command, request) = (String::new(), String::new());
+            let step = Meta { caller, command, row, request, confirm, stored: None };
+            if self.rehearse(vec![step; way.len()], direction).is_err() {
                 return Ok(());
             }
-            locked = to;
         }
         self.pause_timer()
+    }
+
+    /// The seconds of the stretch that runs, as [`CommandLayer::solve_time`] counts them, and 0 while none does.
+    pub(super) fn timer_elapsed(&self) -> u64 {
+        self.timer.open.as_ref().map_or(0, |open| open.elapsed().0)
+    }
+
+    /// Whether the time was ever taken in this session.
+    pub(super) fn time_known(&self) -> bool {
+        self.timer.open.is_some() || !self.timer.totals.is_empty()
     }
 }

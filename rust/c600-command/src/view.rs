@@ -21,7 +21,7 @@ use c600_kernel::json::Value;
 use crate::receipt::Error;
 
 use crate::replay::{PositionState as State, MAX_POSITIONS};
-use crate::{CommandLayer, History, MemoryStore, Secret, Table, Transaction, TransactionKind as Kind};
+use crate::{CommandLayer, MemoryStore, Secret, SharedHistory, Table, Transaction, TransactionKind as Kind};
 use c600_jumble::levels::{derive_flat, Base, Derivation as Poses};
 use c600_jumble::{q5::transpose, rotation, twist::Twist};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, ProtectionMode};
@@ -29,10 +29,10 @@ use std::sync::Arc;
 
 /// The worker replays an immutable history in memory. Neither pass can reach the live layer.
 #[derive(Clone)]
-pub struct FilmInputs(Arc<History>, Arc<Kernel>, Option<crate::twist::Twists>);
+pub struct FilmInputs(SharedHistory, Arc<Kernel>, Option<crate::twist::Twists>);
 
-pub fn film_inputs<S: crate::Store>(layer: &CommandLayer<S>, history: History) -> FilmInputs {
-    FilmInputs(Arc::new(history), layer.kernel().clone(), layer.twists.clone())
+pub fn film_inputs<S: crate::Store>(layer: &CommandLayer<S>, history: SharedHistory) -> FilmInputs {
+    FilmInputs(history, layer.kernel().clone(), layer.twists.clone())
 }
 
 impl FilmInputs {
@@ -43,7 +43,7 @@ impl FilmInputs {
         let (table, key, store) = (Table::h08().with_drafts(), Secret::fixed([0; 32]), MemoryStore::default());
         let mut l = CommandLayer::new_with_profile(k.clone(), table, key, store, &g.session, start, guard, g.profile);
         l.revision.epoch = g.epoch;
-        l.epochs.extend(&self.0.epochs);
+        l.epochs.extend(self.0.epochs.iter());
         l.twists = self.2.clone();
         Some(l)
     }
@@ -57,12 +57,12 @@ impl FilmInputs {
         mut emit: impl FnMut(u64, State, bool) -> Result<bool, E>,
         unread: impl Fn(u64) -> E,
     ) -> Result<(), E> {
-        let log = &self.0.transactions;
-        let source = |t: &Transaction| &log[t.target.unwrap_or(t.order) as usize - 1];
+        let log = &self.0.actions;
+        let source = |t: &Transaction| &log[t.steps_over().unwrap_or(t.order) as usize - 1];
         let start = || self.start().ok_or_else(|| unread(0));
         let mut layer = start()?;
         let (mut here, mut spans, mut entries) = (solve == 0, 0, Vec::new());
-        for t in log {
+        for t in log.iter() {
             if stop() || layer.replay(t).is_err() {
                 return Err(unread(t.order));
             }
@@ -72,7 +72,7 @@ impl FilmInputs {
                 _ if !before || !here => continue,
                 Kind::Commit => self.1.recipe(&src.recipe).map_err(|_| unread(t.order))?.primitive_count().max(1),
                 Kind::JumbleWord => src.rotations.len(),
-                Kind::JumbleMove | Kind::Crossing | Kind::Exit => 1,
+                Kind::JumbleMove | Kind::Crossing | Kind::Exit | Kind::Branch => 1,
                 _ => continue,
             };
             entries.push(t.order);
@@ -88,7 +88,8 @@ impl FilmInputs {
         let mut done = 0;
         for n in keep {
             let err = || unread(n);
-            for t in log.get(done..n as usize).ok_or_else(err)? {
+            let steps = (n as usize).checked_sub(done).filter(|_| n as usize <= log.len()).ok_or_else(err)?;
+            for t in log.from(done).take(steps) {
                 let mut at = (whole && t.order == n && n != solve).then(|| state(&layer));
                 if stop() || layer.replay(t).is_err() {
                     return Err(err());

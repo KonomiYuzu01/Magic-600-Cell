@@ -421,6 +421,15 @@ struct State {
 }
 
 impl State {
+    /// What is known of the text with `digest` by now.
+    fn finding(&self, digest: &str) -> Finding {
+        match self.known.get(digest).cloned() {
+            Some(came) => Finding::Came(came),
+            None if self.unreadable => Finding::Unreadable,
+            None => Finding::Nothing,
+        }
+    }
+
     fn held(&self) -> Vec<(String, Came)> {
         let held = self.held.values().filter_map(|digest| Some((digest.clone(), self.known.get(digest)?.clone())));
         held.collect()
@@ -589,24 +598,27 @@ impl Record {
         if state.known.get(digest) != Some(&Came::Own) {
             self.shared.refresh(&mut state);
         }
-        let finding = match state.known.get(digest).cloned() {
-            Some(came) => {
-                // It is used, so it goes to the newer half with the next write.
-                if state.known.moves(digest) {
-                    state.known.put(digest, &came);
-                    state.waiting.push((digest.to_owned(), came.clone()));
-                }
-                Finding::Came(came)
+        let finding = state.finding(digest);
+        // It is used, so it goes to the newer half with the next write.
+        if let Finding::Came(came) = &finding {
+            if state.known.moves(digest) {
+                state.known.put(digest, came);
+                state.waiting.push((digest.to_owned(), came.clone()));
             }
-            None if state.unreadable => Finding::Unreadable,
-            None => Finding::Nothing,
-        };
+        }
         let due = state.due;
         drop(state);
         if due {
             self.wake();
         }
         finding
+    }
+
+    /// The same for a question that is no use of the text: the text keeps its place, and nothing is written down.
+    pub fn look(&self, digest: &str) -> Finding {
+        let mut state = self.shared.lock();
+        self.shared.refresh(&mut state);
+        state.finding(digest)
     }
 
     /// The text with `digest` was saved, kept with a session or run, and came as `came` says. It is written down soon, and

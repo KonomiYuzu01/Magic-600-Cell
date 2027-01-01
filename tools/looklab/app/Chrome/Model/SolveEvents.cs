@@ -10,11 +10,15 @@ namespace Magic600.Chrome;
 // marks, motion and sound listen to it and to nothing else. It takes the host's receipts, the ends of jobs, the host's preview
 // and the revision that the views draw, and it works out nothing about the puzzle: what the host does not say is not told. It
 // draws nothing, sends nothing, and asks the host for one reading only, SolveFacts.
+// Each package that raises a kind settles whether it is durable: whether it tells of the solve as the host keeps it, or of this moment only.
 
 public enum SolveKind
 {
     Committed, Redone, TurnedBack, Jumped, LockSet, LockReleased, StripChanged, NextActivated, RouteSwitched,
     PiecePlaced, BlockJoined, OrbitFinished, ColoursRestored, Solved, PreviewShown, PreviewDropped, PreviewStale, Refused, JobDone,
+    // For the parts and styles of ADR-D01, revision 7: a turn's shadow over the puzzle, a goal, a side line of the solve, a locked layer that a
+    // preview would touch. Nothing raises them yet.
+    ShadowShown, ShadowKept, GoalNamed, BranchOpened, BranchTaken, BranchDropped, LayerTouched,
 }
 
 // One kind of event. Durable: it comes from a commit that the host took, and is told once for its entry; a passing one is of the
@@ -106,6 +110,9 @@ public sealed class SolveEvents
         new(SolveKind.PreviewStale, "preview.stale", false, "the host's preview: stale"),
         new(SolveKind.Refused, "command.refused", false, "a receipt: refused"),
         new(SolveKind.JobDone, "job.done", false, "a job's receipt, or its end in the list of jobs"),
+        new(SolveKind.ShadowShown, "shadow.shown", false, NoneYet), new(SolveKind.ShadowKept, "shadow.kept", false, NoneYet), new(SolveKind.GoalNamed, "goal.named", false, NoneYet),
+        new(SolveKind.BranchOpened, "branch.opened", false, NoneYet), new(SolveKind.BranchTaken, "branch.taken", true, NoneYet), new(SolveKind.BranchDropped, "branch.dropped", false, NoneYet),
+        new(SolveKind.LayerTouched, "layer.touched", false, NoneYet),
     };
 
     private const string ResetRow = "session.reset";
@@ -193,7 +200,7 @@ public sealed class SolveEvents
     // The number of the newest action after a receipt: each hint names it. Null where nothing was done yet.
     private static long? OrderOf(CommandReceipt receipt)
     {
-        if ((receipt.Moves.Undo ?? receipt.Moves.Redo ?? receipt.Layout.Undo ?? receipt.Layout.Redo) is not { } hint) return null;
+        if ((receipt.Moves.Undo ?? receipt.Moves.Redo ?? receipt.Layout.Undo ?? receipt.Layout.Redo ?? receipt.Desk.Undo ?? receipt.Desk.Redo) is not { } hint) return null;
         using JsonDocument document = J.Parse(hint);
         return document.RootElement.TryGetProperty("order", out JsonElement order) && order.ValueKind == JsonValueKind.Number ? order.GetInt64() : null;
     }

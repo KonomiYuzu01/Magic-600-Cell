@@ -28,7 +28,7 @@ const UNLOCK_ROW: &str = "protection.orbit.unlock";
 
 pub(super) const ORBIT: &str = "solving/orbit";
 const TARGET: &str = "solving/target";
-const BUFFERS: [&str; 2] = ["solving/buffer/a", "solving/buffer/b"];
+pub(super) const BUFFERS: [&str; 2] = ["solving/buffer/a", "solving/buffer/b"];
 /// The records of a switch. The journal takes the writes of an action in the order of their names, each with a value
 /// ([`Transaction::from_json`]), so a role that was let go is a record whose payload is null.
 const SWITCHED: [&str; 4] = [BUFFERS[0], BUFFERS[1], ORBIT, TARGET];
@@ -93,17 +93,24 @@ pub fn reserved(name: &str) -> bool {
     name == ORBIT || BUFFERS.contains(&name)
 }
 
-/// Whether `transaction`, under a row of this file, may write the record `name`: a switch its four records, an
-/// assignment the one buffer that it assigns, and an unlock none.
+/// Whether `row` may go to another orbit, with all that a switch writes: the switch itself, a take-over of the plan
+/// ([`super::plan`]) and the activation of Next ([`super::next`]).
+pub(super) fn goes(row: &str) -> bool {
+    [SWITCH_ROW, plan::TAKE, next::ACTIVATE].contains(&row)
+}
+
+/// Whether `row`, one of this file or one that goes to another orbit, writes the record `name`: such a row the four records
+/// of a switch, an assignment a buffer, and an unlock none.
+pub(super) fn writes(row: &str, name: &str) -> bool {
+    (goes(row) && SWITCHED.contains(&name)) || (row == ASSIGN_ROW && BUFFERS.contains(&name))
+}
+
+/// Whether `transaction`, under such a row, may write the record `name`: an assignment alone only the one buffer that it
+/// assigns.
 pub(super) fn owns(transaction: &Transaction, name: &str) -> bool {
-    match transaction.row.as_str() {
-        SWITCH_ROW => SWITCHED.contains(&name),
-        ASSIGN_ROW => {
-            let one = transaction.record.as_ref().is_some_and(|write| write.name == name);
-            BUFFERS.contains(&name) && (one || transaction.kind == TransactionKind::Workspace)
-        }
-        _ => false,
-    }
+    let one = || transaction.record.as_ref().is_some_and(|write| write.name == name);
+    writes(&transaction.row, name)
+        && (goes(&transaction.row) || transaction.kind == TransactionKind::Workspace || one())
 }
 
 /// Whether a replayed write of `name` alone under `row` is this file's to judge ([`CommandLayer::replay_role`]).
@@ -112,9 +119,33 @@ pub(super) fn judges(id: &str, name: &str) -> bool {
 }
 
 /// Whether `row` completes with the records of a switch or an exchange, which [`CommandLayer::replay_role_action`] has
-/// judged.
+/// judged, or the module of the row that goes to another orbit.
 pub(super) fn switches(row: &str) -> bool {
-    row == SWITCH_ROW || row == ASSIGN_ROW
+    goes(row) || row == ASSIGN_ROW
+}
+
+/// The writes that put the buffers `pair` where [`ASSIGN_ROW`] puts one, and let go the one that is `None`.
+fn buffers_to(pair: [Option<i64>; 2]) -> impl Iterator<Item = RecordWrite> {
+    BUFFERS.into_iter().zip(pair).map(|(name, position)| {
+        let value = match position {
+            Some(position) => value(ASSIGN_ROW, json::object([("position", Value::Int(position))])),
+            None => value(SWITCH_ROW, Value::Null),
+        };
+        RecordWrite { name: name.to_owned(), value: Some(value) }
+    })
+}
+
+/// The four writes of a switch to `orbit`, in the order of their names, with the buffers and the Target that stand there
+/// afterwards.
+fn switch_to(orbit: usize, buffers: [Option<i64>; 2], target: Option<RecordValue>) -> Vec<RecordWrite> {
+    let to = value(SWITCH_ROW, json::object([("orbit", Value::Int(orbit as i64))]));
+    let target = target.unwrap_or_else(|| value(SWITCH_ROW, Value::Null));
+    let write = |name: &str, value| RecordWrite { name: name.to_owned(), value: Some(value) };
+    buffers_to(buffers).chain([write(ORBIT, to), write(TARGET, target)]).collect()
+}
+
+fn three_places(taken: &str, place: &str) -> Error {
+    invalid(format!("{taken} is at {place}: the Target and the buffers are three different positions"))
 }
 
 /// The orbit that the solver works on in the present solve, or none.
@@ -173,11 +204,11 @@ fn number(args: &Value, key: &str) -> Option<i64> {
 }
 
 /// The number of a moving orbit in `args`.
-fn orbit_in(args: &Value) -> Result<usize, Error> {
+pub(super) fn orbit_in(args: &Value) -> Result<usize, Error> {
     moving(number(args, "orbit").ok_or_else(|| form("`orbit` is an orbit's number"))?)
 }
 
-fn moving(orbit: i64) -> Result<usize, Error> {
+pub(super) fn moving(orbit: i64) -> Result<usize, Error> {
     let found = usize::try_from(orbit).ok().filter(|&orbit| orbit < ORBITS);
     found.ok_or_else(|| invalid(format!("orbit {orbit} is out of range (0 to {})", ORBITS - 1)))
 }
@@ -251,7 +282,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Where `piece` stands, looked for at the positions of its orbit, which it never leaves; a centre never moves.
     /// `None` with Jumble on.
-    fn stands_at(&self, piece: i64) -> Result<Option<i64>, Error> {
+    pub(super) fn stands_at(&self, piece: i64) -> Result<Option<i64>, Error> {
         if self.jumbled.is_some() {
             return Ok(None);
         }
@@ -294,12 +325,49 @@ impl<S: Store> CommandLayer<S> {
         if self.working_orbit() == Some(orbit) && !named {
             return Err(invalid(format!("O{orbit:02} is the working orbit already")));
         }
-        let write = |name: &str| {
-            let to = json::object([("orbit", Value::Int(orbit as i64))]);
-            let payload = if name == ORBIT { to } else { Value::Null };
-            RecordWrite { name: name.to_owned(), value: Some(value(SWITCH_ROW, payload)) }
-        };
-        Ok(SWITCHED.map(write).into())
+        Ok(switch_to(orbit, [None; 2], None))
+    }
+
+    /// The writes that make the pair of `target` with its `destination` the Target, on the orbit `orbit` of its piece: on
+    /// another one than the working orbit after a switch, and on it beside the buffers, which stay.
+    pub(super) fn to_target(
+        &self,
+        orbit: Option<usize>,
+        target: RecordValue,
+        destination: i64,
+    ) -> Result<Vec<RecordWrite>, Error> {
+        match orbit.filter(|orbit| self.working_orbit() != Some(*orbit)) {
+            Some(orbit) => Ok(switch_to(orbit, [None; 2], Some(target))),
+            None => match buffers(self).iter().position(|buffer| *buffer == Some(destination)) {
+                Some(role) => Err(three_places(&format!("buffer {}", ROLES[role]), &self.place_words(destination))),
+                None => Ok(vec![RecordWrite { name: TARGET.to_owned(), value: Some(target) }]),
+            },
+        }
+    }
+
+    /// The writes that go to `orbit` with `planned` as the buffers, and what the solver has set that they let go, by name.
+    /// Where the solver works on it already, the Target stays, so no buffer goes to its position, and where no buffer would
+    /// change either there is nothing to write.
+    pub(super) fn to_orbit(
+        &self,
+        orbit: usize,
+        planned: Option<[i64; 2]>,
+    ) -> Result<(Vec<RecordWrite>, Vec<String>), Error> {
+        let (held, target) = (buffers(self), self.named_target().map(|target| target.destination));
+        let pair = planned.map_or([None; 2], |pair| pair.map(Some));
+        let here = self.working_orbit() == Some(orbit);
+        if here {
+            if planned.is_none() || pair == held {
+                return Ok((Vec::new(), Vec::new()));
+            }
+            if let Some(place) = target.filter(|target| pair.contains(&Some(*target))) {
+                return Err(three_places("the Target", &self.place_words(place)));
+            }
+        }
+        let gone = |role: usize| held[role].filter(|_| !here || held[role] != pair[role]);
+        let mut let_go: Vec<String> = target.filter(|_| !here).map(|_| "the Target".to_owned()).into_iter().collect();
+        let_go.extend((0..2).filter(|&role| gone(role).is_some()).map(|role| format!("buffer {}", ROLES[role])));
+        Ok((if here { buffers_to(pair).collect() } else { switch_to(orbit, pair, None) }, let_go))
     }
 
     /// The write that puts a buffer at a position of the working orbit, whether certified or not. Two roles at one
@@ -326,10 +394,7 @@ impl<S: Store> CommandLayer<S> {
             _ => None,
         };
         match taken {
-            Some(taken) => Err(invalid(format!(
-                "{taken} is at {}: the Target and the buffers are three different positions",
-                self.place_words(position)
-            ))),
+            Some(taken) => Err(three_places(&taken, &self.place_words(position))),
             None => {
                 let payload = json::object([("position", Value::Int(position))]);
                 Ok((BUFFERS[role], value(ASSIGN_ROW, payload)))
@@ -355,7 +420,7 @@ impl<S: Store> CommandLayer<S> {
     /// The protected orbits without the one in `args`, which must be among them.
     fn unlocked(&self, args: &Value) -> Result<ProtectedSet, Error> {
         let orbit = orbit_in(args)?;
-        let locked = self.protected.orbits();
+        let locked = self.locked_orbits();
         if !locked.contains(&orbit) {
             return Err(invalid(format!("O{orbit:02} is not locked")));
         }
@@ -415,7 +480,7 @@ impl<S: Store> CommandLayer<S> {
             }
             (ASSIGN_ROW, TransactionKind::Record) => !tx.confirm,
             (UNLOCK_ROW, TransactionKind::Protection) => {
-                let locked = self.protected.orbits();
+                let locked = self.locked_orbits();
                 let gone = locked.iter().filter(|orbit| !tx.orbits.contains(orbit)).count();
                 tx.confirm && gone == 1 && tx.orbits.len() + 1 == locked.len()
             }

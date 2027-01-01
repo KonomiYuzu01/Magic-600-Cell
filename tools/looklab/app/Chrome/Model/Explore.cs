@@ -32,7 +32,7 @@ public sealed class ExploreState
     public string? KeyRefusal(MotionKey key) =>
         On && MotionQueue.ChangesHead(key.Chord, key.Facts.InEditor) ? CommitRefusal : null;
 
-    public string? Gate(ChromeCommand row) => On && row.Kind == "commit" && row.Id is not ("layout.undo" or "layout.redo")
+    public string? Gate(ChromeCommand row) => On && row.Kind == "commit" && row.Id is not ("layout.undo" or "layout.redo" or SessionRows.DeskUndo or SessionRows.DeskRedo)
         ? CommitRefusal : null;
 
     public Func<string, string?, string?> Compose(Func<string, string?, string?> inner, CommandRegistry registry) => (command, argument) =>

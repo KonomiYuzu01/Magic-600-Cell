@@ -164,3 +164,32 @@ fn the_disk_reader_cannot_issue_builtin_authority() {
     let copy = Origin::new(SOURCE.as_bytes(), Ingress::Import).unwrap();
     assert_ne!(doc(&copy, SOURCE.as_bytes()).author(), Author::BuiltIn);
 }
+
+/// The text of an own module names versions, and its record is the one of that text. A stranger's module stays one, however
+/// often it is saved here and under whatever name.
+#[test]
+fn a_text_that_names_versions_has_a_record_like_every_other() {
+    let text = |name: &str, version: &str| {
+        let head = format!("edition \"6cs-1\";\nmodule {name} requires [];\nimport c \"cycles@{version}\";\n");
+        (head + "export fn go() -> Int effects [] { return c.go(); }\n").into_bytes()
+    };
+    let own = text("mine", "3");
+    for (ingress, class) in
+        [(Ingress::Local, Author::Own), (Ingress::Import, Author::Imported), (Ingress::Clipboard, Author::Unknown)]
+    {
+        let record = Origin::new(&own, ingress).unwrap();
+        assert_eq!((doc(&record, &own).author(), record.origin()), (class, None));
+        for next in [text("mine", "4"), text("renamed", "3"), text("mine", "no version")] {
+            let saved = record.revise(&next, Ingress::Local).unwrap();
+            assert_eq!(doc(&saved, &next).author(), class);
+            assert!(doc(&record, &next).author() == Author::Unknown, "the record is the one of its own text");
+        }
+    }
+    // The language itself still takes digests alone, and a fork imports nothing by a name.
+    let (fork, bytes) = first();
+    let mut with_import = bytes.clone();
+    let at = String::from_utf8(bytes).unwrap().find(";\n").unwrap() + 2;
+    let at = at + String::from_utf8_lossy(&with_import[at..]).find(";\n").unwrap() + 2;
+    with_import.splice(at..at, *b"import c \"cycles@3\";\n");
+    assert!(fork.revise(&with_import, Ingress::Local).is_err());
+}

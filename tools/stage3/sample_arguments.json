@@ -3,7 +3,7 @@
   "says": "What lane A of the catalogue player sends (S3-05): one valid value for each argument type in each context, the solve that each context starts from, and who carries out the rows that the host does not. A type without a value makes its entries `not played`.",
   "places": "{\"@\": \"status/revision\"} is read from the open solve before the row is sent; {\"@file\": ...} lies in the entry's own folder; {\"@menu\": true} is the pinned twist menu's file; {\"@block\": true} is the provenance block of a word made by hand.",
   "contexts": {
-    "standard": {"says": "A solve with a step to undo and a step to redo in the move history and in the layout history, a macro, a work sheet, a saved filter, a checkpoint and files beside it.", "puzzle": "jumble-off", "steps": ["work", "turns", "histories", {"row": "twist.apply", "args": {"cap": 5, "rotation": {"menu": {"order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c", "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"}, "operation": {"kind": "menu_direct"}, "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|2\n"}}}, "back"]}
+    "standard": {"says": "A solve with a step to undo and a step to redo in the move history, in the history of the desk and in the layout history, a macro, a work sheet, a saved filter, a checkpoint and files beside it.", "puzzle": "jumble-off", "steps": ["work", "turns", "histories", {"row": "twist.apply", "args": {"cap": 5, "rotation": {"menu": {"order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c", "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"}, "operation": {"kind": "menu_direct"}, "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|2\n"}}}, "back"]}
   },
   "steps": {
     "work": [
@@ -30,9 +30,11 @@
       {"row": "operation.preview.commit", "args": {"draft": {"record": "own"}}}
     ],
     "histories": [
-      {"row": "work.layout.set", "args": {"layout": {"hand1": "AAAA"}}},
-      {"row": "work.layout.set", "args": {"layout": {"hand1": "AAAB"}}},
-      {"row": "layout.undo", "args": {"hint": {"@": "status/workspace/undo"}}}
+      {"row": "work.layout.set", "args": {"layout": {"hand1": "BBBB"}}},
+      {"row": "work.layout.set", "args": {"layout": {"hand1": "BBBC"}}},
+      {"row": "layout.undo", "args": {"hint": {"@": "status/workspace/undo"}}},
+      {"row": "workspace.set", "args": {"record": "later", "payload": [3], "provenance": {"@block": true}}},
+      {"row": "desk.undo", "args": {"hint": {"@": "status/desk/undo"}}}
     ],
     "back": [
       {"row": "session.undo", "args": {"hint": {"@": "status/mechanical/undo"}, "confirm": true}}
@@ -74,7 +76,7 @@
     "ExactFamilyParameters": {"none": "only rows that this build does not have take one, and nothing in it reads the form"},
     "ExactFrameRef": {"none": "only rows that this build does not have take one, and nothing in it reads the form"},
     "ExactRotationRef": {"value": {"menu": {"order": "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c", "set": "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c"}, "operation": {"kind": "menu_direct"}, "request": "LX9B1|M|fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c|5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c|1\n"}},
-    "ExactTransformRef": {"none": "only rows that this build does not have take one, and nothing in it reads the form"},
+    "ExactTransformRef": {"value": "inverse"},
     "FamilyId": {"none": "only rows that this build does not have take one, and nothing in it reads the form"},
     "FileDigestRef": {"value": "docs/log.c600log"},
     "FileRef": {"value": "docs/new.c600log"},
@@ -192,6 +194,8 @@
     "file.document.new": {"args": {"kind": "script"}},
     "file.document.open": {"args": {"file": "docs/a.6cs"}},
     "file.document.save": {"prepare": [{"row": "file.document.new", "args": {"kind": "script"}}, {"row": "file.document.save_as", "args": {"document": {"@": "answers/file.document.new/answer/document/document"}, "destination": "docs/b.6cs"}}]},
+    "desk.redo": {"args": {"hint": {"@": "status/desk/redo"}}},
+    "desk.undo": {"args": {"hint": {"@": "status/desk/undo"}}},
     "file.document.save_as": {"args": {"destination": "docs/c.6cs"}, "prepare": [{"row": "file.document.new", "args": {"kind": "script"}}]},
     "file.log.import": {"args": {"confirm": true}, "prepare": [{"row": "file.log.check", "args": {"file": "docs/log.c600log"}}]},
     "file.macro.check": {"args": {"file": "docs/macros.c600macros"}},
