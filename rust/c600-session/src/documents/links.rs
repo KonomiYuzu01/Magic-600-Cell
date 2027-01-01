@@ -218,7 +218,7 @@ pub(super) fn attach(
     number: u64,
     place: Place,
 ) -> Result<(), Error> {
-    let found = files.read_at(&place.name, &place.at).ok().map(|bytes| sha256_hex(&bytes));
+    let found = files.digest_at(&place.name, &place.at).ok();
     held.with(|store| {
         let doc = store.current(document, number)?;
         judge(doc, found);
@@ -328,8 +328,8 @@ pub(super) fn choose(held: &mut impl Held, mark: &Value, sha256: &str, version: 
 /// Whether the file at `place` has bytes that are none of `known`: another program or another window put them there. A
 /// file that is not there has nothing to lose, and one that does not read is an error, so that nothing is written over it.
 pub(super) fn changed(files: &dyn Files, place: &Place, known: [Option<&str>; 2]) -> Result<bool, Error> {
-    match files.read_at(&place.name, &place.at) {
-        Ok(bytes) => Ok(!known.contains(&Some(sha256_hex(&bytes).as_str()))),
+    match files.digest_at(&place.name, &place.at) {
+        Ok(found) => Ok(!known.contains(&Some(found.as_str()))),
         Err(error) if files.exists(&place.name)? => {
             Err(Error::new(code::DISK_FULL, format!("{}, so nothing is written over it", error.detail)))
         }

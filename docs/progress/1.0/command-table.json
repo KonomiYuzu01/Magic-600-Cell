@@ -684,12 +684,13 @@
    "disposition": [
     "redesign"
    ],
-   "note": "Writes the live session as a log file in the format named: the 1.0 log (ADR-D01.80), or 0.4's C600 proof log and an MPUlt v1 log of 600-cell-Full as interchange (ADR-D01.84). It changes no live state.",
+   "note": "Writes the live session as a log file in the format named: the 1.0 log (ADR-D01.80), or 0.4's C600 proof log and an MPUlt v1 log of 600-cell-Full as interchange (ADR-D01.84). A 1.0 log takes the notebooks of the box with their pictures, unless notebooks is false; the answer counts them and names each one that stays behind, with why. It changes no live state.",
    "lane": "exclusive",
    "arguments": {
     "history": "JournalRangeRef",
     "format": "LogFormat",
-    "destination": "FileRef"
+    "destination": "FileRef",
+    "notebooks": "Bool?"
    },
    "source": "DT-M1 C1; signed dispositions",
    "slot_map": "preserve",

@@ -375,6 +375,8 @@ fn a_summary_names_the_scripts_and_counts_the_macros() {
     let expected = [
         ("left_out", "1"),
         ("macros", "2"),
+        ("notebooks", "1"),
+        ("pictures", "0"),
         ("puzzle", "\"jumble-off\""),
         ("scripts", r#"["swap","ring-count","untitled-1"]"#),
         ("steps", "0"),
@@ -403,11 +405,18 @@ fn a_summary_names_the_scripts_and_counts_the_macros() {
     // The notebooks that a log carries: their scripts have names too.
     log.scripts.clear();
     log.documents.clear();
-    let left = notebooks::put(&mut log, &[("a.6nb", &notebook::write(&book))], &mut |_, _| Err(String::new())).unwrap();
-    assert!(left.is_empty());
+    let data = b"a picture";
+    let (name, caption) = ("red.png".to_owned(), String::new());
+    let body = Body::Picture { name, sha256: c600_digest::sha256_hex(data), bytes: data.len() as u64, caption };
+    let cell = Cell { id: "red".into(), body, extra: Vec::new() };
+    notebook::apply(&mut book, Edit::Insert { at: 0, cell }).unwrap();
+    let files: [(&str, &[u8]); 2] = [("a.6nb", &notebook::write(&book)), ("b.6nb", &notebook::write(&book))];
+    let put = notebooks::put(&mut log, &files, &mut |n, _| [Ok(data.to_vec()), Err(String::new())][n].clone());
+    assert_eq!(put.unwrap().left.len(), 1);
     let says = f.sum(LOG, &c600_log::write(&log).unwrap());
     let known = known(&says);
     assert_eq!((known["scripts"].as_str(), known["unread"].as_str()), (r#"["ring-count","swap"]"#, "[]"));
+    assert_eq!((known["notebooks"].as_str(), known["pictures"].as_str()), ("2", "1"));
 }
 
 /// An extension that this build does not read has its name in the answer, and the rest of the log is known. One that must be
@@ -422,7 +431,7 @@ fn an_unknown_extension_is_named() {
         required,
         value: json::object([("version", Value::Int(9))]),
     };
-    log.extensions = vec![later("branches", false), later("notebooks", false)];
+    log.extensions = vec![later("branches", false), later(notebooks::NAME, false)];
     let says = f.sum(LOG, &c600_log::write(&log).unwrap());
     let expected = [
         ("macros", "0"),
@@ -430,16 +439,16 @@ fn an_unknown_extension_is_named() {
         ("scripts", "[]"),
         ("steps", "1"),
         ("turns", "2"),
-        ("unread", r#"["branches","notebooks"]"#),
+        ("unread", r#"["branches","solve.notebooks"]"#),
     ];
     assert_eq!(known(&says), fields(&expected));
 
     // One of this build's own that is damaged.
-    log.extensions = vec![Extension { name: "notebooks".into(), required: false, value: Value::Int(3) }];
+    log.extensions = vec![Extension { name: notebooks::NAME.into(), required: false, value: Value::Int(3) }];
     let says = f.sum(LOG, &c600_log::write(&log).unwrap());
-    assert_eq!(known(&says)["unread"], r#"["notebooks"]"#);
+    assert_eq!(known(&says)["unread"], r#"["solve.notebooks"]"#);
 
-    log.extensions = vec![later("locks", true), later("notebooks", false)];
+    log.extensions = vec![later("locks", true), later(notebooks::NAME, false)];
     let bytes = c600_log::write(&log).unwrap();
     let says = f.sum(LOG, &bytes);
     assert_eq!(known(&says), fields(&[("unread", r#"["locks"]"#)]));
@@ -463,7 +472,7 @@ fn a_damaged_log_has_nothing_that_is_known() {
         for bytes in &damaged {
             let says = f.sum(name, bytes);
             assert_eq!(known(&says), BTreeMap::new(), "{name}: {} bytes", bytes.len());
-            assert_eq!(says.as_object().unwrap().len(), 10, "every member is there");
+            assert_eq!(says.as_object().unwrap().len(), 12, "every member is there");
             assert_eq!(f.files.get(name).as_ref(), Some(bytes));
         }
     }
