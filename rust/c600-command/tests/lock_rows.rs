@@ -1044,6 +1044,68 @@ unsafe impl std::alloc::GlobalAlloc for Counted {
 #[global_allocator]
 static COUNTED: Counted = Counted;
 
+/// A turn that the solver only points at asks what is held, whatever the solver locked. Without a closed lock that costs
+/// nothing in either puzzle, and the answer with orbits alone is the one with a layer of the same orbits.
+#[test]
+fn nothing_is_worked_out_while_nothing_is_closed() {
+    let mut f = Solve::new();
+    f.turn(&[1, 7]);
+    f.keep("Open", holds(&[7], &[], &[], &[3]), false);
+    let held = |f: &Solve| {
+        let before = ASKED.get();
+        let held = match f.layer.jumbled() {
+            Some(jumbled) => f.layer.locks().held(&ctx(), jumbled.state()),
+            None => f.layer.held_places(),
+        };
+        (held, ASKED.get() - before)
+    };
+    assert_eq!(held(&f), (vec![], 0), "Jumble off");
+    f.lock_orbits(&[3, 30]);
+    let alone = held(&f).0;
+    let of_them = (0..c600_kernel::PIECES as u32).filter(|&place| [3, 30].contains(&orbit_of(place.into())));
+    assert!(alone.iter().copied().eq(of_them), "{} places", alone.len());
+    f.lock_orbits(&[]);
+    f.switch("lock/1", true);
+    let layer = held(&f).0;
+    assert!(layer.contains(&7) && layer.iter().all(|&place| place == 7 || alone.contains(&place)));
+    f.switch("lock/1", false);
+    f.jumble_on();
+    assert_eq!(held(&f), (vec![], 0), "Jumble on");
+}
+
+/// In a release build: `cargo test --release -p c600-command --test lock_rows -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, for a release build"]
+fn what_a_pointed_turn_asks_is_told_in_time() {
+    let mut f = Solve::new();
+    f.turn(&[1, 7]);
+    let (ring, orbit) = (moved_places(2), orbit_of(moved_places(2)[0]));
+    let changes: [(&str, &dyn Fn(&mut Solve)); 5] = [
+        ("nothing is closed", &|_| {}),
+        ("one orbit", &|f| f.lock_orbits(&[orbit])),
+        ("every orbit", &|f| f.lock_orbits(&(0..35).collect::<Vec<_>>())),
+        ("one place in a layer", &|f| {
+            f.lock_orbits(&[]);
+            f.keep("One", holds(&ring[..1], &[], &[], &[]), true);
+        }),
+        ("a thousand places and an orbit in a layer", &|f| {
+            f.keep("Many", holds(&ring[..1_000.min(ring.len())], &[], &[], &[orbit]), true);
+        }),
+    ];
+    for (what, change) in changes {
+        change(&mut f);
+        let mut took: Vec<Duration> = (0..9)
+            .map(|_| {
+                let begun = std::time::Instant::now();
+                std::hint::black_box(f.layer.held_places());
+                begun.elapsed()
+            })
+            .collect();
+        took.sort_unstable();
+        println!("{what}: {} places, {:?} (longest {:?})", f.layer.held_places().len(), took[4], took[8]);
+    }
+}
+
 /// The window reads the layers in every picture, and an answer goes through all slots. So none is worked out again until
 /// the puzzle, a lock, a layer or what a layer is made of changes; and after each of these changes the answer is that of a
 /// program that starts there.

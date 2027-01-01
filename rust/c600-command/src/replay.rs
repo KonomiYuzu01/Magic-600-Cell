@@ -537,7 +537,7 @@ fn turned(
 fn twisted(ctx: &Context, start: Derived, twists: &[Twist], locks: &Locks, stop: Stop) -> Result<Derived, Error> {
     let identity = start.identity().clone();
     // What a place holds is what stands on it before the first turn.
-    let held = if locks.is_empty() { Vec::new() } else { locks.held(ctx, start.state()) };
+    let held = locks.held(ctx, start.state());
     // Strict judges every letter, so its parts judge themselves; Net judges the end of the whole word.
     let net = locks.policy() == ProtectionMode::Net;
     let guard = if net { &[][..] } else { &held[..] };

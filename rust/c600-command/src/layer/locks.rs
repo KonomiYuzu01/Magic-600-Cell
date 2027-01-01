@@ -675,8 +675,17 @@ impl Locks {
         (0..PIECES as u32).filter(|&place| held[place as usize]).collect()
     }
 
-    /// [`Locks::places`] with Jumble off, in the state `state`.
+    /// [`Locks::places`] with Jumble off, in the state `state`. A host asks it for every turn that the solver points at, so
+    /// the slots are gone through only where a layer is closed: a whole piece stands on every place, whatever the state is.
     pub(super) fn places_in(&self, kernel: &Kernel, state: &Snapshot) -> Vec<u32> {
+        if !self.has_layers() {
+            let (orbits, locked) = (kernel.position_orbits(), self.singles());
+            let held = |&place: &usize| usize::try_from(orbits[place]).is_ok_and(|orbit| locked[orbit] != 0);
+            return match self.is_empty() {
+                true => Vec::new(),
+                false => (0..PIECES).filter(held).map(|place| place as u32).collect(),
+            };
+        }
         let (labels, positions) = (state.labels(), kernel.slot_positions());
         self.places(kernel, |slot| Some(positions[labels[slot] as usize] as u32))
     }
@@ -828,6 +837,9 @@ impl Locks {
     /// The pieces that no turn from `base` may move with Jumble on, ascending: what a host that shows a turn before it is
     /// made gives the engine to guard. While a closed layer cannot be judged it is every piece that a turn can move.
     pub fn held(&self, context: &Context, base: &State) -> Vec<u32> {
+        if self.is_empty() {
+            return Vec::new();
+        }
         let movable = || (0..PIECES as u32).filter(|&piece| context.model.orbit_id[piece as usize] >= 0).collect();
         match self.watch(context, base) {
             Ok(Ok(watch)) => watch.guard,
