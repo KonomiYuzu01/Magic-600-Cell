@@ -1051,7 +1051,7 @@ fn nothing_is_worked_out_while_nothing_is_closed() {
     assert_eq!(held(&f), (vec![], 0), "Jumble on");
 }
 
-/// In a release build: `cargo test --release -p c600-command --test lock_rows -- --ignored --nocapture`.
+/// In a release build: `cargo test --release -p c600-command --features test-hooks --test lock_rows -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement, for a release build"]
 fn what_a_pointed_turn_asks_is_told_in_time() {
