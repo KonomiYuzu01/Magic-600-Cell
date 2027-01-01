@@ -786,6 +786,13 @@ fn the_damaged_log_is_refused_and_the_good_one_taken_over() {
         let compiled = value(&host, "file.document.compile", &document);
         assert_eq!(at(&compiled, "passed"), &Value::Bool(passes), "{}", compiled.canonical());
     }
+    // A file that is opened lies in the solve's box from then on. That is an action, which has a number, and no turn.
+    let opened = stands();
+    assert_eq!(at(&opened[2], "undo/order"), &Value::Int(at(&before[2], "undo/order").as_i64().unwrap() + 2));
+    assert_eq!((at(&opened[2], "undo/target"), &opened[..2]), (at(&before[2], "undo/target"), &before[..2]));
+    assert_eq!(opened[3..], before[3..]);
+    let before = opened;
+
     let import = |checked: &Value, confirm: bool| {
         let file = json::object(["file", "sha256"].map(|key| (key, at(checked, key).clone())));
         let import =

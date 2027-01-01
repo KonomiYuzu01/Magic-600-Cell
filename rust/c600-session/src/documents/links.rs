@@ -161,10 +161,14 @@ pub(super) fn know(held: &mut impl Held, folder: &Path) {
 }
 
 /// Gives the texts that came back their files again. Nothing here fails the opening: a document whose file is not to be
-/// had says why, and keeps its place for the next time.
+/// had says why, and keeps its place for the next time. Where no text has a file to come back to, nothing has changed: a solve
+/// that is left as it was opened has nothing to save.
 pub(super) fn follow(held: &mut impl Held, folder: &Path, stop: &AtomicBool) {
     let Some(root) = saves(folder) else { return };
     let Kept { documents, mut names, .. } = Kept::read(&root);
+    if documents.is_empty() {
+        return;
+    }
     let _ = held.with(|s| {
         for (id, link) in &documents {
             let Some(doc) = s.documents.get_mut(id) else { continue };
